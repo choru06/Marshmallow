@@ -6,6 +6,8 @@
 //! overlap each other, so translucent colours never double-blend at corners
 //! and application content is never covered.
 
+use std::cell::Cell;
+
 use serde::Deserialize;
 use smithay::{
     backend::renderer::{
@@ -143,17 +145,44 @@ pub fn ring_bars(rect: Rectangle<i32, Logical>, width: i32, gap: i32) -> Option<
     ])
 }
 
+/// Stable identities and content version shared by the four bars of a ring.
+struct RingSlot {
+    ids: [Id; 4],
+    content: Cell<(Option<[u32; 4]>, CommitCounter)>,
+}
+
+impl Default for RingSlot {
+    fn default() -> Self {
+        Self {
+            ids: std::array::from_fn(|_| Id::new()),
+            content: Cell::new((None, CommitCounter::default())),
+        }
+    }
+}
+
+impl RingSlot {
+    fn commit_for(&self, color: [f32; 4]) -> CommitCounter {
+        let bits = color_bits(&color);
+        let (previous, mut commit) = self.content.get();
+        if previous != Some(bits) {
+            commit.increment();
+            self.content.set((Some(bits), commit));
+        }
+        commit
+    }
+}
+
 /// Stable render identities so the damage tracker only repaints on change.
 pub struct FocusRingPaint {
-    active_ids: [Id; 4],
-    inactive_ids: [[Id; 4]; MAX_INACTIVE_SLOTS],
+    active: RingSlot,
+    inactive: [RingSlot; MAX_INACTIVE_SLOTS],
 }
 
 impl Default for FocusRingPaint {
     fn default() -> Self {
         Self {
-            active_ids: std::array::from_fn(|_| Id::new()),
-            inactive_ids: std::array::from_fn(|_| std::array::from_fn(|_| Id::new())),
+            active: RingSlot::default(),
+            inactive: std::array::from_fn(|_| RingSlot::default()),
         }
     }
 }
@@ -179,13 +208,17 @@ pub fn build_ring_elements(
     let Some(bars) = ring_bars(rect, config.focus_ring_width, config.focus_ring_gap) else {
         return Vec::new();
     };
-    let ids = if active { &paint.active_ids } else { &paint.inactive_ids[inactive_slot] };
-    let color = Color32F::new(c[0] * a, c[1] * a, c[2] * a, a);
+    let slot = if active { &paint.active } else { &paint.inactive[inactive_slot] };
+    let rgba = [c[0] * a, c[1] * a, c[2] * a, a];
+    // Smithay's damage_since compares commits, not the solid element's
+    // embedded colour. Geometry alone cannot invalidate a colour-only edit.
+    let commit = slot.commit_for(rgba);
+    let color = Color32F::new(rgba[0], rgba[1], rgba[2], rgba[3]);
     bars.iter()
-        .zip(ids.iter())
+        .zip(slot.ids.iter())
         .map(|(bar, id)| {
             let physical = bar.to_physical_precise_round(scale);
-            SolidColorRenderElement::new(id.clone(), physical, CommitCounter::default(), color, Kind::Unspecified)
+            SolidColorRenderElement::new(id.clone(), physical, commit, color, Kind::Unspecified)
         })
         .collect()
 }
@@ -333,4 +366,63 @@ mod tests {
         clear.focus_ring_color[3] = 0.0;
         assert!(build_ring_elements(&paint, rect, scale, 1.0, &clear, true, 0).is_empty());
     }
+
+    #[test]
+    fn ring_damage_tracks_color_and_opacity_without_geometry_changes() {
+        use smithay::{
+            backend::renderer::{damage::OutputDamageTracker, element::Element},
+            utils::Transform,
+        };
+
+        let paint = FocusRingPaint::default();
+        let mut cfg = AppearanceConfig::default();
+        let scale = Scale::from(1.0);
+        let rect = r(10, 10, 100, 100);
+        let mut tracker = OutputDamageTracker::new((200, 200), scale, Transform::Normal);
+        let first = build_ring_elements(&paint, rect, scale, 1.0, &cfg, true, 0);
+        assert!(tracker.damage_output(0, &first).unwrap().0.is_some());
+        let same = build_ring_elements(&paint, rect, scale, 1.0, &cfg, true, 0);
+        assert!(tracker.damage_output(1, &same).unwrap().0.is_none());
+
+        cfg.focus_ring_color = [0.0, 1.0, 0.0, 1.0];
+        let recolored = build_ring_elements(&paint, rect, scale, 1.0, &cfg, true, 0);
+        for (old, new) in same.iter().zip(&recolored) {
+            assert_eq!(old.id(), new.id());
+            assert_eq!(old.geometry(scale), new.geometry(scale));
+            assert_ne!(old.current_commit(), new.current_commit());
+        }
+        assert!(tracker.damage_output(1, &recolored).unwrap().0.is_some());
+        assert!(tracker.damage_output(1, &recolored).unwrap().0.is_none());
+
+        let faded = build_ring_elements(&paint, rect, scale, 0.5, &cfg, true, 0);
+        assert_ne!(recolored[0].current_commit(), faded[0].current_commit());
+        assert!(tracker.damage_output(1, &faded).unwrap().0.is_some());
+        let faded_again = build_ring_elements(&paint, rect, scale, 0.5, &cfg, true, 0);
+        assert!(tracker.damage_output(1, &faded_again).unwrap().0.is_none());
+    }
+
+    #[test]
+    fn ring_slots_keep_independent_color_commits() {
+        use smithay::backend::renderer::element::Element;
+
+        let paint = FocusRingPaint::default();
+        let mut cfg = AppearanceConfig::default();
+        let scale = Scale::from(1.0);
+        let rect = r(10, 10, 100, 100);
+        let active = build_ring_elements(&paint, rect, scale, 1.0, &cfg, true, 0);
+        let inactive = build_ring_elements(&paint, rect, scale, 1.0, &cfg, false, 0);
+        let other = build_ring_elements(&paint, rect, scale, 1.0, &cfg, false, 1);
+        cfg.inactive_border_color = [1.0, 0.0, 0.0, 1.0];
+        let updated = build_ring_elements(&paint, rect, scale, 1.0, &cfg, false, 0);
+        assert_eq!(inactive[0].id(), updated[0].id());
+        assert_ne!(inactive[0].current_commit(), updated[0].current_commit());
+        let active_again = build_ring_elements(&paint, rect, scale, 1.0, &cfg, true, 0);
+        assert_eq!(active[0].current_commit(), active_again[0].current_commit());
+
+        // Restoring the original colour on another slot must not dirty it.
+        cfg.inactive_border_color = DEFAULT_INACTIVE_COLOR;
+        let other_again = build_ring_elements(&paint, rect, scale, 1.0, &cfg, false, 1);
+        assert_eq!(other[0].current_commit(), other_again[0].current_commit());
+    }
+
 }
