@@ -11,7 +11,7 @@ Item {
     // control. Empty-state and status-only mascots remain passive artwork.
     property bool interactive: false
     readonly property bool touchAvailable: interactive && presentationVisible && enabled && width >= 48 && height >= 48
-    readonly property bool touchDown: touchAvailable && touchTarget.item !== null && touchTarget.item.down
+    readonly property bool touchDown: touchAvailable && touchOwned && !!touchTarget.item && touchTarget.item.down
     property bool touchOwned: false
     property bool tapEligible: false
     property bool autoReturn: false
@@ -58,7 +58,9 @@ Item {
     readonly property real lift: bodyPose.lift
     // The contact core and soft penumbra never follow the airborne figure.
     readonly property var contactPose: Expression.contactLight(lift, bodyScaleX, gloss, texture)
-    readonly property int fallTime: Math.round(mascotMotion.duration("release") * 0.58)
+    readonly property real landingPhase: Expression.landingPhase(mascotMotion.overshoot)
+    readonly property int fallTime: landingPhase < 0 ? Math.round(mascotMotion.duration("release") * 0.58)
+        : mascotMotion.duration("release")
     readonly property int landingTime: mascotMotion.duration("release") - fallTime
     property bool blinking: false
     implicitWidth: 76
@@ -80,13 +82,16 @@ Item {
     }
     function beginContact() {
         tapEligible = false;
-        if (!motionReady || !touchAvailable || !lively) return;
+        if (!motionReady || !touchAvailable) return;
+        touchOwned = true;
+        reopen.stop();
+        blinking = false;
+        if (!lively) return;
         hop.stop();
         breathe.stop();
         contactOut.stop();
         contactIn.stop();
         autoReturn = false;
-        touchOwned = true;
         // No explicit from: retarget the currently painted foam, including a
         // partially completed hop, breath, or earlier contact release.
         contactIn.start();
@@ -145,7 +150,7 @@ Item {
     Timer {
         objectName: "mascotBlink"
         interval: 2600 + Math.random() * 2600
-        running: !mascot.asleep && !mascot.relieved && mascot.decorative
+        running: !mascot.asleep && !mascot.relieved && mascot.decorative && !mascot.touching
         repeat: true
         onTriggered: { mascot.blinking = true; reopen.restart(); interval = 2600 + Math.random() * 2600; }
     }
@@ -175,14 +180,15 @@ Item {
         // Descent transfers energy into a brief grounded compression.
         // Split the original release budget rather than prolonging feedback.
         NumberAnimation {
-            target: mascot; property: "cheerPhase"; to: Expression.landingPhase(mascotMotion.overshoot)
+            target: mascot; property: "cheerPhase"; to: mascot.landingPhase
             duration: mascot.fallTime
             easing.type: Easing.InQuad
         }
         NumberAnimation {
             target: mascot; property: "cheerPhase"; to: 0
             duration: mascot.landingTime
-            easing.type: Easing.OutCubic
+            easing.type: mascotMotion.easing("release")
+            easing.bezierCurve: mascotMotion.bezierCurve("release")
         }
         onFinished: if (mascot.decorative && mascot.asleep) breathe.restart()
     }
@@ -208,7 +214,8 @@ Item {
         NumberAnimation {
             target: mascot; property: "contactPhase"; to: 1
             duration: mascotMotion.duration("press")
-            easing.type: Easing.OutCubic
+            easing.type: mascotMotion.easing("press")
+            easing.bezierCurve: mascotMotion.bezierCurve("press")
         }
         NumberAnimation {
             target: mascot; property: "cheerPhase"; to: 0
@@ -462,15 +469,21 @@ Item {
             id: target
             objectName: "mascotTouchTarget"
             focusPolicy: Qt.StrongFocus
-            hoverEnabled: false
+            hoverEnabled: true
+            Accessible.role: Accessible.Button
+            Accessible.ignored: !mascot.touchAvailable
             Accessible.name: "마시멜로 눌러보기"
             Accessible.description: "누르면 말랑하게 반응합니다. 시스템 상태는 바뀌지 않습니다."
             contentItem: Item {}
             background: Rectangle {
                 color: "transparent"
                 radius: Math.min(mascot.theme.radius, 16)
-                border.width: target.visualFocus || (target.down && !mascot.lively) ? 2 : 0
+                border.width: target.visualFocus || (mascot.touchDown && !mascot.lively) ? 2 : 0
                 border.color: mascot.highContrast ? mascot.theme.ink : mascot.theme.berry
+            }
+            HoverHandler {
+                enabled: target.enabled
+                cursorShape: Qt.PointingHandCursor
             }
             onPressed: mascot.beginContact()
             onReleased: mascot.finishContact(false)
@@ -482,6 +495,11 @@ Item {
                     event.accepted = true;
                     if (!event.isAutoRepeat && target.enabled) target.click();
                 }
+            }
+            Keys.onReleased: event => {
+                if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter)
+                        && (event.modifiers & ~Qt.KeypadModifier) === Qt.NoModifier)
+                    event.accepted = true;
             }
         }
     }
