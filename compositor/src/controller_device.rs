@@ -58,9 +58,14 @@ struct Reader {
     // Drop duplicated reader before returning the broker's original fd.
     file: File,
     _broker: BrokerFd,
+    control: ControllerSession,
+    started: Instant,
+    last_poll: Instant,
+}
+
+struct ControllerSession {
     navigation: Navigation,
     owner: Option<u64>,
-    started: Instant,
 }
 
 impl Reader {
@@ -77,14 +82,31 @@ impl Reader {
         }
         let flags = smithay::reexports::rustix::fs::fcntl_getfl(&file).map_err(|e| e.to_string())?;
         smithay::reexports::rustix::fs::fcntl_setfl(&file, flags | OFlags::NONBLOCK).map_err(|e| e.to_string())?;
-        Ok(Self { file, _broker: broker, navigation: Navigation::new(config.stick_range), owner: None, started: Instant::now() })
+        let now = Instant::now();
+        Ok(Self { file, _broker: broker, control: ControllerSession::new(config.stick_range),
+            started: now, last_poll: now })
+    }
+}
+
+impl ControllerSession {
+    fn new(stick_range: Option<(i32,i32)>) -> Self {
+        Self { navigation: Navigation::new(stick_range), owner: None }
+    }
+
+    fn revoke(&mut self) {
+        self.owner = None;
+        self.navigation.set_active(false);
+        self.navigation.discard_frame();
     }
 
     fn sync(&mut self, state: &State) {
         let owns = state.overview.is_some() && self.owner == Some(state.overview_input_epoch)
             && allowed(state) && state.overview_buttons.is_empty() && state.overview_touches.is_empty();
-        if !owns { self.owner = None; }
+        if !owns && self.owner.is_some() { self.revoke(); }
         self.navigation.set_active(owns);
+        if !allowed(state) || !state.overview_buttons.is_empty() || !state.overview_touches.is_empty() {
+            self.navigation.discard_frame();
+        }
     }
 
     fn command(&mut self, state: &mut State, command: Command) {
@@ -119,9 +141,16 @@ impl Reader {
         self.sync(state);
     }
 
+}
+
+impl Reader {
     fn poll(&mut self, state: &mut State) -> Result<(), String> {
-        self.sync(state);
-        let now = self.started.elapsed().as_millis().min(u128::from(u64::MAX)) as u64;
+        self.control.sync(state);
+        let instant = Instant::now();
+        let delayed = instant.saturating_duration_since(self.last_poll) > Duration::from_millis(250);
+        self.last_poll = instant;
+        if delayed { self.control.revoke(); }
+        let now = instant.saturating_duration_since(self.started).as_millis().min(u128::from(u64::MAX)) as u64;
         let mut buffer = [0u8; EVENT_SIZE * 256];
         let read = match self.file.read(&mut buffer) {
             Ok(0) => return Err("controller disconnected".into()),
@@ -142,14 +171,20 @@ impl Reader {
         let mut acted = false;
         for record in buffer[..read].chunks_exact(EVENT_SIZE) {
             let event = controller::decode(record).ok_or("malformed controller record")?;
-            match self.navigation.event(event, now) {
+            match self.control.navigation.event(event, now) {
                 ResultFrame::Lost => return Err("controller event synchronization lost; restart to re-arm".into()),
-                ResultFrame::Action(command) => { self.command(state, command); acted = true; }
+                ResultFrame::Action(command) if !delayed && !acted => {
+                    self.control.command(state, command);
+                    acted = true;
+                }
+                ResultFrame::Action(_) => self.control.navigation.discard_frame(),
                 _ => {}
             }
         }
-        if !acted {
-            if let Some(command) = self.navigation.tick(now) { self.command(state, command); }
+        if delayed {
+            self.control.navigation.discard_frame();
+        } else if !acted {
+            if let Some(command) = self.control.navigation.tick(now) { self.control.command(state, command); }
         }
         Ok(())
     }
@@ -158,6 +193,8 @@ impl Reader {
 fn allowed(state: &State) -> bool {
     matches!(&state.backend, Backend::Headless(backend) if !backend.failed() && !backend.is_suspended())
         && state.can_toggle_desktop() && !state.seat.keyboard_shortcuts_inhibited()
+        && !state.pointer_constrained() && state.viewport_swipe.is_none()
+        && state.snap_assist.is_none() && !state.assist_pointer.active() && !state.assist_touch.active()
         && !state.touch_input.has_contacts()
         && !matches!(&state.focus, Some(crate::wm::focus::FocusTarget::Layer(_) | crate::wm::focus::FocusTarget::Lock(_)))
 }
@@ -189,6 +226,45 @@ pub(crate) fn install(handle: &LoopHandle<'static,State>, session: LibSeatSessio
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn controller_session_requires_explicit_claim_and_never_injects_client_keys() {
+        use crate::test_support::TestServer;
+        let mut server = TestServer::new();
+        let mut client = server.connect();
+        let _first = server.window(&mut client, 240, 160);
+        let _second = server.window(&mut client, 240, 160);
+        let mut controller = ControllerSession::new(None);
+        let initial_keys = client.data.keyboard_keys.len();
+        let initial_buttons = client.data.pointer_buttons.len();
+        controller.command(&mut server.state, Command::Confirm);
+        assert!(server.state.overview.is_none());
+        controller.command(&mut server.state, Command::Guide);
+        assert!(server.state.overview.is_some());
+        assert_eq!(controller.owner, Some(server.state.overview_input_epoch));
+        controller.command(&mut server.state, Command::Move(crate::overview::Direction::Right));
+        // A deliberate other-modality event or reflow revokes ownership.
+        server.state.overview_input_epoch = server.state.overview_input_epoch.wrapping_add(1);
+        controller.command(&mut server.state, Command::Confirm);
+        assert!(server.state.overview.is_some());
+        assert!(controller.owner.is_none());
+        controller.command(&mut server.state, Command::Guide);
+        assert!(controller.owner.is_some());
+        server.state.close_overview();
+        server.state.toggle_overview();
+        controller.command(&mut server.state, Command::Confirm);
+        assert!(server.state.overview.is_some());
+        assert!(controller.owner.is_none());
+        controller.command(&mut server.state, Command::Guide);
+        controller.command(&mut server.state, Command::Cancel);
+        assert!(server.state.overview.is_none());
+        server.state.lock = crate::state::LockState::Locked;
+        controller.command(&mut server.state, Command::Guide);
+        assert!(server.state.overview.is_none());
+        server.roundtrip(&mut client);
+        assert_eq!(client.data.keyboard_keys.len(), initial_keys);
+        assert_eq!(client.data.pointer_buttons.len(), initial_buttons);
+    }
+
     #[test]
     fn classification_is_exact_and_seat_scoped() {
         assert!(joystick_property("E:ID_INPUT_JOYSTICK=1\n", "seat0"));

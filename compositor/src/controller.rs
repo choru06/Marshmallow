@@ -128,6 +128,13 @@ impl Navigation {
         self.needs_neutral = self.direction().is_some();
     }
 
+    pub(crate) fn discard_frame(&mut self) {
+        self.pending = None;
+        self.current = None;
+        self.repeat_at = None;
+        self.needs_neutral = self.direction().is_some();
+    }
+
     fn queue(&mut self, command: Command) {
         if self.pending.map_or(true, |old| priority(command) > priority(old)) {
             self.pending = Some(command);
@@ -299,6 +306,20 @@ mod tests {
         report(&mut n, 2);
         assert_eq!(n.tick(10000), None);
     }
+    #[test]
+    fn discarding_partial_frame_does_not_replay_activation_or_held_move() {
+        let mut n = Navigation::new(None);
+        n.set_active(true);
+        n.event(key(BTN_SOUTH, 1), 0);
+        n.event(key(DPAD_RIGHT, 1), 0);
+        n.discard_frame();
+        assert_eq!(report(&mut n, 1), ResultFrame::Idle);
+        assert_eq!(n.tick(10000), None);
+        n.event(key(DPAD_RIGHT, 0), 2); report(&mut n, 2);
+        n.event(key(DPAD_RIGHT, 1), 3);
+        assert_eq!(report(&mut n, 3), ResultFrame::Action(Command::Move(Direction::Right)));
+    }
+
     #[test]
     fn partial_frame_suppresses_repeat_until_release_is_committed() {
         let mut n = Navigation::new(None);

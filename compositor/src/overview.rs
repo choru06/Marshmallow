@@ -869,6 +869,7 @@ impl State {
         let controls_pressed = self.overview_pointer_press.is_some_and(|(_, p)| view.management_press_targets(p, window))
             || self.overview_touch_press.is_some_and(|(_, p)| view.management_press_targets(p, window));
         if update == MetadataUpdate::Results {
+            self.overview_input_epoch = self.overview_input_epoch.wrapping_add(1);
             self.overview_scroll.reset();
         }
         if update == MetadataUpdate::Results || controls_pressed {

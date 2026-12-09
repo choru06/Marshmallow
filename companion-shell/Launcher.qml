@@ -1555,6 +1555,11 @@ ColumnLayout {
             property int armedActivationKey: 0
             onActiveFocusChanged: if (!activeFocus) armedActivationKey = 0
             onEnabledChanged: if (!enabled) armedActivationKey = 0
+            onVisibleChanged: if (!visible) armedActivationKey = 0
+            Connections {
+                target: scopeChoice.popup
+                function onVisibleChanged() { scopeChoice.armedActivationKey = 0; }
+            }
             Keys.onPressed: event => {
                 if (!popup.visible)
                     SemanticKeys.press(event, enabled, () => { armedActivationKey = event.key; });
