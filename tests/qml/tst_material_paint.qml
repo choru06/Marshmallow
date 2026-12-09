@@ -21,6 +21,21 @@ Item {
             materialOverride: "milk"; decorationOverride: "none"; effectLayersOverride: []
         }
     }
+    Component {
+        id: nativeHostComponent
+        Window {
+            id: host
+            width: 420; height: 240
+            visible: false
+            property alias face: face
+            Shell.PressSurface {
+                id: face
+                x: 40; y: 40; width: 200; height: 64
+                theme: config
+                raised: true
+            }
+        }
+    }
     SignalSpy { id: finishPaints; signalName: "paint" }
     SignalSpy { id: shadowPaints; signalName: "paint" }
     NumberAnimation { id: grow; property: "width"; from: 200; to: 420; duration: 400 }
@@ -311,6 +326,52 @@ Item {
             compare(finish.visible, true);
         }
 
+        function test_native_hidden_window_defers_both_cached_surfaces() {
+            const host = createTemporaryObject(nativeHostComponent, root);
+            verify(host !== null);
+            const surface = host.face;
+            compare(surface.paintPresented, false);
+            compare(surface.finishRaster, null);
+            const raster = findChild(surface, "shadowRaster");
+            verify(raster !== null);
+            compare(raster.width, 0);
+            host.show();
+            tryVerify(() => surface.paintPresented && surface.finishRaster !== null);
+            const finish = surface.finishRaster;
+            tryCompare(finish, "width", 200);
+            tryVerify(() => raster.width > 200);
+            host.hide();
+            tryCompare(surface, "paintPresented", false);
+            const oldShadowWidth = raster.width;
+            surface.width = 310;
+            config.applyOptions({shadowStrength: 80, glossStrength: 30});
+            wait(100);
+            compare(finish.width, 200);
+            compare(raster.width, oldShadowWidth);
+            host.show();
+            tryCompare(finish, "width", 310);
+            tryVerify(() => raster.width > 310);
+            compare(surface.finishRaster, finish);
+            host.hide();
+        }
+        function test_zero_shadow_strength_retains_cache_but_stops_paint() {
+            const surface = make();
+            const raster = findChild(surface, "shadowRaster");
+            shadowPaints.target = raster;
+            config.applyOptions({shadowStrength: 0});
+            tryCompare(raster, "visible", false);
+            wait(60);
+            shadowPaints.clear();
+            const width = raster.width;
+            surface.width += 70;
+            wait(100);
+            compare(raster.width, width);
+            compare(shadowPaints.count, 0);
+            config.applyOptions({shadowStrength: 80});
+            tryCompare(raster, "visible", true);
+            tryVerify(() => raster.width > width);
+            tryVerify(() => shadowPaints.count > 0);
+        }
         function test_hidden_shadow_defers_changes_and_repaints_on_reveal() {
             const surface = make();
             const raster = findChild(surface, "shadowRaster");

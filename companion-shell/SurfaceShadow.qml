@@ -2,6 +2,7 @@ import QtQuick
 import Quickshell
 import "motion.js" as Motion
 import "ShadowLighting.js" as Lighting
+import "MaterialFinishPolicy.js" as FinishPolicy
 
 // Default: cached raster shadow. Opt-in: scene-graph rounded gradient geometry.
 Item {
@@ -30,8 +31,10 @@ Item {
     property real motionBlurStrength: 0
     property real velocityX: 0
     property real velocityY: 0
+    readonly property bool paintPresented: FinishPolicy.presented(visible, !!Window.window
+        && Window.visibility !== Window.Hidden && Window.visibility !== Window.Minimized)
     readonly property bool trailPolicyAllowed: Lighting.trailAllowed(theme, graphics,
-        visible && Window.visibility !== Window.Hidden && Window.visibility !== Window.Minimized,
+        paintPresented,
         motionBlurStrength)
     readonly property bool gpuTrailAvailable: trailPolicyAllowed && width>0 && height>0
         && Motion.surfaceGpuBudget(width,height,Screen.devicePixelRatio,1.04)
@@ -75,7 +78,7 @@ Item {
         Canvas {
             id: raster
             objectName: "shadowRaster"
-            visible: shadow.graphics !== "simple"
+            visible: shadow.rasterRequested
             antialiasing: true
             // Qt repaints a Canvas on every geometry change. A shadow that paints
             // quickly follows every frame of a resize; a costly one (a sheet's)
@@ -221,7 +224,7 @@ Item {
             readonly property real bodyHeight: Math.max(0, height - 2 * shadow.padding)
             // Unquantized depth is cheap on a scene graph; no JavaScript paint.
             readonly property var values: shadow.elevationValues(shadow.depth)
-            visible: shadow.graphics !== "simple" && bodyWidth > 0 && bodyHeight > 0 && shadow.depth > 0 && values.opacity > 0
+            visible: shadow.paintPresented && shadow.graphics !== "simple" && bodyWidth > 0 && bodyHeight > 0 && shadow.depth > 0 && values.opacity > 0
             function alphaAt(y) {
                 return Lighting.alphaAt(y, shadow.padding, bodyHeight);
             }

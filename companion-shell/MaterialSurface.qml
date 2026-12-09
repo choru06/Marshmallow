@@ -21,7 +21,9 @@ Rectangle {
     property bool holdFinishRaster: false
     // Null until first visible use; diagnostics must guard this optional Canvas.
     readonly property var finishRaster: finishLoader.item
-    readonly property bool finishRequested: visible
+    readonly property bool paintPresented: FinishPolicy.presented(visible, !!Window.window
+        && Window.visibility !== Window.Hidden && Window.visibility !== Window.Minimized)
+    readonly property bool finishRequested: paintPresented
         && FinishPolicy.raster(finishQuality, theme.highContrast, preserveContentColor,
             color.a, finish, decorative ? ornament : "none", activeEffects.length)
     // Explicit opt-in only for actual dock and sheet surfaces. Never capture
@@ -29,7 +31,7 @@ Rectangle {
     property real glassStrength: 0
     property bool nativeBackdropBlur: false
     readonly property string finishQuality: theme.effectiveGraphicsQuality || theme.graphicsQuality || "balanced"
-    readonly property bool gpuGlassSurface: glassStrength>0 && visible
+    readonly property bool gpuGlassSurface: glassStrength>0 && paintPresented
         && FinishPolicy.glass(finishQuality, theme.highContrast, theme.reduceTransparency, preserveContentColor, color.a)
         && Motion.surfaceGlassAllowed(width,height,Screen.devicePixelRatio,glassStrength,nativeBackdropBlur,1.04)
         && Quickshell.env("MARSHMALLOW_SURFACE_GLASS_SHADER")==="1"
