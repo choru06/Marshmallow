@@ -516,7 +516,10 @@ MallowWindow {
             statusText = result.error
             return
         }
-        statusText = qsTr("%1개 추가 · 기존 %2개 건너뜀").arg(result.value.added).arg(result.value.skipped)
+        statusText = result.value.conflicts > 0
+            ? qsTr("%1개 추가 · 동일 %2개 · 내용 또는 기록이 다른 %3개는 기존 메모 유지 (백업 파일 보관 권장)")
+                .arg(result.value.added).arg(result.value.skipped - result.value.conflicts).arg(result.value.conflicts)
+            : qsTr("%1개 추가 · 동일 %2개 건너뜀").arg(result.value.added).arg(result.value.skipped)
         // Refresh only the list. Even a dirty editor keeps its identity and text.
         refresh()
     }
