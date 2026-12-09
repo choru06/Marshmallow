@@ -61,9 +61,17 @@ def render_page(documents, page, longest=1600):
                 raise ValueError('invalid-page-size')
             with closing(source.render(scale=longest / max(w, h), rotation=page.turns * 90,
                                        may_draw_forms=False)) as bitmap:
-                out = BytesIO()
-                bitmap.to_pil().save(out, format='PNG')
-                return out.getvalue()
+                image = bitmap.to_pil()
+                # BGR conversion already owns its pixels. Other formats may
+                # alias PDFium memory, so detach them before closing handles.
+                if bitmap.mode != 'BGR':
+                    with closing(image):
+                        image = image.copy()
+    # PNG compression uses only Pillow-owned pixels, not PDFium.
+    with closing(image):
+        out = BytesIO()
+        image.save(out, format='PNG')
+        return out.getvalue()
 
 
 class PdfTextCache:
