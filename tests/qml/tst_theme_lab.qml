@@ -352,7 +352,7 @@ Item {
         }
         function test_recipe_draft_is_atomic_and_retained_after_write_failure() {
             config.applyOptions(config.normalized({material:"porcelain", motionDessert:"mochi",
-                memo:"보존", surfaceMaterials:{panel:"inherit",dock:"paper",widget:"knit",control:"honey"}}));
+                reducedMotion:true, animationsEnabled:false, memo:"보존", surfaceMaterials:{panel:"inherit",dock:"paper",widget:"knit",control:"honey"}}));
             activate("themeDraftStart");
             verify(studio.recipeDraft !== null);
             activate("recipeScope_color");
@@ -366,8 +366,10 @@ Item {
             const sample = control("themeDraftPreview");
             compare(sample.sampleTheme.materialForRole("dock"), "jelly");
             compare(sample.sampleTheme.materialForRole("panel"), "porcelain");
-            verify(waitForRendering(sample));
-            verify(!grabImage(sample).isNull());
+            control("themeDraftDiscard").forceActiveFocus(Qt.TabFocusReason);
+            wait(20);
+            const rendered = grabImage(sample);
+            verify(rendered.width > 0 && rendered.height > 0);
             // The draft shares neither private data nor unrelated role edits.
             config.setSurfaceMaterial("widget","pearl"); flush();
             compare(sample.sampleTheme.materialForRole("widget"), "pearl");

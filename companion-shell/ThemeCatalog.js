@@ -225,7 +225,8 @@ function sameValue(a, b) {
 // A draft holds appearance-only snapshots. Roles are separate entries;
 // compatibility aliases are atomic. Untouched settings always come from the
 // latest desktop, not the snapshot from the moment the board was opened.
-var draftAliases = [["colorMode","accentMode","customColorsEnabled"], ["surfaceRoundness","surfaceRadius"]];
+var draftAliases = [scopeKeys.color, scopeKeys.shape, scopeKeys.press];
+var draftMaterialIds = ["inherit"].concat(materials.map(function (item) { return item.id; }));
 function draftGroups() {
     var aliases = draftAliases.reduce(function (all, group) { return all.concat(group); }, []);
     return draftAliases.concat(appearanceKeys.filter(function (key) {
@@ -239,8 +240,8 @@ function validDraft(draft) {
     return !!draft && !!draft.base && !!draft.values && appearanceKeys.every(function (key) {
         return Object.prototype.hasOwnProperty.call(draft.base,key) && Object.prototype.hasOwnProperty.call(draft.values,key);
     }) && !!draft.base.surfaceMaterials && !!draft.values.surfaceMaterials && surfaceRoles.every(function (role) {
-        return ["inherit"].concat(materials.map(function (item) { return item.id; })).indexOf(draft.base.surfaceMaterials[role]) >= 0
-            && ["inherit"].concat(materials.map(function (item) { return item.id; })).indexOf(draft.values.surfaceMaterials[role]) >= 0;
+        return draftMaterialIds.indexOf(draft.base.surfaceMaterials[role]) >= 0
+            && draftMaterialIds.indexOf(draft.values.surfaceMaterials[role]) >= 0;
     });
 }
 function draftChanges(draft, scalar, surface) {

@@ -482,7 +482,10 @@ function scopedProfile(values, scope, includeBehaviour) {
     return result;
 }
 // Alias pairs and widget order/membership must be restored atomically.
-var profileAtomicKeys = [["colorMode","accentMode","customColorsEnabled"], ["surfaceRoundness","surfaceRadius"], ["widgetOrder","widgetEnabled"]];
+var profileAtomicKeys = [
+    ["flavour","colorMode","accentMode","customColorsEnabled","customAccent","customTint"],
+    ["pressColorMode","customPressColor"], ["surfaceRoundness","surfaceRadius"], ["widgetOrder","widgetEnabled"]
+];
 function profileGroups() {
     var grouped = profileAtomicKeys.reduce(function (all, group) { return all.concat(group); }, []);
     return profileAtomicKeys.concat(profileKeys.filter(function (key) {

@@ -65,8 +65,10 @@ Rectangle {
         if (phase === 1 && candidate) {
             studio["recipeScope"] = "material";
             studio["recipeMaterialTarget"] = "dock";
+            studio["beginRecipeDraft"]();
+            studio["pickRecipe"]("grape-jelly", "material", "dock");
         } else if (phase === 2) {
-            if (candidate) config.applyThemeRecipe("grape-jelly", "material", "dock");
+            if (candidate) studio["applyRecipeDraft"]();
             else config.applyThemeRecipe("grape-jelly");
         }
     }

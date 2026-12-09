@@ -7651,6 +7651,45 @@ class QmlTests(unittest.TestCase):
             self.assertIs(field, self.item("sampleField"))
         self.assertFalse(self.warnings, self.warnings)
 
+    def test_shell_theme_projection_skips_private_writes_but_not_external_inputs(self):
+        from unittest.mock import patch
+        self.load("gallery")
+        field = self.item("sampleField")
+        field.setProperty("text", "편집 중")
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "settings.json"
+            initial = dict(schemaVersion=5, flavour="Mint", appearanceMode="light",
+                           graphicsQuality="detail", graphicsOnBattery=True, material="jelly")
+            path.write_text(json.dumps(initial), encoding="utf-8")
+            with patch("apps.native.host.on_battery", return_value=False) as battery:
+                self.host.follow_shell(path)
+                self.assertEqual(self.host.theme["effectiveGraphicsQuality"], "detail")
+                with patch.object(self.host, "_snapshot", wraps=self.host._snapshot) as build:
+                    for index in range(30):
+                        path.write_text(json.dumps({**initial, "memo": str(index),
+                                                    "tasks": [{"id": "private", "text": str(index)}]}), encoding="utf-8")
+                        self.host.reload_shell()
+                    self.assertEqual(build.call_count, 0, "private-only settings never resolve the theme")
+                    battery.return_value = True
+                    self.host.reload_shell()
+                    self.assertEqual(build.call_count, 1)
+                    self.assertEqual(self.host.theme["effectiveGraphicsQuality"], "simple")
+                    self.host.reload_shell()
+                    self.assertEqual(build.call_count, 1)
+                    path.write_text(json.dumps({**initial, "appearanceMode": "dark",
+                        "surfaceMaterials": {"panel": "porcelain", "widget": "knit", "control": "honey"}}), encoding="utf-8")
+                    self.host.reload_shell()
+                    self.assertEqual(build.call_count, 2)
+                    self.assertTrue(self.host.theme["dark"])
+                    self.assertEqual(self.host.theme["panelMaterial"], "porcelain")
+                    self.assertEqual(self.host.theme["cardMaterial"], "knit")
+                    self.assertEqual(self.host.theme["controlMaterial"], "honey")
+                    path.write_text("{", encoding="utf-8")
+                    self.host.reload_shell()
+                    self.assertEqual(build.call_count, 2)
+                    self.assertEqual(field.property("text"), "편집 중")
+        self.assertFalse(self.warnings, self.warnings)
+
     def test_button_geometry_respects_padding_and_large_text(self):
         self.load("gallery", appearance_settings={"textScale": 1.3})
         self.window.resize(640, 950)

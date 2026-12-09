@@ -20,10 +20,14 @@ ColumnLayout {
     readonly property string recipeTarget: recipeScope === "material" ? recipeMaterialTarget : "global"
     property var recipeDraft: null
     property var draftApplying: null
+    // Private edits do not propagate into gallery matching or draft planning.
+    readonly property string recipeSourceKey: JSON.stringify(ThemeCatalog.previewContext(options))
+    readonly property var recipeSource: JSON.parse(recipeSourceKey)
     readonly property var recipeDraftPlan: recipeDraft === null ? ({patch:{}, conflicts:[], count:0})
-        : ThemeCatalog.draftPlan(recipeDraft, options)
-    readonly property var recipeOptions: recipeDraft === null ? options
-        : Object.assign({}, ThemeCatalog.previewContext(options), recipeDraftPlan.patch)
+        : ThemeCatalog.draftPlan(recipeDraft, recipeSource)
+    readonly property var recipeOptions: recipeDraft === null ? recipeSource
+        : Object.assign({}, recipeSource, recipeDraftPlan.patch)
+    readonly property string matchedRecipe: ThemeCatalog.matchRecipe(recipeOptions)
     readonly property string recipePreviewKey: JSON.stringify(ThemeCatalog.previewContext(recipeOptions, recipeScope, recipeTarget))
     readonly property var recipePreviewBase: JSON.parse(recipePreviewKey)
     readonly property var currentScope: ThemeCatalog.recipeScopes.find(scope => scope.id === recipeScope)
@@ -871,7 +875,7 @@ ColumnLayout {
                     previewBase: studio.recipePreviewBase
                     staged: studio.recipeDraft !== null
                     applicationEnabled: studio.draftApplying === null
-                    chosen: scope === "all" ? ThemeCatalog.matchRecipe(studio.recipeOptions) === modelData.id
+                    chosen: scope === "all" ? studio.matchedRecipe === modelData.id
                         : ThemeCatalog.scopeMatches(studio.recipeOptions, modelData.id, scope, targetRole)
                     favorite: (studio.options.favoriteThemes || []).indexOf(modelData.id) >= 0
                     Layout.fillWidth: true
