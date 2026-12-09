@@ -331,3 +331,32 @@ class MusicTests(unittest.TestCase):
         with patch.object(core, 'MAX_TRACKS', 0):
             with self.assertRaisesRegex(ValueError, 'library-limit'):
                 self.library.playlists()
+
+    def test_playlist_corruption_is_bounded_before_python_and_does_not_escape_snapshot(self):
+        import json
+        from apps.native import music_core as core
+        ids = [f'{i:032x}' for i in range(core.MAX_TRACKS)]
+        self.library.db.executemany('INSERT INTO tracks VALUES (?,?,?,?,?,?,?,?)',
+            [(i, '/tmp/' + i + '.wav', 'identity', '', '', '', 0, b'') for i in ids])
+        name = '한글😀' * 20
+        playlist = 'a' * 32
+        payload = json.dumps(ids)
+        self.library.db.execute('INSERT INTO playlists VALUES (?,?,?)', (playlist, name, payload))
+        self.assertEqual(self.library.snapshot()[1][0]['trackIds'], ids)
+        observed = []
+        def factory(cursor, row):
+            if cursor.description and cursor.description[-1][0] == 'trackIds':
+                observed.extend(len(v) for v in row if isinstance(v, (str, bytes)))
+            return sqlite3.Row(cursor, row)
+        self.library.db.row_factory = factory
+        for value in ('[' * 15000 + ']' * 15000, 'x' * 2_000_000, b'[]', '[null]'):
+            with self.subTest(size=len(value), kind=type(value)):
+                self.library.db.execute('UPDATE playlists SET trackIds=?', (value,))
+                observed.clear()
+                with self.assertRaisesRegex(ValueError, 'invalid-playlist'):
+                    self.library.snapshot()
+                self.assertFalse(self.library.db.in_transaction)
+                self.assertLessEqual(max(observed, default=0), core.MAX_TRACKS * 36 + 2)
+                self.assertEqual(self.library.db.execute('SELECT trackIds FROM playlists').fetchone()[0], value)
+        self.library.db.execute('UPDATE playlists SET trackIds=?', (payload,))
+        self.assertEqual(self.library.snapshot()[1][0]['trackIds'], ids)
