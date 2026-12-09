@@ -754,6 +754,39 @@ Item {
             verify(child("textureChannels").visible && child("textureBits").visible);
             compare(result.copyValue,"336");
         }
+        function test_ratio_cube_and_volume_texture_payload() {
+            create(toolsComponent,{width:600,height:820});
+            click(child("toolTab_ratio"));
+            typeInto("ratioWidth","4"); typeInto("ratioHeight","4"); typeInto("ratioTarget","4");
+            click(child("ratioTextureToggle"));
+            const kind=child("textureKind"), result=child("textureResult");
+            compare(result.copyValue,"64");
+            kind.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Down);
+            tryCompare(kind,"currentValue","cube");
+            compare(result.copyValue,"384");
+            click(child("textureMipmaps"));
+            compare(result.copyValue,"504");
+            typeInto("textureCount","2");
+            compare(result.copyValue,"1008");
+            typeInto("ratioHeight","5");
+            verify(!result.valid);
+            typeInto("ratioHeight","4");
+            kind.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Down);
+            tryCompare(kind,"currentValue","volume");
+            verify(!child("textureFormat").visible);
+            typeInto("textureDepth","4");
+            compare(result.copyValue,"584");
+            typeInto("textureDepth","0");
+            verify(!result.valid);
+            typeInto("textureDepth","4");
+            kind.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Up);
+            keyClick(Qt.Key_Up);
+            tryCompare(kind,"currentValue","2d");
+            compare(result.copyValue,"168");
+        }
         function test_ratio_center_crop_exact_bounds_preview_and_copy() {
             create(toolsComponent,{width:600,height:820});
             click(child("toolTab_ratio"));

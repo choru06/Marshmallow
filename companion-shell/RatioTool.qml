@@ -311,22 +311,51 @@ ToolPage {
         visible: tool.textureOpen
         Layout.fillWidth: true
         spacing: 8
-        readonly property string formatId: textureFormat.currentValue || "raw"
+        readonly property string kind: textureKind.currentValue || "2d"
+        readonly property string formatId: kind === "volume" ? "raw" : textureFormat.currentValue || "raw"
         readonly property bool raw: formatId === "raw"
         readonly property var block: raw ? null : TextureMath.blockFormat(formatId)
         readonly property var estimate: visible && tool.result.ok
-            ? (raw ? TextureMath.estimate(tool.result.width, tool.result.height,
-                Number(textureChannels.currentValue), Number(textureBits.currentValue),
-                tool.textureMipmaps, MathTools.number(textureCount.text))
-                : TextureMath.estimateBlock(tool.result.width,tool.result.height,formatId,
-                    tool.textureMipmaps,MathTools.number(textureCount.text))) : null
-        ToolLabel { theme: tool.theme; heading: true; text: "2D 텍스처 데이터 용량" }
+            ? TextureMath.estimateTexture(tool.result.width,tool.result.height,
+                kind === "volume" ? MathTools.number(textureDepth.text) : 1, kind, formatId,
+                Number(textureChannels.currentValue),Number(textureBits.currentValue),
+                tool.textureMipmaps,MathTools.number(textureCount.text)) : null
+        ToolLabel { theme: tool.theme; heading: true; text: "텍스처 데이터 용량" }
         ToolLabel {
             theme: tool.theme
             text: tool.result.ok ? "계산된 크기: " + tool.result.text + " px" : "먼저 올바른 크기를 계산하세요."
         }
         ToolChoice {
+            id: textureKind
+            objectName: "textureKind"
+            theme: tool.theme
+            label: "텍스처 종류"
+            model: [{id:"2d",label:"2D 텍스처"},{id:"cube",label:"큐브맵 · 6면"},
+                {id:"volume",label:"3D 볼륨 · 비압축"}]
+            currentIndex: 0
+        }
+        ToolLabel {
+            theme: tool.theme
+            visible: texturePanel.kind === "volume"
+            text: "깊이 (텍셀) · 밉맵마다 세 축 모두 절반으로 감소"
+        }
+        ToolField {
+            id: textureDepth
+            objectName: "textureDepth"
+            visible: texturePanel.kind === "volume"
+            theme: tool.theme
+            label: "볼륨 깊이 (텍셀, 1~10000000)"
+            text: "1"
+            inputMethodHints: Qt.ImhDigitsOnly
+        }
+        ToolLabel {
+            theme: tool.theme
+            visible: texturePanel.kind === "cube"
+            text: "정사각형 한 면의 크기로 6면 전체를 계산합니다."
+        }
+        ToolChoice {
             id: textureFormat
+            visible: texturePanel.kind !== "volume"
             objectName: "textureFormat"
             theme: tool.theme
             label: "텍스처 저장 형식"
@@ -355,7 +384,7 @@ ToolPage {
             id: textureCount
             objectName: "textureCount"
             theme: tool.theme
-            label: "같은 크기·형식 텍스처 수 (1~1000)"
+            label: texturePanel.kind === "cube" ? "큐브맵 수 (1~1000)" : texturePanel.kind === "volume" ? "볼륨 수 (1~1000)" : "같은 크기·형식 텍스처 수 (1~1000)"
             text: "1"
             inputMethodHints: Qt.ImhDigitsOnly
         }
@@ -381,7 +410,9 @@ ToolPage {
                 + texturePanel.estimate.levels + " 레벨" : ""
             copyValue: valid ? String(texturePanel.estimate.totalBytes) : ""
             copyLabel: "텍스처 전체 바이트 수 복사"
-            error: tool.result.ok ? "텍스처 수와 계산 범위를 확인하세요." : "먼저 올바른 크기를 계산하세요."
+            error: !tool.result.ok ? "먼저 올바른 크기를 계산하세요."
+                : texturePanel.kind === "cube" && tool.result.width !== tool.result.height ? "큐브맵은 가로와 세로가 같아야 합니다."
+                : "텍스처 수·깊이와 계산 범위를 확인하세요."
             onCopyRequested: text => tool.copyRequested(text)
         }
         ToolLabel {

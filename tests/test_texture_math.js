@@ -70,3 +70,41 @@ test("all specified block footprints match an independent integer reference",()=
         assert.equal(result.levels,levels);
     }
 });
+
+
+test("cubemaps charge six faces at each mip and require square dimensions",()=>{
+    const M=load("TextureMath.js");
+    for(const [format,base,total,levels] of [["raw",384,504,3],["bc1",48,144,3],["bc7",96,288,3]]){
+        const v=M.estimateTexture(4,4,1,"cube",format,4,8,true,2);
+        assert.equal(v.baseBytes,base);assert.equal(v.textureBytes,total);assert.equal(v.totalBytes,total*2);assert.equal(v.levels,levels);
+    }
+    assert.equal(M.estimateTexture(4,5,1,"cube","raw",4,8,true,1),null);
+});
+test("volume mips halve all three dimensions independently",()=>{
+    const M=load("TextureMath.js");
+    for(const [w,h,d] of [[4,4,4],[3,5,7],[1,1,9],[1,9,1],[9,1,1],[1,1,1]])
+    for(const mip of [true,false]){
+        let x=BigInt(w),y=BigInt(h),z=BigInt(d),sum=0n,levels=0;
+        do{
+            sum+=x*y*z*8n;levels++;
+            if(!mip||(x===1n&&y===1n&&z===1n))break;
+            x=x>1n?x/2n:1n;y=y>1n?y/2n:1n;z=z>1n?z/2n:1n;
+        }while(true);
+        const v=M.estimateTexture(w,h,d,"volume","raw",4,16,mip,3);
+        assert.equal(BigInt(v.baseBytes),BigInt(w)*BigInt(h)*BigInt(d)*8n);
+        assert.equal(BigInt(v.totalBytes),sum*3n);assert.equal(v.levels,levels);
+    }
+});
+test("texture types reject invalid dimensions, compression and unsafe totals",()=>{
+    const M=load("TextureMath.js");
+    for(const args of [[2,2,0,"volume","raw",4,8,true,1],[2,2,1.5,"volume","raw",4,8,true,1],
+        [2,2,2,"volume","bc1",4,8,true,1],[2,2,2,"2d","raw",4,8,true,1],
+        [2,2,2,"cube","raw",4,8,true,1],[2,2,1,"invalid","raw",4,8,true,1],
+        [10000000,10000000,10000000,"volume","raw",4,32,true,1],
+        [10000000,10000000,1,"cube","raw",4,32,true,1000]])
+        assert.equal(M.estimateTexture(...args),null);
+    for(const format of ["raw","bc1","astc-6x6"]){
+        const expected=format==="raw"?M.estimate(5,7,4,8,true,3):M.estimateBlock(5,7,format,true,3);
+        assert.deepEqual(M.estimateTexture(5,7,1,"2d",format,4,8,true,3),expected);
+    }
+});
