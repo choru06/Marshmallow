@@ -34,10 +34,17 @@ function sameClearTarget(a, b) {
 }
 
 function sameClearTargets(a, b) {
-    if (a.length !== b.length) return false;
-    const byKey = Object.create(null);
-    for (const target of b) byKey[target.key] = target;
-    return a.every(target => sameClearTarget(target, byKey[target.key]));
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+    const byKey = new Map();
+    for (const target of b) {
+        if (!target || typeof target.key !== "string" || !target.key || byKey.has(target.key)) return false;
+        byKey.set(target.key, target);
+    }
+    for (const target of a) {
+        if (!target || !sameClearTarget(target, byKey.get(target.key))) return false;
+        byKey.delete(target.key);
+    }
+    return byKey.size === 0;
 }
 
 // Press-time consent belongs to the visible delivery and, where applicable,
@@ -261,15 +268,23 @@ function isUnread(note, order, readOrder) {
 function unreadCount(notes, order, readOrder) {
     return notes.filter(note => isUnread(note, order, readOrder)).length;
 }
-function markRead(notes, order, readOrder, targets) {
-    if (!targets.length) return readOrder;
+// A duplicate delivery key is ambiguous, even if the first object matches.
+// Same identity-index pattern as SwitcherLayout.windowIndex. Never retain
+// this index across observations or choose a winner based on arrival order.
+function deliveryIndex(notes) {
     const byKey = new Map();
     for (const note of notes) {
         const key = noteKey(note);
-        if (!byKey.has(key)) byKey.set(key, note);
+        if (key) byKey.set(key, byKey.has(key) ? null : note);
     }
+    return byKey;
+}
+function markRead(notes, order, readOrder, targets) {
+    if (readOrder == null || !Array.isArray(targets) || !targets.length) return readOrder;
+    const byKey = deliveryIndex(notes);
     let next = readOrder;
     for (const target of targets) {
+        if (!target) continue;
         const note = byKey.get(target.key);
         if (!isUnread(note, order, next)) continue;
         const current = {key: noteKey(note), app: target.app, note: note,
@@ -290,10 +305,12 @@ function isRead(note, order, readOrder) {
     return Number.isFinite(revision) && revision > 0 && readOrder[note.id] === revision;
 }
 function markUnread(notes, order, readOrder, targets) {
+    if (readOrder == null || !Array.isArray(targets) || !targets.length) return readOrder;
+    const byKey = deliveryIndex(notes);
     let next = readOrder;
     for (const target of targets) {
         if (!target) continue;
-        const note = notes.find(item => noteKey(item) === target.key);
+        const note = byKey.get(target.key);
         if (!isRead(note, order, next)) continue;
         const current = {key: noteKey(note), app: target.app, note: note,
             revision: order[note.id], summary: note.summary, body: note.body, urgency: note.urgency};
