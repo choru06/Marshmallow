@@ -330,7 +330,7 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
     // timers and protocol sources wake the loop on demand; an idle desktop
     // need not poll at 60 Hz.
     run_event_loop(&mut event_loop, &mut state, |state| state.service_occluded_frames(), |state| {
-        if state.auto_restore.as_ref().is_some_and(|job| job.expired(std::time::Instant::now())) {
+        if state.auto_restore.as_ref().is_some_and(|job| job.expired(group_auto_restore::RestoreClock::now())) {
             state.auto_restore = None;
         }
         state.refresh();
