@@ -149,7 +149,7 @@ Scope {
         shutdownArmed=true;
         shutdown.start();
     }
-    function validPath(path, native) {
+    function validPath(path, nativeBackend) {
         if (typeof path!=="string" || path.length>4096 || !path.startsWith("/")
                 || /[\x00-\x1f\x7f]/.test(path)) return false;
         const parts=path.split("/");
@@ -158,7 +158,7 @@ Scope {
         const filename=parts[parts.length-1];
         const portal=/^marshmallow-\d{8}-\d{6}-[0-9a-f]{32}\.webm$/.test(filename);
         const local=/^marshmallow-native-[0-9]{1,20}-[0-9]{9}-[0-9]{1,10}-[0-9]{1,20}\.webm$/.test(filename);
-        return native===undefined ? portal || local : native ? local : portal;
+        return nativeBackend===undefined ? portal || local : nativeBackend ? local : portal;
     }
     function accept(line) {
         if (!busy || terminal || aborting || typeof line!=="string" || line.length>8192) return;

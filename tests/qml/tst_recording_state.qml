@@ -85,6 +85,22 @@ Item {
             compare(recording.resultInfo,null);
             compare(recording.recentRecordings.length,1);
         }
+        function test_result_path_modes_do_not_accept_the_other_backend() {
+            const portalPath = savedPath(1);
+            const nativePath = "/tmp/Recordings/marshmallow-native-1760000000-123456789-12-0.webm";
+            verify(recording.validPath(portalPath));
+            verify(recording.validPath(nativePath));
+            verify(recording.validPath(portalPath, false));
+            verify(recording.validPath(nativePath, true));
+            verify(!recording.validPath(portalPath, true));
+            verify(!recording.validPath(nativePath, false));
+            for (const bad of ["", "relative/Recordings/x.webm", "/tmp/../Recordings/x.webm",
+                    portalPath + "/extra", portalPath + "\u0000", null, 12]) {
+                verify(!recording.validPath(bad));
+                verify(!recording.validPath(bad, true));
+                verify(!recording.validPath(bad, false));
+            }
+        }
         function test_native_request_uses_approval_and_native_result_path() {
             recording.nativeMode=true;
             verify(recording.start());

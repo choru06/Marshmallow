@@ -89,3 +89,15 @@ test("native backend changes during start cannot dispatch either retired backend
         assert.equal(s.phase,"idle");
     }
 });
+
+test("recording path classifier isolates backend and rejects traversal or malformed files",()=>{
+    const {s}=fixture();
+    const portal="/tmp/Recordings/marshmallow-20261207-123456-"+"a".repeat(32)+".webm";
+    const local="/tmp/Recordings/marshmallow-native-1760000000-123456789-12-0.webm";
+    for(const [file,expected] of [[portal,[true,true,false]],[local,[true,false,true]]])
+        for(const [i,mode] of [undefined,false,true].entries()) assert.equal(s.validPath(file,mode),expected[i]);
+    for(const file of [null,0,"","relative/Recordings/x.webm",portal+"/x",portal+"\0",
+        portal.replace("/tmp/","/tmp/../"),local.replace("123456789","12345678"),
+        portal.replace("Recordings","Downloads"),portal.replace(".webm",".mp4"),"/".repeat(4097)])
+        for(const mode of [undefined,false,true]) assert.equal(s.validPath(file,mode),false);
+});

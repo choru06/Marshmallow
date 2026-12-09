@@ -25,6 +25,8 @@ TOOL_FILES = frozenset("""
     ToolMath.js UnitTool.qml RatioTool.qml ColorTool.qml CivilDate.js DateCalculator.qml TextTools.js TextCountTool.qml WorldClock.js WorldClockTool.qml
     SplitMath.js SplitTool.qml
     RandomPick.js RandomTool.qml
+    DesktopNavigatorLogic.js DesktopNavigatorTool.qml DesktopPaletteLogic.js DesktopPaletteTool.qml GroupProfileLogic.js GroupProfileTool.qml
+    WindowSearchLogic.js WindowSearchTool.qml WorkspaceOverviewLogic.js WorkspaceOverviewTool.qml
 """.split())
 CAPTURE_FILES = frozenset("CaptureState.qml CaptureSurface.qml CapturePanel.qml capture.py portal_capture.py".split())
 REMOTE_FILES = frozenset("RemoteState.qml RemotePanel.qml remote.py".split())
