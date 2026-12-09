@@ -1,5 +1,6 @@
 """Bounded RSS/Atom parsing and local reading state; no active HTML."""
 from contextlib import contextmanager
+from itertools import islice
 import hashlib
 from html.parser import HTMLParser
 import os
@@ -15,6 +16,7 @@ MAX_FEED = 1024 * 1024
 MAX_ITEMS = 200
 MAX_FEEDS = 32
 MAX_ARTICLES = 500
+MAX_MERGE_ROWS = MAX_ARTICLES
 MAX_BODY = 8192
 MAX_LIST = 500
 PAGE_SIZE = 100
@@ -286,7 +288,15 @@ class ReaderStore:
                 self.db.execute('INSERT INTO feeds VALUES (?,?,?)', (feed,url,title))
             else:
                 self.db.execute('UPDATE feeds SET title=? WHERE id=? AND title IS NOT ?', (title,feed,title))
-            seen = time.time_ns()
+            # Reserve a non-overlapping arrival range under the writer lock.
+            # Wall time remains a compatible seed, never an ordering authority.
+            items = tuple(islice(items, MAX_MERGE_ROWS + 1))
+            if len(items) > MAX_MERGE_ROWS:
+                raise ValueError('article-limit')
+            latest = self.db.execute('SELECT max(seen) FROM articles').fetchone()[0]
+            seen = time.time_ns() if latest is None else max(time.time_ns(), latest + len(items))
+            if items and seen > 2**63 - 1:
+                raise ValueError('article-order-limit')
             def article_values():
                 for i, row in enumerate(items):
                     aid = hashlib.sha256((feed+row['key']).encode()).hexdigest()
