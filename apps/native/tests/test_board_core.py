@@ -240,3 +240,33 @@ class BoardTests(unittest.TestCase):
         self.assertEqual(layout_positions(rows, 'grid'), [(32,32), (176,32), (32,176), (176,176)])
         with self.assertRaisesRegex(ValueError, 'layout-too-large'):
             layout_positions([dict(id=str(i), x=0, y=0, size=720) for i in range(64)], 'grid')
+
+    def test_noop_edit_preserves_revision_and_other_window_approval(self):
+        board = self.store.create('A')
+        self.store.add(board, [('reference', b'preview')])
+        before = self.store.cards(board)[0]
+        card = before['id']
+        other = BoardStore(self.path)
+        self.addCleanup(other.close)
+        self.store.edit(board, card, 1, before['x'], before['y'], before['size'], '  ')
+        self.assertEqual(self.store.cards(board), [before])
+        other.edit(board, card, 1, before['x'] + 1, before['y'], before['size'], 'group')
+        changed = self.store.cards(board)[0]
+        self.assertEqual(changed['revision'], 2)
+        with self.assertRaisesRegex(ValueError, 'conflict'):
+            self.store.edit(board, card, 1, changed['x'], changed['y'], changed['size'], 'group')
+        self.assertEqual(self.store.cards(board), [changed])
+
+    def test_final_revision_remains_removable_but_cannot_advance(self):
+        board = self.store.create('A')
+        self.store.add(board, [('reference', b'preview')])
+        row = self.store.cards(board)[0]
+        card = row['id']
+        final = 2**53 - 1
+        self.store.db.execute('UPDATE cards SET revision=? WHERE id=?', (final, card))
+        with self.assertRaisesRegex(ValueError, 'invalid-revision'):
+            self.store.edit(board, card, final, row['x'] + 1, row['y'], row['size'], '')
+        with self.assertRaisesRegex(ValueError, 'conflict'):
+            self.store.remove(board, card, final - 1)
+        self.store.remove(board, card, final)
+        self.assertEqual(self.store.cards(board), [])

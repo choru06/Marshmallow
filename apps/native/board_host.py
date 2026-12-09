@@ -195,7 +195,7 @@ class BoardHost(AppHost):
 
     @staticmethod
     def _revision(value):
-        return int(value) if type(value) is float and value.is_integer() and 0 < value < 2**53-1 else value
+        return int(value) if type(value) is float and value.is_integer() and 0 < value <= 2**53-1 else value
 
     @Slot(str, str, str, result=bool)
     def renameBoard(self, board, previous, name):

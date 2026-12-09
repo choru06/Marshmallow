@@ -421,14 +421,14 @@ class BoardStore:
         if type(revision) is not int or not 1 <= revision < 2**53-1:
             raise ValueError('invalid-revision')
         with self.transaction():
-            if self.db.execute('UPDATE cards SET revision=revision+1,x=?,y=?,size=?,groupName=? WHERE board=? AND id=? AND revision=?',
-                               (x, y, size, group, board, card, revision)).rowcount != 1:
+            if self.db.execute('UPDATE cards SET revision=revision+(x IS NOT ? OR y IS NOT ? OR size IS NOT ? OR groupName IS NOT ?),x=?,y=?,size=?,groupName=? WHERE board=? AND id=? AND revision=?',
+                               (x, y, size, group, x, y, size, group, board, card, revision)).rowcount != 1:
                 raise ValueError('conflict')
 
     def remove(self, board, card, revision):
         identity(board)
         identity(card)
-        if type(revision) is not int or not 1 <= revision < 2**53-1:
+        if type(revision) is not int or not 1 <= revision <= 2**53-1:
             raise ValueError('invalid-revision')
         with self.transaction():
             if self.db.execute('DELETE FROM cards WHERE board=? AND id=? AND revision=?', (board, card, revision)).rowcount != 1:
