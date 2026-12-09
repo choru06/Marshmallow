@@ -101,7 +101,7 @@ Item {
             property string body: "old body"
             property int urgency: 1
             property bool resident: false
-            property bool transient: true
+            property bool transientFlag: true
             property int expireTimeout: 5000
             property string appIcon: ""
             property string desktopEntry: ""
@@ -120,7 +120,7 @@ Item {
                 get body() { return liveNote.body; },
                 get urgency() { return liveNote.urgency; },
                 get resident() { return liveNote.resident; },
-                get transient() { return liveNote.transient; },
+                get transient() { return liveNote.transientFlag; },
                 get expireTimeout() { return liveNote.expireTimeout; },
                 get appIcon() { return liveNote.appIcon; },
                 get desktopEntry() { return liveNote.desktopEntry; },
@@ -131,7 +131,7 @@ Item {
                 urgencyChanged:liveNote.urgencyChanged,
                 appNameChanged:liveNote.appNameChanged,
                 residentChanged:liveNote.residentChanged,
-                transientChanged:liveNote.transientChanged,
+                transientChanged:liveNote.transientFlagChanged,
                 expireTimeoutChanged:liveNote.expireTimeoutChanged,
                 appIconChanged:liveNote.appIconChanged,
                 desktopEntryChanged:liveNote.desktopEntryChanged,
@@ -214,12 +214,12 @@ Item {
             // summary handler would expire the still-ordinary intermediate.
             // The final critical delivery must survive quiet mode.
             server.untrack(value.note);
-            const next=createTemporaryObject(liveNoteComponent,root,{notificationId:82,transient:false});
+            const next=createTemporaryObject(liveNoteComponent,root,{notificationId:82,transientFlag:false});
             server.track(next.note);
             server.notification(next.note);
             tryCompare(liveCenter,"nextArrival",2);
             const revision=liveCenter.arrivalOrder[82];
-            next.transient=true;
+            next.transientFlag=true;
             next.summary="new";
             next.body="new body";
             next.urgency=2;
@@ -235,7 +235,7 @@ Item {
             tryCompare(liveCenter,"nextArrival",after+2);
             next.summary="retired";
             server.untrack(next.note);
-            const replacement=createTemporaryObject(liveNoteComponent,root,{notificationId:82,urgency:2,transient:false});
+            const replacement=createTemporaryObject(liveNoteComponent,root,{notificationId:82,urgency:2,transientFlag:false});
             server.track(replacement.note);
             server.notification(replacement.note);
             const latest=liveCenter.nextArrival;

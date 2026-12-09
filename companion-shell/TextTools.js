@@ -333,9 +333,17 @@ function scan(text) {
     // directly, avoiding both repeated classifier calls and a second cache.
     const properties = !pages && text.length >= 256 ? new Uint32Array(1024) : null;
     // Walk the original UTF-16 string without materializing scalar substrings.
+    // Decode surrogate pairs via charCodeAt to avoid Node 24/V8 vm codePointAt JIT miscompilation on lone surrogates.
     for (let cursor = 0; cursor < text.length;) {
-        const cp = text.codePointAt(cursor);
-        cursor += cp > 0xFFFF ? 2 : 1;
+        const unit = text.charCodeAt(cursor++);
+        let cp = unit;
+        if (unit >= 0xD800 && unit <= 0xDBFF && cursor < text.length) {
+            const low = text.charCodeAt(cursor);
+            if (low >= 0xDC00 && low <= 0xDFFF) {
+                cp = ((unit - 0xD800) << 10) + (low - 0xDC00) + 0x10000;
+                cursor++;
+            }
+        }
         const simple = cp <= 0x7F || isSyllable(cp);
         const whitespace = simple ? cp === 32 || (cp >= 9 && cp <= 13) : unicodeWhitespace(cp);
         if (!whitespace && !inWord) words++;

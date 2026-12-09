@@ -59,9 +59,9 @@ Item {
     // The contact core and soft penumbra never follow the airborne figure.
     readonly property var contactPose: Expression.contactLight(lift, bodyScaleX, gloss, texture)
     readonly property real landingPhase: Expression.landingPhase(mascotMotion.overshoot)
-    readonly property int fallTime: landingPhase < 0 ? Math.round(mascotMotion.duration("release") * 0.58)
-        : mascotMotion.duration("release")
-    readonly property int landingTime: mascotMotion.duration("release") - fallTime
+    readonly property int fallTime: Math.max(0, landingPhase < 0 ? Math.round(mascotMotion.duration("release") * 0.58)
+        : mascotMotion.duration("release"))
+    readonly property int landingTime: Math.max(0, mascotMotion.duration("release") - fallTime)
     property bool blinking: false
     implicitWidth: 76
     implicitHeight: 60

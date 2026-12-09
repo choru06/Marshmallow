@@ -71,7 +71,7 @@ Item {
         if (!usable) { retireContact(); return; }
         const next = PullLogic.holdState(retiredContact, usable, contact, !!pointer && pointer.active);
         retiredContact = next.retired;
-        if (next.intent === "acquire" && (!follows || (!!pointer && pointer.active))) hold();
+        if (next.intent === "acquire") hold();
         else if (next.intent === "release") unhold();
     }
     onUsableChanged: updateHold()
