@@ -2,7 +2,7 @@
 
 ## Gregorian 날짜 변환 · Howard Hinnant/date
 
-`companion-shell/CivilDate.js`의 `dayNumber`와 `fromDayNumber`는 [date v3.0.3의 고정 헤더](https://github.com/HowardHinnant/date/blob/5bdb7e6f31fac909c090a46dbd9fea27b6e609a4/include/date/date.h)의 MIT Gregorian 알고리즘을 JavaScript로 옮겼습니다. Copyright (c) 2015–2017 Howard Hinnant 및 해당 헤더의 모든 공동 저자 고지와 MIT 전문은 CivilDate.js에 포함합니다. 2026-12-09 변경: Math.floor, 공개 범위 검증 및 기존 반환 계약 보존. [연구 및 검증](docs/research/MIT-CIVIL-CONVERSION.ko.md).
+`companion-shell/CivilDate.js`의 `dayNumber`와 `fromDayNumber`는 [date v3.0.3의 고정 헤더](https://github.com/HowardHinnant/date/blob/5bdb7e6f31fac909c090a46dbd9fea27b6e609a4/include/date/date.h)의 MIT Gregorian 알고리즘을 JavaScript로 옮겼습니다. Copyright (c) 2015–2017 Howard Hinnant 및 해당 헤더의 모든 공동 저자 고지와 MIT 전문은 CivilDate.js에 포함합니다. 2026-12-09 변경: Math.floor, 공개 범위 검증 및 기존 반환 계약 보존. [연구 및 검증](docs/research/MIT-CIVIL-CONVERSION.ko.md). 2026-12-10: `CalendarGrid.js`에서 기존 dayNumber/weekdayNumber를 재사용해 연속 월 셀 선택 인덱스를 직접 계산합니다. 새 외부 코드 복제 없음. [검증](docs/research/MIT-CALENDAR-DAY-INDEX.ko.md).
 
 ## 개발 에이전트 스킬 · Development agent skills
 
