@@ -132,7 +132,14 @@ class TaskStore:
                 self.db.execute('INSERT INTO tasks VALUES (?,1,?,?,?,?,?,0)', (task_id, *content))
             else:
                 identity(task_id, revision)
-                if self.db.execute('UPDATE tasks SET revision=revision+1,title=?,project=?,planned=?,details=?,checklist=? WHERE id=? AND revision=?', (*content, task_id, revision)).rowcount != 1:
+                changed = self.db.execute(
+                    'UPDATE tasks SET revision=revision+1,title=?,project=?,planned=?,details=?,checklist=? '
+                    'WHERE id=? AND revision=? AND (title,project,planned,details,checklist) IS NOT (?,?,?,?,?)',
+                    (*content, task_id, revision, *content)).rowcount
+                # A zero-row UPDATE can be a no-op or a stale/deleted row.
+                # Distinguish them under the same writer transaction.
+                if not changed and self.db.execute(
+                        'SELECT 1 FROM tasks WHERE id=? AND revision=?', (task_id, revision)).fetchone() is None:
                     raise ValueError('conflict')
         return task_id
 

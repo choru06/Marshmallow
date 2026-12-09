@@ -247,9 +247,14 @@ class CalendarStore:
                 self.db.execute('INSERT INTO events VALUES (?,1,?,?,?,?,?,?,?,?,?)', (event_id, *content))
             else:
                 _id_revision(event_id, revision)
-                changed = self.db.execute('UPDATE events SET revision=revision+1,day=?,title=?,allDay=?,start=?,end=?,details=?,endDay=?,repeat=?,repeatUntil=? WHERE id=? AND revision=?',
-                                          (*content, event_id, revision)).rowcount
-                if changed != 1:
+                changed = self.db.execute(
+                    'UPDATE events SET revision=revision+1,day=?,title=?,allDay=?,start=?,end=?,details=?,endDay=?,repeat=?,repeatUntil=? '
+                    'WHERE id=? AND revision=? AND (day,title,allDay,start,end,details,endDay,repeat,repeatUntil) '
+                    'IS NOT (?,?,?,?,?,?,?,?,?)', (*content, event_id, revision, *content)).rowcount
+                # A zero-row UPDATE can be a no-op or a stale/deleted row.
+                # Distinguish them under the same writer transaction.
+                if not changed and self.db.execute(
+                        'SELECT 1 FROM events WHERE id=? AND revision=?', (event_id, revision)).fetchone() is None:
                     raise ValueError('conflict')
         return event_id
 
