@@ -6,6 +6,7 @@ import Quickshell
 import ".."
 import "../design.js" as Design
 import "../icons/Fluent.js" as Fluent
+import "../DisclosureHeaderGeometry.js" as HeaderGeometry
 
 // A card whose header opens and closes what is inside it. Details, advanced
 // options and diagnostics start closed here instead of filling the screen.
@@ -30,6 +31,9 @@ MaterialSurface {
     property bool escapeCollapses: true
     property int padding: Design.spacing[3]
     property int spacing: Design.spacing[2]
+    property bool bodyOwnedFocus: false
+    readonly property bool stackedHeader: HeaderGeometry.stack(width, padding, headerTitle.implicitWidth,
+        headerSummary.visible ? headerSummary.implicitWidth : 0, headerIcon.visible ? 20 : 0, 20, Design.spacing[1])
     default property alias content: body.data
     readonly property alias header: headerButton
     readonly property bool withinCopyBudget: title.trim() === "" || title.trim().split(/\s+/).length <= 3
@@ -54,7 +58,30 @@ MaterialSurface {
     function close(restoreFocus) {
         const inside = bodyClip.containsFocus();
         if (expanded) toggle();
-        if (restoreFocus === true || inside) headerButton.forceActiveFocus(Qt.TabFocusReason);
+        if ((restoreFocus === true || inside) && paintActive) headerButton.forceActiveFocus(Qt.TabFocusReason);
+    }
+    // A binding may collapse this section, not just the header button.
+    // Remember focus ownership before body.enabled turns false. Never take
+    // focus back from another live control or a hidden/disabled section.
+    function restoreCollapsedFocus() {
+        if (expanded || !bodyOwnedFocus) return;
+        bodyOwnedFocus = false;
+        const window = disclosure.Window.window;
+        const focused = window ? window.activeFocusItem : null;
+        if (paintActive && (!focused || bodyClip.containsFocus() || focused === disclosure
+                || focused === window.contentItem))
+            headerButton.forceActiveFocus(Qt.TabFocusReason);
+    }
+    onExpandedChanged: {
+        if (!expanded && bodyOwnedFocus) Qt.callLater(restoreCollapsedFocus);
+    }
+    onPaintActiveChanged: if (!paintActive) bodyOwnedFocus = false
+    Connections {
+        target: disclosure.Window.window
+        function onActiveFocusItemChanged() {
+            if (disclosure.expanded && bodyClip.enabled)
+                disclosure.bodyOwnedFocus = bodyClip.containsFocus();
+        }
     }
 
     surfaceRole: "panel"
@@ -69,6 +96,13 @@ MaterialSurface {
     Accessible.name: title
 
     Keys.onEscapePressed: event => {
+        const window = disclosure.Window.window;
+        const focusItem = window ? window.activeFocusItem : null;
+        if ((event.modifiers & ~Qt.KeypadModifier) !== Qt.NoModifier
+                || (focusItem && focusItem.inputMethodComposing === true)) {
+            event.accepted = false;
+            return;
+        }
         if (escapeCollapses && expanded && bodyClip.containsFocus()) close(true);
         else event.accepted = false;
     }
@@ -95,7 +129,8 @@ MaterialSurface {
         anchors.right: parent.right
         anchors.top: parent.top
         implicitHeight: Math.max(Design.touchTarget, headerRow.implicitHeight + 2 * Design.spacing[2])
-        implicitWidth: headerRow.implicitWidth + 2 * disclosure.padding
+        implicitWidth: HeaderGeometry.naturalWidth(disclosure.padding, headerTitle.implicitWidth,
+            headerSummary.visible ? headerSummary.implicitWidth : 0, headerIcon.visible ? 20 : 0, 20, Design.spacing[1])
         height: implicitHeight
         padding: 0
         focusPolicy: Qt.StrongFocus
@@ -123,15 +158,21 @@ MaterialSurface {
         }
         contentItem: Item {
             transform: Translate { x: headerSurface.contentOffsetX; y: headerSurface.contentOffset }
-            RowLayout {
+            GridLayout {
                 id: headerRow
+                objectName: "disclosureHeaderGrid"
+                columns: 4
+                columnSpacing: Design.spacing[1]
+                rowSpacing: Design.spacing[0]
                 anchors.left: parent.left
                 anchors.right: parent.right
                 anchors.verticalCenter: parent.verticalCenter
                 anchors.leftMargin: disclosure.padding
                 anchors.rightMargin: disclosure.padding - 4
-                spacing: Design.spacing[1]
                 ShellGlyph {
+                    id: headerIcon
+                    Layout.row: 0
+                    Layout.column: 0
                     theme: disclosure.theme
                     tone: disclosure.theme.berry
                     visible: disclosure.symbol !== ""
@@ -141,11 +182,17 @@ MaterialSurface {
                     Layout.preferredHeight: 20
                 }
                 Text {
+                    id: headerTitle
                     objectName: "disclosureTitle"
+                    Layout.row: 0
+                    Layout.column: headerIcon.visible ? 1 : 0
+                    Layout.columnSpan: disclosure.stackedHeader ? (headerIcon.visible ? 2 : 3) : (headerIcon.visible ? 1 : 2)
+                    Layout.minimumWidth: 0
                     Layout.fillWidth: true
                     text: disclosure.title
                     textFormat: Text.PlainText
-                    elide: Text.ElideRight
+                    wrapMode: disclosure.stackedHeader ? Text.Wrap : Text.NoWrap
+                    elide: disclosure.stackedHeader ? Text.ElideNone : Text.ElideRight
                     color: disclosure.theme.ink
                     font.family: disclosure.theme.fontFamily
                     font.variableAxes: disclosure.theme.fontAxes(Font.Bold)
@@ -153,7 +200,14 @@ MaterialSurface {
                     font.weight: Font.Bold
                 }
                 Text {
+                    id: headerSummary
                     objectName: "disclosureSummary"
+                    Layout.row: disclosure.stackedHeader ? 1 : 0
+                    Layout.column: disclosure.stackedHeader ? (headerIcon.visible ? 1 : 0) : 2
+                    Layout.columnSpan: disclosure.stackedHeader ? (headerIcon.visible ? 3 : 4) : 1
+                    Layout.minimumWidth: 0
+                    Layout.fillWidth: disclosure.stackedHeader
+                    wrapMode: disclosure.stackedHeader ? Text.Wrap : Text.NoWrap
                     visible: text !== ""
                     text: disclosure.summary
                     textFormat: Text.PlainText
@@ -164,6 +218,8 @@ MaterialSurface {
                 }
                 ShellGlyph {
                     objectName: "disclosureChevron"
+                    Layout.row: 0
+                    Layout.column: 3
                     theme: disclosure.theme
                     tone: disclosure.theme.secondary
                     source: Fluent.urlFor("next")
@@ -199,7 +255,7 @@ MaterialSurface {
         ColumnLayout {
             id: body
             x: disclosure.padding
-            width: parent.width - 2 * disclosure.padding
+            width: Math.max(0, parent.width - 2 * disclosure.padding)
             spacing: disclosure.spacing
             opacity: bodyPose.paintOpacity
             transformOrigin: Item.Top

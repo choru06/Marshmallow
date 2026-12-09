@@ -11,6 +11,18 @@ Item {
     height: 700
     Shell.Config { id: config }
     Component {
+        id: disclosureFixture
+        Templates.DisclosureSection {
+            width: 360
+            height: implicitHeight
+            theme: config
+            title: "장치 상태"
+            symbol: "settings"
+            summary: "연결 상태를 확인하지 못했습니다"
+            Shell.TouchButton { objectName:"disclosureTestAction"; theme:config; text:"확인" }
+        }
+    }
+    Component {
         id: drawerFixture
         Shell.TrayDrawer {
             width: 420
@@ -69,6 +81,59 @@ Item {
             config.applyOptions(config.normalized({animationsEnabled: true,
                 reducedMotion: false, fades: true, speed: 0.5,
                 motionDistance: 12, motionStrength: 1}));
+        }
+        function test_disclosure_header_preserves_long_summary_and_chevron_at_large_text() {
+            config.applyOptions(config.normalized({animationsEnabled:false,textScale:1.3}));
+            const section=createTemporaryObject(disclosureFixture,root,{width:220});
+            verify(section);
+            const title=findChild(section,"disclosureTitle");
+            const summary=findChild(section,"disclosureSummary");
+            const chevron=findChild(section,"disclosureChevron");
+            tryCompare(section,"stackedHeader",true);
+            verify(section.header.height>=48);
+            for (const item of [title,summary,chevron]) {
+                const pos=item.mapToItem(section.header,0,0);
+                verify(pos.x>=0 && pos.x+item.width<=section.header.width+1);
+                verify(pos.y>=0 && pos.y+item.height<=section.header.height+1);
+            }
+            verify(summary.y>title.y);
+            verify(section.header.Accessible.name.includes(section.summary));
+            section.header.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            verify(section.expanded);
+            section.width=620;
+            tryCompare(section,"stackedHeader",false);
+            verify(section.header.activeFocus);
+            section.LayoutMirroring.enabled=true;
+            section.width=220;
+            tryCompare(section,"stackedHeader",true);
+            for (const item of [title,summary,chevron]) {
+                const pos=item.mapToItem(section.header,0,0);
+                verify(pos.x>=0 && pos.x+item.width<=section.header.width+1);
+            }
+            verify(section.expanded);
+        }
+        function test_external_collapse_restores_only_owned_focus_and_modified_escape_is_ignored() {
+            config.applyOptions(config.normalized({animationsEnabled:false}));
+            const section=createTemporaryObject(disclosureFixture,root,{expanded:true});
+            const action=findChild(section,"disclosureTestAction");
+            action.forceActiveFocus(Qt.TabFocusReason);
+            tryCompare(action,"activeFocus",true);
+            keyClick(Qt.Key_Escape,Qt.ControlModifier);
+            verify(section.expanded && action.activeFocus);
+            section.expanded=false;
+            tryCompare(section.header,"activeFocus",true);
+            section.open();
+            action.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Escape);
+            verify(!section.expanded && section.header.activeFocus);
+            section.open();
+            const other=createTemporaryObject(pageFixture,root,{x:100,y:300});
+            const unrelated=findChild(other,"testFocusFallback");
+            unrelated.forceActiveFocus(Qt.TabFocusReason);
+            section.expanded=false;
+            wait(20);
+            verify(unrelated.activeFocus);
         }
         function test_disclosure_reversal_keeps_pose_and_disabled_content() {
             const drawer = createTemporaryObject(drawerFixture, root);
