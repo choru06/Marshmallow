@@ -14,9 +14,49 @@ MallowWindow {
     property string copyStatus: ""
     // Keep the same input and keypad objects when the window changes orientation.
     readonly property bool wideLayout: scroll.availableWidth >= 680
-    onClosing: {
+    property bool closeApproved: false
+    function closeDecision(composing, dirty, approved) {
+        if (composing) return "wait"
+        if (dirty && !approved) return "confirm"
+        return "close"
+    }
+
+    onClosing: event => {
+        const decision = closeDecision(notebook.composing, notebook.dirty, closeApproved)
+        if (decision !== "close") {
+            event.accepted = false
+            if (decision === "confirm" && !discardNotebook.visible)
+                discardNotebook.open()
+            return
+        }
+        closeApproved = false
         host.disableAssistant()
         host.clearCalculationHistory()
+    }
+    MallowConfirmDialog {
+        id: discardNotebook
+        objectName: "calculatorDiscardNotebookDialog"
+        parent: Overlay.overlay
+        theme: root.theme
+        width: Math.min(root.width - 24, 440)
+        title: qsTr("저장하지 않은 계산 노트")
+        message: qsTr("앱을 닫으면 저장하지 않은 계산 노트가 사라집니다.")
+        confirmationText: qsTr("저장하지 않고 닫기")
+        cancelText: qsTr("노트로 돌아가기")
+        property bool returnToNotebook: false
+        onAboutToShow: returnToNotebook = false
+        onRejected: returnToNotebook = true
+        onAccepted: {
+            root.closeApproved = true
+        }
+        onClosed: {
+            if (root.closeApproved) {
+                Qt.callLater(root.close)
+            } else if (returnToNotebook && root.visible) {
+                notebook.open()
+                Qt.callLater(notebook.focusEditor)
+            }
+        }
     }
     Loader {
         id: historyLoader

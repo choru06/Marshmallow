@@ -8,7 +8,10 @@ Dialog {
     id: panel
     required property var theme
     required property var host
-    readonly property var dataSnapshot: host.resources
+    // The host always retains its bounded history. Only an open dashboard
+    // needs to marshal that history or build visual resource delegates.
+    readonly property var dataSnapshot: visible ? host.resources : ({})
+    readonly property var historySnapshot: visible ? host.resourceHistory : []
     property bool liveRefresh: false
     signal liveRequested(bool enabled)
     readonly property var io: dataSnapshot.io || ({})
@@ -86,7 +89,7 @@ Dialog {
                     objectName: "systemCpuGraph"
                     theme: panel.theme
                     Layout.fillWidth: true
-                    samples: panel.host.resourceHistory
+                    samples: panel.historySnapshot
                     metric: "cpu"
                     metricName: qsTr("CPU 전체")
                     currentText: panel.percent(panel.dataSnapshot.cpuPercent)
@@ -95,7 +98,7 @@ Dialog {
                     objectName: "systemMemoryGraph"
                     theme: panel.theme
                     Layout.fillWidth: true
-                    samples: panel.host.resourceHistory
+                    samples: panel.historySnapshot
                     metric: "memory"
                     metricName: qsTr("RAM")
                     currentText: panel.percent(panel.memory.percent)
@@ -155,7 +158,7 @@ Dialog {
                 theme: panel.theme
                 Layout.fillWidth: true
                 snapshot: panel.io.disk || ({})
-                history: panel.host.resourceHistory
+                history: panel.historySnapshot
                 group: "disk"
                 label: qsTr("디스크 I/O")
                 firstName: qsTr("읽기")
@@ -165,7 +168,7 @@ Dialog {
                 theme: panel.theme
                 Layout.fillWidth: true
                 snapshot: panel.io.network || ({})
-                history: panel.host.resourceHistory
+                history: panel.historySnapshot
                 group: "network"
                 label: qsTr("네트워크")
                 firstName: qsTr("수신")

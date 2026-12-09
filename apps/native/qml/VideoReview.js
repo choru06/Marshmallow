@@ -44,3 +44,11 @@ function insertMarker(markers, position, duration, label) {
         || !label.trim() || markers.length >= 128 || markers.some(m => m.position === position)) return null;
     return markers.concat([{position:position,label:label.trim()}]).sort((a,b) => a.position-b.position);
 }
+
+// Keep the review workspace bound to the clip being annotated. A loop
+// remains authoritative; closing the review is not an implicit next action.
+function endAction(loopActive, autoNext, hasNext, reviewing) {
+    if (loopActive) return "loop";
+    if (!autoNext || !hasNext) return "finished";
+    return reviewing ? "hold" : "next";
+}

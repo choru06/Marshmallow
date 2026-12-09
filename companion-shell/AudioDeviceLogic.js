@@ -241,16 +241,37 @@ function adjustableNode(ready, nodes, defaultSource, node) {
         || playbackStreams([node]).length === 1;
 }
 
+// PipeWire object.serial is a global, opaque u64 identity, not the
+// recyclable node id. A numeric observation may only be a safe integer.
+function objectSerial(node) {
+    const raw = props(node)["object.serial"];
+    if (typeof raw !== "string" && !(Number.isSafeInteger(raw) && raw > 0)) return "";
+    const serial = String(raw);
+    return /^[1-9][0-9]{0,19}$/.test(serial)
+        && (serial.length < 20 || serial <= "18446744073709551615") ? serial : "";
+}
+
+// Check the entire live inventory, including virtual and unready nodes.
+// A duplicate serial (even on an ineligible node) cannot authorize capture
+// or playback. Require the selected instance to be present as well.
+function uniqueObjectSerial(nodes, selected) {
+    const serial = objectSerial(selected);
+    if (!serial || !nodes) return "";
+    let count = 0, found = false;
+    for (const node of nodes) {
+        if (node === selected) found = true;
+        if (objectSerial(node) === serial && ++count > 1) return "";
+    }
+    return found && count === 1 ? serial : "";
+}
+
 // The capture helper accepts only a bound hardware source's object.serial,
 // never a recyclable node ID, label, monitor, or the automatic target.
 function microphoneTestSerial(ready, nodes, source, pending) {
     if (ready !== true || pending || !source || source.ready !== true || !source.audio
             || source.audio.muted !== false || !liveNode(hardwareDevices(nodes,false),source)) return "";
-    const raw = props(source)["object.serial"];
-    if (typeof raw !== "string" && !(Number.isSafeInteger(raw) && raw > 0)) return "";
-    const serial = String(raw);
-    return /^[1-9][0-9]{0,19}$/.test(serial)
-        && (serial.length < 20 || serial <= "18446744073709551615") ? serial : "";
+    if (props(source)["media.class"] !== "Audio/Source") return "";
+    return uniqueObjectSerial(nodes, source);
 }
 function microphoneTestLevel(record) {
     return record && record.event === "level" && Number.isInteger(record.peak)

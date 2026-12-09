@@ -53,6 +53,12 @@ Scope {
     // Retry belongs to the shared request, not to a transient panel instance.
     property var activeRequest: null
     property var failedRequest: null
+    // Current-output capture owns the live screen object, not its reusable name.
+    property var outputScreens: []
+    property var activeScreen: null
+    property var failedScreen: null
+    onFailedRequestChanged: if (!failedRequest) failedScreen = null
+    onOutputScreensChanged: checkOutputIdentity()
     property bool opening: false
     readonly property bool copyingImage: opening && opener.copyImage
     readonly property bool editingImage: opening && opener.editSource !== null
@@ -111,6 +117,31 @@ Scope {
         else if (!settle.running) settle.start();
     }
 
+    function currentScreen(name) {
+        if (typeof name !== "string" || !name) return null;
+        const matches = outputScreens.filter(screen => screen && screen.name === name);
+        return matches.length === 1 ? matches[0] : null;
+    }
+    function requestScreenCurrent(request, screen) {
+        return !request || !request.standalone || request.mode !== "current"
+            || (!!screen && currentScreen(request.output) === screen);
+    }
+    function checkOutputIdentity() {
+        if (failedRequest && !requestScreenCurrent(failedRequest, failedScreen))
+            failedScreen = null;
+        if (activeRequest && !requestScreenCurrent(activeRequest, activeScreen)) {
+            // Retire the identity even if a helper has already started.
+            // Its result may still describe a saved file, but a failed result
+            // must not revive the old output's retry offer.
+            activeScreen = null;
+            if (phase === "waiting" || phase === "settling") {
+                rejectPendingCapture("output-changed", "캡처할 화면 연결이 바뀌었습니다. 화면을 다시 선택하세요.");
+                return false;
+            }
+        }
+        return true;
+    }
+
     function start(selectedMode, seconds, pointer) {
         return startForOutput(selectedMode, seconds, pointer, outputName);
     }
@@ -119,7 +150,8 @@ Scope {
         return !!failed && !busy && !opening && !opener.running && available && sessionAllowed && errorMessage !== ""
             && failed.standalone === standaloneMode && failed.portal === portalMode
             && failed.mode === selectedMode && failed.delay === seconds && failed.pointer === pointer
-            && (failed.mode !== "current" || !failed.standalone || failed.output === selectedOutput);
+            && (failed.mode !== "current" || !failed.standalone || failed.output === selectedOutput)
+            && requestScreenCurrent(failed, failedScreen);
     }
     function retryFailed(selectedMode, seconds, pointer, selectedOutput) {
         if (!canRetry(selectedMode, seconds, pointer, selectedOutput)) return false;
@@ -147,6 +179,11 @@ Scope {
             errorMessage = "캡처할 화면을 확인할 수 없습니다.";
             return false;
         }
+        const screen = standaloneMode && selectedMode === "current" ? currentScreen(selectedOutput) : null;
+        if (standaloneMode && selectedMode === "current" && !screen) {
+            errorMessage = "캡처할 화면 연결을 확인할 수 없습니다.";
+            return false;
+        }
         // Another output's window arrangement or notification hand-off must not
         // be interrupted by hiding its page. Refuse before touching any screen.
         if (operationBlocked()) {
@@ -158,6 +195,7 @@ Scope {
         captureOutput = standaloneMode && selectedMode === "current" ? selectedOutput : "";
         delaySeconds = seconds;
         includePointer = pointer;
+        activeScreen = screen;
         activeRequest = {mode: selectedMode, delay: seconds, pointer: pointer, output: captureOutput,
             standalone: standaloneMode, portal: portalMode};
         errorMessage = "";
@@ -195,6 +233,7 @@ Scope {
     }
     function checkPendingCapture(now, maxLate) {
         if (phase !== "waiting" && phase !== "settling") return false;
+        if (!checkOutputIdentity()) return false;
         if (!sessionAllowed) {
             revokeCapture();
             return false;
@@ -249,9 +288,19 @@ Scope {
         worker.command = request.mode === "portal" ? ["python3", helper, "capture-portal"]
             : request.standalone ? ["python3", helper, "capture-wayland", request.mode, request.pointer ? "true" : "false", request.output]
             : ["python3", helper, "capture", request.mode, request.pointer ? "true" : "false"];
-        worker.running = true;
+        // Phase/command property changes can deliver synchronous signals.
+        // Recheck the exact request and output immediately before starting
+        // the process, not only when entering beginCapture().
+        if (activeRequest !== request || phase !== "capturing") return;
+        if (!requestScreenCurrent(request, activeScreen)) {
+            activeScreen = null;
+            rejectPendingCapture("output-changed", "캡처할 화면 연결이 바뀌었습니다. 화면을 다시 선택하세요.");
+            return;
+        }
+        // Arm the watchdogs first: a synchronous exit must be able to stop them.
         launchCheck.restart();
         deadline.restart();
+        worker.running = true;
     }
 
     function cancel() {
@@ -324,7 +373,9 @@ Scope {
             statusText = "";
             errorMessage = result.message || "캡처하지 못했습니다. 다시 시도하세요.";
         }
+        failedScreen = !result.ok && result.cancelled !== true && requestScreenCurrent(activeRequest, activeScreen) ? activeScreen : null;
         failedRequest = !result.ok && result.cancelled !== true ? activeRequest : null;
+        activeScreen = null;
         activeRequest = null;
         phase = "idle";
         completed(result);
@@ -383,9 +434,9 @@ Scope {
         opener.outputDone = false;
         opener.exitDone = false;
         opener.command = ["python3", helper].concat(args);
-        opener.running = true;
         openLaunchCheck.restart();
         openDeadline.restart();
+        opener.running = true;
         return true;
     }
     function openLastFile() { return openLast("file"); }
@@ -502,12 +553,14 @@ Scope {
         property int exitStatus: -1
         stdout: StdioCollector {
             onStreamFinished: {
+                if (!capture.busy || worker.outputDone) return;
                 worker.reply = text;
                 worker.outputDone = true;
                 capture.maybeFinish(worker.ticket);
             }
         }
         onExited: (exitCode, exitStatus) => {
+            if (!capture.busy || worker.exitDone) return;
             worker.exitCode = exitCode;
             worker.exitStatus = exitStatus;
             worker.exitDone = true;
@@ -568,14 +621,14 @@ Scope {
         property int exitStatus: -1
         stdout: StdioCollector {
             onStreamFinished: {
-                if (!capture.opening) return;
+                if (!capture.opening || opener.outputDone) return;
                 opener.reply = text;
                 opener.outputDone = true;
                 if (opener.exitDone) capture.finishOpen(opener.exitCode, opener.exitStatus);
             }
         }
         onExited: (exitCode, exitStatus) => {
-            if (!capture.opening) return;
+            if (!capture.opening || opener.exitDone) return;
             opener.exitCode = exitCode;
             opener.exitStatus = exitStatus;
             opener.exitDone = true;
@@ -608,7 +661,8 @@ Scope {
     Timer {
         id: openDeadline; objectName: "captureOpenDeadline"; interval: 12000
         onTriggered: {
-            if (!capture.opening) return;
+            // A completed process owns only the bounded stdout drain.
+            if (!capture.opening || opener.exitDone) return;
             if (opener.running) {
                 opener.timedOut = true;
                 capture.statusText = "시간 초과 · 결과 작업을 종료하고 있습니다.";

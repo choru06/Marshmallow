@@ -162,6 +162,8 @@ Item {
             tallScroll.scrollToTop();
             transformedScroll.height = 240;
             transformedParent.y = 0;
+            transformedParent.clip = false;
+            transformedButton.x = 10;
             transformedParent.scale = 1;
             transformedButton.scale = 2;
             transformedButton.rotation = 0;
@@ -189,6 +191,18 @@ Item {
             heldScroll.scrollToTop();
             wait(30);
             heldClicks.clear();
+        }
+        function test_horizontally_clipped_focus_does_not_pull_viewport() {
+            root.panel = "transformed";
+            transformedParent.clip = true;
+            transformedButton.x = transformedParent.width + 10;
+            transformedAlternate.forceActiveFocus(Qt.TabFocusReason);
+            transformedScroll.scrollToTop();
+            transformedButton.forceActiveFocus(Qt.TabFocusReason);
+            wait(80);
+            compare(transformedScroll.flickable.contentY, transformedScroll.flickable.originY);
+            transformedButton.x = 10;
+            tryVerify(() => transformedScroll.flickable.contentY > transformedScroll.flickable.originY);
         }
         function test_scroll_lock_counts_holders_and_never_goes_negative() {
             openHeld();

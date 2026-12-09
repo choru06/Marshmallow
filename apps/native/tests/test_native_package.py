@@ -96,6 +96,12 @@ class NativePackageTests(unittest.TestCase):
                 finally:
                     self.write(relative)
 
+    def test_missing_pdf_render_cache_rejected(self):
+        relative = 'apps/native/pdf_render_cache.py'
+        self.write(relative).unlink()
+        with self.assertRaisesRegex(ValueError, relative):
+            native_sources(self.root)
+
     def test_symlink_runtime_file(self):
         path = self.root/'apps/native/core.py'
         path.unlink()

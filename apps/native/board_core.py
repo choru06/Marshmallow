@@ -10,6 +10,7 @@ import stat
 import uuid
 from PIL import Image, ImageOps
 from .notes_store import private_path, search_key
+from .files_preview import PreviewPathChanged, file_identity, verified_file
 
 MAX_BOARDS = 32
 MAX_CARDS = 64
@@ -50,21 +51,10 @@ def identity(value):
 def fingerprint(info):
     if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= MAX_FILE:
         raise ValueError('invalid-file')
-    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
+    return file_identity(info)
 
 
-def preview_file(value):
-    path = Path(value)
-    if not path.is_absolute() or path.suffix.lower() not in {'.png', '.jpg', '.jpeg', '.webp'}:
-        raise ValueError('invalid-file')
-    before = fingerprint(path.lstat())
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
-    with os.fdopen(fd, 'rb') as stream:
-        if fingerprint(os.fstat(stream.fileno())) != before:
-            raise ValueError('changed-file')
-        raw = stream.read(MAX_FILE + 1)
-        if len(raw) != before[2] or fingerprint(os.fstat(stream.fileno())) != before:
-            raise ValueError('changed-file')
+def encode_preview(raw):
     with Image.open(BytesIO(raw), formats=['PNG', 'JPEG', 'WEBP']) as image:
         if max(image.size) > 8192 or image.width * image.height > 32_000_000 or getattr(image, 'is_animated', False):
             raise ValueError('image-limit')
@@ -77,7 +67,28 @@ def preview_file(value):
         flattened.save(output, 'JPEG', quality=78)
         if len(output.getvalue()) > MAX_PREVIEW:
             raise ValueError('image-limit')
-        return label(path.name, 256), output.getvalue()
+        return output.getvalue()
+
+
+def preview_file(value):
+    path = Path(value)
+    if not path.is_absolute() or path.suffix.lower() not in {'.png', '.jpg', '.jpeg', '.webp'}:
+        raise ValueError('invalid-file')
+    before = fingerprint(path.lstat())
+    # verified_file pins the inode before opening it for content, so a
+    # replacement device or FIFO is never opened. It rechecks the file and the
+    # selected pathname (including renamed ancestors) after encoding.
+    try:
+        with verified_file(path, before) as (fd, _):
+            # Budget the read by the observed size, not the MAX_FILE allowance.
+            with os.fdopen(fd, 'rb', closefd=False) as stream:
+                raw = stream.read(before[2] + 1)
+            if len(raw) != before[2] or file_identity(os.fstat(fd)) != before:
+                raise ValueError('changed-file')
+            preview = encode_preview(raw)
+    except PreviewPathChanged as error:
+        raise ValueError('changed-file') from error
+    return label(path.name, 256), preview
 
 
 def inspect_batch(paths):
@@ -95,6 +106,60 @@ def inspect_batch(paths):
 def geometry(x, y, size):
     if any(type(v) is not int for v in (x, y, size)) or not 120 <= size <= 720 or not 0 <= x <= WORLD-size or not 0 <= y <= WORLD-size:
         raise ValueError('invalid-geometry')
+
+
+def _compact_layout(rows, order, mode, gap, margin):
+    """Fallback to actual card sizes; preserve the existing reading order."""
+    sizes = [rows[i]['size'] for i in order]
+    limit = WORLD - 2*margin
+    positions = [None] * len(rows)
+    if mode != 'grid':
+        if sum(sizes) + gap*(len(sizes)-1) > limit:
+            raise ValueError('layout-too-large')
+        offset = margin
+        for i, size in zip(order, sizes):
+            positions[i] = (offset, margin) if mode == 'horizontal' else (margin, offset)
+            offset += size + gap
+        return positions
+
+    # Partition the ordered cards into shelves. Dynamic programming finds
+    # the minimum height of any contiguous shelf arrangement for each width.
+    # Try compact widths first, then the full canvas; at most 64**2 per width.
+    candidates = []
+    for width in (limit//2, limit*3//4, limit):
+        count = len(sizes)
+        height = [math.inf] * (count+1)
+        height[count] = 0
+        ends = [0] * count
+        for start in range(count-1, -1, -1):
+            used = -gap
+            tallest = 0
+            for end in range(start, count):
+                used += gap + sizes[end]
+                if used > width:
+                    break
+                tallest = max(tallest, sizes[end])
+                cost = tallest + (gap + height[end+1] if end+1 < count else 0)
+                if cost < height[start]:
+                    height[start], ends[start] = cost, end+1
+        if height[0] > limit:
+            continue
+        arranged = [None] * count
+        y, start, used_width = margin, 0, 0
+        while start < count:
+            end = ends[start]
+            x = margin
+            for ordinal in range(start, end):
+                arranged[order[ordinal]] = (x, y)
+                x += sizes[ordinal] + gap
+            used_width = max(used_width, x-margin-gap)
+            y += max(sizes[start:end]) + gap
+            start = end
+        # Prefer a balanced grid rather than always using the widest shelf.
+        candidates.append((max(used_width, height[0]), abs(used_width-height[0]), arranged))
+    if not candidates:
+        raise ValueError('layout-too-large')
+    return min(candidates, key=lambda item: item[:2])[2]
 
 
 def layout_positions(rows, mode, dx=0, dy=0):
@@ -129,9 +194,12 @@ def layout_positions(rows, mode, dx=0, dy=0):
         # A square grid may exceed the finite canvas; widen until it fits.
         while columns < max_columns and math.ceil(len(rows)/columns) > max_columns:
             columns += 1
-    if columns > max_columns or math.ceil(len(rows)/columns) > max_columns:
-        raise ValueError('layout-too-large')
     order = sorted(range(len(rows)), key=lambda i: (rows[i]['y'], rows[i]['x'], rows[i]['id']))
+    if columns > max_columns or math.ceil(len(rows)/columns) > max_columns:
+        positions = _compact_layout(rows, order, mode, gap, margin)
+        for row, position in zip(rows, positions):
+            geometry(*position, row['size'])
+        return positions
     positions = [None] * len(rows)
     for ordinal, i in enumerate(order):
         positions[i] = margin + (ordinal % columns)*cell, margin + (ordinal//columns)*cell
@@ -146,23 +214,32 @@ class BoardStore:
         try:
             self.db.execute('PRAGMA trusted_schema=OFF')
             self.db.execute('PRAGMA foreign_keys=ON')
-            with self.transaction():
-                version = self.db.execute('PRAGMA user_version').fetchone()[0]
-                objects = self.db.execute("SELECT type,name,sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'").fetchall()
-                if version == 0 and not objects:
-                    for schema in SCHEMAS.values():
-                        self.db.execute(schema)
-                    self.db.execute('PRAGMA user_version=1')
-                elif version != 1 or len(objects) != len(SCHEMAS) or any(
-                        o['type'] != 'table' or o['name'] not in SCHEMAS or ' '.join(o['sql'].split()) != ' '.join(SCHEMAS[o['name']].split()) for o in objects):
-                    raise ValueError('unsupported-schema')
+            # A current database needs only a read snapshot. Acquire a
+            # writer lock only to initialize and revalidate after the gap.
+            for write in (False, True):
+                with self.transaction(write=write):
+                    version = self.db.execute('PRAGMA user_version').fetchone()[0]
+                    objects = self.db.execute(
+                        "SELECT type,name,sql FROM sqlite_master WHERE name NOT GLOB 'sqlite_*' LIMIT ?",
+                        (len(SCHEMAS) + 1,)).fetchall()
+                    if version == 1 and len(objects) == len(SCHEMAS) and all(
+                            o['type'] == 'table' and o['name'] in SCHEMAS
+                            and ' '.join((o['sql'] or '').split()) == ' '.join(SCHEMAS[o['name']].split())
+                            for o in objects):
+                        break
+                    if version != 0 or objects:
+                        raise ValueError('unsupported-schema')
+                    if write:
+                        for schema in SCHEMAS.values():
+                            self.db.execute(schema)
+                        self.db.execute('PRAGMA user_version=1')
         except BaseException:
             self.db.close()
             raise
 
     @contextmanager
-    def transaction(self):
-        self.db.execute('BEGIN IMMEDIATE')
+    def transaction(self, *, write=True):
+        self.db.execute('BEGIN IMMEDIATE' if write else 'BEGIN')
         try:
             yield
             self.db.execute('COMMIT')
@@ -197,6 +274,44 @@ class BoardStore:
             raise ValueError('card-limit')
         return rows
 
+    def _card_metadata(self, board):
+        """Card rows with preview type and size, without loading the payloads."""
+        rows = [dict(r) for r in self.db.execute(
+            'SELECT id,board,revision,name,groupName,x,y,size,typeof(preview) AS previewType,'
+            'length(preview) AS previewSize FROM cards WHERE board=? ORDER BY rowid LIMIT ?',
+            (board, MAX_CARDS + 1))]
+        if len(rows) > MAX_CARDS:
+            raise ValueError('card-limit')
+        return rows
+
+    def card_snapshot(self, board, cached=(), version=None):
+        """Read metadata and missing immutable previews in one read snapshot."""
+        identity(board)
+        with self.transaction(write=False):
+            rows = self._card_metadata(board)
+            # Observe data_version after the metadata SELECT established a
+            # snapshot. External writes invalidate cached payloads; local
+            # board edits do not change the immutable preview of a card ID.
+            observed = self.db.execute('PRAGMA data_version').fetchone()[0]
+            known = set(cached) if version == observed else set()
+            sizes = {}
+            for row in rows:
+                kind, size = row.pop('previewType'), row.pop('previewSize')
+                if kind != 'blob' or not 0 < size <= MAX_PREVIEW:
+                    raise ValueError('card-limit')
+                sizes[identity(row['id'])] = size
+            missing = [card for card in sizes if card not in known]
+            payloads = {}
+            if missing:
+                placeholders = ','.join('?' for _ in missing)
+                payloads = dict(self.db.execute(
+                    'SELECT id,preview FROM cards WHERE board=? AND id IN (' + placeholders + ')',
+                    (board, *missing)))
+                if set(payloads) != set(missing) or any(type(raw) is not bytes or len(raw) != sizes[card]
+                                                        for card, raw in payloads.items()):
+                    raise ValueError('card-limit')
+        return rows, payloads, observed
+
     def add(self, board, rows):
         identity(board)
         if len(rows) > MAX_BATCH:
@@ -204,15 +319,23 @@ class BoardStore:
         with self.transaction():
             if not self.db.execute('SELECT 1 FROM boards WHERE id=?', (board,)).fetchone():
                 raise ValueError('missing-board')
-            existing = self.cards(board)
+            # Placing new cards does not need the existing image payloads.
+            existing = self._card_metadata(board)
+            if any(r['previewType'] != 'blob' for r in existing):
+                # SQLite's dynamic typing permits legacy/corrupt non-BLOB rows.
+                # Preserve cards()'s exact Python length/error semantics for them.
+                existing = self.cards(board)
+            elif any(r['previewSize'] > MAX_PREVIEW for r in existing):
+                raise ValueError('card-limit')
             if len(existing) + len(rows) > MAX_CARDS:
                 raise ValueError('card-limit')
             used = {(r['x'], r['y']) for r in existing}
+            free = ((x, y) for y in range(32, WORLD-240, 264)
+                    for x in range(32, WORLD-240, 264) if (x, y) not in used)
             for name, preview in rows:
                 if not 0 < len(preview) <= MAX_PREVIEW:
                     raise ValueError('image-limit')
-                x, y = next((x, y) for y in range(32, WORLD-240, 264) for x in range(32, WORLD-240, 264) if (x, y) not in used)
-                used.add((x, y))
+                x, y = next(free)
                 self.db.execute('INSERT INTO cards VALUES (?,?,1,?,?,?,?,?,?)',
                                 (uuid.uuid4().hex, board, label(name, 256), '', x, y, 240, preview))
 
