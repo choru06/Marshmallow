@@ -67,6 +67,42 @@ Item {
             compare(widget.scroller.contentY,before);
             verify(!widget.dragging);
         }
+        function test_drag_contact_ownership_survives_other_grip_events() {
+            create(overviewComponent,{active:true});
+            const bridge=child("overviewBridge");
+            const worker=findChild(bridge,"bridgeWorker");
+            const spaces=Array.from({length:9},(_,i)=>({number:i+1,windows:i===0?2:0,hidden:0,groups:0}));
+            worker.stdout.text=JSON.stringify({ok:true,epoch:"0123456789abcdef",active:1,selected:1,total:2,page:0,
+                canRelocate:true,workspaces:spaces,profiles:[],windows:[
+                    {id:"1111111111111111",title:"First",app:"paint",hidden:false,group:"",groupVisible:false,bounds:[0,0,4000,4000]},
+                    {id:"2222222222222222",title:"Second",app:"paint",hidden:false,group:"",groupVisible:false,bounds:[4000,4000,8000,8000]}]});
+            worker.stdout.streamFinished(); worker.running=false; worker.exited(0,0);
+            tryCompare(bridge,"running",false);
+            verify(!!widget.snapshot);
+            const a={}, b={};
+            const point=Qt.point(20,20), moved=Qt.point(60,60);
+            widget.startDrag("window","1111111111111111",point,a);
+            verify(widget.ownsDrag(a));
+            widget.startDrag("window","2222222222222222",point,b);
+            compare(widget.dragTarget,"1111111111111111");
+            widget.updateDrag(moved,b);
+            verify(!widget.dragging);
+            widget.clearDrag(b);
+            widget.finishDrag(moved,b);
+            verify(widget.ownsDrag(a));
+            compare(widget.pendingOperation,"");
+            widget.updateDrag(moved,a);
+            verify(widget.dragging);
+            widget.clearDrag(a);
+            widget.startDrag("window","2222222222222222",point,b);
+            widget.finishDrag(moved,a);
+            widget.clearDrag(a);
+            verify(widget.ownsDrag(b));
+            compare(widget.dragTarget,"2222222222222222");
+            widget.clearDrag();
+            compare(widget.dragOwner,null);
+            compare(widget.dragTarget,"");
+        }
         function test_overview_move_requires_destination_and_clears_drag_on_refresh() {
             create(overviewComponent);
             widget.pendingOperation="move-window";

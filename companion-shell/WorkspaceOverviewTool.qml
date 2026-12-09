@@ -23,6 +23,7 @@ ToolPage {
     property int requestGeneration: -1
     property int pendingDestination: 0
     property int requestedDestination: 0
+    property var dragOwner: null
     property string dragTarget: ""
     property string dragOperation: ""
     property int dragDestination: 0
@@ -36,19 +37,29 @@ ToolPage {
     signal navigatorRequested()
 
     function clearPending() { pendingOperation=""; pendingTarget=""; pendingDestination=0; }
-    function clearDrag() { dragTarget=""; dragOperation=""; dragDestination=0; dragging=false; }
+    // Each physical MouseArea owns its own contact. A late release/cancel
+    // from another grip must never complete or clear the current drag.
+    function ownsDrag(owner) {
+        return dragTarget!=="" && dragOwner===(owner===undefined?null:owner);
+    }
+    function clearDrag(owner) {
+        if (owner!==undefined&&!ownsDrag(owner)) return;
+        dragTarget=""; dragOperation=""; dragDestination=0; dragging=false; dragOwner=null;
+    }
     onSnapshotChanged: clearDrag()
-    function startDrag(operation,target,point) {
-        if (!active||!visible||bridge.running||!Logic.movable(snapshot,operation,target)) return;
+    function startDrag(operation,target,point,owner) {
+        if (dragTarget||!active||!visible||bridge.running||!Logic.movable(snapshot,operation,target)) return;
         clearPending();
         clearDrag();
+        dragOwner=owner===undefined?null:owner;
         dragTarget=target;
         dragOperation=operation;
         dragStart=point;
         dragPoint=point;
         scroller.cancelFlick();
     }
-    function updateDrag(point) {
+    function updateDrag(point,owner) {
+        if (!ownsDrag(owner)) return;
         if (!dragTarget||!active||!visible||bridge.running) { clearDrag(); return; }
         dragPoint=point;
         const dx=point.x-dragStart.x,dy=point.y-dragStart.y;
@@ -78,12 +89,14 @@ ToolPage {
             const next=Math.max(0,Math.min(maxY,before+dy));
             if (next!==before) {
                 overview.scroller.contentY=next;
-                overview.updateDrag(overview.dragPoint);
+                overview.updateDrag(overview.dragPoint,overview.dragOwner);
             }
         }
     }
-    function finishDrag(point) {
-        updateDrag(point);
+    function finishDrag(point,owner) {
+        if (!ownsDrag(owner)) return;
+        updateDrag(point,owner);
+        if (!ownsDrag(owner)) return;
         const operation=dragOperation,target=dragTarget,destination=dragDestination;
         const drop=dragging&&destination!==0;
         clearDrag();
@@ -283,10 +296,10 @@ ToolPage {
                     acceptedButtons: Qt.LeftButton
                     preventStealing: true
                     cursorShape: pressed?Qt.ClosedHandCursor:Qt.OpenHandCursor
-                    onPressed: mouse => overview.startDrag("window",tile.modelData.id,mapToItem(overview,mouse.x,mouse.y))
-                    onPositionChanged: mouse => { if (pressed) overview.updateDrag(mapToItem(overview,mouse.x,mouse.y)); }
-                    onReleased: mouse => overview.finishDrag(mapToItem(overview,mouse.x,mouse.y))
-                    onCanceled: overview.clearDrag()
+                    onPressed: mouse => overview.startDrag("window",tile.modelData.id,mapToItem(overview,mouse.x,mouse.y),tileDrag)
+                    onPositionChanged: mouse => { if (pressed) overview.updateDrag(mapToItem(overview,mouse.x,mouse.y),tileDrag); }
+                    onReleased: mouse => overview.finishDrag(mapToItem(overview,mouse.x,mouse.y),tileDrag)
+                    onCanceled: overview.clearDrag(tileDrag)
                 }
                 Text {
                     anchors.centerIn: parent
@@ -315,10 +328,10 @@ ToolPage {
             acceptedButtons: Qt.LeftButton
             preventStealing: true
             cursorShape: pressed?Qt.ClosedHandCursor:Qt.OpenHandCursor
-            onPressed: event => overview.startDrag(grip.operation,grip.target,mapToItem(overview,event.x,event.y))
-            onPositionChanged: event => { if (pressed) overview.updateDrag(mapToItem(overview,event.x,event.y)); }
-            onReleased: event => overview.finishDrag(mapToItem(overview,event.x,event.y))
-            onCanceled: overview.clearDrag()
+            onPressed: event => overview.startDrag(grip.operation,grip.target,mapToItem(overview,event.x,event.y),mouse)
+            onPositionChanged: event => { if (pressed) overview.updateDrag(mapToItem(overview,event.x,event.y),mouse); }
+            onReleased: event => overview.finishDrag(mapToItem(overview,event.x,event.y),mouse)
+            onCanceled: overview.clearDrag(mouse)
         }
     }
     ToolLabel { theme: overview.theme; visible: !!overview.snapshot&&overview.snapshot.total===0; text: "이 작업 공간에는 창이 없어요." }
