@@ -585,6 +585,37 @@ function workspaceLabel(row,workspaces) {
     const workspace = row && workspaces.find(ws=>ws.id===row.workspaceRef);
     return workspace ? (workspace.name || String(workspace.index)) : "";
 }
+// Index only the current snapshot; preserve unique endpoint checks and order.
+function workspaceDestinationRows(row,workspaces,caps) {
+    if (!row || !caps.includes("window-move-workspace-ref") || typeof row.workspaceRef !== "string") return [];
+    const counts = new Map();
+    for (const ws of workspaces) {
+        const id = ws.id;
+        counts.set(id,(counts.get(id)||0)+1);
+    }
+    if (counts.get(row.workspaceRef)!==1) return [];
+    const result=[];
+    for (const ws of workspaces) {
+        const id=ws.id;
+        if (id!==row.workspaceRef && counts.get(id)===1)
+            result.push({id:id,label:(ws.name || String(ws.index)) + (ws.output ? " · " + ws.output : "")});
+    }
+    return result;
+}
+
+// The first matching label is intentional: workspaceLabel uses find().
+function workspaceLabels(workspaces) {
+    const labels=new Map();
+    for (const ws of workspaces) {
+        const id=ws.id;
+        if (!labels.has(id)) labels.set(id,ws.name || String(ws.index));
+    }
+    return labels;
+}
+function indexedWorkspaceLabel(row,labels) {
+    return row && labels.has(row.workspaceRef) ? labels.get(row.workspaceRef) : "";
+}
+
 function canFocusWorkspace(rows,id,caps) {
     return caps.includes("workspace-focus") && rows.some(row=>row.id===id && !row.focused);
 }
@@ -896,23 +927,41 @@ function windowAppStateFilterRows(windows, app, state) {
 // A workspace undo is a single in-memory, connection-bound inverse move.
 // It never creates a workspace or assumes a command acknowledgement is a
 // compositor observation. Treat opaque IDs as strings throughout.
+// Workspace IDs are backend-scoped, not a promise that the workspace
+// remains attached to the same display. Freeze both endpoints of the undo.
+function workspaceUndoEndpoint(workspaces,id) {
+    if (!Array.isArray(workspaces)) return null;
+    const matches=workspaces.filter(ws=>ws && ws.id===id);
+    if (matches.length!==1) return null;
+    const output=matches[0].output;
+    if (output!=null && (typeof output!=="string" || !output)) return null;
+    return {output:output??null};
+}
+function workspaceUndoWindow(windows,id,appId) {
+    if (!Array.isArray(windows)) return null;
+    const matches=windows.filter(w=>w && w.id===id);
+    return matches.length===1 && matches[0].appId===appId ? matches[0] : null;
+}
 function workspaceUndoStart(snapshot, row, target) {
     if (!snapshot || !Number.isInteger(snapshot.sessionEpoch) || snapshot.sessionEpoch <= 0
             || !row || !row.appId || typeof row.id !== "string" || typeof row.workspaceRef !== "string"
-            || !Array.isArray(snapshot.workspaces) || !Array.isArray(snapshot.windows)
-            || !canMoveToWorkspace(row,snapshot.workspaces,target,snapshot.capabilities)
-            || !snapshot.workspaces.some(ws=>ws.id===row.workspaceRef)
-            || !snapshot.windows.some(w=>w.id===row.id && w.appId===row.appId && w.workspaceRef===row.workspaceRef))
-        return null;
+            || !Array.isArray(snapshot.capabilities) || !snapshot.capabilities.includes("window-move-workspace-ref")
+            || row.workspaceRef===target) return null;
+    const from=workspaceUndoEndpoint(snapshot.workspaces,row.workspaceRef);
+    const to=workspaceUndoEndpoint(snapshot.workspaces,target);
+    const live=workspaceUndoWindow(snapshot.windows,row.id,row.appId);
+    if (!from || !to || !live || live.workspaceRef!==row.workspaceRef) return null;
     return {backend:snapshot.backend,epoch:snapshot.sessionEpoch,id:row.id,appId:row.appId,
-        from:row.workspaceRef,to:target,acked:false,observed:false};
+        from:row.workspaceRef,to:target,fromOutput:from.output,toOutput:to.output,acked:false,observed:false};
 }
 function workspaceUndoObserve(record,snapshot) {
     if (!record || !snapshot || record.backend!==snapshot.backend || record.epoch!==snapshot.sessionEpoch
-            || !snapshot.capabilities.includes("window-move-workspace-ref") || !Array.isArray(snapshot.workspaces)
-            || !snapshot.workspaces.some(ws=>ws.id===record.from) || !snapshot.workspaces.some(ws=>ws.id===record.to))
+            || !Array.isArray(snapshot.capabilities) || !snapshot.capabilities.includes("window-move-workspace-ref"))
         return null;
-    const row=snapshot.windows.find(w=>w.id===record.id && w.appId===record.appId);
+    const from=workspaceUndoEndpoint(snapshot.workspaces,record.from);
+    const to=workspaceUndoEndpoint(snapshot.workspaces,record.to);
+    if (!from || !to || from.output!==record.fromOutput || to.output!==record.toOutput) return null;
+    const row=workspaceUndoWindow(snapshot.windows,record.id,record.appId);
     if (!row) return null;
     if (row.workspaceRef===record.to) return record.observed ? record : Object.assign({},record,{observed:true});
     if (row.workspaceRef===record.from && !record.observed) return record;

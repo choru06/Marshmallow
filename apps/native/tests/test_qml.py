@@ -450,8 +450,10 @@ class QmlTests(unittest.TestCase):
         self.assertFalse(self.warnings, self.warnings)
 
     def wait_for_disk(self):
-        loop = QEventLoop()
-        timer = QTimer()
+        # Parent the wait objects to the owner-thread host. A completed scan
+        # must not leave an active Python-owned timer for worker-thread GC.
+        loop = QEventLoop(self.host)
+        timer = QTimer(loop)
         timer.setSingleShot(True)
         timer.timeout.connect(loop.quit)
 
@@ -465,7 +467,9 @@ class QmlTests(unittest.TestCase):
                 timer.start(4000)
                 loop.exec()
         finally:
+            timer.stop()
             self.host.diskStateChanged.disconnect(on_state_changed)
+            loop.deleteLater()
         self.assertFalse(self.host.diskBusy, self.host.diskStatus)
         QTest.qWait(30)
 
@@ -6100,12 +6104,18 @@ class QmlTests(unittest.TestCase):
         self.click("notebookCopyReport")
         self.assertIn("$ans*(1-10%)    = 3240", self.app.clipboard().text())
 
+        result = self.item("notebookResult3")
         editor.setProperty("text", "가격 = 100원\n$가격*3\n$ans*(1-10%)")
-        self.assertEqual(self.item("calculationNotebookResults").property("count"), 0)
-        self.assertFalse(self.item("notebookSave").isEnabled())
-        self.assertFalse(self.item("notebookCopyReport").isEnabled())
+        self.assertEqual(self.item("calculationNotebookResults").property("count"), 3)
+        self.assertEqual(result.property("text"), "3240")
+        self.assertIn("이전 결과", self.item("calculationNotebookStatus").property("text"))
+        for name in ("notebookSave", "notebookCopyReport", "notebookCopy3", "notebookJump3"):
+            self.assertFalse(self.item(name).isEnabled())
         QTest.qWait(230)
-        self.assertEqual(self.item("notebookResult3").property("text"), "270")
+        self.assertIs(result, self.item("notebookResult3"))
+        self.assertEqual(result.property("text"), "270")
+        self.assertTrue(self.item("notebookCopy3").isEnabled())
+        self.assertTrue(self.item("notebookJump3").isEnabled())
 
         self.window.resize(320, 620)
         QTest.qWait(80)
@@ -6189,7 +6199,11 @@ class QmlTests(unittest.TestCase):
         self.assertFalse(self.item("notebookSave").isEnabled())
         self.assertFalse(self.item("notebookReport").isEnabled())
         self.assertFalse(self.item("notebookCopyReport").isEnabled())
-        self.assertEqual(self.item("calculationNotebookResults").property("count"), 0)
+        self.assertFalse(self.item("notebookCopy1").isEnabled())
+        self.assertFalse(self.item("notebookJump1").isEnabled())
+        self.assertEqual(self.item("calculationNotebookResults").property("count"), 1)
+        self.assertEqual(self.item("notebookResult1").property("text"), "5")
+        self.assertIn("이전 결과", self.item("calculationNotebookStatus").property("text"))
         QTest.keyClick(self.window, Qt.Key.Key_Escape)
         QTest.qWait(50)
         self.assertTrue(editor.isVisible())
@@ -7573,6 +7587,11 @@ class QmlTests(unittest.TestCase):
         self.assertLessEqual(thumb.x() + thumb.width(), 44)
         QTest.mouseRelease(self.window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, switch_pos)
         QTest.qWait(settle + 100)
+        for _ in range(200):
+            if switch.property("paintedPosition") == switch.property("visualPosition"):
+                break
+            QTest.qWait(10)
+        self.assertEqual(switch.property("paintedPosition"), switch.property("visualPosition"))
         self.assertEqual(thumb.width(), 20)
         self.assertAlmostEqual(thumb.height(), 20, delta=0.001)
         tab = self.item("tabDialogs")
@@ -7587,6 +7606,82 @@ class QmlTests(unittest.TestCase):
         self.assertEqual(tab.property("paintedScaleY"), 1)
         self.assertEqual(tab.property("paintedY"), 0)
         QTest.mouseRelease(self.window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, pos)
+        self.assertFalse(self.warnings, self.warnings)
+
+    def test_switch_external_transition_stretches_and_cancels(self):
+        from math import pi
+        self.load("gallery", reduced_motion=False,
+                  motion_settings={"motionDessert": "marshmallow", "speed": 0.5},
+                  appearance_settings={"graphicsQuality": "detail", "graphicsOnBattery": False,
+                                       "glossStrength": 60, "textureStrength": 45})
+        switch = self.item("sampleSwitch")
+        thumb = self.item("switchThumb")
+        track = switch.property("indicator")
+        self.assertFalse(switch.property("checked"))
+        self.assertTrue(track.property("richTrack"))
+        bounds = (switch.x(), switch.y(), switch.width(), switch.height())
+        switch.setProperty("checked", True)
+        saw_stretch = False
+        for _ in range(180):
+            QTest.qWait(8)
+            phase = switch.property("paintedPosition")
+            w, h = thumb.width(), thumb.height()
+            self.assertGreaterEqual(thumb.x(), 4 - .001)
+            self.assertLessEqual(thumb.x() + w, 44 + .001)
+            self.assertAlmostEqual(w*h-(4-pi)*min(w,h)**2/4, 100*pi, delta=.01)
+            if .1 < phase < .9 and w > 20.05:
+                saw_stretch = True
+                break
+        self.assertTrue(saw_stretch, "external transition must deform without a held pointer")
+        self.assertFalse(switch.property("pressed"))
+        switch.setProperty("checked", False)
+        for _ in range(200):
+            QTest.qWait(10)
+            if switch.property("paintedPosition") == 0:
+                break
+        self.assertEqual(switch.property("paintedPosition"), 0)
+        self.assertAlmostEqual(thumb.width(), 20, delta=.001)
+        self.assertEqual((switch.x(), switch.y(), switch.width(), switch.height()), bounds)
+        switch.setProperty("checked", True)
+        QTest.qWait(32)
+        self.assertTrue(self.host.selectTheme("Mint", False, 16, True))
+        self.assertEqual(switch.property("paintedPosition"), 1)
+        self.assertAlmostEqual(thumb.width(), 20, delta=.001)
+        QTest.qWait(80)
+        self.assertAlmostEqual(thumb.width(), 20, delta=.001)
+        switch.setProperty("enabled", False)
+        self.assertFalse(track.property("richTrack"))
+        self.assertFalse(self.warnings, self.warnings)
+
+    def test_tab_selection_seal_tracks_committed_choice_without_reflow(self):
+        from PySide6.QtQuick import QQuickItem
+        self.load("gallery", reduced_motion=False, motion_settings={"speed": 0.5})
+        first = self.item("tabControls")
+        second = self.item("tabDialogs")
+        # Keep the background wrappers alive while inspecting their children.
+        faces = (first.property("background"), second.property("background"))
+        a, b = (face.findChild(QQuickItem, "mallowTabSeal") for face in faces)
+        self.assertIsNotNone(a)
+        self.assertIsNotNone(b)
+        self.assertTrue(a.isVisible())
+        self.assertFalse(b.isVisible())
+        bounds = (second.x(), second.y(), second.width(), second.height())
+        self.assertGreaterEqual(a.y(), first.height() - first.property("bottomPadding"))
+        self.assertLessEqual(a.y() + a.height(), first.height())
+        second.forceActiveFocus()
+        QTest.keyClick(self.window, Qt.Key.Key_Return)
+        self.assertTrue(second.property("checked"))
+        self.assertTrue(b.isVisible())
+        self.assertFalse(a.isVisible())
+        self.assertEqual((second.x(), second.y(), second.width(), second.height()), bounds)
+        self.assertEqual(b.property("color"), second.property("contentInk"))
+        self.host._appearance_settings.update(highContrast=True)
+        self.assertTrue(self.host.selectTheme("Mint", True, 16, True))
+        self.assertTrue(b.isVisible())
+        self.assertEqual(b.width(), 24)
+        second.setProperty("enabled", False)
+        self.assertTrue(b.isVisible())
+        self.assertEqual(b.property("color"), second.property("contentInk"))
         self.assertFalse(self.warnings, self.warnings)
 
     def test_tactile_rim_preserves_input_and_obeys_accessibility(self):
@@ -8334,6 +8429,43 @@ class QmlTests(unittest.TestCase):
         self.assertEqual(well.property("outlineWidth"), 2)
         self.assertFalse(self.warnings, self.warnings)
 
+    def test_input_well_depth_stops_on_motion_and_finish_policy(self):
+        self.load("gallery", reduced_motion=False,
+                  motion_settings={"speed": 0.5},
+                  appearance_settings={"graphicsQuality": "detail", "graphicsOnBattery": False,
+                                       "glossStrength": 60, "textureStrength": 45})
+        field = self.item("sampleField")
+        other = self.item("sampleNormalButton")
+        well = field.property("background")
+        other.forceActiveFocus()
+        QTest.qWait(self.host.theme["releaseMs"] + 100)
+        self.assertEqual(well.property("lipDepth"), 1)
+        bounds = (field.x(), field.y(), field.width(), field.height())
+        field.setProperty("text", "한글 ABC")
+        field.forceActiveFocus()
+        self.assertEqual(well.property("outlineWidth"), 2)
+        self.assertTrue(well.property("finishRunning"))
+        self.shortcut(Qt.Key.Key_A)
+        self.assertTrue(self.host.selectTheme("Strawberry", False, 16, True))
+        self.assertFalse(well.property("finishRunning"))
+        self.assertEqual(well.property("lipDepth"), 0)
+        QTest.qWait(80)
+        self.assertEqual(well.property("lipDepth"), 0)
+        self.assertEqual(field.property("selectedText"), "한글 ABC")
+        other.forceActiveFocus()
+        self.assertEqual(well.property("lipDepth"), 1)
+        field.setProperty("readOnly", True)
+        self.assertFalse(well.property("finishAllowed"))
+        self.assertEqual(well.property("lipDepth"), 0)
+        field.setProperty("readOnly", False)
+        self.assertEqual(well.property("lipDepth"), 1)
+        self.host._appearance_settings.update(glossStrength=0, textureStrength=0)
+        self.assertTrue(self.host.selectTheme("Strawberry", False, 16, True))
+        self.assertFalse(well.property("finishAllowed"))
+        self.assertEqual(well.property("lipDepth"), 0)
+        self.assertEqual((field.x(), field.y(), field.width(), field.height()), bounds)
+        self.assertFalse(self.warnings, self.warnings)
+
     def test_field_selection_visible_across_live_themes(self):
         self.load("gallery")
         field = self.item("sampleField")
@@ -8611,6 +8743,28 @@ class QmlTests(unittest.TestCase):
         self.assertFalse(self.warnings, self.warnings)
 
 
+
+    def test_calendar_month_navigation_retains_explicit_day(self):
+        self.load("calendar")
+        self.window.resize(1020, 760)
+        self.window.setProperty("selectedDay", "2024-01-31")
+        QTest.keyClick(self.window, Qt.Key.Key_F5)
+        QTest.qWait(100)
+        self.click("calendarNext")
+        self.assertEqual(self.window.property("selectedDay"), "2024-02-29")
+        self.click("calendarNext")
+        self.assertEqual(self.window.property("selectedDay"), "2024-03-31")
+        self.click("calendarPrevious")
+        self.assertEqual(self.window.property("selectedDay"), "2024-02-29")
+        self.click("calendarDay2024-02-29")
+        self.click("calendarNext")
+        self.assertEqual(self.window.property("selectedDay"), "2024-03-29")
+        self.window.setProperty("selectedDay", "2100-12-01")
+        QTest.keyClick(self.window, Qt.Key.Key_F5)
+        QTest.qWait(50)
+        self.assertFalse(self.item("calendarNext").isEnabled())
+        self.assertTrue(self.item("calendarPrevious").isEnabled())
+        self.assertFalse(self.warnings, self.warnings)
 
     def test_calendar_jump_validity_and_initial_focus(self):
         self.load("calendar")

@@ -148,6 +148,36 @@ Item {
             tryCompare(state, "sinkSelectionBusy", false);
             verify(state.sinkSelectionMessage !== "");
         }
+        function test_selection_retires_removed_target_during_publication() {
+            for (const kind of ["source","sink"]) {
+                const isSource=kind==="source";
+                const first=isSource ? inputOne : {id:61,isSink:true,isStream:false,audio:outputAudio,ready:true};
+                const second=isSource ? inputTwo : {id:62,isSink:true,isStream:false,audio:inputAudio,ready:true};
+                const busy=kind+"SelectionBusy";
+                const preference=isSource?"preferredDefaultAudioSource":"preferredDefaultAudioSink";
+                Pipewire.ready=true;
+                Pipewire.nodes={values:[first,second]};
+                Pipewire[isSource?"defaultAudioSource":"defaultAudioSink"]=first;
+                Pipewire[preference]=null;
+                const changed=() => {
+                    if (state[busy]) {
+                        Pipewire.nodes={values:[first]};
+                        Pipewire.nodes={values:[first,second]};
+                    }
+                };
+                state[busy+"Changed"].connect(changed);
+                try {
+                    verify(!(isSource?state.selectSource(second):state.selectOutputNode(second)));
+                    compare(Pipewire[preference],null);
+                    verify(!state[busy]);
+                    verify(state[kind+"SelectionMessage"]!=="");
+                } finally { state[busy+"Changed"].disconnect(changed); }
+                verify(isSource?state.selectSource(second):state.selectOutputNode(second));
+                compare(Pipewire[preference],second);
+                Pipewire[isSource?"defaultAudioSource":"defaultAudioSink"]=second;
+                verify(!state[busy]);
+            }
+        }
         function test_pending_input_rejects_gain_and_mute_writes() {
             Pipewire.ready = true;
             Pipewire.nodes = {values: [inputOne, inputTwo]};

@@ -40,9 +40,9 @@ def _copy_range(src, out, done, end, cancel, progress):
     return done
 
 
-def _copy_kernel(src, out, size, cancel, progress):
+def _copy_kernel(src, out, size, cancel, progress, *, start=0):
     """Try bounded in-kernel transfers; return the completed logical offset."""
-    done = 0
+    done = start
     while done < size:
         check_cancel(cancel)
         try:
@@ -85,6 +85,10 @@ def _copy_payload(src, out, before, cancel, progress):
     # reported. Preserve the sparse path independently of kernel copy.
     if (before.st_blocks * 512 < size and hasattr(os, 'SEEK_DATA')
             and hasattr(os, 'SEEK_HOLE')):
+        # Defer the same-filesystem check until a large data extent exists.
+        # One unsupported kernel transfer disables this path for the rest
+        # of the file, not just the current extent.
+        kernel_available = None
         while done < size:
             check_cancel(cancel)
             try:
@@ -103,6 +107,14 @@ def _copy_payload(src, out, before, cancel, progress):
                 done = start
                 if progress is not None:
                     progress(done)
+            if end - done >= KERNEL_COPY_MIN and kernel_available is not False:
+                if kernel_available is None:
+                    kernel_available = (hasattr(os, 'copy_file_range')
+                                        and os.fstat(out).st_dev == before.st_dev)
+                if kernel_available:
+                    done = _copy_kernel(src, out, end, cancel, progress, start=done)
+                    if done < end:
+                        kernel_available = False
             done = _copy_range(src, out, done, end, cancel, progress)
         else:
             check_cancel(cancel)
@@ -114,7 +126,6 @@ def _copy_payload(src, out, before, cancel, progress):
         # Restrict the fast path to regular files on the same filesystem.
         done = _copy_kernel(src, out, size, cancel, progress)
     _copy_range(src, out, done, size, cancel, progress)
-
 
 def copy_file(source, expected, destination, destination_id, cancel, progress=None, *,
               record_published=None, _defer_directory_sync=False, source_directory=None):

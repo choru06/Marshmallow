@@ -61,10 +61,14 @@ function observePointers(state, ids) {
     if (targets.length === state.pointer.length) return state;
     return {seen:state.seen, held:state.held, pointer:targets};
 }
-function coverage(state, group = "basic") {
-    const total = keyTargets(group).length;
-    return {keys:total ? seenCount(state,group) / total : 0,
-        pointer:pointer.filter(id => state.pointer.includes(id)).length / pointer.length};
+// The keyboard track is next to the selected group's grid, not the
+// session-wide summary. Both paint and speech use the same counts.
+function coverage(state, group="basic") {
+    const targets = keyTargets(group);
+    const seen = seenCount(state,group);
+    return {keys:targets.length ? seen / targets.length : 0,
+        pointer:pointer.filter(id => state.pointer.includes(id)).length / pointer.length,
+        keySeen:seen,keyTotal:targets.length};
 }
 function contactValid(start, current, testing, sameButton) {
     return testing === true && sameButton === true && Number.isSafeInteger(start)

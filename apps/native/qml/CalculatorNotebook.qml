@@ -19,7 +19,9 @@ Dialog {
     readonly property bool wide: availableWidth >= 640
     property var calculation: ({rows: [], error: ""})
     property string calculatedSource: ""
-    readonly property bool current: calculatedSource === editor.text && !editor.inputMethodComposing
+    property bool hasCalculated: false
+    readonly property bool current: hasCalculated && calculatedSource === editor.text && !editor.inputMethodComposing
+    ListModel { id: resultModel }
     property string copyStatus: ""
     property bool savingReport: false
     property string savedSource: ""
@@ -36,11 +38,37 @@ Dialog {
         border.color: notebook.theme.tint
     }
 
+    function syncResults(rows) {
+        const common = Math.min(resultModel.count, rows.length)
+        for (let i = 0; i < rows.length; ++i) {
+            const source = rows[i]
+            const data = {lineNumber: source.line, rowKind: source.kind,
+                          variableName: source.name, valueText: source.result,
+                          errorText: source.error}
+            if (i >= common) {
+                resultModel.append(data)
+            } else {
+                const previous = resultModel.get(i)
+                if (previous.lineNumber !== data.lineNumber || previous.rowKind !== data.rowKind
+                        || previous.variableName !== data.variableName || previous.valueText !== data.valueText
+                        || previous.errorText !== data.errorText)
+                    resultModel.set(i, data)
+            }
+        }
+        if (resultModel.count > rows.length)
+            resultModel.remove(rows.length, resultModel.count - rows.length)
+    }
+
     function refresh() {
         if (!visible || editor.inputMethodComposing) return
+        delay.stop()
+        if (current) return
         const source = editor.text
-        calculation = host.evaluateNotebook(source)
+        const next = host.evaluateNotebook(source)
+        calculation = next
+        syncResults(next.rows)
         calculatedSource = source
+        hasCalculated = true
     }
 
     function schedule() {
@@ -66,6 +94,9 @@ Dialog {
         onAccepted: {
             const result = notebook.host.loadNotebook(selectedFile)
             if (result.ok) {
+                // A different file is a new reading context, not a typing edit.
+                notebook.hasCalculated = false
+                resultModel.clear()
                 editor.text = result.source
                 notebook.savedSource = editor.text
                 notebook.refresh()
@@ -210,10 +241,11 @@ Dialog {
                     MallowLabel {
                         theme: notebook.theme
                         objectName: "calculationNotebookStatus"
-                        visible: text.length > 0
                         Layout.fillWidth: true
                         textFormat: Text.PlainText
-                        text: !notebook.current ? qsTr("계산 대기 중…") : notebook.calculation.error
+                        text: !notebook.current
+                            ? (resultModel.count ? qsTr("이전 결과 · 계산 대기 중…") : qsTr("계산 대기 중…"))
+                            : (notebook.calculation.error || qsTr("%1줄 · 계산 완료").arg(resultModel.count))
                     }
                     ListView {
                         id: results
@@ -222,20 +254,26 @@ Dialog {
                         Layout.fillHeight: true
                         clip: true
                         spacing: 4
-                        model: notebook.current ? notebook.calculation.rows : []
+                        model: resultModel
                         ScrollBar.vertical: ScrollBar {}
-                        Accessible.name: qsTr("계산 노트의 줄별 결과")
+                        Accessible.name: notebook.current ? qsTr("계산 노트의 줄별 결과")
+                                                          : qsTr("이전 계산 결과 · 갱신 대기 중")
                         delegate: RowLayout {
                             id: row
-                            required property var modelData
+                            required property int lineNumber
+                            required property string rowKind
+                            required property string variableName
+                            required property string valueText
+                            required property string errorText
                             width: results.width
                             height: implicitHeight
                             spacing: 6
                             BodyButton {
-                                text: row.modelData.line.toString()
-                                objectName: "notebookJump" + row.modelData.line
-                                Accessible.name: qsTr("%1번째 줄로 이동").arg(row.modelData.line)
-                                onClicked: notebook.jump(row.modelData.line)
+                                text: row.lineNumber.toString()
+                                objectName: "notebookJump" + row.lineNumber
+                                enabled: notebook.current
+                                Accessible.name: qsTr("%1번째 줄로 이동").arg(row.lineNumber)
+                                onClicked: notebook.jump(row.lineNumber)
                             }
                             MallowLabel {
                                 theme: notebook.theme
@@ -243,20 +281,21 @@ Dialog {
                                 Layout.minimumWidth: 0
                                 textFormat: Text.PlainText
                                 wrapMode: Text.WrapAnywhere
-                                objectName: "notebookResult" + row.modelData.line
-                                text: row.modelData.kind === "error" ? row.modelData.error
-                                    : row.modelData.kind === "result" ? (row.modelData.name ? row.modelData.name + " = " : "") + row.modelData.result
+                                objectName: "notebookResult" + row.lineNumber
+                                text: row.rowKind === "error" ? row.errorText
+                                    : row.rowKind === "result" ? (row.variableName ? row.variableName + " = " : "") + row.valueText
                                     : "—"
-                                font.bold: row.modelData.kind === "result"
+                                font.bold: row.rowKind === "result"
                             }
                             BodyButton {
-                                visible: row.modelData.kind === "result"
+                                visible: row.rowKind === "result"
                                 text: qsTr("복사")
-                                objectName: "notebookCopy" + row.modelData.line
+                                objectName: "notebookCopy" + row.lineNumber
                                 enabled: notebook.current
-                                Accessible.name: qsTr("%1번째 줄의 결과 복사").arg(row.modelData.line)
+                                Accessible.name: qsTr("%1번째 줄의 결과 복사").arg(row.lineNumber)
                                 onClicked: {
-                                    notebook.copyStatus = notebook.host.copyText(row.modelData.result)
+                                    if (!notebook.current) return
+                                    notebook.copyStatus = notebook.host.copyText(row.valueText)
                                         ? qsTr("결과를 복사했습니다.") : qsTr("복사하지 못했습니다.")
                                 }
                             }

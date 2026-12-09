@@ -93,11 +93,21 @@ def compose_crop(width, height, ratio, x, y, w, h):
             w * ow / width, h * oh / height)
 
 
-def rotate_crop(ratio):
-    if not isinstance(ratio, tuple):
+def rotate_crop(ratio, width, height):
+    """Rotate the current pixel rectangle, rather than recropping the image."""
+    if ratio == "original":
         return ratio
-    x, y, w, h = ratio
-    return max(0., 1 - y - h), x, h, w
+    x, y, w, h = crop_bounds(width, height, ratio)
+    # A clockwise turn maps the old rectangle into the swapped image size.
+    bounds = (height - y - h, x, h, w)
+    # Keep a named ratio only when it represents exactly the same pixels.
+    # Odd-sized center crops may otherwise shift by one pixel.
+    if isinstance(ratio, str) and crop_bounds(height, width, ratio) == bounds:
+        return ratio
+    for preset in RATIOS:
+        if preset != "original" and crop_bounds(height, width, preset) == bounds:
+            return preset
+    return bounds[0] / height, bounds[1] / width, h / height, w / width
 
 
 def edit_geometry(source, turns, ratio):
