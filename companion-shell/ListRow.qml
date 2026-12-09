@@ -19,10 +19,7 @@ Button {
     onMirroredChanged: settlePaint()
     function settlePaint() {
         if (!switchKnob) return;
-        // A write with the Behavior disabled stops its animation and snaps x.
-        snappingMotion = true;
-        switchKnob.x = Qt.binding(() => switchKnob.targetX);
-        snappingMotion = false;
+        switchKnob.syncPhase(true);
     }
     MotionStyle {
         id: motion
@@ -31,7 +28,7 @@ Button {
         onSignatureChanged: {
             if (!switchKnob) return;
             row.snappingMotion = true;
-            switchKnob.x = Qt.binding(() => switchKnob.targetX);
+            switchKnob.syncPhase(true);
             rowBackground.color = Qt.binding(() => rowBackground.targetColor);
             switchTrack.color = Qt.binding(() => switchTrack.targetColor);
             row.snappingMotion = false;
@@ -188,16 +185,33 @@ Button {
                 readonly property var rest: Capsule.geometry(switchTrack.width, switchTrack.height, 24)
                 y: (switchTrack.height - height) / 2
                 readonly property real targetX: Capsule.target(switchTrack.width, 24, row.current, row.mirrored, switchTrack.height)
-                x: targetX
+                readonly property real targetPhase: row.current ? 1 : 0
+                property real paintedPhase: targetPhase
+                property bool phaseReady: false
+                x: Capsule.position(switchTrack.width, 24, elastic ? paintedPhase : targetPhase,
+                    row.mirrored, switchTrack.height)
                 width: rest.diameter
                 height: rest.diameter
-                onRestChanged: Qt.callLater(row.settlePaint)
 
-                // Use the actual position of the existing spring as the
-                // deformation clock. Reversing a choice reverses the same
-                // continuous pose; there is no delayed second animation.
-                // Keep the logical knob, row layout and input plane unchanged.
-                readonly property bool elastic: motion.spatial && row.paintActive
+                // Animate a dimensionless spring, not pixel coordinates.
+                // Resize changes only geometry; it neither retargets nor
+                // snaps an in-flight choice. No deferred callback can outlive
+                // the delegate. Reversal starts at the currently painted phase.
+                readonly property bool elastic: row.toggle && motion.spatial && row.paintActive
+                function syncPhase(immediate) {
+                    if (!phaseReady) return;
+                    phaseMotion.stop();
+                    if (immediate || !elastic || !motion.duration("settle")
+                            || Math.abs(paintedPhase-targetPhase)<0.000001)
+                        paintedPhase=targetPhase;
+                    else {
+                        phaseMotion.to=targetPhase;
+                        phaseMotion.start();
+                    }
+                }
+                Component.onCompleted: { phaseReady=true; syncPhase(true); }
+                onTargetPhaseChanged: syncPhase(false)
+                onElasticChanged: syncPhase(true)
                 readonly property var pose: Capsule.pose(elastic ? x : targetX,
                     switchTrack.width, 24, elastic ? motion.stretch : 0, switchTrack.height)
                 Rectangle {
@@ -225,14 +239,13 @@ Button {
                         Accessible.ignored: true
                     }
                 }
-                Behavior on x {
-                    enabled: motion.spatial && row.paintActive && !row.snappingMotion
-                    NumberAnimation {
-                        duration: motion.duration("settle")
-                        easing.type: motion.easing("settle")
-                        easing.bezierCurve: motion.bezierCurve("settle")
-                        easing.overshoot: motion.overshoot
-                    }
+                NumberAnimation {
+                    id: phaseMotion
+                    target: switchKnob; property: "paintedPhase"
+                    duration: motion.duration("settle")
+                    easing.type: motion.easing("settle")
+                    easing.bezierCurve: motion.bezierCurve("settle")
+                    easing.overshoot: motion.overshoot
                 }
             }
         }
