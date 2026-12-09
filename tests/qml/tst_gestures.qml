@@ -134,6 +134,29 @@ Item {
             compare(swipe.translation, 0);
             compare(swipe.pressed, false);
         }
+        function test_release_publication_cannot_reauthorize_changed_policy() {
+            dragTo(230);
+            verify(swipe.active);
+            const change = () => {
+                if (swipe.active) return;
+                swipe.direction = -1;
+                swipe.direction = 0;
+            };
+            swipe.activeChanged.connect(change);
+            try {
+                mouseRelease(area, 230, 80);
+            } finally {
+                swipe.activeChanged.disconnect(change);
+            }
+            compare(committed.count, 0);
+            compare(canceled.count, 1);
+            compare(root.terminal.visualVelocity, 0);
+            compare(swipe.translation, 0);
+            dragTo(230);
+            mouseRelease(area, 230, 80);
+            compare(committed.count, 1);
+            compare(canceled.count, 1);
+        }
         function test_short_held_drag_cancels_and_stale_velocity_does_not_fling() {
             dragTo(140);
             verify(swipe.active);
