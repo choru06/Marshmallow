@@ -290,12 +290,15 @@ MallowWindow {
                 primary: !root.typeMode && root.selectedRank === modelData.rankIndex
                 enabled: !root.host.diskBusy && !root.typeMode
                 contentItem: ColumnLayout {
+                    // Match the shared button's press displacement without moving the hit target.
+                    transform: Translate { y: entry.paintedY }
                     spacing: 3
                     Text {
                         Layout.fillWidth: true
                         text: (!root.typeMode && !root.filterText && !root.largest && entry.index < 8 ? String(entry.index + 1) + ". " : "") + (entry.modelData.directory ? "▸ " : "") + entry.text
                         textFormat: Text.PlainText
-                        color: root.theme.ink
+                        objectName: "diskRowTitle"
+                        color: root.typeMode ? root.theme.ink : entry.contentInk
                         font.pixelSize: root.theme.body
                         elide: Text.ElideMiddle
                     }
@@ -304,7 +307,8 @@ MallowWindow {
                         text: (root.typeMode ? qsTr("%1개 · ").arg(entry.modelData.count) : "") + qsTr("%1 할당 · %2 논리 · %3%").arg(root.bytes(entry.modelData.allocated)).arg(root.bytes(entry.modelData.logical))
                             .arg((root.total > 0 ? entry.modelData[root.metric] / root.total * 100 : 0).toFixed(1))
                         textFormat: Text.PlainText
-                        color: root.theme.muted
+                        objectName: "diskRowDetail"
+                        color: root.typeMode ? root.theme.muted : entry.secondaryContentInk
                         font.pixelSize: root.theme.caption
                         elide: Text.ElideRight
                     }
