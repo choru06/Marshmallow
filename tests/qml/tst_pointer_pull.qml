@@ -20,16 +20,16 @@ Item {
         property int acquired: 0
         property int released: 0
         property var modes: []
-        function acquireScrollLock(waitForHold) { acquired++; modes = modes.concat([waitForHold]); }
-        function releaseScrollLock() { released++; }
+        function acquireScrollLock(waitForHold) { acquired++; modes = modes.concat([waitForHold]); return acquired; }
+        function releaseScrollLock(token) { if (token > 0) released++; }
         Item {
             id: innerView
             width: 480
             height: 480
             property int acquired: 0
             property int released: 0
-            function acquireScrollLock(waitForHold) { acquired++; }
-            function releaseScrollLock() { released++; }
+            function acquireScrollLock(waitForHold) { acquired++; return acquired; }
+            function releaseScrollLock(token) { if (token > 0) released++; }
             Item {
                 id: host
                 width: 480

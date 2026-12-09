@@ -85,6 +85,7 @@ Item {
     Component.onCompleted: updateHold()
     Component.onDestruction: unhold()
     function reset() {
+        cancelCheck.stop();
         rebound.stop();
         tracking = false;
         displacement = Qt.point(0, 0);
@@ -92,7 +93,8 @@ Item {
         fraction = 1;
     }
     function beginContact(localX, localY) {
-        if (!usable) return;
+        if (!usable || blockedUntilRelease) return;
+        cancelCheck.stop();
         // Snapshot the live pose before stopping its animation. Repressing
         // while the old contact rebounds must not teleport the surface.
         const prior = offset;
@@ -127,16 +129,21 @@ Item {
     }
     onAvailableChanged: if (!available) cancel()
     onPressedChanged: {
-        if (pressed) {
+        if (pressed && !blockedUntilRelease) {
             suppressed = false;
             if (!pointer.active) contactPosition = Qt.point(0.5, 0.5);
             follow();
-        } else if (tracking) Qt.callLater(() => {
-            // A flick or exit can cancel the control while the point is still down.
-            if (tracking && pointer.active && !pressed && !holding) cancel();
-        });
+        } else if (tracking) {
+            // A later press must never be canceled by an old queued callback.
+            cancelCheck.restart();
+        }
     }
 
+    Timer {
+        id: cancelCheck
+        interval: 0
+        onTriggered: if (pull.tracking && pointer.active && !pull.pressed && !pull.holding) pull.cancel()
+    }
     PointHandler {
         id: pointer
         parent: pull.control

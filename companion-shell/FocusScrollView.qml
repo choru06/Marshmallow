@@ -10,7 +10,7 @@ ScrollView {
     id: view
     property int focusPadding: 6
     readonly property var flickable: contentItem && typeof contentItem.contentY === "number" ? contentItem : null
-    readonly property bool presentationActive: visible && !!Window.window
+    readonly property bool presentationActive: visible && enabled && !!Window.window
         && Window.visibility !== Window.Hidden && Window.visibility !== Window.Minimized
     readonly property var focusedItem: view.Window.window ? view.Window.window.activeFocusItem : null
     // Track only the focused descendant's path. Ancestor layout/transform
@@ -61,14 +61,14 @@ ScrollView {
     function releaseScrollLock(token) { contactLock.release(token); }
     ScrollContactLock {
         id: contactLock
-        presentationActive: view.presentationActive && view.enabled
+        presentationActive: view.presentationActive
         dragging: !!view.flickable && view.flickable.dragging
         onLockStarted: if (view.flickable) view.flickable.cancelFlick()
     }
     Connections {
         target: view.Window.window
         function onActiveChanged() {
-            if (!view.Window.window.active) {
+            if (!view.Window.window || !view.Window.window.active) {
                 view.suspendFocusFollowing();
                 contactLock.reset();
             }

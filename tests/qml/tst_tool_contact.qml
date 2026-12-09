@@ -79,14 +79,15 @@ Item {
         }
         function test_focus_reveal_is_deferred_until_final_release() {
             const before = page.scroller.contentY;
-            page.acquireScrollLock(true);
-            page.acquireScrollLock(true);
+            const a = page.acquireScrollLock(true);
+            const b = page.acquireScrollLock(true);
             lower.forceActiveFocus(Qt.TabFocusReason);
             verify(page.revealPending);
             compare(page.scroller.contentY, before);
-            page.releaseScrollLock();
+            page.releaseScrollLock(a);
+            page.releaseScrollLock(a);
             compare(page.scroller.contentY, before);
-            page.releaseScrollLock();
+            page.releaseScrollLock(b);
             tryVerify(() => page.scroller.contentY > before);
         }
     }

@@ -1929,7 +1929,7 @@ Item {
         Connections {
             target: scroller.Window.window
             function onActiveChanged() {
-                if (!scroller.Window.window.active) {
+                if (!scroller.Window.window || !scroller.Window.window.active) {
                     scroller.focusRevealPending = false;
                     sheetHold.reset();
                 }
@@ -2448,7 +2448,7 @@ Item {
                         Connections {
                             target: radioList.Window.window
                             function onActiveChanged() {
-                                if (!radioList.Window.window.active) {
+                                if (!radioList.Window.window || !radioList.Window.window.active) {
                                     radioList.focusRevealPending = false;
                                     radioHold.reset();
                                 }

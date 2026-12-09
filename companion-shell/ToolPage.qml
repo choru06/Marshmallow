@@ -149,7 +149,7 @@ Item {
                 page.resumeFollowingFocus();
             }
             function onActiveChanged() {
-                if (!page.Window.window.active) {
+                if (!page.Window.window || !page.Window.window.active) {
                     page.suspendFollowingFocus();
                     contactLock.reset();
                 }

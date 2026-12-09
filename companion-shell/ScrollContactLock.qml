@@ -8,7 +8,7 @@ QtObject {
     required property bool dragging
     property var state: Logic.fresh()
     readonly property int count: state.leases.length
-    property bool locked: false
+    readonly property bool locked: state.locked
     signal lockStarted()
 
     function acquire(immediate) {
@@ -23,22 +23,20 @@ QtObject {
     }
     function beginHold() {
         delay.stop();
-        if (!presentationActive || count===0 || locked) return;
-        locked=true;
-        lockStarted();
+        if (!presentationActive) return;
+        const next=Logic.begin(state);
+        if (next===state) return;
+        state=next;
+        if (locked && presentationActive) lockStarted();
     }
     function release(token) {
         const next=Logic.release(state,token);
         if (next===state) return;
-        if (!next.leases.length) {
-            delay.stop();
-            locked=false;
-        }
+        if (!next.leases.length) delay.stop();
         state=next;
     }
     function reset() {
         delay.stop();
-        locked=false;
         state=Logic.clear(state);
     }
     onPresentationActiveChanged: if (!presentationActive) reset()
