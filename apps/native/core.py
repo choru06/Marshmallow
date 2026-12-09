@@ -87,20 +87,38 @@ def accessible_palette(colors, dark, minimum=4.5):
     def best_text(background):
         return max((white, black), key=lambda c: compare(c, background))
 
-    def toward(color, pole, acceptable):
+    def toward(color, pole, acceptable, *, monotone=False):
         if acceptable(color):
             return color
         start = [int(color[i:i+2], 16) for i in (1, 3, 5)]
         end = 255 if pole == white else 0
-        for step in range(1, 101):
-            candidate = "#" + "".join(f"{round(v + (end-v)*step/100):02X}" for v in start)
+        def at(step):
+            return "#" + "".join(f"{round(v + (end-v)*step/100):02X}" for v in start)
+
+        if monotone:
+            # Only background repair uses this: moving toward the pole opposite
+            # the fixed black/white ink makes WCAG contrast nondecreasing.
+            # Keep the original integer steps and rounding, including plateaus.
+            lo, hi = 1, 100
+            while lo < hi:
+                mid = (lo + hi) // 2
+                if acceptable(at(mid)):
+                    hi = mid
+                else:
+                    lo = mid + 1
+            candidate = at(lo)
             if acceptable(candidate):
                 return candidate
+        else:
+            for step in range(1, 101):
+                candidate = at(step)
+                if acceptable(candidate):
+                    return candidate
         raise ValueError("No accessible tone")
 
     for role in backgrounds:
         # Reserve a common legible polarity, including on mixed custom tones.
-        result[role] = toward(result[role], paper, lambda c: compare(c, ink) >= minimum)
+        result[role] = toward(result[role], paper, lambda c: compare(c, ink) >= minimum, monotone=True)
 
     def readable(color):
         return toward(color, ink, lambda c: all(
@@ -217,6 +235,25 @@ def effective_graphics_quality(quality, simplify_on_battery, battery):
 
 def material_opacity(surface, inks, limit=0.30):
     """Conservative bound against arbitrary opaque RGB decoration overlays."""
+    if (type(surface) is str and HEX.fullmatch(surface)
+            and type(inks) in (tuple, list) and len(inks) <= 8
+            and all(type(ink) is str and HEX.fullmatch(ink) for ink in inks)
+            and type(limit) in (int, float) and 0 <= limit <= 1):
+        channels = tuple(int(surface[i:i+2], 16) for i in (1, 3, 5))
+        ink_values = tuple(luminance(ink) for ink in inks)
+        table = _LINEAR_CHANNELS
+        for step in range(round(limit * 100), -1, -1):
+            alpha = step / 100
+            grounds = []
+            for pole in (0, 255):
+                r, g, b = (round(c * (1-alpha) + pole * alpha) for c in channels)
+                # Keep luminance's exact sum order (including Python 3.12+ sum).
+                grounds.append(sum((table[r] * 0.2126, table[g] * 0.7152, table[b] * 0.0722)))
+            if all((max(ink, ground) + 0.05) / (min(ink, ground) + 0.05) >= 4.5
+                   for ink in ink_values for ground in grounds):
+                return alpha
+        return 0.0
+    # Preserve the historical validation and iteration semantics for other inputs.
     compare = _contrast_checker()
     channels = [int(surface[i:i+2], 16) for i in (1, 3, 5)]
     for step in range(round(limit * 100), -1, -1):
