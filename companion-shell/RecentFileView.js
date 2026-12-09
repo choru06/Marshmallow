@@ -33,11 +33,23 @@ function compareKeys(left, right) {
 }
 
 function compareText(a, b) {
-    return compareKeys(textKey(a), textKey(b));
+    const left = normalized(a).split(/([0-9]+)/), right = normalized(b).split(/([0-9]+)/);
+    let padding = 0;
+    for (let i = 0; i < Math.min(left.length, right.length); i++) {
+        let order;
+        if (i % 2) {
+            const l = left[i].replace(/^0+/, "") || "0";
+            const r = right[i].replace(/^0+/, "") || "0";
+            order = l.length - r.length || lexical(l, r);
+            if (!padding) padding = left[i].length - right[i].length;
+        } else order = lexical(left[i], right[i]);
+        if (order) return order;
+    }
+    return left.length - right.length || padding;
 }
 
 function comparePath(a, b) {
-    return compareText(a, b) || lexical(a, b);
+    return compareText(a, b) || (a < b ? -1 : a > b ? 1 : 0);
 }
 
 // A sort owns its keys: no stale metadata or private path survives a refresh.

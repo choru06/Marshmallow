@@ -176,3 +176,16 @@ test("indexed task search matches direct search, retains original objects and dr
     assert.equal(logic.searchIndexedTasks(logic.buildTaskSearchIndex(replacement), "ㅎㄱ").length, 0);
     assert.equal(logic.searchIndexedTasks(null, "ㅎㄱ").length, 0);
 });
+
+test("task search index stays lazy on first query and builds only for repeated use", () => {
+    const items = [{id:"a", text:"한글 모델링"}, {id:"b", text:"영문"}];
+    const index = logic.buildTaskSearchIndex(items);
+    assert.equal(logic.searchIndexedTasks(index, ""), items);
+    assert.equal(index.queried, false);
+    assert.equal(index.records, null);
+    assert.equal(logic.searchIndexedTasks(index, "한글")[0], items[0]);
+    assert.equal(index.records, null);
+    assert.equal(logic.searchIndexedTasks(index, "ㅎㄱ")[0], items[0]);
+    assert.equal(index.records.length, 2);
+    assert.equal(logic.searchIndexedTasks(index, ""), items);
+});

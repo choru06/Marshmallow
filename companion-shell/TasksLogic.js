@@ -101,19 +101,28 @@ function searchTasks(items, query) {
     });
 }
 
-// The view owns the current immutable list snapshot only while searching.
-// Normalization is once per row per snapshot; initials are lazy because
-// ordinary literal queries and literal hits never need decomposition.
+// The view owns only its current immutable list while search is open.
+// A one-off query uses the original direct path; a repeated query on the
+// same snapshot amortizes an index. Empty queries perform no indexing.
 function buildTaskSearchIndex(items) {
-    const list = Array.isArray(items) ? items : [];
-    return {items: list, records: list.filter(item => item && typeof item.text === "string")
-        .map(item => ({item: item, text: item.text.normalize("NFKC").toLocaleLowerCase()}))};
+    return {items: Array.isArray(items) ? items : [], records: null, queried: false};
 }
 
 function searchIndexedTasks(index, query) {
-    const terms = searchTerms(query);
     if (!index) return [];
+    if (!index.queried) {
+        const result = searchTasks(index.items, query);
+        if (result !== index.items) index.queried = true;
+        return result;
+    }
+    const terms = searchTerms(query);
     if (!terms.length) return index.items;
+    if (!index.records) {
+        index.records = [];
+        for (const item of index.items)
+            if (item && typeof item.text === "string")
+                index.records.push({item: item, text: item.text.normalize("NFKC").toLocaleLowerCase()});
+    }
     const literal = [], fuzzy = [];
     for (const term of terms)
         (term.length >= 2 && Launcher.isInitialsQuery(term) ? fuzzy : literal).push(term);

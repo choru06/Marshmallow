@@ -652,6 +652,7 @@ Item {
             keyClick(Qt.Key_Escape);
             keyClick(Qt.Key_Escape);
             tryCompare(tasks,"searchOpen",false);
+            verify(tasks.taskSearchIndex === null);
             verify(toggle.activeFocus);
             compare(entry.text,"작성 중인 새 할 일");
             tasks.rowLimit = 2;
