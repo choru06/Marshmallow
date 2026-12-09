@@ -557,7 +557,7 @@ Item {
             const root="/home/user/Assets";
             colors.favoriteFolders=[root];
             search.text="파일 검색: model";
-            const a={root:root,path:root+"/model #%.txt",kind:"file"};
+            const a={root:root,path:root+"/model #%.txt",kind:"file",openToken:"a".repeat(64)};
             const b={root:root,path:root+"/model.blend",kind:"file"};
             const request=findChild(launcher,"launcherScopedRequest");
             const worker=findChild(request,"bridgeWorker");
@@ -585,8 +585,11 @@ Item {
             const preview=findChild(launcher,"launcherScoped_preview_0");
             preview.forceActiveFocus(Qt.TabFocusReason);
             keyClick(Qt.Key_Return);
-            compare(worker.command.slice(-3),["preview-result",root,a.path]);
-            finishScoped({ok:true,value:{path:a.path,kind:"text",text:"<b>literal</b>",truncated:false}});
+            compare(worker.command.slice(-4),["preview-result",root,a.path,a.openToken]);
+            finishScoped({ok:true,value:{path:a.path,openToken:"b".repeat(64),kind:"text",text:"stale",truncated:false}});
+            compare(launcher.scopedPreview,null);
+            verify(launcher.runScopedQuick("preview",launcher.scopedActionRow,launcher.scopedActionEpoch));
+            finishScoped({ok:true,value:{path:a.path,openToken:a.openToken,kind:"text",text:"<b>literal</b>",truncated:false}});
             compare(launcher.scopedPreview.text,"<b>literal</b>");
             compare(findChild(launcher,"launcherScopedPreviewText-0").text,"<b>literal</b>");
             preview.forceActiveFocus(Qt.TabFocusReason);
@@ -598,7 +601,7 @@ Item {
             const epoch=launcher.scopedActionEpoch;
             launcher.closeScopedActions();
             verify(launcher.toggleScopedActions(current,launcher.scopedGeneration,launcher.scopedQuery));
-            finishScoped({ok:true,value:{path:a.path,kind:"text",text:"late",truncated:false}});
+            finishScoped({ok:true,value:{path:a.path,openToken:a.openToken,kind:"text",text:"late",truncated:false}});
             compare(launcher.scopedPreview,null);
             verify(!launcher.runScopedQuick("copy",current,epoch));
             Quickshell.clipboardText="unchanged after query";

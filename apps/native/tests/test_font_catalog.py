@@ -176,3 +176,71 @@ class FontCatalogTests(unittest.TestCase):
         with ThreadPoolExecutor(max_workers=2) as pool:
             futures = [pool.submit(create) for _ in range(2)]
             self.assertEqual([future.result() for future in futures], [set(), set()])
+
+    def test_oversized_sqlite_value_rejected_before_python_materialization(self):
+        # Inject an invalid row through a separate writer, bypassing app limits.
+        from apps.native.font_catalog import MAX_FAVORITE_ROW_BYTES
+        self.assertEqual(self.store.db.getlimit(sqlite3.SQLITE_LIMIT_LENGTH), MAX_FAVORITE_ROW_BYTES)
+        db = sqlite3.connect(self.path)
+        try:
+            db.execute('INSERT INTO favorites VALUES (?)', ('x' * (1024*1024),))
+            db.commit()
+            with self.assertRaisesRegex(ValueError, 'invalid-favorites') as error:
+                self.store.names()
+            self.assertIsInstance(error.exception.__cause__, sqlite3.DataError)
+            with self.assertRaisesRegex(ValueError, 'invalid-favorites'):
+                self.store.set('valid', True)
+            self.assertFalse(self.store.db.in_transaction)
+            self.assertEqual(db.execute('SELECT count(*) FROM favorites').fetchone()[0], 1)
+        finally:
+            db.close()
+
+    def test_maximum_utf8_name_is_still_valid(self):
+        name = '😀' * 256
+        self.store.set(name, True)
+        self.assertEqual(self.store.names(), {name})
+
+    def test_replaced_db_permanently_retires_connection(self):
+        self.store.set('old', True)
+        retired = self.path.with_name('retired')
+        self.path.rename(retired)
+        replacement = Favorites(self.path)
+        try:
+            replacement.set('new', True)
+            with self.assertRaisesRegex(ValueError, 'unsafe-storage'):
+                self.store.names()
+            with self.assertRaisesRegex(ValueError, 'unsafe-storage'):
+                self.store.set('unexpected', True)
+            self.assertEqual(replacement.names(), {'new'})
+        finally:
+            replacement.close()
+        self.path.unlink()
+        retired.rename(self.path)
+        with self.assertRaisesRegex(ValueError, 'unsafe-storage'):
+            self.store.names()
+        fresh = Favorites(self.path)
+        try:
+            self.assertEqual(fresh.names(), {'old'})
+        finally:
+            fresh.close()
+
+    def test_replaced_parent_is_not_an_approved_store(self):
+        self.store.set('old', True)
+        self.path.parent.rename(Path(self.tmp.name) / 'retired')
+        replacement = Favorites(self.path)
+        try:
+            replacement.set('new', True)
+            with self.assertRaisesRegex(ValueError, 'unsafe-storage'):
+                self.store.set('unexpected', True)
+            self.assertEqual(replacement.names(), {'new'})
+        finally:
+            replacement.close()
+
+    def test_permission_regression_permanently_retires_connection(self):
+        self.path.chmod(0o644)
+        with self.assertRaisesRegex(ValueError, 'unsafe-storage'):
+            self.store.names()
+        self.path.chmod(0o600)
+        with self.assertRaisesRegex(ValueError, 'unsafe-storage'):
+            self.store.names()
+

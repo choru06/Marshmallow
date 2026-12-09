@@ -290,6 +290,127 @@ Item {
             compare(config.activeThemeRecipe, "custard-pudding");
             verify(mark.visible);
         }
+        function test_scoped_recipe_preview_apply_and_undo() {
+            config.applyOptions(config.normalized({appearanceMode: "dark", reducedMotion: true,
+                animationsEnabled: false, material: "porcelain", colorMode: "custom",
+                customAccent: "#426B80", customTint: "#D7D4EA", customPressColor: "#123456",
+                pressColorMode: "custom", surfaceMaterials: {panel: "inherit", dock: "paper", widget: "knit", control: "honey"},
+                motionDessert: "mochi", memo: "개인 메모", graphicsQuality: "simple"}));
+            const before = config.editingOptions;
+            const original = control("themeRecipe_custard-pudding");
+            const live = control("liveThemePreview");
+            verify(waitForRendering(live));
+            const beforeImage = grabImage(live);
+            activate("recipeScope_material");
+            compare(studio.recipeScope, "material");
+            compare(store.writeCount, 0, "switching scope is not a write");
+            compare(control("themeRecipe_custard-pudding"), original);
+            const preview = control("recipeSpecimen_custard-pudding");
+            compare(preview.sampleTheme.material, "pudding");
+            compare(preview.sampleTheme.materialForRole("panel"), "pudding");
+            compare(preview.sampleTheme.graphicsQuality, "simple");
+            compare(preview.values.customAccent, before.customAccent);
+            activate("themeRecipe_custard-pudding");
+            compare(config.editingOptions.material, "pudding");
+            compare(config.editingOptions.surfaceMaterials.panel, "inherit");
+            compare(config.editingOptions.customPressColor, "#123456");
+            compare(config.editingOptions.motionDessert, "mochi");
+            flush();
+            compare(config.material, "pudding");
+            fuzzyCompare(live.sampleTheme.paper, preview.sampleTheme.paper, 0.005);
+            // surfaceColor() returns a colour string; fuzzyCompare only handles numbers and QColor.
+            compare(Qt.color(live.sampleTheme.surfaceColor(false)).toString(),
+                    Qt.color(preview.sampleTheme.surfaceColor(false)).toString());
+            verify(waitForRendering(live));
+            verify(!grabImage(live).equals(beforeImage), "changing material alters the rendered specimen");
+            const writes = store.writeCount;
+            activate("themeRecipe_custard-pudding");
+            compare(store.writeCount, writes, "reapplying an identical ingredient does not write");
+            verify(config.undoThemeChange());
+            flush();
+            compare(config.material, before.material);
+            compare(config.customAccent, before.customAccent);
+            compare(config.memo, "개인 메모");
+            compare(config.surfaceMaterials.control, "honey");
+            // A target role changes just that role, never the material recipe's
+            // global gloss, opacity, texture, or other roles.
+            activate("recipeMaterialTarget_dock");
+            compare(studio.recipeTarget, "dock");
+            const beforeRole = config.editingOptions;
+            const rolePreview = control("recipeSpecimen_grape-jelly");
+            compare(rolePreview.sampleTheme.materialForRole("dock"), "jelly");
+            compare(rolePreview.sampleTheme.materialForRole("panel"), "porcelain");
+            activate("themeRecipe_grape-jelly");
+            flush();
+            compare(config.surfaceMaterials.dock, "jelly");
+            compare(config.surfaceMaterials.panel, "inherit");
+            compare(config.material, beforeRole.material);
+            compare(config.glossStrength, beforeRole.glossStrength);
+            compare(config.opacityPercent, beforeRole.opacityPercent);
+            compare(config.textureStrength, beforeRole.textureStrength);
+            verify(config.undoThemeChange());
+            flush();
+            compare(config.surfaceMaterials.dock, "paper");
+        }
+        function test_recipe_draft_is_atomic_and_retained_after_write_failure() {
+            config.applyOptions(config.normalized({material:"porcelain", motionDessert:"mochi",
+                reducedMotion:true, animationsEnabled:false, memo:"보존", surfaceMaterials:{panel:"inherit",dock:"paper",widget:"knit",control:"honey"}}));
+            activate("themeDraftStart");
+            verify(studio.recipeDraft !== null);
+            activate("recipeScope_color");
+            activate("themeRecipe_custard-pudding");
+            activate("recipeScope_material");
+            activate("recipeMaterialTarget_dock");
+            activate("themeRecipe_grape-jelly");
+            compare(store.writeCount, 0);
+            compare(config.material, "porcelain");
+            compare(config.surfaceMaterials.dock, "paper");
+            const sample = control("themeDraftPreview");
+            compare(sample.sampleTheme.materialForRole("dock"), "jelly");
+            compare(sample.sampleTheme.materialForRole("panel"), "porcelain");
+            control("themeDraftDiscard").forceActiveFocus(Qt.TabFocusReason);
+            wait(20);
+            const rendered = grabImage(sample);
+            verify(rendered.width > 0 && rendered.height > 0);
+            // The draft shares neither private data nor unrelated role edits.
+            config.setSurfaceMaterial("widget","pearl"); flush();
+            compare(sample.sampleTheme.materialForRole("widget"), "pearl");
+            compare(studio.recipeDraftPlan.conflicts.length, 0);
+            config.setSurfaceMaterial("dock","glass"); flush();
+            verify(studio.recipeDraftPlan.conflicts.length > 0);
+            verify(!control("themeDraftApply").enabled);
+            activate("themeDraftRebase");
+            compare(studio.recipeDraftPlan.conflicts.length, 0);
+            const writes = store.writeCount;
+            activate("themeDraftApply");
+            compare(store.writeCount, writes + 1);
+            verify(studio.draftApplying !== null);
+            store.failSave();
+            verify(studio.recipeDraft !== null);
+            compare(studio.draftApplying, null);
+            compare(config.surfaceMaterials.dock, "glass");
+            tryVerify(() => control("themeDraftApply").enabled);
+            activate("themeDraftApply");
+            flush();
+            compare(studio.recipeDraft, null);
+            compare(config.surfaceMaterials.dock, "jelly");
+            compare(config.surfaceMaterials.widget, "pearl");
+            compare(config.material, "porcelain");
+            compare(config.motionDessert, "mochi");
+            compare(config.memo, "보존");
+            verify(config.undoThemeChange()); flush();
+            compare(config.surfaceMaterials.dock, "glass");
+            compare(config.surfaceMaterials.widget, "pearl");
+        }
+        function test_recipe_draft_cancel_never_writes() {
+            activate("themeDraftStart");
+            activate("themeRecipe_custard-pudding");
+            verify(studio.recipeDraftPlan.count > 0);
+            activate("themeDraftDiscard");
+            compare(studio.recipeDraft, null);
+            compare(store.writeCount, 0);
+            compare(config.material, "milk");
+        }
         function test_unrelated_edits_keep_recipe_cards_in_place() {
             const original = control("themeRecipe_custard-pudding");
             config.setOption("memo", "메모 편집"); flush();

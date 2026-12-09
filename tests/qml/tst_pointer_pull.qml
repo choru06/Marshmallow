@@ -149,6 +149,31 @@ Item {
             compare(outerView.released, 1);
         }
 
+        function test_reappearing_host_does_not_reacquire_retired_contact() {
+            // Preserve the old control observation artificially, rather than
+            // depending on a platform's ordering of hide and cancel events.
+            button.down = true;
+            button.pull.pressed = true;
+            verify(button.pull.contact);
+            verify(button.pull.holding);
+            compare(outerView.acquired,1);
+            button.visible = false;
+            verify(button.pull.retiredContact);
+            compare(outerView.released,1);
+            button.visible = true;
+            verify(button.pull.contact);
+            verify(!button.pull.holding);
+            compare(outerView.acquired,1);
+            button.pull.pressed = false;
+            verify(!button.pull.retiredContact);
+            button.pull.pressed = true;
+            verify(button.pull.holding);
+            compare(outerView.acquired,2);
+            button.pull.pressed = false;
+            button.down = false;
+            compare(outerView.released,2);
+            compare(innerView.acquired,innerView.released);
+        }
         function test_destroying_while_held_releases_the_lock() {
             mousePress(button);
             compare(outerView.acquired, 1);

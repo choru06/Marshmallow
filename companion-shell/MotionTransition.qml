@@ -81,9 +81,9 @@ Item {
         kineticMovement.running ? kineticMovement.playbackMilliseconds : 0, fade.running ? fade.duration : 0)
 
     function stop() {
-        movement.stop();
-        kineticMovement.stop();
-        fade.stop();
+        if (movement && typeof movement.stop === "function") movement.stop();
+        if (kineticMovement && typeof kineticMovement.stop === "function") kineticMovement.stop();
+        if (fade && typeof fade.stop === "function") fade.stop();
     }
     function captureAnchor(fresh) {
         anchorX = fresh ? entryX : poseX;

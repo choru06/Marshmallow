@@ -27,7 +27,11 @@ var groups = [
         {id: "capture-full", keys: [["PrtSc"]], label: "전체 화면 캡처", needs: "standalone"},
         {id: "lock", keys: [["Super", "L"]], label: "화면 잠그기", needs: "standalone", plasmaKeys: [["Super", "L"]]},
         {id: "files", keys: [["Super", "E"]], label: "파일 관리자 열기", needs: "profile"},
-        {id: "clipboard", keys: [["Super", "V"]], label: "클립보드 기록 열기", needs: "profile"}
+        {id: "clipboard", keys: [["Super", "V"]], label: "클립보드 기록 열기", needs: "profile"},
+        {id: "task-manager", keys: [["Ctrl", "Shift", "Esc"]], label: "작업 관리자 열기", needs: "profile",
+         capability: "taskManagerShortcut", backends: ["wayfire", "labwc", "hyprland", "niri"]},
+        {id: "magnifier-reset", keys: [["Super", "Alt", "0"]], label: "화면 확대 초기화", needs: "profile",
+         capability: "magnifierAvailable", backends: ["hyprland"]}
     ]},
     {id: "sheet", title: "열린 화면", entries: [
         {id: "back", keys: [["Esc"]], label: "한 단계 뒤로 가거나 닫기", needs: "any"},
@@ -107,17 +111,23 @@ function entryFor(entry, context) {
     var standalone = !context || context.standalone !== false;
     var profile = !!context && context.profileShortcuts === true;
     if (entry.needs === "profile" && (!standalone || !profile)) return null;
+    if (entry.capability && (!context || context[entry.capability] !== true
+            || !entry.backends.includes(context.profileBackend))) return null;
     if (entry.needs === "standalone" && !standalone) {
         if (!entry.plasmaKeys) return null;
         return {id: entry.id, keys: entry.plasmaKeys, label: entry.label, needs: entry.needs};
     }
+    // The generated niri profile does not bind a modifier-only Super tap.
+    // Newer compositor versions may support it, but availability follows
+    // our actual generated bindings, not theoretical backend capability.
+    let keys = standalone && context && context.profileBackend === "niri" && entry.id === "apps"
+        ? entry.keys.filter(original => original.length !== 1 || original[0] !== "Super") : entry.keys;
     const chord = standalone && profile && context.profileKeymap && context.profileKeymap[entry.id];
     if (typeof chord === "string") {
-        const keys = entry.keys.map(original => original.length > 1 && original[0] === "Super"
+        keys = keys.map(original => original.length > 1 && original[0] === "Super"
             && original[original.length - 1].length === 1 ? chord.split("+") : original);
-        return {id: entry.id, keys, label: entry.label, needs: entry.needs};
     }
-    return entry;
+    return keys === entry.keys ? entry : {id: entry.id, keys, label: entry.label, needs: entry.needs};
 }
 
 function visibleGroups(context) {

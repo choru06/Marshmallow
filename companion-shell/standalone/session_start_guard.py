@@ -3,6 +3,7 @@
 """Guard repeated early standalone shell failures, without restarting or resetting settings."""
 import argparse
 from contextlib import contextmanager, ExitStack
+import errno
 import fcntl
 import hashlib
 import json
@@ -137,19 +138,7 @@ def _unique_fields(pairs):
     return result
 
 
-def _load(directory, now):
-    try:
-        fd = os.open('state.json', os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=directory)
-    except FileNotFoundError:
-        return []
-    with os.fdopen(fd, 'rb') as stream:
-        info = os.fstat(stream.fileno())
-        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or
-                info.st_mode & 0o077 or info.st_size > MAX_RECORD):
-            raise ValueError('unsafe startup failure record')
-        raw = stream.read(MAX_RECORD + 1)
-    if len(raw) > MAX_RECORD:
-        raise ValueError('oversized startup failure record')
+def _decode_record(raw, now):
     value = json.loads(raw, object_pairs_hook=_unique_fields)
     if not isinstance(value, dict) or type(value.get('version')) is not int:
         raise ValueError('invalid startup failure record')
@@ -173,23 +162,91 @@ def _load(directory, now):
     return recent(value['failures'], now)
 
 
-def _save(directory, failures):
+def _stamp(info):
+    return (info.st_dev, info.st_ino, info.st_mode, info.st_uid, info.st_nlink,
+            info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
+def _current_stamp(directory, name='state.json'):
+    try:
+        return _stamp(os.stat(name, dir_fd=directory, follow_symlinks=False))
+    except FileNotFoundError:
+        return None
+
+
+def _load_record(directory, now):
+    try:
+        pinned = os.open('state.json', os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=directory)
+    except FileNotFoundError:
+        return [], None
+    try:
+        info = os.fstat(pinned)
+        if stat.S_ISLNK(info.st_mode):
+            raise OSError(errno.ELOOP, 'startup failure record is a symlink')
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or
+                info.st_mode & 0o077 or info.st_nlink != 1 or info.st_size > MAX_RECORD):
+            raise ValueError('unsafe startup failure record')
+        expected = _stamp(info)
+        if _current_stamp(directory) != expected:
+            raise ValueError('startup failure record changed')
+        fd = os.open(f'/proc/self/fd/{pinned}', os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+        with os.fdopen(fd, 'rb') as stream:
+            if _stamp(os.fstat(stream.fileno())) != expected:
+                raise ValueError('startup failure record changed')
+            raw = stream.read(MAX_RECORD + 1)
+            if len(raw) > MAX_RECORD:
+                raise ValueError('oversized startup failure record')
+            failures = _decode_record(raw, now)
+            if (_stamp(os.fstat(stream.fileno())) != expected
+                    or _current_stamp(directory) != expected):
+                raise ValueError('startup failure record changed')
+        return failures, expected
+    finally:
+        os.close(pinned)
+
+
+def _load(directory, now):
+    return _load_record(directory, now)[0]
+
+
+def _save(directory, failures, expected):
     name = '.state-' + uuid.uuid4().hex
     fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
                  0o600, dir_fd=directory)
     try:
-        with os.fdopen(fd, 'wb') as stream:
-            stream.write(json.dumps({'version': 2, 'boot': boot_id(), 'failures': failures}).encode('ascii'))
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.replace(name, 'state.json', src_dir_fd=directory, dst_dir_fd=directory)
-        os.fsync(directory)
-    finally:
         try:
-            os.unlink(name, dir_fd=directory)
-        except FileNotFoundError:
-            pass
-
+            with os.fdopen(fd, 'wb', closefd=False) as stream:
+                stream.write(json.dumps({'version': 2, 'boot': boot_id(), 'failures': failures}).encode('ascii'))
+                stream.flush()
+                written = _stamp(os.fstat(fd))
+                os.fsync(fd)
+            if _stamp(os.fstat(fd)) != written or _current_stamp(directory, name) != written:
+                raise ValueError('startup failure staging changed')
+            if _current_stamp(directory) != expected:
+                raise ValueError('startup failure record changed')
+            if expected is None:
+                # Initial publication cannot replace a newly created record.
+                os.link(f'/proc/self/fd/{fd}', 'state.json', dst_dir_fd=directory, follow_symlinks=True)
+            else:
+                # The directory lock serializes cooperating writers. This
+                # check is not an atomic compare-and-swap against outsiders.
+                os.replace(name, 'state.json', src_dir_fd=directory, dst_dir_fd=directory)
+        finally:
+            current = _current_stamp(directory, name)
+            if current is not None:
+                if current[:2] != _stamp(os.fstat(fd))[:2]:
+                    raise ValueError('startup failure staging replaced')
+                os.unlink(name, dir_fd=directory)
+        published = _stamp(os.fstat(fd))
+        os.fsync(directory)
+        # Link/rename/cleanup change ctime and link count. Verify the other
+        # metadata and the currently visible, singly linked published inode.
+        if (published[:4] != written[:4] or published[4] != 1
+                or published[5:7] != written[5:7]
+                or _stamp(os.fstat(fd)) != published or _current_stamp(directory) != published):
+            raise ValueError('startup failure record changed after save')
+    finally:
+        os.close(fd)
 
 def status(runtime, key):
     try:
@@ -271,13 +328,13 @@ def run(runtime, key, command, *, retry=False):
     try:
         with settings_lock(runtime, exclusive=False), session_directory(runtime, key, create=True) as directory:
             start = _now()
-            failures = _load(directory, start)
+            failures, expected = _load_record(directory, start)
             if len(failures) >= LIMIT and not retry:
                 print('셸 시작 실패가 반복되었습니다. --safe-mode로 점검하고 --retry로 한 번 다시 실행하세요.', file=sys.stderr)
                 return BLOCKED
             code, interrupted = _child(command)
             failures = record_outcome(failures, start, _now(), code, interrupted)
-            _save(directory, failures)
+            _save(directory, failures, expected)
             if len(failures) >= LIMIT:
                 print('반복 시작 실패를 감지했습니다. 다음 일반 시작을 제한합니다.', file=sys.stderr)
             return code if code >= 0 else 128 - code

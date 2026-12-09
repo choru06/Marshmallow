@@ -70,7 +70,7 @@ MaterialSurface {
         property: "ripplePhase"
         from: 0
         to: 1
-        duration: Math.max(1, motion.duration("release"))
+        duration: Math.max(1, motion.times.release)
         easing.type: Easing.Linear
     }
     readonly property real targetPressure: animatePress && visualPressed ? 1 : 0
@@ -146,7 +146,7 @@ MaterialSurface {
     // Press and hover change colour quickly on the way in and ease back out.
     Behavior on color {
         enabled: motion.enabled && surface.paintActive && !surface.snappingMotion
-        ColorAnimation { id: colorAnimation; duration: motion.duration(surface.visualPressed ? "press" : "fade") }
+        ColorAnimation { id: colorAnimation; duration: motion && motion.times ? (surface.visualPressed ? motion.times.press : motion.times.fade) : 0 }
     }
     PointerPull {
         id: pull
@@ -231,7 +231,7 @@ MaterialSurface {
         enabled: surface.animatePress && !surface.snappingMotion
         NumberAnimation {
             id: pressureAnimation
-            duration: motion.duration(pressureBehavior.targetValue > 0 ? "press" : "release")
+            duration: pressureBehavior.targetValue > 0 ? motion.times.press : motion.times.release
             easing.type: motion.easing(pressureBehavior.targetValue > 0 ? "press" : "release")
             easing.bezierCurve: motion.bezierCurve(pressureBehavior.targetValue > 0 ? "press" : "release")
             easing.overshoot: motion.overshoot
@@ -241,7 +241,7 @@ MaterialSurface {
         enabled: surface.animatePress && !surface.snappingMotion
         NumberAnimation {
             id: hoverAnimation
-            duration: motion.duration(surface.hovered ? "press" : "release")
+            duration: surface.hovered ? motion.times.press : motion.times.release
             easing.type: motion.easing(surface.hovered ? "press" : "release")
             easing.bezierCurve: motion.bezierCurve(surface.hovered ? "press" : "release")
         }

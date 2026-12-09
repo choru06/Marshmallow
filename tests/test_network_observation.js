@@ -24,3 +24,20 @@ test("scoped addresses only belong to IPv6 DNS and reject unsafe zone names",()=
     for(const zone of ["","a b","x/y","x%y","a".repeat(16),"x\n"])
         assert.equal(N.validIp("fe80::1%"+zone,0,true),false);
 });
+
+test("network copy matches the actual observation and never a replacement",()=>{
+    const a={observation:{},payload:"192.0.2.1",allowed:true};
+    assert.ok(N.sameCopy(a,{...a}));
+    for(const change of [{observation:{}},{payload:"192.0.2.2"},{allowed:false}])
+        assert.equal(N.sameCopy(a,{...a,...change}),false);
+    assert.equal(N.sameCopy({...a,payload:""},{...a,payload:""}),false);
+    assert.equal(N.sameCopy(null,a),false);
+});
+test("diagnostic shapes never turn unknown or partial observations into success",()=>{
+    const cases={full:"check",limited:"attention",portal:"attention",none:"cross",unknown:"unknown",unavailable:"unknown",resolved:"unknown",unresolved:"unknown"};
+    for(const [state,expected] of Object.entries(cases)) {
+        assert.equal(N.connectivityMark(state,false),expected);
+        assert.equal(N.connectivityMark(state,true),state==="resolved"?"check":state==="unresolved"?"cross":"unknown");
+    }
+    for(const value of [null,undefined,{},42,""]) assert.equal(N.connectivityMark(value,false),"unknown");
+});

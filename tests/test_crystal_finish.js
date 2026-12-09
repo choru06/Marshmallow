@@ -54,3 +54,27 @@ test("detail has a larger bounded density and frost differs from sugar", () => {
     for(const bad of [NaN,Infinity,undefined])
         assert.equal(crystal.crystals(bad,150,24,true,false).length,0);
 });
+
+test("paint buffers allocate exactly their sampled payload and empty geometry does not evict", () => {
+    crystal.paintPlans.clear();
+    const keep=crystal.paintPlan(420,150,24,true,true);
+    for (const w of [32,48,64,80,100,260,420,1920])
+    for (const h of [24,32,48,64,150,1080])
+    for (const r of [0,4,12,24,64,4000])
+    for (const detailed of [false,true]) for (const frost of [false,true]) {
+        const plan=crystal.paintPlan(w,h,r,detailed,frost);
+        assert.equal(plan.bytes,plan.length*8);
+        assert.equal(plan.length,crystal.crystals(w,h,r,detailed,frost).length*13);
+    }
+    crystal.paintPlans.clear();
+    const retained=crystal.paintPlan(420,150,24,true,true);
+    const empty=crystal.paintPlan(32,32,16,true,false);
+    for(let i=0;i<100;i++){
+        const w=32+i/10;
+        assert.equal(crystal.paintPlan(w,w,w/2,true,false),empty);
+    }
+    assert.equal(empty.bytes,0);
+    assert.equal(crystal.paintPlans.size,1);
+    assert.equal(crystal.paintPlan(420,150,24,true,true),retained);
+    assert.ok(keep.bytes>0);
+});

@@ -261,6 +261,25 @@ Item {
             compare(scene.page, "");
             compare(testTheme.recentApps[0], "test.app0");
         }
+        function test_semantic_select_launches_focused_tile_exactly_once() {
+            const tile = part("appTile-0");
+            tile.forceActiveFocus(Qt.TabFocusReason);
+            tryCompare(tile, "activeFocus", true);
+            keyClick(Qt.Key_Select);
+            compare(launcher.appLauncher.launches, 1);
+            compare(scene.page, "");
+        }
+        function test_search_scope_requires_matching_press_and_supports_select() {
+            const scope = part("searchScopeControl");
+            scope.forceActiveFocus(Qt.TabFocusReason);
+            tryCompare(scope, "activeFocus", true);
+            keyRelease(Qt.Key_Select);
+            verify(!scope.popup.visible);
+            keyClick(Qt.Key_Select);
+            tryCompare(scope.popup, "visible", true);
+            keyClick(Qt.Key_Escape);
+            tryCompare(scope.popup, "visible", false);
+        }
         function test_launches_go_through_the_scene_launcher_that_outlives_the_page() {
             compare(launcher.appLauncher.launches, 0, "standalone, the page has its own launcher");
             mouseClick(part("appTile-1"), 35, 55);

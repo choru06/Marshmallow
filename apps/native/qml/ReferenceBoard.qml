@@ -216,6 +216,7 @@ MallowWindow {
             }
             ComboBox {
                 id: layoutMode
+                objectName: "boardLayoutMode"
                 Layout.fillWidth: true
                 Layout.minimumHeight: root.theme.target
                 textRole: "label"
@@ -225,9 +226,24 @@ MallowWindow {
                     {label:qsTr("가로 배치"), value:"horizontal"},
                     {label:qsTr("세로 배치"), value:"vertical"},
                     {label:qsTr("왼쪽 맞춤"), value:"left"},
-                    {label:qsTr("위쪽 맞춤"), value:"top"}
+                    {label:qsTr("위쪽 맞춤"), value:"top"},
+                    {label:qsTr("오른쪽 맞춤"), value:"right"},
+                    {label:qsTr("아래쪽 맞춤"), value:"bottom"},
+                    {label:qsTr("가로 중심 맞춤"), value:"center-x"},
+                    {label:qsTr("세로 중심 맞춤"), value:"center-y"},
+                    {label:qsTr("가로 균등 간격"), value:"distribute-x"},
+                    {label:qsTr("세로 균등 간격"), value:"distribute-y"}
                 ]
                 Accessible.name: qsTr("배치 방법")
+            }
+            MallowLabel {
+                theme: root.theme
+                Layout.fillWidth: true
+                visible: ["distribute-x", "distribute-y"].includes(layoutMode.currentValue)
+                text: layoutDialog.cards.length < 3
+                    ? qsTr("균등 간격은 카드 3개 이상이 필요합니다.")
+                    : qsTr("현재 카드 범위 안에서 크기와 다른 축의 위치를 유지하며 간격을 맞춥니다. 공간이 부족하면 이동하지 않습니다.")
+                wrapMode: Text.WordWrap
             }
         }
         onAccepted: {

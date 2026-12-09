@@ -114,35 +114,37 @@ Item {
         if (!Standalone.validOutputMove(selectedWindow,chosenOutputMove,workspaceRows,
                 stateModel.standaloneScreens || [],layoutCapabilities,outputMoveEpoch)) chosenOutputMove=null;
     }
-    function moveSelectedOutput() {
-        if (stateModel.standaloneMode !== true || stateModel.standaloneWindowBusy === true || !outputMoveValid) return false;
-        if (!Standalone.validOutputMove(selectedWindow,chosenOutputMove,workspaceRows,
-                stateModel.standaloneScreens || [],layoutCapabilities,outputMoveEpoch)) return false;
-        if (stateModel.runAction("move-output",chosenOutputMove)!==true) return false;
-        chosenOutputMove=null;
-        return true;
-    }
     property string chosenWorkspaceRef: ""
-    readonly property string workspaceSelection: selectedWindow ? String(selectedWindow.id) + ":" + String(selectedWindow.workspaceRef || selectedWindow.workspace || "") : ""
+    readonly property string workspaceSelection: selectedWindow
+        ? JSON.stringify([selectedWindow.id,selectedWindow.appId,selectedWindow.workspaceRef||null,
+            selectedWindow.workspace||null,outputMoveEpoch]) : ""
     onWorkspaceSelectionChanged: {
         if (workspaceField) workspaceField.text = "";
         chosenWorkspaceRef = "";
         chosenOutputMove = null;
     }
     onWorkspaceDestinationsChanged: if (!workspaceDestinations.some(row=>row.id===chosenWorkspaceRef)) chosenWorkspaceRef = ""
-    function moveToExistingWorkspace() {
-        if (!canMoveWorkspaceRef || stateModel.standaloneWindowBusy === true
-                || !Standalone.canMoveToWorkspace(selectedWindow,workspaceRows,chosenWorkspaceRef,layoutCapabilities)) return;
-        if (stateModel.runAction("move-workspace-ref",{id:selectedWindow.id,workspaceRef:chosenWorkspaceRef}) === true)
-            chosenWorkspaceRef = "";
+    function captureWorkspaceMove(kind) {
+        if (stateModel.standaloneMode!==true || stateModel.standaloneWindowBusy===true) return null;
+        const target=kind==="move-output" ? chosenOutputMove
+            : kind==="move-workspace-ref" ? chosenWorkspaceRef
+            : workspaceField ? Standalone.workspaceTarget(workspaceField.text) : null;
+        return Standalone.workspaceMoveIntent(kind,selectedWindow,target,workspaceRows,
+            stateModel.standaloneScreens||[],layoutCapabilities,outputMoveEpoch);
     }
-    function moveSelectedWorkspace() {
-        const target = Standalone.workspaceTarget(workspaceField.text);
-        if (!canMoveWorkspace || stateModel.standaloneWindowBusy === true
-                || !Standalone.canMoveWorkspace(selectedWindow, target, layoutCapabilities)) return;
-        if (stateModel.runAction("move-workspace", {id: selectedWindow.id, workspace: target}) === true)
-            workspaceField.text = "";
+    function dispatchWorkspaceMove(intent) {
+        if (!intent || !Standalone.sameWorkspaceMove(intent,captureWorkspaceMove(intent.verb))) return false;
+        if (stateModel.runAction(intent.verb,intent.argument)!==true) return false;
+        if (intent.verb==="move-output") chosenOutputMove=null;
+        else if (intent.verb==="move-workspace-ref") chosenWorkspaceRef="";
+        else if (workspaceField) workspaceField.text="";
+        return true;
     }
+    // Explicit keyboard submission uses the current intent; pointer and
+    // button keyboard activation use the captured press below.
+    function moveSelectedOutput() { return dispatchWorkspaceMove(captureWorkspaceMove("move-output")); }
+    function moveToExistingWorkspace() { return dispatchWorkspaceMove(captureWorkspaceMove("move-workspace-ref")); }
+    function moveSelectedWorkspace() { return dispatchWorkspaceMove(captureWorkspaceMove("move-workspace")); }
     property bool choosingPair: false
     readonly property bool operationBusy: !!(choosingPair && pairPanel.item && pairPanel.item.busy)
     readonly property real slideDistance: motion.spatial ? Math.min(width / 5, motion.travel * 4) : 0
@@ -1511,7 +1513,16 @@ Item {
                     text: qsTr("화면 이동")
                     plain: true
                     enabled: page.outputMoveValid && page.stateModel.standaloneWindowBusy !== true
-                    onClicked: page.moveSelectedOutput()
+                    readonly property var moveIntent: page.captureWorkspaceMove("move-output")
+                    property var pressedIntent: null
+                    onMoveIntentChanged: if (!Standalone.sameWorkspaceMove(pressedIntent,moveIntent)) pressedIntent=null
+                    onPressed: pressedIntent=moveIntent
+                    onCanceled: pressedIntent=null
+                    onClicked: {
+                        const captured=pressedIntent;
+                        pressedIntent=null;
+                        page.dispatchWorkspaceMove(captured);
+                    }
                 }
             }
             RowLayout {
@@ -1540,7 +1551,16 @@ Item {
                     plain: true
                     enabled: page.stateModel.standaloneWindowBusy !== true
                         && Standalone.canMoveToWorkspace(page.selectedWindow,page.workspaceRows,page.chosenWorkspaceRef,page.layoutCapabilities)
-                    onClicked: page.moveToExistingWorkspace()
+                    readonly property var moveIntent: page.captureWorkspaceMove("move-workspace-ref")
+                    property var pressedIntent: null
+                    onMoveIntentChanged: if (!Standalone.sameWorkspaceMove(pressedIntent,moveIntent)) pressedIntent=null
+                    onPressed: pressedIntent=moveIntent
+                    onCanceled: pressedIntent=null
+                    onClicked: {
+                        const captured=pressedIntent;
+                        pressedIntent=null;
+                        page.dispatchWorkspaceMove(captured);
+                    }
                 }
             }
             RowLayout {
@@ -1576,7 +1596,16 @@ Item {
                     enabled: page.canMoveWorkspace && page.stateModel.standaloneWindowBusy !== true
                         && Standalone.canMoveWorkspace(page.selectedWindow,
                         Standalone.workspaceTarget(workspaceField.text), page.layoutCapabilities)
-                    onClicked: page.moveSelectedWorkspace()
+                    readonly property var moveIntent: page.captureWorkspaceMove("move-workspace")
+                    property var pressedIntent: null
+                    onMoveIntentChanged: if (!Standalone.sameWorkspaceMove(pressedIntent,moveIntent)) pressedIntent=null
+                    onPressed: pressedIntent=moveIntent
+                    onCanceled: pressedIntent=null
+                    onClicked: {
+                        const captured=pressedIntent;
+                        pressedIntent=null;
+                        page.dispatchWorkspaceMove(captured);
+                    }
                 }
             }
         }

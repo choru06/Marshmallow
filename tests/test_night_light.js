@@ -318,3 +318,32 @@ test("precise custom time edits validate both fields and produce one settings pa
     assert.equal(s.startMinute,1260);
     assert.equal(s.endMinute,420);
 });
+
+test("solar transitions preserve night after polar darkness and never advertise a no-op edge", () => {
+    const s = settings({nightLightSchedule: "sun", weatherLocationName: "Tromso",
+        weatherLatitude: 69.65, weatherLongitude: 18.96});
+    const firstRise = logic.sunTimes(Date.UTC(2026, 0, 15, 11), 69.65, 18.96).sunrise;
+    assert.ok(Number.isFinite(firstRise));
+    const before = logic.evaluate(s, firstRise - 1, null, 0);
+    assert.equal(before.wanted, true);
+    assert.equal(before.temperature, 3500);
+    assert.equal(before.next, firstRise);
+    assert.equal(logic.evaluate(s, firstRise, null, 0).wanted, false);
+    assert.equal(logic.evaluate(s, firstRise, null, 3).temperature, 3500);
+    const beforeDark = logic.evaluate(s, Date.UTC(2026, 6, 25, 12), null, 0);
+    assert.equal(beforeDark.wanted, false);
+    assert.ok(beforeDark.next > Date.UTC(2026, 6, 25, 12));
+    assert.equal(logic.evaluate(s, beforeDark.next, null, 0).wanted, true);
+    const previous = process.env.TZ;
+    try {
+        const instants = [Date.UTC(2026,0,15,0), firstRise-1, firstRise,
+            Date.UTC(2026,4,18,22), Date.UTC(2026,6,25,23), Date.UTC(2026,10,28,0)];
+        const read = () => plain(instants.map(now=>logic.evaluate(s, now, null, 0)));
+        process.env.TZ = "UTC";
+        const baseline = read();
+        for (const tz of ["Pacific/Kiritimati", "America/Adak", "Asia/Seoul", "America/New_York"]) {
+            process.env.TZ = tz;
+            assert.deepEqual(read(), baseline, tz);
+        }
+    } finally { process.env.TZ = previous; }
+});

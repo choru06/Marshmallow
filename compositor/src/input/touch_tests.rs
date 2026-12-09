@@ -52,7 +52,7 @@ fn send(server: &mut TestServer, event: InputEvent<TouchBackend>) {
 }
 
 fn sample(slot: u32, x: f64, y: f64, time: u32) -> TouchSample {
-    TouchSample { slot: Some(slot).into(), x, y, time }
+    TouchSample { slot: Some(slot).into(), x, y, time, device: TouchDevice("test-touch") }
 }
 
 fn frame(server: &mut TestServer) {
@@ -437,7 +437,7 @@ fn device_removal_cancels_completed_frame_and_allows_immediate_new_sequence() {
     let mut client = server.connect();
     let target = layer(&mut server, &mut client, Layer::Overlay);
     completed_contacts(&mut server, &mut client, &target.surface);
-    send(&mut server, InputEvent::DeviceRemoved { device: TouchDevice });
+    send(&mut server, InputEvent::DeviceRemoved { device: TouchDevice("test-touch") });
     server.roundtrip(&mut client);
     assert_last_samples_then_cancel(&client);
     client.data.touch_events.clear();
@@ -448,6 +448,43 @@ fn device_removal_cancels_completed_frame_and_allows_immediate_new_sequence() {
     server.roundtrip(&mut client);
     assert!(client.data.touch_events.iter().any(|event| matches!(event,
         wl_touch::Event::Down { surface, id: 0, .. } if surface == &target.surface)));
+}
+
+#[test]
+fn independent_devices_with_same_raw_slot_do_not_alias_and_removal_drains_survivor() {
+    let mut server = TestServer::new();
+    let mut client = server.connect();
+    let target = layer(&mut server, &mut client, Layer::Overlay);
+    let a = sample(0, 120.0, 20.0, 1);
+    let b = TouchSample { device: TouchDevice("second-touch"), x: 180.0, ..a };
+    send(&mut server, InputEvent::TouchDown { event: a });
+    send(&mut server, InputEvent::TouchDown { event: b });
+    frame(&mut server);
+    server.roundtrip(&mut client);
+    let ids: Vec<_> = client.data.touch_events.iter().filter_map(|event| match event {
+        wl_touch::Event::Down { id, surface, .. } if surface == &target.surface => Some(*id),
+        _ => None,
+    }).collect();
+    assert_eq!(ids, vec![0, 1]);
+    client.data.touch_events.clear();
+    send(&mut server, InputEvent::DeviceRemoved { device: TouchDevice("unrelated") });
+    server.roundtrip(&mut client);
+    assert!(client.data.touch_events.is_empty());
+    send(&mut server, InputEvent::DeviceRemoved { device: a.device });
+    server.roundtrip(&mut client);
+    assert!(matches!(client.data.touch_events.last(), Some(wl_touch::Event::Cancel)));
+    client.data.touch_events.clear();
+    send(&mut server, InputEvent::TouchMotion { event: b });
+    send(&mut server, InputEvent::TouchDown { event: a });
+    send(&mut server, InputEvent::TouchUp { event: b });
+    send(&mut server, InputEvent::TouchUp { event: a });
+    frame(&mut server);
+    server.roundtrip(&mut client);
+    assert!(client.data.touch_events.is_empty());
+    send(&mut server, InputEvent::TouchDown { event: a });
+    frame(&mut server);
+    server.roundtrip(&mut client);
+    assert!(client.data.touch_events.iter().any(|event| matches!(event, wl_touch::Event::Down { id: 0, .. })));
 }
 
 #[test]
@@ -838,10 +875,10 @@ fn session_lock_and_unlock_cancel_touch_without_crossing_client_boundaries() {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-struct TouchDevice;
+struct TouchDevice(&'static str);
 
 impl Device for TouchDevice {
-    fn id(&self) -> String { "test-touch".into() }
+    fn id(&self) -> String { self.0.into() }
     fn name(&self) -> String { "test touch device".into() }
     fn has_capability(&self, capability: DeviceCapability) -> bool { capability == DeviceCapability::Touch }
     fn usb_id(&self) -> Option<(u32, u32)> { None }
@@ -849,11 +886,11 @@ impl Device for TouchDevice {
 }
 
 #[derive(Clone, Copy, Debug)]
-struct TouchSample { slot: TouchSlot, x: f64, y: f64, time: u32 }
+struct TouchSample { slot: TouchSlot, x: f64, y: f64, time: u32, device: TouchDevice }
 
 impl Event<TouchBackend> for TouchSample {
     fn time(&self) -> u64 { u64::from(self.time) * 1000 }
-    fn device(&self) -> TouchDevice { TouchDevice }
+    fn device(&self) -> TouchDevice { self.device }
 }
 impl TouchEvent<TouchBackend> for TouchSample {
     fn slot(&self) -> TouchSlot { self.slot }

@@ -1,0 +1,58 @@
+name: Atelier paired QML evidence
+
+"on":
+  pull_request:
+    paths:
+      - 'companion-shell/ThemeCatalog.js'
+      - 'companion-shell/ThemeStudio.qml'
+      - 'companion-shell/ThemeRecipeCard.qml'
+      - 'companion-shell/Config.qml'
+      - 'tests/render_atelier.py'
+      - '.github/workflows/atelier-evidence.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: atelier-evidence-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  paired-fixture:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          path: candidate
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: baseline
+          persist-credentials: false
+      - name: Install fixture runtime
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libgl1 libegl1
+          python3 -m venv "$RUNNER_TEMP/atelier-qt"
+          "$RUNNER_TEMP/atelier-qt/bin/python" -m pip install --disable-pip-version-check PySide6-Essentials==6.12.1
+      - name: Render matched before and after scenes, measure common edit
+        env:
+          QT_QPA_PLATFORM: offscreen
+          QT_QUICK_BACKEND: software
+        run: |
+          set -euo pipefail
+          export XDG_RUNTIME_DIR="$(mktemp -d "$RUNNER_TEMP/atelier-runtime.XXXXXXXX")"
+          trap 'rm -rf -- "$XDG_RUNTIME_DIR"' EXIT
+          python="$RUNNER_TEMP/atelier-qt/bin/python"
+          "$python" -B candidate/tests/render_atelier.py --repo baseline --output-dir "$RUNNER_TEMP/atelier-evidence/baseline"
+          "$python" -B candidate/tests/render_atelier.py --repo candidate --candidate --output-dir "$RUNNER_TEMP/atelier-evidence/candidate"
+      - name: Upload actual PNG and timing reports
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: atelier-evidence
+          path: ${{ runner.temp }}/atelier-evidence
+          if-no-files-found: warn
+          retention-days: 14

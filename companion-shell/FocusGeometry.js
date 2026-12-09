@@ -35,10 +35,17 @@ function reveal(position, origin, contentHeight, height, top, bottom, padding, a
 // Map the same painted target for both shell scroll containers. Clipping
 // ancestors bound the target; never scroll the parent to a nested editor's
 // invisible content. The canvas itself is not a clip in content coordinates.
-function mappedQuad(item, canvas) {
+function mappedQuad(item, canvas, localRect) {
     if (!(item.width>0 && item.height>0)) return null;
-    const quad=[item.mapToItem(canvas,0,0),item.mapToItem(canvas,item.width,0),
-                item.mapToItem(canvas,item.width,item.height),item.mapToItem(canvas,0,item.height)];
+    let left=0, top=0, right=item.width, bottom=item.height;
+    if (localRect) {
+        if (![localRect.x,localRect.y,localRect.width,localRect.height].every(Number.isFinite)) return null;
+        left=Math.max(left,localRect.x); top=Math.max(top,localRect.y);
+        right=Math.min(right,localRect.x+localRect.width); bottom=Math.min(bottom,localRect.y+localRect.height);
+        if (!(right>left && bottom>top)) return null;
+    }
+    const quad=[item.mapToItem(canvas,left,top),item.mapToItem(canvas,right,top),
+                item.mapToItem(canvas,right,bottom),item.mapToItem(canvas,left,bottom)];
     return quad.every(p=>Number.isFinite(p.x)&&Number.isFinite(p.y)) ? quad : null;
 }
 function cross(a,b,p) {
@@ -91,13 +98,18 @@ function clipX(points, edge, sign) {
     }
     return next;
 }
-function visibleBounds(item, canvas, left, right) {
+function visibleBounds(item, canvas, left, right, localRect) {
+    if (left && typeof left === "object") {
+        localRect = left;
+        left = undefined;
+        right = undefined;
+    }
     if (!item || !item.visible || item===canvas) return null;
     // Reject foreign focus before mapping any points.
     let ancestor=item.parent;
     while (ancestor && ancestor!==canvas) ancestor=ancestor.parent;
     if (ancestor!==canvas) return null;
-    let points=mappedQuad(item,canvas);
+    let points=mappedQuad(item,canvas,localRect);
     if (!points || !signedArea(points)) return null;
     ancestor=item.parent;
     while(ancestor && ancestor!==canvas) {
@@ -119,4 +131,13 @@ function visibleBounds(item, canvas, left, right) {
     const top=Math.min(...ys), bottom=Math.max(...ys);
     return ancestor===canvas && Number.isFinite(top) && Number.isFinite(bottom)
         && bottom>top ? {top,bottom} : null;
+}
+
+// Explicit editing may reveal the insertion caret inside a tall editor.
+// Use the real painted caret, never change editor scroll position or text.
+function editBounds(item, canvas, left, right) {
+    if (!item) return null;
+    const cursor=item.cursorRectangle;
+    return cursor ? visibleBounds(item,canvas,left,right,cursor) || visibleBounds(item,canvas,left,right)
+                  : visibleBounds(item,canvas,left,right);
 }

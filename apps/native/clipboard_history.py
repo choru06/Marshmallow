@@ -160,8 +160,12 @@ class History:
             raise ValueError('invalid-filter')
         generation = self.generation
         terms = [] if concealed or not query else [query] if literal else fold(query).split()
+        # Captured text is valid UTF-8. Exact substring matching in UTF-8
+        # preserves code-point boundaries; surrogatepass produces byte
+        # sequences that cannot appear in valid captured text.
+        literal_bytes = query.encode('utf-8', errors='surrogatepass') if terms and literal else None
         ascii_terms = ([term.encode('ascii') for term in terms]
-                       if terms and all(term.isascii() for term in terms) else None)
+                       if terms and not literal and all(term.isascii() for term in terms) else None)
         rows = []
         for e in sorted(self.items, key=lambda item: not item.pinned):
             if (kind != 'all' and kind != e.kind) or (pinned and not e.pinned):
@@ -172,10 +176,13 @@ class History:
             if terms:
                 # ASCII casefold equals bytes.lower. No decoded or folded
                 # clipboard payload is retained beyond this view.
-                if e.kind == 'text' and e.data.isascii():
+                if e.kind == 'text' and literal_bytes is not None:
+                    if literal_bytes not in e.data:
+                        continue
+                elif e.kind == 'text' and e.data.isascii():
                     if ascii_terms is None:
                         continue
-                    target = e.data if literal else e.data.lower()
+                    target = e.data.lower()
                     if not all(term in target for term in ascii_terms):
                         continue
                 else:
