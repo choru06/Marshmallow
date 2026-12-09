@@ -12,7 +12,7 @@ Text {
     font.weight: heading ? Font.Bold : Font.Normal
     font.pixelSize: heading ? theme.typeScale.body : theme.typeScale.control
     textFormat: Text.PlainText
-    wrapMode: Text.WrapAtWordBoundaryOrAnywhere
+    wrapMode: Text.Wrap
     // A heading names the group below it, so screen readers can jump between sections.
     Accessible.role: heading ? Accessible.Heading : Accessible.StaticText
     Accessible.name: text
