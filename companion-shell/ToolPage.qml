@@ -13,6 +13,41 @@ Item {
     readonly property alias scroller: scroll
     property bool followFocus: true
     property bool alignTallOnReveal: false
+    // Same contact-owner contract as FocusScrollView, used by the shared
+    // PointerPull on every TouchButton. A quick drag is still a scroll;
+    // a deliberate hold keeps the input plane and focus reveal stationary.
+    property int interactionLocks: 0
+    readonly property bool interactionLocked: interactionLocks > 0
+    property bool holdLocked: false
+    property bool revealPending: false
+    function acquireScrollLock(immediate) {
+        interactionLocks = Math.max(0, interactionLocks) + 1;
+        if (holdLocked) return;
+        if (immediate === true) lockHold();
+        else if (!holdDelay.running && !scroll.dragging) holdDelay.restart();
+    }
+    function lockHold() {
+        holdDelay.stop();
+        if (!interactionLocked) return;
+        holdLocked = true;
+        scroll.cancelFlick();
+    }
+    function releaseScrollLock() {
+        interactionLocks = Math.max(0, interactionLocks - 1);
+        if (interactionLocked) return;
+        holdDelay.stop();
+        holdLocked = false;
+        if (revealPending) {
+            revealPending = false;
+            revealAfterLayout();
+        }
+    }
+    function suspendFollowingFocus() {
+        holdDelay.stop();
+        followFocus = false;
+        alignTallOnReveal = false;
+        revealPending = false;
+    }
     implicitHeight: Math.min(600, contents.implicitHeight)
     function focusedDescendant() {
         const window = page.Window.window;
@@ -24,6 +59,7 @@ Item {
     }
     function revealFocusedItem() {
         if (!page.visible || scroll.height <= 0) return;
+        if (interactionLocked) { revealPending = true; return; }
         const bounds = followFocus ? Geometry.visibleBounds(focusedDescendant(), scroll.contentItem) : null;
         const next = Geometry.reveal(scroll.contentY, scroll.originY, scroll.contentHeight,
             scroll.height, bounds ? bounds.top : NaN, bounds ? bounds.bottom : NaN, 6, alignTallOnReveal);
@@ -37,25 +73,36 @@ Item {
         // Result visibility and wrapped labels can change geometry after focus
         // moves. Coalesce updates in an owned timer so closing the page also
         // cancels pending work instead of calling into a destroyed QML context.
-        if (page.visible && focusUpdate) focusUpdate.restart();
+        if (!page.visible || !focusUpdate) return;
+        if (interactionLocked) { revealPending = true; return; }
+        focusUpdate.restart();
     }
     onVisibleChanged: {
         if (!focusUpdate) return;
-        if (!visible) focusUpdate.stop();
-        else revealAfterLayout();
+        if (!visible) {
+            focusUpdate.stop();
+            holdDelay.stop();
+            revealPending = false;
+            alignTallOnReveal = false;
+        } else revealAfterLayout();
     }
     function resumeFollowingFocus() {
         if (!page.visible) return;
         if (!focusedDescendant()) return;
         // A new focus or an edit is explicit navigation, including while a
         // touch flick is settling. A resize alone does not restore stale focus.
-        scroll.cancelFlick();
         followFocus = true;
         alignTallOnReveal = true;
+        if (!interactionLocked) scroll.cancelFlick();
         revealFocusedItem();
         revealAfterLayout();
     }
     data: [
+        Timer {
+            id: holdDelay
+            interval: 160
+            onTriggered: if (page.visible && page.interactionLocked && !scroll.dragging) page.lockHold()
+        },
         Timer {
             id: focusUpdate
             interval: 0
@@ -70,10 +117,12 @@ Item {
             clip: true
             boundsBehavior: Flickable.StopAtBounds
             flickableDirection: Flickable.VerticalFlick
+            interactive: !page.holdLocked
             // Direct contentY updates used above do not start movement. Touch
             // drags, kinetic scrolling and wheel input do, so preserve the view
             // the user chose until they navigate or edit a control again.
-            onMovementStarted: { page.followFocus = false; page.alignTallOnReveal = false; }
+            onMovementStarted: page.suspendFollowingFocus()
+            onDraggingChanged: if (dragging) page.suspendFollowingFocus()
             onContentHeightChanged: page.revealAfterLayout()
             onHeightChanged: page.revealAfterLayout()
             onWidthChanged: page.revealAfterLayout()
