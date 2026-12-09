@@ -102,6 +102,9 @@ Item {
             function onPressed() { page.resumeFollowingFocus(); }
             function onTextEdited() { page.resumeFollowingFocus(true); }
             function onActivated() { page.resumeFollowingFocus(true); }
+            function onCursorRectangleChanged() {
+                if (page.followFocus && page.revealCaret && page.focusedDescendant()) page.revealAfterLayout();
+            }
             function onClicked() { page.resumeFollowingFocus(); }
         }
     ]

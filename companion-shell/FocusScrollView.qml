@@ -140,6 +140,9 @@ ScrollView {
         ignoreUnknownSignals: true
         function onTextEdited() { if (view.focusPath.length) view.resumeFocusFollowing(true); }
         function onActivated() { if (view.focusPath.length) view.resumeFocusFollowing(true); }
+        function onCursorRectangleChanged() {
+            if (view.followFocus && view.revealCaret && view.focusPath.length) view.scheduleReveal();
+        }
     }
     onFocusedItemChanged: resumeFocusFollowing()
     onAvailableHeightChanged: scheduleReveal()

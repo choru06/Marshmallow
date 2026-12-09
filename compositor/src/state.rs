@@ -561,6 +561,10 @@ impl State {
         self.refresh_popup_constraints();
         self.refresh_interactive_grabs();
         self.refresh_pointer_constraints();
+        if self.client_gesture.is_some() {
+            let time = std::time::Duration::from(self.clock.now()).as_millis() as u32;
+            self.validate_client_gesture(time);
+        }
         self.refresh_activation_tokens();
         if self.config_reload.is_pending() {
             self.poll_config_reload();

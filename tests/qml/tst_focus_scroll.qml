@@ -182,6 +182,7 @@ Item {
             appearance.selectedSection = "profiles";
             widgetsScroll.scrollToTop();
             appearanceScroll.scrollToTop();
+            tallEditor.text = "큰 입력 영역";
             tallScroll.scrollToTop();
             transformedScroll.height = 240;
             transformedParent.y = 0;

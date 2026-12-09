@@ -6,7 +6,7 @@ use smithay::{
         GesturePinchBeginEvent, GesturePinchUpdateEvent, GesturePinchEndEvent,
         GestureHoldBeginEvent, GestureHoldEndEvent},
     reexports::wayland_server::protocol::wl_surface::WlSurface,
-    utils::SERIAL_COUNTER,
+    utils::{Serial, SERIAL_COUNTER},
 };
 use crate::state::State;
 
@@ -17,6 +17,7 @@ pub(crate) struct ClientGesture {
     pub device: String,
     pub surface: WlSurface,
     kind: Kind,
+    enter: Serial,
 }
 
 fn valid_sample(x: f64, y: f64) -> bool {
@@ -26,6 +27,7 @@ fn valid_sample(x: f64, y: f64) -> bool {
 
 impl State {
     pub(crate) fn begin_input_gesture(&mut self, kind: Kind, device: String, fingers: u32, time: u32) {
+        self.validate_client_gesture(time);
         if !(1..=10).contains(&fingers) || (kind != Kind::Hold && fingers < 2) { return; }
         if self.viewport_swipe.as_ref().is_some_and(|swipe| !swipe.owns_device(&device))
             || self.client_gesture.as_ref().is_some_and(|gesture| gesture.device != device) {
@@ -45,8 +47,8 @@ impl State {
             self.begin_viewport_swipe(device.clone(), fingers, time);
             if self.viewport_swipe.is_some() { return; }
         }
-        let Some(surface) = pointer.current_focus() else { return; };
-        self.client_gesture = Some(ClientGesture { device, surface, kind });
+        let (Some(surface), Some(enter)) = (pointer.current_focus(), pointer.last_enter()) else { return; };
+        self.client_gesture = Some(ClientGesture { device, surface, kind, enter });
         let serial = SERIAL_COUNTER.next_serial();
         match kind {
             Kind::Swipe => pointer.gesture_swipe_begin(self, &GestureSwipeBeginEvent { serial, time, fingers }),
@@ -55,16 +57,21 @@ impl State {
         }
     }
 
-    fn owns_client_gesture(&mut self, kind: Kind, device: &str, time: u32) -> bool {
-        let Some(gesture) = &self.client_gesture else { return false; };
-        if gesture.kind != kind || gesture.device != device { return false; }
+    pub(crate) fn validate_client_gesture(&mut self, time: u32) {
+        let Some(gesture) = &self.client_gesture else { return; };
         let valid = !self.lock.is_locked() && self.overview.is_none() && self.snap_assist.is_none()
             && !self.assist_pointer.active() && !self.assist_touch.active() && !self.touch_input.has_contacts()
             && !self.pointer_locked()
             && self.seat.get_pointer().is_some_and(|pointer| !pointer.is_grabbed()
+                && pointer.last_enter() == Some(gesture.enter)
                 && pointer.current_focus().as_ref() == Some(&gesture.surface));
         if !valid { self.cancel_client_gesture(time); }
-        valid
+    }
+
+    fn owns_client_gesture(&mut self, kind: Kind, device: &str, time: u32) -> bool {
+        if !self.client_gesture.as_ref().is_some_and(|g| g.kind == kind && g.device == device) { return false; }
+        self.validate_client_gesture(time);
+        self.client_gesture.is_some()
     }
 
     pub(crate) fn update_client_swipe(&mut self, device: &str, x: f64, y: f64, time: u32) {
@@ -77,7 +84,7 @@ impl State {
 
     pub(crate) fn update_client_pinch(&mut self, device: &str, x: f64, y: f64, scale: f64, rotation: f64, time: u32) {
         if !self.owns_client_gesture(Kind::Pinch, device, time) { return; }
-        if !valid_sample(x, y) || !valid_sample(scale, rotation) || scale <= 0.0 {
+        if !valid_sample(x, y) || !valid_sample(scale, rotation) || scale < 1.0 / 256.0 {
             self.cancel_client_gesture(time); return;
         }
         if let Some(pointer) = self.seat.get_pointer() {
@@ -96,7 +103,8 @@ impl State {
         let Some(pointer) = self.seat.get_pointer() else { return; };
         // Smithay cancels active protocol gestures on pointer leave. Never
         // send a terminal event to a newly focused surface.
-        if pointer.current_focus().as_ref() != Some(&gesture.surface) { return; }
+        if pointer.last_enter() != Some(gesture.enter)
+            || pointer.current_focus().as_ref() != Some(&gesture.surface) { return; }
         let serial = SERIAL_COUNTER.next_serial();
         match gesture.kind {
             Kind::Swipe => pointer.gesture_swipe_end(self, &GestureSwipeEndEvent { serial, time, cancelled }),
@@ -108,7 +116,7 @@ impl State {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{valid_sample, Kind, WlSurface, SERIAL_COUNTER};
     use crate::test_support::{TestServer, TestClient};
     use smithay::backend::input::*;
     use std::path::PathBuf;
@@ -254,6 +262,25 @@ mod tests {
             [pinch::Event::Begin { .. }, pinch::Event::End { cancelled: 1, .. }]));
         assert!(b.data.pinch_events.is_empty());
         assert!(server.state.client_gesture.is_none());
+    }
+
+    #[test]
+    fn returning_to_the_same_surface_does_not_revive_an_old_gesture() {
+        let mut server = TestServer::new();
+        let mut client = server.connect();
+        let window = server.window(&mut client, 300, 200);
+        let _objects = subscribe(&mut server, &mut client);
+        focus(&mut server, &window.server_surface);
+        server.state.begin_input_gesture(Kind::Hold, "a".into(), 1, 2);
+        server.pointer_motion((0.0, 0.0).into());
+        focus(&mut server, &window.server_surface);
+        server.state.begin_input_gesture(Kind::Hold, "b".into(), 1, 3);
+        server.state.end_client_gesture(Kind::Hold, "a", false, 4);
+        server.state.end_client_gesture(Kind::Hold, "b", false, 5);
+        server.roundtrip(&mut client);
+        assert!(matches!(client.data.hold_events.as_slice(),
+            [hold::Event::Begin { .. }, hold::Event::End { cancelled: 1, .. },
+                hold::Event::Begin { .. }, hold::Event::End { cancelled: 0, .. }]));
     }
 
     #[test]
