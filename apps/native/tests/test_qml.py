@@ -5905,6 +5905,50 @@ class QmlTests(unittest.TestCase):
         self.assertEqual(memory.property("sampleDelegateCount"), 2)
         self.assertEqual(self.warnings, [])
 
+    def test_resource_graph_distinguishes_zero_and_missing_without_slot_overlap(self):
+        def reader():
+            return {"rows": [], "skipped": 0, "limited": False,
+                    "resources": {"cpuPercent": 20.0, "memory": {"percent": 50.0}}}
+        self.load("processes", process_reader=reader)
+        for _ in range(100):
+            if not self.host.busy:
+                break
+            QTest.qWait(20)
+        self.click("openResources")
+        QTest.qWait(80)
+        graph = self.item("systemCpuGraph")
+        graph.setProperty("samples", [{"cpu": 0}, {"cpu": None}, {"cpu": 25},
+                                       {"cpu": 100}, {"cpu": -1}, {"cpu": 101}])
+        QTest.qWait(80)
+        def visual_child(root, name):
+            pending = [root]
+            while pending:
+                item = pending.pop()
+                if item.objectName() == name:
+                    return item
+                pending.extend(item.childItems())
+            self.fail("Missing visual child: " + name)
+        plot = visual_child(graph, "resourceObservationPlot")
+        bars = [visual_child(plot, "resourceObservation_" + str(i)) for i in range(6)]
+        self.assertEqual([b.isVisible() for b in bars], [True, False, True, True, False, False])
+        self.assertEqual(bars[0].height(), 1)
+        self.assertEqual(bars[3].height(), plot.height())
+        self.assertNotEqual(bars[0].property("color"), bars[2].property("color"))
+        # Exercise the subpixel slot on the actual production plot before
+        # its parent layout can polish and restore the normal dialog width.
+        plot.setWidth(24)
+        self.assertAlmostEqual(plot.width(), 24)
+        self.assertLess(bars[0].width(), 1)
+        for left, right in zip(bars, bars[1:]):
+            self.assertLessEqual(left.x() + left.width(), right.x() + 1e-6)
+        self.assertLessEqual(bars[-1].x() + bars[-1].width(), plot.width() + 1e-6)
+        self.window.hide()
+        QTest.qWait(40)
+        self.assertEqual(graph.property("sampleDelegateCount"), 0)
+        self.window.show()
+        QTest.qWait(80)
+        self.assertFalse(self.warnings, self.warnings)
+
     def test_process_io_dashboard_device_selection_and_failure(self):
         state = {"failed": False, "count": 0}
         def reader():
