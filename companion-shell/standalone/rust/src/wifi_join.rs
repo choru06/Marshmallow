@@ -268,7 +268,7 @@ fn own_profile(data: &Settings, target: &JoinTarget, uuid: &str) -> bool {
 fn explicit_refusal(error: &zbus::Error) -> bool {
     matches!(error, zbus::Error::MethodError(name, _, _) if
         name.as_str().starts_with("org.freedesktop.NetworkManager.")
-        || matches!(name.as_str(), "org.freedesktop.DBus.Error.AccessDenied" | "org.freedesktop.DBus.Error.Failed"))
+        || name.as_str() == "org.freedesktop.DBus.Error.AccessDenied")
 }
 
 /// Delete only the exact attempt UUID, not every newly observed profile

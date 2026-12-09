@@ -165,7 +165,7 @@ impl FakeJoinNm {
             self.0.foreign_created.store(true,Ordering::SeqCst);
         }
         if matches!(self.0.mode(),"reject" | "reject-race") {
-            return Err(zbus::fdo::Error::Failed("refused".into()));
+            return Err(zbus::fdo::Error::AccessDenied("refused".into()));
         }
         if self.0.mode() == "late-race" { std::future::pending::<()>().await; }
         if self.0.mode() == "foreign-return" {
