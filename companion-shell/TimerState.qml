@@ -42,6 +42,29 @@ QtObject {
     readonly property real progress: total > 0 ? Math.max(0, Math.min(1, (total - remaining) / total)) : 0
     signal completed(bool wasFocus)
     signal audibleCompleted(string kind)
+    // QML property notifications and settings writes are synchronous. A
+    // mutation owns the whole state transition, including its persistence.
+    // Completion is delivered only after that owner has released the gate,
+    // so the completed handler can intentionally start the next session.
+    readonly property var transitionGate: ({busy:false,completion:null})
+    function withTransition(action) {
+        if (transitionGate.busy) return false;
+        transitionGate.busy = true;
+        transitionGate.completion = null;
+        let result, completion;
+        try {
+            result = action();
+            completion = transitionGate.completion;
+        } finally {
+            transitionGate.completion = null;
+            transitionGate.busy = false;
+        }
+        if (completion) {
+            completed(completion.wasFocus);
+            if (completion.audible) audibleCompleted(completion.kind);
+        }
+        return result;
+    }
     function soundAllowed(enabled, requested, quiet, owned, late, restoredExpiry) {
         return enabled === true && requested === true && (!quiet || owned)
             && !restoredExpiry && Number.isFinite(late) && late >= 0 && late <= 5000;
@@ -118,12 +141,14 @@ QtObject {
                 && desiredOption("doNotDisturb") === true) values.doNotDisturb = false;
     }
     function retryClear() {
-        quietRetry.stop();
-        if (!clearPending || active || quietRetries >= 3) return;
-        quietRetries += 1;
-        const values = {};
-        restorePendingQuiet(values);
-        persist(values, true);
+        return withTransition(() => {
+            quietRetry.stop();
+            if (!clearPending || active || quietRetries >= 3) return;
+            quietRetries += 1;
+            const values = {};
+            restorePendingQuiet(values);
+            persist(values, true);
+        });
     }
     property Connections quietWrites: Connections {
         target: countdown.theme
@@ -171,35 +196,37 @@ QtObject {
         return begin(total, false, false);
     }
     function begin(seconds, asFocus, asRest) {
-        if (!Format.validTimerSeconds(seconds)) return false;
-        sessionGeneration += 1;
-        const continuingFocus = focus && asFocus === true;
-        const values = continuingFocus ? {} : endFocus();
-        // Starting a new session supersedes the pending terminal write. Carry
-        // its still-owned quiet restore into the same atomic settings update,
-        // before persist() clears the retry. A new focus can acquire it again.
-        if (clearPending) restorePendingQuiet(values);
-        total = seconds;
-        remaining = total;
-        focus = asFocus === true;
-        rest = !focus && asRest === true;
-        if (focus && !continuingFocus) {
-            // The restore above is queued already; read the state it leads to.
-            quietBefore = "doNotDisturb" in values ? values.doNotDisturb === true : desiredOption("doNotDisturb") === true;
-            quietClaimed = (standaloneMode || desiredOption("shellNotifications") === true) && !quietBefore;
-            if (quietClaimed) values.doNotDisturb = true;
-        }
-        lastTickAt = Date.now();
-        endsAt = lastTickAt + total * 1000;
-        // Establish the new activity before clearing the old paused/completed
-        // one so views never observe a spurious empty state between sessions.
-        finished = false;
-        paused = false;
-        pausedMilliseconds = 0;
-        lastWasFocus = false;
-        lastWasRest = false;
-        persist(values, false, focus && !continuingFocus);
-        return true;
+        return withTransition(() => {
+            if (!Format.validTimerSeconds(seconds)) return false;
+            sessionGeneration += 1;
+            const continuingFocus = focus && asFocus === true;
+            const values = continuingFocus ? {} : endFocus();
+            // Starting a new session supersedes the pending terminal write. Carry
+            // its still-owned quiet restore into the same atomic settings update,
+            // before persist() clears the retry. A new focus can acquire it again.
+            if (clearPending) restorePendingQuiet(values);
+            total = seconds;
+            remaining = total;
+            focus = asFocus === true;
+            rest = !focus && asRest === true;
+            if (focus && !continuingFocus) {
+                // The restore above is queued already; read the state it leads to.
+                quietBefore = "doNotDisturb" in values ? values.doNotDisturb === true : desiredOption("doNotDisturb") === true;
+                quietClaimed = (standaloneMode || desiredOption("shellNotifications") === true) && !quietBefore;
+                if (quietClaimed) values.doNotDisturb = true;
+            }
+            lastTickAt = Date.now();
+            endsAt = lastTickAt + total * 1000;
+            // Establish the new activity before clearing the old paused/completed
+            // one so views never observe a spurious empty state between sessions.
+            finished = false;
+            paused = false;
+            pausedMilliseconds = 0;
+            lastWasFocus = false;
+            lastWasRest = false;
+            persist(values, false, focus && !continuingFocus);
+            return true;
+        });
     }
     function startFocus(minutes) {
         return start(minutes === undefined ? theme.focusMinutes : minutes, true);
@@ -208,94 +235,109 @@ QtObject {
         return start(minutes === undefined ? theme.breakMinutes : minutes, false, true);
     }
     function pause() {
-        if (!running) return;
-        const generation = sessionGeneration;
-        const at = Date.now();
-        tick(at);
-        if (!running || sessionGeneration !== generation) return;
-        const left = endsAt - at;
-        if (left <= 0) return;
-        pausedMilliseconds = left;
-        remaining = Math.ceil(left / 1000);
-        paused = true;
-        endsAt = 0;
-        persist();
+        return withTransition(() => {
+            if (!running) return;
+            const generation = sessionGeneration;
+            const at = Date.now();
+            advanceTick(at);
+            if (!running || sessionGeneration !== generation) return;
+            const left = endsAt - at;
+            if (left <= 0) return;
+            pausedMilliseconds = left;
+            remaining = Math.ceil(left / 1000);
+            paused = true;
+            endsAt = 0;
+            persist();
+        });
     }
     function resume() {
-        if (!paused || pausedMilliseconds <= 0) return;
-        lastTickAt = Date.now();
-        endsAt = lastTickAt + pausedMilliseconds;
-        paused = false;
-        pausedMilliseconds = 0;
-        tick(lastTickAt);
-        if (running) persist();
+        return withTransition(() => {
+            if (!paused || pausedMilliseconds <= 0) return;
+            lastTickAt = Date.now();
+            endsAt = lastTickAt + pausedMilliseconds;
+            paused = false;
+            pausedMilliseconds = 0;
+            advanceTick(lastTickAt);
+            if (running) persist();
+        });
     }
     // Reset is explicit and only while paused. Preserve the current session,
     // including focus's quiet ownership and the duration after +/- adjustments.
     function resetPaused() {
-        if (!canResetPaused) return false;
-        pausedMilliseconds = total * 1000;
-        remaining = total;
-        persist();
-        return true;
+        return withTransition(() => {
+            if (!canResetPaused) return false;
+            pausedMilliseconds = total * 1000;
+            remaining = total;
+            persist();
+            return true;
+        });
     }
     function togglePause() {
         if (paused) resume();
         else pause();
     }
     function add(minutes) {
-        const generation = sessionGeneration;
-        const at = Date.now();
-        if (running) tick(at);
-        if (sessionGeneration !== generation || !active || !validMinutes(minutes)) return;
-        // A countdown remains bounded even after many taps on +1 minute.
-        const extra = Math.min(Math.round(minutes * 60), 180 * 60 - total);
-        if (extra <= 0) return;
-        total += extra;
-        if (paused) {
-            pausedMilliseconds += extra * 1000;
-            remaining = Math.ceil(pausedMilliseconds / 1000);
-        } else {
-            endsAt += extra * 1000;
-            tick(at);
-        }
-        if (active) persist();
+        return withTransition(() => {
+            const generation = sessionGeneration;
+            const at = Date.now();
+            if (running) advanceTick(at);
+            if (sessionGeneration !== generation || !active || !validMinutes(minutes)) return;
+            // A countdown remains bounded even after many taps on +1 minute.
+            const extra = Math.min(Math.round(minutes * 60), 180 * 60 - total);
+            if (extra <= 0) return;
+            total += extra;
+            if (paused) {
+                pausedMilliseconds += extra * 1000;
+                remaining = Math.ceil(pausedMilliseconds / 1000);
+            } else {
+                endsAt += extra * 1000;
+                advanceTick(at);
+            }
+            if (active) persist();
+        });
     }
     // Shorten the same session without restarting it or releasing focus's
     // quiet-mode ownership. A delayed input cannot subtract past expiry.
     function subtractMinute() {
-        const generation = sessionGeneration;
-        const at = Date.now();
-        if (running) tick(at);
-        if (sessionGeneration !== generation || !canSubtractMinute) return false;
-        const left = paused ? pausedMilliseconds : endsAt - at;
-        if (left <= 60000) return false;
-        total -= 60;
-        if (paused) {
-            pausedMilliseconds -= 60000;
-            remaining = Math.ceil(pausedMilliseconds / 1000);
-        } else {
-            endsAt -= 60000;
-            tick(at);
-        }
-        if (active) persist();
-        return true;
+        return withTransition(() => {
+            const generation = sessionGeneration;
+            const at = Date.now();
+            if (running) advanceTick(at);
+            if (sessionGeneration !== generation || !canSubtractMinute) return false;
+            const left = paused ? pausedMilliseconds : endsAt - at;
+            if (left <= 60000) return false;
+            total -= 60;
+            if (paused) {
+                pausedMilliseconds -= 60000;
+                remaining = Math.ceil(pausedMilliseconds / 1000);
+            } else {
+                endsAt -= 60000;
+                advanceTick(at);
+            }
+            if (active) persist();
+            return true;
+        });
     }
     function cancel() {
-        sessionGeneration += 1;
-        endsAt = 0;
-        paused = false;
-        pausedMilliseconds = 0;
-        lastTickAt = 0;
-        remaining = 0;
-        total = 0;
-        finished = false;
-        lastWasFocus = false;
-        rest = false;
-        lastWasRest = false;
-        persist(endFocus());
+        return withTransition(() => {
+            sessionGeneration += 1;
+            endsAt = 0;
+            paused = false;
+            pausedMilliseconds = 0;
+            lastTickAt = 0;
+            remaining = 0;
+            total = 0;
+            finished = false;
+            lastWasFocus = false;
+            rest = false;
+            lastWasRest = false;
+            persist(endFocus());
+        });
     }
     function tick(now, restoredExpiry) {
+        return withTransition(() => advanceTick(now, restoredExpiry));
+    }
+    function advanceTick(now, restoredExpiry) {
         if (!running) return;
         const at = typeof now === "number" && Number.isFinite(now) ? now : Date.now();
         // A backwards clock correction must not lengthen the countdown. A
@@ -326,9 +368,10 @@ QtObject {
         finished = true;
         endsAt = 0;
         persist(endFocus());
-        // Completion stays visible until acknowledged or another timer starts.
-        completed(wasFocus);
-        if (audible) audibleCompleted(wasFocus ? "focus" : wasRest ? "break" : "timer");
+        // Publish after the owning transaction, never inside a property
+        // notification or a still-in-flight settings update.
+        transitionGate.completion = {wasFocus, audible,
+            kind: wasFocus ? "focus" : wasRest ? "break" : "timer"};
     }
     property Timer ticker: Timer {
         interval: 250
@@ -346,39 +389,41 @@ QtObject {
         return theme.settingsLoaded === true && theme.settingsQuarantined !== true;
     }
     function restore() {
-        if (restored || !restorable()) return;
-        restored = true;
-        if (active) return;
-        const saved = desiredOption("timerSession");
-        if (!saved || typeof saved !== "object" || !(saved.total > 0)) return;
-        sessionGeneration += 1;
-        total = saved.total;
-        focus = saved.focus === true;
-        rest = !focus && saved.rest === true;
-        lastWasRest = false;
-        quietClaimed = focus && saved.quietOwned === true;
-        quietBefore = quietClaimed ? false : saved.quietBefore === true;
-        finished = false;
-        lastWasFocus = false;
-        if (saved.paused === true && saved.pausedMilliseconds > 0) {
-            pausedMilliseconds = Math.min(saved.pausedMilliseconds, total * 1000);
-            remaining = Math.ceil(pausedMilliseconds / 1000);
-            paused = true;
-            endsAt = 0;
-            return;
-        }
-        // Wall-clock time: a restart (or a night switched off) is caught up.
-        // A clock set back while the shell was away leaves the saved end
-        // further off than the whole countdown; it must not freeze at full.
-        lastTickAt = 0;
-        const at = Date.now();
-        endsAt = Math.min(saved.endsAt, at + total * 1000);
-        const corrected = endsAt !== saved.endsAt;
-        remaining = total;
-        tick(at, true);
-        // Save the one-time clamp, otherwise every restart can restore a
-        // full countdown until the old wall-clock deadline comes back in range.
-        if (corrected && running) persist();
+        return withTransition(() => {
+            if (restored || !restorable()) return;
+            restored = true;
+            if (active) return;
+            const saved = desiredOption("timerSession");
+            if (!saved || typeof saved !== "object" || !(saved.total > 0)) return;
+            sessionGeneration += 1;
+            total = saved.total;
+            focus = saved.focus === true;
+            rest = !focus && saved.rest === true;
+            lastWasRest = false;
+            quietClaimed = focus && saved.quietOwned === true;
+            quietBefore = quietClaimed ? false : saved.quietBefore === true;
+            finished = false;
+            lastWasFocus = false;
+            if (saved.paused === true && saved.pausedMilliseconds > 0) {
+                pausedMilliseconds = Math.min(saved.pausedMilliseconds, total * 1000);
+                remaining = Math.ceil(pausedMilliseconds / 1000);
+                paused = true;
+                endsAt = 0;
+                return;
+            }
+            // Wall-clock time: a restart (or a night switched off) is caught up.
+            // A clock set back while the shell was away leaves the saved end
+            // further off than the whole countdown; it must not freeze at full.
+            lastTickAt = 0;
+            const at = Date.now();
+            endsAt = Math.min(saved.endsAt, at + total * 1000);
+            const corrected = endsAt !== saved.endsAt;
+            remaining = total;
+            advanceTick(at, true);
+            // Save the one-time clamp, otherwise every restart can restore a
+            // full countdown until the old wall-clock deadline comes back in range.
+            if (corrected && running) persist();
+        });
     }
     property Connections settingsLoad: Connections {
         target: countdown.theme

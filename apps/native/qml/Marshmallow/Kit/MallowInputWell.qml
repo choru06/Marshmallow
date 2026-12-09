@@ -48,7 +48,9 @@ Rectangle {
     function syncLip(immediate) {
         if (!ready) return;
         finishClock.stop();
-        const target = lipTarget;
+        // Policy notifications can precede the derived lipTarget binding.
+        // Settle against current inputs so restoring interactivity is immediate.
+        const target = finishAllowed && !focused ? 1 : 0;
         const time = target > lipDepth ? theme.releaseMs : theme.pressMs;
         if (immediate || !animateFinish || !Number.isFinite(time) || time <= 0
                 || Math.abs(lipDepth - target) < 0.0001) {

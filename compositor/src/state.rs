@@ -821,7 +821,7 @@ impl State {
                 let (focused_title, focused_app_id) = focused
                     .as_ref()
                     .map(|window| {
-                        let (title, app_id) = crate::shell::window_title_and_app_id(window);
+                        let (title, app_id) = crate::shell::title_and_app_id(window);
                         (
                             (!title.is_empty()).then_some(title),
                             (!app_id.is_empty()).then_some(app_id),
@@ -873,7 +873,7 @@ impl State {
                     .all()
                     .enumerate()
                     .map(|(idx, window)| {
-                        let (title, app_id) = crate::shell::window_title_and_app_id(window);
+                        let (title, app_id) = crate::shell::title_and_app_id(window);
                         let workspace = self
                             .stack
                             .workspace_of(window)
@@ -913,12 +913,12 @@ impl State {
                             .collect();
                         let focused_app_id = if number == active_ws {
                             self.focused_window().and_then(|w| {
-                                let (_, app_id) = crate::shell::window_title_and_app_id(&w);
+                                let (_, app_id) = crate::shell::title_and_app_id(&w);
                                 (!app_id.is_empty()).then_some(app_id)
                             })
                         } else {
                             ws_windows.last().and_then(|w| {
-                                let (_, app_id) = crate::shell::window_title_and_app_id(w);
+                                let (_, app_id) = crate::shell::title_and_app_id(w);
                                 (!app_id.is_empty()).then_some(app_id)
                             })
                         };

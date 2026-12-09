@@ -15,6 +15,7 @@ RowLayout {
     readonly property real remaining: Math.max(0, total-segments.reduce((s, r) => s+Number(r[metric]), 0))
     readonly property var shades: [theme.accent, theme.ink, theme.muted, theme.tint]
     readonly property var ranges: arcPlan(segments, metric, total)
+    readonly property var labelPlans: Array.from({length: 8}, (_, i) => labelPlan(theme, i))
     property int activeSegment: -1
     property int pressedSegment: -1
     spacing: 8
@@ -53,6 +54,46 @@ RowLayout {
         return ranges[Math.max(0, Math.min(ranges.length - 1, i + (command === "previous" ? -1 : 1)))].index
     }
 
+    // The latter four arcs are source-over strokes on the opaque tint ring.
+    // Select ink against that composited surface, not the unblended shade.
+    function labelPlan(theme, index) {
+        const shades = [theme.accent, theme.ink, theme.muted, theme.tint]
+        const preferred = index % 4 === 0 ? theme.onAccent
+            : index % 4 === 1 ? theme.window : theme.ink
+        function rgb(value) {
+            const hex = String(value)
+            return /^#[0-9a-fA-F]{6}$/.test(hex)
+                ? [1, 3, 5].map(offset => parseInt(hex.slice(offset, offset + 2), 16))
+                : null
+        }
+        function luminance(channels) {
+            const linear = channels.map(channel => {
+                const s = channel / 255
+                return s <= 0.04045 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4)
+            })
+            return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
+        }
+        const shade = rgb(shades[index % 4]), tint = rgb(theme.tint)
+        if (shade && tint) {
+            const alpha = index >= 4 ? 0.65 : 1
+            const painted = shade.map((channel, i) => Math.round(channel * alpha + tint[i] * (1 - alpha)))
+            const bg = luminance(painted)
+            const minimum = theme.highContrast === true ? 7 : 4.5
+            // Keep the original palette ink when legible. The small margin
+            // accounts for 8-bit Canvas alpha/compositing rounding.
+            for (const ink of [preferred, theme.ink, theme.window, theme.onAccent]) {
+                const channels = rgb(ink)
+                if (!channels) continue
+                const fg = luminance(channels)
+                if ((Math.max(bg, fg) + 0.05) / (Math.min(bg, fg) + 0.05) >= minimum + 0.05)
+                    return {ink: ink, backing: ""}
+            }
+        }
+        // Mid-tones can make the requested contrast impossible directly on
+        // an arc. The native palette guarantees this opaque semantic pair.
+        return {ink: theme.ink, backing: theme.window}
+    }
+
     function resetArcs() {
         pressedSegment = -1
         activeSegment = nextSegment(ranges, -1, "home")
@@ -66,6 +107,7 @@ RowLayout {
     onInteractiveChanged: pressedSegment = -1
     onActiveSegmentChanged: if (ring && ring.available) ring.requestPaint()
     onShadesChanged: if (ring && ring.available) ring.requestPaint()
+    onLabelPlansChanged: if (ring && ring.available) ring.requestPaint()
     onRemainingChanged: if (ring && ring.available) ring.requestPaint()
     Component.onCompleted: resetArcs()
 
@@ -135,9 +177,16 @@ RowLayout {
                     ctx.font = "bold 11px sans-serif"
                     ctx.textAlign = "center"
                     ctx.textBaseline = "middle"
-                    ctx.fillStyle = i % panel.shades.length === 0 ? panel.theme.onAccent
-                        : i % panel.shades.length === 1 ? panel.theme.window : panel.theme.ink
-                    ctx.fillText(String(i+1),cx+radius*Math.cos(middle),cy+radius*Math.sin(middle))
+                    const label = panel.labelPlans[i]
+                    const x = cx + radius*Math.cos(middle), y = cy + radius*Math.sin(middle)
+                    if (label.backing) {
+                        ctx.fillStyle = label.backing
+                        ctx.beginPath()
+                        ctx.arc(x, y, thick/2, 0, 2*Math.PI)
+                        ctx.fill()
+                    }
+                    ctx.fillStyle = label.ink
+                    ctx.fillText(String(i+1), x, y)
                 }
                 if (ring.activeFocus && i === panel.activeSegment) {
                     // Draw the keyboard focus outline outside the data arc.

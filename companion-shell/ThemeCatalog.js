@@ -42,7 +42,8 @@ var effects = [
 ];
 var categories = [
     {id: "dessert", name: "디저트 가게"}, {id: "dreamy", name: "꿈꾸는 빛"},
-    {id: "cozy", name: "포근한 방"}, {id: "craft", name: "작은 공방"}
+    {id: "cozy", name: "포근한 방"}, {id: "craft", name: "작은 공방"},
+    {id: "signature", name: "시그니처"}
 ];
 var surfaceRoles = ["panel", "dock", "widget", "control"];
 var appearanceKeys = ["colorMode", "accentMode", "surfaceRadius", "flavour", "material", "opacityPercent", "decoration", "surfaceRoundness",
@@ -79,6 +80,14 @@ function look(flavour, material, decoration, roundness, gloss, texture, ornament
         decorationStrength: ornaments, shadowStrength: shadow, customColorsEnabled: true,
         pressColorMode: "auto", customPressColor: "", customAccent: accent, customTint: tint, effectLayers: layers ? layers.slice() : [],
         effectStrength: typeof strength === "number" ? strength : 55, surfaceMaterials: inheritedMaterials(), surfaceOptics: inheritedOptics()};
+}
+// Signature desserts express the material itself, not decorative motifs.
+// These settings are ordinary version-1 ingredients, not a separate theme engine.
+function signatureLook(flavour, material, roundness, gloss, texture, shadow, accent, tint) {
+    var settings = look(flavour, material, "none", roundness, gloss, texture, 0,
+        shadow, accent, tint, [], 0);
+    settings.opacityPercent = 96;
+    return settings;
 }
 var recipes = [
     {id: "custard-pudding", category: "dessert", name: "커스터드 푸딩", note: "바닐라 크림 위 캐러멜 한 숟갈",
@@ -128,7 +137,15 @@ var recipes = [
     {id: "galaxy-glass", category: "dreamy", name: "은하수유리", note: "맑은 유리 안에 작은 밤하늘",
         settings: look("Lavender", "glass", "moons", 28, 92, 42, 46, 52, "#7456A5", "#D9C9F0", ["aurora", "prism"], 54)},
     {id: "sugar-jelly", category: "dessert", name: "설탕젤리", note: "탱글한 젤리에 반짝 설탕옷",
-        settings: look("Strawberry", "jelly", "cherries", 38, 86, 58, 36, 66, "#AB4978", "#F1B8D8", ["sugar", "bubbles"], 52)}
+        settings: look("Strawberry", "jelly", "cherries", 38, 86, 58, 36, 66, "#AB4978", "#F1B8D8", ["sugar", "bubbles"], 52)},
+    {id: "vanilla-souffle", category: "signature", name: "바닐라 수플레", note: "공기를 머금은 크림빛, 부드러운 확산광",
+        settings: signatureLook("Cream", "marshmallow", 30, 14, 48, 32, "#796251", "#EEE0CC")},
+    {id: "matcha-mousse", category: "signature", name: "말차 무스", note: "차분한 말차색과 매끈한 크림층",
+        settings: signatureLook("Mint", "pudding", 26, 28, 34, 30, "#48664E", "#D6E1CF")},
+    {id: "cacao-ganache", category: "signature", name: "카카오 가나슈", note: "따뜻한 카카오색과 절제된 새틴 광택",
+        settings: signatureLook("Strawberry", "porcelain", 22, 38, 20, 26, "#76534B", "#E7D4CC")},
+    {id: "lilac-meringue", category: "signature", name: "라일락 머랭", note: "가벼운 보랏빛과 은은한 진주 광택",
+        settings: signatureLook("Lavender", "pearl", 28, 32, 25, 28, "#6E638A", "#E2DCEB")}
 ];
 
 // Search the current gallery subset, preserving its order and identity when empty.
@@ -453,8 +470,11 @@ function surprise(options, seed, keepColors) {
     for (var i = 0; i < seedText.length; ++i) state = Math.imul(state ^ seedText.charCodeAt(i), 16777619) >>> 0;
     function random() { state = (Math.imul(state, 1664525) + 1013904223) >>> 0; return state / 4294967296; }
     function pick(values) { return values[Math.floor(random() * values.length)]; }
-    var colourRecipe = pick(recipes);
-    var family = recipes.filter(function (entry) { return entry.category === colourRecipe.category; });
+    // Preserve existing seed-to-look mapping; curated signature recipes
+    // are deliberately opt-in rather than randomized decorative looks.
+    var shufflePool = recipes.filter(function (entry) { return entry.category !== "signature"; });
+    var colourRecipe = pick(shufflePool);
+    var family = shufflePool.filter(function (entry) { return entry.category === colourRecipe.category; });
     var materialRecipe = pick(family);
     var result = recipe(materialRecipe.id);
     ["flavour", "colorMode", "accentMode", "customColorsEnabled", "customAccent", "customTint", "pressColorMode", "customPressColor"].forEach(function (key) { result[key] = colourRecipe.settings[key]; });
