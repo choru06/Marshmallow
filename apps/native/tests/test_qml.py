@@ -7847,6 +7847,27 @@ class QmlTests(unittest.TestCase):
         self.assertFalse(switch.property("checked"))
         self.assertFalse(self.warnings, self.warnings)
 
+    def test_switch_constrained_visual_track_and_nominal_minimum(self):
+        self.load("gallery")
+        switch = self.item("sampleSwitch")
+        track = switch.property("indicator")
+        thumb = self.item("switchThumb")
+        # An explicit width bypasses Layout.minimumWidth, as during an
+        # intermediate host resize. Use the actual geometry on each update.
+        original_width = switch.width()
+        switch.setProperty("text", "")
+        for width in (48, 32, 24, 64):
+            switch.setWidth(width)
+            for checked in (False, True):
+                switch.setProperty("checked", checked)
+                self.assertGreaterEqual(track.x(), -0.01)
+                self.assertLessEqual(track.x() + track.width(), switch.width() + 0.01)
+                self.assertLessEqual(thumb.x() + thumb.width(), track.width() + 0.01)
+                self.assertLessEqual(thumb.height(), track.height() + 0.01)
+                self.assertGreaterEqual(switch.property("minimumControlWidth"), 64)
+        switch.setWidth(original_width)
+        self.assertEqual(track.width(), 48)
+
     def test_switch_and_tab_use_shared_motion_and_real_input(self):
         self.load("gallery", reduced_motion=False, motion_settings={"speed": 0.5},
                   appearance_settings={"pressResponse": "squish"})
