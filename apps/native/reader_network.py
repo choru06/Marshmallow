@@ -23,7 +23,8 @@ def resolve(host):
     rows = socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM, proto=socket.IPPROTO_TCP)
     if not rows or len(rows) > 32 or any(not public_address(row[4][0]) for row in rows):
         raise ValueError('non-public-address')
-    return rows[0]
+    # Validate the entire DNS answer before trying any address.
+    return tuple(dict.fromkeys(rows))
 
 
 class _DeadlineReader(io.RawIOBase):
@@ -67,27 +68,51 @@ class _ResponseSocket:
 
 
 class PinnedHTTPS(http.client.HTTPSConnection):
-    def __init__(self, host, row, deadline):
+    def __init__(self, host, rows, deadline):
         super().__init__(host, 443, timeout=IO_TIMEOUT, context=ssl.create_default_context())
-        self.row = row
+        # Accept the original single-row constructor used by existing callers.
+        self.rows = (rows,) if rows and isinstance(rows[0], int) else rows
         self.deadline = deadline
 
     def response_class(self, sock, *args, **kwargs):
         return http.client.HTTPResponse(_ResponseSocket(sock, self.deadline), *args, **kwargs)
 
     def connect(self):
-        family, kind, proto, _, address = self.row
-        sock = socket.socket(family, kind, proto)
-        try:
-            sock.settimeout(_deadline_check(self.deadline))
-            sock.connect(address)
-            sock.settimeout(_deadline_check(self.deadline))
-            sock = self._context.wrap_socket(sock, server_hostname=self.host)
-            sock.settimeout(_deadline_check(self.deadline))
-            self.sock = sock
-        except BaseException:
-            sock.close()
-            raise
+        _deadline_check(self.deadline)
+        connect_deadline = min(self.deadline, time.clock_gettime(time.CLOCK_BOOTTIME) + IO_TIMEOUT)
+        last_error = None
+        for index, (family, kind, proto, _, address) in enumerate(self.rows):
+            remaining = connect_deadline - time.clock_gettime(time.CLOCK_BOOTTIME)
+            if remaining <= 0:
+                break
+            sock = None
+            try:
+                sock = socket.socket(family, kind, proto)
+                # Reserve a share of the TCP budget for every remaining address.
+                sock.settimeout(min(_deadline_check(self.deadline),
+                                    remaining / (len(self.rows) - index)))
+                sock.connect(address)
+            except OSError as error:
+                if sock is not None:
+                    sock.close()
+                last_error = error
+                continue
+            except BaseException:
+                if sock is not None:
+                    sock.close()
+                raise
+            try:
+                sock.settimeout(_deadline_check(self.deadline))
+                sock = self._context.wrap_socket(sock, server_hostname=self.host)
+                sock.settimeout(_deadline_check(self.deadline))
+                self.sock = sock
+                return
+            except BaseException:
+                # TLS/certificate failures must never retry another address.
+                sock.close()
+                raise
+        _deadline_check(self.deadline)
+        raise TimeoutError('feed-connect-time-limit') from last_error
 
 
 def _deadline_check(deadline):

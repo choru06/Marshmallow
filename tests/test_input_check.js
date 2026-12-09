@@ -120,8 +120,8 @@ test("diagonal pointer event publishes one bounded state and repeat keeps identi
     assert.equal(next.seen,original.seen);
     assert.equal(next.held,original.held);
     assert.equal(context.observePointers(next,["wheel-right","wheel-up"]),next);
-    assert.deepEqual(plain(context.coverage(next)),{keys:0,pointer:2/10});
-    assert.deepEqual(plain(context.coverage(original)),{keys:0,pointer:0});
+    assert.deepEqual(plain(context.coverage(next)),{keys:0,pointer:2/10,keySeen:0,keyTotal:16});
+    assert.deepEqual(plain(context.coverage(original)),{keys:0,pointer:0,keySeen:0,keyTotal:16});
 });
 test("contact is bound to the current explicitly armed test generation", () => {
     for(const started of [-1,0,1,2,2147483647,NaN,Infinity])
@@ -130,4 +130,32 @@ test("contact is bound to the current explicitly armed test generation", () => {
                 for(const same of [false,true])
                     assert.equal(context.contactValid(started,current,testing,same),
                         testing&&same&&Number.isSafeInteger(started)&&started>=0&&started===current);
+});
+
+test("coverage tracks the selected keyboard group and remains bounded across all groups", () => {
+    let state=context.fresh();
+    const groups=["basic","letters","numbers","functions"];
+    const check=()=>{
+        for(const group of groups) {
+            const targets=context.keyTargets(group);
+            const observed=targets.filter(key=>state.seen.includes(key)).length;
+            const result=context.coverage(state,group);
+            assert.equal(result.keys,observed/targets.length);
+            assert.equal(result.keySeen,observed);
+            assert.equal(result.keyTotal,targets.length);
+            assert.ok(result.keys>=0&&result.keys<=1);
+            assert.equal(result.pointer,state.pointer.length/context.pointer.length);
+        }
+    };
+    check();
+    for(const group of ["letters","numbers","functions","basic"])
+        for(const key of context.keyTargets(group)) {
+            state=context.keyDown(state,key,false,group);
+            state=context.keyUp(state,key,false);
+            check();
+        }
+    assert.equal(state.seen.length,73);
+    for(const group of groups) assert.equal(context.coverage(state,group).keys,1);
+    assert.equal(context.coverage(state,"missing").keys,0);
+    assert.equal(context.coverage(state,"missing").keyTotal,0);
 });

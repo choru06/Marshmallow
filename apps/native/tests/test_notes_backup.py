@@ -37,6 +37,33 @@ class NotesBackupTests(unittest.TestCase):
         self.assertEqual(import_notes(other, self.file), {"added": 0, "skipped": 2})
         self.assertEqual(other.get(first["id"]), newer)
 
+    def test_export_does_not_publish_retired_store_after_sync(self):
+        from apps.native.notes_documents import export_document
+        from contextlib import closing
+        import stat
+        for kind in ("backup", "document"):
+            with self.subTest(kind=kind), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                path = root / "notes.sqlite3"
+                out = root / ("backup.json" if kind == "backup" else "note.txt")
+                with closing(NotesStore(path)) as store:
+                    note = store.save("", 0, "old", "private")
+                    sync = os.fsync
+
+                    def replace(fd):
+                        sync(fd)
+                        if stat.S_ISREG(os.fstat(fd).st_mode):
+                            path.rename(root / "retired.sqlite3")
+
+                    with patch("os.fsync", side_effect=replace):
+                        with self.assertRaisesRegex(NotesError, "unsafe-storage"):
+                            if kind == "backup":
+                                export_notes(store, out)
+                            else:
+                                export_document(store, out, note["id"], 1)
+                    self.assertFalse(out.exists())
+                    self.assertFalse(list(root.glob(".mallow-notes-*")))
+
     def test_export_never_overwrites_or_leaves_partial_files(self):
         self.store.save("", 0, "note", "body")
         self.file.write_bytes(b"keep")

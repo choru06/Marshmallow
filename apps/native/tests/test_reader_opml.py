@@ -59,6 +59,56 @@ class OpmlTests(unittest.TestCase):
             save_opml(link, data)
         self.assertFalse(list(self.root.glob('.mallow-opml-*')))
 
+    def test_opml_round_trip_preserves_literal_labels(self):
+        labels = ('A <B> C', 'A &amp; B', '<script>literal</script>',
+                  '한글 😀', 'line\nnext', 'a  b', 'a\tb', '  A  ', 'x'*256)
+        rows = [(f'https://example.org/{i}', label) for i, label in enumerate(labels)]
+        import_subscriptions(self.store, rows)
+        restored = parse_opml(encode_opml(self.store.feeds()))
+        self.assertEqual(dict(restored), dict(rows))
+
+    def test_opml_blank_title_fallback_and_length_limit(self):
+        raw = b'<opml><body><outline title=" " text="Other" xmlUrl="https://example.org/feed"/></body></opml>'
+        self.assertEqual(parse_opml(raw), [('https://example.org/feed', 'Other')])
+        url = 'https://example.org/feed'
+        for title, expected in (('x'*257, 'x'*256), (' ', url)):
+            self.assertEqual(parse_opml(encode_opml([dict(url=url, title=title)])), [(url, expected)])
+
+    def test_reader_opml_label_is_plain_in_selector_and_popup(self):
+        try:
+            from PySide6.QtCore import QUrl, Qt
+            from PySide6.QtQml import QQmlExpression, qmlContext
+        except ImportError:
+            self.skipTest('PySide6 is required for the Reader OPML UI contract')
+        from PySide6.QtTest import QTest
+        from apps.native.tests.test_qml import QmlTests
+        QmlTests.setUpClass()
+        ui = QmlTests(methodName='runTest')
+        self.addCleanup(ui.doCleanups)
+        from apps.native.reader_opml import encode_opml
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            title = '<b>literal</b> &amp; <img src="https://example.org/image.png">'
+            opml = path / "feeds.opml"
+            opml.write_bytes(encode_opml([dict(url="https://example.org/feed", title=title)]))
+            ui.load("reader", reader_path=path/"private/feeds.sqlite3")
+            ui.window.resize(1060, 760)
+            self.assertTrue(ui.host.importReaderOpml(QUrl.fromLocalFile(str(opml))))
+            QTest.qWait(80)
+            ui.click("readerFeedSelector")
+            option = ui.item("readerFeedOptionLabel1")
+            self.assertEqual(option.property("text"), title + " · 0")
+            self.assertEqual(QQmlExpression(qmlContext(option), option, "textFormat === Text.PlainText").evaluate(), (True, False))
+            # Select the second item through the existing keyboard contract.
+            QTest.keyClick(ui.window, Qt.Key.Key_Down)
+            QTest.keyClick(ui.window, Qt.Key.Key_Return)
+            QTest.qWait(80)
+            label = ui.item("readerFeedLabel")
+            self.assertEqual(label.property("text"), title + " · 0")
+            self.assertEqual(QQmlExpression(qmlContext(label), label, "textFormat === Text.PlainText").evaluate(), (True, False))
+            self.assertFalse(ui.warnings, ui.warnings)
+
+
     def test_export_parent_replacement_and_sync_failure(self):
         parent = self.root / 'destination'
         parent.mkdir()
@@ -104,6 +154,43 @@ class OpmlTests(unittest.TestCase):
             self.assertFalse(save_opml(path, b'<opml><body/></opml>'))
         self.assertEqual(path.read_bytes(), b'replacement')
         self.assertFalse(list(self.root.glob('.mallow-opml-*')))
+
+    def test_export_never_unlinks_replacement_staging_name(self):
+        path = self.root / 'feeds.opml'
+        data = b'<opml><body/></opml>'
+        for phase in ('before-link', 'after-link'):
+            with self.subTest(phase=phase), tempfile.TemporaryDirectory(dir=self.root) as tmp:
+                root = Path(tmp)
+                path = root / 'feeds.opml'
+                sync, link = os.fsync, os.link
+                replaced = []
+
+                def replace_staging():
+                    staging = next(root.glob('.mallow-opml-*'))
+                    staging.rename(root / 'retired')
+                    staging.write_bytes(b'keep foreign file')
+                    replaced.append(staging)
+
+                def after_sync(fd):
+                    if phase == 'before-link' and stat.S_ISREG(os.fstat(fd).st_mode):
+                        replace_staging()
+                    sync(fd)
+
+                def after_link(*args, **kwargs):
+                    link(*args, **kwargs)
+                    if phase == 'after-link':
+                        replace_staging()
+
+                with patch('os.fsync', side_effect=after_sync), patch('os.link', side_effect=after_link):
+                    if phase == 'before-link':
+                        with self.assertRaises(OSError):
+                            save_opml(path, data)
+                        self.assertFalse(path.exists())
+                    else:
+                        self.assertFalse(save_opml(path, data))
+                        self.assertEqual(path.read_bytes(), data)
+                self.assertEqual(len(replaced), 1)
+                self.assertEqual(replaced[0].read_bytes(), b'keep foreign file')
 
     def test_export_rejects_symlink_parent(self):
         alias = self.root / 'alias'

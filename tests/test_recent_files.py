@@ -1065,14 +1065,15 @@ class RecentFilesWorkTests(unittest.TestCase):
 
         with patch.object(Path, 'lstat', observe):
             self.assertEqual(recent.resolve(self.db, first['id'], 'file'), target.as_uri())
-            self.assertEqual(seen, [self.db, target])
+            self.assertEqual(seen, [self.db, target, self.db])
             seen.clear()
             self.assertEqual(recent.properties(self.db, first['id'])['sizeBytes'], '4')
-            self.assertEqual(seen, [self.db, target])
+            self.assertEqual(seen, [self.db, target, self.db])
             seen.clear()
             self.assertEqual(recent.resolve(self.db, last['id'], 'file'), (self.root / last['name']).as_uri())
             self.assertEqual(seen[0], self.db)
-            self.assertEqual(len(seen[1:]), recent.LIMIT)
+            self.assertEqual(seen[-1], self.db)
+            self.assertEqual(len(seen[1:-1]), recent.LIMIT)
         outside = self.root / '24.txt'
         import hashlib
         outside_id = hashlib.sha256(outside.as_uri().encode()).hexdigest()
@@ -1087,6 +1088,67 @@ class RecentFilesWorkTests(unittest.TestCase):
         result = recent.list_recent(self.db)
         self.assertEqual([row['name'] for row in result], ['02.txt'])
         self.assertEqual(recent.resolve(self.db, result[0]['id'], 'file'), (self.root / '02.txt').as_uri())
+
+
+class ProviderPublicationTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.db = self.root / 'recently-used.xbel'
+        self.target = self.root / '한글 asset.blend'
+        self.target.write_bytes(b'data')
+        self.public = '<xbel><bookmark href=' + quoteattr(self.target.as_uri()) + ' /></xbel>'
+        self.private = self.public.replace(' />', '><private/></bookmark>')
+        self.db.write_text(self.public)
+        self.key = recent.list_recent(self.db)[0]['id']
+
+    def mutate(self, change):
+        if change == 'rewrite':
+            self.db.write_text(self.private)
+        elif change == 'replace':
+            replacement = self.db.with_suffix('.new')
+            replacement.write_text(self.private)
+            replacement.replace(self.db)
+        else:
+            self.db.unlink()
+
+    def test_provider_retired_during_target_metadata_never_publishes(self):
+        operations = [lambda: recent.list_recent(self.db),
+                      lambda: recent.list_recent(self.db, include_properties=True),
+                      lambda: recent.search_recent(self.db, 'asset'),
+                      lambda: recent.resolve(self.db, self.key, 'file'),
+                      lambda: recent.resolve(self.db, self.key, 'folder', 'asset'),
+                      lambda: recent.properties(self.db, self.key),
+                      lambda: recent.reveal(self.db, self.key)]
+        original = Path.lstat
+        for change in ('rewrite', 'replace', 'remove'):
+            for index, operation in enumerate(operations):
+                with self.subTest(change=change, operation=index):
+                    self.db.write_text(self.public)
+                    def observe(path, *args, **kwargs):
+                        result = original(path, *args, **kwargs)
+                        if path == self.target:
+                            self.mutate(change)
+                        return result
+                    with patch.object(Path, 'lstat', observe), patch.object(recent.subprocess, 'run') as send:
+                        with self.assertRaises(recent.RecentError):
+                            operation()
+                        send.assert_not_called()
+                    self.assertEqual(recent.list_recent(self.db), [])
+
+    def test_empty_missing_provider_remains_empty(self):
+        self.db.unlink()
+        self.assertEqual(recent.list_recent(self.db), [])
+        self.assertEqual(recent.search_recent(self.db, 'asset'), [])
+
+    def test_normal_metadata_and_action_keep_previous_contract(self):
+        self.assertEqual(recent.resolve(self.db, self.key, 'file'), self.target.as_uri())
+        self.assertEqual(recent.properties(self.db, self.key)['sizeBytes'], '4')
+        with patch.object(recent.subprocess, 'run') as send:
+            self.assertEqual(recent.reveal(self.db, self.key), {'id': self.key, 'requested': True})
+            self.assertIn(self.target.as_uri(), send.call_args.args[0])
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -38,6 +38,9 @@ QtObject {
         return Array.from(nodes).filter(node => node && node.isSink === false
             && node.isStream === false && !!node.audio);
     }
+    // The attempt owns the exact live object even before pending/busy
+    // properties are published. Loss is irreversible for this request.
+    readonly property var selectionGate: ({source:null,sink:null})
     property bool sourceSelectionBusy: false
     property var pendingSource: null
     property string sourceSelectionMessage: ""
@@ -51,24 +54,38 @@ QtObject {
     }
     onSourceChanged: observeSourceSelection()
     onSourceNodesChanged: observeSourceSelection()
+    property Connections sourceProviderConnection: Connections {
+        target: Pipewire
+        function onReadyChanged() { state.observeSourceSelection(); }
+    }
 
+    function sourceSelectionLive(node) {
+        return !!node && Pipewire.ready && sourceNodes.includes(node);
+    }
     function finishSourceSelection(message) {
+        const attempt = selectionGate.source;
+        if (attempt && attempt.finishing) return;
+        if (attempt) attempt.finishing = true;
         sourceSelectionDeadline.stop();
         pendingSource = null;
-        sourceSelectionBusy = false;
         sourceSelectionMessage = message;
+        sourceSelectionBusy = false;
+        selectionGate.source = null;
     }
     function observeSourceSelection() {
-        if (!sourceSelectionBusy) return;
-        if (!pendingSource || !Pipewire.ready || !sourceNodes.includes(pendingSource)) {
+        const attempt = selectionGate.source;
+        if (!attempt || attempt.finishing) return;
+        if (!sourceSelectionLive(attempt.node)) attempt.retired = true;
+        if (attempt.launching) return;
+        if (attempt.retired) {
             finishSourceSelection("입력 장치가 사라졌어요. 다시 선택하세요.");
-        } else if (source === pendingSource) {
+        } else if (source === attempt.node) {
             finishSourceSelection("");
         }
     }
     function selectSource(node) {
-        if (sourceSelectionBusy) return false;
-        if (!node || !Pipewire.ready || !sourceNodes.includes(node)) {
+        if (sourceSelectionBusy || selectionGate.source) return false;
+        if (!sourceSelectionLive(node)) {
             sourceSelectionMessage = "입력 장치를 다시 선택하세요.";
             return false;
         }
@@ -76,21 +93,38 @@ QtObject {
             sourceSelectionMessage = "";
             return true;
         }
+        const attempt = {node:node, retired:false, launching:true, finishing:false};
+        selectionGate.source = attempt;
         pendingSource = node;
         sourceSelectionBusy = true;
         sourceSelectionMessage = "입력 전환 중…";
-        sourceSelectionDeadline.restart();
-        // This writes only a preference. The actual default is observed
-        // independently; it may remain unchanged or briefly become null.
-        try {
-            Pipewire.preferredDefaultAudioSource = node;
-        } catch (_) {
-            finishSourceSelection("입력 전환에 실패했어요. 다시 선택하세요.");
+        // Property notifications can synchronously remove or replace a node.
+        // Never write a preference for an object observed to be retired.
+        if (attempt.retired || !sourceSelectionLive(node)) {
+            finishSourceSelection("입력 장치가 사라졌어요. 다시 선택하세요.");
             return false;
         }
-        observeSourceSelection();
+        if (source !== node) {
+            try {
+                Pipewire.preferredDefaultAudioSource = node;
+            } catch (_) {
+                finishSourceSelection("입력 전환에 실패했어요. 다시 선택하세요.");
+                return false;
+            }
+        }
+        attempt.launching = false;
+        if (attempt.retired || !sourceSelectionLive(node)) {
+            finishSourceSelection("입력 장치가 사라졌어요. 다시 선택하세요.");
+            return false;
+        }
+        if (source === node) {
+            finishSourceSelection("");
+        } else {
+            sourceSelectionDeadline.restart();
+        }
         return true;
     }
+
     readonly property bool micAvailable: sourceReady || !!(snapshot && snapshot.mic && snapshot.mic.available)
     readonly property bool micMuted: sourceReady ? source.audio.muted === true
         : !!(snapshot && snapshot.mic && snapshot.mic.available && snapshot.mic.muted)
@@ -157,17 +191,27 @@ QtObject {
     onOutputNodesChanged: observeSinkSelection()
     onOutputSelectionAvailableChanged: observeSinkSelection()
 
+    function sinkSelectionLive(node) {
+        return !!node && outputSelectionAvailable && outputNodes.includes(node);
+    }
     function finishSinkSelection(message) {
+        const attempt = selectionGate.sink;
+        if (attempt && attempt.finishing) return;
+        if (attempt) attempt.finishing = true;
         sinkSelectionDeadline.stop();
         pendingSink = null;
-        sinkSelectionBusy = false;
         sinkSelectionMessage = message;
+        sinkSelectionBusy = false;
+        selectionGate.sink = null;
     }
     function observeSinkSelection() {
-        if (!sinkSelectionBusy) return;
-        if (!pendingSink || !outputSelectionAvailable || !outputNodes.includes(pendingSink)) {
+        const attempt = selectionGate.sink;
+        if (!attempt || attempt.finishing) return;
+        if (!sinkSelectionLive(attempt.node)) attempt.retired = true;
+        if (attempt.launching) return;
+        if (attempt.retired) {
             finishSinkSelection("출력 장치가 사라졌어요. 다시 선택하세요.");
-        } else if (sink === pendingSink) {
+        } else if (sink === attempt.node) {
             finishSinkSelection("");
         }
     }
@@ -175,8 +219,8 @@ QtObject {
         return selectOutputNode(outputNodes.find(output => output.id === id));
     }
     function selectOutputNode(node) {
-        if (sinkSelectionBusy) return false;
-        if (!node || !outputSelectionAvailable || !outputNodes.includes(node)) {
+        if (sinkSelectionBusy || selectionGate.sink) return false;
+        if (!sinkSelectionLive(node)) {
             sinkSelectionMessage = "출력 장치를 다시 선택하세요.";
             return false;
         }
@@ -184,19 +228,38 @@ QtObject {
             sinkSelectionMessage = "";
             return true;
         }
+        const attempt = {node:node, retired:false, launching:true, finishing:false};
+        selectionGate.sink = attempt;
         pendingSink = node;
         sinkSelectionBusy = true;
         sinkSelectionMessage = "출력 전환 중…";
-        sinkSelectionDeadline.restart();
-        try {
-            Pipewire.preferredDefaultAudioSink = node;
-        } catch (_) {
-            finishSinkSelection("출력 전환에 실패했어요. 다시 선택하세요.");
+        // Property notifications can synchronously remove or replace a node.
+        // Never write a preference for an object observed to be retired.
+        if (attempt.retired || !sinkSelectionLive(node)) {
+            finishSinkSelection("출력 장치가 사라졌어요. 다시 선택하세요.");
             return false;
         }
-        observeSinkSelection();
+        if (sink !== node) {
+            try {
+                Pipewire.preferredDefaultAudioSink = node;
+            } catch (_) {
+                finishSinkSelection("출력 전환에 실패했어요. 다시 선택하세요.");
+                return false;
+            }
+        }
+        attempt.launching = false;
+        if (attempt.retired || !sinkSelectionLive(node)) {
+            finishSinkSelection("출력 장치가 사라졌어요. 다시 선택하세요.");
+            return false;
+        }
+        if (sink === node) {
+            finishSinkSelection("");
+        } else {
+            sinkSelectionDeadline.restart();
+        }
         return true;
     }
+
     function setMicMuted(mute) {
         if (!sourceReady || sourceSelectionBusy || typeof mute !== "boolean") return false;
         source.audio.muted = mute;

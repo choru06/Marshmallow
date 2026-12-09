@@ -365,6 +365,9 @@ Item {
             verify(!state.statusText.includes("연결됨"));
             verify(!state.connect(mockRemote.profiles[0], "", false));
             state.handleSessionLine(JSON.stringify({event: "finished", ok: true, message: "취소 완료"}));
+            compare(state.phase, "disconnecting");
+            worker.running = false;
+            worker.exited(0, 0);
             compare(state.phase, "idle");
             compare(state.statusText, "취소 완료");
             state.handleSessionLine(JSON.stringify({event: "connected", server: "late.local"}));
@@ -395,6 +398,10 @@ Item {
             compare(notices.length, 0);
             verify(!state.connect(mockRemote.profiles[0], "", false));
             state.handleSessionLine(JSON.stringify({event: "finished", ok: false, message: "로그인 실패"}));
+            const worker = findChild(state, "remoteSessionProcess");
+            compare(state.phase, "disconnecting");
+            worker.running = false;
+            worker.exited(1, 0);
             compare(state.phase, "idle");
             compare(state.errorMessage, "로그인 실패");
             compare(notices.join(","), "로그인 실패");
@@ -411,6 +418,10 @@ Item {
             state.handleSessionLine(JSON.stringify({event: "client-running", server: "late.local"}));
             compare(state.phase, "disconnecting");
             state.handleSessionLine(JSON.stringify({event: "finished", ok: true, message: "종료 완료"}));
+            compare(state.phase, "disconnecting");
+            const worker = findChild(state, "remoteSessionProcess");
+            worker.running = false;
+            worker.exited(0, 0);
             compare(state.phase, "idle");
         }
         function test_session_launch_payload_is_released_on_start_and_failure() {
@@ -433,6 +444,48 @@ Item {
             worker.running = false;
             tryCompare(state, "phase", "idle", 2000);
             compare(Object.keys(worker.environment).length, 0);
+        }
+        function test_terminal_success_requires_exit_and_first_evidence() {
+            const state = createRemote();
+            finish(findChild(state, "remoteProbeProcess"), {ok:true,value:probeResult(mockRemote.profiles)});
+            const worker=findChild(state,"remoteSessionProcess");
+            const notices=[];
+            state.notified.connect(message=>notices.push(message));
+            verify(state.connect(mockRemote.profiles[0],"",false));
+            state.handleSessionLine(JSON.stringify({event:"finished",ok:true,message:"fixture-success"}));
+            compare(state.phase,"disconnecting");
+            compare(notices.length,0);
+            state.handleSessionLine(JSON.stringify({event:"finished",ok:false,message:"duplicate"}));
+            worker.exited(9,1);
+            worker.exited(0,0);
+            verify(state.active);
+            worker.running=false;
+            compare(state.phase,"idle");
+            verify(state.errorMessage.includes("확인"));
+            verify(!notices.includes("fixture-success"));
+            compare(notices.length,1);
+            verify(state.connect(mockRemote.profiles[0],"",false));
+            worker.running=false;
+            worker.exited(0,0);
+            tryCompare(state,"phase","idle",2000);
+            verify(state.errorMessage.includes("확인"));
+            compare(notices.length,2);
+        }
+        function test_drain_expiry_before_running_false_remains_bounded() {
+            const state=createRemote();
+            finish(findChild(state,"remoteProbeProcess"),{ok:true,value:probeResult(mockRemote.profiles)});
+            const worker=findChild(state,"remoteSessionProcess");
+            const drain=findChild(state,"remoteSessionDrain");
+            verify(state.connect(mockRemote.profiles[0],"",false));
+            worker.exited(0,0);
+            verify(drain.running);
+            drain.stop();
+            drain.triggered();
+            verify(state.active);
+            worker.running=false;
+            verify(drain.running);
+            tryCompare(state,"phase","idle",2000);
+            verify(state.errorMessage.includes("확인"));
         }
         function test_session_failed_start_recovers_and_can_retry() {
             const state = createRemote();
@@ -557,6 +610,7 @@ Item {
             verify(state.saveProfile(mockRemote.profiles[0], "", false));
             state.phase = "connecting";
             state.handleSessionLine(JSON.stringify({event: "finished", ok: false, message: "연결 실패"}));
+            findChild(state,"remoteSessionProcess").exited(1,0);
             verify(probe.running);
             const saved = Object.assign({}, mockRemote.profiles[0], {id: "new-id"});
             const result = probeResult([saved]);
