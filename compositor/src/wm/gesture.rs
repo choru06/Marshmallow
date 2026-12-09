@@ -89,7 +89,12 @@ impl ViewportSwipe {
             } else {
                 self.velocity * 0.35 + sample * 0.65
             };
-        } else if dt != 0 { self.velocity = 0.0; }
+        } else if dt != 0 || dx == 0.0 || self.velocity.signum() != dx.signum() {
+            // A millisecond timestamp can cover several device samples.
+            // Never reuse forward momentum after a same-tick reversal or
+            // stop, and never invent a speed from a zero-duration interval.
+            self.velocity = 0.0;
+        }
         self.last_time = time;
 
         let deadzone = 12.0_f64.min(self.width * 0.25);
@@ -274,6 +279,25 @@ mod tests {
         assert_eq!(flick.target(false, 150), Some(1));
         assert!(ViewportSwipe::new("test".into(), i32::MAX, 0, 2, 0).is_none());
         assert!(ViewportSwipe::new("test".into(), 1000, 8, 8, 0).is_none());
+    }
+
+    #[test]
+    fn same_timestamp_reversal_or_stop_invalidates_flick_momentum() {
+        for delta in [1.0, 0.0] {
+            let mut swipe = ViewportSwipe::new("pad".into(), 1000, 1, 1, 0).unwrap();
+            swipe.update(-60.0, 0.0, 20);
+            assert_eq!(swipe.target(false, 20), Some(1));
+            swipe.update(delta, 0.0, 20);
+            assert_eq!(swipe.target(false, 20), None);
+        }
+        let mut swipe = ViewportSwipe::new_strip("pad".into(), 1000, 100, 1000, 0).unwrap();
+        swipe.update(-60.0, 0.0, 20);
+        swipe.update(1.0, 0.0, 20);
+        assert_eq!(swipe.strip_release(false, 20), Some(-59));
+        let mut swipe = ViewportSwipe::new("pad".into(), 1000, 1, 1, 0).unwrap();
+        swipe.update(-60.0, 0.0, 20);
+        swipe.update(-1.0, 0.0, 20);
+        assert_eq!(swipe.target(false, 20), Some(1));
     }
 
     #[test]

@@ -6,7 +6,7 @@
 
 use smithay::{
     backend::input::{
-        AbsolutePositionEvent, Axis, AxisSource, ButtonState, Device, Event, InputBackend, InputEvent,
+        AbsolutePositionEvent, Axis, AxisSource, ButtonState, Device, DeviceCapability, Event, InputBackend, InputEvent,
         GestureBeginEvent, GestureEndEvent, GestureSwipeUpdateEvent,
         KeyState, KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent, PointerMotionEvent, TouchEvent,
     },
@@ -206,6 +206,12 @@ impl State {
                 if self.viewport_swipe.as_ref().is_some_and(|swipe| swipe.owns_device(&device.id())) {
                     self.abort_viewport_swipe();
                 }
+                // The seat currently shares touch slots across devices. End the
+                // physical stream rather than leaving a removed device's slots
+                // or modal presses alive until an Up that can never arrive.
+                if device.has_capability(DeviceCapability::Touch) {
+                    self.cancel_physical_touch();
+                }
             }
             InputEvent::TouchDown { event } => {
                 self.abort_viewport_swipe();
@@ -259,16 +265,18 @@ impl State {
                 self.on_touch_up(event.slot(), event.time_msec());
             }
             InputEvent::TouchFrame { .. } => self.on_touch_frame(),
-            InputEvent::TouchCancel { .. } => {
-                self.overview_touches.clear();
-                self.discarded_overview_touches.clear();
-                self.cancel_overview_press();
-                self.on_touch_cancel();
-            }
+            InputEvent::TouchCancel { .. } => self.cancel_physical_touch(),
             // Other gesture types, relative motion, tablets and switches
             // retain the existing stage-0 routing policy.
             _ => {}
         }
+    }
+
+    fn cancel_physical_touch(&mut self) {
+        self.overview_touches.clear();
+        self.discarded_overview_touches.clear();
+        self.cancel_overview_press();
+        self.on_touch_cancel();
     }
 
     /// Retain ownership of consumed contacts whose releases may arrive late.
@@ -291,6 +299,7 @@ impl State {
     /// focus cannot select an Overview card or commit an edge snap.
     /// Ordinary client presses still receive matching releases via their grab.
     pub(crate) fn recover_host_input(&mut self, keys: &[smithay::input::keyboard::Keycode], buttons: &[u32], time: u32) {
+        self.abort_viewport_swipe();
         self.release_pointer_constraint();
         self.abandon_snap_assist();
         self.invalidate_activation_tokens();
