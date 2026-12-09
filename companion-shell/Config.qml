@@ -5,6 +5,7 @@ import Quickshell.Io
 import "design.js" as Design
 import "SettingsSchema.js" as SettingsSchema
 import "ThemeCatalog.js" as ThemeCatalog
+import "ThemeDraft.js" as ThemeDraft
 import "motion.js" as Motion
 
 Scope {
@@ -417,6 +418,7 @@ Scope {
             config.queuedHistoryAction = "change";
             config.pendingText = "";
             config.warn("설정을 저장하지 못했습니다. 바꾼 내용은 저장되지 않았고 원래 파일은 그대로입니다. 저장 공간과 설정 폴더의 쓰기 권한을 확인하세요.");
+            config.themeComposition = ThemeDraft.settleSession(config.themeComposition,null);
             config.optionsSaveFailed();
             config.settingsSaveFailed();
             Qt.callLater(config.reloadStoreAfterFailure);
@@ -711,6 +713,8 @@ Scope {
     Timer { id: themeEditTimer; interval: 700; onTriggered: config.coalescedThemeKey = "" }
     // Keep a history record attached to each write, not just the latest
     // requested snapshot. Only an acknowledged write advances durable history.
+    // Shared across settings views and outputs, never serialized.
+    property var themeComposition: ThemeDraft.emptySession()
     property var themeUndoRecord: null
     property var durableThemeUndoRecord: null
     property var pendingThemeUndoRecord: null
@@ -903,6 +907,7 @@ Scope {
                 && (!queuedOptions || queuedOptions.memo === memoDraft)) memoDraft = null;
         showMessage(pendingMessage);
         scheduleBackup();
+        themeComposition = ThemeDraft.settleSession(themeComposition,saved);
         optionsSaved(saved);
         settingsCommitted();
         // Never start another FileView operation inside its completion callback.
@@ -1000,6 +1005,38 @@ Scope {
         // A matching ingredient must not replace the previous undo target.
         if (partial && settingsWritable && ThemeCatalog.scopeMatches(previous, id, scope, role)) return true;
         return changeTheme(values, partial ? "선택한 요소를 적용했습니다." : "테마를 적용했습니다.");
+    }
+    function setComposition(next) {
+        if (!next) return false;
+        if (themeComposition !== next) themeComposition = next;
+        return true;
+    }
+    function beginThemeComposition() {
+        return setComposition(ThemeDraft.beginSession(themeComposition,currentOptions()));
+    }
+    function recordThemeComposition(next) {
+        return setComposition(ThemeDraft.recordSession(themeComposition,next,currentOptions()));
+    }
+    function stepThemeComposition(redo) {
+        return setComposition(ThemeDraft.stepSession(themeComposition,redo));
+    }
+    function resolveThemeComposition(keepStaged) {
+        return setComposition(ThemeDraft.resolveSession(themeComposition,currentOptions(),keepStaged));
+    }
+    function discardThemeComposition() {
+        return setComposition(ThemeDraft.discardSession(themeComposition));
+    }
+    function commitThemeComposition() {
+        if (!settingsWritable || savingSettings) return false;
+        const next = ThemeDraft.prepareSession(themeComposition,currentOptions());
+        if (!next) return false;
+        themeComposition = next;
+        if (!applyThemeDraft(next.draft)) {
+            themeComposition = ThemeDraft.settleSession(themeComposition,null);
+            return false;
+        }
+        if (!savingSettings) themeComposition = ThemeDraft.settleSession(themeComposition,currentOptions());
+        return true;
     }
     function applyThemeDraft(draft) {
         if (!settingsWritable || savingSettings) return false;

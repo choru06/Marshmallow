@@ -19,10 +19,13 @@ ColumnLayout {
     property string recipeScope: "all"
     property string recipeMaterialTarget: "global"
     readonly property string recipeTarget: recipeScope === "material" ? recipeMaterialTarget : "global"
-    property var recipeDraft: null
-    property var draftApplying: null
-    property var draftUndoStack: []
-    property var draftRedoStack: []
+    readonly property var recipeDraft: theme.themeComposition.draft
+    readonly property var draftApplying: theme.themeComposition.applying
+    readonly property var draftUndoStack: theme.themeComposition.undo
+    readonly property var draftRedoStack: theme.themeComposition.redo
+    property bool draftReviewOpen: false
+    readonly property var draftReview: draftReviewOpen && composing
+        ? ThemeDraft.review(recipeDraft,recipeSource) : []
     readonly property bool composing: recipeDraft !== null
     readonly property var detailOptions: composing ? recipeOptions : options
     readonly property var editingPreview: composing && draftPreviewLoader.item ? draftPreviewLoader.item : livePreview
@@ -107,56 +110,32 @@ ColumnLayout {
     onRecipeQueryChanged: galleryLimit = 8
 
     function beginRecipeDraft() {
-        if (recipeDraft !== null || draftApplying !== null) return false;
-        recipeDraft = ThemeCatalog.startDraft(options);
-        draftUndoStack = [];
-        draftRedoStack = [];
-        return true;
+        return theme.beginThemeComposition();
     }
     function discardRecipeDraft() {
-        if (draftApplying !== null) return false;
-        recipeDraft = null;
-        draftUndoStack = [];
-        draftRedoStack = [];
+        if (!theme.discardThemeComposition()) return false;
+        draftReviewOpen = false;
         syncColorFields(true);
         Qt.callLater(() => { if (draftStart.visible) draftStart.forceActiveFocus(Qt.OtherFocusReason); });
         return true;
     }
     function recordDraft(next) {
-        if (!next || draftApplying !== null) return false;
-        if (!ThemeDraft.record(recipeDraft,next,options)) return true;
-        draftUndoStack = ThemeDraft.pushHistory(draftUndoStack,recipeDraft);
-        draftRedoStack = [];
-        recipeDraft = next;
-        syncColorFields(false);
-        return true;
+        const accepted = theme.recordThemeComposition(next);
+        if (accepted) syncColorFields(false);
+        return accepted;
     }
     function stepDraft(redo) {
-        if (!composing || draftApplying !== null) return false;
-        const stack = redo ? draftRedoStack : draftUndoStack;
-        if (!stack.length) return false;
-        const previous = recipeDraft;
-        recipeDraft = stack[stack.length-1];
-        if (redo) {
-            draftRedoStack = stack.slice(0,-1);
-            draftUndoStack = ThemeDraft.pushHistory(draftUndoStack,previous);
-        } else {
-            draftUndoStack = stack.slice(0,-1);
-            draftRedoStack = ThemeDraft.pushHistory(draftRedoStack,previous);
-        }
-        syncColorFields(true);
-        return true;
+        const accepted = theme.stepThemeComposition(redo);
+        if (accepted) syncColorFields(true);
+        return accepted;
     }
     function resolveDraftConflicts(keepStaged) {
-        if (!composing || draftApplying !== null) return false;
-        const next = keepStaged ? ThemeCatalog.rebaseDraft(recipeDraft,options)
-            : ThemeDraft.keepCurrentOnConflicts(recipeDraft,options);
-        if (!next) return false;
-        recipeDraft = next;
-        draftUndoStack = [];
-        draftRedoStack = [];
-        syncColorFields(true);
-        return true;
+        const accepted = theme.resolveThemeComposition(keepStaged);
+        if (accepted) syncColorFields(true);
+        return accepted;
+    }
+    function resetDraftGroup(id) {
+        return recordDraft(ThemeDraft.resetGroup(recipeDraft,options,id));
     }
     function editAppearance(values) {
         if (draftApplying !== null) return false;
@@ -195,27 +174,13 @@ ColumnLayout {
         return recordDraft(ThemeCatalog.stageAppearance(recipeDraft, options, patch));
     }
     function applyRecipeDraft() {
-        if (recipeDraft === null || draftApplying !== null || !recipeDraftPlan.count
-                || recipeDraftPlan.conflicts.length || theme.savingSettings) return false;
-        draftApplying = recipeDraftPlan.patch;
-        if (!theme.applyThemeDraft(recipeDraft)) { draftApplying = null; return false; }
-        if (!theme.savingSettings && draftApplying !== null) finishRecipeDraft();
-        return true;
+        return theme.commitThemeComposition();
     }
-    function finishRecipeDraft() {
-        draftApplying = null;
-        discardRecipeDraft();
+    // Another editor can apply or discard this shared workspace. Do not
+    // steal focus from that editor when this instance observes completion.
+    onComposingChanged: if (!composing) {
+        draftReviewOpen = false;
         syncColorFields(true);
-    }
-    Connections {
-        target: studio.theme
-        ignoreUnknownSignals: true
-        function onOptionsSaved(snapshot) {
-            const patch = studio.draftApplying;
-            if (patch && Object.keys(patch).every(key => SettingsSchema.sameValue(patch[key], snapshot[key])))
-                studio.finishRecipeDraft();
-        }
-        function onOptionsSaveFailed() { studio.draftApplying = null; }
     }
     function catalogueName(catalogue, value) {
         for (const item of catalogue) if (item.id === value) return item.name;
@@ -716,7 +681,63 @@ ColumnLayout {
                 }
             }
             Caption {
-                text: "위쪽 현재 모습은 그대로입니다. 테마 카드와 직접 조합에서 바꾼 색·재질·효과는 여기에만 반영됩니다. 화면 모드와 움직임은 별도 설정입니다."
+                text: "테마 카드와 직접 조합에서 바꾼 색·재질·효과는 여기에만 반영됩니다. 설정 화면을 닫아도 이번 셸 실행 동안 유지됩니다. 화면 모드와 움직임은 별도 설정입니다."
+            }
+            TouchButton {
+                id: reviewToggle
+                objectName: "themeDraftReviewToggle"
+                theme: studio.theme
+                Layout.fillWidth: true
+                text: studio.draftReviewOpen ? "변경 내역 닫기" : "변경 내역 보기 · " + studio.recipeDraftPlan.count + "개"
+                visible: studio.recipeDraftPlan.count > 0 || studio.draftReviewOpen
+                Accessible.checkable: true
+                Accessible.checked: studio.draftReviewOpen
+                onClicked: studio.draftReviewOpen = !studio.draftReviewOpen
+            }
+            ColumnLayout {
+                Layout.fillWidth: true
+                visible: studio.draftReviewOpen
+                spacing: 8
+                Caption {
+                    visible: studio.draftReview.length === 0
+                    text: "현재 설정과 다른 요소가 없습니다."
+                }
+                Repeater {
+                    model: studio.draftReview
+                    RowLayout {
+                        id: reviewRow
+                        required property var modelData
+                        Layout.fillWidth: true
+                        spacing: 8
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            Layout.preferredWidth: 1
+                            spacing: 3
+                            Caption {
+                                text: reviewRow.modelData.label + (reviewRow.modelData.conflict ? " · 충돌" : "")
+                                font.bold: true
+                                color: reviewRow.modelData.conflict ? studio.theme.berry : studio.theme.ink
+                            }
+                            Caption {
+                                text: "현재: " + reviewRow.modelData.before + "\n조합: " + reviewRow.modelData.after
+                            }
+                        }
+                        TouchButton {
+                            objectName: "themeDraftReset_" + reviewRow.modelData.id
+                            theme: studio.theme
+                            Layout.minimumWidth: 72
+                            baseHeight: 48
+                            text: "제거"
+                            label: reviewRow.modelData.label + " 변경만 제거"
+                            enabled: studio.draftApplying === null
+                            onClicked: {
+                                // The activated row can disappear immediately.
+                                reviewToggle.forceActiveFocus(Qt.OtherFocusReason);
+                                studio.resetDraftGroup(reviewRow.modelData.id);
+                            }
+                        }
+                    }
+                }
             }
             TouchButton {
                 objectName: "themeDraftRebase"

@@ -134,3 +134,61 @@ test("theme undo restores only the durable action's still-matching groups",()=>{
     assert.equal(restored.surfaceMaterials.dock,"glass");
     assert.equal(restored.surfaceMaterials.widget,"knit");
 });
+
+test("shared composition session survives view lifetime, rejects edits during commit, and retains failed drafts",()=>{
+    let session=D.beginSession(D.emptySession(),baseline);
+    const empty=session;
+    session=D.recordSession(session,D.stage(session.draft,baseline,{glossStrength:10}),baseline);
+    session=D.recordSession(session,C.stageRecipe(session.draft,baseline,"grape-jelly","material","dock"),baseline);
+    assert.equal(session.undo.length,2);
+    assert.equal(empty.undo.length,0);
+    const reopened=JSON.parse(JSON.stringify(session));
+    let prepared=D.prepareSession(reopened,baseline);
+    assert.equal(prepared.applying.glossStrength,10);
+    assert.equal(prepared.applying.surfaceMaterials.dock,"jelly");
+    assert.equal(D.beginSession(prepared,baseline),null);
+    assert.equal(D.recordSession(prepared,D.stage(prepared.draft,baseline,{glossStrength:20}),baseline),null);
+    assert.equal(D.stepSession(prepared,false),null);
+    assert.equal(D.discardSession(prepared),null);
+    assert.equal(D.resolveSession(prepared,baseline,true),null);
+    assert.equal(D.prepareSession(prepared,baseline),null);
+    const failed=D.settleSession(prepared,null);
+    assert.deepEqual(plain(failed),plain(reopened));
+    assert.deepEqual(plain(D.settleSession(prepared,baseline)),plain(reopened));
+    const saved=S.normalize({...baseline,...prepared.applying});
+    assert.deepEqual(plain(D.settleSession(prepared,saved)),plain(D.emptySession()));
+    const undo=D.stepSession(failed,false);
+    assert.equal(C.draftPlan(undo.draft,baseline).patch.surfaceMaterials,undefined);
+    assert.equal(C.draftPlan(undo.draft,baseline).patch.glossStrength,10);
+    assert.deepEqual(plain(D.stepSession(undo,true).draft),plain(failed.draft));
+    assert.equal(Object.hasOwn(prepared.draft.base,"memo"),false);
+});
+test("review counts agree with plans across all recipes and each row can be removed independently",()=>{
+    for(const recipe of C.recipes) {
+        const d=C.stageRecipe(C.startDraft(baseline),baseline,recipe.id,"all");
+        const rows=D.review(d,baseline),plan=C.draftPlan(d,baseline);
+        assert.equal(rows.length,plan.count);
+        assert.equal(new Set(rows.map(r=>r.id)).size,rows.length);
+        for(const row of rows) {
+            assert.equal(typeof row.before,"string");
+            assert.equal(typeof row.after,"string");
+            assert.equal(row.conflict,false);
+            const removed=D.resetGroup(d,baseline,row.id);
+            const remaining=D.review(removed,baseline);
+            assert.deepEqual(plain(remaining),plain(rows.filter(x=>x.id!==row.id)));
+        }
+    }
+    let draft=D.stage(C.startDraft(baseline),baseline,{glossStrength:10,surfaceRadius:34});
+    draft=C.stageRecipe(draft,baseline,"grape-jelly","material","dock");
+    const current=S.normalize({...baseline,surfaceMaterials:{...baseline.surfaceMaterials,dock:"glass",widget:"pearl"}});
+    const rows=D.review(draft,current);
+    assert.equal(rows.find(r=>r.id==="surface:dock").conflict,true);
+    const clean=D.resetGroup(draft,current,"surface:dock");
+    assert.equal(C.draftPlan(clean,current).conflicts.length,0);
+    assert.equal(C.draftPlan(clean,current).patch.surfaceMaterials,undefined);
+    assert.equal(C.draftPlan(clean,current).patch.glossStrength,10);
+    assert.equal(C.draftPlan(clean,current).patch.surfaceRoundness,34);
+    assert.equal(D.resetGroup(clean,current,"memo"),null);
+    assert.equal(D.resetGroup(clean,current,"surface:dock"),null);
+    assert.equal(D.prepareSession({draft,undo:[],redo:[],applying:null},current),null);
+});

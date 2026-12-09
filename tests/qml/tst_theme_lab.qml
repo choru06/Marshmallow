@@ -30,6 +30,10 @@ Item {
         }
     }
     Component {
+        id: additionalStudio
+        Shell.ThemeStudio { width: 760; visible: false }
+    }
+    Component {
         id: surfaceComponent
         Shell.MaterialSurface { x: 20; y: 20; z: 100; width: 260; height: 150; color: "#F5D8E3"; radius: 28 }
     }
@@ -440,6 +444,61 @@ Item {
             compare(config.customAccent,"#AABBCC");
             compare(config.memo,"개인");
             compare(studio.recipeDraft,null);
+        }
+        function test_shared_draft_survives_an_editor_and_commits_after_it_is_destroyed() {
+            const first = specimen(additionalStudio,{theme:config});
+            verify(first.beginRecipeDraft());
+            verify(first.editOption("glossStrength",15));
+            verify(first.editRole("dock","jelly"));
+            compare(studio.recipeDraft,first.recipeDraft);
+            compare(studio.draftUndoStack.length,2);
+            compare(store.writeCount,0);
+            first.destroy();
+            specimens = specimens.filter(item => item !== first);
+            wait(0);
+            const reopened = specimen(additionalStudio,{theme:config});
+            compare(reopened.detailOptions.glossStrength,15);
+            compare(reopened.detailOptions.surfaceMaterials.dock,"jelly");
+            verify(reopened.stepDraft(false));
+            compare(studio.detailOptions.surfaceMaterials.dock,"inherit");
+            verify(reopened.stepDraft(true));
+            verify(reopened.applyRecipeDraft());
+            compare(store.writeCount,1);
+            verify(studio.draftApplying !== null);
+            reopened.destroy();
+            specimens = specimens.filter(item => item !== reopened);
+            wait(0);
+            store.failSave();
+            verify(studio.recipeDraft !== null);
+            compare(studio.draftApplying,null);
+            compare(studio.detailOptions.glossStrength,15);
+            tryVerify(() => !config.savingSettings);
+            verify(studio.applyRecipeDraft());
+            flush();
+            compare(studio.recipeDraft,null);
+            compare(config.glossStrength,15);
+            compare(config.surfaceMaterials.dock,"jelly");
+            verify(!Object.prototype.hasOwnProperty.call(config.editingOptions,"themeComposition"));
+        }
+        function test_review_can_remove_one_group_without_losing_other_changes() {
+            activate("themeDraftStart");
+            verify(studio.editOption("glossStrength",15));
+            verify(studio.editRole("dock","jelly"));
+            verify(studio.editOption("surfaceRadius",34));
+            activate("themeDraftReviewToggle");
+            compare(studio.draftReview.length,3);
+            activate("themeDraftReset_surface:dock");
+            compare(studio.draftReview.length,2);
+            compare(studio.detailOptions.surfaceMaterials.dock,"inherit");
+            compare(studio.detailOptions.glossStrength,15);
+            compare(studio.detailOptions.surfaceRoundness,34);
+            compare(store.writeCount,0);
+            activate("themeDraftUndo");
+            compare(studio.detailOptions.surfaceMaterials.dock,"jelly");
+            activate("themeDraftApply");
+            flush();
+            compare(config.surfaceMaterials.dock,"jelly");
+            compare(config.glossStrength,15);
         }
         function test_recipe_draft_cancel_never_writes() {
             activate("themeDraftStart");
