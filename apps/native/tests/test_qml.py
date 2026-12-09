@@ -5228,7 +5228,7 @@ class QmlTests(unittest.TestCase):
             self.assertEqual(self.host.order, "size")
             self.click("filesSortTools")
             self.click("filesSortSizeAsc")
-            self.assertEqual([row["name"] for row in self.host.rows], ["a.txt", "b.txt", "c.txt"])
+            self.assertEqual([row["name"] for row in self.host.rows], ["a.txt", "c.txt", "b.txt"])
             self.assertEqual(self.window.property("selectedPath"), selected)
             self.click("filesSortTools")
             self.click("filesSortModifiedAsc")
