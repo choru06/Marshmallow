@@ -94,6 +94,20 @@ MallowWindow {
             statusText = ""
         } else statusText = qsTr("중복 위치 또는 마커 한도(128개)를 확인하세요.")
     }
+    function markerCopyIntent() {
+        return loaded && reviewDialog.visible && !reviewDialog.composing
+            ? {generation:generation,index:currentIndex,text:Review.markerReport(currentName, markers)} : null
+    }
+    function copyReviewMarkers(expected) {
+        const current = markerCopyIntent()
+        if (!Review.sameMarkerReport(expected, current)) return false
+        if (!host.copyVideoReviewText(current.text)) {
+            statusText = qsTr("검토 마커를 복사하지 못했습니다.")
+            return false
+        }
+        statusText = qsTr("검토 마커를 복사했습니다.")
+        return true
+    }
     function seekReviewTimecode() {
         if (!loaded || !player.seekable || timecodeField.inputMethodComposing) return
         const ms = Review.parseTimecode(timecodeField.text, player.duration)
@@ -408,6 +422,22 @@ MallowWindow {
                         text: qsTr("마커 추가")
                         enabled: root.loaded && player.seekable && !markerLabel.inputMethodComposing && !!markerLabel.text.trim()
                         onClicked: root.addReviewMarker()
+                    }
+                }
+                MallowButton {
+                    theme: root.theme
+                    objectName: "videoCopyMarkers"
+                    Layout.fillWidth: true
+                    text: qsTr("검토 마커 %1개 복사").arg(root.markers.length)
+                    Accessible.description: qsTr("현재 영상 이름과 타임코드, 메모를 클립보드에 복사합니다.")
+                    enabled: root.loaded && root.markers.length > 0 && !reviewDialog.composing
+                    property var heldReport: null
+                    onPressed: heldReport = root.markerCopyIntent()
+                    onCanceled: heldReport = null
+                    onClicked: {
+                        const expected = heldReport || root.markerCopyIntent()
+                        heldReport = null
+                        root.copyReviewMarkers(expected)
                     }
                 }
                 Repeater {
