@@ -150,6 +150,27 @@ def row(name, kind='file', size=0, modified=None):
 
 
 class ViewCacheTests(unittest.TestCase):
+    def test_reverse_order_cache_keeps_search_and_refresh_independent(self):
+        from apps.native.files import _name_key
+        rows = [row('folder2','directory'), row('folder10','directory'),
+                row('frame2.blend',size=9,modified=1), row('frame10.blend',size=1,modified=9),
+                row('frame3.blend',size=3,modified=3), row('.frame4.blend',size=2,modified=2)]
+        rows.sort(key=lambda r: (r['kind'] != 'directory', _name_key(r['name'])))
+        tab = BrowserTabs().active
+        tab.commit(dict(make_snapshot('/work',rows),nameOrdered=True),'open')
+        with patch('apps.native.files_tabs.filter_rows', wraps=filter_rows) as filtered:
+            for _ in range(2):
+                for order in ('name-desc','size-asc','modified-asc'):
+                    for query, hidden in (('',False),('frame',True),('frame blend',True),('',True)):
+                        tab.query, tab.hidden = query, hidden
+                        self.assertEqual(tab.visible_rows(order),
+                            filter_rows(rows,query,hidden,order,name_ordered=True))
+            self.assertEqual([c.args[3] for c in filtered.call_args_list if c.args[3] != 'name'],
+                             ['name-desc','size-asc','modified-asc'])
+        replacement = [row('new.blend',size=1,modified=1)]
+        tab.commit(dict(make_snapshot('/work',replacement),nameOrdered=True),'refresh')
+        self.assertEqual(tab.visible_rows('modified-asc'),replacement)
+
     def test_sorted_view_reuses_order_until_snapshot_replaced(self):
         rows = [row('폴더', 'directory'), row('.hidden.txt', size=99, modified=400),
                 row('a.txt', size=1, modified=100), row('b.txt', size=8, modified=200),

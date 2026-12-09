@@ -77,16 +77,32 @@ Item {
             verify(page.scroller.interactive);
             compare(clicks.count, 0);
         }
+        function test_hidden_page_drops_old_lease_and_new_contact_stays_locked() {
+            const stale=page.acquireScrollLock(true);
+            verify(stale>0);
+            page.visible=false;
+            tryCompare(page,"interactionLocks",0);
+            page.visible=true;
+            tryVerify(()=>page.presentationActive);
+            const fresh=page.acquireScrollLock(true);
+            verify(fresh>stale);
+            page.releaseScrollLock(stale);
+            compare(page.interactionLocks,1);
+            verify(!page.scroller.interactive);
+            page.releaseScrollLock(fresh);
+            verify(page.scroller.interactive);
+        }
         function test_focus_reveal_is_deferred_until_final_release() {
             const before = page.scroller.contentY;
-            page.acquireScrollLock(true);
-            page.acquireScrollLock(true);
+            const a = page.acquireScrollLock(true);
+            const b = page.acquireScrollLock(true);
             lower.forceActiveFocus(Qt.TabFocusReason);
             verify(page.revealPending);
             compare(page.scroller.contentY, before);
-            page.releaseScrollLock();
+            page.releaseScrollLock(a);
+            page.releaseScrollLock(a);
             compare(page.scroller.contentY, before);
-            page.releaseScrollLock();
+            page.releaseScrollLock(b);
             tryVerify(() => page.scroller.contentY > before);
         }
     }

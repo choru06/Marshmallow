@@ -57,10 +57,61 @@ function signedArea(points) {
     for(let i=1;i+1<points.length;i++) area+=cross(points[0],points[i],points[i+1]);
     return area;
 }
+/* Adapted from three.js r180, Box2.intersect/containsBox, MIT.
+ * https://github.com/mrdoob/three.js/blob/0af9729d0c143a86a1d725d6e2c3ad83301f3f34/src/math/Box2.js
+ * Changes: scalar QML coordinates, positive-area policy, exact rectangle
+ * recognition and fallback to original polygon clipping.
+ *
+ * The MIT License
+ *
+ * Copyright © 2010-2025 three.js authors
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this software and associated documentation files (the "Software"), to deal
+ * in the Software without restriction, including without limitation the rights
+ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ * copies of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in
+ * all copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+ * THE SOFTWARE.
+ */
+// Box2-style intersection is valid only for actual axis-aligned rectangles.
+// A rotated/skewed quad's enclosing box is not its painted region.
+function axisRect(points) {
+    if (points.length !== 4) return null;
+    const a=points[0], b=points[1], c=points[2], d=points[3];
+    if (!((a.y===b.y && b.x===c.x && c.y===d.y && d.x===a.x)
+            || (a.x===b.x && b.y===c.y && c.x===d.x && d.y===a.y))) return null;
+    const left=Math.min(a.x,c.x), right=Math.max(a.x,c.x);
+    const top=Math.min(a.y,c.y), bottom=Math.max(a.y,c.y);
+    // Keep unusual numeric ranges on the existing general path.
+    if (!(right-left>=1e-6 && bottom-top>=1e-6)
+            || Math.max(Math.abs(left),Math.abs(right),Math.abs(top),Math.abs(bottom))>67108864) return null;
+    return {left,right,top,bottom};
+}
 // Intersect convex painted quadrilaterals, not just their vertical extents.
 // Clipping may leave a polygon with more than four vertices. Mirrored
 // transforms reverse the winding, so determine the interior per clip.
 function clipPolygon(points, quad) {
+    const box=axisRect(points), clip=box && axisRect(quad);
+    if (clip) {
+        const left=Math.max(box.left,clip.left), right=Math.min(box.right,clip.right);
+        const top=Math.max(box.top,clip.top), bottom=Math.min(box.bottom,clip.bottom);
+        // A shared edge or point is not a visible focus target.
+        if (left>=right || top>=bottom) return [];
+        if (left===box.left && right===box.right && top===box.top && bottom===box.bottom)
+            return points;
+        return [{x:left,y:top},{x:right,y:top},{x:right,y:bottom},{x:left,y:bottom}];
+    }
     const winding=Math.sign(signedArea(quad));
     if (!winding) return [];
     for(let i=0;i<quad.length && points.length;i++) {
@@ -124,11 +175,21 @@ function visibleBounds(item, canvas, left, right, localRect) {
     }
     if (left !== undefined || right !== undefined) {
         if (!Number.isFinite(left) || !Number.isFinite(right) || right<=left) return null;
-        points=clipX(clipX(points,left,1),right,-1);
-        if(points.length<3 || !signedArea(points)) return null;
+        // A contained polygon is unchanged by either horizontal plane.
+        // Keep the ancestor polygon algorithm independent of this fast path.
+        let inside=true;
+        for (const p of points) {
+            if (!(p.x>=left && p.x<=right)) { inside=false; break; }
+        }
+        if (!inside) {
+            points=clipX(clipX(points,left,1),right,-1);
+            if(points.length<3 || !signedArea(points)) return null;
+        }
     }
-    const ys=points.map(p=>p.y);
-    const top=Math.min(...ys), bottom=Math.max(...ys);
+    let top=Infinity, bottom=-Infinity;
+    for (const p of points) {
+        top=Math.min(top,p.y); bottom=Math.max(bottom,p.y);
+    }
     return ancestor===canvas && Number.isFinite(top) && Number.isFinite(bottom)
         && bottom>top ? {top,bottom} : null;
 }

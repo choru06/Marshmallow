@@ -21,10 +21,11 @@ var profileKeys = [
     "flavour", "appearanceMode", "nightStartHour", "nightEndHour", "material", "opacityPercent",
     "colorMode", "accentMode", "surfaceRadius", "decoration", "surfaceRoundness", "glossStrength", "textureStrength", "decorationStrength", "shadowStrength",
     "customColorsEnabled", "customAccent", "customTint", "pressColorMode", "customPressColor", "effectLayers", "effectStrength", "surfaceMaterials",
-    "styleApps", "dockAutoHide", "touchGesturesEnabled", "fontChoice", "textScale", "highContrast", "reduceTransparency", "animationsEnabled", "reducedMotion", "pressResponse", "motionStrength",
+    "styleApps", "appIconMode", "appIconTheme", "appIconOverlay", "dockAutoHide", "touchGesturesEnabled", "fontChoice", "textScale", "highContrast", "reduceTransparency", "animationsEnabled", "reducedMotion", "pressResponse", "motionStrength",
     "speed", "motionDistance", "graphicsQuality", "graphicsOnBattery", "motionSchema", "motionBase", "motionDessert", "motionOverrides",
     "roundedEdges", "edgeRadius", "fades", "desktopWidget", "widgetOrder",
     "widgetEnabled", "widgetPosition", "widgetSize", "widgetClockFormat", "widgetShowMascot",
+    "widgetWidth", "widgetSpacing", "widgetColumnLimit", "widgetFlow",
     "calendarWeekStart", "tasksShowCompleted", "mediaArtworkMode", "mediaSeekStep",
     "weatherUnits", "weatherSceneMode", "weatherAnimations", "weatherIntensity", "wallpaperMode",
     "focusMinutes", "breakMinutes", "islandEnabled", "islandShowMedia", "islandShowTimer",
@@ -337,6 +338,10 @@ function normalize(data, design) {
         favoriteThemes: favoriteIds(data.favoriteThemes),
         favoriteFolders: Folders.normalizeFolders(data.favoriteFolders),
         styleApps: flag(data.styleApps, false),
+        appIconMode: choice(data.appIconMode, ["custom","original","system","pack"], "custom"),
+        appIconTheme: typeof data.appIconTheme === "string" && /^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$/.test(data.appIconTheme)
+            && data.appIconTheme === data.appIconTheme.trim() && data.appIconTheme !== "hicolor" ? data.appIconTheme : "",
+        appIconOverlay: flag(data.appIconOverlay, false),
         dockAutoHide: flag(data.dockAutoHide, true),
         touchGesturesEnabled: flag(data.touchGesturesEnabled, true),
         reachHand: choice(data.reachHand, ["off", "left", "right"], "off"),
@@ -351,6 +356,10 @@ function normalize(data, design) {
         widgetEnabled: enabled,
         widgetPosition: choice(data.widgetPosition, ["top-left", "top-right", "bottom-left", "bottom-right"], "top-left"),
         widgetSize: choice(data.widgetSize, ["compact", "comfortable"], "comfortable"),
+        widgetWidth: choice(data.widgetWidth, ["narrow", "standard", "wide"], "standard"),
+        widgetSpacing: choice(data.widgetSpacing, ["tight", "normal", "airy"], "normal"),
+        widgetColumnLimit: choice(data.widgetColumnLimit, [0, 1, 2, 3], 0),
+        widgetFlow: choice(data.widgetFlow, ["reading", "edge"], "reading"),
         widgetClockFormat: choice(data.widgetClockFormat, ["24h", "12h"], "24h"),
         widgetShowMascot: flag(data.widgetShowMascot, true),
         calendarWeekStart: choice(data.calendarWeekStart, ["system", "monday", "sunday"], "system"),
@@ -453,6 +462,7 @@ var profileScopes = [
     {id:"motion", name:"움직임", note:"움직임 스타일·속도·강도·직접 만든 곡선"},
     {id:"layout", name:"배치", note:"위젯·아일랜드·빠른 설정 배치"},
     {id:"font", name:"글꼴", note:"글꼴만, 글자 크기는 유지"},
+    {id:"icons", name:"아이콘", note:"앱 아이콘 방식과 설치된 팩 이름"},
     {id:"activity", name:"생활 도구", note:"타이머·달력·날씨·미디어 표시 설정"}
 ];
 var profileScopeKeys = {
@@ -462,9 +472,11 @@ var profileScopeKeys = {
         "customPressColor","effectLayers","effectStrength","surfaceMaterials","styleApps","roundedEdges","edgeRadius","wallpaperMode"],
     motion: ["pressResponse","motionStrength","speed","motionDistance","motionSchema","motionBase","motionDessert","motionOverrides"],
     layout: ["desktopWidget","widgetOrder","widgetEnabled","widgetPosition","widgetSize","widgetClockFormat","widgetShowMascot",
+        "widgetWidth","widgetSpacing","widgetColumnLimit","widgetFlow",
         "islandEnabled","islandShowMedia","islandShowTimer","islandShowVolume","islandShowNotices","islandAutoCollapseSeconds",
         "islandWidth","islandSize","islandTopMargin","controlCenterShortcuts","controlCenterHidden"],
     font: ["fontChoice"],
+    icons: ["appIconMode","appIconTheme","appIconOverlay"],
     activity: ["calendarWeekStart","tasksShowCompleted","mediaArtworkMode","mediaSeekStep","weatherSceneMode",
         "weatherAnimations","weatherIntensity","focusMinutes","breakMinutes"]
 };
@@ -481,7 +493,8 @@ function scopedProfile(values, scope, includeBehaviour) {
 // Alias pairs and widget order/membership must be restored atomically.
 var profileAtomicKeys = [
     ["flavour","colorMode","accentMode","customColorsEnabled","customAccent","customTint"],
-    ["pressColorMode","customPressColor"], ["surfaceRoundness","surfaceRadius"], ["widgetOrder","widgetEnabled"]
+    ["pressColorMode","customPressColor"], ["surfaceRoundness","surfaceRadius"], ["widgetOrder","widgetEnabled"],
+    ["appIconMode","appIconTheme","appIconOverlay"]
 ];
 function profileGroups() {
     var grouped = profileAtomicKeys.reduce(function (all, group) { return all.concat(group); }, []);
@@ -507,6 +520,22 @@ function profileUndoPatch(before, applied, current) {
     var result = {};
     if (!isObject(before) || !isObject(applied) || !isObject(current)) return result;
     profileGroups().forEach(function (group) {
+        if (group[0] === "surfaceMaterials") {
+            // Each role is independently reversible. Start with the newest
+            // map so a subsequent role edit is never lost to a profile undo.
+            if (!isObject(before.surfaceMaterials) || !isObject(applied.surfaceMaterials) || !isObject(current.surfaceMaterials)) return;
+            var next = clone(current.surfaceMaterials), changed = false;
+            surfaceRoles.forEach(function (role) {
+                if (own(before.surfaceMaterials,role) && own(applied.surfaceMaterials,role) && own(current.surfaceMaterials,role)
+                    && !sameValue(before.surfaceMaterials[role],applied.surfaceMaterials[role])
+                    && sameValue(current.surfaceMaterials[role],applied.surfaceMaterials[role])) {
+                    next[role] = clone(before.surfaceMaterials[role]);
+                    changed = true;
+                }
+            });
+            if (changed) result.surfaceMaterials = next;
+            return;
+        }
         if (!group.every(function (key) {
             return own(before,key) && own(applied,key) && own(current,key) && sameValue(current[key],applied[key]);
         }) || group.every(function (key) { return sameValue(before[key],applied[key]); })) return;

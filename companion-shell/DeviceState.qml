@@ -70,6 +70,9 @@ Scope {
     // Full CLI snapshots retain an exclusive lease. Native results contain
     // only one service's fields and may overlap other native services.
     property var scopedMutations: ({})
+    // Serialize only the synchronous publication/retirement boundaries.
+    // Distinct native services still own concurrent asynchronous leases.
+    readonly property var mutationGate: ({busy:false,registering:null,finishing:0,draining:false,deferred:[]})
     readonly property bool mutationBusy: mutationToken !== 0 || Object.keys(scopedMutations).length > 0
     property int mutationToken: 0
     property int mutationRevision: 0
@@ -82,7 +85,7 @@ Scope {
     property int queuedRead: 0 // 0 = none, 1 = glance, 2 = full
     readonly property bool pending: queuedRead !== 0
     readonly property bool pendingFull: queuedRead === 2
-    readonly property var readGate: ({launching:false})
+    readonly property var readGate: ({launching:false,finishing:false})
     function queueRead(full) {
         queuedRead = Math.max(queuedRead, full === true ? 2 : 1);
     }
@@ -100,13 +103,15 @@ Scope {
         }
     }
     function forget(owner) {
+        const registering = mutationGate.registering;
+        if (registering && registering.owner === owner) registering.cancelled = true;
         watch(owner, false);
         // Removing an output also destroys its Process. Release its write lease
         // so the other outputs can continue to refresh and change devices.
         if (mutationOwner === owner) finishMutation(mutationToken, null);
         for (const key of Object.keys(scopedMutations)) {
             const lease = scopedMutations[key];
-            if (lease.owner === owner) finishMutation(lease.token, null);
+            if (lease && lease.owner === owner) finishMutation(lease.token, null);
         }
     }
     function object(value) {
@@ -225,7 +230,8 @@ Scope {
         pump();
     }
     function pump() {
-        if (!queuedRead || mutationBusy || activeRead !== 0 || reader.running || readGate.launching) return;
+        if (!queuedRead || mutationBusy || mutationGate.busy || activeRead !== 0 || reader.running
+                || readGate.launching || readGate.finishing) return;
         readGate.launching = true;
         const full = queuedRead === 2, generation = revision, radios = liveRadios.slice();
         let ticket = 0, launched = false, rejected = false;
@@ -240,7 +246,7 @@ Scope {
             activeRead = ticket;
             // A provider change or mutation during publication retires the
             // old read before it starts, even if the service is ready again.
-            if (revision !== generation || mutationBusy || activeRead !== ticket) return;
+            if (revision !== generation || mutationBusy || mutationGate.busy || activeRead !== ticket) return;
             const verb = full ? "status" : "glance";
             launched = reader.start(["python3", helper, radios.length ? verb + "-live" : verb].concat(radios)) === true;
             rejected = !launched;
@@ -256,18 +262,28 @@ Scope {
         }
     }
     function finishRead(ticket, result) {
-        if (activeRead !== ticket || ticket === 0) return;
-        if (reader.generation === revision && !mutationBusy) {
-            if (object(result) && result.ok === true
-                    && validSnapshot(result.value, reader.full)) {
-                const snapshot = result.value;
-                accept(reader.full ? snapshot : {wifi: snapshot.wifi, dnd: snapshot.dnd}, reader.full);
-                stale = false;
-                message = "";
-            } else failed();
+        if (activeRead !== ticket || ticket === 0 || readGate.finishing) return;
+        readGate.finishing = true;
+        try {
+            const generation = reader.generation;
+            if (generation === revision && !mutationBusy && !mutationGate.busy) {
+                if (object(result) && result.ok === true
+                        && validSnapshot(result.value, reader.full)) {
+                    const snapshot = result.value;
+                    accept(reader.full ? snapshot : {wifi: snapshot.wifi, dnd: snapshot.dnd}, reader.full);
+                    // Publishing the snapshot can reenter a write or provider
+                    // change; only the still-current observation may clear stale.
+                    if (generation === revision && !mutationBusy && !mutationGate.busy) {
+                        stale = false;
+                        message = "";
+                    }
+                } else failed();
+            } else if (mutationGate.busy) queueRead(reader.full);
+        } finally {
+            activeRead = 0;
+            readGate.finishing = false;
+            Qt.callLater(pump);
         }
-        activeRead = 0;
-        Qt.callLater(pump);
     }
     readonly property var scopedFields: ({
         audio: ["sound", "mic"],
@@ -276,20 +292,72 @@ Scope {
         backlight: ["brightness", "brightnessControl"],
         "power-profiles": ["powerProfile", "powerProfiles"]
     })
+    function liveMutation(token) {
+        return token !== 0 && (token === mutationToken
+            || Object.keys(scopedMutations).some(key => scopedMutations[key].token === token));
+    }
     function canBeginScopedMutation(scope) {
+        // This is also a QML UI binding predicate. Do not expose the
+        // non-notifying synchronous gate through it; registerMutation checks it.
         return Object.prototype.hasOwnProperty.call(scopedFields, scope)
             && mutationToken === 0 && !Object.prototype.hasOwnProperty.call(scopedMutations, scope);
     }
     function beginScopedMutation(owner, scope) {
         if (!canBeginScopedMutation(scope)) return 0;
-        if (activeRead) {
-            queueRead(reader.full);
+        return registerMutation(owner, scope);
+    }
+    function beginMutation(owner) {
+        if (mutationGate.busy || mutationBusy) return 0;
+        return registerMutation(owner, "");
+    }
+    function registerMutation(owner, scope) {
+        const gate = mutationGate;
+        if (gate.busy) return 0;
+        const registration = {owner:owner,token:0,cancelled:false};
+        gate.busy = true;
+        gate.registering = registration;
+        let token = 0;
+        try {
+            if (activeRead) queueRead(reader.full);
+            const generation = revision + 1;
+            revision = generation;
+            token = ++serial;
+            registration.token = token;
+            if (!registration.cancelled) {
+                if (scope) {
+                    const next = Object.assign({}, scopedMutations);
+                    next[scope] = {owner:owner,token:token};
+                    scopedMutations = next;
+                } else {
+                    mutationRevision = generation;
+                    mutationOwner = owner;
+                    if (!registration.cancelled) mutationToken = token;
+                }
+            }
+            // An output may disappear in any synchronous Changed handler.
+            // It must not receive a token for a command that cannot run.
+            if (registration.cancelled) {
+                if (scope) {
+                    if (scopedMutations[scope] && scopedMutations[scope].token === token) {
+                        const next = Object.assign({}, scopedMutations);
+                        delete next[scope];
+                        scopedMutations = next;
+                    }
+                } else {
+                    mutationOwner = null;
+                    mutationToken = 0;
+                }
+                queueRead(true);
+            }
+        } finally {
+            gate.registering = null;
+            gate.busy = false;
         }
-        ++revision;
-        const token = ++serial;
-        const next = Object.assign({}, scopedMutations);
-        next[scope] = {owner: owner, token: token};
-        scopedMutations = next;
+        drainMutationCompletions();
+        if (registration.cancelled || !liveMutation(token)) {
+            Qt.callLater(pump);
+            return 0;
+        }
         return token;
     }
     function finishScopedMutation(token, result) {
@@ -313,20 +381,45 @@ Scope {
         scopedMutations = next;
         Qt.callLater(pump);
     }
-    function beginMutation(owner) {
-        if (mutationBusy) return 0;
-        if (activeRead) {
-            queueRead(reader.full);
-        }
-        const generation = revision + 1;
-        revision = generation;
-        mutationRevision = generation;
-        mutationOwner = owner;
-        mutationToken = ++serial;
-        return mutationToken;
+    function drainMutationCompletions() {
+        const gate = mutationGate;
+        if (gate.busy || gate.draining) return;
+        gate.draining = true;
+        try {
+            while (gate.deferred.length) {
+                const next = gate.deferred.shift();
+                finishMutation(next.token,next.result);
+            }
+        } finally { gate.draining = false; }
     }
     function finishMutation(token, result) {
         if (!token) return;
+        const gate = mutationGate;
+        if (gate.registering && gate.registering.token === token) {
+            // No caller has received this token yet, so it cannot own a
+            // completion. Treat cancellation as retirement, never data.
+            gate.registering.cancelled = true;
+            return;
+        }
+        if (!liveMutation(token) || gate.finishing === token) return;
+        if (gate.busy) {
+            // Other service replies may arrive synchronously. Preserve the
+            // first terminal observation without recursively retiring slots.
+            if (!gate.deferred.some(row => row.token === token))
+                gate.deferred.push({token:token,result:result});
+            return;
+        }
+        gate.busy = true;
+        gate.finishing = token;
+        try { completeMutation(token,result); }
+        finally {
+            gate.finishing = 0;
+            gate.busy = false;
+        }
+        drainMutationCompletions();
+        Qt.callLater(pump);
+    }
+    function completeMutation(token, result) {
         if (token !== mutationToken) { finishScopedMutation(token, result); return; }
         const answered = object(result) && typeof result.ok === "boolean";
         if (answered && result.ok && validSnapshot(result.value, true)) {

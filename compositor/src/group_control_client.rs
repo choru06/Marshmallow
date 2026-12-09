@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! One request on the current Wayland connection. Never opens another display.
-use std::ffi::OsString;
-use wayland_client::{Connection,Dispatch,QueueHandle,Proxy,protocol::wl_registry::{self,WlRegistry}};
+use std::{ffi::OsString,time::{Duration,Instant}};
+use smithay::reexports::rustix::{event::{poll,PollFd,PollFlags,Timespec},io::Errno};
+use wayland_client::{Connection,Dispatch,EventQueue,QueueHandle,Proxy,
+    protocol::{wl_callback::{self,WlCallback},wl_registry::{self,WlRegistry}}};
+
+const EXCHANGE_TIMEOUT:Duration=Duration::from_secs(5);
 mod protocol {
     use wayland_client;
     pub mod __interfaces {
@@ -78,6 +82,7 @@ pub fn parse(args:&[OsString])->Result<Request,String> {
 struct Client {
     manager:Option<Manager>,
     reply:Option<String>,
+    completed_sync:u8,
 }
 impl Dispatch<WlRegistry,()> for Client {
     fn event(state:&mut Self,registry:&WlRegistry,event:wl_registry::Event,_:&(),_:&Connection,qh:&QueueHandle<Self>) {
@@ -94,21 +99,64 @@ impl Dispatch<Manager,()> for Client {
         if json.len()<=16384 && state.reply.is_none() { state.reply=Some(json); }
     }
 }
+impl Dispatch<WlCallback,u8> for Client {
+    fn event(state:&mut Self,_:&WlCallback,event:wl_callback::Event,stage:&u8,_:&Connection,_:&QueueHandle<Self>) {
+        if let wl_callback::Event::Done{..}=event {
+            state.completed_sync=state.completed_sync.max(*stage);
+        }
+    }
+}
+
+// Both protocol stages share one monotonic budget. Never use a blocking
+// roundtrip on a stalled peer, and never retry a dispatched mutation.
+fn wait_sync(queue:&mut EventQueue<Client>,client:&mut Client,stage:u8,deadline:Instant)->Option<()> {
+    loop {
+        if Instant::now()>=deadline { return None; }
+        queue.dispatch_pending(client).ok()?;
+        if Instant::now()>=deadline { return None; }
+        if client.completed_sync>=stage { return Some(()); }
+        queue.flush().ok()?;
+        let Some(reader)=queue.prepare_read() else { continue; };
+        let remaining=deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() { return None; }
+        let flags={
+            let mut fds=[PollFd::from_borrowed_fd(reader.connection_fd(),PollFlags::IN)];
+            let timeout=Timespec::try_from(remaining).ok()?;
+            match poll(&mut fds,Some(&timeout)) {
+                Ok(0)=>return None,
+                Ok(_)=>fds[0].revents(),
+                Err(Errno::INTR)=>continue,
+                Err(_)=>return None,
+            }
+        };
+        if flags.intersects(PollFlags::ERR|PollFlags::HUP|PollFlags::NVAL) { return None; }
+        if flags.contains(PollFlags::IN) { reader.read().ok()?; }
+    }
+}
+
 fn exchange(request:Request)->Option<String> {
     // Do not silently connect to wayland-0 or a host compositor.
     std::env::var_os("WAYLAND_DISPLAY").filter(|s|!s.is_empty())?;
     if std::env::var_os("WAYLAND_SOCKET").is_some() { return None; }
     let connection=Connection::connect_to_env().ok()?;
+    exchange_connected(connection,request,EXCHANGE_TIMEOUT)
+}
+
+fn exchange_connected(connection:Connection,request:Request,timeout:Duration)->Option<String> {
+    let deadline=Instant::now().checked_add(timeout)?;
     let mut queue=connection.new_event_queue();
     let qh=queue.handle();
-    connection.display().get_registry(&qh,());
+    let display=connection.display();
+    let _registry=display.get_registry(&qh,());
+    let _sync=display.sync(&qh,1u8);
     let mut client=Client::default();
-    queue.roundtrip(&mut client).ok()?;
+    wait_sync(&mut queue,&mut client,1,deadline)?;
     let manager=client.manager.clone()?;
     if matches!(&request,Request::Overview{..}|Request::Navigate{..})&&manager.version()<2 { return None; }
     if matches!(&request,Request::Relocate{..})&&manager.version()<3 { return None; }
     if matches!(&request,Request::Search{..})&&manager.version()<4 { return None; }
     if matches!(&request,Request::Catalog{..})&&manager.version()<5 { return None; }
+    if Instant::now()>=deadline { return None; }
     match request {
         Request::Inspect(profile)=>manager.inspect(profile),
         Request::Catalog{query,kind,page}=>manager.catalog(query,kind,page),
@@ -118,7 +166,8 @@ fn exchange(request:Request)->Option<String> {
         Request::Navigate{operation,source,destination,target,epoch}=>manager.navigate(operation,source,destination,target,epoch),
         Request::Execute{operation,profile,workspace,target,revision,epoch}=>manager.execute(operation,profile,workspace,target,revision,epoch),
     }
-    queue.roundtrip(&mut client).ok()?;
+    let _sync=display.sync(&qh,2u8);
+    wait_sync(&mut queue,&mut client,2,deadline)?;
     manager.destroy();
     let _=connection.flush();
     client.reply
@@ -151,5 +200,58 @@ mod tests {
         for op in ["auto-start","auto-poll","auto-cancel"] {
             assert!(p(&[op,"dev","3","0011223344556677","0123456789abcdef","fedcba9876543210"]).is_ok());
         }
+    }
+
+    #[test]
+    fn sync_deadline_releases_a_silent_connected_peer() {
+        use std::os::unix::net::UnixStream;
+        let (socket,_silent)=UnixStream::pair().unwrap();
+        let connection=Connection::from_socket(socket).unwrap();
+        let started=Instant::now();
+        assert!(exchange_connected(connection,Request::Inspect(String::new()),Duration::from_millis(30)).is_none());
+        assert!(started.elapsed()>=Duration::from_millis(30));
+        assert!(started.elapsed()<Duration::from_secs(2));
+    }
+
+    #[test]
+    fn sync_wait_observes_done_and_reuses_original_deadline() {
+        use std::{io::{Read,Write},os::unix::net::UnixStream,sync::mpsc,thread};
+        let (socket,mut peer)=UnixStream::pair().unwrap();
+        let connection=Connection::from_socket(socket).unwrap();
+        let (finish,hold)=mpsc::channel();
+        // Minimal real Wayland sync exchange; keep the socket open while the
+        // second callback deliberately receives no response.
+        let server=thread::spawn(move || {
+            let mut message=[0u8;12];
+            peer.read_exact(&mut message).unwrap();
+            assert_eq!(u32::from_ne_bytes(message[0..4].try_into().unwrap()),1);
+            assert_eq!(u32::from_ne_bytes(message[4..8].try_into().unwrap()),12<<16);
+            let callback=u32::from_ne_bytes(message[8..12].try_into().unwrap());
+            for word in [callback,12<<16,1] {peer.write_all(&word.to_ne_bytes()).unwrap();}
+            let _=hold.recv_timeout(Duration::from_secs(2));
+        });
+        let mut queue=connection.new_event_queue();
+        let qh=queue.handle();
+        let display=connection.display();
+        let mut client=Client::default();
+        let deadline=Instant::now()+Duration::from_millis(500);
+        let _sync=display.sync(&qh,1u8);
+        let first=wait_sync(&mut queue,&mut client,1,deadline);
+        let _sync=display.sync(&qh,2u8);
+        let second=wait_sync(&mut queue,&mut client,2,deadline);
+        let _=finish.send(());
+        server.join().unwrap();
+        assert_eq!(first,Some(()));
+        assert_eq!(second,None);
+        assert_eq!(client.completed_sync,1);
+    }
+
+    #[test]
+    fn disconnected_peer_fails_without_waiting_for_deadline() {
+        use std::os::unix::net::UnixStream;
+        let (socket,peer)=UnixStream::pair().unwrap();
+        let connection=Connection::from_socket(socket).unwrap();
+        drop(peer);
+        assert!(exchange_connected(connection,Request::Inspect(String::new()),Duration::from_secs(1)).is_none());
     }
 }

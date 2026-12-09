@@ -299,28 +299,47 @@ Item {
         function test_scroll_lock_counts_holders_and_never_goes_negative() {
             openHeld();
             compare(heldScroll.flickable.interactive, true);
-            heldScroll.releaseScrollLock();
+            heldScroll.releaseScrollLock(0);
             compare(heldScroll.interactionLocks, 0);
             // A slider's hold is immediate and lasts until every holder lets go.
-            heldScroll.acquireScrollLock(true);
-            heldScroll.acquireScrollLock();
+            const a = heldScroll.acquireScrollLock(true);
+            const b = heldScroll.acquireScrollLock();
             compare(heldScroll.flickable.interactive, false);
-            heldScroll.releaseScrollLock();
+            heldScroll.releaseScrollLock(a);
+            heldScroll.releaseScrollLock(a);
             compare(heldScroll.flickable.interactive, false);
-            heldScroll.releaseScrollLock();
+            heldScroll.releaseScrollLock(b);
             compare(heldScroll.flickable.interactive, true);
             // Any other control takes the hold only after resting for a moment.
-            heldScroll.acquireScrollLock();
+            const delayed = heldScroll.acquireScrollLock();
             compare(heldScroll.interactionLocks, 1);
             compare(heldScroll.flickable.interactive, true, "a fresh press can still become a scroll");
             tryCompare(heldScroll.flickable, "interactive", false, 1000);
-            heldScroll.releaseScrollLock();
+            heldScroll.releaseScrollLock(delayed);
             compare(heldScroll.flickable.interactive, true);
             // A press released early never locks.
-            heldScroll.acquireScrollLock();
-            heldScroll.releaseScrollLock();
+            const brief = heldScroll.acquireScrollLock();
+            heldScroll.releaseScrollLock(brief);
             wait(220);
             compare(heldScroll.flickable.interactive, true);
+        }
+        function test_presentation_reset_rejects_old_release() {
+            openHeld();
+            const old = heldScroll.acquireScrollLock(true);
+            heldScroll.scrollToTop();
+            verify(heldScroll.topPending);
+            root.panel = "widgets";
+            tryCompare(heldScroll, "interactionLocks", 0);
+            verify(!heldScroll.topPending);
+            root.panel = "held";
+            tryVerify(() => heldScroll.presentationActive);
+            const fresh = heldScroll.acquireScrollLock(true);
+            verify(fresh !== old);
+            heldScroll.releaseScrollLock(old);
+            compare(heldScroll.interactionLocks, 1);
+            verify(!heldScroll.flickable.interactive);
+            heldScroll.releaseScrollLock(fresh);
+            verify(heldScroll.flickable.interactive);
         }
         function test_a_drag_that_starts_at_once_on_a_button_or_row_scrolls_the_view_data() {
             return [{tag: "button"}, {tag: "row"}, {tag: "segment"}];
@@ -568,16 +587,16 @@ Item {
             scroll.contentY = scroll.originY + 100;
             const before = scroll.contentY;
             verify(before > scroll.originY);
-            heldScroll.acquireScrollLock(true);
-            heldScroll.acquireScrollLock(true);
+            const a = heldScroll.acquireScrollLock(true);
+            const b = heldScroll.acquireScrollLock(true);
             heldScroll.scrollToTop();
             compare(heldScroll.topPending, true);
             compare(scroll.contentY, before);
             heldScroll.scheduleReveal();
             compare(heldScroll.revealPending, true);
-            heldScroll.releaseScrollLock();
+            heldScroll.releaseScrollLock(a);
             compare(scroll.contentY, before);
-            heldScroll.releaseScrollLock();
+            heldScroll.releaseScrollLock(b);
             compare(heldScroll.topPending, false);
             compare(heldScroll.revealPending, false);
             compare(scroll.contentY, scroll.originY);
@@ -588,11 +607,11 @@ Item {
             const scroll = heldScroll.flickable;
             scroll.contentY = scroll.originY + 100;
             const before = scroll.contentY;
-            heldScroll.acquireScrollLock(false);
+            const lease = heldScroll.acquireScrollLock(false);
             heldScroll.scrollToTop();
             heldScroll.suspendFocusFollowing();
             compare(heldScroll.topPending, false);
-            heldScroll.releaseScrollLock();
+            heldScroll.releaseScrollLock(lease);
             wait(200);
             compare(scroll.contentY, before);
             compare(scroll.interactive, true);
@@ -664,11 +683,11 @@ Item {
             transformedButton.forceActiveFocus(Qt.TabFocusReason);
             wait(20);
             const previous = transformedScroll.flickable.contentY;
-            transformedScroll.acquireScrollLock(true);
+            const lease = transformedScroll.acquireScrollLock(true);
             transformedParent.y = 250;
             tryCompare(transformedScroll, "revealPending", true);
             compare(transformedScroll.flickable.contentY, previous);
-            transformedScroll.releaseScrollLock();
+            transformedScroll.releaseScrollLock(lease);
             tryVerify(() => transformedButton.mapToItem(transformedScroll, 0, transformedButton.height).y
                 <= transformedScroll.height + 1);
             verify(transformedButton.activeFocus);

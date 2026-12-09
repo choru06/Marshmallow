@@ -140,6 +140,48 @@ Item {
             compare(state.inputRequest, null);
         }
 
+        function test_device_selection_retires_during_publication() {
+            live();
+            function removeAndReturn() {
+                if (!state.outputRequest) return;
+                Pipewire.nodes = {values: root.everything.filter(node => node !== root.hdmi)};
+                // Force the observation at the same synchronous boundary.
+                state.check(true);
+                Pipewire.nodes = {values: root.everything};
+                state.check(true);
+            }
+            state.outputRequestChanged.connect(removeAndReturn);
+            try {
+                verify(!state.select(true, root.hdmi));
+                compare(Pipewire.preferredDefaultAudioSink, null);
+                compare(state.outputRequest, null);
+                verify(!state.outputVerify.running);
+            } finally { state.outputRequestChanged.disconnect(removeAndReturn); }
+            verify(state.select(true, root.hdmi));
+            compare(Pipewire.preferredDefaultAudioSink, root.hdmi);
+        }
+
+        function test_detailed_selection_cannot_write_reconnected_node_during_publication() {
+            live();
+            let nested=null;
+            const revoke=()=>{
+                if (!state.outputRequest) return;
+                nested=state.select(true,root.hdmi);
+                Pipewire.nodes={values:root.everything.filter(node=>node!==root.hdmi)};
+                Pipewire.nodes={values:root.everything};
+            };
+            state.outputRequestChanged.connect(revoke);
+            try {
+                verify(!state.select(true,root.hdmi));
+                compare(nested,false);
+                compare(Pipewire.preferredDefaultAudioSink,null);
+                compare(state.outputRequest,null);
+                verify(!state.outputVerify.running);
+            } finally { state.outputRequestChanged.disconnect(revoke); }
+            verify(state.select(true,root.hdmi));
+            compare(Pipewire.preferredDefaultAudioSink,root.hdmi);
+        }
+
         function test_cancelled_audio_helpers_revoke_late_start_acknowledgement() {
             live();
             micAudio.muted = false;

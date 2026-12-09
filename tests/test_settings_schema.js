@@ -29,6 +29,27 @@ for (const mode of ["off", "left", "right"]) {
     equal(Object.hasOwn(JSON.parse(schema.exportProfile(schema.normalize({reachHand:mode}))).settings,"reachHand"), false);
 }
 for (const invalid of [null,true,0,"LEFT","center",{},[]]) equal(schema.normalize({reachHand:invalid}).reachHand,"off");
+const iconPrefs = {appIconMode:"pack",appIconTheme:"Dessert-Dark",appIconOverlay:true};
+equal(schema.importProfile(schema.exportProfile(iconPrefs,false,"icons")),iconPrefs);
+for (const bad of ["../escape","/tmp/pack","https://example.com","hicolor","Dessert\n","x".repeat(81),null]) {
+    equal(schema.normalize({appIconTheme:bad}).appIconTheme,"");
+    rejects(() => schema.importProfile(JSON.stringify({format:"marshmallow-customization",version:1,
+        settings:{appIconTheme:bad}})),/설정|범위/);
+}
+equal(schema.normalize({appIconMode:"unknown"}).appIconMode,"custom");
+equal(schema.normalize({appIconOverlay:"true"}).appIconOverlay,false);
+equal(schema.profileKeys.includes("iconThemeChoices"),false);
+const widgetGeometry = {widgetWidth:"wide",widgetSpacing:"airy",widgetColumnLimit:2,widgetFlow:"edge"};
+for (const key of Object.keys(widgetGeometry)) {
+    equal(schema.normalize(widgetGeometry)[key],widgetGeometry[key]);
+    equal(schema.normalize({[key]:"__proto__"})[key],defaults[key]);
+    equal(schema.scopedProfile(schema.normalize(widgetGeometry),"layout")[key],widgetGeometry[key]);
+}
+equal(schema.importProfile(schema.exportProfile(widgetGeometry,false,"layout")),widgetGeometry);
+equal(schema.normalize({widgetColumnLimit:"2"}).widgetColumnLimit,0);
+equal(schema.normalize({widgetColumnLimit:99}).widgetColumnLimit,0);
+rejects(() => schema.importProfile(JSON.stringify({format:"marshmallow-customization",version:1,
+    settings:{widgetColumnLimit:99}})),/설정|범위/);
 equal(defaults.autoPowerMode, false);
 equal(defaults.timerCompletionSound, false);
 equal(schema.normalize({timerCompletionSound:true}).timerCompletionSound, true);

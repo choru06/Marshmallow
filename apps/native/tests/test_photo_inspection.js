@@ -9,7 +9,7 @@ const run = new Function('state', `
     const calls = [];
     const photoCanvas = {width:state.width, height:state.height, contentX:state.x, contentY:state.y,
         cancelFlick:()=>calls.push('cancelFlick')};
-    const host = {busy:state.busy, dirty:state.dirty, endBrightness:()=>calls.push('end')};
+    const host = {ready:true, busy:state.busy, dirty:state.dirty, endBrightness:()=>calls.push('end')};
     const discardDialog = {visible:state.dialog, open:()=>calls.push('open')};
     ${source}
     if (state.action === 'zoom') setInspectionZoom(state.next);

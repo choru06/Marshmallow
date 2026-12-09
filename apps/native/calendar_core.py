@@ -149,8 +149,26 @@ def occurs_on(first, last, repeat, target):
     return repeat == 'monthly' and target.day == first.day
 
 
+_QUICK_CLOCK = re.compile(r'(?:(오전|오후)\s+([0-9]{1,2})시(?:\s*([0-9]{1,2})분)?|([0-9]{1,2}):([0-9]{2}))')
+_QUICK_RANGE = re.compile(r'\s*[-–~〜～]\s*')
+
+
+def _quick_minutes(clock):
+    period, hour, minute, h24, m24 = clock.groups()
+    if period:
+        h, m = int(hour), int(minute or '0')
+        if not 1 <= h <= 12:
+            raise ValueError('invalid-time')
+        h = h % 12 + (12 if period == '오후' else 0)
+    else:
+        h, m = int(h24), int(m24)
+    if not 0 <= h < 24 or not 0 <= m < 60:
+        raise ValueError('invalid-time')
+    return h * 60 + m
+
+
 def parse_quick_event(value, today):
-    """Explicit Korean date prefix and optional clock; never writes to storage."""
+    """Explicit date prefix, optional clock or same-day clock range; no writes."""
     base = civil(today)
     value = _text(value, 256, True).strip()
     match = re.fullmatch(r'(오늘|내일|모레|[0-9]{4}-[0-9]{2}-[0-9]{2})\s+(.+)', value)
@@ -160,20 +178,28 @@ def parse_quick_event(value, today):
     offset = {'오늘': 0, '내일': 1, '모레': 2}
     day = (base + timedelta(days=offset[day])).isoformat() if day in offset else civil(day).isoformat()
     civil(day)
-    clock = re.fullmatch(r'(?:(오전|오후)\s+([0-9]{1,2})시(?:\s*([0-9]{1,2})분)?|([0-9]{1,2}):([0-9]{2}))\s+(.+)', rest)
+    clock = _QUICK_CLOCK.match(rest)
     if clock:
-        period, hour, minute, h24, m24, title = clock.groups()
-        if period:
-            h, m = int(hour), int(minute or '0')
-            if not 1 <= h <= 12:
-                raise ValueError('invalid-time')
-            h = h % 12 + (12 if period == '오후' else 0)
+        first = _quick_minutes(clock)
+        tail = rest[clock.end():]
+        separator = _QUICK_RANGE.match(tail)
+        if separator:
+            tail = tail[separator.end():]
+            last_clock = _QUICK_CLOCK.match(tail)
+            if not last_clock:
+                raise ValueError('quick-format')
+            last = _quick_minutes(last_clock)
+            tail = tail[last_clock.end():]
         else:
-            h, m = int(h24), int(m24)
-        if not 0 <= h < 24 or not 0 <= m < 60 or h * 60 + m + 60 >= 1440:
+            last = first + 60
+        # A missing title or malformed range must not become an all-day
+        # event, or be silently interpreted as part of a default-duration title.
+        if not tail or not tail[0].isspace() or not tail.strip() or _QUICK_RANGE.match(tail):
+            raise ValueError('quick-format')
+        if not first < last < 1440:
             raise ValueError('invalid-time')
-        end = h * 60 + m + 60
-        start, finish = f'{h:02}:{m:02}', f'{end//60:02}:{end%60:02}'
+        title = tail.strip()
+        start, finish = f'{first//60:02}:{first%60:02}', f'{last//60:02}:{last%60:02}'
         all_day = False
     else:
         if re.match(r'(오전|오후|\d{1,2}[:시])', rest):

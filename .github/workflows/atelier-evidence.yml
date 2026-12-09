@@ -5,6 +5,10 @@ name: Atelier paired QML evidence
     paths:
       - 'companion-shell/ThemeCatalog.js'
       - 'companion-shell/ThemeStudio.qml'
+      - 'companion-shell/ThemeDraft.js'
+      - 'companion-shell/ThemeReadability.qml'
+      - 'companion-shell/ThemePreview.qml'
+      - 'companion-shell/AccentPreview.qml'
       - 'companion-shell/ThemeRecipeCard.qml'
       - 'companion-shell/Config.qml'
       - 'tests/render_atelier.py'

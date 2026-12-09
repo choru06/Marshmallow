@@ -258,3 +258,37 @@ test("medium complex scans retain a bounded per-scan memo before page warmup", (
     assert.equal(JSON.stringify(fresh.count(value)), first);
     assert.equal(calls, prior * 2);
 });
+
+
+test("natural line sorting compares numeric runs without losing the original text", () => {
+    const input = "frame10\r\nframe02\rframe2\nFrame2\nframe002-a\nframe2-z\n한글10\n한글2\n";
+    const expected = "Frame2\nframe2\nframe02\nframe002-a\nframe2-z\nframe10\n한글2\n한글10\n";
+    assert.equal(tools.transform(input,"sort-natural"),expected);
+    assert.equal(tools.transform("b\nA\na\nb\n","sort-lines"),"A\na\nb\nb\n");
+    assert.equal(tools.transform("frame10\nframe2\nframe2","sort-natural"),"frame2\nframe2\nframe10");
+    assert.equal(tools.transform("e\u03012\né10\né2","sort-natural"),"e\u03012\né2\né10");
+});
+test("natural sorting is exact for digit runs larger than any JS integer", () => {
+    const low = "9".repeat(1200), high = "1"+"0".repeat(1200);
+    const padded = "0".repeat(100)+low;
+    const input = [high,padded,low,"0","00","000"].join("\n");
+    assert.equal(tools.transform(input,"sort-natural"),["0","00","000",low,padded,high].join("\n"));
+    assert.equal(tools.transform("x".repeat(100001),"sort-natural"),null);
+    assert.equal(tools.transform("","sort-natural"),"");
+});
+test("natural sorting matches an independent BigInt comparison on generated numeric lists", () => {
+    let seed = 12345;
+    const rand = n => {seed=(Math.imul(seed,1664525)+1013904223)>>>0;return seed%n;};
+    const rows = Array.from({length:2000},()=>({
+        a:String(rand(10000)).padStart(1+rand(7),"0"),
+        b:String(rand(10000)).padStart(1+rand(7),"0")
+    })).map(x=>({...x,line:"asset"+x.a+"-frame"+x.b}));
+    const expected=rows.slice().sort((a,b)=>{
+        for(const key of ["a","b"]){
+            const av=BigInt(a[key]),bv=BigInt(b[key]);
+            if(av!==bv)return av<bv?-1:1;
+        }
+        return a.a.length-b.a.length||a.b.length-b.b.length;
+    }).map(x=>x.line).join("\n");
+    assert.equal(tools.transform(rows.map(x=>x.line).join("\n"),"sort-natural"),expected);
+});

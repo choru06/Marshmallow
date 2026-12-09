@@ -2,7 +2,7 @@
 //! Ranked search of the current window stack. No disk access or mutations.
 use std::{cmp::Ordering,collections::HashMap};
 use smithay::desktop::Window;
-use crate::{group_inventory::quoted,group_overview::{group_marker,label,page_range,window_marker},
+use crate::{group_inventory::quoted,group_overview::{QueryGroups,label,page_range},
     handlers::group_control::{epoch,error},shell::title_and_app_id,state::State,wm::stack::WORKSPACE_COUNT};
 
 const MAX_QUERY:usize=128;
@@ -140,14 +140,16 @@ pub fn search(state:&State,query:&str,workspace:u32,filter:&str,page:u32)->Strin
     let query_tokens=tokens(query);
     let active=state.stack.active_workspace();
     let mut hits=Vec::new();
-    let mut peer_cache:HashMap<String,Vec<Fields>>=HashMap::new();
+    let groups=QueryGroups::new(state);
+    let mut peer_cache:HashMap<&str,Vec<Fields>>=HashMap::new();
     for (z,(window,number,hidden)) in state.stack.overview_entries().enumerate() {
         if workspace!=0&&u32::from(number)!=workspace { continue; }
-        let group=state.snap_groups.group_of(window);
+        let group=groups.group(window);
         if !eligible(filter,hidden,group.is_some()) { continue; }
         // An incomplete foreign identity must not produce an actionable
         // grouped row with a missing group marker.
-        if filter=="grouped"&&group_marker(state,window).is_none() { continue; }
+        let observation=groups.observation(window);
+        if filter=="grouped"&&observation.is_none() { continue; }
         let score=if query_tokens.is_empty() {
             // Browsing an unfiltered query needs no title normalization or
             // peer index. Only serialize titles for the final page.
@@ -155,7 +157,7 @@ pub fn search(state:&State,query:&str,workspace:u32,filter:&str,page:u32)->Strin
         } else {
             let (title,app)=title_and_app_id(window);
             let fields=Fields::new(&title,&app);
-            let peers=if let (Some(group),Some(key))=(group,group_marker(state,window)) {
+            let peers=if let (Some(group),Some(key))=(group,observation.map(|g|g.marker.as_str())) {
                 peer_cache.entry(key).or_insert_with(|| group.members.iter().map(|member| {
                     let (title,app)=title_and_app_id(member);
                     Fields::new(&title,&app)
@@ -171,18 +173,19 @@ pub fn search(state:&State,query:&str,workspace:u32,filter:&str,page:u32)->Strin
     let total=hits.len();
     let (page,start,end)=page_range(total,page);
     let rows:Vec<_>=sorted_page(&mut hits,start,end,|a,b| (b.0,b.1,b.2,b.3).cmp(&(a.0,a.1,a.2,a.3)))
-        .iter().map(|(_,_,_,_,window,number)|row(state,window,*number)).collect();
+        .iter().map(|(_,_,visible,_,window,number)|row(&groups,window,*number,!*visible)).collect();
     format!("{{\"ok\":true,\"epoch\":{},\"active\":{active},\"query\":{},\"scope\":{workspace},\"filter\":{},\"page\":{page},\"total\":{total},\"windows\":[{}]}}",
         quoted(epoch()),quoted(query),quoted(filter),rows.join(","))
 }
-fn row(state:&State,window:&Window,workspace:u8)->String {
+fn row(groups:&QueryGroups<'_,Window>,window:&Window,workspace:u8,hidden:bool)->String {
     let (title,app)=title_and_app_id(window);
-    let group=group_marker(state,window).unwrap_or_default();
-    let size=if group.is_empty() {0} else {state.snap_groups.group_of(window).map_or(0,|g|g.members.len())};
-    let visible=size>0&&state.snap_groups.group_of(window).is_some_and(|g|g.members.iter().any(|w|!state.stack.is_minimized(w)));
+    let observation=groups.observation(window);
+    let group=observation.map_or("",|g|g.marker.as_str());
+    let size=if observation.is_none() {0} else {groups.group(window).map_or(0,|g|g.members.len())};
+    let visible=observation.is_some_and(|g|g.visible);
     format!("{{\"id\":{},\"workspace\":{workspace},\"title\":{},\"app\":{},\"hidden\":{},\"group\":{},\"groupVisible\":{visible},\"groupSize\":{size}}}",
-        quoted(&window_marker(state,window).unwrap_or_default()),quoted(&label(&title,80)),quoted(&label(&app,64)),
-        state.stack.is_minimized(window),quoted(&group))
+        quoted(&groups.window_id(window,workspace,hidden,&title,&app).unwrap_or_default()),quoted(&label(&title,80)),quoted(&label(&app,64)),
+        hidden,quoted(group))
 }
 
 #[cfg(test)]

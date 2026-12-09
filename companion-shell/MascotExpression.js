@@ -9,6 +9,12 @@ function notificationMood(searching, unreadOnly, muted, scopeCount) {
     return muted === true ? 'calm' : 'sleep';
 }
 
+// Optical density follows the actual painted height, independently of
+// how breathing, contact and landing compose the foam pose.
+function compressionDensity(scaleY) {
+    return Number.isFinite(scaleY) ? Math.max(0, Math.min(1, (1 - scaleY) / .3)) : 0;
+}
+
 // Coordinates remain in the original 76 x 60 artwork. The two new moods
 // are static expressions, not additional animation or celebration states.
 function expression(mood, blinking) {
@@ -26,14 +32,41 @@ function expression(mood, blinking) {
 
 // Aerated foam: slight volume loss under compression, recovery in flight.
 // The reciprocal width keeps the silhouette from inflating with overshoot.
-function bodyPose(cheer, breath, stretch, amplitude, travel, active) {
+function bodyPose(cheer, breath, stretch, amplitude, travel, active, contact) {
     function bound(v, lo, hi) { return Number.isFinite(v) ? Math.max(lo, Math.min(hi,v)) : 0; }
     if (!active) return {x:1,y:1,lift:0};
     const c=bound(cheer,-1.2,1.2), b=bound(breath,0,1);
     const s=bound(stretch,0,0.25), a=bound(amplitude,0,0.12);
-    const y=Math.max(0.7,Math.min(1.35,1+c*s+b*a));
+    // An intentional hold compresses more than an ordinary automatic hop.
+    // Contact is a separate signed clock: slight negative rebound is allowed,
+    // but no recipe can flatten the character or create a second full jump.
+    const t=bound(contact,-0.25,1), depth=Math.min(0.14,s*3.4);
+    const y=Math.max(0.7,Math.min(1.35,1+c*s+b*a-t*depth));
     // Compression is the actual painted height, not the signed clock phase.
     // Zero stretch must not narrow the body while it prepares to hop.
     const area=1-0.04*Math.max(0,1-y)/0.3;
-    return {x:area/y,y:y,lift:Math.max(0,c)*Math.min(10,bound(travel,0,100)*0.6)};
+    const distance=bound(travel,0,100);
+    const recoil=depth>0 ? Math.max(0,-t)*Math.min(4,distance*0.18) : 0;
+    return {x:area/y,y:y,lift:Math.max(Math.max(0,c)*Math.min(10,distance*0.6),recoil)};
+}
+
+
+// The existing contact core remains anchored to the ground. A broad,
+// low-opacity penumbra and restrained crown sheen share the painted pose.
+function contactLight(lift, scaleX, gloss, texture) {
+    function bound(v,lo,hi) { return Number.isFinite(v) ? Math.max(lo,Math.min(hi,v)) : lo; }
+    const altitude=bound(lift/12,0,1);
+    const compression=bound((scaleX-1)/0.12,0,1);
+    return {
+        width:68*(1+0.08*altitude+0.06*compression),
+        opacity:0.55-0.30*altitude,
+        haloWidth:74+6*altitude+3*compression,
+        haloHeight:8+3*altitude,
+        haloOpacity:0.28*bound(texture,0,1)*(1-0.4*altitude),
+        crownOpacity:0.34*bound(gloss,0,1)*(1-0.38*compression)
+    };
+}
+
+function landingPhase(overshoot) {
+    return Number.isFinite(overshoot) && overshoot>0 ? -Math.min(0.4,overshoot*0.28) : 0;
 }

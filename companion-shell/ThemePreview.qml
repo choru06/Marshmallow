@@ -13,8 +13,10 @@ Item {
     // specimen opts into the actual motion resolver.
     property bool motionSpecimen: false
     property string specimenDessert: ""
-    readonly property bool dark: values.appearanceMode === "dark" ? true
+    readonly property bool requestedDark: values.appearanceMode === "dark" ? true
                                 : values.appearanceMode === "light" ? false : theme.isDark
+    // Match Config's light fallback when the dark palette is unavailable.
+    readonly property bool dark: requestedDark && !!theme.darkPalettes
     readonly property var basePalette: {
         const palettes = dark && theme.darkPalettes ? theme.darkPalettes : theme.lightPalettes;
         return palettes[values.flavour] || palettes.Strawberry;
@@ -40,11 +42,9 @@ Item {
         readonly property string colorMode: Policy.mode(preview.previewOptions)
         readonly property bool customColorsEnabled: preview.values.customColorsEnabled === true
         readonly property bool glassInk: Policy.glassInk(preview.previewOptions)
-        readonly property color berry: colorMode === "palette" && glassInk
-            ? Qt.tint(preview.samplePalette.berry, Qt.rgba(ink.r, ink.g, ink.b, 0.57)) : preview.samplePalette.berry
+        readonly property color berry: preview.samplePalette.berry
         readonly property color ink: preview.samplePalette.ink
-        readonly property color secondary: colorMode === "palette" && glassInk
-            ? Qt.tint(preview.samplePalette.secondary, Qt.rgba(ink.r, ink.g, ink.b, 0.65)) : preview.samplePalette.secondary
+        readonly property color secondary: preview.samplePalette.secondary
         readonly property color wallpaper: preview.samplePalette.wallpaper
         readonly property color stroke: highContrast ? berry : Qt.tint(paper, Qt.rgba(berry.r, berry.g, berry.b, 0.24))
         readonly property color hover: Qt.tint(paper, Qt.rgba(berry.r, berry.g, berry.b, 0.08))

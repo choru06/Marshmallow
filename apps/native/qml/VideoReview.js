@@ -53,3 +53,38 @@ function endAction(loopActive, autoNext, hasNext, reviewing) {
     if (!autoNext || !hasNext) return "finished";
     return reviewing ? "hold" : "next";
 }
+
+
+// Copy a bounded plain-text handoff, not a path, command, subtitle, or
+// implicit persistence operation. Escape line/control/bidi separators so
+// an untrusted filename or label cannot manufacture an extra marker line.
+function reviewField(value) {
+    return value.replace(/\\/g, "\\\\")
+        .replace(/[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g,
+            ch => "\\u" + ch.charCodeAt(0).toString(16).padStart(4,"0"));
+}
+function markerTimecode(position) {
+    const seconds = Math.floor(position / 1000);
+    const pad = (n,width) => String(n).padStart(width,"0");
+    return pad(Math.floor(seconds / 3600),2) + ":" + pad(Math.floor(seconds / 60)%60,2)
+        + ":" + pad(seconds%60,2) + "." + pad(position%1000,3);
+}
+function markerReport(name, markers) {
+    if (typeof name !== "string" || !name.length || name.length > 255 || name.includes("/")
+            || !Array.isArray(markers) || !markers.length || markers.length > 128) return "";
+    const lines = ["영상: " + reviewField(name), "검토 마커 " + markers.length + "개"];
+    let previous = -1;
+    for (const marker of markers) {
+        if (!marker || !Number.isSafeInteger(marker.position) || marker.position <= previous
+                || typeof marker.label !== "string" || marker.label.length > 80 || !marker.label.trim()) return "";
+        previous = marker.position;
+        lines.push(markerTimecode(marker.position) + "\t" + reviewField(marker.label));
+    }
+    const report = lines.join("\n");
+    return report.length <= 65536 ? report : "";
+}
+// A held copy gesture belongs to this clip generation and exact payload.
+function sameMarkerReport(pressed, current) {
+    return !!pressed && !!current && !!current.text && pressed.generation === current.generation
+        && pressed.index === current.index && pressed.text === current.text;
+}
