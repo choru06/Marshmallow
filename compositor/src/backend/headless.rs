@@ -673,7 +673,7 @@ pub fn schedule_virtual_frames(state: &mut State) -> Result<(), String> {
     let pending = matches!(state.lock, crate::state::LockState::Pending(_));
     let epoch = state.lock_epoch;
     for (index, extra) in state.extra_outputs.iter_mut().enumerate() {
-        if extra.backend.busy() { continue; }
+        if extra.backend.busy() || extra.backend.failed() || extra.backend.is_suspended() { continue; }
         let dirty = extra.dirty || (pending && extra.lock_epoch != Some(epoch));
         if let Some(deadline) = extra.backend.pacer.deadline(now, dirty) {
             if let Err(err) = handle.insert_source(Timer::from_deadline(deadline), move |_, _, state| {

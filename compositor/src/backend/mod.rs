@@ -56,8 +56,14 @@ fn confirms_lock(submitted: Option<u64>, current: u64) -> bool {
 /// Use the same interval as the demand clock on every presentation path.
 /// Invalid or absent modes must not cause division by zero at flip completion.
 fn output_refresh(output: &smithay::output::Output) -> Refresh {
-    output.current_mode()
-        .and_then(|mode| frame_clock::FrameClock::interval_for(mode.refresh))
+    refresh_for_rate(output.current_mode().map(|mode| mode.refresh))
+}
+
+fn refresh_for_rate(rate: Option<i32>) -> Refresh {
+    rate.and_then(frame_clock::FrameClock::interval_for)
+        // Smithay 0.7 casts Duration::as_nanos() to u32 at the wire
+        // boundary. An unrepresentable period must be unknown, not wrap.
+        .filter(|period| period.as_nanos() <= u128::from(u32::MAX))
         .map(Refresh::fixed).unwrap_or(Refresh::Unknown)
 }
 
@@ -690,6 +696,18 @@ mod tests {
         server.state.service_occluded_frames();
         server.roundtrip(&mut client);
         assert!(client.data.overlay_frames.contains(&99));
+    }
+
+    #[test]
+    fn presentation_refresh_is_bounded_by_protocol_field() {
+        for rate in [None, Some(-1), Some(0), Some(1), Some(232)] {
+            assert_eq!(refresh_for_rate(rate), Refresh::Unknown);
+        }
+        for rate in [233, 59_940, 60_000, 144_000, 240_000, i32::MAX] {
+            let interval = frame_clock::FrameClock::interval_for(rate).unwrap();
+            assert!(interval.as_nanos() <= u128::from(u32::MAX));
+            assert_eq!(refresh_for_rate(Some(rate)), Refresh::fixed(interval));
+        }
     }
 
     #[test]
