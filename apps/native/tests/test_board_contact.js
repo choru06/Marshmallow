@@ -11,10 +11,10 @@ function load(name, state) {
 }
 function fixture() {
     const plane={}, row={id:"a",revision:1,x:100,y:200,size:240,source:"file:///a.jpg",groupName:"character"};
-    const s={row,zoom:.75,canvas:plane,presentationActive:true,dragIntent:null,offsetX:0,offsetY:0,
+    const s={row,zoom:.75,canvas:plane,presentationActive:true,dragIntent:null,contactGeneration:0,offsetX:0,offsetY:0,
         events:[],dragChanged(v){s.events.push(v?"begin":"end")},moved(x,y){s.events.push([x,y])}};
     for(const name of ["contactSnapshot","sameContact","contactOffset","contactOptics","ownsContact",
-        "beginContact","updateContact","cancelContact","finishContact"])s[name]=load(name,s);
+        "beginContact","updateContact","cancelContact","finishContact","retireContact"])s[name]=load(name,s);
     return s;
 }
 test("fixed observed canvas and revision produce one bounded move",()=>{
@@ -60,4 +60,18 @@ test("contact optics stay inside image mount and respect finish policy",()=>{
     }
     assert.equal(s.contactOptics(240,240,.5,10,0,0,true).visible,false);
     assert.ok(s.contactOptics(240,240,.5,100,.6,.45,true).width>s.contactOptics(240,240,.5,0,.6,.45,true).width);
+});
+
+test("transient presentation changes during release cannot restore authorization",()=>{
+    const s=fixture(),intent=s.contactSnapshot(s.row,s.zoom,s.canvas,120,200);
+    s.dragChanged=v=>{
+        s.events.push(v?"begin":"end");
+        if(!v){s.presentationActive=false;s.retireContact();s.presentationActive=true;}
+    };
+    assert.ok(s.beginContact(intent));
+    assert.equal(s.finishContact(168,232),false);
+    assert.deepEqual(s.events,["begin","end"]);
+    assert.equal(s.beginContact(intent),false);
+    assert.ok(s.beginContact(s.contactSnapshot(s.row,s.zoom,s.canvas,120,200)));
+    assert.equal(s.beginContact(s.dragIntent),false);
 });

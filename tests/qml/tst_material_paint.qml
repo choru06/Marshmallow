@@ -186,6 +186,42 @@ Item {
             compare(finish.visible, false);
             compare(surface.gpuGlassSurface, false);
         }
+        function test_marshmallow_pore_raster_holds_then_repaints_at_final_size() {
+            config.applyOptions({graphicsQuality: "balanced", highContrast: false});
+            const surface = createTemporaryObject(plainComponent, root, {
+                width: 136, height: 144, materialOverride: "marshmallow",
+                textureOverride: 100, glossOverride: 0
+            });
+            verify(surface !== null);
+            tryVerify(() => surface.finishRaster !== null && surface.finishRaster.available);
+            const finish = surface.finishRaster;
+            tryCompare(finish, "width", 136);
+            finishPaints.target = finish;
+            wait(150);
+            finishPaints.clear();
+            surface.holdFinishRaster = true;
+            surface.width = 200;
+            surface.width = 424;
+            wait(100);
+            compare(finish.width, 136);
+            compare(finishPaints.count, 0);
+            surface.holdFinishRaster = false;
+            tryCompare(finish, "width", 424);
+            tryVerify(() => finishPaints.count > 0);
+            wait(100);
+            finishPaints.clear();
+            config.applyOptions({graphicsQuality: "detail"});
+            tryVerify(() => finishPaints.count > 0);
+            compare(surface.finishRaster, finish);
+            config.applyOptions({graphicsQuality: "simple"});
+            tryCompare(finish, "visible", false);
+            config.applyOptions({graphicsQuality: "balanced"});
+            tryCompare(finish, "visible", true);
+            compare(surface.finishRaster, finish);
+            config.applyOptions({highContrast: true});
+            tryCompare(finish, "visible", false);
+            config.applyOptions({highContrast: false});
+        }
         function test_colour_fade_does_not_repaint_the_finish() {
             const surface = make();
             surface.hovered = true;

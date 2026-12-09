@@ -491,6 +491,56 @@ class QmlTests(unittest.TestCase):
         self.assertEqual(clipboard.written, [])
         self.assertFalse(self.warnings, self.warnings)
 
+    def test_clipboard_keep_pins_clears_filtered_items_and_preserves_deadline(self):
+        from PySide6.QtCore import QMimeData
+
+        class FixtureClipboard:
+            def __init__(self):
+                self.mime = QMimeData()
+                self.mime.setText("한글 고정")
+            def mimeData(self):
+                return self.mime
+
+        clipboard = FixtureClipboard()
+        now = [0]
+        self.load("clipboard", clipboard=clipboard, clipboard_clock=lambda: now[0])
+        self.window.resize(960, 740)
+        QTest.qWait(60)
+        self.click("clipCapture")
+        self.click("confirmButton")
+        pinned = self.window.property("selectedId")
+        self.click("clipPin")
+        self.assertFalse(self.item("clipKeepPinned").isEnabled())
+        clipboard.mime.setText("private temporary")
+        self.click("clipCapture")
+        self.click("confirmButton")
+        temporary = self.window.property("selectedId")
+        self.item("clipSearch").setProperty("text", "private")
+        QTest.qWait(160)
+        self.window.resize(320, 700)
+        QTest.qWait(60)
+        self.click("clipKeepPinned")
+        self.click("cancelButton")
+        self.assertEqual(self.host.clipboardDetail(temporary)["text"], "private temporary")
+        self.click("clipKeepPinned")
+        self.click("confirmButton")
+        self.assertEqual(self.host.clipboardDetail(temporary), {})
+        self.assertEqual(self.host.clipboardDetail(pinned)["text"], "한글 고정")
+        self.assertEqual(self.item("clipRows").property("count"), 0)
+        self.assertEqual(self.window.property("selectedId"), "")
+        self.assertEqual(self.item("clipTextPreview").property("text"), "")
+        self.assertEqual(self.item("clipSearch").property("text"), "private")
+        self.assertFalse(self.item("clipKeepPinned").isEnabled())
+        self.assertEqual(self.host.clipboardSeconds, 900)
+        self.assertEqual(clipboard.mime.text(), "private temporary")
+        self.item("clipSearch").setProperty("text", "")
+        QTest.qWait(160)
+        self.assertEqual(self.item("clipRows").property("count"), 1)
+        now[0] = 900
+        QTest.qWait(600)
+        self.assertEqual(self.host.clipboardDetail(pinned), {})
+        self.assertFalse(self.warnings, self.warnings)
+
     def test_clipboard_session_end_resets_search_filters(self):
         from PySide6.QtCore import QMimeData
 
@@ -8056,6 +8106,54 @@ class QmlTests(unittest.TestCase):
         self.assertAlmostEqual(first.width() + second.width() + bar.property("spacing"),
                                bar.property("availableWidth"), delta=1)
         self.assertEqual(bar.property("currentIndex"), 1)
+        self.assertFalse(self.warnings, self.warnings)
+
+    def test_tab_control_material_respects_roles_and_semantic_states(self):
+        self.load("gallery", appearance_settings={
+            "material": "milk", "surfaceMaterials": {"widget": "paper", "control": "marshmallow"},
+            "graphicsQuality": "detail", "graphicsOnBattery": False,
+            "glossStrength": 45, "textureStrength": 60,
+            "decoration": "sparkles", "effectLayers": ["sugar"]})
+        first, second = self.item("tabControls"), self.item("tabDialogs")
+        selected, idle = first.property("background"), second.property("background")
+        QTest.mouseMove(self.window, QPoint(1, 1))
+        QTest.qWait(50)
+        self.assertTrue(first.property("checked"))
+        self.assertFalse(second.property("checked"))
+        self.assertEqual(idle.property("material"), "marshmallow")
+        self.assertEqual(idle.property("color").name().upper(), self.host.theme["controlSurface"].upper())
+        self.assertFalse(idle.property("decorative"))
+        self.assertFalse(idle.property("localBlurActive"))
+        self.assertFalse(selected.property("finishActive"))
+        self.assertTrue(selected.property("preserveContentColor"))
+        self.assertEqual(selected.property("color").name().upper(), self.host.theme["accent"].upper())
+        self.assertEqual(idle.property("finishActive"), idle.property("supported"))
+        bounds = (second.x(), second.y(), second.width(), second.height())
+        self.host._appearance_settings["surfaceMaterials"] = {"widget": "paper", "control": "jelly"}
+        self.assertTrue(self.host.selectTheme("Mint", False, 16, True))
+        QTest.qWait(50)
+        self.assertEqual(idle.property("material"), "jelly")
+        self.assertEqual(idle.property("color").name().upper(), self.host.theme["controlSurface"].upper())
+        self.assertEqual(self.host.theme["cardMaterial"], "paper")
+        self.assertEqual((second.x(), second.y(), second.width(), second.height()), bounds)
+        point = second.mapToScene(second.boundingRect().center())
+        QTest.mouseMove(self.window, QPoint(round(point.x()), round(point.y())))
+        QTest.qWait(30)
+        self.assertTrue(second.property("hovered"))
+        self.assertTrue(idle.property("preserveContentColor"))
+        self.assertFalse(idle.property("finishActive"))
+        self.assertEqual(idle.property("color").name().upper(), self.host.theme["tint"].upper())
+        second.forceActiveFocus()
+        QTest.keyClick(self.window, Qt.Key.Key_Return)
+        self.assertTrue(second.property("checked"))
+        self.assertFalse(idle.property("finishActive"))
+        self.host._appearance_settings.update(highContrast=True, reduceTransparency=True)
+        self.assertTrue(self.host.selectTheme("Mint", False, 16, True))
+        QTest.qWait(50)
+        self.assertFalse(selected.property("supported"))
+        self.assertFalse(idle.property("supported"))
+        self.assertFalse(selected.property("finishActive"))
+        self.assertFalse(idle.property("finishActive"))
         self.assertFalse(self.warnings, self.warnings)
 
     def test_tab_selection_seal_tracks_committed_choice_without_reflow(self):

@@ -289,6 +289,50 @@ def main():
                         "-i", str(frames / "%04d.png"), "-c:v", "libx264",
                         "-pix_fmt", "yuv420p", str(output / "motion.mp4")], check=True)
         shutil.rmtree(frames)
+    # Material-only tab evidence, separate from the motion timing and video.
+    # Both revisions receive the identical role-only changes. Baseline may
+    # lack material properties; record that honestly rather than simulating.
+    tab = item("tabDialogs")
+    bar = item("galleryTabBar")
+    bar.setProperty("currentIndex", 0)
+    QTest.mouseMove(window, away)
+    QTest.qWait(80)
+    face = tab.property("background")
+    bounds = (tab.x(), tab.y(), tab.width(), tab.height())
+    tab_samples = []
+    flavour = host.theme["flavour"]
+    for trial in range(15):
+        material = "marshmallow" if trial % 2 == 0 else "jelly"
+        host._appearance_settings["surfaceMaterials"] = {"widget": "paper", "control": material}
+        started = perf_counter_ns()
+        if not host.selectTheme(flavour, args.dark, 16, False):
+            raise RuntimeError("Could not update tab material")
+        if host.theme["controlMaterial"] != material:
+            raise RuntimeError("Role update failed")
+        rendered_material = face.property("material")
+        if rendered_material is not None and rendered_material != material:
+            raise RuntimeError("Tab role did not propagate")
+        elapsed = (perf_counter_ns() - started) / 1e6
+        if trial >= 3:
+            tab_samples.append(elapsed)
+        QTest.qWait(30)
+        if trial in (0, 1):
+            grab(output / ("tab-" + material + ".png"))
+    if bounds != (tab.x(), tab.y(), tab.width(), tab.height()):
+        raise RuntimeError("Material-only update changed the tab input geometry")
+    tab_finish = face.property("finishActive")
+    tab_material = face.property("material")
+    host._appearance_settings.update(highContrast=True, reduceTransparency=True)
+    if not host.selectTheme(flavour, args.dark, 16, True):
+        raise RuntimeError("Could not apply accessibility fallback")
+    QTest.qWait(80)
+    if face.property("finishActive") is True:
+        raise RuntimeError("High contrast must suppress the tab finish")
+    grab(output / "tab-high-contrast.png")
+    tab_report = {"material": tab_material, "finishActive": tab_finish,
+                  "highContrastFinishActive": face.property("finishActive"),
+                  "roleUpdateDispatchAndReadback": summary(tab_samples),
+                  "limits": "Theme resolution and synchronous readback only; excludes frame rendering."}
     revision = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"],
                               check=True, text=True, capture_output=True).stdout.strip()
     report = {"revision": revision, "qt": qVersion(), "platform": platform.platform(),
@@ -299,6 +343,7 @@ def main():
               "phaseCallbackCounts": phase_counts,
               "switchTravelCapture": transit,
               "contactReadbacks": contact_readbacks,
+              "tabMaterialEvidence": tab_report,
               "perContact": {name: {"dispatchAndReadback": summary(m["dispatch"]),
                                     "frameSwappedGaps": summary(m["gaps"]),
                                     "phaseCallbackCounts": m["counts"],

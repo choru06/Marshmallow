@@ -17,13 +17,31 @@ function validReply(r) {
             ||!integer(w.groups,0,Math.floor(w.windows/2))) return false;
     }
     if (r.workspaces[r.selected-1].windows!==r.total || (r.canRelocate!==undefined&&typeof r.canRelocate!=="boolean")) return false;
-    const seen=new Set();
+    const seen=new Set(),groups=new Map();
+    const summary=r.workspaces[r.selected-1];
+    let hidden=0;
     for (const w of r.windows) {
         if (!w||!(w.id===""||marker(w.id))||(w.id!==""&&seen.has(w.id))||
             typeof w.title!=="string"||w.title.length>160||typeof w.app!=="string"||w.app.length>128
             ||typeof w.hidden!=="boolean"||!(w.group===""||marker(w.group))||typeof w.groupVisible!=="boolean"
-            ||(w.group===""&&w.groupVisible)||!validBounds(w.bounds)) return false;
+            ||(w.group===""&&w.groupVisible)||(!w.hidden&&w.group&&!w.groupVisible)||!validBounds(w.bounds)) return false;
         if (w.id) seen.add(w.id);
+        if (w.hidden) hidden++;
+        if (w.group) {
+            const prior=groups.get(w.group);
+            if (prior && prior.visible!==w.groupVisible) return false;
+            groups.set(w.group,{visible:w.groupVisible,count:prior?prior.count+1:1,
+                hasVisible:!w.hidden||!!(prior&&prior.hasVisible)});
+        }
+    }
+    // A page is a subset of the same immutable stack observation.
+    // Missing members may live on another page; never infer their state.
+    if (hidden>summary.hidden || r.windows.length-hidden>summary.windows-summary.hidden
+        || groups.size>summary.groups) return false;
+    if (r.windows.length===r.total) {
+        if (groups.size!==summary.groups) return false;
+        for (const g of groups.values())
+            if (g.count<2 || g.visible!==g.hasVisible) return false;
     }
     return r.profiles.every(n=>typeof n==="string"&&(n===""||/^[a-z0-9_-]{1,32}$/.test(n)))
         &&new Set(r.profiles).size===r.profiles.length;

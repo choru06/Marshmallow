@@ -267,6 +267,30 @@ class PdfQtTests(unittest.TestCase):
                     host.search('fixture')
                     settle()
                 self.assertEqual((host.index, host.matchPosition, host.matchCount), (1, 1, 3))
+                # A new search starts at the reading page, then moves forward,
+                # wrapping only when all matches precede the current page.
+                for start, hits, expected, ordinal in (
+                        (3, [1, 3, 5], 3, 2), (2, [1, 3, 5], 3, 2),
+                        (4, [1, 3, 5], 5, 3), (6, [1, 3, 5], 1, 1),
+                        (4, [], 4, 0), (0, [0], 0, 1)):
+                    with self.subTest(start=start, hits=hits):
+                        host.select(start)
+                        selection_events = []
+                        def observed_selection():
+                            selection_events.append(host.index)
+                        host.selectedChanged.connect(observed_selection)
+                        try:
+                            with patch('apps.native.pdf_host.search_pages', return_value=hits):
+                                host.search('fixture')
+                                settle()
+                            self.assertEqual((host.index, host.matchPosition, host.matchCount),
+                                             (expected, ordinal, len(hits)))
+                            self.assertEqual(selection_events, [expected] if expected != start else [])
+                        finally:
+                            host.selectedChanged.disconnect(observed_selection)
+                with patch('apps.native.pdf_host.search_pages', return_value=[1, 3, 5]):
+                    host.search('fixture')
+                    settle()
                 for index, position, direction, expected, ordinal in (
                         (4, 0, 1, 5, 3), (4, 0, -1, 3, 2),
                         (3, 2, 1, 5, 3), (3, 2, -1, 1, 1),

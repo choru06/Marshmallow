@@ -153,15 +153,34 @@ Item {
             Accessible.name: row.title
             Accessible.description: row.valueLabel(value) + ", " + row.valueLabel(row.minimum)
                 + "부터 " + row.valueLabel(row.maximum) + "까지"
-            Keys.onPressed: event => {
-                const target = row.keyTarget(event.key, event.modifiers, slider.value);
-                if (isNaN(target)) return;
-                event.accepted = true;
-                if (slider.pressed || slider.pointerArmed || slider.releasePending || slider.pointerInvalidated) return;
-                if (Math.abs(target - slider.value) <= 0.0001) return;
-                slider.value = target;
-                slider.commit();
+            function ownsPointer() {
+                return pressed || pointerArmed || releasePending || pointerInvalidated;
             }
+            function nativeHorizontalKey(key) {
+                return key === Qt.Key_Left || key === Qt.Key_Right;
+            }
+            function handleKeyPress(event) {
+                const target = row.keyTarget(event.key, event.modifiers, value);
+                if (!Number.isFinite(target)) {
+                    // The native Slider changes Left/Right even with modifiers.
+                    // Registered Qt shortcuts have already had their chance.
+                    event.accepted = nativeHorizontalKey(event.key);
+                    return;
+                }
+                event.accepted = true;
+                if (ownsPointer() || Math.abs(target-value)<=0.0001) return;
+                value=target;
+                commit();
+            }
+            function handleKeyRelease(event) {
+                // QQuickSlider::keyReleaseEvent unconditionally clears
+                // pressed, even for unrelated keys. Never let it end a
+                // pointer transaction or prematurely arm a write.
+                event.accepted = ownsPointer() || nativeHorizontalKey(event.key)
+                    || Number.isFinite(row.keyTarget(event.key,event.modifiers,value));
+            }
+            Keys.onPressed: event => slider.handleKeyPress(event)
+            Keys.onReleased: event => slider.handleKeyRelease(event)
             // A visibility or enabled change can cancel the press while its
             // binding is still evaluating. Defer pointer release processing;
             // keyboard moves remain synchronous.

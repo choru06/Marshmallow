@@ -50,3 +50,33 @@ test("Pacific/Apia skipped 2011-12-30 stays a unique disabled civil cell", () =>
     `;
     execFileSync(process.execPath, ["-e", source], {env:{...process.env,TZ:"Pacific/Apia"}, stdio:"pipe"});
 });
+
+test("generated grids resolve the selected civil day without ISO formatting",()=>{
+    const original=G.Civil.formatIso;
+    let calls=0;
+    G.Civil.formatIso=value=>{calls++;return original(value);};
+    try {
+        for(const [year,month] of [[1,1],[1900,2],[2000,2],[2011,12],[2026,12],[9999,12]]) {
+            for(let start=0;start<7;start++) {
+                const grid=G.monthGrid(year,month,start);
+                for(let index=0;index<42;index++) {
+                    const cell=grid.cells[index];
+                    assert.equal(G.selectionIndex(grid,cell),cell?index:-1);
+                }
+                const first=grid.cells.find(Boolean),last=grid.cells.slice().reverse().find(Boolean);
+                for(const number of [C.dayNumber(first)-1,C.dayNumber(last)+1])
+                    assert.equal(G.selectionIndex(grid,C.fromDayNumber(number)),-1);
+                assert.equal(G.selectionIndex(grid,{year,month,day:32}),-1);
+            }
+        }
+        assert.equal(G.selectionIndex(G.monthGrid(2026,13,0),{year:2026,month:12,day:1}),-1);
+        assert.equal(calls,0,"civil selection must not format strings");
+    } finally {
+        G.Civil.formatIso=original;
+    }
+});
+test("legacy grid objects still select the first matching civil slot",()=>{
+    const day={year:2026,month:12,day:1};
+    assert.equal(G.selectionIndex({cells:[null,day,day]},day),1);
+    assert.equal(G.selectionIndex({cells:[]},day),-1);
+});

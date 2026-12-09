@@ -22,7 +22,14 @@ use smithay::{
     utils::{Logical, Point, Scale, Transform},
 };
 
+/// Default logical cursor size, and the reference design space of all
+/// vector geometry below.
+#[cfg(test)]
 const SIZE: i32 = 32;
+const BASE_SIZE: f64 = 32.0;
+/// Accepted range for configurable logical cursor sizes.
+const MIN_SIZE: i32 = 12;
+const MAX_SIZE: i32 = 128;
 const CACHE_ENTRIES: usize = 2;
 type Segment = ((f64, f64), (f64, f64));
 
@@ -62,12 +69,12 @@ impl Shape {
         }
     }
 
-    fn hotspot(self) -> Point<i32, Logical> {
-        if self == Self::Arrow {
-            (3, 3).into()
-        } else {
-            (16, 16).into()
-        }
+    /// Hotspot in logical pixels for a cursor of `size` (already clamped).
+    /// Exactly `(3, 3)` / `(16, 16)` at the reference size of 32.
+    fn hotspot_sized(self, size: i32) -> Point<i32, Logical> {
+        let design = if self == Self::Arrow { 3.0 } else { 16.0 };
+        let v = ((design * f64::from(size) / BASE_SIZE).round() as i32).clamp(0, size - 1);
+        (v, v).into()
     }
 
     fn segments(self) -> &'static [Segment] {
@@ -130,20 +137,22 @@ impl Shape {
 
 struct CachedCursor {
     shape: Shape,
+    size: i32,
     scale: i32,
     buffer: MemoryRenderBuffer,
 }
 
 impl CachedCursor {
-    fn new(shape: Shape, scale: i32) -> Self {
-        let pixels = raster(shape, scale);
+    fn new(shape: Shape, size: i32, scale: i32) -> Self {
+        let pixels = raster_sized(shape, size, scale);
         Self {
             shape,
+            size,
             scale,
             buffer: MemoryRenderBuffer::from_slice(
                 &pixels,
                 Fourcc::Abgr8888,
-                (SIZE * scale, SIZE * scale),
+                (size * scale, size * scale),
                 scale,
                 Transform::Normal,
                 None,
@@ -158,6 +167,8 @@ pub struct CursorPaint {
 }
 
 impl CursorPaint {
+    /// Render at the default logical size of 32.
+    #[cfg(test)]
     pub fn element<R: Renderer + ImportMem>(
         &self,
         renderer: &mut R,
@@ -168,14 +179,34 @@ impl CursorPaint {
     where
         R::TextureId: Send + Clone + 'static,
     {
+        self.element_sized(renderer, icon, pointer, scale, SIZE)
+    }
+
+    /// Render at `logical_size` (clamped to 12..=128). The cache is keyed by
+    /// shape, size and raster scale, so a size change refreshes the buffer.
+    pub fn element_sized<R: Renderer + ImportMem>(
+        &self,
+        renderer: &mut R,
+        icon: CursorIcon,
+        pointer: Point<f64, Logical>,
+        scale: Scale<f64>,
+        logical_size: i32,
+    ) -> Result<MemoryRenderBufferRenderElement<R>, R::Error>
+    where
+        R::TextureId: Send + Clone + 'static,
+    {
         let shape = Shape::for_icon(icon);
-        // Two 128x128 RGBA images at most (128 KiB of pixel data),
-        // including large or fractional scales. The second entry avoids
+        let size = logical_size.clamp(MIN_SIZE, MAX_SIZE);
+        // Two images at most, including large or fractional scales (at the
+        // default size 128x128 RGBA each). The second entry avoids
         // re-rasterizing when crossing a text/resize boundary repeatedly.
         // Coordinates remain in logical pixels.
         let raster_scale = (scale.x.max(scale.y).ceil() as i32).clamp(1, 4);
         let mut cached = self.cached.borrow_mut();
-        if let Some(index) = cached.iter().position(|entry| entry.shape == shape && entry.scale == raster_scale) {
+        if let Some(index) = cached
+            .iter()
+            .position(|entry| entry.shape == shape && entry.size == size && entry.scale == raster_scale)
+        {
             // Keep the buffer and its renderer-specific texture/commit IDs.
             if index != 0 {
                 let entry = cached.remove(index).expect("observed cache index");
@@ -185,10 +216,10 @@ impl CursorPaint {
             if cached.len() == CACHE_ENTRIES {
                 let _ = cached.pop_back();
             }
-            cached.push_front(CachedCursor::new(shape, raster_scale));
+            cached.push_front(CachedCursor::new(shape, size, raster_scale));
         }
         let entry = cached.front().expect("cursor cache populated");
-        let location = (pointer - shape.hotspot().to_f64()).to_physical(scale);
+        let location = (pointer - shape.hotspot_sized(size).to_f64()).to_physical(scale);
         MemoryRenderBufferRenderElement::from_buffer(
             renderer,
             location,
@@ -251,8 +282,17 @@ fn sample(shape: Shape, point: (f64, f64)) -> Option<u16> {
     inside.then_some(245)
 }
 
+#[cfg(test)]
 fn raster(shape: Shape, scale: i32) -> Vec<u8> {
-    let side = SIZE * scale;
+    raster_sized(shape, SIZE, scale)
+}
+
+/// Rasterize at `size` logical pixels. Geometry is defined in the 32x32
+/// design space, so sample points are mapped back into it (factor 1.0 at
+/// the default size, which keeps the output bit-identical).
+fn raster_sized(shape: Shape, size: i32, scale: i32) -> Vec<u8> {
+    let side = size * scale;
+    let design = BASE_SIZE / f64::from(size);
     let mut pixels = vec![0; (side * side * 4) as usize];
     for y in 0..side {
         for x in 0..side {
@@ -262,8 +302,8 @@ fn raster(shape: Shape, scale: i32) -> Vec<u8> {
                     if let Some(value) = sample(
                         shape,
                         (
-                            (f64::from(x) + sx) / f64::from(scale),
-                            (f64::from(y) + sy) / f64::from(scale),
+                            (f64::from(x) + sx) / f64::from(scale) * design,
+                            (f64::from(y) + sy) / f64::from(scale) * design,
                         ),
                     ) {
                         shade += value;
@@ -445,6 +485,62 @@ mod tests {
                 assert_eq!(raster(shape,scale),reference_raster(shape,scale));
             }
         }
+    }
+
+    #[test]
+    fn default_size_hotspots_are_unchanged() {
+        assert_eq!(Shape::Arrow.hotspot_sized(32), (3, 3).into());
+        for shape in SHAPES.into_iter().skip(1) {
+            assert_eq!(shape.hotspot_sized(32), (16, 16).into());
+        }
+    }
+
+    #[test]
+    fn sized_hotspots_scale_and_stay_in_bounds() {
+        for size in [MIN_SIZE, 24, 48, MAX_SIZE] {
+            for shape in SHAPES {
+                let h = shape.hotspot_sized(size);
+                assert!((0..size).contains(&h.x) && (0..size).contains(&h.y), "{size}: {h:?}");
+            }
+        }
+        assert_eq!(Shape::Cross.hotspot_sized(24), (12, 12).into());
+        assert_eq!(Shape::Cross.hotspot_sized(48), (24, 24).into());
+        assert_eq!(Shape::Arrow.hotspot_sized(48), (5, 5).into());
+    }
+
+    #[test]
+    fn sized_raster_has_scaled_dimensions_and_content() {
+        for size in [MIN_SIZE, 24, 48, MAX_SIZE] {
+            for shape in SHAPES {
+                let pixels = raster_sized(shape, size, 1);
+                assert_eq!(pixels.len(), (size * size * 4) as usize);
+                assert!(pixels.chunks_exact(4).any(|p| p[3] != 0), "{size} empty");
+            }
+        }
+        assert_eq!(raster_sized(Shape::Arrow, 32, 2), raster(Shape::Arrow, 2));
+    }
+
+    #[test]
+    fn size_change_refreshes_cache_and_clamps() {
+        let paint = CursorPaint::default();
+        let mut renderer = PixmanRenderer::new().unwrap();
+        let point = (100.0, 50.0).into();
+        let at = |paint: &CursorPaint, renderer: &mut PixmanRenderer, size| {
+            paint.element_sized(renderer, CursorIcon::Crosshair, point, 1.0.into(), size).unwrap()
+        };
+        let a = at(&paint, &mut renderer, 24);
+        let again = at(&paint, &mut renderer, 24);
+        assert_eq!(a.id(), again.id());
+        assert_eq!(a.current_commit(), again.current_commit());
+        let big = at(&paint, &mut renderer, 48);
+        assert_ne!(a.id(), big.id());
+        assert_eq!(big.geometry(1.0.into()).size, (48, 48).into());
+        assert_eq!(a.geometry(1.0.into()).size, (24, 24).into());
+        assert_eq!(at(&paint, &mut renderer, 1).geometry(1.0.into()).size, (12, 12).into());
+        assert_eq!(at(&paint, &mut renderer, 1000).geometry(1.0.into()).size, (128, 128).into());
+        assert_eq!(paint.cached.borrow().len(), CACHE_ENTRIES);
+        let default = paint.element(&mut renderer, CursorIcon::Crosshair, point, 1.0.into()).unwrap();
+        assert_eq!(default.geometry(1.0.into()).size, (32, 32).into());
     }
 
     #[test]

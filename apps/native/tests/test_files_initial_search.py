@@ -59,6 +59,21 @@ class InitialSearchTests(unittest.TestCase):
                             self.items, query, hidden, order, category=category,
                             name_ordered=True), (query, hidden, category, order))
 
+    def test_empty_view_cache_survives_initial_search(self):
+        tab = files_tabs.BrowserTab()
+        tab.commit(snapshot(self.items), 'open')
+        expected = files.filter_rows(self.items, '', False)
+        with patch.object(files_tabs, 'filter_rows', wraps=files.filter_rows) as filtered:
+            self.assertEqual(tab.visible_rows('name'), expected)
+            self.assertEqual(tab.visible_rows('name'), expected)
+            self.assertEqual(filtered.call_count, 1)
+            tab.query = 'ㄱㅅ'
+            self.assertEqual(tab.visible_rows('name'), self.items[:3])
+            tab.query = ''
+            self.assertEqual(tab.visible_rows('name'), expected)
+            self.assertEqual(tab.visible_rows('name'), expected)
+            self.assertEqual(filtered.call_count, 3)
+
     def test_initial_index_is_lazy_reused_and_invalidated(self):
         tab = files_tabs.BrowserTab()
         tab.commit(snapshot(self.items), 'open')

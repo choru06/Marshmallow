@@ -46,7 +46,7 @@ test("navigation and relocation use each result's actual workspace",()=>{
     assert.equal(logic.actionCommand(r,s,1,"move-window",0),null);
     assert.equal(logic.actionCommand(r,s,9,"window",0),null);
     assert.equal(logic.actionCommand(r,s,0,"close",0),null);
-    r.windows.forEach(w=>w.groupVisible=false);
+    r.windows.forEach(w=>{w.groupVisible=false;w.hidden=true;});
     assert.equal(logic.actionCommand(r,s,0,"group",0),null);
     assert.equal(!!logic.actionCommand(r,s,0,"move-group",2),true);
     assert.equal(logic.matchesAction({ok:true,operation:"group",workspace:1,destination:2},{operation:"group",workspace:1,destination:2}),true);
@@ -101,4 +101,20 @@ test("held window actions bind the displayed identity, command, stage and destin
     assert.equal(logic.acceptsAction(logic.beginAction(""),first),false);
     assert.equal(logic.acceptsAction(logic.observeAction(held,""),first),false);
     assert.equal(logic.actionIntent(r,s,0,"unknown",2,7,false),"");
+});
+
+test("search refuses inconsistent group cardinality and visibility before any action",()=>{
+    for(const mutate of [
+        r=>r.windows.forEach(w=>w.groupVisible=false),
+        r=>r.windows[0].hidden=true,
+        r=>{r.total=3;r.windows.push({...r.windows[0],id:"5555555555555555"});}
+    ]) {
+        const r=sample();mutate(r);
+        assert.equal(logic.validReply(r,spec()),false);
+        assert.equal(logic.actionCommand(r,spec(),0,"window",0),null);
+        assert.equal(logic.actionCommand(r,spec(),0,"move-group",2),null);
+    }
+    const r=sample();r.total=1;r.windows=[r.windows[1]];
+    assert.equal(logic.validReply(r,spec()),true);
+    assert.ok(logic.actionCommand(r,spec(),0,"move-group",2));
 });

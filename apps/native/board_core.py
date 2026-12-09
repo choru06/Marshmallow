@@ -12,7 +12,7 @@ import sqlite3
 import stat
 import uuid
 from PIL import Image, ImageOps
-from .notes_store import private_path, search_key
+from .notes_store import PrivateStorageIdentity, search_key
 from .files_preview import PreviewPathChanged, file_identity, verified_file
 
 MAX_BOARDS = 32
@@ -344,7 +344,8 @@ def insertion_positions(existing, count):
 
 class BoardStore:
     def __init__(self, path):
-        self.db = sqlite3.connect(private_path(path), timeout=0.2, isolation_level=None)
+        self._storage = PrivateStorageIdentity(path)
+        self.db = sqlite3.connect(self._storage.path, timeout=0.2, isolation_level=None)
         self.db.row_factory = sqlite3.Row
         try:
             self.db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, MAX_BOARD_ROW_BYTES)
@@ -375,10 +376,13 @@ class BoardStore:
 
     @contextmanager
     def transaction(self, *, write=True):
+        self._storage.check()
         self.db.execute('BEGIN IMMEDIATE' if write else 'BEGIN')
         try:
             yield
+            self._storage.check()
             self.db.execute('COMMIT')
+            self._storage.check()
         except BaseException:
             if self.db.in_transaction:
                 self.db.execute('ROLLBACK')
@@ -388,9 +392,11 @@ class BoardStore:
         self.db.close()
 
     def boards(self):
+        self._storage.check()
         rows = [dict(r) for r in self.db.execute('SELECT * FROM boards ORDER BY name,id LIMIT ?', (MAX_BOARDS + 1,))]
         if len(rows) > MAX_BOARDS:
             raise ValueError('board-limit')
+        self._storage.check()
         return rows
 
     def create(self, name):
@@ -405,9 +411,11 @@ class BoardStore:
 
     def cards(self, board):
         identity(board)
+        self._storage.check()
         rows = [dict(r) for r in self.db.execute('SELECT * FROM cards WHERE board=? ORDER BY rowid LIMIT ?', (board, MAX_CARDS + 1))]
         if len(rows) > MAX_CARDS or any(len(r['preview']) > MAX_PREVIEW for r in rows):
             raise ValueError('card-limit')
+        self._storage.check()
         return rows
 
     def _card_metadata(self, board):

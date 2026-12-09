@@ -28,6 +28,8 @@ ICON_INDEX_LIMIT = 512 * 1024
 DESKTOP_ENTRY_LIMIT = 128 * 1024
 ICON_FORMAT_ORDER = {'.svg': 0, '.svgz': 1, '.png': 2, '.xpm': 3}
 UNREAD_DECLARATION = object()
+# Negative prefilter only: localized keys always use the full parser.
+ABSOLUTE_ICON_ASSIGNMENT = re.compile(r"Icon\s*=\s*(?:/|file:///)")
 
 
 def read_regular_text(path, limit):
@@ -177,11 +179,16 @@ def read_desktop_entry(desktop):
     return read_regular_text(desktop, DESKTOP_ENTRY_LIMIT)
 
 
-def desktop_icon_names(desktop):
+def desktop_icon_names(desktop, *, absolute_only=False):
     """Cache all locale variants; DesktopEntries selects the active locale."""
     escapes = {"s": " ", "n": "\n", "t": "\t", "r": "\r", "\\": "\\"}
     content = read_desktop_entry(desktop)
     if content is None:
+        return
+    # Escapes cannot create a leading slash or the literal file:/// prefix.
+    # On the shell catalogue path, most desktop files name a theme icon only.
+    # Search possible absolute assignments in C before splitting all metadata.
+    if absolute_only and "Icon[" not in content and not ABSOLUTE_ICON_ASSIGNMENT.search(content):
         return
     main = False
     for raw_line in content.splitlines():
@@ -191,9 +198,14 @@ def desktop_icon_names(desktop):
             continue
         if not main or line.startswith("#"):
             continue
+        if not line.startswith("Icon"):
+            continue
         key, separator, value = line.partition("=")
         if separator and re.fullmatch(r"Icon(?:\[[^\]]+\])?", key.strip()):
-            yield re.sub(r"\\([sntr\\])", lambda match: escapes[match[1]], value.strip())
+            value = value.strip()
+            if absolute_only and not value.startswith(("/", "file:///")):
+                continue
+            yield re.sub(r"\\([sntr\\])", lambda match: escapes[match[1]], value) if "\\" in value else value
 
 
 def desktop_files(folder):
@@ -226,7 +238,7 @@ def original_icons(environment=None):
     for root in data:
         for desktop in desktop_files(root / "applications"):
             try:
-                for name in desktop_icon_names(desktop):
+                for name in desktop_icon_names(desktop, absolute_only=True):
                     if name.startswith(("/", "file:///")) and name not in icons:
                         path = Path(unquote(urlsplit(name).path)) if name.startswith("file:///") else Path(name)
                         if path.is_file():

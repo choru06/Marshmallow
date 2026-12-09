@@ -1,0 +1,11 @@
+# Native startup: isolate the installation guard
+
+Baseline `196d1358a44c77271948b70388e69c19c6fa5cb4`. Every native application imported the entire package inventory and desktop-registration module just to acquire the installed-bundle guard. File compatibility supervisor did the same. Move the two guard functions unchanged to a small runtime module, import it from the two actual entrypoints, re-export from native_package for existing installer callers, and require the new module in the installation inventory. Lock flags, descriptor lifetime, directory identity validation, errors and race checks are identical. The packaging registry and desktop entry serializer remain on the installer path.
+
+## Evidence
+
+Exact remote app_catalog.py, native_package.py and task_launcher.py and native __init__ reconstructed locally and verified by FNV-1a `1a9b3c2d / a5ee6e7d / 7ef3914a / 23b70cdd`. Candidate package/guard `68c66dbb / 8ecd1126`. Seven real CPython 3.13.5 tests on each side passed: shared/exclusive lock, source no-side-effect, replaced inode, missing bundle, symlink rejection, runtime inventory, managed desktop entry. Candidate also checks alias identity and absence of required guard file. Added integration regression for a real fresh __main__ import.
+
+Local source-level import/guard workload (not whole app): 21 alternating fresh interpreter pairs completed, but repeated tool timeouts prevented 101; 18 recorded after three warmups. p50 10.547→7.462 ms (do not use these few samples for p95/p99). Both paths import static catalog; old additionally imports package and desktop registration, new only guard. A separate 101-pair isolated fork-child experiment (launcher stdlib already imported, project modules initially absent, existing OS caches) gave p50/p95/p99 10.218/12.355/12.866 → 5.986/9.626/20.526 ms. Tail worsened in that experiment; do not claim a reliable end-to-end tail gain. The fork runner warned of a multithreaded host, so use the fresh-process benchmark for CI, not fork in production.
+
+Run `python apps/native/tests/benchmark_bundle_guard_import.py BASELINE_ROOT CANDIDATE_ROOT` for complete-entrypoint fresh-interpreter comparison. Full Qt readiness, storage cold start and repository CI remain unverified locally.

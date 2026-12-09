@@ -91,6 +91,7 @@ pub struct Scene<'a> {
     /// Confined named cursor and its exact guest hotspot position.
     pub named_cursor: Option<(CursorIcon, Point<f64, Logical>)>,
     pub cursor_paint: &'a CursorPaint,
+    pub cursor_size: i32,
     pub dnd_icon: Option<(&'a WlSurface, Point<i32, Logical>)>,
     pub previews: [Option<(Rectangle<i32, Logical>, &'a PreviewPaint)>; 2],
     pub assist_cards: Vec<crate::wm::snap_assist::Card<Window>>,
@@ -122,7 +123,9 @@ impl<'a> Scene<'a> {
         if self.lock.is_some() {
             LOCKED_COLOR
         } else {
-            CLEAR_COLOR
+            self.focus_ring
+                .as_ref()
+                .map_or(CLEAR_COLOR, |(_, appearance, _)| appearance.background_clear_color())
         }
     }
 }
@@ -410,7 +413,20 @@ where
     let Some(x) = location.x.checked_add(crate::shell::viewport_render_offset(window, offset)) else { return Vec::new(); };
     location.x = x;
     let Some(render_location) = native_root(location, window.geometry().loc, scale) else { return Vec::new(); };
+    let inactive_dim = if scene.lock.is_none()
+        && scene.overview.is_none()
+        && !scene.fullscreen.contains(&window)
+    {
+        scene
+            .focus_ring
+            .as_ref()
+            .filter(|(_, _, focused)| focused.as_ref() != Some(window))
+            .map_or(1.0, |(_, appearance, _)| appearance.inactive_opacity)
+    } else {
+        1.0
+    };
     let alpha = opacity
+        * inactive_dim
         * crate::shell::window_rule_opacity(window)
         * scene.window_fades.entering.iter()
             .find(|(candidate, _)| candidate == window).map_or(1.0, |(_, alpha)| *alpha);
@@ -1162,7 +1178,7 @@ where
         // is allowed on this branch.
         if let Some(lock_surface) = lock_surface {
             if let Some((icon, location)) = scene.named_cursor {
-                if let Ok(element) = scene.cursor_paint.element(renderer, icon, location, scale) {
+                if let Ok(element) = scene.cursor_paint.element_sized(renderer, icon, location, scale, scene.cursor_size) {
                     elements.push(SceneElement::Label(element));
                 }
             }
@@ -1181,7 +1197,7 @@ where
 
     if scene.overview.is_none() {
         if let Some((icon, location)) = scene.named_cursor {
-            if let Ok(element) = scene.cursor_paint.element(renderer, icon, location, scale) {
+            if let Ok(element) = scene.cursor_paint.element_sized(renderer, icon, location, scale, scene.cursor_size) {
                 elements.push(SceneElement::Label(element));
             }
         }
@@ -1722,7 +1738,7 @@ mod tests {
             strip_settle_offsets: vec![], strip_preview: None, window_fades: Default::default(), close_frames: vec![],
             output: &output, space: &server.state.space, windows: vec![&window.window], fullscreen: vec![],
             lock: None, cursor: Some((&cursor, (870, -80).into())), named_cursor: None,
-            cursor_paint: &cursor_paint, dnd_icon: None, previews: [None, None], assist_cards: vec![],
+            cursor_paint: &cursor_paint, cursor_size: 32, dnd_icon: None, previews: [None, None], assist_cards: vec![],
             thumbnail_paint: &thumbnails, overview: None, overview_exit: None,
             focus_ring: None,
         };
@@ -1758,7 +1774,7 @@ mod tests {
             strip_settle_offsets: vec![], strip_preview: None, window_fades: Default::default(), close_frames: vec![],
             output: &server.state.output, space: &server.state.space, windows: vec![], fullscreen: vec![],
             lock: Some(Some(lock_surface)), cursor: None, named_cursor: Some((CursorIcon::Default, (50.0, 50.0).into())),
-            cursor_paint: &cursor_paint, dnd_icon: None, previews: [None, None], assist_cards: vec![],
+            cursor_paint: &cursor_paint, cursor_size: 32, dnd_icon: None, previews: [None, None], assist_cards: vec![],
             thumbnail_paint: &thumbnails, overview: None, overview_exit: None,
             focus_ring: None,
         };
@@ -1793,7 +1809,7 @@ mod tests {
             usable: Rectangle::from_size((64, 64).into()), viewport_offset: 0,
             strip_settle_offsets: vec![], strip_preview: None, window_fades: Default::default(), close_frames: vec![],
             output: &output, space: &space, windows: vec![], fullscreen: vec![],
-            lock: None, cursor: None, named_cursor: None, cursor_paint: &cursor_paint,
+            lock: None, cursor: None, named_cursor: None, cursor_paint: &cursor_paint, cursor_size: 32,
             dnd_icon: None, previews: [None, None], assist_cards: vec![],
             thumbnail_paint: &thumbnail_paint, overview: None, overview_exit: None,
             focus_ring: None,

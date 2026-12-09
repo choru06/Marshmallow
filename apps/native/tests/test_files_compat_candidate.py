@@ -51,3 +51,37 @@ class CompatCandidateTests(unittest.TestCase):
                 suffix = Path(path).suffix.casefold()
                 expected = stat.S_ISREG(mode) and (suffix in COMPAT_SUFFIXES or not suffix or bool(mode & 0o111))
                 self.assertEqual(compat_candidate(path, mode), expected, repr(path))
+
+    def test_normal_directory_scan_does_not_load_app_registration(self):
+        import subprocess
+        import sys
+        root = Path(__file__).resolve().parents[3]
+        script = r"""
+import json
+import sys
+sys.path.insert(0, sys.argv[1])
+from apps.native import files
+from apps.native import files_compat
+from apps.compat.core import CompatError, strict_object
+unrelated = {
+    'apps.compat.catalog', 'apps.compat.recipes',
+    'apps.compat.experience', 'apps.compat.launch_profile',
+}
+assert unrelated.isdisjoint(sys.modules), sorted(unrelated.intersection(sys.modules))
+assert files_compat.strict_object is strict_object
+assert json.loads('{"outer":{"one":1,"two":2}}', object_pairs_hook=strict_object) == {
+    'outer': {'one': 1, 'two': 2}}
+for payload in ('{"key":1,"key":2}', '{"outer":{"key":1,"key":2}}',
+                r'{"a":1,"\u0061":2}', '{"한글":1,"한글":2}'):
+    try:
+        json.loads(payload, object_pairs_hook=strict_object)
+    except CompatError as error:
+        assert str(error) == "저장된 앱 정보에 중복 항목이 있습니다."
+    else:
+        raise AssertionError("duplicate key accepted")
+from apps.compat.catalog import strict_object as registry_validator
+assert registry_validator is strict_object
+"""
+        result = subprocess.run([sys.executable, '-I', '-B', '-c', script, str(root)],
+                                capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

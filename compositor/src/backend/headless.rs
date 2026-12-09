@@ -79,6 +79,10 @@ impl FramePacer {
         self.armed = false;
         self.last_start = Some(now);
     }
+
+    fn not_before(&self, now: Instant) -> Option<Instant> {
+        self.last_start.and_then(|last| last.checked_add(self.period)).filter(|deadline| *deadline > now)
+    }
 }
 
 impl HeadlessBackend {
@@ -88,7 +92,11 @@ impl HeadlessBackend {
         let Some(deadline) = self.pacer.deadline(Instant::now(), true) else { return };
         if let Err(err) = handle.insert_source(Timer::from_deadline(deadline), |_, _, state| {
             let Backend::Headless(backend) = &mut state.backend else { return TimeoutAction::Drop };
-            backend.pacer.start(Instant::now());
+            let now = Instant::now();
+            if let Some(deadline) = backend.pacer.not_before(now) {
+                return TimeoutAction::ToInstant(deadline);
+            }
+            backend.pacer.start(now);
             state.fanout_redraw();
             if state.primary_dirty { state.render_frame(); }
             if let Err(err) = schedule_virtual_frames(state) { state.fail_kms(&err); }
@@ -136,6 +144,40 @@ impl HeadlessBackend {
     }
     pub fn is_kms(&self) -> bool {
         self.vkms.is_some() || self.is_suspended()
+    }
+
+    /// Prepare the actual backing storage before changing a virtual output's
+    /// advertised mode. Physical/leased/VKMS targets require a real modeset.
+    pub(crate) fn prepare_virtual_mode(&mut self, current: Option<Mode>, mode: Mode) -> Result<(), String> {
+        if self.is_kms() || self.failed() {
+            return Err("backend does not own a resizable virtual target".into());
+        }
+        let period = super::frame_clock::FrameClock::interval_for(mode.refresh)
+            .ok_or("invalid virtual refresh")?;
+        let pixels = i64::from(mode.size.w) * i64::from(mode.size.h);
+        // The same 16-million-pixel budget as capture. Avoid allocating an
+        // unbounded replacement while the previous framebuffer is still live.
+        if mode.size.w <= 0 || mode.size.h <= 0 || !(1..=16_000_000).contains(&pixels) {
+            return Err("virtual output mode exceeds 16 million pixels".into());
+        }
+        if current.map(|old| old.size) != Some(mode.size) {
+            let size = mode.size.to_logical(1).to_buffer(1, Transform::Normal);
+            match &mut self.target {
+                RenderTarget::Pixman { renderer, image } => {
+                    let next = renderer.create_buffer(Fourcc::Argb8888, size).map_err(|err| err.to_string())?;
+                    *image = next;
+                }
+                RenderTarget::Gles { renderer, image } => {
+                    let next = renderer.create_buffer(Fourcc::Abgr8888, size).map_err(|err| err.to_string())?;
+                    *image = next;
+                }
+                RenderTarget::GlesDirect { .. } => return Err("direct scanout target cannot resize here".into()),
+            }
+        }
+        // Keep an already armed timer's ownership. Its callback rechecks the
+        // new period before rendering, avoiding duplicate timers or a burst.
+        self.pacer.period = period;
+        Ok(())
     }
 
     pub fn is_native(&self) -> bool {
@@ -276,6 +318,17 @@ impl HeadlessBackend {
         match &self.vkms {
             Some(output) => output.set_gamma(red, green, blue).map_err(|err| err.to_string()),
             None => Err("backend has no gamma-capable scanout".into()),
+        }
+    }
+
+    pub fn dpms_supported(&self) -> bool {
+        self.vkms.as_ref().is_some_and(|output| output.dpms_supported())
+    }
+
+    pub fn set_dpms(&self, on: bool) -> Result<(), String> {
+        match &self.vkms {
+            Some(output) => output.set_dpms(on).map_err(|err| err.to_string()),
+            None => Err("backend has no DPMS-capable scanout".into()),
         }
     }
 
@@ -670,7 +723,11 @@ pub fn schedule_virtual_frames(state: &mut State) -> Result<(), String> {
         if let Some(deadline) = backend.pacer.deadline(now, state.primary_dirty) {
             if let Err(err) = handle.insert_source(Timer::from_deadline(deadline), |_, _, state| {
                 let Backend::Headless(backend) = &mut state.backend else { return TimeoutAction::Drop; };
-                backend.pacer.start(Instant::now());
+                let now = Instant::now();
+                if let Some(deadline) = backend.pacer.not_before(now) {
+                    return TimeoutAction::ToInstant(deadline);
+                }
+                backend.pacer.start(now);
                 if state.primary_dirty || state.needs_redraw {
                     state.render_frame();
                 }
@@ -689,7 +746,11 @@ pub fn schedule_virtual_frames(state: &mut State) -> Result<(), String> {
         if let Some(deadline) = extra.backend.pacer.deadline(now, dirty) {
             if let Err(err) = handle.insert_source(Timer::from_deadline(deadline), move |_, _, state| {
                 if let Some(extra) = state.extra_outputs.get_mut(index) {
-                    extra.backend.pacer.start(Instant::now());
+                    let now = Instant::now();
+                    if let Some(deadline) = extra.backend.pacer.not_before(now) {
+                        return TimeoutAction::ToInstant(deadline);
+                    }
+                    extra.backend.pacer.start(now);
                 }
                 if !matches!(&state.backend, Backend::Headless(backend) if backend.failed()) {
                     state.render_virtual(index);
@@ -719,6 +780,21 @@ mod tests {
         pacer.start(now);
         assert_eq!(pacer.deadline(now, false), None);
         assert_eq!(pacer.deadline(now, true), Some(now + Duration::from_nanos(16_666_667)));
+    }
+
+    #[test]
+    fn already_armed_frame_rechecks_a_slower_mode_period() {
+        let mut pacer = FramePacer::new(120_000);
+        let now = Instant::now();
+        pacer.start(now);
+        let old_deadline = pacer.deadline(now, true).unwrap();
+        pacer.period = Duration::from_nanos(33_333_334);
+        assert_eq!(pacer.not_before(old_deadline), Some(now + pacer.period));
+        assert!(pacer.armed);
+        assert_eq!(pacer.deadline(old_deadline, true), None);
+        assert_eq!(pacer.not_before(now + pacer.period), None);
+        pacer.start(now + pacer.period);
+        assert!(!pacer.armed);
     }
 
     #[test]

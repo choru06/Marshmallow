@@ -1,12 +1,9 @@
 """Select standalone native app runtime files without tests or build caches."""
-import errno
-import fcntl
-import os
 import stat
-from contextlib import contextmanager
 from pathlib import Path
 
 from .app_catalog import REQUIRED_QML
+from .bundle_guard import bundle_lock, installed_bundle_guard
 from .task_launcher import desktop_entry
 
 COMPAT_RUNTIME = frozenset('apps/compat/' + name for name in (
@@ -30,6 +27,7 @@ REQUIRED = COMPAT_RUNTIME | REQUIRED_QML | frozenset({
     'apps/native/qml/CompatVMControlDialog.qml',
     'apps/native/__init__.py', 'apps/native/__main__.py', 'apps/native/core.py',
     'apps/native/diagnostic.py',
+    'apps/native/bundle_guard.py',
     'apps/native/host.py', 'apps/native/theme_reload.py', 'apps/native/shared_js.py', 'apps/native/process_host.py', 'apps/native/native_package.py',
     'apps/native/future_delivery.py',
     'apps/native/files_properties.py', 'apps/native/qml/FilesPropertiesDialog.qml',
@@ -127,30 +125,3 @@ def native_sources(root):
 def managed_entry(bundle):
     # Distinguish receipt-owned entries from manual task_launcher registrations.
     return desktop_entry(bundle, Path('/usr/bin/python3')) + b'X-Marshmallow-Managed=standalone\n'
-
-
-@contextmanager
-def bundle_lock(base, *, exclusive):
-    """Stable directory lock shared by installed apps and installer mutations."""
-    fd = os.open(base, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
-    try:
-        fcntl.flock(fd, (fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH) | fcntl.LOCK_NB)
-        yield
-    finally:
-        os.close(fd)
-
-
-@contextmanager
-def installed_bundle_guard(root):
-    root = Path(root)
-    if root.parent.name == 'marshmallow-standalone':
-        before = root.lstat()
-        if not stat.S_ISDIR(before.st_mode):
-            raise ValueError("installed bundle is not a directory")
-        with bundle_lock(root.parent, exclusive=False):
-            after = root.lstat()
-            if not stat.S_ISDIR(after.st_mode) or (before.st_dev, before.st_ino) != (after.st_dev, after.st_ino):
-                raise BlockingIOError(errno.EAGAIN, "installed bundle changed during startup")
-            yield
-    else:
-        yield

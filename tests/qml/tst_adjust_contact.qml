@@ -65,8 +65,15 @@ Item {
         function test_keyboard_and_pointer_ownership() {
             const s = begin()
             const preview = s.value
-            keyClick(Qt.Key_Right)
-            keyClick(Qt.Key_Left, Qt.ShiftModifier)
+            // Native Slider.keyReleaseEvent clears pressed for any key.
+            for (const key of [Qt.Key_Right,Qt.Key_Left,Qt.Key_PageUp,Qt.Key_A]) {
+                for (const modifiers of [Qt.NoModifier,Qt.ShiftModifier,Qt.ControlModifier]) {
+                    keyClick(key,modifiers);
+                    verify(s.pressed && s.pointerArmed,"a key release cannot terminate the pointer");
+                    fuzzyCompare(s.value,preview,0.0001);
+                    compare(writes.count,0);
+                }
+            }
             fuzzyCompare(s.value, preview, 0.0001)
             compare(writes.count, 0)
             s.cancelPointer()
@@ -76,6 +83,9 @@ Item {
             keyClick(Qt.Key_Right)
             tryCompare(writes, "count", 1)
             fuzzyCompare(row.value, 1.05, 0.0001)
+            keyClick(Qt.Key_Right,Qt.ControlModifier);
+            compare(writes.count,1);
+            fuzzyCompare(row.value,1.05,0.0001);
         }
         function test_endpoints_do_not_round_away_maximum() {
             row.maximum = 1.03

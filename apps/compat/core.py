@@ -20,6 +20,15 @@ class CompatError(ValueError):
     """A user-actionable planning error."""
 
 
+def strict_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise CompatError("저장된 앱 정보에 중복 항목이 있습니다.")
+        result[key] = value
+    return result
+
+
 @dataclass(frozen=True)
 class Runtime:
     command: str

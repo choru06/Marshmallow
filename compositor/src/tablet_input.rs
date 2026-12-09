@@ -309,6 +309,16 @@ impl State {
         let id = event.device().id();
         let time = event.time_msec();
         self.validate_tablet_input();
+        // The first side-button press owns the current pen sample, not
+        // the last hover target. libinput supplies current axes on button
+        // events even when no separate motion event preceded the press.
+        // Existing tip/button grabs remain pinned until physical release.
+        if event.button_state() == ButtonState::Pressed
+            && self.tablet_input.active.get(&key).is_some_and(|contact|
+                contact.device == id && !contact.blocked_until_out
+                    && !contact.down && contact.buttons.is_empty()) {
+            self.tablet_sample::<B, _>(event);
+        }
         let Some(contact) = self.tablet_input.active.get_mut(&key) else { return; };
         if contact.device != id || contact.blocked_until_out || contact.focus.is_none() { return; }
         let button = event.button();
@@ -429,6 +439,58 @@ mod tests {
     }
 
     #[test]
+    fn physical_pen_grab_protects_desktop_topology_until_tip_or_button_release() {
+        use smithay::backend::input::InputEvent;
+        for side_button in [false, true] {
+            let mut server = TestServer::new();
+            let mut client = server.connect();
+            let window = server.window(&mut client, 300, 200);
+            let _subscription = subscribe(&mut server, &mut client);
+            let origin = server.state.space.element_location(&window.window).unwrap();
+            let hover = Sample { device: DeviceId("pen"), time: 1,
+                x: f64::from(origin.x+60), y: f64::from(origin.y+60),
+                pressure: 0.0, in_range: true, down: false };
+            server.state.process_input_event::<Backend>(InputEvent::TabletToolProximity { event: hover });
+            assert!(!server.state.tablet_contact_active());
+            assert!(server.state.can_toggle_desktop());
+            assert!(server.state.can_open_overview(), "hover alone must not block navigation");
+
+            let press = Sample { time: 2, down: true, ..hover };
+            if side_button {
+                server.state.process_input_event::<Backend>(InputEvent::TabletToolButton { event: press });
+            } else {
+                server.state.process_input_event::<Backend>(InputEvent::TabletToolTip { event: press });
+            }
+            assert!(server.state.tablet_contact_active());
+            assert!(!server.state.can_toggle_desktop());
+            assert!(!server.state.can_open_overview());
+            server.state.toggle_overview();
+            assert!(server.state.overview.is_none());
+            server.state.toggle_desktop();
+            assert_eq!(server.state.space.element_location(&window.window), Some(origin));
+            assert!(!server.state.switch_workspace(2));
+            assert!(server.state.tablet_contact_active(), "navigation may not cancel a stroke");
+
+            let release = Sample { time: 3, ..hover };
+            if side_button {
+                server.state.process_input_event::<Backend>(InputEvent::TabletToolButton { event: release });
+            } else {
+                server.state.process_input_event::<Backend>(InputEvent::TabletToolTip { event: release });
+            }
+            assert!(!server.state.tablet_contact_active());
+            assert!(server.state.can_toggle_desktop());
+            assert!(server.state.can_open_overview());
+            server.state.toggle_overview();
+            assert!(server.state.overview.is_some());
+            server.roundtrip(&mut client);
+            assert!(client.data.tablet_events.iter().any(|event| {
+                if side_button { matches!(event, protocol::Event::Button { .. }) }
+                else { matches!(event, protocol::Event::Down { .. }) }
+            }));
+        }
+    }
+
+    #[test]
     fn native_tool_pressure_hover_tip_buttons_and_unplug_are_independent_of_mouse() {
         use smithay::backend::input::InputEvent;
         let mut server = TestServer::new();
@@ -480,5 +542,55 @@ mod tests {
         assert!(inside((-0.01, 229.99).into(), bounds));
         assert!(!inside((0.0, 30.0).into(), bounds));
         assert!(!inside((-100.0, 230.0).into(), bounds));
+    }
+
+    #[test]
+    fn first_side_button_uses_current_sample_and_keeps_owner_until_release() {
+        use smithay::backend::input::InputEvent;
+        let mut server = TestServer::new();
+        let mut client = server.connect();
+        let first = server.window(&mut client, 240, 180);
+        let second = server.window(&mut client, 240, 180);
+        server.state.space.map_element(first.window.clone(), (60, 80), true);
+        server.state.space.map_element(second.window.clone(), (410, 80), true);
+        let _subscription = subscribe(&mut server, &mut client);
+        let hover = Sample { device: DeviceId("pen"), time: 1, x: 120.0, y: 140.0,
+            pressure: 0.0, in_range: true, down: false };
+        server.state.process_input_event::<Backend>(InputEvent::TabletToolProximity { event: hover });
+        server.roundtrip(&mut client);
+        assert!(client.data.tablet_events.iter().any(|e| matches!(e,
+            protocol::Event::ProximityIn { surface, .. } if surface == &first.surface)));
+        client.data.tablet_events.clear();
+        // A button event carries the current device axes even if no separate
+        // axis event preceded it. Press belongs to the new hovered target.
+        let press = Sample { x: 470.0, time: 2, down: true, ..hover };
+        server.state.process_input_event::<Backend>(InputEvent::TabletToolButton { event: press });
+        server.roundtrip(&mut client);
+        let events = &client.data.tablet_events;
+        let enter = events.iter().position(|e| matches!(e,
+            protocol::Event::ProximityIn { surface, .. } if surface == &second.surface));
+        let button = events.iter().position(|e| matches!(e, protocol::Event::Button { .. }));
+        assert!(matches!((enter, button), (Some(a), Some(b)) if a < b));
+        assert_eq!(events.iter().filter(|e| matches!(e, protocol::Event::Button { .. })).count(), 1);
+        client.data.tablet_events.clear();
+
+        // Physical motion back over the first window must not retarget
+        // the held side button. Only a fresh hover after release may enter it.
+        server.state.process_input_event::<Backend>(InputEvent::TabletToolAxis {
+            event: Sample { time: 3, ..hover }
+        });
+        server.state.process_input_event::<Backend>(InputEvent::TabletToolButton {
+            event: Sample { time: 4, ..hover }
+        });
+        server.roundtrip(&mut client);
+        assert!(!client.data.tablet_events.iter().any(|e| matches!(e, protocol::Event::ProximityIn { .. })));
+        assert_eq!(client.data.tablet_events.iter().filter(|e| matches!(e, protocol::Event::Button { .. })).count(), 1);
+        client.data.tablet_events.clear();
+        server.state.process_input_event::<Backend>(InputEvent::TabletToolAxis {
+            event: Sample { time: 5, ..hover }
+        });
+        server.roundtrip(&mut client);
+        assert!(client.data.tablet_events.iter().any(|e| matches!(e,
+            protocol::Event::ProximityIn { surface, .. } if surface == &first.surface)));
     }
 }

@@ -67,20 +67,21 @@ class BrowserTab:
         # the normalized terms (e.g. removing quotes around ㄱㅅ).
         view = (order, self.hidden, self.category, terms, has_initials)
         previous = self._last_view
+        if previous == view:
+            return list(self._last_matches)
         if (terms and previous is not None and previous[:3] == view[:3]
                 and previous[4] == has_initials
-                and (previous == view or files.search_refines(previous[3], terms))):
-            if previous == view:
-                return list(self._last_matches)
+                and files.search_refines(previous[3], terms)):
             result = filter_rows(self._last_matches, self.query, True, 'name',
                                  name_keys=self._name_keys, _terms=terms, initial_keys=self._initial_keys)
         else:
             result = filter_rows(rows, self.query, self.hidden, 'name', name_keys=self._name_keys,
                                  category=self.category, _terms=terms, initial_keys=self._initial_keys)
-        # One nonempty search per tab. Never cache write/approval identities;
+        # One view per tab, including ordinary browsing without a query.
+        # Never cache write/approval identities;
         # return a separate list so callers cannot mutate our candidate set.
-        self._last_view = view if terms else None
-        self._last_matches = tuple(result) if terms else ()
+        self._last_view = view
+        self._last_matches = tuple(result)
         return result
 
     def commit(self, snapshot, action):

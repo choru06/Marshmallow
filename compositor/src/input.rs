@@ -60,6 +60,12 @@ fn axis_payload(amount: Option<f64>, v120: Option<f64>, source: AxisSource) -> (
     (pixels, discrete, stop)
 }
 
+// Axis-stop is a lifecycle notification, not a new scroll intent.
+fn axis_event_has_motion<B: InputBackend>(event: &B::PointerAxisEvent) -> bool {
+    [Axis::Horizontal, Axis::Vertical].into_iter().any(|axis|
+        axis_payload(event.amount(axis), event.amount_v120(axis), event.source()).0 != 0.0)
+}
+
 fn overview_axis(amount: Option<f64>, v120: Option<f64>, source: AxisSource) -> (f64, bool) {
     let (pixels, discrete, _) = axis_payload(amount, v120, source);
     match discrete {
@@ -219,7 +225,12 @@ impl State {
     fn process_input_event_with_touch_location<B: InputBackend>(
         &mut self, event: InputEvent<B>, touch_location: Option<Point<f64, Logical>>,
     ) {
+        if !matches!(&event, InputEvent::DeviceAdded { .. } | InputEvent::DeviceRemoved { .. }) {
+            self.wake_outputs_on_input();
+        }
         self.validate_overview();
+        let axis_motion = matches!(&event, InputEvent::PointerAxis { event }
+            if axis_event_has_motion::<B>(event));
         // A new deliberate input must interact with the native layout, not
         // a moving preview. Do not cancel on the release that ended Overview.
         match &event {
@@ -231,7 +242,11 @@ impl State {
                 self.overview_input_epoch = self.overview_input_epoch.wrapping_add(1);
                 self.cancel_overview_exit();
             }
-            InputEvent::TouchDown { .. } | InputEvent::PointerAxis { .. } => {
+            InputEvent::TouchDown { .. } => {
+                self.overview_input_epoch = self.overview_input_epoch.wrapping_add(1);
+                self.cancel_overview_exit();
+            }
+            InputEvent::PointerAxis { .. } if axis_motion => {
                 self.overview_input_epoch = self.overview_input_epoch.wrapping_add(1);
                 self.cancel_overview_exit();
             }
@@ -268,17 +283,18 @@ impl State {
             }
             InputEvent::PointerButton { event } => {
                 if event.state() == ButtonState::Pressed {
-                    self.super_tap_armed = None;
                     self.cancel_client_gesture(event.time_msec());
                     self.abort_viewport_swipe();
                 }
                 self.on_pointer_button(event.button_code(), event.state(), event.time_msec());
             }
             InputEvent::PointerAxis { event } => {
-                self.super_tap_armed = None;
-                self.cancel_client_gesture(event.time_msec());
-                self.abort_viewport_swipe();
-                self.on_pointer_axis::<B>(&event);
+                if axis_motion {
+                    self.super_tap_armed = None;
+                    self.cancel_client_gesture(event.time_msec());
+                    self.abort_viewport_swipe();
+                }
+                self.on_pointer_axis::<B>(&event, axis_motion);
             }
             InputEvent::GestureSwipeBegin { event } => self.begin_input_gesture(Kind::Swipe, event.device().id(), event.fingers(), event.time_msec()),
             InputEvent::GestureSwipeUpdate { event } => {
@@ -306,9 +322,18 @@ impl State {
             }
             InputEvent::TabletToolProximity { event } => self.tablet_proximity::<B>(&event),
             InputEvent::TabletToolAxis { event } => self.tablet_axis::<B>(&event),
-            InputEvent::TabletToolTip { event } => self.tablet_tip::<B>(&event),
-            InputEvent::TabletToolButton { event } => self.tablet_button::<B>(&event),
+            InputEvent::TabletToolTip { event } => {
+                self.super_tap_armed = None;
+                self.tablet_tip::<B>(&event);
+            }
+            InputEvent::TabletToolButton { event } => {
+                self.super_tap_armed = None;
+                self.tablet_button::<B>(&event);
+            }
             InputEvent::DeviceRemoved { device } => {
+                if device.has_capability(DeviceCapability::Keyboard) {
+                    self.super_tap_armed = None;
+                }
                 let time = std::time::Duration::from(self.clock.now()).as_millis() as u32;
                 if self.client_gesture.as_ref().is_some_and(|gesture| gesture.device == device.id()) {
                     self.cancel_client_gesture(time);
@@ -461,12 +486,22 @@ impl State {
         let popup_keyboard = keyboard.with_grab(|_, grab| grab.is::<smithay::desktop::PopupKeyboardGrab<Self>>())
             .unwrap_or(false) && self.popup_grab.as_ref().is_some_and(|grab| !grab.has_ended());
         let popup_focus = popup_keyboard.then(|| keyboard.current_focus()).flatten();
+        // The state *before* dispatch distinguishes a lone new Super press
+        // from a chord that began with a normal key, another Super, or repeat.
+        let lone_press = keyboard.pressed_keys().is_empty();
+        let lone_release = keyboard.pressed_keys().len() == 1;
+        let tap_available = !keyboard.is_grabbed()
+            && self.configuration_grabs_idle()
+            && self.client_gesture.is_none() && !self.tablet_contact_active();
+        if key_state == KeyState::Pressed {
+            self.super_tap_armed = None;
+        }
         let mut super_tap_spawn: Option<Vec<String>> = None;
         let action = keyboard.input(self, keycode, key_state, serial, time, |state, modifiers, handle| {
             if key_state == KeyState::Released {
                 if state.super_tap_armed == Some(keycode) {
                     state.super_tap_armed = None;
-                    if !state.lock.is_locked()
+                    if lone_release && tap_available && !state.lock.is_locked()
                         && !state.seat.keyboard_shortcuts_inhibited()
                         && state.overview.is_none()
                     {
@@ -486,7 +521,7 @@ impl State {
             }
             let mut syms = handle.raw_syms();
             syms.extend(handle.raw_latin_sym_or_raw_current_sym());
-            if is_super_keysym(handle.modified_sym().raw())
+            if lone_press && tap_available && is_super_keysym(handle.modified_sym().raw())
                 && !modifiers.ctrl
                 && !modifiers.alt
                 && !modifiers.shift
@@ -709,6 +744,9 @@ impl State {
             if matches!(&binding.action, Action::ToggleAutoLayout | Action::ToggleViewport | Action::ToggleStrip) && !state.can_toggle_auto_layout() {
                 return FilterResult::Forward;
             }
+            // An explicit binding wins over the implicit tap. Its release
+            // remains owned by the binding, never by the launcher.
+            state.super_tap_armed = None;
             state.suppressed_keys.push(keycode);
             FilterResult::Intercept(Some(binding.action.clone()))
         });
@@ -731,7 +769,7 @@ impl State {
             }
         }
         if let Some(argv) = super_tap_spawn {
-            spawn::spawn_with_display(&argv, &self.socket_name, self.xwayland_display());
+            spawn::spawn_with_env(&argv, &self.socket_name, self.xwayland_display(), Some(&self.config.cursor));
         }
         if let Some(Some(action)) = action {
             self.overview_scroll.reset();
@@ -752,7 +790,7 @@ impl State {
                 info!("quit requested");
                 self.loop_signal.stop();
             }
-            Action::Spawn(argv) => spawn::spawn_with_display(&argv, &self.socket_name, self.xwayland_display()),
+            Action::Spawn(argv) => spawn::spawn_with_env(&argv, &self.socket_name, self.xwayland_display(), Some(&self.config.cursor)),
             Action::Screenshot => self.take_user_screenshot(),
             Action::ConfirmRecording => {
                 if !self.lock.is_locked()
@@ -863,6 +901,7 @@ impl State {
                     }
                 }
             }
+            Action::ToggleFloating => self.toggle_floating_focused(),
             Action::ToggleFullscreen => {
                 if let Some(window) = self.focused_window() {
                     let fullscreen = self.top_fullscreen_window().as_ref() == Some(&window);
@@ -942,12 +981,36 @@ impl State {
             self.set_overview_drag(Some(press));
         }
         if self.assist_pointer.active() { self.assist_pointer.motion(location); }
+        let mut hovered_window = None;
         let under = if let Some((_, surface, origin)) = constrained {
             Some((surface, origin))
         } else if self.overview.is_some() || self.assist_pointer.active()
             || (!pointer.is_grabbed() && self.assist_card_at(location).is_some()) {
             None
-        } else { self.hit_test(location).map(|(_, surface, loc)| (surface, loc)) };
+        } else {
+            self.hit_test(location).map(|(hit, surface, loc)| {
+                if let Hit::Window(window) = hit {
+                    hovered_window = Some(window);
+                }
+                (surface, loc)
+            })
+        };
+        if self.config.focus_follows_mouse
+            && !self.lock.is_locked()
+            && self.overview.is_none()
+            && self.popup_grab.is_none()
+            && !pointer.is_grabbed()
+            && !self.assist_pointer.active()
+            && !self.assist_touch.active()
+        {
+            if let Some(window) = hovered_window {
+                if self.stack.workspace_of(&window) == Some(self.stack.active_workspace())
+                    && self.focused_window().as_ref() != Some(&window)
+                {
+                    self.activate_window(&window);
+                }
+            }
+        }
         // End before sending leave/enter. A different surface must never
         // inherit a partially completed gesture (even in the same client).
         if self.client_gesture.as_ref().is_some_and(|gesture|
@@ -1001,6 +1064,9 @@ impl State {
     }
 
     pub(crate) fn on_pointer_button(&mut self, button: u32, button_state: ButtonState, time: u32) {
+        if button_state == ButtonState::Pressed {
+            self.super_tap_armed = None;
+        }
         let Some(pointer) = self.seat.get_pointer() else {
             return;
         };
@@ -1165,7 +1231,7 @@ impl State {
         }
     }
 
-    fn on_pointer_axis<B: InputBackend>(&mut self, event: &B::PointerAxisEvent) {
+    fn on_pointer_axis<B: InputBackend>(&mut self, event: &B::PointerAxisEvent, axis_motion: bool) {
         let source = event.source();
         if self.overview.is_some() {
             let step = |axis| overview_axis(event.amount(axis), event.amount_v120(axis), source);
@@ -1178,6 +1244,7 @@ impl State {
         if !self.overview_buttons.is_empty() || !self.overview_touches.is_empty() { return; }
         if self.assist_pointer.active() { return; }
         if self.snap_assist.is_some() {
+            if !axis_motion { return; }
             self.clear_snap_assist();
             self.refresh_workspace_pointer();
         }
@@ -1266,6 +1333,45 @@ mod activation_tests {
     use super::*;
     use crate::test_support::{TestClient, TestServer};
     use wayland_client::protocol::wl_surface::WlSurface;
+
+    #[test]
+    fn super_tap_arms_only_for_an_isolated_new_press() {
+        let mut server = TestServer::new();
+        // Do not launch anything: inspect the pending authorization before
+        // each release, then explicitly retire the positive test case.
+        server.state.config.super_tap_command = Some(vec!["true".into()]);
+        let left = 133u32.into();
+        let right = 134u32.into();
+        let a = 38u32.into();
+        server.state.on_key(left, KeyState::Pressed, 1);
+        assert_eq!(server.state.super_tap_armed, Some(left));
+        server.state.super_tap_armed = None;
+        server.state.on_key(left, KeyState::Released, 2);
+
+        for (first, second) in [(a, left), (left, a), (left, right), (right, left)] {
+            server.state.on_key(first, KeyState::Pressed, 3);
+            server.state.on_key(second, KeyState::Pressed, 4);
+            assert!(server.state.super_tap_armed.is_none());
+            server.state.on_key(first, KeyState::Released, 5);
+            assert!(server.state.super_tap_armed.is_none());
+            server.state.on_key(second, KeyState::Released, 6);
+        }
+
+        // Direct backend-independent button and gesture paths must revoke
+        // the pending tap, even when the rest of the interaction is rejected.
+        server.state.on_key(left, KeyState::Pressed, 7);
+        assert_eq!(server.state.super_tap_armed, Some(left));
+        server.state.on_pointer_button(BTN_LEFT, ButtonState::Pressed, 8);
+        assert!(server.state.super_tap_armed.is_none());
+        server.state.on_pointer_button(BTN_LEFT, ButtonState::Released, 9);
+        server.state.on_key(left, KeyState::Released, 10);
+
+        server.state.on_key(left, KeyState::Pressed, 11);
+        assert_eq!(server.state.super_tap_armed, Some(left));
+        server.state.begin_input_gesture(Kind::Pinch, "test".into(), 2, 12);
+        assert!(server.state.super_tap_armed.is_none());
+        server.state.on_key(left, KeyState::Released, 13);
+    }
 
     #[test]
     fn axis_payload_keeps_high_resolution_motion_stop_and_wire_bounds() {

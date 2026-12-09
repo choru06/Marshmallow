@@ -30,6 +30,8 @@ Scope {
     onRecentRecordingsChanged: {
         const attempt=resultGate.attempt;
         if (attempt && lookupRecording(attempt.target.path)!==attempt.target) attempt.retired=true;
+        const info=resultInfo;
+        if (info && info.target && lookupRecording(info.target.path)!==info.target) resultInfo=null;
     }
     property int elapsed: 0
     property double startedAt: 0
@@ -292,6 +294,7 @@ Scope {
                             || (Number.isFinite(value.duration) && value.duration>0 && value.duration<=1801))) {
                     resultInfo={target:target,bytes:value.bytes,duration:value.duration};
                     if (resultCurrent(attempt)) message="영상 정보를 확인했습니다.";
+                    else if (resultInfo && resultInfo.target===target) resultInfo=null;
                     return;
                 }
                 if (kind==="play" && value.requested===true) {

@@ -77,7 +77,8 @@ impl Backend {
     /// A dirty-bit/render pause is not a display power operation.
     pub fn supports_output_power(&self) -> bool {
         match self {
-            Self::Winit(_) | Self::Headless(_) => false,
+            Self::Headless(backend) => backend.dpms_supported(),
+            Self::Winit(_) => false,
         }
     }
 
@@ -140,6 +141,7 @@ macro_rules! scene {
                 }
             } else { None },
             cursor_paint: &$state.constraint_cursor_paint,
+            cursor_size: $state.config.cursor.software_size(),
             dnd_icon: None,
             previews: [
                 assist.map(|(source, _, _)| (source, &$state.assist_candidate_paint)),
@@ -428,6 +430,7 @@ impl State {
             cursor: cursor.as_ref().map(|(surface, pos)| (surface, *pos)),
             named_cursor,
             cursor_paint: &self.constraint_cursor_paint,
+            cursor_size: self.config.cursor.software_size(),
             dnd_icon: self.dnd_icon.as_ref().map(|icon| (icon, pointer.to_i32_round())),
             previews: [None, None],
             assist_cards: Vec::new(),
@@ -495,7 +498,7 @@ impl State {
             windows: self.stack.visible_bottom_to_top().collect(), fullscreen: Vec::new(),
             lock: self.lock.is_locked().then_some(extra.lock_surface.as_ref()),
             cursor: cursor.as_ref().map(|(surface, pos)| (surface, *pos)), named_cursor,
-            cursor_paint: &self.constraint_cursor_paint, dnd_icon: None, previews: [None, None],
+            cursor_paint: &self.constraint_cursor_paint, cursor_size: self.config.cursor.software_size(), dnd_icon: None, previews: [None, None],
             assist_cards: Vec::new(), thumbnail_paint: &self.assist_thumbnail_paint,
             overview: self.overview.as_ref().map(|view| (view, &self.overview_paint)),
             overview_exit: self.overview_exit.as_ref().map(|exit| (exit, &self.overview_paint)),
@@ -558,6 +561,7 @@ impl State {
             cursor: cursor.as_ref().map(|(surface, pos)| (surface, *pos)),
             named_cursor,
             cursor_paint: &self.constraint_cursor_paint,
+            cursor_size: self.config.cursor.software_size(),
             dnd_icon: None,
             previews: [None, None],
             assist_cards: Vec::new(),

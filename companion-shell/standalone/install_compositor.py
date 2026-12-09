@@ -353,6 +353,16 @@ def sh_quote(value):
     return "'" + str(value).replace("'", "'\\''") + "'"
 
 
+def msg_script_text(prefix):
+    """`marshmallow-msg` 래퍼: 설치된 컴포지터의 `msg` 하위 명령으로 위임."""
+    comp = (Path(prefix) / "bin" / "marshmallow-compositor").as_posix()
+    return (
+        "#!/bin/sh\n"
+        "# Installed by Marshmallow compositor installer (MIT).\n"
+        "exec %s msg \"$@\"\n"
+    ) % sh_quote(comp)
+
+
 def desktop_text(prefix):
     exe = (Path(prefix) / "bin" / "marshmallow-session").as_posix()
     comp = (Path(prefix) / "bin" / "marshmallow-compositor").as_posix()
@@ -387,10 +397,23 @@ STARTER_CONFIG = """\
 
 default_bindings = true
 
+# 마우스를 올린 창으로 포커스 이동 (기본: 끔)
+focus_follows_mouse = false
+
+# 참고: Super+V 는 떠 있는 창 전환(toggle-floating)입니다.
+# 실행 중인 컴포지터는 marshmallow-msg status|outputs|windows|workspaces|action|reload 로 제어합니다.
+
 [appearance]
 focus_ring_width = 2
 focus_ring_color = "#F4B6C2"
 inactive_border_color = "#4A3B52A6"
+background_color = "#1F1A24"
+# 비활성 창 투명도. 1.0 은 그대로, 0.94 처럼 낮추면 살짝 어두워집니다.
+inactive_opacity = 1.0
+
+[cursor]
+size = 24
+# theme = "Adwaita"
 
 [input]
 tap_to_click = true   # 터치패드 탭으로 클릭
@@ -502,6 +525,8 @@ def cmd_install(args):
         installed.append(bindir / "marshmallow-daemon")
         atomic_write(bindir / "marshmallow-session", session_text.encode("utf-8"), 0o755)
         installed.append(bindir / "marshmallow-session")
+        atomic_write(bindir / "marshmallow-msg", msg_script_text(prefix).encode("utf-8"), 0o755)
+        installed.append(bindir / "marshmallow-msg")
         atomic_write(sharedir / DESKTOP_NAME, desktop_text(prefix).encode("utf-8"), 0o644)
         installed.append(sharedir / DESKTOP_NAME)
         atomic_write(sharedir / PORTALS_NAME, PORTALS_CONFIG.encode("utf-8"), 0o644)
@@ -601,7 +626,7 @@ def read_install_manifest(directory):
 
 def uninstall_targets(prefix, manifest):
     allowed = {Path("bin") / name for name in
-               ("marshmallow-compositor", "marshmallow-daemon", "marshmallow-session")}
+               ("marshmallow-compositor", "marshmallow-daemon", "marshmallow-session", "marshmallow-msg")}
     allowed.add(Path("share") / SHARE_NAME / DESKTOP_NAME)
     allowed.add(Path("share") / SHARE_NAME / PORTALS_NAME)
     if not isinstance(manifest, dict) or manifest.get("prefix") != str(prefix):

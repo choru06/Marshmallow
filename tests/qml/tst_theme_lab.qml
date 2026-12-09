@@ -356,6 +356,39 @@ Item {
             flush();
             compare(config.surfaceMaterials.dock, "paper");
         }
+        function test_recipe_subscopes_keep_other_material_and_finish_ingredients() {
+            config.applyOptions(config.normalized({material:"porcelain", glossStrength:11,
+                textureStrength:23, opacityPercent:77, decoration:"hearts", decorationStrength:19,
+                effectLayers:["foil"], effectStrength:22, shadowStrength:13,
+                reducedMotion:true, animationsEnabled:false,
+                surfaceMaterials:{panel:"inherit",dock:"paper",widget:"knit",control:"honey"}}));
+            const before = config.editingOptions;
+            activate("recipeScope_material");
+            activate("recipeMaterialTarget_dock");
+            activate("recipeSubscope_gloss");
+            compare(studio.recipeTarget, "global");
+            compare(studio.recipeParentScope, "material");
+            verify(!control("recipeMaterialTargets").visible);
+            const specimen = control("recipeSpecimen_custard-pudding");
+            compare(specimen.values.material, before.material);
+            compare(specimen.values.glossStrength, 64);
+            compare(specimen.values.textureStrength, before.textureStrength);
+            activate("themeRecipe_custard-pudding");
+            flush();
+            compare(config.glossStrength, 64);
+            compare(config.material, before.material);
+            compare(config.surfaceMaterials.dock, "paper");
+            compare(config.opacityPercent, before.opacityPercent);
+            activate("recipeScope_finish");
+            activate("recipeSubscope_shadow");
+            activate("themeRecipe_custard-pudding");
+            flush();
+            compare(config.shadowStrength, 66);
+            compare(config.decoration, before.decoration);
+            compare(config.decorationStrength, before.decorationStrength);
+            compare(config.effectLayers.join(","), "foil");
+            compare(config.effectStrength, before.effectStrength);
+        }
         function test_recipe_draft_is_atomic_and_retained_after_write_failure() {
             config.applyOptions(config.normalized({material:"porcelain", motionDessert:"mochi",
                 reducedMotion:true, animationsEnabled:false, memo:"보존", surfaceMaterials:{panel:"inherit",dock:"paper",widget:"knit",control:"honey"}}));
@@ -414,6 +447,7 @@ Item {
             activate("themeRecipe_grape-jelly");
             studio.mode = "mix";
             verify(control("themeDraftBoard").visible);
+            tryVerify(() => control("material_pudding").width >= 48, 1000);
             activate("material_pudding");
             activate("effect_prism");
             verify(studio.editOption("surfaceRadius",34));

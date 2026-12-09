@@ -146,12 +146,22 @@ Scope {
         return stopSystem(revoked === true ? "세션 상태가 변경되어 시스템 유휴 억제를 해제합니다."
             : "유휴 절전 억제를 해제하는 중입니다.");
     }
+    // Process.running is true as soon as QProcess exists; its PID may still
+    // be 0. Quickshell signal() forwards to kill(pid, signal), where 0
+    // targets the process group. Request QProcess termination until the
+    // actual child has a positive PID, then use child-only escalation.
+    function signalWorker(number) {
+        if (!worker.running) return;
+        const pid=worker.processId;
+        if (Number.isSafeInteger(pid) && pid>0) worker.signal(number);
+        else worker.running=false;
+    }
     function stopSystem(notice) {
         if (phase==="idle" || phase==="stopping") return false;
         phase="stopping";
         startup.stop();
         message=notice;
-        if (worker.running) { shutdown.restart(); worker.signal(15); }
+        if (worker.running) { shutdown.restart(); signalWorker(15); }
         else finish(ticket);
         return true;
     }
@@ -164,7 +174,7 @@ Scope {
             message="늦게 시작된 유휴 절전 억제 요청을 종료합니다.";
         }
         if (!shutdown.running) shutdown.restart();
-        worker.signal(15);
+        signalWorker(15);
     }
     function accept(line) {
         if (mode!=="system" || phase==="idle" || phase==="stopping") return;
@@ -222,7 +232,7 @@ Scope {
             if (lease.phase!=="starting") return;
             lease.message="유휴 절전 억제 응답이 없습니다.";
             lease.phase="stopping";
-            if (worker.running) { shutdown.restart(); worker.signal(15); }
+            if (worker.running) { shutdown.restart(); lease.signalWorker(15); }
             else lease.finish(lease.ticket);
         }
     }
@@ -230,6 +240,6 @@ Scope {
         id: shutdown
         objectName:"idleInhibitShutdown"
         interval:2000
-        onTriggered:if (worker.running && lease.phase==="stopping") worker.signal(9)
+        onTriggered:if (worker.running && lease.phase==="stopping") lease.signalWorker(9)
     }
 }

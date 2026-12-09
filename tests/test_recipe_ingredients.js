@@ -109,3 +109,34 @@ test("mixed recipe colors and materials retain normal and high contrast across b
         }
     }
 });
+
+// Every child is an independent ingredient and the parent is their exact union.
+test("material and finish subscopes preserve all unselected settings and preview parity", () => {
+    for (const parent of ["material", "finish"]) {
+        const children = catalog.recipeScopeOptions(parent).slice(1);
+        assert.equal(catalog.recipeScopeOptions("color").length, 0);
+        for (const entry of catalog.recipes) {
+            const whole = catalog.recipePatch(entry.id, parent);
+            const combined = {};
+            let draft = catalog.startDraft(options);
+            for (const child of children) {
+                assert.equal(catalog.recipeParentScope(child.id), parent);
+                assert.equal(catalog.recipeScopeInfo(child.id).id, child.id);
+                const patch = catalog.recipePatch(entry.id, child.id);
+                for (const key of Object.keys(patch)) assert.ok(!Object.hasOwn(combined, key));
+                Object.assign(combined, patch);
+                const merged = schema.normalize({...options, ...patch});
+                assert.deepEqual(plain(merged), {...plain(options), ...plain(patch)});
+                const base = catalog.previewContext(options, child.id);
+                assert.deepEqual(plain(base), plain(catalog.previewContext(merged, child.id)));
+                assert.deepEqual(plain({...base, ...patch}), plain(catalog.previewContext(merged)));
+                assert.ok(catalog.scopeMatches(merged, entry.id, child.id));
+                assert.equal(catalog.recipePatch(entry.id, child.id, options, "dock"), null);
+                draft = catalog.stageRecipe(draft, options, entry.id, child.id);
+            }
+            assert.deepEqual(plain(combined), plain(whole));
+            assert.deepEqual(plain({...options, ...catalog.draftPlan(draft, options).patch}),
+                plain(schema.normalize({...options, ...whole})));
+        }
+    }
+});

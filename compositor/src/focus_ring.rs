@@ -6,6 +6,8 @@
 //! overlap each other, so translucent colours never double-blend at corners
 //! and application content is never covered.
 
+use std::cell::Cell;
+
 use serde::Deserialize;
 use smithay::{
     backend::renderer::{
@@ -24,6 +26,12 @@ pub const DEFAULT_ACTIVE_COLOR: [f32; 4] = [0.956_862_75, 0.713_725_5, 0.760_784
 pub const DEFAULT_INACTIVE_COLOR: [f32; 4] = [0.290_196_1, 0.231_372_55, 0.321_568_64, 166.0 / 255.0];
 /// Number of inactive windows that get a stable ring identity.
 pub const MAX_INACTIVE_SLOTS: usize = 16;
+/// Default desktop backdrop `#1F1A24` (matches existing `CLEAR_COLOR`).
+pub const DEFAULT_BACKGROUND_COLOR: [f32; 4] = [0.12, 0.10, 0.14, 1.0];
+/// Inactive windows are drawn fully opaque unless configured otherwise.
+pub const DEFAULT_INACTIVE_OPACITY: f32 = 1.0;
+/// Lowest accepted inactive-window opacity.
+pub const MIN_INACTIVE_OPACITY: f32 = 0.2;
 
 /// Validated `[appearance]` settings.
 #[derive(Debug, Clone)]
@@ -32,6 +40,10 @@ pub struct AppearanceConfig {
     pub focus_ring_gap: i32,
     pub focus_ring_color: [f32; 4],
     pub inactive_border_color: [f32; 4],
+    /// Desktop backdrop colour; always opaque (alpha is forced to 1.0).
+    pub background_color: [f32; 4],
+    /// Opacity multiplier for inactive windows, `MIN_INACTIVE_OPACITY..=1.0`.
+    pub inactive_opacity: f32,
 }
 
 impl Default for AppearanceConfig {
@@ -41,7 +53,17 @@ impl Default for AppearanceConfig {
             focus_ring_gap: 0,
             focus_ring_color: DEFAULT_ACTIVE_COLOR,
             inactive_border_color: DEFAULT_INACTIVE_COLOR,
+            background_color: DEFAULT_BACKGROUND_COLOR,
+            inactive_opacity: DEFAULT_INACTIVE_OPACITY,
         }
+    }
+}
+
+impl AppearanceConfig {
+    /// Opaque framebuffer clear colour for the desktop backdrop.
+    pub fn background_clear_color(&self) -> Color32F {
+        let c = self.background_color;
+        Color32F::new(c[0], c[1], c[2], 1.0)
     }
 }
 
@@ -55,6 +77,8 @@ impl PartialEq for AppearanceConfig {
             && self.focus_ring_gap == other.focus_ring_gap
             && color_bits(&self.focus_ring_color) == color_bits(&other.focus_ring_color)
             && color_bits(&self.inactive_border_color) == color_bits(&other.inactive_border_color)
+            && color_bits(&self.background_color) == color_bits(&other.background_color)
+            && self.inactive_opacity.to_bits() == other.inactive_opacity.to_bits()
     }
 }
 impl Eq for AppearanceConfig {}
@@ -67,6 +91,8 @@ pub struct RawAppearanceConfig {
     pub focus_ring_gap: Option<i32>,
     pub focus_ring_color: Option<String>,
     pub inactive_border_color: Option<String>,
+    pub background_color: Option<String>,
+    pub inactive_opacity: Option<f32>,
 }
 
 /// Parse `#RRGGBB` or `#RRGGBBAA` into straight (non-premultiplied) RGBA.
@@ -112,6 +138,21 @@ pub fn parse_appearance(raw: RawAppearanceConfig) -> Result<AppearanceConfig, St
         config.inactive_border_color =
             parse_hex_color(&color).map_err(|e| format!("appearance.inactive_border_color: {e}"))?;
     }
+    if let Some(color) = raw.background_color {
+        let mut parsed =
+            parse_hex_color(&color).map_err(|e| format!("appearance.background_color: {e}"))?;
+        // The desktop clear colour is always opaque.
+        parsed[3] = 1.0;
+        config.background_color = parsed;
+    }
+    if let Some(opacity) = raw.inactive_opacity {
+        if !opacity.is_finite() || !(MIN_INACTIVE_OPACITY..=1.0).contains(&opacity) {
+            return Err(format!(
+                "appearance.inactive_opacity must be {MIN_INACTIVE_OPACITY}..=1.0, got {opacity}"
+            ));
+        }
+        config.inactive_opacity = opacity;
+    }
     Ok(config)
 }
 
@@ -143,17 +184,44 @@ pub fn ring_bars(rect: Rectangle<i32, Logical>, width: i32, gap: i32) -> Option<
     ])
 }
 
+/// Stable identities and content version shared by the four bars of a ring.
+struct RingSlot {
+    ids: [Id; 4],
+    content: Cell<(Option<[u32; 4]>, CommitCounter)>,
+}
+
+impl Default for RingSlot {
+    fn default() -> Self {
+        Self {
+            ids: std::array::from_fn(|_| Id::new()),
+            content: Cell::new((None, CommitCounter::default())),
+        }
+    }
+}
+
+impl RingSlot {
+    fn commit_for(&self, color: [f32; 4]) -> CommitCounter {
+        let bits = color_bits(&color);
+        let (previous, mut commit) = self.content.get();
+        if previous != Some(bits) {
+            commit.increment();
+            self.content.set((Some(bits), commit));
+        }
+        commit
+    }
+}
+
 /// Stable render identities so the damage tracker only repaints on change.
 pub struct FocusRingPaint {
-    active_ids: [Id; 4],
-    inactive_ids: [[Id; 4]; MAX_INACTIVE_SLOTS],
+    active: RingSlot,
+    inactive: [RingSlot; MAX_INACTIVE_SLOTS],
 }
 
 impl Default for FocusRingPaint {
     fn default() -> Self {
         Self {
-            active_ids: std::array::from_fn(|_| Id::new()),
-            inactive_ids: std::array::from_fn(|_| std::array::from_fn(|_| Id::new())),
+            active: RingSlot::default(),
+            inactive: std::array::from_fn(|_| RingSlot::default()),
         }
     }
 }
@@ -179,13 +247,17 @@ pub fn build_ring_elements(
     let Some(bars) = ring_bars(rect, config.focus_ring_width, config.focus_ring_gap) else {
         return Vec::new();
     };
-    let ids = if active { &paint.active_ids } else { &paint.inactive_ids[inactive_slot] };
-    let color = Color32F::new(c[0] * a, c[1] * a, c[2] * a, a);
+    let slot = if active { &paint.active } else { &paint.inactive[inactive_slot] };
+    let rgba = [c[0] * a, c[1] * a, c[2] * a, a];
+    // Smithay's damage_since compares commits, not the solid element's
+    // embedded colour. Geometry alone cannot invalidate a colour-only edit.
+    let commit = slot.commit_for(rgba);
+    let color = Color32F::new(rgba[0], rgba[1], rgba[2], rgba[3]);
     bars.iter()
-        .zip(ids.iter())
+        .zip(slot.ids.iter())
         .map(|(bar, id)| {
             let physical = bar.to_physical_precise_round(scale);
-            SolidColorRenderElement::new(id.clone(), physical, CommitCounter::default(), color, Kind::Unspecified)
+            SolidColorRenderElement::new(id.clone(), physical, commit, color, Kind::Unspecified)
         })
         .collect()
 }
@@ -226,6 +298,7 @@ mod tests {
             focus_ring_gap: Some(3),
             focus_ring_color: Some("#112233".into()),
             inactive_border_color: Some("#44556677".into()),
+            ..Default::default()
         })
         .unwrap();
         assert_eq!((cfg.focus_ring_width, cfg.focus_ring_gap), (4, 3));
@@ -252,6 +325,42 @@ mod tests {
     fn raw_rejects_unknown_fields() {
         assert!(toml::from_str::<RawAppearanceConfig>("focus_ring_width = 2\nbogus = 1").is_err());
         assert!(toml::from_str::<RawAppearanceConfig>("focus_ring_width = 2").is_ok());
+    }
+
+    #[test]
+    fn background_color_default_parse_and_opaque() {
+        let cfg = AppearanceConfig::default();
+        assert!(close(cfg.background_color, DEFAULT_BACKGROUND_COLOR));
+        assert!(close(parse_hex_color("#1F1A24").unwrap(), [0.121_568_63, 0.101_960_786, 0.141_176_47, 1.0]));
+        let raw = |s: &str| RawAppearanceConfig { background_color: Some(s.into()), ..Default::default() };
+        let cfg = parse_appearance(raw("#102030")).unwrap();
+        assert!(close(cfg.background_color, parse_hex_color("#102030").unwrap()));
+        // Translucent backdrops are forced opaque.
+        let cfg = parse_appearance(raw("#10203040")).unwrap();
+        assert_eq!(cfg.background_color[3], 1.0);
+        let clear = cfg.background_clear_color();
+        assert_eq!(clear.a(), 1.0);
+        let err = parse_appearance(raw("blue")).unwrap_err();
+        assert!(err.starts_with("appearance.background_color: "), "{err}");
+        let mut other = AppearanceConfig::default();
+        other.background_color[0] += 0.01;
+        assert_ne!(AppearanceConfig::default(), other);
+    }
+
+    #[test]
+    fn inactive_opacity_bounds() {
+        let op = |v| RawAppearanceConfig { inactive_opacity: Some(v), ..Default::default() };
+        for ok in [0.2, 0.85, 1.0] {
+            assert_eq!(parse_appearance(op(ok)).unwrap().inactive_opacity, ok);
+        }
+        for bad in [0.19, 1.1, 0.0, -0.5, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let err = parse_appearance(op(bad)).unwrap_err();
+            assert!(err.starts_with("appearance.inactive_opacity"), "{err}");
+        }
+        assert_eq!(AppearanceConfig::default().inactive_opacity, DEFAULT_INACTIVE_OPACITY);
+        let mut other = AppearanceConfig::default();
+        other.inactive_opacity = 0.5;
+        assert_ne!(AppearanceConfig::default(), other);
     }
 
     fn assert_disjoint(rect: Rectangle<i32, Logical>, bars: &[Rectangle<i32, Logical>; 4]) {
@@ -333,4 +442,63 @@ mod tests {
         clear.focus_ring_color[3] = 0.0;
         assert!(build_ring_elements(&paint, rect, scale, 1.0, &clear, true, 0).is_empty());
     }
+
+    #[test]
+    fn ring_damage_tracks_color_and_opacity_without_geometry_changes() {
+        use smithay::{
+            backend::renderer::{damage::OutputDamageTracker, element::Element},
+            utils::Transform,
+        };
+
+        let paint = FocusRingPaint::default();
+        let mut cfg = AppearanceConfig::default();
+        let scale = Scale::from(1.0);
+        let rect = r(10, 10, 100, 100);
+        let mut tracker = OutputDamageTracker::new((200, 200), scale, Transform::Normal);
+        let first = build_ring_elements(&paint, rect, scale, 1.0, &cfg, true, 0);
+        assert!(tracker.damage_output(0, &first).unwrap().0.is_some());
+        let same = build_ring_elements(&paint, rect, scale, 1.0, &cfg, true, 0);
+        assert!(tracker.damage_output(1, &same).unwrap().0.is_none());
+
+        cfg.focus_ring_color = [0.0, 1.0, 0.0, 1.0];
+        let recolored = build_ring_elements(&paint, rect, scale, 1.0, &cfg, true, 0);
+        for (old, new) in same.iter().zip(&recolored) {
+            assert_eq!(old.id(), new.id());
+            assert_eq!(old.geometry(scale), new.geometry(scale));
+            assert_ne!(old.current_commit(), new.current_commit());
+        }
+        assert!(tracker.damage_output(1, &recolored).unwrap().0.is_some());
+        assert!(tracker.damage_output(1, &recolored).unwrap().0.is_none());
+
+        let faded = build_ring_elements(&paint, rect, scale, 0.5, &cfg, true, 0);
+        assert_ne!(recolored[0].current_commit(), faded[0].current_commit());
+        assert!(tracker.damage_output(1, &faded).unwrap().0.is_some());
+        let faded_again = build_ring_elements(&paint, rect, scale, 0.5, &cfg, true, 0);
+        assert!(tracker.damage_output(1, &faded_again).unwrap().0.is_none());
+    }
+
+    #[test]
+    fn ring_slots_keep_independent_color_commits() {
+        use smithay::backend::renderer::element::Element;
+
+        let paint = FocusRingPaint::default();
+        let mut cfg = AppearanceConfig::default();
+        let scale = Scale::from(1.0);
+        let rect = r(10, 10, 100, 100);
+        let active = build_ring_elements(&paint, rect, scale, 1.0, &cfg, true, 0);
+        let inactive = build_ring_elements(&paint, rect, scale, 1.0, &cfg, false, 0);
+        let other = build_ring_elements(&paint, rect, scale, 1.0, &cfg, false, 1);
+        cfg.inactive_border_color = [1.0, 0.0, 0.0, 1.0];
+        let updated = build_ring_elements(&paint, rect, scale, 1.0, &cfg, false, 0);
+        assert_eq!(inactive[0].id(), updated[0].id());
+        assert_ne!(inactive[0].current_commit(), updated[0].current_commit());
+        let active_again = build_ring_elements(&paint, rect, scale, 1.0, &cfg, true, 0);
+        assert_eq!(active[0].current_commit(), active_again[0].current_commit());
+
+        // Restoring the original colour on another slot must not dirty it.
+        cfg.inactive_border_color = DEFAULT_INACTIVE_COLOR;
+        let other_again = build_ring_elements(&paint, rect, scale, 1.0, &cfg, false, 1);
+        assert_eq!(other[0].current_commit(), other_again[0].current_commit());
+    }
+
 }

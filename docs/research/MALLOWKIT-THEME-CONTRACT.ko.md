@@ -77,3 +77,11 @@ main [SettingsSchema.js](https://github.com/choru06/Marshmallow/blob/4c5c224cfbe
 | EXT-C02 | 공유 스토어 검증 | 서명/만료/버전/철회 및 실행 코드 별도 권한; 출시 전 보안 리뷰 |
 
 공개 소스와 실제 팔레트 기반 모델 비교는 수행했다. 실제 HCT 구현 실행, 화면 픽셀 대비 실측, 앱 스타일 hot-reload, 패키지 설치 및 sandbox는 미실행이다.
+
+## 탭의 조작 표면 일관성 — Sugar Tab Material
+
+MallowTabButton의 쉬고 있는 비선택 상태는 카드색 대신 네이티브 host의 대비 해결된 controlSurface와 controlMaterial을 사용한다. MallowButton과 같은 MallowMaterialSurface를 공유하며 효과 강도는 기존 controlFxOpacity와 GPU 예산으로 제한한다. 카드/패널 재질은 영향을 받지 않는다. 장식·독립 효과층·로컬 배경 blur는 탭에 추가하지 않는다. 선택 seal, hover, focus, press, disabled는 기존 시맨틱 상태와 입력 기하를 유지하며 장식성 finish를 사용하지 않는다. 고대비와 절전/그래픽 정책은 기존 렌더러가 처리한다.
+
+[Apple HIG Materials](https://developer.apple.com/design/human-interface-guidelines/materials)의 계층별 재질 선택과 [Material 3 Expressive](https://design.google/library/expressive-material-design-google-research)의 상태 구분을 적용하되, 빛나는 장식이 아니라 얇은 디저트 물성으로 조작 계층을 표현한다. [WCAG2ICT](https://www.w3.org/TR/2025/NOTE-wcag2ict-22-20251211/)의 대비/비색상 상태 구분 원칙을 참고한다.
+
+검증: Gallery Qt 회귀는 역할 독립성, 고대비, hover/선택, 입력 크기 및 키보드 활성화를 검사한다. 기존 native-apps tactile-evidence는 밝음/어두움에서 같은 역할을 교체한 전후 PNG와 고대비 PNG 및 12회 동기식 테마 해석·readback 표본을 기록한다. 이는 GPU 시간이나 실제 화면 접근성 준수를 보장하지 않는다.

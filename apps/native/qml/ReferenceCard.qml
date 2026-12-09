@@ -15,6 +15,7 @@ Rectangle {
     property real offsetX: 0
     property real offsetY: 0
     property var dragIntent: null
+    property double contactGeneration: 0
     readonly property bool contactActive: dragIntent !== null
     readonly property bool presentationActive: visible && enabled && editable
         && Window.visibility !== Window.Hidden && Window.visibility !== Window.Minimized
@@ -25,13 +26,14 @@ Rectangle {
                 || data.size <= 0 || data.size > 4096 || data.x < 0 || data.y < 0
                 || data.x + data.size > 4096 || data.y + data.size > 4096) return null;
         const span = data.size * scale;
-        return {id:data.id, revision:data.revision, x:data.x, y:data.y, size:data.size,
+        return {generation:contactGeneration,id:data.id, revision:data.revision, x:data.x, y:data.y, size:data.size,
             groupName:String(data.groupName || ""), source:String(data.source || ""),
             zoom:scale, plane:plane, startX:x, startY:y,
             contactX:Math.max(0,Math.min(1,(x-data.x*scale)/span))};
     }
     function sameContact(intent, data, scale, plane, presented) {
-        return presented === true && !!intent && !!data && intent.plane === plane
+        return presented === true && !!intent && !!data && intent.generation === contactGeneration
+            && intent.plane === plane
             && intent.id === data.id && intent.revision === data.revision
             && intent.x === data.x && intent.y === data.y && intent.size === data.size
             && intent.zoom === scale && intent.groupName === String(data.groupName || "")
@@ -60,7 +62,7 @@ Rectangle {
         return sameContact(intent,row,zoom,canvas,presentationActive);
     }
     function beginContact(intent) {
-        if (!ownsContact(intent)) return false;
+        if (dragIntent || !ownsContact(intent)) return false;
         dragIntent=intent;
         offsetX=0; offsetY=0;
         dragChanged(true);
@@ -92,17 +94,23 @@ Rectangle {
         cancelContact();
         // dragChanged(false) publishes synchronously. Do not reinterpret a
         // new revision, zoom or preview as the contact that just ended.
-        if (!changed || !ownsContact(intent)) return false;
+        if (!changed || dragIntent || !ownsContact(intent)) return false;
         moved(nextX,nextY);
         return true;
     }
-    onPresentationActiveChanged: if (!presentationActive) cancelContact()
-    onRowChanged: if (dragIntent && !ownsContact(dragIntent)) cancelContact()
-    onZoomChanged: if (dragIntent && !ownsContact(dragIntent)) cancelContact()
-    onCanvasChanged: if (dragIntent && !ownsContact(dragIntent)) cancelContact()
+    // A transient loss restored during the same release signal is still
+    // a retired presentation. Increment even when no gesture is armed.
+    function retireContact() {
+        contactGeneration+=1;
+        cancelContact();
+    }
+    onPresentationActiveChanged: if (!presentationActive) retireContact()
+    onRowChanged: retireContact()
+    onZoomChanged: retireContact()
+    onCanvasChanged: retireContact()
     Connections {
         target: card.Window.window
-        function onActiveChanged() { if (!card.Window.window || !card.Window.window.active) card.cancelContact(); }
+        function onActiveChanged() { if (!card.Window.window || !card.Window.window.active) card.retireContact(); }
     }
     readonly property var contactFinish: contactOptics(width,height,
         dragIntent ? dragIntent.contactX : .5, Math.hypot(offsetX,offsetY),
@@ -171,7 +179,7 @@ Rectangle {
         x: card.width-card.contactFinish.x-card.contactFinish.width
         y: card.height-2.5
         width: card.contactFinish.width; height: 1.5; radius: .75
-        color: card.theme.ink
+        color: "#000000"
         opacity: card.contactFinish.shade
         antialiasing: true
         enabled: false

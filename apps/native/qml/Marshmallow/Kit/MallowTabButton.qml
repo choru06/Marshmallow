@@ -79,11 +79,19 @@ TabButton {
         verticalAlignment: Text.AlignVCenter
         elide: Text.ElideRight
     }
-    background: Rectangle {
+    background: MallowMaterialSurface {
         id: face
+        theme: control.theme
+        material: control.theme.controlMaterial || "milk"
+        effectOpacity: control.theme.controlFxOpacity || 0
+        // A tab belongs to the control material role, not the card role.
+        // Selection, focus, hover and press are semantic marks, not ornament.
+        decorative: false
+        preserveContentColor: !control.enabled || control.checked || control.down || control.hovered || control.visualFocus
         color: !control.enabled ? (control.checked ? control.theme.tint : control.theme.card)
             : control.down ? (control.checked ? (control.theme.pressedStrong || control.theme.accent) : (control.theme.pressed || control.theme.tint))
-            : control.checked ? control.theme.accent : control.hovered ? control.theme.tint : control.theme.card
+            : control.checked ? control.theme.accent : control.hovered ? control.theme.tint
+            : (control.theme.controlSurface || control.theme.card)
         transform: [
             Translate { y: pressMotion.y },
             Scale { origin.x: face.width / 2; origin.y: face.height / 2
