@@ -54,3 +54,19 @@ test("ordinary start and revocation after dispatch remain supported",()=>{
     s.worker.running=false;s.finish(s.generation);assert.equal(s.phase,"idle");
     assert.equal(s.start(),true);
 });
+
+test("late process start after the startup watchdog has retired it remains bounded",()=>{
+    const {s}=fixture();assert.equal(s.start(),true);
+    s.worker.running=false;s.finish(s.generation);
+    assert.equal(s.phase,"idle");
+    s.worker.running=true;
+    if(s.handleStarted)s.handleStarted();
+    else {s.armShutdown();s.worker.signal(15);}
+    assert.equal(s.phase,"stopping");
+    assert.equal(s.aborting,true);assert.equal(s.shutdown.running,true);
+    assert.deepEqual(s.worker.signals,[15]);
+    assert.equal(s.start(),false);
+    s.worker.running=false;s.finish(s.generation);
+    assert.equal(s.phase,"idle");
+    assert.equal(s.start(),true);
+});

@@ -91,6 +91,26 @@ Item {
             compare(worker().sentSignals.slice(-1)[0],15);
             finish(1,0);
         }
+        function test_late_start_after_failed_start_is_drained() {
+            verify(recording.start());
+            const w = worker();
+            w.running=false;
+            recording.finish(recording.generation);
+            compare(recording.phase,"idle");
+            w.running=true;
+            w.started();
+            compare(recording.phase,"stopping");
+            verify(recording.aborting);
+            const shutdown=findChild(recording,"recordingShutdown");
+            verify(shutdown.running);
+            compare(w.sentSignals.slice(-1)[0],15);
+            verify(!recording.start());
+            shutdown.triggered();
+            compare(w.sentSignals.slice(-1)[0],9);
+            finish(1,0);
+            verify(recording.start());
+            finish(1,0);
+        }
         function test_progress_stop_and_exit_before_success() {
             verify(recording.start());
             verify(!recording.start());

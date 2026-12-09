@@ -105,6 +105,27 @@ Scope {
         }
         return true;
     }
+    function handleStarted() {
+        if (!aborting && allowed && phase !== "idle") return;
+        if (phase === "idle") {
+            // A start that was reported missing can still arrive late.
+            // Reacquire the stopping state solely to drain that process.
+            // No recording result from it may be published.
+            aborting = true;
+            terminal = null;
+            exitSeen = false;
+            exitCode = -1;
+            exitStatus = -1;
+            shutdownArmed = false;
+            phase = "stopping";
+            message = "늦게 시작된 녹화 요청을 종료합니다.";
+        } else if (!aborting) {
+            abort("화면이 잠겼거나 녹화 환경이 바뀌었습니다.");
+            return;
+        }
+        armShutdown();
+        worker.signal(15);
+    }
     function armShutdown() {
         // The first stop owns the deadline. Progress and terminal lines may
         // not extend it or recreate it after process exit.
@@ -174,8 +195,8 @@ Scope {
         }
         terminal=null;
         stopReason="";
-        phase="idle";
         startedAt=0;
+        phase="idle";
     }
     function openFolder() {
         if (busy || !validPath(lastPath)) return false;
@@ -193,13 +214,7 @@ Scope {
         objectName: "recordingWorker"
         stdinEnabled: true
         stdout: SplitParser { onRead: line => recording.accept(line) }
-        onStarted: {
-            // Process start may be acknowledged after the session is revoked.
-            if (recording.aborting || !recording.allowed || recording.phase === "idle") {
-                recording.armShutdown();
-                worker.signal(15);
-            }
-        }
+        onStarted: recording.handleStarted()
         onExited: (code,status) => {
             if (recording.phase==="idle" || recording.exitSeen) return;
             recording.exitSeen=true;
