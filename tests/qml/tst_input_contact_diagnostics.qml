@@ -25,6 +25,7 @@ Item {
         function init() {
             card.stop();
             verify(card.start());
+            tryVerify(()=>card.windowActive);
             wait(0);
         }
         function cleanup() { card.stop(); }
@@ -56,6 +57,20 @@ Item {
             verify(card.touchObservation.seen.includes("release"));
             verify(card.summaryReady);
             verify(card.buildSummary().includes("4/4"));
+        }
+        function test_copy_receipt_stays_stable_during_motion_without_new_counts() {
+            const pad=part("inputCheckTouchPad");
+            const touch=touchEvent(pad);
+            touch.press(0,pad,30,30).commit();
+            touch.move(0,pad,70,30).commit();
+            tryVerify(()=>card.touchObservation.seen.includes("motion"));
+            verify(card.copySummary());
+            const prior=card.summaryText;
+            touch.move(0,pad,80,30).commit();
+            compare(card.summaryText,prior);
+            verify(card.summaryCopied);
+            touch.release(0,pad,80,30).commit();
+            tryVerify(()=>!card.summaryCopied);
         }
         function test_reset_while_held_does_not_revive_stale_contact() {
             const pad=part("inputCheckTouchPad");

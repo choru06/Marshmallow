@@ -135,3 +135,30 @@ function deviceSummary(touch, pen) {
     return {touch:{seen:touchTargets.filter(id=>touch.seen.includes(id)).length,total:touchTargets.length,
         peak:touch.peak},pen:{seen:penTargets.filter(id=>pen.includes(id)).length,total:penTargets.length}};
 }
+
+
+// Scan codes are used only as a volatile identity for an accepted, held
+// test key. The fixed observation and copied report never contain them.
+// Qt may omit a native code; then use the semantic key and keypad bit.
+function keySource(scan, key, keypad) {
+    if (Number.isInteger(scan) && scan>0 && scan<=0xffffffff) return "s:"+scan;
+    if (!Number.isInteger(key) || key<=0 || key>0x7fffffff) return "";
+    return "k:"+key+":"+(keypad===true?1:0);
+}
+function keyContact(observation, sources, source, id, down, repeat, group) {
+    if (!source) return {observation,sources,accepted:false};
+    const held=sources.find(entry=>entry.source===source);
+    if (down) {
+        if (!keyTargets(group).includes(id)) return {observation,sources,accepted:false};
+        if (repeat || held) return {observation,sources,accepted:true};
+        if (sources.length>=128) return {observation,sources,accepted:true};
+        return {observation:keyDown(observation,id,false,group),
+            sources:sources.concat([{source,id}]),accepted:true};
+    }
+    if (!held) return {observation,sources,accepted:false};
+    if (repeat) return {observation,sources,accepted:true};
+    const remaining=sources.filter(entry=>entry.source!==source);
+    return {observation:remaining.some(entry=>entry.id===held.id)
+            ? observation : keyUp(observation,held.id,false),
+        sources:remaining,accepted:true};
+}

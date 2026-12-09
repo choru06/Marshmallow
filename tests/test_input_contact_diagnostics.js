@@ -4,7 +4,7 @@ const assert=require("node:assert/strict");
 const fs=require("node:fs");
 const path=require("node:path");
 const source=fs.readFileSync(path.join(__dirname,"../companion-shell/InputCheckLogic.js"),"utf8").replace(/^\.pragma library\s*$/m,"");
-const L=new Function(source+"\nreturn {freshTouch,clearTouch,touchPhase,observePen,deviceSummary};")();
+const L=new Function(source+"\nreturn {freshTouch,clearTouch,touchPhase,observePen,deviceSummary,fresh,keySource,keyContact,summaryCounts,releaseKeys};")();
 const p=(pointId,x=0,y=0)=>({pointId,x,y});
 test("only current down owns motion/release; cancellation never fabricates release",()=>{
     let s=L.freshTouch();
@@ -80,4 +80,42 @@ test("randomized touch ownership and count-only invariants across 65,536 transit
         }
     }
     assert.equal(transitions,65536);
+});
+
+test("same displayed key remains held until its last accepted source releases",()=>{
+    let obs=L.fresh(),sources=[];
+    const send=(source,id,down,repeat=false,group="basic")=>{
+        const next=L.keyContact(obs,sources,source,id,down,repeat,group);
+        obs=next.observation;sources=next.sources;return next.accepted;
+    };
+    const a=L.keySource(28,1,false),b=L.keySource(96,2,true);
+    assert.notEqual(a,b);
+    assert.equal(send(a,"enter",true),true);
+    assert.equal(send(b,"enter",true),true);
+    assert.deepEqual(obs.held,["enter"]);
+    assert.equal(send(a,"enter",true,true),true);
+    assert.equal(sources.length,2);
+    assert.equal(send(a,"different",false,true),true);
+    assert.equal(send(a,"different",false),true);
+    assert.deepEqual(obs.held,["enter"]);
+    assert.equal(send(a,"enter",false),false);
+    assert.equal(send(b,"",false),true);
+    assert.deepEqual(obs.held,[]);
+    assert.deepEqual(obs.seen,["enter"]);
+    assert.ok(!JSON.stringify(L.summaryCounts(obs)).includes("s:"));
+    assert.notEqual(L.keySource(0,1,false),L.keySource(0,1,true));
+    assert.equal(L.keySource(0,0,false),"");
+    assert.equal(L.keySource(0xffffffff,0,false),"s:4294967295");
+});
+test("focus loss or group switch clears volatile identities and rejects late release",()=>{
+    const source=L.keySource(123,5,false);
+    let next=L.keyContact(L.fresh(),[],source,"a",true,false,"basic");
+    assert.equal(next.accepted,true);
+    next=L.keyContact(L.releaseKeys(next.observation),[],source,"a",false,false,"letters");
+    assert.equal(next.accepted,false);
+    assert.deepEqual(next.observation.held,[]);
+    assert.deepEqual(next.observation.seen,["a"]);
+    next=L.keyContact(next.observation,[],source,"password",true,false,"basic");
+    assert.equal(next.accepted,false);
+    assert.deepEqual(next.sources,[]);
 });

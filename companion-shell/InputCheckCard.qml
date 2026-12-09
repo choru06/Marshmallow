@@ -19,6 +19,8 @@ ColumnLayout {
     ]
     readonly property var keyRows: Logic.keyTargets(keyGroup).map(id => ({id:id,label:card.keyLabel(id)}))
     property var observation: Logic.fresh()
+    // Only accepted held test keys, never text or key history.
+    property var heldKeySources: []
     property var touchObservation: Logic.freshTouch()
     property var penObservation: []
     property int sessionGeneration: 0
@@ -26,8 +28,12 @@ ColumnLayout {
     // Invalidate held contacts without erasing already observed results.
     function retireContacts() {
         sessionGeneration = sessionGeneration === 2147483647 ? 0 : sessionGeneration + 1;
-        observation = Logic.releaseKeys(observation);
+        releaseHeldKeys();
         touchObservation = Logic.clearTouch(touchObservation);
+    }
+    function releaseHeldKeys() {
+        heldKeySources = [];
+        observation = Logic.releaseKeys(observation);
     }
     onWindowActiveChanged: if (!windowActive && testing) retireContacts()
     function recordTouch(phase, points) {
@@ -45,9 +51,10 @@ ColumnLayout {
         penObservation = [];
     }
     property bool summaryCopied: false
-    onObservationChanged: summaryCopied = false
-    onTouchObservationChanged: summaryCopied = false
-    onPenObservationChanged: summaryCopied = false
+    // Only an actual exported count change invalidates the copy receipt.
+    // Live movement and held-state changes do not change the report.
+    readonly property string summaryText: buildSummary()
+    onSummaryTextChanged: summaryCopied = false
     readonly property bool summaryReady: testing && (observation.seen.length > 0 || observation.pointer.length > 0
         || touchObservation.seen.length > 0 || penObservation.length > 0)
     readonly property bool testing: requested && visible && enabled && armed
@@ -74,7 +81,7 @@ ColumnLayout {
         return lines.join("\n");
     }
     function copySummary() {
-        const report = buildSummary();
+        const report = summaryText;
         if (report === "") return false;
         Quickshell.clipboardText = report;
         summaryCopied = true;
@@ -99,7 +106,7 @@ ColumnLayout {
     function selectGroup(group) {
         if (!testing || !Logic.keyTargets(group).length) return false;
         if (keyGroup !== group) {
-            observation = Logic.releaseKeys(observation);
+            releaseHeldKeys();
             keyGroup = group;
         }
         testPad.forceActiveFocus(Qt.TabFocusReason);
@@ -160,21 +167,24 @@ ColumnLayout {
     function handleKey(event,down) {
         event.accepted = false;
         if (!testing || !windowActive || !testPad.activeFocus) return;
+        const source = Logic.keySource(event.nativeScanCode,event.key,
+            (event.modifiers & Qt.KeypadModifier) !== 0);
         const id = keyId(event.key,event.modifiers);
-        if (!id) return;
-        if (!down) {
-            if (!observation.held.includes(id)) return;
-            observation = Logic.keyUp(observation,id,event.isAutoRepeat);
-            event.accepted = true;
-            return;
+        if (down) {
+            if (!id) return;
+            // Keep shortcuts and navigation outside the fixed test keys intact.
+            const mods = event.modifiers & ~Qt.KeypadModifier;
+            const permitted = id === "shift" ? Qt.ShiftModifier
+                : id === "ctrl" ? Qt.ControlModifier : id === "alt" ? Qt.AltModifier : Qt.NoModifier;
+            if ((mods & ~permitted) !== 0) return;
         }
-        // Keep shortcuts and navigation outside the fixed test keys intact.
-        const mods = event.modifiers & ~Qt.KeypadModifier;
-        const permitted = id === "shift" ? Qt.ShiftModifier
-            : id === "ctrl" ? Qt.ControlModifier : id === "alt" ? Qt.AltModifier : Qt.NoModifier;
-        if ((mods & ~permitted) !== 0) return;
-        observation = Logic.keyDown(observation,id,event.isAutoRepeat,keyGroup);
-        event.accepted = true;
+        // Release by the original press identity, even if modifiers or
+        // the logical key changed while held. Two Enter/Shift keys can
+        // share one displayed target without prematurely clearing it.
+        const next = Logic.keyContact(observation,heldKeySources,source,id,down,event.isAutoRepeat,keyGroup);
+        heldKeySources = next.sources;
+        observation = next.observation;
+        event.accepted = next.accepted;
     }
     function recordClick(button) {
         if (!testing || !windowActive) return;
@@ -238,7 +248,7 @@ ColumnLayout {
         Accessible.name: qsTr("입력 테스트 영역")
         Accessible.description: instructions.text
         Accessible.focusable: true
-        onActiveFocusChanged: if (!activeFocus) card.observation = Logic.releaseKeys(card.observation)
+        onActiveFocusChanged: if (!activeFocus) card.releaseHeldKeys()
         Keys.onPressed: event => card.handleKey(event,true)
         Keys.onReleased: event => card.handleKey(event,false)
         Text {
@@ -276,8 +286,8 @@ ColumnLayout {
                 }
                 onTapped: (point, button) => {
                     const valid = Logic.contactValid(pressedGeneration, card.sessionGeneration,
-                        card.testing && card.windowActive, point.device.type === PointerDevice.Mouse
-                            || point.device.type === PointerDevice.TouchPad);
+                        card.testing && card.windowActive, !!point.device && (point.device.type === PointerDevice.Mouse
+                            || point.device.type === PointerDevice.TouchPad));
                     pressedGeneration = -1;
                     doubleEligible = valid && button === Qt.LeftButton && lastLeftGeneration === card.sessionGeneration;
                     lastLeftGeneration = valid && button === Qt.LeftButton ? card.sessionGeneration : -1;
