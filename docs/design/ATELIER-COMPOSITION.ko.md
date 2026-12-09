@@ -84,3 +84,7 @@ QJSEngine은 QML 전용 .import 지시문을 직접 처리하지 않는다. 호�
 [Google Material 3 Expressive](https://design.google/library/expressive-material-design-google-research)의 표현 축 분리와 [Apple HIG Materials](https://developer.apple.com/design/human-interface-guidelines/materials)의 계층·접근성 정책을 재해석했다. 예를 들어 보송한 마시멜로 바탕에 젤리 광택만 얹거나, 장식을 그대로 두고 도자기의 그림자만 선택할 수 있다. 기본 갤러리의 정보 밀도를 늘리지 않기 위해 하위 선택을 점진적으로 노출한다.
 
 회귀: 모든 레시피의 하위 선택별 키 보존, 묶음과 하위 합성 일치, 미리보기 parity, 조합판 적용, 잘못된 부위 거부를 검증한다. Qt 테스트는 실제 설정 화면에서 광택/그림자 선택 및 비선택 요소 보존을 확인한다. 실기기 GPU 비용과 시각 검증은 별도다.
+
+## 레시피 카드의 재료 명세
+
+부분 적용 카드는 동일한 recipePatch를 렌더/저장/설명에 사용한다. 색 코드, 재질/부위, 불투명도, 광택, 질감, 곡률, 장식/효과 농도와 그림자 값을 텍스트로 제시한다. 고대비나 절전에서 효과가 보이지 않아도 적용할 설정을 알 수 있다. 전체 테마 카드는 기존 이름 중심이며, 부분 카드의 footer는 줄바꿈과 글자 크기에 따라 높이를 늘린다. 즐겨찾기 48px 영역과 선택 표시는 유지한다. 모든 레시피·범위와 좁은 화면의 큰 글자/키보드/렌더링 회귀를 추가한다.

@@ -16,12 +16,17 @@ Item {
     property string scope: "all"
     property string targetRole: "global"
     property var previewBase: Catalog.previewContext(theme.editingOptions, scope, targetRole)
-    readonly property var previewValues: Object.assign({}, previewBase, Catalog.recipePatch(recipe.id, scope, previewBase, targetRole) || {})
+    readonly property var ingredientPatch: Catalog.recipePatch(recipe.id, scope, previewBase, targetRole)
+    readonly property string ingredientLabel: Catalog.ingredientSummary(ingredientPatch,scope,targetRole)
+    readonly property var previewValues: Object.assign({}, previewBase, ingredientPatch || {})
     signal clicked()
     signal favoriteRequested()
     z: (applyButton.pressed || applyButton.down || applyPull.activeMotion
         || favoriteButton.pressed || favoriteButton.down || favoritePull.activeMotion) ? 20 : 0
-    implicitHeight: 192
+    // Footer height follows wrapped text and the 48px favorite target.
+    // Width is assigned by the gallery; no fixed two-line clipping of the
+    // ingredient details or enlarged accessibility text.
+    implicitHeight: Math.max(192, 142 + Math.max(48, footerText.implicitHeight))
     implicitWidth: 192
     property bool snappingMotion: false
     MotionStyle {
@@ -54,7 +59,8 @@ Item {
         Accessible.role: card.scope === "all" ? Accessible.RadioButton : Accessible.Button
         Accessible.name: card.recipe.name
         Accessible.description: (card.staged ? "조합판에 추가. " : "")
-            + (card.scope !== "all" && card.chosen ? "현재 요소와 같음. " : "") + card.recipe.note
+            + (card.scope !== "all" && card.chosen ? "현재 요소와 같음. " : "")
+            + (card.ingredientLabel ? "가져올 요소: " + card.ingredientLabel + ". " : "") + card.recipe.note
         Accessible.checkable: card.scope === "all"
         Accessible.checked: card.scope === "all" && card.chosen
         Accessible.onPressAction: if (enabled) card.clicked()
@@ -133,21 +139,39 @@ Item {
                         markColor: applyButton.strongPress ? card.theme.pressedStrong : card.theme.paper
                     }
                 }
-                Text {
+                ColumnLayout {
+                    id: footerText
                     Layout.fillWidth: true
-                    objectName: "recipeTitle"
-                    text: card.recipe.name
-                    textFormat: Text.PlainText
-                    font.family: card.theme.fontFamily
-                    font.variableAxes: card.theme.fontAxes(Font.Bold)
-                    font.weight: Font.Bold
-                    font.pixelSize: card.theme.typeScale.control
-                    color: applyButton.strongPress ? card.theme.paper : card.theme.ink
-                    wrapMode: Text.Wrap
-                    maximumLineCount: 2
-                    elide: Text.ElideRight
-                    Layout.fillHeight: true
-                    verticalAlignment: Text.AlignVCenter
+                    Layout.preferredWidth: 1
+                    Layout.alignment: Qt.AlignVCenter
+                    spacing: 3
+                    Text {
+                        Layout.fillWidth: true
+                        objectName: "recipeTitle"
+                        text: card.recipe.name
+                        textFormat: Text.PlainText
+                        font.family: card.theme.fontFamily
+                        font.variableAxes: card.theme.fontAxes(Font.Bold)
+                        font.weight: Font.Bold
+                        font.pixelSize: card.theme.typeScale.control
+                        color: applyButton.strongPress ? card.theme.paper : card.theme.ink
+                        wrapMode: Text.Wrap
+                        maximumLineCount: 2
+                        elide: Text.ElideRight
+                    }
+                    Text {
+                        objectName: "recipeIngredientSummary"
+                        Layout.fillWidth: true
+                        visible: !!card.ingredientLabel
+                        text: card.ingredientLabel
+                        textFormat: Text.PlainText
+                        font.family: card.theme.fontFamily
+                        font.variableAxes: card.theme.fontAxes(Font.Normal)
+                        font.pixelSize: card.theme.typeScale.caption + 1
+                        color: applyButton.strongPress ? card.theme.paper : card.theme.secondary
+                        wrapMode: Text.Wrap
+                        Accessible.ignored: true
+                    }
                 }
                 Item { Layout.preferredWidth: 50; Layout.minimumWidth: 50 }
             }

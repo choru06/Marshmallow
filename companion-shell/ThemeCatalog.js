@@ -229,6 +229,44 @@ function recipePatch(id, scope, options, role) {
     scopeKeys[scope].forEach(function (key) { result[key] = values[key]; });
     return result;
 }
+// Describe the exact patch shown and applied by a partial gallery card.
+// Do not infer numbers from a specimen: opacity, gloss and radius can look
+// identical under reduced transparency or simplified graphics.
+function ingredientSummary(patch, scope, role) {
+    if (!patch || scope === "all" || scope === undefined) return "";
+    function label(entries,id) {
+        var entry = entries.find(function (item) { return item.id === id; });
+        return entry ? entry.name : "";
+    }
+    function percent(name,value) { return name + " " + value + "%"; }
+    function ornament() {
+        return (label(decorations,patch.decoration) || "없음") + " · " + percent("장식 농도",patch.decorationStrength);
+    }
+    function finishEffects() {
+        var layers = (patch.effectLayers || []).map(function (id) { return label(effects,id); }).filter(Boolean);
+        return (layers.length ? layers.join(" + ") : "효과 없음") + " · " + percent("효과 농도",patch.effectStrength);
+    }
+    if (scope === "material" && surfaceRoles.indexOf(role) >= 0 && patch.surfaceMaterials)
+        return label(recipeMaterialTargets,role) + " · " + label(materials,patch.surfaceMaterials[role]);
+    switch (scope) {
+    case "color":
+        return "강조 " + patch.customAccent + " · 바탕 " + patch.customTint;
+    case "material":
+        return [label(materials,patch.material),percent("불투명도",patch.opacityPercent),
+            percent("광택",patch.glossStrength),percent("질감",patch.textureStrength)].join(" · ");
+    case "shape": return "둥글기 " + patch.surfaceRoundness + " px";
+    case "finish": return [ornament(),finishEffects(),percent("그림자",patch.shadowStrength)].join(" · ");
+    case "press": return patch.pressColorMode === "custom" ? "직접 " + patch.customPressColor : "자동";
+    case "body": return label(materials,patch.material);
+    case "opacity": return percent("불투명도",patch.opacityPercent);
+    case "gloss": return percent("광택",patch.glossStrength);
+    case "texture": return percent("질감",patch.textureStrength);
+    case "ornament": return ornament();
+    case "effects": return finishEffects();
+    case "shadow": return percent("그림자",patch.shadowStrength);
+    default: return "";
+    }
+}
 function scopeMatches(options, id, scope, role) {
     var patch = recipePatch(id, scope, options, role);
     return !!patch && !!options && Object.keys(patch).every(function (key) {
