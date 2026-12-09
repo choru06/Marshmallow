@@ -18,6 +18,10 @@ MAX_FEEDS = 32
 MAX_ARTICLES = 500
 MAX_MERGE_ROWS = MAX_ARTICLES
 MAX_BODY = 8192
+# Bound SQLite's row and string materialization, including externally edited
+# databases. Allow the complete maximum UTF-8 article, normalized search
+# strings (which can expand), and SQLite record/sort-key overhead.
+MAX_READER_ROW_BYTES = 128 * 1024
 MAX_LIST = 500
 PAGE_SIZE = 100
 ATOM = '{http://www.w3.org/2005/Atom}'
@@ -222,6 +226,7 @@ class ReaderStore:
         self.db.create_function('search_key', 1, search_key, deterministic=True)
         self.db.create_function('matches_terms', 3, matches_terms, deterministic=True)
         try:
+            self.db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, MAX_READER_ROW_BYTES)
             self.db.execute('PRAGMA trusted_schema=OFF')
             self.db.execute('PRAGMA foreign_keys=ON')
             self._initialize()
