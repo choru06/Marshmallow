@@ -5174,7 +5174,8 @@ class QmlTests(unittest.TestCase):
             self.app.clipboard().setText("keep clipboard")
             QTest.keyClick(self.window, Qt.Key.Key_C,
                            Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier)
-            self.assertEqual(self.app.clipboard().text(), "keep clipboard")
+            # Batch path copy includes only the rows in the active type filter.
+            self.assertEqual(self.app.clipboard().text(), str(shown))
             QTest.keyClick(self.window, Qt.Key.Key_Escape)
             self.assertFalse(self.host.copySelectionMode)
             self.assertTrue(listing.hasActiveFocus())
