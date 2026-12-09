@@ -30,7 +30,7 @@ Item {
         deviceFactors.touchpadDistance, deviceFactors.touchpadFlick])
     readonly property var effectiveSensitivity: Gesture.deviceSensitivity(
         distanceSensitivity, flickSensitivity, inputDevice, deviceFactors)
-    onDevicePolicyKeyChanged: if (tracking) cancel()
+    onDevicePolicyKeyChanged: if (tracking || finishing) cancel()
     property int holdDuration: 0
     property int holdReadyDirection: 0
     readonly property int holdCandidate: holdDuration > 0 && tracking && claimed && !rejected
@@ -41,7 +41,7 @@ Item {
         holdReadyDirection = 0;
         if (holdCandidate !== 0) holdConfirmation.restart();
     }
-    onHoldDurationChanged: if (tracking) cancel()
+    onHoldDurationChanged: if (tracking || finishing) cancel()
     // Select from the raw sample. A change in its sign is part of the same drag.
     readonly property real directionalCommitDistance: positiveCommitDistance > 0 && displacement > 0
         ? positiveCommitDistance : commitDistance
@@ -50,8 +50,8 @@ Item {
     readonly property real effectiveCommitDistance: effectiveThresholds.distance
     readonly property real effectiveMinimumFlickDistance: effectiveThresholds.minimum
     readonly property real effectiveFlickVelocity: effectiveThresholds.velocity
-    onDistanceSensitivityChanged: if (tracking) cancel()
-    onFlickSensitivityChanged: if (tracking) cancel()
+    onDistanceSensitivityChanged: if (tracking || finishing) cancel()
+    onFlickSensitivityChanged: if (tracking || finishing) cancel()
     property int acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchScreen | PointerDevice.TouchPad
     readonly property bool pressed: pointer.active || extraPoint.active
     // A canceled passive grab may never deliver UngrabPassive. Retire a
@@ -84,6 +84,7 @@ Item {
     property bool rejected: false
     property bool claimed: false
     property bool finishing: false
+    property bool terminalRevoked: false
     property var primaryPoint: null
     property point origin: Qt.point(0, 0)
     property real displacement: 0
@@ -92,6 +93,11 @@ Item {
     property real lastPosition: 0
     property double lastMoveTime: 0
     readonly property var hostWindow: Window.window
+    onHostWindowChanged: if (tracking || finishing) cancel()
+    function canPresent() {
+        return visible && enabled && (!Window.window
+            || (Window.visibility !== Window.Hidden && Window.visibility !== Window.Minimized));
+    }
 
     function clearFeedback() {
         flickFreshness.stop();
@@ -109,7 +115,7 @@ Item {
     function begin(handler, point) {
         // Qt does not promise which sibling PointHandler gets the first finger.
         // Elect its observer instead of treating one particular handler as extra.
-        if (tracking || rejected || (pointer.active && extraPoint.active)) {
+        if (!canPresent() || finishing || tracking || rejected || (pointer.active && extraPoint.active)) {
             cancel();
             return;
         }
@@ -164,6 +170,7 @@ Item {
         update(point);
         // An invalid final sample may have canceled the sequence synchronously.
         if (!tracking || rejected) return;
+        if (!canPresent()) { cancel(); return; }
         const hadGrab = claimed && !rejected;
         const age = Date.now() - lastMoveTime;
         if (age < 0 || age > 100) speed = 0;
@@ -172,11 +179,18 @@ Item {
             effectiveCommitDistance, effectiveMinimumFlickDistance, effectiveFlickVelocity) : 0;
         const result = holdDuration <= 0 || (holdReadyDirection === rawResult
             && Math.abs(displacement) >= effectiveCommitDistance) ? rawResult : 0;
+        terminalRevoked = false;
         finishing = true;
         tracking = false;
         if (hadGrab) {
-            if (result !== 0) committed(result);
-            else canceled();
+            // Publishing active=false/tracking=false may synchronously hide,
+            // resize or change the input policy, even if it is restored in
+            // the same turn. Such a contact has no authorization left.
+            if (!terminalRevoked && canPresent() && result !== 0) committed(result);
+            else {
+                if (terminalRevoked || !canPresent()) visualSpeed = 0;
+                canceled();
+            }
         }
         clearFeedback();
         finishing = false;
@@ -190,7 +204,10 @@ Item {
         rejected = false;
     }
     function cancel() {
-        if (finishing) return;
+        if (finishing) {
+            terminalRevoked = true;
+            return;
+        }
         lostGrabCheck.stop();
         const hadGrab = claimed;
         // System interruption (second finger, rotation, lost grab) has no fling.
@@ -208,18 +225,18 @@ Item {
     }
     onEnabledChanged: if (!enabled) cancel()
     onVisibleChanged: if (!visible) cancel()
-    onAxisChanged: if (tracking) cancel()
-    onDirectionChanged: if (tracking) cancel()
+    onAxisChanged: if (tracking || finishing) cancel()
+    onDirectionChanged: if (tracking || finishing) cancel()
     // Thresholds and accepted devices are part of the active input contract.
     // A layout or accessibility change must not reinterpret a held drag.
-    onCommitDistanceChanged: if (tracking) cancel()
-    onPositiveCommitDistanceChanged: if (tracking) cancel()
-    onMinimumFlickDistanceChanged: if (tracking) cancel()
-    onFlickVelocityChanged: if (tracking) cancel()
-    onDragThresholdChanged: if (tracking) cancel()
-    onAcceptedDevicesChanged: if (tracking) cancel()
-    onWidthChanged: if (tracking) cancel()
-    onHeightChanged: if (tracking) cancel()
+    onCommitDistanceChanged: if (tracking || finishing) cancel()
+    onPositiveCommitDistanceChanged: if (tracking || finishing) cancel()
+    onMinimumFlickDistanceChanged: if (tracking || finishing) cancel()
+    onFlickVelocityChanged: if (tracking || finishing) cancel()
+    onDragThresholdChanged: if (tracking || finishing) cancel()
+    onAcceptedDevicesChanged: if (tracking || finishing) cancel()
+    onWidthChanged: if (tracking || finishing) cancel()
+    onHeightChanged: if (tracking || finishing) cancel()
 
     // Owned by the recognizer: a destroyed delegate cannot leave a deferred
     // closure referring to its old pointer handlers or cancel the next press.
@@ -306,5 +323,6 @@ Item {
     Connections {
         target: swipe.hostWindow
         function onActiveChanged() { if (swipe.hostWindow && !swipe.hostWindow.active) swipe.cancel(); }
+        function onVisibilityChanged() { if (!swipe.canPresent()) swipe.cancel(); }
     }
 }
