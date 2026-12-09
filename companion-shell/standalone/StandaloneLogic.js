@@ -1025,6 +1025,33 @@ function validOutputMove(row,choice,workspaces,screens,caps,epoch) {
         .some(candidate=>fields.every(key=>candidate[key]===choice[key]));
 }
 
+// Freeze the semantic move, not a live selection/index. The output move
+// retains its existing stricter destination-active contract. Ordinary
+// workspace moves also support the ext-toplevel backend's null output.
+function workspaceMoveIntent(kind,row,target,workspaces,screens,caps,epoch) {
+    if (!row || typeof row.id!=="string" || !row.id || typeof row.appId!=="string"
+            || !Number.isInteger(epoch) || epoch<0) return null;
+    const base=[kind,epoch,row.id,row.appId,row.workspaceRef??null,row.workspace??null,row.output??null];
+    if (kind==="move-output") {
+        if (!validOutputMove(row,target,workspaces,screens,caps,epoch)) return null;
+        return {key:JSON.stringify([...base,target.from,target.fromOutput,target.output,target.workspaceRef]),
+            verb:kind,argument:target};
+    }
+    if (kind==="move-workspace-ref") {
+        if (!canMoveToWorkspace(row,workspaces,target,caps)) return null;
+        const from=workspaces.find(ws=>ws.id===row.workspaceRef);
+        const to=workspaces.find(ws=>ws.id===target);
+        return {key:JSON.stringify([...base,target,from.output??null,to.output??null]),
+            verb:kind,argument:{id:row.id,workspaceRef:target}};
+    }
+    if (kind==="move-workspace" && canMoveWorkspace(row,target,caps))
+        return {key:JSON.stringify([...base,target]),verb:kind,argument:{id:row.id,workspace:target}};
+    return null;
+}
+function sameWorkspaceMove(a,b) {
+    return !!a && !!b && a.key===b.key;
+}
+
 // Bluetooth discovery and pairing (daemon bt_pairing.rs). The daemon owns all
 // BlueZ state; these helpers only validate its records and word them.
 const btKinds = ["audio", "keyboard", "mouse", "gamepad", "phone", "computer", "other"];
