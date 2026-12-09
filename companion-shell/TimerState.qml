@@ -13,6 +13,8 @@ QtObject {
     property double endsAt: 0
     property double pausedMilliseconds: 0
     property double lastTickAt: 0
+    // Every explicit replacement retires edits that sampled the old timer.
+    property double sessionGeneration: 0
     property int remaining: 0
     property int total: 0
     property bool paused: false
@@ -170,6 +172,7 @@ QtObject {
     }
     function begin(seconds, asFocus, asRest) {
         if (!Format.validTimerSeconds(seconds)) return false;
+        sessionGeneration += 1;
         const continuingFocus = focus && asFocus === true;
         const values = continuingFocus ? {} : endFocus();
         // Starting a new session supersedes the pending terminal write. Carry
@@ -206,10 +209,12 @@ QtObject {
     }
     function pause() {
         if (!running) return;
+        const generation = sessionGeneration;
         const at = Date.now();
         tick(at);
-        if (!running) return;
+        if (!running || sessionGeneration !== generation) return;
         const left = endsAt - at;
+        if (left <= 0) return;
         pausedMilliseconds = left;
         remaining = Math.ceil(left / 1000);
         paused = true;
@@ -222,7 +227,7 @@ QtObject {
         endsAt = lastTickAt + pausedMilliseconds;
         paused = false;
         pausedMilliseconds = 0;
-        tick();
+        tick(lastTickAt);
         if (running) persist();
     }
     // Reset is explicit and only while paused. Preserve the current session,
@@ -239,8 +244,10 @@ QtObject {
         else pause();
     }
     function add(minutes) {
-        if (running) tick();
-        if (!active || !validMinutes(minutes)) return;
+        const generation = sessionGeneration;
+        const at = Date.now();
+        if (running) tick(at);
+        if (sessionGeneration !== generation || !active || !validMinutes(minutes)) return;
         // A countdown remains bounded even after many taps on +1 minute.
         const extra = Math.min(Math.round(minutes * 60), 180 * 60 - total);
         if (extra <= 0) return;
@@ -250,16 +257,17 @@ QtObject {
             remaining = Math.ceil(pausedMilliseconds / 1000);
         } else {
             endsAt += extra * 1000;
-            tick();
+            tick(at);
         }
         if (active) persist();
     }
     // Shorten the same session without restarting it or releasing focus's
     // quiet-mode ownership. A delayed input cannot subtract past expiry.
     function subtractMinute() {
+        const generation = sessionGeneration;
         const at = Date.now();
         if (running) tick(at);
-        if (!canSubtractMinute) return false;
+        if (sessionGeneration !== generation || !canSubtractMinute) return false;
         const left = paused ? pausedMilliseconds : endsAt - at;
         if (left <= 60000) return false;
         total -= 60;
@@ -274,6 +282,7 @@ QtObject {
         return true;
     }
     function cancel() {
+        sessionGeneration += 1;
         endsAt = 0;
         paused = false;
         pausedMilliseconds = 0;
@@ -307,15 +316,19 @@ QtObject {
         const audible = soundAllowed(theme.timerCompletionSound, desiredOption("timerCompletionSound"),
             desiredOption("doNotDisturb") === true, focus && quietOwned && !quietBefore,
             at - endsAt, restoredExpiry === true);
-        lastWasFocus = focus;
-        lastWasRest = rest;
+        // Signals and settings writes can synchronously start another timer.
+        // Publish the completed session's immutable identity, not new fields.
+        const wasFocus = focus;
+        const wasRest = rest;
+        lastWasFocus = wasFocus;
+        lastWasRest = wasRest;
         rest = false;
         finished = true;
         endsAt = 0;
         persist(endFocus());
         // Completion stays visible until acknowledged or another timer starts.
-        completed(lastWasFocus);
-        if (audible) audibleCompleted(lastWasFocus ? "focus" : lastWasRest ? "break" : "timer");
+        completed(wasFocus);
+        if (audible) audibleCompleted(wasFocus ? "focus" : wasRest ? "break" : "timer");
     }
     property Timer ticker: Timer {
         interval: 250
@@ -338,6 +351,7 @@ QtObject {
         if (active) return;
         const saved = desiredOption("timerSession");
         if (!saved || typeof saved !== "object" || !(saved.total > 0)) return;
+        sessionGeneration += 1;
         total = saved.total;
         focus = saved.focus === true;
         rest = !focus && saved.rest === true;

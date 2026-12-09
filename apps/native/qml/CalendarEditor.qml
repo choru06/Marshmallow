@@ -18,6 +18,12 @@ Dialog {
     readonly property bool composing: titleField.inputMethodComposing || dayField.inputMethodComposing
         || startField.inputMethodComposing || endField.inputMethodComposing || detailsField.inputMethodComposing
         || endDayField.inputMethodComposing || untilField.inputMethodComposing
+    readonly property string draftError: !visible || composing || deleteArmed ? ""
+        : host.validateEventDraft(dayField.text.trim(), titleField.text, allDay.checked,
+            startField.text.trim(), endField.text.trim(), detailsField.text,
+            allDay.checked && repeatIndex === 0 ? endDayField.text.trim() : "",
+            repeatKeys[repeatIndex], repeatIndex ? untilField.text.trim() : "")
+    readonly property bool canSave: visible && !composing && !deleteArmed && !draftError
     signal saved(string day)
     signal removed()
     objectName: "calendarEditor"
@@ -29,6 +35,14 @@ Dialog {
     width: Math.min(540, parent.width - 16)
     height: Math.min(610, parent.height - 16)
     padding: 12
+
+    property string initialDraft: ""
+    readonly property string currentDraft: JSON.stringify([eventId, titleField.text,
+        dayField.text, allDay.checked, startField.text, endField.text, detailsField.text,
+        repeatIndex, endDayField.text, untilField.text])
+    readonly property bool dirty: visible && (currentDraft !== initialDraft
+        || (!eventId && !!titleField.text.trim()))
+    function focusEditor() { titleField.forceActiveFocus() }
 
     function edit(event, day) {
         eventId = event ? event.id : ""
@@ -45,6 +59,7 @@ Dialog {
         editingSeries = !!event && (event.repeat !== "none" || event.endDay !== event.day)
         statusText = ""
         deleteArmed = false
+        initialDraft = currentDraft
         open()
     }
     function createFromDraft(draft) {
@@ -53,7 +68,7 @@ Dialog {
         editingSeries = false
     }
     function save() {
-        if (composing || deleteArmed) return
+        if (!canSave) return
         const result = host.saveEventSeries(eventId, revision, dayField.text.trim(), titleField.text,
                                       allDay.checked, startField.text.trim(), endField.text.trim(), detailsField.text,
                                       allDay.checked && repeatIndex === 0 ? endDayField.text.trim() : "",
@@ -77,7 +92,9 @@ Dialog {
         close()
     }
     onOpened: titleField.forceActiveFocus()
+    onDraftErrorChanged: if (draftError) statusText = ""
     onClosed: {
+        initialDraft = ""
         statusText = ""
         deleteArmed = false
         titleField.text = ""
@@ -247,7 +264,9 @@ Dialog {
             Layout.fillWidth: true
             visible: text.length > 0
             textFormat: Text.PlainText
-            text: panel.statusText || (panel.deleteArmed ? (panel.editingSeries ? qsTr("모든 날짜의 일정을 영구 삭제합니다. 복원할 수 없습니다.") : qsTr("영구 삭제하시겠습니까? 복원할 수 없습니다.")) : "")
+            text: panel.deleteArmed ? (panel.editingSeries ? qsTr("모든 날짜의 일정을 영구 삭제합니다. 복원할 수 없습니다.") : qsTr("영구 삭제하시겠습니까? 복원할 수 없습니다."))
+                : panel.draftError || panel.statusText
+            Accessible.role: Accessible.AlertMessage
         }
         RowLayout {
             Layout.fillWidth: true
@@ -291,7 +310,7 @@ Dialog {
                 objectName: "calendarSave"
                 primary: true
                 visible: !panel.deleteArmed
-                enabled: !panel.composing && !panel.deleteArmed
+                enabled: panel.canSave
                 Layout.fillWidth: true
                 onClicked: panel.save()
             }

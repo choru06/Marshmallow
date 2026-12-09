@@ -62,7 +62,10 @@ FocusScope {
         if (copyFeedback) copyFeedback.stop();
     }
     onCopyableTextChanged: resetCopyFeedback()
-    onVisibleChanged: if (!visible) resetCopyFeedback()
+    onVisibleChanged: if (!visible) {
+        resetCopyFeedback();
+        invalidateBodyIntent();
+    }
     function copyContents(expected) {
         if (!deliveryAllowed(expected) || !historyCopyEnabled || floating || !copyableText
                 || !center || !center.list || !center.list.includes(note)) return false;
@@ -84,6 +87,7 @@ FocusScope {
         ? Number(center.arrivalOrder[note.id] || 0) : 0
     onPresentationRevisionChanged: {
         resetCopyFeedback();
+        resetBodySession();
         refreshReadingWindow();
     }
     // Expansion is a reading affordance, not a gesture or activation.
@@ -94,20 +98,40 @@ FocusScope {
     readonly property real bodyReveal: 1 - bodyMotionAmount * (1 - Math.max(0, Math.min(1, bodyPose.reveal)))
     readonly property bool expandingBody: bodyPose.running
     readonly property bool canExpandBody: bodyExpanded || bodyText.truncated
-    function toggleBody() {
-        if (activationBlocked || dismissing || swipe.active || !canExpandBody) return;
+    property double bodyGeneration: 0
+    function invalidateBodyIntent() {
+        bodyGeneration += 1;
+        if (bodyPose) bodyPose.settle();
+    }
+    function resetBodySession() {
+        invalidateBodyIntent();
+        // Focus belongs to the live card, not the old delivery's expansion
+        // action (which may disappear when the replacement is short).
+        if (expandBody && expandBody.activeFocus && visual && visible && enabled)
+            visual.forceActiveFocus(Qt.TabFocusReason);
+        bodyExpanded = false;
+        collapsedBodyHeight = 0;
+    }
+    function bodyIntent() {
+        return {generation: bodyGeneration, delivery: deliveryTarget(), expanded: bodyExpanded};
+    }
+    function toggleBody(expected) {
+        if (!readingAvailable || !canExpandBody || !deliveryAllowed(expected ? expected.delivery : undefined)
+                || (expected && (expected.generation !== bodyGeneration || expected.expanded !== bodyExpanded))) return false;
+        bodyGeneration += 1;
         if (!bodyExpanded) collapsedBodyHeight = bodyText.implicitHeight;
         bodyExpanded = !bodyExpanded;
         // Keep layout at its final size, but carry the text's current painted
         // pose and derivative if the user reverses a still-running reveal.
         if (bodyMotionAmount > 0) bodyPose.replayContinuous();
         else bodyPose.settle();
+        return true;
     }
     onNoteChanged: {
         resetCopyFeedback();
-        bodyExpanded = false;
-        if (bodyPose) bodyPose.settle();
+        resetBodySession();
     }
+    onReadingAvailableChanged: if (!readingAvailable) invalidateBodyIntent()
     // Shown after the app name in the list, such as "3분 전".
     property string when: ""
     signal closeRequested()
@@ -635,7 +659,7 @@ FocusScope {
                                 width: parent.width
                                 text: card.center.clean(card.note.body)
                                 textFormat: Text.PlainText
-                                wrapMode: Text.Wrap
+                                wrapMode: Text.WrapAtWordBoundaryOrAnywhere
                                 maximumLineCount: card.bodyExpanded ? 24 : card.floating ? 3 : 6
                                 elide: Text.ElideRight
                                 font.family: card.theme.fontFamily
@@ -678,16 +702,24 @@ FocusScope {
                 }
             }
             TouchButton {
+                id: expandBody
                 objectName: "notificationExpandBody"
                 theme: card.theme
                 Layout.fillWidth: true
                 visible: card.canExpandBody
-                enabled: !card.dismissing
+                enabled: card.readingAvailable && !card.dismissing && !card.activationBlocked && !swipe.active
                 plain: true
                 text: card.bodyExpanded ? "본문 접기" : "본문 더 보기"
                 Accessible.checkable: true
                 Accessible.checked: card.bodyExpanded
-                onClicked: card.toggleBody()
+                property var pressedIntent: undefined
+                onPressed: pressedIntent = card.bodyIntent()
+                onCanceled: pressedIntent = undefined
+                onClicked: {
+                    const expected = pressedIntent === undefined ? card.bodyIntent() : pressedIntent;
+                    pressedIntent = undefined;
+                    card.toggleBody(expected);
+                }
             }
             TouchButton {
                 objectName: "notificationCopyText"

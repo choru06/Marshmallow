@@ -67,7 +67,7 @@ Button {
     readonly property alias gesture: swipe
     signal dismissed()
     implicitWidth: 176
-    implicitHeight: 48
+    implicitHeight: Geometry.requiredHeight(hintMeasure.implicitHeight)
     padding: 0
     focusPolicy: Qt.StrongFocus
     Accessible.role: Accessible.Button
@@ -90,14 +90,30 @@ Button {
         color: handle.visualFocus || handle.down ? handle.theme.tint : "transparent"
     }
     contentItem: Item {
+        id: gripContent
+        readonly property var layout: Geometry.gripLayout(width, height, gripBar.pose, handle.direction,
+            handle.hintReveal, hintMeasure.implicitHeight, handle.presentationActive && swipe.active)
+        // The longest direction label reserves wrapped height at the current
+        // text scale. Its contents do not change during a held gesture.
+        Text {
+            id: hintMeasure
+            visible: false
+            Accessible.ignored: true
+            width: Math.max(1, parent.width)
+            text: "아래로 밀어 닫기"
+            font.family: handle.theme.fontFamily
+            font.pixelSize: handle.theme.typeScale.caption
+            wrapMode: Text.WrapAnywhere
+        }
         Rectangle {
             id: gripBar
             objectName: "sheetGrip"
-            readonly property var pose: Geometry.gripPose(handle.moving ? handle.paintedProgress : 0, motion.stretch)
+            readonly property var pose: Geometry.gripPose(handle.moving ? handle.paintedProgress : 0, motion.stretch,
+                Math.max(0,parent.width-8), parent.height)
             anchors.horizontalCenter: parent.horizontalCenter
-            y: Geometry.gripY(parent.height, height, handle.direction, handle.hintReveal)
-            width: pose.width
-            height: pose.height
+            y: gripContent.layout.y
+            width: gripContent.layout.width
+            height: gripContent.layout.height
             radius: height / 2
             color: swipe.active || handle.visualFocus ? handle.theme.berry : handle.theme.secondary
             opacity: swipe.active || handle.visualFocus || handle.theme.highContrast === true
@@ -108,7 +124,7 @@ Button {
         Item {
             objectName: "sheetGripDetent"
             readonly property var pose: Geometry.detentPose(parent.width, gripBar.width,
-                handle.presentationActive && swipe.active && swipe.releaseCandidate !== 0)
+                handle.presentationActive && swipe.active && swipe.releaseCandidate !== 0 && gripContent.layout.dotsFit)
             visible: pose.visible
             width: pose.width
             height: 5
@@ -121,10 +137,12 @@ Button {
         Text {
             objectName: "sheetGestureHint"
             width: parent.width
-            y: handle.direction > 0 ? Math.max(0, parent.height - height - 4) : 4
+            readonly property var placement: Geometry.hintPose(parent.height, implicitHeight,
+                gripBar.y, gripBar.height, handle.direction)
+            y: placement.y
             horizontalAlignment: Text.AlignHCenter
-            elide: Text.ElideRight
-            visible: swipe.active
+            wrapMode: Text.WrapAnywhere
+            visible: gripContent.layout.hintVisible && placement.fits
             text: handle.gestureHint
             color: handle.theme.berry
             font.family: handle.theme.fontFamily

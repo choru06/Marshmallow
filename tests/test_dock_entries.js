@@ -2,7 +2,8 @@
 const assert = require("node:assert/strict");
 const test = require("node:test");
 const load = require("./qml_js_loader");
-const {pinnedRows} = load("DockEntries.js");
+const DockEntries = load("DockEntries.js");
+const {pinnedRows,pinIndex,resolveEntry} = DockEntries;
 const plain = value => JSON.parse(JSON.stringify(value));
 
 // Straightforward case-folded reference, independent of the indexed path.
@@ -70,7 +71,73 @@ test("ambiguous canonical key cannot override a resolved alias or mark another a
     const source=fs.readFileSync(path.join(__dirname,"../companion-shell/ScreenShell.qml"),"utf8");
     const start=source.indexOf("    function rowIsApp("), end=source.indexOf("\n    }",start);
     assert.ok(start>=0 && end>start);
-    const matches=new Function("Artwork",source.slice(start,end+6)+";return rowIsApp;")({AppIcons:{entries}});
+    const matches=new Function("Artwork","DockEntries","scene",source.slice(start,end+6)+";return rowIsApp;")({AppIcons:{entries}},DockEntries,{standaloneMonitor:false});
     assert.equal(matches({entry,running:"ALIAS"},"EDITOR"),false);
     assert.equal(matches({entry,running:"ALIAS"},"alias"),true);
+});
+
+test("exact case-distinct desktop IDs stay distinct while ambiguous spelling fails closed", () => {
+    const a={id:"Editor"}, b={id:"editor"}, c={id:"Krita"};
+    const entries=Object.assign(Object.create(null),{editor:null,upper:a,lower:b,krita:c});
+    const exact=Object.assign(Object.create(null),{Editor:a,editor:b,Krita:c});
+    assert.equal(resolveEntry("Editor",entries,exact),a);
+    assert.equal(resolveEntry("editor",entries,exact),b);
+    assert.equal(resolveEntry("EDITOR",entries,exact),null);
+    assert.equal(resolveEntry("KRITA",entries,exact),c);
+    assert.deepEqual(plain(pinnedRows(["Editor","editor","KRITA"],["editor","UPPER","EDITOR"],entries,exact)),
+        plain([{entry:a,pinned:true,running:"UPPER"},{entry:b,pinned:true,running:"editor"},{entry:c,pinned:true,running:""}]));
+    assert.equal(pinIndex(["Editor","editor"],b,entries,exact),1);
+    assert.equal(pinIndex(["Editor","editor"],a,entries,exact),0);
+    assert.equal(pinIndex(["EDITOR"],a,entries,exact),-1);
+    assert.equal(pinIndex(["UPPER"],a,entries,exact),0);
+    assert.equal(pinIndex(["KRITA"],c,entries,exact),0);
+});
+
+test("folded legacy observations never impersonate exact desktop IDs", () => {
+    const upper={id:"Editor"}, lower={id:"editor"}, exact={Editor:upper,editor:lower};
+    const entries=Object.assign(Object.create(null),{editor:null,upper:{id:"Editor"}});
+    assert.deepEqual(plain(pinnedRows(["Editor","editor"],["editor"],entries,exact,false)),
+        plain([{entry:upper,pinned:true,running:""},{entry:lower,pinned:true,running:""}]));
+    assert.deepEqual(plain(pinnedRows([],["editor"],entries,exact,false)),[]);
+    assert.deepEqual(plain(pinnedRows(["Editor"],["UPPER"],entries,exact,false)),
+        plain([{entry:upper,pinned:true,running:"UPPER"}]));
+    assert.deepEqual(plain(pinnedRows(["Editor","editor"],["editor"],entries,exact,true)),
+        plain([{entry:upper,pinned:true,running:""},{entry:lower,pinned:true,running:"editor"}]));
+});
+
+test("provider capability gates exact app identity for active dock state", () => {
+    const upper={id:"Editor"}, lower={id:"editor"};
+    const entries={editor:null},exactEntries={Editor:upper,editor:lower};
+    const fs=require("node:fs"), path=require("node:path");
+    const source=fs.readFileSync(path.join(__dirname,"../companion-shell/ScreenShell.qml"),"utf8");
+    const start=source.indexOf("    function rowIsApp("), end=source.indexOf("\n    }",start);
+    const scene={exactAppIds:false};
+    const matches=new Function("Artwork","DockEntries","scene",source.slice(start,end+6)+";return rowIsApp;")({AppIcons:{entries,exactEntries}},DockEntries,scene);
+    assert.equal(matches({entry:lower},"editor"),false);
+    scene.exactAppIds=true;
+    assert.equal(matches({entry:upper},"Editor"),true);
+    assert.equal(matches({entry:lower},"editor"),true);
+    assert.equal(matches({entry:upper},"editor"),false);
+    assert.equal(matches({entry:lower},"Editor"),false);
+});
+
+
+test("launch feedback resolves exact identity only for capable providers", () => {
+    const fs=require("node:fs"), path=require("node:path");
+    const source=fs.readFileSync(path.join(__dirname,"../companion-shell/ScreenShell.qml"),"utf8");
+    const start=source.indexOf("    function appIsRunning("), end=source.indexOf("\n    }",start);
+    const upper={id:"Editor"}, lower={id:"editor"};
+    const Artwork={AppIcons:{entries:{editor:null,upper},exactEntries:{Editor:upper,editor:lower}}};
+    const scene={exactAppIds:true,runningIds:["editor"]}, runningCounts={};
+    const running=new Function("Artwork","scene","runningCounts",source.slice(start,end+6)+";return appIsRunning;")(Artwork,scene,runningCounts);
+    assert.equal(running("Editor"),false);
+    assert.equal(running("editor"),true);
+    scene.exactAppIds=false;
+    assert.equal(running("editor"),false);
+    scene.runningIds=["UPPER"];
+    assert.equal(running("Editor"),true);
+    scene.exactAppIds=true;
+    scene.runningIds=["EDITOR"];
+    assert.equal(running("Editor"),false);
+    assert.equal(running("editor"),false);
 });

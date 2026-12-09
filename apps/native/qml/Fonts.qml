@@ -26,6 +26,15 @@ MallowWindow {
         delay.stop()
         rows = host.filterFontsByScript(search.text, onlyFavorites, script)
     }
+    function selectFirstResult() {
+        if (search.inputMethodComposing || !search.text.trim()) return
+        // Return commits the current query, never the previous debounce result.
+        if (delay.running) refresh()
+        if (rows.length) {
+            selectFamily(rows[0].family)
+            list.positionViewAtBeginning()
+        }
+    }
     function clearFilters() {
         if (search.inputMethodComposing) return
         search.clear()
@@ -210,6 +219,8 @@ MallowWindow {
                             maximumLength: 120
                             placeholderText: qsTr("글꼴 이름 검색")
                             Accessible.name: placeholderText
+                            Accessible.description: qsTr("Enter로 첫 검색 결과를 선택합니다.")
+                            onAccepted: root.selectFirstResult()
                             onTextChanged: if (!inputMethodComposing) delay.restart()
                             onInputMethodComposingChanged: if (!inputMethodComposing) delay.restart()
                         }
@@ -220,6 +231,30 @@ MallowWindow {
                             text: root.onlyFavorites ? qsTr("즐겨찾기") : qsTr("전체")
                             Accessible.name: qsTr("즐겨찾기만 표시 전환")
                             onClicked: { root.onlyFavorites = !root.onlyFavorites; root.refresh() }
+                        }
+                    }
+                    // Keep the destination beside the catalog, including in portrait.
+                    RowLayout {
+                        visible: root.compare
+                        Layout.fillWidth: true
+                        spacing: 4
+                        MallowButton {
+                            theme: root.theme
+                            objectName: "fontTargetA"
+                            Layout.fillWidth: true
+                            text: qsTr("A에 적용")
+                            primary: root.target === "A"
+                            Accessible.description: primary ? qsTr("선택 중") : qsTr("비교 대상 A")
+                            onClicked: root.target = "A"
+                        }
+                        MallowButton {
+                            theme: root.theme
+                            objectName: "fontTargetB"
+                            Layout.fillWidth: true
+                            text: qsTr("B에 적용")
+                            primary: root.target === "B"
+                            Accessible.description: primary ? qsTr("선택 중") : qsTr("비교 대상 B")
+                            onClicked: root.target = "B"
                         }
                     }
                     ComboBox {
@@ -241,6 +276,8 @@ MallowWindow {
                         Layout.minimumHeight: implicitHeight
                         text: root.host.fontStatus || qsTr("글꼴 %1 / %2개").arg(root.rows.length).arg(root.host.fontFamilies.length)
                             + (root.host.fontsLimited ? qsTr(" · 일부만 표시") : "")
+                            + (search.text.trim() && root.rows.length && !delay.running
+                                ? qsTr(" · Enter로 첫 결과 선택") : "")
                     }
                     ColumnLayout {
                         id: emptyState

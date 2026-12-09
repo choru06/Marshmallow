@@ -10,27 +10,20 @@ ScrollView {
     id: view
     property int focusPadding: 6
     readonly property var flickable: contentItem && typeof contentItem.contentY === "number" ? contentItem : null
+    readonly property bool presentationActive: visible && !!Window.window
+        && Window.visibility !== Window.Hidden && Window.visibility !== Window.Minimized
     readonly property var focusedItem: view.Window.window ? view.Window.window.activeFocusItem : null
     // Track only the focused descendant's path. Ancestor layout/transform
     // changes can move the painted target without changing its own geometry.
     // Exclude the content item: its position changes during ordinary scrolling.
-    readonly property var focusPath: {
-        const canvas = flickable ? flickable.contentItem : null;
-        if (!canvas || !focusedItem) return [];
-        const path = [];
-        let item = focusedItem;
-        while (item && item !== canvas) {
-            path.push(item);
-            item = item.parent;
-        }
-        return item === canvas ? path : [];
-    }
+    readonly property var focusPath: Geometry.focusPath(focusedItem, flickable ? flickable.contentItem : null)
     clip: true
     contentWidth: availableWidth
     ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
     ScrollBar.vertical: ScrollBar {
         id: verticalBar
         policy: ScrollBar.AsNeeded
+        interactive: !view.holdLocked
         onPressedChanged: if (pressed) view.suspendFocusFollowing()
     }
     // As in ToolPage, a deliberate scroll belongs to the user until focus
@@ -39,18 +32,19 @@ ScrollView {
     function suspendFocusFollowing() {
         followFocus = false;
         revealPending = false;
+        topPending = false;
         alignTallOnReveal = false;
     }
     property bool alignTallOnReveal: false
     function resumeFocusFollowing() {
+        const scroll = flickable;
+        if (!presentationActive || !scroll || !focusedItem || focusedItem === scroll.contentItem) return;
+        let item = focusedItem;
+        while (item && item !== scroll.contentItem) item = item.parent;
+        if (item !== scroll.contentItem) return;
         followFocus = true;
         alignTallOnReveal = true;
-        const scroll = flickable;
-        if (scroll && focusedItem) {
-            let item = focusedItem;
-            while (item && item !== scroll.contentItem) item = item.parent;
-            if (item === scroll.contentItem && focusedItem !== item) scroll.cancelFlick();
-        }
+        if (!interactionLocked) scroll.cancelFlick();
         scheduleReveal();
     }
 
@@ -62,6 +56,7 @@ ScrollView {
     readonly property bool interactionLocked: interactionLocks > 0
     property bool holdLocked: false
     property bool revealPending: false
+    property bool topPending: false
     function acquireScrollLock(immediate) {
         interactionLocks = Math.max(0, interactionLocks) + 1;
         if (holdLocked) return;
@@ -76,6 +71,7 @@ ScrollView {
     }
     function lockHold() {
         holdDelay.stop();
+        if (!interactionLocked || !presentationActive) return;
         holdLocked = true;
         if (flickable) flickable.cancelFlick();
     }
@@ -93,20 +89,36 @@ ScrollView {
             }
         }
         function onMovementStarted() { view.suspendFocusFollowing(); }
+        function onContentXChanged() { view.scheduleReveal(); }
     }
     onInteractionLockedChanged: {
-        if (!interactionLocked && revealPending) {
+        if (interactionLocked) return;
+        if (topPending) {
+            topPending = false;
+            revealPending = false;
+            scrollToTop();
+        } else if (revealPending) {
             revealPending = false;
             scheduleReveal();
         }
     }
 
     function scheduleReveal() {
-        if (visible && revealTimer) revealTimer.restart();
+        if (!presentationActive || !revealTimer) return;
+        if (interactionLocked) { revealPending = true; return; }
+        revealTimer.restart();
     }
     Timer { id: revealTimer; interval: 0; onTriggered: view.ensureFocusVisible() }
     function scrollToTop() {
         if (!flickable) return;
+        if (interactionLocked) {
+            topPending = true;
+            revealPending = false;
+            alignTallOnReveal = false;
+            revealTimer.stop();
+            return;
+        }
+        topPending = false;
         flickable.cancelFlick();
         followFocus = true;
         alignTallOnReveal = false;
@@ -115,10 +127,11 @@ ScrollView {
     }
     function ensureFocusVisible() {
         const scroll = flickable;
-        if (!visible || !scroll || scroll.height <= 0) return;
+        if (!presentationActive || !scroll || scroll.height <= 0) return;
         if (interactionLocked) { revealPending = true; return; }
         const bounds = followFocus && !verticalBar.pressed
-            ? Geometry.visibleBounds(focusedItem, scroll.contentItem) : null;
+            ? Geometry.visibleBounds(focusedItem, scroll.contentItem,
+                scroll.contentX, scroll.contentX + scroll.width) : null;
         const next = Geometry.reveal(scroll.contentY, scroll.originY, scroll.contentHeight,
             scroll.height, bounds ? bounds.top : NaN, bounds ? bounds.bottom : NaN,
             focusPadding, alignTallOnReveal);
@@ -132,9 +145,22 @@ ScrollView {
     onAvailableHeightChanged: scheduleReveal()
     onAvailableWidthChanged: scheduleReveal()
     onContentHeightChanged: scheduleReveal()
-    onVisibleChanged: {
-        if (visible) resumeFocusFollowing();
-        else { if (revealTimer) revealTimer.stop(); revealPending = false; alignTallOnReveal = false; }
+    onPresentationActiveChanged: {
+        if (presentationActive) { resumeFocusFollowing(); scheduleReveal(); }
+        else {
+            if (revealTimer) revealTimer.stop();
+            if (holdDelay) holdDelay.stop();
+            revealPending = false;
+            topPending = false;
+            alignTallOnReveal = false;
+        }
+    }
+    Connections {
+        target: view.focusedItem
+        ignoreUnknownSignals: true
+        function onTextEdited() { view.resumeFocusFollowing(); }
+        function onActivated() { view.resumeFocusFollowing(); }
+        function onClicked() { view.resumeFocusFollowing(); }
     }
     onContentItemChanged: resumeFocusFollowing()
     Component.onCompleted: scheduleReveal()

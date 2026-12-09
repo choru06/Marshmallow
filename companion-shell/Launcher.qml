@@ -8,6 +8,7 @@ import "icons/Fluent.js" as Fluent
 import "app-launch" as AppLaunch
 import "LauncherLogic.js" as Logic
 import "LauncherShelf.js" as Shelf
+import "DockEntries.js" as DockIdentity
 import "launcher-catalog" as Catalog
 import "FavoriteFolderLogic.js" as Folders
 import "ScopedFileSearch.js" as Scoped
@@ -928,7 +929,8 @@ ColumnLayout {
     // Shared by the visible app tiles and launch/menu actions. Rebuild only
     // when the observed running IDs or the icon identity catalog changes.
     readonly property var runningCatalog: Artwork.AppIcons.entries || {}
-    readonly property var runningSnapshot: Shelf.runningIndex(stateModel.runningIds || [], runningCatalog)
+    readonly property var runningSnapshot: Shelf.runningIndex(stateModel.runningIds || [], runningCatalog,
+        stateModel.exactAppIds === true ? Artwork.AppIcons.exactEntries : null)
     function runningId(entry) {
         return Shelf.runningId(entry, runningCatalog, runningSnapshot);
     }
@@ -986,10 +988,9 @@ ColumnLayout {
         }
         stateModel.page = "";
     }
-    // Desktop ids compare without case, as the dock does.
+    // Use the same exact-first identity as the dock and running shelf.
     function pinIndex(pins, entry) {
-        const id = String(entry.id).toLowerCase();
-        return pins.findIndex(value => String(value).toLowerCase() === id);
+        return DockIdentity.pinIndex(pins,entry,runningCatalog,Artwork.AppIcons.exactEntries);
     }
     function isPinned(entry) {
         return !!entry && pinIndex(savedList("pinnedApps"), entry) >= 0;

@@ -12,6 +12,16 @@ function intent(primary, cross, direction, threshold) {
     return 1;
 }
 
+// Action velocity is deliberately not extrapolated. A burst with the same
+// millisecond timestamp may preserve measured same-direction momentum, but
+// cannot manufacture a new flick or carry momentum through a reversal.
+function actionVelocitySample(previous, delta, elapsed) {
+    if (!Number.isFinite(delta) || !Number.isFinite(elapsed) || elapsed < 0 || elapsed > 150) return 0;
+    if (delta === 0) return 0;
+    if (elapsed === 0) return Number.isFinite(previous) && Math.sign(previous) === Math.sign(delta) ? previous : 0;
+    return delta * 1000 / Math.max(8, elapsed);
+}
+
 // Rendering speed has a separate filter from gesture acceptance. Ignore
 // duplicate coordinates, but accept same-timestamp position samples using the
 // minimum sample interval rather than resetting the filtered velocity to zero.

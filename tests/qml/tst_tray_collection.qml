@@ -393,6 +393,62 @@ Item {
             tray.activate(passiveItem, tray);
             compare(passiveItem.menus, menus);
         }
+        function test_attention_seal_fallback_and_modified_keys_keep_the_same_row() {
+            failOnWarning(/.*/);
+            const tray = createTemporaryObject(component,root,{entries:[activeItem,extraItem]});
+            verify(tray !== null);
+            const first = findChild(tray,"trayActivate-active");
+            const key = tray.rowRecords[0].key;
+            const seal = findChild(tray,"trayAttention-" + key);
+            const fallback = findChild(tray,"trayFallback-" + key);
+            verify(seal && fallback && fallback.visible && !seal.visible);
+            first.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Down, Qt.ControlModifier);
+            verify(first.activeFocus);
+            keyClick(Qt.Key_Escape, Qt.ControlModifier);
+            verify(first.activeFocus);
+            activeItem.status = 2;
+            compare(findChild(tray,"trayActivate-active"),first);
+            verify(seal.visible && first.activeFocus);
+            verify(first.Accessible.name.includes("확인 필요"));
+            activeItem.status = 1;
+            verify(!seal.visible);
+            compare(activeItem.activations,0);
+        }
+        function test_scroll_controls_wrap_at_narrow_width_without_changing_targets() {
+            failOnWarning(/.*/);
+            const tray = createTemporaryObject(component,root,{width:184,entries:[activeItem]});
+            verify(tray !== null);
+            findChild(tray,"trayDetails-active").clicked();
+            const grid = findChild(tray,"trayScrollControls");
+            const primary = findChild(tray,"trayPrimaryControls");
+            tryCompare(primary,"columns",2);
+            for (const name of ["trayActivate-active","trayMenu-active","trayDetails-active"]) {
+                const button = findChild(tray,name);
+                verify(button.width >= 48 && button.height >= 48);
+                verify(button.x + button.width <= primary.width + 1);
+            }
+            const down = findChild(tray,"trayScrollDown");
+            const up = findChild(tray,"trayScrollUp");
+            const left = findChild(tray,"trayScrollLeft");
+            const right = findChild(tray,"trayScrollRight");
+            tryCompare(grid,"columns",2);
+            for (const button of [down,up,left,right]) {
+                verify(button.width >= 48 && button.height >= 48);
+                verify(button.x + button.width <= grid.width + 1);
+            }
+            left.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            compare(activeItem.scrollCalls,[{delta:-120,horizontal:true}]);
+            tray.width = 500;
+            tryCompare(grid,"columns",4);
+            tryCompare(primary,"columns",4);
+            verify(left.activeFocus);
+            compare(findChild(tray,"trayScrollLeft"),left);
+            keyClick(Qt.Key_Return);
+            compare(activeItem.scrollCalls.length,2);
+            compare(activeItem.activations,0);
+        }
         function test_passive_attention_and_menu() {
             failOnWarning(/.*/);
             const tray = createTemporaryObject(component, root);

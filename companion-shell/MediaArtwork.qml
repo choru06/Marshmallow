@@ -2,16 +2,27 @@
 import QtQuick
 import "icons/Fluent.js" as Fluent
 import "NotificationPolicy.js" as Policy
+import "ArtworkGeometry.js" as Geometry
 
 Rectangle {
     id: artwork
     required property var theme
     property string artworkUrl: ""
     property string title: ""
-    property string mode: theme.mediaArtworkMode || "local"
+    property string mode: typeof theme.mediaArtworkMode === "string" ? theme.mediaArtworkMode : "local"
     property bool active: visible
+    // A readiness-gated owner can explicitly preload while its placeholder is
+    // visible. It must still revoke active when its presentation is hidden.
+    property bool preloadForReady: false
     property color foreground: theme.ink
     property color backgroundColor: Qt.rgba(foreground.r, foreground.g, foreground.b, 0.10)
+    readonly property var coverFrame: Geometry.frame(width, height, radius)
+    // Preload first: ready-gated owners must not depend on the visibility
+    // that showingArtwork itself controls.
+    readonly property bool presentationActive: Geometry.presentation(active, preloadForReady || visible, width, height)
+        && Window.visibility !== Window.Hidden && Window.visibility !== Window.Minimized
+    property real arrivalScale: 1
+    property real arrivalShift: 0
     readonly property string allowedSource: permittedSource(artworkUrl, mode)
     readonly property bool showingArtwork: cover.status === Image.Ready && cover.source.toString() !== ""
 
@@ -24,7 +35,7 @@ Rectangle {
     Accessible.name: (title ? title + " " : "") + (showingArtwork ? "앨범 표지" : "앨범 표지 없음")
 
     function permittedSource(url, policy) {
-        if (policy === "off" || typeof url !== "string" || url.length > 4096) return "";
+        if (!["local", "all"].includes(policy) || typeof url !== "string" || url.length > 4096) return "";
         // A remote file authority is not a local file. Players often send local
         // paths unencoded ("My Music/cover.jpg"), so those are percent-encoded
         // the same way as notification images instead of being refused.
@@ -101,9 +112,9 @@ Rectangle {
         id: cover
         objectName: "mediaArtworkImage"
         anchors.fill: parent
-        anchors.margins: 6
+        anchors.margins: artwork.coverFrame.inset
         // Avoid network and disk work for folded islands and hidden pages.
-        source: artwork.active ? artwork.allowedSource : ""
+        source: artwork.presentationActive ? artwork.allowedSource : ""
         asynchronous: true
         sourceSize.width: 160
         sourceSize.height: 160
@@ -111,7 +122,8 @@ Rectangle {
         clip: true
         visible: artwork.showingArtwork
         Accessible.ignored: true
-        transform: Translate { id: coverShift }
+        scale: Geometry.scale(artwork.arrivalScale)
+        transform: Translate { y: Geometry.shift(artwork.arrivalShift, artwork.coverFrame.shift) }
     }
     MotionStyle {
         id: coverMotion
@@ -121,27 +133,27 @@ Rectangle {
     }
     function settleCover() {
         coverArrival.stop();
-        cover.scale = 1;
+        arrivalScale = 1;
         cover.opacity = 1;
-        coverShift.y = 0;
+        arrivalShift = 0;
     }
-    onActiveChanged: if (!active && coverArrival) settleCover()
+    onPresentationActiveChanged: if (!presentationActive && coverArrival) settleCover()
     onShowingArtworkChanged: {
         if (!coverArrival) return;
         settleCover();
-        if (showingArtwork && active && (coverMotion.spatial || coverMotion.fade)) coverArrival.start();
+        if (showingArtwork && presentationActive && (coverMotion.spatial || coverMotion.fade)) coverArrival.start();
     }
     ParallelAnimation {
         id: coverArrival
         NumberAnimation {
-            target: cover; property: "scale"
+            target: artwork; property: "arrivalScale"
             from: coverMotion.spatial ? 0.96 : 1; to: 1
             duration: coverMotion.duration("enter")
             easing.type: Easing.BezierSpline
             easing.bezierCurve: coverMotion.bezierCurve("enter")
         }
         NumberAnimation {
-            target: coverShift; property: "y"
+            target: artwork; property: "arrivalShift"
             from: coverMotion.spatial ? Math.min(3, coverMotion.travel) : 0; to: 0
             duration: coverMotion.duration("enter")
             easing.type: Easing.BezierSpline

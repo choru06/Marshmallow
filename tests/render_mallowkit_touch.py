@@ -38,7 +38,8 @@ def main():
     os.environ["QT_QPA_PLATFORM"] = "offscreen"
     os.environ["QT_QUICK_BACKEND"] = "software"
     sys.path.insert(0, str(repo))
-    from PySide6.QtCore import QPoint, Qt, qVersion
+    from PySide6.QtCore import QObject, QPoint, QPointF, Qt, qVersion
+    from PySide6.QtQuick import QQuickItem
     from PySide6.QtGui import QGuiApplication
     from PySide6.QtQuickControls2 import QQuickStyle
     from PySide6.QtTest import QTest
@@ -78,18 +79,21 @@ def main():
     left, modifier = Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier
     away = QPoint(1, 1)
 
-    def point(control):
-        p = control.mapToScene(control.boundingRect().center())
+    contacts = {"left": (.15, .5), "centre": (.5, .5), "right": (.85, .5), "bottom": (.5, .85)}
+
+    def point(control, fraction=(.5, .5)):
+        p = control.mapToScene(QPointF(control.width() * fraction[0], control.height() * fraction[1]))
         return QPoint(round(p.x()), round(p.y()))
 
-    def press(control):
-        QTest.mousePress(window, left, modifier, point(control))
+    def press(control, fraction=(.5, .5)):
+        at = point(control, fraction)
+        QTest.mousePress(window, left, modifier, at)
         if not control.property("pressed"):
-            QTest.mouseRelease(window, left, modifier, point(control))
+            QTest.mouseRelease(window, left, modifier, at)
             raise RuntimeError("input did not reach " + control.objectName())
 
-    def release(control):
-        QTest.mouseRelease(window, left, modifier, point(control))
+    def release(control, fraction=(.5, .5)):
+        QTest.mouseRelease(window, left, modifier, point(control, fraction))
         if control.property("pressed"):
             raise RuntimeError("input did not release " + control.objectName())
 
@@ -101,6 +105,7 @@ def main():
     dispatch = []
     phase_counts = []
     by_control = {}
+    contact_timings = {name: {"dispatch": [], "gaps": [], "counts": []} for name in contacts}
 
     def swapped():
         swaps.append(perf_counter_ns())
@@ -109,19 +114,24 @@ def main():
     try:
         for control in (button, switch):
             metrics = by_control[control.objectName()] = {"dispatch": [], "gaps": [], "counts": []}
-            for _ in range(12):
-                QTest.mouseMove(window, point(control))
+            for trial in range(12):
+                name = list(contacts)[trial % len(contacts)] if control == button else "centre"
+                fraction = contacts[name]
+                contact_metrics = contact_timings[name] if control == button else None
+                QTest.mouseMove(window, point(control, fraction))
                 QTest.qWait(press_ms + 50)
                 start = len(swaps)
                 t = perf_counter_ns()
-                press(control)
+                press(control, fraction)
                 dispatch.append((perf_counter_ns() - t) / 1e6)
                 metrics["dispatch"].append(dispatch[-1])
+                if contact_metrics is not None:
+                    contact_metrics["dispatch"].append(dispatch[-1])
                 try:
                     QTest.qWait(press_ms + 35)
                     mid = len(swaps)
                 finally:
-                    release(control)
+                    release(control, fraction)
                 QTest.qWait(release_ms + 50)
                 end = len(swaps)
                 for samples in (swaps[start:mid], swaps[mid:end]):
@@ -130,6 +140,9 @@ def main():
                     gaps.extend(intervals)
                     metrics["gaps"].extend(intervals)
                     metrics["counts"].append(len(samples))
+                    if contact_metrics is not None:
+                        contact_metrics["gaps"].extend(intervals)
+                        contact_metrics["counts"].append(len(samples))
                 QTest.mouseMove(window, away)
                 QTest.qWait(release_ms + 50)
     finally:
@@ -172,6 +185,37 @@ def main():
     hold(release_ms + 100)
     QTest.mouseMove(window, away)
     hold(release_ms + 50)
+    # Same real contacts on baseline and candidate. A native contact rim is
+    # optional on baseline, but if present its readback must match the input.
+    contact_readbacks = {}
+    native_motion = button.findChild(QObject, "mallowPressMotion")
+    # Keep the background wrapper alive across the capture event loops.
+    # A temporary PySide wrapper can retire its child wrappers on collection.
+    native_face = button.property("background")
+    native_side = native_face.findChild(QQuickItem, "mallowSideContactRim")
+    for name, fraction in contacts.items():
+        QTest.mouseMove(window, point(button, fraction))
+        hold(press_ms + 50)
+        press(button, fraction)
+        try:
+            hold(press_ms + 80)
+            record = {"requested": fraction, "actual": None, "sideVisible": None}
+            if native_motion is not None:
+                actual = native_motion.property("contactPosition")
+                record["actual"] = [actual.x(), actual.y()]
+                if max(abs(actual.x()-fraction[0]), abs(actual.y()-fraction[1])) > .05:
+                    raise RuntimeError("Native contact readback does not match " + name)
+            if native_side is not None:
+                record["sideVisible"] = native_side.isVisible()
+                if native_side.isVisible() != (name in ("left", "right")):
+                    raise RuntimeError("Native side rim visibility does not match " + name)
+            contact_readbacks[name] = record
+            grab(output / ("contact-" + name + ".png"))
+        finally:
+            release(button, fraction)
+        hold(release_ms + 80)
+        QTest.mouseMove(window, away)
+        hold(release_ms + 50)
     QTest.mouseMove(window, point(switch))
     before = switch.property("checked")
     press(switch)
@@ -221,6 +265,12 @@ def main():
               "frameSwappedGaps": summary(gaps),
               "phaseCallbackCounts": phase_counts,
               "switchTravelCapture": transit,
+              "contactReadbacks": contact_readbacks,
+              "perContact": {name: {"dispatchAndReadback": summary(m["dispatch"]),
+                                    "frameSwappedGaps": summary(m["gaps"]),
+                                    "phaseCallbackCounts": m["counts"],
+                                    "frameCadenceComplete": all(n >= 2 for n in m["counts"])}
+                             for name, m in contact_timings.items()},
               "perControl": {name: {"dispatchAndReadback": summary(m["dispatch"]),
                                    "frameSwappedGaps": summary(m["gaps"]),
                                    "phaseCallbackCounts": m["counts"],

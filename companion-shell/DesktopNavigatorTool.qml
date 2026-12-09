@@ -4,6 +4,7 @@ import QtQuick
 import QtQuick.Layouts
 import "DesktopNavigatorLogic.js" as Logic
 import "GroupProfileLogic.js" as Profiles
+import "SettingIntent.js" as Intent
 
 ToolPage {
     id: nav
@@ -40,7 +41,7 @@ ToolPage {
         event.accepted=true;
     }
 
-    function spec() { return {query:query.trim(),kind:kind,page:page}; }
+    function spec() { return {query:query,kind:kind,page:page}; }
     function invalidate() {
         generation++; result=null; acceptedSpec=null; pending=null; selectedIndex=-1;
     }
@@ -84,6 +85,14 @@ ToolPage {
         message="실시간 항목 "+reply.total+"개 · 현재 작업 공간 "+reply.active;
         return true;
     }
+    function selectionIntent(row, command) {
+        return Intent.navigationIntent(generation,row,command,active && visible && !bridge.running && !field.inputMethodComposing);
+    }
+    function openIntent(row) {
+        if (!row) return "";
+        const command = row.kind==="profile" || row.kind==="tool" ? [row.kind,row.key] : Logic.action(result,acceptedSpec,row);
+        return selectionIntent(row,command);
+    }
     function choose() {
         if (!active||!visible||bridge.running||field.inputMethodComposing||!selected) return;
         const row=selected;
@@ -95,7 +104,7 @@ ToolPage {
         Qt.callLater(()=>{ if (nav.pending&&nav.active&&nav.visible) cancelButton.forceActiveFocus(Qt.TabFocusReason); });
     }
     function confirm() {
-        if (!active||!visible||bridge.running||!pending||pending.generation!==generation) return;
+        if (!active||!visible||bridge.running||field.inputMethodComposing||!pending||pending.generation!==generation) return;
         const row=pending.row;
         const args=Logic.action(result,acceptedSpec,row);
         pending=null;
@@ -161,7 +170,7 @@ ToolPage {
         objectName: "navigatorField"
         theme: nav.theme; label: "통합 탐색 검색어"
         placeholderText: "Blender, 작업 공간 3, creative…"
-        maximumLength: 128; readOnly: nav.actionBusy; text: nav.query
+        maximumLength: 256; readOnly: nav.actionBusy; text: nav.query
         onTextEdited: nav.query=text
         onInputMethodComposingChanged: {
             if (inputMethodComposing) { debounce.stop(); nav.invalidate(); }
@@ -201,19 +210,22 @@ ToolPage {
         theme: nav.theme; visible: !!nav.selected
         text: nav.selected?Logic.safeLabel(nav.selected.detail)+(nav.selected.workspace?" · 공간 "+nav.selected.workspace+" · "+nav.selected.count+"개":"")+(nav.selected.hidden?" · 최소화 "+nav.selected.hidden+"개":""):""
     }
-    TouchButton {
+    NavigationIntentButton {
+        objectName: "navigatorOpenSelection"
+        actionIntent: nav.openIntent(nav.selected)
         theme: nav.theme; Layout.fillWidth: true
         visible: !!nav.selected
         enabled: !!nav.selected&&!bridge.running&&(nav.selected.kind==="profile"||nav.selected.kind==="tool"||!!Logic.action(nav.result,nav.acceptedSpec,nav.selected))
         text: nav.selected?(nav.selected.kind==="profile"?"프로필 관리자에서 열기":nav.selected.kind==="tool"?"도구 열기":nav.selected.kind==="app"?"대표 창 전환":nav.selected.kind==="group"?"그룹 전환":"작업 공간 전환"):"열기"
-        onClicked: nav.choose()
+        onIntentAccepted: nav.choose()
     }
-    TouchButton {
+    NavigationIntentButton {
+        actionIntent: nav.selectionIntent(nav.selected,nav.selected && ["search",nav.selected.key])
         theme: nav.theme; Layout.fillWidth: true
         visible: !!nav.selected&&nav.selected.kind==="app"
         enabled: !!nav.selected&&!bridge.running&&Logic.validSpec({query:nav.selected.key,kind:"all",page:0})
         text: "이 앱 관련 창 검색"
-        onClicked: nav.windowSearchRequested(nav.selected.key)
+        onIntentAccepted: nav.windowSearchRequested(nav.selected.key)
     }
     ToolLabel {
         theme: nav.theme; visible: !!nav.pending
@@ -221,7 +233,7 @@ ToolPage {
     }
     RowLayout {
         Layout.fillWidth: true; visible: !!nav.pending
-        TouchButton { objectName: "navigatorConfirm"; theme: nav.theme; Layout.fillWidth: true; text: "확인"; enabled: !!nav.pending&&!bridge.running; onClicked: nav.confirm() }
+        NavigationIntentButton { objectName: "navigatorConfirm"; theme: nav.theme; Layout.fillWidth: true; text: "확인"; enabled: !!nav.pending&&!bridge.running; actionIntent: nav.pending ? nav.selectionIntent(nav.pending.row,nav.pending.args) : ""; onIntentAccepted: nav.confirm() }
         TouchButton { id: cancelButton; theme: nav.theme; Layout.fillWidth: true; text: "취소"; onClicked: nav.pending=null }
     }
     Repeater {

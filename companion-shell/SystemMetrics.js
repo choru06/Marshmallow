@@ -122,6 +122,15 @@ function timedTrendSummary(points, label) {
         + Math.round(Math.max.apply(null, values)) + "%";
 }
 
+// The graph is supplemental; reserve its slot before the first sample so
+// observations cannot cause the readings to reflow. Never steal label space.
+function sparklineWidth(available,labelWidth,spacing,allowed) {
+    if (allowed !== true || ![available,labelWidth,spacing].every(Number.isFinite)
+            || available <= 0 || labelWidth < 0 || spacing < 0) return 0;
+    const width=Math.min(40,Math.max(0,available-labelWidth-spacing));
+    return width >= 16 ? width : 0;
+}
+
 // Reserve the graph slot before its first valid sample. If it does not fit,
 // the number wins. Neither a missing graph nor a new observation reflows Flow.
 function metricLayout(available, measuredLabel, graphWidth, gap, mirrored) {

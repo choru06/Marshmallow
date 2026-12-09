@@ -134,7 +134,7 @@ impl WindowBackend for LabwcBackend{
         let active=s.windows.values().filter(|w|w.current.as_ref().is_some_and(|d|d.active)).map(|w|w.serial).min();
         let rows:Vec<_>=s.windows.values().filter_map(|w|{
             let d=w.current.as_ref()?;
-            let app=d.app.strip_suffix(".desktop").unwrap_or(&d.app).to_lowercase();
+            let app=d.app.strip_suffix(".desktop").unwrap_or(&d.app).to_owned();
             let outputs:BTreeSet<_>=d.outputs.iter().filter_map(|id|s.outputs.get(id)).collect();
             // No fabricated single-output assignment for a multi-output window.
             let output=if outputs.len()==1{outputs.iter().next().copied()}else{None};
@@ -144,7 +144,7 @@ impl WindowBackend for LabwcBackend{
         if s.manager_version>=2{caps.push("window-fullscreen");}
         if s.seats.len()==1{caps.push("window-focus");}
         let outputs:BTreeSet<_>=s.outputs.values().collect();
-        let mut result=json!({"version":1,"backend":"labwc","ok":true,"windows":rows,"outputs":outputs,"capabilities":caps});
+        let mut result=json!({"version":1,"backend":"labwc","ok":true,"appIdExact":true,"windows":rows,"outputs":outputs,"capabilities":caps});
         if let Some(displays)=&s.displays {
             result["displays"]=json!(displays);
             result["capabilities"].as_array_mut().unwrap().push(json!("display-details"));

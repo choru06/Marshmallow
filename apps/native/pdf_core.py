@@ -141,6 +141,9 @@ def search_pages(documents, pages, query, *, cache=None):
         if cache is not None:
             cache.clear()
         return []
+    # PDFium emits CRLF for visual lines; normalize whitespace in both
+    # the query and extracted text without removing word boundaries.
+    needle = ' '.join(needle.split())
     if cache is not None:
         cache.bind(documents)
     hits = []
@@ -149,7 +152,7 @@ def search_pages(documents, pages, query, *, cache=None):
         key = (page.source, page.number)
         haystack = cache.get(key) if cache is not None else None
         if haystack is None:
-            groups.setdefault(page.source, []).append((index, page.number))
+            groups.setdefault(page.source, {}).setdefault(page.number, []).append(index)
         elif needle in haystack:
             hits.append(index)
     # A warm search is pure string matching, without contending for the
@@ -159,18 +162,19 @@ def search_pages(documents, pages, query, *, cache=None):
             with _LOCK:
                 for source_index, entries in groups.items():
                     with pdfium.PdfDocument(documents[source_index].data) as doc:
-                        for index, number in entries:
+                        # Extract each missing physical page once, even if a
+                        # cache is absent or refuses admission. Keep only the
+                        # layout indices, not an unbounded temporary text cache.
+                        for number, indices in entries.items():
                             key = (source_index, number)
-                            haystack = cache.get(key) if cache is not None else None
-                            if haystack is None:
-                                with closing(doc[number]) as source, closing(source.get_textpage()) as text:
-                                    if text.count_chars() > 200_000:
-                                        raise ValueError('text-limit')
-                                    haystack = unicodedata.normalize('NFC', text.get_text_range()).casefold()
-                                if cache is not None:
-                                    cache.put(key, haystack)
+                            with closing(doc[number]) as source, closing(source.get_textpage()) as text:
+                                if text.count_chars() > 200_000:
+                                    raise ValueError('text-limit')
+                                haystack = ' '.join(unicodedata.normalize('NFC', text.get_text_range()).casefold().split())
+                            if cache is not None:
+                                cache.put(key, haystack)
                             if needle in haystack:
-                                hits.append(index)
+                                hits.extend(indices)
     except BaseException:
         if cache is not None:
             cache.clear()

@@ -31,7 +31,7 @@ test("wheel fractions never accumulate during another contact", () => {
             remainder=next.remainder;
         }
         for (let i=0;i<100;++i) {
-            const next=G.wheelStep(0.75,sign*120,true);
+            const next=G.wheelStep(90,sign*120,true);
             assert.equal(next.steps,0);
             assert.equal(next.remainder,0);
         }
@@ -49,4 +49,34 @@ test("observations distinguish retired writes from the latest echo and external 
     }
     for (const level of [NaN,Infinity,undefined,null,"30"])
         assert.equal(G.observationKind(level,30,[30]),"invalid");
+});
+
+test("high-resolution wheel emits exactly on the 120-unit boundary in either direction", () => {
+    for (const sign of [-1,1]) for (const size of [1,2,3,4,5,6,8,10,12,15,20,24,30,40,60,120]) {
+        let remainder = 0;
+        for (let i = 1; i <= 240 / size; ++i) {
+            const next = G.wheelStep(remainder, sign * size, false);
+            assert.equal(next.steps, i * size % 120 === 0 ? sign : 0);
+            assert.equal(next.remainder, sign * (i * size % 120) || 0);
+            remainder = next.remainder;
+        }
+    }
+});
+test("signed wheel stream conserves angle units across reversals and multi-notch input", () => {
+    let seed = 73, remainder = 0;
+    for (let i = 0; i < 100000; ++i) {
+        seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+        const delta = seed % 961 - 480;
+        const total = remainder + delta;
+        const next = G.wheelStep(remainder, delta, false);
+        assert.equal(next.steps * 120 + next.remainder, total);
+        assert.ok(Math.abs(next.remainder) < 120);
+        assert.ok(next.remainder === 0 || Math.sign(next.remainder) === Math.sign(total));
+        remainder = next.remainder;
+    }
+    for (const [rest,delta] of [[NaN,20],[120,20],[0,NaN],[0,Infinity],[0,1.5],[0,Number.MAX_SAFE_INTEGER+1]]) {
+        const next = G.wheelStep(rest, delta, false);
+        assert.equal(next.steps,0);
+        assert.equal(next.remainder,0);
+    }
 });

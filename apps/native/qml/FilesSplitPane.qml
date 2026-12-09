@@ -90,8 +90,9 @@ MallowCard {
                 theme: pane.theme
                 Layout.fillWidth: true
                 maximumLength: 256
-                placeholderText: qsTr("오른쪽 검색")
-                Accessible.name: placeholderText
+                placeholderText: qsTr("오른쪽 단어 검색")
+                Accessible.name: qsTr("오른쪽 폴더 이름 검색")
+                Accessible.description: qsTr("공백으로 구분한 모든 단어를 찾습니다. 전체 검색어를 큰따옴표로 묶으면 연속된 문구를 찾습니다.")
                 enabled: pane.available
                 onTextEdited: if (!inputMethodComposing) pane.refilter()
                 onInputMethodComposingChanged: if (!inputMethodComposing) pane.refilter()

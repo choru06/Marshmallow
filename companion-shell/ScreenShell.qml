@@ -347,7 +347,8 @@ Scope {
     property bool expandedWindow: false
     property bool fullscreenWindow: false
     property string activeAppId: ""
-    readonly property var activeEntry: activeAppId ? (Artwork.AppIcons.entries[activeAppId] || null) : null
+    readonly property var activeEntry: DockEntries.resolveEntry(activeAppId, Artwork.AppIcons.entries,
+        exactAppIds ? Artwork.AppIcons.exactEntries : null)
     readonly property bool shellFocused: page !== "" || overlay.visible || island.keyboardFocused
                                         || islandPress.pressed || reachPress.pressed || island.morphing || pullActive
                                         || status.pressed || statusSwipe.pressed || leadButton.pressed || leadSwipe.pressed
@@ -528,7 +529,8 @@ Scope {
     readonly property var runningIds: standaloneMonitor ? taskMonitor.appIds : windowState.item && windowState.item.appIds ? windowState.item.appIds : []
     // Pinned apps first, then other apps that have a window open. The dock
     // shows ten icons and counts the rest on its "+N" button.
-    readonly property var pinnedEntries: DockEntries.pinnedRows(theme.pinnedApps, runningIds, Artwork.AppIcons.entries)
+    readonly property var pinnedEntries: DockEntries.pinnedRows(theme.pinnedApps, runningIds, Artwork.AppIcons.entries,
+        Artwork.AppIcons.exactEntries, exactAppIds)
     // One feedback endpoint for this output and its library. The root owns
     // the execution queue, so neither closing a sheet nor removing an output
     // interrupts an already accepted request. Isolated scenes use a local queue.
@@ -545,12 +547,12 @@ Scope {
         // The pending list, so two quick pins keep both.
         const pending = theme.editingOptions && Array.isArray(theme.editingOptions.pinnedApps) ? theme.editingOptions.pinnedApps : theme.pinnedApps;
         let pins = (pending || []).slice();
-        const at = pins.findIndex(id => String(id).toLowerCase() === String(entry.id).toLowerCase());
+        const at = DockEntries.pinIndex(pins,entry,Artwork.AppIcons.entries,Artwork.AppIcons.exactEntries);
         // A pin whose app is no longer installed has no dock icon to unpin, so
         // it must not hold one of the eight places against a visible app.
         const known = Artwork.AppIcons.entries || {};
         if (at < 0 && pins.length >= 8 && Object.keys(known).length > 0)
-            pins = pins.filter(id => !!known[String(id).toLowerCase()]);
+            pins = pins.filter(id => !!DockEntries.resolveEntry(id,known,Artwork.AppIcons.exactEntries));
         if (at >= 0) pins.splice(at, 1);
         else if (pins.length < 8) pins.push(entry.id);
         else {
@@ -607,9 +609,10 @@ Scope {
     readonly property var attentionIds: taskMonitor && Array.isArray(taskMonitor.attentionIds) ? taskMonitor.attentionIds : []
     // Whether a window's application ID belongs to this dock row.
     function rowIsApp(row, appId) {
-        const id = String(appId || "").toLowerCase();
-        if (!id || !row || !row.entry) return false;
-        return (Artwork.AppIcons.entries || {})[id] === row.entry;
+        if (!row || !row.entry) return false;
+        const entry = DockEntries.resolveEntry(appId, Artwork.AppIcons.entries,
+            scene.exactAppIds ? Artwork.AppIcons.exactEntries : null);
+        return !!entry && entry.id === row.entry.id;
     }
     // Plasma's task model (window-state/ActiveWindowMonitor.qml), shared by
     // every output through shell.qml. Null where it is not available.
@@ -623,6 +626,7 @@ Scope {
         ? StandaloneLogic.profileShortcutMap(Quickshell.env("MARSHMALLOW_PROFILE_KEYMAP")) : ({})
     property var taskMonitor: null
     readonly property bool standaloneMonitor: !!taskMonitor && taskMonitor.standalone === true
+    readonly property bool exactAppIds: standaloneMonitor && taskMonitor.exactAppIds === true
     // New Bluetooth devices: discovery and pairing exist only where the
     // standalone daemon reports pairingControl. Plasma keeps kcm_bluetooth.
     readonly property bool btPairingAvailable: standaloneMonitor && taskMonitor.canBtPairing === true
@@ -643,11 +647,20 @@ Scope {
         pendingLaunchAnchor=null;
         if (launchAnchorExpiry) launchAnchorExpiry.stop();
     }
+    function anchorCounts(desktopId,wireId) {
+        // The wire hint stays folded; the observation uses the exact app.
+        const counts = Object.create(null);
+        counts[wireId] = appIsRunning(desktopId) ? 1 : 0;
+        return counts;
+    }
     function trackFirstLaunch(row,source) {
         clearLaunchAnchor();
         const id=Motion.launchAnchorId(row && row.entry && row.entry.id);
+        // The existing task geometry protocol uses folded IDs. It cannot
+        // distinguish case-colliding desktop entries, so omit only that hint.
+        if (id && Artwork.AppIcons.entries[id] === null) return;
         if(!launchAnchorAvailable || !source || !source.visible || !id || row.running
-            || Motion.launchAnchorDecision({id:id,until:Date.now()+5000},runningCounts,Date.now(),true)!=="wait")
+            || Motion.launchAnchorDecision({id:id,until:Date.now()+5000},anchorCounts(row.entry.id,id),Date.now(),true)!=="wait")
             return;
         pendingLaunchAnchor={id:id,desktopId:String(row.entry.id),until:Date.now()+5000,source:source,monitor:taskMonitor,
             output:[outputRect.x,outputRect.y,outputRect.width,outputRect.height]};
@@ -656,20 +669,25 @@ Scope {
     function observeLaunchAnchor() {
         const request=pendingLaunchAnchor;
         if(!request) return;
-        const decision=Motion.launchAnchorDecision(request,runningCounts,Date.now(),launchAnchorAvailable
+        const decision=Motion.launchAnchorDecision(request,anchorCounts(request.desktopId,request.id),Date.now(),launchAnchorAvailable
             && request.monitor===taskMonitor && JSON.stringify(request.output)===JSON.stringify(
                 [outputRect.x,outputRect.y,outputRect.width,outputRect.height]));
         if(decision==="wait") return;
         clearLaunchAnchor();
         if(decision!=="observed") return;
         const source=request.source;
-        if(!source || !source.visible || !source.row || !source.row.entry || Motion.launchAnchorId(source.row.entry.id)!==request.id
+        if(!source || !source.visible || !source.row || !source.row.entry || source.row.entry.id!==request.desktopId
+            || Artwork.AppIcons.entries[request.id]===null || Motion.launchAnchorId(source.row.entry.id)!==request.id
             || source.width<=0 || source.height<=0) return;
         const point=source.mapToItem(pinnedScroll,0,0);
         if(![point.x,point.y,source.width,source.height].every(Number.isFinite)
             || point.x<0 || point.y<0 || point.x+source.width>pinnedScroll.width+0.01
             || point.y+source.height>pinnedScroll.height+0.01) return;
         taskMonitor.publishAppAnchor(request.id,outputRect,source);
+    }
+    onExactAppIdsChanged: {
+        observeLaunchAnchor();
+        settleLaunch();
     }
     onRunningCountsChanged: {
         observeLaunchAnchor();
@@ -701,18 +719,21 @@ Scope {
         const id = String(appId || "");
         if (!id) return false;
         const entries = Artwork.AppIcons.entries || {};
-        const matches = open => {
+        const exact = Artwork.AppIcons.exactEntries;
+        const matches = (open, allowExact) => {
             const raw = String(open);
             const key = raw.toLowerCase();
-            if (Object.prototype.hasOwnProperty.call(entries, key)) {
-                const entry = entries[key];
-                return !!entry && String(entry.id) === id;
-            }
-            // An uncatalogued observation can only match its exact spelling.
+            if (!allowExact && entries[key] === null) return false;
+            // Keep this feedback predicate usable independently of the dock.
+            const entry = allowExact && exact && Object.prototype.hasOwnProperty.call(exact, raw)
+                ? exact[raw] : Object.prototype.hasOwnProperty.call(entries, key) ? entries[key] : null;
+            if (entry) return entry.id === id;
+            if (Object.prototype.hasOwnProperty.call(entries, key)) return false;
             return raw === id;
         };
-        return (scene.runningIds || []).some(matches)
-            || Object.keys(runningCounts).some(open => Number(runningCounts[open]) > 0 && matches(open));
+        return (scene.runningIds || []).some(open => matches(open, scene.exactAppIds))
+            || Object.keys(runningCounts).some(open => Number(runningCounts[open]) > 0
+                && matches(open, scene.exactAppIds));
     }
     function quotedAppName(name) { return "‘" + name + "’"; }
     // 이 after a final consonant, 가 after a vowel; 이(가) when it is not Hangul.
@@ -797,7 +818,7 @@ Scope {
         onTriggered: {
             const request = scene.pendingLaunch;
             if (!request) return;
-            if (!scene.appIsRunning(request.id) && pinnedLauncher.hasPendingProfile(request.desktopId)) {
+            if (!scene.appIsRunning(request.desktopId || request.id) && pinnedLauncher.hasPendingProfile(request.desktopId)) {
                 // The helper is still preparing the app; absence of a window
                 // is not a failed launch. The transport owns its deadline.
                 // Avoid another full ten-second interval if the timer fires
@@ -809,7 +830,7 @@ Scope {
                 return;
             }
             scene.pendingLaunch = null;
-            if (scene.appIsRunning(request.id)) {
+            if (scene.appIsRunning(request.desktopId || request.id)) {
                 if (scene.islandNotice === request.notice) scene.islandNotice = "";
                 return;
             }
@@ -842,7 +863,7 @@ Scope {
     // Moves a pinned app one place toward the start (-1) or the end (+1).
     function movePinned(entry, step) {
         const pins = dockPinOrder.slice();
-        const at = pins.findIndex(id => String(id).toLowerCase() === String(entry && entry.id).toLowerCase());
+        const at = DockEntries.pinIndex(pins,entry,Artwork.AppIcons.entries,Artwork.AppIcons.exactEntries);
         const to = at + step;
         if (at < 0 || to < 0 || to >= pins.length) return false;
         pins.splice(to, 0, pins.splice(at, 1)[0]);
@@ -2812,7 +2833,7 @@ Scope {
             }
             let overflow = 0;
             for (const row of scene.pinnedEntries) {
-                const key = String(row.entry.id).toLowerCase();
+                const key = String(row.entry.id);
                 if (accepted.has(key)) continue;
                 if (row.pinned !== true && keys.length >= iconCap) {
                     overflow += 1;
@@ -2843,7 +2864,7 @@ Scope {
             overflowCount = overflow;
             for (const key of Object.keys(entryByKey)) if (!accepted.has(key)) delete entryByKey[key];
             if (bubbleRow && bubbleRow.entry) {
-                const key = String(bubbleRow.entry.id).toLowerCase();
+                const key = String(bubbleRow.entry.id);
                 if (values[key]) bubbleRow = rowFor(key, values[key].running, values[key].isPinned);
                 else hideBubble();
             }
@@ -3182,7 +3203,7 @@ Scope {
                                 readonly property bool wantsAttention: !frontApp && row.running !== ""
                                     && scene.attentionIds.some(id => scene.rowIsApp(row, id))
                                 readonly property bool launchPending: !!scene.pendingLaunchAnchor
-                                    && scene.pendingLaunchAnchor.id===Motion.launchAnchorId(row.entry.id)
+                                    && scene.pendingLaunchAnchor.desktopId === row.entry.id
                                 // Feedback belongs to the launch request, not its optional motion anchor.
                                 readonly property bool requestPending: !!scene.pendingLaunch
                                     && scene.pendingLaunch.desktopId === String(row.entry.id)
@@ -3487,7 +3508,7 @@ Scope {
             readonly property bool pinnedApp: !!dock.bubbleRow && dock.bubbleRow.pinned === true
             // Where the app sits among the saved pins, for moving it a place.
             readonly property int pinIndex: !pinnedApp || !dock.bubbleRow.entry ? -1
-                : scene.dockPinOrder.findIndex(id => String(id).toLowerCase() === String(dock.bubbleRow.entry.id).toLowerCase())
+                : DockEntries.pinIndex(scene.dockPinOrder,dock.bubbleRow.entry,Artwork.AppIcons.entries,Artwork.AppIcons.exactEntries)
             readonly property real anchorX: dock.bubbleItem ? dock.bubbleItem.mapToItem(dockBody.parent, dock.bubbleItem.width / 2, 0).x : parent.width / 2
             readonly property color text: scene.theme.isDark ? scene.theme.ink : scene.theme.paper
             visible: dock.bubbleShown

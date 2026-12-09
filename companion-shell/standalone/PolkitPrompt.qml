@@ -78,22 +78,41 @@ FocusScope {
     }
     function cancel() {
         const current = prompt.flow;
+        const revision = promptRevision;
         clearResponse();
-        if (!liveRequest || prompt.flow !== current) return;
+        if (!liveRequest || prompt.flow !== current || promptRevision !== revision) return;
         waiting = false;
+        if (!liveRequest || prompt.flow !== current || promptRevision !== revision) return;
         current.cancelAuthenticationRequest();
     }
     function chooseNextIdentity() {
         if (!liveRequest) return false;
         const current = prompt.flow;
+        const revision = promptRevision;
         const next = Logic.nextIdentity(current);
         if (!next) return false;
         clearResponse();
-        if (!liveRequest || prompt.flow !== current) return false;
+        if (!liveRequest || prompt.flow !== current || promptRevision !== revision) return false;
         waiting = false;
+        if (!liveRequest || prompt.flow !== current || promptRevision !== revision || Logic.nextIdentity(current)!==next) return false;
         current.selectedIdentity = next;
         focusField();
         return true;
+    }
+
+    component AuthActionButton: Shell.TouchButton {
+        id: guarded
+        readonly property var currentRevision: Logic.actionRevision(prompt.liveRequest,enabled,visible,prompt.promptRevision)
+        property var heldAction: null
+        signal acceptedAction()
+        onPressed: heldAction=Logic.beginAction(currentRevision)
+        onCurrentRevisionChanged: heldAction=Logic.observeAction(heldAction,currentRevision)
+        onCanceled: heldAction=null
+        onClicked: {
+            const allowed=Logic.acceptsAction(heldAction,currentRevision);
+            heldAction=null;
+            if (allowed) acceptedAction();
+        }
     }
 
     onFlowChanged: {
@@ -258,14 +277,14 @@ FocusScope {
                         Accessible.role: Accessible.StaticText
                         Accessible.name: "계정 " + text
                     }
-                    Shell.TouchButton {
+                    AuthActionButton {
                         objectName: "polkitSwitchIdentity"
                         theme: prompt.theme
                         visible: Logic.identityCount(prompt.flow) > 1
                         enabled: prompt.liveRequest
                         plain: true
                         text: "다른 계정"
-                        onClicked: prompt.chooseNextIdentity()
+                        onAcceptedAction: prompt.chooseNextIdentity()
                     }
                 }
 
@@ -337,7 +356,7 @@ FocusScope {
                     columns: prompt.narrow ? 1 : 2
                     columnSpacing: 10
                     rowSpacing: 10
-                    Shell.TouchButton {
+                    AuthActionButton {
                         id: cancelButton
                         objectName: "polkitCancel"
                         theme: prompt.theme
@@ -347,10 +366,10 @@ FocusScope {
                         Layout.column: 0
                         text: "취소"
                         enabled: prompt.liveRequest
-                        onClicked: prompt.cancel()
+                        onAcceptedAction: prompt.cancel()
                         KeyNavigation.tab: field.enabled ? field : (confirmButton.enabled ? confirmButton : cancelButton)
                     }
-                    Shell.TouchButton {
+                    AuthActionButton {
                         id: confirmButton
                         objectName: "polkitConfirm"
                         theme: prompt.theme
@@ -360,7 +379,7 @@ FocusScope {
                         strong: true
                         enabled: prompt.canSubmit
                         text: prompt.waiting ? "확인 중…" : "확인"
-                        onClicked: prompt.submit()
+                        onAcceptedAction: prompt.submit()
                         KeyNavigation.tab: cancelButton
                     }
                 }

@@ -7,6 +7,15 @@ from apps.native.task_store import TaskStore, checklist_items
 
 
 class TasksTests(unittest.TestCase):
+    def test_optional_planned_date_validation(self):
+        from apps.native.task_store import valid_task_date
+        for value in ('', '0001-01-01', '2000-02-29', '2024-02-29', '9999-12-31'):
+            self.assertTrue(valid_task_date(value), value)
+        for value in ('0000-01-01', '1900-02-29', '2100-02-29', '2025-02-29',
+                      '2024-02-30', '2024-2-29', '2024/02/29', '２０２４-０２-２９',
+                      '2024-02-29\n', None, True, 1):
+            self.assertFalse(valid_task_date(value), value)
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
@@ -61,6 +70,44 @@ class TasksTests(unittest.TestCase):
         self.assertEqual(result['rows'][0]['details'], '한글 memo')
         self.assertEqual(result['rows'][0]['checked'], 1)
         self.assertEqual(result['rows'][0]['total'], 1)
+
+
+    def test_metadata_only_search_skips_normalizing_large_body(self):
+        from apps.native.task_store import search_key
+        body = ('긴 설명 cafe\u0301 한 ' * 100)[:2000]
+        task = self.store.save('', 0, 'Blender 캐릭터', '모델링', '', body, '- [x] UV')
+        with patch('apps.native.task_store.search_key', wraps=search_key) as normalize:
+            result = self.view('all', query='blender 모델링')
+            self.assertEqual([row['id'] for row in result['rows']], [task])
+            self.assertEqual(result['rows'][0]['details'], body)
+            self.assertEqual(result['rows'][0]['checked'], 1)
+            self.assertFalse(any(body in call.args[0] for call in normalize.call_args_list))
+        with patch('apps.native.task_store.search_key', wraps=search_key) as normalize:
+            result = self.view('all', query='blender café uv')
+            self.assertEqual([row['id'] for row in result['rows']], [task])
+            self.assertTrue(any(body in call.args[0] for call in normalize.call_args_list))
+
+    def test_search_split_preserves_normalized_terms_and_malformed_rows(self):
+        from apps.native.task_store import search_key
+        fixtures = [
+            ('Blender', '한', 'cafe\u0301', '- [ ] 메시'),
+            ('Straße', 'ﬁle', '\u0301 alpha', '- [x] UV'),
+            ('한글', '', '\u0345 ß café', ''),
+            ('a', 'b', 'c', '- [ ] d'),
+        ]
+        ids = []
+        for title, project, details, checklist in fixtures:
+            ids.append(self.store.save('', 0, title, project, '', details, checklist))
+        reference = self.view('all')['rows']
+        for query in ('', 'STRASSE', '한 café', 'alpha uv', '한', 'ﬁle', 'a b c d',
+                      'ab', 'bc', 'ss', '\u0301', 'ι', 'cafe\u0301', '메시 blender'):
+            terms = search_key(query).split()
+            expected = [row['id'] for row in reference if all(term in search_key(' '.join(
+                row[k] for k in ('title','project','details','checklist'))) for term in terms)]
+            self.assertEqual([row['id'] for row in self.view('all', query=query)['rows']], expected, query)
+        self.store.db.execute('UPDATE tasks SET details=? WHERE id=?', (sqlite3.Binary(b'invalid'), ids[0]))
+        with self.assertRaises(TypeError):
+            self.view('all', query='blender')
 
     def test_view_keeps_limit_even_if_group_is_empty(self):
         self.add('A', 'Project')

@@ -4,6 +4,7 @@ import QtQuick
 import QtQuick.Layouts
 import "ToolMath.js" as MathTools
 import "ColorPreview.js" as Preview
+import "SettingIntent.js" as Intent
 
 ToolPage {
     id: tool
@@ -31,6 +32,34 @@ ToolPage {
     readonly property bool copySourceReady: visible && enabled && !!foreground && !foregroundComposing
     readonly property bool copyRgbaReady: copySourceReady && rgba.ok && !opacityField.inputMethodComposing
     readonly property bool copyCompositeReady: copyRgbaReady && result.ok && !backHex.inputMethodComposing
+    function colorIntent(kind) {
+        const ready = kind==="RGBA" ? copyRgbaReady
+            : kind==="composite" || kind==="suggestion" ? copyCompositeReady : copySourceReady;
+        return Preview.actionIntent(kind,mode,foreground,backgroundColor,rgba,result,suggestion,
+            ready && Window.visibility !== Window.Hidden && Window.visibility !== Window.Minimized);
+    }
+    component ColorAction: TouchButton {
+        id: guarded
+        required property var owner
+        required property string kind
+        readonly property string actionIntent: enabled && visible ? owner.colorIntent(kind) : ""
+        property bool armed: false
+        property bool invalidated: false
+        property string heldIntent: ""
+        onActionIntentChanged: if (armed && actionIntent!==heldIntent) invalidated=true
+        function resetIntent() { armed=false; invalidated=false; heldIntent=""; }
+        onPressed: { heldIntent=actionIntent; invalidated=heldIntent===""; armed=true; }
+        onCanceled: resetIntent()
+        onClicked: {
+            const valid=Intent.accepts(armed?heldIntent:"",actionIntent,invalidated)
+                && (!armed || heldIntent!=="");
+            resetIntent();
+            if (valid) {
+                if (kind==="suggestion") owner.applySuggestion();
+                else owner.copyColor(kind);
+            }
+        }
+    }
     function copyColor(kind) {
         if (kind === "RGBA" && copyRgbaReady) copyRequested(rgba.text);
         else if (kind === "composite" && copyCompositeReady) copyRequested(result.compositeHex);
@@ -256,7 +285,8 @@ ToolPage {
                 + "\n배경과 불투명도는 그대로 유지합니다."
             : tool.suggestion.error
     }
-    TouchButton {
+    ColorAction {
+        owner: tool; kind: "suggestion"
         objectName: "applyColorContrastSuggestion"
         theme: tool.theme
         Layout.fillWidth: true
@@ -264,7 +294,6 @@ ToolPage {
         enabled: visible && tool.copyCompositeReady
         text: "추천 글자 색 적용"
         label: visible ? text + ", " + tool.suggestion.hex : text
-        onClicked: tool.applySuggestion()
     }
     ToolLabel {
         objectName: "colorRoundingNotice"
@@ -291,31 +320,31 @@ ToolPage {
         spacing: 6
         Repeater {
             model: ["HEX", "RGB", "HSL"]
-            TouchButton {
+            ColorAction {
                 required property string modelData
+                owner: tool; kind: modelData
                 objectName: "copyColor" + modelData
                 theme: tool.theme
                 enabled: tool.copySourceReady
                 text: modelData
                 label: "원본 불투명 색 " + modelData + " 코드 복사"
-                onClicked: tool.copyColor(modelData)
             }
         }
-        TouchButton {
+        ColorAction {
+            owner: tool; kind: "RGBA"
             objectName: "copyColorRGBA"
             theme: tool.theme
             enabled: tool.copyRgbaReady
             text: "RGBA"
             label: "글자 불투명도를 포함한 RGBA 코드 복사"
-            onClicked: tool.copyColor("RGBA")
         }
-        TouchButton {
+        ColorAction {
+            owner: tool; kind: "composite"
             objectName: "copyColorComposite"
             theme: tool.theme
             enabled: tool.copyCompositeReady
             text: "겹친 색"
             label: "배경에 합성한 글자 색 HEX 복사"
-            onClicked: tool.copyColor("composite")
         }
     }
     TouchButton {

@@ -883,6 +883,42 @@ Item {
             compare(pose.reveal, 1);
         }
 
+        function test_hidden_tracking_is_quarantined_until_a_fresh_contact() {
+            const theme = config({motionOverrides: {entryStyle: "slide", exitStyle: "sink"}});
+            const motion = style(theme, "dock");
+            const pose = createTemporaryObject(transitionFactory, root,
+                {style: motion, shown: false, measurePaintVelocity: true});
+            pose.trackProgress = 0.4;
+            pose.tracking = true;
+            verify(pose.trackingActive);
+            verify(pose.reveal > 0);
+            pose.trackVelocity = 2;
+            pose.presentationActive = false;
+            verify(pose.trackingSuppressed);
+            verify(!pose.running);
+            compare(pose.reveal, 0);
+            compare(pose.poseX, pose.exitX);
+            compare(pose.paintVelocity, [0,0]);
+            pose.trackProgress = 0.9;
+            compare(pose.reveal, 0);
+            pose.presentationActive = true;
+            pose.trackProgress = 0.7;
+            compare(pose.reveal, 0);
+            pose.shown = true;
+            compare(pose.reveal, 1);
+            pose.tracking = false;
+            verify(!pose.releasePending);
+            verify(!pose.running);
+            wait(50);
+            compare(pose.reveal, 1);
+            pose.shown = false;
+            pose.settle();
+            pose.trackProgress = 0.5;
+            pose.tracking = true;
+            verify(pose.trackingActive);
+            fuzzyCompare(pose.reveal, 0.5, 0.001);
+        }
+
         function test_kinetic_target_change_keeps_current_pose_and_settles() {
             const theme = config({speed: 0.5, motionOverrides: {dockFactor: 2, entryStyle: "slide", exitStyle: "sink"}});
             const motion = style(theme, "dock");

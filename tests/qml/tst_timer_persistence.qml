@@ -63,6 +63,28 @@ TestCase {
         compare(earcons.signalArguments[1][0], "break");
         finishBothWrites();
     }
+    function test_expired_edit_does_not_touch_reentrant_replacement() {
+        config.applyOptions(config.normalized({shellNotifications:true,timerCompletionSound:true}));
+        const replace = () => countdown.start(3,false,false);
+        countdown.completed.connect(replace);
+        try {
+            for (const action of ["pause","add","subtractMinute"]) {
+                countdown.startFocus(5);
+                finishBothWrites();
+                countdown.endsAt = Date.now() - 1;
+                countdown.lastTickAt = 0;
+                countdown[action](1);
+                verify(countdown.running && !countdown.paused);
+                compare(countdown.total,180);
+                verify(!countdown.focus);
+                compare(config.currentOptions().timerSession.total,180);
+                compare(earcons.signalArguments[earcons.count-1][0],"focus");
+                finishBothWrites();
+                countdown.cancel();
+                finishBothWrites();
+            }
+        } finally { countdown.completed.disconnect(replace); }
+    }
     function test_completion_sound_respects_quiet_late_and_restored_expiry() {
         config.applyOptions(config.normalized({shellNotifications:true,timerCompletionSound:true,doNotDisturb:true}));
         verify(countdown.startSeconds(1));

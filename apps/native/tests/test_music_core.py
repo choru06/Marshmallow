@@ -314,3 +314,20 @@ class MusicTests(unittest.TestCase):
         with patch.object(core, 'MAX_FOLDER_ENTRIES', 2):
             with self.assertRaisesRegex(ValueError, 'folder-limit'):
                 inspect_folder(self.root)
+
+    def test_snapshot_reuses_track_ids_and_rejects_over_limit(self):
+        from apps.native import music_core as core
+        self.library.add([inspect_track(self.audio())])
+        track = self.library.rows()[0]['id']
+        self.library.save_playlist('Mix', [track])
+        trace = []
+        self.library.db.set_trace_callback(trace.append)
+        try:
+            tracks, playlists = self.library.snapshot()
+            self.assertEqual(playlists[0]['trackIds'], [tracks[0]['id']])
+            self.assertFalse(any('SELECT id FROM tracks' in q for q in trace))
+        finally:
+            self.library.db.set_trace_callback(None)
+        with patch.object(core, 'MAX_TRACKS', 0):
+            with self.assertRaisesRegex(ValueError, 'library-limit'):
+                self.library.playlists()

@@ -18,6 +18,15 @@ MallowWindow {
     property bool appendDocument: false
     property bool extractPage: false
     property string extractRange: ""
+    property string approvedPage: ""
+    readonly property bool modalActive: openDialog.visible || saveDialog.visible || discard.visible
+        || exportWarning.visible || removeDialog.visible || rangeDialog.visible || moveDialog.visible
+    readonly property bool shortcutReady: !host.busy && !modalActive
+    function approvedScope(approved, current, busy) {
+        return !busy && !!approved && approved === current
+    }
+
+
 
     // Keep the same point in the actual painted page, not in its letterbox.
     function pageAxis(oldPainted, oldViewport, oldPosition, painted, viewport) {
@@ -37,7 +46,19 @@ MallowWindow {
         return [sourceWidth * scale, sourceHeight * scale]
     }
 
+    Connections {
+        target: root.host
+        function onSelectedChanged() {
+            if (root.approvedPage && root.approvedPage !== root.host.pageUrl)
+                root.approvedPage = ""
+        }
+        function onChanged() {
+            if (root.host.busy) root.approvedPage = ""
+        }
+    }
     function openDocument(append) {
+        if (!shortcutReady) return
+        approvedPage = ""
         appendDocument = append
         if (!append && host.dirty) {
             pendingAction = "open"
@@ -45,6 +66,8 @@ MallowWindow {
         } else openDialog.open()
     }
     function saveDocument(extract) {
+        if (!shortcutReady || !host.count) return
+        approvedPage = host.pageUrl
         extractPage = extract
         extractRange = ""
         exportWarning.open()
@@ -62,6 +85,7 @@ MallowWindow {
         defaultSuffix: "pdf"
         nameFilters: [qsTr("PDF 문서 (*.pdf)")]
         onAccepted: {
+            if (!root.approvedScope(root.approvedPage, root.host.pageUrl, root.host.busy)) return
             if (root.extractRange.length) root.host.saveRange(selectedFile, root.extractRange)
             else root.host.saveCopy(selectedFile, root.extractPage)
         }
@@ -87,7 +111,8 @@ MallowWindow {
         title: qsTr("새 PDF 저장")
         message: qsTr("원본은 유지합니다. 복사본에는 북마크, 전자서명, 양식 등이 유지되지 않을 수 있습니다.")
         confirmationText: qsTr("저장 위치 선택")
-        onAccepted: saveDialog.open()
+        confirmationEnabled: root.approvedScope(root.approvedPage, root.host.pageUrl, root.host.busy)
+        onAccepted: if (root.approvedScope(root.approvedPage, root.host.pageUrl, root.host.busy)) saveDialog.open()
     }
     MallowConfirmDialog {
         id: removeDialog
@@ -96,7 +121,8 @@ MallowWindow {
         title: qsTr("페이지 제외")
         message: qsTr("선택한 페이지를 새 문서에서 제외할까요? 원본은 유지합니다.")
         confirmationText: qsTr("제외")
-        onAccepted: root.host.removePage()
+        confirmationEnabled: root.approvedScope(root.approvedPage, root.host.pageUrl, root.host.busy)
+        onAccepted: if (root.approvedScope(root.approvedPage, root.host.pageUrl, root.host.busy)) root.host.removePage()
     }
     MallowConfirmDialog {
         id: rangeDialog
@@ -107,7 +133,7 @@ MallowWindow {
         confirmationText: qsTr("계속")
         readonly property int pageCount: root.host.busy || root.host.count === 0 || rangeField.inputMethodComposing
             ? 0 : root.host.rangePageCount(rangeField.text)
-        confirmationEnabled: pageCount > 0
+        confirmationEnabled: pageCount > 0 && root.approvedScope(root.approvedPage, root.host.pageUrl, root.host.busy)
         contentItem: ColumnLayout {
             MallowLabel {
                 theme: root.theme
@@ -134,7 +160,8 @@ MallowWindow {
             }
         }
         onAccepted: {
-            if (root.host.validateRange(rangeField.text)) {
+            if (root.approvedScope(root.approvedPage, root.host.pageUrl, root.host.busy)
+                    && !rangeField.inputMethodComposing && root.host.validateRange(rangeField.text)) {
                 root.extractPage = true
                 root.extractRange = rangeField.text
                 exportWarning.open()
@@ -165,9 +192,14 @@ MallowWindow {
                 Accessible.name: qsTr("새 페이지 위치")
             }
         }
-        onAccepted: root.host.moveTo(movePosition.value - 1)
+        confirmationEnabled: root.approvedScope(root.approvedPage, root.host.pageUrl, root.host.busy)
+        onAccepted: if (root.approvedScope(root.approvedPage, root.host.pageUrl, root.host.busy)) root.host.moveTo(movePosition.value - 1)
     }
     onClosing: event => {
+        if (modalActive && !closeApproved) {
+            event.accepted = false
+            return
+        }
         if (host.busy || (host.dirty && !closeApproved)) {
             event.accepted = false
             if (!host.busy) {
@@ -178,38 +210,40 @@ MallowWindow {
     }
     Shortcut {
         sequences: [StandardKey.Open]
-        enabled: !root.host.busy
+        enabled: root.shortcutReady
         onActivated: root.openDocument(false)
     }
     Shortcut {
         sequences: [StandardKey.SaveAs]
-        enabled: root.host.count > 0 && !root.host.busy
+        enabled: root.shortcutReady && root.host.count > 0
         onActivated: root.saveDocument(false)
     }
     Shortcut {
         sequences: [StandardKey.Find]
-        enabled: root.host.count > 0
+        enabled: root.shortcutReady && root.host.count > 0
         onActivated: searchField.forceActiveFocus()
     }
     Shortcut {
         sequence: "PageDown"
-        enabled: !root.host.busy && root.host.index + 1 < root.host.count
+        enabled: root.shortcutReady && root.host.index + 1 < root.host.count
+            && !searchField.activeFocus && !pageJump.activeFocus
         onActivated: root.host.select(root.host.index + 1)
     }
     Shortcut {
         sequence: "PageUp"
-        enabled: !root.host.busy && root.host.index > 0
+        enabled: root.shortcutReady && root.host.index > 0
+            && !searchField.activeFocus && !pageJump.activeFocus
         onActivated: root.host.select(root.host.index - 1)
     }
 
     Shortcut {
         sequences: [StandardKey.Undo]
-        enabled: root.host.canUndo && !searchField.activeFocus && !pageJump.activeFocus && !rangeDialog.visible && !moveDialog.visible
+        enabled: root.shortcutReady && root.host.canUndo && !searchField.activeFocus && !pageJump.activeFocus
         onActivated: root.host.undo()
     }
     Shortcut {
         sequences: [StandardKey.Redo]
-        enabled: root.host.canRedo && !searchField.activeFocus && !pageJump.activeFocus && !rangeDialog.visible && !moveDialog.visible
+        enabled: root.shortcutReady && root.host.canRedo && !searchField.activeFocus && !pageJump.activeFocus
         onActivated: root.host.redo()
     }
 
@@ -507,10 +541,10 @@ MallowWindow {
                 theme: root.theme
                 host: root.host
                 onAddRequested: root.openDocument(true)
-                onRemoveRequested: removeDialog.open()
+                onRemoveRequested: { root.approvedPage = root.host.pageUrl; removeDialog.open() }
                 onExtractRequested: root.saveDocument(true)
-                onRangeRequested: { rangeField.text = String(root.host.index + 1); rangeDialog.open() }
-                onMoveRequested: { movePosition.value = root.host.index + 1; moveDialog.open() }
+                onRangeRequested: { root.approvedPage = root.host.pageUrl; rangeField.text = String(root.host.index + 1); rangeDialog.open() }
+                onMoveRequested: { root.approvedPage = root.host.pageUrl; movePosition.value = root.host.index + 1; moveDialog.open() }
             }
         }
         RowLayout {

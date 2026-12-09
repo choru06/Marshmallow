@@ -146,3 +146,70 @@ fn outside_popup_click_also_dismisses_for_another_window_of_the_same_client() {
     assert_eq!(client.data.keyboard_focus.as_ref(), Some(&target.surface));
     assert_eq!(server.state.focused_window().as_ref(), Some(&target.window));
 }
+
+#[test]
+fn mapped_layer_click_authorizes_activation_on_each_output_only() {
+    use smithay::{output::Output, reexports::wayland_server::protocol::wl_output::WlOutput as ServerOutput};
+    use wayland_client::Proxy;
+    use wayland_protocols_wlr::layer_shell::v1::client::{
+        zwlr_layer_shell_v1::Layer,
+        zwlr_layer_surface_v1::{Anchor, KeyboardInteractivity},
+    };
+
+    for index in 0..2 {
+        let mut server = TestServer::new();
+        let extra = crate::backend::headless::virtual_outputs(&server.state.output, &[((640, 480), 60_000)]).unwrap();
+        server.state.add_extra_outputs(extra);
+        let output = server.state.outputs().nth(index).unwrap().clone();
+        let location = server.state.space.output_geometry(&output).unwrap().loc.to_f64();
+
+        let mut peer = server.connect();
+        let target = server.window(&mut peer, 200, 100);
+        let foreground = server.window(&mut peer, 300, 200);
+        server.state.activate_window(&foreground.window);
+        let mut panel = server.connect();
+        // Identify the output through its server resource, not registry order.
+        let client_output = panel.data.outputs.iter().find(|proxy| {
+            let resource: ServerOutput = panel.server_client
+                .object_from_protocol_id(&server.state.display_handle, proxy.id().protocol_id()).unwrap();
+            Output::from_resource(&resource).as_ref() == Some(&output)
+        }).expect("requested output").clone();
+        let qh = panel.queue.handle();
+        let surface = panel.data.compositor.as_ref().unwrap().create_surface(&qh, ());
+        let role = panel.data.layer_shell.as_ref().unwrap().get_layer_surface(
+            &surface, Some(&client_output), Layer::Overlay, "activation-output-test".into(), &qh, (),
+        );
+        role.set_size(640, 80);
+        role.set_anchor(Anchor::Top | Anchor::Left);
+        role.set_keyboard_interactivity(KeyboardInteractivity::None);
+        surface.commit();
+        server.roundtrip(&mut panel);
+        let (_, serial, width, height) = *panel.data.layer_configures.last().unwrap();
+        role.ack_configure(serial);
+        let buffer = server.buffer(&panel, width as i32, height as i32);
+        surface.attach(Some(&buffer), 0, 0);
+        surface.damage_buffer(0, 0, width as i32, height as i32);
+        surface.commit();
+        server.roundtrip(&mut panel);
+
+        server.state.on_pointer_motion(location + Point::from((20.0, 20.0)), 1);
+        server.state.on_pointer_button(BTN_LEFT, ButtonState::Pressed, 2);
+        server.roundtrip(&mut panel);
+        let serial = panel.data.pointer_buttons.last().expect("delivered layer press").0;
+        let root = server.surface(&panel, &surface);
+        assert!(server.state.popup_input_authorized(serial.into(), &root), "layer press on output {index}");
+        assert!(!server.state.popup_input_authorized(serial.into(), &target.server_surface));
+        server.state.on_pointer_button(BTN_LEFT, ButtonState::Released, 3);
+        server.roundtrip(&mut panel);
+        assert_eq!(server.state.focused_window().as_ref(), Some(&foreground.window));
+        let value = token(&mut server, &mut panel, serial, &surface);
+        peer.data.activation.as_ref().unwrap().activate(value, &target.surface);
+        server.roundtrip(&mut peer);
+        assert_eq!(server.state.focused_window().as_ref(), Some(&target.window), "activation on output {index}");
+
+        surface.attach(None, 0, 0);
+        surface.commit();
+        server.roundtrip(&mut panel);
+        assert!(!server.state.popup_input_authorized(serial.into(), &root), "unmapped layer must not retain authority");
+    }
+}
