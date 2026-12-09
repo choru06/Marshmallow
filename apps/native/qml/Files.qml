@@ -152,7 +152,9 @@ MallowWindow {
         nameDialog.targetPath = rename ? selectedPath : ""
         nameDialog.directory = host.currentPath
         nameDialog.token = host.mutationToken
-        nameField.text = rename ? listing.currentItem.modelData.name : ""
+        nameDialog.originalName = rename ? listing.currentItem.modelData.name : ""
+        nameDialog.entryKind = rename ? listing.currentItem.modelData.kind : "directory"
+        nameField.text = nameDialog.originalName
         closeTools()
         nameDialog.open()
     }
@@ -360,14 +362,33 @@ MallowWindow {
         property string targetPath: ""
         property string directory: ""
         property string token: ""
+        property string originalName: ""
+        property string entryKind: "directory"
+        readonly property var draft: FileTypes.nameDraft(nameField.text)
+        readonly property bool suffixChanged: entryKind === "file" && targetPath.length > 0
+            && FileTypes.renameSuffix(originalName, entryKind).toLowerCase()
+                !== FileTypes.renameSuffix(nameField.text, entryKind).toLowerCase()
+        confirmationEnabled: !nameField.inputMethodComposing && !draft.error
+            && (!targetPath || nameField.text !== originalName)
         title: targetPath ? qsTr("이름 변경") : qsTr("새 폴더")
         confirmationText: targetPath ? qsTr("변경") : qsTr("만들기")
-        onAccepted: if (!nameField.inputMethodComposing)
+        onAccepted: if (confirmationEnabled)
             root.host.mutateEntry(token, targetPath, nameField.text)
+        onOpened: {
+            // Do not replace an edit made while the opening animation ran.
+            if (nameField.text === originalName && !nameField.inputMethodComposing
+                    && (root.activeFocusItem === nameField || !root.activeFocusItem
+                        || root.activeFocusItem.objectName === "cancelButton")) {
+                nameField.forceActiveFocus(Qt.TabFocusReason)
+                nameField.select(0, FileTypes.renameSelectionEnd(originalName, entryKind))
+            }
+        }
         onClosed: {
             token = ""
             targetPath = ""
             directory = ""
+            originalName = ""
+            entryKind = "directory"
             nameField.clear()
             if (root.visible) listing.forceActiveFocus()
         }
@@ -389,9 +410,28 @@ MallowWindow {
                 objectName: "filesNameField"
                 theme: root.theme
                 Layout.fillWidth: true
-                maximumLength: 255
+                // Leave room to display and correct an overlong paste;
+                // truncation at 255 UTF-16 units can hide an invalid input.
+                maximumLength: 4096
                 placeholderText: qsTr("새 이름")
                 Accessible.name: qsTr("새 이름")
+                onAccepted: if (nameDialog.confirmationEnabled) nameDialog.accept()
+            }
+            MallowLabel {
+                theme: root.theme
+                objectName: "filesNameFeedback"
+                Layout.fillWidth: true
+                text: qsTr("%1 / 255 바이트").arg(nameDialog.draft.bytes)
+                    + (nameDialog.draft.error === "too-long" ? qsTr(" · 이름이 너무 깁니다.")
+                    : nameDialog.draft.error && nameField.text.length ? qsTr(" · 사용할 수 없는 이름입니다.")
+                    : nameDialog.targetPath && nameField.text === nameDialog.originalName ? qsTr(" · 변경할 이름을 입력하세요.") : "")
+            }
+            MallowLabel {
+                theme: root.theme
+                objectName: "filesSuffixWarning"
+                Layout.fillWidth: true
+                visible: nameDialog.suffixChanged
+                text: qsTr("확장자가 변경됩니다. 파일 형식 자체는 변환되지 않습니다.")
             }
         }
     }
