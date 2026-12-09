@@ -12,7 +12,7 @@ from .files_compat import _compat_suffix_allowed
 from .files_mutations import directory_identity, entry_identity, open_directory
 
 MAX_ENTRIES = 5000
-SORT_ORDERS = ('name', 'size', 'modified')
+SORT_ORDERS = ('name', 'size', 'modified', 'name-desc', 'size-asc', 'modified-asc')
 
 FILTER_CATEGORIES = ('all', 'folder', 'file', '3d', 'image', 'document', 'media', 'archive', 'preview')
 # Keep these display hints in sync with qml/FileTypes.js.
@@ -192,6 +192,15 @@ def filter_rows(rows, query, show_hidden, order='name', *,
         # The scan already returns folder-first name order.
         return visible
 
+    if order == 'name-desc':
+        # Reverse each name group, not the folder-first partition itself.
+        # A scan already supplies natural name order; unmarked callers may not.
+        if not name_ordered:
+            visible.sort(key=lambda row: _name_key(row['name']))
+        folders = [row for row in reversed(visible) if row['kind'] == 'directory']
+        others = [row for row in reversed(visible) if row['kind'] != 'directory']
+        return folders + others
+
     def primary_key(row):
         # Never treat a directory's inode size as the size of its contents,
         # or special files/links as ordinary files with zero bytes.
@@ -199,8 +208,8 @@ def filter_rows(rows, query, show_hidden, order='name', *,
             return (0, 0)
         if row['kind'] != 'file':
             return (2, 0)
-        value = row['size'] if order == 'size' else row['modifiedMs']
-        return (1, -value)
+        value = row['size'] if order in ('size', 'size-asc') else row['modifiedMs']
+        return (1, value if order in ('size-asc', 'modified-asc') else -value)
 
     if name_ordered:
         # The scan has already established natural name order within each
