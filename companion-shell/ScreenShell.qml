@@ -3613,12 +3613,14 @@ Scope {
                                         Layout.preferredHeight: visible ? 74 : 0
                                         visible: !!scene.sessionExtras && scene.sessionExtras.liveThumbnails
                                         asynchronous: true
-                                        active: visible && dock.bubbleShown && windowCard.captureAllowed && !windowCard.minimized
-                                            && /^\{?[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\}?$/i.test(windowCard.windowKey)
-                                            && windowCard.x >= previewStrip.contentX - 2
-                                            && windowCard.x < previewStrip.contentX + previewStrip.width
+                                        objectName: "dockLivePreview-" + windowCard.windowKey
+                                        active: DockCandy.previewAllowed(dock.bubbleShown && dock.bubbleMenu && previewStrip.visible,
+                                            visible, windowCard.captureAllowed, windowCard.minimized, windowCard.windowKey,
+                                            windowCard.x, windowCard.width, previewStrip.contentX, previewStrip.width)
                                         source: active ? Qt.resolvedUrl("DockLiveThumbnail.qml") : ""
-                                        onLoaded: if (item) item.windowId = windowCard.windowKey
+                                        // A retained delegate can receive a new model key. Keep the
+                                        // capture target bound, rather than retaining onLoaded's snapshot.
+                                        onLoaded: if (item) item.windowId = Qt.binding(() => windowCard.windowKey)
                                     }
                                     RowLayout {
                                         id: previewHeader
