@@ -31,6 +31,33 @@ fn initials(s:&str)->String {
 }
 fn compact(s:&str)->String { s.chars().filter(|c|c.is_alphanumeric()).collect() }
 
+// Lowercase and prepare a token once per request, not once per window field.
+pub(crate) struct QueryToken {
+    text:String,
+    compact:String,
+    initial:bool,
+    abbreviation:bool,
+}
+impl QueryToken {
+    fn new(text:String)->Self {
+        let compact=compact(&text);
+        let initial=text.chars().all(|c|INITIALS.contains(&c));
+        let abbreviation=text.len()>=3&&text.bytes().all(|b|b.is_ascii_alphanumeric());
+        Self { text,compact,initial,abbreviation }
+    }
+}
+
+// Every field has a fixed upper bound. Never evaluate another field once
+// an exact match has reached it (including fields in the same snap group).
+pub(crate) fn max_score(scores:impl IntoIterator<Item=u32>)->u32 {
+    let mut best=0;
+    for score in scores {
+        if score==100 { return 100; }
+        best=best.max(score);
+    }
+    best
+}
+
 #[derive(Clone)]
 pub(crate) struct Field { text:String, compact:String, initials:String }
 impl Field {
@@ -39,17 +66,18 @@ impl Field {
         let text:String=s.chars().take(256).flat_map(char::to_lowercase).collect();
         Self { compact:compact(&text),initials:initials(&text),text }
     }
-    pub(crate) fn score(&self,t:&str)->u32 {
+    pub(crate) fn score(&self,token:&QueryToken)->u32 {
+        let t=token.text.as_str();
         if self.text==t { return 100; }
         if self.text.starts_with(t) { return 85; }
-        if self.text.split(|c:char|!c.is_alphanumeric()).any(|word|word==t) { return 75; }
-        if self.text.contains(t) { return 65; }
-        let folded=compact(t);
-        if !folded.is_empty()&&self.compact.contains(&folded) { return 50; }
-        if t.chars().all(|c|INITIALS.contains(&c))&&self.initials.contains(t) { return 45; }
+        if self.text.contains(t) {
+            return if self.text.split(|c:char|!c.is_alphanumeric()).any(|word|word==t) {75} else {65};
+        }
+        if !token.compact.is_empty()&&self.compact.contains(token.compact.as_str()) { return 50; }
+        if token.initial&&self.initials.contains(t) { return 45; }
         // Abbreviations, not edit-distance guesses. Require at least three
         // ASCII letters/digits and limit skipped characters.
-        if t.len()>=3&&t.bytes().all(|b|b.is_ascii_alphanumeric()) {
+        if token.abbreviation {
             for (start,ch) in self.compact.char_indices() {
                 if ch as u32!=u32::from(t.as_bytes()[0]) { continue; }
                 let mut rest=t.bytes();
@@ -68,19 +96,21 @@ impl Field {
 struct Fields { title:Field, app:Field }
 impl Fields {
     fn new(title:&str,app:&str)->Self { Self{title:Field::new(title),app:Field::new(app)} }
-    fn score(&self,t:&str)->u32 { self.title.score(t).max(self.app.score(t)) }
+    fn score(&self,t:&QueryToken)->u32 {
+        max_score([&self.title,&self.app].into_iter().map(|f|f.score(t)))
+    }
 }
-pub(crate) fn tokens(q:&str)->Vec<String> {
-    q.split_whitespace().map(str::to_lowercase).collect()
+pub(crate) fn tokens(q:&str)->Vec<QueryToken> {
+    q.split_whitespace().map(|t|QueryToken::new(t.to_lowercase())).collect()
 }
 /// Every token must match. A direct title/app match always outranks the
 /// same token matched via a peer in the window's snap group.
-fn rank(query:&[String],direct:&Fields,peers:&[Fields])->Option<u32> {
+fn rank(query:&[QueryToken],direct:&Fields,peers:&[Fields])->Option<u32> {
     let mut total=0;
     for token in query {
         let score=direct.score(token);
         let best=if score>0 { 110+score } else {
-            peers.iter().map(|p|p.score(token)).max().unwrap_or(0)
+            max_score(peers.iter().map(|p|p.score(token)))
         };
         if best==0 { return None; }
         total+=best;
@@ -186,15 +216,68 @@ mod tests {
         }
     }
 
+    fn reference(field:&Field,t:&str)->u32 {
+        if field.text==t { return 100; }
+        if field.text.starts_with(t) { return 85; }
+        if field.text.split(|c:char|!c.is_alphanumeric()).any(|word|word==t) { return 75; }
+        if field.text.contains(t) { return 65; }
+        let folded=compact(t);
+        if !folded.is_empty()&&field.compact.contains(&folded) { return 50; }
+        if t.chars().all(|c|INITIALS.contains(&c))&&field.initials.contains(t) { return 45; }
+        // Abbreviations, not edit-distance guesses. Require at least three
+        // ASCII letters/digits and limit skipped characters.
+        if t.len()>=3&&t.bytes().all(|b|b.is_ascii_alphanumeric()) {
+            for (start,ch) in field.compact.char_indices() {
+                if ch as u32!=u32::from(t.as_bytes()[0]) { continue; }
+                let mut rest=t.bytes();
+                let mut next=rest.next();
+                for c in field.compact[start..].chars().take(t.len()+6) {
+                    if next.is_some_and(|b|c as u32==u32::from(b)) {
+                        next=rest.next();
+                        if next.is_none() { return 20; }
+                    }
+                }
+            }
+        }
+        0
+    }
+    #[test]
+    fn query_plan_preserves_reference_scores() {
+        let fields=["","Blender","org.kde.Krita","a-b","a_b","a/b","a.b","a\u{feff}b",
+            "a\u{2003}b","한글","작업환경","ㄱ","Éditeur","😀","İ","Σ","foo bar","xylophone"];
+        let queries=["","blender","blend","lend","orgkde","krita","a-b","ab","a/b","bldr",
+            "ㅈㅇㅎㄱ","ㄱ","ㄳ","é","😀","i","σ","bar","foo bar","---","notfound"];
+        for value in fields {
+            let f=Field::new(value);
+            for q in queries {
+                let token=QueryToken::new(q.to_lowercase());
+                assert_eq!(f.score(&token),reference(&f,&token.text),"{value:?} {q:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn exact_score_stops_evaluating_remaining_fields() {
+        let mut visits=0;
+        let best=max_score([20,85,100,75,100].into_iter().map(|score| {
+            visits+=1;
+            score
+        }));
+        assert_eq!(best,100);
+        assert_eq!(visits,3);
+        assert_eq!(max_score([45,75,65]),75);
+        assert_eq!(max_score(std::iter::empty()),0);
+    }
+
     #[test]
     fn exact_prefix_compact_and_abbreviation_rank() {
         let f=Field::new("Blender");
-        assert!(f.score("blender")>f.score("blend"));
-        assert!(f.score("blend")>f.score("lend"));
-        assert!(f.score("lend")>f.score("bldr"));
-        assert!(f.score("bldr")>0);
-        assert_eq!(f.score("zz"),0);
-        assert!(Field::new("org.kde.Krita").score("orgkde")>0);
+        assert!(f.score(&QueryToken::new("blender".into()))>f.score(&QueryToken::new("blend".into())));
+        assert!(f.score(&QueryToken::new("blend".into()))>f.score(&QueryToken::new("lend".into())));
+        assert!(f.score(&QueryToken::new("lend".into()))>f.score(&QueryToken::new("bldr".into())));
+        assert!(f.score(&QueryToken::new("bldr".into()))>0);
+        assert_eq!(f.score(&QueryToken::new("zz".into())),0);
+        assert!(Field::new("org.kde.Krita").score(&QueryToken::new("orgkde".into()))>0);
     }
     #[test]
     fn hangul_initials_unicode_case_and_multi_token_matching() {
@@ -202,7 +285,7 @@ mod tests {
         assert!(rank(&tokens("ㅂㄹㄷ PROJECT"),&f,&[]).is_none());
         assert!(rank(&tokens("ㅂㄹㄷ 프로젝트 BLENDER"),&f,&[]).is_some());
         assert!(rank(&tokens("프로젝트 없는"),&f,&[]).is_none());
-        assert!(Field::new("Éditeur").score("éditeur")>0);
+        assert!(Field::new("Éditeur").score(&QueryToken::new("éditeur".into()))>0);
     }
     #[test]
     fn group_peer_matches_rank_below_direct_and_tokens_can_cross_members() {
