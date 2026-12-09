@@ -20,9 +20,13 @@ Scope {
     onRecordingChanged: if (!recording) automaticPaste = false
     readonly property ImeState ime: ImeState {}
     property bool recordingAllowed: true
+    // A non-notifying owner spans QML publication, process startup and exit.
+    // A transient session loss retires consent permanently, not just while
+    // recordingAllowed happens to be false.
+    readonly property var recordingGate: ({launch:null, worker:null, closing:false})
     onRecordingAllowedChanged: if (!recordingAllowed) stopForSessionBoundary()
     function stopForSessionBoundary() {
-        if (!recording) return;
+        if (!recordingGate || (!recording && !recordingGate.launch)) return;
         setRecording(false);
         clipboardMessage = "세션 상태가 바뀌어 기록을 중지하고 지웠습니다. 활성 세션에서 다시 시작하세요.";
     }
@@ -32,6 +36,10 @@ Scope {
     // even if Process.running changes before exited is delivered.
     property bool recordingStopping: false
     property int recordingMinutes: 30
+    onRecordingMinutesChanged: {
+        if (recordingGate && recordingGate.launch && !recordingGate.worker)
+            recordingGate.launch.retired = true;
+    }
     property real recordingDeadline: 0
     readonly property int recordingRemaining: recordingDeadline > 0 ? Math.max(0, Math.ceil((recordingDeadline - now) / 60000)) : 0
     property string clipboardMessage: ""
@@ -142,26 +150,115 @@ Scope {
     function parse(line) {
         try { return JSON.parse(line); } catch (_) { return null; }
     }
+    function recordingIntentCurrent(intent) {
+        return !intent.retired && recordingAllowed && recording && !recordingStopping
+            && !recordingGate.closing && recordingMinutes === intent.minutes;
+    }
     function setRecording(wanted) {
-        if (typeof wanted !== "boolean" || wanted === recording || recordingStopping) return false;
-        if (wanted && (!recordingAllowed || clipboardWatcher.running || ![15, 30, 60, 0].includes(recordingMinutes))) return false;
-        if (!wanted && clipboardWatcher.running) recordingStopping = true;
-        recording = wanted;
-        recordingReady = false;
-        clipboardMessage = wanted ? "준비 중…" : "";
-        if (!wanted) {
+        if (typeof wanted !== "boolean") return false;
+        if (!wanted) return stopRecording();
+        const gate = recordingGate;
+        if (recording || recordingStopping || gate.launch || gate.worker || gate.closing
+                || !recordingAllowed || clipboardWatcher.running || ![15, 30, 60, 0].includes(recordingMinutes))
+            return false;
+        const intent = {minutes:recordingMinutes, retired:false, started:false};
+        gate.launch = intent;
+        try {
+            recording = true;
+            if (!recordingIntentCurrent(intent)) return false;
+            recordingReady = false;
+            if (!recordingIntentCurrent(intent)) return false;
+            clipboardMessage = "준비 중…";
+            if (!recordingIntentCurrent(intent)) return false;
+            now = Date.now();
+            if (!recordingIntentCurrent(intent)) return false;
+            recordingDeadline = intent.minutes > 0 ? now + intent.minutes * 60000 : 0;
+            if (!recordingIntentCurrent(intent)) return false;
+            clipboardWatcher.command = ["python3", "-B", helper, "clipboard-watch", String(intent.minutes)];
+            if (!recordingIntentCurrent(intent)) return false;
+            // Arm before dispatch. A synchronous exit or cancellation must
+            // never be followed by another timer or a new process launch.
+            clipboardStart.restart();
+            if (!recordingIntentCurrent(intent)) return false;
+            gate.worker = intent;
+            clipboardWatcher.running = true;
+            return gate.worker === intent && !intent.retired && recording && recordingAllowed;
+        } finally {
+            if (gate.worker !== intent || intent.retired) {
+                if (recording) stopRecording();
+                clipboardStart.stop();
+            }
+            gate.launch = null;
+        }
+    }
+    function stopRecording() {
+        const gate = recordingGate;
+        const intent = gate.launch;
+        if (intent) intent.retired = true;
+        if (gate.closing || recordingStopping || !recording) return !!intent && !gate.closing;
+        gate.closing = true;
+        const worker = gate.worker;
+        if (worker) worker.retired = true;
+        try {
+            recordingStopping = !!worker;
+            recording = false;
+            recordingReady = false;
+            clipboardMessage = "";
             clipboardStart.stop();
             recordingDeadline = 0;
             clearHistory();
-            if (clipboardWatcher.running) clipboardWatcher.signal(15);
-        } else {
-            now = Date.now();
-            recordingDeadline = recordingMinutes > 0 ? now + recordingMinutes * 60000 : 0;
-            clipboardWatcher.command = ["python3", "-B", helper, "clipboard-watch", String(recordingMinutes)];
-            clipboardWatcher.running = true;
-            clipboardStart.restart();
+            // Quickshell can expose running before QProcess has a PID.
+            // Request termination through QProcess until started; never use
+            // Process.signal() on an unstarted child.
+            if (worker && gate.worker === worker) {
+                if (worker.started) {
+                    if (clipboardWatcher.running) clipboardWatcher.signal(15);
+                } else {
+                    clipboardWatcher.running = false;
+                    Qt.callLater(() => extras.checkRecordingLaunch(worker));
+                }
+            }
+        } finally {
+            recordingStopping = !!gate.worker;
+            gate.closing = false;
         }
         return true;
+    }
+    function checkRecordingLaunch(owner) {
+        if (owner && recordingGate.worker === owner && !owner.started && !clipboardWatcher.running)
+            finishRecordingWatcher();
+    }
+    function startedRecordingWatcher() {
+        const gate = recordingGate;
+        // A stopped launch may still reach started(). Fence it until exit and
+        // reassert termination now that a process really exists.
+        if (!gate.worker) gate.worker = {retired:true, started:true};
+        gate.worker.started = true;
+        if (gate.worker.retired || !recording || !recordingAllowed) {
+            recordingStopping = true;
+            if (clipboardWatcher.running) clipboardWatcher.signal(15);
+        }
+    }
+    function finishRecordingWatcher() {
+        const gate = recordingGate, owner = gate.worker;
+        if (!owner) return;
+        owner.retired = true;
+        gate.worker = null;
+        // A synchronous exit during stop belongs to that same cleanup.
+        if (gate.closing) return;
+        gate.closing = true;
+        try {
+            clipboardStart.stop();
+            const unexpected = recording;
+            recording = false;
+            recordingDeadline = 0;
+            recordingReady = false;
+            clearHistory();
+            if (unexpected) clipboardMessage = "클립보드 감시를 시작할 수 없습니다. wl-clipboard와 Wayland 지원을 확인하세요.";
+            recordingStopping = false;
+        } finally {
+            gate.closing = false;
+        }
     }
     // A resumed event loop may deliver input or watcher output before the
     // periodic timer or the helper's CLOCK_BOOTTIME expiry message.
@@ -171,6 +268,7 @@ Scope {
             stopForSessionBoundary();
             return false;
         }
+        if (!recordingGate.worker || recordingGate.worker.retired || recordingGate.closing) return false;
         if (recordingDeadline > 0 && at >= recordingDeadline) {
             setRecording(false);
             clipboardMessage = "설정한 시간이 지나 기록을 중지하고 지웠습니다.";
@@ -203,45 +301,46 @@ Scope {
         clipboardMessage = "복사했습니다. 원래 앱에서 붙여넣으세요.";
         return true;
     }
+    function acceptRecordingLine(line) {
+        if (!recordingUsable()) return;
+        const owner = recordingGate.worker, value = parse(line);
+        if (value && value.ready === true) {
+            owner.started = true;
+            recordingReady = true;
+            if (!recordingUsable() || recordingGate.worker !== owner) return;
+            clipboardMessage = "";
+            clipboardStart.stop();
+        } else if (value && value.expired === true) {
+            setRecording(false);
+            clipboardMessage = "설정한 시간이 지나 기록을 중지하고 지웠습니다.";
+        } else if (recordingReady && value && typeof value.text === "string") {
+            const history = clipboardHistory;
+            const recent = Logic.addText(history.recent, value.text, history.pinned);
+            if (recent !== history.recent) clipboardHistory = {pinned: history.pinned, recent: recent};
+        }
+    }
     Process {
         id: clipboardWatcher
         objectName: "clipboardWatcher"
         command: ["python3", "-B", extras.helper, "clipboard-watch", "30"]
-        stdout: SplitParser {
-            onRead: line => {
-                if (!extras.recordingUsable()) return;
-                const value = extras.parse(line);
-                if (value && value.ready === true) {
-                    extras.recordingReady = true;
-                    extras.clipboardMessage = "";
-                    clipboardStart.stop();
-                } else if (value && value.expired === true) {
-                    extras.setRecording(false);
-                    extras.clipboardMessage = "설정한 시간이 지나 기록을 중지하고 지웠습니다.";
-                } else if (extras.recordingReady && value && typeof value.text === "string") {
-                    const history = extras.clipboardHistory;
-                    const recent = Logic.addText(history.recent, value.text, history.pinned);
-                    if (recent !== history.recent) extras.clipboardHistory = {pinned: history.pinned, recent: recent};
-                }
-            }
-        }
-        onExited: {
-            clipboardStart.stop();
-            if (extras.recording) extras.clipboardMessage = "클립보드 감시를 시작할 수 없습니다. wl-clipboard와 Wayland 지원을 확인하세요.";
-            extras.recording = false;
-            extras.recordingDeadline = 0;
-            extras.recordingReady = false;
-            extras.clearHistory();
-            // Release the restart guard only after the old session is cleared.
-            extras.recordingStopping = false;
+        stdout: SplitParser { onRead: line => extras.acceptRecordingLine(line) }
+        onStarted: extras.startedRecordingWatcher()
+        onExited: extras.finishRecordingWatcher()
+        // A failed executable start need not emit exited. As with
+        // BridgeProcess, settle after the process state has been published.
+        onRunningChanged: if (!running) {
+            const owner = extras.recordingGate.worker;
+            if (owner && !owner.started) Qt.callLater(() => extras.checkRecordingLaunch(owner));
         }
     }
     Timer {
         id: clipboardStart
         interval: 5000
         onTriggered: if (!extras.recordingReady) {
+            const owner = extras.recordingGate.worker;
             extras.setRecording(false);
             extras.clipboardMessage = "클립보드 감시를 시작할 수 없습니다.";
+            extras.checkRecordingLaunch(owner);
         }
     }
 
