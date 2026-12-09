@@ -240,3 +240,35 @@ class BoardTests(unittest.TestCase):
         self.assertEqual(layout_positions(rows, 'grid'), [(32,32), (176,32), (32,176), (176,176)])
         with self.assertRaisesRegex(ValueError, 'layout-too-large'):
             layout_positions([dict(id=str(i), x=0, y=0, size=720) for i in range(64)], 'grid')
+
+    def test_layout_reads_selected_metadata_once_in_selection_order(self):
+        board = self.store.create('A')
+        other = self.store.create('B')
+        for _ in range(4):
+            self.store.add(board, [('reference', b'x' * 131072)] * 16)
+        self.store.add(other, [('outside', b'y')])
+        before = self.store.cards(board)
+        selected = [(row['id'], row['revision']) for row in reversed(before)]
+        trace = []
+        self.store.db.set_trace_callback(trace.append)
+        try:
+            with self.store.transaction():
+                rows = self.store._layout_rows(board, selected)
+            self.assertEqual([r['id'] for r in rows], [r[0] for r in selected])
+            reads = [sql for sql in trace if sql.startswith('SELECT')]
+            self.assertEqual(len(reads), 1)
+            self.assertNotIn('preview', reads[0])
+        finally:
+            self.store.db.set_trace_callback(None)
+        outside = self.store.cards(other)[0]
+        for invalid in ([(selected[0][0], 2)], [(outside['id'], 1)],
+                        [('f' * 32, 1)], selected[:1] * 2):
+            with self.assertRaises(ValueError):
+                self.store.arrange(board, invalid, 'move', 1, 1)
+            self.assertEqual(self.store.cards(board), before)
+            self.assertFalse(self.store.db.in_transaction)
+        undo = self.store.arrange(board, selected, 'move', 1, 1)
+        self.assertEqual([item[0] for item in undo], [item[0] for item in selected])
+        self.store.restore_layout(board, undo)
+        self.assertEqual([(r['id'], r['x'], r['y'], r['preview']) for r in self.store.cards(board)],
+                         [(r['id'], r['x'], r['y'], r['preview']) for r in before])

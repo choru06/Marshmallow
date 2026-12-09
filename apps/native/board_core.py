@@ -449,19 +449,22 @@ class BoardStore:
         identity(board)
         if not 0 < len(expected) <= MAX_CARDS:
             raise ValueError('layout-empty')
-        rows, seen = [], set()
+        revisions = {}
         for card, revision in expected:
             identity(card)
-            if card in seen or type(revision) is not int or not 1 <= revision < 2**53-1:
+            if card in revisions or type(revision) is not int or not 1 <= revision < 2**53-1:
                 raise ValueError('invalid-layout')
-            seen.add(card)
-            row = self.db.execute(
-                'SELECT id,revision,x,y,size FROM cards WHERE board=? AND id=? AND revision=?',
-                (board, card, revision)).fetchone()
-            if row is None:
-                raise ValueError('conflict')
-            rows.append(dict(row))
-        return rows
+            revisions[card] = revision
+        # One bounded read under the caller's writer transaction. Never
+        # materialize preview BLOBs; restore the caller's selection order.
+        placeholders = ','.join('?' for _ in revisions)
+        observed = {row['id']: dict(row) for row in self.db.execute(
+            'SELECT id,revision,x,y,size FROM cards WHERE board=? AND id IN (' + placeholders + ')',
+            (board, *revisions))}
+        if len(observed) != len(revisions) or any(
+                observed[card]['revision'] != revision for card, revision in revisions.items()):
+            raise ValueError('conflict')
+        return [observed[card] for card in revisions]
 
     def _apply_positions(self, board, rows, positions):
         # Validate every destination before any write; caller owns transaction.
