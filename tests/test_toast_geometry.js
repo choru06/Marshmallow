@@ -66,14 +66,14 @@ test("a burst retains the original offsets of every visible surviving candidate"
     const rows=[{key:"a",y:0,height:100},{key:"b",y:110,height:100},
         {key:"c",y:220,height:100},{key:"d",y:330,height:100}];
     const snapshot=G.anchorCandidates(rows,130,250,0,false);
-    assert.deepEqual(snapshot,[{key:"b",offset:-20},{key:"c",offset:90},{key:"d",offset:200}]);
-    assert.deepEqual(G.survivingAnchor(snapshot,new Set(["new","b","c","d"])),snapshot[0]);
+    assert.deepEqual(Array.from(snapshot,row=>({...row})),[{key:"b",offset:-20},{key:"c",offset:90},{key:"d",offset:200}]);
+    assert.equal(G.survivingAnchor(snapshot,new Set(["new","b","c","d"])),snapshot[0]);
     const changed=[{key:"new",y:0,height:150},{key:"a",y:160,height:100},
         {key:"c",y:270,height:100},{key:"d",y:380,height:100}];
     const candidate=G.survivingAnchor(snapshot,new Set(changed.map(r=>r.key)));
-    assert.deepEqual(candidate,snapshot[1]);
+    assert.equal(candidate,snapshot[1]);
     assert.equal(G.anchoredPosition(candidate,changed,130,0,600,250),180);
     assert.equal(G.survivingAnchor(snapshot,new Set(["new","a"])),null);
-    assert.deepEqual(G.anchorCandidates(rows,0,250,0,false),[]);
-    assert.deepEqual(G.anchorCandidates(rows,130,250,0,true),[]);
+    assert.equal(G.anchorCandidates(rows,0,250,0,false).length,0);
+    assert.equal(G.anchorCandidates(rows,130,250,0,true).length,0);
 });
