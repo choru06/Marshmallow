@@ -9,7 +9,7 @@
 use super::{network, profile_active, string, valid_mac, valid_profile_name, Settings, NM, NM_PATH, SETTINGS, SETTINGS_PATH};
 use futures_util::StreamExt;
 use serde_json::Value;
-use std::{collections::{HashMap, HashSet}, fmt, time::{Duration, Instant}};
+use std::{collections::{HashMap, HashSet}, fmt, io::Read, time::{Duration, Instant}};
 use zbus::{message::Type, zvariant::{OwnedObjectPath, OwnedValue, Value as Variant}, Connection, MatchRule, MessageStream, Proxy};
 
 const DEVICE: &str = "org.freedesktop.NetworkManager.Device";
@@ -166,8 +166,7 @@ async fn profiles_with_limit(conn: &Connection, owner: &str, target: &JoinTarget
     if paths.len() > 512 { return Err("unavailable"); }
     let mut matching = Vec::new();
     {
-        // Read-only profile inspection also runs during failed-join cleanup.
-        // Keep a bounded ordered window, fail the whole inspection on any
+        // Keep a bounded ordered window, fail the whole preflight on any
         // failed read, and never issue a mutation from an individual future.
         let reads = futures_util::stream::iter(paths.iter().map(|path| async move {
             let profile = Proxy::new(conn, owner, path.as_str(), PROFILE).await.map_err(|_| "unavailable")?;
@@ -243,27 +242,75 @@ async fn wait_activation(conn: &Connection, owner: &str, created: &OwnedObjectPa
     }
 }
 
-/// Delete what this attempt created. Without the returned path, only a new
-/// profile for the same network that did not exist beforehand is removed.
-async fn cleanup(conn: &Connection, owner: &str, target: &JoinTarget, known: &HashSet<OwnedObjectPath>,
-                 created: Option<&OwnedObjectPath>, error: &'static str) -> &'static str {
+// NetworkManager assigns UUIDs when none is supplied. Generate our own
+// before sending the mutation so even a lost reply has an exact receipt.
+pub(super) fn attempt_uuid() -> Result<String, &'static str> {
+    let mut bytes = [0u8;16];
+    std::fs::File::open("/dev/urandom").and_then(|mut file| file.read_exact(&mut bytes))
+        .map_err(|_| "unavailable")?;
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    Ok(format!("{}-{}-{}-{}-{}", &hex[..8], &hex[8..12], &hex[12..16], &hex[16..20], &hex[20..]))
+}
+
+fn own_profile(data: &Settings, target: &JoinTarget, uuid: &str) -> bool {
+    let Some(fields) = data.get("connection") else { return false; };
+    string(fields, "uuid") == Some(uuid)
+        && string(fields, "type") == Some("802-11-wireless")
+        && string(fields, "id") == Some(target.name.as_str())
+        && data.get("802-11-wireless").and_then(|w| w.get("ssid")).and_then(|v| bytes(v)).as_deref()
+            == Some(target.name.as_bytes())
+}
+
+// A transport failure or a bus-generated no-reply error does not establish
+// that AddAndActivateConnection was refused by NetworkManager.
+fn explicit_refusal(error: &zbus::Error) -> bool {
+    matches!(error, zbus::Error::MethodError(name, _, _) if
+        name.as_str().starts_with("org.freedesktop.NetworkManager.")
+        || matches!(name.as_str(), "org.freedesktop.DBus.Error.AccessDenied" | "org.freedesktop.DBus.Error.Failed"))
+}
+
+/// Delete only the exact attempt UUID, not every newly observed profile
+/// for the same SSID. Keep the pre-call path inventory as a second guard.
+async fn cleanup(conn: &Connection, owner: &str, target: &JoinTarget, uuid: &str,
+                 known: &HashSet<OwnedObjectPath>, created: Option<&OwnedObjectPath>,
+                 error: &'static str, missing_is_safe: bool) -> &'static str {
     let removed = tokio::time::timeout(CLEANUP_LIMIT, async {
-        let paths = match created {
-            Some(path) => vec![path.clone()],
-            None => match profiles(conn, owner, target).await {
-                Ok((matching, _)) => matching.into_iter().filter(|p| !known.contains(p)).collect(),
-                Err(_) => return false,
-            },
-        };
-        let mut ok = true;
-        for path in paths {
-            let deleted = match Proxy::new(conn, owner, path.as_str(), PROFILE).await {
-                Ok(profile) => profile.call::<_, _, ()>("Delete", &()).await.is_ok(),
-                Err(_) => false,
+        let path = if let Some(path) = created {
+            path.clone()
+        } else {
+            let Ok(settings) = Proxy::new(conn, owner, SETTINGS_PATH, SETTINGS).await else { return false; };
+            let paths: Vec<OwnedObjectPath> = match settings.call("ListConnections", &()).await {
+                Ok(paths) => paths, Err(_) => return false,
             };
-            ok &= deleted;
-        }
-        ok
+            if paths.len() > 512 { return false; }
+            // The only possible new profile has our UUID. Do not reread
+            // known paths or use the matching-name preflight as authority.
+            let reads = futures_util::stream::iter(paths.into_iter().filter(|p| !known.contains(p)).map(|path| async move {
+                let proxy = Proxy::new(conn, owner, path.as_str(), PROFILE).await.map_err(|_| ())?;
+                let data: Settings = proxy.call("GetSettings", &()).await.map_err(|_| ())?;
+                Ok::<_, ()>((data.get("connection").and_then(|p| string(p,"uuid")) == Some(uuid)).then_some(path))
+            })).buffered(JOIN_READS);
+            futures_util::pin_mut!(reads);
+            let mut found = None;
+            while let Some(result) = reads.next().await {
+                match result {
+                    Ok(Some(path)) if found.is_none() => found = Some(path),
+                    Ok(None) => (),
+                    _ => return false,
+                }
+            }
+            let Some(path) = found else { return missing_is_safe; };
+            path
+        };
+        if known.contains(&path) { return false; }
+        // Revalidate even a returned path: it is not proof of UUID or
+        // current ownership. No matching identity, no Delete call.
+        let Ok(profile) = Proxy::new(conn, owner, path.as_str(), PROFILE).await else { return false; };
+        let Ok(data) = profile.call::<_, _, Settings>("GetSettings", &()).await else { return false; };
+        if !own_profile(&data, target, uuid) { return false; }
+        profile.call::<_, _, ()>("Delete", &()).await.is_ok()
     }).await;
     if removed == Ok(true) { error } else { "cleanup-failed" }
 }
@@ -275,10 +322,12 @@ pub(super) async fn join(conn: &Connection, owner: &str, target: &JoinTarget, de
         Ok(result) => result?,
         Err(_) => return Err("timeout"),
     };
+    let uuid = attempt_uuid()?;
     let nm = Proxy::new(conn, owner, NM_PATH, NM).await.map_err(|_| "unavailable")?;
     let call = {
         let mut connection = HashMap::new();
         connection.insert("id", Variant::from(target.name.as_str()));
+        connection.insert("uuid", Variant::from(uuid.as_str()));
         connection.insert("type", Variant::from("802-11-wireless"));
         let mut wireless = HashMap::new();
         wireless.insert("ssid", Variant::from(target.name.as_bytes().to_vec()));
@@ -294,8 +343,9 @@ pub(super) async fn join(conn: &Connection, owner: &str, target: &JoinTarget, de
     let (created, active) = match call {
         Ok(Ok(paths)) => paths,
         // A refused call adds nothing, but a lost reply might have added it.
-        Ok(Err(_)) => return Err(cleanup(conn, owner, target, &prepared.known, None, "rejected").await),
-        Err(_) => return Err(cleanup(conn, owner, target, &prepared.known, None, "timeout").await),
+        Ok(Err(error)) => return Err(cleanup(conn, owner, target, &uuid, &prepared.known, None,
+            "rejected", explicit_refusal(&error)).await),
+        Err(_) => return Err(cleanup(conn, owner, target, &uuid, &prepared.known, None, "timeout", false).await),
     };
     // Each read inside the wait may itself go unanswered; bound the whole wait
     // so the cleanup reserve is always reached.
@@ -303,6 +353,6 @@ pub(super) async fn join(conn: &Connection, owner: &str, target: &JoinTarget, de
         wait_activation(conn, owner, &created, &active, &prepared.point.device, &mut prepared.changes, deadline)).await;
     match activation.unwrap_or(Err("timeout")) {
         Ok(()) => Ok(()),
-        Err(error) => Err(cleanup(conn, owner, target, &prepared.known, Some(&created), error).await),
+        Err(error) => Err(cleanup(conn, owner, target, &uuid, &prepared.known, Some(&created), error, false).await),
     }
 }
