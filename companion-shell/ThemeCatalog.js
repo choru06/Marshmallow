@@ -540,8 +540,26 @@ function resolvePalette(base, options, dark) {
     if (paletteCache.length > 24) paletteCache.length = 24;
     return value;
 }
+function paletteMode(options) {
+    return ["palette", "accent", "custom"].indexOf(options.colorMode) >= 0 ? options.colorMode
+        : options.customColorsEnabled === true ? "custom" : options.accentMode === "custom" ? "accent" : "palette";
+}
 function resolveInteractionColors(result, base, options, dark) {
     var minimum = options.highContrast ? 7 : 4.5;
+    // Built-in palette seeds can fail on highlighted/material backgrounds.
+    // Resolve the actual ink here before calculating interaction colors.
+    if (!options.highContrast && paletteMode(options) === "palette") {
+        var glass = [undefined].concat(surfaceRoles).some(function (role) {
+            return isTranslucent(effectiveMaterial(options,role));
+        });
+        var accentSeed = glass ? mix(result.berry,result.ink,0.57) : result.berry;
+        var secondarySeed = glass ? mix(result.secondary,result.ink,0.65) : result.secondary;
+        var solidGrounds = staticTextBackgrounds(result,options);
+        result.berry = readableBerry(result,solidGrounds,accentSeed,dark,minimum,100);
+        var textGrounds = textBackgroundsWithStatic(result,solidGrounds);
+        result.ink = readable(result.ink,textGrounds,dark,minimum);
+        result.secondary = readable(secondarySeed,textGrounds,dark,minimum);
+    }
     if (options.highContrast) {
         var pole = dark ? "#000000" : "#FFFFFF";
         result.paper = mix(result.paper, pole, 0.40);
@@ -555,8 +573,7 @@ function resolveInteractionColors(result, base, options, dark) {
         result.ink = readable(result.ink, grounds, dark, minimum);
         result.secondary = readable(result.secondary, grounds, dark, minimum);
     }
-    var customAccentActive = options.colorMode ? options.colorMode !== "palette"
-        : options.customColorsEnabled || options.accentMode === "custom";
+    var customAccentActive = paletteMode(options) !== "palette";
     var seed = options.pressColorMode === "custom" && validHex(options.customPressColor) ? options.customPressColor
         : customAccentActive && validHex(options.customAccent) ? options.customAccent : base.berry;
     result.pressed = readable(mix(result.tint, seed, 0.58), [result.ink, result.secondary, result.berry], !dark, minimum);
@@ -570,8 +587,7 @@ function resolveInteractionColors(result, base, options, dark) {
 function computePalette(base, options, dark) {
     var result = Object.assign({}, base);
     if (!options) return result;
-    var mode = ["palette", "accent", "custom"].indexOf(options.colorMode) >= 0 ? options.colorMode
-        : options.customColorsEnabled === true ? "custom" : options.accentMode === "custom" ? "accent" : "palette";
+    var mode = paletteMode(options);
     if (mode === "palette") return result;
     if (mode === "accent") return resolveAccentPalette(base, options, dark);
     var accent = validHex(options.customAccent) ? options.customAccent.toUpperCase() : "#A34F70";
@@ -603,4 +619,19 @@ function resolveAccentPalette(base, options, dark) {
     result.ink = readable(base.ink, backgrounds, dark);
     result.secondary = readable(base.secondary, backgrounds, dark);
     return result;
+}
+
+function contrastReport(palette,options) {
+    var grounds = textBackgrounds(palette,options);
+    var target = options && options.highContrast ? 7 : 4.5;
+    var rows = [
+        {id:"ink",label:"본문",ratio:Math.min.apply(null,grounds.map(function(bg){return contrast(palette.ink,bg);}))},
+        {id:"secondary",label:"보조 글자",ratio:Math.min.apply(null,grounds.map(function(bg){return contrast(palette.secondary,bg);}))},
+        {id:"berry",label:"강조·선택",ratio:Math.min.apply(null,grounds.map(function(bg){return contrast(palette.berry,bg);}))},
+        {id:"pressed",label:"눌린 상태",ratio:Math.min(contrast(palette.ink,palette.pressed),
+            contrast(palette.secondary,palette.pressed),contrast(palette.berry,palette.pressed))},
+        {id:"ripple",label:"눌림 표시",ratio:contrast(palette.pressRippleColor,palette.pressed)}
+    ];
+    var minimum = Math.min.apply(null,rows.map(function(row){return row.ratio;}));
+    return {target:target,minimum:minimum,pass:minimum >= target,rows:rows};
 }

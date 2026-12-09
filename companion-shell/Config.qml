@@ -318,9 +318,9 @@ Scope {
     }
     readonly property color card: palette.card
     readonly property color ink: palette.ink
-    readonly property color secondary: !highContrast && colorMode === "palette" && glassInk ? Qt.tint(palette.secondary, Qt.rgba(ink.r, ink.g, ink.b, 0.65)) : palette.secondary
+    readonly property color secondary: palette.secondary
     readonly property color tint: palette.tint
-    readonly property color berry: !highContrast && colorMode === "palette" && glassInk ? Qt.tint(palette.berry, Qt.rgba(ink.r, ink.g, ink.b, 0.57)) : palette.berry
+    readonly property color berry: palette.berry
     readonly property color stroke: highContrast ? berry : Qt.tint(paper, Qt.rgba(berry.r, berry.g, berry.b, 0.24))
     readonly property color hover: Qt.tint(paper, Qt.rgba(berry.r, berry.g, berry.b, 0.08))
     readonly property color pressed: palette.pressed

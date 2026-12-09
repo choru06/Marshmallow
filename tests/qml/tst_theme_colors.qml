@@ -2,6 +2,7 @@
 import QtQuick
 import QtTest
 import "../../companion-shell" as Shell
+import "../../companion-shell/ThemeCatalog.js" as Catalog
 
 Item {
     id: root
@@ -109,7 +110,9 @@ Item {
             flush();
             compare(config.accentMode, "palette");
             compare(config.customColorsEnabled, false);
-            compare(String(config.berry).toLowerCase(), config.lightPalettes.Mint.berry.toLowerCase());
+            compare(String(config.paper).toLowerCase(), config.lightPalettes.Mint.paper.toLowerCase());
+            compare(String(config.berry).toLowerCase(), config.palette.berry.toLowerCase());
+            verify(Catalog.contrast(config.palette.berry,config.palette.tint) >= 4.5);
         }
         function test_studio_full_hex_validation_and_unsaved_day_night_previews() {
             config.applyOptions(config.normalized({appearanceMode: "light", animationsEnabled: false}));
