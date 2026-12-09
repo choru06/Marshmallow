@@ -65,6 +65,7 @@ def _publish(destination, destination_id, name, cancel, build):
         raise ValueError('absolute destination required')
     check_cancel(cancel)
     dest = os.open(destination, FLAGS)
+    staged_root = None
     try:
         if directory_identity(os.fstat(dest)) != destination_id:
             raise ValueError('destination changed')
@@ -76,29 +77,44 @@ def _publish(destination, destination_id, name, cancel, build):
             raise FileExistsError(name)
         stage_path = tempfile.mkdtemp(prefix='.mallow-zip-', dir=f'/proc/self/fd/{dest}')
         stage = None
+        stage_id = None
         published = False
         durable = True
         try:
             stage = os.open(stage_path, FLAGS)
             stage_id = directory_identity(os.fstat(stage))
             build(f'/proc/self/fd/{stage}/{name}')
+            # The ZIP path limit counts member paths, not the new output root.
+            # Use the same limits as extraction when observing the staged tree.
+            staged_root = os.open(name, FLAGS, dir_fd=stage)
+            before = entry_identity(os.fstat(staged_root))
+            manifest = _plan(staged_root, before, destination_id, cancel,
+                             max_entries=MAX_ENTRIES + 1, max_depth=MAX_DEPTH + 2)
             if (directory_identity(os.lstat(destination)) != destination_id
-                    or directory_identity(os.lstat(stage_path)) != stage_id):
+                    or directory_identity(os.lstat(stage_path)) != stage_id
+                    or entry_identity(os.stat(name, dir_fd=stage, follow_symlinks=False)) != before):
                 raise ValueError('destination or staging changed')
             check_cancel(cancel)
             _rename_noreplace(stage, name, dest)
             published = True
             try:
-                os.fsync(dest)
+                receipt = entry_identity(os.fstat(staged_root))
+            except OSError:
+                receipt = None
+            try:
+                os.fsync(stage)
             except OSError:
                 durable = False
         finally:
             try:
-                if stage is not None and directory_identity(os.lstat(stage_path)) != stage_id:
+                if stage_id is None or directory_identity(os.lstat(stage_path)) != stage_id:
                     raise ValueError('staging changed')
-                # Linux shutil.rmtree uses fd-relative traversal and does not
-                # follow symlinks. Only our private staging is removed.
-                shutil.rmtree(stage_path)
+                if published:
+                    # The moved tree is gone. Never recursively delete a new
+                    # file that appeared in staging after publication.
+                    os.rmdir(stage_path)
+                else:
+                    shutil.rmtree(stage_path)
             except (OSError, ValueError):
                 if not published:
                     raise OSError('ZIP staging cleanup failed')
@@ -106,8 +122,28 @@ def _publish(destination, destination_id, name, cancel, build):
             finally:
                 if stage is not None:
                     os.close(stage)
+        # Persist publication and staging removal before the final observation.
+        try:
+            os.fsync(dest)
+        except OSError:
+            durable = False
+        try:
+            if (receipt is None or receipt[:-1] != before[:-1]
+                    or entry_identity(os.fstat(staged_root)) != receipt):
+                raise ValueError('published ZIP root changed')
+            expected = ((manifest[0][0], True, receipt),) + manifest[1:]
+            # Publication is irreversible; a late cancellation is not a rollback.
+            if (_plan(staged_root, receipt, destination_id, None,
+                      max_entries=MAX_ENTRIES + 1, max_depth=MAX_DEPTH + 2) != expected
+                    or entry_identity(os.stat(name, dir_fd=dest, follow_symlinks=False)) != receipt
+                    or directory_identity(os.lstat(destination)) != destination_id):
+                raise ValueError('published ZIP tree changed')
+        except (OSError, ValueError):
+            return False
         return durable
     finally:
+        if staged_root is not None:
+            os.close(staged_root)
         os.close(dest)
 
 
@@ -242,18 +278,25 @@ def _central(stream, size, *, cancel=None):
         if stream.read(4) == b'PK\x06\x07':
             raise ValueError('ZIP64 unsupported')
     # Reject forged counts before ZipFile allocates one object per entry.
+    # The directory length is already capped. Scan one bounded byte buffer,
+    # avoiding a read/seek/tell cycle per member. Do not retain it in ZipFile.
+    if cancel is not None:
+        check_cancel(cancel)
     stream.seek(start)
+    directory = stream.read(length)
+    if len(directory) != length:
+        raise ValueError('invalid ZIP central header')
+    position = 0
     for _ in range(count):
         if cancel is not None:
             check_cancel(cancel)
-        header = stream.read(46)
-        if len(header) != 46 or header[:4] != b'PK\x01\x02':
+        if position + 46 > length or not directory.startswith(b'PK\x01\x02', position):
             raise ValueError('invalid ZIP central header')
-        sizes = struct.unpack_from('<3H', header, 28)
-        if stream.tell() + sum(sizes) > end:
+        sizes = struct.unpack_from('<3H', directory, position + 28)
+        position += 46 + sum(sizes)
+        if position > length:
             raise ValueError('ZIP central directory overrun')
-        stream.seek(sum(sizes), os.SEEK_CUR)
-    if stream.tell() != end:
+    if position != length:
         raise ValueError('ZIP entry count mismatch')
     if cancel is not None:
         check_cancel(cancel)

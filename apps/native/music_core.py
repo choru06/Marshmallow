@@ -1,4 +1,5 @@
 """Private local music library and bounded embedded-art extraction."""
+from collections import OrderedDict
 from contextlib import contextmanager
 from io import BytesIO
 import math
@@ -8,6 +9,7 @@ import os
 from pathlib import Path
 import sqlite3
 import stat
+import sys
 import uuid
 
 import mutagen
@@ -77,7 +79,40 @@ def thumbnail(raw):
         return b''
 
 
-def inspect_track(value):
+class InspectionCache:
+    """One import worker's bounded cache of immutable observations, not file authority."""
+    def __init__(self, max_entries=MAX_FOLDER_TRACKS, max_bytes=20 * 1024 * 1024):
+        self.max_entries = max_entries
+        self.max_bytes = max_bytes
+        self.clear()
+
+    def clear(self):
+        self.entries = OrderedDict()
+        self.bytes = 0
+
+    def get(self, key):
+        entry = self.entries.get(key)
+        if entry is None:
+            return None
+        self.entries.move_to_end(key)
+        return dict(zip(('title', 'artist', 'album', 'duration', 'art'), entry[0]))
+
+    def remember(self, key, row):
+        if key in self.entries:
+            return
+        values = tuple(row[k] for k in ('title', 'artist', 'album', 'duration', 'art'))
+        cost = (sys.getsizeof(key) + sys.getsizeof(values)
+                + sum(sys.getsizeof(v) for v in (*key, *values)) + 256)
+        if not self.max_entries or cost > self.max_bytes:
+            return
+        while self.entries and (len(self.entries) >= self.max_entries or self.bytes + cost > self.max_bytes):
+            _, (_, removed) = self.entries.popitem(last=False)
+            self.bytes -= removed
+        self.entries[key] = (values, cost)
+        self.bytes += cost
+
+
+def inspect_track(value, *, cache=None):
     path = Path(value)
     if not path.is_absolute() or path.suffix.lower() not in SUFFIXES:
         raise ValueError('file-type')
@@ -90,49 +125,57 @@ def inspect_track(value):
         with os.fdopen(fd, 'rb') as stream:
             if fingerprint(os.fstat(stream.fileno())) != before:
                 raise ValueError('changed-file')
-            media = mutagen.File(stream)
-            if media is None or not hasattr(media.info, 'length'):
-                raise ValueError('file-type')
-            length = media.info.length
-            if not math.isfinite(length) or not 0 < length <= 86400:
-                raise ValueError('file-type')
-            tags = media.tags or {}
-            def field(*keys):
-                return next((result for key in keys if (result := safe_text(tags.get(key)))), '')
-            art = b''
-            pictures = getattr(media, 'pictures', [])
-            if pictures:
-                art = pictures[0].data
-            elif hasattr(tags, 'getall'):
-                pictures = tags.getall('APIC')
+            # Include the name because an untagged file uses its stem as
+            # title. A folder scan's temporary procfd path is not stable.
+            key = (before, path.name)
+            observed = cache.get(key) if cache is not None else None
+            if observed is not None:
+                row = dict(observed, path=str(path), identity=before)
+            else:
+                media = mutagen.File(stream)
+                if media is None or not hasattr(media.info, 'length'):
+                    raise ValueError('file-type')
+                length = media.info.length
+                if not math.isfinite(length) or not 0 < length <= 86400:
+                    raise ValueError('file-type')
+                tags = media.tags or {}
+                def field(*keys):
+                    return next((result for key in keys if (result := safe_text(tags.get(key)))), '')
+                art = b''
+                pictures = getattr(media, 'pictures', [])
                 if pictures:
                     art = pictures[0].data
-            elif tags.get('covr'):
-                art = tags['covr'][0]
-            row = {'path': str(path), 'identity': before, 'title': field('TIT2', 'title', '\xa9nam') or safe_text(path.stem) or '—',
-                   'artist': field('TPE1', 'artist', '\xa9ART'), 'album': field('TALB', 'album', '\xa9alb'),
-                   'duration': round(length * 1000), 'art': thumbnail(art)}
+                elif hasattr(tags, 'getall'):
+                    pictures = tags.getall('APIC')
+                    if pictures:
+                        art = pictures[0].data
+                elif tags.get('covr'):
+                    art = tags['covr'][0]
+                row = {'path': str(path), 'identity': before, 'title': field('TIT2', 'title', '\xa9nam') or safe_text(path.stem) or '—',
+                       'artist': field('TPE1', 'artist', '\xa9ART'), 'album': field('TALB', 'album', '\xa9alb'),
+                       'duration': round(length * 1000), 'art': thumbnail(art)}
             if (fingerprint(os.fstat(stream.fileno())) != before
                     or fingerprint(path.lstat()) != before):
                 raise ValueError('changed-file')
     finally:
         os.close(pinned)
+    if cache is not None and observed is None and (not art or row["art"]):
+        cache.remember(key, row)
     return row
 
-
-def inspect_batch(paths, limit=MAX_BATCH):
+def inspect_batch(paths, limit=MAX_BATCH, *, cache=None):
     if not paths or len(paths) > min(limit, MAX_FOLDER_TRACKS):
         raise ValueError('batch-limit')
     rows, skipped = [], 0
     for path in dict.fromkeys(paths):
         try:
-            rows.append(inspect_track(path))
+            rows.append(inspect_track(path) if cache is None else inspect_track(path, cache=cache))
         except (OSError, ValueError, mutagen.MutagenError, OverflowError):
             skipped += 1
     return rows, skipped
 
 
-def inspect_folder(value):
+def inspect_folder(value, *, cache=None):
     folder = Path(value)
     if not folder.is_absolute() or not stat.S_ISDIR(folder.lstat().st_mode):
         raise ValueError('folder-type')
@@ -158,7 +201,9 @@ def inspect_folder(value):
                     paths.append(pinned / name)
                     if len(paths) > MAX_FOLDER_TRACKS:
                         raise ValueError('folder-limit')
-        rows, skipped = inspect_batch(sorted(paths, key=lambda p: (p.name.casefold(), p.name)), MAX_FOLDER_TRACKS) if paths else ([], 0)
+        paths.sort(key=lambda p: (p.name.casefold(), p.name))
+        options = {} if cache is None else {'cache': cache}
+        rows, skipped = inspect_batch(paths, MAX_FOLDER_TRACKS, **options) if paths else ([], 0)
         if stamp(os.fstat(fd)) != before or stamp(folder.lstat()) != before:
             raise ValueError('changed-folder')
         for row in rows:
@@ -239,8 +284,21 @@ class MusicLibrary:
             raise ValueError('library-limit')
         return sorted(rows, key=lambda row: tuple(search_key(row[k]) for k in ('artist', 'album', 'title', 'path')))
 
+    def snapshot(self):
+        """Read tracks and playlists in one SQLite observation, without a writer lock."""
+        self.db.execute('SAVEPOINT music_snapshot')
+        try:
+            return self.rows(), self.playlists()
+        finally:
+            # This savepoint is read-only and can nest inside a caller's
+            # transaction. Never commit or roll back that outer transaction.
+            self.db.execute('RELEASE music_snapshot')
+
     def source(self, track_id):
-        row = self.db.execute('SELECT path,identity,art FROM tracks WHERE id=?', (track_id,)).fetchone()
+        # Artwork is optional; do not materialize an oversized or mistyped
+        # stored value in Python, or let a corrupt thumbnail block playback.
+        row = self.db.execute("SELECT path,identity,CASE WHEN typeof(art)='blob' AND length(art)<=65536 "
+                              "THEN art ELSE X'' END AS art FROM tracks WHERE id=?", (track_id,)).fetchone()
         if row is None:
             raise ValueError('missing-track')
         path = Path(row['path'])

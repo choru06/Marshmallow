@@ -173,6 +173,7 @@ class MutationTests(unittest.TestCase):
                     (source / 'original').write_text('keep')
                 else:
                     source.write_text('original')
+                    os.utime(source, ns=(0, 0))
                 identity = entry_identity(source.lstat())
                 parent = directory_identity(root.lstat())
                 real = os.lstat

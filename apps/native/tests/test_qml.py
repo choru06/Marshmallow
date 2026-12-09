@@ -450,8 +450,10 @@ class QmlTests(unittest.TestCase):
         self.assertFalse(self.warnings, self.warnings)
 
     def wait_for_disk(self):
-        loop = QEventLoop()
-        timer = QTimer()
+        # Parent the wait objects to the owner-thread host. A completed scan
+        # must not leave an active Python-owned timer for worker-thread GC.
+        loop = QEventLoop(self.host)
+        timer = QTimer(loop)
         timer.setSingleShot(True)
         timer.timeout.connect(loop.quit)
 
@@ -465,7 +467,9 @@ class QmlTests(unittest.TestCase):
                 timer.start(4000)
                 loop.exec()
         finally:
+            timer.stop()
             self.host.diskStateChanged.disconnect(on_state_changed)
+            loop.deleteLater()
         self.assertFalse(self.host.diskBusy, self.host.diskStatus)
         QTest.qWait(30)
 
@@ -7649,6 +7653,37 @@ class QmlTests(unittest.TestCase):
         self.assertFalse(track.property("richTrack"))
         self.assertFalse(self.warnings, self.warnings)
 
+    def test_tab_selection_seal_tracks_committed_choice_without_reflow(self):
+        from PySide6.QtQuick import QQuickItem
+        self.load("gallery", reduced_motion=False, motion_settings={"speed": 0.5})
+        first = self.item("tabControls")
+        second = self.item("tabDialogs")
+        # Keep the background wrappers alive while inspecting their children.
+        faces = (first.property("background"), second.property("background"))
+        a, b = (face.findChild(QQuickItem, "mallowTabSeal") for face in faces)
+        self.assertIsNotNone(a)
+        self.assertIsNotNone(b)
+        self.assertTrue(a.isVisible())
+        self.assertFalse(b.isVisible())
+        bounds = (second.x(), second.y(), second.width(), second.height())
+        self.assertGreaterEqual(a.y(), first.height() - first.property("bottomPadding"))
+        self.assertLessEqual(a.y() + a.height(), first.height())
+        second.forceActiveFocus()
+        QTest.keyClick(self.window, Qt.Key.Key_Return)
+        self.assertTrue(second.property("checked"))
+        self.assertTrue(b.isVisible())
+        self.assertFalse(a.isVisible())
+        self.assertEqual((second.x(), second.y(), second.width(), second.height()), bounds)
+        self.assertEqual(b.property("color"), second.property("contentInk"))
+        self.host._appearance_settings.update(highContrast=True)
+        self.assertTrue(self.host.selectTheme("Mint", True, 16, True))
+        self.assertTrue(b.isVisible())
+        self.assertEqual(b.width(), 24)
+        second.setProperty("enabled", False)
+        self.assertTrue(b.isVisible())
+        self.assertEqual(b.property("color"), second.property("contentInk"))
+        self.assertFalse(self.warnings, self.warnings)
+
     def test_tactile_rim_preserves_input_and_obeys_accessibility(self):
         from PySide6.QtQuick import QQuickItem
         self.load("gallery", reduced_motion=False, motion_settings={"speed": 0.5},
@@ -8708,6 +8743,28 @@ class QmlTests(unittest.TestCase):
         self.assertFalse(self.warnings, self.warnings)
 
 
+
+    def test_calendar_month_navigation_retains_explicit_day(self):
+        self.load("calendar")
+        self.window.resize(1020, 760)
+        self.window.setProperty("selectedDay", "2024-01-31")
+        QTest.keyClick(self.window, Qt.Key.Key_F5)
+        QTest.qWait(100)
+        self.click("calendarNext")
+        self.assertEqual(self.window.property("selectedDay"), "2024-02-29")
+        self.click("calendarNext")
+        self.assertEqual(self.window.property("selectedDay"), "2024-03-31")
+        self.click("calendarPrevious")
+        self.assertEqual(self.window.property("selectedDay"), "2024-02-29")
+        self.click("calendarDay2024-02-29")
+        self.click("calendarNext")
+        self.assertEqual(self.window.property("selectedDay"), "2024-03-29")
+        self.window.setProperty("selectedDay", "2100-12-01")
+        QTest.keyClick(self.window, Qt.Key.Key_F5)
+        QTest.qWait(50)
+        self.assertFalse(self.item("calendarNext").isEnabled())
+        self.assertTrue(self.item("calendarPrevious").isEnabled())
+        self.assertFalse(self.warnings, self.warnings)
 
     def test_calendar_jump_validity_and_initial_focus(self):
         self.load("calendar")

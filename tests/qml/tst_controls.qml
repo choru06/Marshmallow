@@ -2128,6 +2128,24 @@ Item {
             verify(!trigger.visible);
             compare(scene.actions.length,0,"identification never dispatches a device action");
         }
+        function test_display_identify_same_name_replacement_retires_old_owner() {
+            scene.standaloneMode=true;
+            const a={name:"DP-1",x:0,y:0,width:1280,height:720};
+            const b={name:"HDMI-A-1",x:1280,y:0,width:1280,height:720};
+            scene.standaloneScreens=[a,b];
+            verify(identifyFixture.begin(a.name,a));
+            scene.standaloneScreens=[b,a];
+            verify(identifyFixture.active);
+            const replacement=Object.assign({},a);
+            scene.standaloneScreens=[replacement,b];
+            verify(!identifyFixture.active);
+            compare(identifyFixture.rowFor(a.name),null);
+            verify(!identifyFixture.begin(a.name,a));
+            verify(identifyFixture.begin(replacement.name,replacement));
+            verify(!identifyFixture.cancel(a.name,a));
+            verify(identifyFixture.active);
+            verify(identifyFixture.cancel(replacement.name,replacement));
+        }
         function test_display_identify_timeout_and_owner_boundary() {
             scene.standaloneMode=true;
             scene.standaloneScreens=[{name:"DP-1",x:0,y:0,width:1280,height:720},

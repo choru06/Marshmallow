@@ -39,3 +39,13 @@ jobs:
           git worktree add --detach "$RUNNER_TEMP/mm-ingress-base" "$BASE_SHA"
           CARGO_TARGET_DIR="$RUNNER_TEMP/mm-ingress-target" cargo build --locked --manifest-path "$RUNNER_TEMP/mm-ingress-base/companion-shell/standalone/rust/Cargo.toml"
           MM_BASELINE_DAEMON="$RUNNER_TEMP/mm-ingress-target/debug/marshmallow-daemon" cargo test --locked --manifest-path companion-shell/standalone/rust/Cargo.toml --test window_ingress compare_real_daemon_ingress -- --ignored --nocapture
+  record-encoding-benchmark:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Paired release JSON encoding benchmark
+        run: cargo test --locked --release --manifest-path companion-shell/standalone/rust/Cargo.toml paired_window_encoding_benchmark -- --ignored --nocapture

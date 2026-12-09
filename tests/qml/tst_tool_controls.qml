@@ -109,7 +109,7 @@ Item {
             keyClick(Qt.Key_Space);
             tryCompare(choice.popup, "opened", true);
             const list = choice.popup.contentItem;
-            tryVerify(() => list.count === 3);
+            tryCompare(list, "count", 3);
             const names = ["밀리미터", "센티미터", "미터"];
             for (let index = 0; index < list.count; index++) {
                 tryVerify(() => list.itemAtIndex(index) !== null, 1000, "option " + index + " is created");
@@ -140,7 +140,8 @@ Item {
         }
 
         function test_choice_long_popup_reveals_selection_and_preserves_cancel() {
-            const oldModel = choice.model;
+            // ComboBox exposes a live sequence wrapper; keep a detached copy.
+            const oldModel = Array.from(choice.model);
             try {
                 choice.model = Array.from({length: 30}, (_, i) => ({id: String(i), label: "항목 " + i}));
                 choice.popupWidth = root.Window.window.width * 2;

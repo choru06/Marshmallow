@@ -21,6 +21,7 @@ Item {
         property color ink: "#493239"
         property bool isDark: false
         property bool motionEnabled: false
+        property bool reducedMotion: false
         property bool fades: false
         property real motionStrength: 1
         property real travel: 0
@@ -188,17 +189,21 @@ Item {
             adjust.value = 1;
         }
         function test_adjust_row_foam_rail_preserves_geometry_and_reduced_motion() {
-            const old = theme.animationsEnabled;
+            const old = theme.motionEnabled;
             const reduced = theme.reducedMotion;
+            const travel = theme.travel;
             const slider = findChild(adjust, "speedSlider");
             const rail = findChild(adjust, "speedRail");
             const handle = slider.handle;
             try {
-                theme.animationsEnabled = true;
+                theme.motionEnabled = true;
                 theme.reducedMotion = false;
+                theme.travel = 12;
                 adjust.value = 1;
                 const x = rail.x, w = rail.width, handleWidth = handle.width;
+                compare(handle.animateFeedback, true, "spatial feedback enabled");
                 mousePress(slider, slider.width / 2, slider.height / 2);
+                compare(handle.contacted, true, "contact armed");
                 tryVerify(() => rail.height > 6.01);
                 verify(rail.height <= 8);
                 compare(rail.x, x);
@@ -209,8 +214,9 @@ Item {
                 compare(handle.scaleX, 1);
                 mouseRelease(slider, slider.width / 2, slider.height / 2);
             } finally {
-                theme.animationsEnabled = old;
+                theme.motionEnabled = old;
                 theme.reducedMotion = reduced;
+                theme.travel = travel;
                 adjust.value = 1;
             }
         }

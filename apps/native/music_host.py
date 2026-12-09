@@ -7,7 +7,7 @@ import uuid
 from PySide6.QtCore import Property, Signal, Slot, QUrl
 from .host import AppHost
 from .future_delivery import FutureDelivery
-from .music_core import MusicLibrary, data_path, inspect_batch, inspect_folder, MAX_BATCH, MAX_FOLDER_TRACKS
+from .music_core import MusicLibrary, data_path, inspect_batch, inspect_folder, MAX_BATCH, MAX_FOLDER_TRACKS, InspectionCache
 
 
 class MusicHost(AppHost):
@@ -22,14 +22,14 @@ class MusicHost(AppHost):
         self._status = ''
         self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='mallow-music')
         self._future = None
+        self._inspection_cache = InspectionCache()
         self._import_limit = MAX_BATCH
         self._art = tempfile.TemporaryDirectory(prefix='mallow-music-art-')
         self._art_path = None
         self._completion = FutureDelivery(self, self._finish)
         try:
             self._store = MusicLibrary(music_path if music_path is not None else data_path())
-            self._rows = self._store.rows()
-            self._playlists = self._store.playlists()
+            self._rows, self._playlists = self._store.snapshot()
         except (OSError, ValueError, sqlite3.Error):
             self._status = '음악 라이브러리를 열 수 없습니다.'
             if self._store is not None:
@@ -65,7 +65,7 @@ class MusicHost(AppHost):
         if self._store is None or self.musicBusy:
             return
         try:
-            rows, playlists = self._store.rows(), self._store.playlists()
+            rows, playlists = self._store.snapshot()
             self._rows, self._playlists = rows, playlists
             self.musicChanged.emit()
         except (OSError, ValueError, sqlite3.Error):
@@ -88,7 +88,7 @@ class MusicHost(AppHost):
             self._message('로컬 음악 파일을 한 번에 32개까지 선택하세요.')
             return False
         self._import_limit = MAX_BATCH
-        self._future = self._pool.submit(inspect_batch, paths)
+        self._future = self._pool.submit(inspect_batch, paths, cache=self._inspection_cache)
         self._message('음악 정보를 읽는 중…')
         self._completion.watch(self._future)
         return True
@@ -98,7 +98,7 @@ class MusicHost(AppHost):
         if self._store is None or self.musicBusy or not url.isLocalFile() or url.host() or url.hasQuery() or url.hasFragment():
             return False
         self._import_limit = MAX_FOLDER_TRACKS
-        self._future = self._pool.submit(inspect_folder, url.toLocalFile())
+        self._future = self._pool.submit(inspect_folder, url.toLocalFile(), cache=self._inspection_cache)
         self._message('폴더 음악 정보를 읽는 중…')
         self._completion.watch(self._future)
         return True
@@ -113,11 +113,13 @@ class MusicHost(AppHost):
             self.refreshMusic()
             self._message(f'{len(rows)}개 추가 또는 갱신 · {skipped}개 건너뜀')
         except ValueError as error:
+            self._inspection_cache.clear()
             messages = {'folder-limit': '폴더는 최대 256곡, 5000개 항목까지 가져올 수 있습니다.',
                         'changed-file': '가져오는 동안 파일이 변경되었습니다. 다시 선택하세요.',
                         'changed-folder': '가져오는 동안 폴더가 변경되었습니다. 다시 선택하세요.'}
             self._message(messages.get(str(error), '라이브러리 한도 또는 파일 형식을 확인하세요.'))
         except Exception:
+            self._inspection_cache.clear()
             # A parser failure or a failed transaction cannot silently appear successful.
             self._message('음악을 가져오지 못했습니다. 라이브러리 한도(1000곡)와 파일을 확인하세요.')
 
@@ -127,20 +129,29 @@ class MusicHost(AppHost):
             return {'ok': False, 'error': '라이브러리를 열 수 없습니다.'}
         try:
             path, art = self._store.source(track_id)
-            art_url = QUrl()
-            old = self._art_path
-            if art and len(art) <= 65536:
-                target = Path(self._art.name) / (uuid.uuid4().hex + '.jpg')
-                target.write_bytes(art)
-                self._art_path = target
-                art_url = QUrl.fromLocalFile(str(target))
-            else:
-                self._art_path = None
-            if old:
-                old.unlink(missing_ok=True)
-            return {'ok': True, 'url': QUrl.fromLocalFile(path), 'art': art_url}
         except (OSError, ValueError, sqlite3.Error):
             return {'ok': False, 'error': '파일이 없거나 변경되었습니다. 다시 가져오세요.'}
+        # Audio approval and optional artwork I/O have different failure domains.
+        art_url = QUrl()
+        old, self._art_path = self._art_path, None
+        if isinstance(art, bytes) and 0 < len(art) <= 65536:
+            target = Path(self._art.name) / (uuid.uuid4().hex + '.jpg')
+            try:
+                target.write_bytes(art)
+            except OSError:
+                try:
+                    target.unlink(missing_ok=True)
+                except OSError:
+                    pass  # The private temporary directory owns final cleanup.
+            else:
+                self._art_path = target
+                art_url = QUrl.fromLocalFile(str(target))
+        if old:
+            try:
+                old.unlink(missing_ok=True)
+            except OSError:
+                pass  # Stale artwork must not prevent a valid audio dispatch.
+        return {'ok': True, 'url': QUrl.fromLocalFile(path), 'art': art_url}
 
     @Slot(str, result=bool)
     def removeMusic(self, track_id):
@@ -151,6 +162,8 @@ class MusicHost(AppHost):
         except (OSError, ValueError, sqlite3.Error):
             self._message('라이브러리에서 제거하지 못했습니다.')
             return False
+        # A worker cannot be active here; discard cached private metadata.
+        self._inspection_cache.clear()
         self.refreshMusic()
         self._message('라이브러리에서 제거했습니다. 원본 파일은 유지됩니다.')
         return True
@@ -197,6 +210,7 @@ class MusicHost(AppHost):
     def close_music(self):
         self._completion.close()
         self._pool.shutdown(wait=True, cancel_futures=True)
+        self._inspection_cache.clear()
         self._future = None
         if self._store is not None:
             self._store.close()

@@ -121,7 +121,7 @@ mod tests {
             let end = start + length;
             // Match the existing reachability policy; never attract to a
             // coordinate that keep_reachable would subsequently undo.
-            let margin = extent.min(length).min(i64::from(super::geometry::REACHABLE_MARGIN));
+            let margin = extent.min(length).min(i64::from(crate::wm::geometry::REACHABLE_MARGIN));
             let low = if vertical { start } else { start - extent + margin };
             let high = (end - margin).max(low);
             let mut best: Option<(i64, u8, i64)> = None;
