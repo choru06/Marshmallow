@@ -21,7 +21,10 @@ Rectangle {
     property bool holdFinishRaster: false
     // Null until first visible use; diagnostics must guard this optional Canvas.
     readonly property var finishRaster: finishLoader.item
-    readonly property bool finishRequested: visible
+    readonly property bool presentationActive: visible
+        && Window.visibility !== Window.Hidden && Window.visibility !== Window.Minimized
+        && Number.isFinite(width) && width > 0 && Number.isFinite(height) && height > 0
+    readonly property bool finishRequested: presentationActive
         && FinishPolicy.raster(finishQuality, theme.highContrast, preserveContentColor,
             color.a, finish, decorative ? ornament : "none", activeEffects.length)
     // Explicit opt-in only for actual dock and sheet surfaces. Never capture
@@ -29,7 +32,7 @@ Rectangle {
     property real glassStrength: 0
     property bool nativeBackdropBlur: false
     readonly property string finishQuality: theme.effectiveGraphicsQuality || theme.graphicsQuality || "balanced"
-    readonly property bool gpuGlassSurface: glassStrength>0 && visible
+    readonly property bool gpuGlassSurface: glassStrength>0 && presentationActive
         && FinishPolicy.glass(finishQuality, theme.highContrast, theme.reduceTransparency, preserveContentColor, color.a)
         && Motion.surfaceGlassAllowed(width,height,Screen.devicePixelRatio,glassStrength,nativeBackdropBlur,1.04)
         && Quickshell.env("MARSHMALLOW_SURFACE_GLASS_SHADER")==="1"
@@ -80,6 +83,26 @@ Rectangle {
         }
     }
 
+    // A live theme edit can invalidate activeEffects while finishRequested
+    // is being evaluated. Synchronously creating a child from its change
+    // handler makes that child's palette/effect bindings read back into the
+    // same update stack. First use is an owned, cancellable next-turn action.
+    function queueFirstFinish() {
+        if (!finishLoader || !firstFinishTurn) return;
+        if (finishLoader.active || !finishRequested) {
+            firstFinishTurn.stop();
+            return;
+        }
+        if (!firstFinishTurn.running) firstFinishTurn.start();
+    }
+    function createFirstFinish() {
+        if (finishRequested && !finishLoader.active) finishLoader.active = true;
+    }
+    Timer {
+        id: firstFinishTurn
+        interval: 0
+        onTriggered: surface.createFirstFinish()
+    }
     Loader {
         id: finishLoader
         objectName: "materialFinishLoader"
@@ -87,8 +110,8 @@ Rectangle {
         visible: surface.finishRequested
         // Keep the first raster across hover, visibility and policy changes.
         readonly property bool requested: surface.finishRequested
-        onRequestedChanged: if (requested) active = true
-        Component.onCompleted: if (requested) active = true
+        onRequestedChanged: surface.queueFirstFinish()
+        Component.onCompleted: surface.queueFirstFinish()
         // No Loader size: the raster owns its throttled/held geometry.
         sourceComponent: MaterialDecoration {
             objectName: "materialFinish"

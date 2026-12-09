@@ -35,8 +35,9 @@ Item {
         function make() {
             const surface = createTemporaryObject(buttonComponent, root);
             verify(surface !== null);
-            const finish = findChild(surface, "materialFinish");
-            verify(finish !== null && finish.visible, "the textured finish is drawn");
+            tryVerify(() => surface.finishRaster !== null);
+            const finish = surface.finishRaster;
+            verify(finish.visible, "the textured finish is drawn");
             finishPaints.target = finish;
             tryVerify(() => finish.available);
             wait(200);
@@ -52,8 +53,8 @@ Item {
             surface.width = 240;
             compare(surface.finishRaster, null);
             surface.visible = true;
+            tryVerify(() => surface.finishRaster !== null);
             const finish = surface.finishRaster;
-            verify(finish !== null);
             tryVerify(() => finish.available);
             tryCompare(finish, "width", 240);
             surface.preserveContentColor = true;
@@ -69,6 +70,36 @@ Item {
             surface.materialOverride = "pudding";
             compare(surface.finishRaster, finish);
             compare(finish.visible, true);
+        }
+        function test_first_finish_is_cancelled_before_creation_and_reuses_latest_state() {
+            const surface = createTemporaryObject(plainComponent, root);
+            verify(surface !== null);
+            compare(surface.finishRaster, null);
+            surface.effectLayersOverride = ["sugar"];
+            verify(surface.finishRequested);
+            compare(surface.finishRaster, null, "do not instantiate inside a binding notification");
+            surface.effectLayersOverride = [];
+            wait(50);
+            compare(surface.finishRaster, null, "withdrawn finish must not allocate a raster");
+            surface.effectLayersOverride = ["aurora"];
+            surface.width = 0;
+            wait(50);
+            compare(surface.finishRaster, null, "zero-size surface must not allocate");
+            surface.width = 240;
+            surface.effectLayersOverride = ["prism", "sugar"];
+            tryVerify(() => surface.finishRaster !== null);
+            const finish = surface.finishRaster;
+            compare(finish.effectLayers, ["prism", "sugar"]);
+            tryCompare(finish, "width", 240);
+            surface.visible = false;
+            surface.effectLayersOverride = ["foil"];
+            wait(50);
+            compare(surface.finishRaster, finish);
+            compare(finish.visible, false);
+            surface.visible = true;
+            tryCompare(finish, "visible", true);
+            compare(surface.finishRaster, finish);
+            compare(finish.effectLayers, ["foil"]);
         }
         function test_first_finish_respects_policy_data() {
             return [
@@ -105,8 +136,8 @@ Item {
                 materialOverride: "pudding", glossOverride: 0, textureOverride: 0
             });
             verify(surface !== null);
+            tryVerify(() => surface.finishRaster !== null);
             const finish = surface.finishRaster;
-            verify(finish !== null);
             tryVerify(() => finish.available);
             surface.glossOverride = 60;
             compare(surface.finishRaster, finish);
