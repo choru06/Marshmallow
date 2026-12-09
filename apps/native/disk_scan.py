@@ -90,16 +90,21 @@ def scan(path, cancelled=lambda: False, clock=boot_clock, progress=None):
             reason = 'time-limit'
         return bool(reason)
 
-    def keep(heap, row, metric):
+    def keep_pair(physical, logical_heap, target, name, a, l, is_dir):
         nonlocal sequence
         sequence += 1
-        score = row[metric]
-        if len(heap) < MAX_ROWS:
-            heapq.heappush(heap, (score, sequence, row))
-        elif score >= heap[0][0]:
-            # Sequence increases on every visit: equal scores retain the
-            # same newest-first tie break as the original tuple comparison.
-            heapq.heapreplace(heap, (score, sequence, row))
+        physical_full = len(physical) >= MAX_ROWS
+        logical_full = len(logical_heap) >= MAX_ROWS
+        # Equal scores still retain the newest observation in each heap.
+        physical_wanted = not physical_full or a >= physical[0][0]
+        logical_wanted = not logical_full or l >= logical_heap[0][0]
+        if not physical_wanted and not logical_wanted:
+            return
+        row = dict(path=target, name=name, allocated=a, logical=l, directory=is_dir)
+        if physical_wanted:
+            (heapq.heapreplace if physical_full else heapq.heappush)(physical, (a, sequence, row))
+        if logical_wanted:
+            (heapq.heapreplace if logical_full else heapq.heappush)(logical_heap, (l, sequence, row))
 
     def walk(folder, absolute, depth, before):
         allocated = logical = 0
@@ -159,18 +164,14 @@ def scan(path, cancelled=lambda: False, clock=boot_clock, progress=None):
                             aggregate['allocated'] += a
                             aggregate['logical'] += l
                             aggregate['count'] += 1
-                            row = dict(path=target, name=name, allocated=a, logical=l, directory=False)
-                            keep(files, row, 'allocated')
-                            keep(logical_files, row, 'logical')
+                            keep_pair(files, logical_files, target, name, a, l, False)
                         else:
                             counters['special'] += 1
                             continue
                         allocated += a
                         logical += l
                         if depth == 0:
-                            row = dict(path=target, name=name, allocated=a, logical=l, directory=is_dir)
-                            keep(children, row, 'allocated')
-                            keep(logical_children, row, 'logical')
+                            keep_pair(children, logical_children, target, name, a, l, is_dir)
                     except OSError:
                         counters['errors'] += 1
         except OSError:
