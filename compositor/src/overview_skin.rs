@@ -269,7 +269,7 @@ mod tests {
         let run=|reference:bool| {
             let start=Instant::now();
             for key in &keys {
-                black_box(if reference {reference_raster(*key)} else {raster(*key)});
+                let _ = black_box(if reference {reference_raster(*key)} else {raster(*key)});
             }
             start.elapsed()
         };
