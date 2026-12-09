@@ -310,7 +310,11 @@ class PhotosHost(AppHost):
     @Slot()
     def rotate(self):
         if self.ready and not self.busy:
-            self._apply_edit(((self._turns + 1) % 4, rotate_crop(self._ratio), self._brightness))
+            width, height = self._full.width(), self._full.height()
+            if self._turns % 2:
+                width, height = height, width
+            self._apply_edit(((self._turns + 1) % 4,
+                              rotate_crop(self._ratio, width, height), self._brightness))
 
     @Slot(str)
     def setRatio(self, ratio):
