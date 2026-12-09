@@ -100,6 +100,31 @@ def _vtt_ms(parts):
     return _ms((parts[0] or '0', *parts[1:]))
 
 
+def _validate_vtt_header(header):
+    # Accept only passive metadata used by caption exporters. Unknown fields
+    # (notably HLS X-TIMESTAMP-MAP) must not silently change the timeline.
+    lines = header.split('\n', 3)
+    if (len(lines) > 3 or not re.fullmatch(r'WEBVTT(?:[ \t][^\n]*)?', lines[0])
+            or '-->' in header):
+        raise ValueError('subtitle-format')
+    seen = set()
+    for line in lines[1:]:
+        key, colon, value = line.partition(':')
+        value = value.strip(' \t')
+        if not colon or key in seen or len(line) > 128:
+            raise ValueError('subtitle-format')
+        if key == 'Kind':
+            valid = value in ('captions', 'subtitles')
+        elif key == 'Language':
+            # Bounded language-tag syntax, not a language registry lookup.
+            valid = re.fullmatch(r'[A-Za-z]{1,8}(?:-[A-Za-z0-9]{1,8})*', value)
+        else:
+            valid = False
+        if not valid:
+            raise ValueError('subtitle-format')
+        seen.add(key)
+
+
 def _vtt_cues(text):
     # A bounded number of metadata/comment blocks as well as cue blocks.
     # A timestamp map describes a different timeline, so do not guess it.
@@ -109,8 +134,7 @@ def _vtt_cues(text):
     blocks = re.split(r'\n[ \t]*\n[ \t\n]*(?<=\n)', text.rstrip('\n'), maxsplit=MAX_CUES * 2 + 1)
     if len(blocks) > MAX_CUES * 2 + 1:
         raise ValueError('subtitle-limit')
-    if not re.fullmatch(r'WEBVTT(?:[ \t][^\n]*)?', blocks[0]) or '-->' in blocks[0]:
-        raise ValueError('subtitle-format')
+    _validate_vtt_header(blocks[0])
     cues = []
     for block in blocks[1:]:
         lines = block.split('\n', 2)
