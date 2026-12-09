@@ -159,6 +159,7 @@ struct ToplevelRecord {
 #[derive(Default)]
 struct ScreencopyResult {
     buffer_info: Option<(wl_shm::Format, u32, u32, u32)>,
+    buffer_events: usize,
     buffer_done: bool,
     ready: bool,
     failed: bool,
@@ -480,6 +481,7 @@ impl Dispatch<ZwlrScreencopyFrameV1, ()> for ClientState {
     ) {
         match event {
             sc_frame::Event::Buffer { format: WEnum::Value(format), width, height, stride } => {
+                state.screencopy.buffer_events += 1;
                 if state.screencopy.buffer_info.is_none() {
                     state.screencopy.buffer_info = Some((format, width, height, stride));
                 }
@@ -621,6 +623,7 @@ fn screencopy_reads_real_window_pixels_and_blocks_while_locked() {
     let frame = sc_mgr.capture_output(0, output, &qh, ());
     queue.roundtrip(&mut state).unwrap();
     assert!(state.screencopy.buffer_done, "v3 should emit buffer_done");
+    assert_eq!(state.screencopy.buffer_events, 1, "one SHM format per frame");
     let (format, width, height, stride) = state.screencopy.buffer_info.expect("buffer event");
     assert_eq!((width, height, stride), (320, 240, 320 * 4));
 
@@ -646,6 +649,17 @@ fn screencopy_reads_real_window_pixels_and_blocks_while_locked() {
     let center = (120 * 320 + 160) * 4;
     assert_eq!(&bytes[center..center + 4], &[0, 0, 255, 255]);
 
+    frame.destroy();
+    state.screencopy = ScreencopyResult::default();
+    let retired_frame = state.screencopy_manager.as_ref().unwrap()
+        .capture_output(0, state.output.as_ref().unwrap(), &qh, ());
+    queue.roundtrip(&mut state).unwrap();
+    assert_eq!(state.screencopy.buffer_events, 1);
+    let (mut retired_file, retired_buffer) = create_shm_buffer(
+        &comp.runtime_dir, "retired.shm", state.shm.as_ref().unwrap(), &qh,
+        width as i32, height as i32, format, [17, 19, 23, 29],
+    );
+
     // Lock the session and confirm screencopy refuses capture while locked.
     let lock = state.lock_manager.as_ref().unwrap().lock(&qh, ());
     let deadline = Instant::now() + TIMEOUT;
@@ -664,7 +678,32 @@ fn screencopy_reads_real_window_pixels_and_blocks_while_locked() {
     queue.roundtrip(&mut state).unwrap();
     assert!(state.screencopy.failed, "screencopy must fail while session is locked");
     assert!(!state.screencopy.ready);
+    _locked_frame.destroy();
     lock.unlock_and_destroy();
+    queue.roundtrip(&mut state).unwrap();
+
+    state.screencopy = ScreencopyResult::default();
+    retired_frame.copy(&retired_buffer);
+    queue.roundtrip(&mut state).unwrap();
+    assert!(state.screencopy.failed, "a pre-lock frame cannot survive unlock");
+    assert!(!state.screencopy.ready);
+    let mut untouched = Vec::new();
+    retired_file.seek(SeekFrom::Start(0)).unwrap();
+    retired_file.read_to_end(&mut untouched).unwrap();
+    assert_eq!(untouched.len(), (width * height * 4) as usize);
+    assert!(untouched.chunks_exact(4).all(|pixel| pixel == [17, 19, 23, 29]));
+    retired_frame.destroy();
+
+    state.screencopy = ScreencopyResult::default();
+    let fresh_frame = state.screencopy_manager.as_ref().unwrap()
+        .capture_output(0, state.output.as_ref().unwrap(), &qh, ());
+    queue.roundtrip(&mut state).unwrap();
+    assert_eq!(state.screencopy.buffer_events, 1);
+    fresh_frame.copy(&cap_buf);
+    queue.roundtrip(&mut state).unwrap();
+    assert!(state.screencopy.ready, "a fresh post-unlock capture works");
+    assert!(!state.screencopy.failed);
+    fresh_frame.destroy();
 }
 
 #[test]

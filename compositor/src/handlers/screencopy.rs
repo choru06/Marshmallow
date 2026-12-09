@@ -38,6 +38,7 @@ struct PendingFrame {
     _lease: Lease,
     output: Output,
     output_index: usize,
+    lock_epoch: u64,
     output_size: (i32, i32),
     scale: f64,
     overlay_cursor: bool,
@@ -96,6 +97,7 @@ fn prepare_frame(
         _lease: state.screencopy.quota.acquire()?,
         output,
         output_index: index,
+        lock_epoch: state.lock_epoch,
         output_size: (size.w, size.h),
         scale,
         overlay_cursor,
@@ -158,14 +160,14 @@ impl Dispatch<ZwlrScreencopyManagerV1, ()> for State {
             },
         );
         if let Some(region) = dimensions {
-            for format in [wl_shm::Format::Argb8888, wl_shm::Format::Xrgb8888] {
-                frame.buffer(
-                    format,
-                    region.width as u32,
-                    region.height as u32,
-                    region.width as u32 * 4,
-                );
-            }
+            // The protocol sends the SHM buffer event once, even in v3.
+            // Keep the original first advertised format for older clients.
+            frame.buffer(
+                wl_shm::Format::Argb8888,
+                region.width as u32,
+                region.height as u32,
+                region.width as u32 * 4,
+            );
             if frame.version() >= 3 {
                 frame.buffer_done();
             }
@@ -218,7 +220,8 @@ impl Dispatch<ZwlrScreencopyFrameV1, FrameData> for State {
                 && output.current_scale().fractional_scale() == pending.scale
                 && output.current_transform() == Transform::Normal
         });
-        if state.lock.is_locked() || !unchanged {
+        // A pre-lock frame must not become usable again after unlock.
+        if state.lock.is_locked() || pending.lock_epoch != state.lock_epoch || !unchanged {
             frame.failed();
             return;
         }
@@ -226,6 +229,7 @@ impl Dispatch<ZwlrScreencopyFrameV1, FrameData> for State {
             .capture_screencopy_rgba(pending.output_index, pending.overlay_cursor)
             .and_then(|captured| {
                 if state.lock.is_locked()
+                    || pending.lock_epoch != state.lock_epoch
                     || (captured.size.w, captured.size.h) != pending.output_size
                 {
                     return Err("output changed or session locked during capture".into());
