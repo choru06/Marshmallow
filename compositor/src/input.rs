@@ -819,8 +819,9 @@ impl State {
         let constrained = self.constrain_pointer_motion(location);
         let Some(mut location) = constrained.as_ref().map(|(position, _, _)| *position)
             .or_else(|| {
+                let space = &self.space;
                 route_pointer(previous, location, relative.is_some(),
-                    || self.space.outputs().filter_map(|output| self.space.output_geometry(output)))
+                    || space.outputs().filter_map(move |output| space.output_geometry(output)))
             }) else { return; };
         if let Some((position, surface, origin)) = &constrained {
             location = *position;
