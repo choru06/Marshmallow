@@ -301,7 +301,7 @@ test("tool geometry follows design tokens and hidden material invalidations defe
     assert.match(material, /paintTurn\.stop\(\);\s+paintDirty = true/);
     const page = qml("ToolPage.qml");
     assert.match(page, /if \(!presentationActive \|\| scroll\.height <= 0\) return/);
-    assert.match(page, /followFocus \?[\s\S]*Geometry\.visibleBounds\(/);
+    assert.match(page, /followFocus \?[\s\S]*Geometry\.readingBounds\(/);
 });
 
 test("surface lighting uses bounded shared geometry and stable palette tones", () => {

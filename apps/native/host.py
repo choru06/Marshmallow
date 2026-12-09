@@ -9,6 +9,7 @@ from .core import (ROOT, theme_snapshot, shell_preferences, shell_settings_path,
                    shader_pack_ready, on_battery, material_opacity, effective_graphics_quality, accessible_palette)
 from .intents import CalculatorSession, Rejected
 from .theme_reload import snapshot_key
+from .shared_js import module_source
 
 
 class AppHost(QObject):
@@ -28,39 +29,41 @@ class AppHost(QObject):
         self._motion_engine = QJSEngine(self)
         self._motion_resolver = None
         try:
-            source = (ROOT / "companion-shell" / "motion.js").read_text(encoding="utf-8")
-            source = source.removeprefix(".pragma library")
-            evaluated = self._motion_engine.evaluate(source, "motion.js")
+            evaluated = self._motion_engine.evaluate(
+                module_source(ROOT / "companion-shell", "motion.js"), "motion.js")
             if not evaluated.isError():
-                candidate = self._motion_engine.globalObject().property("resolve")
+                candidate = evaluated.property("resolve")
                 if candidate.isCallable():
                     self._motion_resolver = candidate
-        except OSError:
+        except (OSError, ValueError):
             pass
         self._palette_engine = QJSEngine(self)
         self._palette_resolver = None
         try:
-            source = (ROOT / "companion-shell" / "ThemeCatalog.js").read_text(encoding="utf-8")
-            result = self._palette_engine.evaluate(source.removeprefix(".pragma library"), "ThemeCatalog.js")
-            if not result.isError():
-                resolver = self._palette_engine.evaluate("""(function(base, options, dark) {
-                    const palette = resolvePalette(base, options, dark);
-                    const panel = effectiveMaterial(options, "panel");
-                    const control = effectiveMaterial(options, "control");
-                    const card = effectiveMaterial(options, "widget");
-                    const mode = options.colorMode || (options.customColorsEnabled ? "custom" :
-                        options.accentMode === "custom" ? "accent" : "palette");
-                    return {window: mode === "custom" || panel !== "milk" || options.highContrast
-                            ? surfaceTone(palette, panel) : base.wallpaper,
-                        view: palette.paper, card: card === "milk" ? palette.card : surfaceTone(palette, card),
-                        controlSurface: control === "milk" ? palette.card : surfaceTone(palette, control),
-                        tint: palette.tint, accent: palette.berry, ink: palette.ink, muted: palette.secondary,
-                        pressed: palette.pressed, pressedStrong: palette.pressedStrong,
-                        panelMaterial: panel, cardMaterial: card, controlMaterial: control};
+            catalog = self._palette_engine.evaluate(
+                module_source(ROOT / "companion-shell", "ThemeCatalog.js"), "ThemeCatalog.js")
+            if not catalog.isError() and catalog.property("resolvePalette").isCallable():
+                factory = self._palette_engine.evaluate("""(function(Catalog) {
+                    return function(base, options, dark) {
+                        const palette = Catalog.resolvePalette(base, options, dark);
+                        const panel = Catalog.effectiveMaterial(options, "panel");
+                        const control = Catalog.effectiveMaterial(options, "control");
+                        const card = Catalog.effectiveMaterial(options, "widget");
+                        const mode = Catalog.paletteMode(options);
+                        return {window: mode === "custom" || panel !== "milk" || options.highContrast
+                                ? Catalog.surfaceTone(palette, panel) : base.wallpaper,
+                            view: palette.paper, card: card === "milk" ? palette.card : Catalog.surfaceTone(palette, card),
+                            controlSurface: control === "milk" ? palette.card : Catalog.surfaceTone(palette, control),
+                            tint: palette.tint, accent: palette.berry, ink: palette.ink, muted: palette.secondary,
+                            pressed: palette.pressed, pressedStrong: palette.pressedStrong,
+                            panelMaterial: panel, cardMaterial: card, controlMaterial: control};
+                    };
                 })""")
-                if resolver.isCallable():
-                    self._palette_resolver = resolver
-        except OSError:
+                if factory.isCallable():
+                    resolver = factory.call([catalog])
+                    if resolver.isCallable():
+                        self._palette_resolver = resolver
+        except (OSError, ValueError):
             pass
         self._theme = self._snapshot(flavour, dark, radius, reduced_motion)
 
@@ -82,20 +85,23 @@ class AppHost(QObject):
         # Apply the accessibility contract even if the optional shared JS
         # resolver is unavailable or returns an invalid custom palette.
         palette = dict(theme)
+        palette_source = "fallback" if options else "native"
         if self._palette_resolver is not None and options:
             try:
                 base = dict(wallpaper=theme["window"], paper=theme["view"], card=theme["card"],
                             tint=theme["tint"], berry=theme["accent"], ink=theme["ink"], secondary=theme["muted"])
                 value = self._palette_resolver.call([self._js_json(self._palette_engine, base),
                     self._js_json(self._palette_engine, options), self._palette_engine.evaluate("true" if theme["dark"] else "false")])
-                if not value.isError():
-                    palette.update(value.toVariant())
+                if value.isError():
+                    raise ValueError("shared palette evaluation failed")
+                palette.update(value.toVariant())
                 palette = accessible_palette(palette, theme["dark"], minimum)
+                palette_source = "shared"
             except (TypeError, ValueError, KeyError, OverflowError):
                 palette = accessible_palette(theme, theme["dark"], minimum)
         else:
             palette = accessible_palette(theme, theme["dark"], minimum)
-        theme.update(palette, highContrast=minimum == 7)
+        theme.update(palette, highContrast=minimum == 7, paletteSource=palette_source)
 
     def _font_for_choice(self, choice):
         system = QGuiApplication.font().family()

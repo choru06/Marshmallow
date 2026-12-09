@@ -82,7 +82,8 @@ class HostCommitTests(unittest.TestCase):
                                Property=lambda *a, **kw: property,
                                Signal=Mock, Slot=lambda *a, **kw: lambda fn: fn,
                                QTimer=lambda *a: Mock())
-        gui = SimpleNamespace(QGuiApplication=object, QImage=object, QPainter=object)
+        gui = SimpleNamespace(QGuiApplication=object, QImage=type('Image', (), {}), QPainter=object,
+                              QPixmap=type('Pixmap', (), {}))
         package = SimpleNamespace(QtCore=core, QtGui=gui)
         spec = importlib.util.spec_from_file_location('apps.native._clipboard_host_test',
                     Path(__file__).resolve().parents[1] / 'clipboard_host.py')
@@ -136,3 +137,27 @@ class HostCommitTests(unittest.TestCase):
         self.assertIsNone(self.host._history.deadline)
         self.host._timer.start.assert_not_called()
         self.host.historyChanged.emit.assert_called_once_with()
+
+    def test_capture_rejects_replaced_mime_and_new_sensitive_marker(self):
+        from unittest.mock import Mock
+        for replacement in (True, False):
+            with self.subTest(replacement=replacement):
+                self.clipboard.mimeData.side_effect = None
+                self.mime.formats.side_effect = None
+                self.mime.formats.return_value = ['text/plain']
+                self.mime.text.return_value = 'new private text'
+                if replacement:
+                    self.clipboard.mimeData.side_effect = [self.mime, Mock()]
+                else:
+                    self.mime.formats.side_effect = [['text/plain'], ['application/x-kde-passwordmanagerhint']]
+                self.assertEqual(self.host.captureClipboard(), '')
+                self.assertEqual([entry.id for entry in self.host._history.items], [self.old])
+
+    def test_image_capture_never_reads_another_clipboard_owner(self):
+        self.mime.hasImage.return_value = True
+        self.mime.imageData.return_value = None
+        self.clipboard.image.side_effect = AssertionError('separate clipboard lookup')
+        self.assertEqual(self.host.captureClipboard(), '')
+        self.mime.imageData.assert_called_once_with()
+        self.clipboard.image.assert_not_called()
+        self.assertEqual([entry.id for entry in self.host._history.items], [self.old])

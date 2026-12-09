@@ -377,6 +377,41 @@ Item {
             compare(page.emptyReveal, 0);
             tryCompare(page, "effectProgress", 0, 500);
         }
+        function test_status_receipt_gets_full_reading_window_after_motion() {
+            const host=createTemporaryObject(statusFixture,root);
+            const chip=findChild(host,"testStatusChip");
+            chip.restMs=180;
+            chip.status="applied";
+            verify(!chip.restEligible,"entry is not reading time");
+            tryCompare(chip,"restEligible",true,2000);
+            verify(chip.active && !chip.rested);
+            wait(30);
+            verify(chip.active && !chip.rested);
+            tryCompare(chip,"rested",true,800);
+            tryCompare(chip,"reveal",0,2000);
+
+            chip.status="saving";
+            tryCompare(chip,"reveal",1,2000);
+            chip.status="applied";
+            verify(!chip.restEligible,"the state nudge also precedes reading time");
+            tryCompare(chip,"restEligible",true,2000);
+            verify(chip.active && !chip.rested);
+            host.visible=false;
+            compare(chip.restEligible,false);
+            wait(220);
+            verify(!chip.rested);
+            host.visible=true;
+            tryCompare(chip,"restEligible",true,2000);
+            wait(30);
+            verify(!chip.rested);
+            tryCompare(chip,"rested",true,800);
+
+            config.applyOptions(config.normalized({animationsEnabled:false}));
+            chip.status="saving";
+            chip.status="applied";
+            compare(chip.restEligible,true,"no animation does not introduce a delay");
+            verify(!chip.rested);
+        }
         function test_status_chip_semantic_failure_and_hidden_clock() {
             const host = createTemporaryObject(statusFixture,root);
             const chip = findChild(host,"testStatusChip");

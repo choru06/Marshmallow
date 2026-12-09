@@ -122,6 +122,32 @@ class KimpanelProtocolTests(unittest.TestCase):
                 self.assertEqual(panel.bounded(prefix + cluster + 'x'), prefix + cluster)
                 self.assertEqual(panel.bounded(prefix + '한' + cluster), prefix + '한')
 
+    def test_utf16_boundary_protects_flags_marks_tags_and_hangul_sequences(self):
+        clusters = ("🇰🇷", "कि", "1\ufe0f\u20e3", "漢\U000e0100",
+                    "\U0001f3f4\U000e0067\U000e0062\U000e0073\U000e0063\U000e0074\U000e007f",
+                    "ᄒ하", "각", "ᄀ가", "ﾊﾞ", "x\u200c", "\r\n")
+        for cluster in clusters:
+            units = len(cluster.encode("utf-16-le")) // 2
+            for limit in range(1, units):
+                with self.subTest(cluster=cluster, limit=limit):
+                    self.assertEqual(panel.bounded("a" + cluster + "z", 1 + limit), "a")
+            self.assertEqual(panel.bounded("a" + cluster + "z", 1 + units), "a" + cluster)
+
+    def test_regional_indicators_are_paired_not_one_unbounded_cluster(self):
+        flags = "🇰🇷🇯🇵🇺🇸"
+        for maximum in range(13):
+            with self.subTest(maximum=maximum):
+                self.assertEqual(panel.bounded(flags, maximum), flags[:2 * (maximum // 4)])
+        # A standalone medial Jamo is not a continuation of an ASCII label.
+        self.assertEqual(panel.bounded("aᅡ", 1), "a")
+
+    def test_method_label_does_not_cut_before_bounded_sees_continuation(self):
+        prefix = "/Fcitx/im:Emoji:icon:description:menu,label="
+        self.assertEqual(panel.method_label(prefix + "a" * 23 + "❤️"), "a" * 23)
+        self.assertEqual(panel.method_label(prefix + "a" * 22 + "कि"), "a" * 22 + "कि")
+        self.assertEqual(panel.method_label(prefix + "a" * 21 + "🇰🇷"), "a" * 21)
+        self.assertEqual(panel.method_label(prefix + "a" * 23 + "❤️,other=1"), "a" * 23)
+
     def test_candidate_fields_fit_qml_limits_without_losing_indices(self):
         rows = panel.candidate_rows(['😀' * 11, '2'], ['𠀀' * 129, '한글'])
         for row in rows:

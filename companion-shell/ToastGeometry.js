@@ -2,14 +2,20 @@
 .pragma library
 // Preserve a surviving visible card's offset only when the reader has
 // deliberately left the top. At the top new notifications stay prominent.
-function anchor(rows, liveKeys, position, height, origin, moving) {
-    if (moving || position<=origin+0.5 || height<=0) return null;
+function anchorCandidates(rows, position, height, origin, moving) {
+    if (moving || position<=origin+0.5 || height<=0) return [];
+    const candidates = [];
     for (const row of rows) {
-        if (liveKeys.has(row.key) && row.height>0 && row.y+row.height>position
-            && row.y<position+height)
-            return {key:row.key,offset:row.y-position};
+        if (row.height>0 && row.y+row.height>position && row.y<position+height)
+            candidates.push({key:row.key,offset:row.y-position});
     }
-    return null;
+    return candidates;
+}
+function survivingAnchor(candidates, liveKeys) {
+    return candidates.find(row => liveKeys.has(row.key)) || null;
+}
+function anchor(rows, liveKeys, position, height, origin, moving) {
+    return survivingAnchor(anchorCandidates(rows,position,height,origin,moving),liveKeys);
 }
 function bounded(position,origin,contentHeight,height) {
     return Math.max(origin,Math.min(origin+Math.max(0,contentHeight-height),position));
@@ -43,4 +49,11 @@ function windowBudget(width,height,islandBottom,edge) {
     const pad=shadowPadding(width,Math.max(0,h-e-bottom));
     const top=Math.min(Math.max(56,bottom-pad),Math.max(0,h-48-2*pad-e));
     return {pad:pad,top:top,height:h-top-e,bottomEdge:e};
+}
+
+// Top is a deliberate presentation boundary: a stale burst snapshot must
+// not pull a reader away from the newest notification after they return.
+function carryReadingCandidates(previous, rows, position, height, origin, moving) {
+    if (moving || position <= origin + 0.5) return [];
+    return previous === null ? anchorCandidates(rows,position,height,origin,false) : previous;
 }

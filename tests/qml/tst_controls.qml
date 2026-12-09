@@ -973,9 +973,10 @@ Item {
             wait(20);
             const cancel = button("timerCancel");
             cancel.forceActiveFocus(Qt.TabFocusReason);
-            wait(20);
-            const point = cancel.mapToItem(controls, cancel.width / 2, cancel.height / 2);
-            verify(point.y >= 0 && point.y <= controls.height, "focused timer action is scrolled into view");
+            tryVerify(() => {
+                const point = cancel.mapToItem(controls, cancel.width / 2, cancel.height / 2);
+                return point.y >= 0 && point.y <= controls.height;
+            }, 1000, "focused timer action is scrolled into view");
             keyClick(Qt.Key_Space);
             compare(countdown.active, false);
         }
@@ -986,20 +987,31 @@ Item {
             const scroller = findChild(controls, "controlsScroller");
             const cancel = button("timerCancel");
             scroller.contentY = scroller.originY;
-            scroller.acquireScrollLock(true);
-            scroller.acquireScrollLock(true);
-            const before = scroller.contentY;
-            cancel.forceActiveFocus(Qt.TabFocusReason);
-            wait(50);
-            compare(scroller.contentY, before);
-            scroller.releaseScrollLock();
-            wait(50);
-            compare(scroller.contentY, before);
-            scroller.releaseScrollLock();
-            tryVerify(() => {
-                const p = cancel.mapToItem(scroller, cancel.width / 2, cancel.height / 2);
-                return p.y >= 0 && p.y <= scroller.height;
-            });
+            const first = scroller.acquireScrollLock(true);
+            const second = scroller.acquireScrollLock(true);
+            try {
+                verify(first > 0 && second > 0 && first !== second);
+                compare(scroller.interactionLocks, 2);
+                const before = scroller.contentY;
+                cancel.forceActiveFocus(Qt.TabFocusReason);
+                wait(50);
+                compare(scroller.contentY, before);
+                scroller.releaseScrollLock(first);
+                wait(50);
+                compare(scroller.interactionLocks, 1);
+                compare(scroller.contentY, before);
+                scroller.releaseScrollLock(second);
+                compare(scroller.interactionLocks, 0);
+                tryVerify(() => {
+                    const p = cancel.mapToItem(scroller, cancel.width / 2, cancel.height / 2);
+                    return p.y >= 0 && p.y <= scroller.height;
+                });
+            } finally {
+                // Leases are idempotent; a failed assertion cannot poison
+                // subsequent real keyboard/pointer tests in this fixture.
+                scroller.releaseScrollLock(first);
+                scroller.releaseScrollLock(second);
+            }
             scroller.suspendFollowing();
             scroller.contentY = scroller.originY;
             controls.height += 20;
@@ -4263,6 +4275,28 @@ Item {
             compare(scene.actions[2], {action: row.action, value: "65"});
             compare(scene.actions.length, 3);
         }
+        function test_wheel_endpoint_reversal_has_no_outward_debt() {
+            controls.height = 300;
+            scene.device = {sound: {value: 100, muted: false}, brightness: 100};
+            wait(20);
+            const bar = button("volumeSlider");
+            const x = Math.round(bar.width * 0.7), y = bar.height / 2;
+            compare(bar.value,100);
+            mouseWheel(bar,x,y,0,90);
+            compare(bar.wheelRemainder,0);
+            compare(scene.actions.length,0);
+            mouseWheel(bar,x,y,0,-60);
+            compare(bar.value,100);
+            mouseWheel(bar,x,y,0,-60);
+            compare(bar.value,95);
+            compare(scene.actions.length,1);
+            mouseWheel(bar,x,y,0,150);
+            compare(bar.value,100);
+            compare(bar.wheelRemainder,0);
+            mouseWheel(bar,x,y,0,-120);
+            compare(bar.value,95);
+            compare(scene.actions.length,3);
+        }
         // C11: hardware keys and output changes show in the open control center at once.
         function test_volume_follows_the_live_output() {
             scene.device = {sound: {value: 10, muted: false}};
@@ -4479,11 +4513,14 @@ Item {
             const pull = findChild(tile, "tilePointerPull");
             verify(pull !== null);
             mousePress(tile, 30, 30);
-            compare(flick.interactionLocks, 1);
-            mouseMove(tile, 60, 40, 20);
-            tryVerify(() => pull.offset.x > 0);
-            compare(tile.background.mapToItem(tile, 0, 0).x > 0, true);
-            mouseRelease(tile, 60, 40);
+            try {
+                compare(flick.interactionLocks, 1);
+                mouseMove(tile, 60, 40, 20);
+                tryVerify(() => pull.offset.x > 0);
+                compare(tile.background.mapToItem(tile, 0, 0).x > 0, true);
+            } finally {
+                mouseRelease(tile, 60, 40);
+            }
             compare(flick.interactionLocks, 0);
             tryVerify(() => pull.offset.x === 0);
         }

@@ -29,6 +29,9 @@ Rectangle {
     property bool night: false
     property int clicks: 0
     readonly property bool celebrating: hero.celebrating || mini.celebrating
+    readonly property bool ownsContact: hero.touchOwned
+    readonly property bool touching: hero.touching
+    readonly property real contactPhase: hero.contactPhase
     readonly property real paintedHeight: hero.bodyScaleY
     readonly property real lift: hero.lift
     color: fixtureTheme.paper
@@ -67,6 +70,7 @@ Rectangle {
             id: hero
             x: 120; y: 40; width: 152; height: 120
             theme: fixtureTheme
+            interactive: true
         }
         Shell.Mascot {
             id: mini
@@ -144,6 +148,110 @@ def timing_pass(view):
             "limitations":"Software offscreen fixture with a real TouchButton and two Mascots. Input dispatch plus state readback, not physical latency or GPU frame time. No grabs during timing."}
 
 
+
+# Both source revisions already provide the production contact owner. Use
+# identical input coordinates and policy for a like-for-like comparison.
+CONTACT_POINT = QPoint(228, 172)
+
+
+def press_contact(view):
+    QTest.mousePress(view, Qt.MouseButton.LeftButton,
+                     Qt.KeyboardModifier.NoModifier, CONTACT_POINT, 0)
+    if not view.rootObject().property("ownsContact"):
+        raise RuntimeError("production mascot did not own the contact")
+
+
+def release_contact(view):
+    QTest.mouseRelease(view, Qt.MouseButton.LeftButton,
+                       Qt.KeyboardModifier.NoModifier, CONTACT_POINT, 0)
+
+
+def wait_contact(view, held):
+    root = view.rootObject()
+    deadline = time.monotonic() + 4
+    while time.monotonic() < deadline:
+        if held:
+            if root.property("contactPhase") >= .95 and root.property("paintedHeight") < .92:
+                return
+        elif (not root.property("touching") and not root.property("ownsContact")
+              and abs(root.property("paintedHeight") - 1) < .001):
+            return
+        QTest.qWait(10)
+    raise RuntimeError("contact did not reach the requested pose")
+
+
+def contact_timing(view):
+    swaps, inputs, trials = [], [], []
+    callback = lambda: swaps.append(time.monotonic_ns())
+    view.frameSwapped.connect(callback, Qt.ConnectionType.DirectConnection)
+    try:
+        for _ in range(6):
+            QTest.qWait(150)
+            swaps.clear()
+            start = time.monotonic_ns()
+            try:
+                press_contact(view)
+                inputs.append((time.monotonic_ns() - start) / 1e6)
+                wait_contact(view, True)
+            finally:
+                release_contact(view)
+            wait_contact(view, False)
+            sample = list(swaps)
+            delta = [(b-a)/1e6 for a,b in zip(sample,sample[1:]) if b>a]
+            trials.append({"frame_swaps":len(sample), "intervals_ms":delta})
+    finally:
+        view.frameSwapped.disconnect(callback)
+    return {
+        "input_dispatch_and_owner_readback": distribution(inputs),
+        "frame_swapped_intervals": distribution([v for t in trials for v in t["intervals_ms"]]),
+        "frame_samples_complete": all(t["frame_swaps"] >= 2 for t in trials),
+        "trials": trials,
+        "limitations": "Offscreen software fixture; not physical input-to-photon or GPU render time."
+    }
+
+
+def contact_visual(view, output, work):
+    frames = work / "contact-frames"
+    frames.mkdir()
+    times = []
+    origin = time.monotonic_ns()
+    root = view.rootObject()
+
+    def frame(phase):
+        capture(view, frames / f"{len(times):05d}.png")
+        times.append({"phase": phase, "elapsed_ms": (time.monotonic_ns()-origin)/1e6,
+                      "painted_height": root.property("paintedHeight")})
+
+    root.pose(0)
+    QTest.qWait(60)
+    capture(view, output / "contact-rest.png")
+    frame("rest")
+    try:
+        press_contact(view)
+        for _ in range(8):
+            QTest.qWait(33)
+            frame("press")
+        wait_contact(view, True)
+        capture(view, output / "contact-held.png")
+        frame("held")
+    finally:
+        release_contact(view)
+    for _ in range(18):
+        QTest.qWait(33)
+        frame("release")
+    wait_contact(view, False)
+    capture(view, output / "contact-settled.png")
+    frame("settled")
+    subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+                    "-framerate", "30", "-i", str(frames / "%05d.png"),
+                    "-c:v", "libx264", "-pix_fmt", "yuv420p",
+                    str(output / "contact.mp4")], check=True)
+    (output / "contact-capture-times.json").write_text(json.dumps({
+        "capture_elapsed": times, "video_fps": 30,
+        "note": "Fixed playback of actual QML grabs; grab cost is not frame time."
+    }, indent=2)+"\n", encoding="utf-8")
+
+
 def visual_pass(view, output, work):
     root = view.rootObject()
     for name, phase in (("rest",0), ("compressed",-1), ("airborne",1)):
@@ -214,11 +322,13 @@ def main():
                 QTest.qWait(700)
                 warnings.verify(dest, "ready")
                 report = timing_pass(view)
+                report["contact"] = contact_timing(view)
                 report["source_commit"] = subprocess.check_output(
                     ["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip()
                 report["appearance"] = mode
                 (dest / "timing.json").write_text(json.dumps(report, indent=2)+"\n", encoding="utf-8")
                 visual_pass(view, dest, work)
+                contact_visual(view, dest, work)
             finally:
                 warnings.verify(dest, "captured")
                 view.close()

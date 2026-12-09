@@ -79,6 +79,8 @@ function pairBlocked() {
 }
 // Separate local gesture factors. No flick, smoothing or spring parameter
 // changes these decisions. Higher sensitivity reduces only travel detents.
+// Capture sensitivity when tracking starts; a live preference change cannot
+// manufacture or revoke a candidate without a new contact transaction.
 function localSensitivity(value) {
     return typeof value==="number" && Number.isFinite(value)?Math.max(0.75,Math.min(1.5,value)):1;
 }
@@ -119,12 +121,12 @@ function pairUpdate(previous, points, sensitivity) {
     // starts. Relative span and absolute travel must agree.
     if (old.stage !== "tracking") {
         if (span < 20) return pairBlocked();
-        return {stage: "tracking", ids: ids, initial: span, progress: 0, candidate: 0, action: 0};
+        return {stage: "tracking", ids: ids, initial: span, sensitivity: localSensitivity(sensitivity), progress: 0, candidate: 0, action: 0};
     }
     var change = span-old.initial;
-    var detent = localDetents("pair",sensitivity,old.initial).distance;
+    var detent = localDetents("pair",old.sensitivity,old.initial).distance;
     var progress = Math.max(-1, Math.min(1, change/detent));
-    return {stage: "tracking", ids: ids, initial: old.initial, progress: progress,
+    return {stage: "tracking", ids: ids, initial: old.initial, sensitivity: old.sensitivity, progress: progress,
         candidate: change <= -detent ? -1 : change >= detent ? 1 : 0, action: 0};
 }
 
@@ -160,7 +162,7 @@ function tripleUpdate(previous, points, sensitivity) {
     if(old.stage!=="tracking"){
         for(var i=0;i<3;i++) for(var j=i+1;j<3;j++)
             if(Math.hypot(sorted[i].x-sorted[j].x,sorted[i].y-sorted[j].y)<18) return pairBlocked();
-        return Object.assign(pairIdle(),{stage:"tracking",ids:ids,origin:sorted.map(function(p){return {x:p.x,y:p.y};})});
+        return Object.assign(pairIdle(),{stage:"tracking",ids:ids,sensitivity:localSensitivity(sensitivity),origin:sorted.map(function(p){return {x:p.x,y:p.y};})});
     }
     // The three contacts have fixed arity; avoid two arrays per event.
     var dx0=sorted[0].x-old.origin[0].x, dx1=sorted[1].x-old.origin[1].x, dx2=sorted[2].x-old.origin[2].x;
@@ -173,7 +175,7 @@ function tripleUpdate(previous, points, sensitivity) {
         &&Math.abs(dx1-x)<=18&&Math.abs(dy1-y)<=18
         &&Math.abs(dx2-x)<=18&&Math.abs(dy2-y)<=18;
     var horizontal=Math.abs(y)<=Math.max(16,Math.abs(x)*0.45);
-    var detents=localDetents("three",sensitivity),sign=x<0?-1:1;
+    var detents=localDetents("three",old.sensitivity),sign=x<0?-1:1;
     var candidate=coherent&&horizontal&&Math.abs(x)>=detents.distance
         && dx0*sign>=detents.individual&&dx1*sign>=detents.individual&&dx2*sign>=detents.individual?sign:0;
     return Object.assign({},old,{progress:Math.max(-1,Math.min(1,x/detents.distance)),candidate:candidate,action:0});
@@ -196,12 +198,12 @@ function cornerUpdate(previous,points,inward,width,height,sensitivity) {
         // Begin in the lower, outward half of the visible local square.
         if(p.x<0||p.x>width||p.y<height/2||p.y>height
             ||(inward===1?p.x>width/2:p.x<width/2)) return pairBlocked();
-        return Object.assign(pairIdle(),{stage:"tracking",ids:[p.id],origin:{x:p.x,y:p.y}});
+        return Object.assign(pairIdle(),{stage:"tracking",ids:[p.id],sensitivity:localSensitivity(sensitivity),origin:{x:p.x,y:p.y}});
     }
     if(old.ids[0]!==p.id) return pairBlocked();
     var x=(p.x-old.origin.x)*inward,y=old.origin.y-p.y;
     if(!Number.isFinite(x)||!Number.isFinite(y)) return pairBlocked();
-    var detent=localDetents("corner",sensitivity).distance;
+    var detent=localDetents("corner",old.sensitivity).distance;
     var progress=Math.max(0,Math.min(1,Math.min(x,y)/detent));
     var candidate=x>=detent&&y>=detent&&x<=2*y&&y<=2*x?1:0;
     return Object.assign({},old,{progress:progress,candidate:candidate,action:0});

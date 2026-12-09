@@ -1364,6 +1364,7 @@ MallowWindow {
                             // The adaptive slot already animates compact
                             // list/detail changes; this only replays the
                             // list for notes/trash switches.
+                            presentationActive: pane.presentationActive && pane.navigationShown
                             active: pane.visible
                         }
                         MallowTabBar {

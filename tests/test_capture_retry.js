@@ -14,7 +14,7 @@ function fixture() {
         mode:"full", delaySeconds:0, includePointer:false, outputName:"DP-1", captureOutput:"",
         phase:"idle", opening:false, serial:0, remainingSeconds:0, statusText:"", errorMessage:"",
         scheduledAt:0, lastClockAt:0, cancelRequested:false, timedOut:false, activeRequest:null, failedRequest:null,
-        recentCaptures:[], surfaces:[], outputScreens:[{name:"DP-1"},{name:"DP-2"}], activeScreen:null, failedScreen:null,
+        recentCaptures:[], launchGate:{attempt:null}, surfaces:[], outputScreens:[{name:"DP-1"},{name:"DP-2"}], activeScreen:null, failedScreen:null,
         worker, opener, helper:"capture.py", busyMessage:"busy",
         hideRequested(){}, completed(){}, countdown:timer(), settle:timer(), preparationDeadline:timer(),
         launchCheck:timer(), deadline:timer(), cancellation:timer(), openLaunchCheck:timer(), openDeadline:timer(),
@@ -200,5 +200,128 @@ test("output replacement during command publication does not start the worker",(
     }});
     f.state.beginCapture();
     assert.equal(f.state.phase,"idle");
+    assert.equal(f.worker.running,false);
+});
+
+test("session revocation during initial publication cannot arm a capture",()=>{
+    for(const field of ["failedRequest","mode","activeRequest","phase","statusText","remainingSeconds"]){
+        const f=fixture(),s=f.state;let value=s[field],armed=true;
+        Object.defineProperty(s,field,{get:()=>value,set:v=>{
+            value=v;if(!armed)return;armed=false;
+            s.sessionAllowed=false;s.revokeCapture();s.sessionAllowed=true;
+        }});
+        s.startForOutput("current",0,false,"DP-1");
+        s.beginCapture();
+        assert.equal(s.phase,"idle",field);
+        assert.equal(f.worker.running,false,field);
+        assert.equal(s.countdown.running,false,field);
+        assert.equal(s.settle.running,false,field);
+        assert.equal(s.launchGate.attempt,null,field);
+    }
+});
+test("launch-time revocation survives restored state and leaves no armed watchdog",()=>{
+    for(const boundary of ["command","phase","launchCheck","deadline"]){
+        const f=fixture(),s=f.state;f.start("current",0,false);
+        const revoke=()=>{s.sessionAllowed=false;s.revokeCapture();s.sessionAllowed=true;};
+        if(boundary==="command" || boundary==="phase"){
+            const owner=boundary==="command"?f.worker:s;let value=owner[boundary],armed=true;
+            Object.defineProperty(owner,boundary,{get:()=>value,set:v=>{value=v;if(armed){armed=false;revoke();}}});
+        }else{
+            const timer=s[boundary];
+            timer.restart=function(){this.running=true;revoke();};
+        }
+        s.beginCapture();
+        assert.equal(s.phase,"idle",boundary);
+        assert.equal(f.worker.running,false,boundary);
+        assert.equal(s.launchCheck.running,false,boundary);
+        assert.equal(s.deadline.running,false,boundary);
+        assert.equal(s.cancellation.running,false,boundary);
+    }
+});
+test("explicit cancellation before child dispatch does not wait for an absent process",()=>{
+    const f=fixture(),s=f.state;f.start("full",0,false);
+    s.deadline.restart=function(){this.running=true;assert.equal(s.cancel(),true);};
+    s.beginCapture();
+    assert.equal(s.phase,"idle");
+    assert.equal(f.worker.running,false);
+    assert.equal(s.failedRequest,null);
+    assert.equal(s.deadline.running,false);
+    assert.equal(s.cancellation.running,false);
+});
+test("nested capture and result action are rejected during launch publication",()=>{
+    const f=fixture(),s=f.state;let value=s.mode,nested;
+    Object.defineProperty(s,"mode",{get:()=>value,set:v=>{
+        value=v;nested=[s.startForOutput("full",0,false,"DP-1"),s.runResultAction(["open-path","file","/tmp/x"])];
+    }});
+    f.start("current",0,false);s.beginCapture();
+    assert.deepEqual(nested,[false,false]);
+    assert.equal(f.worker.running,true);
+    assert.deepEqual(f.worker.command.slice(-4),["capture-wayland","current","false","DP-1"]);
+});
+
+test("retry clearing never retargets a new capture to a same-name replacement",()=>{
+    const f=fixture(),s=f.state;f.start();f.fail();
+    let value=s.failedRequest;
+    const original=s.outputScreens[0];
+    Object.defineProperty(s,"failedRequest",{get:()=>value,set:v=>{
+        value=v;if(!v){s.outputScreens=[{name:"DP-1"}];s.checkOutputIdentity();}
+    }});
+    assert.equal(s.startForOutput("current",0,false,"DP-1"),false);
+    assert.equal(s.phase,"idle");assert.equal(f.worker.running,false);
+    s.outputScreens=[original];s.checkOutputIdentity();
+    s.beginCapture();assert.equal(f.worker.running,false);
+});
+test("delayed preparation cancellation does not hide or arm the old request",()=>{
+    for(const boundary of ["phase","preparationDeadline"]){
+        const f=fixture(),s=f.state;f.start("full",3,false);
+        let hides=0;s.hideRequested=()=>{hides++;};
+        if(boundary==="phase"){
+            let value=s.phase,armed=true;
+            Object.defineProperty(s,"phase",{get:()=>value,set:v=>{
+                value=v;if(v==="settling"&&armed){armed=false;s.cancel();}
+            }});
+        }else{
+            s.preparationDeadline.restart=function(){this.running=true;s.cancel();};
+        }
+        s.prepareCapture(true);
+        assert.equal(s.phase,"idle");assert.equal(f.worker.running,false);
+        assert.equal(s.preparationDeadline.running,false);
+        assert.equal(s.settle.running,false);
+        assert.equal(hides,boundary==="phase"?0:1);
+        assert.equal(s.failedRequest,null);
+    }
+});
+test("pending backend loss is irrevocable even if the backend returns",()=>{
+    for(const delay of [0,3]){
+        const f=fixture(),s=f.state;f.start("full",delay,false);
+        s.available=false;s.captureBackendChanged();s.available=true;
+        assert.equal(s.phase,"idle");
+        s.prepareCapture(true);s.beginCapture();
+        assert.equal(f.worker.running,false);
+        assert.equal(s.preparationDeadline.running,false);
+    }
+});
+
+test("clock publication at dispatch cannot adopt a nested replacement request",()=>{
+    const f=fixture(),s=f.state;f.start("full",0,false);
+    let value=s.lastClockAt,armed=true,nested=null;
+    Object.defineProperty(s,"lastClockAt",{get:()=>value,set:v=>{
+        value=v;if(armed){armed=false;s.cancel();nested=s.startForOutput("full",0,false,"DP-1");}
+    }});
+    s.beginCapture();
+    assert.equal(nested,false);
+    assert.equal(s.phase,"idle");assert.equal(f.worker.running,false);
+    assert.equal(s.remainingSeconds,0);
+    assert.equal(s.failedRequest,null);
+});
+test("output retirement during waiting publication settles once and clears the countdown",()=>{
+    const f=fixture(),s=f.state;let value=s.phase,armed=true,completed=0;
+    s.completed=()=>{completed++;};
+    Object.defineProperty(s,"phase",{get:()=>value,set:v=>{
+        value=v;if(v==="waiting"&&armed){armed=false;s.outputScreens=[{name:"DP-1"}];s.checkOutputIdentity();}
+    }});
+    assert.equal(s.startForOutput("current",3,false,"DP-1"),false);
+    assert.equal(s.phase,"idle");assert.equal(s.remainingSeconds,0);
+    assert.equal(completed,1);assert.equal(s.countdown.running,false);
     assert.equal(f.worker.running,false);
 });

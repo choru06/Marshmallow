@@ -45,6 +45,9 @@ ColumnLayout {
     property var gestureMedia: null
     property real paintedPosition: 0
     property bool paintReady: false
+    // Different tracks and revised durations are different coordinate planes.
+    // Keep the observed value authoritative until same-turn bindings settle.
+    property bool coordinatePending: false
     property real foamPressure: 0
     readonly property var foamPose: Timeline.foamPose(railPose.handleSize, foamPressure, seekMotion.stretch)
     signal interacted()
@@ -75,6 +78,9 @@ ColumnLayout {
     function beginEdit() {
         if (editing) return !invalidated && canInteractNow();
         if (!canInteractNow()) return false;
+        // A fresh input session immediately takes ownership of the new plane.
+        coordinateSettle.stop();
+        coordinatePending = false;
         gestureMedia = media;
         gestureTrack = currentTrackKey;
         gestureDuration = duration;
@@ -104,8 +110,16 @@ ColumnLayout {
         if (commit && typeof media.seekTo === "function") media.seekTo(destination, key);
         interacted();
     }
-    onCurrentTrackKeyChanged: cancelEdit()
-    onMediaChanged: cancelEdit()
+    function resetCoordinatePlane() {
+        cancelEdit();
+        if (!paintReady) return;
+        coordinatePending = true;
+        syncPaintedPosition(true);
+        syncKnob(true);
+        coordinateSettle.restart();
+    }
+    onCurrentTrackKeyChanged: resetCoordinatePlane()
+    onMediaChanged: resetCoordinatePlane()
     onInputActiveChanged: {
         if (!inputActive) cancelEdit();
         syncPaintedPosition(true);
@@ -115,20 +129,27 @@ ColumnLayout {
         syncPaintedPosition(true);
         syncKnob(true);
     }
-    onPlayheadChanged: if (editing && invalidated) syncPaintedPosition(true)
-    onDurationChanged: if (editing) {
-        cancelEdit();
+    onPlayheadChanged: if (coordinatePending || (editing && invalidated)) syncPaintedPosition(true)
+    onDurationChanged: resetCoordinatePlane()
+    function settleCoordinatePlane() {
+        if (!coordinatePending) return;
         syncPaintedPosition(true);
+        coordinatePending = false;
+    }
+    Timer {
+        id: coordinateSettle
+        interval: 0
+        onTriggered: progress.settleCoordinatePlane()
     }
 
     // The fill and knob share one painted position. Actual input and spoken
     // values continue to use the slider and follow a drag without interpolation.
     function syncPaintedPosition(immediate) {
         if (!paintReady) return;
-        const target = !inputActive || (editing && invalidated)
+        const target = coordinatePending || !inputActive || (editing && invalidated)
             ? (durationKnown ? Math.max(0, Math.min(1, playhead / duration)) : 0)
             : seek.position;
-        if (immediate || seek.pressed || !inputActive || !seekMotion.spatial || !positionMotion.duration) {
+        if (immediate || coordinatePending || seek.pressed || !inputActive || !seekMotion.spatial || !positionMotion.duration) {
             positionMotion.stop();
             paintedPosition = target;
         } else if (!positionMotion.running || positionMotion.to !== target) {

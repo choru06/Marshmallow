@@ -276,7 +276,7 @@ function decodeInputMethods(value) {
     return {current:value.current,configured:value.configured.slice()};
 }
 function diagnosticRows(v, includeInputMethods = true) {
-    if (!v || v.schema!==1 || !["kwin","wayfire","labwc","hyprland","niri","ext-toplevel","unknown"].includes(v.backend)
+    if (!v || v.schema!==1 || !["kwin","wayfire","labwc","hyprland","niri","ext-toplevel","marshmallow","unknown"].includes(v.backend)
             || typeof v.waylandSocket!=="boolean" || typeof v.pipewireSocket!=="boolean"
             || !v.services || !v.portalVersions || !v.imeEnvironment || !v.tools) return null;
     const stateLabels={"running":"실행 중","not-running":"실행되지 않음","unknown":"확인할 수 없음"};

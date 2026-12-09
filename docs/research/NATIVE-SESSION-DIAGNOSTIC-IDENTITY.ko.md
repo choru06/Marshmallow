@@ -1,0 +1,3 @@
+# Native session diagnostic identity
+
+기준 6e0fc25924f6a6250a04f371ccce7c80951d0bc1. session_profile.py native login은 MARSHMALLOW_COMPOSITOR=marshmallow를 export한다. session_diagnostics.collect와 StandaloneLogic.diagnosticRows의 기존 allowlist에는 이 값이 누락되어 실제 native session을 unknown으로 표시하고, producer만 수정하면 UI decoder가 report를 거부한다. 양쪽 vocabulary에 명시적으로 marshmallow만 추가한다. ext-toplevel adapter 이름과 compositor identity를 합치지 않는다. unknown fallback, schema, privacy allowlist, 공유 report의 입력기 ID 제외 정책 유지. Python collect 회귀와 JS report regression 추가. 실제 production JS decoder V8 실행으로 기존 native 거부→수정 native 수락, 기존 adapter/unknown handling 및 private-engine 제외 확인. Python/전체 Qt test 미실행. Draft.

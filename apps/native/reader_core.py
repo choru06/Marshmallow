@@ -10,7 +10,7 @@ import sqlite3
 import time
 from urllib.parse import urlsplit, urljoin
 import xml.etree.ElementTree as ET
-from .notes_store import private_path, search_key
+from .notes_store import PrivateStorageIdentity, search_key
 
 MAX_FEED = 1024 * 1024
 MAX_ITEMS = 200
@@ -182,18 +182,18 @@ def parse_feed(raw, url):
         if node is None:
             raise ValueError('invalid-feed')
         tag = ''
-        entries = node.findall('item')
+        entries = node.iterfind('item')
     elif root.tag == ATOM + 'feed':
         node, tag = root, ATOM
-        entries = node.findall(tag + 'entry')
+        entries = node.iterfind(tag + 'entry')
     else:
         raise ValueError('invalid-feed')
     title = (atom_text(node, tag+'title', 256) if tag else plain(content(node, 'title'), 256)) or urlsplit(url).hostname
     feed_base = _atom_base(url, node) if tag else url
     items, used = [], set()
-    for entry in entries[:MAX_ITEMS]:
+    for entry in islice(entries, MAX_ITEMS):
         name = (atom_text(entry, tag+'title', 256) if tag else plain(content(entry, 'title'), 256)) or '(제목 없음)'
-        alternate = next((e for e in entry.findall(tag+'link') if e.get('rel', 'alternate') == 'alternate'), None) if tag else None
+        alternate = next((e for e in entry.iterfind(tag+'link') if e.get('rel', 'alternate') == 'alternate'), None) if tag else None
         href = (alternate.get('href', '') if alternate is not None else '') if tag else content(entry, 'link')
         # Retain the old fallback identity for feeds missing the required ID.
         try:
@@ -213,7 +213,7 @@ def parse_feed(raw, url):
         else:
             body = plain(content(entry, '{http://purl.org/rss/1.0/modules/content/}encoded') or content(entry, 'description'), MAX_BODY)
         items.append(dict(key=key, title=name, link=link, body=body, published=plain(date, 128)))
-    return title, items, len(entries) > MAX_ITEMS
+    return title, items, next(entries, None) is not None
 
 
 def data_path():
@@ -239,11 +239,13 @@ def matches_terms(title, body, query):
 
 class ReaderStore:
     def __init__(self, path):
-        self.db = sqlite3.connect(private_path(path), timeout=0.2, isolation_level=None)
+        self._storage = PrivateStorageIdentity(path)
+        self.db = sqlite3.connect(self._storage.path, timeout=0.2, isolation_level=None)
         self.db.row_factory = sqlite3.Row
         self.db.create_function('search_key', 1, search_key, deterministic=True)
         self.db.create_function('matches_terms', 3, matches_terms, deterministic=True)
         try:
+            self._storage.check()
             self.db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, MAX_READER_ROW_BYTES)
             self.db.execute('PRAGMA trusted_schema=OFF')
             self.db.execute('PRAGMA foreign_keys=ON')
@@ -294,10 +296,13 @@ class ReaderStore:
 
     @contextmanager
     def transaction(self, *, write=True):
+        self._storage.check()
         self.db.execute('BEGIN IMMEDIATE' if write else 'BEGIN')
         try:
             yield
+            self._storage.check()
             self.db.execute('COMMIT')
+            self._storage.check()
         except BaseException:
             if self.db.in_transaction:
                 self.db.execute('ROLLBACK')
@@ -306,8 +311,16 @@ class ReaderStore:
     def close(self):
         self.db.close()
 
+    def _read_rows(self, sql, args=()):
+        # Materialize under the observed storage identity; this also works
+        # inside the existing OPML import write transaction.
+        self._storage.check()
+        rows = self.db.execute(sql, args).fetchall()
+        self._storage.check()
+        return rows
+
     def feeds(self):
-        return [dict(row) for row in self.db.execute('SELECT id,url,title FROM feeds ORDER BY title,id LIMIT ?', (MAX_FEEDS,))]
+        return [dict(row) for row in self._read_rows('SELECT id,url,title FROM feeds ORDER BY title,id LIMIT ?', (MAX_FEEDS,))]
 
     def merge(self, url, title, items, *, existing=False):
         https_url(url)
@@ -375,7 +388,7 @@ class ReaderStore:
         where, args, order = self._article_filter(feed, mode, query, body_search, oldest)
         sql = ('SELECT id,feed,title,published,unread,starred FROM articles WHERE ' + where
                + ' ORDER BY seen ' + order + ',id LIMIT ?')
-        return [dict(row) for row in self.db.execute(sql, (*args, MAX_LIST))]
+        return [dict(row) for row in self._read_rows(sql, (*args, MAX_LIST))]
 
     def article_page(self, feed='', mode='all', query='', body_search=False, oldest=False, offset=0):
         capacity = MAX_FEEDS * MAX_ARTICLES
@@ -393,8 +406,8 @@ class ReaderStore:
                    'SELECT tally.total,a.id,a.feed,a.title,a.published,a.unread,a.starred '
                    'FROM tally LEFT JOIN page ON 1 LEFT JOIN articles a ON a.rowid=page.rid '
                    f'ORDER BY page.seen {order},page.id')
-            records = self.db.execute(sql, (*args, capacity + 1, PAGE_SIZE, offset,
-                                            PAGE_SIZE, PAGE_SIZE)).fetchall()
+            records = self._read_rows(sql, (*args, capacity + 1, PAGE_SIZE, offset,
+                                             PAGE_SIZE, PAGE_SIZE))
             total = records[0]['total']
             if total > capacity:
                 raise ValueError('article-limit')
@@ -404,8 +417,7 @@ class ReaderStore:
             return dict(rows=rows, total=total, offset=offset, pageSize=PAGE_SIZE)
         # Count and page must describe the same SQLite read snapshot, even
         # when another window refreshes or changes the reading state.
-        self.db.execute('BEGIN')
-        try:
+        with self.transaction(write=False):
             total = self.db.execute('SELECT count(*) FROM articles WHERE ' + where, args).fetchone()[0]
             if total > capacity:
                 raise ValueError('article-limit')
@@ -413,22 +425,17 @@ class ReaderStore:
             sql = ('SELECT id,feed,title,published,unread,starred FROM articles WHERE ' + where
                    + ' ORDER BY seen ' + order + ',id LIMIT ? OFFSET ?')
             rows = [dict(row) for row in self.db.execute(sql, (*args, PAGE_SIZE, offset))]
-            self.db.execute('COMMIT')
-        except BaseException:
-            if self.db.in_transaction:
-                self.db.execute('ROLLBACK')
-            raise
         return dict(rows=rows, total=total, offset=offset, pageSize=PAGE_SIZE)
 
     def unread_counts(self):
-        return {row['feed']: row['count'] for row in self.db.execute(
+        return {row['feed']: row['count'] for row in self._read_rows(
             'SELECT feed,count(*) AS count FROM articles WHERE unread=1 GROUP BY feed')}
 
     def matching_unread_ids(self, feed='', mode='all', query='', body_search=False, oldest=False):
         where, args, order = self._article_filter(feed, mode, query, body_search, oldest)
         sql = (f'SELECT id FROM articles WHERE {where} AND unread=1 '
                f'ORDER BY seen {order},id LIMIT ?')
-        ids = [row['id'] for row in self.db.execute(sql, (*args, MAX_LIST + 1))]
+        ids = [row['id'] for row in self._read_rows(sql, (*args, MAX_LIST + 1))]
         return ids[:MAX_LIST], len(ids) > MAX_LIST
 
     def mark_read_batch(self, ids):
@@ -455,8 +462,8 @@ class ReaderStore:
         return changed
 
     def detail(self, aid):
-        row = self.db.execute('SELECT * FROM articles WHERE id=?', (aid,)).fetchone()
-        return dict(row) if row else {}
+        rows = self._read_rows('SELECT * FROM articles WHERE id=?', (aid,))
+        return dict(rows[0]) if rows else {}
 
     def flag(self, aid, field, value):
         if field not in ('unread','starred') or type(value) is not bool:

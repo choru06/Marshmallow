@@ -85,3 +85,17 @@ def make_plan(snapshot, rows, paths):
     return CopyPlan('folder' if folder else 'file' if len(items) == 1 else 'batch',
                     items, snapshot['directoryIdentity'],
                     None if folder else sum(item.expected[2] for item in items))
+
+
+def selection_path_text(snapshot, rows, paths):
+    """Copy the visible snapshot in selection order, one literal path per line."""
+    plan = make_plan(snapshot, rows, paths)
+    names = [item.path for item in plan.items]
+    for name in names:
+        # A line-oriented payload must not silently add a line or disguise a
+        # path. Do not escape or normalize names into different filenames.
+        if (not name.startswith('/') or any(ord(ch) < 32 or 127 <= ord(ch) <= 159
+                or ch in '\u061c\u200e\u200f\u2028\u2029\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069'
+                for ch in name)):
+            raise ValueError('unsafe path list')
+    return '\n'.join(names)

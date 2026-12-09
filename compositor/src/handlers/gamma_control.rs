@@ -8,7 +8,7 @@
 //! Call `output_removed` on output removal.
 #![allow(dead_code)] // Backend wiring (sizes, dirty drain, output_removed) lands separately.
 
-use std::{collections::HashMap, io::Read};
+use std::{collections::HashMap, io, os::unix::fs::FileExt};
 
 use smithay::{
     output::Output,
@@ -26,9 +26,12 @@ use smithay::{
 
 use crate::state::State;
 
-pub const DEFAULT_GAMMA_SIZE: usize = 256;
 pub const MAX_GAMMA_SIZE: usize = 4096;
 const MIN_GAMMA_SIZE: usize = 2;
+
+pub(crate) fn supported_size(size: usize) -> bool {
+    (MIN_GAMMA_SIZE..=MAX_GAMMA_SIZE).contains(&size)
+}
 
 /// Per-channel 16-bit lookup tables, `size` entries each.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -155,17 +158,33 @@ pub fn register(dh: &DisplayHandle) {
 }
 
 impl<C: Controller> GammaControlState<C> {
-    /// Record the hardware ramp size for an output (clamped to `2..=MAX_GAMMA_SIZE`).
+    /// The wire size is the exact supported hardware size, never a guess
+    /// or a clamp. Changing it invalidates the previous controller contract.
     pub fn set_output_gamma_size(&mut self, output_name: &str, size: usize) {
-        self.sizes
-            .insert(output_name.to_owned(), size.clamp(MIN_GAMMA_SIZE, MAX_GAMMA_SIZE));
+        let next = supported_size(size).then_some(size);
+        if self.gamma_size(output_name) != next {
+            self.fail_output(output_name);
+        }
+        if let Some(size) = next {
+            self.sizes.insert(output_name.to_owned(), size);
+        } else {
+            self.sizes.remove(output_name);
+        }
     }
 
-    pub fn gamma_size(&self, output_name: &str) -> usize {
-        self.sizes
-            .get(output_name)
-            .copied()
-            .unwrap_or(DEFAULT_GAMMA_SIZE)
+    pub fn gamma_size(&self, output_name: &str) -> Option<usize> {
+        self.sizes.get(output_name).copied()
+    }
+
+    /// Hardware rejection retires ownership and queues one identity reset.
+    /// A failed reset without an owner must not create an infinite retry.
+    pub fn fail_output(&mut self, output_name: &str) {
+        if let Some(entry) = self.entries.remove(output_name) {
+            if entry.controller.is_alive() {
+                entry.controller.send_failed();
+            }
+            self.mark_dirty(output_name);
+        }
     }
 
     pub fn ramp_for(&self, output_name: &str) -> Option<&GammaRamp> {
@@ -206,7 +225,10 @@ impl<C: Controller> GammaControlState<C> {
         if self.entries.remove(output_name).is_some() {
             self.mark_dirty(output_name);
         }
-        let gamma_size = self.gamma_size(output_name);
+        let Some(gamma_size) = self.gamma_size(output_name) else {
+            controller.send_failed();
+            return false;
+        };
         controller.send_gamma_size(gamma_size as u32);
         self.entries.insert(
             output_name.to_owned(),
@@ -312,17 +334,20 @@ impl Dispatch<ZwlrGammaControlManagerV1, ()> for State {
     ) {
         match request {
             zwlr_gamma_control_manager_v1::Request::GetGammaControl { id, output } => {
-                let name = Output::from_resource(&output)
-                    .filter(|output| state.outputs().any(|known| known == output))
-                    .map(|output| output.name());
+                let target = Output::from_resource(&output).and_then(|output| {
+                    let size = state.gamma_output_size(&output)?;
+                    Some((output.name(), size))
+                });
+                let name = target.as_ref().map(|(name, _)| name.clone());
                 let control = init.init(
                     id,
                     GammaControlData {
                         output_name: name.clone(),
                     },
                 );
-                match name {
-                    Some(name) => {
+                match target {
+                    Some((name, size)) => {
+                        state.gamma_control.set_output_gamma_size(&name, size);
                         state.gamma_control.acquire(&name, control);
                     }
                     None => control.failed(),
@@ -334,13 +359,24 @@ impl Dispatch<ZwlrGammaControlManagerV1, ()> for State {
     }
 }
 
-/// Reads at most `limit` bytes plus one, so oversized payloads are detectable
-/// without unbounded allocation.
-fn read_bounded(fd: std::os::fd::OwnedFd, limit: usize) -> std::io::Result<Vec<u8>> {
-    let mut bytes = Vec::with_capacity(limit.saturating_add(1));
-    std::fs::File::from(fd)
-        .take(limit as u64 + 1)
-        .read_to_end(&mut bytes)?;
+/// The protocol describes a memory-mappable table, not a byte stream.
+/// Never wait for EOF on a pipe/socket or consume a shared file offset.
+fn read_bounded(fd: std::os::fd::OwnedFd, limit: usize) -> io::Result<Vec<u8>> {
+    let file = std::fs::File::from(fd);
+    let invalid = || io::Error::new(io::ErrorKind::InvalidData, "invalid gamma table descriptor");
+    if !(MIN_GAMMA_SIZE * 6..=MAX_GAMMA_SIZE * 6).contains(&limit) {
+        return Err(invalid());
+    }
+    let metadata = file.metadata()?;
+    if !metadata.is_file() || metadata.len() != limit as u64 {
+        return Err(invalid());
+    }
+    let mut bytes = vec![0; limit];
+    file.read_exact_at(&mut bytes, 0)?;
+    // Reject a resized table instead of accepting a prefix of a longer file.
+    if file.metadata()?.len() != limit as u64 {
+        return Err(invalid());
+    }
     Ok(bytes)
 }
 
@@ -447,6 +483,34 @@ mod tests {
     }
 
     #[test]
+    fn gamma_fd_uses_table_start_without_changing_shared_offset() {
+        use std::io::{Seek, SeekFrom, Write};
+        use smithay::reexports::rustix::fs::{memfd_create, MemfdFlags};
+        let mut file = std::fs::File::from(memfd_create("gamma-test", MemfdFlags::CLOEXEC).unwrap());
+        let bytes = bytes_for(&[0, 65535], &[0, 40000], &[0, 20000]);
+        file.write_all(&bytes).unwrap();
+        let clone = file.try_clone().unwrap();
+        assert_eq!(read_bounded(clone.into(), bytes.len()).unwrap(), bytes);
+        assert_eq!(file.stream_position().unwrap(), bytes.len() as u64);
+        file.seek(SeekFrom::Start(3)).unwrap();
+        assert_eq!(read_bounded(file.try_clone().unwrap().into(), bytes.len()).unwrap(), bytes);
+        assert_eq!(file.stream_position().unwrap(), 3);
+        for len in [0, 11, 13, 24_577] {
+            file.set_len(len).unwrap();
+            assert!(read_bounded(file.try_clone().unwrap().into(), 12).is_err());
+        }
+    }
+
+    #[test]
+    fn gamma_fd_rejects_open_streams_without_waiting_for_eof() {
+        use std::os::unix::net::UnixStream;
+        let (reader, _writer) = UnixStream::pair().unwrap();
+        assert!(read_bounded(reader.into(), 12).is_err());
+        let (reader, _writer) = smithay::reexports::rustix::pipe::pipe().unwrap();
+        assert!(read_bounded(reader, 12).is_err());
+    }
+
+    #[test]
     fn from_bytes_parses_rgb_order() {
         let bytes = bytes_for(&[1, 2], &[3, 4], &[5, 6]);
         let ramp = GammaRamp::from_bytes(&bytes, 2);
@@ -498,15 +562,59 @@ mod tests {
     }
 
     #[test]
-    fn gamma_size_is_clamped_and_defaults() {
+    fn unregistered_output_rejects_controller() {
         let mut state = GammaControlState::<Mock>::default();
-        assert_eq!(state.gamma_size("DP-1"), DEFAULT_GAMMA_SIZE);
-        state.set_output_gamma_size("DP-1", 0);
-        assert_eq!(state.gamma_size("DP-1"), 2);
-        state.set_output_gamma_size("DP-1", 1 << 20);
-        assert_eq!(state.gamma_size("DP-1"), MAX_GAMMA_SIZE);
-        state.set_output_gamma_size("DP-1", 1024);
-        assert_eq!(state.gamma_size("DP-1"), 1024);
+        let owner = Mock::new(1);
+        assert!(!state.acquire("DP-1", owner.clone()));
+        assert_eq!(owner.log(), ["failed"]);
+        assert_eq!(state.expected_bytes("DP-1", &owner), None);
+        assert!(state.take_dirty_outputs().is_empty());
+    }
+
+    #[test]
+    fn unsupported_sizes_do_not_advertise_a_fake_gamma_table() {
+        let mut state = GammaControlState::<Mock>::default();
+        assert_eq!(state.gamma_size("DP-1"), None);
+        for size in [0, 1, MAX_GAMMA_SIZE + 1, 1 << 20] {
+            state.set_output_gamma_size("DP-1", size);
+            assert_eq!(state.gamma_size("DP-1"), None);
+            let owner = Mock::new(1);
+            assert!(!state.acquire("DP-1", owner.clone()));
+            assert_eq!(owner.log(), ["failed"]);
+        }
+        for size in [2, 256, 1024, MAX_GAMMA_SIZE] {
+            state.set_output_gamma_size("DP-1", size);
+            assert_eq!(state.gamma_size("DP-1"), Some(size));
+        }
+    }
+
+    #[test]
+    fn hardware_size_change_and_failed_commit_retire_only_the_affected_owner() {
+        let mut state = GammaControlState::<Mock>::default();
+        state.set_output_gamma_size("DP-1", 2);
+        state.set_output_gamma_size("DP-2", 2);
+        let first = Mock::new(1);
+        let second = Mock::new(2);
+        assert!(state.acquire("DP-1", first.clone()));
+        assert!(state.acquire("DP-2", second.clone()));
+        let bytes = bytes_for(&[0, 9], &[0, 9], &[0, 9]);
+        assert_eq!(state.apply_bytes("DP-1", &first, &bytes), SetGamma::Applied);
+        state.set_output_gamma_size("DP-1", 2);
+        assert_eq!(first.log(), ["size 2"]);
+        state.set_output_gamma_size("DP-1", 4);
+        assert_eq!(first.log(), ["size 2", "failed"]);
+        assert_eq!(state.expected_bytes("DP-1", &first), None);
+        assert_eq!(state.expected_bytes("DP-2", &second), Some(12));
+        assert_eq!(state.take_dirty_outputs(), [("DP-1".to_owned(), None)]);
+        let replacement = Mock::new(3);
+        assert!(state.acquire("DP-1", replacement.clone()));
+        assert_eq!(replacement.log(), ["size 4"]);
+        state.fail_output("DP-1");
+        state.fail_output("DP-1");
+        assert_eq!(replacement.log(), ["size 4", "failed"]);
+        assert_eq!(state.take_dirty_outputs(), [("DP-1".to_owned(), None)]);
+        assert!(state.take_dirty_outputs().is_empty());
+        assert_eq!(second.log(), ["size 2"]);
     }
 
     #[test]
@@ -566,11 +674,12 @@ mod tests {
     #[test]
     fn output_removed_fails_the_owner_and_clears_state() {
         let mut state = GammaControlState::<Mock>::default();
+        state.set_output_gamma_size("DP-1", 256);
         let owner = Mock::new(1);
         state.acquire("DP-1", owner.clone());
         state.output_removed("DP-1");
         assert_eq!(owner.log(), ["size 256", "failed"]);
         assert_eq!(state.expected_bytes("DP-1", &owner), None);
-        assert_eq!(state.gamma_size("DP-1"), DEFAULT_GAMMA_SIZE);
+        assert_eq!(state.gamma_size("DP-1"), None);
     }
 }

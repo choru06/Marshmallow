@@ -24,6 +24,10 @@ Item {
     property var markPreview: null
     property string markKind: "redact"
     property var markDrag: null
+    // Expose the semantic decode state, not a private QQuickImageBase enum.
+    // All edit paths use the same live preview readiness.
+    readonly property bool markPreviewReady: !!markPreview && !!markImage
+        && markImage.status === Image.Ready
     readonly property bool markContact: markArea ? markArea.pressed : false
     onMarkKindChanged: cancelMarkDrag()
     onEnabledChanged: if (!enabled) cancelMarkDrag()
@@ -52,7 +56,7 @@ Item {
     function saveMark() {
         const target = resultTarget();
         return !markDrag && !markContact && !!markOwner && !!markPreview && !!markedRect && !!target
-            && markImage.status === Image.Ready
+            && markPreviewReady
             && captureState.saveMark(target.path, markKind, markValues, markPreview, markOwner);
     }
     function markPlane() {
@@ -73,7 +77,7 @@ Item {
     }
     function beginMarkDrag(x,y) {
         if (!visible || !enabled || !markOwner || !markPreview || !resultTarget()
-                || markImage.status !== Image.Ready || markImage.width <= 0 || markImage.height <= 0
+                || !markPreviewReady || markImage.width <= 0 || markImage.height <= 0
                 || !Number.isFinite(x) || !Number.isFinite(y)) return false;
         markDrag={owner:markOwner,preview:markPreview,kind:markKind,plane:markPlane(),x:x,y:y};
         clearMarkCoordinates();
@@ -82,7 +86,7 @@ Item {
     function moveMarkDrag(x,y) {
         const prior=markDrag;
         if (!prior) return false;
-        if (!visible || !enabled || !resultTarget() || markImage.status !== Image.Ready
+        if (!visible || !enabled || !resultTarget() || !markPreviewReady
                 || !History.sameMarkDrag(prior,markOwner,markPreview,markKind,markPlane())) {
             cancelMarkDrag();
             return false;
@@ -826,7 +830,7 @@ Item {
                                 Accessible.name: "선택한 캡처 미리보기"
                             }
                             Rectangle {
-                                visible: !!panel.markedRect && markImage.status === Image.Ready
+                                visible: !!panel.markedRect && panel.markPreviewReady
                                 x: visible ? panel.markedRect.left / panel.markPreview.width * parent.width : 0
                                 y: visible ? panel.markedRect.top / panel.markPreview.height * parent.height : 0
                                 width: visible ? (panel.markedRect.right-panel.markedRect.left) / panel.markPreview.width * parent.width : 0
@@ -840,7 +844,7 @@ Item {
                                 id: markArea
                                 objectName: "captureMarkDrag"
                                 anchors.fill: parent
-                                enabled: markImage.status === Image.Ready
+                                enabled: panel.markPreviewReady
                                 preventStealing: true
                                 onPressed: mouse => { if (!panel.beginMarkDrag(mouse.x,mouse.y)) mouse.accepted=false; }
                                 onPositionChanged: mouse => { if (pressed) panel.moveMarkDrag(mouse.x,mouse.y); }
@@ -909,7 +913,7 @@ Item {
                             objectName: "captureMarkSave"
                             theme: panel.theme
                             Layout.fillWidth: true
-                            enabled: !panel.markDrag && !panel.markContact && !!panel.markedRect && markImage.status === Image.Ready
+                            enabled: !panel.markDrag && !panel.markContact && !!panel.markedRect && panel.markPreviewReady
                             text: "편집본 저장"
                             property var pressedOwner
                             property string pressedSelection: ""

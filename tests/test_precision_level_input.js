@@ -68,3 +68,29 @@ test("65536 deterministic wheel samples conserve each valid stream",()=>{
         r=s.remainder;c=s.channel;
     }
 });
+
+test("hard endpoints discard outward angle and pixel debt without swallowing inward intent",()=>{
+    const empty={steps:0,remainder:0,channel:""};
+    for(const atMax of [false,true]) for(const pixel of [false,true])
+    for(const horizontal of [false,true]) for(const inv of [false,true]) {
+        const sign=atMax?1:-1, limit=pixel?40:120;
+        const key=(pixel?"pixel":"angle")+":"+(horizontal?"x":"y")+":"+(inv?"inverse":"normal");
+        const emit=(r,c,delta,atEnd)=>{
+            const d=inv?-delta:delta;
+            return G.wheelStream(r,c,!pixel&&horizontal?d:0,!pixel&&!horizontal?d:0,
+                pixel&&horizontal?d:0,pixel&&!horizontal?d:0,inv,false,atEnd&&!atMax,atEnd&&atMax);
+        };
+        const blocked=emit(sign*(limit-1),key,sign*1,true);
+        assert.deepEqual(blocked,empty);
+        assert.deepEqual(emit(0,"",sign*(limit-1),true),empty);
+        assert.deepEqual(emit(0,"",sign*limit,true),empty);
+        // An external level change does not resurrect motion at the old endpoint.
+        const fresh=emit(blocked.remainder,blocked.channel,sign*1,false);
+        assert.equal(fresh.steps,0);
+        assert.equal(fresh.remainder,sign);
+        const inward=emit(0,"",-sign*(limit-1),true);
+        assert.equal(inward.steps,0);
+        assert.equal(inward.remainder,-sign*(limit-1));
+        assert.equal(emit(inward.remainder,inward.channel,-sign,true).steps,-sign);
+    }
+});

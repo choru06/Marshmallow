@@ -406,6 +406,19 @@ def _extract_plan(archive, count, *, cancel=None):
 
 def _member_chunks(archive, stream, info, cancel, *, chunk_size=CHUNK):
     """Yield bounded member data and verify the complete compression stream."""
+    # ZipFile.open trusts the central compression method and encryption bit.
+    # Check the actual local header for both supported methods before reading
+    # any payload; the central directory alone cannot validate that header.
+    check_cancel(cancel)
+    stream.seek(info.header_offset)
+    header = stream.read(30)
+    if len(header) != 30 or header[:4] != b'PK\x03\x04':
+        raise zipfile.BadZipFile('invalid ZIP local header')
+    flags, method = struct.unpack_from('<HH', header, 6)
+    if method != info.compress_type or flags & (0x01 | 0x20 | 0x40):
+        raise ValueError('invalid ZIP local header')
+    name_length, extra_length = struct.unpack_from('<HH', header, 26)
+    data_offset = info.header_offset + 30 + name_length + extra_length
     # Keep ZipFile's local-header, filename, encryption and overlap checks.
     with archive.open(info) as member:
         if info.compress_type == zipfile.ZIP_STORED:
@@ -426,15 +439,7 @@ def _member_chunks(archive, stream, info, cancel, *, chunk_size=CHUNK):
     # ZipExtFile stops at the declared output length, potentially before
     # Deflate's end marker. Read the already-validated compressed span
     # directly, using public ZipInfo offsets and the local header lengths.
-    stream.seek(info.header_offset)
-    header = stream.read(30)
-    if len(header) != 30 or header[:4] != b'PK\x03\x04':
-        raise ValueError('invalid ZIP local header')
-    flags, method = struct.unpack_from('<HH', header, 6)
-    if method != info.compress_type or flags & 1:
-        raise ValueError('invalid ZIP local header')
-    name_length, extra_length = struct.unpack_from('<HH', header, 26)
-    stream.seek(name_length + extra_length, os.SEEK_CUR)
+    stream.seek(data_offset)
     decoder = zlib.decompressobj(-zlib.MAX_WBITS)
     remaining, size, crc = info.compress_size, 0, 0
     pending = b''

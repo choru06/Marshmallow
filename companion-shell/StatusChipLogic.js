@@ -21,7 +21,7 @@ function beadPose(phase, index, amplitude, travel, enabled) {
 }
 
 // A success receipt earns a complete reading window only while presented.
-function shouldRest(status, rested, presentation, milliseconds) {
-    return status === "applied" && !rested && presentation === true
+function shouldRest(status, rested, presentation, milliseconds, settled) {
+    return status === "applied" && !rested && presentation === true && settled === true
         && Number.isFinite(milliseconds) && milliseconds > 0;
 }

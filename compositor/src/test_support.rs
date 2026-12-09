@@ -345,6 +345,7 @@ pub(crate) struct TestClientState {
     pub layer_configures: Vec<(ZwlrLayerSurfaceV1, u32, u32, u32)>,
     pub output: Option<WlOutput>,
     pub outputs: Vec<WlOutput>,
+    pub registry_interfaces: Vec<String>,
     pub lock_manager: Option<ExtSessionLockManagerV1>,
     pub locked: bool,
     pub lock_configures: Vec<(ExtSessionLockSurfaceV1, u32, u32, u32)>,
@@ -374,6 +375,7 @@ pub(crate) struct TestClientState {
 impl Dispatch<WlRegistry, ()> for TestClientState {
     fn event(state: &mut Self, registry: &WlRegistry, event: wl_registry::Event, _: &(), _: &Connection, qh: &QueueHandle<Self>) {
         if let wl_registry::Event::Global { name, interface, version } = event {
+            state.registry_interfaces.push(interface.clone());
             match interface.as_str() {
                 "wl_compositor" => state.compositor = Some(registry.bind(name, version.min(6), qh, ())),
                 "wl_subcompositor" => state.subcompositor = Some(registry.bind(name, 1, qh, ())),

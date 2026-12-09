@@ -92,3 +92,30 @@ test('copy intent rejects changed clip, generation, report or unavailable report
         assert.equal(context.sameMarkerReport(expected,current),false);
     assert.equal(context.sameMarkerReport(null,expected),false);
 });
+
+
+test('marker intent belongs to exact clip, revision, marker and action',()=>{
+    const rows=[{position:100,label:'A'},{position:300,label:'B'}];
+    const pressed=context.markerIntent(rows,{...rows[0]},7,4,'remove');
+    assert.deepEqual({...pressed},{generation:7,revision:4,position:100,label:'A',action:'remove'});
+    assert.equal(context.sameMarkerIntent(pressed,context.markerIntent(rows,rows[0],7,4,'remove')),true);
+    for(const current of [context.markerIntent(rows,rows[0],8,4,'remove'),
+        context.markerIntent(rows,rows[0],7,5,'remove'),context.markerIntent(rows,rows[1],7,4,'remove'),
+        context.markerIntent(rows,rows[0],7,4,'seek'),context.markerIntent(rows,{position:100,label:'changed'},7,4,'remove'),
+        context.markerIntent([rows[0],rows[0]],rows[0],7,4,'remove'),null])
+        assert.equal(context.sameMarkerIntent(pressed,current),false);
+    assert.equal(context.markerIntent(rows,rows[0],7,4,'unknown'),null);
+    assert.equal(context.markerIntent(rows,rows[0],NaN,4,'seek'),null);
+});
+test('marker navigation agrees with independent strict-neighbour reference',()=>{
+    const rows=[100,0,50,75,200,1000].map(position=>({position,label:String(position)}));
+    for(let duration=1;duration<=210;duration++)
+        for(let position=0;position<=duration;position++)
+            for(const direction of [-1,1]){
+                const expected=rows.filter(m=>m.position<=duration&&(m.position-position)*direction>0)
+                    .sort((a,b)=>direction*(a.position-b.position))[0]||null;
+                assert.equal(context.adjacentMarker(rows,position,duration,direction),expected);
+            }
+    for(const position of [-1,NaN,Infinity,101]) assert.equal(context.adjacentMarker(rows,position,100,1),null);
+    assert.equal(context.adjacentMarker(rows,50,100,0),null);
+});

@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! `zwlr_output_power_management_v1` (DPMS) for trusted clients.
 //!
-//! Integration: add `State::output_power: OutputPowerState`, initialize it with
-//! `Default::default()` and call `register`. The backend reads
-//! `output_power.is_off(name)` to blank outputs, and input handling calls
-//! `wake_all()` when the user returns. Call `output_removed` on output removal.
+//! The state machine is ready for a backend power transaction, but its global
+//! must not be advertised until hardware/host confirmation and wake handling
+//! exist. Merely skipping redraw leaves the last framebuffer visible.
 #![allow(dead_code)] // Backend wiring (is_off/any_on/wake_all/output_removed) lands separately.
 
 use std::collections::HashMap;
@@ -211,8 +210,9 @@ impl Dispatch<ZwlrOutputPowerManagerV1, ()> for State {
                     },
                 );
                 match resolved {
-                    Some(output) => state.output_power.bind(&output.name(), power),
-                    None => power.failed(),
+                    Some(output) if state.backend.supports_output_power() =>
+                        state.output_power.bind(&output.name(), power),
+                    _ => power.failed(),
                 }
             }
             zwlr_output_power_manager_v1::Request::Destroy => {}
@@ -257,6 +257,13 @@ impl Dispatch<ZwlrOutputPowerV1, OutputPowerData> for State {
                     resource.failed();
                     return;
                 };
+                // Keep the guard at the mutation boundary too. Even an
+                // accidentally registered global cannot freeze scanout.
+                if !state.backend.supports_output_power() {
+                    state.output_power.release(resource);
+                    resource.failed();
+                    return;
+                }
                 if state.output_power.set_mode(&output.name(), mode) {
                     state.needs_redraw = true;
                 }

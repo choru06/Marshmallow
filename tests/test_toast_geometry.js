@@ -61,3 +61,29 @@ test("collapsed output geometry sacrifices edges before the reading viewport",()
     assert.equal(G.windowBudget(316,480,0,2).top,56);
     assert.deepEqual({...G.windowBudget(1,1,1000,2)},{pad:0,top:0,height:1,bottomEdge:0});
 });
+
+test("a burst retains the original offsets of every visible surviving candidate",()=>{
+    const rows=[{key:"a",y:0,height:100},{key:"b",y:110,height:100},
+        {key:"c",y:220,height:100},{key:"d",y:330,height:100}];
+    const snapshot=G.anchorCandidates(rows,130,250,0,false);
+    assert.deepEqual(Array.from(snapshot,row=>({...row})),[{key:"b",offset:-20},{key:"c",offset:90},{key:"d",offset:200}]);
+    assert.equal(G.survivingAnchor(snapshot,new Set(["new","b","c","d"])),snapshot[0]);
+    const changed=[{key:"new",y:0,height:150},{key:"a",y:160,height:100},
+        {key:"c",y:270,height:100},{key:"d",y:380,height:100}];
+    const candidate=G.survivingAnchor(snapshot,new Set(changed.map(r=>r.key)));
+    assert.equal(candidate,snapshot[1]);
+    assert.equal(G.anchoredPosition(candidate,changed,130,0,600,250),180);
+    assert.equal(G.survivingAnchor(snapshot,new Set(["new","a"])),null);
+    assert.equal(G.anchorCandidates(rows,0,250,0,false).length,0);
+    assert.equal(G.anchorCandidates(rows,130,250,0,true).length,0);
+});
+
+test("returning to the top supersedes an unconsumed reader snapshot",()=>{
+    const rows=[{key:"a",y:0,height:100},{key:"b",y:110,height:100},{key:"c",y:220,height:100}];
+    const snapshot=G.carryReadingCandidates(null,rows,130,180,0,false);
+    assert.equal(snapshot.length,2);
+    assert.equal(G.carryReadingCandidates(snapshot,[],150,180,0,false),snapshot);
+    assert.equal(G.carryReadingCandidates(snapshot,[],0,180,0,false).length,0);
+    assert.equal(G.carryReadingCandidates(snapshot,[],130,180,0,true).length,0);
+    assert.equal(G.carryReadingCandidates(snapshot,[],50,180,50,false).length,0);
+});
