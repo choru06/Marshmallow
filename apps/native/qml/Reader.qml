@@ -47,7 +47,7 @@ MallowWindow {
         if (feed) host.refreshReader(feed)
         else refreshAllDialog.open()
     }
-    function refresh() {
+    function refresh(edge = 0) {
         if (feed && !feeds.some(f => f.id === feed)) {
             feed = ""
             pageOffset = 0
@@ -58,7 +58,12 @@ MallowWindow {
         pageOffset = page.offset
         pageTotal = page.total
         pageSize = page.pageSize
-        select(rows.some(row => row.id === selectedId) ? selectedId : "")
+        // Resolve the new selection in the same refresh. A deliberate
+        // cross-page read must not publish an empty article or leave focus mode.
+        const index = edge < 0 ? rows.length - 1 : 0
+        const nextId = page.ok && edge && rows.length ? rows[index].id
+            : page.ok && rows.some(row => row.id === selectedId) ? selectedId : ""
+        select(nextId)
         if (focusReading && !selectedId) focusReading = false
     }
     function resetPage() {
@@ -77,12 +82,11 @@ MallowWindow {
         const target = pageOffset + delta * pageSize
         if (target < 0 || target >= pageTotal) return
         pageOffset = target
-        refresh()
+        refresh(selectEdge ? delta : 0)
         list.positionViewAtBeginning()
-        if (selectEdge && rows.length) {
-            const index = delta < 0 ? rows.length - 1 : 0
-            select(rows[index].id)
-            list.positionViewAtIndex(index, ListView.Contain)
+        if (selectEdge && selectedId) {
+            const index = rows.findIndex(row => row.id === selectedId)
+            if (index >= 0) list.positionViewAtIndex(index, ListView.Contain)
         }
     }
     function stepArticle(delta) {
