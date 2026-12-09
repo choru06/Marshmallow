@@ -39,6 +39,39 @@ class NearestPlanTests(unittest.TestCase):
                 self.assertEqual(core._nearest_row_sampler(width, out_w, bpp)(row),
                                  reference(row, width, out_w, bpp))
 
+    def test_all_filters_and_split_idat_preserve_pixels(self):
+        rng = random.Random(823)
+        for color, bpp in core.CHANNELS.items():
+            width, height, edge = 73, 10, 32
+            rows = [rng.randbytes(width*bpp) for _ in range(height)]
+            previous = bytes(width*bpp)
+            filtered = []
+            for y, row in enumerate(rows):
+                mode = y % 5
+                residual = bytearray(len(row))
+                for i, value in enumerate(row):
+                    a = row[i-bpp] if i >= bpp else 0
+                    b = previous[i]
+                    c = previous[i-bpp] if i >= bpp else 0
+                    p = a+b-c
+                    paeth = min((a,b,c), key=lambda v: abs(p-v))
+                    prediction = (0,a,b,(a+b)//2,paeth)[mode]
+                    residual[i] = (value-prediction)&255
+                filtered.append(bytes((mode,))+residual)
+                previous = row
+            compressed = zlib.compress(b''.join(filtered))
+            data = (core.SIGNATURE + core._chunk(b'IHDR', struct.pack('>IIBBBBB', width, height, 8, color, 0, 0, 0))
+                    + b''.join(core._chunk(b'IDAT', compressed[i:i+7]) for i in range(0,len(compressed),7))
+                    + core._chunk(b'IEND', b''))
+            actual, w, h, alpha = core.stream_png_preview(data, edge)
+            self.assertEqual((w,h,alpha),(32,4,color in (4,6)))
+            length, kind = struct.unpack_from('>I4s', actual, 33)
+            self.assertEqual(kind,b'IDAT')
+            expected = b''.join(b'\0'+reference(rows[(2*y+1)*height//(2*h)],width,w,bpp) for y in range(h))
+            self.assertEqual(zlib.decompress(actual[41:41+length]),expected)
+            with self.assertRaisesRegex(ValueError,'preview cancelled'):
+                core.stream_png_preview(data,edge,cancelled=lambda:True)
+
     def test_png_bytes_metadata_and_progressive_box_path(self):
         rng = random.Random(822)
         for width, height, edge in [(16, 9, 16), (32, 16, 8), (17, 11, 8), (1, 15, 8), (31, 1, 1)]:
