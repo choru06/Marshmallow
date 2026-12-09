@@ -165,7 +165,6 @@ Shell.DeviceState {
 
     def test_full_mutation_keeps_fallback_after_native_provider_loss(self):
         self.initialize()
-        call(self.state, "invokeJson", "accept", json.dumps([FULL, True]))
         self.state.setProperty("eventFields", {"wifi": FULL["wifi"]})
         token = call(self.state, "beginMutation", self.owners[0])
         self.assertGreater(token, 0)
