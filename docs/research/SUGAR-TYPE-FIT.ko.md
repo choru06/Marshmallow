@@ -3,3 +3,6 @@
 검증: 후보 실제 QML 수식 V8 160 조합 통과, Node 및 Qt Quick live font/RTL 회귀 추가. 실제 Qt/CI/화면 검증 전 Draft.
 
 후속 Qt API 검토: QML Text.Wrap은 이미 QTextOption::WrapAtWordBoundaryOrAnywhere에 해당합니다. Qt Quick의 공개 enum 이름을 사용하고 이미 적절한 wrap은 변경하지 않습니다. https://doc.qt.io/qt-6/qml-qtquick-text.html
+
+## 실제 QML 전후 증거
+paired CI에서 밝은/어두운 테마, SettingsSchema의 1.0/1.3 배율 및 별도 2.8 배율 stress(제품 설정 범위 밖), RTL을 동일한 실제 ToolField/ToolChoice와 번들 글꼴에서 재현합니다. PNG/MP4, 실제 글자·입력·옵션·각인 기하, Space/Escape readback 및 4회 dispatch 표본을 수집. GPU/실기 입력 지연이 아닙니다. 2.8배는 제품 설정으로 추가하지 않습니다. 현재 원격 실행/시각 검토 전입니다.
