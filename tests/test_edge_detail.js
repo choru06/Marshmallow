@@ -38,3 +38,36 @@ test("invalid and corner-only inputs return an empty finite plan", () => {
         [100,4,0,18],[100,4,9,0],[48,24,9,18],[100,50,9,18]])
         assert.deepEqual({...edge.edgePlan(...args,true)},{count:0,start:0,step:0});
 });
+
+test("ornaments respect corner clearance and never stack", () => {
+    for(const w of [0,72,99,100,120,180,260,420,7680])
+    for(let r=0;r<=w/2;r+=1) {
+        const p=edge.ornamentPlan(w,r);
+        assert.ok(p.count>=0&&p.count<=9);
+        if(!p.count)continue;
+        assert.ok(p.start>=r+8-1e-9);
+        assert.ok(p.start+(p.count-1)*p.step<=w-r-8+1e-9);
+        assert.ok(p.count===1||p.step>=18-1e-9);
+    }
+    assert.equal(edge.ornamentPlan(100,50).count,0);
+    assert.equal(edge.edgePlan(500,0,10,1,false).count,0);
+});
+test("edge motifs fit their straight-edge envelopes under one total budget", () => {
+    for(const w of [0,8,16,24,32,48,72,100,260,1920,7680])
+    for(const h of [0,8,16,24,32,48,72,100,1080])
+    for(const radius of [0,4,12,24,48,4000])
+    for(const [pitch,budget,extent,inset] of [[18,12,5,5.5],[12,34,4,5]]) {
+        const p=edge.perimeterPlan(w,h,radius,pitch,budget,extent,inset);
+        const r=Math.min(radius,w/2,h/2);
+        assert.ok(p.length<=budget);
+        for(const [i,v] of p.entries()){
+            assert.ok(v.x>=extent&&v.x<=w-extent&&v.y>=extent&&v.y<=h-extent);
+            const along=v.side<2?v.x:v.y, length=v.side<2?w:h;
+            assert.ok(along>=r+extent-1e-9&&along<=length-r-extent+1e-9);
+            if(i&&p[i-1].side===v.side){
+                const previous=v.side<2?p[i-1].x:p[i-1].y;
+                assert.ok(along-previous>=pitch-1e-9);
+            }
+        }
+    }
+});
