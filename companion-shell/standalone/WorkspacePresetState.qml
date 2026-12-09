@@ -111,14 +111,13 @@ QtObject {
         // is pending. A later return to the old workspace must not silently
         // revive the original restore transaction.
         if (!busy) return;
-        const next=Logic.observeRestoreQueue(remaining,backend.snapshot);
-        const pending=pendingEntry ? Logic.observeRestoreEntry(pendingEntry,backend.snapshot) : null;
-        if (!next || (pendingEntry && !pending)) {
+        const observed=Logic.observeRestoreTransaction(remaining,pendingEntry,backend.snapshot);
+        if (!observed) {
             finish("창 배치가 바뀌어 복원을 중단했어요. 전달된 이동은 적용될 수 있어요.");
             return;
         }
-        if (next!==remaining) remaining=next;
-        if (pending!==pendingEntry) pendingEntry=pending;
+        if (observed.remaining!==remaining) remaining=observed.remaining;
+        if (observed.pending!==pendingEntry) pendingEntry=observed.pending;
     }
     function scheduleAdvance() {
         const generation=restoreGeneration;
