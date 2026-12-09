@@ -1234,8 +1234,17 @@ impl State {
     fn on_pointer_axis<B: InputBackend>(&mut self, event: &B::PointerAxisEvent, axis_motion: bool) {
         let source = event.source();
         if self.overview.is_some() {
-            let step = |axis| overview_axis(event.amount(axis), event.amount_v120(axis), source);
             let device = event.device().id();
+            for axis in [Axis::Horizontal, Axis::Vertical] {
+                if axis_payload(event.amount(axis), event.amount_v120(axis), source).2 {
+                    self.overview_scroll.stop_stream(&device, source, axis);
+                }
+            }
+            // Do not select a stream or hit-test a modal for a passive
+            // frame. In particular a trailing stop from another pad or axis
+            // must not erase the current fractional scroll.
+            if !axis_motion { return; }
+            let step = |axis| overview_axis(event.amount(axis), event.amount_v120(axis), source);
             self.scroll_overview_axes(step(Axis::Vertical), step(Axis::Horizontal),
                 Some((&device, source)), event.time_msec());
             return;

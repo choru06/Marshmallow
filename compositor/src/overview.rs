@@ -54,6 +54,14 @@ impl OverviewScroll {
         }
     }
 
+    /// An axis stop is scoped to the device, source and axis that ended.
+    /// It cannot replace an unrelated live fractional scroll transaction.
+    pub(crate) fn stop_stream(&mut self, device: &str, source: AxisSource, axis: Axis) {
+        if self.stream.as_ref().is_some_and(|(id, s, a)| id == device && *s == source && *a == axis) {
+            self.reset();
+        }
+    }
+
     pub fn remove_device(&mut self, device: &str) {
         if self.stream.as_ref().is_some_and(|(id, _, _)| id == device) { self.reset(); }
     }
