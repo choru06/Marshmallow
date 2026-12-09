@@ -169,6 +169,37 @@ class InstallTest(InstallBase):
         self.assertEqual(self.install("--with-default-config")[0], 0)
         self.assertEqual(self.config.read_text(encoding="utf-8"), "# mine\n")
 
+    def test_concurrent_config_creator_wins_at_publication(self):
+        real_link = os.link
+        def create_first(source, destination):
+            self.assertEqual(Path(destination), self.config)
+            self.config.write_text("# concurrent user config\n", encoding="utf-8")
+            real_link(source, destination)
+        with mock.patch.object(ic.os, "link", side_effect=create_first):
+            code, out, err = self.install()
+        self.assertEqual(code, 0, err)
+        self.assertIn("기존 설정 유지", out)
+        self.assertEqual(self.config.read_text(), "# concurrent user config\n")
+        self.assertEqual(list(self.config.parent.glob(".compositor.toml.*")), [])
+
+    def test_existing_dangling_config_symlink_is_not_replaced(self):
+        self.config.parent.mkdir(parents=True)
+        target = self.root / "not-yet-created-config"
+        self.config.symlink_to(target)
+        self.assertEqual(self.install()[0], 0)
+        self.assertTrue(self.config.is_symlink())
+        self.assertEqual(self.config.readlink(), target)
+        self.assertFalse(target.exists())
+        self.assertEqual(list(self.config.parent.glob(".compositor.toml.*")), [])
+
+    def test_failed_config_publication_never_leaves_partial_file(self):
+        self.config.parent.mkdir(parents=True)
+        with mock.patch.object(ic.os, "link", side_effect=PermissionError("injected")):
+            with self.assertRaises(PermissionError):
+                ic.publish_new_config(self.config, b"complete")
+        self.assertFalse(self.config.exists())
+        self.assertEqual(list(self.config.parent.glob(".compositor.toml.*")), [])
+
     def test_missing_binary_fails_without_writing(self):
         self.comp.unlink()
         code, _, err = self.install()
