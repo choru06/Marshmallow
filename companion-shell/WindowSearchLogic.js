@@ -3,10 +3,22 @@
 const filters=["all","visible","minimized","grouped","ungrouped"];
 function integer(n,min,max) { return Number.isInteger(n)&&n>=min&&n<=max; }
 function marker(s) { return typeof s==="string"&&/^[0-9a-f]{16}$/.test(s); }
+// Match Rust str::split_whitespace and char::is_control. ECMAScript \s
+// additionally includes FEFF, which is a real search character in Rust.
+function queryTokens(query) {
+    return query.split(/[\u0009-\u000d\u0020\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+/).filter(Boolean);
+}
+function validQuery(query) {
+    if (typeof query!=="string" || query.length>256 || /[\u0000-\u001f\u007f-\u009f]/.test(query)) return false;
+    let count=0;
+    for (const ch of query) {
+        const scalar=ch.codePointAt(0);
+        if (++count>128 || (scalar>=0xd800&&scalar<=0xdfff)) return false;
+    }
+    return queryTokens(query).length<=8;
+}
 function validSpec(s) {
-    return !!s&&typeof s.query==="string"&&Array.from(s.query).length<=128
-        && !/[\u0000-\u001f\u007f-\u009f]/.test(s.query)
-        && (s.query.trim()===""||s.query.trim().split(/\s+/).length<=8)
+    return !!s&&validQuery(s.query)
         && integer(s.scope,0,9)&&filters.includes(s.filter)&&integer(s.page,0,65535);
 }
 function command(s) {

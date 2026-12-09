@@ -52,3 +52,23 @@ test("navigation and relocation use each result's actual workspace",()=>{
     assert.equal(logic.matchesAction({ok:true,operation:"group",workspace:1,destination:2},{operation:"group",workspace:1,destination:2}),true);
     assert.equal(logic.matchesAction({ok:true,operation:"group",workspace:2,destination:2},{operation:"group",workspace:1,destination:2}),false);
 });
+
+test("all navigation surfaces use the Rust Unicode scalar and whitespace contract",()=>{
+    const nav=require("./qml_js_loader")("DesktopNavigatorLogic.js");
+    const palette=require("./qml_js_loader")("DesktopPaletteLogic.js");
+    const specs=q=>[logic.validSpec({...spec(),query:q}),nav.validSpec({query:q,kind:"all",page:0}),palette.validQuery(q)];
+    for(const separator of [" ","\u00a0","\u1680",...Array.from({length:11},(_,i)=>String.fromCharCode(0x2000+i)),"\u2028","\u2029","\u202f","\u205f","\u3000"]) {
+        assert.deepEqual(specs(Array(8).fill("a").join(separator)),[true,true,true]);
+        assert.deepEqual(specs(Array(9).fill("a").join(separator)),[false,false,false]);
+    }
+    for(const q of ["\ud800","\udc00","a\ud800b","\na","a\u0085","😀".repeat(129),"a".repeat(129)])
+        assert.deepEqual(specs(q),[false,false,false]);
+    for(const q of ["😀".repeat(128),"a".repeat(128),Array(9).fill("a").join("\ufeff"),"\ufeff","a b"])
+        assert.deepEqual(specs(q),[true,true,true]);
+    assert.equal(logic.command({...spec(),query:" \ufeff "})[3]," \ufeff ");
+    assert.equal(nav.command({query:" \ufeff ",kind:"all",page:0})[3]," \ufeff ");
+    assert.equal(palette.rank("\ufeff",["색상"]),-1);
+    assert.equal(nav.localRows({query:"\ufeff",kind:"tools",page:0},[]).length,0);
+    assert.equal(palette.combinedRows(" blender ","window",[],{...sample(),query:" blender "}).length,2);
+    assert.equal(palette.combinedRows(" blender ","window",[],{...sample(),query:"blender"}).length,0);
+});

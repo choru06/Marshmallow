@@ -40,7 +40,7 @@ ToolPage {
         event.accepted=true;
     }
 
-    function spec() { return {query:query.trim(),kind:kind,page:page}; }
+    function spec() { return {query:query,kind:kind,page:page}; }
     function invalidate() {
         generation++; result=null; acceptedSpec=null; pending=null; selectedIndex=-1;
     }
@@ -161,7 +161,7 @@ ToolPage {
         objectName: "navigatorField"
         theme: nav.theme; label: "통합 탐색 검색어"
         placeholderText: "Blender, 작업 공간 3, creative…"
-        maximumLength: 128; readOnly: nav.actionBusy; text: nav.query
+        maximumLength: 256; readOnly: nav.actionBusy; text: nav.query
         onTextEdited: nav.query=text
         onInputMethodComposingChanged: {
             if (inputMethodComposing) { debounce.stop(); nav.invalidate(); }

@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: MIT
 const assert=require("node:assert/strict");
-const fs=require("node:fs"),path=require("node:path"),vm=require("node:vm");
 const {test}=require("node:test");
-const logic=vm.createContext({});
-vm.runInContext(fs.readFileSync(path.join(__dirname,"../companion-shell/DesktopNavigatorLogic.js"),"utf8").replace(/^\.pragma library\s*/m,""),logic);
+const logic=require("./qml_js_loader")("DesktopNavigatorLogic.js");
 const spec=()=>({query:"",kind:"all",page:0});
 const sample=()=>({ok:true,epoch:"0123456789abcdef",active:1,query:"",kind:"all",page:0,total:3,entries:[
     {kind:"app",key:"org.blender.Blender",title:"Blender",detail:"Model",workspace:3,count:2,hidden:1,target:"1111111111111111"},

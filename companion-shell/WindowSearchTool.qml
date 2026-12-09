@@ -50,7 +50,7 @@ ToolPage {
         return true;
     }
 
-    function spec(page) { return {query:query.trim(),scope:scope,filter:filter,page:page}; }
+    function spec(page) { return {query:query,scope:scope,filter:filter,page:page}; }
     function clearPending() { pendingOperation=""; destination=0; }
     function invalidate() {
         generation++;
@@ -191,7 +191,7 @@ ToolPage {
         theme: search.theme
         label: "창 검색어"
         placeholderText: "예: 블렌더, ㅂㄹㄷ, krita"
-        maximumLength: 128
+        maximumLength: 256
         readOnly: search.actionBusy
         text: search.query
         onTextEdited: search.query=text

@@ -65,7 +65,7 @@ ToolPage {
     }
     function requestWindows() {
         if (!active||!visible||!wantsWindows()||field.inputMethodComposing||windowBridge.running) return;
-        const spec={query:query.trim(),scope:0,filter:"all",page:0};
+        const spec={query:query,scope:0,filter:"all",page:0};
         const args=Windows.command(spec);
         if (!args) return;
         requestSpec=spec;
@@ -189,7 +189,7 @@ ToolPage {
         theme: palette.theme
         label: "통합 검색어"
         placeholderText: "예: 블렌더, ㅈㅇㅎㄱ, workspace 3, 색상"
-        maximumLength: 128
+        maximumLength: 256
         readOnly: palette.actionBusy
         text: palette.query
         onTextEdited: palette.query=text
@@ -239,7 +239,7 @@ ToolPage {
         TouchButton {
             theme: palette.theme; Layout.fillWidth: true; text: "고급 창 검색"
             enabled: Palette.validQuery(palette.query)&&!palette.actionBusy
-            onClicked: palette.routeRequested({kind:"search",query:palette.query.trim()})
+            onClicked: palette.routeRequested({kind:"search",query:palette.query})
         }
     }
     ToolLabel { theme: palette.theme; visible: palette.wantsWindows()&&text!==""; text: palette.windowMessage; Accessible.role: Accessible.AlertMessage }
