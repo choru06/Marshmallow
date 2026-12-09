@@ -175,11 +175,21 @@ function visibleBounds(item, canvas, left, right, localRect) {
     }
     if (left !== undefined || right !== undefined) {
         if (!Number.isFinite(left) || !Number.isFinite(right) || right<=left) return null;
-        points=clipX(clipX(points,left,1),right,-1);
-        if(points.length<3 || !signedArea(points)) return null;
+        // A contained polygon is unchanged by either horizontal plane.
+        // Keep the ancestor polygon algorithm independent of this fast path.
+        let inside=true;
+        for (const p of points) {
+            if (!(p.x>=left && p.x<=right)) { inside=false; break; }
+        }
+        if (!inside) {
+            points=clipX(clipX(points,left,1),right,-1);
+            if(points.length<3 || !signedArea(points)) return null;
+        }
     }
-    const ys=points.map(p=>p.y);
-    const top=Math.min(...ys), bottom=Math.max(...ys);
+    let top=Infinity, bottom=-Infinity;
+    for (const p of points) {
+        top=Math.min(top,p.y); bottom=Math.max(bottom,p.y);
+    }
     return ancestor===canvas && Number.isFinite(top) && Number.isFinite(bottom)
         && bottom>top ? {top,bottom} : null;
 }
