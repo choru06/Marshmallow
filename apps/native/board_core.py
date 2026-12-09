@@ -20,6 +20,10 @@ MAX_CARDS = 64
 MAX_BATCH = 16
 MAX_FILE = 32 * 1024 * 1024
 MAX_PREVIEW = 128 * 1024
+# Bound SQLite's materialized records, including corrupt on-disk fields.
+# Keep cards() compatible with legacy TEXT previews of up to MAX_PREVIEW
+# code points (four UTF-8 bytes each), plus metadata and record overhead.
+MAX_BOARD_ROW_BYTES = 4 * (MAX_PREVIEW + 32 + 32 + 256 + 80) + 1024
 WORLD = 4096
 SCHEMAS = {
     'boards': 'CREATE TABLE boards (id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL)',
@@ -343,6 +347,7 @@ class BoardStore:
         self.db = sqlite3.connect(private_path(path), timeout=0.2, isolation_level=None)
         self.db.row_factory = sqlite3.Row
         try:
+            self.db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, MAX_BOARD_ROW_BYTES)
             self.db.execute('PRAGMA trusted_schema=OFF')
             self.db.execute('PRAGMA foreign_keys=ON')
             # A current database needs only a read snapshot. Acquire a
