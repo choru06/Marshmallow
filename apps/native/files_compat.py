@@ -13,7 +13,7 @@ from apps.compat.catalog import strict_object
 from apps.compat.core import (CompatError, FILE_RUNTIME_ARGS, SUFFIXES, execute,
                               make_plan, routes, validate_plan_identity)
 from apps.compat.setup import route_preparation, setup_report
-from .files_preview import file_identity
+from .files_preview import document_suffix, file_identity
 from .files_open import UNSAFE_PATH
 
 COMPAT_SUFFIXES = frozenset(SUFFIXES) | {".elf", ".bin"} | frozenset(
@@ -26,7 +26,7 @@ def compat_candidate(path, mode):
             or not stat.S_ISREG(mode) or len(path) > 4096
             or UNSAFE_PATH.search(path) is not None):
         return False
-    suffix = Path(path).suffix.casefold()
+    suffix = document_suffix(path)
     # Metadata only during scanning. Extensionless/executable files may be ELF.
     return suffix in COMPAT_SUFFIXES or not suffix or bool(mode & 0o111)
 

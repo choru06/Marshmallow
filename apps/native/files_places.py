@@ -1,4 +1,5 @@
 """Small, private, atomic bookmark store for the native file browser (Linux)."""
+import errno
 import fcntl
 import json
 import os
@@ -76,22 +77,37 @@ class PlacesStore:
 
     def _read(self, directory):
         try:
-            fd = os.open(self.path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
-                         dir_fd=directory)
+            pinned = os.open(self.path.name, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC,
+                             dir_fd=directory)
         except FileNotFoundError:
             return [], None
-        with os.fdopen(fd, 'rb') as file:
-            info = os.fstat(file.fileno())
+        try:
+            info = os.fstat(pinned)
+            if stat.S_ISLNK(info.st_mode):
+                raise OSError(errno.ELOOP, os.strerror(errno.ELOOP), self.path)
             if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
                     or info.st_mode & 0o077 or info.st_nlink != 1 or info.st_size > MAX_BYTES):
                 raise ValueError('unsafe favorites file')
-            # Use the verified size as an allocation hint, not a new limit.
-            data = file.read(info.st_size + 1)
-            if len(data) > info.st_size and len(data) <= MAX_BYTES:
-                data += file.read(MAX_BYTES + 1 - len(data))
             stamp = _stamp(info)
-            if _stamp(os.fstat(file.fileno())) != stamp or self._current_stamp(directory) != stamp:
+            # Open only the verified inode for content. Never open a FIFO,
+            # device or replacement pathname just to discover its type.
+            if self._current_stamp(directory) != stamp:
                 raise ValueError('favorites changed during read')
+            fd = os.open(f'/proc/self/fd/{pinned}', os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+            try:
+                with os.fdopen(fd, 'rb', closefd=False) as file:
+                    if _stamp(os.fstat(fd)) != stamp:
+                        raise ValueError('favorites changed during read')
+                    # Use the verified size as an allocation hint, not a new limit.
+                    data = file.read(info.st_size + 1)
+                    if len(data) > info.st_size and len(data) <= MAX_BYTES:
+                        data += file.read(MAX_BYTES + 1 - len(data))
+                    if _stamp(os.fstat(fd)) != stamp or self._current_stamp(directory) != stamp:
+                        raise ValueError('favorites changed during read')
+            finally:
+                os.close(fd)
+        finally:
+            os.close(pinned)
         if len(data) > MAX_BYTES:
             raise ValueError('favorites limit')
         value = json.loads(data.decode('utf-8'), object_pairs_hook=_unique_object)

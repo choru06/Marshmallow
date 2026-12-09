@@ -67,8 +67,10 @@ Item {
         property int raiseCalls: 0
         property int toggles: 0
         function togglePlaying() { toggles += 1; playbackState = isPlaying ? MprisPlaybackState.Paused : MprisPlaybackState.Playing; }
-        function next() {}
-        function previous() {}
+        property int nextCalls: 0
+        property int previousCalls: 0
+        function next() { nextCalls += 1; }
+        function previous() { previousCalls += 1; }
         function seek(seconds) { seekCalls += 1; lastOffset = seconds; }
         function raise() { raiseCalls += 1; }
     }
@@ -124,6 +126,8 @@ Item {
                 player.seekCalls = 0;
                 player.raiseCalls = 0;
                 player.toggles = 0;
+                player.nextCalls = 0;
+                player.previousCalls = 0;
                 player.trackArtUrl = "";
             }
             Mpris.players.values = [first];
@@ -232,6 +236,54 @@ Item {
             toggle.forceActiveFocus(Qt.TabFocusReason);
             keyClick(Qt.Key_Return);
             compare(first.toggles, 1, "keyboard activation still works");
+        }
+        function test_transport_rechecks_player_after_remembering() {
+            Mpris.players.values = [first, second];
+            for (const command of ["toggle","next","previous","seekTo","seekBy"]) {
+                media.releasePlayer();
+                media.recentInstance = null;
+                Mpris.players.values = [first];
+                Mpris.players.values = [first, second];
+                compare(media.player,first);
+                const swap = () => {
+                    if (media.recentInstance === first) media.selectPlayerInstance(second);
+                };
+                media.recentInstanceChanged.connect(swap);
+                try {
+                    if (command === "seekTo" || command === "seekBy")
+                        verify(!media[command](10,media.trackKey));
+                    else verify(!media[command]());
+                    compare(media.player,second);
+                    compare(first.toggles+second.toggles+first.nextCalls+second.nextCalls+
+                            first.previousCalls+second.previousCalls,0);
+                    compare(first.position,30);
+                    compare(second.position,30);
+                } finally { media.recentInstanceChanged.disconnect(swap); }
+            }
+        }
+        function test_transport_rechecks_track_and_capability_after_remembering() {
+            const change = () => {
+                if (media.recentInstance === first) first.uniqueId++;
+            };
+            media.recentInstanceChanged.connect(change);
+            try {
+                verify(!media.seekTo(20,media.trackKey));
+                compare(first.position,30);
+                media.recentInstance = null;
+                verify(!media.next());
+                compare(first.nextCalls,0);
+            } finally { media.recentInstanceChanged.disconnect(change); }
+            media.recentInstance = null;
+            const pause = () => {
+                if (media.recentInstance === first) first.playbackState = MprisPlaybackState.Paused;
+            };
+            media.recentInstanceChanged.connect(pause);
+            try {
+                verify(!media.toggle());
+                compare(first.toggles,0);
+            } finally { media.recentInstanceChanged.disconnect(pause); }
+            verify(media.toggle());
+            compare(first.toggles,1);
         }
         function test_player_management_buttons_do_not_redirect_a_held_press() {
             Mpris.players.values = [first, second, third];

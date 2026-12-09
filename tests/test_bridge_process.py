@@ -64,6 +64,7 @@ QtObject {
     property var environment: ({})
     property bool running: false
     property bool failStart: false
+    property bool exitOnStart: false
     property QtObject stdout
     property int starts: 0
     property var kills: []
@@ -72,7 +73,10 @@ QtObject {
     onRunningChanged: if (running) {
         starts++;
         if (failStart) running = false;
-        else started();
+        else {
+            started();
+            if (exitOnStart) finish(0,0);
+        }
     }
     function output(payload) {
         stdout.text = payload;
@@ -163,6 +167,43 @@ QtObject {
         call(self.worker, "output", '{"ok":true,"value":3}')
         QTest.qWait(10)
         self.assertEqual(self.results, [{"ok": True, "value": 3}])
+
+    def test_fast_exit_and_queued_startup_check_preserve_drain(self):
+        self.worker.setProperty("exitOnStart", True)
+        self.start()
+        self.assertTrue(self.worker.property("exitDone"))
+        call(self.request, "checkLaunch")
+        self.assertEqual(self.results, [])
+        self.assertTrue(self.request.property("running"))
+        call(self.worker, "output", '{"ok":true,"value":"fast"}')
+        QTest.qWait(10)
+        self.assertEqual(self.results, [{"ok": True, "value": "fast"}])
+
+    def test_busy_release_cannot_start_next_request_before_result_delivery(self):
+        self.start()
+        premature = []
+        accepted = []
+
+        def on_active():
+            if not self.request.property("active"):
+                premature.append(call(self.request, "start", ["premature"]))
+
+        def on_finished(_result):
+            accepted.append(call(self.request, "start", ["next"]))
+
+        self.request.activeChanged.connect(on_active)
+        self.request.finished.connect(on_finished)
+        try:
+            self.finish('{"ok":true,"value":"old"}')
+            self.assertEqual(premature, [False])
+            self.assertEqual(accepted, [True])
+            self.assertEqual(self.results, [{"ok": True, "value": "old"}])
+            self.assertEqual(variant(self.worker.property("command")), ["next"])
+        finally:
+            self.request.activeChanged.disconnect(on_active)
+            self.request.finished.disconnect(on_finished)
+        self.finish('{"ok":true,"value":"new"}')
+        self.assertEqual(self.results[-1], {"ok": True, "value": "new"})
 
     def test_malformed_scalar_array_and_missing_ok_are_rejected(self):
         for payload in ("", "{", "null", "true", "42", '"ok"', "[]", "{}", '{"ok":1}', '{"ok":"true"}'):

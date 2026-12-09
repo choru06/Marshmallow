@@ -82,16 +82,34 @@ TouchButton {
         }
         Repeater {
             model: ["cpu", "memory"]
-            Row {
+            Item {
                 id: metric
                 required property string modelData
-                readonly property string readingText: modelData === "cpu" ? (widget.cpu ? "CPU " + widget.cpu : "")
-                    : (widget.memory ? "RAM " + widget.memory : "")
+                readonly property string prefix: modelData === "cpu" ? "CPU " : "RAM "
+                readonly property string readingText: modelData === "cpu" ? (widget.cpu ? prefix + widget.cpu : "")
+                    : (widget.memory ? prefix + widget.memory : "")
+                // Measure all possible whole-percent strings once per font,
+                // not on each reading. This also works with non-tabular fonts.
+                FontMetrics { id: readoutMetrics; font: readout.font }
+                readonly property real reservedLabelWidth: {
+                    let maximum = 0;
+                    for (let value = 0; value <= 100; ++value)
+                        maximum = Math.max(maximum, readoutMetrics.advanceWidth(prefix + value + "%"));
+                    return Math.ceil(maximum);
+                }
+                readonly property var slot: Metrics.metricLayout(widget.availableWidth,
+                    reservedLabelWidth, 40, 4, widget.mirrored)
                 objectName: "systemMetric_" + modelData
                 visible: readingText !== ""
-                spacing: 4
+                width: slot.width
+                height: Math.max(readout.implicitHeight, widget.theme.typeScale.control)
                 Text {
+                    id: readout
+                    objectName: "systemMetricReadout_" + metric.modelData
                     anchors.verticalCenter: parent.verticalCenter
+                    x: metric.slot.labelX
+                    width: metric.slot.labelWidth
+                    wrapMode: Text.WrapAnywhere
                     text: metric.readingText
                     color: widget.theme.ink
                     font.family: widget.theme.fontFamily
@@ -111,9 +129,10 @@ TouchButton {
                     readonly property color lineColor: widget.theme.highContrast === true ? widget.theme.ink : widget.theme.secondary
                     readonly property real lineWidth: widget.theme.highContrast === true ? 2 : 1.5
                     objectName: "systemSparkline_" + metric.modelData
-                    visible: points.length >= 2
+                    visible: points.length >= 2 && metric.slot.graphWidth > 0
                     anchors.verticalCenter: parent.verticalCenter
-                    width: 40
+                    x: metric.slot.graphX
+                    width: metric.slot.graphWidth
                     height: widget.theme.typeScale.control
                     Accessible.ignored: true
                     renderStrategy: Canvas.Cooperative
@@ -140,6 +159,13 @@ TouchButton {
                             if (index === 0) context.moveTo(x, y); else context.lineTo(x, y);
                         }
                         context.stroke();
+                        // A small solid endpoint identifies the actual latest
+                        // observation without inventing an interpolated value.
+                        const latest = points[points.length - 1];
+                        context.fillStyle = lineColor;
+                        context.beginPath();
+                        context.arc(latest.x, latest.y, 1, 0, Math.PI * 2);
+                        context.fill();
                     }
                 }
             }
