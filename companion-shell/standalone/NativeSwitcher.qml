@@ -545,10 +545,10 @@ Scope {
                                     clip: true
                                     horizontalAlignment: Text.AlignHCenter
                                     verticalAlignment: Text.AlignVCenter
-                                    text: Layout.cardTitle(
-                                        !panel.metrics.contextHeight && !panel.metrics.headerHeight && card.modelData.context
-                                            ? card.modelData.context + " · " + card.modelData.title : card.modelData.title,
-                                        card.modelData.active, panel.metrics.showBadge)
+                                    text: Layout.cardTitle(card.modelData.title,
+                                        card.modelData.active, panel.metrics.showBadge,
+                                        !panel.metrics.contextHeight && !panel.metrics.headerHeight
+                                            ? card.modelData.context : "")
                                     textFormat: Text.PlainText
                                     wrapMode: Text.Wrap
                                     maximumLineCount: panel.metrics.titleLines
@@ -608,8 +608,23 @@ Scope {
                             HoverHandler { id: hover }
                             TapHandler {
                                 id: tap
-                                onTapped: if (switcher.selectRow(card.modelData)) switcher.commit()
+                                property var pressIntent: null
+                                onPressedChanged: {
+                                    if (pressed) pressIntent = Layout.cardPressIntent(card.modelData,
+                                        switcher.rows, switcher.presentationRevision);
+                                }
+                                onCanceled: pressIntent = null
+                                onTapped: {
+                                    const intent = pressIntent;
+                                    pressIntent = null;
+                                    if (Layout.cardPressMatches(intent, card.modelData, switcher.rows,
+                                            switcher.presentationRevision) && switcher.selectRow(card.modelData))
+                                        switcher.commit();
+                                }
                             }
+                            // ListView can reassign modelData while a passive
+                            // grab is held. Even an A→B→A reassignment cancels.
+                            onModelDataChanged: tap.pressIntent = null
                         }
                     }
                 }

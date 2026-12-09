@@ -372,6 +372,28 @@ Item {
             show();
             verify(!switcher.rows.some(row => row.id === selected.id));
         }
+        function test_held_tap_does_not_commit_after_membership_changes() {
+            show();
+            const strip = part("nativeSwitcherStrip");
+            const card = strip.itemAtIndex(1);
+            verify(!!card);
+            const point = card.mapToItem(strip, card.width / 2, card.height / 2);
+            mousePress(strip, point.x, point.y);
+            // The target survives, but a preceding card disappears and the
+            // strip may reposition. No action may come from the old press.
+            testMonitor.windows = testMonitor.windows.filter(row => row.id !== "window-0");
+            tryCompare(switcher, "currentIndex", 0);
+            mouseRelease(strip, point.x, point.y);
+            wait(0);
+            compare(root.activated.length, 0);
+            if (!switcher.shown) show();
+            tryVerify(() => inView(switcher.currentIndex));
+            const live = strip.itemAtIndex(switcher.currentIndex);
+            const expected = switcher.currentRow.id;
+            mouseClick(live, live.width / 2, live.height / 2);
+            tryCompare(switcher, "shown", false);
+            compare(root.activated, [expected]);
+        }
         function test_removed_selection_never_activates_another_window() {
             show();
             testMonitor.windows = testMonitor.windows.filter(row => row.id !== "window-1");

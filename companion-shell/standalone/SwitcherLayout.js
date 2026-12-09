@@ -48,8 +48,22 @@ function metrics(width, height, bodySize, controlSize, count, captionSize = 13, 
         badgeHeight, badgeBand, showBadge, contextHeight, contextGap};
 }
 
-function cardTitle(title, active, showBadge) {
-    return active && !showBadge ? "지금 · " + title : title;
+function cardTitle(title, active, showBadge, inlineContext = "") {
+    const primary = active && !showBadge ? "지금 · " + title : title;
+    // On a short output the label may elide; the title is the primary
+    // identity and must precede optional workspace/output context.
+    return inlineContext ? primary + " · " + inlineContext : primary;
+}
+
+// Capture a tap at press time. A membership change may reposition cards
+// under a stationary finger, even when the original window survives.
+function cardPressIntent(row, rows, revision) {
+    if (!row || row.revision !== revision || !rows.includes(row)) return null;
+    return {row: row, rows: rows, revision: revision};
+}
+function cardPressMatches(intent, row, rows, revision) {
+    return !!intent && intent.rows === rows && intent.revision === revision
+        && intent.row === row && row.revision === revision && rows.includes(row);
 }
 
 
