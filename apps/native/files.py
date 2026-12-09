@@ -7,7 +7,7 @@ from pathlib import Path
 
 from .files_preview import file_identity, document_suffix, _preview_kind_from_suffix
 from .files_properties import property_identity
-from .files_open import _safe_candidate_path, _open_suffix_allowed
+from .files_open import UNSAFE_PATH, _safe_candidate_path, _open_suffix_allowed
 from .files_compat import _compat_suffix_allowed
 from .files_mutations import directory_identity, entry_identity, open_directory
 
@@ -84,15 +84,17 @@ def scan_directory(path, *, limit=MAX_ENTRIES):
     raise ValueError('directory changed during scan')
 
 
-def _scan_hints(path, mode):
+def _scan_hints(path, mode, name=None, directory_safe=False):
     """Share metadata-only classification; never an execution approval."""
     if not stat.S_ISREG(mode):
         return '', False, False
-    suffix = document_suffix(path)
+    suffix = document_suffix(path if name is None else name)
     preview = _preview_kind_from_suffix(suffix)
     can_open = _open_suffix_allowed(suffix, mode)
     can_compat = len(path) <= 4096 and _compat_suffix_allowed(suffix, mode)
-    if (can_open or can_compat) and not _safe_candidate_path(path):
+    if (can_open or can_compat) and not (
+            _safe_candidate_path(path) if name is None else
+            directory_safe and UNSAFE_PATH.search(name) is None):
         can_open = can_compat = False
     return preview, can_open, can_compat
 
@@ -103,6 +105,8 @@ def _scan_once(directory, directory_id, limit):
     mutation_identities = {}
     selection_identities = {}
     uid = os.getuid()
+    # scandir names are single path components; a slash cannot be unsafe.
+    directory_safe = _safe_candidate_path(directory)
     with open_directory(directory, directory_id) as fd, os.scandir(fd) as entries:
         root_info = os.fstat(fd)
         before = entry_identity(root_info)
@@ -111,7 +115,8 @@ def _scan_once(directory, directory_id, limit):
             if index >= limit:
                 limited = True
                 break
-            if not _utf8(entry.name):
+            name = entry.name
+            if not _utf8(name):
                 skipped += 1
                 continue
             try:
@@ -122,18 +127,18 @@ def _scan_once(directory, directory_id, limit):
             mode = info.st_mode
             kind = ('directory' if stat.S_ISDIR(mode) else 'file' if stat.S_ISREG(mode)
                     else 'link' if stat.S_ISLNK(mode) else 'other')
-            entry_path = os.path.join(directory, entry.name)
+            entry_path = os.path.join(directory, name)
             selection_identities[entry_path] = (info.st_dev, info.st_ino, stat.S_IFMT(mode), info.st_ctime_ns)
-            preview, can_open, can_compat = _scan_hints(entry_path, mode)
+            preview, can_open, can_compat = _scan_hints(entry_path, mode, name, directory_safe)
             if kind == 'file':
                 identities[entry_path] = file_identity(info)
             if kind in ('file', 'directory'):
                 property_identities[entry_path] = property_identity(info)
                 mutation_identities[entry_path] = entry_identity(info)
-            rows.append({'name': entry.name, 'path': entry_path, 'kind': kind,
+            rows.append({'name': name, 'path': entry_path, 'kind': kind,
                          'previewKind': preview, 'canOpen': can_open, 'canCompat': can_compat,
                          'canTrash': kind == 'file' and info.st_uid == uid and info.st_nlink == 1,
-                         'hidden': entry.name.startswith('.'),
+                         'hidden': name.startswith('.'),
                          'size': info.st_size if kind == 'file' else 0,
                          'modifiedMs': info.st_mtime_ns // 1_000_000 if kind == 'file' else None})
         rows.sort(key=lambda row: (row['kind'] != 'directory', *_name_key(row['name'])))

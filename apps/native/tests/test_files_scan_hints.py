@@ -61,6 +61,44 @@ class ScanHintTests(unittest.TestCase):
                 else:
                     self.assertNotIn(path, result['identities'])
 
+    def test_scandir_component_hints_match_full_path_policy(self):
+        # The parent classification is valid only for the scanned single name.
+        names = ('.blend', '..blend', '...blend', '.hidden.BLEND', 'foo.',
+                 '한글.blend', 'foo', 'asset.exe', 'a\u202eb.blend', 'a\x7f.exe',
+                 'a\n.txt', 'a\x9f.png', 'asset.tar.gz', 'x'*40+'.blend')
+        parents = ('/', '/tmp/a.b', '/tmp/\u202e', '/한글/'+('a'*1000),
+                   '/'+('a'*4080))
+        for parent in parents:
+            safe = files_open._safe_candidate_path(parent)
+            for name in names:
+                path = os.path.join(parent, name)
+                for mode in (stat.S_IFREG|0o600, stat.S_IFREG|0o700,
+                             stat.S_IFDIR|0o700, stat.S_IFLNK|0o777, stat.S_IFIFO|0o600):
+                    expected = (files_preview.preview_kind(path) if stat.S_ISREG(mode) else '',
+                                files_open.open_candidate(path, mode),
+                                files_compat.compat_candidate(path, mode))
+                    self.assertEqual(files._scan_hints(path, mode, name, safe), expected,
+                                     (path, mode))
+
+    def test_common_directory_validated_once(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for dirname in ('ordinary', 'unsafe\u202e'):
+                parent = root / dirname
+                parent.mkdir()
+                for name in ('scene.blend', 'image.png', 'a\u202e.exe', 'foo', '.hidden.png'):
+                    (parent / name).touch()
+                with patch.object(files, '_safe_candidate_path',
+                                  wraps=files._safe_candidate_path) as check:
+                    result = files.scan_directory(str(parent))
+                    check.assert_called_once_with(str(parent.resolve()))
+                for row in result['rows']:
+                    info = os.lstat(row['path'])
+                    self.assertEqual((row['previewKind'], row['canOpen'], row['canCompat']),
+                                     (files_preview.preview_kind(row['path']),
+                                      files_open.open_candidate(row['path'], info.st_mode),
+                                      files_compat.compat_candidate(row['path'], info.st_mode)))
+
 
 if __name__ == '__main__':
     unittest.main()
