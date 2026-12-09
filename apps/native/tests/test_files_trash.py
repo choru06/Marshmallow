@@ -200,3 +200,109 @@ class TrashTests(unittest.TestCase):
         self.assertEqual(record['name'], source.name)
         self.assertEqual(self.store.restore(record), 'restored')
         self.assertEqual(source.read_bytes(), b'exact')
+
+
+class TrashReservationFailureTests(unittest.TestCase):
+    """Failure before rename must not spend trash capacity or leak an fd."""
+
+    def make_store(self, backend):
+        from apps.native.files_standard_trash import StandardTrashStore
+
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        home = Path(temporary.name)
+        source = home / 'work.blend'
+        source.write_bytes(b'original work')
+        store = (TrashStore(home / 'private') if backend == 'private'
+                 else StandardTrashStore(home=home, data_home=home / 'data'))
+        module = ('apps.native.files_trash' if backend == 'private'
+                  else 'apps.native.files_standard_trash')
+        return store, source, module
+
+    def put(self, store, source):
+        return store.put(str(source), identity(source.stat()), directory_identity(source.parent.stat()))
+
+    def assert_closed(self, fd):
+        try:
+            os.fstat(fd)
+        except OSError as error:
+            self.assertEqual(error.errno, errno.EBADF)
+        else:
+            os.close(fd)  # Keep a failing regression test from leaking into the suite.
+            self.fail('reserved metadata descriptor was not closed')
+
+    def test_repeated_failed_reservations_do_not_exhaust_capacity(self):
+        from contextlib import contextmanager
+
+        real_fdopen = os.fdopen
+        for backend in ('private', 'standard'):
+            for fault in ('wrapper', 'partial-write'):
+                with self.subTest(backend=backend, fault=fault):
+                    store, source, module = self.make_store(backend)
+                    for attempt in range(4):
+                        captured = []
+
+                        @contextmanager
+                        def partial(fd, mode, **kwargs):
+                            with real_fdopen(fd, mode, **kwargs) as stream:
+                                class Partial:
+                                    def write(self, data):
+                                        stream.write(data[:8])
+                                        stream.flush()
+                                        raise OSError(errno.ENOSPC, 'injected partial write')
+                                yield Partial()
+
+                        def fail(fd, mode, **kwargs):
+                            captured.append(fd)
+                            if fault == 'wrapper':
+                                raise OSError(errno.ENOMEM, 'injected wrapper failure')
+                            return partial(fd, mode, **kwargs)
+
+                        with patch(module + '.MAX_ITEMS', 2), patch(module + '.os.fdopen', side_effect=fail):
+                            with self.assertRaises(OSError) as error:
+                                self.put(store, source)
+                        self.assertEqual(error.exception.errno, errno.ENOMEM if fault == 'wrapper' else errno.ENOSPC)
+                        self.assertEqual(len(captured), 1)
+                        self.assert_closed(captured[0])
+                        self.assertEqual(source.read_bytes(), b'original work')
+                        self.assertEqual(store.list(), ([], 0), f'attempt {attempt}')
+                    with patch(module + '.MAX_ITEMS', 2):
+                        self.assertEqual(self.put(store, source), 'moved')
+                    rows, skipped = store.list()
+                    self.assertEqual(skipped, 0)
+                    self.assertEqual(len(rows), 1)
+                    self.assertEqual(store.restore(rows[0]), 'restored')
+                    self.assertEqual(source.read_bytes(), b'original work')
+                    self.assertEqual(store.list(), ([], 0))
+
+    def test_failed_reservation_never_removes_replacement_or_payload(self):
+        for backend in ('private', 'standard'):
+            for race in ('metadata-replacement', 'payload'):
+                with self.subTest(backend=backend, race=race):
+                    store, source, module = self.make_store(backend)
+                    captured = []
+                    protected = []
+
+                    def fail(fd, mode, **kwargs):
+                        captured.append(fd)
+                        metadata = Path(os.readlink(f'/proc/self/fd/{fd}'))
+                        if race == 'metadata-replacement':
+                            held = metadata.with_name('held')
+                            metadata.rename(held)
+                            metadata.write_bytes(b'replacement')
+                            protected.append(metadata)
+                        else:
+                            payload = (metadata.parent / 'payload' if backend == 'private'
+                                       else store.path / 'files' / metadata.name.removesuffix('.trashinfo'))
+                            payload.write_bytes(b'replacement')
+                            protected.append(payload)
+                            protected.append(metadata)
+                        raise OSError(errno.ENOMEM, 'injected wrapper failure')
+
+                    with patch(module + '.os.fdopen', side_effect=fail):
+                        with self.assertRaises(OSError):
+                            self.put(store, source)
+                    self.assert_closed(captured[0])
+                    self.assertEqual(protected[0].read_bytes(), b'replacement')
+                    self.assertTrue(all(path.is_file() for path in protected))
+                    self.assertEqual(source.read_bytes(), b'original work')

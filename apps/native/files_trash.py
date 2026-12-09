@@ -154,6 +154,35 @@ def read_metadata(directory, name, limit):
         os.close(pinned)
 
 
+def write_metadata(fd, data, discard):
+    """Own the reserved fd even if its stream fails before writing metadata."""
+    meta_id = None
+    try:
+        with os.fdopen(fd, 'wb', closefd=False) as stream:
+            stream.write(data)
+            stream.flush()
+            meta_id = entry_identity(os.fstat(fd))
+            os.fsync(fd)
+        return meta_id
+    except (OSError, ValueError, MemoryError):
+        # A partial write changes the inode's size and timestamps. Obtain its
+        # receipt while it is still pinned, but do not refresh a receipt that
+        # was already observed before fsync. The store checks the name and
+        # absence of a payload before discarding this failed reservation.
+        if meta_id is None:
+            try:
+                info = os.fstat(fd)
+                if single_owned_file(info) and not info.st_mode & 0o077:
+                    meta_id = entry_identity(info)
+            except OSError:
+                pass
+        if meta_id is not None:
+            discard(meta_id)
+        raise
+    finally:
+        os.close(fd)
+
+
 def check_storage_directory(fd, path):
     """A missing observed directory is a change, not an empty store."""
     try:
@@ -287,11 +316,8 @@ class TrashStore:
                 try:
                     fd = os.open('meta.json', os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
                                  0o600, dir_fd=item)
-                    with os.fdopen(fd, 'wb') as stream:
-                        stream.write(data)
-                        stream.flush()
-                        meta_id = entry_identity(os.fstat(fd))
-                        os.fsync(fd)
+                    meta_id = write_metadata(fd, data,
+                                             lambda receipt: self._remove_empty(root, item, key, receipt))
                     # Recovery information becomes durable before the payload moves.
                     os.fsync(item)
                     os.fsync(root)
