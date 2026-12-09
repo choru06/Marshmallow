@@ -25,3 +25,22 @@ git show da4bce187ead90236a5bd12cf4e152bbd63aafb8:apps/native/files_png_box.py >
 python -m unittest discover -s apps/native/tests -p 'test_png_box*.py' -v
 python tests/benchmark_png_binary_alpha.py /tmp/box-baseline.py
 ```
+
+## 실제 bounded PNG decoder 후속 검증
+
+원본 `files_png_preview.py` blob `7d9189a488356871ce3f212ac62fdb0e9f7b727a` 일치 확인. 로컬 최소 모듈 환경에서 의존하는 `files_preview.py`의 상수 세 개만 원본 값과 동일하게 제공했다. 디코더와 sampler 자체는 실제 소스이며 Qt GUI/전체 checkout은 아니다. 신규 통합 테스트 2/2: RGBA/gray-alpha/fractional scalar pixel oracle, sRGB 유지, progressive nearest publication 및 box refinement 일치. 총 기존·신규 테스트 9개 통과.
+
+| synthetic PNG (filter None, 8-bit) | 기존 ms | 개선 ms | 배율 |
+|---|---:|---:|---:|
+| 8192×128 RGBA random binary | 111.922 | 82.338 | 1.36 |
+| 8192×128 RGBA blocks | 106.423 | 73.913 | 1.44 |
+| 4096×128 RGBA sparse | 75.298 | 57.261 | 1.32 |
+| 4096×128 RGBA fractional | 66.084 | 67.688 | 0.976 |
+| 8192×128 gray-alpha binary | 56.541 | 47.886 | 1.18 |
+
+각 7 paired samples, 2 warmups, 결과 tuple 전체(인코딩된 PNG 바이트 포함) 일치. 일반 fractional 경로는 약 2.4% 회귀 관측(추가 이진성 검사 및 측정 변동 포함); 정확성은 유지. 실제 앱·GPU·Qt latency와 일반 PNG 전체에 대한 배율을 주장하지 않는다.
+
+```sh
+python -m unittest discover -s apps/native/tests -p 'test_png_binary_stream.py' -v
+python tests/benchmark_png_binary_stream.py /tmp/box-baseline.py
+```
