@@ -383,12 +383,14 @@ function windowOutputTopology(screens) {
         if (!screen) continue;
         const name=screen.name, x=screen.x, y=screen.y, width=screen.width, height=screen.height;
         if (typeof name !== "string" || !name || name.length>128
-                || /[\x00-\x1f\x7f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/.test(name)
-                || ![x,y,width,height].every(Number.isFinite) || width<=0 || height<=0) continue;
-        const right=x+width, bottom=y+height;
-        if (![right,bottom].every(Number.isFinite)) continue;
+                || /[\x00-\x1f\x7f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/.test(name)) continue;
+        // Geometry may be temporarily unavailable during hotplug. It cannot
+        // make another live object with the same identity unambiguous.
         if (names.has(name)) return null;
         names.add(name);
+        if (![x,y,width,height].every(Number.isFinite) || width<=0 || height<=0) continue;
+        const right=x+width, bottom=y+height;
+        if (![right,bottom].every(Number.isFinite)) continue;
         rows.push({name:name,left:x,top:y,right:right,bottom:bottom});
     }
     return rows;
