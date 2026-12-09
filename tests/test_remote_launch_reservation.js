@@ -50,3 +50,11 @@ test("normal dispatch retains payload, starts timer and hides fullscreen panel",
     assert.equal(s.sessionLaunchCheck.running,true);assert.equal(s.hides,1);
     assert.equal(s.disconnect(),true);assert.equal(s.sessionProcess.signals,1);
 });
+
+test("immediate client-running still hides fullscreen but immediate cancellation does not",()=>{
+    for(const next of ["client-running","disconnecting","idle"]){
+        const s=fixture();onWrite(s.sessionProcess,"running",v=>{if(v)s.phase=next;});
+        assert.equal(s.connect(profile,"secret",true),true);
+        assert.equal(s.hides,next==="client-running"?1:0);
+    }
+});
