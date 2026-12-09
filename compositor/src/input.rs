@@ -60,6 +60,12 @@ fn axis_payload(amount: Option<f64>, v120: Option<f64>, source: AxisSource) -> (
     (pixels, discrete, stop)
 }
 
+// Axis-stop is a lifecycle notification, not a new scroll intent.
+fn axis_event_has_motion<B: InputBackend>(event: &B::PointerAxisEvent) -> bool {
+    [Axis::Horizontal, Axis::Vertical].into_iter().any(|axis|
+        axis_payload(event.amount(axis), event.amount_v120(axis), event.source()).0 != 0.0)
+}
+
 fn overview_axis(amount: Option<f64>, v120: Option<f64>, source: AxisSource) -> (f64, bool) {
     let (pixels, discrete, _) = axis_payload(amount, v120, source);
     match discrete {
@@ -220,6 +226,8 @@ impl State {
         &mut self, event: InputEvent<B>, touch_location: Option<Point<f64, Logical>>,
     ) {
         self.validate_overview();
+        let axis_motion = matches!(&event, InputEvent::PointerAxis { event }
+            if axis_event_has_motion::<B>(event));
         // A new deliberate input must interact with the native layout, not
         // a moving preview. Do not cancel on the release that ended Overview.
         match &event {
@@ -231,7 +239,11 @@ impl State {
                 self.overview_input_epoch = self.overview_input_epoch.wrapping_add(1);
                 self.cancel_overview_exit();
             }
-            InputEvent::TouchDown { .. } | InputEvent::PointerAxis { .. } => {
+            InputEvent::TouchDown { .. } => {
+                self.overview_input_epoch = self.overview_input_epoch.wrapping_add(1);
+                self.cancel_overview_exit();
+            }
+            InputEvent::PointerAxis { .. } if axis_motion => {
                 self.overview_input_epoch = self.overview_input_epoch.wrapping_add(1);
                 self.cancel_overview_exit();
             }
@@ -275,10 +287,12 @@ impl State {
                 self.on_pointer_button(event.button_code(), event.state(), event.time_msec());
             }
             InputEvent::PointerAxis { event } => {
-                self.super_tap_armed = None;
-                self.cancel_client_gesture(event.time_msec());
-                self.abort_viewport_swipe();
-                self.on_pointer_axis::<B>(&event);
+                if axis_motion {
+                    self.super_tap_armed = None;
+                    self.cancel_client_gesture(event.time_msec());
+                    self.abort_viewport_swipe();
+                }
+                self.on_pointer_axis::<B>(&event, axis_motion);
             }
             InputEvent::GestureSwipeBegin { event } => self.begin_input_gesture(Kind::Swipe, event.device().id(), event.fingers(), event.time_msec()),
             InputEvent::GestureSwipeUpdate { event } => {
@@ -1165,7 +1179,7 @@ impl State {
         }
     }
 
-    fn on_pointer_axis<B: InputBackend>(&mut self, event: &B::PointerAxisEvent) {
+    fn on_pointer_axis<B: InputBackend>(&mut self, event: &B::PointerAxisEvent, axis_motion: bool) {
         let source = event.source();
         if self.overview.is_some() {
             let step = |axis| overview_axis(event.amount(axis), event.amount_v120(axis), source);
@@ -1178,6 +1192,7 @@ impl State {
         if !self.overview_buttons.is_empty() || !self.overview_touches.is_empty() { return; }
         if self.assist_pointer.active() { return; }
         if self.snap_assist.is_some() {
+            if !axis_motion { return; }
             self.clear_snap_assist();
             self.refresh_workspace_pointer();
         }

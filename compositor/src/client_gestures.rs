@@ -162,11 +162,30 @@ mod tests {
         fn scale(&self) -> f64 { self.scale }
         fn rotation(&self) -> f64 { self.rotation }
     }
+    #[derive(Clone, Copy, Debug)]
+    struct ScrollSample {
+        device: Pad, time: u32, source: AxisSource,
+        horizontal: Option<f64>, vertical: Option<f64>, v120: Option<f64>,
+    }
+    impl Event<Backend> for ScrollSample {
+        fn device(&self) -> Pad { self.device }
+        fn time(&self) -> u64 { u64::from(self.time) * 1000 }
+    }
+    impl PointerAxisEvent<Backend> for ScrollSample {
+        fn source(&self) -> AxisSource { self.source }
+        fn amount(&self, axis: Axis) -> Option<f64> {
+            match axis { Axis::Horizontal => self.horizontal, Axis::Vertical => self.vertical }
+        }
+        fn amount_v120(&self, axis: Axis) -> Option<f64> {
+            match axis { Axis::Horizontal => None, Axis::Vertical => self.v120 }
+        }
+        fn relative_direction(&self, _: Axis) -> AxisRelativeDirection { AxisRelativeDirection::Identical }
+    }
     struct Backend;
     impl InputBackend for Backend {
         type Device = Pad;
         type KeyboardKeyEvent = UnusedEvent;
-        type PointerAxisEvent = UnusedEvent;
+        type PointerAxisEvent = ScrollSample;
         type PointerButtonEvent = UnusedEvent;
         type PointerMotionEvent = UnusedEvent;
         type PointerMotionAbsoluteEvent = UnusedEvent;
@@ -240,6 +259,38 @@ mod tests {
                 swipe::Event::End { cancelled: 0, .. }] if (*dx, *dy) == (1.25, -2.5)));
         assert!(matches!(client.data.hold_events.as_slice(),
             [hold::Event::Begin { fingers: 1, .. }, hold::Event::End { cancelled: 1, .. }]));
+    }
+
+    #[test]
+    fn passive_axis_events_preserve_gesture_and_ownership_until_real_scroll() {
+        let mut server = TestServer::new();
+        let mut client = server.connect();
+        let window = server.window(&mut client, 300, 200);
+        let _objects = subscribe(&mut server, &mut client);
+        focus(&mut server, &window.server_surface);
+        let pad = Pad("gesture");
+        server.state.process_input_event::<Backend>(InputEvent::GesturePinchBegin { event: sample(pad, 2) });
+        let epoch = server.state.overview_input_epoch;
+        let stop = ScrollSample { device: Pad("scroll"), time: 3, source: AxisSource::Finger,
+            horizontal: None, vertical: Some(0.0), v120: None };
+        for event in [stop, ScrollSample { vertical: None, ..stop },
+            ScrollSample { vertical: Some(f64::NAN), ..stop }] {
+            server.state.process_input_event::<Backend>(InputEvent::PointerAxis { event });
+            assert_eq!(server.state.overview_input_epoch, epoch);
+            assert!(server.state.client_gesture.is_some());
+        }
+        server.roundtrip(&mut client);
+        assert!(client.data.pointer_events.iter().any(|event| matches!(event,
+            wayland_client::protocol::wl_pointer::Event::AxisStop { .. })));
+        server.state.process_input_event::<Backend>(InputEvent::GesturePinchUpdate { event: sample(pad, 4) });
+        server.state.process_input_event::<Backend>(InputEvent::PointerAxis {
+            event: ScrollSample { time: 5, source: AxisSource::Wheel, vertical: None, v120: Some(30.0), ..stop }
+        });
+        assert_eq!(server.state.overview_input_epoch, epoch.wrapping_add(1));
+        assert!(server.state.client_gesture.is_none());
+        server.roundtrip(&mut client);
+        assert!(matches!(client.data.pinch_events.as_slice(),
+            [pinch::Event::Begin { .. }, pinch::Event::Update { .. }, pinch::Event::End { cancelled: 1, .. }]));
     }
 
     #[test]
