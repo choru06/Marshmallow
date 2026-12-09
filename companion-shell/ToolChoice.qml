@@ -11,7 +11,14 @@ ComboBox {
     property string label: ""
     property real popupWidth: width
     property real popupMaximumHeight: 280
-    readonly property real optionHeight: Design.touchTarget + Design.spacing[0]
+    readonly property real optionHeight: Math.max(Design.touchTarget + Design.spacing[0],
+        Math.ceil(labelMetrics.height) + 2 * Design.spacing[2])
+    readonly property bool presentationActive: visible && enabled
+        && Window.visibility !== Window.Hidden && Window.visibility !== Window.Minimized
+    FontMetrics {
+        id: labelMetrics
+        font: choice.contentItem.font
+    }
     readonly property real popupMargin: Design.spacing[0]
     // Size from the control's option count, not the lazy popup delegate
     // model. A closed popup must have the same intrinsic size on open.
@@ -28,13 +35,18 @@ ComboBox {
         return popupExtent(Math.min(rows * row + 2 * pad, cap), viewport, margin);
     }
     Layout.fillWidth: true
-    implicitHeight: Design.touchTarget + Design.spacing[0]
+    implicitHeight: Math.max(optionHeight, Math.ceil(contentItem.contentHeight) + 2 * Design.spacing[2])
     implicitWidth: 160
     leftPadding: mirrored ? Design.spacing[5] + Design.spacing[0] : Design.spacing[2]
     rightPadding: mirrored ? Design.spacing[2] : Design.spacing[5] + Design.spacing[0]
     textRole: "label"
     valueRole: "id"
     Accessible.name: label
+    Accessible.description: displayText
+    // A popup is a view of one model, not permission to select the same row
+    // number from a replacement. Retire it on replacement or loss of presentation.
+    onModelChanged: if (motionReady && popup.visible) popup.close()
+    onPresentationActiveChanged: if (motionReady && !presentationActive && popup.visible) popup.close()
     // The chevron follows the real popup state. Keep a single retargetable
     // animation, and settle it immediately when the accessibility policy changes.
     property bool motionReady: false
@@ -70,7 +82,9 @@ ComboBox {
     contentItem: Text {
         text: choice.displayText
         textFormat: Text.PlainText
-        elide: choice.mirrored ? Text.ElideLeft : Text.ElideRight
+        wrapMode: Text.Wrap
+        // Long values remain readable instead of relying on a hover tooltip.
+        elide: Text.ElideNone
         horizontalAlignment: choice.mirrored ? Text.AlignRight : Text.AlignLeft
         verticalAlignment: Text.AlignVCenter
         color: choice.theme.ink
@@ -101,18 +115,25 @@ ComboBox {
         required property var modelData
         required property int index
         width: ListView.view ? ListView.view.width : choice.width
-        height: choice.optionHeight
+        height: Math.max(choice.optionHeight, Math.ceil(optionText.contentHeight) + topPadding + bottomPadding)
+        topPadding: Design.spacing[2]
+        bottomPadding: Design.spacing[2]
         highlighted: choice.highlightedIndex === index
         text: modelData.label
         Accessible.name: text
         Accessible.selected: choice.currentIndex === index
         contentItem: Text {
+            id: optionText
+            objectName: "toolChoiceOptionText"
             text: option.text
             textFormat: Text.PlainText
             color: choice.theme.ink
-            elide: choice.mirrored ? Text.ElideLeft : Text.ElideRight
-            leftPadding: choice.mirrored ? Design.spacing[5] : 0
-            rightPadding: choice.mirrored ? 0 : Design.spacing[5]
+            wrapMode: Text.Wrap
+            elide: Text.ElideNone
+            // Preserve a fixed trailing slot without shrinking the text to
+            // zero at pathological widths. The accessible value stays complete.
+            leftPadding: choice.mirrored && option.width >= 80 ? Design.spacing[5] : 0
+            rightPadding: !choice.mirrored && option.width >= 80 ? Design.spacing[5] : 0
             horizontalAlignment: choice.mirrored ? Text.AlignRight : Text.AlignLeft
             verticalAlignment: Text.AlignVCenter
             font.family: choice.theme.fontFamily
@@ -121,7 +142,7 @@ ComboBox {
         }
         Rectangle {
             objectName: "toolChoiceSelectionStamp"
-            visible: choice.currentIndex === option.index
+            visible: choice.currentIndex === option.index && option.width >= 80
             x: choice.mirrored ? Design.spacing[2] : parent.width - width - Design.spacing[2]
             anchors.verticalCenter: parent.verticalCenter
             width: 24
@@ -132,13 +153,10 @@ ComboBox {
             border.color: choice.theme.berry
             enabled: false
             Accessible.ignored: true
-            Text {
+            ControlTileMark {
                 anchors.centerIn: parent
-                text: "✓"
-                color: choice.theme.berry
-                font.family: choice.theme.fontFamily
-                font.pixelSize: choice.theme.typeScale.control
-                Accessible.ignored: true
+                color: "transparent"
+                markColor: choice.theme.berry
             }
         }
         background: Rectangle {
