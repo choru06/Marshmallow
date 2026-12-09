@@ -50,3 +50,52 @@ test("only allowlisted routes with bounded targets are emitted",()=>{
     assert.equal(logic.route({kind:"profile",name:""},"").name,"");
     assert.equal(logic.route({kind:"window",index:0},""),null);
 });
+
+test("query plan preserves original relevance across mixed script and delimiter inputs",()=>{
+    const Search=require("./qml_js_loader")("WindowSearchLogic.js");
+    const initials="ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ";
+    function fold(s){return s.toLowerCase();}
+    function koreanInitials(s) {
+    return Array.from(s).map(c=>{
+        const n=c.charCodeAt(0)-0xac00;
+        return n>=0&&n<11172?initials[Math.floor(n/588)]:c;
+    }).join("");
+}
+
+    function tokenScore(field,token) {
+    if (field===token) return 100;
+    if (field.startsWith(token)) return 85;
+    if (field.split(/[\s._\-\/]+/).includes(token)) return 75;
+    if (field.includes(token)) return 65;
+    const compact=s=>s.replace(/[\s._\-\/]+/g,"");
+    const t=compact(token);
+    if (t&&compact(field).includes(t)) return 50;
+    if (Array.from(token).every(c=>initials.includes(c))&&koreanInitials(field).includes(token)) return 45;
+    return 0;
+}
+function reference(query,fields) {
+    const terms=Search.queryTokens(fold(query));
+    const prepared=fields.map(fold);
+    let score=0;
+    for (const t of terms) {
+        const best=Math.max(0,...prepared.map(field=>tokenScore(field,t)));
+        if (!best) return -1;
+        score+=best;
+    }
+    return score;
+}
+
+    const words=["","blender","Blender","org.kde.krita","a-b","a_b","a/b","a.b","a\ufeffb",
+        "a\u2003b","한글","작업환경","ㅈㅇㅎㄱ","ㄱ","ㄳ","Éditeur","😀","x/y","_","-","/","İ","Σ","a b","B","a"];
+    let seed=0x12345678;
+    function random(n) { seed=(Math.imul(seed,1664525)+1013904223)>>>0; return (seed>>>8)%n; }
+    for(let i=0;i<2000;i++) {
+        const fields=Array.from({length:random(35)},()=>words[random(words.length)]);
+        const query=Array.from({length:random(9)},()=>words[random(words.length)]).join([" ","\u3000","\u00a0"][random(3)]);
+        assert.equal(logic.rank(query,fields),reference(query,fields),JSON.stringify({query,fields}));
+    }
+    // Exact matches must still beat earlier prefixes, compact and initial matches.
+    assert.equal(logic.rank("blender",["blender project","b-l-e-n-d-e-r","Blender"]),100);
+    assert.equal(logic.rank("blender krita",["Blender","Krita"]),200);
+    assert.equal(logic.rank("","".split("")),0);
+});

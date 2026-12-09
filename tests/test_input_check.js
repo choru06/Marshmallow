@@ -38,6 +38,8 @@ test("wheel directions use angle or pixel deltas without counting a zero or inva
     assert.deepEqual(plain(context.wheelDirections(-120,120,0,0)),["wheel-up","wheel-right"]);
     assert.deepEqual(plain(context.wheelDirections(0,0,5,0)),["wheel-left"]);
     assert.deepEqual(plain(context.wheelDirections(0,0,0,0)),[]);
+    assert.deepEqual(plain(context.wheelDirections(120,120,-1,-1)),["wheel-down","wheel-right"]);
+    assert.deepEqual(plain(context.wheelDirections(120,0,0,-1)),["wheel-down","wheel-left"]);
     assert.deepEqual(plain(context.wheelDirections(NaN,120,0,0)),[]);
 });
 

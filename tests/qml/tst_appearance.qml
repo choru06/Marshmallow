@@ -135,6 +135,34 @@ Item {
             verify(nightPreview.colors.adjusted);
             verify(nightPreview.contrastRatio >= 4.5);
         }
+        function test_accent_preview_narrow_width_wraps_and_contrast_never_rounds_up() {
+            const oldWidth = studioPreview.width;
+            const oldVisible = studioPreview.visible;
+            try {
+                studioPreview.visible = true;
+                studioPreview.width = 100;
+                const headline = findChild(studioPreview,"accentPreviewHeadline");
+                const selected = findChild(studioPreview,"accentPreviewSelectionInk");
+                const action = findChild(studioPreview,"accentPreviewActionInk");
+                const contrast = findChild(studioPreview,"accentPreviewContrast");
+                compare(studioPreview.contrastText(4.49),"4.4");
+                compare(studioPreview.contrastText(4.5),"4.5");
+                compare(studioPreview.contrastText(6.99),"6.9");
+                compare(studioPreview.contrastText(NaN),"—");
+                tryVerify(() => headline.contentWidth <= headline.width + 1);
+                for (const item of [headline, selected, action, contrast]) {
+                    verify(item.contentWidth <= item.width + 1);
+                    verify(!item.truncated);
+                    verify(item.mapToItem(studioPreview, 0, item.height).y <= studioPreview.implicitHeight + 1);
+                }
+                verify(contrast.text.includes(studioPreview.contrastReadout));
+                verify(studioPreview.Accessible.name.includes(studioPreview.contrastReadout));
+                compare(store.writeCount,0);
+            } finally {
+                studioPreview.width = oldWidth;
+                studioPreview.visible = oldVisible;
+            }
+        }
         function test_complete_studio_draft_matches_live_palette_without_overwriting_its_accent() {
             for (const dark of [false, true]) {
                 for (const mode of ["palette", "accent", "custom"]) {

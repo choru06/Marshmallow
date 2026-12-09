@@ -126,8 +126,14 @@ function searchIndexedTasks(index, query) {
     const literal = [], fuzzy = [];
     for (const term of terms)
         (term.length >= 2 && Launcher.isInitialsQuery(term) ? fuzzy : literal).push(term);
+    // Initials are an alternative match: require letters only from literal terms.
+    const mask = index.records.length >= 64 ? Launcher.searchLetterMask(literal.join('')) : 0;
     const result = [];
     for (const record of index.records) {
+        if (mask) {
+            if (record.mask === undefined) record.mask = Launcher.searchLetterMask(record.text);
+            if ((record.mask & mask) !== mask) continue;
+        }
         if (!literal.every(term => record.text.includes(term))) continue;
         let matches = true;
         for (const term of fuzzy) {

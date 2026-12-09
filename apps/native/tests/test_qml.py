@@ -1481,7 +1481,7 @@ class QmlTests(unittest.TestCase):
             self.host.goUp()
             settled()
 
-            def paused_copy(source, expected, destination, destination_id, cancel, progress):
+            def paused_copy(source, expected, destination, destination_id, cancel, progress, source_directory=None):
                 progress(4)
                 if not cancel.wait(3):
                     raise AssertionError("cancel not requested")
@@ -4525,7 +4525,7 @@ class QmlTests(unittest.TestCase):
             target.unlink()
             self.click("filesRefresh")
             settled()
-            def wait_for_cancel(source, expected, destination, destination_id, cancel, progress=None):
+            def wait_for_cancel(source, expected, destination, destination_id, cancel, progress=None, source_directory=None):
                 progress(4)
                 if not cancel.wait(3):
                     raise AssertionError("cancel not requested")
@@ -5905,6 +5905,50 @@ class QmlTests(unittest.TestCase):
         self.assertEqual(memory.property("sampleDelegateCount"), 2)
         self.assertEqual(self.warnings, [])
 
+    def test_resource_graph_distinguishes_zero_and_missing_without_slot_overlap(self):
+        def reader():
+            return {"rows": [], "skipped": 0, "limited": False,
+                    "resources": {"cpuPercent": 20.0, "memory": {"percent": 50.0}}}
+        self.load("processes", process_reader=reader)
+        for _ in range(100):
+            if not self.host.busy:
+                break
+            QTest.qWait(20)
+        self.click("openResources")
+        QTest.qWait(80)
+        graph = self.item("systemCpuGraph")
+        graph.setProperty("samples", [{"cpu": 0}, {"cpu": None}, {"cpu": 25},
+                                       {"cpu": 100}, {"cpu": -1}, {"cpu": 101}])
+        QTest.qWait(80)
+        def visual_child(root, name):
+            pending = [root]
+            while pending:
+                item = pending.pop()
+                if item.objectName() == name:
+                    return item
+                pending.extend(item.childItems())
+            self.fail("Missing visual child: " + name)
+        plot = visual_child(graph, "resourceObservationPlot")
+        bars = [visual_child(plot, "resourceObservation_" + str(i)) for i in range(6)]
+        self.assertEqual([b.isVisible() for b in bars], [True, False, True, True, False, False])
+        self.assertEqual(bars[0].height(), 1)
+        self.assertEqual(bars[3].height(), plot.height())
+        self.assertNotEqual(bars[0].property("color"), bars[2].property("color"))
+        # Exercise the subpixel slot on the actual production plot before
+        # its parent layout can polish and restore the normal dialog width.
+        plot.setWidth(24)
+        self.assertAlmostEqual(plot.width(), 24)
+        self.assertLess(bars[0].width(), 1)
+        for left, right in zip(bars, bars[1:]):
+            self.assertLessEqual(left.x() + left.width(), right.x() + 1e-6)
+        self.assertLessEqual(bars[-1].x() + bars[-1].width(), plot.width() + 1e-6)
+        self.window.hide()
+        QTest.qWait(40)
+        self.assertEqual(graph.property("sampleDelegateCount"), 0)
+        self.window.show()
+        QTest.qWait(80)
+        self.assertFalse(self.warnings, self.warnings)
+
     def test_process_io_dashboard_device_selection_and_failure(self):
         state = {"failed": False, "count": 0}
         def reader():
@@ -6677,6 +6721,36 @@ class QmlTests(unittest.TestCase):
         QTest.keyClick(self.window, Qt.Key.Key_Escape)
         QTest.qWait(150)
         self.assertTrue(self.item("openCalculationHistory").hasActiveFocus())
+        self.assertFalse(self.warnings, self.warnings)
+
+    def test_calculator_history_clear_approval_cannot_delete_new_records(self):
+        from PySide6.QtCore import QObject, QMetaObject
+        self.load("calculator")
+        field = self.item("expression")
+        field.setProperty("text", "7*6")
+        self.host.evaluateCalculator()
+        self.click("openCalculationHistory")
+        self.click("clearCalculationHistory")
+        confirm = self.window.findChild(QObject, "historyClearConfirmation")
+        self.assertIsNotNone(confirm)
+        self.assertTrue(confirm.property("confirmationEnabled"))
+        self.assertIn("1개", confirm.property("message"))
+        field.setProperty("text", "3+8")
+        self.host.evaluateCalculator()
+        QTest.qWait(30)
+        self.assertEqual(len(self.host.calculationHistory), 2)
+        self.assertFalse(confirm.property("confirmationEnabled"))
+        self.assertIn("기록이 바뀌었습니다", confirm.property("message"))
+        # Even a direct native accept must not bypass the final guard.
+        self.assertTrue(QMetaObject.invokeMethod(confirm, "accept"))
+        QTest.qWait(150)
+        self.assertEqual(len(self.host.calculationHistory), 2)
+        self.assertIn("기록이 바뀌었습니다", self.item("historyClearFeedback").property("text"))
+        self.click("clearCalculationHistory")
+        self.assertTrue(confirm.property("confirmationEnabled"))
+        self.assertIn("2개", confirm.property("message"))
+        self.click("confirmButton")
+        self.assertEqual(self.host.calculationHistory, [])
         self.assertFalse(self.warnings, self.warnings)
 
     def test_calculator_history_search_and_keyboard_result_copy(self):
@@ -7651,6 +7725,45 @@ class QmlTests(unittest.TestCase):
             self.assertIs(field, self.item("sampleField"))
         self.assertFalse(self.warnings, self.warnings)
 
+    def test_shell_theme_projection_skips_private_writes_but_not_external_inputs(self):
+        from unittest.mock import patch
+        self.load("gallery")
+        field = self.item("sampleField")
+        field.setProperty("text", "편집 중")
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "settings.json"
+            initial = dict(schemaVersion=5, flavour="Mint", appearanceMode="light",
+                           graphicsQuality="detail", graphicsOnBattery=True, material="jelly")
+            path.write_text(json.dumps(initial), encoding="utf-8")
+            with patch("apps.native.host.on_battery", return_value=False) as battery:
+                self.host.follow_shell(path)
+                self.assertEqual(self.host.theme["effectiveGraphicsQuality"], "detail")
+                with patch.object(self.host, "_snapshot", wraps=self.host._snapshot) as build:
+                    for index in range(30):
+                        path.write_text(json.dumps({**initial, "memo": str(index),
+                                                    "tasks": [{"id": "private", "text": str(index)}]}), encoding="utf-8")
+                        self.host.reload_shell()
+                    self.assertEqual(build.call_count, 0, "private-only settings never resolve the theme")
+                    battery.return_value = True
+                    self.host.reload_shell()
+                    self.assertEqual(build.call_count, 1)
+                    self.assertEqual(self.host.theme["effectiveGraphicsQuality"], "simple")
+                    self.host.reload_shell()
+                    self.assertEqual(build.call_count, 1)
+                    path.write_text(json.dumps({**initial, "appearanceMode": "dark",
+                        "surfaceMaterials": {"panel": "porcelain", "widget": "knit", "control": "honey"}}), encoding="utf-8")
+                    self.host.reload_shell()
+                    self.assertEqual(build.call_count, 2)
+                    self.assertTrue(self.host.theme["dark"])
+                    self.assertEqual(self.host.theme["panelMaterial"], "porcelain")
+                    self.assertEqual(self.host.theme["cardMaterial"], "knit")
+                    self.assertEqual(self.host.theme["controlMaterial"], "honey")
+                    path.write_text("{", encoding="utf-8")
+                    self.host.reload_shell()
+                    self.assertEqual(build.call_count, 2)
+                    self.assertEqual(field.property("text"), "편집 중")
+        self.assertFalse(self.warnings, self.warnings)
+
     def test_button_geometry_respects_padding_and_large_text(self):
         self.load("gallery", appearance_settings={"textScale": 1.3})
         self.window.resize(640, 950)
@@ -7733,6 +7846,27 @@ class QmlTests(unittest.TestCase):
         QTest.keyClick(self.window, Qt.Key.Key_Space)
         self.assertFalse(switch.property("checked"))
         self.assertFalse(self.warnings, self.warnings)
+
+    def test_switch_constrained_visual_track_and_nominal_minimum(self):
+        self.load("gallery")
+        switch = self.item("sampleSwitch")
+        track = switch.property("indicator")
+        thumb = self.item("switchThumb")
+        # An explicit width bypasses Layout.minimumWidth, as during an
+        # intermediate host resize. Use the actual geometry on each update.
+        original_width = switch.width()
+        switch.setProperty("text", "")
+        for width in (48, 32, 24, 64):
+            switch.setWidth(width)
+            for checked in (False, True):
+                switch.setProperty("checked", checked)
+                self.assertGreaterEqual(track.x(), -0.01)
+                self.assertLessEqual(track.x() + track.width(), switch.width() + 0.01)
+                self.assertLessEqual(thumb.x() + thumb.width(), track.width() + 0.01)
+                self.assertLessEqual(thumb.height(), track.height() + 0.01)
+                self.assertGreaterEqual(switch.property("minimumControlWidth"), 64)
+        switch.setWidth(original_width)
+        self.assertEqual(track.width(), 48)
 
     def test_switch_and_tab_use_shared_motion_and_real_input(self):
         self.load("gallery", reduced_motion=False, motion_settings={"speed": 0.5},
@@ -7831,6 +7965,28 @@ class QmlTests(unittest.TestCase):
         self.assertFalse(track.property("richTrack"))
         self.assertFalse(self.warnings, self.warnings)
 
+    def test_native_tabs_preserve_natural_labels_and_scroll_overflow(self):
+        self.load("gallery")
+        bar = self.item("galleryTabBar")
+        first, second = self.item("tabControls"), self.item("tabDialogs")
+        first.setProperty("text", "아주 긴 첫 번째 컨트롤 탭 " * 3)
+        second.setProperty("text", "두 번째 긴 대화상자 탭 " * 3)
+        QTest.qWait(50)
+        self.assertGreaterEqual(first.width(), first.property("implicitWidth") - .01)
+        self.assertGreaterEqual(second.width(), second.property("implicitWidth") - .01)
+        self.assertGreater(bar.property("contentWidth"), bar.property("availableWidth"))
+        second.forceActiveFocus()
+        QTest.keyClick(self.window, Qt.Key.Key_Return)
+        self.assertTrue(second.property("checked"))
+        self.assertEqual(bar.property("currentIndex"), 1)
+        first.setProperty("text", "첫째")
+        second.setProperty("text", "둘째")
+        QTest.qWait(50)
+        self.assertAlmostEqual(first.width() + second.width() + bar.property("spacing"),
+                               bar.property("availableWidth"), delta=1)
+        self.assertEqual(bar.property("currentIndex"), 1)
+        self.assertFalse(self.warnings, self.warnings)
+
     def test_tab_selection_seal_tracks_committed_choice_without_reflow(self):
         from PySide6.QtQuick import QQuickItem
         self.load("gallery", reduced_motion=False, motion_settings={"speed": 0.5})
@@ -7897,6 +8053,28 @@ class QmlTests(unittest.TestCase):
         finally:
             QTest.mouseRelease(self.window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, pos)
         self.assertFalse(button.property("down"))
+        self.assertFalse(self.warnings, self.warnings)
+
+    def test_native_release_retires_writers_when_motion_is_disabled(self):
+        from PySide6.QtCore import QObject
+        self.load("gallery", reduced_motion=False, motion_settings={"speed": 0.5})
+        button = self.item("tabControls")
+        motion = button.findChild(QObject, "mallowPressMotion")
+        self.assertIsNotNone(motion)
+        point = button.mapToScene(button.boundingRect().center())
+        pos = QPoint(round(point.x()), round(point.y()))
+        QTest.mousePress(self.window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, pos)
+        QTest.qWait(80)
+        QTest.mouseRelease(self.window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, pos)
+        self.assertTrue(motion.property("clockRunning"))
+        self.assertTrue(self.host.selectTheme("Mint", False, 16, True))
+        self.assertFalse(motion.property("clockRunning"))
+        self.assertFalse(motion.property("hoverClockRunning"))
+        self.assertEqual(motion.property("progress"), 0)
+        self.assertTrue(self.host.selectTheme("Mint", False, 16, False))
+        self.assertEqual(motion.property("progress"), 0)
+        self.assertEqual(button.property("paintedScaleX"), 1)
+        self.assertEqual(button.property("paintedScaleY"), 1)
         self.assertFalse(self.warnings, self.warnings)
 
     def test_native_contact_rim_follows_real_press_without_moving_hit_plane(self):

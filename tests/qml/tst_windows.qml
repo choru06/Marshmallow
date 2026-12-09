@@ -642,6 +642,35 @@ Item {
             windowState.standaloneWindowCapabilities = ["window-list"];
             tryCompare(part("windowWorkspaceStrip"),"visible",false);
         }
+        function test_workspace_move_press_cannot_retarget_to_another_destination() {
+            root.height=760;
+            windowState.standaloneMode=true;
+            windowState.standaloneWindowSessionEpoch=7;
+            windowState.standaloneWindowCapabilities=["window-list","workspace-list","window-move-workspace-ref"];
+            const spaces=[{id:"niri:1",index:1,name:"one",output:"DP-1",active:true,focused:true},
+                {id:"niri:2",index:2,name:"two",output:"DP-1",active:false,focused:false},
+                {id:"niri:3",index:3,name:"three",output:"DP-1",active:false,focused:false}];
+            windowState.standaloneWorkspaces=spaces;
+            open([Object.assign(windowRow("niri:50","blender"),{workspaceRef:"niri:1",output:"DP-1"})],"");
+            const move=part("windowWorkspaceMoveExisting");
+            page.chosenWorkspaceRef="niri:2";
+            tryCompare(move,"enabled",true);
+            mousePress(move);
+            verify(move.pressedIntent!==null);
+            page.chosenWorkspaceRef="niri:3";
+            tryCompare(move,"pressedIntent",null);
+            page.chosenWorkspaceRef="niri:2";
+            mouseRelease(move);
+            compare(windowState.calls.length,0);
+            mouseClick(move);
+            compare(lastCall().argument.workspaceRef,"niri:2");
+            page.chosenWorkspaceRef="niri:3";
+            mousePress(move);
+            windowState.standaloneWindowSessionEpoch=8;
+            tryCompare(move,"pressedIntent",null);
+            mouseRelease(move);
+            compare(windowState.calls.length,1);
+        }
         function test_numbered_workspace_move_is_capability_gated() {
             root.height = 650;
             windowState.standaloneMode = true;

@@ -6,6 +6,10 @@ mod activation;
 mod backend;
 mod cli;
 mod config;
+#[cfg(any(feature = "native-session", test))]
+mod controller;
+#[cfg(feature = "native-session")]
+mod controller_device;
 mod drm_lease;
 mod drm_probe;
 #[cfg(feature = "native-session")]
@@ -13,12 +17,16 @@ mod gbm_scanout;
 mod grabs;
 mod handlers;
 mod input;
+mod input_config;
 #[cfg(feature = "native-session")]
 mod native_session;
 mod overview;
 mod overview_text;
 mod overview_skin;
 mod pointer_constraints;
+mod client_gestures;
+mod tablet_input;
+mod physical_touches;
 mod render;
 mod recording;
 mod recording_control;
@@ -30,6 +38,7 @@ mod spawn;
 mod state;
 mod touch;
 mod wm;
+mod xwayland;
 mod zone_profile;
 mod group_session;
 mod group_inventory;
@@ -214,7 +223,7 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
                     let (path, render, monitor, device_id) = native_session::discover(&session, path, render)?;
                     let input = native_session::input(&session, &options.input_devices, options.input_auto)?;
                     let (backend, output) = if options.native_multi_connectors.is_empty() {
-                        backend::headless::init_native(&session, &path, connector, Some(&render), options.native_gbm)?
+                        backend::headless::init_native(&session, &path, connector, Some(&render), options.native_gbm, options.allow_active_takeover)?
                     } else {
                         let (backend, output, extra) = backend::headless::init_multi_native(&session, &path, &options.native_multi_connectors, &render)?;
                         multi_outputs = extra;
@@ -222,6 +231,7 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
                     };
                     let resume = options.native_resume.then(|| native_session::ResumeConfig {
                         primary: path, render, connector: connector.clone(), gbm: options.native_gbm,
+                        allow_active_takeover: options.allow_active_takeover,
                         input_paths: options.input_devices.clone(), input_auto: options.input_auto,
                     });
                     native_events = Some((session, notifier, input, monitor, device_id, resume));
@@ -239,6 +249,11 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
         }
     };
 
+    let effective_transform = options.transform.unwrap_or(config.output_transform);
+    if effective_transform != smithay::utils::Transform::Normal {
+        info!(transform = input_config::format_output_transform(effective_transform), "applying output transform");
+        output.change_current_state(None, Some(effective_transform), None, None);
+    }
     let mut state = State::new(InitParams {
         display,
         loop_handle: handle.clone(),
@@ -271,7 +286,10 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
 
     #[cfg(feature = "native-session")]
     if let Some((session, notifier, input, monitor, device_id, resume)) = native_events {
-        native_session::register(&handle, session, notifier, input, monitor, device_id, resume)?;
+        native_session::register(&handle, session, notifier, input, monitor, device_id, resume,
+            options.controller_device.clone().map(|path| crate::controller_device::Config {
+                path, stick_range: options.controller_stick_range,
+            }))?;
     }
 
     if let Some(after) = options.exit_after {
@@ -312,13 +330,27 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
         })?;
     }
 
+    let mut xwayland_config = state.config.xwayland.clone();
+    if options.xwayland_satellite {
+        xwayland_config.enabled = true;
+    }
+    if xwayland_config.enabled {
+        match xwayland::XWaylandSupervisor::start(xwayland_config, state.socket_name.clone()) {
+            Ok(mut supervisor) => {
+                let _ = supervisor.poll(std::time::Instant::now());
+                state.xwayland = Some(supervisor);
+            }
+            Err(err) => warn!(%err, "cannot start xwayland-satellite"),
+        }
+    }
+
     let mut commands: Vec<Vec<String>> = Vec::new();
     if options.autostart {
         commands.extend(state.config.autostart.iter().cloned());
     }
     commands.extend(options.spawn.iter().map(|command| spawn::shell_argv(command)));
     for argv in &commands {
-        spawn::spawn(argv, &state.socket_name);
+        spawn::spawn_with_display(argv, &state.socket_name, state.xwayland_display());
     }
 
     info!(
@@ -329,7 +361,10 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
     // Prime the output before blocking (inside run_event_loop). Backend frame
     // timers and protocol sources wake the loop on demand; an idle desktop
     // need not poll at 60 Hz.
-    run_event_loop(&mut event_loop, &mut state, |state| state.service_occluded_frames(), |state| {
+    run_event_loop(&mut event_loop, &mut state, |state| {
+        state.service_occluded_frames();
+        state.poll_xwayland();
+    }, |state| {
         if state.auto_restore.as_ref().is_some_and(|job| job.expired(std::time::Instant::now())) {
             state.auto_restore = None;
         }
@@ -350,6 +385,9 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
     state.clear_recording_capture();
     if let Some(mut recording) = state.recording.take() {
         recording.discard();
+    }
+    if let Some(mut xw) = state.xwayland.take() {
+        xw.shutdown();
     }
     info!("compositor stopped");
     Ok(())

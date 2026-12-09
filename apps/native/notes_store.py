@@ -71,6 +71,34 @@ def private_path(path):
     return path
 
 
+class PrivateStorageIdentity:
+    """Reject observed retirement of an open private SQLite path."""
+
+    def __init__(self, path):
+        self.path = private_path(path)
+        self._directory = self.path.parent.lstat()
+        self._file = self.path.lstat()
+        self._invalid = False
+        self.check()
+
+    def check(self):
+        if self._invalid:
+            raise ValueError('unsafe-storage')
+        try:
+            directory = self.path.parent.lstat()
+            info = self.path.lstat()
+            if (not os.path.samestat(directory, self._directory)
+                    or not stat.S_ISDIR(directory.st_mode) or directory.st_uid != os.getuid()
+                    or directory.st_mode & 0o077
+                    or not os.path.samestat(info, self._file)
+                    or not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                    or info.st_mode & 0o077 or info.st_nlink != 1):
+                raise ValueError('unsafe-storage')
+        except (OSError, ValueError) as error:
+            self._invalid = True
+            raise ValueError('unsafe-storage') from error
+
+
 def search_key(value):
     # Canonically equivalent Korean syllables and accented letters match,
     # without changing the text stored in a note.

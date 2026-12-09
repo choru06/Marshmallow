@@ -24,3 +24,17 @@ function hoverPose(presence, width, height, iconSize) {
     const growth = Math.min(0.06, 2 * (room - lift) / iconSize);
     return {lift: lift * amount, scale: 1 + growth * amount};
 }
+
+// Use the actual visible intersection, not the leading edge. A card partly
+// scrolled out of view still owns a live preview until its last pixel leaves.
+// Invalid or collapsed geometry cannot authorize a capture.
+function previewVisible(cardX,cardWidth,contentX,viewportWidth) {
+    if (![cardX,cardWidth,contentX,viewportWidth].every(Number.isFinite)
+        || cardWidth<=0 || viewportWidth<=0) return false;
+    return Math.min(cardX+cardWidth,contentX+viewportWidth)>Math.max(cardX,contentX);
+}
+function previewAllowed(presented,consented,captureAllowed,minimized,key,cardX,cardWidth,contentX,viewportWidth) {
+    return presented===true && consented===true && captureAllowed===true && minimized===false
+        && typeof key==="string" && /^(?:\{[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\}|[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})$/i.test(key)
+        && previewVisible(cardX,cardWidth,contentX,viewportWidth);
+}

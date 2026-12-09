@@ -84,6 +84,11 @@ SEARCH_ROOTS = 20
 DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 
 
+def _search_clock():
+    # Linux elapsed boot time includes suspend, unlike CLOCK_MONOTONIC.
+    return time.clock_gettime(time.CLOCK_BOOTTIME)
+
+
 def search_terms(query):
     if (not isinstance(query, str) or len(query) > 120
             or any(unicodedata.category(c).startswith('C') for c in query)):
@@ -174,7 +179,7 @@ class FolderScan:
         self.root = value
         self.root_info = None
         if deadline is None:
-            deadline = time.monotonic() + SEARCH_SECONDS
+            deadline = _search_clock() + SEARCH_SECONDS
         self._entries = self._scan(value, terms, extension, deadline)
 
     def __enter__(self):
@@ -201,7 +206,7 @@ class FolderScan:
         from recent_files import initial_query, prepare_search_rank
         rank_target = prepare_search_rank(terms, ' '.join(terms),
                                           allow_initials=any(initial_query(term) for term in terms)) if terms else None
-        if time.monotonic() >= deadline:
+        if _search_clock() >= deadline:
             self.limited = True
             return
         with scope_fd(value) as (root, root_fd, device):
@@ -210,7 +215,7 @@ class FolderScan:
             # when a queued directory is reopened.
             pending = deque([(root, ())])
             while pending:
-                if time.monotonic() >= deadline:
+                if _search_clock() >= deadline:
                     self.limited = True
                     return
                 parent, chain = pending.popleft()
@@ -225,7 +230,7 @@ class FolderScan:
                     with search_directory_fd(root_fd, chain) as fd, os.scandir(fd) as entries:
                         for entry in entries:
                             yield True
-                            if time.monotonic() >= deadline:
+                            if _search_clock() >= deadline:
                                 self.limited = True
                                 return
                             if entry.name.startswith('.'):
@@ -291,7 +296,7 @@ def search_all(values, query, *, include_open=False):
             raise FolderError('등록된 검색 폴더를 확인하세요.')
         roots.append(value)
     policy = document_open_policy() if include_open else None
-    deadline = time.monotonic() + SEARCH_SECONDS
+    deadline = _search_clock() + SEARCH_SECONDS
     # Each suspended scan holds a pinned root, a directory FD and a
     # scandir FD. Reserve room for transient ancestor opens and other FDs.
     soft, _ = resource.getrlimit(resource.RLIMIT_NOFILE)
@@ -311,7 +316,7 @@ def search_all(values, query, *, include_open=False):
     eligible = roots[:SEARCH_SCAN]
     spent = 0
     for offset in range(0, len(eligible), batch_size):
-        if time.monotonic() >= deadline:
+        if _search_clock() >= deadline:
             limited = True
             break
         batch = eligible[offset:offset + batch_size]
@@ -321,7 +326,7 @@ def search_all(values, query, *, include_open=False):
             scans = {}
             active = deque()
             for root in batch:
-                if time.monotonic() >= deadline:
+                if _search_clock() >= deadline:
                     limited = True
                     break
                 try:
@@ -333,7 +338,7 @@ def search_all(values, query, *, include_open=False):
                 scans[root] = scan
                 # Spend the first round as roots are admitted. A slow later
                 # root must not discard useful work from an earlier one.
-                if scan.pending and budget and time.monotonic() < deadline:
+                if scan.pending and budget and _search_clock() < deadline:
                     spent += 1
                     budget -= 1
                     try:
@@ -346,7 +351,7 @@ def search_all(values, query, *, include_open=False):
                 if scan.pending:
                     active.append(root)
             for _ in range(budget):
-                if not active or time.monotonic() >= deadline:
+                if not active or _search_clock() >= deadline:
                     break
                 root = active.popleft()
                 scan = scans[root]
@@ -517,10 +522,14 @@ def open_result(value, path, token):
         raise FolderError('파일 형식 또는 상태를 확인하지 못했습니다. 다시 검색하세요.') from error
 
 
-def preview_result(value, path):
+def preview_result(value, path, token=None):
     # Only a single explicitly selected scoped file is decoded. Reuse the
     # existing recent-file decoders, not the recent-history membership check.
     import recent_files as recent
+    policy = document_open_policy() if token is not None else None
+    if token is not None and (policy is None or not isinstance(token, str)
+                              or not re.fullmatch(r'[0-9a-f]{64}', token)):
+        raise FolderError('파일을 다시 검색하세요.')
     target = checked_path(path)
     if str(target) != path:
         raise FolderError('검색 결과를 다시 선택하세요.')
@@ -552,6 +561,8 @@ def preview_result(value, path):
                 if (not stat.S_ISREG(before.st_mode) or before.st_dev != device
                         or before.st_mode & 0o111):
                     raise FolderError('이 파일은 미리 볼 수 없습니다.')
+                if token is not None and open_token(policy, root, root_info, chain, target, before) != token:
+                    raise FolderError('파일 상태가 바뀌었습니다. 다시 검색하세요.')
                 if (image or pdf) and before.st_size > 16 * 1024 * 1024:
                     raise FolderError('파일이 너무 큽니다. 포함 폴더에서 확인하세요.')
                 # Match the recent-file preview's non-I/O pinning policy.
@@ -582,7 +593,7 @@ def preview_result(value, path):
                                 if (recent.preview_signature(current_file) != signature
                                         or recent.preview_signature(os.fstat(stream.fileno())) != signature):
                                     raise FolderError('파일 상태가 바뀌었습니다. 다시 검색하세요.')
-                        return {'path': path, **preview}
+                        return {'path': path, **preview, **({'openToken': token} if token is not None else {})}
                 finally:
                     os.close(pinned)
             finally:
@@ -594,7 +605,6 @@ def preview_result(value, path):
     except (OSError, ValueError, UnicodeError) as error:
         raise FolderError('파일을 미리 볼 수 없습니다. 다시 검색하세요.') from error
 
-
 def main(args):
     if len(args) == 4 and args[0] == 'open-result':
         return open_result(args[1], args[2], args[3])
@@ -602,6 +612,8 @@ def main(args):
         return search_all(args[2:], args[1], include_open=True)
     if len(args) == 4 and args[0] == 'copy-result':
         return copy_result(args[1], args[2], args[3])
+    if len(args) == 4 and args[0] == 'preview-result':
+        return preview_result(args[1], args[2], args[3])
     if len(args) == 3 and args[0] == 'preview-result':
         return preview_result(args[1], args[2])
     if len(args) >= 3 and args[0] == 'search-all':

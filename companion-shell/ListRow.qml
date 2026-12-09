@@ -185,11 +185,13 @@ Button {
             Item {
                 id: switchKnob
                 objectName: row.objectName + "Knob"
-                y: 4
-                readonly property real targetX: Capsule.target(parent.width, width, row.current, row.mirrored)
+                readonly property var rest: Capsule.geometry(switchTrack.width, switchTrack.height, 24)
+                y: (switchTrack.height - height) / 2
+                readonly property real targetX: Capsule.target(switchTrack.width, 24, row.current, row.mirrored, switchTrack.height)
                 x: targetX
-                width: 24
-                height: 24
+                width: rest.diameter
+                height: rest.diameter
+                onRestChanged: Qt.callLater(row.settlePaint)
 
                 // Use the actual position of the existing spring as the
                 // deformation clock. Reversing a choice reverses the same
@@ -197,7 +199,7 @@ Button {
                 // Keep the logical knob, row layout and input plane unchanged.
                 readonly property bool elastic: motion.spatial && row.paintActive
                 readonly property var pose: Capsule.pose(elastic ? x : targetX,
-                    switchTrack.width, width, elastic ? motion.stretch : 0)
+                    switchTrack.width, 24, elastic ? motion.stretch : 0, switchTrack.height)
                 Rectangle {
                     objectName: row.objectName + "KnobFace"
                     width: switchKnob.pose.width
@@ -217,7 +219,7 @@ Button {
                         height: 2
                         radius: 1
                         color: Qt.rgba(1, 1, 1, 0.25 * Math.max(0, Math.min(100, row.theme.glossStrength ?? 60)) / 100)
-                        visible: row.enabled && row.theme.highContrast !== true && row.theme.reduceTransparency !== true
+                        visible: parent.height >= 8 && row.paintActive && row.theme.highContrast !== true && row.theme.reduceTransparency !== true
                             && (row.theme.effectiveGraphicsQuality || row.theme.graphicsQuality) !== "simple"
                             && color.a > 0
                         Accessible.ignored: true

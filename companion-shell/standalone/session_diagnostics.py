@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import selectors
 import subprocess
 import sys
 import time
@@ -30,18 +31,116 @@ NAMES = {"portal": PORTAL, "fcitx5": "org.fcitx.Fcitx5", "screensaver": "org.fre
 QUERY_DEADLINE = ContextVar("diagnostics_deadline", default=None)
 
 
+QUERY_OUTPUT_LIMIT = 256 * 1024
+QUERY_JSON_DEPTH_LIMIT = 32
+QUERY_WAIT_SLICE = 0.25
+QUERY_REAP_TIMEOUT = 0.2
+
+
+def _clock():
+    return time.clock_gettime(time.CLOCK_BOOTTIME)
+
+
+def _remaining(args, deadline, timeout):
+    left = deadline - _clock()
+    if left <= 0:
+        raise subprocess.TimeoutExpired(args, timeout)
+    return left
+
+
+def _capture_busctl(args, *, deadline, timeout):
+    """Read only stdout, bounded before allocation; never wait indefinitely to reap."""
+    _remaining(args, deadline, timeout)
+    child = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                             stderr=subprocess.DEVNULL, bufsize=0)
+    data = bytearray()
+    try:
+        with selectors.PollSelector() as selector:
+            selector.register(child.stdout, selectors.EVENT_READ)
+            while True:
+                ready = selector.select(min(QUERY_WAIT_SLICE, _remaining(args, deadline, timeout)))
+                _remaining(args, deadline, timeout)
+                if not ready:
+                    continue
+                chunk = os.read(child.stdout.fileno(), min(65536, QUERY_OUTPUT_LIMIT+1-len(data)))
+                _remaining(args, deadline, timeout)
+                if not chunk:
+                    break
+                if len(data)+len(chunk) > QUERY_OUTPUT_LIMIT:
+                    raise ValueError("bus response limit")
+                data.extend(chunk)
+        while True:
+            try:
+                code = child.wait(timeout=min(QUERY_WAIT_SLICE, _remaining(args, deadline, timeout)))
+            except subprocess.TimeoutExpired:
+                _remaining(args, deadline, timeout)
+                continue
+            _remaining(args, deadline, timeout)
+            break
+        if code:
+            raise subprocess.CalledProcessError(code, args)
+        return data.decode("utf-8")
+    finally:
+        try:
+            child.stdout.close()
+        finally:
+            if child.poll() is None:
+                try:
+                    child.kill()
+                    child.wait(timeout=QUERY_REAP_TIMEOUT)
+                except (OSError, subprocess.TimeoutExpired):
+                    # A driver/kernel stall cannot be forcibly reaped here.
+                    pass
+
+
+def _check_json_depth(raw):
+    # Ignore delimiters within JSON strings, including escaped quotes and
+    # backslashes. Syntax and matching delimiter types are checked by json.
+    depth = 0
+    quoted = False
+    for match in re.finditer(r'\\.|["{}\[\]]', raw, re.DOTALL):
+        token = match.group()
+        if token == '"':
+            quoted = not quoted
+        elif not quoted:
+            if token in ('{', '['):
+                depth += 1
+                if depth > QUERY_JSON_DEPTH_LIMIT:
+                    raise ValueError("bus response nesting limit")
+            elif token in ('}', ']'):
+                depth -= 1
+                if depth < 0:
+                    raise ValueError("invalid bus response")
+
+
+def _unique_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate bus response key")
+        result[key] = value
+    return result
+
+
 def query(args):
-    deadline = QUERY_DEADLINE.get()
-    timeout = min(3, deadline - time.monotonic()) if deadline is not None else 3
-    if timeout <= 0:
-        raise subprocess.TimeoutExpired("busctl", 0)
-    result = subprocess.run(["busctl", "--user", "--auto-start=no", "--json=short", *args],
-                            stdin=subprocess.DEVNULL, capture_output=True, check=True, text=True, timeout=timeout)
-    data = json.loads(result.stdout)
+    now = _clock()
+    outer = QUERY_DEADLINE.get()
+    deadline = min(now + 3, outer) if outer is not None else now + 3
+    command = ["busctl", "--user", "--auto-start=no", "--json=short", *args]
+    timeout = deadline - now
+    _remaining(command, deadline, timeout)
+    raw = _capture_busctl(command, deadline=deadline, timeout=timeout)
+    _remaining(command, deadline, timeout)
+    _check_json_depth(raw)
+    _remaining(command, deadline, timeout)
+    try:
+        data = json.loads(raw, object_pairs_hook=_unique_object)
+    except RecursionError as error:
+        raise ValueError("invalid bus response") from error
+    _remaining(command, deadline, timeout)
     if not isinstance(data, dict):
         raise ValueError("invalid bus response")
     return data
-
 
 def scalar(record, signature):
     if record.get("type") != signature:
@@ -190,7 +289,7 @@ def managed_state():
 def diagnose():
     # Keep the full read under the QML process timeout even if several
     # services stall. Each unobserved optional value remains unknown.
-    token = QUERY_DEADLINE.set(time.monotonic() + 12)
+    token = QUERY_DEADLINE.set(_clock() + 12)
     try:
         return collect()
     finally:

@@ -112,10 +112,61 @@ def _invalid_constant(_):
     raise ValueError('invalid-json')
 
 
+def _record_integer(value):
+    if len(value) > 19 + value.startswith('-'):
+        raise ValueError('invalid-json')
+    return int(value)
+
+
+_RECORD_FIELDS = max(map(len, FIELDS.values()))
+_JSON_SPACE = re.compile(r'[ \t\r\n]*').match
+_SCALAR_DECODER = json.JSONDecoder(parse_int=_record_integer,
+                                   parse_float=_invalid_constant,
+                                   parse_constant=_invalid_constant)
+
+
 def _decode(line):
+    # The format permits only a flat object of scalar fields. Decode each
+    # string/number with the standard decoder; never enter an array/object
+    # value or materialize more than the largest supported record schema.
     try:
-        return json.loads(line.decode('utf-8'), object_pairs_hook=_unique,
-                          parse_constant=_invalid_constant)
+        text = line.decode('utf-8')
+        # Raw counts are conservative: delimiters within strings may force
+        # the scalar path but can never conceal structural delimiters.
+        if (line.count(b'{') == 1 and b'[' not in line
+                and line.count(b',') < _RECORD_FIELDS):
+            result = json.loads(text, object_pairs_hook=_unique, parse_int=_record_integer,
+                                parse_float=_invalid_constant, parse_constant=_invalid_constant)
+            if not isinstance(result, dict):
+                raise ValueError('invalid-record')
+            return result
+        pos = _JSON_SPACE(text, 0).end()
+        if text[pos:pos+1] != '{':
+            raise ValueError('invalid-record')
+        pos = _JSON_SPACE(text, pos+1).end()
+        result = {}
+        if text[pos:pos+1] != '}':
+            while True:
+                if len(result) >= _RECORD_FIELDS or text[pos:pos+1] != '"':
+                    raise ValueError('invalid-record')
+                key, pos = _SCALAR_DECODER.raw_decode(text, pos)
+                if key in result:
+                    raise ValueError('duplicate-key')
+                pos = _JSON_SPACE(text, pos).end()
+                if text[pos:pos+1] != ':':
+                    raise ValueError('invalid-record')
+                pos = _JSON_SPACE(text, pos+1).end()
+                if text[pos:pos+1] in ('{', '['):
+                    raise ValueError('nested-record')
+                value, pos = _SCALAR_DECODER.raw_decode(text, pos)
+                result[key] = value
+                pos = _JSON_SPACE(text, pos).end()
+                if text[pos:pos+1] != ',':
+                    break
+                pos = _JSON_SPACE(text, pos+1).end()
+        if text[pos:pos+1] != '}' or _JSON_SPACE(text, pos+1).end() != len(text):
+            raise ValueError('invalid-record')
+        return result
     except (ValueError, RecursionError) as error:
         raise ValueError('invalid-backup') from error
 
@@ -204,7 +255,13 @@ def export_backup(kind, store, path, *, cancel=None):
     digest = hashlib.sha256()
     total = 0
     count = 0
-    with publish_new_file(path, before_publish=lambda: _cancel(cancel)) as stream:
+    store._storage.check()
+
+    def before_publish():
+        _cancel(cancel)
+        store._storage.check()
+
+    with publish_new_file(path, before_publish=before_publish) as stream:
         def write(value, hashed=True):
             nonlocal total
             _cancel(cancel)
@@ -253,14 +310,21 @@ def restore_backup(kind, store, path, *, cancel=None, expected=None):
             raise ValueError('store-limit')
         placeholders = ','.join('?' for _ in FIELDS[kind])
         sql = 'INSERT INTO ' + table + ' (' + ','.join(FIELDS[kind]) + ') VALUES (' + placeholders + ')'
+        # Compare the entire canonical record under the same writer lock.
+        # SQL checks only colliding IDs and returns no large text payload.
+        same_sql = ('SELECT 1 FROM ' + table + ' WHERE id=? AND '
+                    + ' AND '.join(field + ' IS ?' for field in FIELDS[kind][1:]))
         added = 0
         skipped = 0
+        conflicts = 0
         def missing_rows():
-            nonlocal added, skipped
+            nonlocal added, skipped, conflicts
             for row in rows:
                 _cancel(cancel)
                 if row[0] in existing:
                     skipped += 1
+                    if store.db.execute(same_sql, row).fetchone() is None:
+                        conflicts += 1
                     continue
                 if len(existing) >= limit:
                     raise ValueError('store-limit')
@@ -275,7 +339,7 @@ def restore_backup(kind, store, path, *, cancel=None, expected=None):
         if _stamp(os.lstat(path)) != before:
             raise ValueError('source-changed')
         _cancel(cancel)
-    return dict(added=added, skipped=skipped)
+    return dict(added=added, skipped=skipped, conflicts=conflicts)
 
 
 def main(argv=None):

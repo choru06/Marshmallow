@@ -20,6 +20,8 @@ PROTOCOL = b"ext_session_lock_manager_v1"
 PROBE_TIMEOUT = 2
 # A registry is normally tiny. Bound total work independently of wall time.
 MAX_MESSAGES = 8192
+# A message may be nearly 64 KiB; count bytes independently of message count.
+MAX_REGISTRY_BYTES = 2 * 1024 * 1024
 PAM_DIRECTORY = "/etc/pam.d"
 # Same order as StandaloneLogic.lockPamServices.
 PAM_SERVICES = ("swaylock", "login")
@@ -44,6 +46,7 @@ def remaining_time(deadline):
 def messages(connection, deadline):
     buffer = bytearray()
     received = 0
+    wire_bytes = 0
     while True:
         connection.settimeout(remaining_time(deadline))
         chunk = connection.recv(65536)
@@ -58,11 +61,16 @@ def messages(connection, deadline):
             length, opcode = header >> 16, header & 0xffff
             if not sender or length < HEADER.size or length % 4:
                 raise ValueError("Malformed Wayland message")
+            # Check the declared frame length before waiting for its body.
+            # Count only frames before sync, not unrelated bytes read ahead.
+            if wire_bytes + length > MAX_REGISTRY_BYTES:
+                raise ValueError("Wayland registry byte limit exceeded")
             if len(buffer) - offset < length:
                 break
             received += 1
             if received > MAX_MESSAGES:
                 raise ValueError("Wayland registry message limit exceeded")
+            wire_bytes += length
             payload = bytes(buffer[offset + HEADER.size:offset + length])
             offset += length
             yield sender, opcode, payload

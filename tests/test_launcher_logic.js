@@ -220,7 +220,7 @@ test('settings only name allowlisted focus targets', () => {
     const targets = Object.fromEntries(logic.settingPages.filter(entry => entry.focusTarget && !entry.module)
         .map(entry => [entry.id, logic.settingFocusTarget(entry)]));
     assert.deepEqual(targets, {'startup-apps':'startupAppsToggle', brightness: 'brightnessSlider', sound: 'volumeSlider', network: 'wifiToggle', 'network-addresses': 'networkInfoToggle',
-        bluetooth: 'bluetoothToggle', font: 'fontSelector', contrast:'highContrastToggle',
+        bluetooth: 'bluetoothToggle', font: 'fontSelector', 'reach-hand': 'reachHandSelector', contrast:'highContrastToggle',
         transparency:'reduceTransparencyToggle', 'text-size':'textScaleSelector',
         'reduce-motion':'reducedMotionToggle', profiles: 'backupSection', 'magnifier':'magnifierToggle', 'auto-power':'autoPowerModeToggle', 'auto-lock':'autoLockToggle', 'default-apps':'defaultAppsToggle', 'system-time':'systemTimeToggle',
         'home-storage':'homeStorageRefresh', 'external-storage':'externalStorageRefresh', 'recent-files':'recentFilesToggle',

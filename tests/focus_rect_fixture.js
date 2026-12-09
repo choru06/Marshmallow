@@ -2,7 +2,7 @@
 function load(source, tick) {
     source=source.replace(/^\.pragma library\s*/m,"");
     if(tick) source=source.replace("function cross(a,b,p) {","function cross(a,b,p) { tick();");
-    return new Function("tick",source+"\nreturn {clipPolygon,visibleBounds,reveal};")(tick);
+    return new Function("tick",source+"\nreturn {clipPolygon,visibleBounds,reveal,editBounds};")(tick);
 }
 const canvas={visible:true};
 function box(parent,x,y,w,h,rot,mirror,clip) {

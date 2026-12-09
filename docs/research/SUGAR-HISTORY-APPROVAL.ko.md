@@ -1,0 +1,2 @@
+# Sugar History Approval — 기록 전체 삭제의 명시적 승인
+기준 a71d92b0f9588771014f91f1316386182dcb86b1. CalculatorHistory의 확인 대화상자는 열었을 때 표시된 기록 세대를 보존하지 않고 accept 시 현재 모든 기록을 삭제합니다. press 시 count+generation, 모달 진입 시 검증, 확인 중 변경 시 버튼 비활성·재확인 안내, accept에서 한 번 더 검증하고 승인 소비. 검색 여부와 관계없이 전체 건수를 표시하며 기존 저장/입력/clipboard/모달 계약 유지. 닫기 시 승인 폐기. 기존 Qt dialog를 재사용, 타이머 없음. 실제 Node 회귀 2개와 실제 Qt host 변경 중 accept 테스트 추가. 실제 Qt/CI 전 Draft.

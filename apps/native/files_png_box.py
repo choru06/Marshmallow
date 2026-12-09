@@ -30,6 +30,52 @@ def _bin_planes(rows, bins, bin_width, channels):
     return planes
 
 
+def _uniform_alpha(rows, channels):
+    alpha = rows[0][channels - 1]
+    return all(row[channels - 1::channels].count(alpha) == len(row) // channels for row in rows)
+
+
+def _reduce_uniform_strip(rows, bins, bin_width, channels):
+    """Sum equal bins in independent integer lanes, with exact rounding."""
+    count = bin_width * len(rows)
+    width = bins * bin_width * channels
+    power_of_two = count & (count - 1) == 0
+    lane = 2 if power_of_two else 4
+    scratch = bytearray(width * lane)
+    vertical = 0
+    for row in rows:
+        scratch[::lane] = row
+        vertical += int.from_bytes(scratch, 'little')
+    step = channels * lane * 8
+    horizontal = vertical
+    span = 1
+    # Reuse overlapping partial sums: 8-wide bins need three shifts.
+    while span * 2 <= bin_width:
+        horizontal += horizontal >> (span * step)
+        span *= 2
+    for x in range(span, bin_width):
+        horizontal += vertical >> (x * step)
+    # At most 8*16 samples, so every rounded sum is <= 32704.
+    # Power-of-two counts fit 16-bit lanes. The shifted adjacent lane
+    # cannot reach the low byte, because the shift is at most seven bits.
+    half = bytes((count // 2,)) + bytes(lane - 1)
+    rounded = horizontal + int.from_bytes(half * width, 'little')
+    if power_of_two:
+        packed = (rounded >> (count.bit_length() - 1)).to_bytes(width * lane, 'little')
+        byte = 0
+    else:
+        # ceil(2**24/count) overestimates the quotient by strictly less
+        # than 32704/2**24 < 1/128 <= 1/count; no integer boundary crosses.
+        # The rounded quotient is <=255, so the product fits each 32-bit lane.
+        reciprocal = ((1 << 24) + count - 1) // count
+        packed = (rounded * reciprocal).to_bytes(width * lane, 'little')
+        byte = 3
+    result = bytearray(bins * channels)
+    for c in range(channels):
+        result[c::channels] = packed[c * lane + byte::bin_width * channels * lane]
+    return bytes(result)
+
+
 class BoxSampler:
     """Collect one output row's input rows, never the whole raster.
 
@@ -114,6 +160,8 @@ class BoxSampler:
         if (period >= 256 and len(rows) > 1 and self.width % period == 0
                 and self.width // period <= 8):
             bin_width = self.width // period
+            if not self.alpha or _uniform_alpha(rows, bpp):
+                return _reduce_uniform_strip(rows, period, bin_width, bpp)
             count = bin_width * len(rows)
             planes = _bin_planes(rows, period, bin_width, bpp)
         result = bytearray(period * bpp)

@@ -50,31 +50,52 @@ function initials(s) {
     const letters="ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ";
     return Array.from(s,c=>{const n=c.charCodeAt(0);return n>=0xac00&&n<=0xd7a3?letters[Math.floor((n-0xac00)/588)]:c;}).join("");
 }
-function localScore(query,fields) {
-    const tokens=Search.queryTokens(query.toLowerCase());
+// Retain the navigator's own delimiter and ranking contract.
+function prepareTerms(query) {
+    return Search.queryTokens(query.toLowerCase()).map(text=>({
+        text, compact:text.replace(/[\s._-]/g,""), initial:/^[ㄱ-ㅎ]+$/.test(text)
+    }));
+}
+function scoreTerms(terms,fields) {
+    if (!terms.length) return 0;
     const values=fields.map(v=>String(v).toLowerCase());
+    const compact=[], initial=[];
     let score=0;
-    for (const t of tokens) {
+    for (const term of terms) {
+        const t=term.text;
         let best=0;
-        for (const v of values) {
-            const compact=v.replace(/[\s._-]/g,""),needle=t.replace(/[\s._-]/g,"");
-            best=Math.max(best,v===t?100:v.startsWith(t)?85:v.includes(t)?65:
-                needle&&compact.includes(needle)?50:/^[ㄱ-ㅎ]+$/.test(t)&&initials(v).includes(t)?45:0);
+        for (let i=0;i<values.length;i++) {
+            const v=values[i];
+            if (v===t) { best=100; break; }
+            let value=0;
+            if (v.startsWith(t)) value=85;
+            else if (v.includes(t)) value=65;
+            else if (best<50 && term.compact) {
+                if (compact[i]===undefined) compact[i]=v.replace(/[\s._-]/g,"");
+                if (compact[i].includes(term.compact)) value=50;
+            }
+            if (value===0 && best<45 && term.initial) {
+                if (initial[i]===undefined) initial[i]=initials(v);
+                if (initial[i].includes(t)) value=45;
+            }
+            if (value>best) best=value;
         }
         if (!best) return -1;
         score+=best;
     }
     return score;
 }
+function localScore(query,fields) { return scoreTerms(prepareTerms(query),fields); }
 function localRows(s,profiles) {
     if (!validSpec(s)) return [];
     const rows=[];
+    const terms=prepareTerms(s.query);
     if (s.kind==="all"||s.kind==="profiles") {
         for (const p of profiles) {
             if (p.status!=="saved") continue;
             const title=p.name||"기본 슬롯";
             const apps=p.members.map(m=>m.appId);
-            const rank=localScore(s.query,[title,"프로필 작업 환경 profile",String(p.workspace),...apps]);
+            const rank=scoreTerms(terms,[title,"프로필 작업 환경 profile",String(p.workspace),...apps]);
             if (rank>=0) {
                 rows.push({kind:"profile",key:p.name,title,rank,detail:apps.slice(0,3).map(a=>a.slice(0,40)).join(" / "),
                     workspace:p.workspace,count:p.members.length,hidden:0,target:""});
@@ -83,7 +104,7 @@ function localRows(s,profiles) {
     }
     if (s.kind==="all"||s.kind==="tools") {
         for (const t of tools) {
-            const rank=localScore(s.query,[t.title,t.detail,t.key]);
+            const rank=scoreTerms(terms,[t.title,t.detail,t.key]);
             if (rank>=0) rows.push(Object.assign({},t,{rank:rank,kind:"tool",workspace:0,count:0,hidden:0,target:""}));
         }
     }

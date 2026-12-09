@@ -56,3 +56,12 @@ function contactRimPose(x, y, pressure, hover, gloss, texture) {
         rightShade: dx > 0 ? t * 0.24 * side : 0
     };
 }
+
+// A presentation boundary retires the old contact until BOTH the control
+// and passive observer have reported release. Merely becoming usable
+// again is not a new press. The policy is independent of spatial motion.
+function holdState(retired,usable,contact,observed) {
+    if (!usable || retired)
+        return {retired:!!(contact||observed),intent:"release"};
+    return {retired:false,intent:contact?"acquire":observed?"keep":"release"};
+}

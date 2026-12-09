@@ -20,3 +20,7 @@ node tests/benchmark_focus_rect.js /tmp/focus-old.js
 python3 -B tests/shell_components.py --require-runtime
 ```
 전체 checkout DNS 불가; CI·Qt 검증 전 draft.
+
+## main 병합 복구
+
+2026-12-09 main `da4bce187ead90236a5bd12cf4e152bbd63aafb8`의 caret localRect / editBounds 및 기존 라이선스 고지를 보존한 병합. 현재 main의 production clipping을 oracle로 갱신하고 30,000 seeded caret rectangle (회전, 반전, 가로 clipping, 빈 caret, fallback)을 추가 비교. 신규 4/4, 최신 focus 기존 7/7, V8 대역에서 통과. 실제 Qt CI 대기.

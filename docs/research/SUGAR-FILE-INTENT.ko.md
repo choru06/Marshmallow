@@ -1,0 +1,2 @@
+# Sugar File Intent — 읽은 파일과 실제 열린 파일의 경계
+기준 a71d92b0f9588771014f91f1316386182dcb86b1. RecentFilesCard resolve는 requested 세대만 확인하므로 조회 중 검색으로 대상이 철회되거나 창이 숨겨졌다가 복귀해도 뒤늦게 외부 opener가 실행됩니다. 현재 읽기 대상의 id/이름/폴더/작업/세대 및 권한을 저장하고 filter/disclosure/presentation에서 영구 철회합니다. 실제 reply 시 owner를 소비하고 재검증, resolve만 opener에 전달. file/folder/copy press intent도 동일 경계로 검증. 기존 Python URI 검증 및 파일 ID·copy literal 계약 유지, 추가 clock 없음. 기존 파일 open 요청이 이미 외부 앱에 전달된 뒤에는 취소하지 않습니다. Node 및 Qt 실제 bridge 회귀 추가. Qt/CI 전 Draft.

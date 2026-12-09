@@ -1,4 +1,5 @@
 """Bounded, read-only Linux process snapshot; no command lines or signals."""
+import heapq
 import os
 import time
 import unicodedata
@@ -300,12 +301,23 @@ def filter_processes(rows, query):
 def select_processes(rows, query, order, limit=MAX_ROWS):
     matches = filter_processes(rows, query)
     if order == "cpu":
-        matches.sort(key=lambda row: (row.get("cpuPercent") is None,
-                                     -(row.get("cpuPercent") or 0), row["pid"]))
+        key = lambda row: (row.get("cpuPercent") is None,
+                           -(row.get("cpuPercent") or 0), row["pid"])
     elif order == "name":
-        matches.sort(key=lambda row: (search_text(row["name"]), row["pid"]))
+        key = lambda row: (search_text(row["name"]), row["pid"])
     elif order == "pid":
-        matches.sort(key=lambda row: row["pid"])
+        key = lambda row: row["pid"]
     else:
-        matches.sort(key=lambda row: (-row["rssBytes"], row["pid"]))
+        key = lambda row: (-row["rssBytes"], row["pid"])
+    if order != "pid" and 0 < limit <= len(matches) // 32:
+        if limit == 1:
+            return [min(matches, key=key)]
+        # TimSort is particularly fast on already ordered input, while a
+        # heap can replace its root on every row of a reverse-ordered input.
+        # Probe a bounded, evenly spaced sample before choosing top-k.
+        probe = [key(matches[i * (len(matches) - 1) // 8]) for i in range(9)]
+        if (any(a < b for a, b in zip(probe, probe[1:]))
+                and any(a > b for a, b in zip(probe, probe[1:]))):
+            return heapq.nsmallest(limit, matches, key=key)
+    matches.sort(key=key)
     return matches[:limit]

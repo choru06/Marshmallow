@@ -53,6 +53,29 @@ pub(crate) fn window_marker(state:&State,window:&Window)->Option<String> {
         state.stack.is_minimized(window),group_marker(state,window),title_and_app_id(window))))
 }
 
+// Resolve the opaque target from a single immutable stack/group observation.
+// No persistent index: markers must be recomputed after any client or group
+// change. A collision remains ambiguous even if the first row already matches.
+fn unique_match<T>(mut matches:impl Iterator<Item=T>)->Option<T> {
+    let first=matches.next()?;
+    matches.next().is_none().then_some(first)
+}
+
+fn resolve_window_marker(state:&State,workspace:u8,target:&str)->Option<Window> {
+    let minimized:HashMap<_,_>=if state.snap_groups.iter().len()==0 { HashMap::new() }
+        else { state.stack.overview_entries().map(|(w,_,hidden)|(w,hidden)).collect() };
+    let (group_index,observations)=group_inventory(&state.snap_groups,State::foreign_identifier,
+        |w|minimized.get(w).copied().unwrap_or(false));
+    let matches=state.stack.overview_entries().filter_map(|(window,number,is_hidden)| {
+        if number!=workspace { return None; }
+        let id=State::foreign_identifier(window)?;
+        let group=group_index.get(window).map(|&index|observations[index].marker.as_str());
+        let (title,app)=title_and_app_id(window);
+        (marker(&(id,number,is_hidden,group,(&title,&app)))==target).then_some(window)
+    });
+    unique_match(matches).cloned()
+}
+
 /// Clip offscreen rectangles and normalize against the current usable area.
 /// Unknown or completely offscreen locations have no preview tile.
 fn normalized(rect:Rect,area:Rect)->Option<[i64;4]> {
@@ -153,11 +176,7 @@ pub fn navigate(state:&mut State,operation:&str,source:u32,destination:u32,targe
         if dest!=state.stack.active_workspace()&&!state.switch_workspace(dest) { return error("busy"); }
     } else {
         if target.len()!=16||!target.bytes().all(|b|b.is_ascii_hexdigit()) { return error("invalid-request"); }
-        let mut matches=state.stack.all_with_workspace().filter(|(w,n)|*n==dest&&window_marker(state,w).as_deref()==Some(target));
-        let Some((window,_))=matches.next() else { return error("stale-target"); };
-        let window=window.clone();
-        if matches.next().is_some() { return error("stale-target"); }
-        drop(matches);
+        let Some(window)=resolve_window_marker(state,dest,target) else { return error("stale-target"); };
         if operation=="group" {
             if !state.overview_activate_group(&window,dest) { return error("stale-target"); }
         } else {
@@ -183,11 +202,7 @@ pub fn relocate(state:&mut State,operation:&str,active:u32,origin:u32,destinatio
     if state.auto_restore.is_some() { return error("auto-in-progress"); }
     let now=Instant::now();
     if state.last_group_control.is_some_and(|last|now.saturating_duration_since(last)<Duration::from_millis(250)) { return error("rate-limited"); }
-    let mut matches=state.stack.all_with_workspace().filter(|(w,n)|u32::from(*n)==origin&&window_marker(state,w).as_deref()==Some(target));
-    let Some((window,_))=matches.next() else { return error("stale-target"); };
-    let window=window.clone();
-    if matches.next().is_some() { return error("stale-target"); }
-    drop(matches);
+    let Some(window)=resolve_window_marker(state,origin as u8,target) else { return error("stale-target"); };
     let moved=if operation=="group" {
         state.overview_move_group(&window,origin as u8,destination as u8)
     } else {
@@ -285,5 +300,42 @@ mod tests {
         assert_eq!(page_range(16,0),(0,0,8));
         assert_eq!(page_range(16,1),(1,8,16));
         assert_eq!(page_range(8,1),(0,0,8));
+    }
+
+    #[test]
+    fn target_resolution_rejects_collisions_and_preserves_exact_identity() {
+        assert_eq!(unique_match([1,2,3].into_iter().filter(|v|*v==2)),Some(2));
+        assert_eq!(unique_match([1,2,2].into_iter().filter(|v|*v==2)),None);
+        assert_eq!(unique_match([1,2,3].into_iter().filter(|v|*v==4)),None);
+        use crate::test_support::TestServer;
+        let mut server=TestServer::new();
+        let mut client=server.connect();
+        let first=server.window(&mut client,160,120);
+        let second=server.window(&mut client,180,140);
+        let third=server.window(&mut client,200,160);
+        let check=|state:&State| {
+            for (window,workspace,_) in state.stack.overview_entries() {
+                let id=window_marker(state,window).unwrap();
+                assert_eq!(resolve_window_marker(state,workspace,&id).as_ref(),Some(window));
+                let other=if workspace==1 {2} else {1};
+                assert!(resolve_window_marker(state,other,&id).is_none());
+            }
+            assert!(resolve_window_marker(state,1,"not-a-marker").is_none());
+        };
+        check(&server.state);
+        let ungrouped=window_marker(&server.state,&first.window).unwrap();
+        assert!(server.state.snap_groups.create(1,vec![first.window.clone(),second.window.clone()]));
+        assert!(resolve_window_marker(&server.state,1,&ungrouped).is_none());
+        check(&server.state);
+        let grouped=window_marker(&server.state,&second.window).unwrap();
+        assert!(server.state.stack.minimize(&first.window));
+        assert!(resolve_window_marker(&server.state,1,&grouped).is_none());
+        check(&server.state);
+        assert!(server.state.stack.restore(&first.window));
+        check(&server.state);
+        assert!(server.state.stack.move_to_workspace(&third.window,2));
+        check(&server.state);
+        server.state.snap_groups.dissolve(&first.window);
+        check(&server.state);
     }
 }

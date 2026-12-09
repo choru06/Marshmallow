@@ -1,0 +1,53 @@
+name: Sugar Type Fit paired QML evidence
+"on":
+  pull_request:
+    paths:
+      - 'companion-shell/ToolField.qml'
+      - 'companion-shell/ToolChoice.qml'
+      - 'tests/render_sugar_type_fit.py'
+      - '.github/workflows/sugar-type-fit-evidence.yml'
+permissions:
+  contents: read
+concurrency:
+  group: sugar-type-fit-evidence-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  paired-fixture:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          path: candidate
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: baseline
+          persist-credentials: false
+      - name: Install fixture runtime
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libgl1 libegl1 ffmpeg
+          python3 -m venv "$RUNNER_TEMP/sugar-type-fit-qt"
+          "$RUNNER_TEMP/sugar-type-fit-qt/bin/python" -m pip install --disable-pip-version-check PySide6-Essentials==6.12.1
+      - name: Capture production typography and real keyboard navigation
+        env:
+          QT_QPA_PLATFORM: offscreen
+          QT_QUICK_BACKEND: software
+        run: |
+          set -euo pipefail
+          export XDG_RUNTIME_DIR="$(mktemp -d "$RUNNER_TEMP/sugar-type-fit-runtime.XXXXXXXX")"
+          trap 'rm -rf -- "$XDG_RUNTIME_DIR"' EXIT
+          for version in baseline candidate; do
+            "$RUNNER_TEMP/sugar-type-fit-qt/bin/python" -B candidate/tests/render_sugar_type_fit.py \
+              --repo "$version" --output-dir "$RUNNER_TEMP/sugar-type-fit-evidence/$version"
+          done
+      - name: Upload actual PNG MP4 and geometry and input reports
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: sugar-type-fit-evidence
+          path: ${{ runner.temp }}/sugar-type-fit-evidence
+          if-no-files-found: warn
+          retention-days: 14

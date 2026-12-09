@@ -18,9 +18,9 @@ SHA-256 `12e1fea375d27869a686d7432c1e6a38154d394994f5d82ace24f36a7db68333`
 
 선택형 셸은 배포 폴더의 `companion-shell/icons/`에서 Microsoft Fluent UI System Icons의 24 Filled SVG 16개를 읽습니다. Copyright (c) 2020 Microsoft Corporation. MIT License. 동봉한 출처 목록에 각 원본 파일명, 업스트림 커밋, SHA-256을 기록했습니다. [공식 저장소 / Upstream](https://github.com/microsoft/fluentui-system-icons) · [동봉한 MIT 고지](companion-shell/icons/LICENSE.txt) · [파일별 출처](companion-shell/icons/sources.json)
 
-## 포커스 사각형 교차 · three.js Box2
+## fast-deep-equal · JSON 설정 비교
 
-`companion-shell/FocusGeometry.js`의 사각형 클리핑 fast path는 [three.js r180 Box2](https://github.com/mrdoob/three.js/blob/0af9729d0c143a86a1d725d6e2c3ad83301f3f34/src/math/Box2.js)의 min/max 교차 및 containment를 QML 스칼라 좌표에 맞게 변형했습니다. Copyright © 2010-2025 three.js authors, MIT 전문은 해당 JS 파일에 포함합니다. 2026-12-09 변경: 정확한 축 정렬 확인, 양의 면적 계약과 기존 polygon fallback. [연구 및 검증](docs/research/MIT-FOCUS-RECT-CLIP.ko.md).
+`companion-shell/JsonValueEqual.js`는 [fast-deep-equal의 reverse own-key loop](https://github.com/epoberezkin/fast-deep-equal/blob/a8e7172b6c411ec320d6045fd4afbd2abc1b4bde/src/index.jst)를 마시멜로의 JSON 비교 규칙에 맞게 이식했습니다. Copyright (c) 2017 Evgeny Poberezkin, [MIT](https://github.com/epoberezkin/fast-deep-equal/blob/a8e7172b6c411ec320d6045fd4afbd2abc1b4bde/LICENSE). 원문 고지는 배포 JS 파일에 포함됩니다. 생성자와 사용자 정의 변환 메서드를 호출하지 않으며 npm 의존성은 없습니다. [변경 및 검증 기록](docs/research/FAST-DEEP-EQUAL-SETTINGS.ko.md).
 
 ## 디자인 검토 · Design credit
 
@@ -61,6 +61,23 @@ MIT 라이선스의 `marshmallow-daemon`은 `companion-shell/standalone/rust/Car
 
 `compositor/`(전용 Wayland 컴포지터, 0단계)만 GPL-3.0-or-later이며 전문은 [compositor/LICENSE](compositor/LICENSE)에 있습니다. 셸·데몬·앱과 나머지 저장소는 MIT입니다. 두 부분은 별도 프로세스로 Wayland 프로토콜을 통해서만 연결되고 서로의 코드를 포함하지 않습니다. 컴포지터는 [Smithay](https://github.com/Smithay/smithay) 0.7(MIT, Copyright (c) 2017 Victor Berger and Victoria Brekenfeld)을 라이브러리로 쓰고, Smithay v0.7.0의 예제 anvil·smallvil 코드 일부를 고쳐 포함합니다. 파일별 출처·변경 내용과 Smithay MIT 원문은 [compositor/PROVENANCE.md](compositor/PROVENANCE.md)에 있습니다. 설치 번들(`touch_session.py`)은 `compositor/`를 배포하지 않습니다. [설계와 규칙](docs/COMPOSITOR.ko.md)
 
+## stb_image · Paeth predictor
+
+`apps/native/files_png_preview.py`의 Paeth 필터 threshold 판정은 [stb_image.h](
+https://github.com/nothings/stb/blob/5c205738c191bcb0abc65c4febfa9bd25ff35234/stb_image.h#L4657-L4668)의 C 구현을 Python으로 이식했습니다. Copyright (c) 2017 Sean Barrett, [선택 A MIT](https://github.com/nothings/stb/blob/5c205738c191bcb0abc65c4febfa9bd25ff35234/LICENSE). 원문 고지는 배포 Python 파일에 포함되며 전체 라이브러리 의존성은 없습니다. 고정 커밋과 변경·시험 기록은 [연구 문서](docs/research/STB-PAETH-PREVIEW.ko.md)에 있습니다.
+
 ## CAM16/HCT color science
 
 `companion-shell/cam16_hct.py` adapts the CAM16 equations, default viewing conditions and sRGB matrices from [Material Color Utilities](https://github.com/material-foundation/material-color-utilities) (Copyright 2021 Google LLC, Apache-2.0). The Python gamut solver uses bounded Newton/chroma searches rather than the upstream boundary solver. [Bundled Apache-2.0 license](companion-shell/colorize/LICENSE.txt).
+
+## Bézier 역산 · BezierEasing
+
+`companion-shell/motion.js`의 `splineSlope`는 [gre/bezier-easing v2.1.0](https://github.com/gre/bezier-easing/blob/b9f7a8b623c00ecdbf304c2d542adfa9e5c63872/src/index.js)의 cubic Horner polynomial 및 Newton-Raphson 역산을 변형합니다. Copyright (c) 2014 Gaëtan Renaudeau, MIT ([원본 LICENSE](https://github.com/gre/bezier-easing/blob/b9f7a8b623c00ecdbf304c2d542adfa9e5c63872/LICENSE)). MIT 전문은 실제 배포되는 motion.js 안에 동봉합니다. 구간 정규화·조건 제한·6회 이하 시도·원래 32회 bisection 셀 검증 및 fallback을 추가했고 sample table과 모듈 의존성은 도입하지 않았습니다. 2026-12-09 변경 및 비교: [연구 기록](docs/research/MIT-BEZIER-INVERSION.ko.md).
+
+## Fuzzysort 문자 마스크
+
+`companion-shell/LauncherLogic.js`의 `searchLetterMask` 및 문자 존재 검사는 [Fuzzysort v4.0.2](https://github.com/farzher/fuzzysort/blob/ac4d42ec894a2125d78802ec9b5e74e43518d0fc/fuzzysort.js)의 `lowerInfoRemapped` bitflags를 변형합니다. Copyright (c) 2018 Stephen Kamenar, MIT. [원본 LICENSE](https://github.com/farzher/fuzzysort/blob/ac4d42ec894a2125d78802ec9b5e74e43518d0fc/LICENSE) 전문을 LauncherLogic.js 안에 동봉합니다. 기존 정규화 결과의 lowercase ASCII 문자만 사용하며 `TasksLogic.js`에서 공유합니다. 별도 패키지·점수 계산·remap·전역 인덱스를 이식하지 않았습니다. 2026-12-09 변경·측정: [연구 기록](docs/research/MIT-SEARCH-LETTER-MASK.ko.md).
+
+## 포커스 사각형 교차 · three.js Box2
+
+`companion-shell/FocusGeometry.js`의 사각형 클리핑 fast path는 [three.js r180 Box2](https://github.com/mrdoob/three.js/blob/0af9729d0c143a86a1d725d6e2c3ad83301f3f34/src/math/Box2.js)의 min/max 교차 및 containment를 QML 스칼라 좌표에 맞게 변형했습니다. Copyright © 2010-2025 three.js authors, MIT 전문은 해당 JS 파일에 포함합니다. 2026-12-09 변경: 정확한 축 정렬 확인, 양의 면적 계약과 기존 polygon fallback. [연구 및 검증](docs/research/MIT-FOCUS-RECT-CLIP.ko.md).

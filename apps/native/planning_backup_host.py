@@ -142,7 +142,9 @@ class PlanningBackupHost(QObject):
             elif action == 'export':
                 self._status = f'{value}개 항목을 새 백업에 저장했습니다.'
             else:
-                self._status = f"{value['added']}개 추가 · 기존 ID {value['skipped']}개 유지"
+                conflicts = value['conflicts']
+                self._status = (f"{value['added']}개 추가 · 동일 {value['skipped'] - conflicts}개 · "
+                                f"내용/버전 충돌 {conflicts}개 (기존 항목 유지)")
                 did_restore = True
         except PlanningCancelled:
             self._status = '작업을 취소했습니다. 기존 데이터는 유지됩니다.'
