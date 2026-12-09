@@ -59,6 +59,29 @@ Item {
             finishPaints.clear();
             return surface;
         }
+        function test_role_optical_channels_are_live_and_do_not_change_other_roles() {
+            const panel = createTemporaryObject(plainComponent, root, {surfaceRole:"panel",materialOverride:"pudding",x:40,y:30});
+            const dock = createTemporaryObject(plainComponent, root, {surfaceRole:"dock",materialOverride:"pudding",x:40,y:160});
+            verify(panel !== null && dock !== null);
+            tryVerify(() => panel.finishRaster !== null && dock.finishRaster !== null);
+            const before = panel.finishRaster, dockBefore = dock.finishRaster;
+            const optics = config.normalized({surfaceOptics:{panel:{glossStrength:0,textureStrength:81}}}).surfaceOptics;
+            config.surfaceOptics = optics;
+            tryCompare(before,"gloss",0);
+            tryCompare(before,"texture",0.81);
+            compare(dockBefore.gloss,config.glossStrength / 100);
+            compare(dockBefore.texture,config.textureStrength / 100);
+            compare(panel.finishRaster,before);
+            panel.glossOverride = 25;
+            tryCompare(before,"gloss",0.25);
+            panel.glossOverride = -1;
+            tryCompare(before,"gloss",0);
+            config.surfaceOptics = config.normalized({}).surfaceOptics;
+            tryCompare(before,"gloss",config.glossStrength / 100);
+            tryCompare(before,"texture",config.textureStrength / 100);
+            panel.preserveContentColor = true;
+            compare(panel.finishRequested,false);
+        }
         function test_unused_finish_defers_creation_and_reuses_first_raster() {
             const surface = createTemporaryObject(plainComponent, root);
             verify(surface !== null);

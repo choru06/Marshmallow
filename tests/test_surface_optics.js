@@ -61,3 +61,16 @@ test("partial recipes preserve role optics, complete recipes restore inheritance
     }
     assert.deepEqual(plain(S.normalize({}).surfaceOptics),plain(C.inheritedOptics()));
 });
+
+test("profile import roundtrips optics and rejects invalid channel payloads",()=>{
+    const edited=changed(baseline,"widget","textureStrength",0);
+    const serialized=JSON.stringify({format:"marshmallow-customization",version:1,settings:{surfaceOptics:edited.surfaceOptics}});
+    assert.deepEqual(plain(S.importProfile(serialized).surfaceOptics),plain(edited.surfaceOptics));
+    for(const value of [null,[],{}, {widget:{textureStrength:0}}, {...edited.surfaceOptics, extra:{}}]) {
+        assert.throws(()=>S.importProfile(JSON.stringify({format:"marshmallow-customization",version:1,settings:{surfaceOptics:value}})));
+    }
+    const legacy=S.importProfile(JSON.stringify({format:"marshmallow-customization",version:1,settings:{glossStrength:35}}));
+    assert.equal(Object.hasOwn(legacy,"surfaceOptics"),false);
+    const staged=D.stage(C.startDraft(baseline),baseline,{surfaceOptics:edited.surfaceOptics});
+    assert.equal(C.draftPlan(staged,baseline).patch.surfaceOptics.widget.textureStrength,0);
+});
