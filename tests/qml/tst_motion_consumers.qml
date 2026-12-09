@@ -554,6 +554,30 @@ Item {
             tryCompare(row, "mirrored", false);
         }
 
+        function test_segment_contact_keeps_the_painted_capsule_in_bounds() {
+            longRelease();
+            const indicator = part(segmented, "segmentedIndicator");
+            for (const rtl of [false, true]) {
+                segmented.LayoutMirroring.childrenInherit = true;
+                segmented.LayoutMirroring.enabled = rtl;
+                segmented.current = "a";
+                tryCompare(segmented, "paintedIndex", 0, 3000);
+                const x = rtl ? segmented.width - 80 : 80;
+                root.mouseHeld = true;
+                mousePress(segmented, x, 24);
+                mouseMove(segmented, rtl ? segmented.width - 2 : 2, 2, 50);
+                wait(50);
+                const top = indicator.mapToItem(segmented, 0, 0);
+                const bottom = indicator.mapToItem(segmented, indicator.width, indicator.height);
+                verify(top.x >= -0.01 && top.y >= -0.01);
+                verify(bottom.x <= segmented.width + 0.01 && bottom.y <= segmented.height + 0.01);
+                mouseRelease(segmented, rtl ? segmented.width - 2 : 2, 2);
+                root.mouseHeld = false;
+                compare(segmented.current, "a");
+            }
+            segmented.LayoutMirroring.enabled = false;
+        }
+
         function test_segment_pose_resizes_and_reverses_without_second_clock() {
             longRelease();
             const indicator = part(segmented, "segmentedIndicator");

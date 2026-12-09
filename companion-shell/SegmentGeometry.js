@@ -22,3 +22,18 @@ function wrap(index,count) {
     const remainder = index % count;
     return remainder < 0 ? remainder + count : remainder || 0;
 }
+
+// Limit the translation after stretching, using the actual remaining space.
+// The destination gains contact influence only during the final slot.
+function pullPose(pose, width, height, pillWidth, pillHeight, distance, dx, dy) {
+    if (!pose || ![pose.x, pose.scaleX, pose.scaleY, width, height, pillWidth,
+        pillHeight, distance, dx, dy].every(Number.isFinite)
+        || width <= 0 || height <= 0 || pillWidth <= 0 || pillHeight <= 0
+        || pose.scaleX <= 0 || pose.scaleY <= 0)
+        return {x: 0, y: 0};
+    const weight = Math.max(0, 1 - Math.abs(distance));
+    const cx = pose.x + pillWidth / 2, cy = height / 2;
+    const rx = pillWidth * pose.scaleX / 2, ry = pillHeight * pose.scaleY / 2;
+    return {x: Math.max(-Math.max(0, cx-rx), Math.min(Math.max(0,width-cx-rx), dx*weight)),
+        y: Math.max(-Math.max(0, cy-ry), Math.min(Math.max(0,height-cy-ry), dy*weight))};
+}

@@ -112,11 +112,15 @@ Rectangle {
     Rectangle {
         id: indicator
         objectName: "segmentedIndicator"
-        visible: track.chosenIndex >= 0
+        visible: track.chosenIndex >= 0 && width > 0 && height > 0
         readonly property bool mirrored: track.mirrored
         readonly property real targetX: Geometry.pose(track.chosenIndex, track.options.length, track.width, 0, mirrored).x
         readonly property var pose: Geometry.pose(track.paintedIndex, track.options.length, track.width,
             track.indicatorSpatial ? motion.stretch : 0, mirrored)
+        readonly property var contactPose: Geometry.pullPose(pose, track.width, track.height,
+            width, height, track.paintedIndex - track.chosenIndex,
+            track.indicatorSpatial && track.chosenItem ? track.chosenItem.pullOffset.x : 0,
+            track.indicatorSpatial && track.chosenItem ? track.chosenItem.pullOffset.y : 0)
         x: pose.x
         y: 4
         width: Math.max(0, track.slot - 8)
@@ -132,8 +136,8 @@ Rectangle {
                 yScale: indicator.pose.scaleY
             },
             Translate {
-                x: track.chosenItem ? track.chosenItem.pullOffset.x : 0
-                y: track.chosenItem ? track.chosenItem.pullOffset.y : 0
+                x: indicator.contactPose.x
+                y: indicator.contactPose.y
             }
         ]
         Accessible.ignored: true

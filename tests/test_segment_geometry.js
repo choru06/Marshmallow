@@ -43,3 +43,23 @@ test("invalid or empty inputs never produce a non-finite transform or phantom in
     assert.equal(G.wrap(Number.MAX_SAFE_INTEGER-1,Number.MAX_SAFE_INTEGER),Number.MAX_SAFE_INTEGER-1);
     assert.equal(G.wrap(-1,Number.MAX_SAFE_INTEGER),Number.MAX_SAFE_INTEGER-1);
 });
+
+test("combined stretch and contact follow stay inside the track", () => {
+    for (const count of [1,2,3,7]) for (const width of [48,144,400,1024])
+    for (const height of [12,48,80]) for (const rtl of [false,true])
+    for (let i=0;i<=80;i++) for (const distance of [0,.25,.75,1,2])
+    for (const [dx,dy] of [[-6,-6],[6,6],[-6,6],[6,-6],[0,0]]) {
+        const p=G.pose((count-1)*i/80,count,width,.035,rtl);
+        const w=Math.max(0,width/count-8), h=height-8;
+        const offset=G.pullPose(p,width,height,w,h,distance,dx,dy);
+        const cx=p.x+w/2+offset.x, cy=height/2+offset.y;
+        assert.ok(cx-w*p.scaleX/2>=-1e-9 && cx+w*p.scaleX/2<=width+1e-9);
+        assert.ok(cy-h*p.scaleY/2>=-1e-9 && cy+h*p.scaleY/2<=height+1e-9);
+        assert.ok(Math.abs(offset.x)<=Math.abs(dx) && Math.abs(offset.y)<=Math.abs(dy));
+        if(distance>=1) assert.ok(offset.x===0 && offset.y===0);
+    }
+    const p=G.pose(0,3,300,.035,false);
+    assert.equal(G.pullPose(p,300,48,92,40,0,-6,0).x,-4);
+    assert.equal(G.pullPose(p,300,48,92,40,0,0,6).y,4);
+    assert.equal(G.pullPose(p,300,48,92,40,0,NaN,6).y,0);
+});
