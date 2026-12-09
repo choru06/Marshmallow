@@ -669,6 +669,41 @@ Item {
             tryCompare(closeRequested,"count",1);
         }
 
+        function test_presentation_loss_invalidates_every_notification_action() {
+            notificationTheme.motionEnabled=false;
+            const value=root.note(94);
+            notificationCenter.list=[value];
+            notificationCenter.arrivalOrder=({94:1});
+            notificationCenter.readOrder=({});
+            const row=makeCard({historyCopyEnabled:true,historyReadEnabled:true});
+            row.note=value;
+            waitForRendering(row);
+            const action=value.actions[1];
+            for (const boundary of ["visible","enabled"]) {
+                const old=row.deliveryTarget();
+                const oldDefault=row.deliveryTarget(row.defaultAction());
+                const oldAction=row.deliveryTarget(action);
+                const oldRead=row.historyReadTarget;
+                row[boundary]=false;
+                verify(!row.activate());
+                verify(!row.copyContents());
+                verify(!row.markHistoryRead(oldRead));
+                row[boundary]=true;
+                verify(!row.activate(oldDefault));
+                verify(!row.copyContents(old));
+                verify(!row.invokeAction(action,oldAction));
+                verify(!row.markHistoryRead(oldRead));
+                row.requestClose(old);
+                verify(!row.dismissing);
+            }
+            compare(root.defaultCalls,0);
+            compare(root.actionCalls,0);
+            compare(closeRequested.count,0);
+            verify(row.copyContents(row.deliveryTarget()));
+            verify(row.markHistoryRead(row.historyReadTarget));
+            verify(row.invokeAction(action,row.deliveryTarget(action)));
+            compare(root.actionCalls,1);
+        }
         function test_body_reading_is_owned_by_current_delivery() {
             notificationTheme.motionEnabled = false;
             const value = root.note(96);

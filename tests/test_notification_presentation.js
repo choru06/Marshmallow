@@ -65,3 +65,19 @@ test('reading window priority is identical for gate and presentation', () => {
                 }
     assert.equal(presentation.readingDescription('unknown'),'');
 });
+
+test("presentation generation is separate from delivery identity and never mutates service targets",()=>{
+    const note={id:1};
+    const raw={key:"1",revision:9,note};
+    for(let i=0;i<1000;i++){
+        const a=presentation.actionTarget(raw,i), b=presentation.actionTarget(raw,i+1);
+        assert.equal(a.note,note);
+        assert.equal(a.revision,9);
+        assert.equal(raw.presentationGeneration,undefined);
+        assert.equal(presentation.samePresentation(a,presentation.actionTarget(raw,i)),true);
+        assert.equal(presentation.samePresentation(a,b),false);
+        assert.equal(presentation.samePresentation(raw,a),false);
+    }
+    assert.equal(presentation.actionTarget(null,1),null);
+    assert.equal(presentation.samePresentation(null,null),false);
+});

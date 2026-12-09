@@ -19,9 +19,10 @@ FocusScope {
     // Only history rows opt in; transient popup geometry stays unchanged.
     property bool historyCopyEnabled: false
     property bool historyReadEnabled: false
+    property double actionGeneration: 0
     readonly property bool historySurfaceFocused: !floating && visual.activeFocus
     function focusHistorySurface() {
-        if (floating || !visible || !enabled || dismissing || activationBlocked || swipe.active || !note) return false;
+        if (floating || !readingAvailable || dismissing || activationBlocked || swipe.active || !note) return false;
         visual.forceActiveFocus(Qt.TabFocusReason);
         return visual.activeFocus;
     }
@@ -32,10 +33,11 @@ FocusScope {
             !!center.list && center.list.includes(note)) : "unknown"
     readonly property var historyReadTarget: historyReadState === "unread"
         && typeof center.markRead === "function"
-        ? Policy.clearTargets([{key: Policy.noteKey(note), app: note.appName || "", note: note}],
-                              "", center.arrivalOrder)[0] : null
+        ? Presentation.actionTarget(Policy.clearTargets([{key: Policy.noteKey(note), app: note.appName || "", note: note}],
+                              "", center.arrivalOrder)[0], actionGeneration) : null
     function markHistoryRead(target) {
-        if (!visible || !historyReadTarget || dismissing || activationBlocked || swipe.active
+        if (!readingAvailable || !historyReadTarget || dismissing || activationBlocked || swipe.active
+                || !Presentation.samePresentation(target, historyReadTarget)
                 || !Policy.sameClearTarget(target, historyReadTarget)) return false;
         // The button disappears after acknowledgement. Leave focus on the
         // card; the unread-only list restores it to its filter on removal.
@@ -47,10 +49,11 @@ FocusScope {
         && center && typeof center.markUnread === "function" && center.readOrder != null
         && center.list && center.list.includes(note)
         && Policy.isRead(note, center.arrivalOrder, center.readOrder)
-        ? Policy.clearTargets([{key: Policy.noteKey(note), app: note.appName || "", note: note}],
-                              "", center.arrivalOrder)[0] : null
+        ? Presentation.actionTarget(Policy.clearTargets([{key: Policy.noteKey(note), app: note.appName || "", note: note}],
+                              "", center.arrivalOrder)[0], actionGeneration) : null
     function markHistoryUnread(target) {
-        if (!visible || !historyUnreadTarget || dismissing || activationBlocked || swipe.active
+        if (!readingAvailable || !historyUnreadTarget || dismissing || activationBlocked || swipe.active
+                || !Presentation.samePresentation(target, historyUnreadTarget)
                 || !Policy.sameClearTarget(target, historyUnreadTarget)) return false;
         if (markOneUnread.activeFocus) visual.forceActiveFocus(Qt.TabFocusReason);
         return center.markUnread([target]) === true;
@@ -131,7 +134,13 @@ FocusScope {
         resetCopyFeedback();
         resetBodySession();
     }
-    onReadingAvailableChanged: if (!readingAvailable) invalidateBodyIntent()
+    onReadingAvailableChanged: if (!readingAvailable) {
+        actionGeneration = actionGeneration >= Number.MAX_SAFE_INTEGER ? 0 : actionGeneration + 1;
+        swipeTarget = null;
+        resetCopyFeedback();
+        invalidateBodyIntent();
+        if (swipe) swipe.cancel();
+    }
     // Shown after the app name in the list, such as "3분 전".
     property string when: ""
     signal closeRequested()
@@ -298,16 +307,19 @@ FocusScope {
         return note && note.actions ? Array.from(note.actions).find(action => action && action.identifier === "default") || null : null;
     }
     function deliveryTarget(action = null) {
-        return Policy.deliveryActionTarget(note, presentationRevision, action);
+        return Presentation.actionTarget(Policy.deliveryActionTarget(note, presentationRevision, action), actionGeneration);
+    }
+    function sameActionTarget(expected,current) {
+        return Presentation.samePresentation(expected,current) && Policy.sameDeliveryActionTarget(expected,current);
     }
     function deliveryAllowed(expected, action = null) {
-        if (!visible || !enabled || !note || activationBlocked || dismissing || swipe.active) return false;
+        if (!readingAvailable || !note || activationBlocked || dismissing || swipe.active) return false;
         // Production owners expose live lists. Standalone card previews and
         // tests without a tracked notification retain their local behavior.
         if (center && Array.isArray(center.tracked) && !center.tracked.includes(note)) return false;
         const current = deliveryTarget(action);
         return current !== null && (expected === undefined
-            || Policy.sameDeliveryActionTarget(expected, current));
+            || sameActionTarget(expected, current));
     }
     function activate(expected) {
         const main = defaultAction();
@@ -916,7 +928,7 @@ FocusScope {
             card.swipeTarget = null;
             // A committed user dismissal retains the existing animation
             // policy. An uncommitted old gesture cannot dismiss a new delivery.
-            if (Policy.sameDeliveryActionTarget(target, card.deliveryTarget()))
+            if (card.readingAvailable && card.sameActionTarget(target, card.deliveryTarget()))
                 card.dismissWithSwipe(direction);
             else card.returnToRest(swipe.visualVelocity * card.dragResponse.gain);
         }
