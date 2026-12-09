@@ -355,7 +355,7 @@ class PhotosTests(unittest.TestCase):
         crop = compose_crop(120, 80, 'square', .25, .25, .5, .5)
         result = edit_photo(image, 0, crop, 0)
         self.assertEqual((result.width(), result.height()), (40, 40))
-        rotated = edit_photo(image, 1, rotate_crop(crop), 0)
+        rotated = edit_photo(image, 1, rotate_crop(crop, 120, 80), 0)
         self.assertEqual(rotated.size(), result.size())
         self.assertEqual(result.pixelColor(0, 0).alpha(), 128)
         with self.assertRaises(ValueError):
@@ -390,5 +390,49 @@ class PhotosTests(unittest.TestCase):
             host.discardEdits()
             self.assertFalse(host.dirty)
             self.assertEqual(host.ratio, 'original')
+        finally:
+            host.wait_for_photos()
+
+    def test_rotation_keeps_exact_pixels_for_presets_and_custom_crop(self):
+        from PySide6.QtGui import QTransform
+        for width, height in ((120, 80), (121, 81), (80, 120), (1, 17), (17, 1), (3, 3)):
+            image = QImage(width, height, QImage.Format.Format_ARGB32)
+            for y in range(height):
+                for x in range(width):
+                    image.setPixelColor(x, y, QColor(x % 256, y % 256, (x+y) % 256, 255))
+            for initial in ("original", "square", "4:3", "16:9", (.13, .17, .62, .51)):
+                with self.subTest(width=width, height=height, ratio=initial):
+                    ratio = initial
+                    expected = edit_photo(image, 0, ratio, 0)
+                    w, h = width, height
+                    for turn in range(1, 5):
+                        expected = expected.transformed(QTransform().rotate(90))
+                        ratio = rotate_crop(ratio, w, h)
+                        w, h = h, w
+                        self.assertEqual(edit_photo(image, turn % 4, ratio, 0), expected)
+                    self.assertEqual(crop_bounds(width, height, ratio),
+                                     crop_bounds(width, height, initial))
+
+    def test_host_rotation_preserves_cropped_area_and_undo(self):
+        host = make_host("photos", reduced_motion=True)
+        try:
+            host.openFile(QUrl.fromLocalFile(str(self.path)))
+            for _ in range(200):
+                if not host.busy:
+                    break
+                QTest.qWait(20)
+            self.assertTrue(host.ready)
+            host.setRatio("16:9")
+            before = host.images.edited
+            host.rotate()
+            self.assertEqual((host.images.edited.width(), host.images.edited.height()),
+                             (before.height(), before.width()))
+            self.assertEqual(host.ratio, "custom")
+            host.undo()
+            self.assertEqual(host.ratio, "16:9")
+            self.assertEqual(host.images.edited, before)
+            host.redo()
+            self.assertEqual((host.images.edited.width(), host.images.edited.height()),
+                             (before.height(), before.width()))
         finally:
             host.wait_for_photos()

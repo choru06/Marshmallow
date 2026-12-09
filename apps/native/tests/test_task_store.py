@@ -1,3 +1,4 @@
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
@@ -104,6 +105,25 @@ class TasksTests(unittest.TestCase):
                 self.store.remove(task, invalid)
         self.store.remove(task, MAX_REVISION)
         self.assertEqual(self.view('done')['rows'], [])
+
+    def test_row_byte_limit_preserves_maximal_unicode_and_rejects_corruption(self):
+        from apps.native.task_store import MAX_TASK_ROW_BYTES
+        checklist = '\n'.join('- [ ] ' + '😀' * 120 for _ in range(32))
+        task = self.store.save('', 0, '😀' * 160, '😀' * 80, '2026-12-07',
+                               '😀' * 2000, checklist)
+        self.assertEqual(self.store.db.getlimit(sqlite3.SQLITE_LIMIT_LENGTH), MAX_TASK_ROW_BYTES)
+        self.assertEqual(self.view('all')['rows'][0]['checklist'], checklist)
+        # A separate connection simulates a malformed, externally edited DB.
+        with sqlite3.connect(self.path) as external:
+            external.execute('UPDATE tasks SET details=CAST(zeroblob(?) AS TEXT) WHERE id=?',
+                             (8 * 1024 * 1024, task))
+        with self.assertRaises(sqlite3.DataError):
+            self.view('all')
+        with sqlite3.connect(self.path) as external:
+            self.assertEqual(external.execute('SELECT length(CAST(details AS BLOB)) FROM tasks').fetchone()[0],
+                             8 * 1024 * 1024)
+            external.execute("UPDATE tasks SET details='repaired'")
+        self.assertEqual(self.view('all')['rows'][0]['details'], 'repaired')
 
     def test_validation_and_limit(self):
         for args in [(' ',), ('x', '', '2026-02-30'), ('x', '', '', 'bad'), ('x', '', '', '- [ ] x\n'*33)]:
@@ -302,3 +322,46 @@ class PlanningInitializationTests(unittest.TestCase):
                     self.assertFalse(store.db.in_transaction)
                 finally:
                     store.close()
+
+
+class ChecklistGrammarTests(unittest.TestCase):
+    def test_checklist_fixed_prefix_preserves_whitespace_and_boundaries(self):
+        from apps.native.task_store import checklist_items
+        self.assertEqual(checklist_items('  \r\n- [x]  한글 \t\u2028- [ ] Cafe\u0301\u0085'),
+                         [{'done': True, 'title': '한글'}, {'done': False, 'title': 'Cafe\u0301'}])
+        self.assertEqual(checklist_items('- [ ] ' + 'a' * 120), [{'done':False, 'title':'a'*120}])
+        self.assertEqual(checklist_items('\n'.join(['- [x] a'] * 32)), [{'done': True, 'title': 'a'}]*32)
+        for invalid in ('- [X] a', '- [x]a', '- [ ] ', '- [ ] \u2003',
+                        '- [ ] ' + 'a'*121, '\n'.join(['- [ ] a']*33)):
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, '^invalid-checklist$'):
+                checklist_items(invalid)
+        with self.assertRaisesRegex(ValueError, '^invalid-content$'):
+            checklist_items('- [x] a\0')
+        with self.assertRaises(UnicodeEncodeError):
+            checklist_items('- [x] \ud800')
+
+    def test_checklist_parser_matches_original_grammar_for_bmp(self):
+        import re
+        from apps.native.task_store import checklist_items, text
+        def reference(value):
+            lines = text(value,4096).splitlines()
+            if len(lines)>32:
+                raise ValueError('invalid-checklist')
+            items=[]
+            for line in lines:
+                if not line.strip():
+                    continue
+                match=re.fullmatch(r'- \[([ x])\] (.{1,120})',line)
+                if not match or not match[2].strip():
+                    raise ValueError('invalid-checklist')
+                items.append({'done':match[1]=='x','title':match[2].strip()})
+            return items
+        def capture(f, v):
+            try:
+                return 'ok', f(v)
+            except ValueError as error:
+                return type(error).__name__, str(error)
+        for i in range(65536):
+            c=chr(i)
+            for value in ('- [x] '+c, '- [ ] a'+c+'b', c, '- ['+c+'] a'):
+                self.assertEqual(capture(checklist_items,value),capture(reference,value),repr(value))

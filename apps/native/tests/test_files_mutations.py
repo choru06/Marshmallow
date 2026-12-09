@@ -163,6 +163,53 @@ class MutationTests(unittest.TestCase):
         self.assertEqual((displaced / source.name).read_text(), 'original')
         self.assertFalse((displaced / 'new').exists())
 
+    def test_rename_rechecks_source_name_before_irreversible_rename(self):
+        for kind in ('file', 'directory', 'symlink', 'edit'):
+            with self.subTest(kind=kind), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                source, dest, retired = root / 'old', root / 'new', root / 'retired'
+                if kind == 'directory':
+                    source.mkdir()
+                    (source / 'original').write_text('keep')
+                else:
+                    source.write_text('original')
+                    os.utime(source, ns=(0, 0))
+                identity = entry_identity(source.lstat())
+                parent = directory_identity(root.lstat())
+                real = os.lstat
+                observed = []
+
+                def race(path, *args, **kwargs):
+                    info = real(path, *args, **kwargs)
+                    if os.fspath(path) == str(root):
+                        observed.append(True)
+                        if len(observed) == 2:
+                            if kind == 'edit':
+                                source.write_text('new work')
+                            else:
+                                source.rename(retired)
+                                if kind == 'directory':
+                                    source.mkdir()
+                                    (source / 'foreign').write_text('keep')
+                                elif kind == 'symlink':
+                                    source.symlink_to(retired)
+                                else:
+                                    source.write_text('foreign')
+                    return info
+
+                with patch('os.lstat', side_effect=race):
+                    with self.assertRaisesRegex(ValueError, 'source entry changed'):
+                        rename_entry(str(root), parent, 'old', identity, 'new')
+                self.assertFalse(dest.exists() or dest.is_symlink())
+                self.assertTrue(source.exists() or source.is_symlink())
+                if kind == 'edit':
+                    self.assertEqual(source.read_text(), 'new work')
+                elif kind == 'directory':
+                    self.assertTrue((source / 'foreign').is_file())
+                    self.assertTrue((retired / 'original').is_file())
+                else:
+                    self.assertEqual(retired.read_text(), 'original')
+
     def test_rename_rejects_observed_source_or_destination_replacement(self):
         import ctypes
         from unittest.mock import Mock

@@ -111,6 +111,29 @@ Item {
     }
 
     Shell.FocusScrollView {
+        id: clippedScroll
+        width: 300
+        height: 240
+        visible: root.panel === "clipped"
+        Item {
+            width: clippedScroll.availableWidth
+            implicitHeight: 700
+            height: implicitHeight
+            Item {
+                id: clippingParent
+                x: 20; y: 400
+                width: 100; height: 100
+                clip: true
+                Button {
+                    id: clippedButton
+                    x: 120; y: 10
+                    width: 60; height: 40
+                    text: "숨은 포커스"
+                }
+            }
+        }
+    }
+    Shell.FocusScrollView {
         id: heldScroll
         width: 300
         height: 380
@@ -203,6 +226,18 @@ Item {
             compare(transformedScroll.flickable.contentY, transformedScroll.flickable.originY);
             transformedButton.x = 10;
             tryVerify(() => transformedScroll.flickable.contentY > transformedScroll.flickable.originY);
+        }
+        function test_horizontally_clipped_focus_does_not_move_viewport() {
+            root.panel="clipped";
+            clippedButton.x=120;
+            clippedScroll.scrollToTop();
+            clippedButton.forceActiveFocus(Qt.TabFocusReason);
+            tryVerify(()=>clippedButton.activeFocus);
+            wait(40);
+            compare(clippedScroll.flickable.contentY,clippedScroll.flickable.originY);
+            clippedButton.x=10;
+            tryVerify(()=>clippedScroll.flickable.contentY>clippedScroll.flickable.originY);
+            verify(visibleIn(clippedButton,clippedScroll.flickable));
         }
         function test_scroll_lock_counts_holders_and_never_goes_negative() {
             openHeld();

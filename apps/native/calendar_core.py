@@ -15,6 +15,9 @@ MIN_DATE = date(1900, 1, 1)
 MAX_DATE = date(2100, 12, 31)
 MAX_EVENTS = 2000
 MAX_REVISION = 2**53 - 1
+# IDs, title, details, three dates, two times and repeat, plus SQLite
+# record/sort-key overhead. Refuse overlarge stored rows before decoding.
+MAX_EVENT_ROW_BYTES = 4 * (32 + 120 + 2000 + 30 + 10 + 7) + 1024
 SCHEMA = '''CREATE TABLE events (
     id TEXT PRIMARY KEY NOT NULL, revision INTEGER NOT NULL CHECK(revision>=1),
     day TEXT NOT NULL, title TEXT NOT NULL CHECK(length(title)<=120),
@@ -62,6 +65,20 @@ def shift_day(value, amount):
     if type(amount) is not int or amount not in (-7, -1, 1, 7):
         raise ValueError('invalid-step')
     return min(MAX_DATE, max(MIN_DATE, day + timedelta(days=amount))).isoformat()
+
+
+def step_month(value, amount, preferred_day):
+    """Navigate months while retaining the explicitly selected day of month."""
+    day = civil(value)
+    if (type(amount) is not int or amount not in (-1, 1)
+            or type(preferred_day) is not int or not 1 <= preferred_day <= 31):
+        raise ValueError('invalid-step')
+    month = day.year * 12 + day.month - 1 + amount
+    year, zero_month = divmod(month, 12)
+    if not MIN_DATE.year <= year <= MAX_DATE.year:
+        return value
+    target_month = zero_month + 1
+    return date(year, target_month, min(preferred_day, calendar.monthrange(year, target_month)[1])).isoformat()
 
 
 def view_days(value, weekly):
@@ -167,6 +184,7 @@ class CalendarStore:
         self.db = sqlite3.connect(self.path, timeout=0.2, isolation_level=None)
         self.db.row_factory = sqlite3.Row
         try:
+            self.db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, MAX_EVENT_ROW_BYTES)
             self.db.execute('PRAGMA trusted_schema=OFF')
             # Verify current schemas under a read lock. Only creation or
             # migration needs a writer, and its decision must be rechecked

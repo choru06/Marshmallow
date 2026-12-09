@@ -45,22 +45,8 @@ Item {
             searchButton.forceActiveFocus(Qt.TabFocusReason);
         center.setAppMuted(selectedApp,!selectedMuted);
     }
-    readonly property var history: {
-        const byKey = Object.create(null);
-        const apps = Object.create(null);
-        const entries = [];
-        for (const note of notes) {
-            const key = Policy.noteKey(note);
-            if (!key || byKey[key]) continue;
-            const app = (note.appName || "").replace(/\s+/g, " ").trim()
-                || Policy.cleanText(note.summary).replace(/\s+/g, " ").trim() || "이름 없는 앱";
-            byKey[key] = note;
-            apps[app] = (apps[app] || 0) + 1;
-            entries.push({key: key, app: app, note: note,
-                searchText: searchOpen ? Policy.searchIndex(app, note) : ""});
-        }
-        return {byKey: byKey, apps: apps, entries: entries};
-    }
+    readonly property var historyBuilder: Policy.createHistoryBuilder()
+    readonly property var history: historyBuilder(notes, searchOpen, searchOpen ? center : null, !searchOpen || visible)
     // Rows are keyed by notification, so an arrival or a dismissal only adds or
     // removes its own card. The others keep their delegate, swipe and scroll position.
     readonly property var noteByKey: Object.create(null)

@@ -23,9 +23,11 @@ TestCase {
     Component { id: lazyAppearance; Shell.AppearanceSettings { width: 800; theme: config; selectedSection: "widgets" } }
     readonly property var store: findChild(config, "settingsStore")
     SignalSpy { id: pinnedSpy; target: config; signalName: "pinnedAppsChanged" }
-    SignalSpy { id: layersSpy; target: config; signalName: "effectLayersChanged" }
-    SignalSpy { id: materialsSpy; target: config; signalName: "surfaceMaterialsChanged" }
-    SignalSpy { id: paletteSpy; target: config; signalName: "paletteChanged" }
+    // Attach after Config has initialized its object-valued settings. Early
+    // property notifications can re-enter bindings while SignalSpy connects.
+    SignalSpy { id: layersSpy; target: config.settingsLoaded ? config : null; signalName: "effectLayersChanged" }
+    SignalSpy { id: materialsSpy; target: config.settingsLoaded ? config : null; signalName: "surfaceMaterialsChanged" }
+    SignalSpy { id: paletteSpy; target: config.settingsLoaded ? config : null; signalName: "paletteChanged" }
     SignalSpy { id: editingSpy; target: config; signalName: "editingOptionsChanged" }
     SignalSpy { id: decodeSizeSpy; signalName: "decodeSizeChanged" }
     function init() {

@@ -138,43 +138,60 @@ QtObject {
         if (pinned) return releasePlayer();
         return selectPlayerInstance(player);
     }
+    // Remembering a player publishes QML signals. A handler may replace the
+    // player, advance the track, or withdraw a capability before dispatch.
+    function currentTransport(target, key) {
+        return !!target && player === target && trackKey === key && players.includes(target);
+    }
     function toggle() {
-        if (!canToggle) return;
+        if (!canToggle) return false;
+        const target = player, key = trackKey, observed = target.isPlaying;
         rememberPlayer();
-        player.togglePlaying();
+        if (!currentTransport(target, key) || target.canTogglePlaying !== true || target.isPlaying !== observed) return false;
+        target.togglePlaying();
+        return true;
     }
     function next() {
-        if (!canNext) return;
+        if (!canNext) return false;
+        const target = player, key = trackKey;
         rememberPlayer();
-        player.next();
+        if (!currentTransport(target, key) || target.canGoNext !== true) return false;
+        target.next();
+        return true;
     }
     function previous() {
-        if (!canPrevious) return;
+        if (!canPrevious) return false;
+        const target = player, key = trackKey;
         rememberPlayer();
-        player.previous();
+        if (!currentTransport(target, key) || target.canGoPrevious !== true) return false;
+        target.previous();
+        return true;
     }
     function seekTo(seconds, expectedTrackKey) {
+        const target = player, key = trackKey;
         if (!canSetPosition || !Number.isFinite(seconds)
-            || (expectedTrackKey !== undefined && expectedTrackKey !== trackKey)) return false;
-        const target = player;
+            || (expectedTrackKey !== undefined && expectedTrackKey !== key)) return false;
         rememberPlayer();
+        if (!currentTransport(target, key) || !canSetPosition) return false;
         // Quickshell's MPRIS API uses seconds, including for writable position.
         target.position = Math.max(0, Math.min(duration, seconds));
         return true;
     }
     function seekBy(seconds, expectedTrackKey) {
+        const target = player, key = trackKey;
         if (!canSeek || !Number.isFinite(seconds)
-            || (expectedTrackKey !== undefined && expectedTrackKey !== trackKey)) return false;
-        const target = player;
+            || (expectedTrackKey !== undefined && expectedTrackKey !== key)) return false;
         // MPRIS interpolates on read; the UI binding may still be cached from
         // before the island or control center was opened (or the last tick).
         if (canSetPosition) {
             const livePosition = target.position;
-            if (Number.isFinite(livePosition))
-                return seekTo(Math.max(0, Math.min(duration, livePosition)) + seconds, expectedTrackKey);
+            if (!currentTransport(target, key) || !canSeek) return false;
+            if (Number.isFinite(livePosition) && canSetPosition)
+                return seekTo(Math.max(0, Math.min(duration, livePosition)) + seconds, key);
         }
         // Live streams or unavailable positions can still support relative seeking.
         rememberPlayer();
+        if (!currentTransport(target, key) || !canSeek) return false;
         target.seek(seconds);
         return true;
     }

@@ -120,6 +120,20 @@ def atom_text(node, tag, limit):
     return '\n'.join(' '.join(line.split()) for line in value.splitlines() if line.strip())[:limit]
 
 
+def _https_reference(base, value):
+    if not value or len(value) > 2048:
+        return ''
+    try:
+        return https_url(urljoin(base, value))
+    except ValueError:
+        return ''
+
+
+def _atom_base(parent, node):
+    value = node.get('{http://www.w3.org/XML/1998/namespace}base', '')
+    return _https_reference(parent, value) if value else parent
+
+
 def parse_feed(raw, url):
     https_url(url)
     if type(raw) is not bytes or not 0 < len(raw) <= MAX_FEED:
@@ -140,20 +154,25 @@ def parse_feed(raw, url):
     else:
         raise ValueError('invalid-feed')
     title = (atom_text(node, tag+'title', 256) if tag else plain(content(node, 'title'), 256)) or urlsplit(url).hostname
+    feed_base = _atom_base(url, node) if tag else url
     items, used = [], set()
     for entry in entries[:MAX_ITEMS]:
         name = (atom_text(entry, tag+'title', 256) if tag else plain(content(entry, 'title'), 256)) or '(제목 없음)'
-        link = content(entry, 'link') if not tag else next((e.get('href', '') for e in entry.findall(tag+'link') if e.get('rel', 'alternate') == 'alternate'), '')
+        alternate = next((e for e in entry.findall(tag+'link') if e.get('rel', 'alternate') == 'alternate'), None) if tag else None
+        href = (alternate.get('href', '') if alternate is not None else '') if tag else content(entry, 'link')
+        # Retain the old fallback identity for feeds missing the required ID.
         try:
-            link = https_url(urljoin(url, link)) if link else ''
+            legacy_link = https_url(urljoin(url, href)) if href else ''
         except ValueError:
-            link = ''
+            legacy_link = ''
+        link = (_https_reference(_atom_base(_atom_base(feed_base, entry), alternate), href)
+                if alternate is not None else legacy_link)
         if tag:
             body = atom_text(entry, tag+'content', MAX_BODY) or atom_text(entry, tag+'summary', MAX_BODY)
         else:
             body = plain(content(entry, '{http://purl.org/rss/1.0/modules/content/}encoded') or content(entry, 'description'), MAX_BODY)
         date = content(entry, tag+'published') or content(entry, tag+'updated') if tag else content(entry, 'pubDate')
-        identity = content(entry, tag+'id' if tag else 'guid') or link or (plain(content(entry, tag+'title'), 256) or '(제목 없음)') + '\n' + date
+        identity = content(entry, tag+'id' if tag else 'guid') or legacy_link or (plain(content(entry, tag+'title'), 256) or '(제목 없음)') + '\n' + date
         key = hashlib.sha256(identity.encode('utf-8')).hexdigest()
         if key in used:
             continue
@@ -266,13 +285,19 @@ class ReaderStore:
                     raise ValueError('feed-limit')
                 self.db.execute('INSERT INTO feeds VALUES (?,?,?)', (feed,url,title))
             else:
-                self.db.execute('UPDATE feeds SET title=? WHERE id=?', (title,feed))
+                self.db.execute('UPDATE feeds SET title=? WHERE id=? AND title IS NOT ?', (title,feed,title))
             seen = time.time_ns()
-            for i, row in enumerate(items):
-                aid = hashlib.sha256((feed+row['key']).encode()).hexdigest()
-                self.db.execute('''INSERT INTO articles VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
-                    title=excluded.title,link=excluded.link,body=excluded.body,published=excluded.published''',
-                    (aid,feed,row['title'],row['link'],row['body'],row['published'],seen-i,1,0))
+            def article_values():
+                for i, row in enumerate(items):
+                    aid = hashlib.sha256((feed+row['key']).encode()).hexdigest()
+                    yield (aid,feed,row['title'],row['link'],row['body'],row['published'],seen-i,1,0)
+            # Preserve input order and existing reading state. Refreshing a
+            # feed with identical contents need not update the stored row.
+            self.db.executemany('''INSERT INTO articles VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
+                title=excluded.title,link=excluded.link,body=excluded.body,published=excluded.published
+                WHERE articles.title IS NOT excluded.title OR articles.link IS NOT excluded.link
+                    OR articles.body IS NOT excluded.body OR articles.published IS NOT excluded.published''',
+                article_values())
             excess = self.db.execute('SELECT count(*) FROM articles WHERE feed=?', (feed,)).fetchone()[0]-MAX_ARTICLES
             if excess > 0:
                 self.db.execute('DELETE FROM articles WHERE id IN (SELECT id FROM articles WHERE feed=? AND starred=0 ORDER BY seen,id LIMIT ?)', (feed,excess))

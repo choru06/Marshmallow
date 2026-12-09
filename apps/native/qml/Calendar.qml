@@ -14,6 +14,8 @@ MallowWindow {
     property bool weekly: false
     // A clipped short month must not erase the user's intended day.
     property int preferredMonthDay: Number(today.slice(8, 10))
+    readonly property string previousDay: stepTarget(-1)
+    readonly property string nextDay: stepTarget(1)
     property bool steppingMonth: false
     onSelectedDayChanged: if (!steppingMonth) preferredMonthDay = Number(selectedDay.slice(8, 10))
     property var snapshot: ({days: [], events: [], label: ""})
@@ -38,6 +40,10 @@ MallowWindow {
         if (!steppingMonth) preferredMonthDay = Number(day.slice(8, 10))
         selectedDay = day
         refresh()
+    }
+    function stepTarget(amount) {
+        return weekly ? host.stepCalendar(selectedDay, amount, true)
+                      : host.stepCalendarMonth(selectedDay, amount, preferredMonthDay)
     }
     function stepPeriod(amount) {
         if (weekly) {
@@ -305,6 +311,7 @@ MallowWindow {
                 objectName: "calendarPrevious"
                 text: "‹"
                 Accessible.name: root.weekly ? qsTr("이전 주") : qsTr("이전 달")
+                enabled: root.previousDay !== root.selectedDay
                 onClicked: root.stepPeriod(-1)
             }
             MallowButton {
@@ -323,6 +330,7 @@ MallowWindow {
                 objectName: "calendarNext"
                 text: "›"
                 Accessible.name: root.weekly ? qsTr("다음 주") : qsTr("다음 달")
+                enabled: root.nextDay !== root.selectedDay
                 onClicked: root.stepPeriod(1)
             }
         }

@@ -1,0 +1,5 @@
+# 보안 Wi-Fi 연결 준비의 bounded concurrent D-Bus 조회
+
+기준 `8c1df618aee53ad01af8330087ff28e29db6db86`. Wi-Fi 연결의 fresh AP 식별과 saved-profile 확인은 각각 최대 512개를 한 번씩 직렬 조회한다. 밀집 무선 환경/저속 버스에서는 준비 단계가 전체 45초 기한과 정리 예산을 소비한다. 기존 network/saved_wifi_path와 같은 ordered buffered(8)를 AP와 profile 관측에 적용한다. 장치별로 순차 처리하고 한 번에 최대 8개 관측, provider 순서 유지. BSSID→SSID→보안 검사, 사라진 AP skip, 중복 대상 거부, 프로필 전체 조회 실패 시 fail closed, profile cap 및 기존 AP/device 관측 한도 유지. 기존 secret 처리, owner 고정, deadline, 활성화/삭제 쓰기 직렬 및 rollback 계약 변경 없음. 각 read-only future는 mutation을 하지 않는다.
+
+private dbus-daemon fixture에서 동일 production helper의 limit=1 vs 8을 실제 29 AP/25 saved profile read(12ms delay per observed property/method)로 3회 교차 측정하고 워밍업 1회. 동일 결과/실제 읽기 수/동시성 상한/duplicate AP/누락 profile 및 무변경 검증. 시간 raw sample 출력, CI 실행 전 수치 단정하지 않음. 기존 private_bus_ CI 집합에 자동 포함. `cargo test --locked --manifest-path companion-shell/standalone/rust/Cargo.toml private_bus_wifi_join_bounded_parallel_target_and_profile_reads -- --ignored --nocapture`. 로컬 Rust 부재; 실제 NetworkManager 및 하드웨어 미검증.
