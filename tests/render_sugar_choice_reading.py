@@ -43,6 +43,19 @@ Rectangle {
     }
     function rtl(value) { control.LayoutMirroring.enabled=value; }
     function selectFirst() { control.currentIndex=0; }
+    function selectedGeometry() {
+        const list=control.popup.contentItem;
+        const row=list.itemAtIndex(control.currentIndex);
+        if (!row) return null;
+        const text=row.contentItem;
+        let seal=null;
+        for (const child of row.children)
+            if (child.objectName==="toolChoiceSelectionStamp") { seal=child; break; }
+        if (!seal) return null;
+        return {row_width:row.width,row_height:row.height,
+            text_box:[text.x,text.y,text.width,text.height],
+            seal_box:[seal.x,seal.y,seal.width,seal.height],seal_visible:seal.visible};
+    }
     function replaceModel() {
         control.model=[{id:"new",label:"새로운 장치"},{id:"other",label:"다른 장치"}];
     }
@@ -146,17 +159,13 @@ def visual(view,dest,work):
         open_popup(view)
         pause(150)
         capture(view,dest/(name+"-popup.png"))
-        popup=choice.property("popup")
-        listing=popup.property("contentItem")
-        row=listing.itemAtIndex(1)
-        if row is None:
-            raise RuntimeError("selected compact option missing")
-        text=visual_find(row,"toolChoiceOptionText")
-        seal=visual_find(row,"toolChoiceSelectionStamp")
-        reports[name]={"row_width":row.width(),"row_height":row.height(),
-                       "text_box":[text.x(),text.y(),text.width(),text.height()],
-                       "seal_box":[seal.x(),seal.y(),seal.width(),seal.height()],
-                       "seal_visible":seal.isVisible()}
+        # Read the same public QML geometry on both revisions; avoid relying
+        # on the binding of a private Qt ListView subclass in PySide.
+        geometry=root.selectedGeometry()
+        geometry=geometry.toVariant() if hasattr(geometry,"toVariant") else geometry
+        if not geometry:
+            raise RuntimeError("selected compact option geometry missing")
+        reports[name]=geometry
         QTest.keyClick(view,Qt.Key.Key_Escape)
         pause(100)
     root.setProperty("popupOverride",0)

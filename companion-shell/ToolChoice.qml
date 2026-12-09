@@ -16,6 +16,12 @@ ComboBox {
     readonly property real stampReserve: stampSize + 2 * Design.spacing[1]
     // Reserve a measured slot for every option, not only the selected one.
     // With large type or a tiny popup, move the seal below the reading band.
+    function rowInset(width, fontSize, preferred) {
+        const w = Number.isFinite(width) ? Math.max(0, width) : 0;
+        const glyph = Number.isFinite(fontSize) ? Math.max(24, Math.ceil(fontSize)) : 24;
+        const pad = Number.isFinite(preferred) ? Math.max(0, preferred) : 0;
+        return Math.min(pad, Math.max(0, (w - glyph) / 2));
+    }
     function stampLayout(available, nominal, fontSize, gap) {
         const w = Number.isFinite(available) ? Math.max(0, available) : 0;
         const size = Number.isFinite(nominal) ? Math.max(0, nominal) : 0;
@@ -137,8 +143,8 @@ ComboBox {
         required property int index
         width: ListView.view ? ListView.view.width : choice.width
         height: Math.max(choice.optionHeight, Math.ceil(optionText.contentHeight) + topPadding + bottomPadding)
-        leftPadding: Design.spacing[2]
-        rightPadding: Design.spacing[2]
+        leftPadding: choice.rowInset(width, choice.theme.typeScale.control, Design.spacing[2])
+        rightPadding: leftPadding
         topPadding: Design.spacing[2]
         bottomPadding: Design.spacing[2] + sealPlan.bottomReserve
         readonly property var sealPlan: choice.stampLayout(availableWidth, choice.stampSize,
@@ -205,7 +211,15 @@ ComboBox {
         width: choice.popupExtent(choice.popupWidth,
             choice.Window.window ? choice.Window.window.width : NaN, margins)
         padding: Design.spacing[0]
-        implicitHeight: choice.popupHeight(choice.count, Math.max(choice.optionHeight, choice.implicitHeight), padding,
+        // Estimate the same seal reservation before lazy delegates exist.
+        // Wrapped text can still scroll, but a short stacked row should not
+        // be needlessly clipped by the old horizontal-only height estimate.
+        readonly property real rowWidth: Math.max(0, width - 2 * padding)
+        readonly property real rowPadding: choice.rowInset(rowWidth, choice.theme.typeScale.control, Design.spacing[2])
+        readonly property var initialSeal: choice.stampLayout(Math.max(0, rowWidth - 2 * rowPadding),
+            choice.stampSize, choice.theme.typeScale.control, Design.spacing[1])
+        implicitHeight: choice.popupHeight(choice.count,
+            Math.max(choice.optionHeight, choice.implicitHeight) + initialSeal.bottomReserve, padding,
             choice.popupMaximumHeight, choice.Window.window ? choice.Window.window.height : NaN, margins)
         onOpened: {
             // Lazy delegates do not exist while closed. Reveal the actual

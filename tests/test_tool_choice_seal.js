@@ -48,3 +48,23 @@ test("choice seal uses a bounded inline or separate vertical reservation",()=>{
     assert.equal(plan(320,42,42,8).mode,"inline");
     assert.equal(plan(8,42,42,8).mode,"none");
 });
+
+test("row insets yield before the minimum readable glyph and preserve nominal padding otherwise",()=>{
+    const m=source.match(/^( +)function rowInset\([^]*?\n\1}/m);
+    assert.ok(m);
+    const ctx=vm.createContext({});
+    vm.runInContext(m[0],ctx);
+    for(const width of [0,12,24,32,48,64,72,80,180,380,NaN,Infinity])
+    for(const font of [0,15,24,42,84,NaN,Infinity])
+    for(const preferred of [0,4,8,12,16,NaN,Infinity]){
+        const w=Number.isFinite(width)?Math.max(0,width):0;
+        const g=Number.isFinite(font)?Math.max(24,Math.ceil(font)):24;
+        const max=Number.isFinite(preferred)?Math.max(0,preferred):0;
+        const inset=ctx.rowInset(width,font,preferred);
+        assert.ok(inset>=0&&inset<=max);
+        assert.ok(w-2*inset>=Math.min(w,g));
+        if(w>=g+2*max)assert.equal(inset,max);
+    }
+    assert.equal(ctx.rowInset(64,42,12),11);
+    assert.equal(ctx.rowInset(380,42,12),12);
+});

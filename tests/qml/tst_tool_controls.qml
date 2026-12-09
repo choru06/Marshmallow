@@ -258,6 +258,10 @@ Item {
                 const stamp = findChild(row, "toolChoiceSelectionStamp");
                 verify(text && stamp && stamp.visible);
                 compare(row.sealPlan.mode, "stacked");
+                verify(row.availableWidth >= Math.min(row.width, sampleTheme.typeScale.control));
+                verify(choice.popup.initialSeal.bottomReserve > 0);
+                verify(choice.popup.implicitHeight >= Math.min(choice.popupMaximumHeight,
+                    choice.count * Math.max(choice.optionHeight, choice.implicitHeight) + 2 * choice.popup.padding));
                 compare(text.leftPadding, 0);
                 compare(text.rightPadding, 0);
                 verify(stamp.y >= text.y + text.height + 7.99);
