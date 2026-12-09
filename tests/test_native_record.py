@@ -29,7 +29,7 @@ class NativeRecordTests(unittest.TestCase):
                 native.socket_path(root, "wayland-2")
 
     def exchange(self, response, *, stopped=lambda: False, aborted=lambda: False, close_parent=False,
-                 on_event=lambda phase: None, on_recv=lambda: None):
+                 on_event=lambda phase: None, on_recv=lambda: None, on_timeout=lambda value: None):
         read, write = os.pipe()
         client, server = socket.socketpair()
         events, commands = [], []
@@ -56,6 +56,9 @@ class NativeRecordTests(unittest.TestCase):
             class ObservedPeer:
                 def fileno(self):
                     return client.fileno()
+                def settimeout(self, value):
+                    client.settimeout(value)
+                    on_timeout(value)
                 def sendall(self, data):
                     client.sendall(data)
                 def recv(self, size):
@@ -120,6 +123,18 @@ class NativeRecordTests(unittest.TestCase):
         self.assertEqual(events, ["selecting", "connecting", "recording", "stopping"])
         self.assertTrue(all(call.args == (native.time.CLOCK_BOOTTIME,) for call in clock.call_args_list))
         self.assertGreater(clock.call_count, 0)
+
+    def test_socket_io_timeout_is_clamped_to_remaining_consent_budget(self):
+        now = [0.0]
+        limits = []
+        def observe_timeout(value):
+            limits.append(value)
+            if len(limits) == 1:
+                now[0] = 104.75
+        with patch.object(native.time, 'clock_gettime', side_effect=lambda clock: now[0]):
+            result, _, _ = self.exchange([b"cancelled\n"], on_timeout=observe_timeout)
+        self.assertEqual(result, 0)
+        self.assertEqual(limits, [2, 0.25])
 
     def test_abort_during_buffered_batch_retires_all_remaining_events(self):
         events = []
