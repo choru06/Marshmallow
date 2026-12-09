@@ -172,6 +172,13 @@ jobs:
           PYTHONFAULTHANDLER: "1"
         run: |
           "$RUNNER_TEMP/mallowkit-qt/bin/python" -B -m unittest discover -s apps/native/tests -p test_qml.py -k test_files_auto_refresh_retains_unchanged_thumbnails -v
+      - name: Diagnose Qt disk-to-thumbnail transition
+        if: ${{ !cancelled() && steps.qml_suite.outcome == 'failure' }}
+        env:
+          QT_QPA_PLATFORM: offscreen
+          QT_QUICK_BACKEND: software
+          PYTHONFAULTHANDLER: "1"
+        run: |
           "$RUNNER_TEMP/mallowkit-qt/bin/python" -B -m unittest discover -s apps/native/tests -p test_qml.py -k test_disk_search_is_scoped_to_successful_folder_navigation -k test_files_auto_refresh_retains_unchanged_thumbnails -v
       - name: Reader contracts with Qt runtime
         if: ${{ !cancelled() && steps.qt_runtime.outcome == 'success' }}
@@ -181,7 +188,7 @@ jobs:
           PYTHONFAULTHANDLER: "1"
         run: |
           "$RUNNER_TEMP/mallowkit-qt/bin/python" -B -m unittest discover -s apps/native/tests -p 'test_reader*.py' -v
-      - name: Photos and planning backup with Qt runtime
+      - name: Photos with Qt runtime
         if: ${{ !cancelled() && steps.qt_runtime.outcome == 'success' }}
         env:
           QT_QPA_PLATFORM: offscreen
@@ -189,6 +196,13 @@ jobs:
           PYTHONFAULTHANDLER: "1"
         run: |
           "$RUNNER_TEMP/mallowkit-qt/bin/python" -B -m unittest discover -s apps/native/tests -p test_photos_qt.py -v
+      - name: Planning backup with Qt runtime
+        if: ${{ !cancelled() && steps.qt_runtime.outcome == 'success' }}
+        env:
+          QT_QPA_PLATFORM: offscreen
+          QT_QUICK_BACKEND: software
+          PYTHONFAULTHANDLER: "1"
+        run: |
           "$RUNNER_TEMP/mallowkit-qt/bin/python" -B -m unittest discover -s apps/native/tests -p test_planning_backup_host.py -v
 
   native-pdf:
