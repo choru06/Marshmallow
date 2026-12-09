@@ -66,6 +66,20 @@ Item {
             verify(ime.send("select",0,9,ime.lookupSession));
             compare(worker.writes.length,2);
         }
+        function test_invalid_duplicate_indices_and_negative_rectangle_do_not_replace_state() {
+            publish(4,"한",true,true,0,[0,0,10,20]);
+            const current=ime.state;
+            const duplicate=Object.assign({},current,{revision:5,rows:[current.rows[0],current.rows[0]]});
+            ime.accept({state:duplicate});
+            compare(ime.state,current);
+            ime.accept({state:Object.assign({},current,{revision:5,rect:[0,0,10,-1]})});
+            compare(ime.state,current);
+            // The bridge may publish a table before it is shown.
+            ime.accept({state:Object.assign({},current,{revision:5,lookup:false})});
+            verify(!ime.hasLookup);
+            ime.accept({state:Object.assign({},current,{revision:5,lookup:true})});
+            verify(ime.hasLookup && ime.lookupActionable);
+        }
         function test_reconnected_revision_is_not_the_old_session() {
             publish(4,"한",true,true,0,[0,0,10,20]);
             const previous = ime.lookupSession;

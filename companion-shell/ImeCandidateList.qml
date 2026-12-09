@@ -99,7 +99,7 @@ Flickable {
                 objectName: "imeCandidate_" + candidateIndex
                 theme: viewport.theme
                 Layout.fillWidth: true
-                rightPadding: 34
+                rightPadding: width >= 64 ? 34 : 10
                 text: (modelData.label ? modelData.label + "  " : "") + modelData.text
                 label: text + (accent ? ", 현재 후보" : "")
                 enabled: !!modelData.label && !!viewport.ime && viewport.ime.lookupActionable
@@ -118,13 +118,10 @@ Flickable {
                     border.width: viewport.theme.highContrast === true ? 2 : 1
                     border.color: viewport.theme.berry
                     Accessible.ignored: true
-                    Text {
+                    ControlTileMark {
                         anchors.centerIn: parent
-                        text: "✓"
-                        color: viewport.theme.berry
-                        font.pixelSize: 10
-                        font.weight: Font.Bold
-                        Accessible.ignored: true
+                        color: "transparent"
+                        markColor: viewport.theme.berry
                     }
                 }
             }
