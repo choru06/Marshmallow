@@ -20,7 +20,10 @@ PanelWindow {
     property double nextCardKey: 0
     readonly property var noteByKey: Object.create(null)
     function noteFor(key) { return noteByKey[key] || null; }
-    property var readingAnchor: null
+    // Snapshot the original visible cards once, before any delegate layout changes.
+    // If a later event removes the first anchor, use a surviving original
+    // candidate, never the intermediate (possibly unpolished) geometry.
+    property var readingCandidates: null
     function cardRows() {
         const rows = [];
         for (let i = 0; i < popupCards.count; ++i) {
@@ -42,12 +45,13 @@ PanelWindow {
         }
         const liveKeys = new Set(keys);
         // Model changes may arrive in a burst before Column has polished.
-        // Carry the first valid reading anchor through that burst.
+        // Carry the original candidate offsets through the entire burst.
         if (viewport && popupCards) {
-            if (viewport.moving || viewport.contentY <= viewport.originY + 1) readingAnchor = null;
-            else if (!readingAnchor || !liveKeys.has(readingAnchor.key))
-                readingAnchor = Geometry.anchor(cardRows(), liveKeys, viewport.contentY,
-                    viewport.height, viewport.originY, viewport.moving);
+            // A return to the top overrides even an unconsumed burst anchor.
+            // Otherwise keep the first snapshot through intermediate layouts.
+            readingCandidates = Geometry.carryReadingCandidates(readingCandidates,
+                readingCandidates === null ? cardRows() : [], viewport.contentY,
+                viewport.height, viewport.originY, viewport.moving);
         }
         // Keep the old lookup alive until the old delegates are removed.
         ListSync.syncKeyed(cards, "noteKey", keys);
@@ -101,10 +105,16 @@ PanelWindow {
     // Owned coalescer: no deferred callback into a removed output.
     // Only cancel actual out-of-bounds scrolling or a reading-anchor correction.
     function clampScroll() {
-        if (!visible) { readingAnchor = null; return; }
-        const anchor = viewport.moving ? null : readingAnchor;
-        readingAnchor = null;
-        const next = Geometry.anchoredPosition(anchor, anchor ? cardRows() : [],
+        if (!visible) { readingCandidates = null; return; }
+        // Column may not yet have polished the last model mutation.
+        // Read final geometry only after its positioner has run.
+        toastColumn.forceLayout();
+        const preserve = readingCandidates && !viewport.moving && viewport.contentY > viewport.originY + 0.5;
+        const rows = preserve ? cardRows() : [];
+        const anchor = preserve
+            ? Geometry.survivingAnchor(readingCandidates, new Set(rows.map(row => row.key))) : null;
+        readingCandidates = null;
+        const next = Geometry.anchoredPosition(anchor, rows,
             viewport.contentY, viewport.originY, viewport.contentHeight, viewport.height);
         if (Math.abs(viewport.contentY - next) > 0.5) {
             viewport.cancelFlick();
@@ -112,7 +122,7 @@ PanelWindow {
         }
     }
     Timer { id: scrollSettle; interval: 0; onTriggered: toasts.clampScroll() }
-    onVisibleChanged: if (!visible) { readingAnchor = null; scrollSettle.stop(); }
+    onVisibleChanged: if (!visible) { readingCandidates = null; scrollSettle.stop(); }
     Flickable {
         id: viewport
         objectName: "notificationPopupViewport"
@@ -126,7 +136,7 @@ PanelWindow {
         onWidthChanged: scrollSettle.restart()
         onHeightChanged: scrollSettle.restart()
         onContentHeightChanged: scrollSettle.restart()
-        onMovementStarted: toasts.readingAnchor = null
+        onMovementStarted: toasts.readingCandidates = null
         ScrollIndicator.vertical: ScrollIndicator {}
         Column {
             id: toastColumn

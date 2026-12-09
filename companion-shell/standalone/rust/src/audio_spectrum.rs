@@ -159,11 +159,21 @@ impl Drop for Recorder {
     }
 }
 
+// The PulseAudio alias is not a PipeWire target. Request sink monitor
+// ports explicitly; do not restore a recording target or move/reconnect
+// the stream if its selected monitor disappears.
+fn pipewire_monitor_command() -> Command {
+    let mut command = Command::new("pw-record");
+    command.args(["--raw", "--format=s16", "--rate=24000", "--channels=1",
+        "--target=auto", "--properties",
+        r#"{"stream.capture.sink":true,"node.dont-move":true,"node.dont-reconnect":true,"state.restore-target":false}"#, "-"]);
+    command
+}
+
 fn recorder() -> io::Result<Option<Recorder>> {
     let mut pulse = Command::new("parec");
     pulse.args(["--format=s16le", "--rate=24000", "--channels=1", "--latency-msec=30", "--device=@DEFAULT_MONITOR@"]);
-    let mut pipewire = Command::new("pw-record");
-    pipewire.args(["--format=s16", "--rate=24000", "--channels=1", "--target=@DEFAULT_MONITOR@", "-"]);
+    let mut pipewire = pipewire_monitor_command();
     for command in [&mut pulse, &mut pipewire] {
         guard_recorder(command);
         match command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() {
@@ -201,6 +211,24 @@ pub fn run() -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_recorder_requests_output_monitor_and_raw_pcm() {
+        let command = pipewire_monitor_command();
+        assert_eq!(command.get_program(), "pw-record");
+        let args: Vec<_> = command.get_args().map(|arg| arg.to_str().unwrap()).collect();
+        assert!(!args.iter().any(|arg| arg.contains("@DEFAULT_MONITOR@")));
+        assert_eq!(args.last(), Some(&"-"));
+        for arg in ["--raw", "--format=s16", "--rate=24000", "--channels=1", "--target=auto"] {
+            assert!(args.contains(&arg), "{arg}");
+        }
+        let index = args.iter().position(|&arg| arg == "--properties").unwrap();
+        let properties: serde_json::Value = serde_json::from_str(args[index + 1]).unwrap();
+        for key in ["stream.capture.sink", "node.dont-move", "node.dont-reconnect"] {
+            assert_eq!(properties[key], true, "{key}");
+        }
+        assert_eq!(properties["state.restore-target"], false);
+    }
 
     // Run in a separate process so the test runner's own parent-death
     // policy never changes. The synthetic recorder produces no PCM.

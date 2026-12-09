@@ -6,7 +6,7 @@ const path = require("node:path");
 const source = fs.readFileSync(path.join(__dirname, "../companion-shell/CapabilityMonitor.qml"), "utf8");
 function run(source, rejectCount, completed=false) {
     const methods = [...source.matchAll(/^    function (\w+)\([^]*?^    }/gm)];
-    const scope = {state:{complete:completed}, running:false, attempts:0, refreshQueued:false,
+    const scope = {state:{complete:completed}, running:false, attempts:0, refreshQueued:false, probePending:false, probeGate:{phase:"idle"},
         standaloneMode:true, backoff:[2000,4000,8000,15000,30000,60000],
         retry:{interval:0, armed:false, stop(){this.armed=false}, restart(){this.armed=true}},
         request:{calls:0,start(){return ++this.calls>rejectCount}},

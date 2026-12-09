@@ -261,24 +261,70 @@ MallowWindow {
                                 property real startY: 0
                                 property real endX: 0
                                 property real endY: 0
+                                property var contact: null
+
+                                // The press belongs to one painted image and one
+                                // scene-space coordinate system. Never reinterpret
+                                // its pixel coordinates after reflow or replacement.
+                                function ownsCrop() {
+                                    if (!contact || !enabled || width !== contact.width
+                                            || height !== contact.height || String(displayedPhoto.source) !== contact.source)
+                                        return false
+                                    const origin = mapToItem(null, 0, 0)
+                                    return origin.x === contact.x && origin.y === contact.y
+                                }
                                 onPressed: mouse => {
-                                    startX = endX = mouse.x
-                                    startY = endY = mouse.y
+                                    contact = null
+                                    if (!enabled || width <= 0 || height <= 0
+                                            || !Number.isFinite(mouse.x) || !Number.isFinite(mouse.y)) return
+                                    const origin = mapToItem(null, 0, 0)
+                                    contact = {width: width, height: height, x: origin.x, y: origin.y,
+                                               source: String(displayedPhoto.source)}
+                                    startX = endX = Math.max(0, Math.min(width, mouse.x))
+                                    startY = endY = Math.max(0, Math.min(height, mouse.y))
                                 }
                                 onPositionChanged: mouse => {
+                                    if (!ownsCrop()) { contact = null; return }
                                     endX = Math.max(0, Math.min(width, mouse.x))
                                     endY = Math.max(0, Math.min(height, mouse.y))
                                 }
-                                onReleased: {
-                                    if (selection.width >= 8 && selection.height >= 8) {
-                                        root.host.crop(selection.x / width, selection.y / height,
-                                                       selection.width / width, selection.height / height)
+                                onReleased: mouse => {
+                                    if (!ownsCrop() || !Number.isFinite(mouse.x) || !Number.isFinite(mouse.y)) {
+                                        contact = null
+                                        return
+                                    }
+                                    endX = Math.max(0, Math.min(width, mouse.x))
+                                    endY = Math.max(0, Math.min(height, mouse.y))
+                                    const left = Math.min(startX, endX) / width
+                                    const top = Math.min(startY, endY) / height
+                                    const w = Math.abs(endX - startX)
+                                    const h = Math.abs(endY - startY)
+                                    contact = null
+                                    // Match both the existing eight-pixel gesture
+                                    // threshold and the backend's 1% crop minimum.
+                                    if (w >= 8 && h >= 8 && w / width >= .01 && h / height >= .01) {
+                                        root.host.crop(left, top, w / width, h / height)
                                         root.cropMode = false
                                     }
                                 }
+                                onCanceled: contact = null
+                                onWidthChanged: contact = null
+                                onHeightChanged: contact = null
+                                onXChanged: contact = null
+                                onYChanged: contact = null
+                                onEnabledChanged: if (!enabled) contact = null
+                                Connections {
+                                    target: displayedPhoto
+                                    function onSourceChanged() { cropInput.contact = null }
+                                }
+                                Connections {
+                                    target: root
+                                    function onWidthChanged() { cropInput.contact = null }
+                                    function onHeightChanged() { cropInput.contact = null }
+                                }
                                 Rectangle {
                                     id: selection
-                                    visible: cropInput.pressed
+                                    visible: cropInput.pressed && !!cropInput.contact
                                     x: Math.min(cropInput.startX, cropInput.endX)
                                     y: Math.min(cropInput.startY, cropInput.endY)
                                     width: Math.abs(cropInput.endX - cropInput.startX)

@@ -19,8 +19,12 @@ TestCase {
         config.queuedOptions = null;
         config.pendingUndoGeneration = 0;
         config.queuedUndoGeneration = 0;
+        // Reset through the current history owner; themeUndoOptions is a
+        // read-only projection, not the transaction's storage.
+        config.clearThemeUndo();
         config.themeUndoGeneration = 0;
-        config.themeUndoOptions = null;
+        verify(config.themeUndoOptions === null && config.durableThemeUndoRecord === null
+            && config.pendingThemeUndoRecord === null && config.queuedThemeUndoRecord === null);
         config.settingsWritable = true;
         config.applyOptions(config.normalized({}));
         store.writeCount = 0;

@@ -6,6 +6,7 @@ import importlib.util
 import io
 import json
 import os
+import subprocess
 from pathlib import Path
 import tempfile
 import unittest
@@ -140,7 +141,9 @@ class InstallTest(InstallBase):
         manifest = json.loads((share / "install-manifest.json").read_text(encoding="utf-8"))
         self.assertEqual(manifest["version"], ic.VERSION)
         self.assertTrue(manifest["timestamp"])
-        self.assertEqual(len(manifest["files"]), 5)
+        self.assertEqual(len(manifest["files"]), 6)
+        self.assertIn((bindir / "marshmallow-msg").as_posix(),
+                      [Path(f).as_posix() for f in manifest["files"]])
         self.assertIn((share / "marshmallow-portals.conf").as_posix(),
                       [Path(f).as_posix() for f in manifest["files"]])
         self.assertIn("ScreenCast=wlr", (share / "marshmallow-portals.conf").read_text(encoding="utf-8"))
@@ -163,6 +166,32 @@ class InstallTest(InstallBase):
         self.assertIn('[ -n "${MARSHMALLOW_DAEMON:-}" ] || MARSHMALLOW_DAEMON=%s' % ic.sh_quote(daemon), text)
         self.assertIn("export MARSHMALLOW_SHELL_DIR MARSHMALLOW_COMPOSITOR_BIN MARSHMALLOW_DAEMON", text)
 
+    def test_msg_wrapper_invokes_installed_compositor(self):
+        self.prefix = self.root / "prefix ' quoted"
+        self.assertEqual(self.install()[0], 0)
+        wrapper = self.prefix / "bin" / "marshmallow-msg"
+        self.assertTrue(wrapper.is_file())
+        if os.name == "posix":
+            self.assertTrue(os.access(wrapper, os.X_OK))
+            self.assertEqual(wrapper.stat().st_mode & 0o777, 0o755)
+        text = wrapper.read_text(encoding="utf-8")
+        compositor = (self.prefix / "bin" / "marshmallow-compositor").as_posix()
+        self.assertTrue(text.startswith("#!/bin/sh\n"))
+        self.assertIn("exec %s msg \"$@\"\n" % ic.sh_quote(compositor), text)
+
+    def test_starter_config_wave4_defaults_are_valid_toml(self):
+        import tomllib
+        self.install()
+        text = self.config.read_text(encoding="utf-8")
+        self.assertIn("marshmallow-msg", text)
+        data = tomllib.loads(text)
+        self.assertIs(data["focus_follows_mouse"], False)
+        self.assertEqual(data["appearance"]["background_color"], "#1F1A24")
+        self.assertEqual(data["appearance"]["inactive_opacity"], 1.0)
+        self.assertEqual(data["cursor"]["size"], 24)
+        self.assertNotIn("theme", data["cursor"])
+        self.assertIs(data["default_bindings"], True)
+
     def test_portal_config_seeded_only_when_absent(self):
         user = self.xdg / "xdg-desktop-portal" / "marshmallow-portals.conf"
         share = self.prefix / "share" / "marshmallow-compositor" / "marshmallow-portals.conf"
@@ -172,6 +201,31 @@ class InstallTest(InstallBase):
         user.write_text("# mine\n", encoding="utf-8")
         self.assertEqual(self.install()[0], 0)
         self.assertEqual(user.read_text(encoding="utf-8"), "# mine\n")
+
+    @unittest.skipUnless(os.name == "posix", "requires a POSIX shell launcher")
+    def test_session_exec_inherits_the_installed_daemon_outside_path(self):
+        # A display manager may not include a custom prefix in PATH.
+        self.prefix = self.root / "prefix ' with spaces"
+        self.comp.write_text("#!/bin/sh\nprintf '%s\\n' \"$MARSHMALLOW_DAEMON\"\n", encoding="utf-8")
+        self.assertEqual(self.install()[0], 0)
+        launcher = self.prefix / "bin" / "marshmallow-session"
+        expected = self.prefix / "bin" / "marshmallow-daemon"
+        env = dict(os.environ)
+        for name in ("MARSHMALLOW_DAEMON", "MARSHMALLOW_COMPOSITOR_BIN", "MARSHMALLOW_SHELL_DIR"):
+            env.pop(name, None)
+        env["PATH"] = "/usr/bin:/bin"
+        for supplied in (None, "", str(self.root / "explicit daemon")):
+            with self.subTest(supplied=supplied):
+                if supplied is not None:
+                    env["MARSHMALLOW_DAEMON"] = supplied
+                process = subprocess.run([str(launcher), "--nested", "--no-xwayland"],
+                                         env=env, capture_output=True, text=True, timeout=5)
+                self.assertEqual(process.returncode, 0, process.stderr)
+                self.assertEqual(process.stdout.strip(), supplied or str(expected))
+        env.pop("MARSHMALLOW_DAEMON", None)
+        checked = subprocess.run([str(launcher), "--check"], env=env,
+                                 capture_output=True, text=True, timeout=5)
+        self.assertIn("required: marshmallow-daemon: " + str(expected), checked.stdout)
 
     def test_starter_config_created(self):
         self.install()
@@ -193,6 +247,37 @@ class InstallTest(InstallBase):
         self.assertEqual(self.install("--with-default-config")[0], 0)
         self.assertEqual(self.config.read_text(encoding="utf-8"), "# mine\n")
 
+    def test_concurrent_config_creator_wins_at_publication(self):
+        real_link = os.link
+        def create_first(source, destination):
+            self.assertEqual(Path(destination), self.config)
+            self.config.write_text("# concurrent user config\n", encoding="utf-8")
+            real_link(source, destination)
+        with mock.patch.object(ic.os, "link", side_effect=create_first):
+            code, out, err = self.install()
+        self.assertEqual(code, 0, err)
+        self.assertIn("기존 설정 유지", out)
+        self.assertEqual(self.config.read_text(), "# concurrent user config\n")
+        self.assertEqual(list(self.config.parent.glob(".compositor.toml.*")), [])
+
+    def test_existing_dangling_config_symlink_is_not_replaced(self):
+        self.config.parent.mkdir(parents=True)
+        target = self.root / "not-yet-created-config"
+        self.config.symlink_to(target)
+        self.assertEqual(self.install()[0], 0)
+        self.assertTrue(self.config.is_symlink())
+        self.assertEqual(self.config.readlink(), target)
+        self.assertFalse(target.exists())
+        self.assertEqual(list(self.config.parent.glob(".compositor.toml.*")), [])
+
+    def test_failed_config_publication_never_leaves_partial_file(self):
+        self.config.parent.mkdir(parents=True)
+        with mock.patch.object(ic.os, "link", side_effect=PermissionError("injected")):
+            with self.assertRaises(PermissionError):
+                ic.publish_new_config(self.config, b"complete")
+        self.assertFalse(self.config.exists())
+        self.assertEqual(list(self.config.parent.glob(".compositor.toml.*")), [])
+
     def test_missing_binary_fails_without_writing(self):
         self.comp.unlink()
         code, _, err = self.install()
@@ -210,7 +295,8 @@ class UninstallTest(InstallBase):
         code, _, err = run(["uninstall", "--prefix", str(self.prefix)])
         self.assertEqual(code, 0, err)
         bindir = self.prefix / "bin"
-        for name in ("marshmallow-compositor", "marshmallow-daemon", "marshmallow-session"):
+        for name in ("marshmallow-compositor", "marshmallow-daemon", "marshmallow-session",
+                     "marshmallow-msg"):
             self.assertFalse((bindir / name).exists())
         share = self.prefix / "share" / "marshmallow-compositor"
         self.assertFalse((share / "marshmallow.desktop").exists())
@@ -244,6 +330,62 @@ class UninstallTest(InstallBase):
         self.assertIn("prefix 밖", err)
         self.assertTrue(victim.exists())
         # 아무것도 지우기 전에 중단해야 한다.
+        self.assertTrue((self.prefix / "bin" / "marshmallow-compositor").exists())
+
+    def test_manifest_cannot_delete_unrelated_prefix_file(self):
+        self.assertEqual(self.install()[0], 0)
+        unrelated = self.prefix / "bin" / "other-tool"
+        unrelated.write_text("keep")
+        manifest_path = self.prefix / "share" / ic.SHARE_NAME / ic.MANIFEST_NAME
+        manifest = json.loads(manifest_path.read_text())
+        manifest["files"][0] = str(unrelated)
+        manifest_path.write_text(json.dumps(manifest))
+        self.assertEqual(run(["uninstall","--prefix",str(self.prefix)])[0], 1)
+        self.assertEqual(unrelated.read_text(), "keep")
+        self.assertTrue((self.prefix / "bin" / "marshmallow-compositor").exists())
+        self.assertTrue(manifest_path.exists())
+
+    def test_symlinked_parent_is_rejected_before_any_deletion(self):
+        self.assertEqual(self.install()[0], 0)
+        bindir = self.prefix / "bin"
+        moved = self.prefix / "other-bin"
+        bindir.rename(moved)
+        bindir.symlink_to(moved, target_is_directory=True)
+        manifest_path = self.prefix / "share" / ic.SHARE_NAME / ic.MANIFEST_NAME
+        self.assertEqual(run(["uninstall","--prefix",str(self.prefix)])[0], 1)
+        self.assertTrue((moved / "marshmallow-compositor").exists())
+        self.assertTrue(manifest_path.exists())
+
+    def test_partial_unlink_failure_preserves_manifest_and_retry(self):
+        self.assertEqual(self.install()[0], 0)
+        manifest_path = self.prefix / "share" / ic.SHARE_NAME / ic.MANIFEST_NAME
+        before = manifest_path.read_bytes()
+        real_unlink = os.unlink
+        def failing(name, *args, **kwargs):
+            if name == "marshmallow-daemon":
+                raise PermissionError("injected")
+            return real_unlink(name,*args,**kwargs)
+        with mock.patch.object(ic.os,"unlink",side_effect=failing):
+            code, _, _ = run(["uninstall","--prefix",str(self.prefix)])
+        self.assertEqual(code,1)
+        self.assertEqual(manifest_path.read_bytes(),before)
+        self.assertFalse((self.prefix / "bin" / "marshmallow-compositor").exists())
+        self.assertTrue((self.prefix / "bin" / "marshmallow-daemon").exists())
+        self.assertEqual(run(["uninstall","--prefix",str(self.prefix)])[0],0)
+        self.assertFalse(manifest_path.exists())
+
+    def test_manifest_fifo_and_symlink_are_rejected(self):
+        self.assertEqual(self.install()[0],0)
+        manifest_path = self.prefix / "share" / ic.SHARE_NAME / ic.MANIFEST_NAME
+        manifest_path.unlink()
+        os.mkfifo(manifest_path)
+        self.assertEqual(run(["uninstall","--prefix",str(self.prefix)])[0],1)
+        manifest_path.unlink()
+        other = self.root / "other.json"
+        other.write_text("{}")
+        manifest_path.symlink_to(other)
+        self.assertEqual(run(["uninstall","--prefix",str(self.prefix)])[0],1)
+        self.assertTrue(other.exists())
         self.assertTrue((self.prefix / "bin" / "marshmallow-compositor").exists())
 
     def test_rejects_dotdot_traversal(self):

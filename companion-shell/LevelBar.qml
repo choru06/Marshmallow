@@ -11,8 +11,11 @@ Slider {
     property bool snappingMotion: false
     property bool paintReady: false
     property real paintFraction: 0
-    readonly property bool paintActive: visible && enabled
-        && Window.visibility !== Window.Hidden && Window.visibility !== Window.Minimized
+    readonly property bool paintActive: canInteractNow()
+    function canInteractNow() {
+        return Geometry.canInteract(visible, enabled, !Window.window
+            || (Window.visibility !== Window.Hidden && Window.visibility !== Window.Minimized));
+    }
     readonly property bool contactActive: held || (grab && grab.pressed)
     // Only the logical fraction animates. Resizing and mirroring are exact
     // geometry operations; a direct drag cancels the old writer immediately.
@@ -30,13 +33,48 @@ Slider {
     }
     onPositionChanged: syncFill(false)
     onContactActiveChanged: if (contactActive) { resetWheel(); syncFill(true); }
-    onPaintActiveChanged: if (!paintActive) { cancelGesture(); syncFill(true); }
+    onPaintActiveChanged: {
+        if (!paintActive) { cancelGesture(); syncFill(true); }
+        syncGrip(true);
+    }
     onMirroredChanged: { cancelGesture(); syncFill(true); }
+    // A contact belongs to the geometry in which it began. An output
+    // resize or readout reflow must not reinterpret the old drag distance.
+    function retireGeometry() {
+        if (grab && (held || grab.pressed)) cancelGesture();
+        syncFill(true);
+        syncGrip(true);
+    }
+    onWidthChanged: retireGeometry()
+    onHeaderHeightChanged: retireGeometry()
     NumberAnimation {
         id: fillSizeMotion
         target: bar; property: "paintFraction"
         duration: motion.duration("settle")
         easing.bezierCurve: motion.bezierCurve("fade")
+    }
+    // A single explicit writer makes hidden/replaced surfaces settle even
+    // when their target height was already the release destination.
+    function syncGrip(immediate) {
+        if (!gripBar || !gripSizeMotion) return;
+        const target = gripBar.targetHeight;
+        if (immediate || !paintActive || !motion.spatial || !gripSizeMotion.duration) {
+            gripSizeMotion.stop();
+            gripBar.paintedHeight = target;
+            return;
+        }
+        if (gripSizeMotion.running && gripSizeMotion.to === target) return;
+        gripSizeMotion.stop();
+        if (gripBar.paintedHeight !== target) {
+            gripSizeMotion.to = target;
+            gripSizeMotion.start();
+        }
+    }
+    NumberAnimation {
+        id: gripSizeMotion
+        target: gripBar; property: "paintedHeight"
+        duration: motion.duration(bar.held ? "press" : "release")
+        easing.bezierCurve: motion.bezierCurve(bar.held ? "press" : "release")
     }
     MotionStyle {
         id: motion
@@ -47,7 +85,7 @@ Slider {
             bar.snappingMotion = true;
             bar.syncFill(true);
             fill.color = Qt.binding(() => fill.targetColor);
-            gripBar.height = Qt.binding(() => gripBar.targetHeight);
+            bar.syncGrip(true);
             bar.snappingMotion = false;
         }
     }
@@ -90,6 +128,7 @@ Slider {
             whileDragging.stop();
             resetWheel();
         }
+        syncGrip(true);
     }
     function resetTarget() {
         if (!grab || !whileDragging || !echoWait) return;
@@ -103,6 +142,7 @@ Slider {
         resetWheel();
         held = false;
         showReported();
+        syncGrip(true);
     }
     // A missing or malformed reading (NaN) would be clamped to the far end;
     // keep showing the last known level instead.
@@ -139,7 +179,7 @@ Slider {
             if (!bar.held) bar.showReported();
         }
     }
-    Component.onCompleted: { showReported(); paintReady = true; syncFill(true); }
+    Component.onCompleted: { showReported(); paintReady = true; syncFill(true); syncGrip(true); }
 
     implicitHeight: 48 + headerHeight
     from: 0
@@ -153,7 +193,7 @@ Slider {
     Accessible.description: levelText
     // A screen reader's adjust gesture moves one step and applies it, like an arrow key.
     function stepBy(steps) {
-        if (contactActive || !enabled || !visible) return;
+        if (contactActive || !canInteractNow()) return;
         resetWheel();
         const next = Geometry.steppedValue(value, steps, from, to, stepSize);
         if (next === value) return;
@@ -164,8 +204,7 @@ Slider {
     Accessible.onDecreaseAction: stepBy(-1)
     property int sent: -1
     function commit() {
-        if (!enabled || !visible || Window.visibility === Window.Hidden || Window.visibility === Window.Minimized
-                || !Number.isFinite(value)) return;
+        if (!canInteractNow() || !Number.isFinite(value)) return;
         const amount = Math.round(value);
         if (amount !== sent) {
             sent = amount;
@@ -180,7 +219,7 @@ Slider {
     // Home and End reach the ends and Page Up/Down take a tenth of the range,
     // like other sliders on the desktop.
     Keys.onPressed: event => {
-        if ((event.modifiers & ~Qt.KeypadModifier) !== Qt.NoModifier) return;
+        if ((event.modifiers & ~Qt.KeypadModifier) !== Qt.NoModifier || !canInteractNow()) return;
         if (contactActive && [Qt.Key_Left, Qt.Key_Right, Qt.Key_Up, Qt.Key_Down,
                 Qt.Key_Home, Qt.Key_End, Qt.Key_PageUp, Qt.Key_PageDown].includes(event.key)) {
             event.accepted = true;
@@ -209,7 +248,7 @@ Slider {
     }
     function handleWheel(event, device) {
         event.accepted = false;
-        if (!paintActive || (event.modifiers & ~Qt.KeypadModifier) !== Qt.NoModifier || event.buttons !== Qt.NoButton) {
+        if (!canInteractNow() || (event.modifiers & ~Qt.KeypadModifier) !== Qt.NoModifier || event.buttons !== Qt.NoButton) {
             resetWheel();
             return;
         }
@@ -217,7 +256,7 @@ Slider {
         wheelDevice = device;
         const plan = Geometry.wheelStream(wheelRemainder, wheelChannel,
             event.angleDelta.x, event.angleDelta.y, event.pixelDelta.x, event.pixelDelta.y,
-            event.inverted, contactActive);
+            event.inverted, contactActive, value<=from, value>=to);
         wheelChannel = plan.channel;
         wheelRemainder = plan.remainder;
         event.accepted = true;
@@ -225,6 +264,8 @@ Slider {
         const next = Geometry.steppedValue(value, plan.steps, from, to, stepSize);
         if (next === value) { resetWheel(); return; }
         value = next;
+        if ((value<=from && wheelRemainder<0) || (value>=to && wheelRemainder>0))
+            resetWheel();
         commit();
     }
     WheelHandler {
@@ -271,6 +312,7 @@ Slider {
             return bar.clamped(bar.from + Geometry.fraction(x, width, bar.mirrored) * (bar.to - bar.from));
         }
         onPressed: mouse => {
+            if (!bar.canInteractNow()) { mouse.accepted = false; return; }
             startX = mouse.x;
             startY = mouse.y;
             dragging = false;
@@ -284,7 +326,7 @@ Slider {
             bar.forceActiveFocus(Qt.MouseFocusReason);
         }
         onPositionChanged: mouse => {
-            if (!pressed || !bar.enabled || !bar.visible) return;
+            if (!pressed || !bar.canInteractNow()) return;
             const moved = mouse.x - startX;
             if (!dragging) {
                 if (scrolling) return;
@@ -299,7 +341,7 @@ Slider {
         }
         function finish() {
             if (!dragging && !jumped) return;
-            if (!bar.enabled || !bar.visible) { bar.cancelGesture(); return; }
+            if (!bar.canInteractNow()) { bar.cancelGesture(); return; }
             dragging = false;
             jumped = false;
             whileDragging.stop();
@@ -380,18 +422,18 @@ Slider {
                   && (x + width + 6 <= valueLabel.x || x >= valueLabel.x + valueLabel.width + 6)
             x: Geometry.gripStart(parent.width, fill.width, width, 9, bar.mirrored)
             anchors.verticalCenter: fill.verticalCenter
-            width: 4
+            width: Geometry.gripWidth(height, motion.spatial)
             // Reduced motion preserves the immediate held-state marker
             // required by the accessibility test, without animated stretch.
             readonly property real targetHeight: !bar.held || !bar.paintActive ? 20
                 : !motion.spatial ? 26 : 20 + 6 * Math.min(1, motion.stretch / 0.035)
-            height: targetHeight
-            radius: 2
+            property real paintedHeight: 20
+            onTargetHeightChanged: bar.syncGrip(false)
+            height: Math.max(20, Math.min(26, paintedHeight))
+            radius: width / 2
             color: bar.theme.berry
-            Behavior on height {
-                enabled: motion.spatial && bar.paintActive && !bar.snappingMotion
-                NumberAnimation { id: gripSizeMotion; duration: motion.duration("press"); easing.type: motion.easing("press"); easing.bezierCurve: motion.bezierCurve("press") }
-            }
+            antialiasing: true
+            readonly property bool settling: gripSizeMotion.running
         }
         ShellGlyph {
             id: glyph

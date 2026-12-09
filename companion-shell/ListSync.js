@@ -85,9 +85,15 @@ function keyedPatch(current, next) {
     const positions = new Map(rows.map((key, index) => [key, index]));
     const tails = [], tailPositions = [];
     const previous = [];
+    let insertionRuns = 0, inInsertionRun = false;
     for (let index = 0; index < wanted.length; ++index) {
         const position = positions.get(wanted[index]);
-        if (position === undefined) continue;
+        if (position === undefined) {
+            if (!inInsertionRun) ++insertionRuns;
+            inInsertionRun = true;
+            continue;
+        }
+        inInsertionRun = false;
         // Vue's getSequence append path: increasing positions need no search.
         // Keep numeric tails alongside their target indices so binary search
         // does not repeatedly look up keys in the position map.
@@ -110,8 +116,9 @@ function keyedPatch(current, next) {
         stationary.add(wanted[at]);
 
     // Sparse edits and ordered insertions keep the low-overhead array path.
-    // Only large, dense string-key reorders amortize the rank index setup.
-    if (rows.length >= 4096 && rows.length - stationary.size >= 2048
+    // Many separate insertion runs are also dense work even with one move.
+    // A single long insertion run remains cheap on the array path.
+    if (rows.length >= 4096 && (rows.length - stationary.size >= 2048 || insertionRuns >= 2048)
             && rows.every(key => typeof key === "string")
             && wanted.every(key => typeof key === "string"))
         return densePatch(rows, wanted, positions, stationary, steps);

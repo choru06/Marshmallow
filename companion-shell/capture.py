@@ -6,6 +6,7 @@ Every invocation belongs to an explicit shell gesture. No captures or recent-fil
 index are persisted by the shell. The collision-safe private reservation follows
 the earlier improvement in Marshmallow PR #1.
 """
+from contextlib import contextmanager
 from datetime import datetime
 import json
 import os
@@ -143,12 +144,97 @@ def capture(mode, pointer, *, standalone=False, output_name=""):
             raise CaptureError("unavailable", "Spectacle을 설치한 뒤 다시 시도하세요.")
     folder = screenshot_folder()
     folder.mkdir(parents=True, exist_ok=True)
-    fd, name = tempfile.mkstemp(prefix=datetime.now().strftime("marshmallow-%Y%m%d-%H%M%S-"),
-                                suffix=".png", dir=folder)
-    os.close(fd)
-    target = Path(name)
+    with capture_stage(folder) as (directory, stage, target, name):
+        capture_to_stage(mode, pointer, standalone, output_name, executable, selector if standalone else None, target)
+        image_fd = os.open("capture.png", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
+                           dir_fd=stage)
+        try:
+            info = validate_image(image_fd)
+            current = os.stat("capture.png", dir_fd=stage, follow_symlinks=False)
+            if (capture_signature(info) != capture_signature(current)
+                    or capture_signature(info) != capture_signature(os.fstat(image_fd))):
+                raise CaptureError("invalid-image", "저장된 이미지가 변경되었습니다.")
+            os.fchmod(image_fd, 0o600)
+            written = capture_signature(os.fstat(image_fd))
+            # chmod may change mode/ctime, but must not change the contents.
+            validated = capture_signature(info)
+            if written[:2] + written[3:7] != validated[:2] + validated[3:7]:
+                raise CaptureError("invalid-image", "저장된 이미지가 변경되었습니다.")
+            os.fsync(image_fd)
+            if CANCEL_REQUESTED:
+                raise CaptureCancelled()
+            check_capture_directory(folder, directory)
+            current = os.stat("capture.png", dir_fd=stage, follow_symlinks=False)
+            if capture_signature(current) != written or capture_signature(os.fstat(image_fd)) != written:
+                raise CaptureError("invalid-image", "저장된 이미지가 변경되었습니다.")
+            # Publish the verified inode with no replacement of any existing
+            # screenshot. The external tool never receives this public path.
+            os.link(f"/proc/self/fd/{image_fd}", name, dst_dir_fd=directory, follow_symlinks=True)
+            os.unlink("capture.png", dir_fd=stage)
+            linked = capture_signature(os.fstat(image_fd))
+            if linked[:4] + linked[5:7] != written[:4] + written[5:7] or linked[4] != 1:
+                raise CaptureError("invalid-image", "저장된 이미지가 변경되었습니다.")
+            os.fsync(directory)
+            check_capture_directory(folder, directory)
+            current = os.stat(name, dir_fd=directory, follow_symlinks=False)
+            if capture_signature(current) != linked:
+                raise CaptureError("invalid-image", "저장된 이미지가 변경되었습니다.")
+        finally:
+            os.close(image_fd)
+        final = folder / name
+        return {"file": final.name, "path": str(final), "folder": str(folder), "url": final.as_uri()}
+
+
+def capture_signature(info):
+    return (info.st_dev, info.st_ino, info.st_mode, info.st_uid, info.st_nlink,
+            info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
+def check_capture_directory(folder, directory):
+    if not os.path.samestat(os.fstat(directory), folder.lstat()):
+        raise CaptureError("invalid-image", "캡처 저장 폴더가 변경되었습니다.")
+
+
+@contextmanager
+def capture_stage(folder):
+    # A private directory permits Spectacle to replace its own reservation
+    # without exposing a partially written public PNG or touching other files.
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+    directory = os.open(folder, flags)
+    try:
+        path = tempfile.mkdtemp(prefix=".capture-", dir=f"/proc/self/fd/{directory}")
+        stage_name = Path(path).name
+        stage = os.open(stage_name, flags, dir_fd=directory)
+        try:
+            fd = os.open("capture.png", os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC,
+                         0o600, dir_fd=stage)
+            os.close(fd)
+            name = datetime.now().strftime("marshmallow-%Y%m%d-%H%M%S-") + stage_name[9:] + ".png"
+            check_capture_directory(folder, directory)
+            target = folder / stage_name / "capture.png"
+            yield directory, stage, target, name
+        finally:
+            try:
+                # Only the private tool-owned basename, never a public result
+                # or any unknown sidecar. No recursive path-based deletion.
+                try:
+                    os.unlink("capture.png", dir_fd=stage)
+                except FileNotFoundError:
+                    pass
+                try:
+                    current = os.stat(stage_name, dir_fd=directory, follow_symlinks=False)
+                    if os.path.samestat(os.fstat(stage), current):
+                        os.rmdir(stage_name, dir_fd=directory)
+                except FileNotFoundError:
+                    pass
+            finally:
+                os.close(stage)
+    finally:
+        os.close(directory)
+
+
+def capture_to_stage(mode, pointer, standalone, output_name, executable, selector, target):
     process = None
-    keep = False
     try:
         # --new-instance keeps this job independent of an already-open Spectacle.
         # Otherwise a client can forward the request and exit before the file exists.
@@ -166,6 +252,8 @@ def capture(mode, pointer, *, standalone=False, output_name=""):
             if pointer == "true":
                 command.append("--pointer")
             command.extend(["--output", str(target)])
+        if CANCEL_REQUESTED:
+            raise CaptureCancelled()
         process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                    stderr=subprocess.DEVNULL, start_new_session=True)
         expires = time.monotonic() + CAPTURE_TIMEOUT
@@ -188,27 +276,8 @@ def capture(mode, pointer, *, standalone=False, output_name=""):
         # Escape in Spectacle's region selector exits normally without an image.
         if mode == "region" and target.is_file() and not target.is_symlink() and target.stat().st_size == 0:
             raise CaptureCancelled()
-        # Validate and set permissions on the same open descriptor. Spectacle
-        # may replace its reservation; never chmod a different inode at the path.
-        image_fd = os.open(target, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-        try:
-            info = validate_image(image_fd)
-            os.fchmod(image_fd, 0o600)
-            current = target.lstat()
-            if (current.st_dev, current.st_ino) != (info.st_dev, info.st_ino) or current.st_nlink != 1:
-                raise CaptureError("invalid-image", "저장된 이미지가 변경되었습니다.")
-        finally:
-            os.close(image_fd)
-        if CANCEL_REQUESTED:
-            raise CaptureCancelled()
-        keep = True
-        return {"file": target.name, "path": str(target), "folder": str(folder), "url": target.as_uri()}
     finally:
-        try:
-            stop_child(process)
-        finally:
-            if not keep:
-                target.unlink(missing_ok=True)
+        stop_child(process)
 
 
 def spawn_opener(command):

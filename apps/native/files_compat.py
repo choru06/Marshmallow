@@ -9,9 +9,8 @@ import subprocess
 import sys
 from dataclasses import asdict
 
-from apps.compat.catalog import strict_object
 from apps.compat.core import (CompatError, FILE_RUNTIME_ARGS, SUFFIXES, execute,
-                              make_plan, routes, validate_plan_identity)
+                              make_plan, routes, strict_object, validate_plan_identity)
 from apps.compat.setup import route_preparation, setup_report
 from .files_preview import document_suffix, file_identity
 from .files_open import UNSAFE_PATH
@@ -177,7 +176,7 @@ def start_approved(path, expected, plan):
 
 
 def main():
-    from .native_package import installed_bundle_guard
+    from .bundle_guard import installed_bundle_guard
 
     if len(sys.argv) != 2 or os.geteuid() == 0:
         return 2

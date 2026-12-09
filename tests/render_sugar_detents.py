@@ -35,7 +35,9 @@ Rectangle {
     property bool favorited: false
     readonly property bool tracking: grip.gesture.tracking
     readonly property bool dragging: grip.gesture.active
+    readonly property bool waiting: grip.gesture.awaitingHold
     readonly property int candidate: grip.gesture.releaseCandidate
+    function setHoldDuration(ms) { grip.gesture.holdDuration = ms; }
     readonly property bool timerExpanded: island.expanded
     readonly property real gripReveal: grip.hintReveal
     function configureConstrainedGrip(direction) {
@@ -209,6 +211,23 @@ def visual_pass(view, output, work):
     for _ in range(12):
         QTest.qWait(40)
         frame()
+    # Identical baseline/candidate input: hold confirmation is an existing
+    # recognizer feature. Capture the actual waiting and ready transitions.
+    root.setHoldDuration(350)
+    press(view)
+    for step in range(1, 9):
+        QTest.mouseMove(view, QPoint(START.x(), START.y() + 15 * step), 0)
+        QTest.qWait(10)
+    if not root.property("waiting") or root.property("candidate") != 0:
+        raise RuntimeError("expected a real waiting hold state")
+    capture(view, output / "grip-hold-waiting.png")
+    QTest.qWait(400)
+    if root.property("waiting") or root.property("candidate") == 0:
+        raise RuntimeError("expected a real ready hold state")
+    capture(view, output / "grip-hold-ready.png")
+    release(view)
+    root.setHoldDuration(0)
+    QTest.qWait(450)
     QTest.mouseClick(view, Qt.MouseButton.LeftButton,
                      Qt.KeyboardModifier.NoModifier, RECIPE, 0)
     if not root.property("selected"):

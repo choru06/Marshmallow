@@ -511,26 +511,28 @@ FocusScope {
                 }
             }
         }
-        GridLayout {
+        Item {
             id: selectionRow
             objectName: "calendarSelectionRow"
-            // Intrinsic button widths follow the live font, not a fixed
-            // magic breakpoint. Preserve touch targets and date context.
-            columns: Interaction.actionColumns(calendar.width, todayButton.implicitWidth,
-                copyButton.implicitWidth, calendar.theme.typeScale.control, columnSpacing)
+            // Use a single bounded geometry plan instead of moving delegates
+            // between transient GridLayout cells. Text rewraps independently
+            // of vertical placement, and the buttons keep their identities.
+            readonly property var slots: Interaction.actionSlots(width,todayButton.implicitWidth,
+                copyButton.implicitWidth,calendar.theme.typeScale.control,8,LayoutMirroring.enabled)
+            readonly property int columns: slots.columns
             readonly property bool narrow: columns < 3
-            // Keep the default calendar compact; explicitly selecting any
-            // date (including today) opens the useful selection actions.
+            readonly property var rows: Interaction.actionRows(columns,selectionDetails.implicitHeight,
+                todayButton.implicitHeight,copyButton.implicitHeight,4)
             visible: calendar.browsing
             Layout.fillWidth: true
-            columnSpacing: 8
-            rowSpacing: 4
+            Layout.minimumWidth: 0
+            implicitHeight: rows.height
             ColumnLayout {
-                Layout.row: 0
-                Layout.column: 0
-                Layout.columnSpan: selectionRow.narrow ? selectionRow.columns : 1
-                Layout.fillWidth: true
-                Layout.minimumWidth: 0
+                id: selectionDetails
+                x: selectionRow.slots.readingX
+                y: selectionRow.rows.readingY
+                width: selectionRow.slots.readingWidth
+                height: implicitHeight
                 spacing: 2
                 Text {
                     objectName: "calendarSelectedDate"
@@ -580,9 +582,10 @@ FocusScope {
             TouchButton {
                 id: todayButton
                 objectName: "calendarToday"
-                Layout.row: selectionRow.narrow ? 1 : 0
-                Layout.column: selectionRow.narrow ? 0 : 1
-                Layout.fillWidth: selectionRow.narrow
+                x: selectionRow.slots.todayX
+                y: selectionRow.rows.todayY
+                width: selectionRow.slots.todayWidth
+                height: implicitHeight
                 theme: calendar.theme
                 baseHeight: 48
                 plain: true
@@ -593,9 +596,10 @@ FocusScope {
             TouchButton {
                 id: copyButton
                 objectName: "calendarCopyDate"
-                Layout.row: selectionRow.columns === 1 ? 2 : selectionRow.narrow ? 1 : 0
-                Layout.column: selectionRow.columns === 1 ? 0 : selectionRow.narrow ? 1 : 2
-                Layout.fillWidth: selectionRow.narrow
+                x: selectionRow.slots.copyX
+                y: selectionRow.rows.copyY
+                width: selectionRow.slots.copyWidth
+                height: implicitHeight
                 theme: calendar.theme
                 baseHeight: 48
                 plain: true

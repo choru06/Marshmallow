@@ -94,6 +94,18 @@ class History:
         self.items.clear()
         self.deadline = None
 
+    def clear_unpinned(self):
+        """Keep pinned entries within their original session, never extend it."""
+        self.expire()
+        keep = [entry for entry in self.items if entry.pinned]
+        removed = len(self.items) - len(keep)
+        if not keep or not removed:
+            return 0
+        # Invalidate a capture or view that started before the cleanup.
+        self.generation += 1
+        self.items = keep
+        return removed
+
     def _require_session(self, generation):
         now = self.clock()
         self.expire(now)

@@ -74,6 +74,35 @@ class NativeLaunchFastPathTests(unittest.TestCase):
                 self.assertEqual(error.exception.code, 2)
                 run.assert_not_called()
 
+
+    def test_registered_photo_launch_matches_full_parser_and_checks_one_payload(self):
+        calls = []
+        original = App.is_available
+
+        def checked(app, root):
+            calls.append(app.id)
+            return original(app, root)
+
+        for path in ("/tmp/photo.png", "/tmp/한 글.png", "/--help", "/a\\b", "/a\nb", "//server/a"):
+            with self.subTest(path=path):
+                expected = self.launch_options(["photos", path])
+                with patch.object(App, "is_available", checked):
+                    calls.clear()
+                    self.assertEqual(self.launch_options(["photos", "--", path]), expected)
+                    self.assertEqual(calls, ["photos"])
+
+    def test_photo_launch_missing_or_symlink_payload_still_rejected(self):
+        path = self.root / "apps/native" / CATALOG["photos"].files[0]
+        path.unlink()
+        for symlink in (False, True):
+            if symlink:
+                path.symlink_to(self.root / "apps/native" / CATALOG["files"].files[0])
+            with redirect_stderr(StringIO()), patch.object(launch, "_run") as run:
+                with self.assertRaises(SystemExit) as error:
+                    launch._main_locked(["photos", "--", "/tmp/photo.png"], self.root)
+                self.assertEqual(error.exception.code, 2)
+                run.assert_not_called()
+
     def test_list_and_help_still_use_full_catalog(self):
         with redirect_stdout(StringIO()) as listed, patch.object(launch, '_run') as run:
             self.assertEqual(launch._main_locked(['--list-apps'], self.root), 0)

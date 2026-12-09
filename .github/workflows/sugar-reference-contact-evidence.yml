@@ -1,0 +1,53 @@
+name: Sugar Reference Contact paired QML evidence
+"on":
+  pull_request:
+    paths:
+      - 'apps/native/qml/ReferenceCard.qml'
+      - 'apps/native/qml/ReferenceBoard.qml'
+      - 'tests/render_reference_contact.py'
+      - '.github/workflows/sugar-reference-contact-evidence.yml'
+permissions:
+  contents: read
+concurrency:
+  group: sugar-reference-contact-evidence-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  paired-fixture:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          path: candidate
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: baseline
+          persist-credentials: false
+      - name: Install fixture runtime
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libgl1 libegl1 ffmpeg
+          python3 -m venv "$RUNNER_TEMP/reference-contact-qt"
+          "$RUNNER_TEMP/reference-contact-qt/bin/python" -m pip install --disable-pip-version-check PySide6-Essentials==6.12.1 Pillow==12.3.0
+      - name: Render and time actual reference-card contact
+        env:
+          QT_QPA_PLATFORM: offscreen
+          QT_QUICK_BACKEND: software
+        run: |
+          set -euo pipefail
+          export XDG_RUNTIME_DIR="$(mktemp -d "$RUNNER_TEMP/reference-contact-runtime.XXXXXXXX")"
+          trap 'rm -rf -- "$XDG_RUNTIME_DIR"' EXIT
+          for version in baseline candidate; do
+            "$RUNNER_TEMP/reference-contact-qt/bin/python" -B candidate/tests/render_reference_contact.py \
+              --repo "$version" --output-dir "$RUNNER_TEMP/reference-contact-evidence/$version"
+          done
+      - name: Upload actual PNG MP4 and timing
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: sugar-reference-contact-evidence
+          path: ${{ runner.temp }}/reference-contact-evidence
+          if-no-files-found: warn
+          retention-days: 14

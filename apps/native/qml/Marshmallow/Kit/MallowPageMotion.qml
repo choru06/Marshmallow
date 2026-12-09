@@ -7,6 +7,9 @@ QtObject {
     id: motion
     required property var theme
     property bool active: true
+    // Logical selection and physical presentation are independent. Hiding
+    // a window retires the actual writer; it must not change the destination.
+    property bool presentationActive: true
     property bool animate: true
     property bool allowReducedFade: true
     readonly property bool running: transition.running
@@ -29,7 +32,7 @@ QtObject {
     function replay() {
         // A live page doesn't teleport to its starting pose. A change in
         // active reverses the real controller, preserving its derivatives.
-        if (active && !running) transition.replay();
+        if (presentationActive && active && !running) transition.replay();
     }
     function settle() { transition.settle(); }
 
@@ -40,6 +43,7 @@ QtObject {
     property Shell.MotionTransition transition: Shell.MotionTransition {
         style: motion.style
         shown: motion.active
+        presentationActive: motion.presentationActive
         animateOnCompleted: false
         measurePaintVelocity: true
     }

@@ -41,7 +41,8 @@ test("relocation preserves active and origin separately and rejects same workspa
     assert.equal(logic.relocationCommand({...r,canRelocate:false},"window",r.windows[0].id,2),null);
     assert.equal(logic.relocationCommand(sample(),"window",r.windows[0].id,2),null);
     assert.equal(logic.destinations(r).join(","),"1,2,4,5,6,7,8,9");
-    r.windows.forEach(w=>w.groupVisible=false);
+    r.windows.forEach(w=>{w.groupVisible=false;w.hidden=true;});
+    r.workspaces[2].hidden=2;
     assert.equal(logic.movable(r,"group",r.windows[1].id),true);
     assert.equal(logic.matchesRelocation({ok:true,operation:"group",workspace:1,destination:2},"group",1,2),true);
     assert.equal(logic.matchesRelocation({ok:true,operation:"group",workspace:2,destination:2},"group",1,2),false);
@@ -81,4 +82,30 @@ test("inventory belongs to the requested workspace and clamped page",()=>{
         assert.equal(logic.matchesInventory(r,2,page),false);
         assert.equal(logic.matchesInventory({...r,active:2},0,page),false);
     }
+});
+
+test("workspace inventory rejects contradictory summary and group observations",()=>{
+    for(const mutate of [
+        r=>r.workspaces[2].hidden=0,r=>r.workspaces[2].hidden=2,r=>r.workspaces[2].groups=0,
+        r=>r.windows[1].groupVisible=false,r=>r.windows[0].groupVisible=false,
+        r=>r.windows[1].group="4444444444444444",
+        r=>{r.windows[1].group="";r.windows[1].groupVisible=false;},
+        r=>{r.windows[0].hidden=true;r.workspaces[2].hidden=2;}
+    ]) {
+        const r=sample();r.canRelocate=true;mutate(r);
+        assert.equal(logic.validReply(r),false);
+        assert.equal(logic.command(r,"window",r.windows[0].id),null);
+        assert.equal(logic.relocationCommand(r,"group",r.windows[0].id,2),null);
+    }
+});
+
+test("workspace inventory permits unobserved members on another page",()=>{
+    const r=sample();r.total=10;
+    r.workspaces[2]={number:3,windows:10,hidden:2,groups:1};
+    r.windows=Array.from({length:8},(_,i)=>({
+        id:(i+1).toString(16).padStart(16,"0"),title:"Window",app:"app",hidden:i===0,
+        group:i===0?"3333333333333333":"",groupVisible:i===0,bounds:null}));
+    assert.equal(logic.validReply(r),true);
+    assert.equal(logic.validReply({...r,workspaces:r.workspaces.map(w=>w.number===3?{...w,hidden:0}:w)}),false);
+    assert.equal(logic.validReply({...r,workspaces:r.workspaces.map(w=>w.number===3?{...w,hidden:4}:w)}),false);
 });

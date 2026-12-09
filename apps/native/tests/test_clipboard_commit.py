@@ -82,7 +82,8 @@ class HostCommitTests(unittest.TestCase):
                                Property=lambda *a, **kw: property,
                                Signal=Mock, Slot=lambda *a, **kw: lambda fn: fn,
                                QTimer=lambda *a: Mock())
-        gui = SimpleNamespace(QGuiApplication=object, QImage=object, QPainter=object)
+        gui = SimpleNamespace(QGuiApplication=object, QImage=type('Image', (), {}), QPainter=object,
+                              QPixmap=type('Pixmap', (), {}))
         package = SimpleNamespace(QtCore=core, QtGui=gui)
         spec = importlib.util.spec_from_file_location('apps.native._clipboard_host_test',
                     Path(__file__).resolve().parents[1] / 'clipboard_host.py')
@@ -136,3 +137,62 @@ class HostCommitTests(unittest.TestCase):
         self.assertIsNone(self.host._history.deadline)
         self.host._timer.start.assert_not_called()
         self.host.historyChanged.emit.assert_called_once_with()
+
+    def test_capture_rejects_replaced_mime_and_new_sensitive_marker(self):
+        from unittest.mock import Mock
+        for replacement in (True, False):
+            with self.subTest(replacement=replacement):
+                self.clipboard.mimeData.side_effect = None
+                self.mime.formats.side_effect = None
+                self.mime.formats.return_value = ['text/plain']
+                self.mime.text.return_value = 'new private text'
+                if replacement:
+                    self.clipboard.mimeData.side_effect = [self.mime, Mock()]
+                else:
+                    self.mime.formats.side_effect = [['text/plain'], ['application/x-kde-passwordmanagerhint']]
+                self.assertEqual(self.host.captureClipboard(), '')
+                self.assertEqual([entry.id for entry in self.host._history.items], [self.old])
+
+    def test_image_capture_never_reads_another_clipboard_owner(self):
+        self.mime.hasImage.return_value = True
+        self.mime.imageData.return_value = None
+        self.clipboard.image.side_effect = AssertionError('separate clipboard lookup')
+        self.assertEqual(self.host.captureClipboard(), '')
+        self.mime.imageData.assert_called_once_with()
+        self.clipboard.image.assert_not_called()
+        self.assertEqual([entry.id for entry in self.host._history.items], [self.old])
+
+    def test_keep_pinned_publishes_once_and_rejects_stale_approval(self):
+        self.assertTrue(self.host.pinClipboard(self.old, True))
+        self.mime.text.return_value = 'private temporary'
+        temporary = self.host.captureClipboard()
+        self.assertTrue(temporary)
+        self.assertTrue(self.host.clipboardCanKeepPinned)
+        generation = self.host.clipboardGeneration
+        self.host.historyChanged.reset_mock()
+        self.host.historyCleared.reset_mock()
+        self.host._timer.reset_mock()
+        self.assertEqual(self.host.clearUnpinnedClipboard(generation), 1)
+        self.assertEqual(self.host.clipboardDetail(temporary), {})
+        self.assertEqual(self.host.clipboardDetail(self.old)['text'], 'old private text')
+        self.assertFalse(self.host.clipboardCanKeepPinned)
+        self.assertEqual(self.host.clipboardSeconds, 900)
+        self.host.historyChanged.emit.assert_called_once_with()
+        self.host.historyCleared.emit.assert_not_called()
+        self.host._timer.stop.assert_not_called()
+        self.clipboard.setText.assert_not_called()
+        self.clipboard.setImage.assert_not_called()
+        self.mime.text.return_value = 'new temporary'
+        fresh = self.host.captureClipboard()
+        self.assertEqual(self.host.clearUnpinnedClipboard(generation), 0)
+        self.assertEqual(self.host.clipboardDetail(fresh)['text'], 'new temporary')
+
+    def test_keep_pinned_expiry_retires_approval(self):
+        self.assertTrue(self.host.pinClipboard(self.old, True))
+        self.mime.text.return_value = 'temporary'
+        self.host.captureClipboard()
+        generation = self.host.clipboardGeneration
+        self.now = 900
+        self.assertEqual(self.host.clearUnpinnedClipboard(generation), 0)
+        self.assertEqual(self.host.clipboardRows('', 'all', False, False), [])
+        self.host.historyCleared.emit.assert_called_once_with()

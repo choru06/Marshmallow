@@ -14,6 +14,108 @@ Rectangle {
     signal dragChanged(bool active)
     property real offsetX: 0
     property real offsetY: 0
+    property var dragIntent: null
+    property double contactGeneration: 0
+    readonly property bool contactActive: dragIntent !== null
+    readonly property bool presentationActive: visible && enabled && editable
+        && Window.visibility !== Window.Hidden && Window.visibility !== Window.Minimized
+
+    function contactSnapshot(data, scale, plane, x, y) {
+        if (!data || !data.id || !plane || !Number.isFinite(scale) || scale <= 0
+                || ![data.revision, data.x, data.y, data.size, x, y].every(Number.isFinite)
+                || data.size <= 0 || data.size > 4096 || data.x < 0 || data.y < 0
+                || data.x + data.size > 4096 || data.y + data.size > 4096) return null;
+        const span = data.size * scale;
+        return {generation:contactGeneration,id:data.id, revision:data.revision, x:data.x, y:data.y, size:data.size,
+            groupName:String(data.groupName || ""), source:String(data.source || ""),
+            zoom:scale, plane:plane, startX:x, startY:y,
+            contactX:Math.max(0,Math.min(1,(x-data.x*scale)/span))};
+    }
+    function sameContact(intent, data, scale, plane, presented) {
+        return presented === true && !!intent && !!data && intent.generation === contactGeneration
+            && intent.plane === plane
+            && intent.id === data.id && intent.revision === data.revision
+            && intent.x === data.x && intent.y === data.y && intent.size === data.size
+            && intent.zoom === scale && intent.groupName === String(data.groupName || "")
+            && intent.source === String(data.source || "");
+    }
+    function contactOffset(intent, x, y) {
+        if (!intent || !Number.isFinite(x) || !Number.isFinite(y)) return null;
+        return {
+            x:Math.max(-intent.x*intent.zoom,Math.min((4096-intent.size-intent.x)*intent.zoom,x-intent.startX)),
+            y:Math.max(-intent.y*intent.zoom,Math.min((4096-intent.size-intent.y)*intent.zoom,y-intent.startY))
+        };
+    }
+    function contactOptics(w, h, at, distance, gloss, texture, allowed) {
+        const clamp=v=>Number.isFinite(v)?Math.max(0,Math.min(1,v)):0;
+        if (allowed !== true || !Number.isFinite(w) || !Number.isFinite(h)
+                || w < 48 || h < 48 || (clamp(gloss) === 0 && clamp(texture) === 0))
+            return {visible:false,x:0,width:0,light:0,shade:0};
+        const inner=w-24;
+        const pressure=clamp(distance/Math.max(12,w*.14));
+        const span=inner*(.24+.24*pressure);
+        const x=12+Math.max(0,Math.min(inner-span,clamp(at)*inner-span/2));
+        return {visible:true,x:x,width:span,light:clamp(gloss)*(.34+.2*pressure),
+            shade:clamp(texture)*(.18+.16*pressure)};
+    }
+    function ownsContact(intent) {
+        return sameContact(intent,row,zoom,canvas,presentationActive);
+    }
+    function beginContact(intent) {
+        if (dragIntent || !ownsContact(intent)) return false;
+        dragIntent=intent;
+        offsetX=0; offsetY=0;
+        dragChanged(true);
+        if (!ownsContact(intent) || dragIntent !== intent) {
+            cancelContact();
+            return false;
+        }
+        return true;
+    }
+    function updateContact(x,y) {
+        if (!ownsContact(dragIntent)) { cancelContact(); return false; }
+        const pose=contactOffset(dragIntent,x,y);
+        if (!pose) { cancelContact(); return false; }
+        offsetX=pose.x; offsetY=pose.y;
+        return true;
+    }
+    function cancelContact() {
+        if (!dragIntent) return;
+        dragIntent=null;
+        offsetX=0; offsetY=0;
+        dragChanged(false);
+    }
+    function finishContact(x,y) {
+        if (!updateContact(x,y)) return false;
+        const intent=dragIntent;
+        const nextX=Math.round(intent.x+offsetX/intent.zoom);
+        const nextY=Math.round(intent.y+offsetY/intent.zoom);
+        const changed=nextX!==intent.x||nextY!==intent.y;
+        cancelContact();
+        // dragChanged(false) publishes synchronously. Do not reinterpret a
+        // new revision, zoom or preview as the contact that just ended.
+        if (!changed || dragIntent || !ownsContact(intent)) return false;
+        moved(nextX,nextY);
+        return true;
+    }
+    // A transient loss restored during the same release signal is still
+    // a retired presentation. Increment even when no gesture is armed.
+    function retireContact() {
+        contactGeneration+=1;
+        cancelContact();
+    }
+    onPresentationActiveChanged: if (!presentationActive) retireContact()
+    onRowChanged: retireContact()
+    onZoomChanged: retireContact()
+    onCanvasChanged: retireContact()
+    Connections {
+        target: card.Window.window
+        function onActiveChanged() { if (!card.Window.window || !card.Window.window.active) card.retireContact(); }
+    }
+    readonly property var contactFinish: contactOptics(width,height,
+        dragIntent ? dragIntent.contactX : .5, Math.hypot(offsetX,offsetY),
+        theme.glossStrength/100,theme.textureStrength/100,
+        contactActive && theme.materialEffectsAllowed === true && !theme.highContrast)
     x: row.x * zoom + offsetX
     y: row.y * zoom + offsetY
     width: row.size * zoom
@@ -27,9 +129,9 @@ Rectangle {
     activeFocusOnTab: true
     Accessible.role: Accessible.Button
     Accessible.name: row.name + (row.groupName ? " · " + row.groupName : "")
-    Accessible.onPressAction: if (editable) picked()
-    Keys.onReturnPressed: if (editable) picked()
-    Keys.onSpacePressed: if (editable) picked()
+    Accessible.onPressAction: if (presentationActive && !contactActive) picked()
+    Keys.onReturnPressed: if (presentationActive && !contactActive) picked()
+    Keys.onSpacePressed: if (presentationActive && !contactActive) picked()
 
     Image {
         anchors.fill: parent
@@ -58,39 +160,54 @@ Rectangle {
             verticalAlignment: Text.AlignVCenter
         }
     }
+    // Light stays inside the 3px image mount. Grasping the card spreads
+    // the diffuse lip rather than distorting or recolouring the reference.
+    Rectangle {
+        objectName: "referenceContactLight"
+        visible: card.contactFinish.visible && card.contactFinish.light > 0
+        x: card.contactFinish.x; y: 1
+        width: card.contactFinish.width; height: 1.5; radius: .75
+        color: card.theme.dark ? card.theme.ink : "#ffffff"
+        opacity: card.contactFinish.light
+        antialiasing: true
+        enabled: false
+        Accessible.ignored: true
+    }
+    Rectangle {
+        objectName: "referenceContactShade"
+        visible: card.contactFinish.visible && card.contactFinish.shade > 0
+        x: card.width-card.contactFinish.x-card.contactFinish.width
+        y: card.height-2.5
+        width: card.contactFinish.width; height: 1.5; radius: .75
+        color: "#000000"
+        opacity: card.contactFinish.shade
+        antialiasing: true
+        enabled: false
+        Accessible.ignored: true
+    }
     MouseArea {
         anchors.fill: parent
         preventStealing: true
-        enabled: card.editable
-        property real startX: 0
-        property real startY: 0
+        enabled: card.presentationActive
         onPressed: mouse => {
-            const point = mapToItem(card.canvas, mouse.x, mouse.y)
-            startX = point.x
-            startY = point.y
-            card.forceActiveFocus()
-            card.picked()
-            card.dragChanged(true)
+            const point=mapToItem(card.canvas,mouse.x,mouse.y);
+            const intent=card.contactSnapshot(card.row,card.zoom,card.canvas,point.x,point.y);
+            if (!card.ownsContact(intent)) { mouse.accepted=false; return; }
+            card.forceActiveFocus();
+            if (!card.ownsContact(intent)) { mouse.accepted=false; return; }
+            card.picked();
+            if (!card.beginContact(intent)) mouse.accepted=false;
         }
         onPositionChanged: mouse => {
-            if (!pressed) return
-            const point = mapToItem(card.canvas, mouse.x, mouse.y)
-            card.offsetX = Math.max(-card.row.x * card.zoom, Math.min((4096-card.row.size-card.row.x)*card.zoom, point.x-startX))
-            card.offsetY = Math.max(-card.row.y * card.zoom, Math.min((4096-card.row.size-card.row.y)*card.zoom, point.y-startY))
+            if (!pressed || !card.contactActive) return;
+            const point=mapToItem(card.canvas,mouse.x,mouse.y);
+            card.updateContact(point.x,point.y);
         }
-        onReleased: {
-            const nextX = Math.round(card.row.x + card.offsetX/card.zoom)
-            const nextY = Math.round(card.row.y + card.offsetY/card.zoom)
-            const changed = nextX !== card.row.x || nextY !== card.row.y
-            card.offsetX = 0
-            card.offsetY = 0
-            card.dragChanged(false)
-            if (changed) card.moved(nextX, nextY)
+        onReleased: mouse => {
+            if (!card.contactActive) return;
+            const point=mapToItem(card.canvas,mouse.x,mouse.y);
+            card.finishContact(point.x,point.y);
         }
-        onCanceled: {
-            card.offsetX = 0
-            card.offsetY = 0
-            card.dragChanged(false)
-        }
+        onCanceled: card.cancelContact()
     }
 }

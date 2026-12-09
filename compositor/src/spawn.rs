@@ -16,10 +16,22 @@ use tracing::{info, warn};
 ///
 /// When `xwayland_display` is `None`, `DISPLAY` is removed so X11-capable
 /// toolkits do not open windows on the host's X server.
+#[cfg(test)]
 pub fn command_with_display(
     argv: &[String],
     socket_name: &OsStr,
     xwayland_display: Option<&str>,
+) -> Option<Command> {
+    command_with_env(argv, socket_name, xwayland_display, None)
+}
+
+/// Builds the command with compositor Wayland socket, optional XWayland
+/// `DISPLAY`, and optional `[cursor]` theme/size environment variables.
+pub fn command_with_env(
+    argv: &[String],
+    socket_name: &OsStr,
+    xwayland_display: Option<&str>,
+    cursor: Option<&crate::cursor_config::CursorConfig>,
 ) -> Option<Command> {
     let (program, args) = argv.split_first()?;
     let mut command = Command::new(program);
@@ -35,6 +47,9 @@ pub fn command_with_display(
         .env_remove("XDG_ACTIVATION_TOKEN")
         .env_remove("DESKTOP_STARTUP_ID")
         .stdin(Stdio::null());
+    if let Some(cursor) = cursor {
+        cursor.apply_env(&mut command);
+    }
     crate::xwayland::configure_child_display(&mut command, xwayland_display);
     Some(command)
 }
@@ -83,7 +98,17 @@ pub fn spawn(argv: &[String], socket_name: &OsStr) {
 
 /// Spawns `argv` with optional XWayland `DISPLAY`.
 pub fn spawn_with_display(argv: &[String], socket_name: &OsStr, xwayland_display: Option<&str>) {
-    let Some(mut command) = command_with_display(argv, socket_name, xwayland_display) else {
+    spawn_with_env(argv, socket_name, xwayland_display, None);
+}
+
+/// Spawns `argv` with optional XWayland `DISPLAY` and `[cursor]` environment.
+pub fn spawn_with_env(
+    argv: &[String],
+    socket_name: &OsStr,
+    xwayland_display: Option<&str>,
+    cursor: Option<&crate::cursor_config::CursorConfig>,
+) {
+    let Some(mut command) = command_with_env(argv, socket_name, xwayland_display, cursor) else {
         return;
     };
     if let Err(err) = spawn_reaped(move || command.spawn(), |job| {

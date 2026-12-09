@@ -585,6 +585,27 @@ Item {
             compare(state.statusText, "프로필을 저장했습니다.");
             compare(Object.keys(manager.environment).length, 0);
         }
+        function test_superseded_probe_cannot_publish_after_reentrant_refresh() {
+            const state=createRemote();
+            const probe=findChild(state,"remoteProbeProcess");
+            const manage=findChild(state,"remoteManageProcess");
+            verify(state.deleteProfile(mockRemote.profiles[0].id));
+            finish(manage,{ok:true,value:probeResult([])});
+            compare(state.profiles.length,0);
+            let nested=null;
+            const refresh=()=>{if(!state.loading) nested=state.refresh();};
+            state.loadingChanged.connect(refresh);
+            try {
+                finish(probe,{ok:true,value:probeResult(mockRemote.profiles)});
+                compare(nested,false);
+                compare(state.profiles.length,0);
+                verify(!probe.running);
+            } finally {state.loadingChanged.disconnect(refresh);}
+            verify(state.refresh());
+            finish(probe,{ok:true,value:probeResult([])});
+            compare(state.profiles.length,0);
+        }
+
         function test_probe_failure_shows_retry_until_a_successful_probe() {
             const state = createRemote();
             create(panelComponent, {remoteState: state});

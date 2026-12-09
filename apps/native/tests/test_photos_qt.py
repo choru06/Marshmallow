@@ -398,6 +398,73 @@ class PhotosTests(unittest.TestCase):
             window.close()
             dispose_native_host(host, engine)
 
+    def test_crop_contact_is_cancelled_on_resize_and_recovers(self):
+        host = make_host("photos", reduced_motion=True)
+        engine, url = create_engine("photos", host)
+        warnings = []
+        engine.warnings.connect(lambda errors: warnings.extend(e.toString() for e in errors))
+        engine.load(url)
+        self.assertTrue(engine.rootObjects(), warnings)
+        window = engine.rootObjects()[0]
+        try:
+            host.openFile(QUrl.fromLocalFile(str(self.path)))
+            for _ in range(200):
+                if not host.busy:
+                    break
+                QTest.qWait(20)
+            self.assertFalse(host.busy)
+            self.assertTrue(host.ready)
+            window.resize(1080, 760)
+            window.setProperty("showTools", True)
+            window.setProperty("cropMode", True)
+            window.requestActivate()
+            QTest.qWait(80)
+            pending = [window.contentItem()]
+            crop = None
+            while pending:
+                item = pending.pop()
+                if item.objectName() == "photoCropInput":
+                    crop = item
+                    break
+                pending.extend(item.childItems())
+            self.assertIsNotNone(crop)
+            self.assertGreater(crop.width(), 100)
+            self.assertGreater(crop.height(), 100)
+
+            def point(fraction):
+                from PySide6.QtCore import QPointF
+                scene = crop.mapToScene(QPointF(crop.width()*fraction, crop.height()*fraction))
+                return QPoint(round(scene.x()), round(scene.y()))
+
+            button = Qt.MouseButton.LeftButton
+            modifiers = Qt.KeyboardModifier.NoModifier
+            QTest.mousePress(window, button, modifiers, point(.2))
+            QTest.mouseMove(window, point(.6))
+            self.assertTrue(crop.property("pressed"))
+            window.resize(900, 700)
+            QTest.qWait(80)
+            QTest.mouseRelease(window, button, modifiers, point(.7))
+            QTest.qWait(60)
+            self.assertEqual(host.ratio, "original")
+            self.assertFalse(host.dirty)
+            self.assertTrue(window.property("cropMode"))
+
+            QTest.mousePress(window, button, modifiers, point(.2))
+            QTest.mouseMove(window, point(.7))
+            QTest.mouseRelease(window, button, modifiers, point(.7))
+            QTest.qWait(60)
+            self.assertEqual(host.ratio, "custom")
+            self.assertTrue(host.dirty)
+            self.assertTrue(host.canUndo)
+            self.assertFalse(window.property("cropMode"))
+            host.undo()
+            self.assertEqual(host.ratio, "original")
+            self.assertFalse(host.dirty)
+            self.assertFalse(warnings, warnings)
+        finally:
+            window.close()
+            dispose_native_host(host, engine)
+
     def test_custom_crop_and_rotation(self):
         image = read_photo(self.path)
         crop = compose_crop(120, 80, 'square', .25, .25, .5, .5)

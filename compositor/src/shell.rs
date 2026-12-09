@@ -188,6 +188,14 @@ pub(crate) fn window_rule_opacity(window: &Window) -> f32 {
     with_extra(window, |extra| extra.rule_opacity).unwrap_or(1.0)
 }
 
+pub(crate) fn window_is_maximized(window: &Window) -> bool {
+    has_state(window, xdg_toplevel::State::Maximized)
+}
+
+pub(crate) fn window_is_fullscreen(window: &Window) -> bool {
+    has_state(window, xdg_toplevel::State::Fullscreen)
+}
+
 fn with_extra<T>(window: &Window, f: impl FnOnce(&mut WindowExtra) -> T) -> T {
     let data = window.user_data();
     data.insert_if_missing(|| RefCell::new(WindowExtra::default()));
@@ -2573,6 +2581,52 @@ impl State {
         }
     }
 
+    pub(crate) fn is_window_floating(&self, window: &Window) -> bool {
+        with_extra(window, |extra| extra.rule_floating)
+            || (!self.is_snapped(window)
+                && !has_state(window, xdg_toplevel::State::Maximized)
+                && !has_state(window, xdg_toplevel::State::Fullscreen))
+    }
+
+    /// Toggles the focused window between floating and workspace tiling/auto-layout
+    /// without disabling workspace-wide auto-layout for peer windows.
+    pub fn toggle_floating_focused(&mut self) {
+        if self.lock.is_locked() || self.overview.is_some() {
+            return;
+        }
+        let Some(window) = self.focused_window() else {
+            return;
+        };
+        if has_state(&window, xdg_toplevel::State::Fullscreen) {
+            return;
+        }
+        let currently_pinned_floating = with_extra(&window, |extra| extra.rule_floating);
+        let tiled_or_snapped = self.is_snapped(&window)
+            || has_state(&window, xdg_toplevel::State::Maximized)
+            || self.stack.auto_layout_enabled()
+            || self.stack.viewport_enabled()
+            || self.stack.strip_enabled();
+        if !currently_pinned_floating && tiled_or_snapped {
+            with_extra(&window, |extra| {
+                extra.rule_floating = true;
+            });
+            if self.is_snapped(&window) {
+                self.unsnap_window(&window);
+            } else if has_state(&window, xdg_toplevel::State::Maximized) {
+                self.set_maximized(&window, false);
+            }
+            self.auto_layout_dirty = true;
+            self.sync_space();
+            self.needs_redraw = true;
+        } else if currently_pinned_floating {
+            with_extra(&window, |extra| {
+                extra.rule_floating = false;
+            });
+            self.auto_layout_dirty = true;
+            self.needs_redraw = true;
+        }
+    }
+
     pub fn set_maximized(&mut self, window: &Window, maximized: bool) {
         let Some(toplevel) = window.toplevel() else {
             return;
@@ -2665,9 +2719,11 @@ impl State {
         if self.stack.is_visible(window) { self.request_auto_layout(); }
     }
 
-    /// Do not interrupt a move, resize, or popup grab.
+    /// Do not interrupt a move, resize, popup or physical pen grab.
+    /// Pen hover is not a grab; only a held tip/side button pins topology.
     pub fn can_toggle_desktop(&self) -> bool {
         !self.lock.is_locked()
+            && !self.tablet_contact_active()
             && !self.seat.get_pointer().is_some_and(|pointer| pointer.is_grabbed())
             && !self.seat.get_keyboard().is_some_and(|keyboard| keyboard.is_grabbed())
             && !self.touch_window_grab_active()
@@ -3362,7 +3418,12 @@ impl State {
         }
         self.group_launch_throttle.record(&plan, now);
         for (_, argv) in &plan {
-            crate::spawn::spawn_with_display(argv, &self.socket_name, self.xwayland_display());
+            crate::spawn::spawn_with_env(
+                argv,
+                &self.socket_name,
+                self.xwayland_display(),
+                Some(&self.config.cursor),
+            );
         }
         Ok(plan.len())
     }

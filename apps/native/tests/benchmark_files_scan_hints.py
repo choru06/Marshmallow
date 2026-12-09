@@ -43,9 +43,17 @@ def filesystem(baseline_path):
     spec = importlib.util.spec_from_file_location('apps.native.scan_baseline', baseline_path)
     old = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(old)
-    for scenario in ('assets', 'mixed'):
+    for scenario in ('assets', 'mixed', 'deep', 'unsafe'):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
+            if scenario == 'deep':
+                for i in range(9):
+                    root = root / ('한글-Project-asset-'*8 + str(i))
+                    root.mkdir()
+            elif scenario == 'unsafe':
+                root = root / 'unsafe\u202e'
+                root.mkdir()
+            directory = str(root)
             for i in range(5000):
                 p = root / ('scene%d'%i + (['.blend','.png','.exr','.fbx','.obj','.glb'][i%6]
                      if scenario=='assets' else ['.txt','.exe','.py','.BLEND','.unknown','','.hidden','.png'][i%8]))
@@ -63,7 +71,7 @@ def filesystem(baseline_path):
                 raise RuntimeError('unexpected row count')
             samples = [[], []]
             modules = [old, files]
-            for i in range(42):
+            for i in range(104):
                 for j in (i%2, 1-i%2):
                     gc.collect()
                     start = time.perf_counter_ns()
@@ -72,9 +80,9 @@ def filesystem(baseline_path):
                     if result != expected:
                         raise RuntimeError('changed entire snapshot')
                     del result
-                    if i:
+                    if i >= 3:
                         samples[j].append(elapsed)
-            print(scenario, [(statistics.median(s), sorted(s)[38]) for s in samples])
+            print(scenario, [(statistics.median(s), sorted(s)[95], sorted(s)[99]) for s in samples])
 
 
 def main():

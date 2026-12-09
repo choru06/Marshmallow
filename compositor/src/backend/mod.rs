@@ -73,6 +73,15 @@ pub enum Backend {
 }
 
 impl Backend {
+    /// None of the current backends implements a confirmed DPMS transition.
+    /// A dirty-bit/render pause is not a display power operation.
+    pub fn supports_output_power(&self) -> bool {
+        match self {
+            Self::Headless(backend) => backend.dpms_supported(),
+            Self::Winit(_) => false,
+        }
+    }
+
     pub fn is_native_output(&self) -> bool {
         matches!(self, Self::Headless(backend) if backend.is_native())
     }
@@ -132,6 +141,7 @@ macro_rules! scene {
                 }
             } else { None },
             cursor_paint: &$state.constraint_cursor_paint,
+            cursor_size: $state.config.cursor.software_size(),
             dnd_icon: None,
             previews: [
                 assist.map(|(source, _, _)| (source, &$state.assist_candidate_paint)),
@@ -172,11 +182,6 @@ impl State {
     /// Renders one frame (if anything is damaged) and delivers frame callbacks.
     pub fn render_frame(&mut self) {
         if matches!(&self.backend, Backend::Headless(backend) if backend.busy() || backend.failed() || backend.is_suspended()) {
-            return;
-        }
-        let pending_lock_early = matches!(self.lock, LockState::Pending(_)) && self.primary_lock_epoch != Some(self.lock_epoch);
-        if self.output_power.is_off(&self.output.name()) && !pending_lock_early {
-            self.primary_dirty = false;
             return;
         }
         self.validate_overview();
@@ -425,6 +430,7 @@ impl State {
             cursor: cursor.as_ref().map(|(surface, pos)| (surface, *pos)),
             named_cursor,
             cursor_paint: &self.constraint_cursor_paint,
+            cursor_size: self.config.cursor.software_size(),
             dnd_icon: self.dnd_icon.as_ref().map(|icon| (icon, pointer.to_i32_round())),
             previews: [None, None],
             assist_cards: Vec::new(),
@@ -492,7 +498,7 @@ impl State {
             windows: self.stack.visible_bottom_to_top().collect(), fullscreen: Vec::new(),
             lock: self.lock.is_locked().then_some(extra.lock_surface.as_ref()),
             cursor: cursor.as_ref().map(|(surface, pos)| (surface, *pos)), named_cursor,
-            cursor_paint: &self.constraint_cursor_paint, dnd_icon: None, previews: [None, None],
+            cursor_paint: &self.constraint_cursor_paint, cursor_size: self.config.cursor.software_size(), dnd_icon: None, previews: [None, None],
             assist_cards: Vec::new(), thumbnail_paint: &self.assist_thumbnail_paint,
             overview: self.overview.as_ref().map(|view| (view, &self.overview_paint)),
             overview_exit: self.overview_exit.as_ref().map(|exit| (exit, &self.overview_paint)),
@@ -555,6 +561,7 @@ impl State {
             cursor: cursor.as_ref().map(|(surface, pos)| (surface, *pos)),
             named_cursor,
             cursor_paint: &self.constraint_cursor_paint,
+            cursor_size: self.config.cursor.software_size(),
             dnd_icon: None,
             previews: [None, None],
             assist_cards: Vec::new(),
@@ -739,6 +746,31 @@ impl State {
 mod tests {
     use super::*;
     use crate::test_support::TestServer;
+
+    #[test]
+    fn unsupported_dpms_is_not_advertised_and_cannot_pause_rendering() {
+        let mut server = TestServer::new();
+        let mut client = server.connect();
+        assert!(!server.state.backend.supports_output_power());
+        assert!(!client.data.registry_interfaces.iter().any(|name|
+            name == "zwlr_output_power_manager_v1"));
+        // Prove the trusted client actually sees another privileged global.
+        assert!(client.data.registry_interfaces.iter().any(|name|
+            name == "zwlr_output_manager_v1"));
+        // A stale internal flag must never stop physical rendering.
+        let window = server.window(&mut client, 160, 120);
+        let name = server.state.output.name();
+        server.state.output_power.set_mode(&name, crate::handlers::output_power::PowerMode::Off);
+        window.surface.frame(&client.queue.handle(), 101);
+        window.surface.commit();
+        server.roundtrip(&mut client);
+        assert!(!client.data.overlay_frames.contains(&101));
+        server.state.needs_redraw = true;
+        server.state.render_frame();
+        server.roundtrip(&mut client);
+        assert!(client.data.overlay_frames.contains(&101), "stale flag must not strand a visible client");
+        assert!(!server.state.primary_dirty);
+    }
 
     #[test]
     fn maintenance_services_hidden_secondary_layer_without_a_render() {

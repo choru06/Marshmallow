@@ -191,11 +191,23 @@ class BoardQmlTests(unittest.TestCase):
                 self.assertEqual(host.boardCards[1]['x'], 4096-host.boardCards[1]['size'])
                 window.setProperty('query', 'other.png')
                 QTest.qWait(60)
+                self.assertTrue(isValid(first_card))
+                self.assertIs(item('referenceCard0'), first_card)
+                self.assertFalse(first_card.isVisible())
+                self.assertFalse(first_card.isEnabled())
+                self.assertFalse(first_card.property('activeFocusOnTab'))
+                self.assertTrue(second_card.isVisible())
+                self.assertIs(item('referenceCard1'), second_card)
                 self.assertFalse(item('boardFitSelected').isEnabled())
                 click('boardNextCard')
                 self.assertEqual(window.property('selectedId'), host.boardCards[1]['id'])
                 window.setProperty('query', '')
                 QTest.qWait(60)
+                self.assertIs(item('referenceCard0'), first_card)
+                self.assertTrue(first_card.isVisible())
+                self.assertTrue(first_card.isEnabled())
+                self.assertTrue(first_card.property('activeFocusOnTab'))
+                self.assertIs(item('referenceCard1'), second_card)
                 # Restore the saved arrangement for the reopen assertions.
                 row = host.boardCards[1]
                 self.assertTrue(host.editBoardCard(row['id'], row['revision'],

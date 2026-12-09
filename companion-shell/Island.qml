@@ -1079,10 +1079,19 @@ FocusScope {
                     flickableDirection: Flickable.VerticalFlick
                     boundsBehavior: Flickable.StopAtBounds
                     // Held controls keep the activities still (see PointerPull).
-                    property int interactionLocks: 0
-                    function acquireScrollLock() { interactionLocks = Math.max(0, interactionLocks) + 1; }
-                    function releaseScrollLock() { interactionLocks = Math.max(0, interactionLocks - 1); }
-                    onInteractionLocksChanged: if (interactionLocks > 0) cancelFlick()
+                    readonly property int interactionLocks: activityHold.count
+                    // The island deliberately holds immediately: a resting control
+                    // must prevent the parent pill's fold gesture from taking over.
+                    function acquireScrollLock(immediate) { return activityHold.acquire(true); }
+                    function releaseScrollLock(token) { activityHold.release(token); }
+                    ScrollContactLock {
+                        id: activityHold
+                        presentationActive: island.expanded && island.presentationVisible
+                            && activityScroll.visible && activityScroll.enabled && !!activityScroll.Window.window
+                            && activityScroll.Window.visibility !== Window.Hidden && activityScroll.Window.visibility !== Window.Minimized
+                        dragging: activityScroll.dragging
+                        onLockStarted: activityScroll.cancelFlick()
+                    }
                     readonly property bool scrollable: contentHeight > height
                     interactive: island.expanded && scrollable && interactionLocks === 0
                     clip: true

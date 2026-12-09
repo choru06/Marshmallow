@@ -75,3 +75,26 @@ function gripLayout(width, height, pose, direction, reveal, hintHeight, active, 
         hintY: direction > 0 ? Math.max(0, h - hint - 4) : 4,
         dotsFit: center - 2.5 >= top && center + 2.5 <= top + band};
 }
+
+// The two sugar grains report the recognizer's real state, never an
+// interpolated progress or a guessed hold completion time.
+function detentFeedback(availableWidth, gripWidth, bandFits, active, waiting, ready) {
+    const kind = active === true && bandFits === true
+        ? (ready === true ? "ready" : waiting === true ? "waiting" : "") : "";
+    const pose = detentPose(availableWidth, gripWidth, kind !== "");
+    return {kind: pose.visible ? kind : "", width: pose.width, visible: pose.visible};
+}
+
+// Place diffuse light in the straight portion of the capsule, not across
+// its rounded ends. On a constrained hint band omit subpixel decoration.
+function gripOptics(width, height, progress, gloss, rich) {
+    const w = Number.isFinite(width) ? Math.max(0, width) : 0;
+    const h = Number.isFinite(height) ? Math.max(0, height) : 0;
+    const strength = clamp(gloss, 0, 1);
+    const p = clamp(progress, 0, 1);
+    if (rich !== true || strength <= 0 || h < 3 || w < h + 6)
+        return {visible:false,x:0,y:0,width:0,height:0,opacity:0};
+    const line = (w - h - 2) * (0.55 + 0.3 * p);
+    return {visible:true,x:(w-line)/2,y:h*0.16,width:line,height:Math.min(1.25,h*0.26),
+        opacity:strength*(0.36+0.18*p)};
+}

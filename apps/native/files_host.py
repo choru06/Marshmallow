@@ -32,7 +32,7 @@ from .files_progress import CopyProgress
 from .files_batch_copy import BatchItem, copy_batch
 from .files_batch import make_trash_batch, move_trash_batch, select_all_trash_files
 from .files_folder_copy import copy_folder
-from .files_copy_selection import CopySelection, make_plan
+from .files_copy_selection import CopySelection, make_plan, selection_path_text
 from .files_operation_tabs import invalidate_operation_snapshots
 from .files_write_watch import DirectoryWriteWatch
 from .files_standard_trash import StandardTrashStore
@@ -1782,6 +1782,17 @@ class FilesHost(AppHost):
         if not self.busy and any(row['path'] == path and row['kind'] == 'directory'
                                  for row in self._rows):
             self._start(path)
+
+    @Slot(result=bool)
+    def copySelectedPaths(self):
+        if not self._selection_idle() or self._copy_selection is None:
+            return False
+        try:
+            text = selection_path_text(self._tab.snapshot, self._rows, self._copy_selection.paths)
+        except ValueError:
+            return False
+        QGuiApplication.clipboard().setText(text)
+        return True
 
     @Slot(str, result=bool)
     def copyEntryPath(self, path):

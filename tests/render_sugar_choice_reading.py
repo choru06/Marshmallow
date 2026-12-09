@@ -25,6 +25,7 @@ Rectangle {
     width: 720; height: 640
     property bool night: false
     property int controlWidth: 380
+    property int popupOverride: 0
     property int calls: 0
     readonly property string selected: String(control.currentValue)
     readonly property bool opened: control.popup.visible
@@ -42,6 +43,19 @@ Rectangle {
     }
     function rtl(value) { control.LayoutMirroring.enabled=value; }
     function selectFirst() { control.currentIndex=0; }
+    function selectedGeometry() {
+        const list=control.popup.contentItem;
+        const row=list.itemAtIndex(control.currentIndex);
+        if (!row) return null;
+        const text=row.contentItem;
+        let seal=null;
+        for (const child of row.children)
+            if (child.objectName==="toolChoiceSelectionStamp") { seal=child; break; }
+        if (!seal) return null;
+        return {row_width:row.width,row_height:row.height,
+            text_box:[text.x,text.y,text.width,text.height],
+            seal_box:[seal.x,seal.y,seal.width,seal.height],seal_visible:seal.visible};
+    }
     function replaceModel() {
         control.model=[{id:"new",label:"새로운 장치"},{id:"other",label:"다른 장치"}];
     }
@@ -50,6 +64,7 @@ Rectangle {
         id: control
         objectName:"studyChoice"
         x:40; y:72; width:root.controlWidth
+        popupWidth: root.popupOverride > 0 ? root.popupOverride : width
         theme:fixtureTheme
         label:"네트워크 장치"
         model:[{id:"long",label:"연결 상태를 확인하지 못한 네트워크 장치의 설정을 다시 확인"},
@@ -133,6 +148,28 @@ def visual(view,dest,work):
         capture(view,dest/(name+"-popup.png"))
         QTest.keyClick(view,Qt.Key.Key_Escape)
         pause(100)
+    # Same short selected value, narrow popup and real Qt text layout on
+    # both revisions; candidate must not hide/overpaint it behind the seal.
+    choice=visual_find(root,"studyChoice")
+    choice.setProperty("currentIndex",1)
+    root.setProperty("popupOverride",72)
+    for name,rtl in (("compact-seal",False),("compact-seal-rtl",True)):
+        root.rtl(rtl)
+        pause(100)
+        open_popup(view)
+        pause(150)
+        capture(view,dest/(name+"-popup.png"))
+        # Read the same public QML geometry on both revisions; avoid relying
+        # on the binding of a private Qt ListView subclass in PySide.
+        geometry=root.selectedGeometry()
+        geometry=geometry.toVariant() if hasattr(geometry,"toVariant") else geometry
+        if not geometry:
+            raise RuntimeError("selected compact option geometry missing")
+        reports[name]=geometry
+        QTest.keyClick(view,Qt.Key.Key_Escape)
+        pause(100)
+    root.setProperty("popupOverride",0)
+    root.selectFirst()
     root.rtl(False)
     frames=work/"frames"
     frames.mkdir()

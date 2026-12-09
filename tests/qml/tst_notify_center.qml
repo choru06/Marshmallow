@@ -21,6 +21,11 @@ Item {
             property var server: null
             property bool tracked: false
             property bool resident: false
+            // QML reserves the identifier transient; expose its notify
+            // signal on the double just as the real C++ QObject does.
+            property bool transientValue: false
+            signal transientChanged()
+            onTransientValueChanged: transientChanged()
             // What the server and the centre hold: this object, or deliver()'s
             // view of it that also answers `transient`.
             property var face: note
@@ -35,7 +40,6 @@ Item {
             property var actions: []
             property int expireCalls: 0
             signal closed()
-            onTrackedChanged: if (tracked && server) server.track(face)
             function expire() { expireCalls++; closed(); if (server) server.untrack(face); }
             function dismiss() { closed(); if (server) server.untrack(face); }
         }
@@ -51,16 +55,17 @@ Item {
             server = findChild(center, "notificationServer");
             verify(server !== null);
         }
-        function deliver(properties) {
+        function deliver(properties, defer) {
             const values = Object.assign({id: root.nextId++, server: server}, properties || {});
             // `transient` is a reserved word in QML source, so the double cannot
             // declare the property Quickshell's notification has. Answer it here.
             const transient = values.transient === true;
             delete values.transient;
+            values.transientValue = transient;
             const made = createTemporaryObject(noteComponent, root, values);
             const note = !transient ? made : new Proxy(made, {
                 get: (target, key) => {
-                    if (key === "transient") return true;
+                    if (key === "transient") return target.transientValue;
                     const value = target[key];
                     return typeof value === "function" && !value.connect ? value.bind(target) : value;
                 },
@@ -68,6 +73,10 @@ Item {
             });
             made.face = note;
             server.notification(note);
+            // The real server inserts a tracked object after notification
+            // returns. Flush at the event boundary, not per property signal.
+            if (note.tracked) server.track(note);
+            if (!defer) center.flushNoteUpdates();
             return note;
         }
         function test_temporary_quiet_expiry_preserves_history_critical_and_manual_mode() {
@@ -127,6 +136,7 @@ Item {
             compare(center.count, 2);
             compare(first.expireCalls, 0);
             first.body = "새 내용";
+            center.flushNoteUpdates();
             compare(center.unreadCount, 2);
             verify(!center.markRead([target]));
             other.dismiss();
@@ -155,6 +165,7 @@ Item {
             verify(!center.markUnread([target]));
             verify(center.markRead([target]));
             first.body="새 내용";
+            center.flushNoteUpdates();
             verify(!center.markUnread([target]));
         }
         function test_app_popup_mute_keeps_history_and_critical_alerts() {
@@ -173,6 +184,7 @@ Item {
             verify(!center.popups.includes(next));
             verify(center.list.includes(next));
             next.body="갱신";
+            center.flushNoteUpdates();
             verify(!center.popups.includes(next));
             next.urgency=2;
             tryVerify(()=>center.popups.includes(next));
@@ -196,6 +208,7 @@ Item {
             const later = new Date(Date.now() + 10 * 60000);
             compare(center.age(note, later), "10분 전");
             note.summary = "새 메시지 5개";
+            center.flushNoteUpdates();
             compare(center.popups.length, 1, "the update shows a popup again");
             verify(center.popups[0] === note);
             compare(center.age(note, new Date()), "방금", "the history entry has the new time");
@@ -206,6 +219,7 @@ Item {
             compare(center.popups.length, 2);
             verify(center.popups[0] === second);
             first.body = "50%";
+            center.flushNoteUpdates();
             compare(center.popups.length, 2, "no duplicate card");
             verify(center.popups[0] === second, "a card already on screen keeps its place");
         }
@@ -221,6 +235,7 @@ Item {
             center.quiet=false;
             compare(center.popups.length,1,"old notifications are not replayed");
             ordinary.summary="new update";
+            center.flushNoteUpdates();
             compare(center.popups.length,2);
         }
         function test_update_respects_do_not_disturb() {
@@ -228,10 +243,12 @@ Item {
             const note = deliver();
             compare(center.popups.length, 0);
             note.summary = "새 메시지 9개";
+            center.flushNoteUpdates();
             compare(center.popups.length, 0, "do not disturb still holds the popup back");
             const urgent = deliver({urgency: 2});
             center.dismissPopup(urgent);
             urgent.summary = "배터리가 매우 부족합니다";
+            center.flushNoteUpdates();
             compare(center.popups.length, 1, "critical updates still show");
         }
         function test_ordinary_burst_keeps_critical_popup_visible() {
@@ -279,6 +296,7 @@ Item {
             compare(center.list[0], newer);
             wait(5);
             older.summary = "처음, 고침";
+            center.flushNoteUpdates();
             compare(center.list[0], older);
             compare(center.list.length, 2);
         }
@@ -288,6 +306,7 @@ Item {
             const second = deliver();
             for (let i = 0; i < center.historyLimit - 1; i++) deliver();
             first.summary = "방금 갱신된 내용";
+            center.flushNoteUpdates();
             // All of this can happen within one wall-clock millisecond.
             compare(center.list[0], first);
             center.pruneHistory();
@@ -303,11 +322,42 @@ Item {
             const first = deliver();
             const second = deliver();
             first.body = "updated";
+            center.flushNoteUpdates();
             // A wall-clock adjustment must not make the latest delivery old.
             center.arrived = ({[first.id]: 1, [second.id]: 999999});
             compare(center.list[0], first);
             compare(center.list[1], second);
         }
+        function test_prune_waits_for_new_and_replaced_delivery_revisions() {
+            center.quiet = true;
+            const first = deliver();
+            const second = deliver();
+            for (let i = 0; i < center.historyLimit - 2; ++i) deliver();
+            const newest = deliver({}, true);
+            const previous = center.nextArrival;
+            first.summary = "replacement";
+            first.body = "final body";
+            // Model the trackedNotifications signal's earlier queued prune.
+            center.pruneHistory();
+            compare(newest.expireCalls, 0);
+            compare(center.nextArrival, previous);
+            center.flushNoteUpdates();
+            center.pruneHistory();
+            compare(center.nextArrival, previous + 2);
+            compare(center.list[0], first);
+            verify(center.list.includes(newest));
+            compare(second.expireCalls, 1);
+            compare(center.count, center.historyLimit);
+        }
+        function test_transient_notify_signal_is_observed_at_batch_boundary() {
+            center.quiet = true;
+            const note = deliver({transient:true}, true);
+            note.transientValue = false;
+            center.flushNoteUpdates();
+            compare(note.expireCalls, 0);
+            verify(center.list.includes(note));
+        }
+
         // C15
         function test_numeric_entities_are_decoded() {
             compare(center.clean("Don&#39;t &#x2603; &amp;lt; <b>x</b>"), "Don't ☃ &lt; x");

@@ -10,6 +10,9 @@ Scope {
     property bool requested: false
     property bool ready: false
     readonly property bool stopping: !requested && worker.running
+    // Reserve the transition without emitting a QML property notification.
+    // A disable during publication is irrevocable for this launch.
+    readonly property var lifecycleGate: ({transition:null})
     property var state: null
     property string message: ""
     property bool showStatus: false
@@ -30,25 +33,63 @@ Scope {
         lastLabelRevision = 0;
         statusDeadline.stop();
     }
-    function setEnabled(wanted) {
-        if (wanted && worker.running) return;
-        requested = wanted;
+    function stopWorker() {
+        if (worker.running) {
+            worker.signal(15);
+            if (worker.running && !stopDeadline.running) stopDeadline.restart();
+        }
+    }
+    function retireSession() {
+        requested = false;
+        launchDeadline.stop();
         reset();
-        if (wanted) {
-            message = "입력기 연결 중…";
-            worker.running = true;
-            launchDeadline.restart();
-        } else {
-            launchDeadline.stop();
+    }
+    function setEnabled(wanted) {
+        if (lifecycleGate.transition) {
+            if (!wanted) lifecycleGate.transition.retired = true;
+            return false;
+        }
+        if (wanted && (requested || worker.running)) return false;
+        const transition = {retired:!wanted};
+        lifecycleGate.transition = transition;
+        try {
+            if (wanted) {
+                reset();
+                if (!transition.retired) requested = true;
+                if (!transition.retired) message = "입력기 연결 중…";
+                if (!transition.retired) launchDeadline.restart();
+                if (!transition.retired) worker.running = true;
+                if (!transition.retired) return true;
+            }
+            retireSession();
             message = "";
-            if (worker.running) worker.signal(15);
+            stopWorker();
+            return false;
+        } finally {
+            lifecycleGate.transition = null;
+        }
+    }
+    function workerExited() {
+        const prior = lifecycleGate.transition;
+        if (prior) prior.retired = true;
+        else lifecycleGate.transition = {retired:true};
+        try {
+            stopDeadline.stop();
+            if (requested) message = message || "입력기 연결이 종료되었습니다. 기본 입력 패널로 돌아갑니다.";
+            retireSession();
+        } finally {
+            lifecycleGate.transition = prior;
         }
     }
     function accept(value) {
-        if (!requested || !value || typeof value !== "object") return;
+        if (!requested || !worker.running || !value || typeof value !== "object") return;
+        const session = lookupSession;
         if (value.ready === true) {
+            if (ready) return;
             ready = true;
+            if (!requested || lookupSession !== session) return;
             message = "";
+            if (!requested || lookupSession !== session) return;
             launchDeadline.stop();
             return;
         }
@@ -76,11 +117,16 @@ Scope {
             if (!Lookup.sameTable(state,next) || (state.lookup && !next.lookup)) return;
             state = Object.assign({},next,{rows:state.rows});
         } else state = next;
-        if (next.labelRevision > lastLabelRevision && next.label) {
-            showStatus = true;
-            statusDeadline.restart();
-        }
+        if (!requested || lookupSession !== session || !state || state.revision !== next.revision
+                || state.labelRevision !== next.labelRevision) return;
+        const newLabel = next.labelRevision > lastLabelRevision && next.label;
         lastLabelRevision = next.labelRevision;
+        if (!requested || lookupSession !== session || !state || state.labelRevision !== next.labelRevision) return;
+        if (newLabel) {
+            showStatus = true;
+            if (requested && lookupSession === session && state && state.labelRevision === next.labelRevision)
+                statusDeadline.restart();
+        }
     }
     function send(action, index, expectedRevision, expectedSession) {
         if (!lookupActionable || expectedSession !== lookupSession || expectedRevision !== state.revision
@@ -89,7 +135,7 @@ Scope {
         if (action === "prev" && !state.previous || action === "next" && !state.following) return false;
         // One local command per observed lookup, before the bridge acknowledgement.
         consumedRevision = expectedRevision;
-        if (!ready || !worker.running || expectedSession !== lookupSession
+        if (!requested || !ready || !worker.running || expectedSession !== lookupSession
                 || !state || state.revision !== expectedRevision) return false;
         worker.write(JSON.stringify({action: action, index: index, revision: expectedRevision}) + "\n");
         return true;
@@ -104,12 +150,9 @@ Scope {
                 try { ime.accept(JSON.parse(line)); } catch (_) {}
             }
         }
-        onExited: {
-            launchDeadline.stop();
-            if (ime.requested) ime.message = ime.message || "입력기 연결이 종료되었습니다. 기본 입력 패널로 돌아갑니다.";
-            ime.requested = false;
-            ime.reset();
-        }
+        // A start acknowledgement can arrive after a cancellation.
+        onStarted: if (!ime.requested) ime.stopWorker()
+        onExited: ime.workerExited()
     }
     Timer {
         id: launchDeadline
@@ -118,6 +161,12 @@ Scope {
             ime.setEnabled(false);
             ime.message = "입력기 응답이 없어 기본 입력 패널을 유지합니다.";
         }
+    }
+    Timer {
+        id: stopDeadline
+        objectName: "imeStopDeadline"
+        interval: 1000
+        onTriggered: if (!ime.requested && worker.running) worker.signal(9)
     }
     Timer {
         id: statusDeadline

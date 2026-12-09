@@ -5,7 +5,7 @@ const {performance}=require('node:perf_hooks');
 const load=s=>new Function(s.replace(/^\.pragma library\s*/,'')+'\nreturn {keyedPatch};')();
 const old=fs.readFileSync(process.argv[2],'utf8'),next=fs.readFileSync(path.join(__dirname,'../companion-shell/ListSync.js'),'utf8');
 const a=load(old),b=load(next);
-const forced=load(next.replace('rows.length >= 4096 && rows.length - stationary.size >= 2048','rows.length - stationary.size >= 0'));
+const forced=load(next.replace('rows.length >= 4096 && (rows.length - stationary.size >= 2048 || insertionRuns >= 2048)','rows.length - stationary.size >= 0'));
 let seed=0x98765432,checked=0;
 function rand(n){seed=(Math.imul(seed,1664525)+1013904223)>>>0;return (seed>>>8)%n;}
 function shuffle(a){a=a.slice();for(let i=a.length-1;i>0;i--){let j=rand(i+1);[a[i],a[j]]=[a[j],a[i]];}return a;}

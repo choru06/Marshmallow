@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! `zwlr_output_power_management_v1` (DPMS) for trusted clients.
 //!
-//! Integration: add `State::output_power: OutputPowerState`, initialize it with
-//! `Default::default()` and call `register`. The backend reads
-//! `output_power.is_off(name)` to blank outputs, and input handling calls
-//! `wake_all()` when the user returns. Call `output_removed` on output removal.
+//! The global is advertised only on backends with confirmed hardware DPMS
+//! support and input wake handling. Mode changes are committed and reported
+//! only after hardware confirmation; skipping redraw cannot power off scanout.
 #![allow(dead_code)] // Backend wiring (is_off/any_on/wake_all/output_removed) lands separately.
 
 use std::collections::HashMap;
@@ -105,6 +104,30 @@ impl<L: PowerListener> OutputPowerState<L> {
         output_names.iter().any(|name| !self.is_off(name))
     }
 
+    /// Constant-time input wake check: only `Off` outputs occupy the map.
+    pub fn has_any_off(&self) -> bool {
+        !self.modes.is_empty()
+    }
+
+    /// Commit and notify only after hardware accepts a changed mode.
+    /// An unchanged mode does not call hardware; an error preserves state.
+    pub fn apply_mode_with<E, F>(
+        &mut self,
+        output_name: &str,
+        mode: PowerMode,
+        apply_hw: F,
+    ) -> Result<bool, E>
+    where
+        F: FnOnce(&str, PowerMode) -> Result<(), E>,
+    {
+        if self.mode(output_name) == mode {
+            return Ok(false);
+        }
+        apply_hw(output_name, mode)?;
+        self.set_mode(output_name, mode);
+        Ok(true)
+    }
+
     /// Returns `true` if the mode changed; listeners of that output are notified.
     pub fn set_mode(&mut self, output_name: &str, mode: PowerMode) -> bool {
         if self.mode(output_name) == mode {
@@ -137,6 +160,27 @@ impl<L: PowerListener> OutputPowerState<L> {
         woke
     }
 
+    /// Wake sleeping outputs in name order, retaining `Off` on hardware failure.
+    /// Returns only outputs whose hardware confirmed the transition to `On`.
+    pub fn wake_all_with<E, F>(&mut self, mut apply_hw: F) -> Vec<String>
+    where
+        F: FnMut(&str, PowerMode) -> Result<(), E>,
+    {
+        if self.modes.is_empty() {
+            return Vec::new();
+        }
+        let mut sleeping: Vec<String> = self.modes.keys().cloned().collect();
+        sleeping.sort_unstable();
+        let mut woken = Vec::new();
+        for name in sleeping {
+            if apply_hw(&name, PowerMode::On).is_ok() {
+                self.set_mode(&name, PowerMode::On);
+                woken.push(name);
+            }
+        }
+        woken
+    }
+
     /// The output went away: tell its listeners the control is no longer valid.
     pub fn output_removed(&mut self, output_name: &str) {
         self.modes.remove(output_name);
@@ -159,7 +203,9 @@ impl<L: PowerListener> OutputPowerState<L> {
     }
 
     pub fn is_bound(&self, listener: &L) -> bool {
-        self.listeners.iter().any(|(_, existing)| existing == listener)
+        self.listeners
+            .iter()
+            .any(|(_, existing)| existing == listener)
     }
 
     /// Forget a destroyed resource.
@@ -211,8 +257,10 @@ impl Dispatch<ZwlrOutputPowerManagerV1, ()> for State {
                     },
                 );
                 match resolved {
-                    Some(output) => state.output_power.bind(&output.name(), power),
-                    None => power.failed(),
+                    Some(output) if state.backend.supports_output_power() => {
+                        state.output_power.bind(&output.name(), power)
+                    }
+                    _ => power.failed(),
                 }
             }
             zwlr_output_power_manager_v1::Request::Destroy => {}
@@ -257,8 +305,27 @@ impl Dispatch<ZwlrOutputPowerV1, OutputPowerData> for State {
                     resource.failed();
                     return;
                 };
-                if state.output_power.set_mode(&output.name(), mode) {
-                    state.needs_redraw = true;
+                // Keep the guard at the mutation boundary too. Even an
+                // accidentally registered global cannot freeze scanout.
+                if !state.backend.supports_output_power() {
+                    state.output_power.release(resource);
+                    resource.failed();
+                    return;
+                }
+                let name = output.name();
+                if state.output_power.mode(&name) == mode {
+                    return;
+                }
+                match state.set_hardware_dpms(&name, mode) {
+                    Ok(()) => {
+                        state.output_power.set_mode(&name, mode);
+                        state.needs_redraw = true;
+                    }
+                    Err(err) => {
+                        tracing::warn!(output = name, %err, "hardware DPMS transition failed");
+                        state.output_power.release(resource);
+                        resource.failed();
+                    }
                 }
             }
             zwlr_output_power_v1::Request::Destroy => state.output_power.release(resource),
@@ -342,6 +409,139 @@ mod tests {
 
         assert_eq!(listener.log(), ["On", "Off", "On"]);
         assert_eq!(other.log(), ["On"]);
+    }
+
+    #[test]
+    fn apply_mode_with_commits_only_after_hardware_confirmation() {
+        let mut state = OutputPowerState::<Mock>::default();
+        let listener = Mock::new(1);
+        let other = Mock::new(2);
+        state.bind("DP-1", listener.clone());
+        state.bind("DP-2", other.clone());
+
+        let changed = state.apply_mode_with("DP-1", PowerMode::Off, |name, mode| {
+            assert_eq!((name, mode), ("DP-1", PowerMode::Off));
+            assert_eq!(listener.log(), ["On"]);
+            Ok::<(), &str>(())
+        });
+        assert_eq!(changed, Ok(true));
+        assert_eq!(state.mode("DP-1"), PowerMode::Off);
+        assert!(state.has_any_off());
+        assert_eq!(listener.log(), ["On", "Off"]);
+        assert_eq!(other.log(), ["On"]);
+
+        let changed = state.apply_mode_with("DP-1", PowerMode::On, |name, mode| {
+            assert_eq!((name, mode), ("DP-1", PowerMode::On));
+            assert_eq!(listener.log(), ["On", "Off"]);
+            Ok::<(), &str>(())
+        });
+        assert_eq!(changed, Ok(true));
+        assert_eq!(state.mode("DP-1"), PowerMode::On);
+        assert!(!state.has_any_off());
+        assert_eq!(listener.log(), ["On", "Off", "On"]);
+    }
+
+    #[test]
+    fn apply_mode_with_error_preserves_on_state_and_does_not_notify_off() {
+        let mut state = OutputPowerState::<Mock>::default();
+        let listener = Mock::new(1);
+        state.bind("DP-1", listener.clone());
+
+        let result = state.apply_mode_with("DP-1", PowerMode::Off, |name, mode| {
+            assert_eq!((name, mode), ("DP-1", PowerMode::Off));
+            Err("hardware rejected DPMS")
+        });
+        assert_eq!(result, Err("hardware rejected DPMS"));
+        assert_eq!(state.mode("DP-1"), PowerMode::On);
+        assert!(!state.has_any_off());
+        assert_eq!(listener.log(), ["On"]);
+
+        state.set_mode("DP-1", PowerMode::Off);
+        let result = state.apply_mode_with("DP-1", PowerMode::On, |_, _| Err("wake failed"));
+        assert_eq!(result, Err("wake failed"));
+        assert_eq!(state.mode("DP-1"), PowerMode::Off);
+        assert!(state.has_any_off());
+        assert_eq!(listener.log(), ["On", "Off"]);
+    }
+
+    #[test]
+    fn apply_mode_with_is_idempotent_when_mode_unchanged() {
+        let mut state = OutputPowerState::<Mock>::default();
+        let listener = Mock::new(1);
+        state.bind("DP-1", listener.clone());
+
+        for mode in [PowerMode::On, PowerMode::Off] {
+            state.set_mode("DP-1", mode);
+            let before = listener.log();
+            let result = state.apply_mode_with("DP-1", mode, |_, _| -> Result<(), ()> {
+                panic!("unchanged mode must not touch hardware")
+            });
+            assert_eq!(result, Ok(false));
+            assert_eq!(state.mode("DP-1"), mode);
+            assert_eq!(listener.log(), before);
+        }
+    }
+
+    #[test]
+    fn wake_all_with_wakes_only_confirmed_outputs_and_is_fast_when_all_on() {
+        let mut state = OutputPowerState::<Mock>::default();
+        let first = Mock::new(1);
+        let failed = Mock::new(2);
+        let last = Mock::new(3);
+        state.bind("DP-1", first.clone());
+        state.bind("DP-2", failed.clone());
+        state.bind("DP-3", last.clone());
+        assert!(!state.has_any_off());
+        assert!(state
+            .wake_all_with(|_, _| -> Result<(), ()> {
+                panic!("all-on fast path must not touch hardware")
+            })
+            .is_empty());
+
+        // Insert out of order to verify deterministic hardware call order.
+        for name in ["DP-3", "DP-1", "DP-2"] {
+            state.set_mode(name, PowerMode::Off);
+        }
+        let mut calls = Vec::new();
+        let woken = state.wake_all_with(|name, mode| {
+            assert_eq!(mode, PowerMode::On);
+            calls.push(name.to_owned());
+            match name {
+                "DP-1" => assert_eq!(first.log(), ["On", "Off"]),
+                "DP-2" => assert_eq!(failed.log(), ["On", "Off"]),
+                "DP-3" => assert_eq!(last.log(), ["On", "Off"]),
+                _ => panic!("unexpected output"),
+            }
+            if name == "DP-2" {
+                Err("wake failed")
+            } else {
+                Ok(())
+            }
+        });
+        assert_eq!(calls, ["DP-1", "DP-2", "DP-3"]);
+        assert_eq!(woken, ["DP-1", "DP-3"]);
+        assert_eq!(state.mode("DP-1"), PowerMode::On);
+        assert_eq!(state.mode("DP-2"), PowerMode::Off);
+        assert_eq!(state.mode("DP-3"), PowerMode::On);
+        assert!(state.has_any_off());
+        assert_eq!(first.log(), ["On", "Off", "On"]);
+        assert_eq!(failed.log(), ["On", "Off"]);
+        assert_eq!(last.log(), ["On", "Off", "On"]);
+
+        assert_eq!(
+            state.wake_all_with(|name, mode| {
+                assert_eq!((name, mode), ("DP-2", PowerMode::On));
+                Ok::<(), ()>(())
+            }),
+            ["DP-2"]
+        );
+        assert!(!state.has_any_off());
+        assert_eq!(failed.log(), ["On", "Off", "On"]);
+        assert!(state
+            .wake_all_with(|_, _| -> Result<(), ()> {
+                panic!("all-on fast path must not touch hardware")
+            })
+            .is_empty());
     }
 
     #[test]

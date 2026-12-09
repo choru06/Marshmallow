@@ -2,7 +2,7 @@
 
 ## Gregorian 날짜 변환 · Howard Hinnant/date
 
-`companion-shell/CivilDate.js`의 `dayNumber`와 `fromDayNumber`는 [date v3.0.3의 고정 헤더](https://github.com/HowardHinnant/date/blob/5bdb7e6f31fac909c090a46dbd9fea27b6e609a4/include/date/date.h)의 MIT Gregorian 알고리즘을 JavaScript로 옮겼습니다. Copyright (c) 2015–2017 Howard Hinnant 및 해당 헤더의 모든 공동 저자 고지와 MIT 전문은 CivilDate.js에 포함합니다. 2026-12-09 변경: Math.floor, 공개 범위 검증 및 기존 반환 계약 보존. [연구 및 검증](docs/research/MIT-CIVIL-CONVERSION.ko.md).
+`companion-shell/CivilDate.js`의 `dayNumber`와 `fromDayNumber`는 [date v3.0.3의 고정 헤더](https://github.com/HowardHinnant/date/blob/5bdb7e6f31fac909c090a46dbd9fea27b6e609a4/include/date/date.h)의 MIT Gregorian 알고리즘을 JavaScript로 옮겼습니다. Copyright (c) 2015–2017 Howard Hinnant 및 해당 헤더의 모든 공동 저자 고지와 MIT 전문은 CivilDate.js에 포함합니다. 2026-12-09 변경: Math.floor, 공개 범위 검증 및 기존 반환 계약 보존. [연구 및 검증](docs/research/MIT-CIVIL-CONVERSION.ko.md). 2026-12-10: `CalendarGrid.js`에서 기존 dayNumber/weekdayNumber를 재사용해 연속 월 셀 선택 인덱스를 직접 계산합니다. 새 외부 코드 복제 없음. [검증](docs/research/MIT-CALENDAR-DAY-INDEX.ko.md).
 
 ## 개발 에이전트 스킬 · Development agent skills
 
@@ -97,3 +97,7 @@ https://github.com/nothings/stb/blob/5c205738c191bcb0abc65c4febfa9bd25ff35234/st
 ## 리스트 모델 LIS · Vue core
 
 `companion-shell/ListSync.js`의 tail append 경로는 [Vue v3.5.26 getSequence](https://github.com/vuejs/core/blob/c68bebfa6da687c2f734dac1aa2c5b51126c3ff0/packages/runtime-core/src/renderer.ts)의 MIT 구현을 변형합니다. Copyright (c) 2018-present, Yuxi (Evan) You and Vue contributors. MIT 전문은 ListSync.js에 동봉합니다. 2026-12-09 변경: 숫자 tail position, 기존 lower-bound/row identity 유지. [검증 기록](docs/research/MIT-LIST-LIS.ko.md).
+
+## HEX 색상 변환 · @kurkle/color
+
+`companion-shell/ThemeCatalog.js`의 nibble lookup 및 byte 분리는 [@kurkle/color 고정 소스](https://github.com/kurkle/color/blob/83b07109628a774bed2728084db9f1340a9c23e7/src/hex.ts)를 변형했습니다. Copyright (c) 2018-2024 Jukka Kurkela, [MIT](https://github.com/kurkle/color/blob/83b07109628a774bed2728084db9f1340a9c23e7/LICENSE) 전문은 해당 JS에 동봉합니다. 2026-12-10 변경: 6자리 RGB 검증, clamp/round/NaN 계약 유지, 신규 의존성 없음. [연구 및 검증](docs/research/MIT-HEX-NIBBLES.ko.md).

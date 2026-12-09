@@ -152,14 +152,16 @@ MallowWindow {
         nameDialog.targetPath = rename ? selectedPath : ""
         nameDialog.directory = host.currentPath
         nameDialog.token = host.mutationToken
-        nameField.text = rename ? listing.currentItem.modelData.name : ""
+        nameDialog.originalName = rename ? listing.currentItem.modelData.name : ""
+        nameDialog.entryKind = rename ? listing.currentItem.modelData.kind : "directory"
+        nameField.text = nameDialog.originalName
         closeTools()
         nameDialog.open()
     }
     readonly property bool listingActionsReady: !host.busy && !host.previewBusy
         && !root.automaticRefreshBlocked && !showingCompactPlaces
     readonly property string copyTargetPath: selectedPath || host.currentPath
-    readonly property bool canCopyPath: listingActionsReady && !host.copySelectionMode && copyTargetPath.length > 0
+    readonly property bool canCopyPath: listingActionsReady && (host.copySelectionMode ? canCopySelected : copyTargetPath.length > 0)
     readonly property bool canSelectCopy: listingActionsReady && host.copyDestinationReady
     readonly property bool canCopyFile: canSelectCopy && !host.copySelectionMode && !!listing.currentItem
         && ["file", "directory"].includes(listing.currentItem.modelData.kind)
@@ -284,6 +286,14 @@ MallowWindow {
         restoreSelection(path)
         if (listing.currentIndex < 0) listing.positionViewAtBeginning()
     }
+    function copyCurrentPaths() {
+        if (!host.copySelectionMode) { copyPath(copyTargetPath); return }
+        const count = host.copySelectionPaths.length
+        copyStatus = host.copySelectedPaths()
+            ? qsTr("선택 경로 %1개를 복사했습니다.").arg(count)
+            : qsTr("선택 경로를 복사하지 못했습니다. 목록 변경 또는 경로의 제어문자를 확인하세요.")
+        copyTimer.restart()
+    }
     function copyPath(path) {
         copyStatus = host.copyEntryPath(path)
                    ? qsTr("경로를 복사했습니다.") : qsTr("복사하지 못했습니다.")
@@ -360,14 +370,33 @@ MallowWindow {
         property string targetPath: ""
         property string directory: ""
         property string token: ""
+        property string originalName: ""
+        property string entryKind: "directory"
+        readonly property var draft: FileTypes.nameDraft(nameField.text)
+        readonly property bool suffixChanged: entryKind === "file" && targetPath.length > 0
+            && FileTypes.renameSuffix(originalName, entryKind).toLowerCase()
+                !== FileTypes.renameSuffix(nameField.text, entryKind).toLowerCase()
+        confirmationEnabled: !nameField.inputMethodComposing && !draft.error
+            && (!targetPath || nameField.text !== originalName)
         title: targetPath ? qsTr("이름 변경") : qsTr("새 폴더")
         confirmationText: targetPath ? qsTr("변경") : qsTr("만들기")
-        onAccepted: if (!nameField.inputMethodComposing)
+        onAccepted: if (confirmationEnabled)
             root.host.mutateEntry(token, targetPath, nameField.text)
+        onOpened: {
+            // Do not replace an edit made while the opening animation ran.
+            if (nameField.text === originalName && !nameField.inputMethodComposing
+                    && (root.activeFocusItem === nameField || !root.activeFocusItem
+                        || root.activeFocusItem.objectName === "cancelButton")) {
+                nameField.forceActiveFocus(Qt.TabFocusReason)
+                nameField.select(0, FileTypes.renameSelectionEnd(originalName, entryKind))
+            }
+        }
         onClosed: {
             token = ""
             targetPath = ""
             directory = ""
+            originalName = ""
+            entryKind = "directory"
             nameField.clear()
             if (root.visible) listing.forceActiveFocus()
         }
@@ -389,9 +418,28 @@ MallowWindow {
                 objectName: "filesNameField"
                 theme: root.theme
                 Layout.fillWidth: true
-                maximumLength: 255
+                // Leave room to display and correct an overlong paste;
+                // truncation at 255 UTF-16 units can hide an invalid input.
+                maximumLength: 4096
                 placeholderText: qsTr("새 이름")
                 Accessible.name: qsTr("새 이름")
+                onAccepted: if (nameDialog.confirmationEnabled) nameDialog.accept()
+            }
+            MallowLabel {
+                theme: root.theme
+                objectName: "filesNameFeedback"
+                Layout.fillWidth: true
+                text: qsTr("%1 / 255 바이트").arg(nameDialog.draft.bytes)
+                    + (nameDialog.draft.error === "too-long" ? qsTr(" · 이름이 너무 깁니다.")
+                    : nameDialog.draft.error && nameField.text.length ? qsTr(" · 사용할 수 없는 이름입니다.")
+                    : nameDialog.targetPath && nameField.text === nameDialog.originalName ? qsTr(" · 변경할 이름을 입력하세요.") : "")
+            }
+            MallowLabel {
+                theme: root.theme
+                objectName: "filesSuffixWarning"
+                Layout.fillWidth: true
+                visible: nameDialog.suffixChanged
+                text: qsTr("확장자가 변경됩니다. 파일 형식 자체는 변환되지 않습니다.")
             }
         }
     }
@@ -506,7 +554,7 @@ MallowWindow {
         enabled: listing.activeFocus && root.canCopyPath
             && !pathField.inputMethodComposing && !searchField.inputMethodComposing
         autoRepeat: false
-        onActivated: root.copyPath(root.copyTargetPath)
+        onActivated: root.copyCurrentPaths()
     }
     Shortcut { sequence: "Delete"; autoRepeat: false; enabled: listing.activeFocus && (root.canTrash || root.canTrashSelected); onActivated: root.confirmTrash() }
     Shortcut { sequence: "Ctrl+Shift+N"; enabled: root.canMutate && !nameDialog.visible; onActivated: root.askName(false) }
@@ -1595,10 +1643,11 @@ MallowWindow {
                 objectName: "filesCopyPath"
                 theme: root.theme
                 text: qsTr("경로 복사")
-                Accessible.name: root.selectedPath ? qsTr("선택 항목 경로 복사") : qsTr("현재 폴더 경로 복사")
+                Accessible.name: root.host.copySelectionMode ? qsTr("선택 경로 %1개 복사").arg(root.host.copySelectionPaths.length)
+                    : root.selectedPath ? qsTr("선택 항목 경로 복사") : qsTr("현재 폴더 경로 복사")
                 Accessible.description: qsTr("목록에서 Ctrl+Shift+C")
                 enabled: root.canCopyPath
-                onClicked: root.copyPath(root.copyTargetPath)
+                onClicked: root.copyCurrentPaths()
             }
         }
     }

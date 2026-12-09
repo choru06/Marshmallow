@@ -9,6 +9,8 @@ MallowWindow {
     width: 560
     height: 700
     property string statusText: qsTr("실행 중인 이 창에만 적용됩니다.")
+    readonly property bool pagePresentation: visible
+        && visibility !== Window.Hidden && visibility !== Window.Minimized
 
     function choose(flavour, dark, radius, reduced) {
         if (!host.selectTheme(flavour, dark, radius, reduced))
@@ -34,12 +36,14 @@ MallowWindow {
         id: controlsMotion
         objectName: "galleryControlsMotion"
         theme: root.theme
+        presentationActive: root.pagePresentation
         active: tabs.currentIndex === 0
     }
     MallowPageMotion {
         id: dialogsMotion
         objectName: "galleryDialogsMotion"
         theme: root.theme
+        presentationActive: root.pagePresentation
         active: tabs.currentIndex === 1
     }
 

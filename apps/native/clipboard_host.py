@@ -3,7 +3,7 @@ import base64
 import math
 import time
 from PySide6.QtCore import QByteArray, QBuffer, QIODevice, Property, Signal, Slot, QTimer
-from PySide6.QtGui import QGuiApplication, QImage, QPainter
+from PySide6.QtGui import QGuiApplication, QImage, QPainter, QPixmap
 from .host import AppHost
 from .clipboard_history import History, MAX_TEXT, MAX_IMAGE, sensitive, transform_text
 
@@ -36,6 +36,15 @@ class ClipboardHost(AppHost):
     def clipboardSeconds(self):
         deadline = self._history.deadline
         return max(0, math.ceil(deadline-self._history.clock())) if deadline is not None else 0
+
+    @Property(bool, notify=historyChanged)
+    def clipboardCanKeepPinned(self):
+        items = self._history.items
+        return any(entry.pinned for entry in items) and any(not entry.pinned for entry in items)
+
+    @Property(int, notify=historyChanged)
+    def clipboardGeneration(self):
+        return self._history.generation
 
     def _message(self, status):
         self._status = status
@@ -115,7 +124,13 @@ class ClipboardHost(AppHost):
             if mime.hasUrls():
                 raise ValueError('unsupported')
             if mime.hasImage():
-                image = self._clipboard.image()
+                # Read from the MIME object whose sensitivity was checked,
+                # not a second clipboard lookup that can use another owner.
+                image = mime.imageData()
+                if isinstance(image, QPixmap):
+                    image = image.toImage()
+                if not isinstance(image, QImage):
+                    raise ValueError('image-limit')
                 if image.isNull() or max(image.width(), image.height()) > 2048 or image.width()*image.height() > 4*1024*1024:
                     raise ValueError('image-limit')
                 # Copy only the pixels, not arbitrary image text/metadata.
@@ -146,6 +161,16 @@ class ClipboardHost(AppHost):
             else:
                 raise ValueError('unsupported')
             # Acquisition can reenter the event loop or span suspend.
+            # An invalidated Qt MIME object can also raise RuntimeError.
+            if self._history.generation != generation:
+                raise ValueError('session-expired')
+            if self._clipboard.mimeData() is not mime:
+                raise ValueError('clipboard-changed')
+            if sensitive(mime.formats()):
+                raise ValueError('sensitive')
+            if mime.hasUrls() or (kind == 'image' and not mime.hasImage()) \
+                    or (kind == 'text' and (mime.hasImage() or not mime.hasFormat('text/plain') or not mime.hasText())):
+                raise ValueError('clipboard-changed')
             entry_id = self._history.add(kind, data, expected_generation=generation)
         except (ValueError, RuntimeError, OverflowError) as error:
             self._expire()
@@ -158,6 +183,7 @@ class ClipboardHost(AppHost):
                         'unsupported': '일반 텍스트 또는 이미지만 가져올 수 있습니다. 파일 목록은 제외합니다.',
                         'image-limit': '이미지는 최대 2048px, PNG 1MiB까지 보관합니다.',
                         'text-limit': '빈 텍스트 또는 32KiB를 넘는 텍스트는 보관하지 않습니다.',
+                        'clipboard-changed': '클립보드 내용이 바뀌어 가져오지 않았습니다. 다시 확인하세요.',
                         'history-full': '고정 항목으로 보관 한도에 도달했습니다.'}
             self._message(messages.get(str(error), '클립보드 내용을 가져오지 못했습니다.'))
             return ''
@@ -247,6 +273,19 @@ class ClipboardHost(AppHost):
             return False
         self._message('변환된 텍스트를 복사했습니다. 보관 원문은 유지됩니다.')
         return True
+
+    @Slot(int, result=int)
+    def clearUnpinnedClipboard(self, generation):
+        self._expire()
+        if generation != self._history.generation:
+            return 0
+        removed = self._history.clear_unpinned()
+        self._expire()
+        if not removed or self._history.generation != generation + 1:
+            return 0
+        self._message(f'고정하지 않은 {removed}개 항목을 지웠습니다. 고정 항목의 만료 시간은 그대로입니다.')
+        self.historyChanged.emit()
+        return removed
 
     @Slot()
     def clearClipboardHistory(self):

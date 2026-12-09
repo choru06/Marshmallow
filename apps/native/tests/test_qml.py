@@ -302,7 +302,7 @@ class QmlTests(unittest.TestCase):
                 return self.mime
 
             def image(self):
-                return self.mime.imageData()
+                raise AssertionError('image must come from the checked MIME object')
 
             def setText(self, text):
                 self.written = text
@@ -319,7 +319,7 @@ class QmlTests(unittest.TestCase):
         self.click("clipCapture")
         self.assertEqual(clipboard.reads, 0)
         self.click("confirmButton")
-        self.assertEqual(clipboard.reads, 1)
+        self.assertEqual(clipboard.reads, 2)
         self.assertEqual(self.item("clipRows").property("count"), 1)
         self.assertEqual(self.item("clipTextPreview").property("text"), "<b>한글 ABC</b>")
         self.click("clipPin")
@@ -489,6 +489,56 @@ class QmlTests(unittest.TestCase):
         self.assertFalse(self.item("clipCopy").isEnabled())
         self.assertEqual(self.item("clipTextPreview").property("text"), "")
         self.assertEqual(clipboard.written, [])
+        self.assertFalse(self.warnings, self.warnings)
+
+    def test_clipboard_keep_pins_clears_filtered_items_and_preserves_deadline(self):
+        from PySide6.QtCore import QMimeData
+
+        class FixtureClipboard:
+            def __init__(self):
+                self.mime = QMimeData()
+                self.mime.setText("한글 고정")
+            def mimeData(self):
+                return self.mime
+
+        clipboard = FixtureClipboard()
+        now = [0]
+        self.load("clipboard", clipboard=clipboard, clipboard_clock=lambda: now[0])
+        self.window.resize(960, 740)
+        QTest.qWait(60)
+        self.click("clipCapture")
+        self.click("confirmButton")
+        pinned = self.window.property("selectedId")
+        self.click("clipPin")
+        self.assertFalse(self.item("clipKeepPinned").isEnabled())
+        clipboard.mime.setText("private temporary")
+        self.click("clipCapture")
+        self.click("confirmButton")
+        temporary = self.window.property("selectedId")
+        self.item("clipSearch").setProperty("text", "private")
+        QTest.qWait(160)
+        self.window.resize(320, 700)
+        QTest.qWait(60)
+        self.click("clipKeepPinned")
+        self.click("cancelButton")
+        self.assertEqual(self.host.clipboardDetail(temporary)["text"], "private temporary")
+        self.click("clipKeepPinned")
+        self.click("confirmButton")
+        self.assertEqual(self.host.clipboardDetail(temporary), {})
+        self.assertEqual(self.host.clipboardDetail(pinned)["text"], "한글 고정")
+        self.assertEqual(self.item("clipRows").property("count"), 0)
+        self.assertEqual(self.window.property("selectedId"), "")
+        self.assertEqual(self.item("clipTextPreview").property("text"), "")
+        self.assertEqual(self.item("clipSearch").property("text"), "private")
+        self.assertFalse(self.item("clipKeepPinned").isEnabled())
+        self.assertEqual(self.host.clipboardSeconds, 900)
+        self.assertEqual(clipboard.mime.text(), "private temporary")
+        self.item("clipSearch").setProperty("text", "")
+        QTest.qWait(160)
+        self.assertEqual(self.item("clipRows").property("count"), 1)
+        now[0] = 900
+        QTest.qWait(600)
+        self.assertEqual(self.host.clipboardDetail(pinned), {})
         self.assertFalse(self.warnings, self.warnings)
 
     def test_clipboard_session_end_resets_search_filters(self):
@@ -1380,6 +1430,12 @@ class QmlTests(unittest.TestCase):
             settled()
             self.click("filesSelectCopy")
             self.click("filesSelectionAll")
+            self.assertEqual(self.host.copySelectionPaths, [str(root / "a.txt"), str(root / "b.txt")])
+            prior_buffer = self.host.copiedName
+            self.click("filesCopyPath")
+            self.assertEqual(self.app.clipboard().text(), str(root / "a.txt") + "\n" + str(root / "b.txt"))
+            self.assertTrue(self.host.copySelectionMode)
+            self.assertEqual(self.host.copiedName, prior_buffer)
             self.assertEqual(self.host.copySelectionPaths, [str(root / "a.txt"), str(root / "b.txt")])
             self.click("filesSelectionCopy")
             self.assertFalse(self.host.copySelectionMode)
@@ -4436,7 +4492,21 @@ class QmlTests(unittest.TestCase):
             self.click("fileEntry1")
             self.click("filesActionTools")
             self.click("filesRename")
+            QTest.qWait(350)
+            field = self.item("filesNameField")
+            self.assertEqual(field.property("selectedText"), "a")
+            enter_name("한" * 86)
+            self.assertFalse(self.item("confirmButton").isEnabled())
+            self.assertIn("258 / 255", self.item("filesNameFeedback").property("text"))
+            enter_name("a/b")
+            self.assertFalse(self.item("confirmButton").isEnabled())
+            enter_name("a.txt")
+            self.assertFalse(self.item("confirmButton").isEnabled())
+            enter_name("a.blend")
+            self.assertTrue(self.item("filesSuffixWarning").isVisible())
+            self.assertTrue(self.item("confirmButton").isEnabled())
             enter_name("renamed.txt")
+            self.assertFalse(self.item("filesSuffixWarning").isVisible())
             self.click("confirmButton")
             settled()
             self.assertEqual((path / "renamed.txt").read_text(), "original")
@@ -7761,6 +7831,8 @@ class QmlTests(unittest.TestCase):
             self.assertEqual(theme["flavour"], "Cream")
             self.assertEqual(theme["radius"], 28)
             self.assertTrue(theme["reducedMotion"])
+            self.assertIsNotNone(self.host._palette_resolver, "QML imports must be resolved in QJSEngine")
+            self.assertEqual(theme["paletteSource"], "shared")
             self.assertEqual(theme["panelMaterial"], "glass")
             self.assertEqual(theme["cardMaterial"], "jelly")
             self.assertNotEqual(theme["accent"], "#86522C")
@@ -7803,6 +7875,7 @@ class QmlTests(unittest.TestCase):
                     self.host.reload_shell()
                     self.assertEqual(build.call_count, 2)
                     self.assertTrue(self.host.theme["dark"])
+                    self.assertEqual(self.host.theme["paletteSource"], "shared")
                     self.assertEqual(self.host.theme["panelMaterial"], "porcelain")
                     self.assertEqual(self.host.theme["cardMaterial"], "knit")
                     self.assertEqual(self.host.theme["controlMaterial"], "honey")
@@ -8033,6 +8106,54 @@ class QmlTests(unittest.TestCase):
         self.assertAlmostEqual(first.width() + second.width() + bar.property("spacing"),
                                bar.property("availableWidth"), delta=1)
         self.assertEqual(bar.property("currentIndex"), 1)
+        self.assertFalse(self.warnings, self.warnings)
+
+    def test_tab_control_material_respects_roles_and_semantic_states(self):
+        self.load("gallery", appearance_settings={
+            "material": "milk", "surfaceMaterials": {"widget": "paper", "control": "marshmallow"},
+            "graphicsQuality": "detail", "graphicsOnBattery": False,
+            "glossStrength": 45, "textureStrength": 60,
+            "decoration": "sparkles", "effectLayers": ["sugar"]})
+        first, second = self.item("tabControls"), self.item("tabDialogs")
+        selected, idle = first.property("background"), second.property("background")
+        QTest.mouseMove(self.window, QPoint(1, 1))
+        QTest.qWait(50)
+        self.assertTrue(first.property("checked"))
+        self.assertFalse(second.property("checked"))
+        self.assertEqual(idle.property("material"), "marshmallow")
+        self.assertEqual(idle.property("color").name().upper(), self.host.theme["controlSurface"].upper())
+        self.assertFalse(idle.property("decorative"))
+        self.assertFalse(idle.property("localBlurActive"))
+        self.assertFalse(selected.property("finishActive"))
+        self.assertTrue(selected.property("preserveContentColor"))
+        self.assertEqual(selected.property("color").name().upper(), self.host.theme["accent"].upper())
+        self.assertEqual(idle.property("finishActive"), idle.property("supported"))
+        bounds = (second.x(), second.y(), second.width(), second.height())
+        self.host._appearance_settings["surfaceMaterials"] = {"widget": "paper", "control": "jelly"}
+        self.assertTrue(self.host.selectTheme("Mint", False, 16, True))
+        QTest.qWait(50)
+        self.assertEqual(idle.property("material"), "jelly")
+        self.assertEqual(idle.property("color").name().upper(), self.host.theme["controlSurface"].upper())
+        self.assertEqual(self.host.theme["cardMaterial"], "paper")
+        self.assertEqual((second.x(), second.y(), second.width(), second.height()), bounds)
+        point = second.mapToScene(second.boundingRect().center())
+        QTest.mouseMove(self.window, QPoint(round(point.x()), round(point.y())))
+        QTest.qWait(30)
+        self.assertTrue(second.property("hovered"))
+        self.assertTrue(idle.property("preserveContentColor"))
+        self.assertFalse(idle.property("finishActive"))
+        self.assertEqual(idle.property("color").name().upper(), self.host.theme["tint"].upper())
+        second.forceActiveFocus()
+        QTest.keyClick(self.window, Qt.Key.Key_Return)
+        self.assertTrue(second.property("checked"))
+        self.assertFalse(idle.property("finishActive"))
+        self.host._appearance_settings.update(highContrast=True, reduceTransparency=True)
+        self.assertTrue(self.host.selectTheme("Mint", False, 16, True))
+        QTest.qWait(50)
+        self.assertFalse(selected.property("supported"))
+        self.assertFalse(idle.property("supported"))
+        self.assertFalse(selected.property("finishActive"))
+        self.assertFalse(idle.property("finishActive"))
         self.assertFalse(self.warnings, self.warnings)
 
     def test_tab_selection_seal_tracks_committed_choice_without_reflow(self):
@@ -8502,6 +8623,33 @@ class QmlTests(unittest.TestCase):
         self.assertTrue(listing.property("running"))
         self.assertFalse(nav.property("running"))
         QTest.qWait(1200)
+        self.assertFalse(self.warnings, self.warnings)
+
+    def test_page_motion_hidden_changes_settle_without_replaying_on_restore(self):
+        from PySide6.QtCore import QObject
+        self.load("gallery", reduced_motion=False, motion_settings={"speed": 0.5})
+        self.click("tabDialogs")
+        motion = self.window.findChild(QObject, "galleryDialogsMotion")
+        self.assertTrue(motion.property("running"))
+        self.window.hide()
+        self.assertFalse(motion.property("presentationActive"))
+        self.assertFalse(motion.property("running"))
+        self.assertEqual(motion.property("scale"), 1)
+        self.assertEqual(motion.property("y"), 0)
+        self.assertEqual(motion.property("opacity"), 1)
+        # Logical navigation can continue while the native window is hidden.
+        motion.setProperty("active", False)
+        self.assertFalse(motion.property("running"))
+        motion.setProperty("active", True)
+        self.assertFalse(motion.property("running"))
+        self.assertEqual(motion.property("scale"), 1)
+        self.window.show()
+        QTest.qWait(30)
+        self.assertTrue(motion.property("presentationActive"))
+        self.assertFalse(motion.property("running"))
+        self.assertEqual(motion.property("scale"), 1)
+        motion.setProperty("active", False)
+        self.assertTrue(motion.property("running"), "a fresh visible change still animates")
         self.assertFalse(self.warnings, self.warnings)
 
     def test_page_reversal_keeps_pose_and_dialog_exit_is_modal(self):
@@ -9018,6 +9166,42 @@ class QmlTests(unittest.TestCase):
         self.assertFalse(well.property("finishAllowed"))
         self.assertEqual(well.property("lipDepth"), 0)
         self.assertEqual((field.x(), field.y(), field.width(), field.height()), bounds)
+        self.assertFalse(self.warnings, self.warnings)
+
+    def test_input_well_side_depth_and_policy_recovery(self):
+        self.load("gallery", reduced_motion=False, motion_settings={"speed": 0.5},
+                  appearance_settings={"graphicsQuality": "detail", "graphicsOnBattery": False,
+                                       "glossStrength": 60, "textureStrength": 45})
+        field = self.item("sampleField")
+        other = self.item("sampleNormalButton")
+        well = field.property("background")
+        from PySide6.QtQuick import QQuickItem
+        side = well.findChild(QQuickItem, "inputWellSideLip")
+        self.assertIsNotNone(side)
+        other.forceActiveFocus()
+        QTest.qWait(self.host.theme["releaseMs"] + 80)
+        self.assertTrue(side.isVisible())
+        field.forceActiveFocus()
+        self.assertTrue(well.property("finishRunning"))
+        self.assertEqual(well.property("outlineWidth"), 2)
+        QTest.qWait(self.host.theme["pressMs"] + 80)
+        self.assertFalse(side.isVisible())
+        other.forceActiveFocus()
+        self.assertTrue(well.property("finishRunning"))
+        # A live duration edit settles the old writer without changing input.
+        field.setProperty("text", "보존할 입력")
+        self.host._motion_settings.update(speed=2)
+        self.assertTrue(self.host.selectTheme("Mint", False, 16, False))
+        self.assertFalse(well.property("finishRunning"))
+        self.assertEqual(well.property("lipDepth"), 1)
+        self.assertTrue(side.isVisible())
+        self.assertEqual(field.property("text"), "보존할 입력")
+        field.setProperty("readOnly", True)
+        self.assertFalse(side.isVisible())
+        self.assertEqual(well.property("lipDepth"), 0)
+        field.setProperty("readOnly", False)
+        self.assertTrue(side.isVisible())
+        self.assertFalse(well.property("finishRunning"))
         self.assertFalse(self.warnings, self.warnings)
 
     def test_field_selection_visible_across_live_themes(self):

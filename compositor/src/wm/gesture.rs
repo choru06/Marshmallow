@@ -21,6 +21,7 @@ pub struct ViewportSwipe {
     velocity: f64,
     last_time: u32,
     axis: AxisLock,
+    invalid: bool,
 }
 
 impl ViewportSwipe {
@@ -33,7 +34,7 @@ impl ViewportSwipe {
             left_bound: f64::from(width) * f64::from(next),
             right_bound: f64::from(width) * f64::from(previous),
             strip: false, dx: 0.0, dy: 0.0,
-            velocity: 0.0, last_time: time, axis: AxisLock::Pending })
+            velocity: 0.0, last_time: time, axis: AxisLock::Pending, invalid: false })
     }
 
     /// Exact pixel bounds rather than a page count. Positive displacement
@@ -44,7 +45,7 @@ impl ViewportSwipe {
         }
         Some(Self { device, width: f64::from(width), previous: 0, next: 0,
             left_bound: f64::from(next), right_bound: f64::from(previous),
-            strip: true, dx: 0.0, dy: 0.0, velocity: 0.0, last_time: time, axis: AxisLock::Pending })
+            strip: true, dx: 0.0, dy: 0.0, velocity: 0.0, last_time: time, axis: AxisLock::Pending, invalid: false })
     }
 
     pub fn is_strip(&self) -> bool { self.strip }
@@ -53,7 +54,7 @@ impl ViewportSwipe {
     /// Reuse the same velocity filter as page gestures; a stopped or
     /// reversed finger cannot add momentum in the previous direction.
     pub fn strip_release(&self, cancelled: bool, time: u32) -> Option<i32> {
-        if !self.strip || cancelled || self.axis != AxisLock::Horizontal { return None; }
+        if !self.strip || cancelled || self.invalid || self.axis != AxisLock::Horizontal { return None; }
         let dx = self.displacement();
         if dx.abs() < 12.0_f64.min(self.width * 0.25) { return None; }
         let recent = time.wrapping_sub(self.last_time) <= 100;
@@ -66,7 +67,15 @@ impl ViewportSwipe {
     pub fn owns_device(&self, device: &str) -> bool { self.device == device }
 
     pub fn update(&mut self, dx: f64, dy: f64, time: u32) {
-        if !dx.is_finite() || !dy.is_finite() || self.axis == AxisLock::Rejected { return; }
+        if self.invalid || self.axis == AxisLock::Rejected { return; }
+        if !dx.is_finite() || !dy.is_finite() {
+            // The last painted offset is still useful for the normal cancel
+            // animation. It is no longer proof of an intentional release.
+            // Freeze the entire physical transaction until its terminal event.
+            self.invalid = true;
+            self.velocity = 0.0;
+            return;
+        }
         // Keep accumulation bounded even for synthetic or malformed input.
         let bound = self.left_bound.max(self.right_bound).max(self.width.min(40.0));
         let dx = dx.clamp(-bound, bound);
@@ -126,7 +135,7 @@ impl ViewportSwipe {
     /// A recent same-direction flick predicts up to one extra page of
     /// travel; stale velocity and reversal never add momentum.
     pub fn target(&self, cancelled: bool, time: u32) -> Option<i8> {
-        if self.strip || cancelled || self.axis != AxisLock::Horizontal { return None; }
+        if self.strip || cancelled || self.invalid || self.axis != AxisLock::Horizontal { return None; }
         let dx = self.displacement();
         if dx == 0.0 { return None; }
         let threshold = (self.width * 0.2).clamp(48.0, 160.0).min(self.width * 0.5);
@@ -409,6 +418,7 @@ mod tests {
         assert_eq!(swipe.target(true, 40), None);
         swipe.update(f64::NAN, f64::INFINITY, 50);
         assert_eq!(swipe.offset(), -1000);
+        assert_eq!(swipe.target(false, 50), None);
     }
 
     #[test]
@@ -425,5 +435,35 @@ mod tests {
         assert_eq!(slow.target(false, 200), None);
         slow.update(-80.0, 0.0, 400);
         assert_eq!(slow.target(false, 400), Some(1));
+    }
+
+    #[test]
+    fn invalid_sample_retires_release_intent_without_moving_the_painted_viewport() {
+        for sign in [-1.0, 1.0] {
+            for (bad_x, bad_y) in [(f64::NAN, 0.0), (0.0, f64::INFINITY),
+                (f64::NEG_INFINITY, 1.0)] {
+                let mut page = ViewportSwipe::new("pad".into(), 1000, 2, 2, 0).unwrap();
+                let mut strip = ViewportSwipe::new_strip("pad".into(), 1000, 2000, 2000, 0).unwrap();
+                for swipe in [&mut page, &mut strip] {
+                    swipe.update(sign * 240.0, 0.0, 20);
+                }
+                assert!(page.target(false, 20).is_some());
+                assert!(strip.strip_release(false, 20).is_some());
+                for swipe in [&mut page, &mut strip] {
+                    let offset = swipe.offset();
+                    swipe.update(bad_x, bad_y, 21);
+                    assert_eq!(swipe.offset(), offset);
+                    // A later well-formed sample cannot resurrect this gesture.
+                    swipe.update(sign * 200.0, 0.0, 22);
+                    assert_eq!(swipe.offset(), offset);
+                    assert_eq!(swipe.velocity, 0.0);
+                }
+                assert_eq!(page.target(false, 23), None);
+                assert_eq!(strip.strip_release(false, 23), None);
+            }
+        }
+        let mut fresh = ViewportSwipe::new("pad".into(), 1000, 1, 1, 100).unwrap();
+        fresh.update(-240.0, 0.0, 120);
+        assert_eq!(fresh.target(false, 120), Some(1));
     }
 }

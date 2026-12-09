@@ -72,6 +72,8 @@ def main():
         raise RuntimeError("missing control: " + name)
 
     button, switch = item("sampleNormalButton"), item("sampleSwitch")
+    field = item("sampleField")
+    well = field.property("background")
     press_ms = int(host.theme["pressMs"])
     release_ms = int(host.theme["releaseMs"])
     if not host.theme["motionSpatial"] or not press_ms or not release_ms:
@@ -145,6 +147,26 @@ def main():
                         contact_metrics["counts"].append(len(samples))
                 QTest.mouseMove(window, away)
                 QTest.qWait(release_ms + 50)
+        # Same native field on both versions. Keep input readback separate
+        # from image capture and from the existing button/switch metrics.
+        field_metrics = {"dispatch": [], "gaps": [], "counts": []}
+        by_control[field.objectName()] = field_metrics
+        for _ in range(6):
+            button.forceActiveFocus()
+            QTest.qWait(release_ms + 50)
+            first = len(swaps)
+            started = perf_counter_ns()
+            QTest.mouseClick(window, left, modifier, point(field))
+            if not field.property("activeFocus"):
+                raise RuntimeError("field did not receive focus")
+            field_metrics["dispatch"].append((perf_counter_ns() - started) / 1e6)
+            QTest.qWait(press_ms + 50)
+            middle = len(swaps)
+            button.forceActiveFocus()
+            QTest.qWait(release_ms + 50)
+            for samples in (swaps[first:middle], swaps[middle:]):
+                field_metrics["counts"].append(len(samples))
+                field_metrics["gaps"].extend((b-a)/1e6 for a,b in zip(samples,samples[1:]))
     finally:
         window.frameSwapped.disconnect(swapped)
 
@@ -250,12 +272,67 @@ def main():
     switch.setProperty("checked", not switch.property("checked"))
     hold(max(400, release_ms) + 100)
     hold(160)
+    button.forceActiveFocus()
+    QTest.qWait(release_ms + 80)
+    grab(output / "08-well-rest.png")
+    QTest.mouseClick(window, left, modifier, point(field))
+    if not field.property("activeFocus") or well.property("outlineWidth") != 2:
+        raise RuntimeError("semantic focus must be immediate")
+    hold(press_ms + 80)
+    grab(output / "09-well-focus.png")
+    button.forceActiveFocus()
+    hold(release_ms + 100)
+    grab(output / "10-well-recovered.png")
     video = shutil.which("ffmpeg")
     if video:
         subprocess.run([video, "-loglevel", "error", "-y", "-framerate", "25",
                         "-i", str(frames / "%04d.png"), "-c:v", "libx264",
                         "-pix_fmt", "yuv420p", str(output / "motion.mp4")], check=True)
         shutil.rmtree(frames)
+    # Material-only tab evidence, separate from the motion timing and video.
+    # Both revisions receive the identical role-only changes. Baseline may
+    # lack material properties; record that honestly rather than simulating.
+    tab = item("tabDialogs")
+    bar = item("galleryTabBar")
+    bar.setProperty("currentIndex", 0)
+    QTest.mouseMove(window, away)
+    QTest.qWait(80)
+    face = tab.property("background")
+    bounds = (tab.x(), tab.y(), tab.width(), tab.height())
+    tab_samples = []
+    flavour = host.theme["flavour"]
+    for trial in range(15):
+        material = "marshmallow" if trial % 2 == 0 else "jelly"
+        host._appearance_settings["surfaceMaterials"] = {"widget": "paper", "control": material}
+        started = perf_counter_ns()
+        if not host.selectTheme(flavour, args.dark, 16, False):
+            raise RuntimeError("Could not update tab material")
+        if host.theme["controlMaterial"] != material:
+            raise RuntimeError("Role update failed")
+        rendered_material = face.property("material")
+        if rendered_material is not None and rendered_material != material:
+            raise RuntimeError("Tab role did not propagate")
+        elapsed = (perf_counter_ns() - started) / 1e6
+        if trial >= 3:
+            tab_samples.append(elapsed)
+        QTest.qWait(30)
+        if trial in (0, 1):
+            grab(output / ("tab-" + material + ".png"))
+    if bounds != (tab.x(), tab.y(), tab.width(), tab.height()):
+        raise RuntimeError("Material-only update changed the tab input geometry")
+    tab_finish = face.property("finishActive")
+    tab_material = face.property("material")
+    host._appearance_settings.update(highContrast=True, reduceTransparency=True)
+    if not host.selectTheme(flavour, args.dark, 16, True):
+        raise RuntimeError("Could not apply accessibility fallback")
+    QTest.qWait(80)
+    if face.property("finishActive") is True:
+        raise RuntimeError("High contrast must suppress the tab finish")
+    grab(output / "tab-high-contrast.png")
+    tab_report = {"material": tab_material, "finishActive": tab_finish,
+                  "highContrastFinishActive": face.property("finishActive"),
+                  "roleUpdateDispatchAndReadback": summary(tab_samples),
+                  "limits": "Theme resolution and synchronous readback only; excludes frame rendering."}
     revision = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"],
                               check=True, text=True, capture_output=True).stdout.strip()
     report = {"revision": revision, "qt": qVersion(), "platform": platform.platform(),
@@ -266,6 +343,7 @@ def main():
               "phaseCallbackCounts": phase_counts,
               "switchTravelCapture": transit,
               "contactReadbacks": contact_readbacks,
+              "tabMaterialEvidence": tab_report,
               "perContact": {name: {"dispatchAndReadback": summary(m["dispatch"]),
                                     "frameSwappedGaps": summary(m["gaps"]),
                                     "phaseCallbackCounts": m["counts"],

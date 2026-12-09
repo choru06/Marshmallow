@@ -206,6 +206,33 @@ fn property_handle<H: ResourceHandle>(device: &ProbeDevice, object: H, name: &st
     Err(invalid(format!("missing atomic property {name} on object {}", Into::<u32>::into(object))))
 }
 
+/// Accept only an enum that advertises both power states; prefer named values.
+fn find_dpms_property<D: drm::control::Device>(
+    device: &D,
+    connector: connector::Handle,
+) -> Option<(property::Handle, u64, u64)> {
+    for (&handle, _) in device.get_properties(connector).ok()?.iter() {
+        let Some(info) = device.get_property(handle).ok() else {
+            continue;
+        };
+        if info.name().to_bytes() != b"DPMS" {
+            continue;
+        }
+        let property::ValueType::Enum(values) = info.value_type() else {
+            return None;
+        };
+        let (raw, enums) = values.values();
+        let named_value = |name: &[u8]| {
+            enums.iter().find(|value| value.name().to_bytes() == name)
+                .map(|value| value.value())
+        };
+        let on = named_value(b"On").or_else(|| raw.contains(&0).then_some(0u64))?;
+        let off = named_value(b"Off").or_else(|| raw.contains(&3).then_some(3u64))?;
+        return Some((handle, on, off));
+    }
+    None
+}
+
 fn is_primary(device: &ProbeDevice, handle: plane::Handle) -> io::Result<bool> {
     for (&id, &value) in device.get_properties(handle)?.iter() {
         if device.get_property(id)?.name().to_bytes() == b"type" {
@@ -1395,6 +1422,26 @@ impl VkmsOutput {
             return Err(io::Error::new(io::ErrorKind::PermissionDenied, "KMS session inactive"));
         }
         self.device.set_gamma(self.plan.crtc, red, green, blue)
+    }
+
+    /// Whether the active connector advertises both DPMS power states.
+    #[allow(dead_code)] // Hardware backend wiring lands in the integration pass.
+    pub fn dpms_supported(&self) -> bool {
+        if !self.session_active() {
+            return false;
+        }
+        find_dpms_property(&self.device, self.plan.connector).is_some()
+    }
+
+    /// Apply connector DPMS, returning success only after the hardware ioctl.
+    #[allow(dead_code)] // Hardware backend wiring lands in the integration pass.
+    pub fn set_dpms(&self, on: bool) -> io::Result<()> {
+        if !self.session_active() {
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, "KMS session inactive"));
+        }
+        let (prop, on_val, off_val) = find_dpms_property(&self.device, self.plan.connector)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::Unsupported, "DRM connector lacks DPMS property"))?;
+        self.device.set_property(self.plan.connector, prop, if on { on_val } else { off_val })
     }
 
     pub fn complete_event(&mut self, event: &drm::control::PageFlipEvent) -> io::Result<Option<FlipCompletion>> {

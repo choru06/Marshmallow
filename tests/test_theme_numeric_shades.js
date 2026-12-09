@@ -7,8 +7,8 @@ const base = {paper:'#FAE8EF',card:'#FFF3F6',tint:'#EFD1DD',wallpaper:'#F0DDE8',
 const hard = {colorMode:'custom',customAccent:'#FFFFFF',customTint:'#F5CEDB',highContrast:true,
     material:'glass',opacityPercent:82,surfaceMaterials:{panel:'glass',dock:'honey',widget:'knit',control:'translucent'}};
 const JsonValueEqual = require('./qml_js_loader.js')('JsonValueEqual.js');
-function load(source) {
-    return new Function('JsonValueEqual', source.replace(/^\.pragma library\s*/, '').replace(/^\.import\s+[^\r\n]+\r?\n/gm, '')+'\nreturn {resolvePalette,readable,readableBerry:typeof readableBerry==="function"?readableBerry:null,mix,contrast,staticTextBackgrounds,textBackgroundsWithStatic,materials,recipes,reset:()=>paletteCache.length=0,track:()=>{let n=0;const old=rgb;rgb=x=>{n++;return old(x)};return ()=>n}};')(JsonValueEqual);
+function load(source, parse = parseInt) {
+    return new Function('JsonValueEqual', 'parseInt', source.replace(/^\.pragma library\s*/, '').replace(/^\.import\s+[^\r\n]+\r?\n/gm, '')+'\nreturn {rgb,hex,resolvePalette,readable,readableBerry:typeof readableBerry==="function"?readableBerry:null,mix,contrast,staticTextBackgrounds,textBackgroundsWithStatic,materials,recipes,reset:()=>paletteCache.length=0,track:()=>{let n=0;const old=rgb;rgb=x=>{n++;return old(x)};return ()=>n}};')(JsonValueEqual, parse);
 }
 function fixture(name, api) {
     if(name==='custom-high') return Array.from({length:8},()=>[base,hard,false]);
@@ -61,4 +61,25 @@ test('cold palette avoids repeated HEX parsing and keeps shared cache contract',
     assert.equal(count(),calls);
     assert.equal(first.berry,referenceBerry(api,first,api.staticTextBackgrounds(first,hard),
         first.berry,false,7,100));
+});
+
+test('six-digit RGB uses nibble lookup while preserving validation and byte rounding',()=>{
+    let genericParses=0;
+    const api=load(source,(...args)=>{genericParses++;return parseInt(...args);});
+    const referenceRgb=value=>typeof value==='string' && value.length===7 && /^#[0-9a-f]{6}$/i.test(value)
+        ? [1,3,5].map(offset=>parseInt(value.slice(offset,offset+2),16)) : [0,0,0];
+    const referenceHex=values=>'#'+values.map(channel=>Math.round(Math.max(0,Math.min(255,channel)))
+        .toString(16).padStart(2,'0')).join('').toUpperCase();
+    for(let i=0;i<65536;i++){
+        const value='#'+((i*257+19)&0xffffff).toString(16).padStart(6,'0');
+        const color=i%2?value.toUpperCase():value;
+        assert.deepEqual(api.rgb(color),referenceRgb(color));
+        const channels=[i%256,(i>>8)%256,i%300-20];
+        assert.equal(api.hex(channels),referenceHex(channels));
+    }
+    for(const value of [null,undefined,0,[],{},'#000','#aB09fF','#AABBGG','#123456\n',' #123456','#00000000'])
+        assert.deepEqual(api.rgb(value),referenceRgb(value));
+    for(const channel of [NaN,undefined,null,Infinity,-Infinity,-0,-1,0.5,254.5,255.5,'42',true])
+        assert.equal(api.hex([channel,channel,channel]),referenceHex([channel,channel,channel]));
+    assert.equal(genericParses,0,'validated RGB needs no generic parseInt calls');
 });

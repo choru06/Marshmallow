@@ -105,17 +105,48 @@ pub(crate) fn tokens(q:&str)->Vec<QueryToken> {
 }
 /// Every token must match. A direct title/app match always outranks the
 /// same token matched via a peer in the window's snap group.
-fn rank(query:&[QueryToken],direct:&Fields,peers:&[Fields])->Option<u32> {
+fn rank_with_peer(query:&[QueryToken],direct:&Fields,mut peer:impl FnMut(usize,&QueryToken)->u32)->Option<u32> {
     let mut total=0;
-    for token in query {
+    for (index,token) in query.iter().enumerate() {
         let score=direct.score(token);
-        let best=if score>0 { 110+score } else {
-            max_score(peers.iter().map(|p|p.score(token)))
-        };
+        let best=if score>0 { 110+score } else { peer(index,token) };
         if best==0 { return None; }
         total+=best;
     }
     Some(total)
+}
+
+#[cfg(test)]
+fn rank(query:&[QueryToken],direct:&Fields,peers:&[Fields])->Option<u32> {
+    rank_with_peer(query,direct,|_,token|max_score(peers.iter().map(|p|p.score(token))))
+}
+
+// None is uncomputed; Some(0) is a definitive miss. Both successful and
+// unsuccessful peer lookups are reused across all members in this query.
+fn memoized_score(scores:&mut [Option<u32>;MAX_TOKENS],index:usize,compute:impl FnOnce()->u32)->u32 {
+    *scores[index].get_or_insert_with(compute)
+}
+
+struct PeerScores<'a> {
+    members:&'a [Window],
+    fields:Option<Vec<Fields>>,
+    scores:[Option<u32>;MAX_TOKENS],
+}
+impl<'a> PeerScores<'a> {
+    fn new(members:&'a [Window])->Self {
+        Self {members,fields:None,scores:[None;MAX_TOKENS]}
+    }
+    fn score(&mut self,index:usize,token:&QueryToken)->u32 {
+        let members=self.members;
+        let fields=&mut self.fields;
+        memoized_score(&mut self.scores,index,|| {
+            let fields=fields.get_or_insert_with(||members.iter().map(|member| {
+                let (title,app)=title_and_app_id(member);
+                Fields::new(&title,&app)
+            }).collect());
+            max_score(fields.iter().map(|p|p.score(token)))
+        })
+    }
 }
 
 // The comparator includes unique stack position; no arbitrary tie can cross
@@ -141,7 +172,7 @@ pub fn search(state:&State,query:&str,workspace:u32,filter:&str,page:u32)->Strin
     let active=state.stack.active_workspace();
     let mut hits=Vec::new();
     let groups=QueryGroups::new(state);
-    let mut peer_cache:HashMap<&str,Vec<Fields>>=HashMap::new();
+    let mut peer_cache:HashMap<&str,PeerScores<'_>>=HashMap::new();
     for (z,(window,number,hidden)) in state.stack.overview_entries().enumerate() {
         if workspace!=0&&u32::from(number)!=workspace { continue; }
         let group=groups.group(window);
@@ -157,13 +188,14 @@ pub fn search(state:&State,query:&str,workspace:u32,filter:&str,page:u32)->Strin
         } else {
             let (title,app)=title_and_app_id(window);
             let fields=Fields::new(&title,&app);
-            let peers=if let (Some(group),Some(key))=(group,observation.map(|g|g.marker.as_str())) {
-                peer_cache.entry(key).or_insert_with(|| group.members.iter().map(|member| {
-                    let (title,app)=title_and_app_id(member);
-                    Fields::new(&title,&app)
-                }).collect()).as_slice()
-            } else { &[][..] };
-            let Some(score)=rank(&query_tokens,&fields,peers) else { continue; };
+            // Reserve the same first observed marker as before, but do
+            // not normalize peer fields until a direct token actually misses.
+            let mut peers=if let (Some(group),Some(key))=(group,observation.map(|g|g.marker.as_str())) {
+                Some(peer_cache.entry(key).or_insert_with(||PeerScores::new(&group.members)))
+            } else { None };
+            let Some(score)=rank_with_peer(&query_tokens,&fields,|index,token| {
+                peers.as_deref_mut().map_or(0,|p|p.score(index,token))
+            }) else { continue; };
             score
         };
         hits.push((score,number==active,!hidden,z,window,number));
@@ -312,5 +344,80 @@ mod tests {
         assert!(eligible("grouped",true,true));
         assert!(!eligible("ungrouped",false,true));
         assert!(!valid_filter("unknown"));
+    }
+
+    #[test]
+    fn group_peer_cache_matches_reference_and_memoizes_zero() {
+        let names=["Blender","Krita","작업 공간","Éditeur","a-b-c","alpha beta","한글","Model paint",
+            "b l d r","xylophone","프로젝트","org.kde.Krita","foo bar",""];
+        let queries=["","krita","bldr","ㅈㅇ","없는","krita blender","model paint","foo bar",
+            "é a-b","workspace","one two three four five six seven eight","한글 프로젝트"];
+        let mut seed=0x8162_4971u32;
+        for size in 2..=32 {
+            for _ in 0..24 {
+                let fields:Vec<_>=(0..size).map(|_| {
+                    seed=seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    let title=names[(seed as usize)%names.len()];
+                    seed=seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    Fields::new(title,names[(seed as usize)%names.len()])
+                }).collect();
+                for query in queries {
+                    let tokens=tokens(query);
+                    let mut cache=[None;MAX_TOKENS];
+                    let mut computations=0;
+                    for direct in &fields {
+                        let expected=rank(&tokens,direct,&fields);
+                        let actual=rank_with_peer(&tokens,direct,|index,token| {
+                            memoized_score(&mut cache,index,|| {
+                                computations+=1;
+                                max_score(fields.iter().map(|p|p.score(token)))
+                            })
+                        });
+                        assert_eq!(actual,expected,"size={size}, query={query:?}");
+                    }
+                    assert!(computations<=tokens.len());
+                }
+            }
+        }
+        let mut scores=[None;MAX_TOKENS];
+        assert_eq!(memoized_score(&mut scores,0,||0),0);
+        assert_eq!(memoized_score(&mut scores,0,||panic!("cached miss recomputed")),0);
+        let direct=Fields::new("Blender","krita");
+        assert_eq!(rank_with_peer(&tokens("blender krita"),&direct,|_,_|panic!("direct should not visit peers")),Some(420));
+    }
+
+    #[test]
+    #[ignore = "manual release-mode group score benchmark"]
+    fn benchmark_group_token_cache() {
+        use std::{hint::black_box,time::Instant};
+        let groups:Vec<_>=(0..32).map(|group| (0..32).map(|member|
+            Fields::new(&format!("프로젝트 {group} 문서 {member}"),&format!("app.editor{member}")))
+            .collect::<Vec<_>>()).collect();
+        let queries=["프로젝트 editor31","editor29 editor30","missing","ㅍㄹㅈㅌ editor28","editor0"];
+        let run=|cached:bool| {
+            let start=Instant::now();
+            for query in queries {
+                let query=tokens(query);
+                for group in &groups {
+                    let mut cache=[None;MAX_TOKENS];
+                    for direct in group {
+                        let result=if cached {
+                            rank_with_peer(&query,direct,|i,t|memoized_score(&mut cache,i,||
+                                max_score(group.iter().map(|p|p.score(t)))))
+                        } else {rank(&query,direct,group)};
+                        let _=black_box(result);
+                    }
+                }
+            }
+            start.elapsed()
+        };
+        for _ in 0..3 {let _=black_box(run(false));let _=black_box(run(true));}
+        let mut old=Vec::new();let mut new=Vec::new();
+        for i in 0..15 {
+            if i%2==0 {old.push(run(false));new.push(run(true));}
+            else {new.push(run(true));old.push(run(false));}
+        }
+        old.sort_unstable();new.sort_unstable();
+        eprintln!("5120 ranked windows/sample: old p50={:?} p95={:?}, new p50={:?} p95={:?}",old[7],old[14],new[7],new[14]);
     }
 }

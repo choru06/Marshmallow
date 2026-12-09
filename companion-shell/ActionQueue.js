@@ -12,11 +12,19 @@ function append(queue, verb, argument, limit, nativeEpoch) {
         || (action === "mic" && ["mute", "unmute"].includes(value));
     // Retain dispatch provenance when a queued native gesture is coalesced.
     // Untagged entries preserve the existing CLI queue format.
-    const entry = typeof nativeEpoch === "string" && nativeEpoch !== "" ? [verb, argument, nativeEpoch] : [verb, argument];
+    const tagged = (typeof nativeEpoch === "string" && nativeEpoch !== "")
+        || (nativeEpoch && typeof nativeEpoch === "object");
+    const entry = tagged ? [verb, argument, nativeEpoch] : [verb, argument];
     // A CLI entry is an ordering barrier, not a native service write.
     // Coalescing across that boundary would let the parallel dispatcher
     // bypass earlier work and discard a gesture intended for another route.
-    if (latest && latest[0] === verb && (typeof latest[2] === "string") === (typeof entry[2] === "string")
+    // Audio keeps its QObject provenance and direction-specific epoch.
+    // Unlike a D-Bus string epoch, a different audio lifetime is not the
+    // same slot. Audio also remains a global ordering barrier in nextIndex.
+    const sameRoute = latest && typeof latest[2] === typeof entry[2]
+        && (typeof entry[2] !== "object" || (latest[2].state === entry[2].state
+            && latest[2].node === entry[2].node && latest[2].epoch === entry[2].epoch));
+    if (latest && latest[0] === verb && sameRoute
             && absolute(verb, argument) && absolute(verb, latest[1]))
         result[result.length - 1] = entry;
     else if (result.length < limit)

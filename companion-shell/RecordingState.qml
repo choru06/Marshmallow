@@ -24,6 +24,15 @@ Scope {
     property var resultInfo: null
     property int resultEpoch: 0
     property int resultTicket: 0
+    // Own result inspection/playback from first publication through completion.
+    // The worker's running property alone does not cover either boundary.
+    readonly property var resultGate: ({attempt:null})
+    onRecentRecordingsChanged: {
+        const attempt=resultGate.attempt;
+        if (attempt && lookupRecording(attempt.target.path)!==attempt.target) attempt.retired=true;
+        const info=resultInfo;
+        if (info && info.target && lookupRecording(info.target.path)!==info.target) resultInfo=null;
+    }
     property int elapsed: 0
     property double startedAt: 0
     readonly property string elapsedLabel: String(Math.floor(elapsed / 60)).padStart(2, "0")
@@ -44,6 +53,7 @@ Scope {
     readonly property var launchGate: ({attempt:null})
     onAllowedChanged: if (!allowed) {
         if (launchGate.attempt) launchGate.attempt.retired = true;
+        if (resultGate.attempt) resultGate.attempt.retired = true;
         resultEpoch++;
         resultInfo=null;
         if (busy) abort("화면이 잠겼거나 녹화 환경이 바뀌었습니다.");
@@ -58,7 +68,7 @@ Scope {
     }
 
     function start() {
-        if (!allowed || busy || resultBusy || launchGate.attempt) return false;
+        if (!allowed || busy || resultBusy || resultGate.attempt || launchGate.attempt) return false;
         const attempt = {retired:false};
         launchGate.attempt = attempt;
         let dispatched = false;
@@ -224,7 +234,8 @@ Scope {
         return validPath(path) ? History.find(recentRecordings,path) : null;
     }
     function canUseResult(path) {
-        return allowed && !busy && !resultBusy && !!lookupRecording(path);
+        return allowed && !busy && !resultBusy && !launchGate.attempt && !resultGate.attempt
+            && !!lookupRecording(path);
     }
     function openFolder(path) {
         const target=path===undefined ? lastPath : path;
@@ -239,40 +250,60 @@ Scope {
         message="영상 경로를 복사했습니다.";
         return true;
     }
-    function runResult(kind,path) {
-        if (!["inspect","play"].includes(kind) || !canUseResult(path)) return false;
-        resultTarget=lookupRecording(path);
-        resultKind=kind;
-        resultTicket=resultEpoch;
-        if (kind==="inspect") resultInfo=null;
-        if (!resultWorker.start(["python3","-B",Quickshell.shellPath("recording_result.py"),kind,path])) {
-            resultTarget=null;
-            resultKind="";
-            return false;
-        }
-        message=kind==="inspect" ? "영상 정보를 확인하고 있습니다." : "재생기를 열고 있습니다.";
-        return true;
+    function resultCurrent(attempt) {
+        return resultGate.attempt===attempt && !attempt.retired && allowed
+            && attempt.epoch===resultEpoch && lookupRecording(attempt.target.path)===attempt.target;
     }
-    function finishResult(result) {
-        const target=resultTarget, kind=resultKind, ticket=resultTicket;
+    function releaseResult(attempt) {
+        if (resultGate.attempt!==attempt) return;
         resultTarget=null;
         resultKind="";
-        if (!allowed || ticket!==resultEpoch || !target || lookupRecording(target.path)!==target) return;
-        const value=result && result.ok===true ? result.value : null;
-        if (value && value.path===target.path) {
-            if (kind==="inspect" && Number.isSafeInteger(value.bytes) && value.bytes>4
-                    && value.bytes<=2147483648 && (value.duration===null
-                        || (Number.isFinite(value.duration) && value.duration>0 && value.duration<=1801))) {
-                resultInfo={target:target,bytes:value.bytes,duration:value.duration};
-                message="영상 정보를 확인했습니다.";
-                return;
-            }
-            if (kind==="play" && value.requested===true) {
-                message="재생 요청을 전달했습니다.";
-                return;
-            }
+        resultGate.attempt=null;
+    }
+    function runResult(kind,path) {
+        if (!["inspect","play"].includes(kind) || !canUseResult(path)) return false;
+        const attempt={target:lookupRecording(path),kind:kind,epoch:resultEpoch,retired:false,finishing:false};
+        resultGate.attempt=attempt;
+        let dispatched=false;
+        try {
+            resultTarget=attempt.target;
+            resultKind=kind;
+            resultTicket=attempt.epoch;
+            if (kind==="inspect") resultInfo=null;
+            if (!resultCurrent(attempt) || busy || launchGate.attempt || resultWorker.running) return false;
+            dispatched=resultWorker.start(["python3","-B",Quickshell.shellPath("recording_result.py"),kind,path]);
+            if (!dispatched) return false;
+            if (resultCurrent(attempt) && !attempt.finishing)
+                message=kind==="inspect" ? "영상 정보를 확인하고 있습니다." : "재생기를 열고 있습니다.";
+            return true;
+        } finally {
+            if (!dispatched) releaseResult(attempt);
         }
-        message="녹화 파일 또는 기본 재생기를 확인하세요.";
+    }
+    function finishResult(result) {
+        const attempt=resultGate.attempt;
+        if (!attempt || attempt.finishing) return;
+        attempt.finishing=true;
+        try {
+            if (!resultCurrent(attempt)) return;
+            const target=attempt.target,kind=attempt.kind;
+            const value=result && result.ok===true ? result.value : null;
+            if (value && value.path===target.path) {
+                if (kind==="inspect" && Number.isSafeInteger(value.bytes) && value.bytes>4
+                        && value.bytes<=2147483648 && (value.duration===null
+                            || (Number.isFinite(value.duration) && value.duration>0 && value.duration<=1801))) {
+                    resultInfo={target:target,bytes:value.bytes,duration:value.duration};
+                    if (resultCurrent(attempt)) message="영상 정보를 확인했습니다.";
+                    else if (resultInfo && resultInfo.target===target) resultInfo=null;
+                    return;
+                }
+                if (kind==="play" && value.requested===true) {
+                    message="재생 요청을 전달했습니다.";
+                    return;
+                }
+            }
+            if (resultCurrent(attempt)) message="녹화 파일 또는 기본 재생기를 확인하세요.";
+        } finally { releaseResult(attempt); }
     }
     BridgeProcess {
         id: resultWorker

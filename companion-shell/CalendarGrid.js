@@ -9,8 +9,10 @@ function monthGrid(year, month, firstWeekday) {
     const number = Civil.dayNumber(first);
     if (number === null || !Number.isInteger(firstWeekday) || firstWeekday < 0 || firstWeekday > 6)
         return {leading: 0, cells: []};
-    const leading = (Civil.weekday(first) - firstWeekday + 7) % 7;
-    return {leading: leading, cells: Array.from({length:42}, (_, i) => Civil.fromDayNumber(number - leading + i))};
+    const leading = (Civil.weekdayNumber(number) - firstWeekday + 7) % 7;
+    const startDay = number - leading;
+    return {leading: leading, startDay: startDay,
+        cells: Array.from({length:42}, (_, i) => Civil.fromDayNumber(startDay + i))};
 }
 function localDate(value) {
     if (!Civil.valid(value)) return null;
@@ -22,7 +24,16 @@ function localDate(value) {
     return Civil.formatIso(Civil.fromLocalDate(date)) === Civil.formatIso(value) ? date : null;
 }
 function selectionIndex(grid, value) {
-    const iso = Civil.formatIso(value);
-    if (!iso) return -1;
-    return grid.cells.findIndex(cell => Civil.formatIso(cell) === iso);
+    // Generated grids are read-only, contiguous civil-day slots (including
+    // nulls beyond the supported years). Reuse Civil's MIT Gregorian count
+    // instead of formatting up to 43 ISO strings for a selection change.
+    const day = Civil.dayNumber(value);
+    if (day === null) return -1;
+    if (Number.isInteger(grid.startDay)) {
+        const index = day - grid.startDay;
+        if (index < 0 || index >= grid.cells.length) return -1;
+        if (Civil.dayNumber(grid.cells[index]) === day) return index;
+    }
+    // Retain first-match behavior for legacy/non-generated grid objects.
+    return grid.cells.findIndex(cell => Civil.dayNumber(cell) === day);
 }

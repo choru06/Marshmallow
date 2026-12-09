@@ -25,6 +25,8 @@ MallowWindow {
     property string playbackMessage: ""
     property string removeId: ""
     readonly property var playlists: host.musicPlaylists
+    onPlaylistsChanged: if (playlistDialog && playlistDialog.visible && playlistDialog.selectedId
+        && !playlistById(playlists, playlistDialog.selectedId)) playlistDialog.selectedId = ""
     readonly property bool wide: width >= 780
     readonly property var artists: [...new Set(tracks.map(t => t.artist).filter(t => t))]
     readonly property var albums: [...new Set(tracks.filter(t => !artist || t.artist === artist).map(t => t.album).filter(t => t))]
@@ -40,6 +42,36 @@ MallowWindow {
     readonly property var current: trackIndex[currentId] || ({})
     readonly property var visibleTracks: showQueue ? queue.map(id => trackIndex[id]).filter(t => t) : filtered
     readonly property int queueIndex: queue.indexOf(currentId)
+
+    // A playlist selector is a stable ID, not a row index in a refreshed list.
+    function playlistById(rows, id) {
+        if (!id) return null
+        const matches = rows.filter(row => row && row.id === id)
+        return matches.length === 1 ? matches[0] : null
+    }
+    function playlistIntent(row) {
+        if (!row || !row.id || typeof row.name !== "string" || !Array.isArray(row.trackIds)) return null
+        return {id:row.id, name:row.name, trackIds:row.trackIds.slice()}
+    }
+    function samePlaylistIntent(a, b) {
+        return !!a && !!b && a.id === b.id && a.name === b.name
+            && a.trackIds.length === b.trackIds.length
+            && a.trackIds.every((id,i) => id === b.trackIds[i])
+    }
+    function playlistLoadIntent() {
+        if (!playlistDialog.visible || host.musicBusy || playlistName.inputMethodComposing
+                || playlistDialog.deleteId) return null
+        return playlistIntent(playlistById(playlists, playlistDialog.selectedId))
+    }
+    function loadPlaylist(expected) {
+        const current = playlistLoadIntent()
+        if (!samePlaylistIntent(expected, current)) return false
+        if (currentId && !current.trackIds.includes(currentId)) unload()
+        queue = current.trackIds.slice()
+        showQueue = true
+        playlistDialog.close()
+        return true
+    }
 
     function filterTracks(index, artist, album, query) {
         const needle = query.normalize("NFC").toLowerCase()
@@ -255,13 +287,16 @@ MallowWindow {
         property var deleteSnapshot: null
         readonly property string deleteId: deleteSnapshot ? deleteSnapshot.id : ""
         property var editSnapshot: null
+        property string selectedId: ""
+        readonly property var selectedRow: root.playlistById(root.playlists, selectedId)
         title: qsTr("재생 목록")
         onOpened: {
             message = ""
             deleteSnapshot = null
             editSnapshot = null
             playlistName.clear()
-            playlistSelector.currentIndex = root.playlists.length ? 0 : -1
+            selectedId = root.playlists.length ? root.playlists[0].id : ""
+            playlistSelector.currentIndex = Qt.binding(() => root.playlists.findIndex(row => row.id === playlistDialog.selectedId))
         }
         background: Rectangle {
             color: root.theme.window
@@ -285,14 +320,24 @@ MallowWindow {
                 textRole: "name"
                 valueRole: "id"
                 Accessible.name: qsTr("저장된 재생 목록")
-                onActivated: { playlistDialog.deleteSnapshot = null; playlistDialog.editSnapshot = null; playlistDialog.message = ""; playlistName.clear() }
+                currentIndex: root.playlists.findIndex(row => row.id === playlistDialog.selectedId)
+                onModelChanged: currentIndex = Qt.binding(() => root.playlists.findIndex(row => row.id === playlistDialog.selectedId))
+                onActivated: index => {
+                    const row = root.playlists[index]
+                    playlistDialog.selectedId = row ? row.id : ""
+                    currentIndex = Qt.binding(() => root.playlists.findIndex(row => row.id === playlistDialog.selectedId))
+                    playlistDialog.deleteSnapshot = null
+                    playlistDialog.editSnapshot = null
+                    playlistDialog.message = ""
+                    playlistName.clear()
+                }
             }
             MallowLabel {
                 theme: root.theme
                 Layout.fillWidth: true
-                text: playlistSelector.currentIndex >= 0 && playlistSelector.currentIndex < root.playlists.length
-                    ? qsTr("%1곡 · 불러오면 현재 대기열을 바꿉니다.").arg(root.playlists[playlistSelector.currentIndex].trackIds.length)
-                    : qsTr("저장된 재생 목록이 없습니다.")
+                text: playlistDialog.selectedRow
+                    ? qsTr("%1곡 · 불러오면 현재 대기열을 바꿉니다.").arg(playlistDialog.selectedRow.trackIds.length)
+                    : root.playlists.length ? qsTr("재생 목록을 선택하세요.") : qsTr("저장된 재생 목록이 없습니다.")
                 textFormat: Text.PlainText
             }
             RowLayout {
@@ -302,14 +347,15 @@ MallowWindow {
                     objectName: "musicLoadPlaylist"
                     text: qsTr("불러오기")
                     Layout.fillWidth: true
-                    enabled: playlistSelector.currentIndex >= 0 && !playlistDialog.deleteId
+                    enabled: !!root.playlistLoadIntent()
+                    property var heldPlaylist: undefined
+                    onPressed: heldPlaylist = root.playlistLoadIntent()
+                    onCanceled: heldPlaylist = undefined
                     onClicked: {
-                        const row = root.playlists[playlistSelector.currentIndex]
-                        if (!row) return
-                        if (root.currentId && !row.trackIds.includes(root.currentId)) root.unload()
-                        root.queue = row.trackIds.slice()
-                        root.showQueue = true
-                        playlistDialog.close()
+                        const expected = heldPlaylist === undefined ? root.playlistLoadIntent() : heldPlaylist
+                        heldPlaylist = undefined
+                        if (!root.loadPlaylist(expected))
+                            playlistDialog.message = qsTr("재생 목록이 변경되었습니다. 다시 선택하세요.")
                     }
                 }
                 MallowButton {
@@ -317,11 +363,11 @@ MallowWindow {
                     objectName: "musicRemovePlaylist"
                     text: playlistDialog.deleteSnapshot ? qsTr("제거 확인") : qsTr("제거…")
                     Layout.fillWidth: true
-                    enabled: (playlistDialog.deleteSnapshot !== null || playlistSelector.currentIndex >= 0)
+                    enabled: (playlistDialog.deleteSnapshot !== null || !!playlistDialog.selectedRow)
                         && !root.host.musicBusy && !playlistName.inputMethodComposing
                     onClicked: {
                         if (!playlistDialog.deleteSnapshot) {
-                            const row = root.playlists[playlistSelector.currentIndex]
+                            const row = playlistDialog.selectedRow
                             if (!row) return
                             playlistDialog.deleteSnapshot = {id:row.id, name:row.name, trackIds:row.trackIds.slice()}
                             playlistDialog.editSnapshot = null
@@ -357,9 +403,9 @@ MallowWindow {
                     theme: root.theme
                     text: qsTr("편집")
                     Layout.fillWidth: true
-                    enabled: playlistSelector.currentIndex >= 0 && !playlistDialog.deleteId
+                    enabled: !!playlistDialog.selectedRow && !playlistDialog.deleteId && !root.host.musicBusy && !playlistName.inputMethodComposing
                     onClicked: {
-                        const row = root.playlists[playlistSelector.currentIndex]
+                        const row = playlistDialog.selectedRow
                         if (!row) return
                         playlistDialog.editSnapshot = {id:row.id, name:row.name, trackIds:row.trackIds.slice()}
                         playlistName.text = row.name

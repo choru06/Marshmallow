@@ -18,6 +18,11 @@ Button {
         onSignatureChanged: handle.syncGrip(true)
     }
     readonly property bool moving: motion.spatial
+    readonly property bool richGrip: presentationActive && theme.highContrast !== true
+        && theme.reduceTransparency !== true
+        && (theme.effectiveGraphicsQuality || theme.graphicsQuality) !== "simple"
+    readonly property real gripGloss: Number.isFinite(theme.glossStrength)
+        ? Math.max(0, Math.min(100, theme.glossStrength)) / 100 : 0.6
     property bool gripReady: false
     property real paintedProgress: 0
     property real hintReveal: 0
@@ -119,20 +124,53 @@ Button {
             opacity: swipe.active || handle.visualFocus || handle.theme.highContrast === true
                 || handle.theme.reduceTransparency === true ? 1 : 0.65
             Accessible.ignored: true
+            Rectangle {
+                objectName: "sheetGripDiffuseLight"
+                readonly property var optics: Geometry.gripOptics(gripBar.width, gripBar.height,
+                    handle.paintedProgress, handle.gripGloss, handle.richGrip)
+                visible: optics.visible
+                x: optics.x; y: optics.y
+                width: optics.width; height: optics.height
+                radius: height / 2
+                color: handle.theme.isDark ? handle.theme.ink : handle.theme.paper
+                opacity: optics.opacity
+                antialiasing: true
+                Accessible.ignored: true
+            }
         }
-        // Two opaque sugar grains mark the exact release-to-close state.
+        // Hollow grains mean hold; filled grains mean release. No independent
+        // animation or clock can claim readiness before the recognizer does.
         Item {
             objectName: "sheetGripDetent"
-            readonly property var pose: Geometry.detentPose(parent.width, gripBar.width,
-                handle.presentationActive && swipe.active && swipe.releaseCandidate !== 0 && gripContent.layout.dotsFit)
+            readonly property var pose: Geometry.detentFeedback(parent.width, gripBar.width,
+                gripContent.layout.dotsFit, handle.presentationActive && swipe.active,
+                swipe.awaitingHold, swipe.releaseCandidate !== 0)
+            readonly property bool ready: pose.kind === "ready"
             visible: pose.visible
             width: pose.width
             height: 5
             anchors.horizontalCenter: gripBar.horizontalCenter
             anchors.verticalCenter: gripBar.verticalCenter
             Accessible.ignored: true
-            Rectangle { width: 4; height: 4; radius: 2; anchors.left: parent.left; anchors.verticalCenter: parent.verticalCenter; color: handle.theme.berry }
-            Rectangle { width: 4; height: 4; radius: 2; anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter; color: handle.theme.berry }
+            Rectangle {
+                objectName: "sheetGripLeftGrain"
+                width: 4; height: 4; radius: 2
+                anchors.left: parent.left
+                anchors.verticalCenter: parent.verticalCenter
+                color: parent.ready ? handle.theme.berry : "transparent"
+                border.width: parent.ready ? 0 : 1
+                border.color: handle.theme.berry
+                antialiasing: true
+            }
+            Rectangle {
+                width: 4; height: 4; radius: 2
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                color: parent.ready ? handle.theme.berry : "transparent"
+                border.width: parent.ready ? 0 : 1
+                border.color: handle.theme.berry
+                antialiasing: true
+            }
         }
         Text {
             objectName: "sheetGestureHint"

@@ -36,13 +36,16 @@ function validReply(r,s) {
             ||typeof w.title!=="string"||w.title.length>160||typeof w.app!=="string"||w.app.length>128
             ||typeof w.hidden!=="boolean"||!(w.group===""||marker(w.group))||typeof w.groupVisible!=="boolean"
             ||!integer(w.groupSize,0,32)||(w.group===""?(w.groupSize!==0||w.groupVisible):w.groupSize<2)
-            ||(s.filter==="visible"&&w.hidden)||(s.filter==="minimized"&&!w.hidden)
+            ||(!w.hidden&&w.group&&!w.groupVisible)||(s.filter==="visible"&&w.hidden)||(s.filter==="minimized"&&!w.hidden)
             ||(s.filter==="grouped"&&!w.group)||(s.filter==="ungrouped"&&w.group)) return false;
         if (w.id) seen.add(w.id);
         if (w.group) {
             const prior=groups.get(w.group);
             if (prior&&(prior.workspace!==w.workspace||prior.groupSize!==w.groupSize||prior.groupVisible!==w.groupVisible)) return false;
-            groups.set(w.group,w);
+            const count=prior?prior.count+1:1;
+            const hasVisible=!w.hidden||!!(prior&&prior.hasVisible);
+            if (count>w.groupSize || (count===w.groupSize && w.groupVisible!==hasVisible)) return false;
+            groups.set(w.group,{workspace:w.workspace,groupSize:w.groupSize,groupVisible:w.groupVisible,count,hasVisible});
         }
     }
     return true;

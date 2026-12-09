@@ -5,6 +5,54 @@ from pathlib import Path
 from apps.native.core import calculate, theme_snapshot, FLAVOURS, contrast, shell_preferences, shader_pack_ready, material_opacity, on_battery, effective_graphics_quality, accessible_palette
 
 
+
+class NativeLoadingColourTests(unittest.TestCase):
+    def test_background_repair_preserves_first_acceptable_step(self):
+        import random
+        rng = random.Random(17421)
+        white, black = "#FFFFFF", "#000000"
+        roles = ("window", "view", "card", "controlSurface", "tint")
+        for i in range(256):
+            gray = f"#{i:02X}{i:02X}{i:02X}"
+            mixed = f"#{rng.randrange(1 << 24):06X}"
+            for dark in (False, True):
+                for minimum in (4.5, 7):
+                    pole, ink = (0, white) if dark else (255, black)
+                    colors = dict.fromkeys((*roles, "ink", "muted", "accent", "pressed", "pressedStrong"), ink)
+                    colors.update(window=gray, view=mixed)
+                    actual = accessible_palette(colors, dark, minimum)
+                    for role in ("window", "view"):
+                        initial = colors[role]
+                        values = [int(initial[j:j+2], 16) for j in (1, 3, 5)]
+                        expected = initial
+                        if contrast(initial, ink) < minimum:
+                            expected = next(
+                                value for step in range(1, 101)
+                                if contrast(value := "#" + "".join(
+                                    f"{round(v + (pole-v)*step/100):02X}" for v in values), ink) >= minimum)
+                        self.assertEqual(actual[role], expected)
+
+    def test_material_opacity_exact_reference_and_iteration_fallback(self):
+        import random
+        rng = random.Random(17421)
+        def reference(surface, inks, limit):
+            channels = [int(surface[i:i+2], 16) for i in (1, 3, 5)]
+            for step in range(round(limit * 100), -1, -1):
+                alpha = step / 100
+                grounds = ["#" + "".join(f"{round(c * (1-alpha) + pole * alpha):02x}" for c in channels)
+                           for pole in (0, 255)]
+                if all(contrast(ink, ground) >= 4.5 for ink in inks for ground in grounds):
+                    return alpha
+            return 0.0
+        for i in range(1500):
+            surface = f"#{rng.randrange(1 << 24):06X}"
+            inks = tuple(f"#{rng.randrange(1 << 24):06X}" for _ in range(i % 4))
+            limit = (.30, .01, .50, 1, 0, .255)[i % 6]
+            self.assertEqual(material_opacity(surface, inks, limit), reference(surface, inks, limit))
+            if i < 20:
+                self.assertEqual(material_opacity(surface, iter(inks), limit),
+                                 reference(surface, iter(inks), limit))
+
 class ShaderPackReadTests(unittest.TestCase):
     def setUp(self):
         import hashlib

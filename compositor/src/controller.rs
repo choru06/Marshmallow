@@ -119,20 +119,29 @@ impl Navigation {
         self.analog
     }
 
+    // A cancelled vector is not a physical neutral edge. Inspect every
+    // direction source, including axes in an unfinished SYN frame, rather
+    // than the resolved direction or the last committed analog candidate.
+    fn direction_is_neutral(&self) -> bool {
+        ![DPAD_LEFT, DPAD_RIGHT, DPAD_UP, DPAD_DOWN].iter().any(|key| self.keys.contains(key))
+            && self.hat == (0, 0)
+            && self.stick.0.abs() < 0.35 && self.stick.1.abs() < 0.35
+    }
+
     pub(crate) fn set_active(&mut self, active: bool) {
         if self.active == active { return; }
         self.active = active;
         self.current = None;
         self.repeat_at = None;
         self.pending = None;
-        self.needs_neutral = self.direction().is_some();
+        self.needs_neutral = !self.direction_is_neutral();
     }
 
     pub(crate) fn discard_frame(&mut self) {
         self.pending = None;
         self.current = None;
         self.repeat_at = None;
-        self.needs_neutral = self.direction().is_some();
+        self.needs_neutral = !self.direction_is_neutral();
     }
 
     fn queue(&mut self, command: Command) {
@@ -190,13 +199,13 @@ impl Navigation {
     fn report(&mut self, now: u64) -> ResultFrame {
         self.analog = analog_direction(self.stick.0, self.stick.1, self.analog);
         let direction = self.direction();
-        if self.needs_neutral && direction.is_none() { self.needs_neutral = false; }
+        if self.needs_neutral && self.direction_is_neutral() { self.needs_neutral = false; }
         if let Some(action) = self.pending.take() {
             // A command and direction in one hardware frame must not both
             // change selection. Require a new neutral edge before moving.
             self.current = None;
             self.repeat_at = None;
-            self.needs_neutral = direction.is_some();
+            self.needs_neutral = !self.direction_is_neutral();
             return ResultFrame::Action(action);
         }
         if !self.active || self.needs_neutral { return ResultFrame::Idle; }
@@ -342,5 +351,66 @@ mod tests {
         assert_eq!(report(&mut n, 0), ResultFrame::Action(Command::Cancel));
         assert_eq!(n.tick(10000), None);
         assert_eq!(report(&mut n, 1), ResultFrame::Idle);
+    }
+
+    #[test]
+    fn opposing_dpad_is_not_neutral_after_claim_or_action() {
+        let mut n = Navigation::new(None);
+        n.event(key(DPAD_LEFT, 1), 0);
+        n.event(key(DPAD_RIGHT, 1), 0);
+        report(&mut n, 0);
+        n.set_active(true);
+        n.event(key(DPAD_LEFT, 0), 1);
+        assert_eq!(report(&mut n, 1), ResultFrame::Idle);
+        assert_eq!(n.tick(1000), None);
+        n.event(key(DPAD_RIGHT, 0), 2);
+        assert_eq!(report(&mut n, 2), ResultFrame::Idle);
+        n.event(key(DPAD_RIGHT, 1), 3);
+        assert_eq!(report(&mut n, 3), ResultFrame::Action(Command::Move(Direction::Right)));
+
+        n.event(abs(HAT_X, -1), 4);
+        n.event(key(BTN_SOUTH, 1), 4);
+        assert_eq!(report(&mut n, 4), ResultFrame::Action(Command::Confirm));
+        n.event(abs(HAT_X, 0), 5);
+        assert_eq!(report(&mut n, 5), ResultFrame::Idle);
+        n.event(key(DPAD_RIGHT, 0), 6);
+        report(&mut n, 6);
+        n.event(abs(HAT_X, -1), 7);
+        assert_eq!(report(&mut n, 7), ResultFrame::Action(Command::Move(Direction::Left)));
+    }
+
+    #[test]
+    fn partial_stick_frame_cannot_cross_discard_or_claim_boundary() {
+        for claim in [true, false] {
+            let mut n = Navigation::new(Some((-100, 100)));
+            if !claim { n.set_active(true); }
+            n.event(abs(ABS_X, 80), 0);
+            if claim { n.set_active(true); } else { n.discard_frame(); }
+            assert_eq!(report(&mut n, 1), ResultFrame::Idle);
+            assert_eq!(n.tick(1000), None);
+            n.event(abs(ABS_X, 50), 2);
+            assert_eq!(report(&mut n, 2), ResultFrame::Idle);
+            n.event(abs(ABS_X, 0), 3);
+            assert_eq!(report(&mut n, 3), ResultFrame::Idle);
+            n.event(abs(ABS_X, 80), 4);
+            assert_eq!(report(&mut n, 4), ResultFrame::Action(Command::Move(Direction::Right)));
+        }
+    }
+
+    #[test]
+    fn neutral_requires_all_direction_sources_to_release() {
+        let mut n = Navigation::new(Some((-100, 100)));
+        n.event(abs(ABS_X, 50), 0);
+        n.event(key(DPAD_UP, 1), 0);
+        report(&mut n, 0);
+        n.set_active(true);
+        n.event(key(DPAD_UP, 0), 1);
+        assert_eq!(report(&mut n, 1), ResultFrame::Idle);
+        n.event(abs(ABS_X, 80), 2);
+        assert_eq!(report(&mut n, 2), ResultFrame::Idle);
+        n.event(abs(ABS_X, 0), 3);
+        report(&mut n, 3);
+        n.event(key(DPAD_DOWN, 1), 4);
+        assert_eq!(report(&mut n, 4), ResultFrame::Action(Command::Move(Direction::Down)));
     }
 }

@@ -183,8 +183,45 @@ var scopeKeys = {
     material: ["material", "opacityPercent", "glossStrength", "textureStrength"],
     shape: ["surfaceRoundness", "surfaceRadius"],
     finish: ["decoration", "decorationStrength", "effectLayers", "effectStrength", "shadowStrength"],
-    press: ["pressColorMode", "customPressColor"]
+    press: ["pressColorMode", "customPressColor"],
+    body: ["material"],
+    opacity: ["opacityPercent"],
+    gloss: ["glossStrength"],
+    texture: ["textureStrength"],
+    ornament: ["decoration", "decorationStrength"],
+    effects: ["effectLayers", "effectStrength"],
+    shadow: ["shadowStrength"]
 };
+// The primary scopes stay disjoint and backwards compatible. These child
+// scopes refine a parent without adding another row of primary choices.
+var recipeSubscopes = {
+    material: [
+        {id: "body", name: "바탕", note: "전체 기본 재질만 가져옵니다. 강도와 부위별 재질은 유지합니다."},
+        {id: "opacity", name: "투명도", note: "불투명도만 가져옵니다. 접근성 정책은 유지합니다."},
+        {id: "gloss", name: "광택", note: "광택 강도만 가져옵니다."},
+        {id: "texture", name: "질감", note: "질감 강도만 가져옵니다."}
+    ],
+    finish: [
+        {id: "ornament", name: "장식", note: "장식과 장식 농도만 가져옵니다."},
+        {id: "effects", name: "효과", note: "효과와 효과 농도만 가져옵니다."},
+        {id: "shadow", name: "그림자", note: "그림자 강도만 가져옵니다."}
+    ]
+};
+function recipeParentScope(scope) {
+    return Object.keys(recipeSubscopes).find(function (parent) {
+        return recipeSubscopes[parent].some(function (entry) { return entry.id === scope; });
+    }) || scope;
+}
+function recipeScopeOptions(scope) {
+    var parent = recipeParentScope(scope);
+    if (!Object.prototype.hasOwnProperty.call(recipeSubscopes, parent)) return [];
+    var primary = recipeScopes.find(function (entry) { return entry.id === parent; });
+    return [{id: parent, name: "묶음", note: primary.note}].concat(recipeSubscopes[parent]);
+}
+function recipeScopeInfo(scope) {
+    return recipeScopeOptions(scope).find(function (entry) { return entry.id === scope; })
+        || recipeScopes.find(function (entry) { return entry.id === scope; }) || recipeScopes[0];
+}
 var recipeMaterialTargets = [
     {id: "global", name: "전체 기본"}, {id: "panel", name: "패널"},
     {id: "dock", name: "독"}, {id: "widget", name: "위젯"}, {id: "control", name: "버튼"}
@@ -430,14 +467,38 @@ function surprise(options, seed, keepColors) {
 function validHex(value) {
     return typeof value === "string" && value.length === 7 && /^#[0-9A-Fa-f]{6}$/.test(value);
 }
+/* Adapted from @kurkle/color src/hex.ts (MIT), 83b07109628a774bed2728084db9f1340a9c23e7.
+ * https://github.com/kurkle/color/blob/83b07109628a774bed2728084db9f1340a9c23e7/src/hex.ts
+ * Changes: only validated six-digit RGB, keep original clamping, rounding,
+ * uppercase, malformed-input behavior and array formatting. No dependency.
+ *
+ * The MIT License (MIT)
+ *
+ * Copyright (c) 2018-2024 Jukka Kurkela
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+ */
+var hexNibbles = {
+    0: 0, 1: 1, 2: 2, 3: 3, 4: 4, 5: 5, 6: 6, 7: 7, 8: 8, 9: 9,
+    A: 10, a: 10, B: 11, b: 11, C: 12, c: 12,
+    D: 13, d: 13, E: 14, e: 14, F: 15, f: 15
+};
+var hexDigits = "0123456789ABCDEF";
 function rgb(value) {
-    var hex = validHex(value) ? value.slice(1) : "000000";
-    return [parseInt(hex.slice(0, 2), 16), parseInt(hex.slice(2, 4), 16), parseInt(hex.slice(4, 6), 16)];
+    if (!validHex(value)) return [0, 0, 0];
+    return [(hexNibbles[value[1]] << 4) | hexNibbles[value[2]],
+        (hexNibbles[value[3]] << 4) | hexNibbles[value[4]],
+        (hexNibbles[value[5]] << 4) | hexNibbles[value[6]]];
 }
 function hex(value) {
     return "#" + value.map(function (channel) {
-        return Math.round(Math.max(0, Math.min(255, channel))).toString(16).padStart(2, "0");
-    }).join("").toUpperCase();
+        var byte = Math.round(Math.max(0, Math.min(255, channel)));
+        return Number.isNaN(byte) ? "NAN" : hexDigits[(byte & 0xf0) >> 4] + hexDigits[byte & 0xf];
+    }).join("");
 }
 function mix(from, to, amount) {
     var a = rgb(from), b = rgb(to);
@@ -650,6 +711,8 @@ function contrastReport(palette,options) {
         {id:"berry",label:"강조·선택",ratio:Math.min.apply(null,grounds.map(function(bg){return contrast(palette.berry,bg);}))},
         {id:"pressed",label:"눌린 상태",ratio:Math.min(contrast(palette.ink,palette.pressed),
             contrast(palette.secondary,palette.pressed),contrast(palette.berry,palette.pressed))},
+        {id:"strong",label:"강한 버튼",ratio:Math.min(contrast(palette.paper,palette.berry),
+            contrast(palette.paper,palette.pressedStrong))},
         {id:"ripple",label:"눌림 표시",ratio:contrast(palette.pressRippleColor,palette.pressed)}
     ];
     var minimum = Math.min.apply(null,rows.map(function(row){return row.ratio;}));
