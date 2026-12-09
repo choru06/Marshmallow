@@ -55,7 +55,8 @@ impl Write for RecordBuffer {
         }
         let needed = self.bytes.len() + bytes.len();
         if needed > self.bytes.capacity() {
-            let capacity = needed.max(self.bytes.capacity().saturating_mul(2).min(self.limit));
+            let growth = self.bytes.capacity().saturating_mul(2).max(128).min(self.limit);
+            let capacity = needed.max(growth);
             self.bytes.try_reserve_exact(capacity - self.bytes.len())
                 .map_err(io::Error::other)?;
         }
@@ -74,7 +75,7 @@ struct WindowRecord<'a> {
 impl Serialize for WindowRecord<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let mut map = serializer.serialize_map(Some(
-            self.fields.len() + usize::from(!self.fields.contains_key("sessionEpoch"))
+            self.fields.len() + if self.fields.contains_key("sessionEpoch") { 0 } else { 1 }
         ))?;
         for (key, value) in self.fields {
             if key != "sessionEpoch" {
