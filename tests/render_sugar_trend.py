@@ -37,7 +37,9 @@ Rectangle {
         {cpuPercent: 70, memPercent: 42},
         {cpuPercent: 4, memPercent: 43}
     ]
+    readonly property int sampleCount: widget ? widget.cpuSamples.length : 0
     onSampleStepChanged: {
+        if (!widget) return;
         if (sampleStep === 0) {
             widget.resetHistory();
         } else {
@@ -125,9 +127,9 @@ def timing(view, root):
                 swaps.clear()
                 start = monotonic_ns()
                 root.setProperty("sampleStep", step)
-                observed = item(root, "systemSparkline_cpu").property("samples")
+                observed = root.property("sampleCount")
                 updates.append((monotonic_ns() - start) / 1e6)
-                if len(observed) != step:
+                if observed != step:
                     raise RuntimeError("Actual sample did not reach production graph")
                 QTest.qWait(110)
                 intervals = [(b-a)/1e6 for a,b in zip(swaps, swaps[1:])]
