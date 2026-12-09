@@ -1267,6 +1267,40 @@ Item {
             compare(config.tasks.length, 1);
             compare(config.tasks[0].id, "second");
         }
+        function test_task_undo_reading_window_and_intent_are_owned_by_current_record() {
+            config.applyOptions(config.normalized({animationsEnabled:false, tasksShowCompleted:true,
+                tasks:[{id:"a",text:"첫째",done:false},{id:"b",text:"둘째",done:false},{id:"c",text:"셋째",done:false}]}));
+            root.panel = "tasks";
+            wait(20);
+            tasks.changeTask("a",true);
+            finishWrites();
+            tryVerify(() => tasks.canUndo);
+            const undo = findChild(tasks,"taskUndo");
+            undo.forceActiveFocus(Qt.TabFocusReason);
+            verify(tasks.undoHeld);
+            tasks.expireUndo();
+            compare(tasks.undoItem.id,"a");
+            const old = tasks.undoIntent();
+            tasks.changeTask("b",true);
+            finishWrites();
+            tryVerify(() => tasks.canUndo);
+            compare(tasks.undoItem.id,"b");
+            verify(!tasks.undoIntentValid(old));
+            tasks.undoRemove(old);
+            compare(config.tasks.map(item=>item.id).join(","),"c");
+            undo.forceActiveFocus(Qt.TabFocusReason);
+            verify(undo.Accessible.name.includes("둘째"));
+            keyClick(Qt.Key_Space);
+            finishWrites();
+            compare(config.tasks.map(item=>item.id).join(","),"b,c");
+            compare(tasks.undoItem.id,"a");
+            findChild(tasks,"taskEntry").forceActiveFocus(Qt.TabFocusReason);
+            mouseMove(root, 1, 1);
+            tryVerify(() => !tasks.undoHeld);
+            tasks.expireUndo();
+            compare(tasks.undoStack.length,0);
+            compare(config.tasks.map(item=>item.id).join(","),"b,c");
+        }
         function test_failed_task_undo_retains_record_and_retries() {
             config.applyOptions(config.normalized({animationsEnabled: false, tasksShowCompleted: true,
                 tasks: [{id: "a", text: "첫째", done: false}, {id: "b", text: "둘째", done: true}]}));

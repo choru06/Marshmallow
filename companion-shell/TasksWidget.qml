@@ -154,8 +154,34 @@ ColumnLayout {
     property var undoStack: []
     property string pendingUndo: ""
     property bool pendingUndoFocus: false
-    readonly property bool canUndo: tasks.writable && !tasks.saving && !pendingUndo && undoStack.length > 0
+    readonly property bool undoPresentation: visible && enabled
+        && Window.visibility !== Window.Hidden && Window.visibility !== Window.Minimized
+    readonly property bool canUndo: undoPresentation && tasks.writable && !tasks.saving
+        && !pendingUndo && undoStack.length > 0
     readonly property var undoItem: undoStack.length ? undoStack[undoStack.length - 1].item : null
+    readonly property bool undoHeld: undoPresentation && undoButton
+        && (undoButton.pressed || undoButton.hovered || undoButton.activeFocus)
+    readonly property bool undoBusy: tasks.saving || pendingUndo !== ""
+    property double undoGeneration: 0
+    function undoIntent() {
+        return undoItem && canUndo ? {generation: undoGeneration, id: undoItem.id} : null;
+    }
+    function undoIntentValid(expected) {
+        return canUndo && !!undoItem && !!expected
+            && expected.generation === undoGeneration && expected.id === undoItem.id;
+    }
+    function refreshUndoWindow() {
+        if (!undoWindow) return;
+        undoWindow.stop();
+        if (undoStack.length && !undoHeld && !undoBusy) undoWindow.start();
+    }
+    function expireUndo() {
+        if (!undoHeld && !undoBusy) undoStack = [];
+    }
+    onUndoStackChanged: { undoGeneration += 1; refreshUndoWindow(); }
+    onCanUndoChanged: undoGeneration += 1
+    onUndoHeldChanged: refreshUndoWindow()
+    onUndoBusyChanged: refreshUndoWindow()
     // 0 lists every task; a desktop card shows the first few and links to the page.
     property int rowLimit: 0
     property bool searchOpen: false
@@ -217,10 +243,7 @@ ColumnLayout {
     Timer {
         id: undoWindow
         interval: 6000
-        onTriggered: {
-            if (tasks.saving || widget.pendingUndo) restart();
-            else widget.undoStack = [];
-        }
+        onTriggered: widget.expireUndo()
     }
     TasksState { id: tasks; theme: widget.theme }
 
@@ -334,8 +357,8 @@ ColumnLayout {
             submittedBase = "";
         }
     }
-    function undoRemove() {
-        if (!canUndo) return;
+    function undoRemove(expected) {
+        if (!undoIntentValid(expected === undefined ? undoIntent() : expected)) return false;
         const last = undoStack[undoStack.length - 1];
         // The task may already have returned through another screen.
         if (tasks.savedItems.some(item => item.id === last.item.id)) {
@@ -351,7 +374,7 @@ ColumnLayout {
             if (pendingUndoFocus && entry.activeFocus && undoButton.enabled)
                 undoButton.forceActiveFocus(Qt.TabFocusReason);
             pendingUndoFocus = false;
-            undoWindow.restart();
+            refreshUndoWindow();
             return;
         }
         Qt.callLater(widget.resolveUndo);
@@ -374,9 +397,8 @@ ColumnLayout {
                 if (restored) focusTask(id);
                 else if (undoButton.enabled) undoButton.forceActiveFocus(Qt.TabFocusReason);
             }
-            if (undoStack.length) undoWindow.restart();
-            else undoWindow.stop();
-        } else if (!undoStack.length) undoWindow.stop();
+            refreshUndoWindow();
+        } else if (!undoStack.length) refreshUndoWindow();
     }
     function focusTask(id) {
         for (let index = 0; index < rows.count; index++) {
@@ -427,7 +449,7 @@ ColumnLayout {
         const accepted = remove ? tasks.remove(id, expected) : tasks.toggle(id, expected);
         if (accepted && record) {
             undoStack = undoStack.concat([record]).slice(-5);
-            undoWindow.restart();
+            refreshUndoWindow();
             Qt.callLater(widget.resolveUndo);
         }
         if (accepted) Qt.callLater(() => {
@@ -939,6 +961,9 @@ ColumnLayout {
             Layout.fillWidth: true
             text: widget.undoItem ? "삭제함 · " + widget.undoItem.text : ""
             textFormat: Text.PlainText
+            Layout.minimumWidth: 0
+            wrapMode: Text.WrapAtWordBoundaryOrAnywhere
+            maximumLineCount: 2
             elide: Text.ElideRight
             color: widget.theme.secondary
             font.family: widget.theme.fontFamily
@@ -952,9 +977,16 @@ ColumnLayout {
             plain: true
             symbol: "edit-undo"
             text: "되돌리기"
-            label: "삭제한 할 일 되돌리기"
+            label: widget.undoItem ? "삭제한 할 일 " + widget.undoItem.text + " 되돌리기" : "삭제한 할 일 되돌리기"
             enabled: widget.canUndo
-            onClicked: widget.undoRemove()
+            property var heldIntent: undefined
+            onPressed: heldIntent = widget.undoIntent()
+            onCanceled: heldIntent = undefined
+            onClicked: {
+                const expected = heldIntent === undefined ? widget.undoIntent() : heldIntent;
+                heldIntent = undefined;
+                widget.undoRemove(expected);
+            }
         }
     }
     Text {

@@ -1,0 +1,2 @@
+# Sugar Undo — 읽을 수 있는 되돌리기
+기준 a71d92b0f9588771014f91f1316386182dcb86b1. TasksWidget의 6초 undo window는 포커스나 누름과 무관하게 사라지고 onClicked에서 최신 stack top을 복원합니다. 실제 표시한 record+generation을 press에서 고정하고 변경/철회/복귀 후에는 이전 action을 거부. hover/keyboard focus/press 및 저장 중 기존 timer를 정지하고 떠난 뒤 새 6초를 제공. 숨겨진 페이지는 만료 가능(새 영구 저장 없음). 긴 이름 2줄 읽기 및 accessible label에 실제 대상 포함. 기존 undo 5개/저장 확인/복구 위치 정책 유지. timer 추가 없음. V8 72 intent 조합, Node와 실제 Qt fixture 회귀 추가. 실제 Qt CI 전 Draft.
