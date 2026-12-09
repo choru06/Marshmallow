@@ -6,6 +6,8 @@
 
 use std::{collections::HashSet, hash::Hash};
 
+use super::geometry::{DEFAULT_VIEWPORT_COLUMNS, MAX_AUTO_WINDOWS, MAX_VIEWPORT_COLUMNS};
+
 #[path = "stack/transient.rs"]
 mod transient;
 
@@ -41,6 +43,7 @@ struct Entry<T> {
     minimized: bool,
     workspace: u8,
     parent: Option<T>,
+    layout_order: u64,
 }
 
 /// Numbered workspaces are available on demand; no windows are persisted.
@@ -65,6 +68,11 @@ pub struct Stack<T> {
     active_workspace: u8,
     /// Last successfully departed workspace, including empty ones.
     previous_workspace: Option<u8>,
+    auto_layout: [bool; WORKSPACE_COUNT as usize],
+    viewport_layout: [bool; WORKSPACE_COUNT as usize],
+    strip_layout: [bool; WORKSPACE_COUNT as usize],
+    viewport_columns: [u8; WORKSPACE_COUNT as usize],
+    next_layout_order: u64,
     /// Minimized windows, most recently minimized last.
     minimize_order: Vec<T>,
     /// Windows hidden by the last show-desktop action, bottom to top.
@@ -86,6 +94,11 @@ impl<T> Default for Stack<T> {
             entries: Vec::new(),
             active_workspace: 1,
             previous_workspace: None,
+            auto_layout: [false; WORKSPACE_COUNT as usize],
+            viewport_layout: [false; WORKSPACE_COUNT as usize],
+            strip_layout: [false; WORKSPACE_COUNT as usize],
+            viewport_columns: [DEFAULT_VIEWPORT_COLUMNS; WORKSPACE_COUNT as usize],
+            next_layout_order: 0,
             minimize_order: Vec::new(),
             desktop_hidden: Vec::new(),
             isolation_hidden: Vec::new(),
@@ -104,6 +117,120 @@ impl<T: Clone + PartialEq> Stack<T> {
 
     pub fn active_workspace(&self) -> u8 {
         self.active_workspace
+    }
+
+    /// The last successfully left workspace, not the last moved window.
+    pub fn last_workspace(&self) -> Option<u8> {
+        self.previous_workspace
+    }
+
+    pub fn adjacent_workspace(&self, next: bool) -> Option<u8> {
+        if next {
+            (self.active_workspace < WORKSPACE_COUNT).then(|| self.active_workspace + 1)
+        } else {
+            (self.active_workspace > 1).then(|| self.active_workspace - 1)
+        }
+    }
+
+    pub fn with_auto_layout(mut auto_layout: [bool; WORKSPACE_COUNT as usize], mut viewport_layout: [bool; WORKSPACE_COUNT as usize], strip_layout: [bool; WORKSPACE_COUNT as usize], viewport_columns: u8) -> Self {
+        for ((enabled, viewport), strip) in auto_layout.iter_mut().zip(viewport_layout.iter_mut()).zip(strip_layout) {
+            *viewport |= strip;
+            *enabled |= *viewport;
+        }
+        let viewport_columns = [viewport_columns.clamp(1, MAX_VIEWPORT_COLUMNS); WORKSPACE_COUNT as usize];
+        Self { auto_layout, viewport_layout, strip_layout, viewport_columns, ..Self::default() }
+    }
+
+    pub fn auto_layout_enabled(&self) -> bool {
+        self.auto_layout[usize::from(self.active_workspace - 1)]
+    }
+
+    pub fn set_auto_layout(&mut self, enabled: bool) {
+        let index = usize::from(self.active_workspace - 1);
+        self.auto_layout[index] = enabled;
+        self.viewport_layout[index] = false;
+        self.strip_layout[index] = false;
+    }
+
+    pub fn viewport_enabled(&self) -> bool {
+        self.viewport_layout[usize::from(self.active_workspace - 1)]
+    }
+
+    pub fn viewport_columns(&self) -> u8 {
+        self.viewport_columns[usize::from(self.active_workspace - 1)]
+    }
+
+    pub fn set_viewport_columns(&mut self, columns: u8) -> bool {
+        if !self.viewport_enabled() || !(1..=MAX_VIEWPORT_COLUMNS).contains(&columns) {
+            return false;
+        }
+        let value = &mut self.viewport_columns[usize::from(self.active_workspace - 1)];
+        if *value == columns { return false; }
+        *value = columns;
+        true
+    }
+
+    pub fn enable_viewport(&mut self) {
+        let index = usize::from(self.active_workspace - 1);
+        self.auto_layout[index] = true;
+        self.viewport_layout[index] = true;
+        self.strip_layout[index] = false;
+    }
+
+    pub fn strip_enabled(&self) -> bool {
+        self.strip_layout[usize::from(self.active_workspace - 1)]
+    }
+
+    pub fn enable_strip(&mut self) {
+        self.enable_viewport();
+        self.strip_layout[usize::from(self.active_workspace - 1)] = true;
+    }
+
+    /// Stable map order independent of the z-order. Bound sorting and cloning
+    /// to MAX_AUTO_WINDOWS; one additional entry detects overflow.
+    pub fn layout_candidates(&self) -> Option<Vec<T>> {
+        let mut entries: Vec<_> = self.entries.iter()
+            .filter(|entry| entry.workspace == self.active_workspace && !entry.minimized)
+            .take(MAX_AUTO_WINDOWS + 1).collect();
+        if entries.len() > MAX_AUTO_WINDOWS {
+            return None;
+        }
+        entries.sort_by_key(|entry| entry.layout_order);
+        Some(entries.into_iter().map(|entry| entry.item.clone()).collect())
+    }
+
+    /// Exchange only stable layout slots, not focus/z-order or visibility.
+    pub fn swap_layout_order(&mut self, first: &T, second: &T) -> bool {
+        let (Some(a), Some(b)) = (self.position(first), self.position(second)) else { return false; };
+        if a == b || !self.is_visible(first) || !self.is_visible(second) {
+            return false;
+        }
+        let order = self.entries[a].layout_order;
+        self.entries[a].layout_order = self.entries[b].layout_order;
+        self.entries[b].layout_order = order;
+        true
+    }
+
+    /// Rotate only visible layout slots; minimized windows and other
+    /// workspaces retain their exact order keys, focus and z-order.
+    pub fn move_layout_item(&mut self, item: &T, target: usize) -> bool {
+        let Some(windows) = self.layout_candidates() else { return false; };
+        let Some(source) = windows.iter().position(|window| window == item) else { return false; };
+        if source == target || target >= windows.len() { return false; }
+        let Some(indices) = windows.iter().map(|window| self.position(window)).collect::<Option<Vec<_>>>() else { return false; };
+        let mut keys: Vec<_> = indices.iter().map(|&index| self.entries[index].layout_order).collect();
+        if source < target { keys[source..=target].rotate_right(1); }
+        else { keys[target..=source].rotate_left(1); }
+        for (index, key) in indices.into_iter().zip(keys) { self.entries[index].layout_order = key; }
+        true
+    }
+
+    /// Ordered navigation is independent of Alt+Tab and stops at boundaries.
+    pub fn layout_neighbor(&self, item: &T, next: bool) -> Option<T> {
+        let windows = self.layout_candidates()?;
+        let index = windows.iter().position(|window| window == item)?;
+        let target = if next { index.checked_add(1)? } else { index.checked_sub(1)? };
+        windows.get(target).cloned()
     }
 
     pub fn workspace_of(&self, item: &T) -> Option<u8> {
@@ -253,7 +380,9 @@ impl<T: Clone + PartialEq> Stack<T> {
                 minimized: false,
                 workspace: self.active_workspace,
                 parent: None,
+                layout_order: self.next_layout_order,
             });
+            self.next_layout_order = self.next_layout_order.saturating_add(1);
         }
     }
 
@@ -544,6 +673,7 @@ mod tests {
                 minimized: false,
                 workspace: 1,
                 parent: None,
+                layout_order: value as u64,
             }).collect(),
             ..Stack::default()
         };
@@ -682,6 +812,205 @@ mod tests {
                 assert_eq!(stack.workspace_of(&5), Some(2));
             }
         }
+    }
+
+    #[test]
+    fn viewport_density_is_local_and_survives_mode_toggles() {
+        let mut stack = Stack::<u32>::with_auto_layout([false; 9], [true; 9], [false; 9], 3);
+        assert_eq!(stack.viewport_columns(), 3);
+        assert!(stack.set_viewport_columns(1));
+        assert!(!stack.set_viewport_columns(0));
+        assert!(!stack.set_viewport_columns(4));
+        stack.switch_workspace(2);
+        assert_eq!(stack.viewport_columns(), 3);
+        assert!(stack.set_viewport_columns(2));
+        stack.switch_workspace(1);
+        assert_eq!(stack.viewport_columns(), 1);
+        stack.set_auto_layout(false);
+        assert!(!stack.set_viewport_columns(3));
+        stack.enable_viewport();
+        assert_eq!(stack.viewport_columns(), 1);
+    }
+
+    #[test]
+    fn strip_mode_is_workspace_local_and_exclusive() {
+        let mut stack = stack_of(&[1, 2]);
+        stack.enable_strip();
+        assert!(stack.auto_layout_enabled() && stack.viewport_enabled() && stack.strip_enabled());
+        stack.switch_workspace(2);
+        stack.enable_viewport();
+        assert!(stack.viewport_enabled() && !stack.strip_enabled());
+        stack.switch_workspace(1);
+        assert!(stack.strip_enabled());
+        stack.enable_viewport();
+        assert!(!stack.strip_enabled() && stack.viewport_enabled());
+        stack.enable_strip();
+        stack.set_auto_layout(false);
+        assert!(!stack.strip_enabled() && !stack.viewport_enabled() && !stack.auto_layout_enabled());
+    }
+
+    #[test]
+    fn viewport_mode_is_workspace_local_and_exclusive_with_balanced_mode() {
+        let mut stack = stack_of(&[1, 2]);
+        stack.enable_viewport();
+        assert!(stack.auto_layout_enabled() && stack.viewport_enabled());
+        stack.switch_workspace(2);
+        assert!(!stack.auto_layout_enabled() && !stack.viewport_enabled());
+        stack.set_auto_layout(true);
+        assert!(stack.auto_layout_enabled() && !stack.viewport_enabled());
+        stack.switch_workspace(1);
+        assert!(stack.viewport_enabled());
+        stack.set_auto_layout(false);
+        assert!(!stack.auto_layout_enabled() && !stack.viewport_enabled());
+    }
+
+    #[test]
+    fn moving_layout_item_rotates_only_visible_slots() {
+        let mut stack = stack_of(&[1, 2, 3, 4, 5]);
+        stack.minimize(&2);
+        stack.move_visible_to_workspace(&5, 2);
+        stack.raise(&1);
+        let z = visible(&stack);
+        assert!(stack.move_layout_item(&1, 2));
+        assert_eq!(stack.layout_candidates(), Some(vec![3, 4, 1]));
+        assert_eq!(visible(&stack), z);
+        assert_eq!(stack.last_minimized(), Some(&2));
+        assert!(!stack.move_layout_item(&2, 0));
+        assert!(!stack.move_layout_item(&5, 0));
+        assert!(!stack.move_layout_item(&1, 3));
+        assert!(stack.move_layout_item(&1, 0));
+        assert!(stack.restore(&2));
+        assert_eq!(stack.layout_candidates(), Some(vec![1, 2, 3, 4]));
+    }
+
+    #[test]
+    fn swapping_layout_order_does_not_change_z_order_or_minimize_history() {
+        let mut stack = stack_of(&[1, 2, 3, 4]);
+        stack.raise(&1);
+        stack.minimize(&4);
+        let z = visible(&stack);
+        assert!(stack.swap_layout_order(&1, &3));
+        assert_eq!(stack.layout_candidates(), Some(vec![3, 2, 1]));
+        assert_eq!(visible(&stack), z);
+        assert_eq!(stack.last_minimized(), Some(&4));
+        assert!(stack.restore(&4));
+        assert_eq!(stack.layout_candidates(), Some(vec![3, 2, 1, 4]));
+        assert!(stack.swap_layout_order(&3, &1));
+        assert_eq!(stack.layout_candidates(), Some(vec![1, 2, 3, 4]));
+    }
+
+    #[test]
+    fn swap_rejects_hidden_unknown_same_and_other_workspace_windows() {
+        let mut stack = stack_of(&[1, 2, 3]);
+        stack.minimize(&2);
+        stack.move_visible_to_workspace(&3, 2);
+        for target in [1, 2, 3, 99] {
+            assert!(!stack.swap_layout_order(&1, &target));
+        }
+        assert_eq!(stack.layout_candidates(), Some(vec![1]));
+        stack.switch_workspace(2);
+        assert_eq!(stack.layout_candidates(), Some(vec![3]));
+    }
+
+    #[test]
+    fn ordered_focus_stops_at_edges_and_ignores_stacking_changes() {
+        let mut stack = stack_of(&[1, 2, 3, 4]);
+        stack.raise(&1);
+        stack.minimize(&2);
+        stack.swap_layout_order(&1, &4);
+        assert_eq!(stack.layout_neighbor(&4, false), None);
+        assert_eq!(stack.layout_neighbor(&4, true), Some(3));
+        assert_eq!(stack.layout_neighbor(&3, false), Some(4));
+        assert_eq!(stack.layout_neighbor(&3, true), Some(1));
+        assert_eq!(stack.layout_neighbor(&1, true), None);
+        assert_eq!(stack.layout_neighbor(&2, true), None);
+        assert_eq!(stack.layout_neighbor(&99, false), None);
+    }
+
+    #[test]
+    fn dynamic_modes_are_workspace_local_and_disabled_by_default() {
+        let mut stack = stack_of(&[1]);
+        assert!(!stack.auto_layout_enabled());
+        stack.set_auto_layout(true);
+        assert!(stack.auto_layout_enabled());
+        assert!(stack.switch_workspace(2));
+        assert!(!stack.auto_layout_enabled());
+        stack.set_auto_layout(true);
+        assert!(stack.switch_workspace(1));
+        stack.set_auto_layout(false);
+        assert!(!stack.auto_layout_enabled());
+        assert!(stack.switch_workspace(2));
+        assert!(stack.auto_layout_enabled());
+    }
+
+    #[test]
+    fn dynamic_layout_order_is_independent_of_focus_and_minimize_restore() {
+        let mut stack = stack_of(&[1, 2, 3]);
+        assert_eq!(stack.layout_candidates(), Some(vec![1, 2, 3]));
+        stack.raise(&1);
+        stack.cycle_visible(false);
+        assert_eq!(stack.layout_candidates(), Some(vec![1, 2, 3]));
+        assert!(stack.minimize(&2));
+        assert_eq!(stack.layout_candidates(), Some(vec![1, 3]));
+        assert!(stack.restore(&2));
+        assert_eq!(stack.layout_candidates(), Some(vec![1, 2, 3]));
+        assert!(stack.remove(&1));
+        stack.push(1);
+        assert_eq!(stack.layout_candidates(), Some(vec![2, 3, 1]));
+    }
+
+    #[test]
+    fn dynamic_layout_excludes_other_workspaces_and_rejects_overflow() {
+        let items: Vec<u32> = (1..=17).collect();
+        let mut stack = stack_of(&items);
+        assert_eq!(stack.layout_candidates(), None);
+        assert!(stack.move_visible_to_workspace(&2, 2));
+        let expected: Vec<_> = items.into_iter().filter(|&item| item != 2).collect();
+        assert_eq!(stack.layout_candidates(), Some(expected));
+        stack.switch_workspace(2);
+        stack.push(18);
+        assert_eq!(stack.layout_candidates(), Some(vec![2, 18]));
+        stack.toggle_desktop();
+        assert_eq!(stack.layout_candidates(), Some(Vec::new()));
+        stack.toggle_desktop();
+        assert_eq!(stack.layout_candidates(), Some(vec![2, 18]));
+    }
+
+    #[test]
+    fn adjacent_workspaces_stop_at_boundaries_and_history_tracks_successful_switches() {
+        let mut stack = stack_of(&[1]);
+        assert_eq!(stack.adjacent_workspace(false), None);
+        assert_eq!(stack.adjacent_workspace(true), Some(2));
+        assert_eq!(stack.last_workspace(), None);
+        assert!(stack.switch_workspace(2));
+        assert_eq!(stack.last_workspace(), Some(1));
+        assert_eq!(stack.adjacent_workspace(false), Some(1));
+        assert_eq!(stack.adjacent_workspace(true), Some(3));
+        assert!(!stack.switch_workspace(2));
+        assert!(!stack.switch_workspace(0));
+        assert_eq!(stack.last_workspace(), Some(1));
+        assert!(stack.switch_workspace(9));
+        assert_eq!(stack.adjacent_workspace(true), None);
+        assert_eq!(stack.last_workspace(), Some(2));
+        assert!(stack.switch_workspace(stack.last_workspace().unwrap()));
+        assert_eq!(stack.active_workspace(), 2);
+        assert_eq!(stack.last_workspace(), Some(9));
+        assert!(stack.switch_workspace(stack.last_workspace().unwrap()));
+        assert_eq!(stack.active_workspace(), 9);
+    }
+
+    #[test]
+    fn moving_to_adjacent_workspace_does_not_change_switch_history() {
+        let mut stack = stack_of(&[1, 2]);
+        assert!(stack.switch_workspace(2));
+        stack.push(3);
+        assert!(stack.move_visible_to_workspace(&3, stack.adjacent_workspace(true).unwrap()));
+        assert_eq!(stack.workspace_of(&3), Some(3));
+        assert_eq!(stack.active_workspace(), 2);
+        assert_eq!(stack.last_workspace(), Some(1));
+        assert!(visible(&stack).is_empty());
+        assert!(stack.switch_workspace(3));
+        assert_eq!(visible(&stack), vec![3]);
     }
 
     fn stack_of(items: &[u32]) -> Stack<u32> {

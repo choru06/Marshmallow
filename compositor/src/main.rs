@@ -25,6 +25,7 @@ mod recording_control;
 mod recording_lease;
 mod reload;
 mod shell;
+mod snapshot;
 mod spawn;
 mod state;
 mod touch;
@@ -55,7 +56,7 @@ use tracing_subscriber::EnvFilter;
 
 use crate::{
     backend::Backend,
-    cli::{BackendKind, Command, Options},
+    cli::{BackendKind, Command, InspectMode, Options},
     state::{InitParams, State},
 };
 
@@ -106,6 +107,28 @@ fn main() -> ExitCode {
                 Err(err) => {
                     eprintln!("DRM atomic test {} {connector}: {err}", path.display());
                     ExitCode::FAILURE
+                }
+            };
+        }
+        Ok(Command::Inspect { config, mode }) => {
+            let result = match config {
+                Some(path) => std::fs::read_to_string(&path)
+                    .map_err(|err| config::ConfigError::Read(format!("{}: {err}", path.display())))
+                    .and_then(|text| config::parse(&text)),
+                None => config::default_path().map_or_else(
+                    || Ok(config::Config::default()), |path| config::load(&path)),
+            };
+            return match result {
+                Ok(config) => {
+                    match mode {
+                        InspectMode::Check => println!("configuration syntax and bindings OK"),
+                        InspectMode::ListBindings => print!("{}", config::binding_report(&config)),
+                    }
+                    ExitCode::SUCCESS
+                }
+                Err(err) => {
+                    eprintln!("marshmallow-compositor: {err}");
+                    ExitCode::from(2)
                 }
             };
         }

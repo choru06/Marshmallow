@@ -37,6 +37,8 @@ autostart = [
 # Super+Alt+F10: restore only the batch-arranged visible windows.
 # Super+Alt+Up/Down snap to the top/bottom half, on any output.
 # Super+Shift+Left/Right snap to the top corners; Super+Ctrl+Left/Right bottom corners.
+# Super+Alt+1..5 snap to left/center/right third, left/right two thirds.
+# Super+Ctrl+Alt+1..5 snap to top/middle/bottom third, top/bottom two thirds.
 # Super+1..9 switch workspace; Super+Shift+1..9 move focused window without following.
 # Super+Page_Up/Page_Down: previous/next numbered workspace (wrap).
 # Super+Alt+Page_Up/Page_Down: previous/next occupied workspace.
@@ -49,6 +51,19 @@ autostart = [
 # A binding below with the same canonical keys replaces the earlier one.
 # Limits: 1 MiB total, 1024 user bindings and 128 nonempty autostart commands.
 # Commands need a nonempty executable and cannot contain NUL; empty arguments are allowed.
+# Super+Alt+Shift+Page_Up/Page_Down moves to the previous/next workspace without following.
+# Super+Alt+T balances 2–4 visible windows; Super+Ctrl+T main + stack (2–3).
+# Super+Ctrl+Alt+Shift+R restores every snapped window on the active workspace.
+# Super+Shift+T toggles persistent balanced tiling (1–16 windows) on this workspace.
+# Super+Shift+V toggles paged horizontal tiling; Super+Ctrl+bracketleft/bracketright changes focus/page.
+# Super+Ctrl+Page_Up/Page_Down jumps to the previous/next page.
+# Super+Ctrl+V cycles preferred page columns (1–3), per workspace.
+# Super+Ctrl+Alt+L/H grows/shrinks the focused tile's relative width.
+# Super+Ctrl+Alt+Shift+1/2/3 sets viewport width weights to narrow/normal/wide (1/2/4).
+# Super+Ctrl+Shift+V resets the focused tile's width preference.
+# Super+Ctrl+Alt+Shift+H/J/K/L swaps the focused tile left/down/up/right.
+# Super+Ctrl+bracketleft/bracketright focuses previous/next tile in stable layout order.
+# Custom grid action example: snap-grid-2-3-1-2 = column 2 of 3, row 1 of 2.
 default_bindings = true
 # Hold Shift alone during a drag to preview and select a custom zone.
 # drag_snap_zones = true
@@ -77,6 +92,27 @@ snap_group_control = false
 # Super+Alt+Shift+G dissolves the focused group. Group minimize has no default.
 # Opt in only in a trusted local Wayland session; all connected clients can request moves.
 workspace_window_control = false
+# Explicit startup opt-in; e.g. [1, 3]. Empty preserves floating defaults.
+auto_layout_workspaces = []
+# Alternative paged viewport: one to three columns per page, follows focus.
+# Do not list the same workspace in both options.
+viewport_workspaces = []
+# Initial preferred columns per viewport page (1, 2 or 3; default 2).
+viewport_columns = 2
+# Optional continuous strip workspaces, exclusive with other layout lists.
+# strip_workspaces = [3]
+# Super+Shift+B toggles strip mode; Super+Ctrl+bracketleft/bracketright reveals the previous/next tile.
+# Keyboard page-slide duration in milliseconds (0 disables motion, max 500).
+viewport_animation_ms = 180
+# Map/restore fade-in; floating-workspace minimize/close fade-out and close shrink. 0 disables.
+window_animation_ms = 160
+# Three-finger horizontal swipe in page and continuous strip modes; velocity-based settling.
+viewport_swipe = true
+# Super+right-button drag: page divider or focused strip tile left/right edge (precision widths).
+viewport_boundary_resize = true
+# Super+Shift+left-button drag reorders the focused strip tile on release.
+# Holding near either edge scrolls the strip while dragging.
+strip_pointer_reorder = true
 
 [keyboard]
 layout = "kr"

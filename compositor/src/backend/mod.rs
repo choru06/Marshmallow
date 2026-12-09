@@ -98,6 +98,11 @@ macro_rules! scene {
         Scene {
             output: &$state.output,
             space: &$state.space,
+            usable: $state.usable_area(),
+            viewport_offset: $state.viewport_offset(),
+            strip_settle_offsets: $state.strip_settle_render_offsets(),
+            window_fades: $state.window_fade_scene(),
+            close_frames: $state.close_animation_frames(),
             windows: $state.stack.visible_bottom_to_top().collect(),
             fullscreen: $fullscreen.map_or_else(Vec::new, |root| $state.stack.visible_transient_tree(root)),
             lock: $state
@@ -122,6 +127,7 @@ macro_rules! scene {
             thumbnail_paint: &$state.assist_thumbnail_paint,
             overview: $state.overview.as_ref().map(|view| (view, &$state.overview_paint)),
             overview_exit: $state.overview_exit.as_ref().map(|exit| (exit, &$state.overview_paint)),
+            strip_preview: $state.strip_reorder_preview().map(|preview| (preview, &$state.strip_ghost_paint, &$state.strip_marker_paint)),
         }
     }};
 }
@@ -378,11 +384,18 @@ impl State {
         let pending = matches!(self.lock, LockState::Pending(_));
         let epoch = self.lock_epoch;
         let time = Duration::from(self.clock.now());
+        let usable = self.usable_area();
+        let viewport_offset = self.viewport_offset();
+        let strip_settle_offsets = self.strip_settle_render_offsets();
+        let window_fades = self.window_fade_scene();
+        let close_frames = self.close_animation_frames();
         let Some(extra) = self.extra_outputs.get_mut(index) else { return };
         if extra.backend.busy() || extra.backend.failed()
             || (!extra.dirty && !(pending && extra.lock_epoch != Some(epoch))) { return; }
         extra.dirty = false;
         let scene = Scene {
+            usable, viewport_offset, strip_settle_offsets, window_fades, close_frames,
+            strip_preview: None,
             output: &extra.output,
             space: &self.space,
             windows: self.stack.visible_bottom_to_top().collect(),
@@ -436,8 +449,15 @@ impl State {
                 _ => None,
             }
         } else { None };
+        let usable = self.usable_area();
+        let viewport_offset = self.viewport_offset();
+        let strip_settle_offsets = self.strip_settle_render_offsets();
+        let window_fades = self.window_fade_scene();
+        let close_frames = self.close_animation_frames();
         let Some(extra) = self.extra_outputs.get_mut(index) else { return };
         let scene = Scene {
+            usable, viewport_offset, strip_settle_offsets, window_fades, close_frames,
+            strip_preview: None,
             output: &extra.output, space: &self.space,
             windows: self.stack.visible_bottom_to_top().collect(), fullscreen: Vec::new(),
             lock: self.lock.is_locked().then_some(extra.lock_surface.as_ref()),

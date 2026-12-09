@@ -314,6 +314,7 @@ impl State {
                 self.unmap_window(&window);
             } else {
                 self.reconcile_committed_snap_limits(&window);
+                self.auto_layout_hints_changed(&window);
             }
             return;
         }

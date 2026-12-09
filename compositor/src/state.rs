@@ -126,6 +126,17 @@ pub struct State {
     pub primary_lock_epoch: Option<u64>,
     pub space: Space<Window>,
     pub stack: Stack<Window>,
+    /// Coalesce membership/geometry changes until event-loop refresh.
+    pub auto_layout_dirty: bool,
+    pub viewport_slide_requested: bool,
+    pub(crate) strip_reorder_drag: Option<crate::shell::StripReorderDrag>,
+    pub(crate) strip_settle: Option<crate::shell::StripSettle>,
+    pub(crate) window_fades: Vec<crate::shell::WindowFade>,
+    pub(crate) prepared_close: Option<crate::shell::PreparedClose>,
+    pub(crate) closed_animations: Vec<crate::shell::ClosedAnimation>,
+    pub viewport_swipe: Option<crate::wm::gesture::ViewportSwipe>,
+    pub viewport_slide: Option<crate::wm::animation::ViewportSlide>,
+    pub viewport_slide_tick: std::time::Instant,
     pub workspace_subscribers: Vec<crate::handlers::workspace::Subscription>,
     pub membership_subscribers: Vec<crate::handlers::window_workspace::Manager>,
     pub(crate) membership_publication: Option<crate::handlers::window_workspace::Publication>,
@@ -199,6 +210,8 @@ pub struct State {
     pub assist_thumbnail_paint: crate::render::ThumbnailPaint,
     pub assist_pointer: crate::wm::snap_assist::Pick<u32, Window>,
     pub assist_touch: crate::wm::snap_assist::Pick<smithay::backend::input::TouchSlot, Window>,
+    pub strip_ghost_paint: crate::render::PreviewPaint,
+    pub strip_marker_paint: crate::render::PreviewPaint,
 
     // Smithay protocol states that handler traits need access to
     pub compositor_state: CompositorState,
@@ -369,6 +382,8 @@ impl State {
         let usable_area = layer_map_for_output(&output).non_exclusive_zone();
 
         let config_reload = crate::reload::ReloadTask::with_wakeup(loop_signal.clone());
+        let stack = Stack::with_auto_layout(config.auto_layout_workspaces, config.viewport_workspaces, config.strip_workspaces, config.viewport_columns);
+        info!(socket = ?socket_name, "listening");
 
         Ok(Self {
             display_handle: dh,
@@ -386,7 +401,17 @@ impl State {
             extra_outputs: Vec::new(),
             primary_lock_epoch: None,
             space,
-            stack: Stack::default(),
+            stack,
+            auto_layout_dirty: false,
+            viewport_slide_requested: false,
+            strip_reorder_drag: None,
+            strip_settle: None,
+            window_fades: Vec::new(),
+            prepared_close: None,
+            closed_animations: Vec::new(),
+            viewport_swipe: None,
+            viewport_slide: None,
+            viewport_slide_tick: std::time::Instant::now(),
             workspace_subscribers: Vec::new(),
             membership_subscribers: Vec::new(),
             membership_publication: None,
@@ -439,6 +464,8 @@ impl State {
             assist_thumbnail_paint: crate::render::ThumbnailPaint::default(),
             assist_pointer: Default::default(),
             assist_touch: Default::default(),
+            strip_ghost_paint: crate::render::PreviewPaint::default(),
+            strip_marker_paint: crate::render::PreviewPaint::default(),
             compositor_state,
             xdg_shell_state,
             layer_shell_state,
@@ -538,6 +565,12 @@ impl State {
         }
         self.foreign_toplevel_state.cleanup_closed_handles();
         self.refresh_idle_inhibition();
+        self.refresh_auto_layout();
+        self.advance_strip_reorder();
+        self.advance_strip_settle();
+        self.advance_viewport_slide();
+        self.advance_window_fades();
+        self.advance_closed_animations();
         self.refresh_workspace_subscribers();
         self.prune_membership_subscribers();
         if let Err(err) = self.display_handle.flush_clients() {

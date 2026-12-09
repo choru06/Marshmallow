@@ -127,6 +127,21 @@ impl CompositorHandler for State {
     }
 
     fn commit(&mut self, surface: &WlSurface) {
+        // Read the assignment without consuming it. On a root null commit,
+        // copy the previous renderer-owned content before Smithay clears it.
+        let removing = with_states(surface, |data| {
+            matches!(data.cached_state.get::<SurfaceAttributes>().current().buffer.as_ref(), Some(BufferAssignment::Removed))
+        });
+        let snapshot_window = removing.then(|| self.window_for_surface(surface)).flatten();
+        if let Some(window) = snapshot_window {
+            self.prepare_close_snapshot(&window);
+        } else if self.prepared_close.is_some() {
+            // A newer client commit, including a subsurface detach, makes
+            // an explicit close capture stale.
+            let mut root = surface.clone();
+            while let Some(parent) = get_parent(&root) { root = parent; }
+            self.discard_prepared_close(&root);
+        }
         on_commit_buffer_handler::<Self>(surface);
         if !is_sync_subsurface(surface) {
             let mut root = surface.clone();

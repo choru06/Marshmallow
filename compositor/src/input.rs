@@ -6,7 +6,8 @@
 
 use smithay::{
     backend::input::{
-        AbsolutePositionEvent, Axis, AxisSource, ButtonState, Event, InputBackend, InputEvent,
+        AbsolutePositionEvent, Axis, AxisSource, ButtonState, Device, Event, InputBackend, InputEvent,
+        GestureBeginEvent, GestureEndEvent, GestureSwipeUpdateEvent,
         KeyState, KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent, PointerMotionEvent, TouchEvent,
     },
     input::{
@@ -163,6 +164,7 @@ impl State {
         self.idle_notifier_state.notify_activity(&self.seat);
         match event {
             InputEvent::Keyboard { event } => {
+                if event.state() == KeyState::Pressed { self.abort_viewport_swipe(); }
                 self.on_key(event.key_code(), event.state(), event.time_msec());
             }
             InputEvent::PointerMotion { event } => {
@@ -182,10 +184,31 @@ impl State {
                 }
             }
             InputEvent::PointerButton { event } => {
+                if event.state() == ButtonState::Pressed { self.abort_viewport_swipe(); }
                 self.on_pointer_button(event.button_code(), event.state(), event.time_msec());
             }
-            InputEvent::PointerAxis { event } => self.on_pointer_axis::<B>(&event),
+            InputEvent::PointerAxis { event } => {
+                self.abort_viewport_swipe();
+                self.on_pointer_axis::<B>(&event);
+            }
+            InputEvent::GestureSwipeBegin { event } => self.begin_viewport_swipe(event.device().id(), event.fingers(), event.time_msec()),
+            InputEvent::GestureSwipeUpdate { event } => {
+                if self.viewport_swipe.as_ref().is_some_and(|swipe| swipe.owns_device(&event.device().id())) {
+                    self.update_viewport_swipe(event.delta_x(), event.delta_y(), event.time_msec());
+                }
+            }
+            InputEvent::GestureSwipeEnd { event } => {
+                if self.viewport_swipe.as_ref().is_some_and(|swipe| swipe.owns_device(&event.device().id())) {
+                    self.end_viewport_swipe(event.cancelled(), event.time_msec());
+                }
+            }
+            InputEvent::DeviceRemoved { device } => {
+                if self.viewport_swipe.as_ref().is_some_and(|swipe| swipe.owns_device(&device.id())) {
+                    self.abort_viewport_swipe();
+                }
+            }
             InputEvent::TouchDown { event } => {
+                self.abort_viewport_swipe();
                 let output = self.output_geometry();
                 let location = touch_location.unwrap_or_else(|| event.position_transformed(output.size) + output.loc.to_f64());
                 if !location.x.is_finite() || !location.y.is_finite() { return; }
@@ -242,8 +265,8 @@ impl State {
                 self.cancel_overview_press();
                 self.on_touch_cancel();
             }
-            // Relative motion, gestures, tablets and switches arrive with the
-            // libinput backend in stage 1/2.
+            // Other gesture types, relative motion, tablets and switches
+            // retain the existing stage-0 routing policy.
             _ => {}
         }
     }
@@ -422,6 +445,28 @@ impl State {
             if binding.action == Action::ToggleFocusIsolation && !state.can_toggle_focus_isolation() {
                 return FilterResult::Forward;
             }
+            if let Action::SwapTile(direction) = &binding.action {
+                if !state.can_swap_tile(*direction) {
+                    return FilterResult::Forward;
+                }
+            }
+            if let Action::FocusTile { next } = &binding.action {
+                if state.ordered_tile_focus_target(*next).is_none() {
+                    return FilterResult::Forward;
+                }
+            }
+            if let Action::FocusPage { next } = &binding.action {
+                if state.page_focus_target(*next).is_none() { return FilterResult::Forward; }
+            }
+            if let Action::SetViewportWidth(width) = &binding.action {
+                if state.viewport_width_target(*width).is_none() { return FilterResult::Forward; }
+            }
+            if let Action::AdjustViewportWidth(change) = &binding.action {
+                if !state.can_adjust_viewport_width(*change) { return FilterResult::Forward; }
+            }
+            if binding.action == Action::CycleViewportColumns && !state.can_cycle_viewport_columns() {
+                return FilterResult::Forward;
+            }
             if binding.action == Action::ToggleDesktop && !state.can_toggle_desktop() {
                 return FilterResult::Forward;
             }
@@ -482,6 +527,29 @@ impl State {
             {
                 return FilterResult::Forward;
             }
+            if let Action::AdjacentWorkspace { next, move_window } = &binding.action {
+                if !state.can_toggle_desktop() || state.stack.adjacent_workspace(*next).is_none()
+                    || (*move_window && state.focused_window().is_none())
+                {
+                    return FilterResult::Forward;
+                }
+            }
+            if binding.action == Action::LastWorkspace
+                && (!state.can_toggle_desktop() || state.stack.last_workspace().is_none())
+            {
+                return FilterResult::Forward;
+            }
+            if let Action::TileVisible(mode) = &binding.action {
+                if state.workspace_tile_targets(*mode).is_none() {
+                    return FilterResult::Forward;
+                }
+            }
+            if binding.action == Action::RestoreSnapped && !state.can_restore_snapped() {
+                return FilterResult::Forward;
+            }
+            if matches!(&binding.action, Action::ToggleAutoLayout | Action::ToggleViewport | Action::ToggleStrip) && !state.can_toggle_auto_layout() {
+                return FilterResult::Forward;
+            }
             state.suppressed_keys.push(keycode);
             FilterResult::Intercept(Some(binding.action.clone()))
         });
@@ -534,8 +602,11 @@ impl State {
                 }
             }
             Action::CloseWindow => {
-                if let Some(toplevel) = self.focused_window().and_then(|w| w.toplevel().cloned()) {
-                    toplevel.send_close();
+                if let Some(window) = self.focused_window() {
+                    if let Some(toplevel) = window.toplevel().cloned() {
+                        self.prepare_close_snapshot(&window);
+                        toplevel.send_close();
+                    }
                 }
             }
             Action::Minimize => {
@@ -577,6 +648,31 @@ impl State {
             Action::SwitchWorkspace(workspace) => { self.switch_workspace(workspace); }
             Action::MoveToWorkspace(workspace) => self.move_focused_to_workspace(workspace),
             Action::NavigateWorkspace { target, follow } => self.navigate_workspace(target, follow),
+            Action::SwapTile(direction) => self.swap_tile(direction),
+            Action::FocusTile { next } => self.focus_tile(next),
+            Action::TileVisible(mode) => self.tile_workspace(mode),
+            Action::RestoreSnapped => self.restore_snapped_workspace(),
+            Action::ToggleAutoLayout => self.toggle_auto_layout(),
+            Action::ToggleViewport => self.toggle_viewport(),
+            Action::ToggleStrip => self.toggle_strip(),
+            Action::FocusPage { next } => self.focus_page(next),
+            Action::CycleViewportColumns => self.cycle_viewport_columns(),
+            Action::AdjustViewportWidth(change) => self.adjust_viewport_width(change),
+            Action::SetViewportWidth(width) => self.set_viewport_width(width),
+            Action::AdjacentWorkspace { next, move_window } => {
+                if let Some(workspace) = self.stack.adjacent_workspace(next) {
+                    if move_window {
+                        self.move_focused_to_workspace(workspace);
+                    } else {
+                        self.switch_workspace(workspace);
+                    }
+                }
+            }
+            Action::LastWorkspace => {
+                if let Some(workspace) = self.stack.last_workspace() {
+                    self.switch_workspace(workspace);
+                }
+            }
             Action::Snap(side) => {
                 if self.can_toggle_desktop() {
                     if let Some(window) = self.focused_window() {
@@ -796,13 +892,13 @@ impl State {
             self.refresh_workspace_pointer();
         }
         let serial = SERIAL_COUNTER.next_serial();
-        if button_state == ButtonState::Pressed && !pointer.is_grabbed() {
+        let was_grabbed = pointer.is_grabbed();
+        if button_state == ButtonState::Pressed && !was_grabbed {
             let location = pointer.current_location();
             let hit = self.hit_test(location);
-            let super_held = self
-                .seat
-                .get_keyboard()
-                .is_some_and(|keyboard| keyboard.modifier_state().logo);
+            let modifiers = self.seat.get_keyboard().map(|keyboard| keyboard.modifier_state());
+            let super_held = modifiers.as_ref().is_some_and(|mods| mods.logo);
+            let shift_held = modifiers.as_ref().is_some_and(|mods| mods.shift);
             if let (true, Some((Hit::Window(window), _, _))) = (super_held, &hit) {
                 if !self.lock.is_locked() && (button == BTN_LEFT || button == BTN_RIGHT) {
                     let start = GrabStartData {
@@ -812,7 +908,15 @@ impl State {
                     };
                     let seat = self.seat.clone();
                     if button == BTN_LEFT {
-                        self.start_move(&seat, window.clone(), start, serial);
+                        if shift_held && self.stack.strip_enabled() && self.config.strip_pointer_reorder {
+                            self.start_strip_reorder(&seat, window, start, serial);
+                        } else {
+                            self.start_move(&seat, window.clone(), start, serial);
+                        }
+                    } else if self.start_viewport_boundary_resize(&seat, window, GrabStartData { focus: None, button, location }, serial) {
+                        // The dedicated grab consumes the press and release.
+                    } else if self.stack.strip_enabled() && self.config.viewport_boundary_resize {
+                        // Do not silently abandon strip mode on a rejected divider.
                     } else if let Some(geometry) = self.space.element_geometry(window) {
                         let edges = nearest_corner(geometry, location);
                         self.start_resize(
@@ -865,6 +969,11 @@ impl State {
             && self.seat.get_keyboard().is_some_and(|keyboard| Modifiers::from(&keyboard.modifier_state()) == Modifiers::default())
         {
             self.rearm_pointer_constraint();
+        }
+        if was_grabbed && !pointer.is_grabbed() {
+            // Re-hit-test after releasing a compositor grab. Its last motion
+            // may have moved the cell boundary underneath the stationary mouse.
+            self.refresh_workspace_pointer();
         }
     }
 

@@ -21,6 +21,8 @@ fn patch_has_ink(pixels: &[u8], point: Point<f64, Logical>) -> bool {
 #[test]
 fn confined_named_cursor_renders_at_guest_position_and_pointer_lock_hides_it() {
     let mut server = TestServer::new();
+    // Inspect stable scene colors rather than the entering-window transition.
+    server.state.config.window_animation_ms = 0;
     let mut client = server.connect();
     let window = server.window(&mut client, 300, 200);
     server

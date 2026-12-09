@@ -107,6 +107,17 @@ impl HeadlessBackend {
         }
     }
 
+    /// Preserve close snapshots in storage owned by the active renderer.
+    pub fn capture_close_texture(&mut self, window: &smithay::desktop::Window,
+        size: smithay::utils::Size<i32, smithay::utils::Logical>,
+    ) -> Result<crate::snapshot::CloseTexture, String> {
+        match &mut self.target {
+            RenderTarget::Pixman { renderer, .. } => crate::snapshot::CloseTexture::capture_pixman(renderer, window, size),
+            RenderTarget::Gles { renderer, .. } | RenderTarget::GlesDirect { renderer, .. } =>
+                crate::snapshot::CloseTexture::capture_gles(renderer, window, size),
+        }
+    }
+
     pub fn capture_rgba(&mut self, scene: &render::Scene<'_>) -> Result<render::CapturedFrame, render::ScreenshotError> {
         match &mut self.target {
             RenderTarget::Pixman { renderer, .. } => render::capture_rgba::<_, Image<'static, 'static>>(renderer, scene),
@@ -298,7 +309,7 @@ fn render_target<R, T>(
     vkms: Option<&mut VkmsOutput>, scene: &render::Scene<'_>, force_redraw: bool, rgba_readback: bool,
 ) -> Result<Option<RenderElementStates>, String>
 where
-    R: Renderer + ImportAll + ImportMem + Bind<T> + ExportMem,
+    R: Renderer + ImportAll + ImportMem + Bind<T> + ExportMem + crate::snapshot::SnapshotRenderer,
     R::TextureId: Clone + Texture + Send + 'static,
 {
     let elements = render::scene_elements(renderer, scene);

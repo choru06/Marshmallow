@@ -28,6 +28,8 @@ usage: marshmallow-compositor [options]
   --render-node PATH|auto    exact EGL DRM render node (auto is native-only)
   --spawn COMMAND            run COMMAND with `sh -c` after start (repeatable)
   --no-autostart             ignore the config's autostart list
+  --check-config             validate config syntax and bindings, without starting a session
+  --list-bindings            list configured keys/actions as TSV, without starting a session
   --exit-after SECONDS       quit after SECONDS
   --screenshot PATH          write the composited output to PATH (PNG)
   --screenshot-after SECONDS when to take the screenshot (default 3)
@@ -125,6 +127,12 @@ impl Default for Options {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InspectMode {
+    Check,
+    ListBindings,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Command {
     Run(Options),
@@ -135,6 +143,7 @@ pub enum Command {
     VerifyVkms(PathBuf, String),
     GroupProfiles,
     GroupControl(crate::group_control_client::Request),
+    Inspect { config: Option<PathBuf>, mode: InspectMode },
     Help,
     Version,
 }
@@ -193,7 +202,14 @@ where
     if args.iter().any(|arg| arg == "--group-profiles") {
         return Err("--group-profiles must be used alone".into());
     }
+    if args.iter().any(|arg| arg == "--check-config" || arg == "--list-bindings")
+        && args.iter().any(|arg| matches!(arg.to_str(), Some("--probe-drm" | "--test-drm" | "--test-drm-multi" | "--verify-vkms" | "--verify-vkms-multi")))
+    {
+        return Err("configuration inspection only accepts --config".into());
+    }
     let mut options = Options::default();
+    let mut inspect = None;
+    let mut run_option = false;
     let mut args = args.into_iter().peekable();
     if args.peek().is_some_and(|arg| arg == "--test-drm") {
         args.next();
@@ -216,6 +232,9 @@ where
                 .into_string()
                 .map_err(|value| format!("value of {name} is not UTF-8: {value:?}"))
         };
+        if !matches!(arg.as_str(), "--config" | "--check-config" | "--list-bindings" | "-h" | "--help" | "-V" | "--version") {
+            run_option = true;
+        }
         match arg.as_str() {
             "-h" | "--help" => return Ok(Command::Help),
             "-V" | "--version" => return Ok(Command::Version),
@@ -235,6 +254,12 @@ where
                 }
             }
             "--config" => options.config = Some(PathBuf::from(value(&arg)?)),
+            "--check-config" | "--list-bindings" => {
+                if inspect.is_some() {
+                    return Err("choose only one configuration inspection mode".into());
+                }
+                inspect = Some(if arg == "--check-config" { InspectMode::Check } else { InspectMode::ListBindings });
+            }
             "--socket" => options.socket = Some(socket_name(&value(&arg)?)?),
             "--size" => options.size = size(&value(&arg)?)?,
             "--refresh-mhz" => {
@@ -286,6 +311,12 @@ where
             }
             other => return Err(format!("unknown option {other:?}")),
         }
+    }
+    if let Some(mode) = inspect {
+        if run_option {
+            return Err("configuration inspection only accepts --config".into());
+        }
+        return Ok(Command::Inspect { config: options.config, mode });
     }
     if options.vkms_output.is_some() && (options.backend != BackendKind::Headless || options.autostart) {
         return Err("--vkms-output requires --backend headless --no-autostart".into());
@@ -531,6 +562,35 @@ mod tests {
             vec!["--record-control", "--group-control", "inspect", "-"],
         ] {
             assert!(parse(args.iter().map(OsString::from)).is_err(), "accepted {args:?}");
+        }
+    }
+
+    #[test]
+    fn inspection_accepts_config_in_either_order_and_no_run_options() {
+        for args in [
+            ["--list-bindings", "--config", "custom.toml"],
+            ["--config", "custom.toml", "--list-bindings"],
+        ] {
+            assert_eq!(parse(args.iter().map(OsString::from)), Ok(Command::Inspect {
+                config: Some(PathBuf::from("custom.toml")), mode: InspectMode::ListBindings,
+            }));
+        }
+        assert_eq!(parse(["--check-config"].iter().map(OsString::from)),
+                   Ok(Command::Inspect { config: None, mode: InspectMode::Check }));
+        for args in [
+            vec!["--check-config", "--list-bindings"],
+            vec!["--check-config", "--record-control"],
+            vec!["--record-control", "--list-bindings"],
+            vec!["--list-bindings", "--probe-drm", "fixture/card0"],
+            vec!["--probe-drm", "fixture/card0", "--check-config"],
+            vec!["--check-config", "--test-drm", "fixture/card0", "Virtual-1"],
+            vec!["--test-drm", "fixture/card0", "Virtual-1", "--list-bindings"],
+            vec!["--list-bindings", "--group-control", "catalog", "", "all", "0"],
+
+            vec!["--list-bindings", "--spawn", "ignored"],
+            vec!["--size", "800x600", "--check-config"],
+        ] {
+            assert!(parse(args.iter().map(OsString::from)).is_err());
         }
     }
 

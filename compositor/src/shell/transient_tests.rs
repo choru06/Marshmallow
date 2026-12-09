@@ -62,6 +62,8 @@ fn colored_layer(
 #[test]
 fn fullscreen_dialog_and_parent_render_and_hit_above_top_layer_below_overlay() {
     let mut server = TestServer::new();
+    // Inspect stable scene colors rather than the entering-window transition.
+    server.state.config.window_animation_ms = 0;
     let mut client = server.connect();
     let _top = colored_layer(&mut server, &mut client, Layer::Top, 0xff00_00ff);
     let parent = server.window(&mut client, 800, 600);

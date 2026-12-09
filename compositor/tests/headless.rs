@@ -776,6 +776,429 @@ fn workspace_activation_commits_atomically_and_updates_both_clients() {
 }
 
 #[test]
+fn continuous_strip_reveals_wide_focused_tile_and_preserves_partially_visible_neighbor() {
+    let dir = std::env::temp_dir().join(format!("mm-strip-{}-{}", std::process::id(), NEXT_ID.fetch_add(1, Ordering::SeqCst)));
+    fs::create_dir_all(&dir).expect("strip dir");
+    let config = dir.join("config.toml");
+    let path = dir.join("strip.png");
+    fs::write(&config, "strip_workspaces = [1]\nviewport_columns = 2\nviewport_animation_ms = 0\n").expect("strip config");
+    let compositor = Compositor::start(&["--config", config.to_str().unwrap(),
+        "--screenshot", path.to_str().unwrap(), "--screenshot-after", "5"]);
+
+    fn commit_tile(queue: &mut EventQueue<Client>, client: &mut Client, window: &Toplevel, size: (i32, i32), color: u32) {
+        let (surface, serial) = client.xdg_configure.take().expect("strip configure");
+        assert_eq!(surface, window.xdg_surface);
+        surface.ack_configure(serial);
+        let buffer = client.buffer(&queue.handle(), size.0, size.1, color);
+        window.surface.attach(Some(&buffer), 0, 0);
+        window.surface.damage_buffer(0, 0, size.0, size.1);
+        window.surface.commit();
+        queue.roundtrip(client).expect("strip buffer commit");
+    }
+
+    let (_a, mut aq, mut ac) = compositor.connect();
+    let first = create_toplevel(&ac, &aq.handle(), "strip red");
+    map_toplevel(&mut aq, &mut ac, &first, (300, 200), 0xff_ff_00_00);
+    let half = (OUTPUT_SIZE.0 / 2, OUTPUT_SIZE.1);
+    wait_until(&mut aq, &mut ac, "strip first independent width", |c| {
+        c.toplevel_size == Some(half) && c.toplevel_states.contains(&xdg_toplevel::State::TiledLeft)
+    });
+    commit_tile(&mut aq, &mut ac, &first, half, 0xff_ff_00_00);
+    let (_b, mut bq, mut bc) = compositor.connect();
+    let second = create_toplevel(&bc, &bq.handle(), "strip wide green");
+    let wide = (OUTPUT_SIZE.0 * 3 / 4, OUTPUT_SIZE.1);
+    second.toplevel.set_min_size(wide.0, 0);
+    map_toplevel(&mut bq, &mut bc, &second, (300, 200), 0xff_00_ff_00);
+    wait_until(&mut bq, &mut bc, "strip focused wide tile", |c| {
+        c.toplevel_size == Some(wide) && c.keyboard_focus.as_ref() == Some(&second.surface)
+    });
+    commit_tile(&mut bq, &mut bc, &second, wide, 0xff_00_ff_00);
+    aq.roundtrip(&mut ac).expect("first remains half width");
+    assert_eq!(ac.toplevel_size, Some(half));
+    assert!(!path.exists(), "capture must follow both commits");
+    let deadline = Instant::now() + TIMEOUT;
+    while !path.exists() {
+        assert!(Instant::now() < deadline, "strip screenshot missing");
+        bq.roundtrip(&mut bc).expect("strip roundtrip");
+        thread::sleep(Duration::from_millis(50));
+    }
+    thread::sleep(Duration::from_millis(200));
+    let image = read_png(&path);
+    let divider = (OUTPUT_SIZE.0 / 4) as u32;
+    assert_eq!(image.pixel(10, 100), [255, 0, 0, 255]);
+    assert_eq!(image.pixel(divider - 1, 100), [255, 0, 0, 255]);
+    assert_eq!(image.pixel(divider, 100), [0, 255, 0, 255]);
+    assert_eq!(image.pixel(image.width - 10, 100), [0, 255, 0, 255]);
+    drop(compositor);
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn viewport_clips_oversized_current_page_buffer_to_its_assigned_cell() {
+    let dir = std::env::temp_dir().join(format!("mm-viewport-clip-{}-{}", std::process::id(), NEXT_ID.fetch_add(1, Ordering::SeqCst)));
+    fs::create_dir_all(&dir).expect("clip dir");
+    let config = dir.join("config.toml");
+    let path = dir.join("clip.png");
+    fs::write(&config, "viewport_workspaces = [1]\n").expect("viewport config");
+    let compositor = Compositor::start(&["--config", config.to_str().unwrap(),
+        "--screenshot", path.to_str().unwrap(), "--screenshot-after", "5"]);
+
+    fn commit_size(queue: &mut EventQueue<Client>, client: &mut Client, window: &Toplevel, size: (i32, i32), color: u32) {
+        let (surface, serial) = client.xdg_configure.take().expect("viewport configure");
+        assert_eq!(surface, window.xdg_surface);
+        surface.ack_configure(serial);
+        let buffer = client.buffer(&queue.handle(), size.0, size.1, color);
+        window.surface.attach(Some(&buffer), 0, 0);
+        window.surface.damage_buffer(0, 0, size.0, size.1);
+        window.surface.commit();
+        queue.roundtrip(client).expect("clip buffer commit");
+    }
+
+    let (_a, mut aq, mut ac) = compositor.connect();
+    let _bar = create_bar(&mut aq, &mut ac, BAR_HEIGHT, 0xff_00_00_ff);
+    aq.roundtrip(&mut ac).expect("bar roundtrip");
+    let first = create_toplevel(&ac, &aq.handle(), "oversized red");
+    map_toplevel(&mut aq, &mut ac, &first, (300, 200), 0xff_ff_00_00);
+    let height = OUTPUT_SIZE.1 - BAR_HEIGHT as i32;
+    let fill = (OUTPUT_SIZE.0, height);
+    let half = (OUTPUT_SIZE.0 / 2, height);
+    wait_until(&mut aq, &mut ac, "first fill", |c| {
+        c.toplevel_size == Some(fill) && c.toplevel_states.contains(&xdg_toplevel::State::TiledLeft)
+    });
+    commit_size(&mut aq, &mut ac, &first, fill, 0xff_ff_00_00);
+    let (_b, mut bq, mut bc) = compositor.connect();
+    let second = create_toplevel(&bc, &bq.handle(), "small green");
+    map_toplevel(&mut bq, &mut bc, &second, (300, 200), 0xff_00_ff_00);
+    wait_until(&mut bq, &mut bc, "second half", |c| c.toplevel_size == Some(half));
+    wait_until(&mut aq, &mut ac, "first half", |c| c.toplevel_size == Some(half));
+    // Red deliberately ignores the configured half width. Green submits a
+    // small buffer, exposing the part of its cell that must remain clear.
+    commit_size(&mut aq, &mut ac, &first, fill, 0xff_ff_00_00);
+    commit_size(&mut bq, &mut bc, &second, (300, 200), 0xff_00_ff_00);
+    assert!(!path.exists(), "capture must follow both commits");
+    let deadline = Instant::now() + TIMEOUT;
+    while !path.exists() {
+        assert!(Instant::now() < deadline, "clip screenshot missing");
+        bq.roundtrip(&mut bc).expect("clip roundtrip");
+        thread::sleep(Duration::from_millis(50));
+    }
+    thread::sleep(Duration::from_millis(200));
+    let image = read_png(&path);
+    assert_eq!(image.pixel(10, 10), [0, 0, 255, 255], "layer bar unaffected");
+    assert_eq!(image.pixel(half.0 as u32 - 1, BAR_HEIGHT + 20), [255, 0, 0, 255]);
+    assert_eq!(image.pixel(half.0 as u32, BAR_HEIGHT + 20), [0, 255, 0, 255]);
+    assert_ne!(image.pixel(half.0 as u32, BAR_HEIGHT + 250), [255, 0, 0, 255], "red leaked across tile boundary");
+    assert_ne!(image.pixel(image.width - 10, image.height - 10), [255, 0, 0, 255], "red leaked into neighboring tile");
+    drop(compositor);
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn viewport_three_columns_reflow_without_reconfiguring_unchanged_parked_tiles() {
+    let config = std::env::temp_dir().join(format!("mm-density-{}-{}", std::process::id(), NEXT_ID.fetch_add(1, Ordering::SeqCst)));
+    fs::write(&config, "viewport_workspaces = [1]\nviewport_columns = 3\n").expect("write density config");
+    let compositor = Compositor::start(&["--config", config.to_str().unwrap()]);
+    let _ = fs::remove_file(config);
+
+    fn commit_tile(queue: &mut EventQueue<Client>, client: &mut Client, window: &Toplevel, size: (i32, i32)) {
+        let (surface, serial) = client.xdg_configure.take().expect("density configure");
+        assert_eq!(surface, window.xdg_surface);
+        surface.ack_configure(serial);
+        let buffer = client.buffer(&queue.handle(), size.0, size.1, 0xff_00_ff_00);
+        window.surface.attach(Some(&buffer), 0, 0);
+        window.surface.damage_buffer(0, 0, size.0, size.1);
+        window.surface.commit();
+        queue.roundtrip(client).expect("density commit");
+    }
+
+    let mut windows = Vec::new();
+    for count in 1..=3 {
+        let (connection, mut queue, mut client) = compositor.connect();
+        let window = create_toplevel(&client, &queue.handle(), &format!("density-{count}"));
+        map_toplevel(&mut queue, &mut client, &window, (300, 200), 0xff_00_ff_00);
+        let expected_width = OUTPUT_SIZE.0 - OUTPUT_SIZE.0 * (count - 1) / count;
+        wait_until(&mut queue, &mut client, "new tile density", |c| {
+            c.toplevel_size == Some((expected_width, OUTPUT_SIZE.1))
+                && c.toplevel_states.contains(&xdg_toplevel::State::TiledLeft)
+                && c.keyboard_focus.as_ref() == Some(&window.surface)
+        });
+        windows.push((connection, queue, client, window));
+        for (index, (_, queue, client, window)) in windows.iter_mut().enumerate() {
+            let index = index as i32;
+            let width = OUTPUT_SIZE.0 * (index + 1) / count - OUTPUT_SIZE.0 * index / count;
+            let size = (width, OUTPUT_SIZE.1);
+            wait_until(queue, client, "all tile widths", |c| c.toplevel_size == Some(size));
+            // The latest width is different from the previous layout's.
+            commit_tile(queue, client, window, size);
+        }
+    }
+    // Drain pending activation events, then observe the two non-focused
+    // tiles. Page relocation alone must not request a new size configure.
+    for (_, queue, client, _) in &mut windows {
+        queue.roundtrip(client).expect("drain density configure");
+        client.xdg_configure = None;
+    }
+    let (_fourth_connection, mut fourth_queue, mut fourth_client) = compositor.connect();
+    let fourth = create_toplevel(&fourth_client, &fourth_queue.handle(), "density-fourth");
+    map_toplevel(&mut fourth_queue, &mut fourth_client, &fourth, (300, 200), 0xff_ff_00_00);
+    wait_until(&mut fourth_queue, &mut fourth_client, "single final page", |c| {
+        c.toplevel_size == Some(OUTPUT_SIZE)
+            && c.toplevel_states.contains(&xdg_toplevel::State::TiledLeft)
+            && c.keyboard_focus.as_ref() == Some(&fourth.surface)
+    });
+    commit_tile(&mut fourth_queue, &mut fourth_client, &fourth, OUTPUT_SIZE);
+    for (_, queue, client, _) in windows.iter_mut().take(2) {
+        queue.roundtrip(client).expect("parked tile roundtrip");
+        assert!(client.xdg_configure.is_none(), "unchanged parked tile must not be reconfigured");
+    }
+    fourth.toplevel.set_minimized();
+    fourth_queue.roundtrip(&mut fourth_client).expect("minimize fourth");
+    let (_, queue, client, third) = &mut windows[2];
+    wait_until(queue, client, "return to three-column page", |c| {
+        c.keyboard_focus.as_ref() == Some(&third.surface)
+    });
+}
+
+#[test]
+fn viewport_parks_other_page_and_does_not_draw_oversized_buffers() {
+    let dir = std::env::temp_dir().join(format!("mm-viewport-{}-{}", std::process::id(), NEXT_ID.fetch_add(1, Ordering::SeqCst)));
+    fs::create_dir_all(&dir).expect("viewport test dir");
+    let config = dir.join("config.toml");
+    let path = dir.join("viewport.png");
+    fs::write(&config, "viewport_workspaces = [1]\n").expect("viewport config");
+    let compositor = Compositor::start(&["--config", config.to_str().unwrap(),
+        "--screenshot", path.to_str().unwrap(), "--screenshot-after", "5"]);
+
+    fn commit_size(queue: &mut EventQueue<Client>, client: &mut Client, window: &Toplevel, size: (i32, i32), color: u32) {
+        let (surface, serial) = client.xdg_configure.take().expect("viewport configure");
+        assert_eq!(surface, window.xdg_surface);
+        surface.ack_configure(serial);
+        let buffer = client.buffer(&queue.handle(), size.0, size.1, color);
+        window.surface.attach(Some(&buffer), 0, 0);
+        window.surface.damage_buffer(0, 0, size.0, size.1);
+        window.surface.commit();
+        queue.roundtrip(client).expect("viewport buffer commit");
+    }
+
+    let (_a, mut aq, mut ac) = compositor.connect();
+    let first = create_toplevel(&ac, &aq.handle(), "viewport red");
+    map_toplevel(&mut aq, &mut ac, &first, (300, 200), 0xff_ff_00_00);
+    wait_until(&mut aq, &mut ac, "first viewport fill", |c| {
+        c.toplevel_size == Some(OUTPUT_SIZE) && c.toplevel_states.contains(&xdg_toplevel::State::TiledLeft)
+    });
+    commit_size(&mut aq, &mut ac, &first, OUTPUT_SIZE, 0xff_ff_00_00);
+
+    let (_b, mut bq, mut bc) = compositor.connect();
+    let second = create_toplevel(&bc, &bq.handle(), "viewport green");
+    map_toplevel(&mut bq, &mut bc, &second, (300, 200), 0xff_00_ff_00);
+    let half = (OUTPUT_SIZE.0 / 2, OUTPUT_SIZE.1);
+    wait_until(&mut bq, &mut bc, "second viewport half", |c| c.toplevel_size == Some(half));
+    wait_until(&mut aq, &mut ac, "first viewport half", |c| c.toplevel_size == Some(half));
+    commit_size(&mut aq, &mut ac, &first, half, 0xff_ff_00_00);
+    // Deliberately keep a wider client buffer than its configured cell.
+    // If rendered while parked at x=-width/2, it would leak into page two.
+    commit_size(&mut bq, &mut bc, &second, OUTPUT_SIZE, 0xff_00_ff_00);
+
+    let (_c, mut cq, mut cc) = compositor.connect();
+    let third = create_toplevel(&cc, &cq.handle(), "viewport blue");
+    map_toplevel(&mut cq, &mut cc, &third, (300, 200), 0xff_00_00_ff);
+    wait_until(&mut cq, &mut cc, "third page fill", |c| {
+        c.toplevel_size == Some(OUTPUT_SIZE) && c.toplevel_states.contains(&xdg_toplevel::State::TiledLeft)
+            && c.keyboard_focus.as_ref() == Some(&third.surface)
+    });
+    // A small buffer leaves room for the oversized parked buffer to leak.
+    commit_size(&mut cq, &mut cc, &third, (300, 200), 0xff_00_00_ff);
+    assert!(!path.exists(), "capture must follow the page change");
+    let deadline = Instant::now() + TIMEOUT;
+    while !path.exists() {
+        assert!(Instant::now() < deadline, "viewport screenshot missing");
+        cq.roundtrip(&mut cc).expect("viewport roundtrip");
+        thread::sleep(Duration::from_millis(50));
+    }
+    thread::sleep(Duration::from_millis(200));
+    let image = read_png(&path);
+    assert_eq!(image.pixel(20, 20), [0, 0, 255, 255], "current page is blue");
+    assert_ne!(image.pixel(450, 400), [0, 255, 0, 255], "parked oversized green window leaked");
+    assert_ne!(image.pixel(450, 400), [255, 0, 0, 255], "parked red window leaked");
+
+    third.toplevel.set_minimized();
+    cq.roundtrip(&mut cc).expect("minimize third page");
+    wait_until(&mut bq, &mut bc, "focus returns to previous page", |c| {
+        c.keyboard_focus.as_ref() == Some(&second.surface)
+    });
+    drop(compositor);
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn dynamic_tiling_reflows_when_committed_client_size_hints_change() {
+    fn acknowledge(queue: &mut EventQueue<Client>, client: &mut Client, window: &Toplevel, size: (i32, i32)) {
+        let (surface, serial) = client.xdg_configure.take().expect("tile configure");
+        assert_eq!(surface, window.xdg_surface);
+        surface.ack_configure(serial);
+        let buffer = client.buffer(&queue.handle(), size.0, size.1, 0xff_00_ff_00);
+        window.surface.attach(Some(&buffer), 0, 0);
+        window.surface.damage_buffer(0, 0, size.0, size.1);
+        window.surface.commit();
+        queue.roundtrip(client).expect("tile commit");
+    }
+
+    let config = std::env::temp_dir().join(format!("mm-hint-layout-{}-{}", std::process::id(), NEXT_ID.fetch_add(1, Ordering::SeqCst)));
+    fs::write(&config, "auto_layout_workspaces = [1]\n").expect("write hint config");
+    let compositor = Compositor::start(&["--config", config.to_str().unwrap()]);
+    let _ = fs::remove_file(config);
+    let (_connection, mut queue, mut client) = compositor.connect();
+    let qh = queue.handle();
+    let first = create_toplevel(&client, &qh, "hint first");
+    map_toplevel(&mut queue, &mut client, &first, (300, 200), 0xff_00_ff_00);
+    wait_until(&mut queue, &mut client, "initial fill", |c| {
+        c.toplevel_size == Some(OUTPUT_SIZE) && c.toplevel_states.contains(&xdg_toplevel::State::TiledLeft)
+    });
+    acknowledge(&mut queue, &mut client, &first, OUTPUT_SIZE);
+
+    let (_second_connection, mut second_queue, mut second_client) = compositor.connect();
+    let second_qh = second_queue.handle();
+    let second = create_toplevel(&second_client, &second_qh, "hint second");
+    map_toplevel(&mut second_queue, &mut second_client, &second, (300, 200), 0xff_ff_00_00);
+    let columns = (OUTPUT_SIZE.0 / 2, OUTPUT_SIZE.1);
+    let rows = (OUTPUT_SIZE.0, OUTPUT_SIZE.1 / 2);
+    wait_until(&mut second_queue, &mut second_client, "second column", |c| c.toplevel_size == Some(columns));
+    wait_until(&mut queue, &mut client, "first column", |c| c.toplevel_size == Some(columns));
+
+    acknowledge(&mut queue, &mut client, &first, columns);
+    acknowledge(&mut second_queue, &mut second_client, &second, columns);
+
+    // Hints are double-buffered. Sending the request alone must not reflow.
+    first.toplevel.set_min_size(OUTPUT_SIZE.0 * 3 / 4, 0);
+    queue.roundtrip(&mut client).expect("uncommitted hint");
+    second_queue.roundtrip(&mut second_client).expect("peer roundtrip");
+    assert_eq!(client.toplevel_size, Some(columns));
+    assert_eq!(second_client.toplevel_size, Some(columns));
+
+    first.surface.commit();
+    wait_until(&mut queue, &mut client, "first row after hint", |c| c.toplevel_size == Some(rows));
+    wait_until(&mut second_queue, &mut second_client, "second row after hint", |c| c.toplevel_size == Some(rows));
+    acknowledge(&mut queue, &mut client, &first, rows);
+    acknowledge(&mut second_queue, &mut second_client, &second, rows);
+
+    // A normal buffer/damage commit with unchanged hints must not configure
+    // either client again or cause another layout transaction.
+    client.xdg_configure = None;
+    second_client.xdg_configure = None;
+    first.surface.damage_buffer(0, 0, 1, 1);
+    first.surface.commit();
+    queue.roundtrip(&mut client).expect("unchanged hint");
+    second_queue.roundtrip(&mut second_client).expect("unchanged peer");
+    assert!(client.xdg_configure.is_none());
+    assert!(second_client.xdg_configure.is_none());
+
+    first.toplevel.set_min_size(0, 0);
+    first.surface.commit();
+    wait_until(&mut queue, &mut client, "first column restored", |c| c.toplevel_size == Some(columns));
+    wait_until(&mut second_queue, &mut second_client, "second column restored", |c| c.toplevel_size == Some(columns));
+}
+
+#[test]
+fn dynamic_grid_reflows_five_real_clients_back_to_four_quadrants() {
+    let config = std::env::temp_dir().join(format!("mm-grid-layout-{}-{}", std::process::id(), NEXT_ID.fetch_add(1, Ordering::SeqCst)));
+    fs::write(&config, "auto_layout_workspaces = [1]\n").expect("write grid config");
+    let compositor = Compositor::start(&["--config", config.to_str().unwrap()]);
+    let _ = fs::remove_file(config);
+
+    // Keep connections separate so configure sizes cannot be confused with
+    // another window's. Observe each new mapping before creating the next.
+    let mut windows = Vec::new();
+    for i in 0..5 {
+        let (connection, mut queue, mut client) = compositor.connect();
+        let qh = queue.handle();
+        let window = create_toplevel(&client, &qh, &format!("grid-{i}"));
+        map_toplevel(&mut queue, &mut client, &window, (300, 200), 0xff_00_ff_00);
+        wait_until(&mut queue, &mut client, "new grid member configured", |c| {
+            c.toplevel_states.contains(&xdg_toplevel::State::TiledLeft)
+                && c.xdg_configure.as_ref().is_some_and(|(surface, _)| surface == &window.xdg_surface)
+        });
+        windows.push((connection, queue, client, window));
+    }
+
+    for (index, (_, queue, client, window)) in windows.iter_mut().enumerate() {
+        let width = if index < 3 {
+            let column = index as i32;
+            OUTPUT_SIZE.0 * (column + 1) / 3 - OUTPUT_SIZE.0 * column / 3
+        } else {
+            OUTPUT_SIZE.0 / 2
+        };
+        let expected = (width, OUTPUT_SIZE.1 / 2);
+        wait_until(queue, client, "five-window grid cell", |c| c.toplevel_size == Some(expected));
+        assert!(client.toplevel_states.contains(&xdg_toplevel::State::TiledLeft));
+        assert!(!client.toplevel_states.contains(&xdg_toplevel::State::Maximized));
+        assert!(!client.toplevel_states.contains(&xdg_toplevel::State::Fullscreen));
+
+        let (surface, serial) = client.xdg_configure.take().expect("grid configure");
+        assert_eq!(surface, window.xdg_surface);
+        surface.ack_configure(serial);
+        let qh = queue.handle();
+        let buffer = client.buffer(&qh, expected.0, expected.1, 0xff_00_ff_00);
+        window.surface.attach(Some(&buffer), 0, 0);
+        window.surface.damage_buffer(0, 0, expected.0, expected.1);
+        window.surface.commit();
+        queue.roundtrip(client).expect("grid buffer commit");
+    }
+
+    let (_connection, mut queue, mut client, last) = windows.pop().expect("fifth window");
+    last.toplevel.destroy();
+    last.xdg_surface.destroy();
+    last.surface.destroy();
+    queue.roundtrip(&mut client).expect("close fifth window");
+    for (_, queue, client, _) in &mut windows {
+        wait_until(queue, client, "four-window quadrant after close", |c| {
+            c.toplevel_size == Some((OUTPUT_SIZE.0 / 2, OUTPUT_SIZE.1 / 2))
+        });
+    }
+}
+
+#[test]
+fn dynamic_layout_reflows_on_map_and_minimize_with_real_wayland_clients() {
+    let config = std::env::temp_dir().join(format!("mm-auto-layout-{}-{}", std::process::id(), NEXT_ID.fetch_add(1, Ordering::SeqCst)));
+    fs::write(&config, "auto_layout_workspaces = [1]\n").expect("write auto-layout config");
+    let compositor = Compositor::start(&["--config", config.to_str().unwrap()]);
+    let _ = fs::remove_file(config);
+    let (_connection, mut queue, mut client) = compositor.connect();
+    let qh = queue.handle();
+    let _bar = create_bar(&mut queue, &mut client, BAR_HEIGHT, 0xff_20_20_80);
+    queue.roundtrip(&mut client).expect("bar roundtrip");
+    let first = create_toplevel(&client, &qh, "dynamic first");
+    map_toplevel(&mut queue, &mut client, &first, (300, 200), 0xff_00_ff_00);
+    let height = OUTPUT_SIZE.1 - BAR_HEIGHT as i32;
+    let fill = (OUTPUT_SIZE.0, height);
+    let half = (OUTPUT_SIZE.0 / 2, height);
+    wait_until(&mut queue, &mut client, "single window fills usable area", |c| {
+        c.toplevel_size == Some(fill) && c.toplevel_states.contains(&xdg_toplevel::State::TiledLeft)
+    });
+    assert!(!client.toplevel_states.contains(&xdg_toplevel::State::Fullscreen));
+    assert!(!client.toplevel_states.contains(&xdg_toplevel::State::Maximized));
+    let (surface, serial) = client.xdg_configure.take().expect("first tile configure");
+    surface.ack_configure(serial);
+    let buffer = client.buffer(&qh, fill.0, fill.1, 0xff_00_ff_00);
+    first.surface.attach(Some(&buffer), 0, 0);
+    first.surface.damage_buffer(0, 0, fill.0, fill.1);
+    first.surface.commit();
+    queue.roundtrip(&mut client).expect("first tile commit");
+
+    // Separate connections ensure configure events are associated with the
+    // correct toplevel even when two windows are configured in one dispatch.
+    let (_second_connection, mut second_queue, mut second_client) = compositor.connect();
+    let second_qh = second_queue.handle();
+    let second = create_toplevel(&second_client, &second_qh, "dynamic second");
+    map_toplevel(&mut second_queue, &mut second_client, &second, (300, 200), 0xff_ff_00_00);
+    wait_until(&mut second_queue, &mut second_client, "second window gets half", |c| c.toplevel_size == Some(half));
+    wait_until(&mut queue, &mut client, "first window gets half", |c| c.toplevel_size == Some(half));
+    second.toplevel.set_minimized();
+    second_queue.roundtrip(&mut second_client).expect("minimize second");
+    wait_until(&mut queue, &mut client, "remaining window fills again", |c| c.toplevel_size == Some(fill));
+    assert_eq!(client.keyboard_focus.as_ref(), Some(&first.surface));
+}
+
+#[test]
 fn new_toplevel_is_configured_focused_and_listed() {
     let compositor = Compositor::start(&[]);
     let (_connection, mut queue, mut client) = compositor.connect();
@@ -1412,6 +1835,111 @@ fn nested_overview_window_lifecycle() {
     let fresh = create_toplevel(&client, &qh, "Fresh after empty");
     map_toplevel(&mut queue, &mut client, &fresh, (320, 240), 0xff_40_60_a0);
     wait_until(&mut queue, &mut client, "ordinary focus after empty", |c| c.keyboard_focus.as_ref() == Some(&fresh.surface));
+}
+
+#[test]
+fn close_snapshot_null_commit_retracts_membership_and_remap_does_not_leave_stale_content() {
+    assert_close_snapshot_remap(&[]);
+}
+
+#[test]
+#[ignore = "requires surfaceless EGL; run with Mesa software rendering"]
+fn gles_close_snapshot_null_commit_and_remap_use_the_active_renderer() {
+    assert_close_snapshot_remap(&["--headless-gles"]);
+}
+
+fn assert_close_snapshot_remap(renderer_args: &[&str]) {
+    let dir = std::env::temp_dir().join(format!("mm-close-snapshot-{}-{}", std::process::id(), NEXT_ID.fetch_add(1, Ordering::SeqCst)));
+    fs::create_dir_all(&dir).expect("snapshot dir");
+    let config = dir.join("config.toml");
+    let path = dir.join("snapshot.png");
+    fs::write(&config, "window_animation_ms = 500\n").expect("snapshot config");
+    let mut args = vec!["--config", config.to_str().unwrap(),
+        "--screenshot", path.to_str().unwrap(), "--screenshot-after", "4"];
+    args.extend_from_slice(renderer_args);
+    let compositor = Compositor::start(&args);
+    let (_connection, mut queue, mut client) = compositor.connect();
+    let qh = queue.handle();
+    let window = create_toplevel(&client, &qh, "snapshot red");
+    map_toplevel(&mut queue, &mut client, &window, (400, 300), 0xff_ff_00_00);
+    wait_until(&mut queue, &mut client, "initial snapshot window", |c| {
+        c.membership_rows.len() == 1 && c.keyboard_focus.as_ref() == Some(&window.surface)
+    });
+    window.surface.attach(None, 0, 0);
+    window.surface.commit();
+    wait_until(&mut queue, &mut client, "null commit unmaps immediately", |c| {
+        c.membership_rows.is_empty() && c.keyboard_focus.is_none()
+    });
+    // Remap the same toplevel while an outgoing snapshot may still exist.
+    map_toplevel(&mut queue, &mut client, &window, (400, 300), 0xff_00_ff_00);
+    wait_until(&mut queue, &mut client, "remapped green", |c| {
+        c.membership_rows.len() == 1 && c.keyboard_focus.as_ref() == Some(&window.surface)
+    });
+    assert!(!path.exists(), "capture must follow remap");
+    let deadline = Instant::now() + TIMEOUT;
+    while !path.exists() {
+        assert!(Instant::now() < deadline, "snapshot screenshot missing");
+        queue.roundtrip(&mut client).expect("snapshot roundtrip");
+        thread::sleep(Duration::from_millis(50));
+    }
+    thread::sleep(Duration::from_millis(200));
+    let image = read_png(&path);
+    assert_eq!(image.pixel(image.width / 2, image.height / 2), [0, 255, 0, 255]);
+    for y in (0..image.height).step_by(17) {
+        for x in (0..image.width).step_by(17) {
+            let pixel = image.pixel(x, y);
+            assert!(!(pixel[0] > 150 && pixel[1] < 40 && pixel[2] < 40));
+        }
+    }
+    drop(compositor);
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn lifecycle_fade_drops_minimized_and_destroyed_windows_after_transition() {
+    let dir = std::env::temp_dir().join(format!("mm-lifecycle-fade-{}-{}", std::process::id(), NEXT_ID.fetch_add(1, Ordering::SeqCst)));
+    fs::create_dir_all(&dir).expect("fade dir");
+    let config = dir.join("config.toml");
+    let path = dir.join("fade.png");
+    fs::write(&config, "window_animation_ms = 500\n").expect("fade config");
+    let compositor = Compositor::start(&["--config", config.to_str().unwrap(),
+        "--screenshot", path.to_str().unwrap(), "--screenshot-after", "4"]);
+    let (_connection, mut queue, mut client) = compositor.connect();
+    let qh = queue.handle();
+    let green = create_toplevel(&client, &qh, "fade stable green");
+    map_toplevel(&mut queue, &mut client, &green, (400, 300), 0xff_00_ff_00);
+    let red = create_toplevel(&client, &qh, "fade minimized red");
+    map_toplevel(&mut queue, &mut client, &red, (400, 300), 0xff_ff_00_00);
+    wait_until(&mut queue, &mut client, "red focus", |c| c.keyboard_focus.as_ref() == Some(&red.surface));
+    red.toplevel.set_minimized();
+    wait_until(&mut queue, &mut client, "immediate focus restoration", |c| c.keyboard_focus.as_ref() == Some(&green.surface));
+    let blue = create_toplevel(&client, &qh, "fade destroyed blue");
+    map_toplevel(&mut queue, &mut client, &blue, (400, 300), 0xff_00_00_ff);
+    wait_until(&mut queue, &mut client, "blue focus", |c| c.keyboard_focus.as_ref() == Some(&blue.surface));
+    blue.toplevel.destroy();
+    blue.xdg_surface.destroy();
+    blue.surface.destroy();
+    wait_until(&mut queue, &mut client, "focus after destroy", |c| c.keyboard_focus.as_ref() == Some(&green.surface));
+    assert!(!path.exists(), "capture must follow minimize and destroy");
+    let deadline = Instant::now() + TIMEOUT;
+    while !path.exists() {
+        assert!(Instant::now() < deadline, "fade screenshot missing");
+        queue.roundtrip(&mut client).expect("fade roundtrip");
+        thread::sleep(Duration::from_millis(50));
+    }
+    thread::sleep(Duration::from_millis(200));
+    let image = read_png(&path);
+    assert_eq!(image.pixel(image.width / 2, image.height / 2), [0, 255, 0, 255]);
+    // No stale red or blue content may remain after the fade duration.
+    for y in (0..image.height).step_by(17) {
+        for x in (0..image.width).step_by(17) {
+            let pixel = image.pixel(x, y);
+            assert!(!(pixel[0] > 200 && pixel[1] < 30 && pixel[2] < 30));
+            assert!(!(pixel[2] > 200 && pixel[0] < 30 && pixel[1] < 30));
+        }
+    }
+    drop(compositor);
+    let _ = fs::remove_dir_all(dir);
 }
 
 #[test]

@@ -32,6 +32,7 @@ impl SessionLockHandler for State {
         self.clear_snap_assist();
         self.auto_restore = None;
         self.lock_epoch = self.lock_epoch.wrapping_add(1);
+        self.clear_window_fades();
         self.lock = LockState::Pending(confirmation);
         self.clear_recording_capture();
         if let Some(recording) = self.recording.as_mut() {

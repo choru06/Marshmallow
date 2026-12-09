@@ -3,7 +3,7 @@
 use std::{collections::BTreeMap, fs::{self, OpenOptions}, io::{self, Read, Write}, os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf}, sync::atomic::{AtomicU64, Ordering}, time::{Duration, Instant}};
 use serde::Deserialize;
-use crate::wm::{geometry::{snap_rect, SizeLimits, SnapSide, SnapZone}, snap_assist::{overlaps, Rect}, stack::WORKSPACE_COUNT};
+use crate::wm::{geometry::{snap_rect, GridCell, SizeLimits, SnapSide, SnapZone, ThirdSpan}, snap_assist::{overlaps, Rect}, stack::WORKSPACE_COUNT};
 
 const MAX_BYTES: usize=32768;
 const MAX_MEMBERS: usize=32;
@@ -68,13 +68,29 @@ fn unhex(s:&str)->Option<String> {
     let bytes=(0..s.len()).step_by(2).map(|i|u8::from_str_radix(&s[i..i+2],16).ok()).collect::<Option<Vec<_>>>()?;
     String::from_utf8(bytes).ok().filter(|id|valid_id(id))
 }
-fn side_name(side:SnapSide)->(&'static str,Option<[u16;4]>) {
+fn side_name(side:SnapSide)->(String,Option<[u16;4]>) {
     use SnapSide::*;
-    match side {
+    let name=match side {
         Left=>("left",None),Right=>("right",None),Top=>("top",None),Bottom=>("bottom",None),
         TopLeft=>("top-left",None),TopRight=>("top-right",None),BottomLeft=>("bottom-left",None),
         BottomRight=>("bottom-right",None),Zone(z)=>("zone",Some(z.bounds())),
-    }
+        Columns(ThirdSpan::First)=>("column-first",None),
+        Columns(ThirdSpan::Middle)=>("column-middle",None),
+        Columns(ThirdSpan::Last)=>("column-last",None),
+        Columns(ThirdSpan::FirstTwo)=>("column-first-two",None),
+        Columns(ThirdSpan::LastTwo)=>("column-last-two",None),
+        Rows(ThirdSpan::First)=>("row-first",None),
+        Rows(ThirdSpan::Middle)=>("row-middle",None),
+        Rows(ThirdSpan::Last)=>("row-last",None),
+        Rows(ThirdSpan::FirstTwo)=>("row-first-two",None),
+        Rows(ThirdSpan::LastTwo)=>("row-last-two",None),
+        Fill=>("fill",None),
+        Grid(cell)=>return (cell.action_name().trim_start_matches("snap-").to_owned(),None),
+        // Snapshot::new/save reject these. Keep encoding total for manually
+        // constructed public Snapshots without ever inventing static geometry.
+        Viewport(_)=>("viewport",None),
+    };
+    (name.0.to_owned(),name.1)
 }
 fn parse_side(name:&str,bounds:Option<[u16;4]>)->Option<SnapSide> {
     use SnapSide::*;
@@ -82,7 +98,15 @@ fn parse_side(name:&str,bounds:Option<[u16;4]>)->Option<SnapSide> {
     if bounds.is_some() { return None; }
     Some(match name {
         "left"=>Left,"right"=>Right,"top"=>Top,"bottom"=>Bottom,"top-left"=>TopLeft,
-        "top-right"=>TopRight,"bottom-left"=>BottomLeft,"bottom-right"=>BottomRight,_=>return None,
+        "top-right"=>TopRight,"bottom-left"=>BottomLeft,"bottom-right"=>BottomRight,
+        "column-first"=>Columns(ThirdSpan::First),"column-middle"=>Columns(ThirdSpan::Middle),
+        "column-last"=>Columns(ThirdSpan::Last),"column-first-two"=>Columns(ThirdSpan::FirstTwo),
+        "column-last-two"=>Columns(ThirdSpan::LastTwo),
+        "row-first"=>Rows(ThirdSpan::First),"row-middle"=>Rows(ThirdSpan::Middle),
+        "row-last"=>Rows(ThirdSpan::Last),"row-first-two"=>Rows(ThirdSpan::FirstTwo),
+        "row-last-two"=>Rows(ThirdSpan::LastTwo),"fill"=>Fill,
+        grid if grid.starts_with("grid-")=>Grid(GridCell::parse(&format!("snap-{grid}"))?),
+        _=>return None,
     })
 }
 #[derive(Deserialize)]
@@ -98,6 +122,9 @@ impl Snapshot {
             || members.iter().enumerate().any(|(i,m)|!valid_id(&m.app_id)
                 || members[..i].iter().any(|other|other.app_id==m.app_id)) {
             return Err("invalid group workspace, count or app ids".into());
+        }
+        if members.iter().any(|m|matches!(m.side,SnapSide::Viewport(_))) {
+            return Err("dynamic viewport layouts cannot be saved as static groups".into());
         }
         Ok(Self{workspace,members})
     }
@@ -142,6 +169,9 @@ impl Snapshot {
 pub fn fits(usable:Rect, placements:&[(SnapSide,SizeLimits)], occupied:&[Rect])->bool {
     let mut targets=Vec::with_capacity(placements.len());
     for &(side,limits) in placements {
+        // Viewport rectangles may be parked outside the output, and depend
+        // on transient focus/scroll state absent from the session format.
+        if matches!(side,SnapSide::Viewport(_)) { return false; }
         let Some(rect)=snap_rect(usable,side,limits) else { return false; };
         if occupied.iter().chain(targets.iter()).any(|other|overlaps(rect,*other)) { return false; }
         targets.push(rect);
@@ -196,6 +226,67 @@ pub fn save(path:&Path,snapshot:&Snapshot)->Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::wm::geometry::{GridCell, ThirdSpan, viewport_plan};
+
+    #[test]
+    fn static_tiling_sides_roundtrip_without_changing_pixel_boundaries() {
+        use ThirdSpan::*;
+        let mut sides=vec![SnapSide::Fill];
+        for span in [First,Middle,Last,FirstTwo,LastTwo] {
+            sides.extend([SnapSide::Columns(span),SnapSide::Rows(span)]);
+        }
+        sides.push(SnapSide::Grid(GridCell::new(2,3,3,7).unwrap()));
+        for side in sides {
+            let snapshot=Snapshot::new(3,vec![Member{app_id:"one".into(),side},
+                Member{app_id:"two".into(),side:SnapSide::Right}]).unwrap();
+            let restored=Snapshot::decode(&snapshot.encode()).unwrap();
+            assert_eq!(restored,snapshot);
+            // 3-way splits cannot be serialized as rounded 1/10_000 zones:
+            // e.g. 3 * 3333 / 10000 is zero, while 3 / 3 is one pixel.
+            for width in [3,7,1001,10003] {
+                let area=Rect::new((-30,40).into(),(width,701).into());
+                assert_eq!(snap_rect(area,restored.members[0].side,SizeLimits::default()),
+                    snap_rect(area,side,SizeLimits::default()));
+            }
+        }
+    }
+
+    #[test]
+    fn dynamic_viewport_members_are_rejected_even_on_the_visible_page() {
+        let area=Rect::new((0,0).into(),(1000,800).into());
+        let plan=viewport_plan(area,&[SizeLimits::default();3],0,2).unwrap();
+        for side in plan {
+            assert!(Snapshot::new(3,vec![Member{app_id:"one".into(),side},
+                Member{app_id:"two".into(),side:SnapSide::Right}]).is_err());
+            assert!(!fits(area,&[(side,SizeLimits::default())],&[]));
+        }
+    }
+
+    #[test]
+    fn new_side_tokens_are_canonical_and_reject_unrelated_bounds() {
+        let base=sample().encode();
+        for token in ["column-first","column-middle","column-last","column-first-two","column-last-two",
+            "row-first","row-middle","row-last","row-first-two","row-last-two","fill","grid-3-3-4-7"] {
+            let text=base.replace("side = \"left\"",&format!("side = \"{token}\""));
+            let snapshot=Snapshot::decode(&text).unwrap();
+            assert_eq!(snapshot.encode(),text);
+            assert!(Snapshot::decode(&text.replacen(&format!("side = \"{token}\""),
+                &format!("side = \"{token}\"\nbounds = [0, 0, 10000, 10000]"),1)).is_err());
+        }
+        for token in ["grid-0-3-1-1","grid-1-0-1-1","grid-4-3-1-1","grid-1-17-1-1",
+            "grid-01-3-1-1","grid-1-3-1-1-extra","viewport","column-fourth"] {
+            assert!(Snapshot::decode(&base.replace("side = \"left\"",&format!("side = \"{token}\""))).is_err());
+        }
+    }
+
+    #[test]
+    fn legacy_half_and_zone_encoding_remains_byte_for_byte_compatible() {
+        let snapshot=Snapshot::new(3,vec![Member{app_id:"one".into(),side:SnapSide::Left},
+            Member{app_id:"two".into(),side:SnapSide::Zone(SnapZone::new([5000,0,10000,10000]).unwrap())}]).unwrap();
+        assert_eq!(snapshot.encode(),concat!("version = 1\nworkspace = 3\n",
+            "\n[[member]]\napp_id_hex = \"6f6e65\"\nside = \"left\"\n",
+            "\n[[member]]\napp_id_hex = \"74776f\"\nside = \"zone\"\nbounds = [5000, 0, 10000, 10000]\n"));
+    }
     fn sample()->Snapshot {
         Snapshot::new(3,vec![Member{app_id:"org.blender.Blender".into(),side:SnapSide::Left},
             Member{app_id:"한글-app".into(),side:SnapSide::Zone(SnapZone::new([5000,0,10000,10000]).unwrap())}]).unwrap()

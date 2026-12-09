@@ -2,7 +2,8 @@
 //! Read-only shell inventory. No Wayland connection, file writes or launches.
 use std::{fs, io, path::Path};
 use smithay::input::keyboard::xkb;
-use crate::{config::{self, Action, Config, KeyCombo}, group_session::{self, Snapshot}, wm::geometry::SnapSide};
+use crate::{config::{self, Action, Config, KeyCombo}, group_session::{self, Snapshot},
+    wm::{geometry::{snap_rect, SizeLimits, SnapSide}, snap_assist::Rect}};
 
 // Only JSON strings need escaping; all other fields are numeric, boolean or
 // fixed tokens. Do not include config error contents or executable argv.
@@ -38,15 +39,13 @@ fn keys(config:&Config, action:&Action)->String {
     format!("[{}]",labels.join(","))
 }
 
-fn bounds(side:SnapSide)->[u16;4] {
-    use SnapSide::*;
-    match side {
-        Left=>[0,0,5000,10000],Right=>[5000,0,10000,10000],
-        Top=>[0,0,10000,5000],Bottom=>[0,5000,10000,10000],
-        TopLeft=>[0,0,5000,5000],TopRight=>[5000,0,10000,5000],
-        BottomLeft=>[0,5000,5000,10000],BottomRight=>[5000,5000,10000,10000],
-        Zone(z)=>z.bounds(),
-    }
+fn bounds(side:SnapSide)->Option<[u16;4]> {
+    if matches!(side,SnapSide::Viewport(_)) { return None; }
+    // Inventory bounds are a normalized preview only. Persistence retains
+    // exact thirds/grid fractions so restore never uses these rounded edges.
+    let rect=snap_rect(Rect::new((0,0).into(),(10000,10000).into()),side,SizeLimits::default())?;
+    Some([rect.loc.x as u16,rect.loc.y as u16,
+        (rect.loc.x+rect.size.w) as u16,(rect.loc.y+rect.size.h) as u16])
 }
 
 pub(crate) fn read_snapshot(path:&Path)->(&'static str,Option<Snapshot>) {
@@ -70,10 +69,10 @@ fn row(config:&Config, path:&Path, name:Option<&str>)->String {
     };
     let allowed=name.and_then(|n|config.snap_group_launch.get(n));
     let workspace=snapshot.as_ref().map_or(0,|s|s.workspace);
-    let members:Vec<_>=snapshot.iter().flat_map(|s|s.members.iter()).map(|m| {
-        let [l,t,r,b]=bounds(m.side);
-        format!("{{\"appId\":{},\"bounds\":[{l},{t},{r},{b}],\"allowed\":{}}}",
-            quoted(&m.app_id),allowed.is_some_and(|a|a.contains_key(&m.app_id)))
+    let members:Vec<_>=snapshot.iter().flat_map(|s|s.members.iter()).filter_map(|m| {
+        let [l,t,r,b]=bounds(m.side)?;
+        Some(format!("{{\"appId\":{},\"bounds\":[{l},{t},{r},{b}],\"allowed\":{}}}",
+            quoted(&m.app_id),allowed.is_some_and(|a|a.contains_key(&m.app_id))))
     }).collect();
     let launch_keys=launch.filter(|_|allowed.is_some()).map_or("[]".into(),|a|keys(config,&a));
     format!("{{\"name\":{},\"status\":\"{status}\",\"workspace\":{workspace},\"members\":[{}],\"save\":{},\"launch\":{},\"restore\":{},\"revision\":{}}}",
@@ -107,11 +106,30 @@ pub fn default_inventory()->String {
 mod tests {
     use super::*;
     use crate::group_session::Member;
+    use crate::wm::geometry::{GridCell, ThirdSpan, viewport_plan, SizeLimits};
+
+    #[test]
+    fn static_tiling_preview_bounds_keep_existing_normalized_coordinates() {
+        for (side,expected) in [
+            (SnapSide::Columns(ThirdSpan::Middle),[3333,0,6666,10000]),
+            (SnapSide::Rows(ThirdSpan::LastTwo),[0,3333,10000,10000]),
+            (SnapSide::Fill,[0,0,10000,10000]),
+            (SnapSide::Grid(GridCell::new(2,3,3,7).unwrap()),[6666,4285,10000,5714]),
+        ] { assert_eq!(bounds(side),Some(expected)); }
+    }
+
+    #[test]
+    fn dynamic_viewports_have_no_saved_inventory_bounds() {
+        let area=crate::wm::snap_assist::Rect::new((0,0).into(),(1000,800).into());
+        for side in viewport_plan(area,&[SizeLimits::default();3],0,2).unwrap() {
+            assert_eq!(bounds(side),None);
+        }
+    }
     #[test]
     fn json_strings_and_region_bounds() {
         assert_eq!(quoted("한글\"\\\n\u{0001}"), "\"한글\\\"\\\\\\u000a\\u0001\"");
-        assert_eq!(bounds(SnapSide::BottomRight),[5000,5000,10000,10000]);
-        assert_eq!(bounds(SnapSide::Zone(crate::wm::geometry::SnapZone::new([100,200,300,400]).unwrap())),[100,200,300,400]);
+        assert_eq!(bounds(SnapSide::BottomRight),Some([5000,5000,10000,10000]));
+        assert_eq!(bounds(SnapSide::Zone(crate::wm::geometry::SnapZone::new([100,200,300,400]).unwrap())),Some([100,200,300,400]));
     }
     #[test]
     fn inventory_respects_opt_in_and_effective_bindings_and_never_reports_argv() {

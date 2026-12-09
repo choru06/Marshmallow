@@ -343,6 +343,65 @@ impl PointerGrab<State> for MoveGrab {
     forward_pointer_grab_methods!();
 }
 
+/// Dedicated compositor-owned boundary resize. No client receives the
+/// consumed button or pointer motion during the grab.
+struct ViewportBoundaryGrab {
+    start: PointerGrabStartData<State>,
+    drag: crate::shell::ViewportBoundaryDrag,
+    canceled: bool,
+}
+
+impl PointerGrab<State> for ViewportBoundaryGrab {
+    fn motion(&mut self, state: &mut State, handle: &mut PointerInnerHandle<'_, State>, _focus: Option<(WlSurface, Point<f64, Logical>)>, event: &MotionEvent) {
+        handle.motion(state, None, event);
+        if !self.canceled {
+            self.canceled = !state.update_viewport_boundary_drag(&mut self.drag, event.location.x - self.start.location.x);
+        }
+    }
+
+    fn button(&mut self, state: &mut State, handle: &mut PointerInnerHandle<'_, State>, event: &ButtonEvent) {
+        handle.button(state, event);
+        if handle.current_pressed().is_empty() {
+            handle.unset_grab(self, state, event.serial, event.time, false);
+            let location = handle.current_location();
+            let focus = state.hit_test(location).map(|(_, surface, origin)| (surface, origin));
+            handle.motion(state, focus, &MotionEvent { location, serial: event.serial, time: event.time });
+        }
+    }
+
+    fn start_data(&self) -> &PointerGrabStartData<State> { &self.start }
+    fn unset(&mut self, _state: &mut State) {}
+    forward_pointer_grab_methods!();
+}
+
+/// Reorder preview is held in State so the frame loop can scroll while
+/// the pointer is stationary at a screen edge.
+struct StripReorderGrab {
+    start: PointerGrabStartData<State>,
+}
+
+impl PointerGrab<State> for StripReorderGrab {
+    fn motion(&mut self, state: &mut State, handle: &mut PointerInnerHandle<'_, State>, _focus: Option<(WlSurface, Point<f64, Logical>)>, event: &MotionEvent) {
+        handle.motion(state, None, event);
+        state.motion_strip_reorder(event.location);
+    }
+
+    fn button(&mut self, state: &mut State, handle: &mut PointerInnerHandle<'_, State>, event: &ButtonEvent) {
+        handle.button(state, event);
+        if handle.current_pressed().is_empty() {
+            state.finish_strip_reorder();
+            handle.unset_grab(self, state, event.serial, event.time, false);
+            let location = handle.current_location();
+            let focus = state.hit_test(location).map(|(_, surface, origin)| (surface, origin));
+            handle.motion(state, focus, &MotionEvent { location, serial: event.serial, time: event.time });
+        }
+    }
+
+    fn start_data(&self) -> &PointerGrabStartData<State> { &self.start }
+    fn unset(&mut self, state: &mut State) { state.cancel_strip_reorder(); }
+    forward_pointer_grab_methods!();
+}
+
 /// Per-surface resize progress, so the final commit can fix the origin when
 /// resizing from the top or left edge.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -535,6 +594,26 @@ impl State {
         // a gesture is still held; no synthetic button events are necessary.
         pointer.motion(self, None, &MotionEvent { location, serial, time });
         pointer.frame(self);
+    }
+
+    pub(crate) fn start_strip_reorder(&mut self, seat: &Seat<State>, window: &Window, start: PointerGrabStartData<State>, serial: Serial) -> bool {
+        if seat != &self.seat || self.lock.is_locked() || self.touch_window_grab_active() { return false; }
+        let Some(pointer) = seat.get_pointer() else { return false; };
+        if pointer.is_grabbed() { return false; }
+        let start = PointerGrabStartData { focus: None, ..start };
+        if !self.begin_strip_reorder(window, start.location) { return false; }
+        pointer.set_grab(self, StripReorderGrab { start }, serial, Focus::Clear);
+        true
+    }
+
+    pub(crate) fn start_viewport_boundary_resize(&mut self, seat: &Seat<State>, window: &Window, start: PointerGrabStartData<State>, serial: Serial) -> bool {
+        if seat != &self.seat || self.lock.is_locked() || self.touch_window_grab_active() { return false; }
+        let Some(pointer) = seat.get_pointer() else { return false; };
+        if pointer.is_grabbed() { return false; }
+        let start = PointerGrabStartData { focus: None, ..start };
+        let Some(drag) = self.viewport_boundary_drag(window, start.location) else { return false; };
+        pointer.set_grab(self, ViewportBoundaryGrab { start, drag, canceled: false }, serial, Focus::Clear);
+        true
     }
 
     pub fn start_move(
