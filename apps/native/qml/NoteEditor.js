@@ -31,6 +31,31 @@ function stepMatch(count, current, direction) {
     return (current + (direction < 0 ? -1 : 1) + count) % count;
 }
 
+// Sorted non-overlapping UTF-16 starts. Navigate relative to the editor
+// caret or selection rather than jumping to the first/last document match.
+// An empty selection inside a match includes that match in either direction.
+function stepFromSelection(positions, queryLength, start, end, direction) {
+    const count = positions.length;
+    if (!count) return -1;
+    if (!Number.isInteger(queryLength) || queryLength <= 0
+            || !Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end < start)
+        return stepMatch(count, -1, direction);
+    const caret = start === end;
+    // Search for the first start >= threshold. For a caret, forward includes
+    // a match containing it; backward includes one that starts before it.
+    const threshold = direction < 0
+        ? (caret ? start : start - queryLength + 1)
+        : (caret ? end - queryLength + 1 : end);
+    let low = 0, high = count;
+    while (low < high) {
+        const mid = low + Math.floor((high - low) / 2);
+        if (positions[mid] < threshold) low = mid + 1;
+        else high = mid;
+    }
+    if (direction < 0) return low > 0 ? low - 1 : count - 1;
+    return low < count ? low : 0;
+}
+
 // Qt's text setters skip identical strings. Force a real replacement when a
 // loaded/discarded document happens to have the same text and undo history.
 function resetText(control, value) {

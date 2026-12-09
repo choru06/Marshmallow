@@ -25,6 +25,8 @@ QtObject {
     property bool busy: false
     property var remaining: []
     property var pendingEntry: null
+    property var pendingOwner: null
+    property int restoreGeneration: 0
     property bool acknowledged: false
     property int confirmed: 0
     property int total: 0
@@ -65,6 +67,7 @@ QtObject {
             message="이미 기억한 작업 공간에 있어요.";
             return true;
         }
+        restoreGeneration++;
         remaining=changes.slice();
         confirmed=0;
         total=changes.length;
@@ -77,6 +80,7 @@ QtObject {
         observationDeadline.stop();
         busy=false;
         pendingEntry=null;
+        pendingOwner=null;
         acknowledged=false;
         remaining=[];
         message=text;
@@ -106,9 +110,19 @@ QtObject {
         // Reject an observed conflict immediately, even while another move
         // is pending. A later return to the old workspace must not silently
         // revive the original restore transaction.
-        if (busy && (remaining.some(entry=>Logic.restoreStep(entry,backend.snapshot)==="stale")
-                || (pendingEntry && Logic.restoreStep(pendingEntry,backend.snapshot)==="stale")))
+        if (!busy) return;
+        const next=Logic.observeRestoreQueue(remaining,backend.snapshot);
+        const pending=pendingEntry ? Logic.observeRestoreEntry(pendingEntry,backend.snapshot) : null;
+        if (!next || (pendingEntry && !pending)) {
             finish("창 배치가 바뀌어 복원을 중단했어요. 전달된 이동은 적용될 수 있어요.");
+            return;
+        }
+        if (next!==remaining) remaining=next;
+        if (pending!==pendingEntry) pendingEntry=pending;
+    }
+    function scheduleAdvance() {
+        const generation=restoreGeneration;
+        Qt.callLater(() => { if (busy && generation===restoreGeneration) advance(); });
     }
     function advance() {
         if (!busy || pendingEntry) return;
@@ -128,23 +142,29 @@ QtObject {
         if (step==="done") {
             confirmed++;
             message="작업 공간 복원 중 · " + confirmed + "/" + total;
-            Qt.callLater(advance);
+            scheduleAdvance();
             return;
         }
         if (backend.actionBusy) { finish("다른 창 작업 중이라 복원을 중단했어요."); return; }
         pendingEntry=entry;
+        // Each move owns its own acknowledgement, not the shared state object.
+        const owner={};
+        pendingOwner=owner;
         acknowledged=false;
-        if (!backend.moveToWorkspace(entry.id,entry.workspaceRef,state) && busy)
+        const expected={appId:entry.appId,from:entry.sourceWorkspaceRef,fromOutput:entry.sourceOutput,
+            output:entry.output,sessionEpoch:preset.sessionEpoch};
+        if (!backend.moveToWorkspace(entry.id,entry.workspaceRef,owner,expected) && busy && pendingOwner===owner)
             finish("이동을 시작하지 못했어요. 현재 배치를 확인하세요.");
     }
     function observe() {
         if (!busy || !pendingEntry || !acknowledged || !Logic.observed(pendingEntry,backend.snapshot)) return;
         observationDeadline.stop();
         pendingEntry=null;
+        pendingOwner=null;
         acknowledged=false;
         confirmed++;
         message="작업 공간 복원 중 · " + confirmed + "/" + total;
-        Qt.callLater(advance);
+        scheduleAdvance();
     }
     readonly property Timer observationDeadline: Timer {
         interval: 5000
@@ -154,7 +174,7 @@ QtObject {
         target: state.backend
         function onSnapshotChanged() { state.checkSnapshot(); }
         function onActionFinished(owner,verb,ok,message) {
-            if (owner!==state || verb!=="move-workspace-ref" || !state.busy || !state.pendingEntry) return;
+            if (owner!==state.pendingOwner || verb!=="move-workspace-ref" || !state.busy || !state.pendingEntry || state.acknowledged) return;
             if (!ok) { state.finish(message || "이동을 완료하지 못했어요."); return; }
             state.acknowledged=true;
             state.observationDeadline.restart();

@@ -189,33 +189,48 @@ class TaskStore:
             raise ValueError('invalid-view')
         project = text(project, 80, True)
         terms = search_key(text(query, 120, True)).split()
-        rows = [dict(row) for row in self.db.execute('SELECT * FROM tasks ORDER BY planned,title,id LIMIT ?', (MAX_TASKS + 1,))]
+        # Counts and project order still cover the complete bounded snapshot.
+        # Only the selected group needs the potentially large memo/checklist
+        # payload. Keep both projections in one SQLite statement/snapshot.
+        condition, params = {
+            'inbox': ("done=0 AND planned='' AND project=''", ()),
+            'today': ("done=0 AND planned<>'' AND planned<=?", (today,)),
+            'upcoming': ("done=0 AND planned>?", (today,)),
+            'projects': ("done=0 AND project<>'' AND (?='' OR project=?)", (project, project)),
+            'done': ('done=1', ()),
+            'all': ('done=0', ()),
+        }[mode]
+        rows = self.db.execute(
+            'SELECT id,revision,title,project,planned,done, '
+            f'CASE WHEN {condition} THEN details END AS details, '
+            f'CASE WHEN {condition} THEN checklist END AS checklist '
+            'FROM tasks ORDER BY planned,title,id LIMIT ?', (*params, *params, MAX_TASKS + 1)).fetchall()
         if len(rows) > MAX_TASKS:
             raise ValueError('task-limit')
         counts = dict(inbox=0, today=0, upcoming=0, projects=0, done=0, all=0)
         projects = {}
         visible = []
         for row in rows:
-            row['done'] = bool(row['done'])
-            if row['done']:
-                groups = ['done']
+            done, row_project, planned = bool(row['done']), row['project'], row['planned']
+            if done:
+                counts['done'] += 1
             else:
-                groups = ['all']
-                if row['project']:
-                    groups.append('projects')
-                    projects[row['project']] = projects.get(row['project'], 0) + 1
-                if not row['planned'] and not row['project']:
-                    groups.append('inbox')
-                if row['planned']:
-                    groups.append('today' if row['planned'] <= today else 'upcoming')
-            for group in groups:
-                counts[group] += 1
-            if mode not in groups or (mode == 'projects' and project and project != row['project']):
+                counts['all'] += 1
+                if row_project:
+                    counts['projects'] += 1
+                    projects[row_project] = projects.get(row_project, 0) + 1
+                if not planned and not row_project:
+                    counts['inbox'] += 1
+                if planned:
+                    counts['today' if planned <= today else 'upcoming'] += 1
+            if row['details'] is None:
                 continue
             if terms:
                 key = search_key(' '.join(row[k] for k in ('title', 'project', 'details', 'checklist')))
                 if not all(term in key for term in terms):
                     continue
+            row = dict(row)
+            row['done'] = done
             items = checklist_items(row['checklist'])
             row['items'] = items
             row['checked'] = sum(item['done'] for item in items)

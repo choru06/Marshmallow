@@ -194,6 +194,8 @@ fn live_profile_revokes_an_offer_as_soon_as_the_target_is_removed() {
     server.pump();
     let editing = server.state.config.snap_zones["editing"];
     server.state.snap_window(&anchor, SnapSide::Zone(editing));
+    // Automatic offers run after input dispatch has released seat grab locks.
+    server.pump();
     let (_, target) = server
         .state
         .snap_assist_preview()

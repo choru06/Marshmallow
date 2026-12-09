@@ -93,6 +93,48 @@ Item {
             verify(editor.dirty);
         }
 
+        function test_unapplied_fields_are_dirty_and_reload_refreshes_slot_revisions() {
+            editor.select(0);
+            const coordinate = findChild(editor,"zoneCoordinate2");
+            const reload = findChild(editor,"zoneReload");
+            compare(editor.dirty,false);
+            coordinate.text = "50.00";
+            compare(editor.dirty,false);
+            coordinate.text = "70.25";
+            compare(editor.dirty,true);
+            verify(reload.text.includes("초안 버리고"));
+            compare(editor.rows,activeRows);
+            coordinate.text = "";
+            compare(editor.dirty,true);
+            activate("zoneReload");
+            reply({ok:true,rows:activeRows,revision:activeRevision,slots:slotStatus(creativeRevision)});
+            compare(editor.dirty,false);
+            compare(editor.slot.revision,creativeRevision);
+        }
+        function test_slot_response_cannot_retarget_after_selection_changes() {
+            editor.profileSlot=1;
+            activate("zoneSlotLoad");
+            compare(worker.command.slice(-2),["slot-read","development"]);
+            editor.profileSlot=0;
+            reply({ok:true,rows:developmentRows,revision:creativeRevision});
+            compare(editor.rows,activeRows);
+            compare(editor.slots[0].revision,"missing");
+            compare(editor.slots[1].revision,creativeRevision);
+            editor.profileSlot=1;
+            activate("zoneSlotSave");
+            editor.profileSlot=0;
+            reply({ok:true,rows:activeRows,revision:activeRevision});
+            compare(editor.slots[0].revision,"missing");
+            compare(editor.slots[1].revision,activeRevision);
+            compare(editor.rows,activeRows);
+        }
+        function test_invalid_revision_does_not_replace_the_draft() {
+            editor.profileSlot=1;
+            activate("zoneSlotLoad");
+            reply({ok:true,rows:developmentRows,revision:"bad"});
+            compare(editor.rows,activeRows);
+            compare(editor.slots[1].revision,developmentRevision);
+        }
         function test_saving_slot_copies_pending_edits_and_active_save_is_explicit() {
             editor.select(0);
             findChild(editor, "zoneCoordinate2").text = "70.25";

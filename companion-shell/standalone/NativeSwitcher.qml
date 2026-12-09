@@ -45,9 +45,10 @@ Scope {
     readonly property var currentRow: currentIndex >= 0 && currentIndex < rows.length ? rows[currentIndex] : null
 
     // Most-recently-used order of window ids, kept for the whole session.
-    property var recent: []
+    property var recentIdentities: []
+    readonly property var recent: recentIdentities.map(row => row.id)
     function resetSession() {
-        recent = [];
+        recentIdentities = [];
         if (shown) hide();
         rows = [];
         currentIndex = -1;
@@ -59,12 +60,8 @@ Scope {
 
     function noteActive() {
         if (!monitor || !monitor.ready) return;
-        const list = monitor.windows || [];
-        const live = new Set(list.map(row => String(row.id)));
-        let next = recent.filter(id => live.has(id));
-        const active = list.find(row => row.active === true);
-        if (active) next = [String(active.id)].concat(next.filter(id => id !== String(active.id)));
-        if (next.length !== recent.length || next.some((id, i) => id !== recent[i])) recent = next;
+        const next = Layout.updateRecent(recentIdentities, monitor.windows || []);
+        if (next !== recentIdentities) recentIdentities = next;
     }
     Connections {
         target: switcher.monitor
@@ -78,46 +75,28 @@ Scope {
 
     function orderedRows() {
         if (!canActivate) return [];
-        const list = (monitor.windows || []).filter(row => row && row.id !== undefined && row.id !== null && row.id !== "");
-        const ranks = new Map();
-        for (let i = 0; i < recent.length; ++i)
-            if (!ranks.has(recent[i])) ranks.set(recent[i], i);
-        const rank = id => ranks.has(String(id)) ? ranks.get(String(id)) : recent.length;
         const workspaces = monitor.snapshot && Array.isArray(monitor.snapshot.workspaces)
             ? monitor.snapshot.workspaces : [];
-        return list.map((row, index) => ({row: row, index: index}))
-            .sort((a, b) => rank(a.row.id) - rank(b.row.id) || a.index - b.index)
-            .map(entry => ({id: String(entry.row.id), title: String(entry.row.title || entry.row.appId || "창"),
-                            appId: String(entry.row.appId || ""), icon: String(entry.row.icon || entry.row.appId || ""),
-                            active: entry.row.active === true, output: String(entry.row.output || ""),
-                            context: Layout.windowContext(entry.row, Standalone.workspaceLabel(entry.row, workspaces)),
-                            geometry: Standalone.validGeometry(entry.row.geometry),
+        const labels = Layout.workspaceLabels(workspaces);
+        return Layout.orderedWindows(monitor.windows || [], recent)
+            .map(row => ({id: row.id, title: String(row.title || row.appId || "창"),
+                            appId: String(row.appId || ""), icon: String(row.icon || row.appId || ""),
+                            active: row.active === true, output: String(row.output || ""),
+                            context: Layout.windowContext(row, labels.get(row.workspaceRef)),
+                            geometry: Standalone.validGeometry(row.geometry),
                             revision: presentationRevision}));
     }
     function sameWindow(a, b) {
-        return !!a && !!b && String(a.id) === String(b.id)
-            && String(a.appId || "") === String(b.appId || "");
+        return Layout.sameWindow(a, b);
     }
     function liveWindow(row) {
         if (!canActivate || !row) return null;
-        return (monitor.windows || []).find(item => sameWindow(item, row)) || null;
+        return Layout.liveWindow(monitor.windows || [], row);
     }
     function prune() {
         const selected = currentRow;
         // Freeze ordering and metadata, but remove vanished/replaced targets.
-        const byId = new Map();
-        if (canActivate) {
-            for (const item of monitor.windows || []) {
-                if (!item) continue;
-                const id = String(item.id);
-                if (!byId.has(id)) byId.set(id, new Set());
-                byId.get(id).add(String(item.appId || ""));
-            }
-        }
-        const keep = rows.filter(row => {
-            const apps = byId.get(String(row.id));
-            return !!apps && apps.has(String(row.appId || ""));
-        });
+        const keep = Layout.pruneWindows(rows, canActivate ? (monitor.windows || []) : []);
         if (keep.length === rows.length) return;
         rows = keep;
         // Never silently choose a different window on modifier release.

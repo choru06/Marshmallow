@@ -2,6 +2,7 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Layouts
+import QtQuick.Shapes
 import "weather/WeatherLogic.js" as WeatherLogic
 
 ColumnLayout {
@@ -38,10 +39,18 @@ ColumnLayout {
         visible: !!widget.reading || widget.configured
         Layout.fillWidth: true
         spacing: 12
-        Text {
+        Item {
             Layout.preferredWidth: 52
+            implicitHeight: 48
             id: sceneGlyph
             objectName: "weatherObservationGlyph"
+            readonly property string text: WeatherLogic.observationGlyph(widget.reading)
+            readonly property var art: WeatherLogic.observationArt(widget.reading)
+            readonly property bool simple: (widget.theme.effectiveGraphicsQuality || widget.theme.graphicsQuality) === "simple"
+            readonly property bool rich: !simple && widget.theme.highContrast !== true
+                && widget.theme.reduceTransparency !== true
+            readonly property real gloss: Number.isFinite(widget.theme.glossStrength)
+                ? Math.max(0, Math.min(100, widget.theme.glossStrength)) / 100 : 0.6
             readonly property bool canAnimate: widget.visible && visible && !!widget.reading
                 && Window.visibility !== Window.Hidden && Window.visibility !== Window.Minimized
             onCanAnimateChanged: if (!canAnimate && sceneSwap) settle()
@@ -73,12 +82,67 @@ ColumnLayout {
                     NumberAnimation { target: sceneGlyph; property: "opacity"; to: 1; duration: motion.duration("fade"); easing.type: Easing.OutCubic }
                 }
             }
-            text: WeatherLogic.observationGlyph(widget.reading)
-            horizontalAlignment: Text.AlignHCenter
-            color: widget.theme.berry
-            font.family: widget.theme.fontFamily
-            font.pixelSize: 40
             Accessible.ignored: true
+            // Economy keeps the original glyph. Rich and high-contrast
+            // modes use the same fixed vector geometry; only glaze differs.
+            Text {
+                objectName: "weatherGlyphFallback"
+                anchors.centerIn: parent
+                visible: sceneGlyph.simple
+                text: sceneGlyph.text
+                color: widget.theme.highContrast === true ? widget.theme.ink : widget.theme.berry
+                font.family: widget.theme.fontFamily
+                font.pixelSize: 40
+                Accessible.ignored: true
+            }
+            Loader {
+                objectName: "weatherArtLoader"
+                anchors.centerIn: parent
+                width: 48; height: 48
+                scale: Math.min(1, Math.max(0, sceneGlyph.width / width),
+                    Math.max(0, sceneGlyph.height / height))
+                active: !sceneGlyph.simple && sceneGlyph.art !== null && sceneGlyph.canAnimate
+                visible: active
+                Accessible.ignored: true
+                sourceComponent: Shape {
+                    id: artShape
+                    objectName: "weatherSugarArt"
+                    preferredRendererType: Shape.CurveRenderer
+                    readonly property var art: sceneGlyph.art
+                    readonly property color outline: widget.theme.highContrast === true
+                        ? widget.theme.ink : widget.theme.berry
+                    readonly property bool glazed: !!art && art.highlight !== ""
+                        && sceneGlyph.rich && sceneGlyph.gloss > 0
+                    ShapePath {
+                        strokeWidth: artShape.art && artShape.art.body ? (widget.theme.highContrast === true ? 2 : 1.5) : -1
+                        strokeColor: artShape.outline
+                        fillColor: artShape.art && artShape.art.body
+                            ? widget.theme.highContrast === true ? widget.theme.paper : widget.theme.tint : "transparent"
+                        capStyle: ShapePath.RoundCap
+                        joinStyle: ShapePath.RoundJoin
+                        PathSvg { path: artShape.art && artShape.art.body ? artShape.art.body : "M 0 0" }
+                    }
+                    ShapePath {
+                        strokeWidth: artShape.art && artShape.art.marks ? (widget.theme.highContrast === true ? 2.5 : 2) : -1
+                        strokeColor: artShape.outline
+                        fillColor: "transparent"
+                        capStyle: ShapePath.RoundCap
+                        joinStyle: ShapePath.RoundJoin
+                        PathSvg { path: artShape.art && artShape.art.marks ? artShape.art.marks : "M 0 0" }
+                    }
+                    ShapePath {
+                        strokeWidth: artShape.glazed ? 2 : -1
+                        strokeColor: {
+                            const light = widget.theme.isDark ? widget.theme.ink : widget.theme.paper;
+                            return Qt.rgba(light.r, light.g, light.b, sceneGlyph.gloss * 0.8);
+                        }
+                        fillColor: "transparent"
+                        capStyle: ShapePath.RoundCap
+                        joinStyle: ShapePath.RoundJoin
+                        PathSvg { path: artShape.glazed ? artShape.art.highlight : "M 0 0" }
+                    }
+                }
+            }
         }
         ColumnLayout {
             Layout.fillWidth: true

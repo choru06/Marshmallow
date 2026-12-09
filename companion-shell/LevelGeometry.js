@@ -26,3 +26,13 @@ function wheelStep(remainder, delta, contact) {
     const steps = total > 0 ? Math.floor(total) : Math.ceil(total);
     return {steps: steps || 0, remainder: total - steps || 0};
 }
+
+// The painted preview and the device observation have different owners.
+// Acknowledgements may arrive during contact, but only older pending echoes
+// are ignored. An external reading becomes the new write baseline.
+function observationKind(level, sent, pending) {
+    if (!Number.isFinite(level)) return "invalid";
+    const near = amount => Math.abs(level - amount) <= 1;
+    if (pending.length && !near(sent) && pending.some(near)) return "stale";
+    return pending.length && near(sent) ? "ack" : "observed";
+}

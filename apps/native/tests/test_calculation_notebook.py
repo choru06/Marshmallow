@@ -1,5 +1,5 @@
 import unittest
-from apps.native.calculation_notebook import evaluate_notebook, validate_notebook_source, notebook_report
+from apps.native.calculation_notebook import evaluate_notebook, validate_notebook_source, notebook_report, NotebookEvaluator
 
 
 class NotebookTests(unittest.TestCase):
@@ -58,3 +58,27 @@ class NotebookTests(unittest.TestCase):
         for invalid in ('a' * 16385, '\n' * 128, '\x00', '\ud800'):
             with self.assertRaises(ValueError):
                 validate_notebook_source(invalid)
+
+    def test_incremental_reuses_prefix_and_replays_error_state(self):
+        from unittest.mock import patch
+        from apps.native.calculation_notebook import calculate
+        evaluator = NotebookEvaluator()
+        prefix = 'x=3\n$x*2\nx=1/0\n$x\n# note\n$2'
+        evaluator.evaluate(prefix+'\n2+2')
+        source = prefix+'\n$ans+1'
+        with patch('apps.native.calculation_notebook.calculate', wraps=calculate) as compute:
+            actual = evaluator.evaluate(source)
+            self.assertEqual(compute.call_count, 1)
+        self.assertEqual(actual, evaluate_notebook(source))
+        self.assertEqual(actual['rows'][-1]['result'], '7')
+        actual['rows'][1]['result'] = 'poison'
+        self.assertEqual(evaluator.evaluate(source), evaluate_notebook(source))
+
+    def test_incremental_edits_and_invalid_limits_match_fresh_evaluation(self):
+        evaluator = NotebookEvaluator()
+        other = NotebookEvaluator()
+        for source in ('x=3\n$x\n$ans', 'x=3\n# note\n$x\n$2', 'x=1/0\n$x\n$ans',
+                       'x=2\nx=3\n$x', 'x=2\n$x', 'x'*16385, '\n'*128, '$x', 'x=7\n$x', ''):
+            with self.subTest(source=source[:40]):
+                self.assertEqual(evaluator.evaluate(source), evaluate_notebook(source))
+        self.assertEqual(other.evaluate('$x'), evaluate_notebook('$x'))

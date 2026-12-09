@@ -722,7 +722,8 @@ ColumnLayout {
         if (scopedBusy || !scopedSearching || stateModel.page !== "apps" || search.inputMethodComposing
                 || !Scoped.actionCurrent(row,epoch,scopedRowFor(scopedActionRow),scopedActionEpoch,scopedRows,scopedRoots)
                 || !Folders.validSearchResult(row,row.root)
-                || (kind !== "copy" && (kind !== "preview" || !scopedPreviewKind(row)))) return false;
+                || !(kind === "copy" || (kind === "preview" && scopedPreviewKind(row))
+                    || (kind === "open" && Scoped.canOpen(row)))) return false;
         if (kind === "preview") {
             if (scopedPreview) {
                 scopedPreview = null;
@@ -730,14 +731,15 @@ ColumnLayout {
                 return true;
             }
             scopedQuickMessage = "미리보는 중…";
-        } else scopedQuickMessage = "경로를 다시 확인하는 중…";
+        } else scopedQuickMessage = kind === "open" ? "파일 형식을 확인하는 중…" : "경로를 다시 확인하는 중…";
         scopedRequest.requestTicket = Scoped.ticket(scopedGeneration,scopedQuery,scopedRoots);
         scopedRequest.kind = kind;
         scopedRequest.targetRow = row;
         scopedRequest.actionEpoch = epoch;
         const command = ["python3","-B",Quickshell.shellPath("favorite_folders.py"),
-            kind === "copy" ? "copy-result" : "preview-result",row.root,row.path];
+            kind === "copy" ? "copy-result" : kind === "open" ? "open-result" : "preview-result",row.root,row.path];
         if (kind === "copy") command.push(row.kind);
+        if (kind === "open") command.push(row.openToken);
         if (scopedRequest.start(command)) return true;
         scopedQuickMessage = "요청을 시작하지 못했습니다. 다시 시도하세요.";
         return false;
@@ -766,7 +768,7 @@ ColumnLayout {
         scopedRequest.targetRow = null;
         scopedMessage = "즐겨찾기 내부를 찾는 중…";
         if (scopedRequest.start(["python3", "-B", Quickshell.shellPath("favorite_folders.py"),
-                "search-all", query].concat(scopedRequest.requestTicket.roots))) return true;
+                "search-all-open", query].concat(scopedRequest.requestTicket.roots))) return true;
         scopedMessage = "검색을 시작하지 못했습니다. 다시 검색하세요.";
         return false;
     }
@@ -794,11 +796,11 @@ ColumnLayout {
         property int actionEpoch: -1
         onFinished: result => {
             const ticket = requestTicket;
-            const row = kind === "copy" || kind === "preview" ? library.scopedRowFor(targetRow) : targetRow;
+            const row = kind === "copy" || kind === "preview" || kind === "open" ? library.scopedRowFor(targetRow) : targetRow;
             requestTicket = null;
             targetRow = null;
             if (!library.scopedCurrent(ticket)) return;
-            if (kind === "copy" || kind === "preview") {
+            if (kind === "copy" || kind === "preview" || kind === "open") {
                 if (!Scoped.actionCurrent(row,actionEpoch,library.scopedRowFor(library.scopedActionRow),library.scopedActionEpoch,
                         library.scopedRows,library.scopedRoots)
                         || !Folders.validSearchResult(row,row.root)) return;
@@ -813,6 +815,14 @@ ColumnLayout {
                         library.scopedQuickMessage = "경로를 복사했습니다.";
                         return;
                     }
+                } else if (kind === "open") {
+                    if (Scoped.openReply(result.value,row) && Folders.acceptedUri(result.value.uri,row.path)
+                            && library.openScopedUri(result.value.uri)) {
+                        library.stateModel.page = "";
+                        return;
+                    }
+                    library.scopedQuickMessage = "기본 앱으로 열지 못했습니다. 파일 관리자에서 확인하세요.";
+                    return;
                 } else if (result.value.path === row.path
                         && FileView.validPreviewContent(result.value,library.scopedPreviewKind(row))) {
                     library.scopedPreview = result.value;
@@ -1859,14 +1869,15 @@ ColumnLayout {
                             columns: width >= 260 && library.theme.typeScale.control <= 18 ? 2 : 1
                             uniformCellWidths: true
                             Repeater {
-                                model: [{kind:"copy",label:"경로 복사"},{kind:"preview",label:"미리보기"}]
+                                model: [{kind:"open",label:"기본 앱으로 열기"},{kind:"copy",label:"경로 복사"},{kind:"preview",label:"미리보기"}]
                                 TouchButton {
                                     id: quickAction
                                     required property var modelData
                                     objectName: "launcherScoped_" + modelData.kind + "_" + actionItem.index
                                     theme: library.theme
                                     Layout.fillWidth: true
-                                    visible: modelData.kind === "copy" || !!library.scopedPreviewKind(actionItem.scopedRow)
+                                    visible: modelData.kind === "copy" || (modelData.kind === "open"
+                                        ? Scoped.canOpen(actionItem.scopedRow) : !!library.scopedPreviewKind(actionItem.scopedRow))
                                     enabled: actionItem.expanded && !library.scopedBusy
                                     text: modelData.kind === "preview" && quickPanel.preview ? "미리보기 닫기" : modelData.label
                                     label: actionItem.modelData.label + " " + text

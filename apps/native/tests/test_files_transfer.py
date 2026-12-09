@@ -1,5 +1,6 @@
 import errno
 import os
+import stat
 import tempfile
 import unittest
 from pathlib import Path
@@ -123,3 +124,107 @@ class TransferTests(unittest.TestCase):
         self.assertFalse(self.target.exists())
         self.assertEqual(list(self.dest.iterdir()), [])
         self.assertTrue(self.source.exists())
+
+    def copy_at_final_check(self, change):
+        from apps.native import files_copy
+        sync = os.fsync
+        check = files_copy.check_cancel
+        ready = False
+
+        def synced(fd):
+            nonlocal ready
+            sync(fd)
+            if stat.S_ISREG(os.fstat(fd).st_mode):
+                ready = True
+
+        def checked(cancel):
+            nonlocal ready
+            if ready:
+                ready = False
+                change()
+            check(cancel)
+
+        with patch.object(files_copy.os, 'fsync', side_effect=synced), \
+                patch.object(files_copy, 'check_cancel', side_effect=checked):
+            return copy_file(str(self.source), file_identity(self.source.stat()),
+                             str(self.dest), self.dest_id, self.cancel)
+
+    def test_copy_source_replaced_at_final_check_is_not_published(self):
+        def replace():
+            self.source.rename(self.parent / 'retired')
+            self.source.write_bytes(b'foreign')
+        with self.assertRaises(ValueError):
+            self.copy_at_final_check(replace)
+        self.assertEqual(self.source.read_bytes(), b'foreign')
+        self.assertEqual(list(self.dest.iterdir()), [])
+
+    def test_copy_destination_replaced_at_final_check_is_not_published(self):
+        retired = self.root / 'retired'
+        def replace():
+            self.dest.rename(retired)
+            self.dest.mkdir()
+        with self.assertRaises(ValueError):
+            self.copy_at_final_check(replace)
+        self.assertEqual(list(self.dest.iterdir()), [])
+        self.assertEqual(list(retired.iterdir()), [])
+
+
+class ParentCheckedCopyTests(unittest.TestCase):
+    setUp = TransferTests.setUp
+    def checked_copy(self, **kwargs):
+        return copy_file(str(self.source), file_identity(self.source.stat()),
+                         str(self.dest), self.dest_id, self.cancel,
+                         source_directory=self.parent_id, **kwargs)
+
+    def test_checked_copy_reports_progress_and_preserves_source(self):
+        updates = []
+        self.assertTrue(self.checked_copy(progress=updates.append))
+        self.assertEqual(updates[-1], 1500000)
+        self.assertEqual(updates, sorted(updates))
+        self.assertEqual(self.target.read_bytes(), self.source.read_bytes())
+        self.assertEqual(self.target.stat().st_mode & 0o777, 0o600)
+
+    def test_checked_copy_checks_parent_identity_even_when_file_is_unchanged(self):
+        self.parent.rename(self.root / 'old')
+        self.parent.mkdir()
+        (self.root / 'old' / self.source.name).rename(self.source)
+        with self.assertRaises(ValueError):
+            self.checked_copy()
+        self.assertTrue(self.source.exists())
+        self.assertEqual(list(self.dest.iterdir()), [])
+
+    def test_checked_copy_cancelled_before_and_during_copy(self):
+        self.cancel.set()
+        with self.assertRaises(CopyCancelled):
+            self.checked_copy()
+        self.cancel.clear()
+        def report(done):
+            if done:
+                self.cancel.set()
+        with self.assertRaises(CopyCancelled):
+            self.checked_copy(progress=report)
+        self.assertEqual(list(self.dest.iterdir()), [])
+        self.assertTrue(self.source.exists())
+
+    def test_checked_copy_collision_preserves_entries(self):
+        self.target.symlink_to(self.root / 'missing')
+        with self.assertRaises(FileExistsError):
+            self.checked_copy()
+        self.assertTrue(self.target.is_symlink())
+        self.assertTrue(self.source.exists())
+
+    def test_checked_empty_copy_and_sync_warning(self):
+        self.source.write_bytes(b'')
+        with patch('apps.native.files_copy.os.fsync', side_effect=OSError(errno.EIO, 'sync')):
+            # Data sync failure is pre-publication, never a warning result.
+            with self.assertRaises(OSError):
+                self.checked_copy()
+        self.assertFalse(self.target.exists())
+        sync = os.fsync
+        def fail_directory(fd):
+            if stat.S_ISDIR(os.fstat(fd).st_mode):
+                raise OSError(errno.EIO, 'sync')
+            sync(fd)
+        with patch('apps.native.files_copy.os.fsync', side_effect=fail_directory):
+            self.assertFalse(self.checked_copy())
+        self.assertEqual(self.target.read_bytes(), b'')

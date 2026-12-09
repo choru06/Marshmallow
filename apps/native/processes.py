@@ -7,6 +7,7 @@ from pathlib import Path
 MAX_STAT = 8192
 MAX_ROWS = 512
 MAX_SCAN = 4096
+MAX_SAMPLE_NS = 5_000_000_000
 
 
 def parse_stat(text, pid, page_size, *, include_cpu=False):
@@ -51,6 +52,14 @@ def _read_stat(fd):
     return raw
 
 
+def _observation_clock():
+    try:
+        stamp = time.clock_gettime_ns(time.CLOCK_BOOTTIME)
+    except (AttributeError, OSError):
+        return None
+    return stamp if type(stamp) is int and stamp >= 0 else None
+
+
 def _read_snapshot(root=Path("/proc"), *, uid=None, page_size=None,
                    scan_limit=MAX_SCAN, include_cpu=False):
     uid = os.getuid() if uid is None else uid
@@ -82,13 +91,19 @@ def _read_snapshot(root=Path("/proc"), *, uid=None, page_size=None,
                         stat_fd = os.open("stat", os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK,
                                           dir_fd=fd)
                         try:
+                            started = _observation_clock() if include_cpu else None
                             raw = _read_stat(stat_fd)
+                            stamp = _observation_clock() if include_cpu else None
                             if len(raw) > MAX_STAT or os.fstat(fd).st_uid != uid:
                                 raise ValueError("invalid stat snapshot")
                             row = parse_stat(raw.decode("utf-8", errors="replace"), pid, page_size,
                                              include_cpu=include_cpu)
                             if include_cpu:
-                                row["sampledNs"] = time.clock_gettime_ns(time.CLOCK_BOOTTIME)
+                                # A slow read can include suspended time after
+                                # the counters were collected. Do not retain
+                                # it as a fresh baseline for the next scan.
+                                row["sampledNs"] = (stamp if started is not None and stamp is not None
+                                                    and 0 <= stamp - started <= MAX_SAMPLE_NS else None)
                                 row.update(uid=owner.st_uid, device=owner.st_dev, inode=owner.st_ino)
                             rows.append(row)
                         finally:
@@ -120,9 +135,12 @@ def cpu_percent(before, after, clock_ticks):
     if (before.get("uid") != after.get("uid") or before.get("device") != after.get("device")
             or before.get("inode") != after.get("inode")):
         return None
-    elapsed = after["sampledNs"] - before["sampledNs"]
+    start, end = before.get("sampledNs"), after.get("sampledNs")
+    if type(start) is not int or type(end) is not int or min(start, end) < 0:
+        return None
+    elapsed = end - start
     ticks = after["cpuTicks"] - before["cpuTicks"]
-    if not 100_000_000 <= elapsed <= 5_000_000_000 or ticks < 0:
+    if not 100_000_000 <= elapsed <= MAX_SAMPLE_NS or ticks < 0:
         return None
     return round(ticks * 100_000_000_000 / (clock_ticks * elapsed), 1)
 

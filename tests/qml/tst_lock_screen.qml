@@ -555,6 +555,45 @@ TestCase {
         compare(router.pending, "");
     }
 
+    function test_pending_suspend_cannot_follow_replaced_lock_provider() {
+        config.applyOptions({lockProvider:"native"});
+        const router=makeRouter(true);
+        verify(router.request("suspend"));
+        const replacement=createTemporaryObject(nativeLockDouble,test,{controller:control});
+        router.nativeLock=replacement;
+        compare(router.pending,"");
+        lock.secure=true;
+        compare(router.lastRequest,[]);
+        verify(lock.locked);
+        // A new explicit request, not a retired one, may suspend.
+        verify(router.request("suspend"));
+        compare(router.lastRequest,["session","suspend-locked"]);
+    }
+    function test_pending_suspend_is_retired_when_provider_is_disabled() {
+        config.applyOptions({lockProvider:"native"});
+        const router=makeRouter(true);
+        verify(router.request("suspend"));
+        router.nativeLock.available=false;
+        compare(router.pending,"");
+        router.nativeLock.available=true;
+        lock.secure=true;
+        compare(router.lastRequest,[]);
+        verify(lock.locked);
+    }
+    function test_pending_suspend_cannot_follow_replaced_controller() {
+        config.applyOptions({lockProvider:"native"});
+        const router=makeRouter(true);
+        verify(router.request("suspend"));
+        const otherLock=createTemporaryObject(sessionLockDouble,test);
+        const otherPam=createTemporaryObject(pamDouble,test);
+        const other=createTemporaryObject(controllerComponent,test,{sessionLock:otherLock,pam:otherPam});
+        router.nativeLock.controller=other;
+        compare(router.pending,"");
+        otherLock.locked=true;
+        otherLock.secure=true;
+        compare(router.lastRequest,[]);
+        verify(lock.locked);
+    }
     function test_unconfirmed_suspend_is_dropped_and_stays_locked() {
         config.applyOptions({lockProvider: "native"});
         const router = makeRouter(true);

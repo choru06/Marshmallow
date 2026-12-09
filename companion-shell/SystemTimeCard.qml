@@ -17,8 +17,9 @@ Group {
     property string chosen: ""
     property string message: ""
     readonly property bool busy: request.running
-    readonly property var visibleZones: WorldClock.systemZoneFilter(snapshot ? snapshot.zones : [],
-        zoneSearch ? zoneSearch.text : "")
+    readonly property var zoneIndex: WorldClock.buildSystemZoneIndex(snapshot ? snapshot.zones : [])
+    readonly property var visibleZoneRows: WorldClock.filterSystemZoneIndex(zoneIndex, zoneSearch ? zoneSearch.text : "")
+    readonly property var visibleZones: visibleZoneRows.map(row => row.id)
     readonly property bool zoneSearchReady: presentationActive && !!snapshot && !busy
     readonly property bool zoneSelectionReady: zoneSearchReady && !!zoneSearch && !zoneSearch.inputMethodComposing
 
@@ -139,7 +140,7 @@ Group {
             objectName: "systemTimeZoneChoice"
             theme: card.theme
             label: qsTr("시간대 선택")
-            model: [{id:"", label:qsTr("시간대 선택")}].concat(card.visibleZones.map(zone => ({id:zone, label:WorldClock.systemZoneLabel(zone)})))
+            model: [{id:"", label:qsTr("시간대 선택")}].concat(card.visibleZoneRows)
             currentIndex: Math.max(0, model.findIndex(row => row.id === card.chosen))
             onModelChanged: currentIndex = Qt.binding(() => Math.max(0, zoneChoice.model.findIndex(row => row.id === card.chosen)))
             enabled: card.zoneSelectionReady && card.visibleZones.length > 0

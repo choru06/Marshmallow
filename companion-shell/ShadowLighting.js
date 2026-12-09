@@ -84,3 +84,13 @@ function alphaAt(y, padding, height) {
     var t = bounded((y - padding) / Math.max(1, height), 0, 0, 1);
     return t <= 0.45 ? 0.35 * t / 0.45 : 0.35 + 0.65 * (t - 0.45) / 0.55;
 }
+
+// The experimental moving trail is decorative, not the semantic shadow.
+// Effective graphics quality includes battery economy; direct callers must
+// respect accessibility even when a motion recipe still supplies strength.
+function trailAllowed(theme, quality, presentation, strength) {
+    return presentation === true && quality !== "simple"
+        && Number.isFinite(strength) && strength > 0
+        && (!theme || (theme.highContrast !== true && theme.reduceTransparency !== true
+            && theme.reducedMotion !== true && theme.animationsEnabled !== false && theme.motionEnabled !== false));
+}

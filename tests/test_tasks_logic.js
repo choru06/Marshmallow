@@ -160,3 +160,22 @@ test("task search accepts Hangul initials alongside literal search terms", () =>
     assert.deepEqual(Array.from(logic.searchTasks(items.filter(x=>!x.done),"ㅋㄹㅌ"),x=>x.id),["a","c"]);
     assert.equal(items[0].text,"Blender 캐릭터 리깅");
 });
+
+test("task row actions bind the viewed content and completion, not just an ID", () => {
+    const a={id:"a",text:"렌더",done:false}, b={id:"b",text:"검수",done:true};
+    const expected=logic.taskActionTarget(a.id,a.text,a.done);
+    assert.equal(logic.taskActionItem([b,a], "a", expected, "toggle"),a);
+    assert.equal(logic.taskActionItem([b,a], "a", expected, "remove"),a);
+    const completed={...a,done:true};
+    assert.equal(logic.taskActionItem([b,completed],"a",expected,"toggle"),null);
+    assert.equal(logic.taskActionItem([b,completed],"a",expected,"remove"),null);
+    assert.equal(logic.taskActionItem([b,completed],"a",expected,"edit"),completed);
+    for (const action of ["toggle","remove","edit"]) {
+        assert.equal(logic.taskActionItem([b,{...a,text:"교체"}],"a",expected,action),null);
+        assert.equal(logic.taskActionItem([b],"a",expected,action),null);
+        assert.equal(logic.taskActionItem([a,a],"a",expected,action),null);
+        assert.equal(logic.taskActionItem([a],"a",null,action),null);
+    }
+    assert.equal(logic.taskActionTarget("a","렌더","false"),null);
+    assert.equal(logic.taskActionItem([a],"a",undefined,"toggle"),a);
+});

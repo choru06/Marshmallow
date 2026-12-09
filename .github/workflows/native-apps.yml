@@ -14,6 +14,7 @@ name: Native apps / MallowKit
       - 'tests/qml_js_loader.js'
       - 'source/design.json'
       - 'companion-shell/motion.js'
+      - 'companion-shell/ListSync.js'
       - 'companion-shell/MotionStyle.qml'
       - 'companion-shell/MotionTransition.qml'
       - 'companion-shell/KineticDriver.qml'
@@ -37,6 +38,7 @@ name: Native apps / MallowKit
       - 'tests/qml_js_loader.js'
       - 'source/design.json'
       - 'companion-shell/motion.js'
+      - 'companion-shell/ListSync.js'
       - 'companion-shell/MotionStyle.qml'
       - 'companion-shell/MotionTransition.qml'
       - 'companion-shell/KineticDriver.qml'
@@ -86,6 +88,7 @@ jobs:
           python3 -B -m unittest discover -s apps/native/tests -p test_planning_backup.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_notes_documents.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_notes_import_path.py -v
+          python3 -B -m unittest discover -s apps/native/tests -p test_notes_read_boundary.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_notes_terminal_export.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_notes_publish.py -v
           python3 -B -m unittest discover -s apps/native/tests -p 'test_archive*.py' -v
@@ -97,6 +100,7 @@ jobs:
           python3 -B -m unittest discover -s apps/native/tests -p test_notes_preview_output.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_processes.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_process_cpu.py -v
+          python3 -B -m unittest discover -s apps/native/tests -p test_process_observation.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_process_pid_search.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_process_view.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_process_stop.py -v
@@ -120,6 +124,8 @@ jobs:
           python3 -B -m unittest discover -s apps/native/tests -p test_photo_history.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_video_core.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_video_overlap.py -v
+          python3 -B -m unittest discover -s apps/native/tests -p test_video_reselect.py -v
+          python3 -B -m unittest discover -s apps/native/tests -p test_video_subtitle_budget.py -v
           node --test tests/test_note_editor.js tests/test_note_outline.js tests/test_file_viewport.js tests/test_calculator_format.js apps/native/tests/test_video_review.js
       - name: Prepare required Qt runtime
         run: |
@@ -138,6 +144,10 @@ jobs:
           QT_QPA_PLATFORM: offscreen
           QT_QUICK_BACKEND: software
         run: |
+          "$RUNNER_TEMP/mallowkit-qt/bin/python" -B -m unittest discover -s apps/native/tests -p test_qt_files_blend_thumbnail_fast.py -v
+          "$RUNNER_TEMP/mallowkit-qt/bin/python" -B -m unittest discover -s apps/native/tests -p 'test_files*.py' -v
+          "$RUNNER_TEMP/mallowkit-qt/bin/python" -B -m unittest discover -s apps/native/tests -p test_future_delivery_qt.py -v
+          "$RUNNER_TEMP/mallowkit-qt/bin/python" -B -m apps.native.tests.benchmark_future_delivery --samples 100
           "$RUNNER_TEMP/mallowkit-qt/bin/python" -B -m unittest discover -s apps/native/tests -p test_qml.py -v
 
           "$RUNNER_TEMP/mallowkit-qt/bin/python" -B -m unittest discover -s apps/native/tests -p test_photos_qt.py -v
@@ -204,6 +214,7 @@ jobs:
           QT_QUICK_BACKEND: software
         run: |
           "$RUNNER_TEMP/mallowkit-reference-qt/bin/python" -B -m unittest discover -s apps/native/tests -p 'test_board*.py' -v
+          node --test apps/native/tests/test_board_model_sync.js
           "$RUNNER_TEMP/mallowkit-reference-qt/bin/python" -B tests/test_native_installed.py
 
   tactile-evidence:
