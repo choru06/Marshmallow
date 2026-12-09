@@ -217,7 +217,7 @@ Slider {
         wheelDevice = device;
         const plan = Geometry.wheelStream(wheelRemainder, wheelChannel,
             event.angleDelta.x, event.angleDelta.y, event.pixelDelta.x, event.pixelDelta.y,
-            event.inverted, contactActive);
+            event.inverted, contactActive, value<=from, value>=to);
         wheelChannel = plan.channel;
         wheelRemainder = plan.remainder;
         event.accepted = true;
@@ -225,6 +225,8 @@ Slider {
         const next = Geometry.steppedValue(value, plan.steps, from, to, stepSize);
         if (next === value) { resetWheel(); return; }
         value = next;
+        if ((value<=from && wheelRemainder<0) || (value>=to && wheelRemainder>0))
+            resetWheel();
         commit();
     }
     WheelHandler {

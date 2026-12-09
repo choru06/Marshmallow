@@ -20,7 +20,7 @@ function fillStart(width, fillWidth, mirrored) {
 function gripStart(width, fillWidth, gripWidth, inset, mirrored) {
     return mirrored ? width - fillWidth + inset : fillWidth - gripWidth - inset;
 }
-function wheelStep(remainder, delta, contact) {
+function wheelStep(remainder, delta, contact, atMin, atMax) {
     if (contact) return {steps: 0, remainder: 0};
     // Qt angleDelta is an integer in eighths of a degree. Keep that
     // unit until extracting whole 120-unit notches; fractional notches
@@ -28,7 +28,10 @@ function wheelStep(remainder, delta, contact) {
     if (!Number.isSafeInteger(remainder) || Math.abs(remainder) >= 120
         || !Number.isSafeInteger(delta) || !Number.isSafeInteger(remainder + delta))
         return {steps: 0, remainder: 0};
+    // An endpoint cannot store outward motion as debt against the next inward gesture.
+    if ((atMin && remainder < 0) || (atMax && remainder > 0)) remainder = 0;
     const total = remainder + delta;
+    if ((atMin && total < 0) || (atMax && total > 0)) return {steps: 0, remainder: 0};
     const steps = Math.trunc(total / 120);
     return {steps: steps || 0, remainder: total - steps * 120 || 0};
 }
@@ -47,14 +50,15 @@ function observationKind(level, sent, pending) {
 // One stream owns one unit/axis/inversion policy. Pixel data wins as a
 // complete vector; never compare pixels on one axis with angles on another.
 // A 40 logical-pixel step is a deliberate UI sensitivity, not a hardware unit.
-function wheelStream(remainder, channel, angleX, angleY, pixelX, pixelY, inverted, contact) {
+function wheelStream(remainder, channel, angleX, angleY, pixelX, pixelY, inverted, contact, atMin=false, atMax=false) {
     const empty={steps:0,remainder:0,channel:""};
     if (contact || ![angleX,angleY,pixelX,pixelY].every(Number.isSafeInteger)) return empty;
     const pixels=pixelX!==0 || pixelY!==0;
     const x=pixels?pixelX:angleX, y=pixels?pixelY:angleY;
     const horizontal=Math.abs(x)>Math.abs(y);
     const delta=(horizontal?x:y)*(inverted===true?-1:1);
-    if (!delta) return empty;
+    // A hard endpoint must not bank movement that cannot change the value.
+    if (!delta || (atMin && delta<0) || (atMax && delta>0)) return empty;
     const key=(pixels?"pixel":"angle")+":"+(horizontal?"x":"y")+":"+(inverted===true?"inverse":"normal");
     const threshold=pixels?40:120;
     let rest=channel===key && Number.isSafeInteger(remainder) && Math.abs(remainder)<threshold?remainder:0;
