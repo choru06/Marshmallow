@@ -505,6 +505,41 @@ Item {
             transformedParent.y = 250;
             tryVerify(() => visibleIn(transformedButton, transformedScroll));
         }
+        function test_explicit_top_reset_waits_for_the_last_contact() {
+            openHeld();
+            const scroll = heldScroll.flickable;
+            scroll.contentY = scroll.originY + 100;
+            const before = scroll.contentY;
+            verify(before > scroll.originY);
+            heldScroll.acquireScrollLock(true);
+            heldScroll.acquireScrollLock(true);
+            heldScroll.scrollToTop();
+            compare(heldScroll.topPending, true);
+            compare(scroll.contentY, before);
+            heldScroll.scheduleReveal();
+            compare(heldScroll.revealPending, true);
+            heldScroll.releaseScrollLock();
+            compare(scroll.contentY, before);
+            heldScroll.releaseScrollLock();
+            compare(heldScroll.topPending, false);
+            compare(heldScroll.revealPending, false);
+            compare(scroll.contentY, scroll.originY);
+            compare(scroll.interactive, true);
+        }
+        function test_manual_scroll_withdraws_a_pending_top_reset() {
+            openHeld();
+            const scroll = heldScroll.flickable;
+            scroll.contentY = scroll.originY + 100;
+            const before = scroll.contentY;
+            heldScroll.acquireScrollLock(false);
+            heldScroll.scrollToTop();
+            heldScroll.suspendFocusFollowing();
+            compare(heldScroll.topPending, false);
+            heldScroll.releaseScrollLock();
+            wait(200);
+            compare(scroll.contentY, before);
+            compare(scroll.interactive, true);
+        }
         function test_ancestor_changes_defer_reveal_while_held() {
             root.panel = "transformed";
             transformedButton.scale = 1;

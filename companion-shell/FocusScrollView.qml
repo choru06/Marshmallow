@@ -31,6 +31,7 @@ ScrollView {
     ScrollBar.vertical: ScrollBar {
         id: verticalBar
         policy: ScrollBar.AsNeeded
+        interactive: !view.holdLocked
         onPressedChanged: if (pressed) view.suspendFocusFollowing()
     }
     // As in ToolPage, a deliberate scroll belongs to the user until focus
@@ -39,6 +40,7 @@ ScrollView {
     function suspendFocusFollowing() {
         followFocus = false;
         revealPending = false;
+        topPending = false;
         alignTallOnReveal = false;
     }
     property bool alignTallOnReveal: false
@@ -49,7 +51,7 @@ ScrollView {
         if (scroll && focusedItem) {
             let item = focusedItem;
             while (item && item !== scroll.contentItem) item = item.parent;
-            if (item === scroll.contentItem && focusedItem !== item) scroll.cancelFlick();
+            if (!interactionLocked && item === scroll.contentItem && focusedItem !== item) scroll.cancelFlick();
         }
         scheduleReveal();
     }
@@ -62,6 +64,7 @@ ScrollView {
     readonly property bool interactionLocked: interactionLocks > 0
     property bool holdLocked: false
     property bool revealPending: false
+    property bool topPending: false
     function acquireScrollLock(immediate) {
         interactionLocks = Math.max(0, interactionLocks) + 1;
         if (holdLocked) return;
@@ -76,6 +79,7 @@ ScrollView {
     }
     function lockHold() {
         holdDelay.stop();
+        if (!interactionLocked || !visible) return;
         holdLocked = true;
         if (flickable) flickable.cancelFlick();
     }
@@ -95,18 +99,33 @@ ScrollView {
         function onMovementStarted() { view.suspendFocusFollowing(); }
     }
     onInteractionLockedChanged: {
-        if (!interactionLocked && revealPending) {
+        if (interactionLocked) return;
+        if (topPending) {
+            topPending = false;
+            revealPending = false;
+            scrollToTop();
+        } else if (revealPending) {
             revealPending = false;
             scheduleReveal();
         }
     }
 
     function scheduleReveal() {
-        if (visible && revealTimer) revealTimer.restart();
+        if (!visible || !revealTimer) return;
+        if (interactionLocked) { revealPending = true; return; }
+        revealTimer.restart();
     }
     Timer { id: revealTimer; interval: 0; onTriggered: view.ensureFocusVisible() }
     function scrollToTop() {
         if (!flickable) return;
+        if (interactionLocked) {
+            topPending = true;
+            revealPending = false;
+            alignTallOnReveal = false;
+            revealTimer.stop();
+            return;
+        }
+        topPending = false;
         flickable.cancelFlick();
         followFocus = true;
         alignTallOnReveal = false;
@@ -134,7 +153,13 @@ ScrollView {
     onContentHeightChanged: scheduleReveal()
     onVisibleChanged: {
         if (visible) resumeFocusFollowing();
-        else { if (revealTimer) revealTimer.stop(); revealPending = false; alignTallOnReveal = false; }
+        else {
+            if (revealTimer) revealTimer.stop();
+            if (holdDelay) holdDelay.stop();
+            revealPending = false;
+            topPending = false;
+            alignTallOnReveal = false;
+        }
     }
     onContentItemChanged: resumeFocusFollowing()
     Component.onCompleted: scheduleReveal()
