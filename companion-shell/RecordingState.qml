@@ -51,7 +51,10 @@ Scope {
     // A non-notifying attempt latch covers synchronous changes even before
     // phase becomes busy. Recovery must not revive a retired start.
     readonly property var launchGate: ({attempt:null})
+    // Completion remains owned until all synchronous publication callbacks return.
+    readonly property var finishGate: ({attempt:null})
     onAllowedChanged: if (!allowed) {
+        retireFinish("화면이 잠겼거나 녹화 환경이 바뀌었습니다.");
         if (launchGate.attempt) launchGate.attempt.retired = true;
         if (resultGate.attempt) resultGate.attempt.retired = true;
         resultEpoch++;
@@ -59,6 +62,7 @@ Scope {
         if (busy) abort("화면이 잠겼거나 녹화 환경이 바뀌었습니다.");
     }
     onNativeModeChanged: {
+        retireFinish("녹화 환경이 바뀌었습니다.");
         if (launchGate.attempt) launchGate.attempt.retired = true;
         if (busy) abort("녹화 환경이 바뀌었습니다.");
     }
@@ -68,7 +72,7 @@ Scope {
     }
 
     function start() {
-        if (!allowed || busy || resultBusy || resultGate.attempt || launchGate.attempt) return false;
+        if (!allowed || busy || resultBusy || resultGate.attempt || launchGate.attempt || finishGate.attempt) return false;
         const attempt = {retired:false};
         launchGate.attempt = attempt;
         let dispatched = false;
@@ -120,6 +124,7 @@ Scope {
         return true;
     }
     function abort(reason) {
+        retireFinish(reason);
         if (!busy || aborting) return false;
         aborting=true;
         phase="stopping";
@@ -171,7 +176,7 @@ Scope {
         return nativeBackend===undefined ? portal || local : nativeBackend ? local : portal;
     }
     function accept(line) {
-        if (!busy || terminal || aborting || typeof line!=="string" || line.length>8192) return;
+        if (!busy || finishGate.attempt || terminal || aborting || typeof line!=="string" || line.length>8192) return;
         let value;
         try { value=JSON.parse(line); } catch (_) { return; }
         if (!value || Array.isArray(value) || typeof value!=="object") return;
@@ -209,32 +214,67 @@ Scope {
             armShutdown();
         }
     }
-    function finish(ticket) {
-        if (ticket!==generation || worker.running || phase==="idle") return;
-        startup.stop(); preparation.stop(); shutdown.stop(); drain.stop();
-        if (!aborting) {
-            if (exitSeen && exitStatus===0 && exitCode===0 && terminal && terminal.phase==="saved") {
-                lastPath=terminal.path;
-                recentRecordings=History.remember(recentRecordings, {path:lastPath, savedAt:Date.now()});
-                const limit=stopLimitLabel();
-                message=limit ? limit + "에 도달하여 녹화 영상을 저장했습니다." : "녹화 영상을 저장했습니다.";
-            } else if (exitSeen && exitStatus===0 && exitCode===0 && terminal && terminal.phase==="cancelled") {
-                message="녹화를 취소했습니다.";
-            } else {
-                message=terminal && terminal.phase==="error" && terminal.message
-                    ? terminal.message : "녹화를 확인하지 못했습니다. 저장 폴더를 확인하세요.";
-            }
+    function retireFinish(reason) {
+        const attempt=finishGate.attempt;
+        if (attempt && !attempt.retired) {
+            attempt.retired=true;
+            attempt.reason=reason;
         }
-        terminal=null;
-        stopReason="";
-        startedAt=0;
-        phase="idle";
+    }
+    function finishCurrent(attempt) {
+        return finishGate.attempt===attempt && !attempt.retired && allowed && !aborting
+            && generation===attempt.ticket && nativeMode===attempt.nativeMode;
+    }
+    function finish(ticket) {
+        if (ticket!==generation || worker.running || phase==="idle" || finishGate.attempt) return;
+        const attempt={ticket:ticket,nativeMode:nativeMode,retired:false,reason:"",
+            previousPath:lastPath,previousRows:recentRecordings, publishedPath:null,publishedRows:null};
+        const receipt=terminal;
+        const succeeded=exitSeen && exitStatus===0 && exitCode===0;
+        const limit=stopLimitLabel();
+        finishGate.attempt=attempt;
+        try {
+            startup.stop(); preparation.stop(); shutdown.stop(); drain.stop();
+            if (finishCurrent(attempt)) {
+                if (succeeded && receipt && receipt.phase==="saved") {
+                    attempt.publishedPath=receipt.path;
+                    lastPath=receipt.path;
+                    if (finishCurrent(attempt)) {
+                        attempt.publishedRows=History.remember(recentRecordings,{path:receipt.path,savedAt:Date.now()});
+                        recentRecordings=attempt.publishedRows;
+                    }
+                    if (finishCurrent(attempt))
+                        message=limit ? limit + "에 도달하여 녹화 영상을 저장했습니다." : "녹화 영상을 저장했습니다.";
+                } else if (succeeded && receipt && receipt.phase==="cancelled") {
+                    message="녹화를 취소했습니다.";
+                } else {
+                    message=receipt && receipt.phase==="error" && receipt.message
+                        ? receipt.message : "녹화를 확인하지 못했습니다. 저장 폴더를 확인하세요.";
+                }
+            }
+            terminal=null;
+            stopReason="";
+            startedAt=0;
+            phase="idle";
+        } finally {
+            // A lock or backend change may have happened in ANY property
+            // notification, including the final idle notification. Roll back
+            // only our own projection, never remove the file from disk.
+            if (!finishCurrent(attempt)) {
+                if (attempt.publishedRows && recentRecordings===attempt.publishedRows)
+                    recentRecordings=attempt.previousRows;
+                if (attempt.publishedPath!==null && lastPath===attempt.publishedPath)
+                    lastPath=attempt.previousPath;
+                if (attempt.reason) message=attempt.reason;
+            }
+            finishGate.attempt=null;
+        }
     }
     function lookupRecording(path) {
         return validPath(path) ? History.find(recentRecordings,path) : null;
     }
     function canUseResult(path) {
-        return allowed && !busy && !resultBusy && !launchGate.attempt && !resultGate.attempt
+        return allowed && !busy && !resultBusy && !launchGate.attempt && !resultGate.attempt && !finishGate.attempt
             && !!lookupRecording(path);
     }
     function openFolder(path) {
