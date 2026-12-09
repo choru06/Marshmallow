@@ -23,3 +23,19 @@ git show ea85ec5a15775cec6fbdb750ffbe4d824bf0d967:apps/native/files_png_preview.
 python -m unittest discover -s apps/native/tests -p test_png_sub_cache.py -v
 python tests/benchmark_png_sub_cache.py /tmp/png_sub_base.py
 ```
+
+## Main integration and production-size workload
+
+Rechecked against integrated main `6e0fc25924f6a6250a04f371ccce7c80951d0bc1` (same PNG preview blob). With the merged binary-alpha BoxSampler blob `1a4ef319ad79eb15527cc5fbc110bc6eb2fdea6f`, all 13 locally available PNG unittest methods passed, including existing lane and binary-alpha regression tests.
+
+The 8192x2304 RGBA fixture (18,874,368 pixels, 697,602 compressed bytes) exceeds the production 4096x4096 full-raster threshold, and is below the compressed input cap. It uses alternating eight-row bands of tiled seeded residual data. The same actual stream decoder is called with nearest and box sampling, with identical BoxSampler versions on both sides. One warmup pair, three measured alternating pairs; exact full return equality.
+
+| Sampling | Baseline median ms | Candidate median ms | Speedup |
+|---|---:|---:|---:|
+| nearest | 1578.781 | 324.751 | 4.86x |
+| box | 1549.664 | 300.557 | 5.16x |
+
+Synthetic compressible image, not representative of every real texture; no GUI/PySide execution. Reproduce with:
+```sh
+python tests/benchmark_png_sub_cache.py /tmp/png_sub_base.py --large
+```
