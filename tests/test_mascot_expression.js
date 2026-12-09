@@ -66,41 +66,22 @@ test('area loss follows actual compression including a partially inhaled pose', 
     assert.equal(rest.y,1);
 });
 
-test('foam optics separates ground contact, diffuse shadow and compression density', () => {
-    const rest = face.foamOptics(0, 1, 1);
-    assert.equal(rest.width, 68);
-    assert.equal(rest.opacity, .55);
-    assert.equal(rest.density, 0);
-    assert.ok(rest.penumbraWidth > rest.width);
-    const compressed = face.foamOptics(0, 1.2, .8);
-    assert.ok(compressed.width > rest.width);
-    assert.ok(compressed.density > 0);
-    assert.equal(compressed.opacity, rest.opacity);
-    const air = face.foamOptics(8, .8, 1.25);
-    assert.equal(air.density, 0);
-    assert.ok(air.width > rest.width && air.opacity < rest.opacity);
-    assert.ok(air.penumbraHeight > rest.penumbraHeight);
-    assert.ok(air.penumbraOpacity < rest.penumbraOpacity);
-});
-
-test('foam optics is bounded, monotonic and neutral for invalid input', () => {
-    const rest = face.foamOptics(0, 1, 1);
-    assert.equal(JSON.stringify(face.foamOptics(NaN, Infinity, NaN)), JSON.stringify(rest));
-    let previous = rest;
-    for (let i = 1; i <= 120; i++) {
-        const p = face.foamOptics(i / 10, 1, 1);
-        assert.ok(p.width >= previous.width && p.opacity <= previous.opacity);
-        assert.ok(p.penumbraWidth >= previous.penumbraWidth && p.penumbraHeight >= previous.penumbraHeight);
-        assert.ok(p.penumbraOpacity <= previous.penumbraOpacity);
-        previous = p;
+test('foam density grows only from actual compression and remains monotonic', () => {
+    assert.equal(face.compressionDensity(1),0);
+    assert.equal(face.compressionDensity(1.35),0);
+    assert.ok(face.compressionDensity(.7)>1-1e-12);
+    for(const bad of [NaN,Infinity,-Infinity,undefined,null,'0.7'])
+        assert.equal(face.compressionDensity(bad),0);
+    let previous=0;
+    for(let i=1000;i>=700;i--) {
+        const d=face.compressionDensity(i/1000);
+        assert.ok(d>=previous && d>=0 && d<=1);
+        previous=d;
     }
-    for (let i = -120; i <= 120; i++) for (let j = 0; j <= 10; j++) {
-        const b = face.bodyPose(i / 100, j / 10, .25, .08, 48, true);
-        const p = face.foamOptics(b.lift, b.x, b.y);
-        assert.ok(p.width >= 68 && p.penumbraWidth >= p.width);
-        assert.ok(p.penumbraWidth <= 82 && p.penumbraHeight >= 8 && p.penumbraHeight <= 12);
-        assert.ok(p.opacity >= .25 - 1e-12 && p.opacity <= .55 && p.penumbraOpacity >= 0 && p.penumbraOpacity <= .24);
-        assert.ok(p.density >= 0 && p.density <= 1);
-        if (b.y >= 1) assert.equal(p.density, 0);
+    for(let i=-120;i<=120;i++)for(let j=0;j<=10;j++){
+        const p=face.bodyPose(i/100,j/10,.25,.08,48,true);
+        const d=face.compressionDensity(p.y);
+        assert.ok(Math.abs(d-Math.max(0,(1-p.y)/.3))<1e-12);
+        if(p.y>=1)assert.equal(d,0);
     }
 });

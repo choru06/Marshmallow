@@ -205,36 +205,25 @@ Item {
             compare(mascot.lift, 0);
             compare(mascot.cheerPhase, 0);
         }
-        function test_mascot_foam_optics_stays_grounded_and_respects_finish() {
-            const mascot = make(mascotComponent);
-            const penumbra = findChild(mascot, "mascotPenumbra");
-            const core = findChild(mascot, "mascotContactShadow");
-            verify(penumbra.visible);
-            verify(penumbra.width > core.width);
-            const ground = penumbra.mapToItem(root, penumbra.width / 2, penumbra.height).y;
-            const restHeight = penumbra.height;
-            const restOpacity = penumbra.opacity;
-            mascot.cheer();
-            tryVerify(() => mascot.lift > 1, 2000);
-            verify(penumbra.height > restHeight);
-            verify(penumbra.opacity < restOpacity);
-            fuzzyCompare(penumbra.mapToItem(root, penumbra.width / 2, penumbra.height).y, ground, 0.001);
-            ambientTheme.reducedMotion = true;
-            compare(mascot.contactPose.density, 0);
-            compare(penumbra.height, restHeight);
-            ambientTheme.graphicsQuality = "simple";
-            verify(!penumbra.visible);
-            verify(core.visible);
-            ambientTheme.graphicsQuality = "balanced";
-            ambientTheme.textureStrength = 0;
-            verify(!penumbra.visible);
-            ambientTheme.textureStrength = 45;
-            verify(penumbra.visible);
-            ambientTheme.reduceTransparency = true;
-            verify(!penumbra.visible);
-            ambientTheme.reduceTransparency = false;
-            ambientTheme.highContrast = true;
-            verify(!penumbra.visible);
+        function test_mascot_density_follows_painted_compression_not_time() {
+            const mascot=make(mascotComponent);
+            const stop=findChild(mascot,"mascotDensityStop");
+            const base=findChild(mascot,"mascotDensityBase");
+            verify(stop && base);
+            const neutral=base.color;
+            fuzzyCompare(stop.position,0.76,0.001);
+            mascot.cheerPhase=-1;
+            verify(mascot.bodyScaleY<1);
+            verify(stop.position<0.76);
+            verify(base.color!==neutral);
+            mascot.cheerPhase=1;
+            fuzzyCompare(stop.position,0.76,0.001);
+            compare(base.color,neutral);
+            ambientTheme.textureStrength=0;
+            mascot.cheerPhase=-1;
+            fuzzyCompare(stop.position,0.76,0.001);
+            ambientTheme.reducedMotion=true;
+            compare(mascot.bodyScaleY,1);
         }
         function test_mascot_scales_and_obeys_finish_preferences() {
             ambientTheme.reducedMotion = true;

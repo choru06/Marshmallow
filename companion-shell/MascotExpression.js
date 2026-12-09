@@ -9,6 +9,12 @@ function notificationMood(searching, unreadOnly, muted, scopeCount) {
     return muted === true ? 'calm' : 'sleep';
 }
 
+// Optical density follows the actual painted height, independently of
+// how breathing, contact and landing compose the foam pose.
+function compressionDensity(scaleY) {
+    return Number.isFinite(scaleY) ? Math.max(0, Math.min(1, (1 - scaleY) / .3)) : 0;
+}
+
 // Coordinates remain in the original 76 x 60 artwork. The two new moods
 // are static expressions, not additional animation or celebration states.
 function expression(mood, blinking) {
@@ -36,24 +42,4 @@ function bodyPose(cheer, breath, stretch, amplitude, travel, active) {
     // Zero stretch must not narrow the body while it prepares to hop.
     const area=1-0.04*Math.max(0,1-y)/0.3;
     return {x:area/y,y:y,lift:Math.max(0,c)*Math.min(10,bound(travel,0,100)*0.6)};
-}
-
-// Optical response follows painted compression, not animation time.
-// The dense contact core and broad penumbra share one stationary ground plane.
-function foamOptics(lift, scaleX, scaleY) {
-    function bound(v, lo, hi, fallback) {
-        return Number.isFinite(v) ? Math.max(lo, Math.min(hi, v)) : fallback;
-    }
-    const altitude = bound(lift / 12, 0, 1, 0);
-    const compression = bound(scaleX - 1, 0, .12, 0);
-    const density = bound((1 - scaleY) / .3, 0, 1, 0);
-    const width = 68 * (1 + .08 * altitude + .5 * compression);
-    return {
-        width: width,
-        opacity: .55 - .30 * altitude,
-        penumbraWidth: Math.min(82, width + 6 + 4 * altitude),
-        penumbraHeight: 8 + 4 * altitude,
-        penumbraOpacity: .24 - .12 * altitude,
-        density: density
-    };
 }
