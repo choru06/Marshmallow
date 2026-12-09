@@ -20,3 +20,6 @@
 - 실제 원격 JS와 기존/신규 테스트 본문을 V8에서 실행: RED 신규 2 실패(함수 부재), GREEN 6 테스트 / 94720 assertions. Node의 test runner 자체는 이 환경에서 실행하지 못했다.
 - 기존 Qt Quick AmbientMotion 테스트에 실제 penumbra geometry, 숨김 및 그래픽 정책 회귀 추가. Qt 런타임/직접 clone 불가로 QML 테스트 미실행. 기존 check.yml에서 Node 및 Qt 전체 실행 예정이며 통과를 주장하지 않는다.
 - 동일 light/dark에서 알림 빈 상태, 타이머 완료, 검색 및 읽음 표정, 38×30과 76×60, reduced motion, high contrast, reduce transparency, texture 0, simple을 실제 화면에서 검증해야 한다. 실제 전후 PNG/MP4 및 frameSwapped 간격, 입력 지연은 아직 미측정. 별도 입력 경로를 만들지 않았다는 구조적 사실은 성능 수치가 아니다.
+
+## 재현 가능한 증거 수집
+동일한 fixture를 baseline/candidate의 실제 Mascot.qml에 연결하여 낮/밤, 1×/2×, rest/압축/공중, 단순 그래픽·질감 0·고대비·불투명·reduced motion PNG, 축하 MP4, 이미지 grab과 분리한 frameSwapped 및 QTest dispatch/readback JSON을 생성하는 `tests/render_sugar_bloom.py`를 추가했다. 실행: `python -B tests/render_sugar_bloom.py --repo <worktree> --output-dir <output>` (PySide6-Essentials, ffmpeg). fixture에서의 버튼 클릭이며 물리 입력 지연이나 전체 Wayland 세션의 GPU 프레임 시간은 아니다. CI 실행 결과 및 실제 이미지 검토가 아직 필요하다.
