@@ -747,3 +747,61 @@ class FullColdOverlapTests(unittest.TestCase):
             self.assertEqual(sampler(), {'ok':True})
         sleep.assert_called_once_with(.35)
 
+class CpuReadBoundaryTests(unittest.TestCase):
+    def simulate(self, delays, steps=1):
+        now = [10.]
+        count = [0]
+        scans = []
+        results = []
+        sampler = resources.ProcessResourceSampler()
+
+        def cpu():
+            i = count[0]
+            count[0] += 1
+            now[0] += delays[i] if i < len(delays) else 0
+            return dict.fromkeys(('cpu', 'cpu0'), (100+10*i,0,0,100+10*i,0,0,0,0))
+
+        def scan(**kwargs):
+            scans.append(now[0])
+            return observation(round(now[0]*1e9), 100+len(scans)*10)
+
+        with patch.object(resources, 'resource_clock', side_effect=lambda: now[0]), \
+             patch.object(resources, 'read_cpu_rows', side_effect=cpu), \
+             patch.object(resources, '_read_snapshot', side_effect=scan), \
+             patch.object(resources, '_resource_values', side_effect=lambda cpu, **kwargs: {
+                 'cpuPercent': cpu, 'memory': {'percent': 25}, 'gpu': {'status':'ok'}}), \
+             patch.object(resources.time, 'sleep', side_effect=lambda sec: now.__setitem__(0, now[0]+sec)):
+            for _ in range(steps):
+                results.append(sampler())
+                now[0] += 1
+        return results, scans
+
+    def test_second_read_stall_invalidates_only_cpu_counters(self):
+        results, _ = self.simulate([0, 6])
+        result = results[0]
+        self.assertIsNone(result['resources']['cpuPercent'])
+        self.assertEqual(result['resources']['cores'], [{'name':'cpu0','percent':None}])
+        self.assertEqual(result['resources']['memory'], {'percent':25})
+        self.assertEqual(result['resources']['gpu'], {'status':'ok'})
+        self.assertEqual(result['identities'][42]['startTicks'], 10)
+
+    def test_clock_regression_is_not_a_warm_cpu_baseline(self):
+        results, scans = self.simulate([0, -.1], 3)
+        self.assertEqual([r['resources']['cpuPercent'] for r in results], [None,None,50.0])
+        # Process snapshots remain reusable even if CPU counters are invalid.
+        self.assertEqual(len(scans), 4)
+
+    def test_combined_read_budget_includes_final_read(self):
+        results, _ = self.simulate([2, 3])
+        self.assertIsNone(results[0]['resources']['cpuPercent'])
+
+    def test_normal_warm_reuse_unchanged(self):
+        results, scans = self.simulate([0, 0, 0], 2)
+        self.assertEqual([r['resources']['cpuPercent'] for r in results], [50.0,50.0])
+        self.assertEqual(len(scans), 3)
+
+    def test_first_read_regression_discards_cpu_baseline(self):
+        results, _ = self.simulate([-.1, 0])
+        self.assertIsNone(results[0]['resources']['cpuPercent'])
+        self.assertEqual(results[0]['resources']['cores'], [{'name':'cpu0','percent':None}])
+

@@ -283,6 +283,8 @@ class ProcessResourceSampler:
         else:
             before_stamp = resource_clock()
             before_cpu = read_cpu_rows()
+            if not 0 <= resource_clock() - before_stamp <= 5.0:
+                before_cpu = {}
             before = _read_snapshot(include_cpu=True)
             time.sleep(0.35)
         return self._finish_sample(before, before_cpu, before_stamp, **resource_options)
@@ -290,17 +292,21 @@ class ProcessResourceSampler:
     def _finish_sample(self, before, before_cpu, before_stamp, **resource_options):
         after_stamp = resource_clock()
         after_cpu = read_cpu_rows()
+        after_end = resource_clock()
+        current_valid = 0 <= after_end - after_stamp <= 5.0
         after = _read_snapshot(include_cpu=True)
         result = combine_process_samples(before, after, os.sysconf('SC_CLK_TCK'), include_details=True)
         elapsed = after_stamp - before_stamp
-        valid = 0.1 <= elapsed <= 5.0
+        # Bound the entire CPU counter observation, not just the interval
+        # between read starts. Retain core names even when rates are unknown.
+        valid = current_valid and 0.1 <= elapsed and after_end - before_stamp <= 5.0
         cpu = cpu_usage(before_cpu.get('cpu'), after_cpu.get('cpu')) if valid else None
         result['resources'] = _resource_values(cpu, **resource_options)
         result['resources']['cores'] = cpu_core_usage(before_cpu if valid else {}, after_cpu)
         result['resourceStamp'] = resource_clock()
         # Commit only a completed observation; exceptions invalidate the old
         # baseline. Memory/GPU and process identities always come from now.
-        self._previous = after, after_cpu, after_stamp
+        self._previous = after, after_cpu if current_valid else {}, after_stamp
         return result
 
 
