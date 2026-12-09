@@ -86,6 +86,33 @@ class BatchArtworkTests(unittest.TestCase):
         self.assertEqual(len(cache.entries), 1)
         self.assertEqual(cache.bytes, len(a) + 5)
 
+    def test_cached_cover_cannot_authorize_changed_track(self):
+        paths = [audio(self.root / f'{i}.wav', picture('red')) for i in range(2)]
+        expected = core.inspect_track(paths[0])
+        original = core._BatchArtwork.render
+        calls = 0
+        def change_after_hit(cache, raw):
+            nonlocal calls
+            result = original(cache, raw)
+            calls += 1
+            if calls == 2:
+                paths[1].write_bytes(b'changed')
+            return result
+        observations = core.InspectionCache()
+        with patch.object(core._BatchArtwork, 'render', change_after_hit), \
+                patch.object(core, 'thumbnail', wraps=core.thumbnail) as render:
+            self.assertEqual(core.inspect_batch(paths, cache=observations), ([expected], 1))
+            self.assertEqual(render.call_count, 1)
+        self.assertEqual(len(observations.entries), 1)
+
+    def test_folder_import_preserves_paths_and_order(self):
+        paths = [audio(self.root / name, picture('red')) for name in ('b.wav', 'A.wav', 'a.wav')]
+        ordered = sorted(paths, key=lambda path: (path.name.casefold(), path.name))
+        expected = [core.inspect_track(path) for path in ordered]
+        with patch.object(core, 'thumbnail', wraps=core.thumbnail) as render:
+            self.assertEqual(core.inspect_folder(self.root), (expected, 0))
+            self.assertEqual(render.call_count, 1)
+
     def test_entry_and_payload_budget(self):
         cache = core._BatchArtwork(max_entries=2, max_bytes=12)
         with patch.object(core, 'thumbnail', return_value=b'jpeg') as render:
