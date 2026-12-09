@@ -16,11 +16,26 @@ MallowWindow {
     property var pendingAction: null
     minimumHeight: 600
 
+    function zoomOffset(offset, extent, oldZoom, nextZoom) {
+        if (extent <= 0 || oldZoom <= 0) return 0
+        const anchor = (offset + extent/2)/oldZoom
+        return Math.max(0, Math.min(extent*(nextZoom-1), anchor*nextZoom-extent/2))
+    }
+    function setInspectionZoom(value) {
+        const next = Math.max(1, Math.min(3, value))
+        if (next === zoom) return
+        photoCanvas.cancelFlick()
+        const x = zoomOffset(photoCanvas.contentX, photoCanvas.width, zoom, next)
+        const y = zoomOffset(photoCanvas.contentY, photoCanvas.height, zoom, next)
+        zoom = next
+        photoCanvas.contentX = x
+        photoCanvas.contentY = y
+    }
     function navigate(action) {
-        if (host.busy) return
+        if (host.busy || discardDialog.visible) return
         host.endBrightness()
-        cropMode = false
-        if (!host.dirty) { action(); return }
+        if (!host.dirty) { cropMode = false; action(); return }
+        // Do not exit the editing tool until navigation is confirmed.
         pendingAction = action
         discardDialog.open()
     }
@@ -68,8 +83,10 @@ MallowWindow {
         onAccepted: {
             const action = root.pendingAction
             root.pendingAction = null
+            if (!action || root.host.busy) return
+            root.cropMode = false
             root.host.discardEdits()
-            if (action) action()
+            action()
         }
         onRejected: root.pendingAction = null
     }
@@ -108,12 +125,12 @@ MallowWindow {
     }
     Shortcut {
         sequence: "Left"
-        enabled: root.host.index > 0 && !root.host.busy && !root.showTools
+        enabled: root.host.index > 0 && !root.host.busy && !root.showTools && !discardDialog.visible
         onActivated: root.navigate(function() { root.host.select(root.host.index - 1) })
     }
     Shortcut {
         sequence: "Right"
-        enabled: root.host.index + 1 < root.host.photos.length && !root.host.busy && !root.showTools
+        enabled: root.host.index + 1 < root.host.photos.length && !root.host.busy && !root.showTools && !discardDialog.visible
         onActivated: root.navigate(function() { root.host.select(root.host.index + 1) })
     }
 
@@ -178,6 +195,7 @@ MallowWindow {
 
                     Flickable {
                         id: photoCanvas
+                        objectName: "photoInspectionViewport"
                         anchors.fill: parent
                         anchors.margins: 8
                         clip: true
@@ -283,21 +301,24 @@ MallowWindow {
                         text: "−"
                         Accessible.name: qsTr("축소")
                         enabled: root.host.ready && root.zoom > 1 && !root.cropMode
-                        onClicked: root.zoom = Math.max(1, root.zoom - 0.5)
+                        objectName: "photoZoomOut"
+                        onClicked: root.setInspectionZoom(root.zoom - 0.5)
                     }
                     MallowButton {
                         theme: root.theme
                         text: root.zoom === 1 ? qsTr("화면 맞춤") : Math.round(root.zoom * 100) + "%"
                         Layout.fillWidth: true
                         enabled: root.host.ready
-                        onClicked: root.zoom = 1
+                        objectName: "photoZoomFit"
+                        onClicked: root.setInspectionZoom(1)
                     }
                     MallowButton {
                         theme: root.theme
                         text: "+"
                         Accessible.name: qsTr("확대")
                         enabled: root.host.ready && root.zoom < 3 && !root.cropMode
-                        onClicked: root.zoom = Math.min(3, root.zoom + 0.5)
+                        objectName: "photoZoomIn"
+                        onClicked: root.setInspectionZoom(root.zoom + 0.5)
                     }
                 }
 
