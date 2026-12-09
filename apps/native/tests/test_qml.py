@@ -7899,6 +7899,28 @@ class QmlTests(unittest.TestCase):
         self.assertFalse(button.property("down"))
         self.assertFalse(self.warnings, self.warnings)
 
+    def test_native_release_retires_writers_when_motion_is_disabled(self):
+        from PySide6.QtCore import QObject
+        self.load("gallery", reduced_motion=False, motion_settings={"speed": 0.5})
+        button = self.item("tabControls")
+        motion = button.findChild(QObject, "mallowPressMotion")
+        self.assertIsNotNone(motion)
+        point = button.mapToScene(button.boundingRect().center())
+        pos = QPoint(round(point.x()), round(point.y()))
+        QTest.mousePress(self.window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, pos)
+        QTest.qWait(80)
+        QTest.mouseRelease(self.window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, pos)
+        self.assertTrue(motion.property("clock").property("running"))
+        self.assertTrue(self.host.selectTheme("Mint", False, 16, True))
+        self.assertFalse(motion.property("clock").property("running"))
+        self.assertFalse(motion.property("hoverClock").property("running"))
+        self.assertEqual(motion.property("progress"), 0)
+        self.assertTrue(self.host.selectTheme("Mint", False, 16, False))
+        self.assertEqual(motion.property("progress"), 0)
+        self.assertEqual(button.property("paintedScaleX"), 1)
+        self.assertEqual(button.property("paintedScaleY"), 1)
+        self.assertFalse(self.warnings, self.warnings)
+
     def test_native_contact_rim_follows_real_press_without_moving_hit_plane(self):
         from PySide6.QtCore import QObject, QPointF
         from PySide6.QtQuick import QQuickItem
