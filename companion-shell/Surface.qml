@@ -771,7 +771,7 @@ FocusScope {
         surfaceRole: "panel"
         holdFinishRaster: (view.chipMorph && view.chipProgress < 1) || panelWidthMotion.running || panelHeightMotion.running
         readonly property real available: Reach.availableHeight(view.width, view.height, view.inset,
-            view.reachable ? view.reachHand : "off", view.shown, layout.minimumHeight + 2 * view.pad)
+            view.reachable ? view.reachHand : "off", view.shown, layout.Layout.minimumHeight + 2 * view.pad)
         readonly property real targetWidth: view.full ? Math.min(1120, view.width)
              : Math.min(view.shown === "motion" ? 960 : view.wide ? 780 : view.quick ? 400 : 760, Math.max(1, view.width - 2 * view.inset))
         readonly property real targetHeight: view.full ? view.height
@@ -799,7 +799,7 @@ FocusScope {
         // A sheet grows out of the edge it belongs to: the status chip or the dock.
         transformOrigin: view.reachable ? (view.reachHand === "left" ? Item.BottomLeft : Item.BottomRight)
             : view.quick ? Item.TopRight : view.leading ? Item.TopLeft : Item.Bottom
-        scale: view.chipMorph ? 1 + view.chipOvershoot * 0.12 : view.full || !motion.spatial ? 1 : Math.min(1.06, sheetTransition.poseScale)
+        scale: view.chipMorph ? 1 + view.chipOvershoot * 0.12 : view.full || view.reachable || !motion.spatial ? 1 : Math.min(1.06, sheetTransition.poseScale)
         // Moving between the control center and its settings resizes the same sheet.
         Behavior on layoutWidth {
             enabled: view.settled && (!view.chipMorph || view.chipProgress >= 1) && motion.spatial && !view.snappingMotion

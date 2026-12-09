@@ -930,6 +930,35 @@ Item {
             keyClick(Qt.Key_Space);
             compare(countdown.active, false);
         }
+        function test_focus_reveal_waits_for_last_contact_and_respects_manual_scroll() {
+            controls.height = 160;
+            countdown.startFocus(5);
+            wait(20);
+            const scroller = findChild(controls, "controlsScroller");
+            const cancel = button("timerCancel");
+            scroller.contentY = scroller.originY;
+            scroller.acquireScrollLock(true);
+            scroller.acquireScrollLock(true);
+            const before = scroller.contentY;
+            cancel.forceActiveFocus(Qt.TabFocusReason);
+            wait(50);
+            compare(scroller.contentY, before);
+            scroller.releaseScrollLock();
+            wait(50);
+            compare(scroller.contentY, before);
+            scroller.releaseScrollLock();
+            tryVerify(() => {
+                const p = cancel.mapToItem(scroller, cancel.width / 2, cancel.height / 2);
+                return p.y >= 0 && p.y <= scroller.height;
+            });
+            scroller.suspendFollowing();
+            scroller.contentY = scroller.originY;
+            controls.height += 20;
+            wait(50);
+            compare(scroller.contentY, scroller.originY);
+            verify(cancel.activeFocus);
+            compare(countdown.active, true);
+        }
         function test_calendar_navigation_and_today_use_the_shared_component() {
             scene.calendarOpen = true;
             tryVerify(() => findChild(controls, "controlCalendar") !== null);

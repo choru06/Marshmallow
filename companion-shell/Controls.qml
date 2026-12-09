@@ -2,6 +2,8 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import QtQml.Models
+import "FocusGeometry.js" as Geometry
 import Quickshell
 import Quickshell.Io
 import "icons/Fluent.js" as Fluent
@@ -1164,15 +1166,16 @@ Item {
         runSession(kind);
     }
 
+    // Use painted geometry and the same ownership rules as FocusScrollView.
+    // A narrower reach-mode viewport must never jump beneath a held control.
     function revealItem(item) {
-        let ancestor = item ? item.parent : null;
-        while (ancestor && ancestor !== contents) ancestor = ancestor.parent;
-        if (!ancestor) return;
-        const pos = item.mapToItem(contents, 0, 0);
-        if (pos.y < scroller.contentY) scroller.contentY = Math.max(0, pos.y - 4);
-        else if (pos.y + item.height > scroller.contentY + scroller.height)
-            scroller.contentY = Math.min(Math.max(0, scroller.contentHeight - scroller.height),
-                                         pos.y + item.height - scroller.height + 4);
+        if (!visible || !Geometry.focusPath(item, scroller.contentItem).length) return;
+        scroller.followFocus = true;
+        if (scroller.interactionLocks > 0) {
+            scroller.pendingReveal = item;
+            return;
+        }
+        scroller.revealPainted(item, true);
     }
     function findControl(item, name) {
         if (!item) return null;
@@ -1212,8 +1215,8 @@ Item {
         target.forceActiveFocus(Qt.TabFocusReason);
         if (!target.activeFocus) return false;
         revealItem(target);
-        Qt.callLater(() => { if (target && target.activeFocus) revealItem(target); });
-        // A section that just opened is laid out on a later frame.
+        // A section that just opened is laid out on a later frame. The owned
+        // timer is canceled by manual scrolling; no unguarded callLater.
         revealFollow.target = target;
         revealFollow.remaining = 4;
         revealFollow.restart();
@@ -1226,8 +1229,8 @@ Item {
         interval: 30
         repeat: true
         onTriggered: {
-            if (target && target.activeFocus) controls.revealItem(target);
-            if (--remaining <= 0 || !target || !target.activeFocus) { stop(); target = null; }
+            if (scroller.followFocus && target && target.activeFocus) scroller.revealPainted(target, false);
+            if (--remaining <= 0 || !scroller.followFocus || !target || !target.activeFocus) { stop(); target = null; }
         }
     }
 
@@ -1907,6 +1910,39 @@ Item {
         // scrolls it: only a slider, or a press that stays put, takes the hold.
         property int interactionLocks: 0
         property bool holdLocked: false
+        property bool followFocus: true
+        property var pendingReveal: null
+        readonly property var focusedItem: controls.Window.window?.activeFocusItem || null
+        readonly property var focusPath: Geometry.focusPath(focusedItem, contentItem)
+        function suspendFollowing() {
+            followFocus = false;
+            pendingReveal = null;
+            focusReveal.stop();
+            revealFollow.stop();
+            revealFollow.target = null;
+        }
+        function revealPainted(item, alignTall) {
+            if (!controls.visible || !followFocus || height <= 0 || dragging) return;
+            if (interactionLocks > 0) {
+                if (!pendingReveal) pendingReveal = item;
+                return;
+            }
+            const bounds = Geometry.visibleBounds(item, contentItem, contentX, contentX + width);
+            if (!bounds) return;
+            const next = Geometry.reveal(contentY, originY, contentHeight, height, bounds.top, bounds.bottom, 4, alignTall);
+            if (Math.abs(next-contentY) > 0.5) {
+                cancelFlick();
+                contentY = next;
+            }
+        }
+        function scheduleFocusReveal() {
+            if (controls.visible && followFocus && focusReveal) focusReveal.restart();
+        }
+        Timer {
+            id: focusReveal
+            interval: 0
+            onTriggered: scroller.revealPainted(scroller.focusedItem, false)
+        }
         function acquireScrollLock(immediate) {
             interactionLocks = Math.max(0, interactionLocks) + 1;
             if (holdLocked) return;
@@ -1918,13 +1954,19 @@ Item {
             if (interactionLocks > 0) return;
             sheetHold.stop();
             holdLocked = false;
+            const item = pendingReveal;
+            pendingReveal = null;
+            // Focus may have moved to a different control while held.
+            if (followFocus && item && item.activeFocus) revealPainted(item, true);
+            else scheduleFocusReveal();
         }
         function lockHold() {
             sheetHold.stop();
             holdLocked = true;
             cancelFlick();
         }
-        onDraggingChanged: if (dragging) sheetHold.stop()
+        onDraggingChanged: if (dragging) { sheetHold.stop(); suspendFollowing(); }
+        onMovementStarted: suspendFollowing()
         Timer {
             id: sheetHold
             interval: 160
@@ -1944,15 +1986,49 @@ Item {
         ScrollIndicator.vertical: ScrollIndicator {}
         // A section that folds away must not leave the sheet scrolled past its end.
         function clampContent() {
-            const limit = Math.max(0, contentHeight - height);
-            if (contentY > limit) contentY = limit;
+            const range = Geometry.range(originY, contentHeight, height);
+            if (interactionLocks === 0) {
+                const next = Geometry.clamp(contentY, range.low, range.high);
+                if (next !== contentY) contentY = next;
+            }
         }
-        onContentHeightChanged: clampContent()
-        onHeightChanged: clampContent()
-        function revealFocus() { controls.revealItem(controls.Window.window?.activeFocusItem || null); }
+        onContentHeightChanged: { clampContent(); scheduleFocusReveal(); }
+        onHeightChanged: { clampContent(); scheduleFocusReveal(); }
+        onWidthChanged: scheduleFocusReveal()
+        onFocusPathChanged: scheduleFocusReveal()
+        onFocusedItemChanged: {
+            if (Geometry.focusPath(focusedItem, contentItem).length) controls.revealItem(focusedItem);
+            else pendingReveal = null;
+        }
         Connections {
-            target: controls.Window.window
-            function onActiveFocusItemChanged() { scroller.revealFocus(); }
+            target: controls
+            function onVisibleChanged() {
+                if (!controls.visible) scroller.suspendFollowing();
+                else if (scroller.focusedItem) controls.revealItem(scroller.focusedItem);
+            }
+        }
+        Connections {
+            target: scroller.focusedItem
+            ignoreUnknownSignals: true
+            function onTextEdited() { controls.revealItem(scroller.focusedItem); }
+            function onActivated() { controls.revealItem(scroller.focusedItem); }
+            function onClicked() { controls.revealItem(scroller.focusedItem); }
+        }
+        Instantiator {
+            model: scroller.focusPath
+            delegate: Connections {
+                required property var modelData
+                target: modelData
+                function onXChanged() { scroller.scheduleFocusReveal(); }
+                function onYChanged() { scroller.scheduleFocusReveal(); }
+                function onHeightChanged() { scroller.scheduleFocusReveal(); }
+                function onWidthChanged() { scroller.scheduleFocusReveal(); }
+                function onScaleChanged() { scroller.scheduleFocusReveal(); }
+                function onRotationChanged() { scroller.scheduleFocusReveal(); }
+                function onTransformOriginChanged() { scroller.scheduleFocusReveal(); }
+                function onClipChanged() { scroller.scheduleFocusReveal(); }
+                function onVisibleChanged() { scroller.scheduleFocusReveal(); }
+            }
         }
         ColumnLayout {
             id: contents

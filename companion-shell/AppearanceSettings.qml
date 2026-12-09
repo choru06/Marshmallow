@@ -371,6 +371,20 @@ ColumnLayout {
                 rowSpacing: 20
 
                 Section {
+                    Caption { text: "한 손 조작" }
+                    Segmented {
+                        objectName: "reachHandSelector"
+                        theme: settings.theme
+                        Layout.fillWidth: true
+                        label: "한 손 조작"
+                        options: [["off", "기본"], ["left", "왼손"], ["right", "오른손"]]
+                        current: settings.optionsSnapshot.reachHand
+                        onChosen: value => settings.theme.setOption("reachHand", value)
+                    }
+                    ToolLabel {
+                        theme: settings.theme
+                        text: "셸 패널을 손이 닿는 아래쪽으로 배치합니다. 넓이가 충분한 앱 바에서 제어 센터를 열 수 있습니다. 일반 앱은 축소하지 않습니다."
+                    }
                     Caption { text: "화면" }
                     Group {
                         theme: settings.theme
@@ -402,21 +416,6 @@ ColumnLayout {
                             // Read and flip the pending value, so a second tap during a write is not lost.
                             current: settings.optionsSnapshot.touchGesturesEnabled
                             onClicked: settings.theme.toggleOption("touchGesturesEnabled")
-                        }
-                        Caption { text: "한 손 조작" }
-                        Segmented {
-                            objectName: "reachHandSelector"
-                            theme: settings.theme
-                            width: parent.width
-                            label: "한 손 조작"
-                            options: [["off", "기본"], ["left", "왼손"], ["right", "오른손"]]
-                            current: settings.optionsSnapshot.reachHand
-                            onChosen: value => settings.theme.setOption("reachHand", value)
-                        }
-                        ToolLabel {
-                            theme: settings.theme
-                            text: "셸 패널을 손이 닿는 아래쪽으로 배치합니다. 앱 바에서 제어 센터를 열 수 있습니다. 일반 앱은 축소하지 않습니다."
-                            width: parent.width
                         }
                         ListRow {
                             objectName: "dockAutoHideToggle"

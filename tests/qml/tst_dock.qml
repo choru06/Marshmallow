@@ -23,6 +23,7 @@ Item {
         property bool reducedMotion: false
         property bool fades: true
         property bool touchGesturesEnabled: true
+        property string reachHand: "off"
         property real motionStrength: 1
         property string motionBase: "house"
         property string motionDessert: "marshmallow"
@@ -108,6 +109,7 @@ Item {
             testTheme.highContrast = false;
             testTheme.graphicsQuality = "balanced";
             testTheme.touchGesturesEnabled = true;
+            testTheme.reachHand = "off";
             testTheme.dockAutoHide = true;
             testTheme.motionBase = "house";
             testTheme.motionDessert = "marshmallow";
@@ -240,6 +242,26 @@ Item {
                     verify(item.width >= 48 && item.height >= 48, name + " retains its touch target");
                 }
             }
+        }
+        function test_reach_controls_button_preserves_dock_targets_and_opens_on_tap() {
+            const button = part("dockReachControls");
+            verify(!button.visible);
+            testTheme.reachHand = "left";
+            for (const width of [360, 480, 800]) {
+                root.width = width;
+                wait(100);
+                compare(button.visible, width >= 480);
+                const body = part("dockBody");
+                for (const name of ["dockApps", "dockHome", "dockWindows", "pinnedScroll", "dockReachControls"]) {
+                    const item = part(name);
+                    if (!item.visible) continue;
+                    const p = item.mapToItem(body, 0, 0);
+                    verify(p.x >= -1 && p.x + item.width <= body.width + 1, name + " stays inside");
+                    verify(item.width >= 48 && item.height >= 48);
+                }
+            }
+            mouseClick(button);
+            tryCompare(scene, "page", "controls");
         }
         function test_compact_long_app_menu_fits_and_keeps_48px_actions() {
             root.width = 360;
