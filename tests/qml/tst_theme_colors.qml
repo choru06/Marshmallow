@@ -144,6 +144,39 @@ Item {
             compare(studio.colorMode, "custom");
             compare(light.colors.accent, config.palette.berry);
         }
+        function test_color_specimens_follow_live_text_scale_and_do_not_round_up() {
+            const previous = config.textScale;
+            try {
+                studio.colorComparisonOpen = true;
+                studioViewport.width = 420;
+                const light = findChild(studio, "themeLightColorPreview");
+                const grid = findChild(studio, "themeColorComparisonGrid");
+                const heading = findChild(light,"accentPreviewHeadline");
+                const selection = findChild(light,"accentPreviewSelectionInk");
+                const action = findChild(light,"accentPreviewActionInk");
+                const contrast = findChild(light,"accentPreviewContrast");
+                tryVerify(() => light.visible);
+                const priorWidth = light.minimumReadWidth;
+                config.textScale = 1.5;
+                tryVerify(() => light.minimumReadWidth > priorWidth);
+                tryCompare(grid,"columns",1);
+                compare(heading.font.pixelSize,config.typeScale.body);
+                compare(selection.font.pixelSize,config.typeScale.control);
+                compare(action.font.pixelSize,config.typeScale.control);
+                compare(contrast.font.pixelSize,config.typeScale.caption);
+                compare(light.contrastText(4.49),"4.4");
+                compare(light.contrastText(4.5),"4.5");
+                verify(contrast.text.includes(light.contrastReadout));
+                verify(light.Accessible.name.includes(light.contrastReadout));
+                for (const label of [heading, selection, action, contrast]) {
+                    verify(!label.truncated);
+                    verify(label.contentWidth <= label.width + 1);
+                }
+                compare(store.writeCount,0);
+            } finally {
+                config.textScale = previous;
+            }
+        }
         function test_studio_narrow_controls_and_swatches_use_real_keyboard_targets() {
             studioViewport.width = 300;
             studioViewport.height = 240;
