@@ -9,7 +9,7 @@ function fixture() {
     const s={launchGate:{attempt:null},ticket:0,phase:"idle",mode:"",minutes:0,sessionAllowed:true,screenAvailable:true,
         screenDeadline:0,lastScreenTick:0,systemDeadline:0,lastSystemTick:0,message:"",executable:"daemon",
         elapsedClock:{sample:0,restart(){this.sample=0},elapsedMs(){return this.sample}},
-        startup:timer(),shutdown:timer(),worker:{running:false,kills:[],signal(n){this.kills.push(n)}}};
+        startup:timer(),shutdown:timer(),worker:{running:false,processId:1234,kills:[],signal(n){this.kills.push(n)}}};
     Object.defineProperties(s,{busy:{get:()=>s.phase!=="idle"||s.worker.running},
         screenRequested:{get:()=>s.mode==="screen"&&s.phase==="active"&&s.sessionAllowed&&s.screenAvailable}});
     const names=[...source.matchAll(/^    function (\w+)\(/gm)].map(x=>x[1]);
@@ -123,4 +123,60 @@ test("system elapsed readout cannot synthesize a helper release",()=>{
     s.tickSystem(5);assert.equal(s.lastSystemTick,900001);
     s.accept(JSON.stringify({version:1,kind:"idle-inhibit",state:"expired"}));
     assert.equal(s.phase,"stopping");
+});
+
+test("pre-PID cancellation never sends a process-group signal",()=>{
+    for(const pid of [null,0,-1,undefined,NaN,Infinity,1.5,"1234"]) {
+        const s=fixture();
+        s.worker.processId=pid;
+        assert.equal(s.start(15),true);
+        assert.equal(s.stop(),true);
+        assert.deepEqual(s.worker.kills,[]);
+        assert.equal(s.phase,"stopping");
+        s.finish(s.ticket);
+        assert.equal(s.phase,"idle");
+        assert.equal(s.start(30),true);
+    }
+});
+test("late PID allocation after revocation still terminates only the child",()=>{
+    const s=fixture();
+    let running=false, terminateRequests=0;
+    Object.defineProperty(s.worker,"running",{
+        get:()=>running,set:value=>{if(value)running=true;else terminateRequests++;}
+    });
+    s.worker.processId=0;
+    assert.equal(s.start(15),true);
+    s.sessionAllowed=false;
+    s.revoke();
+    assert.equal(s.phase,"stopping");
+    assert.deepEqual(s.worker.kills,[]);
+    assert.equal(terminateRequests,1);
+    s.worker.processId=4312;
+    s.startedWorker();
+    assert.deepEqual(s.worker.kills,[15]);
+    assert.equal(s.shutdown.running,true);
+    assert.equal(s.start(30),false);
+    running=false;
+    s.finish(s.ticket);
+    assert.equal(s.phase,"idle");
+});
+test("startup and shutdown timeout use the same PID-safe termination path",()=>{
+    const s=fixture();
+    const startup=source.match(/id: startup[\s\S]*?onTriggered: \{([\s\S]*?)\n        \}/)[1];
+    const shutdown=source.match(/id: shutdown[\s\S]*?onTriggered:([^\n]*)/)[1];
+    const invoke=body=>new Function("s","with(s){"+body+"}")(Object.assign(s,{lease:s}));
+    assert.equal(s.start(15),true);
+    s.worker.processId=0;
+    invoke(startup);
+    assert.deepEqual(s.worker.kills,[]);
+    assert.equal(s.phase,"stopping");
+    // Model a QProcess that is still starting despite the termination request.
+    s.worker.running=true;
+    invoke(shutdown);
+    assert.deepEqual(s.worker.kills,[]);
+    s.worker.running=true;
+    s.worker.processId=4312;
+    s.startedWorker();
+    invoke(shutdown);
+    assert.deepEqual(s.worker.kills,[15,9]);
 });

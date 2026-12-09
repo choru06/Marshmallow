@@ -12,6 +12,7 @@ Item {
             lease.sessionAllowed=true;
             lease.screenAvailable=true;
             worker().sentSignals=[];
+            worker().processId=1234;
         }
         function cleanup() {
             if (lease.busy) lease.stop();
@@ -82,6 +83,15 @@ Item {
                 compare(lease.minutes,0);
                 verify(!worker().running);
             } finally { lease.modeChanged.disconnect(revoke); }
+        }
+        function test_pre_pid_cancellation_never_signals_process_group() {
+            worker().processId=0;
+            verify(lease.start(15));
+            verify(lease.stop());
+            compare(worker().sentSignals.length,0);
+            tryCompare(lease,"phase","idle");
+            worker().processId=1234;
+            verify(lease.start(30));
         }
         function test_late_started_signal_after_revocation_is_terminated() {
             verify(lease.start(15));
