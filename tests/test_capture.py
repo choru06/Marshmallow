@@ -224,7 +224,7 @@ class CaptureTests(unittest.TestCase):
 
         def replace_after_validation(fd):
             result = validate(fd)
-            target = next(self.folder.iterdir())
+            target = Path(self.commands[-1][0][-1])
             target.unlink()
             target.hardlink_to(outside)
             return result
@@ -235,6 +235,55 @@ class CaptureTests(unittest.TestCase):
         self.assertEqual(outside.stat().st_mode & 0o777, 0o644)
         self.assertEqual(outside.read_bytes(), PNG)
         self.assertEqual(list(self.folder.iterdir()), [])
+
+    def test_external_writer_never_exposes_partial_public_png(self):
+        def writing(command, **options):
+            target = Path(command[-1])
+            self.assertEqual(target.parent.stat().st_mode & 0o777, 0o700)
+            self.assertEqual(list(self.folder.glob("marshmallow-*.png")), [])
+            target.write_bytes(PNG[:12])
+            self.assertEqual(list(self.folder.glob("marshmallow-*.png")), [])
+            target.write_bytes(PNG)
+            return self.process
+        self.install_process(writing)
+        result = capture.capture("full", "false")
+        self.assertEqual(Path(result["path"]).read_bytes(), PNG)
+        self.assertEqual(list(self.folder.iterdir()), [Path(result["path"])])
+
+    def test_existing_public_name_never_overwritten_or_removed(self):
+        self.install_process()
+        real_link = os.link
+        occupied = []
+        def collide(source, name, **options):
+            target = self.folder / name
+            target.write_bytes(b"existing")
+            occupied.append(target)
+            return real_link(source, name, **options)
+        self.patch(capture.os, "link", side_effect=collide)
+        with self.assertRaises(FileExistsError):
+            capture.capture("full", "false")
+        self.assertEqual(list(self.folder.iterdir()), occupied)
+        self.assertEqual(occupied[0].read_bytes(), b"existing")
+
+    def test_destination_replacement_leaves_foreign_path_untouched(self):
+        self.install_process()
+        validate = capture.validate_image
+        moved = self.folder.with_name("Moved")
+        replacement = []
+        def swap(fd):
+            info = validate(fd)
+            old_target = Path(self.commands[-1][0][-1])
+            self.folder.rename(moved)
+            self.folder.mkdir()
+            old_target.parent.mkdir()
+            old_target.write_bytes(b"foreign")
+            replacement.append(old_target)
+            return info
+        self.patch(capture, "validate_image", side_effect=swap)
+        with self.assertRaises(capture.CaptureError):
+            capture.capture("full", "false")
+        self.assertEqual(replacement[0].read_bytes(), b"foreign")
+        self.assertEqual(list(moved.iterdir()), [])
 
     def make_result(self):
         self.folder.mkdir(parents=True, exist_ok=True)
