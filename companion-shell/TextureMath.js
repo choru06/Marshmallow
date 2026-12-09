@@ -3,17 +3,20 @@
 
 // Tightly packed, uncompressed 2D texel payload, not driver allocation.
 // Dimensions halve with floor rounding independently, down to 1 x 1.
-function mipPayload(width,height,mipmaps,count,levelBytes) {
-    if (![width,height].every(n => Number.isInteger(n) && n >= 1 && n <= 10000000)
+function mipPayload(width,height,mipmaps,count,levelBytes,depth=1,faces=1) {
+    if (![width,height,depth].every(n => Number.isInteger(n) && n >= 1 && n <= 10000000)
             || typeof mipmaps !== "boolean" || !Number.isInteger(count) || count < 1 || count > 1000)
         return null;
-    const baseBytes = levelBytes(width,height);
+    const baseBytes = levelBytes(width,height) * depth * faces;
+    if (!Number.isSafeInteger(baseBytes)) return null;
     let bytes = baseBytes, levels = 1;
     if (mipmaps) {
-        while (width > 1 || height > 1) {
+        while (width > 1 || height > 1 || depth > 1) {
             width = Math.max(1, Math.floor(width / 2));
             height = Math.max(1, Math.floor(height / 2));
-            bytes += levelBytes(width,height);
+            depth = Math.max(1, Math.floor(depth / 2));
+            bytes += levelBytes(width,height) * depth * faces;
+            if (!Number.isSafeInteger(bytes)) return null;
             levels++;
         }
     }
@@ -52,6 +55,24 @@ function estimateBlock(width,height,id,mipmaps,count) {
     if (!format) return null;
     return mipPayload(width,height,mipmaps,count,(w,h)=>
         Math.ceil(w/format.w)*Math.ceil(h/format.h)*format.bytes);
+}
+
+// Cubes contain six square faces at every level; volume depth shrinks
+// with the other axes. Do not infer 3D compressed block support.
+function estimateTexture(width,height,depth,kind,id,channels,bits,mipmaps,count) {
+    if (!["2d","cube","volume"].includes(kind)
+            || (kind !== "volume" && depth !== 1)
+            || (kind === "cube" && width !== height)
+            || (kind === "volume" && id !== "raw")) return null;
+    const faces = kind === "cube" ? 6 : 1;
+    if (id === "raw") {
+        if (![1,2,3,4].includes(channels) || ![8,16,32].includes(bits)) return null;
+        return mipPayload(width,height,mipmaps,count,(w,h)=>w*h*(channels*bits/8),depth,faces);
+    }
+    const format = blockFormat(id);
+    if (!format) return null;
+    return mipPayload(width,height,mipmaps,count,(w,h)=>
+        Math.ceil(w/format.w)*Math.ceil(h/format.h)*format.bytes,depth,faces);
 }
 
 function displayBytes(bytes) {

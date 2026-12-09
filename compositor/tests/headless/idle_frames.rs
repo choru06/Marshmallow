@@ -79,3 +79,49 @@ fn locked_clients_keep_throttled_callbacks_without_further_requests() {
     assert!(second.wrapping_sub(first) >= 1000, "locked client bypassed callback throttle");
     assert!(client.keyboard_focus.as_ref() != Some(&window.surface));
 }
+
+#[test]
+fn parked_viewport_and_strip_clients_keep_throttled_callbacks_after_idle() {
+    for layout in ["viewport_workspaces", "strip_workspaces"] {
+        let config = std::env::temp_dir().join(format!("mm-hidden-frame-{}-{}", std::process::id(),
+            NEXT_ID.fetch_add(1, Ordering::SeqCst)));
+        fs::write(&config, format!("{layout} = [1]\nviewport_columns = 1\nviewport_animation_ms = 0\n"))
+            .expect("write viewport config");
+        let compositor = Compositor::start(&["--config", config.to_str().unwrap()]);
+        let _ = fs::remove_file(config);
+        let (_a, mut aq, mut ac) = compositor.connect();
+        let ah = aq.handle();
+        let first = create_toplevel(&ac, &ah, "parked callback client");
+        map_toplevel(&mut aq, &mut ac, &first, OUTPUT_SIZE, 0xff_ff_00_00);
+        wait_until(&mut aq, &mut ac, "first tiled and focused", |c| {
+            c.keyboard_focus.as_ref() == Some(&first.surface)
+                && c.toplevel_size == Some(OUTPUT_SIZE)
+        });
+        commit_toplevel_buffer(&mut ac, &ah, &first, OUTPUT_SIZE, 0xff_ff_00_00);
+
+        let (_b, mut bq, mut bc) = compositor.connect();
+        let bh = bq.handle();
+        let second = create_toplevel(&bc, &bh, "current page");
+        map_toplevel(&mut bq, &mut bc, &second, OUTPUT_SIZE, 0xff_00_ff_00);
+        wait_until(&mut bq, &mut bc, "next tile focused", |c| {
+            c.keyboard_focus.as_ref() == Some(&second.surface)
+                && c.toplevel_size == Some(OUTPUT_SIZE)
+        });
+        commit_toplevel_buffer(&mut bc, &bh, &second, OUTPUT_SIZE, 0xff_00_ff_00);
+        bq.roundtrip(&mut bc).expect("settled second tile");
+        wait_until(&mut aq, &mut ac, "parked client unfocused", |c| c.keyboard_focus.is_none());
+        thread::sleep(Duration::from_millis(350));
+
+        // No input, buffer damage or display.sync traffic during either
+        // wait. The maintenance heartbeat must service the hidden tile.
+        first.surface.frame(&ah, 1u32);
+        first.surface.commit();
+        let one = wait_for_frame(&mut aq, &mut ac, 1);
+        first.surface.frame(&ah, 2u32);
+        first.surface.commit();
+        let two = wait_for_frame(&mut aq, &mut ac, 2);
+        assert!(two.wrapping_sub(one) >= 1000, "{layout}: parked client bypassed throttle");
+        assert!(ac.keyboard_focus.is_none());
+        drop(compositor);
+    }
+}

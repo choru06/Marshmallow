@@ -25,3 +25,18 @@ test("pointer release cannot redirect a held choice or revive invalidation", () 
     assert.equal(P.canCommit(a,{...a},false),true);
     assert.equal(P.canCommit(a,{...a},true),false);
 });
+
+test("a hidden or disabled presentation cannot revive pending work", () => {
+    for (const visible of [false,true])
+    for (const enabled of [false,true])
+    for (const windowVisible of [false,true]) {
+        const active=P.presented(visible,enabled,windowVisible);
+        assert.equal(active,visible&&enabled&&windowVisible);
+        for (const pending of [false,true]) {
+            const lost=P.invalidate(false,pending,active);
+            assert.equal(lost,pending&&!active);
+            assert.equal(P.invalidate(lost,pending,true),lost);
+            assert.equal(P.invalidate(true,pending,active),true);
+        }
+    }
+});

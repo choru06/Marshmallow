@@ -27,6 +27,8 @@ use smithay::{
         cursor_shape::CursorShapeManagerState,
         relative_pointer::RelativePointerManagerState,
         pointer_constraints::PointerConstraintsState,
+        pointer_gestures::PointerGesturesState,
+        tablet_manager::TabletManagerState,
         dmabuf::{DmabufGlobal, DmabufState},
         foreign_toplevel_list::ForeignToplevelListState,
         fractional_scale::FractionalScaleManagerState,
@@ -136,10 +138,13 @@ pub struct State {
     pub(crate) closed_animations: Vec<crate::shell::ClosedAnimation>,
     pub viewport_swipe: Option<crate::wm::gesture::ViewportSwipe>,
     pub viewport_slide: Option<crate::wm::animation::ViewportSlide>,
-    pub viewport_slide_tick: std::time::Instant,
+    pub(crate) viewport_slide_clock: crate::wm::animation::AnimationClock,
     pub workspace_subscribers: Vec<crate::handlers::workspace::Subscription>,
     pub membership_subscribers: Vec<crate::handlers::window_workspace::Manager>,
     pub(crate) membership_publication: Option<crate::handlers::window_workspace::Publication>,
+    pub screencopy: crate::handlers::screencopy::ScreencopyState,
+    pub wlr_foreign_toplevel: crate::handlers::foreign_toplevel::WlrForeignToplevelState,
+    pub xwayland: Option<crate::xwayland::XWaylandSupervisor>,
     /// Toplevels that exist but have not committed a buffer yet (or unmapped).
     pub unmapped: Vec<Window>,
     /// Includes pending layers; only buffer-mapped entries enter LayerMap.
@@ -176,6 +181,9 @@ pub struct State {
     pub discarded_overview_touches: Vec<smithay::backend::input::TouchSlot>,
     pub idle_inhibitors: HashMap<WlSurface, usize>,
     pub(crate) touch_input: crate::touch::TouchInputState,
+    pub(crate) client_gesture: Option<crate::client_gestures::ClientGesture>,
+    pub(crate) tablet_input: crate::tablet_input::TabletInput,
+    pub(crate) physical_touches: crate::physical_touches::PhysicalTouches,
     pub(crate) pointer_constraint_state: crate::pointer_constraints::ConstraintState,
     pub activation_ledger: crate::activation::ActivationLedger<
         ClientId, WlSurface, smithay::wayland::xdg_activation::XdgActivationToken,
@@ -346,6 +354,8 @@ impl State {
         CursorShapeManagerState::new::<Self>(&dh);
         RelativePointerManagerState::new::<Self>(&dh);
         PointerConstraintsState::new::<Self>(&dh);
+        PointerGesturesState::new::<Self>(&dh);
+        TabletManagerState::new::<Self>(&dh);
         TextInputManagerState::new::<Self>(&dh);
         InputMethodManagerState::new::<Self, _>(&dh, is_trusted);
         VirtualKeyboardManagerState::new::<Self, _>(&dh, is_trusted);
@@ -379,6 +389,8 @@ impl State {
         let _global = output.create_global::<Self>(&dh);
         dh.create_global::<Self, crate::handlers::window_workspace::Manager, _>(1, ());
         dh.create_global::<Self, smithay::reexports::wayland_protocols::ext::workspace::v1::server::ext_workspace_manager_v1::ExtWorkspaceManagerV1, _>(1, ());
+        crate::handlers::screencopy::register(&dh);
+        crate::handlers::foreign_toplevel::register(&dh);
         let mut space = Space::default();
         space.map_output(&output, (0, 0));
         let usable_area = layer_map_for_output(&output).non_exclusive_zone();
@@ -413,10 +425,13 @@ impl State {
             closed_animations: Vec::new(),
             viewport_swipe: None,
             viewport_slide: None,
-            viewport_slide_tick: std::time::Instant::now(),
+            viewport_slide_clock: crate::wm::animation::AnimationClock::new(std::time::Instant::now()),
             workspace_subscribers: Vec::new(),
             membership_subscribers: Vec::new(),
             membership_publication: None,
+            screencopy: crate::handlers::screencopy::ScreencopyState::default(),
+            wlr_foreign_toplevel: crate::handlers::foreign_toplevel::WlrForeignToplevelState::default(),
+            xwayland: None,
             unmapped: Vec::new(),
             layer_surfaces: Vec::new(),
             popups: PopupManager::default(),
@@ -437,6 +452,9 @@ impl State {
             discarded_overview_touches: Vec::new(),
             idle_inhibitors: HashMap::new(),
             touch_input: crate::touch::TouchInputState::default(),
+            client_gesture: None,
+            tablet_input: Default::default(),
+            physical_touches: Default::default(),
             pointer_constraint_state: Default::default(),
             activation_ledger: crate::activation::ActivationLedger::default(),
             needs_redraw: true,
@@ -502,6 +520,16 @@ impl State {
         }
     }
 
+    pub fn xwayland_display(&self) -> Option<&str> {
+        self.xwayland.as_ref().and_then(|supervisor| supervisor.display_name())
+    }
+
+    pub fn poll_xwayland(&mut self) {
+        if let Some(supervisor) = &mut self.xwayland {
+            let _ = supervisor.poll(std::time::Instant::now());
+        }
+    }
+
     pub fn outputs(&self) -> impl Iterator<Item = &Output> {
         std::iter::once(&self.output).chain(self.extra_outputs.iter().map(|extra| &extra.output))
     }
@@ -560,12 +588,18 @@ impl State {
         self.refresh_popup_constraints();
         self.refresh_interactive_grabs();
         self.refresh_pointer_constraints();
+        if self.client_gesture.is_some() {
+            let time = std::time::Duration::from(self.clock.now()).as_millis() as u32;
+            self.validate_client_gesture(time);
+        }
+        self.validate_tablet_input();
         self.refresh_activation_tokens();
         if self.config_reload.is_pending() {
             self.poll_config_reload();
         } else {
             self.poll_zone_profile();
         }
+        self.refresh_wlr_foreign_toplevels();
         self.foreign_toplevel_state.cleanup_closed_handles();
         self.refresh_idle_inhibition();
         self.refresh_auto_layout();

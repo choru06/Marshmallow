@@ -47,3 +47,19 @@ function target(move, index, count, pageSize, columns, mirrored) {
     }
     return next >= 0 && next < count && next !== index ? next : -1;
 }
+
+// A page is an observation of the current model, not an independent cursor.
+// Preserve an actual surviving anchor only for external reflow; explicit
+// navigation supplies no anchor and follows the requested page instead.
+function pageLayout(count, capacity, requested, anchorIndex) {
+    const n = Number.isSafeInteger(count) && count >= 0 ? count : 0;
+    const cap = Number.isSafeInteger(capacity) && capacity >= 2 ? capacity : 2;
+    const size = n > cap ? cap - 1 : cap;
+    const pages = Math.max(1, Math.ceil(n / size));
+    const anchored = Number.isSafeInteger(anchorIndex) && anchorIndex >= 0 && anchorIndex < n;
+    const wanted = anchored ? Math.floor(anchorIndex / size)
+        : Number.isSafeInteger(requested) ? requested : 0;
+    const page = Math.max(0, Math.min(pages - 1, wanted));
+    const start = page * size;
+    return {size: size, pages: pages, page: page, start: start, end: start + Math.min(size, n - start)};
+}

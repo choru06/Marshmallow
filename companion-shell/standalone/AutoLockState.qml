@@ -17,6 +17,9 @@ Scope {
     property bool verified: false
     property bool attempted: false
     property bool gracePassed: false
+    // Signal handlers can revoke the idle observation during publication
+    // of attempted/message. Do not admit a nested or resurrected request.
+    readonly property var dispatchGate: ({intent:null})
     property int epoch: 0
     property int probeRetries: 0
     readonly property var probeBackoff: [2000, 5000, 15000]
@@ -68,25 +71,52 @@ Scope {
         if (verified) resetProbeRetry();
         else scheduleProbeRetry();
     }
+    function retireLockIntent() {
+        if (dispatchGate.intent) dispatchGate.intent.retired = true;
+    }
     function resetInterval() {
+        retireLockIntent();
         if (!started || !grace) return;
         grace.stop();
         gracePassed = false;
         attempted = false;
         if (watching) grace.restart();
     }
+    function lockIntentCurrent(intent) {
+        return !intent.retired && watching && gracePassed && idle && attempted
+            && intent.epoch === epoch && intent.minutes === minutes && !locking.running;
+    }
     function considerLock() {
-        if (!watching || !gracePassed || !idle || attempted || locking.running) return false;
-        // Claim this idle period even if the helper cannot start. Never replay
-        // an old idle event when another operation completes.
-        attempted = true;
-        locking.epoch = epoch;
-        message = qsTr("화면 잠금 요청 중…");
-        if (locking.start(["python3", "-B", Quickshell.shellPath("bridge.py"), "auto-lock"])) return true;
-        message = qsTr("자동 잠금을 시작하지 못했습니다.");
-        return false;
+        if (!watching || !gracePassed || !idle || attempted || locking.running || dispatchGate.intent) return false;
+        const intent = {epoch:epoch, minutes:minutes, retired:false};
+        dispatchGate.intent = intent;
+        try {
+            // Claim this idle period even if the helper cannot start. Never
+            // replay an old idle event when another operation completes.
+            attempted = true;
+            if (!lockIntentCurrent(intent)) return false;
+            locking.epoch = intent.epoch;
+            if (!lockIntentCurrent(intent)) return false;
+            message = qsTr("화면 잠금 요청 중…");
+            if (!lockIntentCurrent(intent)) {
+                if (message === qsTr("화면 잠금 요청 중…")) message = "";
+                return false;
+            }
+            if (locking.start(["python3", "-B", Quickshell.shellPath("bridge.py"), "auto-lock"])) return true;
+            message = qsTr("자동 잠금을 시작하지 못했습니다.");
+            return false;
+        } finally {
+            dispatchGate.intent = null;
+        }
+    }
+    function idleObserved() {
+        if (!idle) {
+            retireLockIntent();
+            attempted = false;
+        } else considerLock();
     }
     onCanProbeChanged: {
+        retireLockIntent();
         epoch++;
         if (started) resetProbeRetry();
         verified = false;
@@ -101,10 +131,7 @@ Scope {
     }
     onWatchingChanged: resetInterval()
     onMinutesChanged: resetInterval()
-    onIdleChanged: {
-        if (!idle) attempted = false;
-        else considerLock();
-    }
+    onIdleChanged: idleObserved()
     Component.onCompleted: {
         started = true;
         if (canProbe) refresh();

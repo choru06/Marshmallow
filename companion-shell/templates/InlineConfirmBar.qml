@@ -47,6 +47,14 @@ Item {
     readonly property bool available: visible && enabled
         && Window.visibility !== Window.Hidden && Window.visibility !== Window.Minimized
     onAvailableChanged: if (ready && !available && confirming) cancelConfirmation(false)
+    // The displayed wording is part of the approval contract. A changed
+    // message or action label requires a new explicit request, even if the
+    // caller forgot to invalidate its own target snapshot.
+    onMessageChanged: invalidateWording()
+    onConfirmTextChanged: invalidateWording()
+    function invalidateWording() {
+        if (ready && confirming) cancelConfirmation(false);
+    }
     Component.onCompleted: {
         ready = true;
         if (confirming) syncConfirmation();

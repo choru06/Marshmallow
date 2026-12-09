@@ -56,3 +56,18 @@ test('copy response must confirm the exact path and kind', () => {
     assert.equal(Search.copyResult({path:'/tmp/other.txt',kind:'file'},row),null);
     assert.equal(Search.copyResult(null,row),null);
 });
+
+
+test('preview replies require the exact scanned file token, including delegate copies', () => {
+    const row = {root:roots[0],path:roots[0]+'/model.txt',kind:'file',openToken:'a'.repeat(64)};
+    const changed = {...row,openToken:'b'.repeat(64)};
+    assert.equal(Search.sameTarget(row,{...row}),true);
+    assert.equal(Search.sameTarget(row,changed),false);
+    assert.equal(Search.sameTarget(row,{...row,openToken:undefined}),false);
+    assert.equal(Search.sameTarget({root:roots[0],path:roots[0]+'/folder',kind:'folder'},
+        {root:roots[0],path:roots[0]+'/folder',kind:'folder'}),true);
+    assert.equal(Search.previewReply({path:row.path,openToken:row.openToken},row),true);
+    for (const value of [null,{path:row.path},{path:row.path,openToken:changed.openToken},{path:'/other.txt',openToken:row.openToken}])
+        assert.equal(Search.previewReply(value,row),false);
+    assert.equal(Search.previewReply({path:row.path}, {...row,openToken:undefined}),false);
+});

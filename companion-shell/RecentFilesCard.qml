@@ -22,6 +22,28 @@ Group {
     property var previewValue: null
     property string previewError: ""
     property string revealId: ""
+    property var openIntent: null
+    readonly property bool openPresentation: requested && visible && enabled
+        && Window.visibility !== Window.Hidden && Window.visibility !== Window.Minimized
+    onOpenPresentationChanged: if (!openPresentation) openIntent = null
+    function targetIntent(id, kind) {
+        if (!openPresentation || !["file","folder","name","path"].includes(kind)
+                || !FileView.retainPropertiesId(shownRows,id,compact,expandedId)) return null;
+        const row = shownRows.find(item => item.id === id);
+        if (!row || (kind === "file" && !row.canOpen)) return null;
+        return {id:id, kind:kind, name:row.name, folder:row.folder,
+            canOpen:row.canOpen, generation:generation};
+    }
+    function validTarget(expected) {
+        if (!expected) return false;
+        const live = targetIntent(expected.id,expected.kind);
+        return !!live && live.generation === expected.generation
+            && live.name === expected.name && live.folder === expected.folder
+            && (expected.kind !== "file" || live.canOpen === expected.canOpen);
+    }
+    function retainOpen() {
+        if (openIntent && !validTarget(openIntent)) openIntent = null;
+    }
     readonly property var sortChoices: [
         {id: "recent", label: "최근 사용순"},
         {id: "name", label: "파일명순"},
@@ -56,18 +78,21 @@ Group {
         retainProperties();
         retainPreview();
         retainReveal();
+        retainOpen();
         syncRows();
     }
     onExpandedIdChanged: {
         retainProperties();
         retainPreview();
         retainReveal();
+        retainOpen();
     }
     onCompactChanged: {
         expandedId = "";
         clearProperties();
         clearPreview();
         revealId = "";
+        openIntent = null;
     }
     property string message: ""
     property int generation: 0
@@ -172,11 +197,14 @@ Group {
         if (!requested || busy || !compact) return;
         expandedId = FileView.toggleExpandedId(shownRows, expandedId, id);
     }
-    function select(id, kind) {
-        if (!requested || busy || !["file", "folder"].includes(kind)) return;
-        const row = shownRows.find(item => item.id === id);
-        if (!row || (kind === "file" && !row.canOpen)) return;
-        start("resolve", ["resolve", id, kind]);
+    function select(id, kind, expected) {
+        if (!openPresentation || busy || !["file", "folder"].includes(kind)) return false;
+        const intent = expected === undefined ? targetIntent(id,kind) : expected;
+        if (!validTarget(intent) || intent.id !== id || intent.kind !== kind) return false;
+        openIntent = intent;
+        if (start("resolve", ["resolve", id, kind])) return true;
+        openIntent = null;
+        return false;
     }
     function retainReveal() {
         if (revealId && !FileView.retainPropertiesId(shownRows, revealId, compact, expandedId))
@@ -188,8 +216,10 @@ Group {
         request.recordId = id;
         if (!start("reveal", ["reveal", id])) revealId = "";
     }
-    function copyRecord(id, kind) {
-        if (!requested || busy) return;
+    function copyRecord(id, kind, expected) {
+        if (!openPresentation || busy || !["name","path"].includes(kind)) return;
+        const intent = expected === undefined ? targetIntent(id,kind) : expected;
+        if (!validTarget(intent) || intent.id !== id || intent.kind !== kind) return;
         const row = shownRows.find(item => item.id === id);
         const value = FileView.copyValue(row, kind);
         if (value === null) return;
@@ -198,6 +228,7 @@ Group {
     }
     onRequestedChanged: {
         generation++;
+        openIntent = null;
         revealId = "";
         clearProperties();
         clearPreview();
@@ -260,6 +291,11 @@ Group {
                 card.fileProperties = result.value;
                 return;
             }
+            if (kind === "resolve") {
+                const intent = card.openIntent;
+                card.openIntent = null;
+                if (!card.validTarget(intent)) return;
+            }
             if (!result.ok || !result.value) {
                 if (kind === "list" || kind === "list-properties") card.recentRows = [];
                 card.message = result.message || "최근 파일을 확인하지 못했습니다. 다시 시도하세요.";
@@ -275,7 +311,7 @@ Group {
                 }
                 card.recentRows = result.value.rows;
                 card.message = card.recentRows.length ? "" : "표시할 최근 파일이 없습니다.";
-            } else {
+            } else if (kind === "resolve") {
                 const uri = result.value.uri;
                 if (typeof uri !== "string" || !uri.startsWith("file:///") || /[?#\x00-\x1f]/.test(uri)
                         || !card.openUri(uri)) {
@@ -488,7 +524,16 @@ Group {
                         enabled: !card.busy
                         text: "파일 열기"
                         label: entry.record.name + " 열기"
-                        onClicked: card.select(entry.record.id, "file")
+                        property var heldTarget: undefined
+                        readonly property var liveTarget: card.targetIntent(entry.record.id, "file")
+                        onLiveTargetChanged: if (heldTarget !== undefined && !card.validTarget(heldTarget)) heldTarget = null
+                        onPressed: heldTarget = liveTarget
+                        onCanceled: heldTarget = undefined
+                        onClicked: {
+                            const target = heldTarget === undefined ? liveTarget : heldTarget;
+                            heldTarget = undefined;
+                            card.select(entry.record.id, "file", target);
+                        }
                     }
                     TouchButton {
                         id: openFolder
@@ -498,7 +543,16 @@ Group {
                         enabled: !card.busy
                         text: "폴더 열기"
                         label: entry.record.name + "의 폴더 열기"
-                        onClicked: card.select(entry.record.id, "folder")
+                        property var heldTarget: undefined
+                        readonly property var liveTarget: card.targetIntent(entry.record.id, "folder")
+                        onLiveTargetChanged: if (heldTarget !== undefined && !card.validTarget(heldTarget)) heldTarget = null
+                        onPressed: heldTarget = liveTarget
+                        onCanceled: heldTarget = undefined
+                        onClicked: {
+                            const target = heldTarget === undefined ? liveTarget : heldTarget;
+                            heldTarget = undefined;
+                            card.select(entry.record.id, "folder", target);
+                        }
                     }
                     TouchButton {
                         objectName: "recentReveal_" + entry.record.id
@@ -538,7 +592,16 @@ Group {
                         enabled: !card.busy && FileView.copyValue(entry.record, "name") !== null
                         text: "파일명 복사"
                         label: entry.record.name + " 파일명 복사"
-                        onClicked: card.copyRecord(entry.record.id, "name")
+                        property var heldTarget: undefined
+                        readonly property var liveTarget: card.targetIntent(entry.record.id, "name")
+                        onLiveTargetChanged: if (heldTarget !== undefined && !card.validTarget(heldTarget)) heldTarget = null
+                        onPressed: heldTarget = liveTarget
+                        onCanceled: heldTarget = undefined
+                        onClicked: {
+                            const target = heldTarget === undefined ? liveTarget : heldTarget;
+                            heldTarget = undefined;
+                            card.copyRecord(entry.record.id, "name", target);
+                        }
                     }
                     TouchButton {
                         objectName: "recentCopyPath_" + entry.record.id
@@ -547,7 +610,16 @@ Group {
                         enabled: !card.busy && FileView.copyValue(entry.record, "path") !== null
                         text: "경로 복사"
                         label: entry.record.name + " 전체 경로 복사"
-                        onClicked: card.copyRecord(entry.record.id, "path")
+                        property var heldTarget: undefined
+                        readonly property var liveTarget: card.targetIntent(entry.record.id, "path")
+                        onLiveTargetChanged: if (heldTarget !== undefined && !card.validTarget(heldTarget)) heldTarget = null
+                        onPressed: heldTarget = liveTarget
+                        onCanceled: heldTarget = undefined
+                        onClicked: {
+                            const target = heldTarget === undefined ? liveTarget : heldTarget;
+                            heldTarget = undefined;
+                            card.copyRecord(entry.record.id, "path", target);
+                        }
                     }
                     TouchButton {
                         objectName: "recentPreview_" + entry.record.id

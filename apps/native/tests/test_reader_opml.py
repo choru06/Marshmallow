@@ -200,3 +200,29 @@ class OpmlTests(unittest.TestCase):
         with self.assertRaises(OSError):
             save_opml(alias / 'feeds.opml', b'example')
         self.assertEqual(list(target.iterdir()), [])
+
+    def test_long_fallback_labels_are_bounded_and_stable_across_backups(self):
+        import xml.etree.ElementTree as ET
+        url = 'https://example.org/' + 'a' * 1000
+        for title, text, expected in (
+                ('', '', url[:256]), (' ' * 256 + 'x', 'other', 'other'),
+                ('한글 😀 & <tag>\n\t', '', '한글 😀 & <tag>\n\t'),
+                ('x' * 257, '', 'x' * 256)):
+            with self.subTest(title=title[:20]):
+                root = ET.Element('opml')
+                body = ET.SubElement(root, 'body')
+                ET.SubElement(body, 'outline', title=title, text=text, xmlUrl=url)
+                parsed = parse_opml(ET.tostring(root))
+                self.assertEqual(parsed, [(url, expected)])
+                exported = encode_opml([dict(url=u, title=t) for u, t in parsed])
+                self.assertEqual(parse_opml(exported), parsed)
+        # Existing imports with unbounded fallback titles can still export
+        # a valid backup without changing the stored URL or title.
+        import_subscriptions(self.store, [(url, url)])
+        self.assertEqual(parse_opml(encode_opml(self.store.feeds())), [(url, url[:256])])
+        self.assertEqual(self.store.feeds()[0]['title'], url)
+
+    def test_export_rejects_xml_forbidden_label_characters(self):
+        for char in ('\0', '\x0b', '\ufffe', '\ud800'):
+            with self.subTest(char=repr(char)), self.assertRaisesRegex(ValueError, 'invalid-label'):
+                encode_opml([dict(url='https://example.org/feed', title='a' + char)])

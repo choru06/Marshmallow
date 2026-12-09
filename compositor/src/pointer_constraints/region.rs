@@ -54,6 +54,43 @@ pub(super) fn confine_motion(
         return Some(start);
     }
 
+    // A half-open rectangle is convex. If both endpoints are in the
+    // bounds and in the last Add of each ordered region, the entire
+    // segment is contained; earlier subtracts cannot affect that Add.
+    // This common interior-motion case requires no event allocations.
+    if rectangle_contains(end, bounds)
+        && segment_in_last_add(start, end, input)
+        && segment_in_last_add(start, end, region)
+    {
+        return Some(end);
+    }
+    confine_motion_sweep(start, end, delta, bounds, input, region)
+}
+
+fn segment_in_last_add(
+    start: Point<f64, Logical>,
+    end: Point<f64, Logical>,
+    region: Option<&RegionAttributes>,
+) -> bool {
+    region.map_or(true, |region| {
+        region.rects.last().is_some_and(|(kind, rect)| {
+            matches!(kind, RectangleKind::Add)
+                && rectangle_contains(start, *rect)
+                && rectangle_contains(end, *rect)
+        })
+    })
+}
+
+// Retain the ordered sweep for exits, holes, disjoint pieces and regions
+// whose final operation does not itself prove the complete segment.
+fn confine_motion_sweep(
+    start: Point<f64, Logical>,
+    end: Point<f64, Logical>,
+    delta: Point<f64, Logical>,
+    bounds: Rectangle<i32, Logical>,
+    input: Option<&RegionAttributes>,
+    region: Option<&RegionAttributes>,
+) -> Option<Point<f64, Logical>> {
     let mut events = Vec::new();
     add_events(&mut events, start, delta, bounds, 0, 0);
     for (group, region) in [input, region].into_iter().enumerate() {
@@ -568,5 +605,88 @@ mod tests {
             confine_motion((0.0, 0.0).into(), end, bounds, None, None),
             Some(end)
         );
+    }
+
+    #[test]
+    fn convex_interior_fast_path_matches_ordered_sweep() {
+        let bounds = rect(-100, -100, 200, 200);
+        let full = region(&[(RectangleKind::Add, bounds)]);
+        let narrow = region(&[(RectangleKind::Add, rect(-50, -60, 100, 120))]);
+        let restored = region(&[
+            (RectangleKind::Add, bounds),
+            (RectangleKind::Subtract, rect(-20, -100, 40, 200)),
+            (RectangleKind::Add, rect(-80, -10, 160, 20)),
+        ]);
+        let hole = region(&[
+            (RectangleKind::Add, bounds),
+            (RectangleKind::Subtract, rect(-20, -100, 40, 200)),
+        ]);
+        let empty = region(&[]);
+        let options = [None, Some(&full), Some(&narrow), Some(&restored), Some(&hole), Some(&empty)];
+        let mut seed = 0x95a3_24b1_u32;
+        let mut coordinate = || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            f64::from((seed >> 8) % 481) / 2.0 - 120.0
+        };
+        for input in options {
+            for constraint in options {
+                for _ in 0..512 {
+                    let start: Point<f64, Logical> = (coordinate(), coordinate()).into();
+                    let end: Point<f64, Logical> = (coordinate(), coordinate()).into();
+                    let expected = if !contains(start, bounds, input, constraint) {
+                        None
+                    } else if start == end {
+                        Some(start)
+                    } else {
+                        confine_motion_sweep(start, end, end-start, bounds, input, constraint)
+                    };
+                    assert_eq!(confine_motion(start,end,bounds,input,constraint), expected);
+                }
+            }
+        }
+        assert!(segment_in_last_add((-80.0,0.0).into(),(70.0,0.0).into(),Some(&restored)));
+        assert!(!segment_in_last_add((-80.0,0.0).into(),(70.0,0.0).into(),Some(&hole)));
+        assert!(!segment_in_last_add((0.0,0.0).into(),(0.0,0.0).into(),Some(&empty)));
+        assert!(!segment_in_last_add((-80.0,0.0).into(),(80.0,0.0).into(),Some(&restored)));
+    }
+
+    #[test]
+    #[ignore = "manual release-mode microbenchmark"]
+    fn benchmark_convex_interior_motion() {
+        use std::{hint::black_box, time::Instant};
+        let bounds = rect(0, 0, 1920, 1080);
+        let input = region(&[(RectangleKind::Add, bounds)]);
+        let constraint = region(&[(RectangleKind::Add, rect(10, 10, 1900, 1060))]);
+        let run = |sweep: bool| {
+            let begin = Instant::now();
+            for i in 0..100_000 {
+                let start: Point<f64, Logical> = (f64::from(20 + i % 1800), 100.25).into();
+                let end: Point<f64, Logical> = (start.x + 0.25, start.y + 0.5).into();
+                let result = if sweep {
+                    // The same validity/zero-delta checks as production.
+                    if contains(start, bounds, Some(&input), Some(&constraint)) && finite(end) {
+                        let delta = end-start;
+                        if !finite(delta) { None }
+                        else if delta == (0.0,0.0).into() { Some(start) }
+                        else { confine_motion_sweep(start,end,delta,bounds,Some(&input),Some(&constraint)) }
+                    } else { None }
+                } else {
+                    confine_motion(start,end,bounds,Some(&input),Some(&constraint))
+                };
+                assert_eq!(black_box(result), Some(end));
+            }
+            begin.elapsed()
+        };
+        for _ in 0..2 { black_box(run(true)); black_box(run(false)); }
+        let mut baseline=Vec::new();
+        let mut candidate=Vec::new();
+        for i in 0..15 {
+            if i%2==0 { baseline.push(run(true)); candidate.push(run(false)); }
+            else { candidate.push(run(false)); baseline.push(run(true)); }
+        }
+        baseline.sort_unstable();
+        candidate.sort_unstable();
+        eprintln!("100k motions: baseline p50={:?} p95={:?}; candidate p50={:?} p95={:?}",
+            baseline[7],baseline[14],candidate[7],candidate[14]);
     }
 }

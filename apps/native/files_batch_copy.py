@@ -47,7 +47,7 @@ def validate_plan(items, destination, destination_id):
     return plan
 
 
-def copy_batch(items, destination, destination_id, cancel, progress=None):
+def copy_batch(items, destination, destination_id, cancel, progress=None, *, source_directory=None):
     """Copy in plan order; stop on first error or cancellation without rollback.
 
     Only completed copies are counted as published. A generic failure may need
@@ -56,6 +56,11 @@ def copy_batch(items, destination, destination_id, cancel, progress=None):
     The legacy cleanup-warning status includes post-publication sync failure.
     """
     plan = validate_plan(items, destination, destination_id)
+    if source_directory is not None and (not isinstance(source_directory, tuple)
+            or len(source_directory) != 3 or any(type(value) is not int for value in source_directory)
+            or len({os.path.dirname(item.path) for item in plan}) != 1):
+        raise ValueError('invalid source directory')
+    kwargs = {} if source_directory is None else {'source_directory': source_directory}
     total = sum(item.expected[2] for item in plan)
     completed = []
     written = 0
@@ -66,7 +71,7 @@ def copy_batch(items, destination, destination_id, cancel, progress=None):
             return BatchResult('cancelled', tuple(completed), None, plan[index:])
         report = None if progress is None else lambda count: progress(written + count, total)
         try:
-            clean = copy_file(item.path, item.expected, destination, destination_id, cancel, report)
+            clean = copy_file(item.path, item.expected, destination, destination_id, cancel, report, **kwargs)
         except CopyCancelled:
             return BatchResult('cancelled', tuple(completed), item, plan[index + 1:])
         except FileExistsError as error:

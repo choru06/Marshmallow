@@ -104,3 +104,20 @@ test("vertical movement visits the nearest actual row across every page boundary
             }
     assert.equal(checks,254016);
 });
+
+test("adaptive pagination preserves the surviving anchor and explicit navigation does not", () => {
+    for (let n=0;n<=100;n++) for (const capacity of [4,6]) {
+        for(let anchor=-1;anchor<=n;anchor++) for(const requested of [-3,0,1,5,100]) {
+            const p=nav.pageLayout(n,capacity,requested,anchor);
+            const expectedSize=n>capacity?capacity-1:capacity;
+            assert.equal(p.size,expectedSize);
+            assert.equal(p.pages,Math.max(1,Math.ceil(n/expectedSize)));
+            assert.ok(p.page>=0&&p.page<p.pages&&p.start<=p.end&&p.end<=n);
+            if(anchor>=0&&anchor<n) assert.ok(p.start<=anchor&&anchor<p.end);
+            else assert.equal(p.page,Math.max(0,Math.min(p.pages-1,requested)));
+        }
+    }
+    assert.equal(nav.pageLayout(8,4,0,4).page,1);
+    assert.equal(nav.pageLayout(8,6,1,-1).page,1);
+    assert.equal(nav.pageLayout(NaN,NaN,Infinity,NaN).end,0);
+});

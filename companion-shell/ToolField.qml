@@ -9,7 +9,10 @@ TextField {
     required property var theme
     property string label: ""
     Layout.fillWidth: true
-    implicitHeight: Design.touchTarget + Design.spacing[0]
+    FontMetrics { id: textMetrics; font: field.font }
+    implicitHeight: Math.max(Design.touchTarget + Design.spacing[0],
+        Math.ceil(Math.max(textMetrics.height, typeof contentHeight === "number" ? contentHeight : 0)) + topPadding + bottomPadding)
+    Layout.minimumHeight: implicitHeight
     implicitWidth: 140
     padding: Design.spacing[2]
     maximumLength: 64

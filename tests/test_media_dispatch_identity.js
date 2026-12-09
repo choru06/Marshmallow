@@ -11,7 +11,7 @@ function fixture(change) {
             next(){this.calls.push("next")},previous(){this.calls.push("previous")},
             seek(value){this.calls.push(value)}};
     }
-    const a=player(),b=player(),s={player:a,players:[a,b],trackKey:"A:1",duration:240,
+    const a=player(),b=player(),s={player:a,players:[a,b],trackKey:"A:1",duration:240,durationRevision:0,
         canToggle:true,canNext:true,canPrevious:true,canSetPosition:true,canSeek:true,
         rememberPlayer(){change(s,a,b)}};
     const names=["currentTransport","toggle","next","previous","seekTo","seekBy"];
@@ -52,4 +52,40 @@ test("unchanged player still receives each transport operation",()=>{
     assert.deepEqual(a.calls,["toggle","next","previous"]);
     assert.equal(api.seekTo(200),true);assert.equal(a.position,200);
     assert.equal(api.seekBy(10),true);assert.equal(a.position,210);
+});
+
+
+test("absolute and relative seek reject changed duration even for the same track",()=>{
+    for(const command of ["seekTo","seekBy"]){
+        for(const restored of [false,true]){
+            const {a,api}=fixture(s=>{s.duration=120;s.durationRevision++;if(restored){s.duration=240;s.durationRevision++}});
+            assert.equal(api[command](200),false);
+            assert.equal(a.position,30);
+            assert.deepEqual(a.calls,[]);
+        }
+    }
+});
+test("position getter cannot reinterpret a relative seek with a changed coordinate system",()=>{
+    for(const losePosition of [false,true]){
+        const {a,s,api}=fixture(()=>{});
+        let writes=0;
+        Object.defineProperty(a,"position",{get(){if(losePosition)s.canSetPosition=false;else{s.duration=120;s.durationRevision++}return 30},set(){writes++}});
+        assert.equal(api.seekBy(10),false);
+        assert.equal(writes,0);
+        assert.deepEqual(a.calls,[]);
+    }
+});
+test("stable unsupported position still permits relative seek, but not a changed route during remembrance",()=>{
+    const stable=fixture(()=>{});
+    stable.s.canSetPosition=false;
+    assert.equal(stable.api.seekBy(-15),true);
+    assert.deepEqual(stable.a.calls,[-15]);
+    const changed=fixture(s=>{s.canSetPosition=true});
+    changed.s.canSetPosition=false;
+    assert.equal(changed.api.seekBy(-15),false);
+    assert.deepEqual(changed.a.calls,[]);
+    const unavailable=fixture(()=>{});
+    unavailable.a.position=NaN;
+    assert.equal(unavailable.api.seekBy(15),true);
+    assert.deepEqual(unavailable.a.calls,[15]);
 });

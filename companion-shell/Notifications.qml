@@ -145,12 +145,16 @@ Item {
             searchOpen ? searchField.text : "", arrivalOrder, readOrder) : []
     function markSelectionRead(targets) {
         if (!readAvailable || !targets.length || !Policy.sameClearTargets(targets, unreadTargets)) return;
+        const owner = center;
         if (markReadButton.activeFocus) {
             if (searchOpen) searchField.forceActiveFocus(Qt.TabFocusReason);
             else if (unreadOnly && unreadToggle.visible) unreadToggle.forceActiveFocus(Qt.TabFocusReason);
             else searchButton.forceActiveFocus(Qt.TabFocusReason);
         }
-        center.markRead(targets);
+        // Focus changes can synchronously change the query, provider or
+        // visible deliveries. Revalidate against the live selection.
+        if (center !== owner || !readAvailable || !Policy.sameClearTargets(targets, unreadTargets)) return;
+        owner.markRead(targets);
     }
     function clearSelection(targets) {
         if (searchOpen || unreadOnly) return;

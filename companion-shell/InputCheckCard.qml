@@ -19,15 +19,44 @@ ColumnLayout {
     ]
     readonly property var keyRows: Logic.keyTargets(keyGroup).map(id => ({id:id,label:card.keyLabel(id)}))
     property var observation: Logic.fresh()
+    // Only accepted held test keys, never text or key history.
+    property var heldKeySources: []
+    property var touchObservation: Logic.freshTouch()
+    property var penObservation: []
     property int sessionGeneration: 0
+    readonly property bool windowActive: !card.Window.window || card.Window.window.active
+    // Invalidate held contacts without erasing already observed results.
+    function retireContacts() {
+        sessionGeneration = sessionGeneration === 2147483647 ? 0 : sessionGeneration + 1;
+        releaseHeldKeys();
+        touchObservation = Logic.clearTouch(touchObservation);
+    }
+    function releaseHeldKeys() {
+        heldKeySources = [];
+        observation = Logic.releaseKeys(observation);
+    }
+    onWindowActiveChanged: if (!windowActive && testing) retireContacts()
+    function recordTouch(phase, points) {
+        if (!testing || !windowActive) return;
+        touchObservation = Logic.touchPhase(touchObservation, phase, points);
+    }
+    function recordPen(kind, pressure) {
+        if (testing && windowActive) penObservation = Logic.observePen(penObservation, kind, pressure);
+    }
     readonly property var coverage: Logic.coverage(observation, keyGroup)
     function newSession() {
-        sessionGeneration = sessionGeneration === 2147483647 ? 0 : sessionGeneration + 1;
+        retireContacts();
         observation = Logic.fresh();
+        touchObservation = Logic.freshTouch();
+        penObservation = [];
     }
     property bool summaryCopied: false
-    onObservationChanged: summaryCopied = false
-    readonly property bool summaryReady: testing && (observation.seen.length > 0 || observation.pointer.length > 0)
+    // Only an actual exported count change invalidates the copy receipt.
+    // Live movement and held-state changes do not change the report.
+    readonly property string summaryText: buildSummary()
+    onSummaryTextChanged: summaryCopied = false
+    readonly property bool summaryReady: testing && (observation.seen.length > 0 || observation.pointer.length > 0
+        || touchObservation.seen.length > 0 || penObservation.length > 0)
     readonly property bool testing: requested && visible && enabled && armed
     spacing: 8
     Layout.fillWidth: true
@@ -45,11 +74,14 @@ ColumnLayout {
             lines.push(qsTr("%1 %2/%3").arg(option.label).arg(group.seen).arg(group.total));
         }
         lines.push(qsTr("포인터 %1/%2").arg(counts.pointer.seen).arg(counts.pointer.total));
+        const devices = Logic.deviceSummary(touchObservation, penObservation);
+        lines.push(qsTr("터치 %1/%2 · 최대 동시 접촉 %3").arg(devices.touch.seen).arg(devices.touch.total).arg(devices.touch.peak));
+        lines.push(qsTr("펜 %1/%2").arg(devices.pen.seen).arg(devices.pen.total));
         lines.push(qsTr("미확인은 고장을 뜻하지 않습니다."));
         return lines.join("\n");
     }
     function copySummary() {
-        const report = buildSummary();
+        const report = summaryText;
         if (report === "") return false;
         Quickshell.clipboardText = report;
         summaryCopied = true;
@@ -74,7 +106,7 @@ ColumnLayout {
     function selectGroup(group) {
         if (!testing || !Logic.keyTargets(group).length) return false;
         if (keyGroup !== group) {
-            observation = Logic.releaseKeys(observation);
+            releaseHeldKeys();
             keyGroup = group;
         }
         testPad.forceActiveFocus(Qt.TabFocusReason);
@@ -134,37 +166,40 @@ ColumnLayout {
     }
     function handleKey(event,down) {
         event.accepted = false;
-        if (!testing || !testPad.activeFocus) return;
+        if (!testing || !windowActive || !testPad.activeFocus) return;
+        const source = Logic.keySource(event.nativeScanCode,event.key,
+            (event.modifiers & Qt.KeypadModifier) !== 0);
         const id = keyId(event.key,event.modifiers);
-        if (!id) return;
-        if (!down) {
-            if (!observation.held.includes(id)) return;
-            observation = Logic.keyUp(observation,id,event.isAutoRepeat);
-            event.accepted = true;
-            return;
+        if (down) {
+            if (!id) return;
+            // Keep shortcuts and navigation outside the fixed test keys intact.
+            const mods = event.modifiers & ~Qt.KeypadModifier;
+            const permitted = id === "shift" ? Qt.ShiftModifier
+                : id === "ctrl" ? Qt.ControlModifier : id === "alt" ? Qt.AltModifier : Qt.NoModifier;
+            if ((mods & ~permitted) !== 0) return;
         }
-        // Keep shortcuts and navigation outside the fixed test keys intact.
-        const mods = event.modifiers & ~Qt.KeypadModifier;
-        const permitted = id === "shift" ? Qt.ShiftModifier
-            : id === "ctrl" ? Qt.ControlModifier : id === "alt" ? Qt.AltModifier : Qt.NoModifier;
-        if ((mods & ~permitted) !== 0) return;
-        observation = Logic.keyDown(observation,id,event.isAutoRepeat,keyGroup);
-        event.accepted = true;
+        // Release by the original press identity, even if modifiers or
+        // the logical key changed while held. Two Enter/Shift keys can
+        // share one displayed target without prematurely clearing it.
+        const next = Logic.keyContact(observation,heldKeySources,source,id,down,event.isAutoRepeat,keyGroup);
+        heldKeySources = next.sources;
+        observation = next.observation;
+        event.accepted = next.accepted;
     }
     function recordClick(button) {
-        if (!testing) return;
+        if (!testing || !windowActive) return;
         const id = button === Qt.LeftButton ? "left-click" : button === Qt.RightButton ? "right-click"
             : button === Qt.MiddleButton ? "middle-click" : button === Qt.BackButton ? "back-click"
             : button === Qt.ForwardButton ? "forward-click" : "";
         observation = Logic.observePointer(observation,id);
     }
     function recordDoubleClick(button) {
-        if (!testing || button !== Qt.LeftButton) return;
+        if (!testing || !windowActive || button !== Qt.LeftButton) return;
         observation = Logic.observePointer(Logic.observePointer(observation,"left-click"),"double-click");
     }
     function recordWheel(event) {
         event.accepted = false;
-        if (!testing) return;
+        if (!testing || !windowActive) return;
         const directions = Logic.wheelDirections(event.angleDelta.x,event.angleDelta.y,event.pixelDelta.x,event.pixelDelta.y);
         if (!directions.length) return;
         observation = Logic.observePointers(observation, directions);
@@ -213,7 +248,7 @@ ColumnLayout {
         Accessible.name: qsTr("입력 테스트 영역")
         Accessible.description: instructions.text
         Accessible.focusable: true
-        onActiveFocusChanged: if (!activeFocus) card.observation = Logic.releaseKeys(card.observation)
+        onActiveFocusChanged: if (!activeFocus) card.releaseHeldKeys()
         Keys.onPressed: event => card.handleKey(event,true)
         Keys.onReleased: event => card.handleKey(event,false)
         Text {
@@ -229,29 +264,132 @@ ColumnLayout {
             color: card.theme.ink
             Accessible.ignored: true
         }
-        MouseArea {
+        Item {
             objectName: "inputCheckPointer"
             anchors.fill: parent
-            acceptedButtons: Qt.LeftButton | Qt.RightButton | Qt.MiddleButton | Qt.BackButton | Qt.ForwardButton
-            property int pressedGeneration: -1
-            property int pressedButton: Qt.NoButton
-            onPressed: event => {
-                pressedGeneration = card.testing ? card.sessionGeneration : -1;
-                pressedButton = event.button;
+            // Classify the event as delivered by Qt; do not interpret a
+            // touchscreen or stylus tap as evidence of a mouse click.
+            TapHandler {
+                id: mouseTap
+                acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+                acceptedButtons: Qt.LeftButton | Qt.RightButton | Qt.MiddleButton | Qt.BackButton | Qt.ForwardButton
+                gesturePolicy: TapHandler.ReleaseWithinBounds
+                enabled: card.testing && card.windowActive
+                property int pressedGeneration: -1
+                property int lastLeftGeneration: -1
+                property bool doubleEligible: false
+                onPressedChanged: if (pressed) pressedGeneration = card.sessionGeneration
+                onCanceled: {
+                    pressedGeneration = -1;
+                    lastLeftGeneration = -1;
+                    doubleEligible = false;
+                }
+                onTapped: (point, button) => {
+                    const valid = Logic.contactValid(pressedGeneration, card.sessionGeneration,
+                        card.testing && card.windowActive, !!point.device && (point.device.type === PointerDevice.Mouse
+                            || point.device.type === PointerDevice.TouchPad));
+                    pressedGeneration = -1;
+                    doubleEligible = valid && button === Qt.LeftButton && lastLeftGeneration === card.sessionGeneration;
+                    lastLeftGeneration = valid && button === Qt.LeftButton ? card.sessionGeneration : -1;
+                    if (!valid) return;
+                    testPad.forceActiveFocus(Qt.MouseFocusReason);
+                    card.recordClick(button);
+                }
+                // Qt emits doubleTapped after tapped. Require both taps to
+                // belong to this session, not a tap before a reset.
+                onDoubleTapped: (point, button) => {
+                    if (doubleEligible && lastLeftGeneration === card.sessionGeneration)
+                        card.recordDoubleClick(button);
+                    doubleEligible = false;
+                }
             }
-            onCanceled: { pressedGeneration = -1; pressedButton = Qt.NoButton; }
-            onClicked: event => {
-                const valid = Logic.contactValid(pressedGeneration, card.sessionGeneration,
-                    card.testing, pressedButton === event.button);
-                pressedGeneration = -1;
-                pressedButton = Qt.NoButton;
-                if (!valid) return;
-                testPad.forceActiveFocus(Qt.MouseFocusReason);
-                card.recordClick(event.button);
+            WheelHandler {
+                target: null
+                acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+                enabled: card.testing && card.windowActive
+                onWheel: event => card.recordWheel(event)
             }
-            onDoubleClicked: event => card.recordDoubleClick(event.button)
-            onWheel: event => card.recordWheel(event)
         }
+    }
+    // Explicit touch-only target. Its gesture grab is local to this pad;
+    // the rest of the page remains scrollable. No contact history is retained.
+    ToolLabel {
+        theme: card.theme
+        heading: true
+        visible: card.testing
+        text: qsTr("터치 · 다중 접촉")
+    }
+    Rectangle {
+        id: touchPad
+        objectName: "inputCheckTouchPad"
+        Layout.fillWidth: true
+        implicitHeight: Math.max(180, touchHint.implicitHeight + 24)
+        visible: card.testing
+        enabled: card.testing && card.windowActive
+        clip: true
+        radius: Math.min(card.theme.radius, height/2)
+        color: card.theme.paper
+        border.width: card.theme.highContrast === true ? 2 : 1
+        border.color: card.theme.stroke
+        readonly property int contactCount: card.touchObservation.contacts.length
+        Accessible.role: Accessible.Client
+        Accessible.name: qsTr("다중 터치 입력 확인 영역")
+        Accessible.description: touchHint.text
+        onEnabledChanged: if (!enabled) card.touchObservation = Logic.clearTouch(card.touchObservation)
+        onWidthChanged: card.touchObservation = Logic.clearTouch(card.touchObservation)
+        onHeightChanged: card.touchObservation = Logic.clearTouch(card.touchObservation)
+        MultiPointTouchArea {
+            anchors.fill: parent
+            mouseEnabled: false
+            minimumTouchPoints: 1
+            maximumTouchPoints: 10
+            onPressed: points => card.recordTouch("down", points)
+            onUpdated: points => card.recordTouch("move", points)
+            onReleased: points => card.recordTouch("up", points)
+            onCanceled: card.touchObservation = Logic.clearTouch(card.touchObservation)
+            onGestureStarted: gesture => {
+                if (touchPad.contactCount > 0) gesture.grab();
+            }
+        }
+        Repeater {
+            model: card.touchObservation.contacts
+            Rectangle {
+                required property var modelData
+                width: 40
+                height: 40
+                radius: 20
+                x: modelData.x - width/2
+                y: modelData.y - height/2
+                color: "transparent"
+                border.color: card.theme.berry
+                border.width: 2
+                Accessible.ignored: true
+            }
+        }
+        Text {
+            id: touchHint
+            anchors.centerIn: parent
+            width: Math.max(1,parent.width-24)
+            text: touchPad.contactCount > 0
+                ? qsTr("현재 %1개 · 최대 %2개").arg(touchPad.contactCount).arg(card.touchObservation.peak)
+                : qsTr("이 영역을 손가락으로 누르고 움직인 뒤 떼어 보세요. 여러 손가락도 검사할 수 있습니다. 스크롤은 영역 밖에서 하세요.")
+            horizontalAlignment: Text.AlignHCenter
+            wrapMode: Text.Wrap
+            font.family: card.theme.fontFamily
+            font.pixelSize: card.theme.typeScale.control
+            color: card.theme.ink
+            Accessible.ignored: true
+        }
+    }
+    ToolLabel {
+        theme: card.theme
+        visible: card.testing
+        text: qsTr("접촉 %1 · 이동 %2 · 정상 해제 %3 · 동시 접촉 %4")
+            .arg(card.touchObservation.seen.includes("contact") ? qsTr("확인") : qsTr("미확인"))
+            .arg(card.touchObservation.seen.includes("motion") ? qsTr("확인") : qsTr("미확인"))
+            .arg(card.touchObservation.seen.includes("release") ? qsTr("확인") : qsTr("미확인"))
+            .arg(card.touchObservation.seen.includes("multi") ? qsTr("확인") : qsTr("미확인"))
+            + qsTr(" · 최대 %1개").arg(card.touchObservation.peak)
     }
     // Separate local stylus pad. Never persist paths, IDs or pressure
     // history and never count synthetic mouse events as pen input.
@@ -273,8 +411,10 @@ ColumnLayout {
         color: card.theme.paper
         border.width: card.theme.highContrast === true ? 2 : 1
         border.color: card.theme.stroke
-        readonly property bool touching: enabled && penPoint.active
-        readonly property bool hovering: enabled && !touching && penHover.hovered
+        readonly property bool touching: enabled && card.windowActive && penPoint.active
+            && penPoint.contactGeneration === card.sessionGeneration
+        readonly property bool hovering: enabled && card.windowActive && !touching && penHover.hovered
+            && penHover.hoverGeneration === card.sessionGeneration
         readonly property var livePressure: touching ? Logic.penPressure(penPoint.point.pressure) : null
         readonly property string status: touching
             ? (livePressure === null ? qsTr("펜 접촉 · 필압 값 없음") : qsTr("펜 접촉 · 전달된 필압 %1%").arg(livePressure))
@@ -284,15 +424,27 @@ ColumnLayout {
         Accessible.description: qsTr("펜 호버와 접촉, 전달된 필압을 확인합니다. 입력은 기록하지 않습니다.")
         HoverHandler {
             id: penHover
-            enabled: penPad.enabled
+            enabled: penPad.enabled && card.windowActive
             acceptedDevices: PointerDevice.Stylus | PointerDevice.Airbrush
+            property int hoverGeneration: -1
+            onHoveredChanged: {
+                hoverGeneration = hovered ? card.sessionGeneration : -1;
+                if (hovered && !penPoint.active) card.recordPen("hover", null);
+            }
         }
         PointHandler {
             id: penPoint
-            enabled: penPad.enabled
+            enabled: penPad.enabled && card.windowActive
             target: null
             acceptedDevices: PointerDevice.Stylus | PointerDevice.Airbrush
             acceptedButtons: Qt.NoButton
+            property int contactGeneration: -1
+            onActiveChanged: {
+                contactGeneration = active ? card.sessionGeneration : -1;
+                if (active) card.recordPen("contact", point.pressure);
+            }
+            onPointChanged: if (penPad.touching) card.recordPen("contact", point.pressure)
+            onCanceled: contactGeneration = -1
         }
         Rectangle {
             readonly property point sample: penPad.touching ? penPoint.point.position : penHover.point.position
@@ -322,7 +474,14 @@ ColumnLayout {
     ToolLabel {
         theme: card.theme
         visible: card.testing
-        text: qsTr("필압 0은 장치 지원 여부를 뜻하지 않습니다. 호버·필압은 시스템이 실제 펜 이벤트를 전달할 때만 확인할 수 있으며 기울기와 팜 리젝션은 이 검사로 판단하지 않습니다.")
+        text: qsTr("펜 호버 %1 · 접촉 %2 · 필압 값 %3").arg(card.penObservation.includes("hover") ? qsTr("확인") : qsTr("미확인"))
+            .arg(card.penObservation.includes("contact") ? qsTr("확인") : qsTr("미확인"))
+            .arg(card.penObservation.includes("pressure") ? qsTr("확인") : qsTr("미확인"))
+    }
+    ToolLabel {
+        theme: card.theme
+        visible: card.testing
+        text: qsTr("Qt가 전달한 이벤트 종류만 확인합니다. 합성 이벤트나 드라이버의 마우스 에뮬레이션을 하드웨어와 완전히 구분할 수 없습니다. 필압 값은 센서 지원 여부를 뜻하지 않으며 기울기·팜 리젝션·실제 지연은 이 검사로 판단하지 않습니다.")
     }
     ToolLabel {
         objectName: "inputCheckSummary"

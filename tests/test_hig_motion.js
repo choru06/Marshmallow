@@ -247,7 +247,7 @@ test("control disclosures settle offscreen and new widgets enter only after init
     assert.match(qml("MotionTransition.qml"), /if \(!style\.enabled \|\| !presentationActive\) \{ settle\(\); return; \}/);
     const controls = qml("Controls.qml");
     assert.match(controls, /presentationActive: controls\.visible/);
-    assert.match(controls, /if \(pose\.running\) return;\s+if \(disclosure\.expanded\) scroller\.revealFocus\(\)/);
+    assert.match(controls, /if \(pose\.running\) return;\s+if \(disclosure\.expanded\) scroller\.scheduleFocusReveal\(\)/);
     const widgets = qml("WidgetBoard.qml");
     assert.match(widgets, /if \(layoutReady && canEnter\) card\.enter\(\)/);
     assert.match(widgets, /presentationActive: board\.canEnter && card\.place !== null/);
@@ -289,7 +289,7 @@ test("tool geometry follows design tokens and hidden material invalidations defe
     const qml = name => fs.readFileSync(path.join(__dirname, "../companion-shell", name), "utf8");
     for (const name of ["ToolField.qml", "ToolChoice.qml"]) {
         const source = qml(name);
-        assert.match(source, /implicitHeight: Design\.touchTarget \+ Design\.spacing\[0\]/);
+        assert.match(source, /(?:implicitHeight|optionHeight):\s*(?:Math\.max\()?Design\.touchTarget \+ Design\.spacing\[0\]/);
         assert.match(source, /background: ToolWell\s*\{/);
         assert.doesNotMatch(source, /radius: 14/);
     }
@@ -301,7 +301,7 @@ test("tool geometry follows design tokens and hidden material invalidations defe
     assert.match(material, /paintTurn\.stop\(\);\s+paintDirty = true/);
     const page = qml("ToolPage.qml");
     assert.match(page, /if \(!page\.visible \|\| scroll\.height <= 0\) return/);
-    assert.match(page, /followFocus \? Geometry\.visibleBounds\(/);
+    assert.match(page, /followFocus \?[\s\S]*Geometry\.visibleBounds\(/);
 });
 
 test("surface lighting uses bounded shared geometry and stable palette tones", () => {

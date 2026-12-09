@@ -56,7 +56,8 @@ test('global keys match what the generated login profile binds', () => {
     const listed = new Set(global.flatMap(entry => entry.keys.map(chordKey)));
     for (const chord of bound) assert.ok(listed.has(chord), chord + ' is bound but missing from the guide');
     // Everything else listed as global is one of the profile's other bindings.
-    const extra = ['Super', 'Alt+Tab', 'Super+Tab', 'Alt+Shift+Tab', 'Super+Shift+Tab', 'Super+Shift+S', 'PrtSc'];
+    const extra = ['Super', 'Alt+Tab', 'Super+Tab', 'Alt+Shift+Tab', 'Super+Shift+Tab', 'Super+Shift+S', 'PrtSc',
+        'Ctrl+Shift+Esc', 'Super+Alt+0'];
     for (const chord of listed) assert.ok(bound.includes(chord) || extra.includes(chord), chord + ' is not bound by the profile');
     assert.match(profile, /bindr = SUPER, Super_L/);
     assert.match(profile, /"binding_mm_region = <super> <shift> KEY_S"/);
@@ -147,4 +148,35 @@ test('shortcut search accepts familiar key names and unordered complete chords',
     const custom = catalog.visibleGroups({standalone:true,profileShortcuts:true,profileKeymap:{files:'Super+Ctrl+F'}});
     assert.equal(catalog.filterGroups(custom,'Win+E').length,0);
     assert.equal(catalog.filterGroups(custom,'Control+Win+F')[0].entries[0].id,'files');
+});
+
+test('niri never advertises the ungenerated modifier-only launcher shortcut', () => {
+    const context = {standalone: true, profileShortcuts: true, profileBackend: 'niri',
+        profileKeymap: {apps: 'Super+Ctrl+K'}};
+    const global = catalog.visibleGroups(context)[0].entries;
+    const apps = global.find(entry => entry.id === 'apps');
+    assert.equal(apps.keys.map(chordKey).join(','), 'Super+Ctrl+K');
+    assert.equal(catalog.accessibleName(apps), '앱 보관함 열기, Super + Ctrl + K 키');
+    assert.equal(catalog.filterGroups(catalog.visibleGroups(context), 'Super+A').length, 0);
+    context.profileKeymap = {};
+    assert.equal(catalog.visibleGroups(context)[0].entries.find(e => e.id === 'apps').keys.map(chordKey).join(','), 'Super+A');
+    for (const backend of ['wayfire','labwc','hyprland']) {
+        context.profileBackend = backend;
+        assert.equal(catalog.visibleGroups(context)[0].entries.find(e => e.id === 'apps').keys.map(chordKey).join(','), 'Super,Super+A');
+    }
+});
+
+test('optional task manager and magnifier reflect actual backend capabilities', () => {
+    const ids = (ctx, query) => Array.from(catalog.filterGroups(catalog.visibleGroups(ctx), query)
+        .flatMap(g => g.entries.map(e => g.id + '/' + e.id)));
+    for (const backend of ['wayfire','labwc','hyprland','niri','kwin','']) {
+        for (const standalone of [true,false]) for (const profileShortcuts of [true,false])
+            for (const taskManagerShortcut of [true,false]) for (const magnifierAvailable of [true,false]) {
+                const ctx = {standalone,profileShortcuts,profileBackend:backend,taskManagerShortcut,magnifierAvailable};
+                const task = standalone && profileShortcuts && taskManagerShortcut && ['wayfire','labwc','hyprland','niri'].includes(backend);
+                const magnifier = standalone && profileShortcuts && magnifierAvailable && backend === 'hyprland';
+                assert.deepEqual(ids(ctx,'Ctrl+Shift+Esc'),task ? ['global/task-manager'] : []);
+                assert.deepEqual(ids(ctx,'Win+Alt+0'),magnifier ? ['global/magnifier-reset'] : []);
+            }
+    }
 });

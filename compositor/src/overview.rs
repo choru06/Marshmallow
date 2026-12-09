@@ -74,6 +74,12 @@ impl OverviewScroll {
         self.remainder -= f64::from(steps);
         steps
     }
+
+    #[cfg(test)]
+    pub fn advance_device(&mut self, target: ScrollTarget, discrete: bool, delta: f64, time: u32, device: &str) -> i32 {
+        self.select_stream(device, if discrete { AxisSource::Wheel } else { AxisSource::Continuous }, Axis::Vertical);
+        self.advance(target, discrete, delta, time)
+    }
 }
 
 /// Workspace strip scroll browses adjacent workspaces, never switches the
@@ -958,6 +964,9 @@ impl State {
             }).collect::<Vec<Entry<Window>>>();
             if let Some(mut view) = Overview::new(entries, self.stack.active_workspace())
                 .filter(|view| view.layout(self.output_geometry()).is_some()) {
+                let time = std::time::Duration::from(self.clock.now()).as_millis() as u32;
+                self.cancel_client_gesture(time);
+                self.cancel_all_tablets(time);
                 self.abandon_snap_assist();
                 for index in 0..view.entries.len() {
                     let (title, app_id) = crate::shell::title_and_app_id(&view.entries[index].window);
@@ -1985,6 +1994,20 @@ mod tests {
         scroll.remove_device("b");
         scroll.select_stream("b", AxisSource::WheelTilt, Axis::Horizontal);
         assert_eq!(scroll.advance(target, true, 0.25, 15), 0);
+    }
+
+    #[test]
+    fn overview_scroll_does_not_join_fractional_motion_across_devices() {
+        let mut scroll = OverviewScroll::default();
+        let target = ScrollTarget::Page;
+        assert_eq!(scroll.advance_device(target, false, 0.75, 10, "pad-a"), 0);
+        assert_eq!(scroll.advance_device(target, false, 0.50, 11, "pad-b"), 0);
+        scroll.remove_device("pad-a");
+        assert_eq!(scroll.advance_device(target, false, 0.50, 12, "pad-b"), 1);
+        assert_eq!(scroll.advance_device(target, false, 0.75, 13, "pad-b"), 0);
+        scroll.remove_device("pad-b");
+        assert_eq!(scroll.advance_device(target, false, 0.50, 14, "pad-b"), 0);
+        assert_eq!(scroll.advance_device(target, false, 0.50, 15, "pad-b"), 1);
     }
 
     #[test]

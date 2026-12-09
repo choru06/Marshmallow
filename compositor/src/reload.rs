@@ -109,6 +109,7 @@ impl State {
         self.drag_snap.is_none() && self.can_toggle_desktop()
             && !self.seat.get_touch().is_some_and(|touch| touch.is_grabbed())
             && !self.touch_input.has_contacts()
+            && self.viewport_swipe.is_none() && self.strip_reorder_drag.is_none()
             && !self.assist_pointer.active() && !self.assist_touch.active()
             && self.overview_buttons.is_empty() && self.overview_touches.is_empty()
     }
@@ -162,11 +163,41 @@ impl State {
         }
         let membership_changed = self.config.workspace_window_control != config.workspace_window_control;
         self.config = config;
+        self.settle_disabled_motion();
         // No spawn call here: reloading autostart data never launches programs.
         if membership_changed {
             self.refresh_membership_subscribers();
         }
         Ok(())
+    }
+
+    /// The live motion preference applies to existing visual transitions,
+    /// not just the next one. Called at the same idle-input boundary as
+    /// the rest of the config transaction, after its last fallible step.
+    fn settle_disabled_motion(&mut self) {
+        if self.config.window_animation_ms == 0 {
+            self.clear_window_fades();
+        }
+        if self.config.viewport_animation_ms == 0 {
+            self.viewport_slide_requested = false;
+            let slide = self.viewport_slide.take().is_some();
+            let settle = self.strip_settle.take().is_some();
+            if slide || settle {
+                self.needs_redraw = true;
+                // Render and hit-test must switch to committed geometry
+                // in the same dispatch, including pointer enter/leave.
+                self.refresh_workspace_pointer();
+            }
+        }
+        if !self.config.overview_animations {
+            self.cancel_overview_exit();
+            if let Some(view) = self.overview.as_mut() {
+                if view.reveal != 1.0 || view.entering {
+                    view.start_reveal(false, std::time::Instant::now());
+                    self.needs_redraw = true;
+                }
+            }
+        }
     }
 }
 
@@ -201,6 +232,77 @@ mod tests {
             server.pump();
             assert!(Instant::now() < deadline, "reload did not complete");
         }
+    }
+
+    #[test]
+    fn motion_reload_snaps_existing_visual_transitions_without_changing_layout() {
+        let mut server = TestServer::new();
+        let mut client = server.connect();
+        server.state.config.window_animation_ms = 500;
+        let window = server.window(&mut client, 120, 80);
+        // Map creates an incoming fade. Minimize starts a leaving fade.
+        server.state.minimize(&window.window);
+        assert!(!server.state.window_fades.is_empty());
+        assert!(server.state.stack.is_minimized(&window.window));
+        server.state.needs_redraw = false;
+        let mut next = server.state.config.clone();
+        next.window_animation_ms = 0;
+        server.state.apply_config(next).unwrap();
+        assert!(server.state.window_fades.is_empty());
+        assert!(server.state.closed_animations.is_empty());
+        assert!(server.state.prepared_close.is_none());
+        assert!(server.state.stack.is_minimized(&window.window));
+        assert!(server.state.needs_redraw);
+
+        server.state.restore(&window.window);
+        server.state.viewport_slide = crate::wm::animation::ViewportSlide::new(80, 500);
+        server.state.viewport_slide_requested = true;
+        let location = server.state.space.element_location(&window.window);
+        let workspace = server.state.stack.active_workspace();
+        let mut next = server.state.config.clone();
+        next.viewport_animation_ms = 0;
+        server.state.apply_config(next).unwrap();
+        assert_eq!(server.state.viewport_offset(), 0);
+        assert!(server.state.viewport_slide.is_none());
+        assert!(!server.state.viewport_slide_requested);
+        assert_eq!(server.state.space.element_location(&window.window), location);
+        assert_eq!(server.state.stack.active_workspace(), workspace);
+
+        server.state.toggle_overview();
+        let view = server.state.overview.as_ref().expect("overview opens");
+        assert!(view.entering);
+        let selected = view.selected;
+        let mut next = server.state.config.clone();
+        next.overview_animations = false;
+        server.state.apply_config(next).unwrap();
+        let view = server.state.overview.as_ref().expect("overview stays open");
+        assert_eq!(view.reveal, 1.0);
+        assert!(!view.entering);
+        assert_eq!(view.selected, selected);
+        assert!(!server.state.advance_overview_animation());
+    }
+
+    #[test]
+    fn reload_waits_for_compositor_owned_viewport_swipe() {
+        let mut server = TestServer::new();
+        let file = ConfigFile::new("viewport_animation_ms = 0");
+        server.state.config_path = Some(file.path.clone());
+        server.state.viewport_swipe = crate::wm::gesture::ViewportSwipe::new(
+            "test".into(), 800, 0, 1, 1);
+        assert!(!server.state.configuration_grabs_idle());
+        server.state.request_config_reload();
+        let result = server.state.config_reload.receiver.take().unwrap()
+            .recv_timeout(Duration::from_secs(5)).unwrap();
+        let (send, recv) = mpsc::sync_channel(1);
+        assert!(send.send(result).is_ok());
+        server.state.config_reload.receiver = Some(recv);
+        server.state.poll_config_reload();
+        assert_ne!(server.state.config.viewport_animation_ms, 0);
+        assert!(server.state.config_reload.is_pending());
+        server.state.viewport_swipe = None;
+        server.state.poll_config_reload();
+        assert_eq!(server.state.config.viewport_animation_ms, 0);
+        assert!(!server.state.config_reload.is_pending());
     }
 
     #[test]
