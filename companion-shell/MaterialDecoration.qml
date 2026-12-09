@@ -209,27 +209,29 @@ Canvas {
         // grid, noisy centre, texture file, or per-frame material work.
         function crystalEdge(strength, frost) {
             if (!(strength > 0)) return;
-            const crystals = Crystal.crystals(w, h, r, finish.detailed, frost);
+            const plan = Crystal.paintPlan(w, h, r, finish.detailed, frost);
+            const stride = Crystal.paintPlanStride;
+            const at = plan.at;
             const body = mix(accent, white, dark ? 0.52 : 0.30);
-            for (const crystal of crystals) {
-                if (!crystal.facet) {
-                    const d = crystal.size * 1.25;
-                    ellipse(crystal.x - d/2, crystal.y - d/2, d, d,
-                        alpha(white, strength * crystal.light * 0.40));
+            for (let i=0;i<plan.length;i+=stride) {
+                const x = at(i), y = at(i+1), size = at(i+2), light = at(i+3);
+                if (!at(i+4)) {
+                    const d = size * 1.25;
+                    ellipse(x - d/2, y - d/2, d, d,
+                        alpha(white, strength * light * 0.40));
                     continue;
                 }
-                const v = Crystal.vertices(crystal);
-                const opacity = strength * crystal.light;
+                const opacity = strength * light;
                 p.fillStyle = alpha(body, (dark ? 0.46 : 0.32) * opacity);
-                p.beginPath(); p.moveTo(v[0][0],v[0][1]);
-                for (let i=1;i<4;i++) p.lineTo(v[i][0],v[i][1]);
+                p.beginPath(); p.moveTo(at(i+5),at(i+6));
+                for (let j=7;j<stride;j+=2) p.lineTo(at(i+j),at(i+j+1));
                 p.closePath(); p.fill();
                 // Upper-facing half is brighter. The split remains subtle,
                 // even at 100% texture/effect strength.
-                const upper = v[1][1] < v[3][1] ? v[1] : v[3];
+                const upper = at(i+8) < at(i+12) ? i+7 : i+11;
                 p.fillStyle = alpha(white, (frost ? 0.66 : 0.78) * opacity);
-                p.beginPath(); p.moveTo(v[0][0],v[0][1]);
-                p.lineTo(upper[0],upper[1]); p.lineTo(v[2][0],v[2][1]);
+                p.beginPath(); p.moveTo(at(i+5),at(i+6));
+                p.lineTo(at(upper),at(upper+1)); p.lineTo(at(i+9),at(i+10));
                 p.closePath(); p.fill();
             }
         }
