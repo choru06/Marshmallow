@@ -232,9 +232,19 @@ class TaskStore:
             if row['details'] is None:
                 continue
             if terms:
-                key = search_key(' '.join(row[k] for k in ('title', 'project', 'details', 'checklist')))
-                if not all(term in key for term in terms):
-                    continue
+                title, details, checklist = row['title'], row['details'], row['checklist']
+                if not all(type(value) is str for value in (title, row_project, details, checklist)):
+                    # Preserve the original failure for malformed database fields.
+                    key = search_key(' '.join((title, row_project, details, checklist)))
+                    if not all(term in key for term in terms):
+                        continue
+                else:
+                    metadata = search_key(title + ' ' + row_project)
+                    missing = [term for term in terms if term not in metadata]
+                    if missing:
+                        body = search_key(details + ' ' + checklist)
+                        if not all(term in body for term in missing):
+                            continue
             row = dict(row)
             row['done'] = done
             items = checklist_items(row['checklist'])
