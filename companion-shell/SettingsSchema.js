@@ -42,14 +42,18 @@ function isObject(value) {
 function own(object, key) {
     return Object.prototype.hasOwnProperty.call(object, key);
 }
+// Ordinary keys can use assignment without invoking any inherited setter.
+function putOwn(result, key, value) {
+    if (key in result)
+        Object.defineProperty(result, key, {value: value, enumerable: true, writable: true, configurable: true});
+    else
+        result[key] = value;
+}
 function clone(value) {
     if (Array.isArray(value)) return value.map(clone);
     if (!isObject(value)) return value;
     var result = {};
-    Object.keys(value).forEach(function (key) {
-        // Define an own property even for JSON keys such as __proto__.
-        Object.defineProperty(result, key, {value: clone(value[key]), enumerable: true, writable: true, configurable: true});
-    });
+    for (const key of Object.keys(value)) putOwn(result, key, clone(value[key]));
     return result;
 }
 // Queued option snapshots already share the immutable task list. Avoid
@@ -58,12 +62,9 @@ function clone(value) {
 function copyOptions(values) {
     if (!isObject(values) || !Array.isArray(values.tasks)) return clone(values);
     const result = {};
-    for (const key of Object.keys(values)) {
-        Object.defineProperty(result, key, {value: key === "tasks" ? values.tasks : clone(values[key]),
-            enumerable: true, writable: true, configurable: true});
-    }
-    if (!own(result, "tasks")) Object.defineProperty(result, "tasks", {value: values.tasks,
-        enumerable: true, writable: true, configurable: true});
+    for (const key of Object.keys(values))
+        putOwn(result, key, key === "tasks" ? values.tasks : clone(values[key]));
+    if (!own(result, "tasks")) putOwn(result, "tasks", values.tasks);
     return result;
 }
 function sameValue(a, b) {
