@@ -201,6 +201,21 @@ def _transfer(src, dst, size, cancel, report):
     check_cancel(cancel)
 
 
+def _check_create_names(root_name, plan):
+    names = set()
+    components = {}
+    for relative, is_dir, _ in plan:
+        parts = _parts(root_name + ('/' + relative if relative else ''), is_dir, components)
+        if len(parts) == 1:
+            key = (unicodedata.normalize('NFC', parts[0]).casefold(),)
+            components[parts[0]] = key[0]
+        else:
+            key = tuple(components[part] for part in parts)
+        if key in names:
+            raise ValueError('conflicting ZIP paths')
+        names.add(key)
+
+
 def create_zip(source, expected, destination, destination_id, name, cancel, progress=None, *, compression=zipfile.ZIP_DEFLATED):
     """Create a conventional ZIP from one scanned file or directory."""
     if compression not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
@@ -225,13 +240,7 @@ def create_zip(source, expected, destination, destination_id, name, cancel, prog
             total = sum(identity[3] for _, is_dir, identity in plan if not is_dir)
             if total > MAX_BYTES:
                 raise ValueError('ZIP byte limit')
-            names = set()
-            for relative, is_dir, _ in plan:
-                parts = _parts(root_name + ('/' + relative if relative else ''), is_dir)
-                key = tuple(unicodedata.normalize('NFC', x).casefold() for x in parts)
-                if key in names:
-                    raise ValueError('conflicting ZIP paths')
-                names.add(key)
+            _check_create_names(root_name, plan)
             if progress:
                 progress(0, total)
             done = 0
