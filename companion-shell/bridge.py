@@ -22,6 +22,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unicodedata
 import urllib.parse
@@ -57,41 +58,86 @@ class WindowClosedError(BridgeError):
 
 
 COMMAND_OUTPUT_LIMIT = 8 * 1024 * 1024
+COMMAND_REAP_TIMEOUT = 0.2
+COMMAND_MAX_CHILDREN = 8
+_command_lock = threading.Lock()
+_command_active = 0
+_command_stalled = []
+
+
+def _reserve_command():
+    global _command_active
+    with _command_lock:
+        _command_stalled[:] = [child for child in _command_stalled if child.poll() is None]
+        if _command_active + len(_command_stalled) >= COMMAND_MAX_CHILDREN:
+            raise subprocess.SubprocessError("command child limit exceeded")
+        _command_active += 1
+
+
+def _release_command(child, reaped):
+    global _command_active
+    with _command_lock:
+        _command_active -= 1
+        if child is not None and not reaped:
+            _command_stalled.append(child)
+
+
+def _close_command(child):
+    # Popen.__exit__ performs an unbounded wait even after kill. A kernel
+    # task in uninterruptible sleep may not exit until its I/O completes.
+    # Close only our pipes, bound the reap, and retain an unreaped child in
+    # the shared admission budget until a subsequent nonblocking poll.
+    for stream in (child.stdout, child.stderr):
+        try:
+            stream.close()
+        except OSError:
+            pass
+    try:
+        if child.poll() is None:
+            child.kill()
+            child.wait(timeout=COMMAND_REAP_TIMEOUT)
+        return True
+    except (OSError, subprocess.TimeoutExpired):
+        return False
 
 
 def output(args, *, timeout=4):
     # Stable machine labels, but preserve UTF-8 names and the old newline policy.
     deadline = time.monotonic() + timeout
     stdout, stderr = bytearray(), bytearray()
-    with subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                          env={**os.environ, "LC_ALL": "C"}, bufsize=0) as child:
+    _reserve_command()
+    child = None
+    reaped = False
+    try:
+        child = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                 env={**os.environ, "LC_ALL": "C"}, bufsize=0)
+        with selectors.PollSelector() as selector:
+            selector.register(child.stdout, selectors.EVENT_READ, stdout)
+            selector.register(child.stderr, selectors.EVENT_READ, stderr)
+            while selector.get_map():
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise subprocess.TimeoutExpired(args, timeout)
+                for key, _ in selector.select(remaining):
+                    budget = COMMAND_OUTPUT_LIMIT - len(stdout) - len(stderr)
+                    chunk = os.read(key.fd, min(65536, budget + 1))
+                    if not chunk:
+                        selector.unregister(key.fileobj)
+                        continue
+                    if len(chunk) > budget:
+                        # Never return a truncated protocol reply as success.
+                        raise subprocess.SubprocessError("command output limit exceeded")
+                    key.data.extend(chunk)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise subprocess.TimeoutExpired(args, timeout)
+        code = child.wait(timeout=remaining)
+    finally:
         try:
-            with selectors.PollSelector() as selector:
-                selector.register(child.stdout, selectors.EVENT_READ, stdout)
-                selector.register(child.stderr, selectors.EVENT_READ, stderr)
-                while selector.get_map():
-                    remaining = deadline - time.monotonic()
-                    if remaining <= 0:
-                        raise subprocess.TimeoutExpired(args, timeout)
-                    for key, _ in selector.select(remaining):
-                        budget = COMMAND_OUTPUT_LIMIT - len(stdout) - len(stderr)
-                        chunk = os.read(key.fd, min(65536, budget + 1))
-                        if not chunk:
-                            selector.unregister(key.fileobj)
-                            continue
-                        if len(chunk) > budget:
-                            # Never return a truncated protocol reply as success.
-                            raise subprocess.SubprocessError("command output limit exceeded")
-                        key.data.extend(chunk)
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise subprocess.TimeoutExpired(args, timeout)
-            code = child.wait(timeout=remaining)
+            if child is not None:
+                reaped = _close_command(child)
         finally:
-            # A failed capture owns only the CLI we spawned, not other session
-            # services. Close inherited pipes through Popen and reap the child.
-            if child.poll() is None:
-                child.kill()
+            _release_command(child, reaped)
     def decode(data):
         return data.decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
     result = decode(stdout)

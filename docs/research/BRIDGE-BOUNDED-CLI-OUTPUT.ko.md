@@ -10,3 +10,6 @@ git show 8c1df618aee53ad01af8330087ff28e29db6db86:companion-shell/bridge.py > /t
 python3 -B tests/benchmark_bridge_output.py --baseline /tmp/mm-bridge-baseline.py --candidate companion-shell/bridge.py
 ```
 기존 runtime-recovery CI에 회귀 테스트를 추가했다. 실제 장치의 다중 장치/큰 저장소 inventory 및 D-Bus 응답 크기, 전체 CI는 미검증. 기존 #1234의 capabilities 병렬화와 별도 변경이나 bridge.py 통합 시 재검사 필요.
+
+## 후속: 회수 불능 자식의 종료 대기 및 admission 경계
+Popen context manager를 제거했다. stdout/stderr 명시적 close, 직접 자식 kill 뒤 최대 200ms wait. 아직 종료되지 않은 자식은 process-local budget에 남기고, 다음 명령 입장 시 nonblocking poll로 회수한다. 동시 실행 및 미회수 합산 8개로 제한한다. launcher 자체가 exec 전 커널에서 멈추는 경우와 실제 D-state 해제, 여러 bridge 프로세스의 전역 자식 제한은 보장하지 않는다. 새 임시 fixture는 이전 후보에서 1/3 실패(무제한 wait), 새 후보 3/3 통과; 실제 Python 자식 출력·timeout·overflow 및 FD 확인, D-state 자체는 mock. 원본/후보 출력 처리 구간 checksum 3765efc8/62aa7c87. 앞선 측정은 이전 후보 기준이며 이 후속의 latency/peak 수치는 미측정.

@@ -64,5 +64,83 @@ class BoundedOutputTests(unittest.TestCase):
         self.assertTrue(all(child.poll() is not None for child in children))
         self.assertEqual(len(os.listdir('/proc/self/fd')), before)
 
+
+class StalledChild:
+    """Model a child which cannot be reaped yet; do not create real D-state."""
+    def __init__(self):
+        self.stdout = os.fdopen(os.open('/dev/null', os.O_RDONLY), 'rb')
+        self.stderr = os.fdopen(os.open('/dev/null', os.O_RDONLY), 'rb')
+        self.reaped = False
+        self.waits = []
+        self.killed = False
+
+    def poll(self):
+        return 0 if self.reaped else None
+
+    def kill(self):
+        self.killed = True
+
+    def wait(self, timeout=None):
+        self.waits.append(timeout)
+        if timeout is None:
+            raise AssertionError('unbounded wait')
+        raise subprocess.TimeoutExpired('fixture', timeout)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.stdout.close()
+        self.stderr.close()
+        self.wait()
+
+
+class ChildLifetimeTests(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch.object(bridge, '_command_stalled', [], create=True))
+        self.enterContext(patch.object(bridge, '_command_active', 0, create=True))
+
+    def test_stalled_child_cleanup_bounded_and_admission_recovers(self):
+        children = []
+        def launch(*args, **kwargs):
+            child = StalledChild()
+            children.append(child)
+            return child
+        with patch.object(bridge,'COMMAND_MAX_CHILDREN',2,create=True), \
+             patch.object(bridge.subprocess,'Popen',side_effect=launch):
+            for _ in range(2):
+                with self.assertRaises(subprocess.TimeoutExpired):
+                    bridge.output(['fixture'],timeout=.05)
+            self.assertTrue(all(c.stdout.closed and c.stderr.closed and c.killed for c in children))
+            self.assertTrue(all(None not in c.waits for c in children))
+            with self.assertRaisesRegex(subprocess.SubprocessError,'child limit'):
+                bridge.output(['fixture'])
+            self.assertEqual(len(children),2)
+            children[0].reaped = True
+            with self.assertRaises(subprocess.TimeoutExpired):
+                bridge.output(['fixture'],timeout=.05)
+            self.assertEqual(len(children),3)
+
+    def test_launch_failure_does_not_consume_slot(self):
+        with patch.object(bridge,'COMMAND_MAX_CHILDREN',1,create=True), \
+             patch.object(bridge.subprocess,'Popen',side_effect=OSError('launch')):
+            for _ in range(3):
+                with self.assertRaisesRegex(OSError,'launch'):
+                    bridge.output(['fixture'])
+
+    def test_real_output_timeout_and_overflow_releases_budget(self):
+        before = len(os.listdir('/proc/self/fd'))
+        for _ in range(4):
+            self.assertEqual(bridge.output([sys.executable,'-c','print("한글")']),'한글\n')
+            with self.assertRaises(subprocess.TimeoutExpired):
+                bridge.output([sys.executable,'-c','import time;time.sleep(2)'],timeout=.05)
+            with patch.object(bridge,'COMMAND_OUTPUT_LIMIT',1024):
+                with self.assertRaisesRegex(subprocess.SubprocessError,'output limit'):
+                    bridge.output([sys.executable,'-c','import os;os.write(1,b"x"*8192)'])
+        self.assertEqual(len(os.listdir('/proc/self/fd')),before)
+        self.assertEqual(bridge._command_active,0)
+        self.assertEqual(bridge._command_stalled,[])
+
+
 if __name__ == '__main__':
     unittest.main()
