@@ -37,19 +37,19 @@ Item {
     property point contactPosition: Qt.point(0.5, 0.5)
 
     function hold() {
-        if (holding) return;
+        if (holding || retiredContact) return;
         holding = true;
         // Every scrolling ancestor holds still, so an outer sheet cannot take
         // the drag from a control inside a nested list.
-        const views = [];
-        for (let node = control.parent; node; node = node.parent) {
+        for (let node = control.parent; node && holding; node = node.parent) {
             if (typeof node.acquireScrollLock !== "function") continue;
-            // A slider owns the finger at once. Other controls cover whole
-            // sheets, so the view may wait a moment to tell a hold from a scroll.
-            node.acquireScrollLock(!follows);
-            views.push(node);
+            // Keep the exact lease with its original scrolling ancestor.
+            const token = node.acquireScrollLock(!follows);
+            if (!token) continue;
+            if (!holding) { node.releaseScrollLock(token); break; }
+            lockedViews = lockedViews.concat([{view:node,token:token}]);
         }
-        lockedViews = views;
+        if (!holding) return;
         if (typeof control.focusPolicy === "number" && control.focusPolicy !== Qt.NoFocus && !control.activeFocus)
             control.forceActiveFocus(Qt.MouseFocusReason);
     }
@@ -58,8 +58,9 @@ Item {
         holding = false;
         const views = lockedViews;
         lockedViews = [];
-        for (const view of views)
-            if (view && typeof view.releaseScrollLock === "function") view.releaseScrollLock();
+        for (const lease of views)
+            if (lease.view && typeof lease.view.releaseScrollLock === "function")
+                lease.view.releaseScrollLock(lease.token);
     }
     function retireContact() {
         retiredContact = contact || (!!pointer && pointer.active);
@@ -70,7 +71,7 @@ Item {
         if (!usable) { retireContact(); return; }
         const next = PullLogic.holdState(retiredContact, usable, contact, !!pointer && pointer.active);
         retiredContact = next.retired;
-        if (next.intent === "acquire") hold();
+        if (next.intent === "acquire" && (!follows || (!!pointer && pointer.active))) hold();
         else if (next.intent === "release") unhold();
     }
     onUsableChanged: updateHold()
@@ -87,6 +88,7 @@ Item {
     }
     function beginContact(localX, localY) {
         if (!usable || retiredContact) return;
+        if (cancelCheck) cancelCheck.stop();
         // Snapshot the live pose before stopping its animation. Repressing
         // while the old contact rebounds must not teleport the surface.
         const prior = offset;
@@ -159,6 +161,7 @@ Item {
         ignoreUnknownSignals: true
         // Letting go outside the button also reports a cancel; let that rebound finish.
         function onCanceled() { if (!pointer.active) { pull.unhold(); if (!rebound.running) pull.cancel(); } }
+        function onParentChanged() { if (pull.holding || pull.contact) pull.retireContact(); }
     }
     Connections {
         target: pull.hostWindow
