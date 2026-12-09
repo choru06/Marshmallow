@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Explicit, bounded app-ID-only snapshot; never execute data from disk.
-use std::{collections::BTreeMap, fs::{self, OpenOptions}, io::{self, Read, Write}, os::unix::fs::OpenOptionsExt,
+use std::{collections::BTreeMap, fs::{self, OpenOptions}, io::{self, Read, Write}, os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf}, sync::atomic::{AtomicU64, Ordering}, time::{Duration, Instant}};
 use serde::Deserialize;
 use crate::wm::{geometry::{snap_rect, GridCell, SizeLimits, SnapSide, SnapZone, ThirdSpan}, snap_assist::{overlaps, Rect}, stack::WORKSPACE_COUNT};
@@ -187,15 +187,46 @@ pub fn revision(snapshot:&Snapshot)->String {
     format!("{:016x}",hash.finish())
 }
 
+fn regular_snapshot(meta:&fs::Metadata)->bool {
+    meta.is_file() && meta.len()<=MAX_BYTES as u64
+}
+
+// Ignore atime (a read may change it), but bind the observation to both
+// inode identity and content generation. A replacement is not the file
+// inspected before open, even if it has the same length or valid TOML.
+fn same_generation(before:&fs::Metadata,after:&fs::Metadata)->bool {
+    regular_snapshot(before) && regular_snapshot(after)
+        && (before.dev(),before.ino(),before.len(),before.mtime(),before.mtime_nsec(),before.ctime(),before.ctime_nsec())
+            == (after.dev(),after.ino(),after.len(),after.mtime(),after.mtime_nsec(),after.ctime(),after.ctime_nsec())
+}
+
+fn observed_generation(path:&Path,opened:&fs::File,before:&fs::Metadata)->Result<()> {
+    let current=opened.metadata().map_err(|e|e.to_string())?;
+    let named=fs::symlink_metadata(path).map_err(|e|e.to_string())?;
+    if !same_generation(before,&current) || !same_generation(before,&named) {
+        return Err("group session changed while reading".into());
+    }
+    Ok(())
+}
+
 pub fn load(path:&Path)->Result<Snapshot> {
+    // Avoid opening a known device/FIFO/socket at all. NONBLOCK and
+    // NOFOLLOW remain defense in depth against a replacement at open.
+    let before=fs::symlink_metadata(path).map_err(|e|e.to_string())?;
+    load_observed(path,&before)
+}
+
+fn load_observed(path:&Path,before:&fs::Metadata)->Result<Snapshot> {
+    if !regular_snapshot(before) { return Err("invalid group session file".into()); }
     let file=OpenOptions::new().read(true)
         .custom_flags((rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits() as i32)
         .open(path).map_err(|e|e.to_string())?;
-    let meta=file.metadata().map_err(|e|e.to_string())?;
-    if !meta.is_file() || meta.len()>MAX_BYTES as u64 { return Err("invalid group session file".into()); }
+    observed_generation(path,&file,before)?;
     let mut text=String::new();
-    file.take(MAX_BYTES as u64+1).read_to_string(&mut text).map_err(|e|e.to_string())?;
-    Snapshot::decode(&text)
+    (&file).take(MAX_BYTES as u64+1).read_to_string(&mut text).map_err(|e|e.to_string())?;
+    let snapshot=Snapshot::decode(&text)?;
+    observed_generation(path,&file,before)?;
+    Ok(snapshot)
 }
 
 pub fn save(path:&Path,snapshot:&Snapshot)->Result<()> {
@@ -400,5 +431,38 @@ mod tests {
         fs::rename(&path,&target).unwrap();symlink(&target,&path).unwrap();
         assert!(load(&path).is_err());assert!(save(&path,&s).is_err());
         assert_eq!(load(&target).unwrap(),changed);
+    }
+
+    #[test]
+    fn group_session_read_rejects_replaced_or_changed_generation() {
+        let root=std::env::temp_dir().join(format!("mm-group-observation-{}-{}",std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        fs::create_dir(&root).unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup { fn drop(&mut self){let _=fs::remove_dir_all(&self.0);} }
+        let _cleanup=Cleanup(root.clone());
+        let path=root.join("session.toml");
+        let original=sample();
+        save(&path,&original).unwrap();
+        let before=fs::symlink_metadata(&path).unwrap();
+        let file=fs::File::open(&path).unwrap();
+        assert!(observed_generation(&path,&file,&before).is_ok());
+        let mut replacement=original.clone();replacement.workspace=4;
+        save(&path,&replacement).unwrap();
+        assert!(load_observed(&path,&before).is_err());
+        assert!(observed_generation(&path,&file,&before).is_err());
+        assert_eq!(load(&path).unwrap(),replacement);
+        let before=fs::symlink_metadata(&path).unwrap();
+        let file=fs::File::open(&path).unwrap();
+        // Ensure a deterministic metadata change even on coarse filesystems.
+        fs::OpenOptions::new().append(true).open(&path).unwrap().write_all(b"\n").unwrap();
+        assert!(observed_generation(&path,&file,&before).is_err());
+        assert!(load_observed(&path,&before).is_err());
+        assert_eq!(load(&path).unwrap(),replacement);
+        assert!(load(&root).is_err());
+        let socket=root.join("socket");
+        let _listener=std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        assert!(load(&socket).is_err());
+        assert!(load(Path::new("/dev/null")).is_err());
     }
 }
