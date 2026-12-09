@@ -36,6 +36,7 @@ Item {
         Shell.WeatherSettings { id: settings; width: scroll.availableWidth; theme: config; weather: weather }
     }
     Component { id: settingsFactory; Shell.WeatherSettings { width: 400 } }
+    Component { id: widgetFactory; Shell.WeatherWidget { width: 180; theme: config; weather: weather } }
     QtObject {
         id: memoryCache
         property var saved: ({})
@@ -270,6 +271,35 @@ Item {
                 weatherLatitude: 35.18, weatherLongitude: 129.07, animationsEnabled: false}));
             compare(glyph.text, "");
             verify(!retry.visible, "a new location does not inherit a retry button");
+        }
+        function test_weather_readout_reflows_before_hiding_digits() {
+            selectSaved();
+            network.respond(0, forecast(71, -35));
+            const widget = createTemporaryObject(widgetFactory, root);
+            verify(widget !== null);
+            const row = findChild(widget, "weatherReadingRow");
+            const readout = findChild(widget, "weatherTemperature");
+            const refresh = findChild(widget, "weatherRefresh");
+            const glyph = findChild(widget, "weatherObservationGlyph");
+            compare(readout.text, "-35°C");
+            const originalSize = readout.font.pixelSize;
+            config.textScale = 1.5;
+            tryVerify(() => readout.font.pixelSize > originalSize);
+            tryCompare(row, "columns", 2);
+            verify(readout.contentWidth <= readout.width + 1);
+            verify(!readout.truncated);
+            verify(refresh.width >= 48 && refresh.height >= 48);
+            const refreshIdentity = refresh;
+            widget.width = 500;
+            tryCompare(row, "columns", 3);
+            compare(findChild(widget, "weatherRefresh"), refreshIdentity);
+            compare(findChild(widget, "weatherObservationGlyph"), glyph);
+            widget.width = 100;
+            tryCompare(row, "columns", 1);
+            verify(!readout.truncated);
+            verify(readout.contentWidth <= readout.width + 1);
+            verify(refresh.mapToItem(row, refresh.width, 0).x <= row.width + 1);
+            verify(readout.Accessible.name.includes("35"));
         }
         function test_sugar_weather_art_is_observed_and_respects_graphics_preferences() {
             selectSaved();

@@ -4,6 +4,7 @@ import QtQuick
 import QtQuick.Layouts
 import QtQuick.Shapes
 import "weather/WeatherLogic.js" as WeatherLogic
+import "design.js" as Design
 
 ColumnLayout {
     id: widget
@@ -22,6 +23,15 @@ ColumnLayout {
     readonly property string updatedText: reading && weather ? WeatherLogic.updatedAgoText(reading.fetchedAt, weather.clockNow) : ""
     readonly property string placeName: weather && weather.locationName ? weather.locationName : ""
     signal configureRequested()
+    // Readout and actions get their full intrinsic space before the
+    // decorative glyph. A narrow card reflows instead of hiding a digit.
+    function readingColumns(available, textWidth, gap) {
+        const size = v => Number.isFinite(v) ? Math.max(0, v) : 0;
+        const width = size(available), spacing = size(gap);
+        const pair = 52 + 48 + spacing;
+        return width >= pair + spacing + Math.max(80, Math.ceil(size(textWidth)) + 2) ? 3
+            : width >= pair ? 2 : 1;
+    }
     spacing: compact ? 8 : 12
     MotionStyle {
         id: motion
@@ -33,14 +43,22 @@ ColumnLayout {
     // at once when the reading is due; refreshIfDue() never adds requests.
     onVisibleChanged: if (visible && weather && typeof weather.refreshIfDue === "function") weather.refreshIfDue()
 
-    RowLayout {
+    GridLayout {
+        id: readingRow
         objectName: "weatherReadingRow"
         // Without a location there is nothing to show: no "—" placeholder.
         visible: !!widget.reading || widget.configured
         Layout.fillWidth: true
-        spacing: 12
+        Layout.minimumWidth: 0
+        columns: widget.readingColumns(width, temperatureMetrics.advanceWidth, columnSpacing)
+        columnSpacing: 12
+        rowSpacing: 6
+        TextMetrics { id: temperatureMetrics; text: temperatureReadout.text; font: temperatureReadout.font }
         Item {
-            Layout.preferredWidth: 52
+            Layout.row: 0
+            Layout.column: 0
+            Layout.minimumWidth: 0
+            Layout.preferredWidth: Math.min(52, readingRow.width)
             implicitHeight: 48
             id: sceneGlyph
             objectName: "weatherObservationGlyph"
@@ -145,6 +163,9 @@ ColumnLayout {
             }
         }
         ColumnLayout {
+            Layout.row: readingRow.columns === 3 ? 0 : 1
+            Layout.column: readingRow.columns === 3 ? 1 : 0
+            Layout.columnSpan: readingRow.columns === 2 ? 2 : 1
             Layout.fillWidth: true
             Layout.minimumWidth: 0
             spacing: 4
@@ -164,17 +185,21 @@ ColumnLayout {
                 Accessible.ignored: !!widget.reading
             }
             Text {
+                id: temperatureReadout
                 objectName: "weatherTemperature"
                 Layout.fillWidth: true
                 Layout.minimumWidth: 0
                 text: widget.reading ? WeatherLogic.temperatureText(widget.reading.temperature, widget.unit) : "—"
                 textFormat: Text.PlainText
-                elide: Text.ElideRight
+                // Never replace the actual observation with an ellipsis.
+                wrapMode: Text.WrapAnywhere
+                font.features: ({"tnum": 1})
                 color: widget.theme.ink
                 font.family: widget.theme.fontFamily
                 font.variableAxes: widget.theme.fontAxes(Font.Bold)
                 font.weight: Font.Bold
-                font.pixelSize: widget.compact ? 30 : 36
+                font.pixelSize: Math.round((widget.compact ? 30 : 36)
+                    * (widget.theme.typeScale.section ?? Design.typeScale.section) / Design.typeScale.section)
                 Accessible.role: Accessible.StaticText
                 // One sentence: "서울, 맑음, 3도, 체감 영하 1도".
                 Accessible.name: WeatherLogic.observationSummary(widget.placeName, widget.reading, widget.unit, widget.staleReading)
@@ -184,6 +209,9 @@ ColumnLayout {
             id: refreshButton
             objectName: "weatherRefresh"
             theme: widget.theme
+            Layout.row: readingRow.columns === 1 ? 2 : 0
+            Layout.column: readingRow.columns - 1
+            Layout.alignment: Qt.AlignTrailing
             Layout.preferredWidth: 48
             baseHeight: 48
             plain: true
@@ -228,7 +256,7 @@ ColumnLayout {
     GridLayout {
         visible: !!widget.reading && !widget.compact
         Layout.fillWidth: true
-        columns: width >= 260 ? 2 : 1
+        columns: width >= Math.max(260, 14 * (widget.theme.typeScale.caption + 1) + columnSpacing) ? 2 : 1
         columnSpacing: 12
         rowSpacing: 6
         Repeater {
@@ -242,7 +270,8 @@ ColumnLayout {
                 required property string modelData
                 Layout.fillWidth: true
                 text: modelData
-                wrapMode: Text.Wrap
+                Layout.minimumWidth: 0
+                wrapMode: Text.WrapAtWordBoundaryOrAnywhere
                 color: widget.theme.secondary
                 font.family: widget.theme.fontFamily
                 font.pixelSize: widget.theme.typeScale.caption + 1
