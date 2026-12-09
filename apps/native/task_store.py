@@ -241,6 +241,9 @@ class TaskStore:
         counts = dict(inbox=0, today=0, upcoming=0, projects=0, done=0, all=0)
         projects = {}
         visible = []
+        # Only this snapshot owns the cache. Repeated template text can share
+        # normalization without keeping any data across edits or queries.
+        body_cache = {}
         for row in rows:
             done, row_project, planned = bool(row['done']), row['project'], row['planned']
             if done:
@@ -267,7 +270,16 @@ class TaskStore:
                     metadata = search_key(title + ' ' + row_project)
                     missing = [term for term in terms if term not in metadata]
                     if missing:
-                        body = search_key(details + ' ' + checklist)
+                        if len(details) + len(checklist) >= 256 and not (details.isascii() and checklist.isascii()):
+                            key = (details, checklist)
+                            body = body_cache.get(key)
+                            if body is None:
+                                body = search_key(details + ' ' + checklist)
+                                if len(body_cache) >= 16:
+                                    del body_cache[next(iter(body_cache))]
+                                body_cache[key] = body
+                        else:
+                            body = search_key(details + ' ' + checklist)
                         if not all(term in body for term in missing):
                             continue
             row = dict(row)
