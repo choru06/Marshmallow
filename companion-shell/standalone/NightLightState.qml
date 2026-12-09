@@ -187,7 +187,6 @@ Scope {
             // An already running hyprsunset (exec-once, or one left by an
             // earlier shell) is used as it is: never a second instance.
             if (!attachTried) {
-                attachTried = true;
                 runControl(want, "attach");
                 return;
             }
@@ -204,10 +203,12 @@ Scope {
     // ---- hyprctl ------------------------------------------------------------------
     function runControl(kelvin, purpose) {
         if (destroying || controlPending()) return false;
-        const command = Logic.hyprctlCommand(programs.hyprctl, kelvin);
-        if (!command) return false;
         controlGate.launching = true;
         try {
+            // Even the attach-attempt flag can synchronously call reconcile.
+            if (purpose === "attach") attachTried = true;
+            const command = Logic.hyprctlCommand(programs.hyprctl, kelvin);
+            if (!command) return false;
             control.purpose = purpose;
             control.kelvin = kelvin;
             control.exitCode = -1;
