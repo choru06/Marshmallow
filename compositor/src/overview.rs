@@ -2,7 +2,7 @@
 //! A compositor-owned live window overview. The model never changes client
 //! geometry, workspace membership, minimization or stacking before selection.
 
-use std::time::{Duration, Instant};
+use std::{collections::HashMap, time::{Duration, Instant}};
 
 use smithay::{
     desktop::Window,
@@ -256,9 +256,18 @@ impl WindowText {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum MetadataUpdate { Unchanged, Label, Results }
 
+// Membership is immutable for the lifetime of an Overview. Reconciliation
+// constructs a fresh snapshot, so the render and search views cannot drift.
+#[derive(Clone, Default)]
+struct WorkspaceMembers {
+    live: Vec<usize>,
+    minimized: Vec<usize>,
+}
+
 #[derive(Clone)]
 pub struct Overview<T> {
     entries: Vec<Entry<T>>,
+    membership: HashMap<u8, WorkspaceMembers>,
     // Authoritative active workspace at entry; browsing never mutates it.
     pub active_workspace: u8,
     pub workspace: u8,
@@ -277,7 +286,13 @@ impl<T> Overview<T> {
     pub fn new(entries: Vec<Entry<T>>, workspace: u8) -> Option<Self> {
         if entries.is_empty() || !(1..=WORKSPACE_COUNT).contains(&workspace) { return None; }
         let metadata = vec![WindowText::default(); entries.len()];
-        let mut view = Self { entries, active_workspace: workspace, workspace, indices: Vec::new(), metadata, search: None, selected: 0, drag: None, armed_close: None, reveal_started: None, entering: false, reveal: 1.0 };
+        let mut membership = HashMap::<u8, WorkspaceMembers>::new();
+        for (index, entry) in entries.iter().enumerate() {
+            let members = membership.entry(entry.workspace).or_default();
+            if entry.minimized { members.minimized.push(index); }
+            else { members.live.push(index); }
+        }
+        let mut view = Self { entries, membership, active_workspace: workspace, workspace, indices: Vec::new(), metadata, search: None, selected: 0, drag: None, armed_close: None, reveal_started: None, entering: false, reveal: 1.0 };
         view.rebuild_indices();
         Some(view)
     }
@@ -316,12 +331,17 @@ impl<T> Overview<T> {
         self.entering = false;
         self.drag = None;
         self.armed_close = None;
-        let query = self.search.as_ref().map(|q| q.to_lowercase());
-        for minimized in [false, true] {
-            self.indices.extend(self.entries.iter().enumerate().filter_map(|(i, entry)| {
-                let matches = query.as_ref().map_or(entry.workspace == self.workspace, |q| self.metadata[i].matches(q));
-                (matches && entry.minimized == minimized).then_some(i)
-            }));
+        if let Some(query) = self.search.as_ref().map(|q| q.to_lowercase()) {
+            // Preserve the live-then-minimized ordering but evaluate text
+            // only in the matching partition, once per window instead of twice.
+            for minimized in [false, true] {
+                self.indices.extend(self.entries.iter().enumerate().filter_map(|(i, entry)| {
+                    (entry.minimized == minimized && self.metadata[i].matches(&query)).then_some(i)
+                }));
+            }
+        } else if let Some(members) = self.membership.get(&self.workspace) {
+            self.indices.extend(members.live.iter().copied());
+            self.indices.extend(members.minimized.iter().copied());
         }
         self.selected = 0;
     }
@@ -476,15 +496,17 @@ impl<T> Overview<T> {
     /// Full workspace membership, independent of the current search/page.
     /// Snapshot order is front to back, as required by the damage tracker.
     pub fn workspace_windows(&self, workspace: u8) -> impl Iterator<Item = &Entry<T>> {
-        self.entries.iter().filter(move |entry| entry.workspace == workspace && !entry.minimized)
+        self.membership.get(&workspace).into_iter()
+            .flat_map(|members| members.live.iter())
+            .map(|&index| &self.entries[index])
     }
 
     pub fn minimized_count(&self, workspace: u8) -> usize {
-        self.entries.iter().filter(|entry| entry.workspace == workspace && entry.minimized).count()
+        self.membership.get(&workspace).map_or(0, |members| members.minimized.len())
     }
 
     pub fn has_windows(&self, workspace: u8) -> bool {
-        self.entries.iter().any(|entry| entry.workspace == workspace)
+        self.membership.contains_key(&workspace)
     }
 }
 
@@ -947,8 +969,8 @@ impl State {
             // Release the gallery cursor before the next real pointer enter;
             // the newly focused client may then request its own cursor.
             let status = CursorImageStatus::default_named();
-            self.backend.update_cursor(&status);
             self.cursor_status = status;
+            self.update_pointer_cursor();
             self.overview_pointer_press = None;
             self.overview_touch_press = None;
             self.needs_redraw = true;
@@ -1017,8 +1039,8 @@ impl State {
         let hit = self.overview_hit(pointer.current_location());
         let status = CursorImageStatus::Named(overview_cursor(hit, view.search.is_some(), view.drag.is_some()));
         if self.cursor_status != status {
-            self.backend.update_cursor(&status);
             self.cursor_status = status;
+            self.update_pointer_cursor();
             self.needs_redraw = true;
         }
     }
@@ -2016,6 +2038,35 @@ mod tests {
         assert_eq!(view.minimized_count(2), 1);
         assert_eq!(view.workspace_windows(1).count(), 1);
         assert!(!view.has_windows(9));
+    }
+
+    #[test]
+    fn workspace_index_matches_reference_order_and_reconciliation() {
+        for mask in 0..256u32 {
+            let entries: Vec<_> = (0..8u32).map(|window| Entry {
+                window, workspace: (window % 4 + 1) as u8,
+                minimized: mask & (1 << window) != 0,
+            }).collect();
+            let mut view = Overview::new(entries.clone(), 1).unwrap();
+            for workspace in 1..=WORKSPACE_COUNT {
+                let live: Vec<_> = entries.iter().filter(|entry| entry.workspace == workspace && !entry.minimized)
+                    .map(|entry| entry.window).collect();
+                let minimized: Vec<_> = entries.iter().filter(|entry| entry.workspace == workspace && entry.minimized)
+                    .map(|entry| entry.window).collect();
+                view.browse(workspace);
+                assert_eq!(view.workspace_windows(workspace).map(|entry| entry.window).collect::<Vec<_>>(), live);
+                assert_eq!(view.minimized_count(workspace), minimized.len());
+                assert_eq!(view.has_windows(workspace), !live.is_empty() || !minimized.is_empty());
+                let expected: Vec<_> = live.into_iter().chain(minimized).collect();
+                assert_eq!((0..view.result_count()).map(|index| view.entry(index).unwrap().window).collect::<Vec<_>>(), expected);
+            }
+            let mut moved = entries.clone();
+            moved[0].workspace = 9;
+            moved[0].minimized = !moved[0].minimized;
+            let next = view.reconcile(moved, None, |_| (String::new(), String::new())).unwrap();
+            assert_eq!(next.minimized_count(9), usize::from(!entries[0].minimized));
+            assert!(next.has_windows(9));
+        }
     }
 
     #[test]

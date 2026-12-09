@@ -26,3 +26,4 @@ __pycache__/
 /companion-shell/shaders/*.qsb
 /companion-shell/shaders/*.qsb.stamp
 /companion-shell/standalone/rust/target/
+/compositor/target/

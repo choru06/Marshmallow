@@ -49,20 +49,25 @@ def read_cpu(root=Path('/proc')):
 
 def read_cpu_rows(root=Path('/proc')):
     result = {}
-    text = _read(root/'stat', 256*1024)
-    if text is None:
-        return result
-    for line in text.splitlines():
-        fields = line.split()
-        if not fields or not re.fullmatch(r'cpu(?:[0-9]{1,6})?', fields[0]):
-            break
-        if len(result) >= 257:
-            break
-        key = fields[0]
-        values = _parse_cpu_fields(fields)
-        if key in result or values is None:
-            return {}
-        result[key] = values
+    # /proc/stat puts CPU counters before IRQ and scheduler counters. Those
+    # unrelated lines can be very large, especially on many-device hosts.
+    try:
+        with (root/'stat').open('rb') as stream:
+            while len(result) < 257:
+                raw = stream.readline(1025)
+                first = raw.split(None, 1)
+                if not first or not re.fullmatch(rb'cpu(?:[0-9]{1,6})?', first[0]):
+                    break
+                if len(raw) > 1024:
+                    return {}
+                fields = raw.decode('ascii').split()
+                key = fields[0]
+                values = _parse_cpu_fields(fields)
+                if key in result or values is None:
+                    return {}
+                result[key] = values
+    except (OSError, UnicodeError):
+        return {}
     return result
 
 

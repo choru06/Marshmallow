@@ -31,30 +31,33 @@ compositor/
   src/state.rs                Smithay 프로토콜 상태, 소켓, 클라이언트 신뢰 판정
   src/shell.rs                wm 규칙을 Space·xdg 상태·포커스·외부 창 목록에 적용
   src/handlers/               compositor·xdg·layer·lock 및 나머지 프로토콜 핸들러
-  src/grabs.rs                이동·크기 조절 포인터 grab
+  src/grabs.rs, grabs/touch.rs 이동·크기 조절 포인터·터치 grab
   src/input.rs                키 바인딩·포인터·스크롤·터치 라우팅
   src/render.rs               렌더러 제네릭 장면 구성, 프레임 콜백, PNG 캡처
   src/backend/mod.rs          Backend 열거형, render_frame, take_screenshot
   src/backend/winit.rs        중첩 창, GLES, dmabuf
-  src/backend/headless.rs     창 없음, pixman CPU 렌더링, 16 ms 프레임 타이머
+  src/backend/headless.rs     창 없음, pixman CPU 렌더링, 요청 기반 프레임 시계
   src/spawn.rs                자식 프로세스 실행 (WAYLAND_DISPLAY 지정)
   tests/headless.rs           실제 Wayland 클라이언트로 하는 블랙박스 프로토콜 시험
 ```
 
 **백엔드 경계.** 나머지 코드는 `Backend`의 `seat_name`·`schedule_redraw`·`update_cursor`와 `State::render_frame`·`take_screenshot`만 씁니다. 장면 구성(`render::scene_elements`)과 캡처는 `Renderer + ImportAll (+ Offscreen + ExportMem)`에 대해 제네릭이라 GLES와 pixman이 같은 코드를 씁니다. 1단계의 `Backend::Udev`는 출력마다 DRM 컴포지터·손상 추적기를 갖고 vblank마다 `render_frame`을 출력별로 부르는 형태로 추가합니다.
 
-**창 관리.** 쌓임 순서의 기준은 `wm::Stack`이고 Smithay `Space`는 매번 이 순서로 다시 맞춥니다. 렌더·적중 시험 순서는 같습니다: 커서 → (잠금 중이면 잠금 화면만) → overlay 레이어 → 맨 위 창이 전체화면이면 그 창 → top 레이어 → 창들 → bottom → background.
+**창 관리.** 쌓임 순서의 기준은 `wm::Stack`이고 Smithay `Space`는 매번 이 순서로 다시 맞춥니다. 렌더·적중 시험 순서는 같습니다: 커서 → (잠금 중이면 잠금 화면만) → overlay 레이어 → 전면 창 가족의 전체화면 루트와 보이는 자식 창 → top 레이어 → 나머지 창들 → bottom → background.
 
 - 새 창: 첫 버퍼 커밋 때 사용 가능 영역(레이어 exclusive zone을 뺀 영역) 가운데에 놓고, 같은 자리에 창이 있으면 32 px씩 계단식으로 내립니다. 영역보다 크면 영역 왼쪽 위에 둡니다.
-- 클릭·탭하면 올리고 포커스. Super+왼쪽 끌기는 이동, Super+오른쪽 끌기는 가까운 모서리로 크기 조절. 클라이언트의 move/resize 요청도 처리합니다(포인터만, 터치 grab은 2단계).
+- 클릭·탭하면 올리고 포커스. Super+왼쪽 끌기는 이동, Super+오른쪽 끌기는 가까운 모서리로 크기 조절. 클라이언트의 move/resize 요청은 실제 활성 포인터 또는 터치 접점의 serial을 확인해 처리합니다. 터치 조작은 시작한 손가락만 따르며 취소·추가 접점을 정리합니다.
+- 부모/자식 창은 부모를 올려도 자식이 위에 남습니다. 비모달 자식이 있는 부모도 클릭하면 키보드 포커스를 받을 수 있으며 Alt+Tab은 창 가족 단위로 순환합니다. 전체화면 부모의 보이는 자식도 패널 위에 표시합니다.
 - 최대화는 사용 가능 영역을 채우고, bar·dock의 exclusive zone이 바뀌면 다시 맞춥니다. 전체화면은 출력 전체이며 top 레이어 위에 그립니다. 최소화하면 Space에서 빼고 스택에 남깁니다. 활성화 요청(xdg-activation)이나 `restore-minimized`로 되돌립니다.
-- 키보드 포커스 우선순위: 잠금 중에는 잠금 화면만 → top·overlay의 `exclusive` 레이어(위쪽 층·최근 것 우선) → 사용자가 누른 `on_demand` 레이어 → 맨 위 창. bottom·background의 exclusive는 포커스를 빼앗지 않습니다.
+- 키보드 포커스 우선순위: 잠금 중에는 잠금 화면만 → top·overlay의 `exclusive` 레이어(위쪽 층·최근 것 우선) → 사용자가 누른 `on_demand` 레이어 → 사용자가 고른 전면 창 가족의 창(없으면 맨 위 창). bottom·background의 exclusive는 포커스를 빼앗지 않습니다.
 - 잠금: `ext-session-lock`을 받으면 다음 프레임부터 잠금 화면(없으면 검은 화면)만 그린 뒤 `locked`를 보냅니다. 잠금 클라이언트가 죽어도 잠금은 유지됩니다. 잠금 중 키 바인딩은 `quit`만 동작합니다.
 - 샌드박스(security-context) 클라이언트는 layer-shell·session-lock·데이터 제어·입력기·가상 키보드·외부 창 목록 전역을 볼 수 없습니다.
 
 ## 실제로 광고하는 프로토콜
 
-중첩 컴포지터 안에서 `wayland-info`를 클라이언트로 실행해 확인한 36개 전역(버전)입니다. headless 모드에는 `zwp_linux_dmabuf_v1`만 빠집니다(35개).
+아래는 현재 코드가 등록하는 전역과 버전입니다. 초기 `wayland-info` 실측의 36개 전역은
+[0단계 검증 기록](#검증-기록-0단계)에 남겨 두며, 이후 추가된 전역까지 같은 실행에서
+확인한 것으로 계산하지 않습니다. headless 모드에는 `zwp_linux_dmabuf_v1`이 없습니다.
 
 | 범주 | 전역 |
 | --- | --- |
@@ -62,10 +65,23 @@ compositor/
 | 셸 | `xdg_wm_base` 6(팝업 grab 포함), `zxdg_decoration_manager_v1` 1(항상 클라이언트 장식), `zwlr_layer_shell_v1` 4, `xdg_activation_v1` 1, `zxdg_exporter_v2`/`zxdg_importer_v2` 1, `xdg_toplevel_icon_manager_v1` 1, `xdg_toplevel_tag_manager_v1` 1, `xdg_system_bell_v1` 1 |
 | 클립보드 | `wl_data_device_manager` 3, `zwp_primary_selection_device_manager_v1` 1, `zwlr_data_control_manager_v1` 2, `ext_data_control_manager_v1` 1 |
 | 표시 | `wp_viewporter` 1, `wp_fractional_scale_manager_v1` 1, `wp_presentation` 2, `wp_single_pixel_buffer_manager_v1` 1, `wp_alpha_modifier_v1` 1, `wp_content_type_manager_v1` 1, `wp_cursor_shape_manager_v1` 2 |
+| 포인터 | `zwp_relative_pointer_manager_v1` 1, `zwp_pointer_constraints_v1` 1(위치 잠금·영역 제한, [동작·검증 범위](COMPOSITOR-RUNTIME-QUALITY.ko.md)) |
 | 입력기 | `zwp_text_input_manager_v3` 1, `zwp_input_method_manager_v2` 1, `zwp_virtual_keyboard_manager_v1` 1, `zwp_keyboard_shortcuts_inhibit_manager_v1` 1 |
+| 작업 공간 | `ext_workspace_manager_v1` 1, `marshmallow_window_workspace_manager_v1` 1 |
 | 세션 | `ext_session_lock_manager_v1` 1, `ext_idle_notifier_v1` 2, `zwp_idle_inhibit_manager_v1` 1, `ext_foreign_toplevel_list_v1` 1, `wp_security_context_manager_v1` 1 |
 
-**광고하지 않는 것:** `relative-pointer`, `pointer-gestures`, `pointer-constraints`(winit은 상대 이동·제스처를 주지 않아 의미 없음 → 1단계 libinput과 함께), `tablet-v2`(2단계), `fifo`·`commit-timing`(장벽 신호 처리 전에는 클라이언트를 멈출 수 있음), `linux-drm-syncobj`(DRM 필요), `wlr-screencopy`·`ext-image-copy-capture`(4단계), `wlr-foreign-toplevel-management`, `ext-background-effect`(5단계), XWayland(3단계).
+**광고하지 않는 것:** `pointer-gestures`, `tablet-v2`(2단계), `fifo`·`commit-timing`(장벽 신호 처리 전에는 클라이언트를 멈출 수 있음), `linux-drm-syncobj`(DRM 필요), `wlr-screencopy`·`ext-image-copy-capture`(4단계), `wlr-foreign-toplevel-management`, `ext-background-effect`(5단계), XWayland(3단계).
+
+중첩 호스트의 위치 이벤트는 잠금 중 이전 호스트 위치와의 차이로 전달합니다.
+호스트 창 경계와 호스트 가속의 영향을 받으며, raw libinput 입력이나 무한 시점 회전을
+보장하지 않습니다. **Super+Escape**로 앱의 포인터 잠금·영역 제한을 해제할 수 있습니다.
+영역 제한 중에는 호스트 커서를 숨기고 제한된 내부 위치에 클라이언트 커서 표면 또는
+캐시된 기본 도형의 소프트웨어 커서를 표시합니다. 중첩 winit에서는 잠금 해제 위치 힌트를
+적용하지 않으며, headless에서는 초점·입력 영역·출력 경계를 검증한 힌트만 적용합니다.
+입력 영역과 제약 영역을 합쳐 사각형 연산이 1,024개를 넘으면 제약을 활성화하지 않거나
+해제합니다.
+다른 컴포지터와의 기능 차이 및 기존 미병합 PR 계열은
+[실행 품질과 호환성 개선 기록](COMPOSITOR-RUNTIME-QUALITY.ko.md)을 확인하세요.
 
 ## 빌드와 실행
 
@@ -89,6 +105,11 @@ compositor/
 활성화 토큰, 패널 매핑과 리사이즈 응답의 개선·비교 근거·검증 범위는
 [입력·상태 품질 개선 기록](COMPOSITOR-INTERACTION-QUALITY.ko.md)을 확인하세요.
 
+부모/자식 창, reactive 팝업·입력 grab, 터치 창 조작, 유휴 이벤트 루프의 개선과
+Niri·Hyprland·Sway·KWin 비교는 [데스크톱 품질 개선 기록](COMPOSITOR-DESKTOP-QUALITY.ko.md)에 있습니다.
+이벤트 루프는 입력·commit·백그라운드 완료 알림을 기다리며, 가려진 표면의 callback과
+만료 처리는 기존 250ms 유지보수 타이머로 진행합니다.
+
 ```sh
 ~/.cargo/bin/cargo build --locked --manifest-path compositor/Cargo.toml \
     --target-dir ~/.cache/mm-compositor-target -j4
@@ -107,7 +128,7 @@ $B --backend headless --exit-after 5 \
 
 옵션: `--backend winit|headless`, `--config PATH`, `--socket NAME`, `--size WxH`, `--spawn CMD`(반복, `sh -c`), `--no-autostart`, `--exit-after 초`, `--screenshot PATH`, `--screenshot-after 초`(기본 3). 로그는 표준 오류로 나가며 기본 필터는 `warn,marshmallow_compositor=info`, `RUST_LOG`로 바꿉니다. 자식 프로세스는 이 컴포지터의 `WAYLAND_DISPLAY`를 받고 `DISPLAY`는 지워집니다.
 
-설정은 `$XDG_CONFIG_HOME/marshmallow/compositor.toml`입니다([예시](../compositor/compositor.example.toml)). 기본 바인딩은 Super+Q 닫기, Super+Shift+E 종료, Super+Return kitty, Super+M 최소화, Super+Shift+M 복원, Super+Up 최대화 전환, Super+F 전체화면 전환, Alt+Tab 다음 창, Alt+Shift+Tab 이전 창 전환, Super+D 바탕 화면 보기/복원, Super+Left/Right 좌우 화면 분할, Super+Down 일반 창 복원입니다. 창 전환은 0단계에서 별도 미리보기 없이 즉시 보이는 창의 쌓임 순서를 순환합니다. 최소화된 창은 복원하지 않으며 잠금·단축키 억제·레이어 포커스 중에는 창을 변경하지 않습니다. `cycle-windows`와 `cycle-windows-reverse` 동작을 사용자 키 조합에 지정할 수 있습니다. Super+D는 현재 보이는 창을 한꺼번에 숨기고 다시 누르면 그때 숨긴 창만 기존 쌓임 순서로 복원합니다. 원래 최소화된 창, 닫힌 창, 따로 복원하거나 다시 최소화한 창은 일괄 복원하지 않으며 새로 연 창은 유지합니다. 잠금·단축키 억제·포인터/키보드 grab(이동·크기 조절·팝업 메뉴) 중에는 동작하지 않습니다. `toggle-desktop` 동작으로 키를 변경할 수 있습니다. 좌우 스냅은 독·상단바 영역을 뺀 공간을 정확히 반으로 나누며 홀수 폭은 오른쪽에 1px 더 배정합니다. 같은 방향을 다시 누르거나 Super+Down으로 이전 일반 창 크기·위치를 복원하고, 반대 방향은 기존 복원 위치를 유지한 채 이동합니다. 최대화와 전체화면 진입 시 스냅을 해제하며 전체화면 중에는 스냅하지 않습니다. 스냅 창은 드래그하면 일반 창으로 돌아오고 크기 조절은 복원 후 가능합니다. 앱의 최소/최대 크기가 반쪽과 맞지 않으면 스냅하지 않으며 출력 변경 시 맞지 않게 된 창은 일반 창으로 복원합니다. `snap-left`, `snap-right`, `restore-floating`으로 사용자 키를 지정할 수 있습니다.
+설정은 `$XDG_CONFIG_HOME/marshmallow/compositor.toml`입니다([예시](../compositor/compositor.example.toml)). 기본 바인딩은 Super+Q 닫기, Super+Shift+E 종료, Super+Return kitty, Super+M 최소화, Super+Shift+M 복원, Super+Up 최대화 전환, Super+F 전체화면 전환, Alt+Tab 다음 창, Alt+Shift+Tab 이전 창 전환, Super+D 바탕 화면 보기/복원, Super+Left/Right 좌우 화면 분할, Super+Down 일반 창 복원입니다. 창 전환은 0단계에서 별도 미리보기 없이 보이는 부모·자식 창 가족의 쌓임 순서를 순환합니다. 최소화된 창은 복원하지 않으며 잠금·단축키 억제·레이어 포커스 중에는 창을 변경하지 않습니다. `cycle-windows`와 `cycle-windows-reverse` 동작을 사용자 키 조합에 지정할 수 있습니다. Super+D는 현재 보이는 창을 한꺼번에 숨기고 다시 누르면 그때 숨긴 창만 기존 쌓임 순서로 복원합니다. 원래 최소화된 창, 닫힌 창, 따로 복원하거나 다시 최소화한 창은 일괄 복원하지 않으며 새로 연 창은 유지합니다. 잠금·단축키 억제·포인터/키보드 grab(이동·크기 조절·팝업 메뉴) 중에는 동작하지 않습니다. `toggle-desktop` 동작으로 키를 변경할 수 있습니다. 좌우 스냅은 독·상단바 영역을 뺀 공간을 정확히 반으로 나누며 홀수 폭은 오른쪽에 1px 더 배정합니다. 같은 방향을 다시 누르거나 Super+Down으로 이전 일반 창 크기·위치를 복원하고, 반대 방향은 기존 복원 위치를 유지한 채 이동합니다. 최대화와 전체화면 진입 시 스냅을 해제하며 전체화면 중에는 스냅하지 않습니다. 스냅 창은 드래그하면 일반 창으로 돌아오고 크기 조절은 복원 후 가능합니다. 앱의 최소/최대 크기가 반쪽과 맞지 않으면 스냅하지 않으며 출력 변경 시 맞지 않게 된 창은 일반 창으로 복원합니다. `snap-left`, `snap-right`, `restore-floating`으로 사용자 키를 지정할 수 있습니다.
 
 **실시간 창·작업 공간 한눈에 보기:** Super+Tab으로 전체 세션에 매핑된 창을 탐색합니다(최소 하나). 위쪽 번호 1~9를 클릭·탭하거나 숫자 키로 다른 작업 공간을 미리 둘러볼 수 있습니다. 밝은 테두리/색상은 탐색 중인 번호, 아래 흰색 표시는 실제 활성 작업 공간, 어두운 번호는 빈 공간입니다. 보이는 창을 먼저, 최소화 창을 뒤에 표시하며 금색 하단 표시로 최소화 창을 구분합니다. 실제 활성 작업 공간의 보이는 창은 실시간, 다른 작업 공간 및 최소화 창은 마지막 커밋 버퍼의 미리보기입니다. 창 카드 선택 후 Enter 또는 클릭·탭으로 해당 작업 공간으로 전환하고 필요할 경우 그 창만 복원합니다. 빈 작업 공간은 중앙 화살표 버튼 또는 Enter로 진입합니다. 취소하기 전에는 실제 작업 공간·창 위치·크기·최소화 상태·z-order가 변경되지 않습니다. 가로 화면은 최대 3열, 세로 화면은 최대 2열, 페이지당 최대 6개입니다. Tab/Shift+Tab으로 순차 선택, 방향키는 카드의 실제 행·열 방향으로 이동, Page Up/Down이나 아래 화살표 버튼으로 페이지 이동, 아래 페이지 표시 영역을 클릭하여 원하는 페이지로 직접 이동(여러 페이지에서 현재 위치와 전체 페이지 수 표시), Escape·빈 배경·Super+Tab으로 취소합니다. 카드를 마우스 또는 한 손가락으로 위쪽 다른 작업 공간 번호에 끌어 놓거나 Shift+1~9를 누르면 선택된 창만 그 작업 공간으로 이동합니다. 12 논리 픽셀 이상 드래그하면 원본 카드와 유효한 대상 번호를 민트색으로 표시하고 실제 창 미리보기(최대 220×148 논리 픽셀)가 손가락/마우스를 따라다닙니다. 원래 카드에는 자리 표시자만 남겨 동일한 표면을 중복 렌더링하지 않습니다. 놓기 전에는 이동하지 않습니다. 이동하면 Overview를 닫고 실제 활성 작업 공간은 유지합니다. 최소화 창의 최소화 상태와 다른 창의 상태를 보존하고 같은 번호·빈 배경·다른 카드 위 드롭 및 취소/혼합 입력은 무시합니다. 외부 클라이언트 제어 설정과 별개의 로컬 사용자 조작입니다. 창 카드 아래에 실제 제목(제목이 없으면 앱 ID)을 표시합니다. 검색창 또는 Ctrl+F, / 키를 누르면 모든 작업 공간에서 제목·앱 ID를 대소문자 구분 없이 검색하며 공백으로 나눈 모든 검색어가 일치해야 합니다. 검색 결과 카드에는 작업 공간 번호도 표시합니다. Enter로 선택 창 활성화, Backspace로 마지막 문자 삭제, Ctrl+Backspace로 검색어 삭제, Esc로 검색 종료(한 번 더 누르면 Overview 닫기). 검색 중 숫자는 입력 문자이며 Ctrl+Shift+1~9로 선택 창을 이동할 수 있고, 작업 공간 탭으로 탐색 모드로 복귀합니다. 검색 밖에서는 정확히 Shift+숫자, 검색 중에는 정확히 Ctrl+Shift+숫자만 창 이동을 허용합니다. Alt/Super 등 추가 수정 키가 붙은 조합 및 Ctrl/Alt+Enter로는 창을 활성화하거나 이동하지 않습니다. 나눔스퀘어라운드 글꼴로 한글·라틴 문자를 표시하되 IME/복합 문자 shaping은 지원하지 않습니다. 720×480 이상 논리 출력에서는 위쪽 작업 공간 번호가 배치 미니맵으로 확장됩니다. 현재 공간의 실제 창 위치·크기와 다른 공간의 마지막 저장 위치를 화면 비율에 맞춘 도형으로 표시하고, 선택된 창은 분홍색, 최소화 창은 별도 금색 막대로 표시합니다. 미니맵 전체가 클릭·드롭 대상으로 작동하며 공간당 앞쪽 최대 12개 창의 도형만 그립니다(창 텍스처를 중복 렌더링하지 않음). 작은 출력은 기존 번호 탭으로 자동 복귀합니다. 창 카드 우측 상단의 최소화/복원 버튼(−/□) 또는 Ctrl+M으로 선택 창의 최소화 상태를 전환합니다. Overview를 닫지 않고 기존 검색어·탐색 공간·선택 창을 유지하며, 다른 작업 공간을 활성화하지 않습니다. 닫기(X) 또는 Ctrl+Q는 첫 입력에서 빨간 확인 상태만 표시하고 4초 안에 같은 창의 두 번째 입력에서만 정상 xdg_toplevel.close 요청을 전송한 뒤 Overview를 닫습니다. 4초가 지나면 유휴 상태에서도 확인 표시가 자동 해제되며 다시 두 번 조작해야 합니다. Escape 또는 다른 카드·탐색·검색·메타데이터 변경으로 확인을 취소합니다. 앱의 저장 확인을 우회하거나 프로세스를 종료하지 않습니다. 작은 카드(104×88 미만)에서는 버튼을 숨기고 닫기 확인을 비활성화합니다. Overview 첫 진입 때 현재 작업 공간의 실제 창 위치·크기에서 카드 안의 최종 미리보기까지 180ms 동안 이동·축소합니다. Escape/다시 토글 또는 창 선택 시 표시된 카드 중 실제로 보이는 창은 현재 데스크톱 위치까지 역방향으로 이동합니다. 다른 공간의 선택 창은 해당 공간 전환 후 실제 배치로 이동합니다. 이는 렌더링 좌표 변환일 뿐 창 배치·configure를 바꾸지 않습니다. 진입·종료 시 하위 표면/팝업의 클리핑 경계도 출력과 카드 사이에서 함께 보간하며, 중간에 종료하면 현재 경계부터 역방향으로 전환합니다. 분수 배율에서는 실제 데스크톱의 루트 표면 위치와 전환 시작/종료 위치의 반올림을 맞춥니다. 새 키/버튼/터치·스크롤 입력, 잠금, 레이어 포커스, 출력 또는 창 목록 변경 시 종료 전환을 즉시 완료합니다. 모션 설정을 끄면 두 전환 모두 즉시 처리됩니다. 전환 중에는 실제 배경 레이어를 유지하고 어두운 보라색 디밍과 카드 UI(번호·제목·버튼·검색창)의 투명도를 함께 보간합니다. 페이지 밖의 현재 공간 창과 패널은 진입 중 페이드아웃, 종료 중 페이드인합니다. 종료 화면은 이전 카드의 도형·텍스트만 재사용하며 숨겨진 클라이언트 화면을 재렌더링하지 않습니다. 안정 상태에서는 배경을 88% 어둡게 유지합니다. 전체 화면의 오프스크린 복제 없이 개별 렌더 요소를 알파 합성하므로 중첩 UI의 정확한 그룹 크로스페이드는 아닙니다. Overview 카드·작업 공간 탭·검색창·관리 버튼·페이지 버튼에 안티앨리어싱 라운딩을 적용합니다. 카드와 드래그 미리보기에는 부드러운 외곽 그림자와 선택 상태별 얇은 테두리를 표시합니다. 장식만 최대 512×512의 작은 premultiplied 텍스처로 고정 32슬롯(슬롯당 최근 2개 상태)에 캐시하므로 포인터 이동이나 투명도 변화 때 재생성하지 않으며, GLES/Pixman 공통 경로에서 import 실패 시 기존 솔리드 렌더링으로 대체합니다. 실제 클라이언트 표면에 라운딩 마스크를 적용하거나 배경을 실시간 블러하는 기능은 아닙니다. 검색 중에는 결과 수를 검색어와 별도로 표시하고 검색창 우측 X로 검색어만 지울 수 있습니다(작은 출력은 Ctrl+Backspace). 결과가 없으면 명시적 안내를 표시합니다. 안정된 Overview에서 페이지 밖의 현재 공간 창과 가려진 패널에는 기본 1초 throttle을 강제 적용하여 기존 primary output 기록 때문에 불필요하게 렌더링하지 않도록 합니다. 실제 미리보기와 전환 중 보이는 표면은 기존 frame callback을 유지합니다. 유휴 상태의 Overview 또는 잠금 중에는 250ms 주기의 경량 callback 검사로 가려진 창의 대기 중인 frame 요청을 처리합니다(기존 1초 throttle 적용, 추가 화면 렌더링 없음). 잠금 프레임 렌더링 실패 시 잠금 완료 응답을 보내지 않고 재시도합니다. 잠금 화면 위로 이전 앱의 커서/드래그 아이콘이 표시되지 않으며 현재 잠금 클라이언트의 커서만 허용합니다. 창 확정/이동 및 빈 작업 공간 진입은 최종 배치가 확정될 때까지 실제 키보드/포인터 포커스를 비워 두어 이전 창이나 전환 중의 다른 창에 불필요한 enter 이벤트를 보내지 않습니다. 호스트 포커스 상실 시 합성 release한 키만 늦은 release 필터의 대상으로 기록합니다. 같은 키의 새 press는 기록을 지우고 정상 전달하며, 일반 release마다 전체 pressed-key set을 복제하지 않습니다. Overview는 앱의 숨김/사용자 정의 커서 대신 자체 커서를 사용합니다. 창 카드 위에서는 Grab, 드래그 중 Grabbing, 검색 중 검색창에는 Text, 버튼·작업 공간 탭에는 Pointer, 빈 배경에는 Default를 표시하며 종료 시 일반 앱 커서 정책을 복원합니다. Overview에서 작업 공간 탭 위의 휠/가로 스크롤은 인접 공간을 탐색(실제 전환하지 않음)하고, 카드 영역의 세로 휠은 여러 페이지일 때 페이지를, 한 페이지일 때 선택 창을 이동합니다. Enter 또는 클릭으로만 활성화합니다. 검색창·관리 버튼 및 드래그 중에는 스크롤을 소비하되 탐색하지 않습니다. 휠 v120 또는 연속 스크롤 누적량에 따라 단계 이동하며, 방향/영역/입력 방식 변경·350ms 이상 간격·새 키/누름 시 누적을 초기화합니다. 방향키 탐색은 현재 페이지의 실제 카드 배치를 우선하고, 페이지 끝에서는 인접 페이지의 가까운 행/열로 이어집니다. 첫·마지막 페이지에서 순환하지 않으며 실제 작업 공간을 전환하지 않습니다. 미니맵 탭 사이 여백도 스크롤에 대해서는 연속된 탐색 영역이지만 클릭/드롭 영역은 기존 탭 안으로 제한됩니다. Overview가 열린 동안 일반 앱 창이 매핑·언매핑·종료되면 창 목록을 즉시 갱신합니다. 기존 검색어와 탐색 중인 작업 공간, 살아 있는 선택 창의 identity를 유지하며 선택 창이 사라지면 남은 결과로 선택을 보정합니다. 이전 클릭·드래그 및 종료 확인은 무효화합니다. 마지막 창이 사라지거나 잠금/레이어 포커스/실제 작업 공간 변경이 발생하면 기존 취소 정책을 유지합니다. 기존 Alt+Tab은 유지합니다. 잠금·레이어 포커스·입력 grab·단축키 억제·창 목록/상태/작업 공간 변경 시 취소합니다. 모달 동안 실제 클라이언트 키보드 포커스를 제거하고 입력 release를 소비합니다. `toggle-overview`로 키 재지정 가능. 진입·페이지·작업 공간 탐색 시 썸네일이 180ms 동안 자연스럽게 확대됩니다. 카드의 입력 영역은 고정되고 애니메이션이 끝나면 추가 프레임 요청을 멈춥니다. 모션을 줄이려면 `overview_animations = false`를 설정합니다. 현재 Overview는 단일 출력에서 동작합니다. 앱 아이콘과 실제 다중 출력·터치 장치 검증은 후속 작업입니다.
 
@@ -134,6 +155,9 @@ env -u DISPLAY XDG_CURRENT_DESKTOP=marshmallow XDG_RUNTIME_DIR=$RT \
 ```
 
 ## 검증 기록 (0단계)
+
+아래 수치는 최초 0단계 구현 당시의 기록입니다. 이후 실행 품질 변경의 검증 항목과
+제약은 [실행 품질과 호환성 개선 기록](COMPOSITOR-RUNTIME-QUALITY.ko.md) 및 해당 PR을 따릅니다.
 
 **실행한 것**
 
@@ -163,9 +187,9 @@ KWin은 파일별로 GPL-2.0-or-later인 것만, labwc(GPL-2.0-only)는 클린�
 
 ## 1단계의 주요 위험
 
-1. **DRM 출력 관리와 렌더 루프 재구성.** 지금은 출력 하나와 winit 페이싱에 기대고 있고 버퍼 나이를 쓰지 않습니다. 출력별 vblank 일정, 손상 추적, 다중 GPU·modifier 협상, 핫플러그 시 창·레이어·잠금 화면 재배치를 한꺼번에 바꿔야 하며, 잘못되면 화면 찢김·멈춤이 실기기에서만 드러납니다.
+1. **DRM 출력 관리와 렌더 루프 재구성.** 지금은 단일 출력이며 중첩 winit은 60 Hz 요청 기반 페이싱과 유효한 EGL 버퍼 나이를 이용합니다. 실제 DRM에는 출력별 vblank 일정, 손상 추적, 다중 GPU·modifier 협상, 핫플러그 시 창·레이어·잠금 화면 재배치가 필요하며, 잘못되면 화면 찢김·멈춤이 실기기에서만 드러납니다.
 2. **세션·VT 전환과 잠금의 안전성.** libseat 일시 정지·재개 중 장치 재열기, 잠금 상태에서의 VT 전환, 잠금 클라이언트 사망 시 처리가 실제 보안 경계가 됩니다. 중첩 환경에서는 시험할 수 없어 별도 가상 머신·실기기 시험 경로가 필요합니다.
-3. **입력 장치와 분수 배율.** libinput의 상대 이동·제스처·터치·태블릿이 들어오면서 포인터 제약, 제스처 충돌, 좌표 변환(회전·배율 1.25 등)과 Qt 셸의 분수 배율 렌더 품질을 함께 맞춰야 합니다. 한글 입력기와 키 반복·단축키 억제의 상호작용도 이 단계에서 실제 키보드로 처음 확인합니다.
+3. **입력 장치와 분수 배율.** libinput의 상대 이동·제스처·터치·태블릿 경로에서 기존 포인터 제약의 수명, 제스처 충돌, 좌표 변환(회전·배율 1.25 등)과 Qt 셸의 분수 배율 렌더 품질을 함께 검증해야 합니다. 한글 입력기와 키 반복·단축키 억제의 상호작용도 실제 키보드로 확인해야 합니다.
 
 
 ## 자유 창 위치 정렬 (크기 유지)

@@ -46,6 +46,29 @@ Item {
                 color: glyph.tone
             }
         }
+        // The unused plug slot distinguishes a low reading from a critical
+        // one by shape as well as the palette, without changing fill or width.
+        Item {
+            objectName: "batteryWarningMark"
+            x: 21; y: 3; width: 5; height: 12
+            readonly property bool critical: glyph.indicatorState !== null
+                && glyph.indicatorState.warningLevel === 2
+            visible: glyph.warning && !glyph.indicatorState.plugged
+            Accessible.ignored: true
+            Rectangle {
+                objectName: "batteryCriticalStroke"
+                visible: parent.critical
+                anchors.horizontalCenter: parent.horizontalCenter
+                y: 1; width: 2; height: 6; radius: 1
+                color: glyph.tone
+            }
+            Rectangle {
+                anchors.horizontalCenter: parent.horizontalCenter
+                y: parent.critical ? 8 : 4.5
+                width: 2.5; height: 2.5; radius: 1.25
+                color: glyph.tone
+            }
+        }
         Item {
             objectName: "batteryPowerPlug"
             x: 21; y: 3; width: 5; height: 12

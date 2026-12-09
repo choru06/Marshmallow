@@ -24,6 +24,8 @@ FocusScope {
     property int failures: 0
     // Submitted and waiting for polkit's next prompt or its verdict.
     property bool waiting: false
+    // Only a response typed for the current prompt may be submitted.
+    property int promptRevision: 0
 
     // The exit pose may remain visible after the request is retired.
     readonly property bool liveRequest: Logic.dialogShown(shown, flow)
@@ -37,18 +39,40 @@ FocusScope {
     function clearResponse() {
         field.clear();
     }
+    function retireResponse() {
+        ++promptRevision;
+        clearResponse();
+    }
+    function promptChanged() {
+        retireResponse();
+        if (liveRequest && flow && flow.isResponseRequired === true) {
+            waiting = false;
+            focusField();
+        }
+    }
     function focusField() {
         if (!liveRequest) return;
         if (field.enabled) field.forceActiveFocus(Qt.OtherFocusReason);
         else cancelButton.forceActiveFocus(Qt.OtherFocusReason);
     }
+    function challengeCurrent(current, revision, identity, inputPrompt, echo) {
+        return liveRequest && prompt.flow === current && promptRevision === revision
+            && current.selectedIdentity === identity && current.inputPrompt === inputPrompt
+            && current.responseVisible === echo && current.isResponseRequired === true;
+    }
     function submit() {
         if (!canSubmit) return false;
         const current = prompt.flow;
+        const revision = promptRevision;
+        const identity = current.selectedIdentity;
+        const inputPrompt = current.inputPrompt;
+        const echo = current.responseVisible;
         const response = field.text;
         clearResponse();
-        if (!liveRequest || prompt.flow !== current) return false;
+        if (waiting || !challengeCurrent(current, revision, identity, inputPrompt, echo)) return false;
         waiting = true;
+        // waitingChanged can synchronously retire the challenge too.
+        if (!waiting || !challengeCurrent(current, revision, identity, inputPrompt, echo)) return false;
         current.submit(response);
         return true;
     }
@@ -75,14 +99,14 @@ FocusScope {
     onFlowChanged: {
         failures = 0;
         waiting = false;
-        clearResponse();
+        retireResponse();
         if (flow) Qt.callLater(prompt.focusField);
     }
     onShownChanged: {
         if (shown) Qt.callLater(prompt.focusField);
-        else clearResponse();
+        else retireResponse();
     }
-    onLiveRequestChanged: if (!liveRequest) clearResponse()
+    onLiveRequestChanged: if (!liveRequest) retireResponse()
     Component.onDestruction: clearResponse()
 
     Connections {
@@ -91,14 +115,15 @@ FocusScope {
         function onAuthenticationFailed() {
             prompt.failures += 1;
             prompt.waiting = false;
-            prompt.clearResponse();
+            prompt.retireResponse();
             prompt.focusField();
         }
-        function onIsResponseRequiredChanged() {
-            if (!prompt.flow || prompt.flow.isResponseRequired !== true) return;
-            prompt.waiting = false;
-            prompt.focusField();
-        }
+        // A PAM conversation can replace the challenge without replacing
+        // AuthFlow. Clear the field even if the new prompt is still required.
+        function onIsResponseRequiredChanged() { prompt.promptChanged(); }
+        function onInputPromptChanged() { prompt.promptChanged(); }
+        function onResponseVisibleChanged() { prompt.promptChanged(); }
+        function onSelectedIdentityChanged() { prompt.promptChanged(); }
         function onIsCompletedChanged() {
             if (prompt.flow && prompt.flow.isCompleted === true) {
                 prompt.waiting = false;

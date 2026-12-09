@@ -280,6 +280,7 @@ class CalculatorHost(AppHost):
     def __init__(self, *args, ai_demo=False, **kwargs):
         super().__init__(*args, **kwargs)
         self._calculator = CalculatorSession()
+        self._notebook_evaluator = None
         self._ai_demo = ai_demo
         self._lease_timer = QTimer(self)
         self._lease_timer.setInterval(500)
@@ -322,8 +323,10 @@ class CalculatorHost(AppHost):
 
     @Slot(str, result="QVariantMap")
     def evaluateNotebook(self, source):
-        from .calculation_notebook import evaluate_notebook
-        return evaluate_notebook(source)
+        if self._notebook_evaluator is None:
+            from .calculation_notebook import NotebookEvaluator
+            self._notebook_evaluator = NotebookEvaluator()
+        return self._notebook_evaluator.evaluate(source)
 
     @Slot(QUrl, result="QVariantMap")
     def loadNotebook(self, url):

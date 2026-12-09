@@ -125,3 +125,34 @@ class SeriesTests(unittest.TestCase):
         self.assertEqual(store.search('치과 검진')[0]['id'], event)
         self.assertEqual(store.search('없음'), [])
         self.assertEqual(store.search(''), [])
+
+    def test_week_counts_without_cross_scan_and_preserve_agenda_cap(self):
+        from apps.native import calendar_core as core
+        store = self.store()
+        for _ in range(32):
+            self.add(store, '2026-12-07', repeat='daily', until='2026-12-13')
+        with patch.object(core, 'MAX_EVENTS', 40), \
+                patch.object(core, 'civil', wraps=core.civil) as parsed, \
+                patch.object(core, 'occurs_on', wraps=core.occurs_on) as checks:
+            result = store.view('2026-12-07', True)
+        self.assertEqual([d['count'] for d in result['days']], [32] * 7)
+        self.assertTrue(result['limited'])
+        self.assertEqual([r['occurrenceDay'] for r in result['events']],
+                         ['2026-12-07'] * 32 + ['2026-12-08'] * 8)
+        ordered = sorted(r['id'] for r in result['events'][:32])
+        self.assertEqual([r['id'] for r in result['events'][:32]], ordered)
+        self.assertEqual([r['id'] for r in result['events'][32:]], ordered[:8])
+        self.assertEqual(parsed.call_count, 3)
+        checks.assert_not_called()
+
+    def test_weekly_monthly_leap_and_maximum_date_boundary(self):
+        store = self.store()
+        leap = self.add(store, '2024-01-29', repeat='monthly', until='2024-03-29')
+        last = self.add(store, '2024-01-31', repeat='monthly', until='2024-03-31')
+        self.assertEqual([r['id'] for r in store.view('2024-02-29', True)['events']], [leap])
+        result = store.view('2024-03-31', True)
+        self.assertEqual([r['id'] for r in result['events']], [leap, last])
+        self.add(store, '2100-12-25', repeat='daily', until='2100-12-31')
+        result = store.view('2100-12-31', True)
+        self.assertTrue(all(day['count'] == 0 for day in result['days'] if not day['allowed']))
+        self.assertEqual(sum(day['count'] for day in result['days']), 5)

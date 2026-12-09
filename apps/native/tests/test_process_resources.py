@@ -25,6 +25,35 @@ class ResourceTests(unittest.TestCase):
             self.assertIsNone(parse_cpu(text))
         self.assertEqual(parse_cpu('cpu 1 2 3 4'), (1, 2, 3, 4, 0, 0, 0, 0))
 
+    def test_cpu_rows_ignore_large_unrelated_kernel_counters(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            prefix = b'cpu 10 0 20 100\ncpu0 1 2 3 4\ncpu1 5 6 7 8\n'
+            path = root / 'stat'
+            expected = {'cpu': (10, 0, 20, 100, 0, 0, 0, 0),
+                        'cpu0': (1, 2, 3, 4, 0, 0, 0, 0),
+                        'cpu1': (5, 6, 7, 8, 0, 0, 0, 0)}
+            for tail in (b'', b'intr '+b'0 '*150000+b'\n', b'intr '+b'0 '*500000+b'\n', b'intr 0\n\xff'):
+                path.write_bytes(prefix + tail)
+                self.assertEqual(resources.read_cpu_rows(root), expected)
+
+    def test_cpu_rows_still_reject_invalid_cpu_fields_and_bound_rows(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = root / 'stat'
+            prefix = b'cpu 1 2 3 4\n'
+            for bad in (b'cpu 1 2 3 4\n', b'cpu0 1 2 3 -4\n', b'cpu0 1 2 3 \xff\n',
+                        b'cpu0 '+b' '*1024+b'1 2 3 4\n'):
+                path.write_bytes(prefix+bad)
+                self.assertEqual(resources.read_cpu_rows(root), {})
+            path.write_bytes(prefix + b''.join(f'cpu{i} 1 2 3 4\n'.encode() for i in range(300)))
+            rows = resources.read_cpu_rows(root)
+            self.assertEqual(len(rows), 257)
+            self.assertIn('cpu255', rows)
+            self.assertNotIn('cpu256', rows)
+            path.unlink()
+            self.assertEqual(resources.read_cpu_rows(root), {})
+
     def test_memory(self):
         self.assertEqual(parse_memory('MemTotal: 1024 kB\nMemAvailable: 256 kB\n'),
                          {'totalBytes': 1048576, 'usedBytes': 786432, 'percent': 75.0})
