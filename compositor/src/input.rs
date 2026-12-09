@@ -7,7 +7,7 @@
 use smithay::{
     backend::input::{
         AbsolutePositionEvent, Axis, AxisSource, ButtonState, Device, DeviceCapability, Event, InputBackend, InputEvent,
-        GestureBeginEvent, GestureEndEvent, GestureSwipeUpdateEvent,
+        GestureBeginEvent, GestureEndEvent, GestureSwipeUpdateEvent, GesturePinchUpdateEvent,
         KeyState, KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent, PointerMotionEvent, TouchEvent,
     },
     input::{
@@ -22,6 +22,7 @@ use tracing::{debug, info};
 
 use crate::{
     activation::InputKind,
+    client_gestures::Kind,
     config::{find_binding, Action, Modifiers},
     grabs::ResizeStart,
     overview::Manage,
@@ -164,7 +165,11 @@ impl State {
         self.idle_notifier_state.notify_activity(&self.seat);
         match event {
             InputEvent::Keyboard { event } => {
-                if event.state() == KeyState::Pressed { self.abort_viewport_swipe(); }
+                if event.state() == KeyState::Pressed {
+                    self.cancel_client_gesture(event.time_msec());
+                    self.abort_viewport_swipe();
+                    self.overview_scroll.reset();
+                }
                 self.on_key(event.key_code(), event.state(), event.time_msec());
             }
             InputEvent::PointerMotion { event } => {
@@ -184,25 +189,44 @@ impl State {
                 }
             }
             InputEvent::PointerButton { event } => {
-                if event.state() == ButtonState::Pressed { self.abort_viewport_swipe(); }
+                if event.state() == ButtonState::Pressed {
+                    self.cancel_client_gesture(event.time_msec());
+                    self.abort_viewport_swipe();
+                }
                 self.on_pointer_button(event.button_code(), event.state(), event.time_msec());
             }
             InputEvent::PointerAxis { event } => {
+                self.cancel_client_gesture(event.time_msec());
                 self.abort_viewport_swipe();
                 self.on_pointer_axis::<B>(&event);
             }
-            InputEvent::GestureSwipeBegin { event } => self.begin_viewport_swipe(event.device().id(), event.fingers(), event.time_msec()),
+            InputEvent::GestureSwipeBegin { event } => self.begin_input_gesture(Kind::Swipe, event.device().id(), event.fingers(), event.time_msec()),
             InputEvent::GestureSwipeUpdate { event } => {
                 if self.viewport_swipe.as_ref().is_some_and(|swipe| swipe.owns_device(&event.device().id())) {
                     self.update_viewport_swipe(event.delta_x(), event.delta_y(), event.time_msec());
+                } else {
+                    self.update_client_swipe(&event.device().id(), event.delta_x(), event.delta_y(), event.time_msec());
                 }
             }
             InputEvent::GestureSwipeEnd { event } => {
                 if self.viewport_swipe.as_ref().is_some_and(|swipe| swipe.owns_device(&event.device().id())) {
                     self.end_viewport_swipe(event.cancelled(), event.time_msec());
+                } else {
+                    self.end_client_gesture(Kind::Swipe, &event.device().id(), event.cancelled(), event.time_msec());
                 }
             }
+            InputEvent::GesturePinchBegin { event } => self.begin_input_gesture(Kind::Pinch, event.device().id(), event.fingers(), event.time_msec()),
+            InputEvent::GesturePinchUpdate { event } => self.update_client_pinch(&event.device().id(),
+                event.delta_x(), event.delta_y(), event.scale(), event.rotation(), event.time_msec()),
+            InputEvent::GesturePinchEnd { event } => self.end_client_gesture(Kind::Pinch, &event.device().id(), event.cancelled(), event.time_msec()),
+            InputEvent::GestureHoldBegin { event } => self.begin_input_gesture(Kind::Hold, event.device().id(), event.fingers(), event.time_msec()),
+            InputEvent::GestureHoldEnd { event } => self.end_client_gesture(Kind::Hold, &event.device().id(), event.cancelled(), event.time_msec()),
             InputEvent::DeviceRemoved { device } => {
+                let time = std::time::Duration::from(self.clock.now()).as_millis() as u32;
+                if self.client_gesture.as_ref().is_some_and(|gesture| gesture.device == device.id()) {
+                    self.cancel_client_gesture(time);
+                }
+                self.overview_scroll.remove_device(&device.id());
                 if self.viewport_swipe.as_ref().is_some_and(|swipe| swipe.owns_device(&device.id())) {
                     self.abort_viewport_swipe();
                 }
@@ -214,6 +238,7 @@ impl State {
                 }
             }
             InputEvent::TouchDown { event } => {
+                self.cancel_client_gesture(event.time_msec());
                 self.abort_viewport_swipe();
                 let output = self.output_geometry();
                 let location = touch_location.unwrap_or_else(|| event.position_transformed(output.size) + output.loc.to_f64());
@@ -266,8 +291,7 @@ impl State {
             }
             InputEvent::TouchFrame { .. } => self.on_touch_frame(),
             InputEvent::TouchCancel { .. } => self.cancel_physical_touch(),
-            // Other gesture types, relative motion, tablets and switches
-            // retain the existing stage-0 routing policy.
+            // Tablets and switches retain the existing stage-0 routing policy.
             _ => {}
         }
     }
@@ -299,6 +323,8 @@ impl State {
     /// focus cannot select an Overview card or commit an edge snap.
     /// Ordinary client presses still receive matching releases via their grab.
     pub(crate) fn recover_host_input(&mut self, keys: &[smithay::input::keyboard::Keycode], buttons: &[u32], time: u32) {
+        self.cancel_client_gesture(time);
+        self.overview_scroll.reset();
         self.abort_viewport_swipe();
         self.release_pointer_constraint();
         self.abandon_snap_assist();
@@ -796,6 +822,14 @@ impl State {
             || (!pointer.is_grabbed() && self.assist_card_at(location).is_some()) {
             None
         } else { self.hit_test(location).map(|(_, surface, loc)| (surface, loc)) };
+        // End before sending leave/enter. A different surface must never
+        // inherit a partially completed gesture (even in the same client).
+        if self.client_gesture.as_ref().is_some_and(|gesture|
+            under.as_ref().map(|(surface, _)| surface) != Some(&gesture.surface)
+            || previous != location || pointer.is_grabbed())
+        {
+            self.cancel_client_gesture(time);
+        }
         let relative_focus = relative.as_ref().and_then(|_| under.clone());
         pointer.motion(
             self,
@@ -991,12 +1025,14 @@ impl State {
             let vertical = event.amount_v120(Axis::Vertical);
             let horizontal = event.amount_v120(Axis::Horizontal);
             let discrete = vertical.is_some() || horizontal.is_some();
+            // A backend may provide v120 on only one axis. Do not discard
+            // the other axis's continuous value merely because one is discrete.
             let step = |axis, wheel: Option<f64>| {
-                if discrete { wheel.unwrap_or(0.0) / 120.0 }
-                else { event.amount(axis).unwrap_or(0.0) / 48.0 }
+                wheel.filter(|value| value.is_finite()).map(|value| value / 120.0)
+                    .unwrap_or_else(|| event.amount(axis).unwrap_or(0.0) / 48.0)
             };
             self.scroll_overview(step(Axis::Vertical, vertical), step(Axis::Horizontal, horizontal),
-                discrete, event.time_msec());
+                discrete, event.time_msec(), &event.device().id());
             return;
         }
         // A consumed drag may have closed the modal but still own contacts.
@@ -1016,10 +1052,10 @@ impl State {
             let amount = event
                 .amount(axis)
                 .unwrap_or_else(|| v120.unwrap_or(0.0) * 15.0 / 120.0);
-            if amount != 0.0 {
-                frame = frame.value(axis, amount);
-                if let Some(discrete) = v120 {
-                    frame = frame.v120(axis, discrete as i32);
+            if amount.is_finite() && amount != 0.0 {
+                frame = frame.value(axis, amount.clamp(-1_000_000.0, 1_000_000.0));
+                if let Some(discrete) = v120.filter(|value| value.is_finite() && *value != 0.0) {
+                    frame = frame.v120(axis, discrete.clamp(-1_000_000.0, 1_000_000.0) as i32);
                 }
             } else if source == AxisSource::Finger && event.amount(axis) == Some(0.0) {
                 frame = frame.stop(axis);

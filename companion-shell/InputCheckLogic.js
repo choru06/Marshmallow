@@ -49,8 +49,9 @@ function observePointer(state,id) {
 }
 function wheelDirections(angleX,angleY,pixelX,pixelY) {
     if (![angleX,angleY,pixelX,pixelY].every(Number.isFinite)) return [];
-    // Some touchpads provide only pixels; do not count the same axis twice.
-    const x = angleX || pixelX, y = angleY || pixelY;
+    // Prefer physical pixel deltas when provided. The legacy angle values
+    // can be rounded differently on high-resolution touchpads.
+    const x = pixelX || angleX, y = pixelY || angleY;
     return [y>0?"wheel-up":y<0?"wheel-down":"", x>0?"wheel-left":x<0?"wheel-right":""].filter(Boolean);
 }
 

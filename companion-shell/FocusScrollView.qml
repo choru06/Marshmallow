@@ -128,6 +128,14 @@ ScrollView {
             scroll.contentY = next;
         }
     }
+    // An explicit edit/activation on the same focused field is navigation
+    // too: after a manual scroll, keyboard interaction should reveal it.
+    Connections {
+        target: view.focusedItem
+        ignoreUnknownSignals: true
+        function onTextEdited() { if (view.focusPath.length) view.resumeFocusFollowing(); }
+        function onActivated() { if (view.focusPath.length) view.resumeFocusFollowing(); }
+    }
     onFocusedItemChanged: resumeFocusFollowing()
     onAvailableHeightChanged: scheduleReveal()
     onAvailableWidthChanged: scheduleReveal()

@@ -19,6 +19,7 @@ mod overview;
 mod overview_text;
 mod overview_skin;
 mod pointer_constraints;
+mod client_gestures;
 mod render;
 mod recording;
 mod recording_control;

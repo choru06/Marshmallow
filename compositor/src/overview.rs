@@ -38,13 +38,27 @@ pub enum ScrollTarget { Workspace, Page, Selection }
 #[derive(Default)]
 pub struct OverviewScroll {
     gesture: Option<(ScrollTarget, bool, u32)>,
+    device: Option<String>,
     remainder: f64,
 }
 
 impl OverviewScroll {
     pub fn reset(&mut self) { *self = Self::default(); }
 
+    #[cfg(test)]
     pub fn advance(&mut self, target: ScrollTarget, discrete: bool, delta: f64, time: u32) -> i32 {
+        self.advance_device(target, discrete, delta, time, "test")
+    }
+
+    pub fn remove_device(&mut self, device: &str) {
+        if self.device.as_deref() == Some(device) { self.reset(); }
+    }
+
+    pub fn advance_device(&mut self, target: ScrollTarget, discrete: bool, delta: f64, time: u32, device: &str) -> i32 {
+        if self.device.as_deref() != Some(device) {
+            self.reset();
+            self.device = Some(device.to_owned());
+        }
         if !delta.is_finite() || delta == 0.0 {
             self.reset();
             return 0;
@@ -942,6 +956,8 @@ impl State {
             }).collect::<Vec<Entry<Window>>>();
             if let Some(mut view) = Overview::new(entries, self.stack.active_workspace())
                 .filter(|view| view.layout(self.output_geometry()).is_some()) {
+                let time = std::time::Duration::from(self.clock.now()).as_millis() as u32;
+                self.cancel_client_gesture(time);
                 self.abandon_snap_assist();
                 for index in 0..view.entries.len() {
                     let (title, app_id) = crate::shell::title_and_app_id(&view.entries[index].window);
@@ -1117,7 +1133,7 @@ impl State {
 
     /// Scroll input is owned by the modal. No wheel event is forwarded to
     /// a client, including when a drag/contact or a search control blocks it.
-    pub fn scroll_overview(&mut self, vertical: f64, horizontal: f64, discrete: bool, time: u32) {
+    pub fn scroll_overview(&mut self, vertical: f64, horizontal: f64, discrete: bool, time: u32, device: &str) {
         if !self.overview_buttons.is_empty() || !self.overview_touches.is_empty() {
             self.overview_scroll.reset();
             return;
@@ -1138,7 +1154,7 @@ impl State {
         let delta = if target == ScrollTarget::Workspace && horizontal.abs() > vertical.abs() {
             horizontal
         } else { vertical };
-        let steps = self.overview_scroll.advance(target, discrete, delta, time);
+        let steps = self.overview_scroll.advance_device(target, discrete, delta, time, device);
         if steps == 0 { return; }
         self.disarm_overview_close();
         match target {
@@ -1939,6 +1955,20 @@ mod tests {
         assert_eq!(scroll.advance(page, true, 0.5, 20), 0);
         assert_eq!(scroll.advance(page, true, 0.0, 30), 0);
         assert_eq!(scroll.advance(page, true, 0.5, 40), 0);
+    }
+
+    #[test]
+    fn overview_scroll_does_not_join_fractional_motion_across_devices() {
+        let mut scroll = OverviewScroll::default();
+        let target = ScrollTarget::Page;
+        assert_eq!(scroll.advance_device(target, false, 0.75, 10, "pad-a"), 0);
+        assert_eq!(scroll.advance_device(target, false, 0.50, 11, "pad-b"), 0);
+        scroll.remove_device("pad-a");
+        assert_eq!(scroll.advance_device(target, false, 0.50, 12, "pad-b"), 1);
+        assert_eq!(scroll.advance_device(target, false, 0.75, 13, "pad-b"), 0);
+        scroll.remove_device("pad-b");
+        assert_eq!(scroll.advance_device(target, false, 0.50, 14, "pad-b"), 0);
+        assert_eq!(scroll.advance_device(target, false, 0.50, 15, "pad-b"), 1);
     }
 
     #[test]

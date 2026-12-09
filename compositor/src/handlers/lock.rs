@@ -97,6 +97,9 @@ delegate_session_lock!(State);
 
 impl State {
     pub(super) fn cancel_session_input(&mut self) {
+        let time = std::time::Duration::from(self.clock.now()).as_millis() as u32;
+        self.cancel_client_gesture(time);
+        self.abort_viewport_swipe();
         let serial = SERIAL_COUNTER.next_serial();
         if let Some(mut grab) = self.popup_grab.take() {
             grab.ungrab(PopupUngrabStrategy::All);
