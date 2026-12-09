@@ -3177,7 +3177,7 @@ Scope {
                                 readonly property bool wantsAttention: !frontApp && row.running !== ""
                                     && scene.attentionIds.some(id => scene.rowIsApp(row, id))
                                 readonly property bool launchPending: !!scene.pendingLaunchAnchor
-                                    && scene.pendingLaunchAnchor.id===Motion.launchAnchorId(row.entry.id)
+                                    && scene.pendingLaunchAnchor.desktopId === row.entry.id
                                 // Feedback belongs to the launch request, not its optional motion anchor.
                                 readonly property bool requestPending: !!scene.pendingLaunch
                                     && scene.pendingLaunch.desktopId === String(row.entry.id)

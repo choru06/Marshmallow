@@ -1485,5 +1485,23 @@ Item {
                            "test.app5", "test.app6", "test.app7", "test.app9"]);
             compare(scene.islandNotice.indexOf("여덟 개"), -1);
         }
+        function test_case_distinct_pins_keep_separate_delegates_and_order() {
+            const upper = {id: "Test.Editor", name: "Upper"};
+            const lower = {id: "test.editor", name: "Lower"};
+            testTheme.pinnedApps = [upper.id, lower.id];
+            try {
+                scene.pinnedEntries = [
+                    {entry: upper, running: "", pinned: true},
+                    {entry: lower, running: "", pinned: true}
+                ];
+                tryVerify(() => !!findChild(scene, "pinned-Test.Editor") && !!findChild(scene, "pinned-test.editor"));
+                verify(scene.movePinned(lower, -1));
+                compare(testTheme.pinnedApps.join(","), "test.editor,Test.Editor");
+                scene.togglePinned(upper);
+                compare(testTheme.pinnedApps.join(","), "test.editor");
+            } finally {
+                testTheme.pinnedApps = [];
+            }
+        }
     }
 }
