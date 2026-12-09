@@ -1,12 +1,17 @@
 name: 일상 도구와 업데이트 / Everyday tools and updates
 
-"on": [push, pull_request]
+"on":
+  push:
+    branches: [main]
+    tags: ['**']
+  pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: everyday-tools-${{ github.workflow }}-${{ github.ref }}
+  group: everyday-tools-${{ github.event_name }}-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
