@@ -57,8 +57,7 @@ Scope {
         if (lost) {
             // An in-flight reduced read cannot satisfy a full fallback read.
             revision++;
-            pending = true;
-            pendingFull = true;
+            queueRead(true);
             Qt.callLater(pump);
         }
     }
@@ -73,12 +72,20 @@ Scope {
     property var scopedMutations: ({})
     readonly property bool mutationBusy: mutationToken !== 0 || Object.keys(scopedMutations).length > 0
     property int mutationToken: 0
+    property int mutationRevision: 0
     property var mutationOwner: null
     property int revision: 0
     property int serial: 0
     property int activeRead: 0
-    property bool pending: false
-    property bool pendingFull: false
+    // A single notification publishes both the presence and scope of a
+    // queued read. A full request must never be lost between two flag writes.
+    property int queuedRead: 0 // 0 = none, 1 = glance, 2 = full
+    readonly property bool pending: queuedRead !== 0
+    readonly property bool pendingFull: queuedRead === 2
+    readonly property var readGate: ({launching:false})
+    function queueRead(full) {
+        queuedRead = Math.max(queuedRead, full === true ? 2 : 1);
+    }
 
     function watch(owner, visible) {
         const at = viewers.indexOf(owner);
@@ -214,21 +221,39 @@ Scope {
         // A glance cannot satisfy that request, so remember the full follow-up.
         if (activeRead && reader.generation === revision && !mutationBusy
                 && (reader.full || !needFull)) return;
-        pending = true;
-        pendingFull = pendingFull || needFull;
+        queueRead(needFull);
         pump();
     }
     function pump() {
-        if (!pending || mutationBusy || activeRead !== 0 || reader.running) return;
-        reader.full = pendingFull;
-        reader.generation = revision;
-        reader.ticket = ++serial;
-        activeRead = reader.ticket;
-        pending = false;
-        pendingFull = false;
-        const verb = reader.full ? "status" : "glance";
-        // Live fields are overlaid independently, not written into an in-flight mutation.
-        reader.start(["python3", helper, liveRadios.length ? verb + "-live" : verb].concat(liveRadios));
+        if (!pending || mutationBusy || activeRead !== 0 || reader.running || readGate.launching) return;
+        readGate.launching = true;
+        const full = pendingFull, generation = revision, radios = liveRadios.slice();
+        let ticket = 0, launched = false, rejected = false;
+        try {
+            // Consume this observation once. Reentrant refreshes publish a
+            // new queuedRead value rather than modifying the consumed request.
+            queuedRead = 0;
+            reader.full = full;
+            reader.generation = generation;
+            ticket = ++serial;
+            reader.ticket = ticket;
+            activeRead = ticket;
+            // A provider change or mutation during publication retires the
+            // old read before it starts, even if the service is ready again.
+            if (revision !== generation || mutationBusy || activeRead !== ticket) return;
+            const verb = full ? "status" : "glance";
+            launched = reader.start(["python3", helper, radios.length ? verb + "-live" : verb].concat(radios)) === true;
+            rejected = !launched;
+        } finally {
+            if (!launched) {
+                if (activeRead === ticket) activeRead = 0;
+                // No tight retry loop if start rejects: the existing timer
+                // or an explicit refresh will try again.
+                queueRead(full || rejected);
+                if (rejected) failed();
+            }
+            readGate.launching = false;
+        }
     }
     function finishRead(ticket, result) {
         if (activeRead !== ticket || ticket === 0) return;
@@ -258,8 +283,7 @@ Scope {
     function beginScopedMutation(owner, scope) {
         if (!canBeginScopedMutation(scope)) return 0;
         if (activeRead) {
-            pending = true;
-            pendingFull = pendingFull || reader.full;
+            queueRead(reader.full);
         }
         ++revision;
         const token = ++serial;
@@ -276,14 +300,13 @@ Scope {
         // A native completion cannot replace another service or consume a
         // queued full refresh. Reject the entire result on unexpected fields.
         if (validPartial(snapshot) && Object.keys(snapshot).every(key => scopedFields[scope].includes(key))) {
-            if (value === null) { pending = true; pendingFull = true; }
+            if (value === null) { queueRead(true); }
             accept(snapshot, false);
             if (!result.ok && typeof result.message === "string") message = result.message;
             else if (!stale) message = "";
         } else {
             failed();
-            pending = true;
-            pendingFull = true;
+            queueRead(true);
         }
         const next = Object.assign({}, scopedMutations);
         delete next[scope];
@@ -293,10 +316,10 @@ Scope {
     function beginMutation(owner) {
         if (mutationBusy) return 0;
         if (activeRead) {
-            pending = true;
-            pendingFull = pendingFull || reader.full;
+            queueRead(reader.full);
         }
         ++revision;
+        mutationRevision = revision;
         mutationOwner = owner;
         mutationToken = ++serial;
         return mutationToken;
@@ -309,20 +332,17 @@ Scope {
             accept(result.value, true);
             stale = false;
             message = "";
-            pending = false;
-            pendingFull = false;
+            if (mutationRevision === revision) queuedRead = 0;
         } else if (answered && validPartial(result.value)) {
             if (value === null) {
-                pending = true;
-                pendingFull = true;
+                queueRead(true);
             }
             accept(result.value, false);
             if (!result.ok && typeof result.message === "string") message = result.message;
             else if (!stale) message = "";
         } else {
             failed();
-            pending = true;
-            pendingFull = true;
+            queueRead(true);
         }
         mutationOwner = null;
         mutationToken = 0;

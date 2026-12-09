@@ -141,6 +141,42 @@ Shell.DeviceState {
         self.assertEqual(value(self.state, "value"), FULL)
         self.assertEqual(self.state.property("activeRead"), 0)
 
+    def test_read_registration_does_not_erase_reentrant_mutation_refresh(self):
+        self.initialize()
+        tokens = []
+        def mutate_during_registration():
+            if self.state.property("activeRead") and not tokens:
+                tokens.append(call(self.state, "beginMutation", self.owners[0]))
+        self.state.activeReadChanged.connect(mutate_during_registration)
+        starts = self.reader.property("starts")
+        try:
+            call(self.state, "refresh", True)
+            self.assertEqual(len(tokens), 1)
+            self.assertGreater(tokens[0], 0)
+            self.assertEqual(self.reader.property("starts"), starts)
+            self.assertEqual(self.state.property("activeRead"), 0)
+            self.assertTrue(self.state.property("pendingFull"))
+        finally:
+            self.state.activeReadChanged.disconnect(mutate_during_registration)
+        call(self.state, "finishMutation", tokens[0], {"ok": False})
+        QTest.qWait(10)
+        self.assertEqual(self.reader.property("starts"), starts + 1)
+        self.complete(FULL)
+
+    def test_full_mutation_keeps_fallback_after_native_provider_loss(self):
+        self.initialize()
+        call(self.state, "invokeJson", "accept", json.dumps([FULL, True]))
+        self.state.setProperty("eventFields", {"wifi": FULL["wifi"]})
+        token = call(self.state, "beginMutation", self.owners[0])
+        self.assertGreater(token, 0)
+        self.state.setProperty("eventFields", {})
+        starts = self.reader.property("starts")
+        call(self.state, "finishMutation", token, {"ok": True, "value": FULL})
+        QTest.qWait(10)
+        self.assertEqual(self.reader.property("starts"), starts + 1)
+        self.assertEqual(value(self.reader, "command"), ["python3", "/fixture/bridge.py", "status"])
+        self.complete(FULL)
+
     def test_native_scopes_merge_only_owned_fields_and_preserve_exclusive_lease(self):
         self.initialize()
         audio = call(self.state,"beginScopedMutation",self.owners[0],"audio")
