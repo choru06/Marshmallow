@@ -22,10 +22,6 @@ SHA-256 `12e1fea375d27869a686d7432c1e6a38154d394994f5d82ace24f36a7db68333`
 
 **unslop** by **Damir Sokolovsky** (@heydamir) is licensed under Creative Commons Attribution 4.0 International. 마시멜로는 이 지침의 글자·표면·움직임 검토 방식을 한글과 터치 중심의 Plasma 환경에 맞춰 적용했습니다. [작가의 원본 / Original](https://heydamir.design/unslop) · [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)
 
-## 세그먼트 contact 교차 · three.js Ray
-
-`companion-shell/SegmentGeometry.js`의 contact-cell 추정은 [three.js Ray.intersectSphere](https://github.com/mrdoob/three.js/blob/0af9729d0c143a86a1d725d6e2c3ad83301f3f34/src/math/Ray.js)의 MIT 투영식을 변형했습니다. Copyright © 2010–2025 three.js authors; MIT 전문은 해당 JS 파일에 포함합니다. 2026-12-09 변경: 비정규화 2D ray, rounded-rectangle branch, 원본 predicate 검증 및 12단계 fallback. [검증 기록](docs/research/MIT-SEGMENT-CONTACT-RAY.ko.md).
-
 ## 그림과 캡처 · Artwork and screenshots
 
 | 파일 / Files | 출처와 적용 범위 / Origin and terms |
@@ -52,6 +48,10 @@ KDE Plasma, KWin, KSvg, Qt와 Quickshell은 시스템이 제공하는 실행·�
 날씨 자료는 사용자가 지역을 선택하고 기능을 켰을 때 Open-Meteo에서 가져옵니다. Open-Meteo 자료의 CC BY 4.0 출처 표기와 API 사용 조건은 서비스 정책을 따릅니다. 지역 검색은 GeoNames 자료를 사용하는 Open-Meteo Geocoding API입니다. 무료 공개 API는 비상업 용도에 제공되며 상업적 배포·운영은 별도 서비스 조건을 확인해야 합니다. 앱 화면과 사용 안내에 제공자를 표시합니다. [Open-Meteo 라이선스](https://open-meteo.com/en/licence) · [API 조건](https://open-meteo.com/en/terms) · [지역 검색](https://open-meteo.com/en/docs/geocoding-api)
 
 활성 창의 최대화·전체화면 상태를 읽는 두 QML 파일은 각 파일의 표시대로 Apache-2.0을 사용합니다. [해당 파일과 라이선스](companion-shell/window-state/LICENSE.txt)
+
+## 세그먼트 contact 교차 · three.js Ray
+
+`companion-shell/SegmentGeometry.js`의 contact-cell 추정은 [three.js Ray.intersectSphere](https://github.com/mrdoob/three.js/blob/0af9729d0c143a86a1d725d6e2c3ad83301f3f34/src/math/Ray.js)의 MIT 투영식을 변형했습니다. Copyright © 2010–2025 three.js authors; MIT 전문은 해당 JS 파일에 포함합니다. 2026-12-09 변경: 비정규화 2D ray, rounded-rectangle branch, 원본 predicate 검증 및 12단계 fallback. [검증 기록](docs/research/MIT-SEGMENT-CONTACT-RAY.ko.md).
 
 ## 독립 세션 Rust 데몬 의존성 (`companion-shell/standalone/rust/`)
 
