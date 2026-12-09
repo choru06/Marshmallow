@@ -6,10 +6,17 @@ QtObject {
     id: state
     // Optional snapshot from the bridge when live PipeWire data is unavailable.
     property var snapshot: null
-    readonly property var sink: Pipewire.defaultAudioSink
-    readonly property var source: Pipewire.defaultAudioSource
-    readonly property bool sinkReady: !!sink && sink.ready === true && !!sink.audio
-    readonly property bool sourceReady: !!source && source.ready === true && !!source.audio
+    readonly property var sink: Pipewire.ready === true ? Pipewire.defaultAudioSink : null
+    readonly property var source: Pipewire.ready === true ? Pipewire.defaultAudioSource : null
+    readonly property bool sinkReady: !!sink && sink.ready === true && !!sink.audio && outputNodes.includes(sink)
+    readonly property bool sourceReady: !!source && source.ready === true && !!source.audio && sourceNodes.includes(source)
+    // A confirmation belongs to a continuous default-device lifetime.
+    property double sinkEpoch: 0
+    property double sourceEpoch: 0
+    onSinkReadyChanged: sinkEpoch++
+    onSourceReadyChanged: sourceEpoch++
+    onSinkSelectionBusyChanged: if (sinkSelectionBusy) sinkEpoch++
+    onSourceSelectionBusyChanged: if (sourceSelectionBusy) sourceEpoch++
     readonly property var fallbackSound: snapshot && snapshot.sound ? snapshot.sound : null
     readonly property bool ready: sinkReady || (fallbackSound !== null && Number.isFinite(fallbackSound.value))
     readonly property int percent: sinkReady ? Math.round(sink.audio.volume * 100) : ready ? fallbackSound.value : -1
@@ -28,7 +35,7 @@ QtObject {
     readonly property var outputs: outputSelectionAvailable ? outputNodes.map(node => ({
         id: node.id, name: node.description || node.nickname || node.name
     })) : snapshot && Array.isArray(snapshot.sinks) ? snapshot.sinks : []
-    readonly property var defaultSink: sink ? sink.id : outputSelectionAvailable ? null : snapshot && snapshot.defaultSink !== undefined
+    readonly property var defaultSink: sink && outputNodes.includes(sink) ? sink.id : outputSelectionAvailable ? null : snapshot && snapshot.defaultSink !== undefined
                                                          ? snapshot.defaultSink : null
     // Only non-stream audio sources are candidates. Keep their live object
     // identity: PipeWire may reuse a numeric id after a device is unplugged.
@@ -52,7 +59,7 @@ QtObject {
                 state.finishSourceSelection("입력 전환을 확인하지 못했어요.");
         }
     }
-    onSourceChanged: observeSourceSelection()
+    onSourceChanged: { sourceEpoch++; observeSourceSelection(); }
     onSourceNodesChanged: observeSourceSelection()
     property Connections sourceProviderConnection: Connections {
         target: Pipewire
@@ -139,14 +146,15 @@ QtObject {
     // a hot-unplug can recycle the ID before the confirmation timer runs.
     function requestSound(verb, argument) {
         if (verb === "mic-volume") {
-            if (!sourceReady || sourceSelectionBusy || micPercent < 0 || !/^[0-9]{1,3}$/.test(String(argument)) || Number(argument) > 100)
+            if (!sourceReady || sourceSelectionBusy || selectionGate.source || micPercent < 0 || !/^[0-9]{1,3}$/.test(String(argument)) || Number(argument) > 100)
                 return null;
             const node = source;
             const level = Number(argument);
+            const expected = {source:true, node:node, id:node.id, level:level, epoch:sourceEpoch};
             node.audio.volume = level / 100;
-            return {source: true, node: node, id: node.id, level: level};
+            return expected;
         }
-        if (!sinkReady || sinkSelectionBusy) return null;
+        if (!sinkReady || sinkSelectionBusy || selectionGate.sink) return null;
         const node = sink;
         let level = Math.round(node.audio.volume * 100);
         let mute = node.audio.muted === true;
@@ -158,17 +166,18 @@ QtObject {
         else if (verb === "sound" && argument === "down") level = Math.max(0, Math.min(100, level - 5));
         else if (verb === "sound" && argument === "mute") mute = !mute;
         else return null;
-        if (verb === "sound" && argument === "mute") node.audio.muted = mute;
+        const expected = {node:node, id:node.id, level:level, muted:mute, muteOnly:muteOnly, epoch:sinkEpoch};
+        if (muteOnly) node.audio.muted = mute;
         else node.audio.volume = level / 100;
-        return {node:node, id:node.id, level:level, muted:mute, muteOnly:muteOnly};
+        return expected;
     }
     function soundObservation(expected) {
         if (expected && expected.source === true) {
-            if (!sourceReady || sourceSelectionBusy || source !== expected.node || source.id !== expected.id || micPercent < 0) return null;
+            if (!sourceReady || sourceSelectionBusy || selectionGate.source || sourceEpoch !== expected.epoch || source !== expected.node || source.id !== expected.id || micPercent < 0) return null;
             return {matches: Math.abs(micPercent - expected.level) <= 1,
                 value: {mic: {available: true, value: micPercent, muted: micMuted}}};
         }
-        if (!sinkReady || sinkSelectionBusy || !expected || sink !== expected.node || sink.id !== expected.id) return null;
+        if (!sinkReady || sinkSelectionBusy || selectionGate.sink || !expected || sinkEpoch !== expected.epoch || sink !== expected.node || sink.id !== expected.id) return null;
         const current = {value:Math.round(sink.audio.volume * 100),muted:sink.audio.muted === true};
         // Confirm only the property the user changed. Another client may
         // independently change mute or gain while this request is in flight.
@@ -187,7 +196,7 @@ QtObject {
                 state.finishSinkSelection("출력 전환을 확인하지 못했어요. 다시 선택하세요.");
         }
     }
-    onSinkChanged: observeSinkSelection()
+    onSinkChanged: { sinkEpoch++; observeSinkSelection(); }
     onOutputNodesChanged: observeSinkSelection()
     onOutputSelectionAvailableChanged: observeSinkSelection()
 
@@ -261,7 +270,7 @@ QtObject {
     }
 
     function setMicMuted(mute) {
-        if (!sourceReady || sourceSelectionBusy || typeof mute !== "boolean") return false;
+        if (!sourceReady || sourceSelectionBusy || selectionGate.source || typeof mute !== "boolean") return false;
         source.audio.muted = mute;
         return true;
     }
