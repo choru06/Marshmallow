@@ -31,8 +31,8 @@ Item {
         const forward = slider.mirrored ? Qt.Key_Left : Qt.Key_Right;
         const back = slider.mirrored ? Qt.Key_Right : Qt.Key_Left;
         let target = NaN;
-        if (key === Qt.Key_Home && !shift) target = minimum;
-        else if (key === Qt.Key_End && !shift) target = maximum;
+        if (key === Qt.Key_Home && !shift) return minimum;
+        else if (key === Qt.Key_End && !shift) return maximum;
         else if (key === Qt.Key_PageUp) target = current + largeStep;
         else if (key === Qt.Key_PageDown) target = current - largeStep;
         else if (shift && (key === forward || key === Qt.Key_Up)) target = current + largeStep;
@@ -75,7 +75,7 @@ Item {
     onPresentationActiveChanged: {
         if (!slider) return;
         if (!presentationActive) slider.cancelPointer();
-        else reconcileTimer.restart();
+        else if (reconcileTimer) reconcileTimer.restart();
     }
     Timer {
         id: reconcileTimer
@@ -89,7 +89,7 @@ Item {
         }
     }
     function reconcile() {
-        if (!slider || slider.pressed || slider.releasePending) return;
+        if (!slider || slider.pressed || slider.releasePending || !validRange || !Number.isFinite(value)) return;
         syncingValue = true;
         slider.value = value;
         syncingValue = false;
@@ -142,9 +142,10 @@ Item {
             Layout.fillWidth: true
             Layout.minimumHeight: 48
             implicitHeight: 48
-            from: row.minimum
-            to: row.maximum
-            stepSize: row.increment
+            enabled: row.validRange
+            from: row.validRange ? row.minimum : 0
+            to: row.validRange ? row.maximum : 0
+            stepSize: row.validRange ? row.increment : 1
             snapMode: Slider.SnapAlways
             padding: 0 // One coordinate space for the input, rail and thumb.
             leftInset: 0; rightInset: 0; topInset: 0; bottomInset: 0
@@ -201,14 +202,15 @@ Item {
                 if (!releasePending || releaseEpoch !== contactEpoch) return;
                 releasePending = false;
                 releaseEpoch = -1;
+                const valid = pointerContract === row.editContract;
+                pointerContract = "";
                 if (!pressed && !pointerArmed && !pointerInvalidated) {
-                    if (pointerContract === row.editContract) commit();
+                    if (valid) commit();
                     else row.reconcile();
                 }
-                pointerContract = "";
             }
             function commit() {
-                if (row.syncingValue || pointerInvalidated) return;
+                if (row.syncingValue || pointerInvalidated || !Number.isFinite(row.value)) return;
                 if (!row.presentationActive || !Number.isFinite(value)) {
                     reconcileTimer.restart();
                     return;

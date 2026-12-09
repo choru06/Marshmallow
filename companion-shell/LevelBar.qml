@@ -64,6 +64,9 @@ Slider {
     // Optional identity of the device whose level this control edits.
     property var targetKey: null
     onTargetKeyChanged: resetTarget()
+    onFromChanged: resetTarget()
+    onToChanged: resetTarget()
+    onStepSizeChanged: resetTarget()
     onEnabledChanged: if (!enabled) cancelGesture()
     onVisibleChanged: if (!visible) cancelGesture()
     // An interrupted contact is not a release. Keep writes already sent,
@@ -291,7 +294,8 @@ Slider {
             dragging = false;
             jumped = false;
             whileDragging.stop();
-            bar.value = Math.round(bar.value / bar.stepSize) * bar.stepSize;
+            if (bar.stepSize > 0)
+                bar.value = bar.clamped(bar.from + Math.round((bar.value - bar.from) / bar.stepSize) * bar.stepSize);
             bar.commit();
             bar.held = false;
             if (!bar.awaitingEcho) bar.showReported();
