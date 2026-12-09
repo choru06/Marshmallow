@@ -24,6 +24,22 @@ function sampleCount(length,r,pitch,limit) {
     return Math.min(limit,Math.floor(span/Math.max(pitch,span/limit)));
 }
 
+// Geometry-independent values for 2 finishes × 4 sides × 28 seeds.
+// Allocate only on first use; resizing never grows this table.
+var seedValues = [];
+function seedValue(side, i, frost) {
+    var key = (frost ? 112 : 0) + side * 28 + i;
+    var cached = seedValues[key];
+    if (cached !== undefined) return cached;
+    var seed = 1 + side*4096 + i*17 + (frost ? 8192*2 : 0);
+    var jitter = (unit(seed)-0.5)*0.48;
+    var size = (frost ? 0.55 : 0.75) + unit(seed+1)*(frost ? 0.7 : 0.85);
+    var inset = size+0.8+unit(seed+2)*1.8;
+    var angle = (unit(seed+3)-0.5)*Math.PI;
+    var light = 0.45+0.55*unit(seed+4);
+    return seedValues[key] = {jitter, size, inset, angle, light, basis:null};
+}
+
 function buildCrystals(width, height, radius, detailed, frost, paint) {
     if (!Number.isFinite(width) || !Number.isFinite(height) || !Number.isFinite(radius) || width < 32 || height < 24)
         return [];
@@ -37,8 +53,6 @@ function buildCrystals(width, height, radius, detailed, frost, paint) {
     var result = paint ? new Float64Array(2*(horizontalCount+verticalCount)*13) : [];
     var offset = 0;
     var max = Math.max;
-    var cosineOf = Math.cos, sineOf = Math.sin, pi = Math.PI;
-    var hash = unit;
     for (var side=0;side<4;side++) {
         var horizontal = side < 2;
         var length = horizontal ? width : height;
@@ -48,21 +62,21 @@ function buildCrystals(width, height, radius, detailed, frost, paint) {
         var step = max(pitch,span/limit);
         var count = horizontal ? horizontalCount : verticalCount;
         for (var i=0;i<count;i++) {
-            var seed = 1 + side*4096 + i*17 + (frost ? 8192*2 : 0);
-            var along = margin + step*(i+0.5+(hash(seed)-0.5)*0.48);
-            var size = (frost ? 0.55 : 0.75) + hash(seed+1)*(frost ? 0.7 : 0.85);
-            var inset = size+0.8+hash(seed+2)*1.8;
+            var seed = seedValue(side,i,frost);
+            var along = margin + step*(i+0.5+seed.jitter);
+            var size = seed.size, inset = seed.inset;
             var x = horizontal ? along : side===2 ? inset : width-inset;
             var y = horizontal ? side===0 ? inset : height-inset : along;
-            var angle = (hash(seed+3)-0.5)*pi;
-            var light = 0.45+0.55*hash(seed+4);
+            var angle = seed.angle, light = seed.light;
             var facet = i%3!==0;
             if (!paint) {
                 result.push({side:side,index:i,x:x,y:y,size:size,angle:angle,light:light,facet:facet});
             } else if (facet) {
-                var cosine = cosineOf(angle), sine = sineOf(angle);
-                var ux=cosine*size, uy=sine*size;
-                var vx=-sine*size*0.68, vy=cosine*size*0.68;
+                if (seed.basis === null) {
+                    var cosine = Math.cos(angle), sine = Math.sin(angle);
+                    seed.basis = [cosine*size, sine*size, -sine*size*0.68, cosine*size*0.68];
+                }
+                var ux=seed.basis[0], uy=seed.basis[1], vx=seed.basis[2], vy=seed.basis[3];
                 result[offset++]=x; result[offset++]=y; result[offset++]=size; result[offset++]=light;
                 result[offset++]=1; result[offset++]=x+ux; result[offset++]=y+uy;
                 result[offset++]=x+vx; result[offset++]=y+vy; result[offset++]=x-ux;
