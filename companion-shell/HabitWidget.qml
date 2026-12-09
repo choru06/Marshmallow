@@ -34,6 +34,10 @@ ColumnLayout {
     property int requestedCount: -1
     property string saveError: ""
     spacing: 8
+    readonly property int countColumns: Progress.countColumns(width,countMetrics.advanceWidth)
+    readonly property bool headerStacked: width < Math.ceil(achievementMetrics.advanceWidth)+124
+    TextMetrics { id: countMetrics; text: "99 / 99"; font: countLabel.font }
+    TextMetrics { id: achievementMetrics; text: "목표 달성 · 저장 중"; font: achievement.font }
 
     MotionStyle {
         id: motion
@@ -75,10 +79,13 @@ ColumnLayout {
         }
     }
 
-    RowLayout {
+    GridLayout {
         Layout.fillWidth: true
-        spacing: 8
+        columns: widget.headerStacked ? 2 : 3
+        columnSpacing: 8; rowSpacing: 4
         Text {
+            Layout.row: 0; Layout.column: 0
+            Layout.minimumWidth: 0
             Layout.fillWidth: true
             text: widget.title
             textFormat: Text.PlainText
@@ -90,7 +97,14 @@ ColumnLayout {
             font.variableAxes: widget.theme.fontAxes(Font.DemiBold)
         }
         Text {
+            id: achievement
             objectName: "widgetHabitAchieved"
+            Layout.row: widget.headerStacked ? 1 : 0
+            Layout.column: widget.headerStacked ? 0 : 1
+            Layout.columnSpan: widget.headerStacked ? 2 : 1
+            Layout.minimumWidth: 0
+            Layout.fillWidth: widget.headerStacked
+            wrapMode: Text.WrapAnywhere
             visible: widget.achieved
             text: widget.achievementConfirmed ? "✓ 목표 달성" : "목표 달성 · 저장 중"
             Accessible.name: widget.achievementConfirmed ? "목표 달성" : "목표에 도달했지만 아직 저장되지 않았습니다."
@@ -102,6 +116,7 @@ ColumnLayout {
         // desktop card that may no longer fit on the current screen.
         TouchButton {
             objectName: "widgetHabitResetShortcut"
+            Layout.row: 0; Layout.column: widget.headerStacked ? 1 : 2
             theme: widget.theme
             Layout.preferredWidth: 48
             baseHeight: 48
@@ -204,56 +219,70 @@ ColumnLayout {
             }
         }
     }
-    RowLayout {
+    GridLayout {
         Layout.fillWidth: true
-        spacing: 8
-        Text {
-            id: countLabel
-            objectName: "widgetHabitCount"
-            property int previousCount: 0
-            Component.onCompleted: previousCount = widget.count
-            function settle() {
-                countPop.stop();
-                scale = 1;
-            }
-            onVisibleChanged: if (!visible && countPop) settle()
+        columns: widget.countColumns
+        columnSpacing: 8; rowSpacing: 4
+        Item {
+            objectName: "widgetHabitCountSlot"
             Layout.fillWidth: true
-            text: widget.count + " / " + widget.goal
-            elide: Text.ElideRight
-            // Visual-only pop: scale never changes the layout or input areas.
-            transformOrigin: widget.LayoutMirroring.enabled ? Item.Right : Item.Left
-            SequentialAnimation {
-                id: countPop
-                NumberAnimation {
-                    target: countLabel; property: "scale"; to: 1.12
-                    duration: motion.duration("press")
-                    easing.type: Easing.OutCubic
+            Layout.minimumWidth: 0
+            Layout.columnSpan: widget.countColumns === 3 ? 1 : widget.countColumns
+            implicitHeight: countLabel.implicitHeight*1.12
+            Text {
+                id: countLabel
+                width: parent.width/1.12
+                x: widget.LayoutMirroring.enabled ? parent.width-width : 0
+                anchors.verticalCenter: parent.verticalCenter
+                property real paintedScale: 1
+                scale: Progress.popScale(paintedScale)
+                objectName: "widgetHabitCount"
+                property int previousCount: 0
+                Component.onCompleted: previousCount = widget.count
+                function settle() {
+                    countPop.stop();
+                    paintedScale = 1;
                 }
-                NumberAnimation {
-                    target: countLabel; property: "scale"; to: 1
-                    duration: motion.duration("settle")
-                    easing.type: motion.easing("settle")
-                    easing.bezierCurve: motion.bezierCurve("settle")
-                    easing.overshoot: motion.overshoot
+                onVisibleChanged: if (!visible && countPop) settle()
+                text: widget.count + " / " + widget.goal
+                wrapMode: Text.WrapAnywhere
+                Accessible.name: "실천 횟수 " + widget.count + ", 목표 " + widget.goal
+                // Visual-only pop: scale never changes the layout or input areas.
+                transformOrigin: widget.LayoutMirroring.enabled ? Item.Right : Item.Left
+                SequentialAnimation {
+                    id: countPop
+                    NumberAnimation {
+                        target: countLabel; property: "paintedScale"; to: 1.12
+                        duration: motion.duration("press")
+                        easing.type: Easing.OutCubic
+                    }
+                    NumberAnimation {
+                        target: countLabel; property: "paintedScale"; to: 1
+                        duration: motion.duration("settle")
+                        easing.type: motion.easing("settle")
+                        easing.bezierCurve: motion.bezierCurve("settle")
+                        easing.overshoot: motion.overshoot
+                    }
                 }
+                Connections {
+                    target: widget
+                    function onCountChanged() {
+                        const grew = widget.count > countLabel.previousCount;
+                        countLabel.previousCount = widget.count;
+                        if (grew && countLabel.visible && widget.paintActive && motion.spatial) countPop.restart();
+                    }
+                }
+                color: widget.theme.ink
+                font.family: widget.theme.fontFamily
+                font.pixelSize: widget.theme.typeScale.section
+                font.weight: Font.Bold
+                font.variableAxes: widget.theme.fontAxes(Font.Bold)
+                font.features: ({"tnum": 1})
             }
-            Connections {
-                target: widget
-                function onCountChanged() {
-                    const grew = widget.count > countLabel.previousCount;
-                    countLabel.previousCount = widget.count;
-                    if (grew && countLabel.visible && widget.paintActive && motion.spatial) countPop.restart();
-                }
-            }
-            color: widget.theme.ink
-            font.family: widget.theme.fontFamily
-            font.pixelSize: widget.theme.typeScale.section
-            font.weight: Font.Bold
-            font.variableAxes: widget.theme.fontAxes(Font.Bold)
-            font.features: ({"tnum": 1})
         }
         TouchButton {
             objectName: "widgetHabitMinus"
+            Layout.fillWidth: widget.countColumns < 3
             theme: widget.theme
             Layout.preferredWidth: 48
             baseHeight: 48
@@ -265,6 +294,7 @@ ColumnLayout {
         }
         TouchButton {
             objectName: "widgetHabitPlus"
+            Layout.fillWidth: widget.countColumns < 3
             theme: widget.theme
             Layout.preferredWidth: 48
             baseHeight: 48

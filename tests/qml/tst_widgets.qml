@@ -170,6 +170,7 @@ Item {
         fitHeight: 0
     }
     SignalSpy { id: completion; target: countdown; signalName: "completed" }
+    Component { id: habitFixture; Shell.HabitWidget { theme: theme; width: 180 } }
     Component { id: widgetSettings; Shell.WidgetSettings { width: 350; z: 1 } }
 
     TestCase {
@@ -644,6 +645,37 @@ Item {
             theme.ddayDate = "2026-02-31";
             compare(label.text, "");
             compare(label.font.family, theme.fontFamily);
+        }
+        function test_habit_large_readout_and_pop_stay_in_layout_slot() {
+            const original=theme.typeScale;
+            const habit=createTemporaryObject(habitFixture,root);
+            verify(habit!==null);
+            try {
+                theme.typeScale={caption:26,control:28,body:30,section:48};
+                theme.habitGoal=99; theme.habitCount=98;
+                const count=findChild(habit,"widgetHabitCount"),slot=findChild(habit,"widgetHabitCountSlot");
+                const plus=findChild(habit,"widgetHabitPlus"),minus=findChild(habit,"widgetHabitMinus");
+                const achieved=findChild(habit,"widgetHabitAchieved");
+                tryCompare(habit,"countColumns",2);
+                wait(30);
+                verify(plus.width>=48 && minus.width>=48);
+                verify(plus.mapToItem(habit,0,0).y>=slot.mapToItem(habit,0,slot.height).y-0.001);
+                plus.clicked();
+                compare(count.text,"99 / 99");
+                tryCompare(achieved,"visible",true);
+                for (const raw of [1,1.12,1.5,0.5]) {
+                    count.paintedScale=raw;
+                    const left=count.mapToItem(slot,0,0);
+                    const right=count.mapToItem(slot,count.width,count.height);
+                    verify(left.x>=-0.001 && right.x<=slot.width+0.001);
+                    verify(left.y>=-0.001 && right.y<=slot.height+0.001);
+                }
+                verify(!count.truncated);
+                verify(count.Accessible.name.includes("99"));
+                habit.width=400;
+                tryCompare(habit,"countColumns",3);
+                verify(plus.enabled===false && minus.enabled);
+            } finally { theme.typeScale=original; }
         }
         function test_habit_counts_queued_taps_caps_progress_and_respects_bounds() {
             showCards(["habit"]);
