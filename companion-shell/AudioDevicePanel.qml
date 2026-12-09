@@ -135,9 +135,15 @@ ColumnLayout {
             if (generation !== intentGeneration || !Logic.sameDeviceIntent(expected, selectionIntent)) return false;
             return audio.select(expected.sink, expected.node);
         }
-        readonly property var statusSlot: Logic.deviceStatusSlot(availableWidth,
-            Math.ceil(Math.max(statusMetrics.advanceWidth("사용 중"), statusMetrics.advanceWidth("바꾸는 중…"))) + 2,
-            16, 6, Math.max(88, 5 * panel.theme.typeScale.control))
+        readonly property var statusSlot: {
+            // FontMetrics method calls alone need not invalidate on font
+            // changes. The explicit font dependency also covers scaling.
+            const font = statusMetrics.font;
+            const labelWidth = font.pixelSize > 0
+                ? Math.ceil(Math.max(statusMetrics.advanceWidth("사용 중"), statusMetrics.advanceWidth("바꾸는 중…"))) + 2 : 0;
+            return Logic.deviceStatusSlot(Math.max(0, availableWidth - 20 - 20),
+                labelWidth, 16, 6, Math.max(88, 5 * panel.theme.typeScale.control));
+        }
         FontMetrics {
             id: statusMetrics
             font.family: panel.theme.fontFamily
@@ -226,7 +232,7 @@ ColumnLayout {
                     }
                     Rectangle {
                         objectName: "audioDeviceStatusSeal"
-                        Layout.preferredWidth: 16
+                        Layout.preferredWidth: Math.min(16, row.statusSlot.width)
                         Layout.preferredHeight: 16
                         radius: 8
                         visible: row.current || row.waiting
