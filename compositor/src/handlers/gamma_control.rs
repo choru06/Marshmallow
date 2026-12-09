@@ -8,7 +8,7 @@
 //! Call `output_removed` on output removal.
 #![allow(dead_code)] // Backend wiring (sizes, dirty drain, output_removed) lands separately.
 
-use std::{collections::HashMap, io::Read};
+use std::{collections::HashMap, io, os::unix::fs::FileExt};
 
 use smithay::{
     output::Output,
@@ -334,13 +334,24 @@ impl Dispatch<ZwlrGammaControlManagerV1, ()> for State {
     }
 }
 
-/// Reads at most `limit` bytes plus one, so oversized payloads are detectable
-/// without unbounded allocation.
-fn read_bounded(fd: std::os::fd::OwnedFd, limit: usize) -> std::io::Result<Vec<u8>> {
-    let mut bytes = Vec::with_capacity(limit.saturating_add(1));
-    std::fs::File::from(fd)
-        .take(limit as u64 + 1)
-        .read_to_end(&mut bytes)?;
+/// The protocol describes a memory-mappable table, not a byte stream.
+/// Never wait for EOF on a pipe/socket or consume a shared file offset.
+fn read_bounded(fd: std::os::fd::OwnedFd, limit: usize) -> io::Result<Vec<u8>> {
+    let file = std::fs::File::from(fd);
+    let invalid = || io::Error::new(io::ErrorKind::InvalidData, "invalid gamma table descriptor");
+    if !(MIN_GAMMA_SIZE * 6..=MAX_GAMMA_SIZE * 6).contains(&limit) {
+        return Err(invalid());
+    }
+    let metadata = file.metadata()?;
+    if !metadata.is_file() || metadata.len() != limit as u64 {
+        return Err(invalid());
+    }
+    let mut bytes = vec![0; limit];
+    file.read_exact_at(&mut bytes, 0)?;
+    // Reject a resized table instead of accepting a prefix of a longer file.
+    if file.metadata()?.len() != limit as u64 {
+        return Err(invalid());
+    }
     Ok(bytes)
 }
 
@@ -444,6 +455,34 @@ mod tests {
             .chain(blue)
             .flat_map(|value| value.to_ne_bytes())
             .collect()
+    }
+
+    #[test]
+    fn gamma_fd_uses_table_start_without_changing_shared_offset() {
+        use std::io::{Seek, SeekFrom, Write};
+        use smithay::reexports::rustix::fs::{memfd_create, MemfdFlags};
+        let mut file = std::fs::File::from(memfd_create("gamma-test", MemfdFlags::CLOEXEC).unwrap());
+        let bytes = bytes_for(&[0, 65535], &[0, 40000], &[0, 20000]);
+        file.write_all(&bytes).unwrap();
+        let clone = file.try_clone().unwrap();
+        assert_eq!(read_bounded(clone.into(), bytes.len()).unwrap(), bytes);
+        assert_eq!(file.stream_position().unwrap(), bytes.len() as u64);
+        file.seek(SeekFrom::Start(3)).unwrap();
+        assert_eq!(read_bounded(file.try_clone().unwrap().into(), bytes.len()).unwrap(), bytes);
+        assert_eq!(file.stream_position().unwrap(), 3);
+        for len in [0, 11, 13, 24_577] {
+            file.set_len(len).unwrap();
+            assert!(read_bounded(file.try_clone().unwrap().into(), 12).is_err());
+        }
+    }
+
+    #[test]
+    fn gamma_fd_rejects_open_streams_without_waiting_for_eof() {
+        use std::os::unix::net::UnixStream;
+        let (reader, _writer) = UnixStream::pair().unwrap();
+        assert!(read_bounded(reader.into(), 12).is_err());
+        let (reader, _writer) = smithay::reexports::rustix::pipe::pipe().unwrap();
+        assert!(read_bounded(reader, 12).is_err());
     }
 
     #[test]
