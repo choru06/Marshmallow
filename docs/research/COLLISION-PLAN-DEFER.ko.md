@@ -19,3 +19,7 @@ git show ea85ec5a15775cec6fbdb750ffbe4d824bf0d967:companion-shell/motion.js >/tm
 node --test tests/test_collision_plan.js tests/test_hig_motion.js
 node tests/benchmark_collision_plan.js /tmp/motion-old.js
 ```
+
+## 최종 게시 코드 재측정
+
+위 측정 후 비수치 wall guard까지 포함한 실제 게시 commit `b39ce2084ecf8a43fc1ef6c6270aff2b64f4d44f`에서 동일한 benchmark script를 다시 실행했다. p50 nonlinear 428→387ms (1.11×), linear 449→386ms (1.16×), fallback 42→41ms. Raw: nonlinear (423,387),(435,390),(431,389),(428,380),(425,379); linear (444,408),(459,386),(449,393),(444,372),(456,384); fallback (40,41),(44,40),(42,42),(42,41),(41,40). Checksum 동일.
