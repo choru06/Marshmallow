@@ -544,12 +544,21 @@ QtObject {
         catch (_) { stopUnresponsive("창 작업을 전달하지 못했습니다."); return false; }
         return true;
     }
-    function moveToWorkspace(windowId,id,owner) {
-        return dispatchWorkspaceMove(windowId,id,owner,false);
+    function moveToWorkspace(windowId,id,owner,expected) {
+        return dispatchWorkspaceMove(windowId,id,owner,false,expected);
     }
-    function dispatchWorkspaceMove(windowId,id,owner,undoing) {
+    function dispatchWorkspaceMove(windowId,id,owner,undoing,expected) {
         const row = windows.find(w=>w.id===windowId);
         if (!ready || !helper.running || actionBusy || !Logic.canMoveToWorkspace(row,workspaces,id,capabilities)) return false;
+        if (expected !== undefined) {
+            if (!expected || expected.sessionEpoch!==snapshot.sessionEpoch || expected.appId!==row.appId
+                    || expected.from!==row.workspaceRef
+                    || typeof expected.fromOutput!=="string" || !expected.fromOutput
+                    || typeof expected.output!=="string" || !expected.output) return false;
+            const from=workspaces.find(ws=>ws.id===row.workspaceRef), to=workspaces.find(ws=>ws.id===id);
+            if (!from || !to || from.output!==expected.fromOutput || to.output!==expected.output
+                    || (expected.destinationActive===true && to.active!==true)) return false;
+        }
         clearWorkspaceUndo();
         if (undoing !== true) {
             workspaceUndoRecord = Logic.workspaceUndoStart(snapshot,row,id);
@@ -562,6 +571,11 @@ QtObject {
         pending = requestId;
         const request = {version:1,requestId:requestId,verb:"move-workspace-ref",
             targets:[{id:row.id,appId:row.appId}],workspaceRef:id,sourceWorkspaceRef:row.workspaceRef};
+        if (expected !== undefined) {
+            request.sourceOutput=expected.fromOutput;
+            request.destinationOutput=expected.output;
+            request.destinationActive=expected.destinationActive===true;
+        }
         if (snapshot.sessionEpoch) request.sessionEpoch = snapshot.sessionEpoch;
         deadline.restart();
         try { helper.write(JSON.stringify(request) + "\n"); }
@@ -573,7 +587,8 @@ QtObject {
         const row=windows.find(w=>w.id===choice.id);
         if (!Logic.validOutputMove(row,choice,workspaces,Quickshell.screens,
                                    capabilities,snapshot.sessionEpoch)) return false;
-        return moveToWorkspace(choice.id,choice.workspaceRef,owner);
+        return moveToWorkspace(choice.id,choice.workspaceRef,owner,
+            Object.assign({},choice,{destinationActive:true}));
     }
     function focusWorkspace(id, owner) {
         if (!ready || !helper.running || actionBusy || !Logic.canFocusWorkspace(workspaces,id,capabilities)) return false;

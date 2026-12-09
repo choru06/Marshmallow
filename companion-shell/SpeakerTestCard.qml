@@ -13,7 +13,7 @@ ColumnLayout {
     required property var audio
     property bool requested: false
     readonly property var sink: audio.defaultSink
-    readonly property string serial: Logic.target(audio.ready,audio.outputs,sink,audio.outputRequest)
+    readonly property string serial: Logic.target(audio.ready,audio.outputs,sink,audio.outputRequest,audio.nodes)
     readonly property bool stereo: Logic.stereo(sink)
     readonly property bool presentationActive: requested && visible && enabled
         && Window.visibility !== Window.Hidden && Window.visibility !== Window.Minimized
@@ -107,14 +107,17 @@ ColumnLayout {
         deadline.restart();
         return true;
     }
+    function terminateWorker() {
+        if (!worker || !worker.running) return;
+        try { worker.write("STOP\n"); } catch (_) {}
+        worker.signal(15);
+        stopCheck.restart();
+    }
     function stop(reason) {
         message = reason;
         if (!awaitingExit || cancelled) return;
         cancelled = true;
-        if (worker && worker.running) {
-            try { worker.write("STOP\n"); } catch (_) {}
-            worker.signal(15);
-        }
+        terminateWorker();
         deadline.stop();
         stopCheck.restart();
     }
@@ -223,6 +226,7 @@ ColumnLayout {
         id: worker
         objectName: "speakerTestWorker"
         stdinEnabled: true
+        onStarted: if (card.cancelled || !card.awaitingExit) card.terminateWorker()
         onExited: (code,status) => card.finish(code,status)
     }
     Timer {
@@ -239,7 +243,7 @@ ColumnLayout {
         id: stopCheck
         interval: 1000
         onTriggered: {
-            if (card.awaitingExit && worker.running) worker.signal(9);
+            if (worker.running && (card.cancelled || !card.awaitingExit)) worker.signal(9);
             else if (card.awaitingExit) card.finish(-1,0);
         }
     }

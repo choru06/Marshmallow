@@ -5,6 +5,9 @@
 // Frame-callback / presentation-feedback helpers adapted from Smithay's anvil
 // `state.rs` (MIT); see PROVENANCE.md.
 
+mod cursor;
+pub use cursor::CursorPaint;
+
 use std::{cell::RefCell, collections::HashMap, fs::File, io::BufWriter, path::Path, time::{Duration, Instant}};
 
 use smithay::{
@@ -18,6 +21,7 @@ use smithay::{
                 memory::MemoryRenderBufferRenderElement,
                 render_elements, AsRenderElements, Element as RenderElementInfo, RenderElement, Id, Kind, RenderElementStates,
                 utils::{CropRenderElement, Relocate, RelocateRenderElement, RescaleRenderElement},
+                texture::TextureRenderElement,
             },
             utils::CommitCounter, Color32F, ExportMem, ImportAll, ImportMem, Offscreen, Renderer, Texture,
         },
@@ -32,6 +36,7 @@ use smithay::{
         Space, Window,
     },
     output::Output,
+    input::pointer::CursorIcon,
     reexports::wayland_server::{protocol::wl_surface::WlSurface, Resource},
     utils::{Buffer, Logical, Physical, Point, Rectangle, Scale, Size, Transform},
     wayland::{
@@ -46,23 +51,53 @@ pub const CLEAR_COLOR: Color32F = Color32F::new(0.12, 0.10, 0.14, 1.0);
 pub const LOCKED_COLOR: Color32F = Color32F::new(0.0, 0.0, 0.0, 1.0);
 
 /// Everything visible on one output, borrowed from the compositor state.
+/// Owned window handles avoid borrowing all of State during backend render.
+/// Only one render instance of the dragged client's surfaces is emitted.
+pub(crate) struct StripRenderPreview {
+    pub geometry: crate::wm::geometry::StripDragPreview,
+    pub dragged: Window,
+    pub offsets: Vec<(Window, i32)>,
+}
+
+#[derive(Default)]
+pub(crate) struct WindowFadeScene {
+    pub entering: Vec<(Window, f32)>,
+    pub leaving: Vec<LeavingWindow>,
+}
+
+pub(crate) struct LeavingWindow {
+    pub window: Window,
+    pub rect: Rectangle<i32, Logical>,
+    pub alpha: f32,
+}
+
 pub struct Scene<'a> {
     pub output: &'a Output,
     pub space: &'a Space<Window>,
+    pub usable: Rectangle<i32, Logical>,
+    pub viewport_offset: i32,
+    pub(crate) strip_settle_offsets: Vec<(Window, i32)>,
+    pub(crate) window_fades: WindowFadeScene,
+    pub(crate) close_frames: Vec<crate::snapshot::CloseFrame>,
     /// Visible windows bottom to top.
     pub windows: Vec<&'a Window>,
-    /// The topmost window when it is fullscreen; drawn above the top layer.
-    pub fullscreen: Option<&'a Window>,
+    /// Active fullscreen root and its visible transient descendants, in stack
+    /// order. Draw this family above the top layer and below the overlay layer.
+    pub fullscreen: Vec<&'a Window>,
     /// `Some` while the session is locked (or being locked).
     pub lock: Option<Option<&'a LockSurface>>,
     /// Client cursor surface and the position of its top-left corner.
     pub cursor: Option<(&'a WlSurface, Point<i32, Logical>)>,
+    /// Confined named cursor and its exact guest hotspot position.
+    pub named_cursor: Option<(CursorIcon, Point<f64, Logical>)>,
+    pub cursor_paint: &'a CursorPaint,
     pub dnd_icon: Option<(&'a WlSurface, Point<i32, Logical>)>,
     pub previews: [Option<(Rectangle<i32, Logical>, &'a PreviewPaint)>; 2],
     pub assist_cards: Vec<crate::wm::snap_assist::Card<Window>>,
     pub thumbnail_paint: &'a ThumbnailPaint,
     pub overview: Option<(&'a crate::overview::Overview<Window>, &'a OverviewPaint)>,
     pub overview_exit: Option<(&'a OverviewExit, &'a OverviewPaint)>,
+    pub(crate) strip_preview: Option<(StripRenderPreview, &'a PreviewPaint, &'a PreviewPaint)>,
 }
 
 impl<'a> Scene<'a> {
@@ -94,10 +129,12 @@ impl<'a> Scene<'a> {
 render_elements! {
     pub SceneElement<R> where R: ImportAll + ImportMem, R::TextureId: 'static;
     Surface=WaylandSurfaceRenderElement<R>,
+    Clipped=CropRenderElement<WaylandSurfaceRenderElement<R>>,
     Preview=SolidColorRenderElement,
     Label=MemoryRenderBufferRenderElement<R>,
     Thumbnail=CropRenderElement<RelocateRenderElement<RescaleRenderElement<WaylandSurfaceRenderElement<R>>>>,
     AssistThumbnail=ThumbnailElement<R>,
+    Snapshot=TextureRenderElement<R::TextureId>,
 }
 
 type Element<R> = WaylandSurfaceRenderElement<R>;
@@ -316,7 +353,7 @@ where
     )
 }
 
-fn layer_elements<R>(renderer: &mut R, output: &Output, layer: Layer, scale: Scale<f64>, alpha: f32) -> Vec<Element<R>>
+fn layer_elements<R>(renderer: &mut R, output: &Output, origin: Point<i32, Logical>, layer: Layer, scale: Scale<f64>, alpha: f32) -> Vec<Element<R>>
 where
     R: Renderer + ImportAll + ImportMem,
     R::TextureId: Clone + Texture + Send + 'static,
@@ -331,7 +368,7 @@ where
         };
         elements.extend(surface.render_elements::<Element<R>>(
             renderer,
-            geometry.loc.to_physical_precise_round(scale),
+            (geometry.loc + origin).to_physical_precise_round(scale),
             scale,
             alpha,
         ));
@@ -339,21 +376,82 @@ where
     elements
 }
 
+// Raw native elements are also used as thumbnail sources. Scene clipping and
+// lifecycle opacity belong only to the native desktop pass below.
 fn window_elements<R>(renderer: &mut R, space: &Space<Window>, window: &Window, scale: Scale<f64>, alpha: f32) -> Vec<Element<R>>
 where
     R: Renderer + ImportAll + ImportMem,
     R::TextureId: Clone + Texture + Send + 'static,
 {
-    let Some(location) = space.element_location(window) else {
-        return Vec::new();
-    };
+    let Some(location) = space.element_location(window) else { return Vec::new(); };
     let Some(render_location) = native_root(location, window.geometry().loc, scale) else { return Vec::new(); };
-    window.render_elements::<Element<R>>(
-        renderer,
-        render_location,
-        scale,
-        alpha,
-    )
+    window.render_elements::<Element<R>>(renderer, render_location, scale, alpha)
+}
+
+fn scene_window_offset(scene: &Scene<'_>, window: &Window) -> Option<i32> {
+    let extra = scene.strip_preview.as_ref().and_then(|(preview, _, _)| {
+        preview.offsets.iter().find(|(candidate, _)| candidate == window).map(|(_, offset)| *offset)
+    }).unwrap_or_else(|| scene.strip_settle_offsets.iter()
+        .find(|(candidate, _)| candidate == window).map_or(0, |(_, offset)| *offset));
+    scene.viewport_offset.checked_add(extra)
+}
+
+fn scene_window_elements<R>(renderer: &mut R, scene: &Scene<'_>, window: &Window, scale: Scale<f64>, opacity: f32) -> Vec<SceneElement<R>>
+where
+    R: Renderer + ImportAll + ImportMem,
+    R::TextureId: Clone + Texture + Send + 'static,
+{
+    use crate::wm::geometry::ViewportClip;
+    let Some(offset) = scene_window_offset(scene, window) else { return Vec::new(); };
+    let clip = crate::shell::viewport_clip(window, scene.usable, offset);
+    if clip == ViewportClip::Hidden { return Vec::new(); }
+    let Some(mut location) = scene.space.element_location(window) else { return Vec::new(); };
+    let Some(x) = location.x.checked_add(crate::shell::viewport_render_offset(window, offset)) else { return Vec::new(); };
+    location.x = x;
+    let Some(render_location) = native_root(location, window.geometry().loc, scale) else { return Vec::new(); };
+    let alpha = opacity * scene.window_fades.entering.iter()
+        .find(|(candidate, _)| candidate == window).map_or(1.0, |(_, alpha)| *alpha);
+    let elements = window.render_elements::<Element<R>>(renderer, render_location, scale, alpha);
+    match clip {
+        ViewportClip::Unrestricted => elements.into_iter().map(SceneElement::Surface).collect(),
+        ViewportClip::Hidden => Vec::new(),
+        ViewportClip::Cell(rect) => {
+            let Some(crop) = preview_physical_rect(rect, scale) else { return Vec::new(); };
+            elements.into_iter().filter_map(|element| {
+                CropRenderElement::from_element(element, scale, crop).map(SceneElement::Clipped)
+            }).collect()
+        }
+    }
+}
+
+/// Relocate the live surface tree from the unclipped origin before cropping.
+/// Its normal native instance is omitted, keeping one ID per client surface.
+fn strip_ghost_elements<R>(renderer: &mut R, preview: &StripRenderPreview, scale: Scale<f64>) -> Vec<SceneElement<R>>
+where
+    R: Renderer + ImportAll + ImportMem,
+    R::TextureId: Clone + Texture + Send + 'static,
+{
+    let Some(location) = native_root(preview.geometry.ghost_origin, preview.dragged.geometry().loc, scale) else { return Vec::new(); };
+    let Some(crop) = preview_physical_rect(preview.geometry.ghost, scale) else { return Vec::new(); };
+    preview.dragged.render_elements::<Element<R>>(renderer, location, scale, 0.82)
+        .into_iter().filter_map(|element| {
+            CropRenderElement::from_element(element, scale, crop).map(SceneElement::Clipped)
+        }).collect()
+}
+
+/// Minimized windows have already left Space and input routing. Only render
+/// their live surface trees inside the captured bounds below interactive ones.
+fn leaving_window_elements<R>(renderer: &mut R, leaving: &LeavingWindow, scale: Scale<f64>, opacity: f32) -> Vec<SceneElement<R>>
+where
+    R: Renderer + ImportAll + ImportMem,
+    R::TextureId: Clone + Texture + Send + 'static,
+{
+    if leaving.alpha <= 0.0 { return Vec::new(); }
+    let Some(location) = native_root(leaving.rect.loc, leaving.window.geometry().loc, scale) else { return Vec::new(); };
+    let Some(crop) = preview_physical_rect(leaving.rect, scale) else { return Vec::new(); };
+    leaving.window.render_elements::<Element<R>>(renderer, location, scale, leaving.alpha * opacity)
+        .into_iter().filter_map(|element| CropRenderElement::from_element(element, scale, crop).map(SceneElement::Clipped))
+        .collect()
 }
 
 /// Stable IDs for the solid gallery furniture. The two border IDs per card
@@ -1032,9 +1130,24 @@ where R: Renderer + ImportAll + ImportMem, R::TextureId: Clone + Texture + Send 
 }
 
 /// Render elements for the whole output, front (topmost) first.
-pub fn scene_elements<R>(renderer: &mut R, scene: &Scene<'_>) -> Vec<SceneElement<R>>
+pub fn scene_elements<R>(renderer: &mut R, scene: &Scene<'_>) -> Vec<RelocateRenderElement<SceneElement<R>>>
 where
-    R: Renderer + ImportAll + ImportMem,
+    R: Renderer + ImportAll + ImportMem + crate::snapshot::SnapshotRenderer,
+    R::TextureId: Clone + Texture + Send + 'static,
+{
+    let scale = Scale::from(scene.output.current_scale().fractional_scale());
+    let origin = scene.space.output_geometry(scene.output)
+        .map(|geometry| geometry.loc).unwrap_or_else(|| scene.output.current_location());
+    let physical: Point<i32, Physical> = origin.to_physical_precise_round(scale);
+    let offset: Point<i32, Physical> = (physical.x.saturating_neg(), physical.y.saturating_neg()).into();
+    global_scene_elements(renderer, scene, origin).into_iter()
+        .map(|element| RelocateRenderElement::from_element(element, offset, Relocate::Relative))
+        .collect()
+}
+
+fn global_scene_elements<R>(renderer: &mut R, scene: &Scene<'_>, origin: Point<i32, Logical>) -> Vec<SceneElement<R>>
+where
+    R: Renderer + ImportAll + ImportMem + crate::snapshot::SnapshotRenderer,
     R::TextureId: Clone + Texture + Send + 'static,
 {
     let scale = Scale::from(scene.output.current_scale().fractional_scale());
@@ -1045,19 +1158,31 @@ where
         // the lock screen. Only a cursor belonging to the current locker
         // is allowed on this branch.
         if let Some(lock_surface) = lock_surface {
+            if let Some((icon, location)) = scene.named_cursor {
+                if let Ok(element) = scene.cursor_paint.element(renderer, icon, location, scale) {
+                    elements.push(SceneElement::Label(element));
+                }
+            }
             if let Some((surface, location)) = scene.pointer_overlays()[0] {
                 elements.extend(surface_tree(renderer, surface, location, scale).into_iter().map(SceneElement::Surface));
             }
             elements.extend(surface_tree(
                 renderer,
                 lock_surface.wl_surface(),
-                Point::default(),
+                origin,
                 scale,
             ).into_iter().map(SceneElement::Surface));
         }
         return elements;
     }
 
+    if scene.overview.is_none() {
+        if let Some((icon, location)) = scene.named_cursor {
+            if let Ok(element) = scene.cursor_paint.element(renderer, icon, location, scale) {
+                elements.push(SceneElement::Label(element));
+            }
+        }
+    }
     for (surface, location) in scene.pointer_overlays().into_iter().flatten() {
         elements.extend(surface_tree(renderer, surface, location, scale).into_iter().map(SceneElement::Surface));
     }
@@ -1106,30 +1231,53 @@ where
 fn append_native_scene<R>(
     renderer: &mut R, elements: &mut Vec<SceneElement<R>>, scene: &Scene<'_>,
     scale: Scale<f64>, opacity: f32, omit: impl Fn(&Window) -> bool,
-) where R: Renderer + ImportAll + ImportMem, R::TextureId: Clone + Texture + Send + 'static {
+) where R: Renderer + ImportAll + ImportMem + crate::snapshot::SnapshotRenderer, R::TextureId: Clone + Texture + Send + 'static {
     let output = scene.output;
+    let origin = scene.space.output_geometry(output)
+        .map(|geometry| geometry.loc).unwrap_or_else(|| output.current_location());
     if opacity > 0.0 {
-        elements.extend(layer_elements(renderer, output, Layer::Overlay, scale, opacity).into_iter().map(SceneElement::Surface));
-        if let Some(window) = scene.fullscreen.filter(|window| !omit(window)) {
-            elements.extend(window_elements(renderer, scene.space, window, scale, opacity).into_iter().map(SceneElement::Surface));
+        elements.extend(layer_elements(renderer, output, origin, Layer::Overlay, scale, opacity).into_iter().map(SceneElement::Surface));
+        for window in scene.fullscreen.iter().rev().filter(|window| !omit(window)) {
+            elements.extend(scene_window_elements(renderer, scene, window, scale, opacity));
         }
-        elements.extend(layer_elements(renderer, output, Layer::Top, scale, opacity).into_iter().map(SceneElement::Surface));
+        elements.extend(layer_elements(renderer, output, origin, Layer::Top, scale, opacity).into_iter().map(SceneElement::Surface));
         // Snap Assist and drag previews sit below shell layers and fullscreen.
         // Overview's entry and exit can paint the desktop without either chooser.
         if scene.overview.is_none() && scene.overview_exit.is_none() {
+            if let Some((preview, ghost_paint, marker_paint)) = &scene.strip_preview {
+                if let Some(marker) = preview.geometry.marker {
+                    elements.extend(marker_paint.elements::<R>(marker, scale));
+                }
+                elements.extend(ghost_paint.elements::<R>(preview.geometry.ghost, scale));
+                elements.extend(strip_ghost_elements(renderer, preview, scale));
+            }
             elements.extend(scene.thumbnail_paint.elements::<R>(renderer, scene, scale));
             for (rect, paint) in scene.previews.into_iter().flatten() {
                 elements.extend(paint.elements::<R>(rect, scale));
             }
         }
         for window in scene.windows.iter().rev() {
-            if Some(*window) != scene.fullscreen && !omit(window) {
-                elements.extend(window_elements(renderer, scene.space, window, scale, opacity).into_iter().map(SceneElement::Surface));
+            if !scene.fullscreen.contains(window) && !omit(window)
+                && !scene.strip_preview.as_ref().is_some_and(|(preview, _, _)| &preview.dragged == *window) {
+                elements.extend(scene_window_elements(renderer, scene, window, scale, opacity));
             }
         }
-        elements.extend(layer_elements(renderer, output, Layer::Bottom, scale, opacity).into_iter().map(SceneElement::Surface));
+        if scene.fullscreen.is_empty() {
+            for frame in scene.close_frames.iter().rev() {
+                let faded = crate::snapshot::CloseFrame { alpha: frame.alpha * opacity, ..frame.clone() };
+                if let Some(element) = renderer.close_element(&faded, scale) {
+                    elements.push(SceneElement::Snapshot(element));
+                }
+            }
+            for leaving in scene.window_fades.leaving.iter().rev() {
+                if !scene.windows.contains(&&leaving.window) && !omit(&leaving.window) {
+                    elements.extend(leaving_window_elements(renderer, leaving, scale, opacity));
+                }
+            }
+        }
+        elements.extend(layer_elements(renderer, output, origin, Layer::Bottom, scale, opacity).into_iter().map(SceneElement::Surface));
     }
-    elements.extend(layer_elements(renderer, output, Layer::Background, scale, 1.0).into_iter().map(SceneElement::Surface));
+    elements.extend(layer_elements(renderer, output, origin, Layer::Background, scale, 1.0).into_iter().map(SceneElement::Surface));
 }
 
 /// Records which output each surface is primarily shown on and updates the
@@ -1169,6 +1317,12 @@ fn window_visible_in_scene(scene: &Scene<'_>, window: &Window) -> bool {
     scene.lock.is_none()
         && scene.overview.map_or(true, |(view, _)| view.shows_live(window) || entry_opacity(view.entering, view.reveal) < 1.0)
         && scene.overview_exit.map_or(true, |(exit, _)| exit.contains(window) || exit.opacity() < 1.0)
+        // The dragged tile is sampled at the ghost origin even when its
+        // original viewport cell is hidden. Keep its callbacks/feedback live.
+        && (scene.overview.is_some() || scene.overview_exit.is_some()
+            || scene.strip_preview.as_ref().is_some_and(|(preview, _, _)| &preview.dragged == window)
+            || scene_window_offset(scene, window).is_some_and(|offset|
+                crate::shell::viewport_clip(window, scene.usable, offset) != crate::wm::geometry::ViewportClip::Hidden))
 }
 
 fn layer_visible_in_scene(scene: &Scene<'_>, layer: Layer) -> bool {
@@ -1283,10 +1437,154 @@ impl std::fmt::Display for ScreenshotError {
 
 impl std::error::Error for ScreenshotError {}
 
+// A single bounded, tightly packed top-down frame. Keep acquisition separate
+// from compression and publication so recording can consume pixels directly.
+pub struct CapturedFrame {
+    pub size: Size<i32, Physical>,
+    pub rgba: Vec<u8>,
+}
+
+const MAX_CAPTURE_PIXELS: usize = 16_000_000;
+static CAPTURE_SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn rgba_byte_len(width: i32, height: i32) -> Result<usize, ScreenshotError> {
+    let pixels = usize::try_from(width).ok().zip(usize::try_from(height).ok())
+        .and_then(|(w, h)| w.checked_mul(h))
+        .filter(|pixels| (1..=MAX_CAPTURE_PIXELS).contains(pixels));
+    pixels.and_then(|n| n.checked_mul(4))
+        .ok_or_else(|| ScreenshotError::Render("capture size exceeds 16 million pixels".into()))
+}
+
+pub fn capture_id() -> String {
+    let timestamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+    let sequence = CAPTURE_SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    format!("{}-{:09}-{}-{sequence}", timestamp.as_secs(), timestamp.subsec_nanos(), std::process::id())
+}
+
+/// A recording owns exactly one offscreen target and its damage history.
+pub struct CaptureTarget<T> {
+    target: T,
+    tracker: OutputDamageTracker,
+    size: Size<i32, Physical>,
+    scale: f64,
+}
+
+/// One-shot captures never share pixels or damage history with a recording.
+pub fn capture_rgba<R, T>(renderer: &mut R, scene: &Scene<'_>) -> Result<CapturedFrame, ScreenshotError>
+where
+    R: Renderer + ImportAll + ImportMem + crate::snapshot::SnapshotRenderer + Offscreen<T> + ExportMem,
+    R::TextureId: Clone + Texture + Send + 'static,
+{
+    capture_rgba_inner::<R, T>(renderer, scene, &mut None, true)?
+        .ok_or_else(|| ScreenshotError::Render("initial capture had no pixels".into()))
+}
+
+/// Return None only if the retained target has no new visible damage.
+/// Any failure invalidates the target and its associated damage history.
+pub fn capture_rgba_cached<R, T>(
+    renderer: &mut R, scene: &Scene<'_>, cache: &mut Option<CaptureTarget<T>>,
+) -> Result<Option<CapturedFrame>, ScreenshotError>
+where
+    R: Renderer + ImportAll + ImportMem + crate::snapshot::SnapshotRenderer + Offscreen<T> + ExportMem,
+    R::TextureId: Clone + Texture + Send + 'static,
+{
+    capture_rgba_inner(renderer, scene, cache, false)
+}
+
+fn capture_rgba_inner<R, T>(
+    renderer: &mut R, scene: &Scene<'_>, cache: &mut Option<CaptureTarget<T>>, allow_locked: bool,
+) -> Result<Option<CapturedFrame>, ScreenshotError>
+where
+    R: Renderer + ImportAll + ImportMem + crate::snapshot::SnapshotRenderer + Offscreen<T> + ExportMem,
+    R::TextureId: Clone + Texture + Send + 'static,
+{
+    let previous = cache.take();
+    let render_err = |err: &dyn std::fmt::Display| ScreenshotError::Render(err.to_string());
+    if scene.lock.is_some() && !allow_locked {
+        return Err(ScreenshotError::Render("capture is disabled while locking or locked".into()));
+    }
+    let output = scene.output;
+    let mode = output.current_mode()
+        .ok_or_else(|| ScreenshotError::Render("output has no mode".into()))?;
+    let size = mode.size;
+    let byte_len = rgba_byte_len(size.w, size.h)?;
+    let scale = output.current_scale().fractional_scale();
+    let (mut target, age) = match previous {
+        Some(target) if target.size == size && target.scale == scale => (target, 1),
+        _ => {
+            let target = renderer
+                .create_buffer(Fourcc::Abgr8888, size.to_logical(1).to_buffer(1, Transform::Normal))
+                .map_err(|err| render_err(&err))?;
+            (CaptureTarget { target, tracker: OutputDamageTracker::new(size, scale, Transform::Normal),
+                             size, scale }, 0)
+        }
+    };
+    let elements = scene_elements(renderer, scene);
+    let mapping = {
+        let mut framebuffer = renderer.bind(&mut target.target).map_err(|err| render_err(&err))?;
+        let changed = target.tracker
+            .render_output(renderer, &mut framebuffer, age, &elements, scene.clear_color())
+            .map_err(|err| render_err(&format!("{err:?}")))?.damage.is_some();
+        if age == 1 && !changed {
+            None
+        } else {
+            let region = Rectangle::from_size(size.to_logical(1).to_buffer(1, Transform::Normal));
+            Some(renderer.copy_framebuffer(&framebuffer, region, Fourcc::Abgr8888)
+                .map_err(|err| render_err(&err))?)
+        }
+    };
+    let frame = if let Some(mapping) = mapping {
+        // Keep the established top-down RGBA readback convention.
+        let pixels = renderer.map_texture(&mapping).map_err(|err| render_err(&err))?;
+        let pixels = pixels.get(..byte_len)
+            .ok_or_else(|| ScreenshotError::Render("short pixel read-back".into()))?;
+        Some(CapturedFrame { size, rgba: pixels.to_vec() })
+    } else {
+        None
+    };
+    *cache = Some(target);
+    Ok(frame)
+}
+
+impl CapturedFrame {
+    /// Publish a completed private file without truncating an existing path.
+    /// The stage is in the destination directory; a hard link publishes it
+    /// atomically without replacing a file or following a final symlink.
+    pub fn save_png(&self, path: &Path) -> Result<(), ScreenshotError> {
+        use std::{io::Write, os::unix::fs::OpenOptionsExt};
+        let encode_err = |err: &dyn std::fmt::Display| ScreenshotError::Encode(err.to_string());
+        if self.rgba.len() != rgba_byte_len(self.size.w, self.size.h)? {
+            return Err(ScreenshotError::Encode("invalid frame length".into()));
+        }
+        let parent = path.parent().filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        let stage = parent.join(format!(".marshmallow-shot-{}.tmp", capture_id()));
+        let file = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600)
+            .open(&stage).map_err(|err| encode_err(&err))?;
+        let result = (|| {
+            let mut output = BufWriter::new(file);
+            let width = u32::try_from(self.size.w).map_err(|err| encode_err(&err))?;
+            let height = u32::try_from(self.size.h).map_err(|err| encode_err(&err))?;
+            let mut encoder = png::Encoder::new(&mut output, width, height);
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.set_depth(png::BitDepth::Eight);
+            let mut writer = encoder.write_header().map_err(|err| encode_err(&err))?;
+            writer.write_image_data(&self.rgba).map_err(|err| encode_err(&err))?;
+            writer.finish().map_err(|err| encode_err(&err))?;
+            output.flush().map_err(|err| encode_err(&err))?;
+            output.get_ref().sync_all().map_err(|err| encode_err(&err))?;
+            std::fs::hard_link(&stage, path).map_err(|err| encode_err(&err))
+        })();
+        // Never remove the destination, even on failure. Only our exclusive stage.
+        let cleanup = std::fs::remove_file(&stage).map_err(|err| encode_err(&err));
+        result.and(cleanup)
+    }
+}
+
 /// Renders the scene into an offscreen buffer and writes it as an RGBA PNG.
 pub fn capture_png<R, T>(renderer: &mut R, scene: &Scene<'_>, path: &Path) -> Result<Size<i32, Physical>, ScreenshotError>
 where
-    R: Renderer + ImportAll + ImportMem + Offscreen<T> + ExportMem,
+    R: Renderer + ImportAll + ImportMem + crate::snapshot::SnapshotRenderer + Offscreen<T> + ExportMem,
     R::TextureId: Clone + Texture + Send + 'static,
 {
     let render_err = |err: &dyn std::fmt::Display| ScreenshotError::Render(err.to_string());
@@ -1348,6 +1646,121 @@ fn write_png(path: &Path, size: Size<i32, Physical>, rgba: &[u8]) -> Result<(), 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn secondary_output_composites_global_window_and_cursor_in_local_pixels() {
+        let mut server = crate::test_support::TestServer::new();
+        let mut client = server.connect();
+        let window = server.window(&mut client, 30, 30);
+        server.state.space.map_element(window.window.clone(), (820, -90), false);
+        let (mut backend, output) = crate::backend::headless::init((100, 100), 60_000).unwrap();
+        output.change_current_state(None, None, None, Some((800, -120).into()));
+        server.state.space.map_output(&output, (800, -120));
+        let qh = client.queue.handle();
+        let cursor = client.data.compositor.as_ref().unwrap().create_surface(&qh, ());
+        let buffer = server.buffer_color(&client, 8, 8, 0xff_00_ff_00);
+        cursor.attach(Some(&buffer), 0, 0);
+        cursor.damage_buffer(0, 0, 8, 8);
+        cursor.commit();
+        server.roundtrip(&mut client);
+        let cursor = server.surface(&client, &cursor);
+        let cursor_paint = CursorPaint::default();
+        let thumbnails = ThumbnailPaint::default();
+        let scene = Scene {
+            usable: Rectangle::from_size((800, 600).into()), viewport_offset: 0,
+            strip_settle_offsets: vec![], strip_preview: None, window_fades: Default::default(), close_frames: vec![],
+            output: &output, space: &server.state.space, windows: vec![&window.window], fullscreen: vec![],
+            lock: None, cursor: Some((&cursor, (870, -80).into())), named_cursor: None,
+            cursor_paint: &cursor_paint, dnd_icon: None, previews: [None, None], assist_cards: vec![],
+            thumbnail_paint: &thumbnails, overview: None, overview_exit: None,
+        };
+        let frame = capture_rgba::<_, smithay::reexports::pixman::Image<'static, 'static>>(backend.renderer(), &scene).unwrap();
+        let pixel = |x: usize, y: usize| &frame.rgba[(y * 100 + x) * 4..][..4];
+        assert_eq!(pixel(25, 35), &[255, 255, 255, 255]);
+        assert_eq!(pixel(72, 42), &[0, 255, 0, 255]);
+        assert_ne!(pixel(5, 5), &[255, 255, 255, 255]);
+    }
+
+    #[test]
+    fn named_cursor_is_drawn_above_a_live_lock_surface() {
+        let mut server = crate::test_support::TestServer::new();
+        let mut client = server.connect();
+        let qh = client.queue.handle();
+        let lock = client.data.lock_manager.as_ref().unwrap().lock(&qh, ());
+        server.roundtrip(&mut client);
+        let surface = client.data.compositor.as_ref().unwrap().create_surface(&qh, ());
+        let role = lock.get_lock_surface(&surface, client.data.output.as_ref().unwrap(), &qh, ());
+        server.roundtrip(&mut client);
+        let (_, serial, width, height) = client.data.lock_configures.last().unwrap();
+        role.ack_configure(*serial);
+        let buffer = server.buffer(&client, *width as i32, *height as i32);
+        surface.attach(Some(&buffer), 0, 0);
+        surface.commit();
+        server.roundtrip(&mut client);
+        let lock_surface = server.state.lock_surface.as_ref().unwrap();
+        let (mut backend, _) = crate::backend::headless::init((800, 600), 60_000).unwrap();
+        let cursor_paint = CursorPaint::default();
+        let thumbnails = ThumbnailPaint::default();
+        let mut scene = Scene {
+            usable: Rectangle::from_size((800, 600).into()), viewport_offset: 0,
+            strip_settle_offsets: vec![], strip_preview: None, window_fades: Default::default(), close_frames: vec![],
+            output: &server.state.output, space: &server.state.space, windows: vec![], fullscreen: vec![],
+            lock: Some(Some(lock_surface)), cursor: None, named_cursor: Some((CursorIcon::Default, (50.0, 50.0).into())),
+            cursor_paint: &cursor_paint, dnd_icon: None, previews: [None, None], assist_cards: vec![],
+            thumbnail_paint: &thumbnails, overview: None, overview_exit: None,
+        };
+        let with_cursor = scene_elements(backend.renderer(), &scene);
+        assert!(with_cursor.iter().any(|element| element.geometry(Scale::from(1.0)).size == (32, 32).into()));
+        scene.named_cursor = None;
+        let without_cursor = scene_elements(backend.renderer(), &scene);
+        assert!(!without_cursor.iter().any(|element| element.geometry(Scale::from(1.0)).size == (32, 32).into()));
+    }
+
+    #[test]
+    fn captured_png_does_not_replace_an_existing_file() {
+        let dir = std::env::temp_dir().join(format!("mm-png-{}", capture_id()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("shot.png");
+        std::fs::write(&path, b"existing").unwrap();
+        let frame = CapturedFrame { size: (2, 1).into(), rgba: vec![255; 8] };
+        assert!(frame.save_png(&path).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"existing");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn recording_capture_reuses_unchanged_pixels_and_discards_on_lock() {
+        let (mut backend, output) = crate::backend::headless::init((64, 64), 60_000).unwrap();
+        let space = Space::<Window>::default();
+        let paint = PreviewPaint::default();
+        let cursor_paint = CursorPaint::default();
+        let thumbnail_paint = ThumbnailPaint::default();
+        let mut scene = Scene {
+            usable: Rectangle::from_size((64, 64).into()), viewport_offset: 0,
+            strip_settle_offsets: vec![], strip_preview: None, window_fades: Default::default(), close_frames: vec![],
+            output: &output, space: &space, windows: vec![], fullscreen: vec![],
+            lock: None, cursor: None, named_cursor: None, cursor_paint: &cursor_paint,
+            dnd_icon: None, previews: [None, None], assist_cards: vec![],
+            thumbnail_paint: &thumbnail_paint, overview: None, overview_exit: None,
+        };
+        let mut cache = None;
+        let first = capture_rgba_cached::<_, smithay::reexports::pixman::Image<'static, 'static>>(
+            backend.renderer(), &scene, &mut cache).unwrap().unwrap();
+        assert_eq!(first.rgba.len(), 64 * 64 * 4);
+        assert!(capture_rgba_cached(backend.renderer(), &scene, &mut cache).unwrap().is_none());
+        scene.previews[1] = Some((Rectangle::new((8, 8).into(), (24, 24).into()), &paint));
+        let changed = capture_rgba_cached(backend.renderer(), &scene, &mut cache).unwrap().unwrap();
+        assert_ne!(first.rgba, changed.rgba);
+        let full = capture_rgba::<_, smithay::reexports::pixman::Image<'static, 'static>>(
+            backend.renderer(), &scene).unwrap();
+        assert_eq!(changed.rgba, full.rgba);
+        scene.previews[1] = None;
+        assert_eq!(capture_rgba_cached(backend.renderer(), &scene, &mut cache).unwrap().unwrap().rgba, first.rgba);
+        scene.lock = Some(None);
+        assert!(capture_rgba_cached(backend.renderer(), &scene, &mut cache).is_err());
+        assert!(cache.is_none());
+    }
 
     #[test]
     fn minimap_preserves_aspect_and_clips_offscreen_windows() {
@@ -1577,6 +1990,69 @@ mod tests {
     }
 
     #[test]
+    fn viewport_clip_shares_physical_edges_at_fractional_scales() {
+        use crate::wm::geometry::{viewport_plan, SizeLimits, ViewportClip};
+        let usable = Rectangle::new((-41, 19).into(), (1001, 703).into());
+        for density in 1..=3 {
+            let limits = vec![SizeLimits::default(); usize::from(density)];
+            let plan = viewport_plan(usable, &limits, 0, density).unwrap();
+            for factor in [1.0, 1.25, 1.5, 1.75, 2.0] {
+                let scale = Scale::from(factor);
+                let target = preview_physical_rect(usable, scale).unwrap();
+                let mut cursor = target.loc.x;
+                for side in &plan {
+                    let ViewportClip::Cell(rect) = ViewportClip::for_side(usable, Some(*side)) else {
+                        panic!("expected visible tile");
+                    };
+                    let cell = preview_physical_rect(rect, scale).unwrap();
+                    assert_eq!(cell.loc.x, cursor);
+                    assert_eq!(cell.loc.y, target.loc.y);
+                    assert_eq!(cell.size.h, target.size.h);
+                    cursor += cell.size.w;
+                }
+                assert_eq!(cursor, target.loc.x + target.size.w);
+            }
+        }
+    }
+
+    #[test]
+    fn strip_settle_clip_and_hit_coordinates_match_at_transient_positions() {
+        use crate::wm::geometry::{strip_settle_offsets, viewport_strip_plan, snap_rect, SizeLimits, ViewportClip, DEFAULT_VIEWPORT_WEIGHT};
+        use crate::wm::animation::ViewportSlide;
+        let area = Rectangle::new((-40, 20).into(), (1000, 600).into());
+        let limits = [SizeLimits::default(); 3];
+        let sides = viewport_strip_plan(area, &limits, &[DEFAULT_VIEWPORT_WEIGHT; 3], 1, 2, 0).unwrap();
+        let origins = [-200, 600, 810];
+        let offsets = strip_settle_offsets(area, &sides, &origins).unwrap();
+        for (index, &side) in sides.iter().enumerate() {
+            let base = snap_rect(area, side, limits[index]).unwrap();
+            let mut slide = ViewportSlide::new(offsets[index], 180);
+            assert_eq!(base.loc.x + slide.as_ref().map_or(0, ViewportSlide::offset), origins[index]);
+            for _ in 0..=12 {
+                let offset = slide.as_ref().map_or(0, ViewportSlide::offset);
+                let visual_x = base.loc.x + offset;
+                let clip = ViewportClip::for_side_at_offset(area, Some(side), offset);
+                for x in [-41, -40, 0, 200, 500, 959, 960] {
+                    let expected = x >= area.loc.x && x < area.loc.x + area.size.w
+                        && x >= visual_x && x < visual_x + base.size.w;
+                    assert_eq!(clip.allows_point((f64::from(x), 100.0).into()), expected);
+                }
+                if let ViewportClip::Cell(rect) = clip {
+                    for factor in [1.0, 1.25, 1.5, 2.0] {
+                        let scale = Scale::from(factor);
+                        let crop = preview_physical_rect(rect, scale).unwrap();
+                        let physical_area = preview_physical_rect(area, scale).unwrap();
+                        assert!(crop.loc.x >= physical_area.loc.x);
+                        assert!(crop.loc.x + crop.size.w <= physical_area.loc.x + physical_area.size.w);
+                    }
+                }
+                if let Some(active) = &mut slide { active.advance(Duration::from_millis(15)); }
+            }
+            assert_eq!(slide.as_ref().map_or(0, ViewportSlide::offset), 0);
+        }
+    }
+
+    #[test]
     fn scene_opacity_has_exact_endpoints_and_premultiplied_dim() {
         assert_eq!(entry_opacity(true, 0.0), 0.0);
         assert_eq!(entry_opacity(true, 1.0), 1.0);
@@ -1592,6 +2068,27 @@ mod tests {
             assert!(dim.a() <= DIM_STRENGTH && dim.a() >= 0.0);
             assert!(dim.r() <= dim.a() && dim.g() <= dim.a() && dim.b() <= dim.a());
             assert!(((1.0 - opacity) + opacity - 1.0).abs() <= f32::EPSILON);
+        }
+    }
+
+    #[test]
+    fn strip_live_ghost_keeps_unclipped_origin_across_fractional_scales() {
+        use crate::wm::geometry::{strip_drag_preview, viewport_strip_plan, SizeLimits, DEFAULT_VIEWPORT_WEIGHT};
+        let area = Rectangle::new((-40, 20).into(), (1001, 601).into());
+        let limits = [SizeLimits::default(); 3];
+        let sides = viewport_strip_plan(area, &limits, &[DEFAULT_VIEWPORT_WEIGHT; 3], 0, 2, 0).unwrap();
+        let preview = strip_drag_preview(area, &sides, 0, 0, 0, 100.0).unwrap();
+        assert_eq!(preview.ghost_origin.x, -190);
+        assert_eq!(preview.ghost.loc.x, -40);
+        assert_eq!(preview.ghost.size.w, 350);
+        for factor in [1.0, 1.25, 1.5, 1.75, 2.0] {
+            let scale = Scale::from(factor);
+            let unclipped = Rectangle::new(preview.ghost_origin, (500, 601).into());
+            let surface = preview_physical_rect(unclipped, scale).unwrap();
+            let crop = preview_physical_rect(preview.ghost, scale).unwrap();
+            assert!(surface.loc.x < crop.loc.x);
+            assert_eq!(surface.loc.x + surface.size.w, crop.loc.x + crop.size.w);
+            assert_eq!(surface.size.h, crop.size.h);
         }
     }
 
@@ -1673,6 +2170,36 @@ mod tests {
         assert!(fit_thumbnail(target, malformed, 1.0).is_none());
         let source = Rectangle::new((i32::MIN, 0).into(), (100, 100).into());
         assert!(fit_thumbnail(source, target, 1.0).is_none());
+    }
+
+    #[test]
+    fn strip_drag_marker_and_ghost_use_separate_damage_ids_at_fractional_scales() {
+        use crate::wm::geometry::{strip_drag_preview, strip_drop_target, viewport_strip_plan, SizeLimits, DEFAULT_VIEWPORT_WEIGHT};
+        let area = Rectangle::new((-40, 20).into(), (1001, 601).into());
+        let limits = [SizeLimits::default(); 4];
+        let sides = viewport_strip_plan(area, &limits, &[DEFAULT_VIEWPORT_WEIGHT; 4], 0, 2, 0).unwrap();
+        let target = strip_drop_target(&sides, area.size.w, 0, 1200.0).unwrap();
+        let preview = strip_drag_preview(area, &sides, 0, target, -300, 900.0).unwrap();
+        let marker = preview.marker.unwrap();
+        let ghost_paint = PreviewPaint::default();
+        let marker_paint = PreviewPaint::default();
+        assert!(ghost_paint.ids.iter().all(|id| !marker_paint.ids.contains(id)));
+        for factor in [1.0, 1.25, 1.5, 1.75, 2.0] {
+            let scale = Scale::from(factor);
+            let physical_area = preview_physical_rect(area, scale).unwrap();
+            for rect in [marker, preview.ghost] {
+                let physical = preview_physical_rect(rect, scale).unwrap();
+                assert!(physical.loc.x >= physical_area.loc.x && physical.loc.y >= physical_area.loc.y);
+                assert!(physical.loc.x + physical.size.w <= physical_area.loc.x + physical_area.size.w);
+                assert!(physical.loc.y + physical.size.h <= physical_area.loc.y + physical_area.size.h);
+                let pieces = preview_pieces(rect);
+                let sum: i32 = pieces.iter().map(|(r, _)| {
+                    let p = preview_physical_rect(*r, scale).unwrap();
+                    p.size.w * p.size.h
+                }).sum();
+                assert_eq!(sum, physical.size.w * physical.size.h);
+            }
+        }
     }
 
     #[test]

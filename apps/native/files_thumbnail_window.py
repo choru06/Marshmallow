@@ -1,4 +1,6 @@
 """Bounded viewport requests; one job in flight, no executor backlog."""
+from threading import Event
+
 MAX_VISIBLE = 48
 MAX_SOURCE = 96 * 1024
 
@@ -7,11 +9,17 @@ class ThumbnailWindow:
     def __init__(self):
         self.generation = 0
         self.pending = None
+        self.pending_cancel = None
         self.visible = {}
         self._by_path = {}
 
-    def reset(self):
+    def _retire(self):
         self.generation += 1
+        if self.pending_cancel is not None:
+            self.pending_cancel.set()
+
+    def reset(self):
+        self._retire()
         self.visible.clear()
         self._by_path.clear()
 
@@ -23,7 +31,7 @@ class ThumbnailWindow:
         # Retire an obsolete pending result even if its key later reappears.
         # Keep the occupied slot until the worker actually finishes.
         if self.pending is not None and not current(self.pending[1]):
-            self.generation += 1
+            self._retire()
         desired = {key: value for key, value in self.visible.items() if current(key)}
         if len(desired) == len(self.visible):
             return False
@@ -39,7 +47,7 @@ class ThumbnailWindow:
         # A job that leaves the viewport is retired even if the same key
         # returns before the worker finishes. Keep its occupied slot until then.
         if self.pending is not None and self.pending[1] not in desired:
-            self.generation += 1
+            self._retire()
         if list(desired) == list(self.visible):
             return False
         self._replace_visible(desired)
@@ -59,6 +67,9 @@ class ThumbnailWindow:
         for key, value in self.visible.items():
             if value is None:
                 self.pending = (self.generation, key)
+                # The worker receives only this job-local Event, never the
+                # mutable viewport or a reference to the GUI host.
+                self.pending_cancel = Event()
                 return self.pending
         return None
 
@@ -66,6 +77,7 @@ class ThumbnailWindow:
         if job != self.pending:
             return False
         self.pending = None
+        self.pending_cancel = None
         generation, key = job
         if generation != self.generation or key not in self.visible:
             return False

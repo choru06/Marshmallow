@@ -51,20 +51,35 @@ function systemZoneLabel(zone) {
     const entry = systemZoneCity(zone);
     return entry ? entry.name + " · " + zone : zone;
 }
-function systemZoneFilter(zones, query) {
+// The provider snapshot is bounded to 1024 exact identifiers by SystemTimeCard.
+// Prepare comparison strings and display rows once per snapshot, not per
+// keystroke. Keep duplicates/order for callers outside that card as before.
+function buildSystemZoneIndex(zones) {
     if (!Array.isArray(zones)) return [];
+    const aliasesByZone = new Map(cities.map(entry => [entry.zone, entry]));
+    return zones.filter(zone => typeof zone === "string" && zone).map(zone => {
+        const entry = aliasesByZone.get(zone);
+        const canonical = zone.toLowerCase();
+        const aliases = zone === "Asia/Seoul" ? " 한국 대한민국" : zone === "Asia/Shanghai" ? " 상하이" : "";
+        return {
+            row: {id: zone, label: entry ? entry.name + " · " + zone : zone},
+            canonical: canonical,
+            searchable: canonical.replace(/[_/]/g, " ") + (entry ? " " + entry.name + " " + entry.id : "") + aliases
+        };
+    });
+}
+
+function filterSystemZoneIndex(index, query) {
     const needle = typeof query === "string" ? query.normalize("NFKC").toLowerCase().trim() : "";
     const terms = needle.split(/[\s/_-]+/).filter(Boolean);
-    return zones.filter(zone => {
-        if (typeof zone !== "string" || !zone) return false;
-        if (!needle) return true;
-        const canonical = zone.toLowerCase();
-        if (canonical.includes(needle)) return true;
-        const entry = systemZoneCity(zone);
-        const aliases = zone === "Asia/Seoul" ? " 한국 대한민국" : zone === "Asia/Shanghai" ? " 상하이" : "";
-        const searchable = canonical.replace(/[_/]/g, " ") + (entry ? " " + entry.name + " " + entry.id : "") + aliases;
-        return terms.length > 0 && terms.every(term => searchable.includes(term));
-    });
+    if (!needle) return index.map(record => record.row);
+    return index.filter(record => record.canonical.includes(needle)
+        || (terms.length > 0 && terms.every(term => record.searchable.includes(term))))
+        .map(record => record.row);
+}
+
+function systemZoneFilter(zones, query) {
+    return filterSystemZoneIndex(buildSystemZoneIndex(zones), query).map(row => row.id);
 }
 
 // Day of month of the nth (1-based) or last (n = -1) weekday in a month (0-based).

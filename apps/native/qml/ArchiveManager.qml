@@ -17,7 +17,26 @@ MallowWindow {
     property string query: ""
     property string sortMode: "name"
     property bool filesOnly: false
-    readonly property var visibleRows: (catalog.rows || []).filter(r => (!filesOnly || !r.directory) && (!query || r.name.toLocaleLowerCase().includes(query.toLocaleLowerCase()))).sort((a,b) => sortMode === "size" ? b.size-a.size : sortMode === "packed" ? b.packed-a.packed : a.name.localeCompare(b.name))
+    readonly property var sortedRows: sortRows(catalog.rows || [], sortMode)
+    readonly property var visibleRows: filterRows(sortedRows, query, filesOnly)
+    onCatalogChanged: {
+        if (!catalog.rows) {
+            query = ""
+            filesOnly = false
+            if (search) search.clear()
+        }
+    }
+    function sortRows(rows, mode) {
+        // Sort once per catalog/sort change; search must not sort again.
+        return rows.slice().sort((a,b) => mode === "size" ? b.size-a.size
+            : mode === "packed" ? b.packed-a.packed : a.name.localeCompare(b.name))
+    }
+    function filterRows(rows, query, filesOnly) {
+        if (!query && !filesOnly) return rows
+        const needle = query.toLocaleLowerCase()
+        return rows.filter(r => (!filesOnly || !r.directory)
+            && (!needle || r.name.toLocaleLowerCase().includes(needle)))
+    }
     function bytes(value) {
         let number = Math.max(0, Number(value) || 0)
         const units = ["B", "KiB", "MiB", "GiB"]
@@ -159,8 +178,10 @@ MallowWindow {
             visible: !root.creating
             MallowField {
                 id: search
+                objectName: "archiveSearch"
                 theme: root.theme
                 Layout.fillWidth: true
+                enabled: !!root.catalog.rows
                 maximumLength: 128
                 placeholderText: qsTr("ZIP 내부 경로 검색")
                 Accessible.name: placeholderText
@@ -170,6 +191,8 @@ MallowWindow {
             MallowButton {
                 theme: root.theme
                 text: root.filesOnly ? qsTr("파일만") : qsTr("전체")
+                objectName: "archiveFilesOnly"
+                enabled: !!root.catalog.rows
                 primary: root.filesOnly
                 onClicked: root.filesOnly = !root.filesOnly
             }
@@ -199,6 +222,21 @@ MallowWindow {
             Layout.fillWidth: true
             visible: !root.creating && !!root.catalog.rows
             text: qsTr("%1 / %2개 표시 · 목록에 표시되지 않은 파일도 전체 해제 대상입니다.").arg(root.visibleRows.length).arg(root.catalog.count || 0)
+        }
+        MallowButton {
+            theme: root.theme
+            objectName: "archiveClearFilters"
+            Layout.fillWidth: true
+            visible: !root.creating && !!root.catalog.rows && root.visibleRows.length === 0
+                && (root.query.length > 0 || root.filesOnly)
+            enabled: !search.inputMethodComposing
+            text: qsTr("검색·필터 초기화")
+            onClicked: {
+                search.clear()
+                root.query = ""
+                root.filesOnly = false
+                search.forceActiveFocus()
+            }
         }
         ListView {
             id: list

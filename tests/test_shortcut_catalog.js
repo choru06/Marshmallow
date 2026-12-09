@@ -49,7 +49,7 @@ test('no chord means two things in the same group', () => {
 
 test('global keys match what the generated login profile binds', () => {
     const profile = fs.readFileSync(path.join(__dirname, '../companion-shell/standalone/session_profile.py'), 'utf8');
-    const block = profile.match(/^SHORTCUTS = \(([\s\S]*?)\)\n#/m)[1];
+    const block = profile.match(/^SHORTCUTS = \(([\s\S]*?)\)\r?\n#/m)[1];
     const bound = [...block.matchAll(/\("([A-Z])", "[a-z]+", "[A-Za-z]+"\)/g)].map(match => 'Super+' + match[1]);
     assert.ok(bound.length >= 9, 'profile shortcut table was found');
     const global = groups.find(group => group.id === 'global').entries;
