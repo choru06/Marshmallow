@@ -63,8 +63,13 @@ Item {
     property bool syncingValue: false
     onValueChanged: reconcile()
     Component.onCompleted: reconcile()
-    onVisibleChanged: slider.cancelPointer()
-    onEnabledChanged: slider.cancelPointer()
+    readonly property bool presentationActive: visible && enabled
+        && Window.visibility !== Window.Hidden && Window.visibility !== Window.Minimized
+    onPresentationActiveChanged: {
+        if (!slider) return;
+        if (!presentationActive) slider.cancelPointer();
+        else Qt.callLater(row.reconcile);
+    }
     function reconcile() {
         if (slider.pressed || slider.releasePending) return;
         syncingValue = true;
@@ -133,7 +138,7 @@ Item {
                 const target = row.keyTarget(event.key, event.modifiers, slider.value);
                 if (isNaN(target)) return;
                 event.accepted = true;
-                if (slider.pressed || slider.pointerArmed || slider.releasePending) return;
+                if (slider.pressed || slider.pointerArmed || slider.releasePending || slider.pointerInvalidated) return;
                 if (Math.abs(target - slider.value) <= 0.0001) return;
                 slider.value = target;
                 slider.commit();
@@ -143,20 +148,32 @@ Item {
             // keyboard moves remain synchronous.
             property bool pointerArmed: false
             property bool releasePending: false
+            // Cancelled contacts remain invalid until release. A queued
+            // reconciliation while Qt still reports pressed cannot restore
+            // the preview; the actual release must schedule another one.
+            property bool pointerInvalidated: false
             function cancelPointer() {
-                if (!pointerArmed && !releasePending) return;
+                if (!pointerArmed && !releasePending && !pressed && !pointerInvalidated) return;
+                pointerInvalidated = true;
                 pointerArmed = false;
                 releasePending = false;
-                Qt.callLater(row.reconcile);
+                if (!pressed) Qt.callLater(finishCancelled);
+            }
+            function finishCancelled() {
+                if (pressed || !pointerInvalidated) return;
+                // Keep the latch through any synchronously published value
+                // changes while reconciling the actual setting.
+                row.reconcile();
+                pointerInvalidated = false;
             }
             function finishRelease() {
                 if (!releasePending) return;
                 releasePending = false;
-                if (!pressed && !pointerArmed) commit();
+                if (!pressed && !pointerArmed && !pointerInvalidated) commit();
             }
             function commit() {
-                if (row.syncingValue) return;
-                if (!row.enabled || !row.visible) {
+                if (row.syncingValue || pointerInvalidated) return;
+                if (!row.presentationActive) {
                     Qt.callLater(row.reconcile);
                     return;
                 }
@@ -168,15 +185,18 @@ Item {
             }
             onPressedChanged: {
                 if (pressed) {
-                    pointerArmed = true;
+                    pointerInvalidated = !row.presentationActive;
+                    pointerArmed = !pointerInvalidated;
                     releasePending = false;
+                } else if (pointerInvalidated) {
+                    Qt.callLater(finishCancelled);
                 } else if (pointerArmed) {
                     pointerArmed = false;
                     releasePending = true;
                     Qt.callLater(finishRelease);
                 }
             }
-            onMoved: if (!pressed && !pointerArmed && !releasePending) commit()
+            onMoved: if (!pressed && !pointerArmed && !releasePending && !pointerInvalidated) commit()
             PointerPull { control: slider; theme: row.theme; pressed: slider.pressed; follows: false }
             background: Item {
                 Rectangle {
@@ -191,15 +211,18 @@ Item {
                     anchors.verticalCenter: parent.verticalCenter
                     x: slider.handle ? slider.handle.width / 2 : 0
                     width: Math.max(0, slider.width - 2 * x)
-                    height: 6
-                    radius: Math.min(3, width / 2)
+                    // A soft rail swells under the same contact clock as
+                    // the area-preserving thumb. Its center and endpoints
+                    // remain the exact native slider coordinates.
+                    height: slider.handle ? slider.handle.railHeight : 6
+                    radius: Math.min(height / 2, width / 2)
                     color: row.theme.tint
                     Rectangle {
                         objectName: row.keyName + "Fill"
                         x: slider.mirrored ? parent.width - width : 0
                         width: slider.position * parent.width
                         height: parent.height
-                        radius: Math.min(3, width / 2)
+                        radius: Math.min(height / 2, width / 2)
                         color: row.theme.berry
                     }
                 }
@@ -214,8 +237,15 @@ Item {
                 width: Math.max(0, Math.min(28, slider.availableWidth))
                 height: 28
                 Accessible.ignored: true
-                readonly property bool contacted: slider.pressed && slider.pointerArmed && row.enabled && row.visible
-                readonly property bool animateFeedback: dimMotion.spatial && row.enabled && row.visible
+                readonly property bool contacted: slider.pressed && slider.pointerArmed && row.presentationActive
+                readonly property bool animateFeedback: dimMotion.spatial && row.presentationActive
+                    && row.theme.highContrast !== true
+                function foamRailHeight(pressure, stretch) {
+                    const p = Number.isFinite(pressure) ? Math.max(0, Math.min(1, pressure)) : 0;
+                    const s = Number.isFinite(stretch) ? Math.max(0, Math.min(1, stretch / 0.035)) : 0;
+                    return 6 + 2 * p * s;
+                }
+                readonly property real railHeight: animateFeedback ? foamRailHeight(pressure, dimMotion.stretch) : 6
                 readonly property real targetPressure: animateFeedback && contacted ? 1 : 0
                 property real pressure: targetPressure
                 property bool snapping: false
@@ -270,7 +300,8 @@ Item {
                         objectName: row.keyName + "FoamRim"
                         anchors.fill: parent
                         radius: parent.radius
-                        visible: row.theme.highContrast !== true && row.theme.reduceTransparency !== true
+                        visible: row.presentationActive && !slider.visualFocus
+                            && row.theme.highContrast !== true && row.theme.reduceTransparency !== true
                             && (row.theme.effectiveGraphicsQuality || row.theme.graphicsQuality) !== "simple"
                             && (gloss > 0 || grain > 0) && width >= 12
                         readonly property real gloss: typeof row.theme.glossStrength === "number"

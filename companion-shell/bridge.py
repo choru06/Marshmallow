@@ -15,6 +15,7 @@ import os
 import pwd
 from pathlib import Path
 import re
+import selectors
 import shutil
 import socket
 import stat
@@ -55,11 +56,48 @@ class WindowClosedError(BridgeError):
         super().__init__("window-closed", "선택한 창이 닫혔습니다. 다른 창을 고르세요.")
 
 
+COMMAND_OUTPUT_LIMIT = 8 * 1024 * 1024
+
+
 def output(args, *, timeout=4):
-    # Device CLIs translate status words in the desktop locale. Their output is
-    # a protocol here; retain UTF-8 for SSIDs/window titles, but stable C labels.
-    return subprocess.run(args, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                          env={**os.environ, "LC_ALL": "C"}, timeout=timeout, check=True).stdout
+    # Stable machine labels, but preserve UTF-8 names and the old newline policy.
+    deadline = time.monotonic() + timeout
+    stdout, stderr = bytearray(), bytearray()
+    with subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                          env={**os.environ, "LC_ALL": "C"}, bufsize=0) as child:
+        try:
+            with selectors.PollSelector() as selector:
+                selector.register(child.stdout, selectors.EVENT_READ, stdout)
+                selector.register(child.stderr, selectors.EVENT_READ, stderr)
+                while selector.get_map():
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise subprocess.TimeoutExpired(args, timeout)
+                    for key, _ in selector.select(remaining):
+                        budget = COMMAND_OUTPUT_LIMIT - len(stdout) - len(stderr)
+                        chunk = os.read(key.fd, min(65536, budget + 1))
+                        if not chunk:
+                            selector.unregister(key.fileobj)
+                            continue
+                        if len(chunk) > budget:
+                            # Never return a truncated protocol reply as success.
+                            raise subprocess.SubprocessError("command output limit exceeded")
+                        key.data.extend(chunk)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise subprocess.TimeoutExpired(args, timeout)
+            code = child.wait(timeout=remaining)
+        finally:
+            # A failed capture owns only the CLI we spawned, not other session
+            # services. Close inherited pipes through Popen and reap the child.
+            if child.poll() is None:
+                child.kill()
+    def decode(data):
+        return data.decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
+    result = decode(stdout)
+    if code:
+        raise subprocess.CalledProcessError(code, args, result, decode(stderr))
+    return result
 
 
 def dbus(service, path, interface, method, *args):

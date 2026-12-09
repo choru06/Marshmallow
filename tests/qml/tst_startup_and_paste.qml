@@ -116,6 +116,32 @@ Item {
             paste.activeKey = "123";
             compare(worker.command[4], "123");
         }
+        function test_paste_gate_revalidates_during_pending_release() {
+            for (const change of ["privacy", "history", "focus", "clipboard"]) {
+                const paste = createTemporaryObject(gate, root);
+                paste.allowed = true;
+                paste.shellFocused = true;
+                paste.eligibleValues = ["fixture"];
+                Quickshell.clipboardText = "fixture";
+                verify(paste.arm("123","fixture"));
+                const retire = () => {
+                    if (paste.pending) return;
+                    if (change === "privacy") { paste.allowed=false; paste.allowed=true; }
+                    if (change === "history") { paste.eligibleValues=[]; paste.eligibleValues=["fixture"]; }
+                    if (change === "focus") { paste.activeKey="456"; paste.activeKey="123"; }
+                    if (change === "clipboard") { Quickshell.clipboardText="other"; Quickshell.clipboardText="fixture"; }
+                };
+                paste.pendingChanged.connect(retire);
+                try {
+                    paste.shellFocused=false;
+                    paste.activeKey="123";
+                    verify(!paste.pending);
+                    verify(!paste.worker.running, change);
+                    compare(paste.handoff,null);
+                    compare(paste.expected,"");
+                } finally { paste.pendingChanged.disconnect(retire); }
+            }
+        }
         function test_paste_gate_cancels_when_shared_history_is_deleted() {
             const paste = createTemporaryObject(gate, root);
             verify(paste !== null);

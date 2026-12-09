@@ -77,6 +77,7 @@ GridLayout {
     }
     MallowButton {
         theme: tools.theme
+        objectName: "pdfRangeExtract"
         text: qsTr("범위 추출")
         Layout.fillWidth: true
         enabled: !tools.host.busy && tools.host.count > 0

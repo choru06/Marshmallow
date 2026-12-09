@@ -121,3 +121,20 @@ function timedTrendSummary(points, label) {
         + " 최저 " + Math.round(Math.min.apply(null, values)) + "%, 최고 "
         + Math.round(Math.max.apply(null, values)) + "%";
 }
+
+// Reserve the graph slot before its first valid sample. If it does not fit,
+// the number wins. Neither a missing graph nor a new observation reflows Flow.
+function metricLayout(available, measuredLabel, graphWidth, gap, mirrored) {
+    const safe = value => Number.isFinite(value) ? Math.max(0, value) : 0;
+    const viewport = safe(available);
+    const text = Math.ceil(safe(measuredLabel));
+    const graph = safe(graphWidth);
+    const spacing = safe(gap);
+    const hasGraph = graph > 0 && viewport >= text + spacing + graph;
+    const labelWidth = Math.min(viewport, text);
+    const width = labelWidth + (hasGraph ? spacing + graph : 0);
+    return {width: width, labelWidth: labelWidth,
+        labelX: hasGraph && mirrored ? graph + spacing : 0,
+        graphWidth: hasGraph ? graph : 0,
+        graphX: hasGraph && !mirrored ? labelWidth + spacing : 0};
+}

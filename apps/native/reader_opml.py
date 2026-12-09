@@ -1,13 +1,11 @@
 """Bounded OPML exchange, with no network access or overwrite."""
-import errno
 import hashlib
-import os
 from pathlib import Path
 import re
-import uuid
 import xml.etree.ElementTree as ET
-from .reader_core import MAX_FEEDS, https_url, plain
-from .notes_files import read_regular_file
+from .reader_core import MAX_FEEDS, https_url
+from .notes_files import publish_new_file, read_regular_file
+from .notes_store import NotesError
 
 MAX_OPML = 256 * 1024
 MAX_OUTLINES = 1024
@@ -36,7 +34,10 @@ def parse_opml(raw):
         seen.add(url)
         if len(rows) >= MAX_FEEDS:
             raise ValueError('feed-limit')
-        rows.append((url, plain(item.get('title') or item.get('text') or '', 256) or url))
+        # XML attributes are already decoded literal text, not HTML.
+        title = item.get('title', '')
+        label = title if title.strip() else item.get('text', '')
+        rows.append((url, label[:256] if label.strip() else url))
     if not rows:
         raise ValueError('empty-opml')
     return rows
@@ -80,53 +81,15 @@ def encode_opml(rows):
     return data
 
 
-def _check_parent(path, directory):
-    if not os.path.samestat(path.parent.lstat(), os.fstat(directory)):
-        raise OSError(errno.ESTALE, os.strerror(errno.ESTALE), path.parent)
-
-
 def save_opml(path, data):
     path = Path(path)
     if not path.is_absolute() or path.suffix.lower() != '.opml' or len(data) > MAX_OPML:
         raise ValueError('invalid-path')
-    directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
     try:
-        temporary = '.mallow-opml-' + uuid.uuid4().hex
-        fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
-                     0o600, dir_fd=directory)
-        published = False
-        try:
-            try:
-                with os.fdopen(fd, 'wb', closefd=False) as stream:
-                    stream.write(data)
-                    stream.flush()
-                    written = os.fstat(fd)
-                    os.fsync(fd)
-                _check_parent(path, directory)
-                current = os.fstat(fd)
-                if (current.st_size, current.st_mtime_ns, current.st_ctime_ns) != (
-                    written.st_size, written.st_mtime_ns, written.st_ctime_ns
-                ):
-                    raise OSError(errno.ESTALE, os.strerror(errno.ESTALE), path)
-                # Link the verified inode and fail if the destination already exists.
-                os.link(f'/proc/self/fd/{fd}', path.name, dst_dir_fd=directory, follow_symlinks=True)
-                published = True
-            finally:
-                os.unlink(temporary, dir_fd=directory)
-            linked = os.fstat(fd)
-            os.fsync(directory)
-            _check_parent(path, directory)
-            named = os.stat(path.name, dir_fd=directory, follow_symlinks=False)
-            return (os.path.samestat(linked, named)
-                    and (linked.st_size, linked.st_mtime_ns) == (written.st_size, written.st_mtime_ns)
-                    and (linked.st_size, linked.st_mtime_ns, linked.st_ctime_ns)
-                    == (named.st_size, named.st_mtime_ns, named.st_ctime_ns))
-        except OSError:
-            # A publication with unconfirmed durability must keep the published file.
-            if published:
-                return False
-            raise
-        finally:
-            os.close(fd)
-    finally:
-        os.close(directory)
+        with publish_new_file(path, nofollow_parent=True, prefix='.mallow-opml-') as stream:
+            stream.write(data)
+    except NotesError as exc:
+        if exc.code == 'export-sync-failed':
+            return False
+        raise
+    return True

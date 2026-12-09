@@ -102,6 +102,9 @@ def rename_entry(path, expected, old, source_identity, new):
             # The selected path can move while the approved source is pinned.
             if directory_identity(os.lstat(path)) != expected:
                 raise ValueError('directory changed')
+            # Re-observe the source name after pinning and checking the directory.
+            if entry_identity(os.stat(old, dir_fd=fd, follow_symlinks=False)) != source_identity:
+                raise ValueError('source entry changed')
             # Linux RENAME_NOREPLACE protects the destination atomically.
             # Source stat and rename are separate syscalls; detect observed
             # races afterward rather than attempting an unsafe rollback.

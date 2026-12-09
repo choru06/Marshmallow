@@ -5,7 +5,7 @@ import sqlite3
 from PySide6.QtCore import QObject, Property, Slot
 from .planning_backup_host import PlanningBackupHost
 from .host import AppHost
-from .calendar_core import CalendarStore, data_path, step_date, shift_day, civil, parse_quick_event
+from .calendar_core import CalendarStore, data_path, step_date, step_month, shift_day, civil, parse_quick_event
 
 
 class CalendarHost(AppHost):
@@ -71,7 +71,7 @@ class CalendarHost(AppHost):
     @Slot(str, int, int, result=str)
     def stepCalendarMonth(self, value, amount, preferred_day):
         try:
-            return step_date(value, amount, False, preferred_day)
+            return step_month(value, amount, preferred_day)
         except ValueError:
             return value
 

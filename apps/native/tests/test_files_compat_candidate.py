@@ -32,3 +32,22 @@ class CompatCandidateTests(unittest.TestCase):
                     self.assertEqual(compat_candidate(path, mode), expected)
         for path in (None, 7, Path('/tmp/file.exe'), 'relative.exe', ''):
             self.assertFalse(compat_candidate(path, stat.S_IFREG | 0o700))
+
+    def test_ordinary_paths_do_not_construct_path_objects(self):
+        from unittest.mock import patch
+        from apps.native import files_compat, files_preview
+        with patch.object(files_compat, 'Path', side_effect=AssertionError('candidate allocated Path')), \
+                patch.object(files_preview, 'Path', side_effect=AssertionError('suffix allocated Path')):
+            for name, expected in [('app.EXE', True), ('noext', True), ('scene.blend', False),
+                                   ('a..DLL', True), ('render.png', False), ('한글.JAR', True)]:
+                self.assertEqual(compat_candidate('/tmp/' + name, stat.S_IFREG | 0o600), expected)
+
+    def test_unusual_suffix_paths_preserve_pathlib_semantics(self):
+        paths = ['/tmp/a.exe/', '/tmp/a.exe/.', '/tmp/a.exe//', '/tmp/a.exe/..',
+                 '/tmp/.exe', '/tmp/..exe', '/tmp/a.exe.', '/tmp/.hidden.py',
+                 '/tmp/a\\b.EXE', '//tmp/a.DLL', '/tmp/a.\udcff']
+        for path in paths:
+            for mode in (stat.S_IFREG | 0o600, stat.S_IFREG | 0o700, stat.S_IFDIR, stat.S_IFLNK):
+                suffix = Path(path).suffix.casefold()
+                expected = stat.S_ISREG(mode) and (suffix in COMPAT_SUFFIXES or not suffix or bool(mode & 0o111))
+                self.assertEqual(compat_candidate(path, mode), expected, repr(path))

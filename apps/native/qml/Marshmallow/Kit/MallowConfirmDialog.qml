@@ -11,6 +11,8 @@ Dialog {
     property string cancelText: qsTr("취소")
     // Action sheets can share the same modal motion with only a close button.
     property bool confirmationVisible: true
+    // Input dialogs may keep the action visible while draft input is invalid.
+    property bool confirmationEnabled: true
     // Qt owns modal lifetime, escape/accept/reject and focus restoration.
     // The shared controller owns the painted pose. No deferred data action.
     property bool presentationRequested: false
@@ -156,7 +158,7 @@ Dialog {
                 id: confirmButton
                 objectName: control.confirmationVisible ? "confirmButton" : ""
                 visible: control.confirmationVisible
-                enabled: control.confirmationVisible
+                enabled: control.confirmationVisible && control.confirmationEnabled
                 theme: control.theme
                 text: control.confirmationText
                 primary: true

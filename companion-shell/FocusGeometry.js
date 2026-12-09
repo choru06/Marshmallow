@@ -23,33 +23,66 @@ function reveal(position, origin, contentHeight, height, top, bottom, padding, a
 // Map the same painted target for both shell scroll containers. Clipping
 // ancestors bound the target; never scroll the parent to a nested editor's
 // invisible content. The canvas itself is not a clip in content coordinates.
-function paintedBounds(item, canvas) {
-    const corners=[item.mapToItem(canvas,0,0),item.mapToItem(canvas,item.width,0),
-                   item.mapToItem(canvas,0,item.height),item.mapToItem(canvas,item.width,item.height)];
-    const ys=corners.map(p=>p.y), xs=corners.map(p=>p.x);
-    return {top:Math.min(...ys),bottom:Math.max(...ys),left:Math.min(...xs),right:Math.max(...xs)};
+function mappedQuad(item, canvas) {
+    if (!(item.width>0 && item.height>0)) return null;
+    const quad=[item.mapToItem(canvas,0,0),item.mapToItem(canvas,item.width,0),
+                item.mapToItem(canvas,item.width,item.height),item.mapToItem(canvas,0,item.height)];
+    return quad.every(p=>Number.isFinite(p.x)&&Number.isFinite(p.y)) ? quad : null;
+}
+function cross(a,b,p) {
+    return (b.x-a.x)*(p.y-a.y)-(b.y-a.y)*(p.x-a.x);
+}
+function signedArea(points) {
+    // Translate to the first vertex to avoid cancellation at large origins.
+    let area=0;
+    for(let i=1;i+1<points.length;i++) area+=cross(points[0],points[i],points[i+1]);
+    return area;
+}
+// Intersect convex painted quadrilaterals, not just their vertical extents.
+// Clipping may leave a polygon with more than four vertices. Mirrored
+// transforms reverse the winding, so determine the interior per clip.
+function clipPolygon(points, quad) {
+    const winding=Math.sign(signedArea(quad));
+    if (!winding) return [];
+    for(let i=0;i<quad.length && points.length;i++) {
+        const a=quad[i], b=quad[(i+1)%quad.length], next=[];
+        let previous=points[points.length-1], before=winding*cross(a,b,previous);
+        for(const point of points) {
+            const after=winding*cross(a,b,point);
+            if ((before>=0)!==(after>=0)) {
+                const ratio=before/(before-after);
+                next.push({x:previous.x+(point.x-previous.x)*ratio,
+                           y:previous.y+(point.y-previous.y)*ratio});
+            }
+            if(after>=0) next.push(point);
+            previous=point;
+            before=after;
+        }
+        points=next;
+    }
+    return points;
 }
 function visibleBounds(item, canvas) {
-    if (!item || !item.visible || item===canvas || !(item.width>0) || !(item.height>0)) return null;
-    // Reject foreign focus before mapToItem: different windows may not
-    // share a scene, and their coordinates must never affect this viewport.
+    if (!item || !item.visible || item===canvas) return null;
+    // Reject foreign focus before mapping any points.
     let ancestor=item.parent;
     while (ancestor && ancestor!==canvas) ancestor=ancestor.parent;
     if (ancestor!==canvas) return null;
+    let points=mappedQuad(item,canvas);
+    if (!points || !signedArea(points)) return null;
     ancestor=item.parent;
-    const bounds=paintedBounds(item,canvas);
     while(ancestor && ancestor!==canvas) {
         if (!ancestor.visible) return null;
         if (ancestor.clip) {
-            if (ancestor.height<=0 || ancestor.width<=0) return null;
-            const clipped=paintedBounds(ancestor,canvas);
-            bounds.top=Math.max(bounds.top,clipped.top);
-            bounds.bottom=Math.min(bounds.bottom,clipped.bottom);
-            bounds.left=Math.max(bounds.left,clipped.left);
-            bounds.right=Math.min(bounds.right,clipped.right);
+            const quad=mappedQuad(ancestor,canvas);
+            if (!quad) return null;
+            points=clipPolygon(points,quad);
+            if(points.length<3 || !signedArea(points)) return null;
         }
         ancestor=ancestor.parent;
     }
-    return ancestor===canvas && [bounds.top,bounds.bottom,bounds.left,bounds.right].every(Number.isFinite)
-        && bounds.bottom>bounds.top && bounds.right>bounds.left ? {top:bounds.top,bottom:bounds.bottom} : null;
+    const ys=points.map(p=>p.y);
+    const top=Math.min(...ys), bottom=Math.max(...ys);
+    return ancestor===canvas && Number.isFinite(top) && Number.isFinite(bottom)
+        && bottom>top ? {top,bottom} : null;
 }

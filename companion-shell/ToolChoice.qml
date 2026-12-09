@@ -11,6 +11,22 @@ ComboBox {
     property string label: ""
     property real popupWidth: width
     property real popupMaximumHeight: 280
+    readonly property real optionHeight: Design.touchTarget + Design.spacing[0]
+    readonly property real popupMargin: Design.spacing[0]
+    // Size from the control's option count, not the lazy popup delegate
+    // model. A closed popup must have the same intrinsic size on open.
+    function popupExtent(preferred, viewport, margin) {
+        const extent = Number.isFinite(preferred) ? Math.max(0, preferred) : 0;
+        const inset = Number.isFinite(margin) ? Math.max(0, margin) : 0;
+        return Number.isFinite(viewport) ? Math.min(extent, Math.max(0, viewport - 2 * inset)) : extent;
+    }
+    function popupHeight(count, rowHeight, padding, maximum, viewport, margin) {
+        const rows = Number.isFinite(count) ? Math.max(0, Math.floor(count)) : 0;
+        const row = Number.isFinite(rowHeight) ? Math.max(0, rowHeight) : 0;
+        const pad = Number.isFinite(padding) ? Math.max(0, padding) : 0;
+        const cap = Number.isFinite(maximum) ? Math.max(0, maximum) : 0;
+        return popupExtent(Math.min(rows * row + 2 * pad, cap), viewport, margin);
+    }
     Layout.fillWidth: true
     implicitHeight: Design.touchTarget + Design.spacing[0]
     implicitWidth: 160
@@ -85,7 +101,7 @@ ComboBox {
         required property var modelData
         required property int index
         width: ListView.view ? ListView.view.width : choice.width
-        height: Design.touchTarget + Design.spacing[0]
+        height: choice.optionHeight
         highlighted: choice.highlightedIndex === index
         text: modelData.label
         Accessible.name: text
@@ -135,17 +151,36 @@ ComboBox {
         }
     }
     popup: Popup {
+        id: optionsPopup
         y: choice.height + Design.spacing[0]
         x: choice.mirrored ? 0 : Math.min(0, choice.width - width)
-        width: choice.popupWidth
+        // Let Qt's overlay positioner fit the resulting rectangle within
+        // the window, including callers inside scrolled or mirrored pages.
+        margins: choice.popupMargin
+        width: choice.popupExtent(choice.popupWidth,
+            choice.Window.window ? choice.Window.window.width : NaN, margins)
         padding: Design.spacing[0]
-        implicitHeight: Math.min(contentItem.implicitHeight + 2 * padding, choice.popupMaximumHeight,
-                                 choice.Window.window ? Math.max(choice.implicitHeight, choice.Window.window.height - Design.spacing[3]) : choice.popupMaximumHeight)
+        implicitHeight: choice.popupHeight(choice.count, choice.optionHeight, padding,
+            choice.popupMaximumHeight, choice.Window.window ? choice.Window.window.height : NaN, margins)
+        onOpened: {
+            // Lazy delegates do not exist while closed. Reveal the actual
+            // selection after model/layout activation, without changing it.
+            optionsList.forceLayout();
+            if (choice.currentIndex >= 0 && choice.currentIndex < optionsList.count)
+                optionsList.positionViewAtIndex(choice.currentIndex, ListView.Contain);
+        }
         contentItem: ListView {
+            id: optionsList
             clip: true
             implicitHeight: contentHeight
             model: choice.popup.visible ? choice.delegateModel : null
             currentIndex: choice.highlightedIndex
+            // The complete highlighted row stays visible during keyboard
+            // navigation, not just a sliver at the viewport boundary.
+            highlightRangeMode: ListView.ApplyRange
+            preferredHighlightBegin: 0
+            preferredHighlightEnd: height
+            highlightMoveDuration: 0
             boundsBehavior: Flickable.StopAtBounds
             ScrollIndicator.vertical: ScrollIndicator {}
         }
