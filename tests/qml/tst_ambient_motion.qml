@@ -251,6 +251,26 @@ Item {
             compare(mascot.bodyScaleY, 1);
             compare(mascot.lift, 0);
         }
+        function test_sleep_to_happy_preserves_the_painted_breath_then_compresses() {
+            const mascot = make(mascotComponent, {mood: "sleep"});
+            tryVerify(() => mascot.breathPhase > 0.4, 3000);
+            const old = mascot.breathPhase;
+            mascot.mood = "happy";
+            verify(mascot.celebrating);
+            fuzzyCompare(mascot.breathPhase, old, 0.01);
+            tryVerify(() => mascot.cheerPhase < -0.1);
+            tryCompare(mascot, "celebrating", false, 3000);
+            compare(mascot.breathPhase, 0);
+            compare(mascot.bodyScaleX, 1);
+            compare(mascot.bodyScaleY, 1);
+            ambientTheme.motionOverrides = ({stretch: 0});
+            mascot.cheer();
+            tryVerify(() => mascot.cheerPhase < -0.1);
+            compare(mascot.bodyScaleX, 1);
+            compare(mascot.bodyScaleY, 1);
+            mascot.presentationActive = false;
+            compare(mascot.celebrating, false);
+        }
         function test_recipe_change_stops_a_celebration_at_rest() {
             const mascot = make(mascotComponent);
             mascot.cheer();

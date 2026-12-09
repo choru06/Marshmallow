@@ -62,7 +62,7 @@ Item {
     function cheer() {
         if (!motionReady || !lively || !presentationVisible) return;
         breathe.stop();
-        breathPhase = 0;
+        // Keep the painted breath until the compression group takes over.
         hop.restart();
     }
     function refreshMotion() {
@@ -80,8 +80,11 @@ Item {
         if (mood === "happy") cheer();
     }
     onMoodChanged: if (motionReady) {
-        refreshMotion();
-        if (mood === "happy") cheer();
+        if (mood === "happy" && lively && presentationVisible) {
+            reopen.stop();
+            blinking = false;
+            cheer();
+        } else refreshMotion();
     }
     onPresentationVisibleChanged: if (motionReady) refreshMotion()
     onDecorativeChanged: if (motionReady) refreshMotion()
@@ -97,11 +100,18 @@ Item {
     Timer { id: reopen; interval: 130; onTriggered: mascot.blinking = false }
     SequentialAnimation {
         id: hop
-        NumberAnimation {
-            target: mascot; property: "cheerPhase"; to: -1
-            duration: mascotMotion.duration("press")
-            easing.type: mascotMotion.easing("press")
-            easing.bezierCurve: mascotMotion.bezierCurve("press")
+        ParallelAnimation {
+            NumberAnimation {
+                target: mascot; property: "cheerPhase"; to: -1
+                duration: mascotMotion.duration("press")
+                easing.type: mascotMotion.easing("press")
+                easing.bezierCurve: mascotMotion.bezierCurve("press")
+            }
+            NumberAnimation {
+                target: mascot; property: "breathPhase"; to: 0
+                duration: mascotMotion.duration("press")
+                easing.type: Easing.OutCubic
+            }
         }
         NumberAnimation {
             target: mascot; property: "cheerPhase"; to: 1
