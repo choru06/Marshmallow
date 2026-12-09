@@ -11,10 +11,13 @@ Rectangle {
     property string title: ""
     property string mode: typeof theme.mediaArtworkMode === "string" ? theme.mediaArtworkMode : "local"
     property bool active: visible
+    // A readiness-gated owner can explicitly preload while its placeholder is
+    // visible. It must still revoke active when its presentation is hidden.
+    property bool preloadForReady: false
     property color foreground: theme.ink
     property color backgroundColor: Qt.rgba(foreground.r, foreground.g, foreground.b, 0.10)
     readonly property var coverFrame: Geometry.frame(width,height,radius)
-    readonly property bool presentationActive: Geometry.presentation(active,visible,width,height)
+    readonly property bool presentationActive: Geometry.presentation(active,visible || preloadForReady,width,height)
         && Window.visibility !== Window.Hidden && Window.visibility !== Window.Minimized
     property real arrivalScale: 1
     property real arrivalShift: 0

@@ -801,6 +801,11 @@ Item {
             first.trackArtUrl = Qt.resolvedUrl("shell/icons/play.svg").toString();
             tryCompare(artwork, "showingArtwork", true);
             compare(glyph.visible, false);
+            island.presentationActive = false;
+            compare(findChild(artwork,"mediaArtworkImage").source.toString(),"");
+            island.presentationActive = true;
+            tryCompare(artwork,"showingArtwork",true);
+            tryCompare(process,"running",true);
             const bars = [];
             for (let i = 0; i < 6; ++i) bars.push(findChild(island, "islandMediaBar-" + i));
             const frame = [1, 0.8, 0.6, 0.4, 0.2, 0];
