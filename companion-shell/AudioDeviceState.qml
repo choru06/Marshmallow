@@ -29,6 +29,9 @@ QtObject {
     property var inputRequest: null
     property string outputMessage: ""
     property string inputMessage: ""
+    // Reserve each direction before notifying QML observers. One direction
+    // never owns or retires the other direction's selection.
+    readonly property var selectionGate: ({output:null,input:null})
     function pendingFor(sink) { return sink ? outputRequest : inputRequest; }
     function setPending(sink, value) {
         if (sink) outputRequest = value;
@@ -48,51 +51,80 @@ QtObject {
     function observedDefault(sink) {
         return sink ? Pipewire.defaultAudioSink : Pipewire.defaultAudioSource;
     }
+    function gateKey(sink) { return sink ? "output" : "input"; }
+    function selectionLive(sink, node) {
+        return Pipewire.ready === true && Logic.liveNode(Logic.hardwareDevices(liveNodes(),sink),node);
+    }
     function select(sink, node) {
-        if (!Pipewire.ready || !node || !Number.isInteger(node.id)) return false;
-        const list = Logic.hardwareDevices(liveNodes(), sink);
-        if (!Logic.liveNode(list, node)) return false;
-        const current = observedDefault(sink);
-        const pending = pendingFor(sink);
-        if (current === node || (pending && pending.node === node)) return false;
-        setMessage(sink, "");
-        const request = {id: node.id, node: node, label: Logic.deviceLabel(node)};
-        setPending(sink, request);
-        timerFor(sink).restart();
+        const key=gateKey(sink);
+        if (selectionGate[key] || !node || !Number.isInteger(node.id) || !selectionLive(sink,node)) return false;
+        const current=observedDefault(sink), pending=pendingFor(sink);
+        if (current===node || (pending && pending.node===node)) return false;
+        const request={id:node.id,node:node,label:Logic.deviceLabel(node)};
+        const attempt={request:request,retired:false,finishing:false};
+        selectionGate[key]=attempt;
         try {
-            if (sink) Pipewire.preferredDefaultAudioSink = node;
-            else Pipewire.preferredDefaultAudioSource = node;
-        } catch (error) {
-            fail(sink, "기본 장치를 바꾸지 못했습니다: " + request.label);
-            return true;
+            setPending(sink,request);
+            setMessage(sink,"");
+            if (attempt.retired || !selectionLive(sink,node) || pendingFor(sink)!==request) {
+                fail(sink,"장치가 분리되어 바꾸지 못했습니다: "+request.label);
+                return false;
+            }
+            if (observedDefault(sink)!==node) {
+                try {
+                    if (sink) Pipewire.preferredDefaultAudioSink=node;
+                    else Pipewire.preferredDefaultAudioSource=node;
+                } catch (_) {
+                    fail(sink,"기본 장치를 바꾸지 못했습니다: "+request.label);
+                    return true;
+                }
+            }
+            if (attempt.retired || !selectionLive(sink,node)) {
+                fail(sink,"장치가 분리되어 바꾸지 못했습니다: "+request.label);
+                return true;
+            }
+            if (observedDefault(sink)===node) clear(sink);
+            else timerFor(sink).restart();
+        } finally {
+            selectionGate[key]=null;
         }
         check(sink);
         return true;
     }
-    function clear(sink) {
-        setPending(sink, null);
-        timerFor(sink).stop();
+    function settleSelection(sink,text) {
+        const key=gateKey(sink), previous=selectionGate[key];
+        if (previous && previous.finishing) return;
+        const guard={request:null,retired:true,finishing:true};
+        if (previous) previous.retired=true;
+        selectionGate[key]=guard;
+        try {
+            timerFor(sink).stop();
+            setPending(sink,null);
+            if (text!==undefined) setMessage(sink,text);
+        } finally { selectionGate[key]=previous; }
     }
-    function fail(sink, text) {
-        setMessage(sink, text);
-        clear(sink);
-    }
+    function clear(sink) { settleSelection(sink,undefined); }
+    function fail(sink,text) { settleSelection(sink,text); }
     function check(sink) {
-        const pending = pendingFor(sink);
+        const attempt=selectionGate[gateKey(sink)];
+        if (attempt) {
+            if (!attempt.finishing && !selectionLive(sink,attempt.request.node)) attempt.retired=true;
+            return;
+        }
+        const pending=pendingFor(sink);
         if (!pending) return;
         if (!Pipewire.ready) {
-            fail(sink, "PipeWire 연결이 끊겨 장치를 바꾸지 못했습니다.");
+            fail(sink,"PipeWire 연결이 끊겨 장치를 바꾸지 못했습니다.");
             return;
         }
-        const list = Logic.hardwareDevices(liveNodes(), sink);
-        if (!Logic.liveNode(list, pending.node)) {
-            fail(sink, "장치가 분리되어 바꾸지 못했습니다: " + pending.label);
+        if (!selectionLive(sink,pending.node)) {
+            fail(sink,"장치가 분리되어 바꾸지 못했습니다: "+pending.label);
             return;
         }
-        const current = observedDefault(sink);
-        if (current === pending.node) clear(sink);
+        if (observedDefault(sink)===pending.node) clear(sink);
     }
     function expired(sink) {
+        if (selectionGate[gateKey(sink)]) return;
         check(sink);
         const pending = pendingFor(sink);
         if (!pending) return;
