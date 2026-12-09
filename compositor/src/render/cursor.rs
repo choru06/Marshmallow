@@ -2,10 +2,10 @@
 //! Small original fallback cursor images for confined nested pointers.
 //!
 //! Host cursor placement cannot follow a guest confinement region. Keep one
-//! cached image and render it at the guest position instead. Moving it reuses
+//! small cache of images and render at the guest position instead. Moving reuses
 //! both the memory buffer and render identity, so damage stays local.
 
-use std::cell::RefCell;
+use std::{cell::RefCell, collections::VecDeque};
 
 use smithay::{
     backend::{
@@ -23,6 +23,7 @@ use smithay::{
 };
 
 const SIZE: i32 = 32;
+const CACHE_ENTRIES: usize = 2;
 type Segment = ((f64, f64), (f64, f64));
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -153,7 +154,7 @@ impl CachedCursor {
 
 #[derive(Default)]
 pub struct CursorPaint {
-    cached: RefCell<Option<CachedCursor>>,
+    cached: RefCell<VecDeque<CachedCursor>>,
 }
 
 impl CursorPaint {
@@ -168,14 +169,23 @@ impl CursorPaint {
         R::TextureId: Send + Clone + 'static,
     {
         let shape = Shape::for_icon(icon);
-        // Bounded to one 128x128 RGBA image (64 KiB), including large or
-        // fractional output scales. Coordinates remain in logical pixels.
+        // Two 128x128 RGBA images at most (128 KiB of pixel data),
+        // including large or fractional scales. The second entry avoids
+        // re-rasterizing when crossing a text/resize boundary repeatedly.
+        // Coordinates remain in logical pixels.
         let raster_scale = (scale.x.max(scale.y).ceil() as i32).clamp(1, 4);
         let mut cached = self.cached.borrow_mut();
-        let entry = cached.get_or_insert_with(|| CachedCursor::new(shape, raster_scale));
-        if entry.shape != shape || entry.scale != raster_scale {
-            *entry = CachedCursor::new(shape, raster_scale);
+        if let Some(index) = cached.iter().position(|entry| entry.shape == shape && entry.scale == raster_scale) {
+            // Keep the buffer and its renderer-specific texture/commit IDs.
+            let entry = cached.remove(index).expect("observed cache index");
+            cached.push_front(entry);
+        } else {
+            if cached.len() == CACHE_ENTRIES {
+                cached.pop_back();
+            }
+            cached.push_front(CachedCursor::new(shape, raster_scale));
         }
+        let entry = cached.front().expect("cursor cache populated");
         let location = (pointer - shape.hotspot().to_f64()).to_physical(scale);
         MemoryRenderBufferRenderElement::from_buffer(
             renderer,
@@ -272,6 +282,33 @@ fn raster(shape: Shape, scale: i32) -> Vec<u8> {
 mod tests {
     use super::*;
     use smithay::backend::renderer::{element::Element, pixman::PixmanRenderer};
+
+    #[test]
+    fn alternating_shapes_and_scales_reuse_two_entries_and_evict_only_the_oldest() {
+        let paint = CursorPaint::default();
+        let mut renderer = PixmanRenderer::new().unwrap();
+        let point = (100.0, 50.0).into();
+        let arrow = paint.element(&mut renderer, CursorIcon::Default, point, 1.0.into()).unwrap();
+        let text = paint.element(&mut renderer, CursorIcon::Text, point, 1.0.into()).unwrap();
+        assert_ne!(arrow.id(), text.id());
+        for _ in 0..128 {
+            let a = paint.element(&mut renderer, CursorIcon::Default, point, 1.0.into()).unwrap();
+            let b = paint.element(&mut renderer, CursorIcon::Text, point, 1.0.into()).unwrap();
+            assert_eq!(a.id(), arrow.id());
+            assert_eq!(b.id(), text.id());
+            assert_eq!(a.current_commit(), arrow.current_commit());
+            assert_eq!(b.current_commit(), text.current_commit());
+        }
+        assert_eq!(paint.cached.borrow().len(), CACHE_ENTRIES);
+        let scaled = paint.element(&mut renderer, CursorIcon::Text, point, 1.5.into()).unwrap();
+        assert_ne!(scaled.id(), text.id());
+        assert_eq!(paint.cached.borrow().len(), CACHE_ENTRIES);
+        let restored = paint.element(&mut renderer, CursorIcon::Text, point, 1.0.into()).unwrap();
+        assert_eq!(restored.id(), text.id());
+        let evicted = paint.element(&mut renderer, CursorIcon::Default, point, 1.0.into()).unwrap();
+        assert_ne!(evicted.id(), arrow.id());
+        assert_eq!(paint.cached.borrow().len(), CACHE_ENTRIES);
+    }
 
     #[test]
     fn moving_cursor_reuses_render_identity_and_scale_change_invalidates_it() {
