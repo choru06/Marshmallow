@@ -46,6 +46,12 @@ use wayland_client::{
     },
     Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum,
 };
+use wayland_protocols::wp::pointer_gestures::zv1::client::{
+    zwp_pointer_gestures_v1::ZwpPointerGesturesV1,
+    zwp_pointer_gesture_pinch_v1::{self, ZwpPointerGesturePinchV1},
+    zwp_pointer_gesture_swipe_v1::{self, ZwpPointerGestureSwipeV1},
+    zwp_pointer_gesture_hold_v1::{self, ZwpPointerGestureHoldV1},
+};
 use wayland_protocols::wp::relative_pointer::zv1::client::{
     zwp_relative_pointer_manager_v1::ZwpRelativePointerManagerV1,
     zwp_relative_pointer_v1::{self, ZwpRelativePointerV1},
@@ -313,6 +319,10 @@ pub(crate) struct TestClientState {
     pub wm_base: Option<XdgWmBase>,
     pub seat: Option<WlSeat>,
     pub pointer: Option<WlPointer>,
+    pub pointer_gestures: Option<ZwpPointerGesturesV1>,
+    pub pinch_events: Vec<zwp_pointer_gesture_pinch_v1::Event>,
+    pub swipe_events: Vec<zwp_pointer_gesture_swipe_v1::Event>,
+    pub hold_events: Vec<zwp_pointer_gesture_hold_v1::Event>,
     pub relative_pointer: Option<ZwpRelativePointerManagerV1>,
     pub relative_motion: Vec<(f64, f64, f64, f64)>,
     pub pointer_constraints: Option<ZwpPointerConstraintsV1>,
@@ -358,6 +368,7 @@ impl Dispatch<WlRegistry, ()> for TestClientState {
                 "wl_subcompositor" => state.subcompositor = Some(registry.bind(name, 1, qh, ())),
                 "wl_shm" => state.shm = Some(registry.bind(name, 1, qh, ())),
                 "wl_seat" => state.seat = Some(registry.bind(name, version.min(7), qh, ())),
+                "zwp_pointer_gestures_v1" => state.pointer_gestures = Some(registry.bind(name, version.min(3), qh, ())),
                 "zwp_relative_pointer_manager_v1" => state.relative_pointer = Some(registry.bind(name, 1, qh, ())),
                 "zwp_pointer_constraints_v1" => state.pointer_constraints = Some(registry.bind(name, 1, qh, ())),
                 "xdg_wm_base" => state.wm_base = Some(registry.bind(name, version.min(5), qh, ())),
@@ -415,6 +426,19 @@ impl Dispatch<WlSeat, ()> for TestClientState {
     }
 }
 
+delegate_noop!(TestClientState: ignore ZwpPointerGesturesV1);
+impl Dispatch<ZwpPointerGesturePinchV1, ()> for TestClientState {
+    fn event(state: &mut Self, _: &ZwpPointerGesturePinchV1, event: zwp_pointer_gesture_pinch_v1::Event,
+        _: &(), _: &Connection, _: &QueueHandle<Self>) { state.pinch_events.push(event); }
+}
+impl Dispatch<ZwpPointerGestureSwipeV1, ()> for TestClientState {
+    fn event(state: &mut Self, _: &ZwpPointerGestureSwipeV1, event: zwp_pointer_gesture_swipe_v1::Event,
+        _: &(), _: &Connection, _: &QueueHandle<Self>) { state.swipe_events.push(event); }
+}
+impl Dispatch<ZwpPointerGestureHoldV1, ()> for TestClientState {
+    fn event(state: &mut Self, _: &ZwpPointerGestureHoldV1, event: zwp_pointer_gesture_hold_v1::Event,
+        _: &(), _: &Connection, _: &QueueHandle<Self>) { state.hold_events.push(event); }
+}
 delegate_noop!(TestClientState: ignore ZwpRelativePointerManagerV1);
 delegate_noop!(TestClientState: ignore ZwpPointerConstraintsV1);
 delegate_noop!(TestClientState: ignore WlRegion);

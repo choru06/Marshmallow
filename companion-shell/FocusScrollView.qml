@@ -38,13 +38,16 @@ ScrollView {
     property bool followFocus: true
     function suspendFocusFollowing() {
         followFocus = false;
+        revealCaret = false;
         revealPending = false;
         alignTallOnReveal = false;
     }
     property bool alignTallOnReveal: false
-    function resumeFocusFollowing() {
+    property bool revealCaret: false
+    function resumeFocusFollowing(editing) {
         followFocus = true;
-        alignTallOnReveal = true;
+        revealCaret = editing === true;
+        alignTallOnReveal = !revealCaret;
         const scroll = flickable;
         if (scroll && focusedItem) {
             let item = focusedItem;
@@ -109,6 +112,7 @@ ScrollView {
         if (!flickable) return;
         flickable.cancelFlick();
         followFocus = true;
+        revealCaret = false;
         alignTallOnReveal = false;
         revealTimer.stop();
         flickable.contentY = flickable.originY;
@@ -118,7 +122,8 @@ ScrollView {
         if (!visible || !scroll || scroll.height <= 0) return;
         if (interactionLocked) { revealPending = true; return; }
         const bounds = followFocus && !verticalBar.pressed
-            ? Geometry.visibleBounds(focusedItem, scroll.contentItem) : null;
+            ? (revealCaret ? Geometry.editBounds(focusedItem, scroll.contentItem)
+                           : Geometry.visibleBounds(focusedItem, scroll.contentItem)) : null;
         const next = Geometry.reveal(scroll.contentY, scroll.originY, scroll.contentHeight,
             scroll.height, bounds ? bounds.top : NaN, bounds ? bounds.bottom : NaN,
             focusPadding, alignTallOnReveal);
@@ -133,8 +138,8 @@ ScrollView {
     Connections {
         target: view.focusedItem
         ignoreUnknownSignals: true
-        function onTextEdited() { if (view.focusPath.length) view.resumeFocusFollowing(); }
-        function onActivated() { if (view.focusPath.length) view.resumeFocusFollowing(); }
+        function onTextEdited() { if (view.focusPath.length) view.resumeFocusFollowing(true); }
+        function onActivated() { if (view.focusPath.length) view.resumeFocusFollowing(true); }
     }
     onFocusedItemChanged: resumeFocusFollowing()
     onAvailableHeightChanged: scheduleReveal()

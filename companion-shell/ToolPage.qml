@@ -13,6 +13,7 @@ Item {
     readonly property alias scroller: scroll
     property bool followFocus: true
     property bool alignTallOnReveal: false
+    property bool revealCaret: false
     implicitHeight: Math.min(600, contents.implicitHeight)
     function focusedDescendant() {
         const window = page.Window.window;
@@ -24,7 +25,9 @@ Item {
     }
     function revealFocusedItem() {
         if (!page.visible || scroll.height <= 0) return;
-        const bounds = followFocus ? Geometry.visibleBounds(focusedDescendant(), scroll.contentItem) : null;
+        const item = focusedDescendant();
+        const bounds = followFocus ? (revealCaret ? Geometry.editBounds(item, scroll.contentItem)
+            : Geometry.visibleBounds(item, scroll.contentItem)) : null;
         const next = Geometry.reveal(scroll.contentY, scroll.originY, scroll.contentHeight,
             scroll.height, bounds ? bounds.top : NaN, bounds ? bounds.bottom : NaN, 6, alignTallOnReveal);
         alignTallOnReveal = false;
@@ -44,14 +47,15 @@ Item {
         if (!visible) focusUpdate.stop();
         else revealAfterLayout();
     }
-    function resumeFollowingFocus() {
+    function resumeFollowingFocus(editing) {
         if (!page.visible) return;
         if (!focusedDescendant()) return;
         // A new focus or an edit is explicit navigation, including while a
         // touch flick is settling. A resize alone does not restore stale focus.
         scroll.cancelFlick();
         followFocus = true;
-        alignTallOnReveal = true;
+        revealCaret = editing === true;
+        alignTallOnReveal = !revealCaret;
         revealFocusedItem();
         revealAfterLayout();
     }
@@ -73,7 +77,7 @@ Item {
             // Direct contentY updates used above do not start movement. Touch
             // drags, kinetic scrolling and wheel input do, so preserve the view
             // the user chose until they navigate or edit a control again.
-            onMovementStarted: { page.followFocus = false; page.alignTallOnReveal = false; }
+            onMovementStarted: { page.followFocus = false; page.alignTallOnReveal = false; page.revealCaret = false; }
             onContentHeightChanged: page.revealAfterLayout()
             onHeightChanged: page.revealAfterLayout()
             onWidthChanged: page.revealAfterLayout()
@@ -96,8 +100,8 @@ Item {
             // A focused field can remain focused after the user scrolls away.
             // Listen to user edits/actions, not programmatic text changes.
             function onPressed() { page.resumeFollowingFocus(); }
-            function onTextEdited() { page.resumeFollowingFocus(); }
-            function onActivated() { page.resumeFollowingFocus(); }
+            function onTextEdited() { page.resumeFollowingFocus(true); }
+            function onActivated() { page.resumeFollowingFocus(true); }
             function onClicked() { page.resumeFollowingFocus(); }
         }
     ]

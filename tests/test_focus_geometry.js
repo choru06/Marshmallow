@@ -73,3 +73,21 @@ test("axis aligned clips match independent positive-area intersections",()=>{
         else {assert.ok(Math.abs(actual.top-top)<1e-9);assert.ok(Math.abs(actual.bottom-bottom)<1e-9);}
     }
 });
+
+test("caret reveal uses transformed local coordinates, clips ancestors and keeps tall editor context",()=>{
+    const canvas={visible:true};
+    const ancestor={visible:true,clip:true,width:100,height:400,parent:canvas,
+        mapToItem:(_,x,y)=>({x,y:y+100})};
+    const editor={visible:true,width:100,height:500,parent:ancestor,
+        cursorRectangle:{x:20,y:240,width:2,height:20},
+        mapToItem:(_,x,y)=>({x,y:y+100})};
+    const bounds=G.editBounds(editor,canvas);
+    assert.equal(bounds.top,340); assert.equal(bounds.bottom,360);
+    assert.equal(G.reveal(280,0,700,240,bounds.top,bounds.bottom,6,false),280);
+    assert.equal(G.reveal(0,0,700,240,bounds.top,bounds.bottom,6,false),126);
+    editor.cursorRectangle={x:20,y:395,width:2,height:20};
+    assert.equal(G.editBounds(editor,canvas).bottom,500);
+    editor.cursorRectangle={x:200,y:400,width:2,height:20};
+    assert.equal(G.editBounds(editor,canvas).top,100);
+    assert.equal(G.editBounds(editor,canvas).bottom,500);
+});

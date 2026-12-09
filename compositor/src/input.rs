@@ -803,6 +803,7 @@ impl State {
         if let Some((position, surface, origin)) = &constrained {
             location = *position;
             if self.pointer_locked() {
+                self.cancel_client_gesture(time);
                 if let Some(event) = relative {
                     pointer.relative_motion(self, Some((surface.clone(), *origin)), &event);
                     pointer.frame(self);
@@ -1054,8 +1055,9 @@ impl State {
                 .unwrap_or_else(|| v120.unwrap_or(0.0) * 15.0 / 120.0);
             if amount.is_finite() && amount != 0.0 {
                 frame = frame.value(axis, amount.clamp(-1_000_000.0, 1_000_000.0));
-                if let Some(discrete) = v120.filter(|value| value.is_finite() && *value != 0.0) {
-                    frame = frame.v120(axis, discrete.clamp(-1_000_000.0, 1_000_000.0) as i32);
+                if let Some(discrete) = v120.filter(|value| value.is_finite()) {
+                    let rounded = discrete.clamp(-1_000_000.0, 1_000_000.0).round() as i32;
+                    if rounded != 0 { frame = frame.v120(axis, rounded); }
                 }
             } else if source == AxisSource::Finger && event.amount(axis) == Some(0.0) {
                 frame = frame.stop(axis);

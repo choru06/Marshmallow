@@ -34,10 +34,11 @@ impl State {
         self.cancel_client_gesture(time);
         self.abort_viewport_swipe();
         if self.lock.is_locked() || self.overview.is_some() || self.snap_assist.is_some()
+            || self.assist_pointer.active() || self.assist_touch.active()
             || self.touch_input.has_contacts() || !self.overview_buttons.is_empty()
             || !self.overview_touches.is_empty() { return; }
         let Some(pointer) = self.seat.get_pointer() else { return; };
-        if pointer.is_grabbed() { return; }
+        if pointer.is_grabbed() || self.pointer_locked() { return; }
         // The existing system policy alone decides whether it owns a swipe.
         // Once reserved, no part of it is delivered to the application.
         if kind == Kind::Swipe {
@@ -58,6 +59,8 @@ impl State {
         let Some(gesture) = &self.client_gesture else { return false; };
         if gesture.kind != kind || gesture.device != device { return false; }
         let valid = !self.lock.is_locked() && self.overview.is_none() && self.snap_assist.is_none()
+            && !self.assist_pointer.active() && !self.assist_touch.active() && !self.touch_input.has_contacts()
+            && !self.pointer_locked()
             && self.seat.get_pointer().is_some_and(|pointer| !pointer.is_grabbed()
                 && pointer.current_focus().as_ref() == Some(&gesture.surface));
         if !valid { self.cancel_client_gesture(time); }
@@ -106,7 +109,152 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::TestServer;
+    use crate::test_support::{TestServer, TestClient};
+    use smithay::backend::input::*;
+    use std::path::PathBuf;
+    use wayland_protocols::wp::pointer_gestures::zv1::client::{
+        zwp_pointer_gesture_pinch_v1 as pinch, zwp_pointer_gesture_swipe_v1 as swipe,
+        zwp_pointer_gesture_hold_v1 as hold,
+    };
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    struct Pad(&'static str);
+    impl Device for Pad {
+        fn id(&self) -> String { self.0.into() }
+        fn name(&self) -> String { "test pad".into() }
+        fn has_capability(&self, capability: DeviceCapability) -> bool { capability == DeviceCapability::Pointer }
+        fn usb_id(&self) -> Option<(u32, u32)> { None }
+        fn syspath(&self) -> Option<PathBuf> { None }
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    struct Sample { device: Pad, time: u32, fingers: u32, x: f64, y: f64, scale: f64, rotation: f64, cancelled: bool }
+    fn sample(device: Pad, time: u32) -> Sample {
+        Sample { device, time, fingers: 2, x: 1.25, y: -2.5, scale: 1.5, rotation: 15.0, cancelled: false }
+    }
+    impl Event<Backend> for Sample {
+        fn device(&self) -> Pad { self.device }
+        fn time(&self) -> u64 { u64::from(self.time) * 1000 }
+    }
+    impl GestureBeginEvent<Backend> for Sample { fn fingers(&self) -> u32 { self.fingers } }
+    impl GestureEndEvent<Backend> for Sample { fn cancelled(&self) -> bool { self.cancelled } }
+    impl GestureSwipeBeginEvent<Backend> for Sample {}
+    impl GestureSwipeEndEvent<Backend> for Sample {}
+    impl GesturePinchBeginEvent<Backend> for Sample {}
+    impl GesturePinchEndEvent<Backend> for Sample {}
+    impl GestureHoldBeginEvent<Backend> for Sample {}
+    impl GestureHoldEndEvent<Backend> for Sample {}
+    impl GestureSwipeUpdateEvent<Backend> for Sample {
+        fn delta_x(&self) -> f64 { self.x }
+        fn delta_y(&self) -> f64 { self.y }
+    }
+    impl GesturePinchUpdateEvent<Backend> for Sample {
+        fn delta_x(&self) -> f64 { self.x }
+        fn delta_y(&self) -> f64 { self.y }
+        fn scale(&self) -> f64 { self.scale }
+        fn rotation(&self) -> f64 { self.rotation }
+    }
+    struct Backend;
+    impl InputBackend for Backend {
+        type Device = Pad;
+        type KeyboardKeyEvent = UnusedEvent;
+        type PointerAxisEvent = UnusedEvent;
+        type PointerButtonEvent = UnusedEvent;
+        type PointerMotionEvent = UnusedEvent;
+        type PointerMotionAbsoluteEvent = UnusedEvent;
+        type GestureSwipeBeginEvent = Sample;
+        type GestureSwipeUpdateEvent = Sample;
+        type GestureSwipeEndEvent = Sample;
+        type GesturePinchBeginEvent = Sample;
+        type GesturePinchUpdateEvent = Sample;
+        type GesturePinchEndEvent = Sample;
+        type GestureHoldBeginEvent = Sample;
+        type GestureHoldEndEvent = Sample;
+        type TouchDownEvent = UnusedEvent;
+        type TouchUpEvent = UnusedEvent;
+        type TouchMotionEvent = UnusedEvent;
+        type TouchCancelEvent = UnusedEvent;
+        type TouchFrameEvent = UnusedEvent;
+        type TabletToolAxisEvent = UnusedEvent;
+        type TabletToolProximityEvent = UnusedEvent;
+        type TabletToolTipEvent = UnusedEvent;
+        type TabletToolButtonEvent = UnusedEvent;
+        type SwitchToggleEvent = UnusedEvent;
+        type SpecialEvent = UnusedEvent;
+    }
+
+    fn focus(server: &mut TestServer, surface: &WlSurface) {
+        let pointer = server.state.seat.get_pointer().unwrap();
+        pointer.motion(&mut server.state, Some((surface.clone(), (0.0, 0.0).into())),
+            &smithay::input::pointer::MotionEvent { location: (20.0, 20.0).into(), serial: SERIAL_COUNTER.next_serial(), time: 1 });
+        pointer.frame(&mut server.state);
+    }
+
+    fn subscribe(server: &mut TestServer, client: &mut TestClient) -> (
+        pinch::ZwpPointerGesturePinchV1, swipe::ZwpPointerGestureSwipeV1, hold::ZwpPointerGestureHoldV1,
+    ) {
+        let manager = client.data.pointer_gestures.as_ref().expect("pointer gestures global");
+        let pointer = client.data.pointer.as_ref().unwrap();
+        let qh = client.queue.handle();
+        let objects = (manager.get_pinch_gesture(pointer, &qh, ()),
+            manager.get_swipe_gesture(pointer, &qh, ()), manager.get_hold_gesture(pointer, &qh, ()));
+        server.roundtrip(client);
+        objects
+    }
+
+    #[test]
+    fn actual_protocol_receives_pinch_swipe_hold_and_device_scoped_cancel() {
+        let mut server = TestServer::new();
+        let mut client = server.connect();
+        let window = server.window(&mut client, 300, 200);
+        let _objects = subscribe(&mut server, &mut client);
+        focus(&mut server, &window.server_surface);
+        let a = Pad("a"); let b = Pad("b");
+        let mut send = |event: InputEvent<Backend>| server.state.process_input_event(event);
+        send(InputEvent::GesturePinchBegin { event: sample(a, 2) });
+        send(InputEvent::GesturePinchUpdate { event: sample(b, 3) });
+        send(InputEvent::GesturePinchUpdate { event: sample(a, 4) });
+        send(InputEvent::GesturePinchEnd { event: sample(b, 5) });
+        send(InputEvent::GesturePinchEnd { event: sample(a, 6) });
+        send(InputEvent::GestureSwipeBegin { event: sample(a, 7) });
+        send(InputEvent::GestureSwipeUpdate { event: sample(a, 8) });
+        send(InputEvent::GestureSwipeEnd { event: sample(a, 9) });
+        send(InputEvent::GestureHoldBegin { event: Sample { fingers: 1, ..sample(a, 10) } });
+        send(InputEvent::DeviceRemoved { device: b });
+        send(InputEvent::DeviceRemoved { device: a });
+        send(InputEvent::GestureHoldEnd { event: sample(a, 11) });
+        server.roundtrip(&mut client);
+        assert!(matches!(client.data.pinch_events.as_slice(),
+            [pinch::Event::Begin { fingers: 2, .. }, pinch::Event::Update { dx, dy, scale, rotation, .. },
+                pinch::Event::End { cancelled: 0, .. }] if (*dx, *dy, *scale, *rotation) == (1.25, -2.5, 1.5, 15.0)));
+        assert!(matches!(client.data.swipe_events.as_slice(),
+            [swipe::Event::Begin { fingers: 2, .. }, swipe::Event::Update { dx, dy, .. },
+                swipe::Event::End { cancelled: 0, .. }] if (*dx, *dy) == (1.25, -2.5)));
+        assert!(matches!(client.data.hold_events.as_slice(),
+            [hold::Event::Begin { fingers: 1, .. }, hold::Event::End { cancelled: 1, .. }]));
+    }
+
+    #[test]
+    fn focus_change_cancels_old_client_and_never_leaks_to_next_client() {
+        let mut server = TestServer::new();
+        let mut a = server.connect();
+        let wa = server.window(&mut a, 300, 200);
+        let _objects_a = subscribe(&mut server, &mut a);
+        let mut b = server.connect();
+        let wb = server.window(&mut b, 300, 200);
+        let _objects_b = subscribe(&mut server, &mut b);
+        focus(&mut server, &wa.server_surface);
+        server.state.begin_input_gesture(Kind::Pinch, "pad".into(), 2, 2);
+        focus(&mut server, &wb.server_surface);
+        server.state.update_client_pinch("pad", 1.0, 0.0, 1.5, 0.0, 3);
+        server.state.end_client_gesture(Kind::Pinch, "pad", false, 4);
+        server.roundtrip(&mut a);
+        server.roundtrip(&mut b);
+        assert!(matches!(a.data.pinch_events.as_slice(),
+            [pinch::Event::Begin { .. }, pinch::Event::End { cancelled: 1, .. }]));
+        assert!(b.data.pinch_events.is_empty());
+        assert!(server.state.client_gesture.is_none());
+    }
 
     #[test]
     fn malformed_gesture_samples_are_rejected() {
@@ -124,7 +272,7 @@ mod tests {
         assert!(server.state.client_gesture.is_none());
         let mut client = server.connect();
         let window = server.window(&mut client, 800, 600);
-        let surface = client.server_surface(&window.surface);
+        let surface = window.server_surface.clone();
         let pointer = server.state.seat.get_pointer().unwrap();
         pointer.motion(&mut server.state, Some((surface.clone(), (0.0, 0.0).into())),
             &smithay::input::pointer::MotionEvent { location: (20.0, 20.0).into(), serial: SERIAL_COUNTER.next_serial(), time: 2 });
