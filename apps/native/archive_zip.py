@@ -375,6 +375,11 @@ def _extract_plan(archive, count, *, cancel=None):
                 or info.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)
                 or (directory and info.file_size != 0)):
             raise ValueError('unsupported ZIP entry')
+        # Stored entries are not compressed or encrypted. ZipExtFile can
+        # otherwise truncate extra stored bytes to file_size and accept the
+        # CRC of just that prefix (including a supposedly empty entry).
+        if info.compress_type == zipfile.ZIP_STORED and info.compress_size != info.file_size:
+            raise ValueError('ZIP stored size mismatch')
         if parts in explicit:
             raise ValueError('duplicate ZIP entry')
         explicit.add(parts)
