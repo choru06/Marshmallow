@@ -1,6 +1,18 @@
 // SPDX-License-Identifier: MIT
 .pragma library
 
+// Observe only ancestors of the active focus, excluding the scrolling
+// canvas itself (its coordinates move during every normal scroll).
+function focusPath(item, canvas) {
+    if (!item || !canvas || item === canvas) return [];
+    const path = [];
+    while (item && item !== canvas) {
+        path.push(item);
+        item = item.parent;
+    }
+    return item === canvas ? path : [];
+}
+
 function clamp(value, low, high) { return Math.max(low, Math.min(high, value)); }
 function range(origin, contentHeight, height) {
     return {low:origin, high:origin+Math.max(0,contentHeight-height)};
@@ -62,7 +74,24 @@ function clipPolygon(points, quad) {
     }
     return points;
 }
-function visibleBounds(item, canvas) {
+// Intersect only the horizontal viewport: vertically offscreen targets
+// remain revealable, horizontally unreachable targets must not drag a page.
+function clipX(points, edge, sign) {
+    if (!points.length) return points;
+    const next=[];
+    let previous=points[points.length-1],before=sign*(previous.x-edge);
+    for(const point of points) {
+        const after=sign*(point.x-edge);
+        if((before>=0)!==(after>=0)) {
+            const ratio=before/(before-after);
+            next.push({x:edge,y:previous.y+(point.y-previous.y)*ratio});
+        }
+        if(after>=0)next.push(point);
+        previous=point;before=after;
+    }
+    return next;
+}
+function visibleBounds(item, canvas, left, right) {
     if (!item || !item.visible || item===canvas) return null;
     // Reject foreign focus before mapping any points.
     let ancestor=item.parent;
@@ -80,6 +109,11 @@ function visibleBounds(item, canvas) {
             if(points.length<3 || !signedArea(points)) return null;
         }
         ancestor=ancestor.parent;
+    }
+    if (left !== undefined || right !== undefined) {
+        if (!Number.isFinite(left) || !Number.isFinite(right) || right<=left) return null;
+        points=clipX(clipX(points,left,1),right,-1);
+        if(points.length<3 || !signedArea(points)) return null;
     }
     const ys=points.map(p=>p.y);
     const top=Math.min(...ys), bottom=Math.max(...ys);

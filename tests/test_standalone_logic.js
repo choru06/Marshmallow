@@ -1286,3 +1286,18 @@ test("workspace undo remains bound to both observed output memberships", () => {
     const localMoved={...local,windows:[{...local.windows[0],workspaceRef:"marshmallow:2"}]};
     assert.equal(context.workspaceUndoReady(context.workspaceUndoAck(context.workspaceUndoObserve(localRecord,localMoved),true),localMoved),true);
 });
+
+test("exact app identity is explicit and survives the full shell snapshot", () => {
+    const windows=[{...row,appId:"Editor"},{...row,id:"0xdef",appId:"editor",active:false}];
+    const exact=decode({...base,appIdExact:true,windows});
+    assert.equal(exact.appIdExact,true);
+    assert.deepEqual(exact.appIds,["Editor","editor"]);
+    assert.deepEqual(exact.appCounts,{Editor:1,editor:1});
+    assert.equal(exact.activeAppId,"Editor");
+    assert.equal(context.chooseWindow(exact.windows,"Editor","DP-1").id,"0xabc");
+    assert.equal(context.chooseWindow(exact.windows,"editor","DP-1").id,"0xdef");
+    for(const value of [undefined,false,"true",1]) {
+        const legacy=decode({...base,appIdExact:value,windows});
+        assert.equal(legacy.appIdExact,undefined);
+    }
+});

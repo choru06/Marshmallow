@@ -18,3 +18,14 @@ test("only selected recipes need a raster; strength edits do not toggle its life
             material !== "milk" || decoration !== "none" || effects > 0);
     }
 });
+
+test("unpresented windows and zero-contribution shadows cannot schedule raster work", () => {
+    for (const visible of [false,true,undefined]) for (const window of [false,true,undefined])
+        assert.equal(P.presented(visible,window),visible===true && window===true);
+    for (const presentation of [false,true]) for (const quality of ["simple","balanced","detail"])
+        for (const strength of [0,.01,.5,1,-1,NaN,Infinity])
+            for (const depth of [0,.05,.55,1.5,-1,NaN,Infinity])
+                assert.equal(P.shadowRaster(presentation,quality,strength,depth),
+                    presentation && quality!=="simple" && Number.isFinite(strength) && strength>0
+                    && Number.isFinite(depth) && depth>0);
+});

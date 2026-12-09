@@ -119,7 +119,7 @@ class PropertiesTests(unittest.TestCase):
         self.assertEqual(result['files'], 2)
         self.assertEqual(result['sizeBytes'], '6')
         clock = iter([0.0])
-        with patch('apps.native.files_properties.time.monotonic', side_effect=lambda: next(clock, 3.0)):
+        with patch('apps.native.files_properties._elapsed_clock', side_effect=lambda: next(clock, 3.0)):
             result = self.inspect(self.root)
         self.assertTrue(result['limited'])
         self.assertTrue(result['partial'])
@@ -166,7 +166,7 @@ class PropertiesTests(unittest.TestCase):
     def test_elapsed_budget_on_empty_directory_is_partial(self):
         self.file.unlink()
         clock = iter([0.0])
-        with patch('apps.native.files_properties.time.monotonic', side_effect=lambda: next(clock, 3.0)):
+        with patch('apps.native.files_properties._elapsed_clock', side_effect=lambda: next(clock, 3.0)):
             result = self.inspect(self.root)
         self.assertTrue(result['limited'])
         self.assertTrue(result['partial'])
@@ -187,7 +187,7 @@ class PropertiesTests(unittest.TestCase):
                 yield iter([SlowEntry()])
 
         with patch('apps.native.files_properties.os.scandir', side_effect=scan), \
-                patch('apps.native.files_properties.time.monotonic', side_effect=lambda: now[0]):
+                patch('apps.native.files_properties._elapsed_clock', side_effect=lambda: now[0]):
             result = self.inspect(self.root)
         self.assertEqual(result['files'], 0)
         self.assertEqual(result['sizeBytes'], '0')
@@ -326,7 +326,7 @@ class PropertiesTests(unittest.TestCase):
         for timed[0] in (False, True):
             with self.subTest(timed=timed[0]), \
                     patch('apps.native.files_properties.os.scandir', side_effect=scan), \
-                    patch('apps.native.files_properties.time.monotonic', side_effect=lambda: now[0]):
+                    patch('apps.native.files_properties._elapsed_clock', side_effect=lambda: now[0]):
                 now[0] = 0.0
                 result = self.inspect(self.root, limit=5000 if timed[0] else 1)
                 self.assertEqual((result['files'], result['folders']), (0, 1))
@@ -344,7 +344,7 @@ class PropertiesTests(unittest.TestCase):
             yield entries()
 
         with patch('apps.native.files_properties.os.scandir', side_effect=scan), \
-                patch('apps.native.files_properties.time.monotonic', side_effect=lambda: now[0]):
+                patch('apps.native.files_properties._elapsed_clock', side_effect=lambda: now[0]):
             result = self.inspect(self.root)
         self.assertTrue(result['limited'])
         self.assertTrue(result['partial'])

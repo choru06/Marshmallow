@@ -85,3 +85,16 @@ function screenFor(screens, outputName, current) {
     }
     return preferred || first;
 }
+
+// Only a live presentation generation owns a button contact. No response
+// text, prompt content or credential is ever copied into this token.
+function actionRevision(live, enabled, visible, revision) {
+    return live===true&&enabled===true&&visible===true&&Number.isSafeInteger(revision) ? revision : null;
+}
+function beginAction(revision) { return {revision,retired:revision===null}; }
+function observeAction(held,revision) {
+    return !held||held.retired||held.revision===revision ? held : {revision:held.revision,retired:true};
+}
+function acceptsAction(held,revision) {
+    return revision!==null&&(!held||(!held.retired&&held.revision===revision));
+}

@@ -51,6 +51,8 @@ jobs:
       - name: 보안과 입력 회귀 검사 / Security and input regressions
         run: |
           python3 -B tests/test_security.py
+          python3 -B tests/test_qml_visual_lookup.py
+          python3 -B tests/test_sugar_evidence.py
           python3 -B tests/test_blur_capability.py
           python3 -B tests/test_blur_lifecycle.py
           python3 -B tests/test_session_extras.py

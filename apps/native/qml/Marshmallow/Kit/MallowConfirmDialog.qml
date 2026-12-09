@@ -62,6 +62,9 @@ Dialog {
         text: control.title
         heading: true
         padding: 16
+        // Paths, IDs and localized words must remain readable even if they
+        // cannot break at a conventional whitespace boundary.
+        wrapMode: Text.WrapAtWordBoundaryOrAnywhere
     }
     // Default message-only dialogs can receive a long path, warning or
     // translated paragraph. Reserve the actual action/header height before
@@ -89,13 +92,19 @@ Dialog {
         }
         focusPolicy: contentHeight > availableHeight + 1 ? Qt.StrongFocus : Qt.NoFocus
         Accessible.name: qsTr("확인 내용")
+        function stopReadingMovement() {
+            if (contentItem && typeof contentItem.cancelFlick === "function")
+                contentItem.cancelFlick();
+        }
         function resetReadingPosition() {
+            stopReadingMovement();
             if (contentItem && typeof contentItem.contentY === "number")
                 contentItem.contentY = contentItem.originY;
         }
         Connections {
             target: control
             function onAboutToShow() { messageView.resetReadingPosition(); }
+            function onAboutToHide() { messageView.stopReadingMovement(); }
         }
         Keys.onPressed: event => {
             if (event.modifiers !== Qt.NoModifier || !control.presentationRequested
@@ -123,7 +132,7 @@ Dialog {
             width: messageView.readingWidth
             theme: control.theme
             text: control.message
-            wrapMode: Text.Wrap
+            wrapMode: Text.WrapAtWordBoundaryOrAnywhere
         }
     }
     Binding {
@@ -167,7 +176,15 @@ Dialog {
             }
         }
     }
-    // Safe default: focus cancellation, not the action that changes data.
-    onOpened: cancelButton.forceActiveFocus()
+    function focusOwnedByDialog() {
+        const body = control.contentItem;
+        const window = body ? body.Window.window : null;
+        return Geometry.focusWithin(window ? window.activeFocusItem : null,
+            [body, control.header, control.footer]);
+    }
+    // Safe default on entrance. The end of the paint transition is not a
+    // second navigation event: preserve a Tab, click or editor focus that
+    // occurred while the sheet was opening. Fall back only if none survived.
+    onOpened: if (presentationRequested && !focusOwnedByDialog()) cancelButton.forceActiveFocus()
     onVisibleChanged: if (visible && presentationRequested) cancelButton.forceActiveFocus()
 }

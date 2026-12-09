@@ -213,7 +213,8 @@ def _child(command):
 
     # Reuse the supervisor's signal wakeup pattern. A pending SIGCHLD or
     # stop signal wakes the selector even if it arrived just before select().
-    # Preserve the inherited signal mask and poll only if SIGCHLD is blocked.
+    # Preserve the inherited signal mask. Prefer pidfd to periodic polling
+    # when a launcher blocks SIGCHLD.
     timeout = 0.2 if signal.SIGCHLD in signal.pthread_sigmask(signal.SIG_BLOCK, []) else None
     with ExitStack() as stack:
         selector = stack.enter_context(selectors.DefaultSelector())
@@ -232,6 +233,21 @@ def _child(command):
             if stopping:
                 return 143, True
             child = subprocess.Popen(command)
+            if timeout is not None:
+                # pidfd becomes readable even if the child already exited;
+                # no signal-mask change and no PID-based signal dispatch.
+                try:
+                    pidfd = os.pidfd_open(child.pid)
+                except (AttributeError, OSError):
+                    pass
+                else:
+                    try:
+                        selector.register(pidfd, selectors.EVENT_READ)
+                    except OSError:
+                        os.close(pidfd)
+                    else:
+                        stack.callback(os.close, pidfd)
+                        timeout = None
             while True:
                 code = child.poll()
                 if code is not None:
@@ -241,7 +257,7 @@ def _child(command):
                     sent = True
                     # A child may already have exited during terminate().
                     continue
-                if selector.select(timeout):
+                if any(key.fileobj is reader for key, _ in selector.select(timeout)):
                     # Bounded drain; remaining bytes wake the next wait.
                     reader.recv(4096)
         finally:

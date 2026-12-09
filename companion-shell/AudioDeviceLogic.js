@@ -277,3 +277,18 @@ function microphoneTestLevel(record) {
     return record && record.event === "level" && Number.isInteger(record.peak)
         && record.peak >= 0 && record.peak <= 100 ? record.peak : null;
 }
+
+// The status slot is independent of the current/pending state. At narrow
+// widths the shape and accessible description take precedence over text.
+function deviceStatusSlot(available, labelWidth, markWidth, gap, nameMinimum) {
+    const safe = v => Number.isFinite(v) ? Math.max(0, v) : 0;
+    const w = safe(available), mark = Math.min(w, safe(markWidth));
+    const room = safe(labelWidth) + safe(gap) + mark;
+    const showText = room > mark && w >= room + safe(nameMinimum) + safe(gap);
+    return {width: showText ? room : mark, showText};
+}
+function sameDeviceIntent(a, b) {
+    return !!a && !!b && a.node === b.node && a.node != null
+        && a.sink === b.sink && a.current === b.current && a.pending === b.pending
+        && a.label === b.label && a.kind === b.kind;
+}

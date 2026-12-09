@@ -1,0 +1,2 @@
+# Native Sugar Optics — 실제 기여분만 렌더
+기준 a71d92b0f9588771014f91f1316386182dcb86b1. native MallowMaterialSurface는 glass 등 재질 이름만으로 Canvas를 생성하고 GPU gloss=0에서도 shader를 생성합니다. 공통 MaterialDecoration의 paint guard와 동일한 재질/장식/효과 채널을 판별하여 기여가 없는 작업을 만들지 않습니다. 100×72 미만 장식은 기존 renderer가 그리지 않는 경계와 일치합니다. 숨김/최소화/0-size는 전체 loader 비활성화. 기존 native loader의 unload/reload 정책 유지, 셸 #1445의 캐시 정책과는 독립. 허용된 로컬 blur는 독립적이므로 gloss=0이라도 유지. 원래 1/3 합성 opacity 상한 및 semantic 색 유지, 과도하거나 비정상 opacity clamp. V8 8192 채널 조합 및 Node/Qt 회귀 추가. 실제 GPU·Qt CI/시각 검증 전 Draft.

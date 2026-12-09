@@ -147,6 +147,46 @@ class QmlTests(unittest.TestCase):
         self.assertFalse(self.warnings, self.warnings)
 
 
+    def test_fonts_catalog_target_and_immediate_keyboard_selection(self):
+        storage = tempfile.TemporaryDirectory()
+        self.addCleanup(storage.cleanup)
+        self.load("fonts", fonts_path=Path(storage.name) / "private/favorites.sqlite3")
+        self.window.resize(1320, 820)
+        QTest.qWait(70)
+        original_a = self.window.property("familyA")
+        original_b = self.window.property("familyB")
+        query = next((name for name in reversed(self.host.fontFamilies)
+                      if len(name) <= 120 and self.host.filterFonts(name, False)
+                      and self.host.filterFonts(name, False)[0]["family"] != original_b), None)
+        self.assertIsNotNone(query, "Qt smoke needs distinguishable font families")
+        expected = self.host.filterFonts(query, False)[0]["family"]
+        self.click("fontCompare")
+        self.click("fontTargetB")
+        self.assertTrue(self.item("fontTargetB").property("primary"))
+        search = self.item("fontSearch")
+        search.forceActiveFocus()
+        search.setProperty("text", query)
+        # No qWait: commit before the 120 ms debounce expires.
+        QTest.keyClick(self.window, Qt.Key.Key_Return)
+        self.assertEqual(self.window.property("familyB"), expected)
+        self.assertEqual(self.window.property("familyA"), original_a)
+        self.assertTrue(search.hasActiveFocus())
+        search.setProperty("text", "no-such-font-9ac781")
+        QTest.keyClick(self.window, Qt.Key.Key_Return)
+        self.assertEqual(self.window.property("familyB"), expected)
+        search.setProperty("text", "")
+        QTest.keyClick(self.window, Qt.Key.Key_Return)
+        self.assertEqual(self.window.property("familyB"), expected)
+        self.click("fontTargetA")
+        self.assertEqual(self.window.property("target"), "A")
+        self.window.resize(320, 520)
+        QTest.qWait(70)
+        for name in ("fontTargetA", "fontTargetB"):
+            control = self.item(name)
+            self.assertGreaterEqual(control.width(), 48)
+            self.assertGreaterEqual(control.height(), 48)
+        self.assertFalse(self.warnings, self.warnings)
+
     def test_fonts_empty_filter_recovery_and_unchanged_favorites(self):
         from PySide6.QtTest import QSignalSpy
 
@@ -398,6 +438,48 @@ class QmlTests(unittest.TestCase):
         self.assertEqual(len(clears), 3)
         self.assertFalse(self.warnings, self.warnings)
 
+    def test_clipboard_removed_selection_and_transform_are_revoked(self):
+        from PySide6.QtCore import QMimeData
+        class FixtureClipboard:
+            def __init__(self):
+                self.mime = QMimeData()
+                self.written = []
+            def mimeData(self):
+                return self.mime
+            def setText(self, text):
+                self.written.append(text)
+        clipboard = FixtureClipboard()
+        self.load("clipboard", clipboard=clipboard, clipboard_clock=lambda: 0)
+        self.window.resize(960, 740)
+        QTest.qWait(60)
+        for text in ("first", "second"):
+            clipboard.mime.setText(text)
+            self.click("clipCapture")
+            self.click("confirmButton")
+        selected = self.window.property("selectedId")
+        button = self.item("clipCopy")
+        p = button.mapToScene(button.boundingRect().center())
+        point = QPoint(round(p.x()), round(p.y()))
+        QTest.mousePress(self.window, Qt.MouseButton.LeftButton, pos=point)
+        self.assertTrue(button.property("down"))
+        self.assertTrue(self.host.removeClipboard(selected))
+        QTest.mouseRelease(self.window, Qt.MouseButton.LeftButton, pos=point)
+        QTest.qWait(50)
+        self.assertEqual(clipboard.written, [])
+        self.assertEqual(self.window.property("selectedId"), "")
+        self.assertEqual(self.item("clipTextPreview").property("text"), "")
+        self.assertFalse(button.isEnabled())
+        self.click("clipRow0")
+        self.assertEqual(self.item("clipTextPreview").property("text"), "first")
+        self.click("clipTransform")
+        self.assertEqual(self.item("clipTransformPreview").property("text"), "first")
+        self.assertTrue(self.host.removeClipboard(self.window.property("selectedId")))
+        QTest.qWait(80)
+        self.assertFalse(self.item("clipCopy").isEnabled())
+        self.assertEqual(self.item("clipTextPreview").property("text"), "")
+        self.assertEqual(clipboard.written, [])
+        self.assertFalse(self.warnings, self.warnings)
+
     def test_clipboard_session_end_resets_search_filters(self):
         from PySide6.QtCore import QMimeData
 
@@ -501,6 +583,18 @@ class QmlTests(unittest.TestCase):
             point = ring.mapToScene(QPoint(round(ring.width() - 10), round(ring.height() / 2)))
             QTest.mouseClick(self.window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
                              QPoint(round(point.x()), round(point.y())))
+            self.wait_for_disk()
+            self.assertEqual(self.host.diskResult["path"], str(sub))
+            self.click("diskBack")
+            self.wait_for_disk()
+            self.assertEqual(self.host.diskResult["path"], str(path))
+            ring.forceActiveFocus()
+            self.assertTrue(ring.hasActiveFocus())
+            QTest.keyClick(self.window, Qt.Key.Key_End)
+            self.assertEqual(ring.property("focusedSegment"), 1)
+            QTest.keyClick(self.window, Qt.Key.Key_Home)
+            self.assertEqual(ring.property("focusedSegment"), 0)
+            QTest.keyClick(self.window, Qt.Key.Key_Return)
             self.wait_for_disk()
             self.assertEqual(self.host.diskResult["path"], str(sub))
             self.click("diskBack")
@@ -704,7 +798,7 @@ class QmlTests(unittest.TestCase):
             self.assertTrue(self.window.property("selectedId"))
             self.click("readerFocusReading")
             self.window.setProperty("feed", self.host.readerFeeds[0]["id"])
-            self.window.refresh()
+            self.window.refresh(0)
             QTest.qWait(50)
             self.click("readerFocusReading")
             self.click("readerRemoveFeed")
@@ -733,15 +827,33 @@ class QmlTests(unittest.TestCase):
             QTest.qWait(80)
             self.assertEqual(self.item("readerRows").property("count"), 100)
             self.assertEqual(self.window.property("pageTotal"), 600)
+            self.click("readerRow0")
+            self.assertFalse(self.item("readerPreviousArticle").isEnabled())
+            self.assertTrue(self.item("readerNextArticle").isEnabled())
+            self.assertIn("1 / 600", self.item("readerArticlePosition").property("text"))
+            QTest.keyClick(self.window, Qt.Key.Key_Right, Qt.KeyboardModifier.AltModifier)
+            QTest.qWait(30)
+            self.assertIn("2 / 600", self.item("readerArticlePosition").property("text"))
+            QTest.keyClick(self.window, Qt.Key.Key_Left, Qt.KeyboardModifier.AltModifier)
+            QTest.qWait(30)
+            self.assertFalse(self.item("readerPreviousArticle").isEnabled())
             self.click("readerNextPage")
             self.assertEqual(self.window.property("pageOffset"), 100)
             self.click("readerRow0")
+            self.click("readerFocusReading")
+            self.assertTrue(self.window.property("focusReading"))
             self.click("readerPreviousArticle")
             self.assertEqual(self.window.property("pageOffset"), 0)
+            self.assertTrue(self.window.property("focusReading"))
             self.assertEqual(self.window.property("selectedId"),
                              self.host.readerPage("", "all", "", False, False, 0)["rows"][-1]["id"])
             self.click("readerNextArticle")
             self.assertEqual(self.window.property("pageOffset"), 100)
+            self.assertTrue(self.window.property("focusReading"))
+            self.assertEqual(self.window.property("selectedId"),
+                             self.host.readerPage("", "all", "", False, False, 100)["rows"][0]["id"])
+            self.click("readerFocusReading")
+            self.assertFalse(self.window.property("focusReading"))
             self.click("readerMarkPage")
             self.click("confirmButton")
             self.assertEqual(self.host.readerPage("", "unread", "", False, False, 0)["total"], 500)
@@ -750,6 +862,8 @@ class QmlTests(unittest.TestCase):
             self.click("readerFilter_starred")
             self.assertEqual(self.window.property("pageOffset"), 0)
             self.assertEqual(self.item("readerRows").property("count"), 0)
+            self.assertFalse(self.item("readerPreviousArticle").isEnabled())
+            self.assertFalse(self.item("readerNextArticle").isEnabled())
             self.assertFalse(self.warnings, self.warnings)
 
     def test_reader_matching_batch_pins_ids_across_pages_and_invalidates_changed_search(self):
@@ -840,6 +954,21 @@ class QmlTests(unittest.TestCase):
             self.click("readerRow0")
             flick = self.item("readerArticleScroll").property("contentItem")
             self.assertGreater(flick.property("contentHeight"), flick.height() + 100)
+            scroll = self.item("readerArticleScroll")
+            scroll.forceActiveFocus()
+            QTest.keyClick(self.window, Qt.Key.Key_End)
+            QTest.qWait(30)
+            self.assertAlmostEqual(flick.property("contentY"),
+                                   flick.property("originY") + flick.property("contentHeight") - flick.height(), delta=1)
+            QTest.keyClick(self.window, Qt.Key.Key_Home)
+            self.assertAlmostEqual(flick.property("contentY"), flick.property("originY"), delta=1)
+            QTest.keyClick(self.window, Qt.Key.Key_PageDown)
+            self.assertGreater(flick.property("contentY"), flick.property("originY") + 10)
+            QTest.keyClick(self.window, Qt.Key.Key_Home)
+            QTest.keyClick(self.window, Qt.Key.Key_Down)
+            self.assertGreater(flick.property("contentY"), flick.property("originY"))
+            QTest.keyClick(self.window, Qt.Key.Key_Up)
+            self.assertAlmostEqual(flick.property("contentY"), flick.property("originY"), delta=1)
             flick.setProperty("contentY", 100)
             self.click("readerStar")
             self.assertAlmostEqual(flick.property("contentY"), 100, delta=1)
@@ -5979,7 +6108,9 @@ class QmlTests(unittest.TestCase):
     def test_intel_resource_warm_refresh_uses_production_sampler(self):
         from threading import Event
         from unittest.mock import patch
-        from apps.native import process_resources
+        # process_host binds resource_clock when first imported. Load it before
+        # patching the sampler clock so later tests retain the real host clock.
+        from apps.native import process_host, process_resources
         from apps.native.tests.test_process_resources import counters, observation
 
         clock = [1.0]
@@ -6783,9 +6914,26 @@ class QmlTests(unittest.TestCase):
             export_notes(other, backup)
             result = self.host.importNotes(QUrl.fromLocalFile(str(backup)))
             self.assertTrue(result["ok"])
-            self.assertEqual(result["value"], {"added": 1, "skipped": 0})
+            self.assertEqual(result["value"], {"added": 1, "skipped": 0, "conflicts": 0})
             self.assertEqual(self.host.readNote(imported["id"])["value"], imported)
             self.assertEqual(self.host.readNote(first["id"])["value"]["body"], "old")
+            self.assertEqual(body.property("text"), "unsaved draft")
+            self.assertTrue(self.window.property("dirty"))
+            self.assertEqual(self.window.property("noteId"), first["id"])
+            from PySide6.QtCore import QMetaObject, Q_ARG
+            self.assertTrue(QMetaObject.invokeMethod(self.window, "importBackup",
+                            Q_ARG("QVariant", QUrl.fromLocalFile(str(backup)))))
+            same_status = self.window.property("statusText")
+            self.assertIn("동일 1개", same_status)
+            other.save(imported["id"], imported["revision"], "restored", "divergent content")
+            conflict_backup = Path(self.notes_temp.name) / "conflict.json"
+            export_notes(other, conflict_backup)
+            self.assertTrue(QMetaObject.invokeMethod(self.window, "importBackup",
+                            Q_ARG("QVariant", QUrl.fromLocalFile(str(conflict_backup)))))
+            self.assertNotEqual(self.window.property("statusText"), same_status)
+            self.assertIn("다른 1개", self.window.property("statusText"))
+            self.assertEqual(self.host.readNote(imported["id"])["value"], imported)
+            self.assertIs(body, self.item("noteBody"))
             self.assertEqual(body.property("text"), "unsaved draft")
             self.assertTrue(self.window.property("dirty"))
             self.assertEqual(self.window.property("noteId"), first["id"])
@@ -7131,6 +7279,36 @@ class QmlTests(unittest.TestCase):
         self.assertIn("한도 초과", self.item("bodyCharacterCount").property("text"))
         self.click("discardNote")
         self.assertFalse(self.window.property("dirty"))
+        self.assertFalse(self.warnings, self.warnings)
+
+    def test_notes_long_path_and_search_reveal_preserve_editor_and_query_focus(self):
+        self.load("notes")
+        self.window.resize(340, 580)
+        self.click("newNote")
+        body = self.item("noteBody")
+        source = "/work/" + "unbroken_filename_" * 30 + ".blend\n" + "첫 번째 줄\n" * 65 + "마지막표식"
+        body.setProperty("text", source)
+        QTest.qWait(80)
+        self.assertLessEqual(body.property("contentWidth"), body.width() + 1)
+        self.assertGreater(body.property("contentHeight"), body.height() * 0.5)
+        self.click("openBodySearch")
+        query = self.item("bodySearchField")
+        query.forceActiveFocus()
+        query.setProperty("text", "마지막표식")
+        viewport = self.item("noteEditorViewport").property("contentItem")
+        for _ in range(100):
+            QTest.qWait(10)
+            if viewport.property("contentY") > viewport.property("originY") + 10:
+                break
+        self.assertGreater(viewport.property("contentY"), viewport.property("originY") + 10)
+        self.assertEqual(body.property("selectedText"), "마지막표식")
+        self.assertTrue(query.hasActiveFocus())
+        self.assertIs(body, self.item("noteBody"))
+        self.assertEqual(body.property("text"), source)
+        query.setProperty("text", "unbroken_filename_")
+        QTest.qWait(100)
+        self.assertLess(viewport.property("contentY"), viewport.property("originY") + 100)
+        self.assertTrue(query.hasActiveFocus())
         self.assertFalse(self.warnings, self.warnings)
 
     def test_notes_body_search_resumes_from_editor_caret(self):
@@ -7721,6 +7899,47 @@ class QmlTests(unittest.TestCase):
         self.assertFalse(button.property("down"))
         self.assertFalse(self.warnings, self.warnings)
 
+    def test_native_contact_rim_follows_real_press_without_moving_hit_plane(self):
+        from PySide6.QtCore import QObject, QPointF
+        from PySide6.QtQuick import QQuickItem
+        self.load("gallery", reduced_motion=False, motion_settings={"speed": 0.5},
+                  appearance_settings={"graphicsQuality": "detail", "graphicsOnBattery": False,
+                                       "glossStrength": 60, "textureStrength": 45})
+        self.window.resize(560, 760)
+        QTest.qWait(150)
+        button = self.item("sampleNormalButton")
+        face = button.property("background")
+        side = face.findChild(QQuickItem, "mallowSideContactRim")
+        motion = button.findChild(QObject, "mallowPressMotion")
+        self.assertIsNotNone(side)
+        self.assertIsNotNone(motion)
+        before = (button.x(), button.y(), button.width(), button.height())
+        for fraction in (0.15, 0.85):
+            p = button.mapToScene(QPointF(button.width() * fraction, button.height() / 2))
+            at = QPoint(round(p.x()), round(p.y()))
+            QTest.mousePress(self.window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, at)
+            try:
+                QTest.qWait(self.host.theme["pressMs"] + 50)
+                self.assertTrue(button.property("down"))
+                self.assertTrue(side.isVisible())
+                self.assertAlmostEqual(motion.property("contactPosition").x(), fraction, delta=.04)
+                self.assertEqual((button.x(), button.y(), button.width(), button.height()), before)
+            finally:
+                QTest.mouseRelease(self.window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, at)
+            QTest.qWait(self.host.theme["releaseMs"] + 50)
+        button.forceActiveFocus(Qt.FocusReason.TabFocusReason)
+        QTest.keyPress(self.window, Qt.Key.Key_Space)
+        try:
+            QTest.qWait(self.host.theme["pressMs"] + 50)
+            self.assertAlmostEqual(motion.property("contactPosition").x(), .5)
+            self.assertFalse(side.isVisible())
+        finally:
+            QTest.keyRelease(self.window, Qt.Key.Key_Space)
+        self.assertTrue(self.host.selectTheme("Mint", False, 16, True))
+        self.assertFalse(side.isVisible())
+        self.assertFalse(motion.property("rimAllowed"))
+        self.assertFalse(self.warnings, self.warnings)
+
     def test_page_transition_retains_field_and_settles_on_reduction(self):
         from PySide6.QtCore import QObject
         self.load("gallery", reduced_motion=False, motion_settings={"speed": 0.5})
@@ -7781,6 +8000,48 @@ class QmlTests(unittest.TestCase):
         self.assertIs(self.item("noteBody"), editor)
         self.assertEqual(editor.property("text"), "보존할 초안")
         self.assertEqual(editor.property("cursorPosition"), 2)
+
+    def test_adaptive_pane_settles_old_motion_on_coordinate_system_change(self):
+        from PySide6.QtCore import QObject
+        self.load("notes", reduced_motion=False, motion_settings={"speed": 0.5})
+        self.window.resize(500, 700)
+        QTest.qWait(150)
+        pane = self.item("mallowAdaptivePane")
+        self.assertTrue(pane.property("compact"))
+        self.click("newNote")
+        editor = self.item("noteBody")
+        editor.setProperty("text", "초안과 커서 보존")
+        editor.setProperty("cursorPosition", 3)
+        nav_motion = self.window.findChild(QObject, "adaptiveNavigationMotion")
+        detail_motion = self.window.findChild(QObject, "adaptiveDetailMotion")
+        self.assertIsNotNone(nav_motion)
+        self.assertIsNotNone(detail_motion)
+        # Start a genuine compact page transition independently of the
+        # editor's editing and draft state.
+        pane.setProperty("detailSelected", False)
+        QTest.qWait(30)
+        self.assertTrue(nav_motion.property("running") or detail_motion.property("running"))
+        pane.setProperty("mirroredLayout", True)
+        QTest.qWait(30)
+        self.assertFalse(nav_motion.property("running") or detail_motion.property("running"))
+        self.assertEqual(nav_motion.property("x"), 0)
+        self.assertEqual(nav_motion.property("y"), 0)
+        self.assertEqual(nav_motion.property("scale"), 1)
+        self.assertFalse(pane.property("structureSettling"))
+        pane.setProperty("detailSelected", True)
+        QTest.qWait(30)
+        self.assertTrue(nav_motion.property("running") or detail_motion.property("running"))
+        self.window.resize(1000, 760)
+        QTest.qWait(70)
+        self.assertFalse(pane.property("compact"))
+        self.assertFalse(nav_motion.property("running") or detail_motion.property("running"))
+        for motion in (nav_motion, detail_motion):
+            self.assertEqual(motion.property("x"), 0)
+            self.assertEqual(motion.property("scale"), 1)
+        self.assertIs(self.item("noteBody"), editor)
+        self.assertEqual(editor.property("text"), "초안과 커서 보존")
+        self.assertEqual(editor.property("cursorPosition"), 3)
+        self.assertFalse(self.warnings, self.warnings)
 
     def test_notes_focus_mode_keeps_editor_and_compact_navigation(self):
         self.load("notes")
@@ -8113,6 +8374,35 @@ class QmlTests(unittest.TestCase):
         self.assertFalse(bg.property("gpuActive"))
         self.assertFalse(self.warnings, self.warnings)
 
+    def test_native_material_only_allocates_contributing_channels(self):
+        self.load("gallery", appearance_settings={"material": "glass", "graphicsQuality": "detail",
+                  "graphicsOnBattery": False, "decoration": "none", "effectLayers": [],
+                  "glossStrength": 0, "textureStrength": 0, "decorationStrength": 0, "effectStrength": 0})
+        bg = self.window.property("background")
+        self.assertTrue(bg.property("supported"))
+        self.assertFalse(bg.property("finishActive"))
+        self.assertFalse(bg.property("gpuActive"))
+        self.host._appearance_settings["textureStrength"] = 45
+        self.assertTrue(self.host.selectTheme("Mint", False, 16, True))
+        QTest.qWait(40)
+        self.assertTrue(bg.property("finishActive"))
+        self.host._appearance_settings["textureStrength"] = 0
+        self.assertTrue(self.host.selectTheme("Mint", False, 16, True))
+        QTest.qWait(40)
+        self.assertFalse(bg.property("finishActive"))
+        self.host._appearance_settings.update(effectLayers=["sugar"], effectStrength=55)
+        self.assertTrue(self.host.selectTheme("Mint", False, 16, True))
+        QTest.qWait(40)
+        self.assertTrue(bg.property("finishActive"))
+        self.window.hide()
+        QTest.qWait(40)
+        self.assertFalse(bg.property("supported"))
+        self.assertFalse(bg.property("finishActive"))
+        self.window.show()
+        QTest.qWait(80)
+        self.assertTrue(bg.property("finishActive"))
+        self.assertFalse(self.warnings, self.warnings)
+
     def test_shared_motion_resolver_and_reduced_motion(self):
         self.load("gallery", reduced_motion=False, motion_settings={
             "motionDessert": "jelly", "speed": 0.5, "motionOverrides": {"curve": "spring", "stretch": 1.5}})
@@ -8280,6 +8570,44 @@ class QmlTests(unittest.TestCase):
         QTest.qWait(60)
         self.assertTrue(cancel.property("activeFocus"))
         self.assertAlmostEqual(flick.property("contentY"), flick.property("originY"), delta=1)
+        self.assertFalse(self.warnings, self.warnings)
+
+    def test_confirmation_entrance_does_not_steal_explicit_focus_and_wraps_paths(self):
+        from PySide6.QtCore import QObject, QMetaObject
+        self.load("gallery", reduced_motion=False, motion_settings={"speed": 0.5})
+        self.window.resize(340, 520)
+        self.click("tabDialogs")
+        QTest.qWait(1500)
+        dialog = self.window.findChild(QObject, "galleryConfirmDialog")
+        path = "/" + "unbroken_filename_" * 48 + ".blend"
+        dialog.setProperty("message", path)
+        self.assertTrue(QMetaObject.invokeMethod(dialog, "open"))
+        QTest.qWait(20)
+        self.assertTrue(dialog.property("presentationRunning"))
+        view = self.item("mallowDialogMessageView")
+        label = self.item("mallowDialogMessage")
+        confirm = self.item("confirmButton")
+        self.assertEqual(label.property("text"), path)
+        self.assertGreater(label.property("lineCount"), 1)
+        self.assertLessEqual(label.property("contentWidth"), label.width() + 1)
+        self.assertGreater(view.property("contentHeight"), view.height())
+        confirm.forceActiveFocus(Qt.FocusReason.TabFocusReason)
+        self.assertTrue(confirm.hasActiveFocus())
+        for _ in range(200):
+            QTest.qWait(10)
+            if dialog.property("opened"):
+                break
+        self.assertTrue(dialog.property("opened"))
+        self.assertTrue(confirm.hasActiveFocus(), "paint completion must not override navigation")
+        QTest.keyClick(self.window, Qt.Key.Key_Escape)
+        for _ in range(200):
+            QTest.qWait(10)
+            if not dialog.property("visible"):
+                break
+        self.assertFalse(dialog.property("visible"))
+        self.assertTrue(QMetaObject.invokeMethod(dialog, "open"))
+        QTest.qWait(1500)
+        self.assertTrue(self.item("cancelButton").hasActiveFocus(), "new session restores safe default")
         self.assertFalse(self.warnings, self.warnings)
 
     def test_confirmation_actions_reflow_without_losing_focus(self):
@@ -8586,6 +8914,85 @@ class QmlTests(unittest.TestCase):
         self.assertEqual(self.item("taskList").property("count"), 1)
         self.assertFalse(self.warnings, self.warnings)
 
+    def test_task_checklist_continues_and_reuses_terminal_line(self):
+        self.load("tasks")
+        self.window.resize(900, 900)
+        self.click("taskNew")
+        self.item("taskTitle").setProperty("text", "체크리스트 작업")
+        checklist = self.item("taskChecklist")
+        add = self.item("taskAddChecklistItem")
+        self.click("taskAddChecklistItem")
+        self.assertEqual(checklist.property("text"), "- [ ] ")
+        self.click("taskAddChecklistItem")
+        self.assertEqual(checklist.property("text"), "- [ ] ")
+        self.assertTrue(checklist.hasActiveFocus())
+        checklist.setProperty("text", "- [ ] 메시")
+        checklist.setProperty("cursorPosition", checklist.property("length"))
+        checklist.forceActiveFocus()
+        QTest.keyClick(self.window, Qt.Key.Key_Return)
+        self.assertEqual(checklist.property("text"), "- [ ] 메시\n- [ ] ")
+        checklist.setProperty("text", "\n".join("- [ ] " + str(i) for i in range(31)) + "\n")
+        checklist.setProperty("cursorPosition", checklist.property("length"))
+        self.assertTrue(add.isEnabled())
+        # Invoke the real button's activation using keyboard focus; its
+        # position may be below the editor's scroll viewport at 31 lines.
+        add.forceActiveFocus()
+        QTest.keyClick(self.window, Qt.Key.Key_Return)
+        self.assertTrue(checklist.property("text").endswith("\n- [ ] "))
+        self.assertEqual(len(checklist.property("text").splitlines()), 32)
+        checklist.insert(checklist.property("length"), "마지막")
+        self.assertFalse(add.isEnabled())
+        self.click("taskSave")
+        rows = self.host.taskView("inbox", "", "")["value"]["rows"]
+        self.assertEqual(rows[0]["total"], 32)
+        self.assertFalse(self.warnings, self.warnings)
+
+    def test_calendar_window_close_protects_unsaved_event(self):
+        self.load("calendar")
+        self.window.resize(1020, 760)
+        self.click("calendarNew")
+        title = self.item("calendarTitle")
+        title.setProperty("text", "저장 전 일정")
+        self.assertFalse(self.window.close())
+        QTest.qWait(60)
+        self.assertTrue(self.window.isVisible())
+        self.click("cancelButton")
+        QTest.qWait(60)
+        self.assertTrue(title.isVisible())
+        self.assertEqual(title.property("text"), "저장 전 일정")
+        self.assertTrue(title.hasActiveFocus())
+        self.assertEqual(self.host.searchCalendar("저장 전 일정")["value"], [])
+        self.assertFalse(self.window.close())
+        QTest.qWait(60)
+        self.click("confirmButton")
+        QTest.qWait(80)
+        self.assertFalse(self.window.isVisible())
+        self.assertEqual(self.host.searchCalendar("저장 전 일정")["value"], [])
+        self.assertFalse(self.warnings, self.warnings)
+
+    def test_tasks_window_close_protects_unsaved_task(self):
+        self.load("tasks")
+        self.window.resize(900, 760)
+        self.click("taskNew")
+        title = self.item("taskTitle")
+        title.setProperty("text", "저장 전 할 일")
+        self.item("taskDetails").setProperty("text", "초안")
+        self.item("taskDate").setProperty("text", "2025-02-29")
+        self.assertFalse(self.item("taskSave").isEnabled())
+        self.assertFalse(self.window.close())
+        QTest.qWait(60)
+        self.click("cancelButton")
+        QTest.qWait(60)
+        self.assertTrue(title.isVisible())
+        self.assertEqual(title.property("text"), "저장 전 할 일")
+        self.assertEqual(self.item("taskDetails").property("text"), "초안")
+        self.assertEqual(self.item("taskDate").property("text"), "2025-02-29")
+        self.item("taskDate").setProperty("text", "2024-02-29")
+        self.click("taskSave")
+        self.assertEqual(self.host.taskView("all", "", "")["value"]["rows"][0]["title"], "저장 전 할 일")
+        self.assertTrue(self.window.close())
+        self.assertFalse(self.warnings, self.warnings)
+
     def test_calendar_date_controls_keep_focus_and_identity_on_refresh(self):
         from shiboken6 import isValid
         self.load("calendar")
@@ -8693,9 +9100,16 @@ class QmlTests(unittest.TestCase):
         self.click("calendarAllDay")
         self.item("calendarStart").setProperty("text", "10:00")
         self.item("calendarEnd").setProperty("text", "09:00")
+        self.assertFalse(self.item("calendarSave").isEnabled())
         self.click("calendarSave")
         self.assertTrue(self.item("calendarEditStatus").property("visible"))
+        self.assertEqual(self.host.searchCalendar("프로젝트 회의")["value"], [])
         self.item("calendarEnd").setProperty("text", "11:00")
+        self.assertTrue(self.item("calendarSave").isEnabled())
+        self.item("calendarDate").setProperty("text", "2025-02-29")
+        self.assertFalse(self.item("calendarSave").isEnabled())
+        self.item("calendarDate").setProperty("text", "2026-12-07")
+        self.assertTrue(self.item("calendarSave").isEnabled())
         self.click("calendarSave")
         self.assertEqual(self.window.property("selectedDay"), "2026-12-07")
         self.assertEqual(self.item("calendarAgenda").property("count"), 1)
@@ -8731,6 +9145,51 @@ class QmlTests(unittest.TestCase):
         self.assertEqual(result["value"]["end"], "16:00")
         self.assertFalse(self.host.previewQuickEvent("오늘 오후 15시 작업")["ok"])
         self.assertEqual(self.host.searchCalendar("작업")["value"], [])
+        self.assertFalse(self.warnings, self.warnings)
+
+    def test_tasks_date_validation_keeps_editor_and_batch_open(self):
+        self.load("tasks")
+        self.window.resize(900, 720)
+        QTest.qWait(100)
+        self.click("taskNew")
+        self.item("taskTitle").setProperty("text", "날짜 검증")
+        date = self.item("taskDate")
+        date.setProperty("text", "2025-02-29")
+        QTest.qWait(30)
+        self.assertFalse(self.item("taskSave").isEnabled())
+        self.assertTrue(self.item("taskDateFeedback").isVisible())
+        self.assertEqual(self.host.taskView("all", "", "")["value"]["rows"], [])
+        date.setProperty("text", "")
+        self.assertTrue(self.item("taskSave").isEnabled())
+        self.click("taskSave")
+        before = self.host.taskView("all", "", "")["value"]["rows"]
+        self.assertEqual(len(before), 1)
+        self.click("taskSelectMode")
+        self.click("taskDone0")
+        self.click("taskBatchSchedule")
+        field = self.item("taskBatchDate")
+        field.setProperty("text", "2025-02-29")
+        QTest.qWait(30)
+        self.assertFalse(self.item("confirmButton").isEnabled())
+        QTest.keyClick(self.window, Qt.Key.Key_Return)
+        QTest.qWait(30)
+        self.assertTrue(field.isVisible())
+        self.assertEqual(field.property("text"), "2025-02-29")
+        self.assertEqual(self.host.taskView("all", "", "")["value"]["rows"], before)
+        field.setProperty("text", "2024-02-29")
+        QTest.qWait(30)
+        self.assertTrue(self.item("confirmButton").isEnabled())
+        self.click("confirmButton")
+        self.assertEqual(self.host.taskView("all", "", "")["value"]["rows"][0]["planned"], "2024-02-29")
+        self.click("taskMode_all")
+        self.click("taskSelectMode")
+        self.click("taskDone0")
+        self.click("taskBatchSchedule")
+        self.item("taskBatchDate").setProperty("text", "")
+        QTest.qWait(30)
+        self.assertTrue(self.item("confirmButton").isEnabled())
+        self.click("confirmButton")
+        self.assertEqual(self.host.taskView("all", "", "")["value"]["rows"][0]["planned"], "")
         self.assertFalse(self.warnings, self.warnings)
 
     def test_planning_quick_task_and_batch_schedule(self):

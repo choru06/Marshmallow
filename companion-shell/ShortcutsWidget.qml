@@ -76,7 +76,8 @@ ColumnLayout {
     function handleNavigationKey(event, entry) {
         if (!visible || !enabled || (event.modifiers !== Qt.NoModifier && event.modifiers !== Qt.KeypadModifier)) return;
         const move = ({[Qt.Key_Left]: "left", [Qt.Key_Right]: "right", [Qt.Key_Up]: "up",
-            [Qt.Key_Down]: "down", [Qt.Key_Home]: "home", [Qt.Key_End]: "end"})[event.key];
+            [Qt.Key_Down]: "down", [Qt.Key_Home]: "home", [Qt.Key_End]: "end",
+            [Qt.Key_PageUp]: "page-up", [Qt.Key_PageDown]: "page-down"})[event.key];
         if (!move) return;
         const next = ShortcutsNavigation.target(move, allEntries.indexOf(entry), allEntries.length,
             pageSize, shortcutGrid.columns, mirroredGrid);

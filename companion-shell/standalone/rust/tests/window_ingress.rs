@@ -19,7 +19,7 @@ impl Drop for Daemon {
 
 fn action(id: u32, epoch: u64) -> Value {
     json!({"version":1,"requestId":id,"sessionEpoch":epoch,"verb":"close",
-        "targets":[{"id":"0xabc","appId":"browser"}]})
+        "targets":[{"id":"0xabc","appId":"Browser"}]})
 }
 
 fn scenario(binary: &Path, suffix: &str, benchmark_hold: Option<Duration>) -> Duration {

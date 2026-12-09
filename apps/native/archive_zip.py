@@ -5,6 +5,8 @@ import shutil
 import stat
 import struct
 import tempfile
+import time
+import datetime
 import unicodedata
 import zipfile
 import zlib
@@ -18,6 +20,42 @@ from .notes_store import NotesError
 MAX_BYTES = 2 * 1024**3
 MAX_ARCHIVE = 3 * 1024**3
 MAX_CENTRAL = 8 * 1024**2
+
+
+def _zip_date(mtime_ns):
+    """DOS timestamps are local wall time with two-second resolution."""
+    seconds = mtime_ns // 1_000_000_000
+    try:
+        date = time.localtime(seconds)[:6]
+    except (OverflowError, OSError, ValueError):
+        date = (1979, 1, 1, 0, 0, 0) if seconds < 0 else (2108, 1, 1, 0, 0, 0)
+    return min(max(date, (1980, 1, 1, 0, 0, 0)), (2107, 12, 31, 23, 59, 58))
+
+
+def _zip_mtime(info):
+    # Extended Timestamp (Info-ZIP 0x5455) stores signed Unix seconds.
+    # Only the modification field is needed; central records may omit atime/ctime.
+    extra = info.extra
+    offset = 0
+    while offset + 4 <= len(extra):
+        kind, length = struct.unpack_from('<HH', extra, offset)
+        offset += 4
+        if offset + length > len(extra):
+            break
+        if kind == 0x5455 and length >= 5 and extra[offset] & 1:
+            return struct.unpack_from('<i', extra, offset + 1)[0] * 1_000_000_000
+        offset += length
+    try:
+        datetime.datetime(*info.date_time)
+        return int(time.mktime((*info.date_time, 0, 0, -1))) * 1_000_000_000
+    except (ValueError, OverflowError, OSError):
+        # A malformed optional timestamp must not prevent content recovery.
+        return None
+
+
+def _restore_mtime(fd, mtime):
+    if mtime is not None:
+        os.utime(fd, ns=(os.fstat(fd).st_atime_ns, mtime))
 
 
 def _component(name):
@@ -201,7 +239,10 @@ def create_zip(source, expected, destination, destination_id, name, cancel, prog
                 for relative, is_dir, identity in plan:
                     check_cancel(cancel)
                     arcname = root_name + ('/' + relative if relative else '')
-                    info = zipfile.ZipInfo(arcname + ('/' if is_dir else ''))
+                    info = zipfile.ZipInfo(arcname + ('/' if is_dir else ''), _zip_date(identity[4]))
+                    seconds = identity[4] // 1_000_000_000
+                    if -(2**31) <= seconds < 2**31:
+                        info.extra = struct.pack('<HHBi', 0x5455, 5, 1, seconds)
                     info.create_system = 3
                     info.external_attr = ((stat.S_IFDIR | 0o700) if is_dir else (stat.S_IFREG | 0o600)) << 16
                     if is_dir:
@@ -368,6 +409,7 @@ def extract_zip(source, expected, destination, destination_id, name, cancel, pro
                 if progress:
                     progress(0, total)
                 done = 0
+                directory_times = {}
                 for parts, info in entries:
                     check_cancel(cancel)
                     if info.is_dir():
@@ -376,17 +418,22 @@ def extract_zip(source, expected, destination, destination_id, name, cancel, pro
                         with archive.open(info) as member:
                             if member.read(1):
                                 raise ValueError('nonempty ZIP directory')
+                        directory_times[parts] = _zip_mtime(info)
                         continue
                     with archive.open(info) as src, open(os.path.join(target, *parts), 'xb') as dst:
                         os.fchmod(dst.fileno(), 0o600)
                         _transfer(src, dst, info.file_size, cancel,
                                   lambda n: progress(done + n, total) if progress else None)
                         dst.flush()
+                        _restore_mtime(dst.fileno(), _zip_mtime(info))
                         os.fsync(dst.fileno())
                     done += info.file_size
                 for parts in reversed([()] + directories):
+                    check_cancel(cancel)
                     fd = os.open(os.path.join(target, *parts), FLAGS)
                     try:
+                        # Children are complete before restoring parent times.
+                        _restore_mtime(fd, directory_times.get(parts))
                         os.fsync(fd)
                     finally:
                         os.close(fd)

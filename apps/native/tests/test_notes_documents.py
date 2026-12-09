@@ -183,7 +183,7 @@ class NotesFileReadTests(unittest.TestCase):
         self.assertEqual([row["id"] for row in other.list()], [existing["id"]])
         self.assertEqual(other.get(existing["id"]), existing)
         self.assertEqual(path.read_bytes(), replacement)
-        self.assertEqual(import_notes(other, path), {"added": 1, "skipped": 0})
+        self.assertEqual(import_notes(other, path), {"added": 1, "skipped": 0, "conflicts": 0})
         self.assertEqual(other.get(note["id"])["body"], "modified")
 
 

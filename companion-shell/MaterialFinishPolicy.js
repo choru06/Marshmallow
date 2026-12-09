@@ -20,3 +20,14 @@ function raster(quality, highContrast, preserve, alpha, material, decoration, ef
         "sorbet","knit","sticker","pearl"].includes(material);
     return base || decoration !== "none" || effects > 0;
 }
+
+// A visible Item in a hidden/minimized native window is not presented.
+// Keep an existing raster alive, but never start a new decorative pass.
+function presented(itemVisible, windowPresented) {
+    return itemVisible === true && windowPresented === true;
+}
+function shadowRaster(presentation, quality, strength, quantizedDepth) {
+    return presentation === true && quality !== "simple"
+        && Number.isFinite(strength) && strength > 0
+        && Number.isFinite(quantizedDepth) && quantizedDepth > 0;
+}

@@ -1,6 +1,7 @@
 import importlib.util
 import os
 from pathlib import Path
+import selectors
 import signal
 import socket
 import subprocess
@@ -226,6 +227,55 @@ finally:
     signal.pthread_sigmask(signal.SIG_SETMASK,old)
 '''
         subprocess.run([sys.executable, '-B', '-c', code, str(MODULE)], check=True, timeout=20)
+
+
+
+class GuardPidfdTests(unittest.TestCase):
+    def observe(self, *, fallback=False, fail_registration=False):
+        if not hasattr(os, 'pidfd_open'):
+            self.skipTest('pidfd unavailable')
+        try:
+            fd = os.pidfd_open(os.getpid())
+        except OSError:
+            self.skipTest('pidfd unavailable')
+        os.close(fd)
+        original = selectors.DefaultSelector
+        waits = []
+        class Observed(original):
+            def select(self, timeout=None):
+                waits.append(timeout)
+                return super().select(timeout)
+            def register(self, fileobj, events, data=None):
+                if fail_registration and isinstance(fileobj, int):
+                    raise OSError('fixture registration failure')
+                return super().register(fileobj, events, data)
+        old = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGCHLD})
+        before = len(os.listdir('/proc/self/fd'))
+        try:
+            with patch.object(guard.selectors, 'DefaultSelector', Observed), \
+                 patch.object(guard.os, 'pidfd_open', side_effect=OSError('fixture') if fallback else os.pidfd_open) as open_pidfd:
+                self.assertEqual(guard._child([sys.executable,'-c','import time; time.sleep(.7); raise SystemExit(7)']), (7,False))
+                self.assertEqual(open_pidfd.call_count, 1)
+            self.assertIn(signal.SIGCHLD, signal.pthread_sigmask(signal.SIG_BLOCK, []))
+            self.assertEqual(len(os.listdir('/proc/self/fd')), before)
+        finally:
+            signal.pthread_sigmask(signal.SIG_SETMASK, old)
+        return waits
+
+    def test_pidfd_uses_no_periodic_timeout(self):
+        waits = self.observe()
+        self.assertTrue(waits)
+        self.assertTrue(all(t is None for t in waits), waits)
+
+    def test_pidfd_open_failure_falls_back(self):
+        waits = self.observe(fallback=True)
+        self.assertTrue(waits)
+        self.assertTrue(all(t == .2 for t in waits), waits)
+
+    def test_pidfd_registration_failure_closes_fd_and_falls_back(self):
+        waits = self.observe(fail_registration=True)
+        self.assertTrue(waits)
+        self.assertTrue(all(t == .2 for t in waits), waits)
 
 
 if __name__ == '__main__':

@@ -691,6 +691,34 @@ Item {
             verify(!result.visible);
             compare(child("ratioResult").copyValue,"2048 × 2048");
         }
+        function test_ratio_block_texture_mip_tail_and_copy() {
+            create(toolsComponent,{width:600,height:820});
+            click(child("toolTab_ratio"));
+            typeInto("ratioWidth","5"); typeInto("ratioHeight","7"); typeInto("ratioTarget","5");
+            click(child("ratioTextureToggle"));
+            const format=child("textureFormat"), result=child("textureResult");
+            compare(result.copyValue,"140");
+            format.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Down);
+            tryCompare(format,"currentValue","bc1");
+            compare(result.copyValue,"32");
+            verify(!child("textureChannels").visible && !child("textureBits").visible);
+            click(child("textureMipmaps"));
+            compare(result.copyValue,"48");
+            typeInto("textureCount","2");
+            compare(result.copyValue,"96");
+            widget.width=300; widget.height=320;
+            const copy=findChild(result,"copyResult");
+            copy.forceActiveFocus(Qt.TabFocusReason);
+            tryVerify(()=>fullyVisible(copy));
+            keyClick(Qt.Key_Space);
+            compare(Quickshell.clipboardText,"96");
+            format.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Up);
+            tryCompare(format,"currentValue","raw");
+            verify(child("textureChannels").visible && child("textureBits").visible);
+            compare(result.copyValue,"336");
+        }
         function test_ratio_center_crop_exact_bounds_preview_and_copy() {
             create(toolsComponent,{width:600,height:820});
             click(child("toolTab_ratio"));
@@ -760,6 +788,32 @@ Item {
             verify(!child("copyColorComposite").enabled);
             back.text = "#fff";
             compare(child("colorContrast").text, "대비 21.00:1");
+        }
+        function test_color_held_copy_cannot_retarget_and_unrelated_inputs_do_not_cancel() {
+            create(toolsComponent);
+            click(child("toolTab_color"));
+            const front=child("colorForeground"),back=child("colorBackground"),alpha=child("colorOpacity");
+            front.text="#123456"; back.text="#FFFFFF"; alpha.text="50";
+            const hex=child("copyColorHEX"), composite=child("copyColorComposite");
+            Quickshell.clipboardText="sentinel";
+            hex.forceActiveFocus(Qt.TabFocusReason);
+            keyPress(Qt.Key_Space);
+            verify(hex.armed);
+            front.text="#654321"; front.text="#123456";
+            keyRelease(Qt.Key_Space);
+            compare(Quickshell.clipboardText,"sentinel");
+            keyPress(Qt.Key_Space);
+            back.text="#EEEEEE"; alpha.text="60";
+            keyRelease(Qt.Key_Space);
+            compare(Quickshell.clipboardText,"#123456");
+            composite.forceActiveFocus(Qt.TabFocusReason);
+            keyPress(Qt.Key_Space);
+            verify(composite.armed);
+            back.text="#FFFFFF";
+            keyRelease(Qt.Key_Space);
+            compare(Quickshell.clipboardText,"#123456");
+            keyClick(Qt.Key_Return);
+            compare(Quickshell.clipboardText,child("colorComposite").text.split(" ").pop());
         }
         function test_color_normalized_linear_channels_independent_and_copy() {
             create(toolsComponent,{width:300,height:320});
@@ -1352,6 +1406,45 @@ Item {
                 verify(!child("worldTimeError").visible);
                 compare(child("worldTime_seoul").text, "09:31");
                 verify(child("worldRuleNotice").visible);
+            });
+        }
+        function test_world_clock_minute_keeps_rows_and_invalidates_held_copy() {
+            withClock(Date.UTC(2026,11,6,0,30), () => {
+                create(toolsComponent, {width:600,height:820});
+                click(child("toolTab_world"));
+                const row = child("worldRow_seoul");
+                const copy = child("worldCopy");
+                Quickshell.clipboardText = "unchanged";
+                copy.forceActiveFocus(Qt.TabFocusReason);
+                verify(waitForPolish(copy.Window.window));
+                tryVerify(() => copy.enabled && fullyVisible(copy));
+                mousePress(copy, copy.width / 2, copy.height / 2);
+                verify(copy.pressed);
+                sampleState.clock.date = new Date(Date.UTC(2026,11,6,0,31));
+                compare(child("worldRow_seoul"), row);
+                compare(child("worldTime_seoul").text, "09:31");
+                mouseRelease(copy, copy.width / 2, copy.height / 2);
+                compare(Quickshell.clipboardText, "unchanged");
+                compare(copy.text, "다시 복사");
+                click(copy);
+                verify(Quickshell.clipboardText.includes("09:31"));
+                compare(copy.text, "복사");
+                typeInto("worldTime", "14:30");
+                const typedRow = child("worldRow_seoul");
+                copy.forceActiveFocus(Qt.TabFocusReason);
+                verify(waitForPolish(copy.Window.window));
+                tryVerify(() => copy.enabled && fullyVisible(copy));
+                mousePress(copy, copy.width / 2, copy.height / 2);
+                verify(copy.pressed);
+                sampleState.clock.date = new Date(Date.UTC(2026,11,6,0,32));
+                compare(child("worldRow_seoul"), typedRow);
+                mouseRelease(copy, copy.width / 2, copy.height / 2);
+                verify(Quickshell.clipboardText.includes("14:30"), "unchanged typed conversion remains valid");
+                widget.width = 180;
+                tryVerify(() => typedRow.columns === 1);
+                compare(child("worldTime_seoul").text, "14:30");
+                verify(child("worldTime_seoul").width <= typedRow.width + 1);
+                verify(child("worldTime_seoul").contentWidth <= child("worldTime_seoul").width + 1);
             });
         }
         function test_world_clock_common_time_phrases() {

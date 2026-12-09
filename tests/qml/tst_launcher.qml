@@ -52,6 +52,8 @@ Item {
         property string page: "apps"
         property string initialQuery: ""
         property var runningIds: []
+        property bool standaloneMonitor: false
+        property bool exactAppIds: false
         property string actionMessage: ""
         property var notify: null
         property bool captureReady: false
@@ -90,6 +92,8 @@ Item {
             testTheme.favoriteFolders = [];
             testTheme.highContrast = false;
             testTheme.graphicsQuality = "balanced";
+            scene.standaloneMonitor = false;
+            scene.exactAppIds = false;
             scene.runningIds = [];
             testTheme.recentApps = [];
             testTheme.motionEnabled = false;
@@ -698,6 +702,33 @@ Item {
                 compare(launcher.emptyLift, 0, off);
                 testTheme.reducedMotion = false;
             }
+        }
+        function test_case_distinct_apps_keep_running_and_pin_identity() {
+            DesktopEntries.applications = {values: [
+                {id: "Test.Editor", name: "Upper", keywords: [], categories: []},
+                {id: "test.editor", name: "Lower", keywords: [], categories: []}
+            ]};
+            tryVerify(() => launcher.entries.length === 2);
+            const upper = launcher.entries.find(e => e.id === "Test.Editor");
+            const lower = launcher.entries.find(e => e.id === "test.editor");
+            verify(!!upper && !!lower);
+            scene.standaloneMonitor = true;
+            scene.exactAppIds = true;
+            scene.runningIds = ["test.editor"];
+            tryVerify(() => launcher.runningId(upper) === "" && launcher.runningId(lower) === "test.editor");
+            scene.exactAppIds = false;
+            tryVerify(() => launcher.runningId(upper) === "" && launcher.runningId(lower) === "");
+            scene.exactAppIds = true;
+            scene.runningIds = ["TEST.EDITOR"];
+            tryVerify(() => launcher.runningId(upper) === "" && launcher.runningId(lower) === "");
+            testTheme.pinnedApps = [];
+            launcher.togglePin(upper);
+            launcher.togglePin(lower);
+            compare(testTheme.pinnedApps.join(","), "Test.Editor,test.editor");
+            launcher.togglePin(upper);
+            compare(testTheme.pinnedApps.join(","), "test.editor");
+            scene.standaloneMonitor = false;
+            scene.exactAppIds = false;
         }
     }
 }

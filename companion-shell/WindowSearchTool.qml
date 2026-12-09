@@ -50,7 +50,7 @@ ToolPage {
         return true;
     }
 
-    function spec(page) { return {query:query.trim(),scope:scope,filter:filter,page:page}; }
+    function spec(page) { return {query:query,scope:scope,filter:filter,page:page}; }
     function clearPending() { pendingOperation=""; destination=0; }
     function invalidate() {
         generation++;
@@ -98,6 +98,29 @@ ToolPage {
         if (!result) return;
         clearPending();
         selectedIndex=Logic.nextIndex(result.windows,selectedIndex,delta);
+    }
+    function choiceIntent(operation) {
+        return Logic.actionIntent(result,acceptedSpec,selectedIndex,operation,0,generation,false);
+    }
+    readonly property string confirmationIntent: Logic.actionIntent(result,acceptedSpec,selectedIndex,
+        pendingOperation,destination,generation,true)
+
+    // Capture the visible action at contact. A replacement, even one which
+    // returns to its original values before release, retires that contact.
+    component SearchIntentButton: TouchButton {
+        id: guarded
+        required property string actionIntent
+        property var heldAction: null
+        signal intentAccepted()
+        onPressed: heldAction=Logic.beginAction(actionIntent)
+        onActionIntentChanged: heldAction=Logic.observeAction(heldAction,actionIntent)
+        onEnabledChanged: if (!enabled && heldAction) heldAction=Logic.observeAction(heldAction,"")
+        onCanceled: heldAction=null
+        onClicked: {
+            const allowed=Logic.acceptsAction(heldAction,actionIntent);
+            heldAction=null;
+            if (allowed) intentAccepted();
+        }
     }
     function choose(operation) {
         if (!active||!visible||bridge.running||field.inputMethodComposing||!selected) return;
@@ -191,7 +214,7 @@ ToolPage {
         theme: search.theme
         label: "창 검색어"
         placeholderText: "예: 블렌더, ㅂㄹㄷ, krita"
-        maximumLength: 128
+        maximumLength: 256
         readOnly: search.actionBusy
         text: search.query
         onTextEdited: search.query=text
@@ -261,25 +284,26 @@ ToolPage {
         text: search.selected?Logic.safeLabel(search.selected.app)+" · 작업 공간 "+search.selected.workspace
             +(search.selected.group?" · 그룹 "+search.selected.groupSize+"개":""):""
     }
-    TouchButton {
+    SearchIntentButton {
         theme: search.theme
+        actionIntent: search.choiceIntent("workspace")
         Layout.fillWidth: true
         text: "이 작업 공간으로 전환"
         visible: !!search.selected&&search.selected.workspace!==search.result.active
         enabled: !bridge.running
-        onClicked: search.choose("workspace")
+        onIntentAccepted: search.choose("workspace")
     }
     RowLayout {
         Layout.fillWidth: true
         visible: !!search.selected
-        TouchButton { theme: search.theme; Layout.fillWidth: true; text: search.selected&&search.selected.hidden?"창 복원":"창 전환"; enabled: !!search.selected&&!!search.selected.id&&!bridge.running; onClicked: search.choose("window") }
-        TouchButton { theme: search.theme; Layout.fillWidth: true; text: "그룹 전환"; visible: !!search.selected&&!!search.selected.group; enabled: !!search.selected&&!!search.selected.id&&search.selected.groupVisible&&!bridge.running; onClicked: search.choose("group") }
+        SearchIntentButton { theme: search.theme; Layout.fillWidth: true; actionIntent: search.choiceIntent("window"); text: search.selected&&search.selected.hidden?"창 복원":"창 전환"; enabled: !!search.selected&&!!search.selected.id&&!bridge.running; onIntentAccepted: search.choose("window") }
+        SearchIntentButton { theme: search.theme; Layout.fillWidth: true; actionIntent: search.choiceIntent("group"); text: "그룹 전환"; visible: !!search.selected&&!!search.selected.group; enabled: !!search.selected&&!!search.selected.id&&search.selected.groupVisible&&!bridge.running; onIntentAccepted: search.choose("group") }
     }
     RowLayout {
         Layout.fillWidth: true
         visible: !!search.selected
-        TouchButton { theme: search.theme; Layout.fillWidth: true; text: "창 이동"; enabled: !!search.selected&&!!search.selected.id&&!bridge.running; onClicked: search.choose("move-window") }
-        TouchButton { theme: search.theme; Layout.fillWidth: true; text: "그룹 이동"; visible: !!search.selected&&!!search.selected.group; enabled: !!search.selected&&!!search.selected.id&&!bridge.running; onClicked: search.choose("move-group") }
+        SearchIntentButton { theme: search.theme; Layout.fillWidth: true; actionIntent: search.choiceIntent("move-window"); text: "창 이동"; enabled: !!search.selected&&!!search.selected.id&&!bridge.running; onIntentAccepted: search.choose("move-window") }
+        SearchIntentButton { theme: search.theme; Layout.fillWidth: true; actionIntent: search.choiceIntent("move-group"); text: "그룹 이동"; visible: !!search.selected&&!!search.selected.group; enabled: !!search.selected&&!!search.selected.id&&!bridge.running; onIntentAccepted: search.choose("move-group") }
     }
     ToolLabel {
         theme: search.theme
@@ -309,7 +333,7 @@ ToolPage {
     RowLayout {
         Layout.fillWidth: true
         visible: search.pendingOperation!==""
-        TouchButton { objectName: "windowSearchConfirm"; theme: search.theme; Layout.fillWidth: true; text: "확인"; enabled: !!Logic.actionCommand(search.result,search.acceptedSpec,search.selectedIndex,search.pendingOperation,search.destination)&&!bridge.running; onClicked: search.confirm() }
+        SearchIntentButton { objectName: "windowSearchConfirm"; theme: search.theme; Layout.fillWidth: true; text: "확인"; actionIntent: search.confirmationIntent; enabled: actionIntent!==""&&!bridge.running; onIntentAccepted: search.confirm() }
         TouchButton { id: cancelButton; theme: search.theme; Layout.fillWidth: true; text: "취소"; onClicked: search.clearPending() }
     }
     Repeater {

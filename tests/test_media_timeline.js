@@ -100,3 +100,18 @@ test('a preview ribbon spans the actual and draft centers, not the whole played 
         assert.equal(timeline.previewRibbon(true, bad, timeline.geometry(320,20,.75,false), true).visible, false);
     }
 });
+
+test("only presented, usable media can acquire or commit a seek", () => {
+    for(let bits=0;bits<32;bits++) {
+        const flags=Array.from({length:5},(_,i)=>!!(bits&(1<<i)));
+        assert.equal(timeline.canInteract(...flags),bits===31);
+    }
+    for(let bits=0;bits<32;bits++) {
+        const flags=Array.from({length:5},(_,i)=>!!(bits&(1<<i)));
+        for(const duration of [0,120,240,NaN])
+            for(const destination of [-1,0,120,240,241,NaN])
+                assert.equal(timeline.canCommit(...flags,240,duration,destination),
+                    bits===29 && duration===240 && destination>=0 && destination<=240);
+    }
+    assert.equal(timeline.canInteract(true,true,undefined,true,true),false);
+});

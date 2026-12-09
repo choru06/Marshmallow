@@ -25,6 +25,11 @@ class QmpDeadlineTests(unittest.TestCase):
                         if command == expire_on:
                             clock[0] += 60
                         peer.sendall(json.dumps({'id': request['id'], 'return': value}).encode()+b'\n')
+            except (BrokenPipeError, ConnectionResetError) as error:
+                # The client can close before draining the deliberately late
+                # reply. Only this expected expiry may reset the peer.
+                if expire_on not in seen or clock[0] == 10.0:
+                    errors.append(error)
             except OSError as error:
                 errors.append(error)
         worker = threading.Thread(target=server)

@@ -10,7 +10,9 @@ TextArea {
     selectionColor: theme.accent
     selectedTextColor: theme.onAccent
     font.pixelSize: theme.body
-    wrapMode: TextEdit.Wrap
+    // The containing ScrollView owns a vertical reading viewport. A long
+    // file name or URL must not extend beyond it and lose its suffix.
+    wrapMode: TextEdit.WrapAtWordBoundaryOrAnywhere
     textFormat: TextEdit.PlainText
     selectByMouse: true
     padding: 12

@@ -46,3 +46,14 @@ function previewRibbon(active, observed, preview, elastic) {
         return {visible: false, x: 0, width: 0, height: 8};
     return {visible: true, x, width, height: elastic === true ? 8 + Math.min(6, width / 24) : 8};
 }
+
+// A minimized native window can retain Item.visible and an old grab.
+function canInteract(visible, enabled, windowPresented, seekable, durationKnown) {
+    return visible === true && enabled === true && windowPresented === true
+        && seekable === true && durationKnown === true;
+}
+function canCommit(active, invalidated, moved, sameMedia, sameTrack, pressedDuration, duration, destination) {
+    return active === true && invalidated === false && moved === true
+        && sameMedia === true && sameTrack === true
+        && validDestination(pressedDuration, duration, destination);
+}
