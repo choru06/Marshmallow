@@ -1087,6 +1087,67 @@ Item {
             compare(values[0], 0);
             compare(driver.running, false);
         }
+        function test_kinetic_driver_terminal_sample_is_unique() {
+            const driver = createTemporaryObject(kineticFactory, root);
+            const plan = Motion.kineticPlan(Motion.resolve({}, "sheet"), 10, 0, 0, 120, "exit");
+            let terminals = 0;
+            driver.sampled.connect(values => { if (values[0] === 0) ++terminals; });
+            driver.start([plan]);
+            tryCompare(driver, "running", false, 1000);
+            compare(terminals, 1);
+            compare(driver.plans.length, 0);
+        }
+        function test_kinetic_driver_restart_from_running_observer() {
+            const driver = createTemporaryObject(kineticFactory, root);
+            const recipe = Motion.resolve({}, "sheet");
+            const first = Motion.kineticPlan(recipe, 10, 0, 0, 120, "exit");
+            const next = Motion.kineticPlan(recipe, 30, 20, 0, 240, "exit");
+            let restart = false;
+            let values = [];
+            driver.sampled.connect(sample => { values = sample; });
+            driver.runningChanged.connect(() => {
+                if (restart && !driver.running) {
+                    restart = false;
+                    driver.start([next]);
+                }
+            });
+            driver.start([first]);
+            restart = true;
+            driver.stop();
+            verify(driver.running);
+            compare(driver.milliseconds, 240);
+            compare(values[0], 30);
+            tryCompare(driver, "running", false, 1000);
+            compare(values[0], 20);
+            driver.start([first]);
+            restart = true;
+            tryVerify(() => !restart, 1000);
+            verify(driver.running);
+            compare(driver.milliseconds, 240);
+            tryCompare(driver, "running", false, 1000);
+            compare(values[0], 20);
+        }
+        function test_kinetic_driver_terminal_sample_can_start_latest_plan() {
+            const driver = createTemporaryObject(kineticFactory, root);
+            const recipe = Motion.resolve({}, "sheet");
+            const first = Motion.kineticPlan(recipe, 10, 0, 0, 120, "exit");
+            const next = Motion.kineticPlan(recipe, 30, 20, 0, 240, "exit");
+            let replaced = false;
+            let values = [];
+            driver.sampled.connect(sample => {
+                values = sample;
+                if (!replaced && sample[0] === 0) {
+                    replaced = true;
+                    driver.start([next]);
+                }
+            });
+            driver.start([first]);
+            tryVerify(() => replaced, 1000);
+            verify(driver.running);
+            compare(driver.milliseconds, 240);
+            tryCompare(driver, "running", false, 1000);
+            compare(values[0], 20);
+        }
         function test_kinetic_sample_exact_endpoints_and_no_overshooting_exit() {
             const resolved = Motion.resolve({}, "notifications");
             for (const velocity of [-4000, -600, 0, 600, 4000]) {
