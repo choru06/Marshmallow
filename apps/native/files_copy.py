@@ -129,7 +129,7 @@ def _copy_payload(src, out, before, cancel, progress):
 
 def copy_file(source, expected, destination, destination_id, cancel, progress=None, *,
               record_published=None, _defer_directory_sync=False, source_directory=None):
-    """Copy bytes; report cleanup and sync success (unless caller owns directory sync).
+    """Copy bytes and modification time; report cleanup and sync success.
 
     source_directory optionally binds the source parent to its snapshot identity.
     Cross-pane callers should pass it alongside the existing destination identity.
@@ -190,6 +190,9 @@ def copy_file(source, expected, destination, destination_id, cancel, progress=No
             _copy_payload(src, out, before, cancel, progress)
             if os.read(src, 1) or file_identity(os.fstat(src)) != expected:
                 raise ValueError('source changed')
+            # Set the source mtime on the private pinned output before the
+            # durability barrier. Keep the output's own access time and mode.
+            os.utime(out, ns=(os.fstat(out).st_atime_ns, before.st_mtime_ns))
             written_info = os.fstat(out)
             written = file_identity(written_info)
             os.fsync(out)
