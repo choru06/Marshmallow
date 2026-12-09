@@ -4,6 +4,8 @@
 // ShellGlyph: each file is read once and each (file, tone) data URL is built
 // once, instead of a blocking read and a new URL per glyph instance.
 var sources = Object.create(null);
+// Static URI fragments are encoded once per source, not for every new tone.
+var encodedParts = Object.create(null);
 // Map insertion order is the LRU order; hits no longer scan or shift an array.
 var tinted = new Map();
 // A live colour mixer can generate thousands of distinct tones in one session.
@@ -20,7 +22,16 @@ function has(file) {
 // its glyphs keep the untinted image.
 function store(file, text) {
     reads += 1;
-    if (file) sources[file] = typeof text === "string" && text ? text : null;
+    if (file) {
+        if (has(file)) {
+            // Existing glyphs keep their URLs; later callers must not reuse
+            // an obsolete compiled source if a fixture/provider replaces it.
+            delete encodedParts[file];
+            const prefix=file+"|";
+            for (const key of tinted.keys()) if (key.startsWith(prefix)) tinted.delete(key);
+        }
+        sources[file] = typeof text === "string" && text ? text : null;
+    }
 }
 
 // The tinted data URL, or "" while the file has not been read or is unreadable.
@@ -33,7 +44,17 @@ function url(file, tone) {
         tinted.set(key, cached);
         return cached;
     }
-    var result = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(sources[file].replace(/#212121\b|\bcurrentColor\b/gi, tone));
+    var body;
+    // Canonical RGB is the only hot path from ShellGlyph. Preserve the old
+    // String.replace semantics for other callers (including dollar escapes).
+    if (typeof tone === "string" && /^#[0-9a-f]{6}$/i.test(tone)) {
+        if (!encodedParts[file]) encodedParts[file] = sources[file]
+            .split(/#212121\b|\bcurrentColor\b/gi).map(encodeURIComponent);
+        body = encodedParts[file].join("%23"+tone.slice(1));
+    } else {
+        body = encodeURIComponent(sources[file].replace(/#212121\b|\bcurrentColor\b/gi, tone));
+    }
+    var result = "data:image/svg+xml;charset=utf-8," + body;
     if (tinted.size >= toneLimit) tinted.delete(tinted.keys().next().value);
     tinted.set(key, result);
     return result;
