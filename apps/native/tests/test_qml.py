@@ -147,6 +147,46 @@ class QmlTests(unittest.TestCase):
         self.assertFalse(self.warnings, self.warnings)
 
 
+    def test_fonts_catalog_target_and_immediate_keyboard_selection(self):
+        storage = tempfile.TemporaryDirectory()
+        self.addCleanup(storage.cleanup)
+        self.load("fonts", fonts_path=Path(storage.name) / "private/favorites.sqlite3")
+        self.window.resize(1320, 820)
+        QTest.qWait(70)
+        original_a = self.window.property("familyA")
+        original_b = self.window.property("familyB")
+        query = next((name for name in reversed(self.host.fontFamilies)
+                      if len(name) <= 120 and self.host.filterFonts(name, False)
+                      and self.host.filterFonts(name, False)[0]["family"] != original_b), None)
+        self.assertIsNotNone(query, "Qt smoke needs distinguishable font families")
+        expected = self.host.filterFonts(query, False)[0]["family"]
+        self.click("fontCompare")
+        self.click("fontTargetB")
+        self.assertTrue(self.item("fontTargetB").property("primary"))
+        search = self.item("fontSearch")
+        search.forceActiveFocus()
+        search.setProperty("text", query)
+        # No qWait: commit before the 120 ms debounce expires.
+        QTest.keyClick(self.window, Qt.Key.Key_Return)
+        self.assertEqual(self.window.property("familyB"), expected)
+        self.assertEqual(self.window.property("familyA"), original_a)
+        self.assertTrue(search.hasActiveFocus())
+        search.setProperty("text", "no-such-font-9ac781")
+        QTest.keyClick(self.window, Qt.Key.Key_Return)
+        self.assertEqual(self.window.property("familyB"), expected)
+        search.setProperty("text", "")
+        QTest.keyClick(self.window, Qt.Key.Key_Return)
+        self.assertEqual(self.window.property("familyB"), expected)
+        self.click("fontTargetA")
+        self.assertEqual(self.window.property("target"), "A")
+        self.window.resize(320, 520)
+        QTest.qWait(70)
+        for name in ("fontTargetA", "fontTargetB"):
+            control = self.item(name)
+            self.assertGreaterEqual(control.width(), 48)
+            self.assertGreaterEqual(control.height(), 48)
+        self.assertFalse(self.warnings, self.warnings)
+
     def test_fonts_empty_filter_recovery_and_unchanged_favorites(self):
         from PySide6.QtTest import QSignalSpy
 
