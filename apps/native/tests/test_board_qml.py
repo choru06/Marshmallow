@@ -141,6 +141,26 @@ class BoardQmlTests(unittest.TestCase):
                 window.resize(320, 700)
                 QTest.qWait(100)
                 self.assertEqual(host.boardCards[0]['groupName'], '캐릭터')
+                # Fit must include cards at opposite canvas edges on a narrow window.
+                row = host.boardCards[1]
+                self.assertTrue(host.editBoardCard(row['id'], row['revision'],
+                                                   4096-row['size'], 4096-row['size'],
+                                                   row['size'], row['groupName']))
+                QTest.qWait(50)
+                click('boardFit')
+                view = item('boardViewport')
+                self.assertLess(window.property('zoom'), 0.15)
+                for card in (first_card, second_card):
+                    start = card.mapToItem(view, card.boundingRect().topLeft())
+                    end = card.mapToItem(view, card.boundingRect().bottomRight())
+                    self.assertGreaterEqual(start.x(), -1)
+                    self.assertGreaterEqual(start.y(), -1)
+                    self.assertLessEqual(end.x(), view.width()+1)
+                    self.assertLessEqual(end.y(), view.height()+1)
+                # Restore the saved arrangement for the reopen assertions.
+                row = host.boardCards[1]
+                self.assertTrue(host.editBoardCard(row['id'], row['revision'],
+                                                   *arranged[1], row['size'], row['groupName']))
                 # An external same-ID payload replacement must change the URL.
                 from apps.native.board_core import preview_file
                 old_url = Path(host.boardCards[0]['source'].toLocalFile())
