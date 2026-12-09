@@ -131,13 +131,15 @@ ColumnLayout {
     }
     onPlayheadChanged: if (coordinatePending || (editing && invalidated)) syncPaintedPosition(true)
     onDurationChanged: resetCoordinatePlane()
+    function settleCoordinatePlane() {
+        if (!coordinatePending) return;
+        syncPaintedPosition(true);
+        coordinatePending = false;
+    }
     Timer {
         id: coordinateSettle
         interval: 0
-        onTriggered: {
-            progress.syncPaintedPosition(true);
-            progress.coordinatePending = false;
-        }
+        onTriggered: progress.settleCoordinatePlane()
     }
 
     // The fill and knob share one painted position. Actual input and spoken
