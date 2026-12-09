@@ -178,6 +178,20 @@ struct WindowExtra {
     rule_opacity: Option<f32>,
     /// Whether `[[window_rule]]` explicitly pinned this window floating.
     rule_floating: bool,
+    /// Sticky always-on-top; mirrors the stack's z-order flag.
+    pinned: bool,
+    /// `rule_floating` as it was before the window was pinned.
+    floating_before_pin: bool,
+    /// Parked in (or summoned from) the scratchpad.
+    scratchpad: bool,
+}
+
+pub(crate) fn is_window_pinned(window: &Window) -> bool {
+    with_extra(window, |extra| extra.pinned)
+}
+
+pub(crate) fn is_window_scratchpad(window: &Window) -> bool {
+    with_extra(window, |extra| extra.scratchpad)
 }
 
 pub(crate) fn window_title_and_app_id(window: &Window) -> (String, String) {
@@ -361,7 +375,10 @@ impl State {
     }
 
     pub fn top_fullscreen_window(&self) -> Option<Window> {
-        let top = self.stack.top_visible()?;
+        // Always-on-top pins never mask a fullscreen window beneath them.
+        let top = self.stack.visible_bottom_to_top().rev()
+            .find(|window| !self.stack.is_pinned(window))
+            .or_else(|| self.stack.top_visible())?;
         std::iter::once(top).chain(self.stack.ancestors(top)
             .take_while(|ancestor| self.stack.is_visible(ancestor)))
             .find(|window| has_state(window, xdg_toplevel::State::Fullscreen)).cloned()
@@ -607,6 +624,9 @@ impl State {
         with_extra(&window, |extra| {
             extra.rule_opacity = rule_effect.opacity;
             extra.rule_floating = rule_effect.is_floating();
+            extra.pinned = rule_effect.is_pinned();
+            extra.floating_before_pin = false;
+            extra.scratchpad = false;
         });
         let workspace = rule_effect
             .workspace
@@ -650,6 +670,9 @@ impl State {
         };
         self.stack.push(window.clone());
         self.stack.set_parent(&window, parent.as_ref());
+        if rule_effect.is_pinned() {
+            self.stack.set_pinned(&window, true);
+        }
         if workspace != active {
             // Set membership before publishing the foreign handle. Never map
             // a background window into Space even for a single frame.
@@ -844,9 +867,12 @@ impl State {
             return false;
         }
         let old: Vec<_> = self.stack.visible_bottom_to_top().cloned().collect();
+        let from = self.stack.active_workspace();
         if !self.stack.switch_workspace(workspace) {
             return false;
         }
+        // Pinned windows are sticky: they travel with the user.
+        self.stack.carry_pinned_to_active(from);
         self.finish_workspace_switch(workspace, old);
         true
     }
@@ -905,7 +931,9 @@ impl State {
         self.snap_groups.detach(&window);
         // The resolver and move policy both guarantee a different valid
         // workspace. No external event can interleave these stack mutations.
+        let from = self.stack.active_workspace();
         self.stack.switch_workspace(workspace);
+        self.stack.carry_pinned_to_active(from);
         self.finish_workspace_switch(workspace, old);
         self.refresh_membership_subscribers();
     }
@@ -2627,6 +2655,116 @@ impl State {
         }
     }
 
+    /// Floats the window cleanly: leaves any snap or maximized state.
+    fn float_out_of_layout(&mut self, window: &Window) {
+        if self.is_snapped(window) {
+            self.unsnap_window(window);
+        } else if has_state(window, xdg_toplevel::State::Maximized) {
+            self.set_maximized(window, false);
+        }
+    }
+
+    /// Toggles sticky always-on-top for the focused window. A pinned window
+    /// floats above unpinned windows and follows workspace switches.
+    pub fn toggle_pin_focused(&mut self) {
+        if self.lock.is_locked() || self.overview.is_some() {
+            return;
+        }
+        let Some(window) = self.focused_window() else {
+            return;
+        };
+        if has_state(&window, xdg_toplevel::State::Fullscreen) || !self.stack.is_visible(&window) {
+            return;
+        }
+        if is_window_pinned(&window) {
+            with_extra(&window, |extra| {
+                extra.pinned = false;
+                extra.rule_floating = extra.floating_before_pin;
+                extra.floating_before_pin = false;
+            });
+            self.stack.set_pinned(&window, false);
+        } else {
+            with_extra(&window, |extra| {
+                extra.floating_before_pin = extra.rule_floating;
+                extra.rule_floating = true;
+                extra.pinned = true;
+                extra.scratchpad = false;
+            });
+            self.float_out_of_layout(&window);
+            self.stack.set_pinned(&window, true);
+        }
+        self.auto_layout_dirty = true;
+        self.sync_space();
+        self.needs_redraw = true;
+    }
+
+    /// Parks the focused window in the scratchpad: floating, unpinned, hidden.
+    pub fn move_focused_to_scratchpad(&mut self) {
+        if self.lock.is_locked() || self.overview.is_some() {
+            return;
+        }
+        let Some(window) = self.focused_window() else {
+            return;
+        };
+        if has_state(&window, xdg_toplevel::State::Fullscreen) || !self.stack.is_visible(&window) {
+            return;
+        }
+        self.snap_groups.detach(&window);
+        with_extra(&window, |extra| {
+            extra.scratchpad = true;
+            extra.rule_floating = true;
+            extra.pinned = false;
+            extra.floating_before_pin = false;
+        });
+        self.stack.set_pinned(&window, false);
+        self.float_out_of_layout(&window);
+        self.minimize(&window);
+        self.auto_layout_dirty = true;
+        self.needs_redraw = true;
+    }
+
+    /// Hides the focused scratchpad window, or summons the most recently
+    /// hidden one — from any workspace — centered on the active workspace.
+    pub fn toggle_scratchpad(&mut self) {
+        if self.lock.is_locked() || self.overview.is_some() {
+            return;
+        }
+        if let Some(window) = self.focused_window() {
+            if is_window_scratchpad(&window) && self.stack.is_visible(&window) {
+                self.minimize(&window);
+                return;
+            }
+        }
+        // Closed windows leave the stack, so only live ones are candidates.
+        let hidden = self
+            .stack
+            .minimized_recent_first_any_workspace()
+            .find(|window| is_window_scratchpad(window))
+            .cloned();
+        let Some(window) = hidden else {
+            // Nothing parked: bring an already visible scratchpad window forward.
+            let visible = self
+                .stack
+                .visible_bottom_to_top()
+                .rev()
+                .find(|window| is_window_scratchpad(window))
+                .cloned();
+            if let Some(window) = visible {
+                self.activate_window(&window);
+            }
+            return;
+        };
+        let active = self.stack.active_workspace();
+        if self.stack.workspace_of(&window) != Some(active) {
+            self.stack.move_to_workspace(&window, active);
+        }
+        let usable = self.usable_area();
+        let origin = crate::window_rules::compute_centered_origin(usable, window.geometry().size);
+        with_extra(&window, |extra| extra.minimized_at = Some(origin));
+        self.restore(&window);
+        self.needs_redraw = true;
+    }
+
     pub fn set_maximized(&mut self, window: &Window, maximized: bool) {
         let Some(toplevel) = window.toplevel() else {
             return;
@@ -3526,6 +3664,9 @@ mod batch_layout_tests;
 
 #[cfg(test)]
 mod workspace_navigation_tests;
+
+#[cfg(test)]
+mod pin_scratchpad_tests;
 
 #[cfg(test)]
 mod app_window_tests;

@@ -232,6 +232,8 @@ pub struct WindowSnapshot {
     pub minimized: bool,
     pub maximized: bool,
     pub fullscreen: bool,
+    pub pinned: bool,
+    pub scratchpad: bool,
     pub x: i32,
     pub y: i32,
     pub width: i32,
@@ -244,7 +246,8 @@ pub fn windows_to_json(windows: &[WindowSnapshot]) -> String {
             concat!(
                 "{{\"id\":{},\"app_id\":{},\"title\":{},\"workspace\":{},",
                 "\"floating\":{},\"focused\":{},\"minimized\":{},\"maximized\":{},",
-                "\"fullscreen\":{},\"x\":{},\"y\":{},\"width\":{},\"height\":{}}}"
+                "\"fullscreen\":{},\"pinned\":{},\"scratchpad\":{},",
+                "\"x\":{},\"y\":{},\"width\":{},\"height\":{}}}"
             ),
             window.id,
             json_escape(&window.app_id),
@@ -255,6 +258,8 @@ pub fn windows_to_json(windows: &[WindowSnapshot]) -> String {
             window.minimized,
             window.maximized,
             window.fullscreen,
+            window.pinned,
+            window.scratchpad,
             window.x,
             window.y,
             window.width,
@@ -626,6 +631,8 @@ mod tests {
             minimized: true,
             maximized: false,
             fullscreen: false,
+            pinned: true,
+            scratchpad: false,
             x: -1,
             y: 2,
             width: 300,
@@ -633,7 +640,7 @@ mod tests {
         };
         assert_eq!(
             windows_to_json(&[window]),
-            r#"{"ok":true,"windows":[{"id":18446744073709551615,"app_id":"app","title":"창\"\n","workspace":2,"floating":true,"focused":false,"minimized":true,"maximized":false,"fullscreen":false,"x":-1,"y":2,"width":300,"height":400}]}"#
+            r#"{"ok":true,"windows":[{"id":18446744073709551615,"app_id":"app","title":"창\"\n","workspace":2,"floating":true,"focused":false,"minimized":true,"maximized":false,"fullscreen":false,"pinned":true,"scratchpad":false,"x":-1,"y":2,"width":300,"height":400}]}"#
         );
         let workspaces = [
             WorkspaceSnapshot {
