@@ -9,11 +9,13 @@
 """
 
 import argparse
+from contextlib import ExitStack
 import json
 import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -447,51 +449,111 @@ def inside(path, root):
         return False
 
 
-def cmd_uninstall(args):
-    prefix = Path(args.prefix).expanduser().resolve()
-    manifest_path = prefix / "share" / SHARE_NAME / MANIFEST_NAME
-    if not manifest_path.is_file():
-        print("오류: 설치 매니페스트가 없습니다: %s" % manifest_path, file=sys.stderr)
-        return 1
+def open_install_dir(stack, name, parent=None, optional=False):
     try:
-        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-        entries = manifest["files"]
-        if not isinstance(entries, list) or not all(isinstance(e, str) for e in entries):
-            raise ValueError("files 형식 오류")
-    except (OSError, ValueError, KeyError) as error:
-        print("오류: 매니페스트를 읽을 수 없습니다: %s" % error, file=sys.stderr)
-        return 1
+        fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC,
+                     dir_fd=parent)
+    except FileNotFoundError:
+        if optional:
+            return None
+        raise
+    stack.callback(os.close, fd)
+    return fd
 
+
+def read_install_manifest(directory):
+    # No symlink, FIFO/stream wait, or unbounded allocation. Only the
+    # installer-generated small regular manifest is accepted.
+    fd = os.open(MANIFEST_NAME, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC,
+                 dir_fd=directory)
+    with os.fdopen(fd, "rb") as handle:
+        metadata = os.fstat(handle.fileno())
+        if not stat.S_ISREG(metadata.st_mode) or metadata.st_size > 65536:
+            raise ValueError("매니페스트가 작은 일반 파일이 아닙니다.")
+        data = handle.read(65537)
+        if len(data) > 65536:
+            raise ValueError("매니페스트 크기 초과")
+    return json.loads(data)
+
+
+def uninstall_targets(prefix, manifest):
+    allowed = {Path("bin") / name for name in
+               ("marshmallow-compositor", "marshmallow-daemon", "marshmallow-session")}
+    allowed.add(Path("share") / SHARE_NAME / DESKTOP_NAME)
+    if not isinstance(manifest, dict) or manifest.get("prefix") != str(prefix):
+        raise ValueError("설치 prefix 불일치")
+    entries = manifest.get("files")
+    if not isinstance(entries, list) or len(entries) != len(allowed) or not all(isinstance(e, str) for e in entries):
+        # Also reject paths outside prefix before reporting count mismatch.
+        if isinstance(entries, list):
+            for entry in entries:
+                if isinstance(entry, str):
+                    raw = Path(entry)
+                    candidate = raw if raw.is_absolute() else prefix / raw
+                    if ".." in raw.parts or not inside(candidate, prefix):
+                        raise ValueError("prefix 밖의 경로: " + entry)
+        raise ValueError("매니페스트 파일 목록 형식 오류")
     targets = []
     for entry in entries:
         raw = Path(entry)
         candidate = raw if raw.is_absolute() else prefix / raw
-        # 심볼릭 링크 자체를 지우므로 부모만 resolve 해서 경계를 확인한다.
-        resolved = candidate.parent.resolve() / candidate.name
-        if ".." in raw.parts or not inside(resolved, prefix) or resolved == prefix:
-            print("오류: prefix 밖의 경로가 매니페스트에 있어 중단합니다: %s" % entry, file=sys.stderr)
-            return 1
-        targets.append(resolved)
+        if ".." in raw.parts or not inside(candidate, prefix):
+            raise ValueError("prefix 밖의 경로: " + entry)
+        target = candidate.relative_to(prefix)
+        if target not in allowed or target in targets:
+            raise ValueError("설치 대상이 아닌 경로 또는 중복: " + entry)
+        targets.append(target)
+    return targets
 
-    removed = 0
-    for target in targets:
-        try:
-            if target.is_symlink() or target.is_file():
-                target.unlink()
-                removed += 1
-                print("삭제: %s" % target)
-        except OSError as error:
-            print("경고: 삭제 실패 %s: %s" % (target, error), file=sys.stderr)
+
+def target_identity(directory, name):
+    if directory is None:
+        return None
     try:
-        manifest_path.unlink()
-        print("삭제: %s" % manifest_path)
-    except OSError as error:
-        print("경고: 매니페스트 삭제 실패: %s" % error, file=sys.stderr)
-    for directory in (manifest_path.parent,):
-        try:
-            directory.rmdir()  # 비어 있을 때만
-        except OSError:
-            pass
+        metadata = os.stat(name, dir_fd=directory, follow_symlinks=False)
+    except FileNotFoundError:
+        return None
+    if not (stat.S_ISREG(metadata.st_mode) or stat.S_ISLNK(metadata.st_mode)):
+        raise ValueError("일반 파일 또는 링크가 아닌 설치 대상: " + name)
+    return (metadata.st_dev, metadata.st_ino, stat.S_IFMT(metadata.st_mode))
+
+
+def cmd_uninstall(args):
+    prefix = Path(args.prefix).expanduser().resolve()
+    manifest_path = prefix / "share" / SHARE_NAME / MANIFEST_NAME
+    removed = 0
+    try:
+        with ExitStack() as stack:
+            root = open_install_dir(stack, prefix)
+            share = open_install_dir(stack, "share", root)
+            manifest_dir = open_install_dir(stack, SHARE_NAME, share)
+            manifest = read_install_manifest(manifest_dir)
+            targets = uninstall_targets(prefix, manifest)
+            bin_dir = open_install_dir(stack, "bin", root, optional=True)
+            # Validate every name and inode type before deleting anything.
+            approved = []
+            for target in targets:
+                directory = bin_dir if target.parts[0] == "bin" else manifest_dir
+                approved.append((target, directory, target_identity(directory, target.name)))
+            for target, directory, identity in approved:
+                current = target_identity(directory, target.name)
+                if current is None:
+                    continue  # idempotent retry of a partially completed uninstall
+                if current != identity:
+                    raise ValueError("삭제 대상이 바뀌었습니다: " + str(target))
+                os.unlink(target.name, dir_fd=directory)
+                removed += 1
+                print("삭제: %s" % (prefix / target))
+            # Keep recovery evidence until every listed deletion succeeded.
+            os.unlink(MANIFEST_NAME, dir_fd=manifest_dir)
+            print("삭제: %s" % manifest_path)
+            try:
+                os.rmdir(SHARE_NAME, dir_fd=share)
+            except OSError:
+                pass
+    except (OSError, ValueError, RecursionError) as error:
+        print("오류: 제거 중단 (매니페스트 보존): %s" % error, file=sys.stderr)
+        return 1
 
     print("\n%d개 파일을 제거했습니다." % removed)
     print("사용자 설정은 그대로 둡니다: %s" % (config_dir() / "compositor.toml"))
@@ -501,6 +563,7 @@ def cmd_uninstall(args):
     else:
         print("로그인 매니저에 %s 를 직접 등록했다면 그 파일은 별도로 삭제해야 합니다." % WAYLAND_SESSION_DESKTOP)
     return 0
+
 
 
 def build_parser():

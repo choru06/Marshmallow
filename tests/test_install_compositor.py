@@ -214,6 +214,62 @@ class UninstallTest(InstallBase):
         # 아무것도 지우기 전에 중단해야 한다.
         self.assertTrue((self.prefix / "bin" / "marshmallow-compositor").exists())
 
+    def test_manifest_cannot_delete_unrelated_prefix_file(self):
+        self.assertEqual(self.install()[0], 0)
+        unrelated = self.prefix / "bin" / "other-tool"
+        unrelated.write_text("keep")
+        manifest_path = self.prefix / "share" / ic.SHARE_NAME / ic.MANIFEST_NAME
+        manifest = json.loads(manifest_path.read_text())
+        manifest["files"][0] = str(unrelated)
+        manifest_path.write_text(json.dumps(manifest))
+        self.assertEqual(run(["uninstall","--prefix",str(self.prefix)])[0], 1)
+        self.assertEqual(unrelated.read_text(), "keep")
+        self.assertTrue((self.prefix / "bin" / "marshmallow-compositor").exists())
+        self.assertTrue(manifest_path.exists())
+
+    def test_symlinked_parent_is_rejected_before_any_deletion(self):
+        self.assertEqual(self.install()[0], 0)
+        bindir = self.prefix / "bin"
+        moved = self.prefix / "other-bin"
+        bindir.rename(moved)
+        bindir.symlink_to(moved, target_is_directory=True)
+        manifest_path = self.prefix / "share" / ic.SHARE_NAME / ic.MANIFEST_NAME
+        self.assertEqual(run(["uninstall","--prefix",str(self.prefix)])[0], 1)
+        self.assertTrue((moved / "marshmallow-compositor").exists())
+        self.assertTrue(manifest_path.exists())
+
+    def test_partial_unlink_failure_preserves_manifest_and_retry(self):
+        self.assertEqual(self.install()[0], 0)
+        manifest_path = self.prefix / "share" / ic.SHARE_NAME / ic.MANIFEST_NAME
+        before = manifest_path.read_bytes()
+        real_unlink = os.unlink
+        def failing(name, *args, **kwargs):
+            if name == "marshmallow-daemon":
+                raise PermissionError("injected")
+            return real_unlink(name,*args,**kwargs)
+        with mock.patch.object(ic.os,"unlink",side_effect=failing):
+            code, _, _ = run(["uninstall","--prefix",str(self.prefix)])
+        self.assertEqual(code,1)
+        self.assertEqual(manifest_path.read_bytes(),before)
+        self.assertFalse((self.prefix / "bin" / "marshmallow-compositor").exists())
+        self.assertTrue((self.prefix / "bin" / "marshmallow-daemon").exists())
+        self.assertEqual(run(["uninstall","--prefix",str(self.prefix)])[0],0)
+        self.assertFalse(manifest_path.exists())
+
+    def test_manifest_fifo_and_symlink_are_rejected(self):
+        self.assertEqual(self.install()[0],0)
+        manifest_path = self.prefix / "share" / ic.SHARE_NAME / ic.MANIFEST_NAME
+        manifest_path.unlink()
+        os.mkfifo(manifest_path)
+        self.assertEqual(run(["uninstall","--prefix",str(self.prefix)])[0],1)
+        manifest_path.unlink()
+        other = self.root / "other.json"
+        other.write_text("{}")
+        manifest_path.symlink_to(other)
+        self.assertEqual(run(["uninstall","--prefix",str(self.prefix)])[0],1)
+        self.assertTrue(other.exists())
+        self.assertTrue((self.prefix / "bin" / "marshmallow-compositor").exists())
+
     def test_rejects_dotdot_traversal(self):
         self.install()
         victim = self.root / "victim2.txt"
