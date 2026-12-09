@@ -87,6 +87,9 @@ MallowWindow {
         title: qsTr("페이지 범위 추출")
         message: qsTr("현재 문서의 페이지 번호를 쉼표로 구분해 입력하세요.")
         confirmationText: qsTr("계속")
+        readonly property int pageCount: root.host.busy || root.host.count === 0 || rangeField.inputMethodComposing
+            ? 0 : root.host.rangePageCount(rangeField.text)
+        confirmationEnabled: pageCount > 0
         contentItem: ColumnLayout {
             MallowLabel {
                 theme: root.theme
@@ -101,6 +104,15 @@ MallowWindow {
                 maximumLength: 1024
                 placeholderText: "1-3, 5"
                 Accessible.name: qsTr("추출할 페이지 범위")
+            }
+            MallowLabel {
+                theme: root.theme
+                objectName: "pdfRangeFeedback"
+                Layout.fillWidth: true
+                textFormat: Text.PlainText
+                text: rangeField.inputMethodComposing ? qsTr("입력을 완료해 주세요.")
+                    : rangeDialog.pageCount > 0 ? qsTr("%1개 페이지를 추출합니다.").arg(rangeDialog.pageCount)
+                    : qsTr("1–%1 범위에서 중복 없이 입력하세요.").arg(root.host.count)
             }
         }
         onAccepted: {

@@ -284,13 +284,21 @@ class PdfHost(AppHost):
             self.select(self._matches[self._match_cursor])
             self.searchChanged.emit()
 
+    @Slot(str, result=int)
+    def rangePageCount(self, spec):
+        """Validate a draft range without mutating status or the document."""
+        if self.busy:
+            return 0
+        try:
+            return len(page_indices(spec, len(self._pages)))
+        except ValueError:
+            return 0
+
     @Slot(str, result=bool)
     def validateRange(self, spec):
         if self.busy:
             return False
-        try:
-            page_indices(spec, len(self._pages))
-        except ValueError:
+        if not self.rangePageCount(spec):
             self._status = '페이지 범위를 확인하세요 (예: 1-3, 5). 중복 페이지는 허용하지 않습니다.'
             self.changed.emit()
             return False

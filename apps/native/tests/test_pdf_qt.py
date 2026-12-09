@@ -44,17 +44,17 @@ class PdfQtTests(unittest.TestCase):
                 host.openPdf(QUrl.fromLocalFile(str(path)), False)
                 settle()
                 self.assertEqual(host.count, 2)
-                def item_named(name):
+                def item_named(name, visible_only=False):
                     pending = [window.contentItem()]
                     while pending:
                         item = pending.pop()
-                        if item.objectName() == name:
+                        if item.objectName() == name and (not visible_only or item.isVisible()):
                             return item
                         pending.extend(item.childItems())
                     self.fail("Missing visual item: " + name)
 
-                def click(name):
-                    item = item_named(name)
+                def click(name, visible_only=False):
+                    item = item_named(name, visible_only)
                     self.assertGreaterEqual(item.width(), 48)
                     self.assertGreaterEqual(item.height(), 48)
                     point = item.mapToScene(item.boundingRect().center())
@@ -110,6 +110,29 @@ class PdfQtTests(unittest.TestCase):
                 host.redo()
                 self.assertEqual(host.index, 1)
                 self.assertTrue(host.dirty)
+                # Draft validation must not change the document status.
+                status = host.status
+                self.assertEqual(host.rangePageCount('2,1'), 2)
+                self.assertEqual(host.rangePageCount('2,2'), 0)
+                self.assertEqual(host.status, status)
+                click('pdfRangeExtract')
+                field = item_named('pdfRange', True)
+                confirm = item_named('confirmButton', True)
+                self.assertTrue(confirm.isEnabled())
+                field.setProperty('text', '2,2')
+                QTest.qWait(50)
+                self.assertFalse(confirm.isEnabled())
+                self.assertIn('중복', item_named('pdfRangeFeedback', True).property('text'))
+                click('confirmButton', True)
+                self.assertTrue(field.isVisible())
+                self.assertEqual(field.property('text'), '2,2')
+                self.assertEqual(host.status, status)
+                field.setProperty('text', '2, 1')
+                QTest.qWait(50)
+                self.assertTrue(confirm.isEnabled())
+                self.assertIn('2개', item_named('pdfRangeFeedback', True).property('text'))
+                click('cancelButton', True)
+                self.assertFalse(field.isVisible())
                 self.assertTrue(host.validateRange('2,1'))
                 self.assertFalse(host.validateRange('2,2'))
                 extract = Path(directory) / 'extract.pdf'
