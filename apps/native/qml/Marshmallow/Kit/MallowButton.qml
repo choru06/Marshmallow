@@ -68,6 +68,7 @@ Button {
     background: MallowMaterialSurface {
         id: paintedBackground
         theme: control.theme
+        surfaceRole: "control"
         material: control.theme.controlMaterial || "milk"
         effectOpacity: control.theme.controlFxOpacity || 0
         // Do not alter semantic accent/hover/focus/disabled backgrounds.

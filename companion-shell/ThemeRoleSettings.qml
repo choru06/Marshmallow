@@ -3,6 +3,8 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import QtQuick.Window
+import "SettingsSchema.js" as Schema
+import "ThemeCatalog.js" as Catalog
 
 ColumnLayout {
     id: settings
@@ -12,6 +14,13 @@ ColumnLayout {
     property var editOption: (key,value) => theme.setOption(key,value)
     property var editRole: (role,value) => theme.setSurfaceMaterial(role,value)
     readonly property var materialChoices: [{id: "inherit", name: "전체와 같게"}].concat(theme.materialCatalog)
+    property bool opticsOpen: false
+    property string opticsRole: "panel"
+    function setOptic(role, key, amount) {
+        const values = Schema.normalizeSurfaceOptics(options.surfaceOptics);
+        values[role][key] = amount;
+        editOption("surfaceOptics", values);
+    }
     spacing: 10
 
     Text {
@@ -150,5 +159,73 @@ ColumnLayout {
             return ["panel", "dock", "widget", "control"].some(role => overrides[role] && overrides[role] !== "inherit");
         }
         onClicked: settings.editOption("surfaceMaterials", {panel: "inherit", dock: "inherit", widget: "inherit", control: "inherit"})
+    }
+
+    TouchButton {
+        objectName: "toggleRoleOptics"
+        theme: settings.theme
+        Layout.fillWidth: true
+        text: settings.opticsOpen ? "부위별 광택·질감 닫기" : "부위별 광택·질감 조정"
+        label: text
+        onClicked: settings.opticsOpen = !settings.opticsOpen
+    }
+    ColumnLayout {
+        visible: settings.opticsOpen
+        enabled: visible
+        Layout.fillWidth: true
+        spacing: 8
+        Segmented {
+            objectName: "roleOpticsRole"
+            theme: settings.theme
+            Layout.fillWidth: true
+            label: "광택과 질감을 바꿀 부위"
+            options: [["panel","패널"],["dock","독"],["widget","위젯"],["control","버튼"]]
+            current: settings.opticsRole
+            onChosen: value => settings.opticsRole = value
+        }
+        Repeater {
+            model: [{key:"glossStrength",title:"광택"},{key:"textureStrength",title:"질감"}]
+            ColumnLayout {
+                id: channel
+                required property var modelData
+                Layout.fillWidth: true
+                readonly property var local: settings.options.surfaceOptics && settings.options.surfaceOptics[settings.opticsRole]
+                readonly property int overrideAmount: local && typeof local[modelData.key] === "number" ? local[modelData.key] : -1
+                readonly property real effectiveAmount: Catalog.opticalStrength(settings.options,settings.opticsRole,modelData.key,
+                    modelData.key === "glossStrength" ? 60 : 45)
+                TouchButton {
+                    objectName: "inheritRoleOptics_" + channel.modelData.key
+                    theme: settings.theme
+                    Layout.fillWidth: true
+                    text: channel.modelData.title + (channel.overrideAmount < 0 ? " · 전체와 같게" : " · 직접 조정")
+                    label: text + " 전환"
+                    onClicked: settings.setOptic(settings.opticsRole,channel.modelData.key,
+                        channel.overrideAmount < 0 ? channel.effectiveAmount : -1)
+                }
+                AdjustRow {
+                    theme: settings.theme
+                    title: channel.modelData.title
+                    keyName: "surfaceOptic_" + settings.opticsRole + "_" + channel.modelData.key
+                    value: channel.effectiveAmount
+                    enabled: channel.overrideAmount >= 0
+                    minimum: 0
+                    maximum: 100
+                    increment: 5
+                    unit: "%"
+                    onSettled: amount => settings.setOptic(settings.opticsRole,channel.modelData.key,amount)
+                }
+            }
+        }
+        TouchButton {
+            theme: settings.theme
+            Layout.fillWidth: true
+            text: "모든 부위의 광택·질감 초기화"
+            label: text
+            enabled: {
+                const values = settings.options.surfaceOptics || {};
+                return Object.keys(values).some(role => values[role].glossStrength >= 0 || values[role].textureStrength >= 0);
+            }
+            onClicked: settings.editOption("surfaceOptics",Schema.normalizeSurfaceOptics({}))
+        }
     }
 }

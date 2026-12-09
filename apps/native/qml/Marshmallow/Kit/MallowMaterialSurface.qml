@@ -1,4 +1,5 @@
 import QtQuick
+import "../../../../../companion-shell/ThemeCatalog.js" as Catalog
 import "../../../../../companion-shell" as Shell
 import "../../../../../companion-shell/motion.js" as Motion
 
@@ -8,6 +9,7 @@ Rectangle {
     id: surface
     required property var theme
     property string material: "milk"
+    property string surfaceRole: ""
     property bool decorative: true
     property bool preserveContentColor: false
     property real effectOpacity: 0
@@ -18,8 +20,8 @@ Rectangle {
         && Window.visibility !== Window.Hidden && Window.visibility !== Window.Minimized
         && Number.isFinite(width) && width > 0 && Number.isFinite(height) && height > 0
     readonly property real opticalOpacity: strength(effectOpacity, 1)
-    readonly property real gloss: strength(theme.glossStrength, 100)
-    readonly property real texture: strength(theme.textureStrength, 100)
+    readonly property real gloss: strength(Catalog.opticalStrength(theme,surfaceRole,"glossStrength",0), 100)
+    readonly property real texture: strength(Catalog.opticalStrength(theme,surfaceRole,"textureStrength",0), 100)
     readonly property real ornaments: strength(theme.decorationStrength, 100)
     readonly property real effects: strength(theme.effectStrength, 100)
     function strength(value, maxValue) {

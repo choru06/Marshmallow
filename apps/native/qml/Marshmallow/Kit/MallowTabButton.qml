@@ -82,6 +82,7 @@ TabButton {
     background: MallowMaterialSurface {
         id: face
         theme: control.theme
+        surfaceRole: "control"
         material: control.theme.controlMaterial || "milk"
         effectOpacity: control.theme.controlFxOpacity || 0
         // A tab belongs to the control material role, not the card role.

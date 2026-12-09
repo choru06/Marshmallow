@@ -57,6 +57,7 @@ Item {
         readonly property string material: preview.values.material || "milk"
         readonly property string decoration: preview.values.decoration || "none"
         readonly property var surfaceMaterials: preview.values.surfaceMaterials || {}
+        readonly property var surfaceOptics: preview.values.surfaceOptics || ({})
         readonly property var effectLayers: preview.values.effectLayers || []
         readonly property int effectStrength: preview.values.effectStrength === undefined ? 55 : preview.values.effectStrength
         readonly property string pressResponse: preview.values.pressResponse || "classic"

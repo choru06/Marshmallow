@@ -6,7 +6,7 @@ from PySide6.QtCore import QObject, Property, Signal, Slot, QUrl, QTimer, QFileS
 from PySide6.QtGui import QGuiApplication, QFontDatabase
 from PySide6.QtQml import QQmlApplicationEngine, QJSEngine
 from .core import (ROOT, theme_snapshot, shell_preferences, shell_settings_path, contrast,
-                   shader_pack_ready, on_battery, material_opacity, effective_graphics_quality, accessible_palette)
+                   shader_pack_ready, on_battery, material_opacity, effective_graphics_quality, accessible_palette, normalize_surface_optics)
 from .intents import CalculatorSession, Rejected
 from .theme_reload import snapshot_key
 from .shared_js import module_source
@@ -142,6 +142,7 @@ class AppHost(QObject):
                              ("decorationStrength", 40), ("effectStrength", 55)):
             value = options.get(key, default)
             theme[key] = max(0, min(100, value)) if type(value) in (int, float) and -1e6 <= value <= 1e6 else default
+        theme["surfaceOptics"] = normalize_surface_optics(options.get("surfaceOptics"))
         # Divide the total compositing allowance between the cached finish,
         # glass optics and local blur. Text-bearing surfaces use the worst
         # case of any light/dark overlay, not the nominal fill alone.
