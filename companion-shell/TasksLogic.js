@@ -105,7 +105,7 @@ function searchTasks(items, query) {
 // A one-off query uses the original direct path; a repeated query on the
 // same snapshot amortizes an index. Empty queries perform no indexing.
 function buildTaskSearchIndex(items) {
-    return {items: Array.isArray(items) ? items : [], records: null, queried: false};
+    return {items: Array.isArray(items) ? items : [], records: null, queried: false, last: null};
 }
 
 function searchIndexedTasks(index, query) {
@@ -126,10 +126,17 @@ function searchIndexedTasks(index, query) {
     const literal = [], fuzzy = [];
     for (const term of terms)
         (term.length >= 2 && Launcher.isInitialsQuery(term) ? fuzzy : literal).push(term);
+    // A term of the same matching class can imply a previous term.
+    // A lone literal consonant can become fuzzy on the next keystroke;
+    // narrowing from it would drop valid Hangul matches.
+    const prior = index.last;
+    const refines = (before, after) => before.every(old => after.some(term => term.includes(old)));
+    const candidates = prior && refines(prior.literal, literal) && refines(prior.fuzzy, fuzzy)
+        ? prior.matches : index.records;
     // Initials are an alternative match: require letters only from literal terms.
-    const mask = index.records.length >= 64 ? Launcher.searchLetterMask(literal.join('')) : 0;
-    const result = [];
-    for (const record of index.records) {
+    const mask = candidates.length >= 64 ? Launcher.searchLetterMask(literal.join('')) : 0;
+    const result = [], matchesRecords = [];
+    for (const record of candidates) {
         if (mask) {
             if (record.mask === undefined) record.mask = Launcher.searchLetterMask(record.text);
             if ((record.mask & mask) !== mask) continue;
@@ -141,8 +148,12 @@ function searchIndexedTasks(index, query) {
             if (record.leading === undefined) record.leading = Launcher.initials(record.text);
             if (!record.leading.includes(term)) { matches = false; break; }
         }
-        if (matches) result.push(record.item);
+        if (matches) {
+            result.push(record.item);
+            matchesRecords.push(record);
+        }
     }
+    index.last = {literal, fuzzy, matches: matchesRecords};
     return result;
 }
 
