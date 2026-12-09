@@ -5,7 +5,7 @@ import sqlite3
 from PySide6.QtCore import QObject, Property, Slot
 from .planning_backup_host import PlanningBackupHost
 from .host import AppHost
-from .calendar_core import CalendarStore, data_path, step_date, step_month, shift_day, civil, parse_quick_event
+from .calendar_core import CalendarStore, data_path, step_date, step_month, shift_day, civil, parse_quick_event, event_content
 
 
 class CalendarHost(AppHost):
@@ -98,6 +98,11 @@ class CalendarHost(AppHost):
     def saveEvent(self, event_id, revision, day, title, all_day, start, end, details):
         return self._call(self._store.save if self._store else None, event_id,
                           self._revision(revision), day, title, all_day, start, end, details)
+
+    @Slot(str, str, bool, str, str, str, str, str, str, result=str)
+    def validateEventDraft(self, day, title, all_day, start, end, details, end_day, repeat, until):
+        result = self._call(event_content, day, title, all_day, start, end, details, end_day, repeat, until)
+        return '' if result['ok'] else result['error']
 
     @Slot(str, 'QVariant', str, str, bool, str, str, str, str, str, str, result='QVariantMap')
     def saveEventSeries(self, event_id, revision, day, title, all_day, start, end, details,

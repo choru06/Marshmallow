@@ -132,6 +132,12 @@ def _schedule(day, all_day, end_day, repeat, until):
     return last.isoformat(), repeat, until
 
 
+def event_content(day, title, all_day, start, end, details, end_day='', repeat='none', until=''):
+    """Canonical event validation, without touching a database or revision."""
+    return _content(day, title, all_day, start, end, details) + _schedule(
+        day, all_day, end_day, repeat, until)
+
+
 def occurs_on(first, last, repeat, target):
     """Civil dates, inclusive bounds; monthly skips absent calendar dates."""
     if not first <= target <= last:
@@ -232,8 +238,7 @@ class CalendarStore:
 
     def save(self, event_id, revision, day, title, all_day, start, end, details,
              end_day='', repeat='none', until=''):
-        content = _content(day, title, all_day, start, end, details)
-        content += _schedule(day, all_day, end_day, repeat, until)
+        content = event_content(day, title, all_day, start, end, details, end_day, repeat, until)
         with self.transaction():
             if event_id == '' and type(revision) is int and revision == 0:
                 if self.db.execute('SELECT count(*) FROM events').fetchone()[0] >= MAX_EVENTS:
