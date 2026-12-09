@@ -47,6 +47,7 @@ jobs:
           set -euo pipefail
           node tests/test_tool_math.js
           node --test tests/test_inline_confirmation_focus.js
+          node --test tests/test_desktop_navigator_logic.js tests/test_desktop_palette_logic.js tests/test_group_profile_logic.js tests/test_window_search_logic.js tests/test_workspace_overview_logic.js
           TZ=UTC node tests/test_date_math.js
           TZ=America/New_York node tests/test_date_math.js
           TZ=Asia/Seoul node tests/test_date_math.js
@@ -63,3 +64,4 @@ jobs:
           python -B tests/test_recovery_update_qml.py
           python -B tests/test_date_ui.py
           python -B tests/test_capture_qml.py --require-runtime
+          QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software python -B tests/shell_components.py --require-runtime --suite desktop_navigator --suite desktop_palette --suite group_profile --suite window_search --suite workspace_overview

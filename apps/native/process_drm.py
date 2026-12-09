@@ -17,18 +17,24 @@ MAX_BYTES = 2**53-1
 DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 
 
+_MEMORY_VALUE = re.compile(r'([0-9]{1,20})(?:\s+(KiB|MiB))?')
+_FIELD = re.compile(r'drm-(engine-capacity|engine|total-cycles|cycles|resident|memory)-([a-zA-Z0-9_-]{1,32})')
+_ENGINE_VALUE = re.compile(r'([0-9]{1,20})\s+ns')
+_MEMORY_SCALE = {None:1, 'KiB':1024, 'MiB':1048576}
+
+
 def _uint(value, limit=MAX_COUNTER):
-    if not re.fullmatch(r'[0-9]{1,20}', value):
+    if not (1 <= len(value) <= 20 and value.isascii() and value.isdecimal()):
         return None
     n = int(value)
     return n if n <= limit else None
 
 
 def _bytes(value):
-    m = re.fullmatch(r'([0-9]{1,20})(?:\s+(KiB|MiB))?', value)
+    m = _MEMORY_VALUE.fullmatch(value)
     if not m:
         return None
-    n = int(m[1]) * {None:1, 'KiB':1024, 'MiB':1048576}[m[2]]
+    n = int(m[1]) * _MEMORY_SCALE[m[2]]
     return n if n <= MAX_BYTES else None
 
 
@@ -39,8 +45,10 @@ def parse_fdinfo(text):
         return None
     fields = {}
     for line in text.splitlines():
+        if not line.startswith('drm-'):
+            continue
         key, sep, value = line.partition(':')
-        if not sep or not key.startswith('drm-'):
+        if not sep:
             continue
         if key in fields:
             return None
@@ -53,14 +61,15 @@ def parse_fdinfo(text):
     data = {k:{} for k in ('time','cycles','total','capacity','memory')}
     aliases = {}
     for key,value in fields.items():
-        m = re.fullmatch(r'drm-(engine-capacity|engine|total-cycles|cycles|resident|memory)-([a-zA-Z0-9_-]{1,32})',key)
+        m = _FIELD.fullmatch(key)
         if not m:
             continue
         kind, name = m.groups()
         if kind == 'engine':
-            match = re.fullmatch(r'([0-9]{1,20})\s+ns',value)
-            v = _uint(match[1]) if match else None
-            data['time'][name]=v
+            match = _ENGINE_VALUE.fullmatch(value)
+            # The engine grammar already validated the decimal digits.
+            n = int(match[1]) if match else MAX_COUNTER + 1
+            data['time'][name]=n if n <= MAX_COUNTER else None
         elif kind == 'engine-capacity':
             n = _uint(value, 256)
             data['capacity'][name]=n if n else None

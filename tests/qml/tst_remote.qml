@@ -413,6 +413,27 @@ Item {
             state.handleSessionLine(JSON.stringify({event: "finished", ok: true, message: "종료 완료"}));
             compare(state.phase, "idle");
         }
+        function test_session_launch_payload_is_released_on_start_and_failure() {
+            const state = createRemote();
+            finish(findChild(state, "remoteProbeProcess"), {ok: true, value: probeResult(mockRemote.profiles)});
+            const worker = findChild(state, "remoteSessionProcess");
+            verify(state.connect(mockRemote.profiles[0], "fixture-only", false));
+            verify(!!worker.environment.MARSHMALLOW_RDP_PAYLOAD);
+            worker.started();
+            compare(Object.keys(worker.environment).length, 0);
+            compare(state.phase, "connecting");
+            verify(state.disconnect());
+            worker.started();
+            compare(worker.sentSignals, [15, 15]);
+            state.handleSessionLine(JSON.stringify({event: "finished", ok: true}));
+            worker.running = false;
+            worker.exited(0, 0);
+            verify(state.connect(mockRemote.profiles[0], "new-fixture-only", false));
+            verify(!!worker.environment.MARSHMALLOW_RDP_PAYLOAD);
+            worker.running = false;
+            tryCompare(state, "phase", "idle", 2000);
+            compare(Object.keys(worker.environment).length, 0);
+        }
         function test_session_failed_start_recovers_and_can_retry() {
             const state = createRemote();
             finish(findChild(state, "remoteProbeProcess"), {ok: true, value: probeResult(mockRemote.profiles)});

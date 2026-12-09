@@ -23,3 +23,15 @@ function expression(mood, blinking) {
         mouthHeight: mood === 'happy' ? 8 : mood === 'sleep' || curious ? 4 : mood === 'relieved' ? 5 : 3
     };
 }
+
+// Aerated foam: slight volume loss under compression, recovery in flight.
+// The reciprocal width keeps the silhouette from inflating with overshoot.
+function bodyPose(cheer, breath, stretch, amplitude, travel, active) {
+    function bound(v, lo, hi) { return Number.isFinite(v) ? Math.max(lo, Math.min(hi,v)) : 0; }
+    if (!active) return {x:1,y:1,lift:0};
+    const c=bound(cheer,-1.2,1.2), b=bound(breath,0,1);
+    const s=bound(stretch,0,0.25), a=bound(amplitude,0,0.12);
+    const y=Math.max(0.7,Math.min(1.35,1+c*s+b*a));
+    const area=1-0.04*Math.max(0,-c)/1.2;
+    return {x:area/y,y:y,lift:Math.max(0,c)*Math.min(10,bound(travel,0,100)*0.6)};
+}

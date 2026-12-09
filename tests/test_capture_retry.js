@@ -14,7 +14,8 @@ function fixture() {
         mode:"full", delaySeconds:0, includePointer:false, outputName:"DP-1", captureOutput:"",
         phase:"idle", opening:false, serial:0, remainingSeconds:0, statusText:"", errorMessage:"",
         scheduledAt:0, lastClockAt:0, cancelRequested:false, timedOut:false, activeRequest:null, failedRequest:null,
-        recentCaptures:[], surfaces:[], worker, opener, helper:"capture.py", busyMessage:"busy",
+        recentCaptures:[], surfaces:[], outputScreens:[{name:"DP-1"},{name:"DP-2"}], activeScreen:null, failedScreen:null,
+        worker, opener, helper:"capture.py", busyMessage:"busy",
         hideRequested(){}, completed(){}, countdown:timer(), settle:timer(), preparationDeadline:timer(),
         launchCheck:timer(), deadline:timer(), cancellation:timer(), openLaunchCheck:timer(), openDeadline:timer(),
         Format:{validCaptureDelay: n => Number.isInteger(n) && n >= 0 && n <= 60},
@@ -143,4 +144,61 @@ test("revocation during an active capture requests normal helper cancellation",(
     f.state.sessionAllowed=false;f.state.revokeCapture();
     assert.equal(f.state.phase,"cancelling");
     assert.deepEqual(f.worker.kills,[15]);
+});
+
+test("current-output capture refuses missing and duplicate names before hiding",()=>{
+    for(const screens of [[],[{name:"DP-1"},{name:"DP-1"}]]) {
+        const f=fixture();f.state.outputScreens=screens;
+        assert.equal(f.state.startForOutput("current",0,false,"DP-1"),false);
+        assert.equal(f.state.phase,"idle");
+        assert.equal(f.worker.running,false);
+    }
+});
+test("same-name replacement retires waiting and settling captures",()=>{
+    for(const delay of [0,3]) {
+        const f=fixture();f.start("current",delay,false);
+        const screen=f.state.outputScreens[0];
+        f.state.outputScreens=[{name:"DP-1"}];
+        if(f.state.checkOutputIdentity)f.state.checkOutputIdentity();
+        assert.equal(f.state.phase,"idle");
+        assert.equal(f.worker.running,false);
+        f.state.outputScreens=[screen];
+        assert.equal(f.state.canRetry("current",delay,false,"DP-1"),false);
+    }
+});
+test("failed current-output retry is retired but unrelated output changes are safe",()=>{
+    const f=fixture();f.start();f.fail();
+    const screen=f.state.outputScreens[0];
+    f.state.outputScreens=[screen,{name:"DP-3"}];if(f.state.checkOutputIdentity)f.state.checkOutputIdentity();
+    assert.equal(f.state.canRetry("current",3,true,"DP-1"),true);
+    f.state.outputScreens=[];if(f.state.checkOutputIdentity)f.state.checkOutputIdentity();
+    f.state.outputScreens=[screen];if(f.state.checkOutputIdentity)f.state.checkOutputIdentity();
+    assert.equal(f.state.canRetry("current",3,true,"DP-1"),false);
+});
+test("dispatch independently rechecks the live output identity",()=>{
+    const f=fixture();f.start("current",0,false);
+    f.state.outputScreens=[{name:"DP-1"}];
+    f.state.beginCapture();
+    assert.equal(f.state.phase,"idle");
+    assert.equal(f.worker.running,false);
+});
+
+test("output disappears after launch and returns before a failure: retry remains retired",()=>{
+    const f=fixture();f.start("current",0,false);f.state.beginCapture();
+    assert.equal(f.worker.running,true);
+    const screen=f.state.outputScreens[0];
+    f.state.outputScreens=[];f.state.checkOutputIdentity();
+    f.state.outputScreens=[screen];f.state.checkOutputIdentity();
+    f.fail();
+    assert.equal(f.state.canRetry("current",0,false,"DP-1"),false);
+});
+test("output replacement during command publication does not start the worker",()=>{
+    const f=fixture();f.start("current",0,false);
+    Object.defineProperty(f.worker,"command",{set(){
+        f.state.outputScreens=[{name:"DP-1"}];
+        f.state.checkOutputIdentity();
+    }});
+    f.state.beginCapture();
+    assert.equal(f.state.phase,"idle");
+    assert.equal(f.worker.running,false);
 });

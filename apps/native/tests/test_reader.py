@@ -124,3 +124,29 @@ class ReaderTests(unittest.TestCase):
                     store.mark_read_batch([aid, 'invalid'])
             finally:
                 store.close()
+
+    def test_atom_xhtml_preserves_structure_and_hides_active_subtrees(self):
+        raw = b'''<feed xmlns="http://www.w3.org/2005/Atom"><title>Atom</title>
+        <entry><id>1</id><title type="xhtml"><div xmlns="http://www.w3.org/1999/xhtml">Title</div></title>
+        <content type="xhtml"><div xmlns="http://www.w3.org/1999/xhtml"><p>First <b>bold</b></p><p>Second<br/>third<script>hide</script> tail</p><svg xmlns="http://www.w3.org/2000/svg">hidden</svg>End</div></content></entry></feed>'''
+        row = parse_feed(raw, URL)[1][0]
+        self.assertEqual(row['title'], 'Title')
+        self.assertEqual(row['body'], 'First bold\nSecond\nthird tail\nEnd')
+
+    def test_atom_literal_text_and_legacy_fallback_identity(self):
+        import hashlib
+        raw = b'''<feed xmlns="http://www.w3.org/2005/Atom"><title>Literal &lt;title&gt;</title>
+        <entry><title>&lt;b&gt;literal&lt;/b&gt;</title><summary>literal &lt;b&gt;x&lt;/b&gt; &amp; entity</summary></entry></feed>'''
+        title, rows, _ = parse_feed(raw, URL)
+        self.assertEqual(title, 'Literal <title>')
+        self.assertEqual(rows[0]['title'], '<b>literal</b>')
+        self.assertEqual(rows[0]['body'], 'literal <b>x</b> & entity')
+        self.assertEqual(rows[0]['key'], hashlib.sha256(b'literal\n').hexdigest())
+
+    def test_atom_xhtml_depth_and_summary_fallback(self):
+        prefix = b'<feed xmlns="http://www.w3.org/2005/Atom"><title>Atom</title><entry><id>1</id><title>Title</title>'
+        suffix = b'</entry></feed>'
+        body = b'<content type="xhtml"><div xmlns="http://www.w3.org/1999/xhtml">' + b'<span>'*2500 + b'x' + b'</span>'*2500 + b'</div></content>'
+        self.assertEqual(parse_feed(prefix+body+suffix, URL)[1][0]['body'], 'x')
+        self.assertEqual(parse_feed(prefix+b'<content type="xhtml"/><summary>Fallback</summary>'+suffix, URL)[1][0]['body'], 'Fallback')
+        self.assertEqual(len(parse_feed(prefix+b'<summary>'+b'a'*9000+b'</summary>'+suffix, URL)[1][0]['body']), 8192)

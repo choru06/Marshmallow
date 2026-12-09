@@ -235,3 +235,32 @@ class ZipTests(unittest.TestCase):
         with patch('os.fsync', side_effect=change), self.assertRaises(ValueError):
             self.create()
         self.assertEqual(list(self.dest.iterdir()), [])
+
+
+    def test_nested_plan_validates_and_normalizes_each_distinct_component_once(self):
+        from apps.native import archive_zip as module
+        import unicodedata
+        names = [f'프로젝트/텍스처/Cafe\u0301/재질/{i}.png' for i in range(64)]
+        self.write_zip([(name, b'x') for name in names])
+        with zipfile.ZipFile(self.archive) as archive:
+            with patch.object(module, '_component', wraps=module._component) as check, \
+                    patch.object(unicodedata, 'normalize', wraps=unicodedata.normalize) as normalize:
+                entries, directories, total = module._extract_plan(archive, len(names))
+            self.assertEqual([info.filename for _, info in entries], names)
+            self.assertEqual(len(directories), 4)
+            self.assertEqual(total, 64)
+            self.assertEqual(check.call_count, 68)
+            self.assertEqual(normalize.call_count, 68)
+
+    def test_cached_components_do_not_mask_portable_path_collisions(self):
+        for items in ([('Café/x', b'x'), ('Cafe\u0301/y', b'y')],
+                      [('a/b', b'x'), ('a', b'y')],
+                      [('a/x', b'x'), ('a/x', b'y')],
+                      [('a/x', b'x'), ('a/../bad', b'y')],
+                      [('a/x', b'x'), ('a/B/x', b'y'), ('a/b/y', b'z')]):
+            with self.subTest(items=items):
+                self.write_zip(items)
+                with self.assertRaises(ValueError):
+                    self.extract()
+                self.assertFalse(self.output.exists())
+                self.assertEqual(list(self.dest.iterdir()), [self.archive])
