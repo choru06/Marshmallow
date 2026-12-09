@@ -24,6 +24,7 @@ QtObject {
     property var drafts: ({})
     property var inFlight: null
     property int nextToken: 0
+    readonly property var requestGate: ({launching:false,selecting:false,completing:false})
     property string message: ""
     property bool isError: false
     property string lastOperation: ""
@@ -112,20 +113,48 @@ QtObject {
             accent: normalized.accent, radius: normalized.radius});
     }
     function fail(text) { message = text; isError = true; return false; }
+    function requestBlocked() {
+        return busy || requestGate.launching || requestGate.selecting || requestGate.completing;
+    }
     function request(op, values) {
-        if (busy) return false;
-        lastOperation = op;
-        if (!transport || typeof transport.run !== "function") return fail("실험실 도구를 준비하지 못했습니다. 다시 열어 주세요.");
-        const payload = Object.assign({op: op}, values || {});
-        const token = ++nextToken;
-        inFlight = {token: token, op: op, appId: selectedId, payload: payload};
-        message = "";
-        isError = false;
-        if (transport.run(token, payload) === false) {
-            inFlight = null;
-            return fail("실험실 도구를 실행하지 못했습니다. 다시 시도해 주세요.");
+        if (requestBlocked()) return false;
+        return dispatchRequest(op, values);
+    }
+    function dispatchRequest(op, values) {
+        if (busy || requestGate.launching || requestGate.completing) return false;
+        requestGate.launching = true;
+        let pending = null;
+        try {
+            const target = transport, appId = selectedId;
+            if (!target || typeof target.run !== "function")
+                return fail("실험실 도구를 준비하지 못했습니다. 다시 열어 주세요.");
+            const payload = Object.assign({op: op}, values || {});
+            const token = ++nextToken;
+            pending = {token: token, op: op, appId: appId, payload: payload};
+            lastOperation = op;
+            inFlight = pending;
+            message = "";
+            isError = false;
+            // A Loader replacement or selection change during publication
+            // must not redirect the prepared command to another target.
+            if (transport !== target || selectedId !== appId || inFlight !== pending
+                    || target.run(token, payload) === false) {
+                if (inFlight === pending) {
+                    fail("실험실 도구를 실행하지 못했습니다. 다시 시도해 주세요.");
+                    inFlight = null;
+                }
+                return false;
+            }
+            return true;
+        } catch (_) {
+            if (pending === null || inFlight === pending) {
+                fail("실험실 도구를 실행하지 못했습니다. 다시 시도해 주세요.");
+                if (pending !== null) inFlight = null;
+            }
+            return false;
+        } finally {
+            requestGate.launching = false;
         }
-        return true;
     }
     function refresh() {
         const accepted = request("list");
@@ -142,20 +171,25 @@ QtObject {
         if (selectedId && detail) drafts = Object.assign({}, drafts, {[selectedId]: Object.assign({}, profileDraft)});
     }
     function selectApp(id) {
-        if (busy || !apps.some(app => app.id === id)) return false;
-        rememberDraft();
-        selectedId = id;
-        detail = null;
-        previews = [];
-        previewSignature = "";
-        iconStyle = "";
-        iconOverride = false;
-        savedProfile = null;
-        profileDraft = Object.prototype.hasOwnProperty.call(drafts, id) ? drafts[id] : defaultProfile();
-        return request("detail", {appId: id});
+        if (requestBlocked() || !apps.some(app => app.id === id)) return false;
+        requestGate.selecting = true;
+        try {
+            rememberDraft();
+            selectedId = id;
+            detail = null;
+            previews = [];
+            previewSignature = "";
+            iconStyle = "";
+            iconOverride = false;
+            savedProfile = null;
+            profileDraft = Object.prototype.hasOwnProperty.call(drafts, id) ? drafts[id] : defaultProfile();
+            return dispatchRequest("detail", {appId: id});
+        } finally {
+            requestGate.selecting = false;
+        }
     }
     function changeProfile(key, value) {
-        if (busy || !detail) return false;
+        if (requestBlocked() || !detail) return false;
         if (key === "engine" && !profileEngines.some(item => item[0] === value)) return false;
         if (key === "flavour" && !theme.flavours.includes(value)) return false;
         if (key === "appearance" && !["follow", "light", "dark"].includes(value)) return false;
@@ -171,7 +205,7 @@ QtObject {
         return request("preview-icons", {appId: selectedId, profile: profilePayload(), dark: theme.isDark});
     }
     function applyIcon(style) {
-        if (busy) return false;
+        if (requestBlocked()) return false;
         if (!profileColorsValid || previewsStale) {
             lastOperation = "apply-icon";
             return fail("색상이나 모서리가 바뀌었습니다. 미리보기를 다시 만든 뒤 적용해 주세요.");
@@ -203,8 +237,18 @@ QtObject {
     }
     function complete(token, result) {
         const pending = inFlight;
-        if (!pending || token !== pending.token) return;
-        inFlight = null;
+        if (!pending || token !== pending.token || requestGate.completing) return;
+        requestGate.completing = true;
+        try {
+            publishResult(pending, result);
+        } finally {
+            // Preserve the lease through every notifying result field. No
+            // second selection may observe a partially committed draft.
+            if (inFlight === pending) inFlight = null;
+            requestGate.completing = false;
+        }
+    }
+    function publishResult(pending, result) {
         if (!result || typeof result !== "object" || Array.isArray(result) || result.ok !== true) {
             fail(pending.op === "launch" && (!result || result.outcomeUnknown === true)
                 ? "앱 실행 여부를 확인하지 못했습니다. 열린 창을 확인해 주세요."
