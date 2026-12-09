@@ -149,6 +149,71 @@ function recipe(id) {
         if (recipes[i].id === id) return copy(recipes[i].settings);
     return null;
 }
+// A gallery recipe is an ingredient source, not just a full theme. Keep
+// alias pairs atomic; material-only application deliberately retains role
+// overrides, and colour-only application deliberately retains press colour.
+var recipeScopes = [
+    {id: "all", name: "전체", note: "색, 재질, 형태, 장식, 눌림 색과 부위별 재질을 교체합니다."},
+    {id: "color", name: "색상", note: "기본 색과 강조색만 가져옵니다."},
+    {id: "material", name: "재질", note: "전체 재질, 투명도, 광택과 질감만 가져옵니다. 부위별 재질은 유지합니다."},
+    {id: "shape", name: "형태", note: "모서리 둥글기만 가져옵니다."},
+    {id: "finish", name: "마감", note: "장식, 효과, 그림자와 각각의 강도만 가져옵니다."},
+    {id: "press", name: "눌림 색", note: "눌림 색만 가져옵니다. 움직임은 유지합니다."}
+];
+var scopeKeys = {
+    color: ["flavour", "colorMode", "accentMode", "customColorsEnabled", "customAccent", "customTint"],
+    material: ["material", "opacityPercent", "glossStrength", "textureStrength"],
+    shape: ["surfaceRoundness", "surfaceRadius"],
+    finish: ["decoration", "decorationStrength", "effectLayers", "effectStrength", "shadowStrength"],
+    press: ["pressColorMode", "customPressColor"]
+};
+var recipeMaterialTargets = [
+    {id: "global", name: "전체 기본"}, {id: "panel", name: "패널"},
+    {id: "dock", name: "독"}, {id: "widget", name: "위젯"}, {id: "control", name: "버튼"}
+];
+function recipePatch(id, scope, options, role) {
+    var values = recipe(id);
+    if (!values) return null;
+    if (role !== undefined && role !== "global") {
+        if (scope !== "material" || surfaceRoles.indexOf(role) < 0) return null;
+        var overrides = inheritedMaterials();
+        var current = options && options.surfaceMaterials;
+        surfaceRoles.forEach(function (key) {
+            if (current && materials.some(function (entry) { return entry.id === current[key]; }))
+                overrides[key] = current[key];
+        });
+        overrides[role] = values.material;
+        return {surfaceMaterials: overrides};
+    }
+    if (scope === undefined || scope === "all") return values;
+    if (typeof scope !== "string" || !Object.prototype.hasOwnProperty.call(scopeKeys, scope)) return null;
+    var result = {};
+    scopeKeys[scope].forEach(function (key) { result[key] = values[key]; });
+    return result;
+}
+function scopeMatches(options, id, scope, role) {
+    var patch = recipePatch(id, scope, options, role);
+    return !!patch && !!options && Object.keys(patch).every(function (key) {
+        return sameValue(options[key], patch[key]);
+    });
+}
+// Only renderer-relevant public settings enter gallery previews. A memo,
+// favourite, or pending -> saved transition must not invalidate their model.
+function previewContext(options, scope, role) {
+    var result = appearance(options);
+    // Do not invalidate a gallery when a value already supplied by every
+    // recipe changes. For a single role, keep the other three overrides.
+    if (scope === "all") appearanceKeys.forEach(function (key) { delete result[key]; });
+    else if (scope === "material" && surfaceRoles.indexOf(role) >= 0) {
+        if (result.surfaceMaterials) delete result.surfaceMaterials[role];
+    } else if (typeof scope === "string" && Object.prototype.hasOwnProperty.call(scopeKeys, scope))
+        scopeKeys[scope].forEach(function (key) { delete result[key]; });
+    ["appearanceMode", "highContrast", "reduceTransparency", "graphicsQuality",
+        "graphicsOnBattery", "pressResponse"].forEach(function (key) {
+        if (options && Object.prototype.hasOwnProperty.call(options, key)) result[key] = copy(options[key]);
+    });
+    return result;
+}
 function sameValue(a, b) {
     if (a === b) return true;
     if (a === null || b === null || typeof a !== "object" || typeof b !== "object" || Array.isArray(a) !== Array.isArray(b)) return false;
@@ -156,6 +221,92 @@ function sameValue(a, b) {
     return keys.length === Object.keys(b).length && keys.every(function (key) {
         return Object.prototype.hasOwnProperty.call(b, key) && sameValue(a[key], b[key]);
     });
+}
+// A draft holds appearance-only snapshots. Roles are separate entries;
+// compatibility aliases are atomic. Untouched settings always come from the
+// latest desktop, not the snapshot from the moment the board was opened.
+var draftAliases = [scopeKeys.color, scopeKeys.shape, scopeKeys.press];
+var draftMaterialIds = ["inherit"].concat(materials.map(function (item) { return item.id; }));
+function draftGroups() {
+    var aliases = draftAliases.reduce(function (all, group) { return all.concat(group); }, []);
+    return draftAliases.concat(appearanceKeys.filter(function (key) {
+        return key !== "surfaceMaterials" && aliases.indexOf(key) < 0;
+    }).map(function (key) { return [key]; }));
+}
+function startDraft(options) {
+    return {base: appearance(options), values: appearance(options)};
+}
+function validDraft(draft) {
+    return !!draft && !!draft.base && !!draft.values && appearanceKeys.every(function (key) {
+        return Object.prototype.hasOwnProperty.call(draft.base,key) && Object.prototype.hasOwnProperty.call(draft.values,key);
+    }) && !!draft.base.surfaceMaterials && !!draft.values.surfaceMaterials && surfaceRoles.every(function (role) {
+        return draftMaterialIds.indexOf(draft.base.surfaceMaterials[role]) >= 0
+            && draftMaterialIds.indexOf(draft.values.surfaceMaterials[role]) >= 0;
+    });
+}
+function draftChanges(draft, scalar, surface) {
+    if (!validDraft(draft)) return;
+    draftGroups().forEach(function (group) {
+        if (group.some(function (key) { return !sameValue(draft.base[key],draft.values[key]); }))
+            scalar(group);
+    });
+    surfaceRoles.forEach(function (role) {
+        if (draft.base.surfaceMaterials[role] !== draft.values.surfaceMaterials[role]) surface(role);
+    });
+}
+function draftPlan(draft, current) {
+    var patch = {}, conflicts = [], count = 0;
+    if (!validDraft(draft) || !current || !current.surfaceMaterials)
+        return {patch:patch, conflicts:conflicts, count:count, valid:false};
+    draftChanges(draft, function (group) {
+        if (group.every(function (key) { return sameValue(current[key],draft.values[key]); })) return;
+        if (group.some(function (key) { return !sameValue(current[key],draft.base[key]); }))
+            conflicts.push(group[0]);
+        group.forEach(function (key) { patch[key] = copy(draft.values[key]); });
+        ++count;
+    }, function (role) {
+        if (current.surfaceMaterials[role] === draft.values.surfaceMaterials[role]) return;
+        if (current.surfaceMaterials[role] !== draft.base.surfaceMaterials[role]) conflicts.push("surface:" + role);
+        if (!patch.surfaceMaterials) patch.surfaceMaterials = copy(current.surfaceMaterials);
+        patch.surfaceMaterials[role] = draft.values.surfaceMaterials[role];
+        ++count;
+    });
+    return {patch:patch, conflicts:conflicts, count:count, valid:true};
+}
+function stageAppearance(draft, current, patch) {
+    if (!validDraft(draft) || !patch || !current || !current.surfaceMaterials) return null;
+    var next = startDraft(current);
+    // Retain old baselines only for previously touched groups, even if the
+    // latest system settings have changed since the first ingredient.
+    draftChanges(draft, function (group) {
+        group.forEach(function (key) {
+            next.base[key] = copy(draft.base[key]);
+            next.values[key] = copy(draft.values[key]);
+        });
+    }, function (role) {
+        next.base.surfaceMaterials[role] = draft.base.surfaceMaterials[role];
+        next.values.surfaceMaterials[role] = draft.values.surfaceMaterials[role];
+    });
+    appearanceKeys.forEach(function (key) {
+        if (Object.prototype.hasOwnProperty.call(patch,key)) next.values[key] = copy(patch[key]);
+    });
+    return next;
+}
+function stageRecipe(draft, current, id, scope, role) {
+    var plan = draftPlan(draft,current);
+    if (!plan.valid) return null;
+    var values = Object.assign({}, appearance(current), plan.patch);
+    var patch = recipePatch(id,scope,values,role);
+    return patch ? stageAppearance(draft,current,patch) : null;
+}
+// Explicit conflict resolution keeps staged values, adopts the newest
+// baseline for comparison, and leaves all unedited groups current.
+function rebaseDraft(draft,current) {
+    var plan = draftPlan(draft,current);
+    if (!plan.valid) return null;
+    var next = startDraft(current);
+    Object.keys(plan.patch).forEach(function (key) { next.values[key] = copy(plan.patch[key]); });
+    return next;
 }
 function matchRecipe(options) {
     if (!options || typeof options !== "object") return "";

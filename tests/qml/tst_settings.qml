@@ -632,6 +632,69 @@ TestCase {
         compare(config.flavour, "Strawberry");
         compare(undo.enabled, false, "successful undo no longer needs another write");
     }
+    function test_saved_profile_scope_and_conflict_safe_undo() {
+        config.applyOptions(config.normalized({flavour:"Lavender", motionDessert:"mochi",
+            widgetEnabled:["memo","tasks"], widgetPosition:"bottom-right", fontChoice:"system", memo:"개인 메모"}));
+        verify(config.saveProfile("모듈")); flushAll();
+        config.setOptions({flavour:"Mint", motionDessert:"jelly", widgetEnabled:["clock"], widgetPosition:"top-left",
+            fontChoice:"rounded", reducedMotion:true, highContrast:true}); flushAll();
+        appearance.selectedSection = "profiles";
+        appearance.visible = true;
+        waitForRendering(appearance);
+        const presets = findChild(appearance, "presetSettings");
+        const scope = findChild(appearance, "savedProfileScope_layout");
+        verify(scope.width >= 48 && scope.height >= 48);
+        scope.forceActiveFocus(Qt.TabFocusReason); keyClick(Qt.Key_Space);
+        compare(presets.profileScope, "layout");
+        const writes = store.writeCount;
+        const apply = findChild(appearance, "applySavedProfile_모듈");
+        apply.forceActiveFocus(Qt.TabFocusReason); keyClick(Qt.Key_Space);
+        flushAll();
+        compare(store.writeCount, writes + 1);
+        compare(config.widgetPosition, "bottom-right");
+        compare(config.widgetEnabled.join(","), "memo,tasks");
+        compare(config.flavour, "Mint");
+        compare(config.motionDessert, "jelly");
+        verify(config.highContrast && config.reducedMotion);
+        config.setOptions({fontChoice:"suit", widgetPosition:"top-right"}); flushAll();
+        verify(presets.canUndo);
+        verify(presets.undoCustomization()); flushAll();
+        compare(config.widgetEnabled.join(","), "clock");
+        compare(config.widgetPosition, "top-right");
+        compare(config.fontChoice, "suit");
+        compare(config.memo, "개인 메모");
+        verify(!presets.canUndo);
+        const exported = JSON.parse(config.exportNamedProfile("모듈", "motion")).settings;
+        compare(exported.motionDessert, "mochi");
+        compare(exported.widgetPosition, undefined);
+        compare(exported.reducedMotion, undefined);
+        const count = store.writeCount;
+        verify(!config.importCustomization(JSON.stringify({format:"marshmallow-customization", version:1,
+            settings:{fontChoice:"system"}}), "", "motion"));
+        compare(store.writeCount, count);
+        verify(config.importCustomization(JSON.stringify({format:"marshmallow-customization", version:1,
+            settings:{fontChoice:"system", reducedMotion:false, motionDessert:"mochi"}}), "", "motion"));
+        flushAll();
+        compare(config.motionDessert, "mochi");
+        compare(config.fontChoice, "suit");
+        verify(config.reducedMotion);
+    }
+    function test_failed_profile_replacement_keeps_previous_undo() {
+        appearance.selectedSection = "profiles";
+        appearance.visible = true;
+        waitForRendering(appearance);
+        const presets = findChild(appearance, "presetSettings");
+        verify(presets.applyWithUndo(() => config.applyPreset("focus"), "집중")); flushAll();
+        const prior = presets.previousSettings;
+        verify(presets.applyWithUndo(() => config.applyPreset("evening"), "저녁"));
+        store.failSave();
+        compare(config.flavour, "Mint");
+        compare(presets.previousSettings, prior);
+        verify(presets.canUndo);
+        verify(presets.undoCustomization()); flushAll();
+        compare(config.flavour, "Strawberry");
+        verify(!presets.canUndo);
+    }
     function test_widget_order_and_selection_preserve_rapid_operations() {
         config.moveWidget("media", -1);
         config.toggleWidget("media");
