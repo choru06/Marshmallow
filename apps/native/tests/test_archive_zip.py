@@ -150,6 +150,57 @@ class ZipTests(unittest.TestCase):
             self.assertFalse(self.create())
         self.assertTrue(zipfile.is_zipfile(self.archive))
 
+    def test_extract_publication_rechecks_tree_and_preserves_replacements(self):
+        for kind in ('root', 'child', 'parent', 'staging', 'cancel', 'sync', 'normal'):
+            with self.subTest(kind=kind), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                dest = root / 'dest'
+                dest.mkdir()
+                archive_path = root / 'input.zip'
+                with zipfile.ZipFile(archive_path, 'w') as archive:
+                    archive.writestr('child', b'original')
+                    archive.writestr('folder/deep', b'keep')
+                output, retired = dest / 'unpacked', root / 'retired'
+                event = Event()
+                real = os.fsync
+                changed = []
+
+                def sync(fd):
+                    if output.exists() and not changed:
+                        changed.append(True)
+                        if kind == 'root':
+                            output.rename(retired)
+                            output.mkdir()
+                            (output / 'foreign').write_bytes(b'keep')
+                        elif kind == 'child':
+                            (output / 'child').write_bytes(b'edited')
+                        elif kind == 'parent':
+                            dest.rename(retired)
+                            dest.mkdir()
+                        elif kind == 'staging':
+                            (next(dest.glob('.mallow-zip-*')) / 'foreign').write_bytes(b'keep')
+                        elif kind == 'cancel':
+                            event.set()
+                        elif kind == 'sync':
+                            raise OSError('sync failed')
+                    return real(fd)
+
+                with patch('os.fsync', side_effect=sync):
+                    result = extract_zip(str(archive_path), entry_identity(archive_path.lstat()),
+                                         str(dest), directory_identity(dest.lstat()), 'unpacked', event)
+                self.assertEqual(result, kind in ('normal', 'cancel'))
+                if kind == 'root':
+                    self.assertEqual((output / 'foreign').read_bytes(), b'keep')
+                    self.assertEqual((retired / 'child').read_bytes(), b'original')
+                elif kind == 'parent':
+                    self.assertEqual((retired / 'unpacked/child').read_bytes(), b'original')
+                elif kind == 'child':
+                    self.assertEqual((output / 'child').read_bytes(), b'edited')
+                elif kind == 'staging':
+                    self.assertEqual((next(dest.glob('.mallow-zip-*')) / 'foreign').read_bytes(), b'keep')
+                else:
+                    self.assertEqual((output / 'child').read_bytes(), b'original')
+
     def test_create_rejects_portability_conflict(self):
         (self.source / 'A').touch()
         (self.source / 'a').touch()

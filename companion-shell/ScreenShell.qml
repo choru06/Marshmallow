@@ -866,13 +866,13 @@ Scope {
     readonly property bool displayIdentificationAvailable: standaloneMode && !!displayIdentification
         && displayIdentification.allowed && displayIdentification.rows.length > 1
     readonly property bool displayIdentificationActive: !!displayIdentification && displayIdentification.active
-        && displayIdentification.owner === targetScreen.name
+        && displayIdentification.ownerScreen === targetScreen
     function identifyDisplays() {
         return page === "controls" && displayIdentificationAvailable
-            && displayIdentification.begin(targetScreen.name);
+            && displayIdentification.begin(targetScreen.name, targetScreen);
     }
     function cancelDisplayIdentification() {
-        if (displayIdentification && targetScreen) displayIdentification.cancel(targetScreen.name);
+        if (displayIdentification && targetScreen) displayIdentification.cancel(targetScreen.name, targetScreen);
     }
     readonly property bool canCloseApps: !!taskMonitor && typeof taskMonitor.closeApp === "function" && (!standaloneMonitor || taskMonitor.canClose)
     readonly property rect outputRect: Qt.rect(Number(targetScreen.x) || 0, Number(targetScreen.y) || 0,
@@ -2254,6 +2254,7 @@ Scope {
             notice: scene.islandNotice
             noticeAction: scene.islandNoticeAction ? scene.islandNoticeAction.label : ""
             noticeActionName: scene.islandNoticeAction ? scene.islandNoticeAction.name || "" : ""
+            noticeActionToken: scene.islandNoticeAction
             onNoticeActionTriggered: scene.runNoticeAction()
             onExpandedChanged: if (expanded) island.requestControlsFocus()
         }

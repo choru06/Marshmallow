@@ -214,6 +214,34 @@ fn overlay_owns_touch_over_card_and_chooser_accepts_only_after_the_stream_ends()
 }
 
 #[test]
+fn snap_assist_ignores_motion_without_an_owned_touch_slot() {
+    for owned_motion in [false, true] {
+        let mut server = TestServer::new();
+        let mut app = server.connect();
+        let candidate = server.window(&mut app, 240, 160);
+        let anchor = server.window(&mut app, 240, 160);
+        server.state.snap_window(&anchor.window, SnapSide::Left);
+        server.state.next_snap_assist();
+        assert!(server.state.snap_assist_preview().is_some());
+
+        send(&mut server, InputEvent::TouchDown { event: sample(0, 600.0, 300.0, 1) });
+        assert!(server.state.assist_touch.active());
+        // A motion from another slot with no down is not part of this
+        // transaction. A real move outside the card still cancels selection.
+        let slot = if owned_motion { 0 } else { 1 };
+        send(&mut server, InputEvent::TouchMotion { event: sample(slot, 50.0, 50.0, 2) });
+        frame(&mut server);
+        send(&mut server, InputEvent::TouchUp { event: sample(0, 0.0, 0.0, 3) });
+        frame(&mut server);
+        server.roundtrip(&mut app);
+
+        assert_eq!(server.state.is_snapped(&candidate.window), !owned_motion);
+        assert!(!server.state.assist_touch.active());
+        assert!(app.data.touch_events.is_empty());
+    }
+}
+
+#[test]
 fn lock_cancels_a_card_touch_and_its_release_cannot_select_after_unlock() {
     let mut server = TestServer::new();
     let mut app = server.connect();

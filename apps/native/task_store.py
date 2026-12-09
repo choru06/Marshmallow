@@ -10,6 +10,9 @@ from .notes_store import private_path, search_key
 
 MAX_TASKS = 2000
 MAX_REVISION = 2**53 - 1
+# Worst-case UTF-8 payload plus SQLite record/sort-key overhead. Bound a
+# malformed database row before materializing its text in Python.
+MAX_TASK_ROW_BYTES = 4 * (32 + 160 + 80 + 10 + 2000 + 4096) + 1024
 SCHEMA = '''CREATE TABLE tasks (
     id TEXT PRIMARY KEY NOT NULL, revision INTEGER NOT NULL CHECK(revision>=1),
     title TEXT NOT NULL, project TEXT NOT NULL, planned TEXT NOT NULL,
@@ -44,12 +47,14 @@ def checklist_items(value):
         raise ValueError('invalid-checklist')
     items = []
     for line in lines:
-        if not line.strip():
+        if 7 <= len(line) <= 126 and line.startswith(('- [ ] ', '- [x] ')):
+            title = line[6:].strip()
+            if title:
+                items.append({'done': line[3] == 'x', 'title': title})
+                continue
+        elif not line.strip():
             continue
-        match = re.fullmatch(r'- \[([ x])\] (.{1,120})', line)
-        if not match or not match[2].strip():
-            raise ValueError('invalid-checklist')
-        items.append({'done': match[1] == 'x', 'title': match[2].strip()})
+        raise ValueError('invalid-checklist')
     return items
 
 
@@ -63,6 +68,7 @@ class TaskStore:
         self.db = sqlite3.connect(private_path(path), timeout=0.2, isolation_level=None)
         self.db.row_factory = sqlite3.Row
         try:
+            self.db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, MAX_TASK_ROW_BYTES)
             self.db.execute('PRAGMA trusted_schema=OFF')
             # A current database needs only a consistent read snapshot. Do
             # not compete with another window's writer just to open it.

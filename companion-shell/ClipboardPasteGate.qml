@@ -17,6 +17,9 @@ QtObject {
     property string target: ""
     property string expected: ""
     property bool pending: false
+    // Keep the dispatch snapshot only during the synchronous hand-off.
+    // Its retirement is monotonic even if focus/privacy changes back.
+    property var handoff: null
     // Absolute request time is carried through the helper launch. A delayed
     // event-loop callback must not beat the timer after resume.
     property double armedAt: 0
@@ -25,7 +28,7 @@ QtObject {
     readonly property bool busy: pending || worker.running
 
     function arm(key, value) {
-        if (!allowed || busy || !key || typeof value !== "string" || !value || !eligible(value) || !shellFocused || activeKey !== "") return false;
+        if (!allowed || busy || handoff || !key || typeof value !== "string" || !value || !eligible(value) || !shellFocused || activeKey !== "") return false;
         target = key;
         expected = value;
         observedLoss = true;
@@ -36,6 +39,7 @@ QtObject {
         return true;
     }
     function cancel(reason) {
+        if (handoff) handoff.retired = true;
         if (!pending) return;
         pending = false;
         armedAt = 0;
@@ -46,6 +50,10 @@ QtObject {
         message = reason || "자동 붙여넣기를 취소했습니다. 직접 붙여넣으세요.";
     }
     function clipboardChanged(value) {
+        if (handoff) {
+            if (value !== handoff.value) handoff.retired = true;
+            return;
+        }
         if (!pending || value === expected) return;
         // Wayland can report empty text simply because the shell lost focus.
         // Keep the existing final comparison for that unobservable interval.
@@ -54,10 +62,21 @@ QtObject {
     }
     readonly property Connections clipboardConnection: Connections {
         target: Quickshell
-        enabled: gate.pending
+        enabled: gate.pending || gate.handoff !== null
         function onClipboardTextChanged() { gate.clipboardChanged(Quickshell.clipboardText); }
     }
+    function currentHandoff(intent) {
+        const now = Date.now();
+        return !intent.retired && allowed && eligible(intent.value)
+            && !shellFocused && activeKey === intent.key
+            && now >= intent.at && now < intent.at + 2000
+            && Quickshell.clipboardText === intent.value;
+    }
     function check() {
+        if (handoff) {
+            if (!currentHandoff(handoff)) handoff.retired = true;
+            return;
+        }
         if (!pending) return;
         if (!allowed) { cancel("기록이 중지되어 붙여넣기를 취소했습니다."); return; }
         const now = Date.now();
@@ -69,19 +88,32 @@ QtObject {
         if (activeKey && activeKey !== target) { cancel("다른 창이 활성화되어 붙여넣기를 취소했습니다."); return; }
         if (shellFocused || !observedLoss || activeKey !== target) return;
         if (Quickshell.clipboardText !== expected) { cancel("클립보드가 바뀌어 붙여넣기를 취소했습니다."); return; }
-        const key = target;
-        const issuedAt = String(armedAt);
-        pending = false;
-        armedAt = 0;
-        expected = "";
-        target = "";
-        observedLoss = false;
-        deadline.stop();
-        if (!worker.start(["python3", "-B", Quickshell.shellPath("session_extras.py"), "paste-key", key, issuedAt]))
-            message = "붙여넣기 도구를 실행하지 못했습니다.";
+        const intent = {key:target, value:expected, at:armedAt, retired:false};
+        handoff = intent;
+        try {
+            pending = false;
+            armedAt = 0;
+            expected = "";
+            target = "";
+            observedLoss = false;
+            deadline.stop();
+            // Clearing pending/expected/etc publishes synchronous signals.
+            // Do not allow a privacy or focus transition to revive this intent.
+            if (!currentHandoff(intent)) {
+                message = "붙여넣기 대상이나 기록이 바뀌어 취소했습니다. 직접 붙여넣으세요.";
+                return;
+            }
+            if (!worker.start(["python3", "-B", Quickshell.shellPath("session_extras.py"), "paste-key", intent.key, String(intent.at)]))
+                message = "붙여넣기 도구를 실행하지 못했습니다.";
+        } finally {
+            handoff = null;
+        }
     }
     onAllowedChanged: if (!allowed) cancel("기록이 중지되어 붙여넣기를 취소했습니다.")
-    onEligibleValuesChanged: if (pending && !eligible(expected)) cancel("기록이 삭제되어 붙여넣기를 취소했습니다.")
+    onEligibleValuesChanged: {
+        if (handoff && !eligible(handoff.value)) handoff.retired = true;
+        else if (pending && !eligible(expected)) cancel("기록이 삭제되어 붙여넣기를 취소했습니다.");
+    }
     onActiveKeyChanged: check()
     onShellFocusedChanged: check()
     readonly property Timer deadline: Timer {

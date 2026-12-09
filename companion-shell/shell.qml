@@ -542,8 +542,7 @@ ShellRoot {
         id: displayIdentifyState
         allowed: root.standaloneMode && !["pending","secure"].includes(lockRouter.lockState)
             && lockRouter.pending === ""
-        screens: root.standaloneMode ? Quickshell.screens.map(screen => ({
-            name:screen.name,x:screen.x,y:screen.y,width:screen.width,height:screen.height})) : []
+        screens: root.standaloneMode ? Array.from(Quickshell.screens) : []
     }
     Variants {
         id: outputs
