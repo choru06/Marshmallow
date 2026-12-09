@@ -212,7 +212,7 @@ def main():
             work = Path(folder)
             imports = prepare_imports(work / "imports")
             source = work / "FoamRail.qml"
-            source.write_text(SCENE % (repo / "companion-shell").as_uri(), encoding="utf-8")
+            source.write_text(SCENE.replace("%s", (repo / "companion-shell").as_uri(), 1), encoding="utf-8")
             view = QQuickView()
             view.engine().addImportPath(str(imports))
             warnings = []
