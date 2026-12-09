@@ -65,6 +65,8 @@ TouchButton {
     onClicked: controlsRequested()
 
     contentItem: Flow {
+        id: readingsFlow
+        objectName: "systemReadingsFlow"
         spacing: 8
         transform: Translate { x: widget.background.contentOffsetX; y: widget.background.contentOffset }
         // Keep each graph attached to its own reading, including when a
@@ -72,6 +74,8 @@ TouchButton {
         Text {
             visible: widget.charge !== ""
             text: visible ? "배터리 " + widget.charge : ""
+            width: Math.min(implicitWidth,Math.max(0,readingsFlow.width))
+            elide: Text.ElideRight
             color: widget.theme.ink
             font.family: widget.theme.fontFamily
             font.pixelSize: widget.theme.typeScale.control
@@ -90,7 +94,15 @@ TouchButton {
                 objectName: "systemMetric_" + modelData
                 visible: readingText !== ""
                 spacing: 4
+                readonly property real graphWidth: Metrics.sparklineWidth(readingsFlow.width,metricText.implicitWidth,spacing,
+                    (widget.theme.effectiveGraphicsQuality || widget.theme.graphicsQuality) !== "simple")
+                // Reserve the supplemental graph space without displaying invented data.
+                width: Math.min(Math.max(0,readingsFlow.width),metricText.implicitWidth + (graphWidth > 0 ? spacing+graphWidth : 0))
+                height: Math.max(metricText.implicitHeight,graphWidth > 0 ? widget.theme.typeScale.control : 0)
                 Text {
+                    id: metricText
+                    width: Math.min(implicitWidth,Math.max(0,readingsFlow.width))
+                    elide: Text.ElideRight
                     anchors.verticalCenter: parent.verticalCenter
                     text: metric.readingText
                     color: widget.theme.ink
@@ -111,9 +123,9 @@ TouchButton {
                     readonly property color lineColor: widget.theme.highContrast === true ? widget.theme.ink : widget.theme.secondary
                     readonly property real lineWidth: widget.theme.highContrast === true ? 2 : 1.5
                     objectName: "systemSparkline_" + metric.modelData
-                    visible: points.length >= 2
+                    visible: metric.graphWidth > 0 && points.length >= 2
                     anchors.verticalCenter: parent.verticalCenter
-                    width: 40
+                    width: metric.graphWidth
                     height: widget.theme.typeScale.control
                     Accessible.ignored: true
                     renderStrategy: Canvas.Cooperative
@@ -147,19 +159,23 @@ TouchButton {
         Text {
             visible: text !== ""
             text: widget.usageMessage
+            width: Math.min(implicitWidth,Math.max(0,readingsFlow.width))
+            elide: Text.ElideRight
             color: widget.theme.secondary
             font.family: widget.theme.fontFamily
             font.pixelSize: widget.theme.typeScale.control
         }
         Rectangle {
             visible: widget.profile !== ""
-            width: badge.implicitWidth + 14
+            width: Math.min(badge.implicitWidth + 14,Math.max(0,readingsFlow.width))
             height: badge.implicitHeight + 4
             radius: height / 2
             color: widget.theme.tint
             Text {
                 id: badge
                 anchors.centerIn: parent
+                width: Math.min(implicitWidth,Math.max(0,parent.width-14))
+                elide: Text.ElideRight
                 text: widget.profile
                 color: widget.theme.ink
                 font.family: widget.theme.fontFamily

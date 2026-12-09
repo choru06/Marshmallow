@@ -36,6 +36,7 @@ Item {
         property int radius: 16
         property string fontFamily: "sans"
         property var typeScale: ({caption: 13, control: 15, body: 16, section: 24})
+        property string graphicsQuality: "balanced"
         property bool shellNotifications: true
         property bool doNotDisturb: false
         property int focusMinutes: 25
@@ -171,6 +172,10 @@ Item {
     }
     SignalSpy { id: completion; target: countdown; signalName: "completed" }
     Component { id: widgetSettings; Shell.WidgetSettings { width: 350; z: 1 } }
+    Component {
+        id: systemFixture
+        Shell.SystemWidget { theme: theme; width: 330; metrics: {cpuPercent: 100,memPercent: 90}; battery: null }
+    }
 
     TestCase {
         name: "CountdownState"
@@ -344,6 +349,42 @@ Item {
             verify(button.height >= 48);
             mouseClick(button);
             compare(scene.openedPage, "controls");
+        }
+        function test_system_sparkline_reserves_stable_space_and_yields_to_large_text() {
+            const widget=createTemporaryObject(systemFixture,root);
+            const flow=findChild(widget,"systemReadingsFlow");
+            const cpu=findChild(widget,"systemMetric_cpu");
+            const ram=findChild(widget,"systemMetric_memory");
+            const spark=findChild(widget,"systemSparkline_cpu");
+            const originalScale=theme.typeScale;
+            try {
+                wait(30);
+                verify(cpu.graphWidth>0);
+                verify(!spark.visible);
+                const initial=[cpu.x,cpu.y,ram.x,ram.y,widget.implicitHeight];
+                widget.recordSample({cpuPercent:100,memPercent:90},1000);
+                widget.recordSample({cpuPercent:100,memPercent:90},4000);
+                tryCompare(spark,"visible",true);
+                wait(30);
+                compare([cpu.x,cpu.y,ram.x,ram.y,widget.implicitHeight],initial);
+                theme.typeScale={caption:22,control:32,body:32,section:36};
+                widget.width=96;
+                wait(30);
+                compare(cpu.graphWidth,0);
+                verify(!spark.visible);
+                verify(cpu.width<=flow.width+0.001 && ram.width<=flow.width+0.001);
+                verify(widget.label.includes("CPU 100%"));
+                verify(widget.Accessible.description.includes("100%"));
+                widget.width=400;
+                tryVerify(()=>cpu.graphWidth>0 && spark.visible);
+                theme.graphicsQuality="simple";
+                compare(cpu.graphWidth,0);
+                verify(!spark.visible);
+                compare(widget.cpuHistory.length,2,"visual budget does not discard observation history");
+            } finally {
+                theme.graphicsQuality="balanced";
+                theme.typeScale=originalScale;
+            }
         }
         function test_system_sparkline_follows_actual_samples_and_resets_on_pause() {
             showCards(["system"]);

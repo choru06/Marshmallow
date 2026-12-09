@@ -121,3 +121,12 @@ function timedTrendSummary(points, label) {
         + " 최저 " + Math.round(Math.min.apply(null, values)) + "%, 최고 "
         + Math.round(Math.max.apply(null, values)) + "%";
 }
+
+// The graph is supplemental; reserve its slot before the first sample so
+// observations cannot cause the readings to reflow. Never steal label space.
+function sparklineWidth(available,labelWidth,spacing,allowed) {
+    if (allowed !== true || ![available,labelWidth,spacing].every(Number.isFinite)
+            || available <= 0 || labelWidth < 0 || spacing < 0) return 0;
+    const width=Math.min(40,Math.max(0,available-labelWidth-spacing));
+    return width >= 16 ? width : 0;
+}

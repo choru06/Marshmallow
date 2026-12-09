@@ -157,4 +157,17 @@ test("CPU resumes with a fresh baseline after a sampling gap or clock correction
     assert.equal(metrics.continuousCpuBaseline(first, 1000, 9000, 6000), first);
     assert.equal(metrics.reading(metrics.continuousCpuBaseline(next, 61000, 62000, 3000), third, memory).cpuPercent, 10);
 });
+test("sparkline reserves only useful space, leaving the metric label first", () => {
+    for (let available=0;available<=400;available++) for (let label=0;label<=200;label+=5)
+        for (const allowed of [false,true]) {
+            const w=metrics.sparklineWidth(available,label,4,allowed);
+            assert.equal(w,allowed && available-label-4>=16 ? Math.min(40,available-label-4) : 0);
+            assert.ok(w===0 || label+4+w<=available);
+        }
+    for (const invalid of [NaN,Infinity,-1]) {
+        assert.equal(metrics.sparklineWidth(invalid,40,4,true),0);
+        assert.equal(metrics.sparklineWidth(100,invalid,4,true),0);
+        assert.equal(metrics.sparklineWidth(100,40,invalid,true),0);
+    }
+});
 console.log(count + " system metrics tests passed");
