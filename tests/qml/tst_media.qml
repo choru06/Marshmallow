@@ -604,9 +604,12 @@ Item {
             first.uniqueId+=1;
             first.position=3;
             // A new press need not wait for the coalescer to acquire ownership.
-            mouseClick(slider,sliderX(0.75),slider.height/2);
+            // Use an exact 10-second step: Qt's click path quantizes a
+            // half-step (45s) to 50s even with Slider.NoSnap.
+            verify(progress.coordinatePending);
+            mouseClick(slider,sliderX(0.5),slider.height/2);
             compare(first.positionWrites,2,"one external update and one new seek");
-            fuzzyCompare(first.position,45,1);
+            fuzzyCompare(first.position,30,1);
             compare(progress.coordinatePending,false);
         }
         function test_external_seek_glides_and_pointer_takes_over_immediately() {
