@@ -20,6 +20,7 @@ Item {
         property color ink: "#493239"
         property bool isDark: false
         property bool highContrast: false
+        property bool reduceTransparency: false
         property string graphicsQuality: "balanced"
         property int glossStrength: 60
         property int textureStrength: 45
@@ -103,6 +104,7 @@ Item {
 
         function init() {
             ambientTheme.highContrast = false;
+            ambientTheme.reduceTransparency = false;
             ambientTheme.graphicsQuality = "balanced";
             ambientTheme.glossStrength = 60;
             ambientTheme.textureStrength = 45;
@@ -232,6 +234,22 @@ Item {
             mascot.height = 120;
             compare(art.scale, 2);
             compare(art.mapToItem(mascot, 38, 60).y, 120);
+        }
+        function test_foam_celebration_and_opaque_finish() {
+            const mascot = make(mascotComponent);
+            mascot.cheer();
+            tryVerify(() => mascot.lift > 1, 2000);
+            fuzzyCompare(mascot.bodyScaleX * mascot.bodyScaleY, 1, 0.001);
+            ambientTheme.reduceTransparency = true;
+            compare(mascot.richFinish, false);
+            compare(findChild(mascot, "mascotContactShadow").visible, false);
+            compare(findChild(mascot, "mascotBody").gradient, null);
+            ambientTheme.reduceTransparency = false;
+            compare(mascot.richFinish, true);
+            mascot.presentationActive = false;
+            compare(mascot.bodyScaleX, 1);
+            compare(mascot.bodyScaleY, 1);
+            compare(mascot.lift, 0);
         }
         function test_recipe_change_stops_a_celebration_at_rest() {
             const mascot = make(mascotComponent);

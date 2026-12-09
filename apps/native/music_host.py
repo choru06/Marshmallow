@@ -4,8 +4,9 @@ from pathlib import Path
 import sqlite3
 import tempfile
 import uuid
-from PySide6.QtCore import Property, Signal, Slot, QTimer, QUrl
+from PySide6.QtCore import Property, Signal, Slot, QUrl
 from .host import AppHost
+from .future_delivery import FutureDelivery
 from .music_core import MusicLibrary, data_path, inspect_batch, inspect_folder, MAX_BATCH, MAX_FOLDER_TRACKS
 
 
@@ -24,9 +25,7 @@ class MusicHost(AppHost):
         self._import_limit = MAX_BATCH
         self._art = tempfile.TemporaryDirectory(prefix='mallow-music-art-')
         self._art_path = None
-        self._poll = QTimer(self)
-        self._poll.setInterval(50)
-        self._poll.timeout.connect(self._finish)
+        self._completion = FutureDelivery(self, self._finish)
         try:
             self._store = MusicLibrary(music_path if music_path is not None else data_path())
             self._rows = self._store.rows()
@@ -91,7 +90,7 @@ class MusicHost(AppHost):
         self._import_limit = MAX_BATCH
         self._future = self._pool.submit(inspect_batch, paths)
         self._message('음악 정보를 읽는 중…')
-        self._poll.start()
+        self._completion.watch(self._future)
         return True
 
     @Slot(QUrl, result=bool)
@@ -101,13 +100,12 @@ class MusicHost(AppHost):
         self._import_limit = MAX_FOLDER_TRACKS
         self._future = self._pool.submit(inspect_folder, url.toLocalFile())
         self._message('폴더 음악 정보를 읽는 중…')
-        self._poll.start()
+        self._completion.watch(self._future)
         return True
 
     def _finish(self):
         if self._future is None or not self._future.done():
             return
-        self._poll.stop()
         future, self._future = self._future, None
         try:
             rows, skipped = future.result()
@@ -197,7 +195,7 @@ class MusicHost(AppHost):
         return {'ok': True}
 
     def close_music(self):
-        self._poll.stop()
+        self._completion.close()
         self._pool.shutdown(wait=True, cancel_futures=True)
         self._future = None
         if self._store is not None:

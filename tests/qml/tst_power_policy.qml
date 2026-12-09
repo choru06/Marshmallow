@@ -57,7 +57,7 @@ Item {
                 function finish(ok,profile) {
                     power(deviceFields.battery.plugged,profile);
                     actionBusy = false;
-                    deviceActionFinished(policy,"power-profile",{ok:ok,value:{powerProfile:profile}});
+                    deviceActionFinished(requests[requests.length-1].owner,"power-profile",{ok:ok,value:{powerProfile:profile}});
                 }
             }
             QtObject {
@@ -167,6 +167,50 @@ Item {
             compare(d.completions.length,2);
             verify(d.completions[1].ok);
         }
+        function test_replacement_device_owns_a_different_lease() {
+            const f = createTemporaryObject(fixture,root);
+            const other = createTemporaryObject(fixture,root);
+            const p = f.policy, m = f.monitor, d = f.devices;
+            tryVerify(() => p.baseline !== null);
+            m.power(false,"balanced");
+            tryVerify(() => p.busy);
+            const oldOwner = m.requests[0].owner;
+            compare(other.devices.beginMutation(other),1);
+            p.deviceState = other.devices;
+            tryVerify(() => !p.busy);
+            compare(d.completions.length,1);
+            compare(d.completions[0],null);
+            verify(!d.mutationBusy);
+            m.finish(true,"power-saver");
+            verify(other.devices.mutationBusy);
+            compare(other.devices.completions.length,0);
+            other.devices.finishMutation(1,null);
+            // Allow the new instance to establish a baseline before the next edge.
+            tryVerify(() => p.baseline !== null && !p.baseline.plugged);
+            m.power(true,"power-saver");
+            tryVerify(() => p.busy);
+            m.deviceActionFinished(oldOwner,"power-profile",{ok:true,value:{powerProfile:"balanced"}});
+            verify(p.busy);
+            m.finish(true,"balanced");
+            tryVerify(() => !p.busy);
+            compare(other.devices.completions.length,2);
+            verify(other.devices.completions[1].ok);
+        }
+        function test_epoch_change_discards_the_old_completion() {
+            const f = createTemporaryObject(fixture,root);
+            const p = f.policy, m = f.monitor, d = f.devices;
+            tryVerify(() => p.baseline !== null);
+            m.power(false,"balanced");
+            tryVerify(() => p.busy);
+            m.observedEpoch++;
+            tryVerify(() => !p.busy);
+            compare(d.completions.length,1);
+            compare(d.completions[0],null);
+            m.finish(true,"power-saver");
+            wait(0);
+            compare(d.completions.length,1);
+            compare(m.requests.length,1);
+        }
         function test_no_replay_after_loss_or_busy_transition() {
             const f = createTemporaryObject(fixture,root);
             const p = f.policy, m = f.monitor, d = f.devices;
@@ -190,6 +234,20 @@ Item {
             p.enabled = true;
             tryVerify(() => p.baseline !== null && !p.baseline.plugged);
             compare(m.requests.length,0);
+        }
+        function test_transient_epoch_loss_retires_before_a_same_turn_reply() {
+            const f = createTemporaryObject(fixture, root);
+            const p = f.policy, m = f.monitor, d = f.devices;
+            tryVerify(() => p.baseline !== null);
+            m.power(false, "balanced");
+            tryVerify(() => p.busy);
+            m.observedEpoch++;
+            m.observedEpoch--;
+            m.finish(true, "power-saver");
+            tryVerify(() => !p.busy);
+            compare(d.completions.length, 1);
+            compare(d.completions[0], null);
+            compare(m.requests.length, 1);
         }
     }
 }

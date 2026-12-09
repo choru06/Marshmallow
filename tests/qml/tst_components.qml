@@ -505,6 +505,9 @@ Item {
             const closedWidth = island.targetWidth;
             mouseClick(island.body);
             compare(island.expanded, true);
+            const reset = findChild(island, "islandTimerResetPaused");
+            verify(reset !== null);
+            compare(reset.visible, false, "optional paused state must not show a reset action");
             tryVerify(() => island.targetWidth > closedWidth, 1000, "wider when open: " + island.targetWidth + " vs " + closedWidth);
             tryVerify(() => island.targetHeight > 32, 1000, "taller when open: " + island.targetHeight);
             countdown.cancel();

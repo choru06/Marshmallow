@@ -244,6 +244,32 @@ Item {
             compare(theme.setOption("memo", "x"), false);
             compare(TestFileStore.files[path], "{oops");
         }
+        function test_rescue_exit_owns_late_output_and_first_evidence() {
+            const theme = config("{oops");
+            const rescue = rescueOf(theme);
+            const deadline = findChild(theme, "settingsRescueDeadline");
+            rescue.running = false;
+            rescue.exited(0, 0);
+            deadline.triggered();
+            verify(theme.rescueBusy);
+            rescue.exited(1, 1);
+            rescue.stdout.text = JSON.stringify({ok:true,lastGood:true});
+            rescue.stdout.streamFinished();
+            compare(theme.rescueStatus,"available");
+            verify(!theme.settingsWritable);
+            verify(theme.restoreLastGood());
+            const files = {};
+            files[path] = precious;
+            TestFileStore.files = files;
+            rescue.stdout.text = JSON.stringify({ok:true,path:path+".broken"});
+            rescue.stdout.streamFinished();
+            rescue.stdout.text = JSON.stringify({ok:false});
+            rescue.stdout.streamFinished();
+            rescue.running = false;
+            rescue.exited(0, 0);
+            tryCompare(theme,"settingsWritable",true);
+            compare(theme.memo,"소중한 메모");
+        }
         function test_helper_that_never_answers_does_not_unlock_writes() {
             const theme = config("{oops");
             const rescue = rescueOf(theme);

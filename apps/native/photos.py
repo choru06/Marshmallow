@@ -23,10 +23,14 @@ def list_photos(folder):
         for index, entry in enumerate(entries):
             if index >= MAX_ENTRIES:
                 raise ValueError("folder-limit")
-            if entry.name.startswith(".") or Path(entry.name).suffix.lower() not in SUFFIXES:
+            # scandir supplies a basename, not a path. Do not construct a
+            # Path just to reject unrelated files in a large folder.
+            name = entry.name
+            dot = name.rfind('.')
+            if name.startswith('.') or dot <= 0 or name[dot:].lower() not in SUFFIXES:
                 continue
             if entry.is_file(follow_symlinks=False):
-                result.append(folder / entry.name)
+                result.append(folder / name)
                 if len(result) > MAX_PHOTOS:
                     raise ValueError("photo-limit")
     return sorted(result, key=lambda path: (path.name.casefold(), path.name))
@@ -96,8 +100,9 @@ def rotate_crop(ratio):
     return max(0., 1 - y - h), x, h, w
 
 
-def edit_photo(source, turns, ratio, brightness):
-    if turns not in range(4) or not -100 <= brightness <= 100:
+def edit_geometry(source, turns, ratio):
+    """Rotate and crop once; the result remains an immutable brightness base."""
+    if turns not in range(4):
         raise ValueError("invalid-edit")
     if source.isNull():
         raise ValueError("empty-photo")
@@ -105,6 +110,13 @@ def edit_photo(source, turns, ratio, brightness):
     bounds = crop_bounds(image.width(), image.height(), ratio)
     if bounds != (0, 0, image.width(), image.height()):
         image = image.copy(*bounds)
+    return image
+
+
+def edit_brightness(source, brightness):
+    if not -100 <= brightness <= 100 or source.isNull():
+        raise ValueError("invalid-edit")
+    image = QImage(source)
     if brightness:
         # SourceAtop keeps destination alpha, unlike an ordinary overlay.
         # This is a simple display-referred brightness blend, not RAW exposure.
@@ -117,6 +129,12 @@ def edit_photo(source, turns, ratio, brightness):
         finally:
             painter.end()
     return image
+
+
+def edit_photo(source, turns, ratio, brightness):
+    if not -100 <= brightness <= 100:
+        raise ValueError("invalid-edit")
+    return edit_brightness(edit_geometry(source, turns, ratio), brightness)
 
 
 def save_copy(image, path):

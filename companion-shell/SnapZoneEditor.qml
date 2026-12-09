@@ -14,6 +14,7 @@ ToolPage {
     property string savedRows: "[]"
     property int selected: -1
     property string operation: ""
+    property string pendingSlotId: ""
     property string message: ""
     property bool ready: false
     readonly property var slotLabels: ["3D 작업", "개발", "일상"]
@@ -23,7 +24,18 @@ ToolPage {
     property bool drawing: false
     property var startPoint: null
     property var draftBounds: null
+    readonly property var fieldTexts: {
+        const values = [];
+        if (coords.count !== 4) return values;
+        for (let i=0;i<4;i++) {
+            const field=coords.itemAt(i);
+            if (!field) return [];
+            values.push(field.text);
+        }
+        return values;
+    }
     readonly property bool dirty: JSON.stringify(rows)!==savedRows
+        || Logic.fieldsChanged(current,nameField.text,fieldTexts)
     readonly property bool editable: ready&&!request.running
     readonly property var current: selected>=0&&selected<rows.length?rows[selected]:null
 
@@ -61,17 +73,23 @@ ToolPage {
     function loadSlot() {
         if (!editable||!slot||!slot.revision||slot.revision==="missing") return;
         operation="slot-read";
-        if (!request.start(["python3","-B",Quickshell.shellPath("snap_zone_profile.py"),"slot-read",slot.id]))
+        pendingSlotId=slot.id;
+        if (!request.start(["python3","-B",Quickshell.shellPath("snap_zone_profile.py"),"slot-read",pendingSlotId])) {
+            pendingSlotId="";
             message="슬롯을 읽지 못했어요.";
+        }
     }
     function saveSlot() {
         if (!editable||!slot||!slot.revision) return;
         if (current&&!applyFields()) return;
         if (!Logic.validRows(rows)) return;
         operation="slot-save";
-        if (!request.startWithEnvironment(["python3","-B",Quickshell.shellPath("snap_zone_profile.py"),"slot-save",slot.id],
-                {"MARSHMALLOW_ZONE_DRAFT":JSON.stringify({rows:rows,revision:slot.revision})}))
+        pendingSlotId=slot.id;
+        if (!request.startWithEnvironment(["python3","-B",Quickshell.shellPath("snap_zone_profile.py"),"slot-save",pendingSlotId],
+                {"MARSHMALLOW_ZONE_DRAFT":JSON.stringify({rows:rows,revision:slot.revision})})) {
+            pendingSlotId="";
             message="슬롯 저장을 시작하지 못했어요.";
+        }
     }
     function select(index) {
         selected=index;
@@ -125,9 +143,11 @@ ToolPage {
         timeoutMs: 5000
         onFinished: result => {
             const operation = editor.operation;
+            const slotId = editor.pendingSlotId;
+            editor.pendingSlotId = "";
             const listing = operation === "slots";
             if (!result.ok || ((listing || operation === "read") && !Logic.validSlots(result.slots))
-                    || (!listing && (!Logic.validRows(result.rows) || typeof result.revision !== "string"))) {
+                    || (!listing && (!Logic.validRows(result.rows) || !Logic.validRevision(result.revision,result.rows,operation === "read")))) {
                 editor.message=result.error==="conflict"
                     ?"다른 편집기가 먼저 저장했어요. 슬롯은 상태 새로고침, 활성 배치는 다시 읽기로 확인하세요."
                     :"프로필을 읽거나 저장하지 못했어요. 기존 파일은 임의로 덮어쓰지 않아요.";
@@ -140,9 +160,13 @@ ToolPage {
             }
             if (operation === "slot-save" || operation === "slot-read") {
                 // Only accept a new overwrite revision for the slot the user operated on.
-                const slots = editor.slots.slice();
-                slots[editor.profileSlot] = {id: editor.slot.id, revision: result.revision, count: result.rows.length};
+                const slots = Logic.updateSlot(editor.slots,slotId,result.revision,result.rows);
+                if (!slots) { editor.message="슬롯 응답을 확인하지 못했어요. 상태를 새로 읽어 주세요."; return; }
                 editor.slots = slots;
+                if (operation === "slot-read" && (!editor.slot || editor.slot.id !== slotId)) {
+                    editor.message="슬롯 상태만 갱신했어요. 현재 초안은 유지됩니다.";
+                    return;
+                }
                 if (operation === "slot-read") {
                     editor.rows=result.rows;
                     editor.select(-1);
@@ -152,7 +176,7 @@ ToolPage {
                 }
                 return;
             }
-            if (operation === "read" && editor.slots.length === 0) editor.slots = result.slots;
+            if (operation === "read") editor.slots = result.slots;
             editor.rows=result.rows;
             editor.revision=result.revision;
             editor.savedRows=JSON.stringify(result.rows);
@@ -322,7 +346,7 @@ ToolPage {
         Layout.fillWidth: true
         columns: width>=250?2:1
         TouchButton { objectName: "zoneSave"; theme: editor.theme; Layout.fillWidth: true; text: "프로필 저장"; enabled: editor.editable&&(editor.dirty||!!editor.current); onClicked: editor.saveProfile() }
-        TouchButton { theme: editor.theme; Layout.fillWidth: true; text: editor.dirty?"초안 버리고 다시 읽기":"다시 읽기"; enabled: !request.running; onClicked: editor.readProfile() }
+        TouchButton { objectName: "zoneReload"; theme: editor.theme; Layout.fillWidth: true; text: editor.dirty?"초안 버리고 다시 읽기":"다시 읽기"; enabled: !request.running; onClicked: editor.readProfile() }
     }
     ToolLabel { theme: editor.theme; text: editor.message; visible: text!==""; Accessible.role: Accessible.AlertMessage }
 }

@@ -134,3 +134,141 @@ class MusicTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'conflict'):
             self.library.update_playlist(row['id'], row['name'], row['trackIds'], '다른 이름')
         self.assertTrue(a.exists() and b.exists())
+
+    def test_current_library_opens_during_reserved_writer_lock(self):
+        self.library.add([inspect_track(self.audio())])
+        with self.library.transaction():
+            self.library.db.execute('DELETE FROM tracks')
+            other = MusicLibrary(self.path)
+            try:
+                self.assertFalse(other.db.in_transaction)
+                self.assertEqual(len(other.rows()), 1)
+            finally:
+                other.close()
+        self.assertEqual(self.library.rows(), [])
+
+    def test_foreign_schema_is_never_hidden_by_like_wildcard(self):
+        from apps.native.music_core import PLAYLIST_SCHEMA
+
+        for version in (0, 1, 2):
+            with self.subTest(version=version):
+                path = self.path.parent / f'foreign-{version}.sqlite3'
+                db = sqlite3.connect(path)
+                try:
+                    if version:
+                        db.execute(SCHEMA)
+                    if version == 2:
+                        db.execute(PLAYLIST_SCHEMA)
+                    db.execute(f'PRAGMA user_version={version}')
+                    db.execute('CREATE TABLE sqliteXforeign(value TEXT)')
+                    db.execute("INSERT INTO sqliteXforeign VALUES ('keep')")
+                    db.commit()
+                finally:
+                    db.close()
+                path.chmod(0o600)
+                with self.assertRaisesRegex(ValueError, 'unsupported-schema'):
+                    MusicLibrary(path)
+                db = sqlite3.connect(path)
+                try:
+                    self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], version)
+                    self.assertEqual(db.execute('SELECT value FROM sqliteXforeign').fetchone()[0], 'keep')
+                finally:
+                    db.close()
+
+    def test_concurrent_creation_and_migration_preserve_tracks(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        for version in (0, 1):
+            with self.subTest(version=version):
+                path = self.path.parent / f'new-{version}.sqlite3'
+                if version:
+                    db = sqlite3.connect(path)
+                    try:
+                        db.execute(SCHEMA)
+                        db.execute('PRAGMA user_version=1')
+                        db.execute("INSERT INTO tracks VALUES ('id','path','fingerprint','title','artist','album',1,X'')")
+                        db.commit()
+                    finally:
+                        db.close()
+                    path.chmod(0o600)
+
+                def open_library():
+                    store = MusicLibrary(path)
+                    try:
+                        return len(store.rows()), store.playlists()
+                    finally:
+                        store.close()
+
+                with ThreadPoolExecutor(max_workers=2) as pool:
+                    futures = [pool.submit(open_library) for _ in range(2)]
+                    self.assertEqual([f.result() for f in futures], [(version, []), (version, [])])
+
+
+    def test_playlist_snapshot_validates_shared_ids_and_does_not_mask_invalid_rows(self):
+        import json
+        from apps.native import music_core as core
+        ids = [f'{i:032x}' for i in range(12)]
+        self.library.db.executemany(
+            'INSERT INTO tracks VALUES (?,?,?,?,?,?,?,?)',
+            [(i, '/tmp/' + i + '.wav', 'identity', '', '', '', 0, b'') for i in ids])
+        stale = 'f' * 32
+        self.library.db.executemany('INSERT INTO playlists VALUES (?,?,?)',
+            [(f'{i:032x}', f'목록 {i}', json.dumps(ids + [stale])) for i in range(8)])
+        original = core.re.compile(r'[0-9a-f]{32}')
+        with patch.object(core.re, 'compile') as compile_pattern:
+            from unittest.mock import Mock
+            matcher = Mock(wraps=original.fullmatch)
+            compile_pattern.return_value.fullmatch = matcher
+            rows = self.library.playlists()
+        self.assertEqual(len(rows), 8)
+        self.assertTrue(all(r['trackIds'] == ids for r in rows))
+        self.assertEqual(matcher.call_count, 13)
+        # No persistent cache: a deleted track disappears from the next view.
+        self.library.remove(ids[0])
+        self.assertTrue(all(r['trackIds'] == ids[1:] for r in self.library.playlists()))
+        for invalid in ([ids[0], ids[0]], [ids[0], 'F'*32], [ids[0], []], [ids[0], None]):
+            self.library.db.execute('UPDATE playlists SET trackIds=? WHERE id=?',
+                                    (json.dumps(invalid), rows[-1]['id']))
+            with self.assertRaisesRegex(ValueError, 'invalid-playlist'):
+                self.library.playlists()
+
+    def test_playlist_mutations_reuse_one_transaction_track_snapshot(self):
+        self.library.add([inspect_track(self.audio())])
+        track = self.library.rows()[0]['id']
+        trace = []
+        self.library.db.set_trace_callback(trace.append)
+        try:
+            self.library.save_playlist('작업', [track])
+            self.assertEqual(sum('SELECT id FROM tracks' in q for q in trace), 1)
+            row = self.library.playlists()[0]
+            trace.clear()
+            self.library.update_playlist(row['id'], row['name'], row['trackIds'], '수정', [track])
+            self.assertEqual(sum('SELECT id FROM tracks' in q for q in trace), 1)
+            with self.assertRaisesRegex(ValueError, 'conflict'):
+                self.library.update_playlist(row['id'], row['name'], row['trackIds'], 'stale')
+            with self.assertRaisesRegex(ValueError, 'missing-track'):
+                self.library.save_playlist('missing', ['f'*32])
+            self.assertEqual(self.library.playlists()[0]['name'], '수정')
+        finally:
+            self.library.db.set_trace_callback(None)
+
+
+    def test_folder_suffix_basename_semantics_and_limits(self):
+        from apps.native import music_core as core
+        names = ['a.WAV', '.wav', '..wav', '.hidden.wav', 'a.wav.',
+                 'a..wav', 'a\\b.WAV', '한글.wav', 'a.txt']
+        for name in names:
+            self.audio(name, tagged=False)
+        (self.root / 'dir.wav').mkdir()
+        (self.root / 'link.wav').symlink_to(self.root / 'a.WAV')
+        rows, skipped = inspect_folder(self.root)
+        expected = sorted(['a.WAV', '..wav', '.hidden.wav', 'a..wav',
+                           'a\\b.WAV', '한글.wav'], key=lambda name: (name.casefold(), name))
+        self.assertEqual([Path(row['path']).name for row in rows], expected)
+        self.assertEqual(skipped, 0)
+        with patch.object(core, 'MAX_FOLDER_TRACKS', len(expected) - 1):
+            with self.assertRaisesRegex(ValueError, 'folder-limit'):
+                inspect_folder(self.root)
+        with patch.object(core, 'MAX_FOLDER_ENTRIES', 2):
+            with self.assertRaisesRegex(ValueError, 'folder-limit'):
+                inspect_folder(self.root)

@@ -91,6 +91,7 @@ Button {
     }
     contentItem: Item {
         Rectangle {
+            id: gripBar
             objectName: "sheetGrip"
             readonly property var pose: Geometry.gripPose(handle.moving ? handle.paintedProgress : 0, motion.stretch)
             anchors.horizontalCenter: parent.horizontalCenter
@@ -99,8 +100,23 @@ Button {
             height: pose.height
             radius: height / 2
             color: swipe.active || handle.visualFocus ? handle.theme.berry : handle.theme.secondary
-            opacity: swipe.active || handle.visualFocus || handle.theme.highContrast === true ? 1 : 0.65
+            opacity: swipe.active || handle.visualFocus || handle.theme.highContrast === true
+                || handle.theme.reduceTransparency === true ? 1 : 0.65
             Accessible.ignored: true
+        }
+        // Two opaque sugar grains mark the exact release-to-close state.
+        Item {
+            objectName: "sheetGripDetent"
+            readonly property var pose: Geometry.detentPose(parent.width, gripBar.width,
+                handle.presentationActive && swipe.active && swipe.releaseCandidate !== 0)
+            visible: pose.visible
+            width: pose.width
+            height: 5
+            anchors.horizontalCenter: gripBar.horizontalCenter
+            anchors.verticalCenter: gripBar.verticalCenter
+            Accessible.ignored: true
+            Rectangle { width: 4; height: 4; radius: 2; anchors.left: parent.left; anchors.verticalCenter: parent.verticalCenter; color: handle.theme.berry }
+            Rectangle { width: 4; height: 4; radius: 2; anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter; color: handle.theme.berry }
         }
         Text {
             objectName: "sheetGestureHint"
