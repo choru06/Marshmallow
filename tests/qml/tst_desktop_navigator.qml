@@ -70,6 +70,26 @@ Item {
             tryCompare(widget,"pending",null);
             tryCompare(field,"activeFocus",true);
         }
+        SignalSpy { id: toolSpy; signalName: "toolRequested" }
+        function test_held_open_action_does_not_follow_a_new_selected_row() {
+            create(navigatorComponent,{active:true,kind:"tools"});
+            toolSpy.target=widget; toolSpy.clear();
+            const open=child("navigatorOpenSelection");
+            widget.selectedIndex=0;
+            verify(open.enabled);
+            open.forceActiveFocus(Qt.TabFocusReason);
+            keyPress(Qt.Key_Space);
+            verify(open.armed);
+            const first=widget.selected.key;
+            widget.selectedIndex=1;
+            verify(widget.selected.key!==first);
+            widget.selectedIndex=0;
+            keyRelease(Qt.Key_Space);
+            compare(toolSpy.count,0);
+            keyClick(Qt.Key_Return);
+            compare(toolSpy.count,1);
+            compare(toolSpy.signalArguments[0][0],first);
+        }
         function test_local_tools_keep_keyboard_selection() {
             create(navigatorComponent);
             widget.kind="tools";
@@ -93,6 +113,24 @@ Item {
             verify(!widget.acceptReply(reply,Object.assign({},spec,{query:"old"})));
             compare(widget.result,null);
             compare(widget.pending,null);
+        }
+        function test_unicode_query_reaches_request_unchanged_data() {
+            return [{tag:"feff",query:" \ufeff "}, {tag:"astral-limit",query:"😀".repeat(128)}];
+        }
+        function test_unicode_query_reaches_request_unchanged(row) {
+            create(navigatorComponent);
+            const field=child("navigatorField");
+            field.insert(0,row.query);
+            compare(field.text,row.query);
+            // insert() exercises TextInput's UTF-16 editing limit and textEdited.
+            compare(widget.query,row.query);
+            widget.active=true;
+            const bridge=child("navigatorBridge");
+            tryCompare(bridge,"running",true);
+            const worker=findChild(bridge,"bridgeWorker");
+            verify(!!worker);
+            compare(worker.command[3],row.query);
+            compare(widget.sentSpec.query,row.query);
         }
         function test_theme_and_orientation_data() {
             return [{tag:"portrait",width:300,height:620}, {tag:"landscape",width:620,height:300}];

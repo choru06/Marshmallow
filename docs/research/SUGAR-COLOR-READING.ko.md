@@ -1,0 +1,2 @@
+# Sugar Color Reading — 실제 글자 크기와 대비를 보여 주는 테마 견본
+기준 a71d92b0f9588771014f91f1316386182dcb86b1. 기존 AccentPreview는 주요 견본에 12/14/15/17px 고정 글자 크기 및 elide를 사용하여 시스템 textScale과 달리 보입니다. 실제 typeScale caption/control/body 적용, 읽기 영역에 맞춰 줄바꿈·버튼 높이 확장. 밝은/어두운 견본 grid는 실제 font metrics 기반 두 견본의 최소 읽기 폭으로 2→1열 전환. 동일한 색 resolver 및 대비 수치는 유지하고 표시값만 소수 첫째 자리 내림(4.49→4.4, 4.5→4.5); 측정값보다 높은 대비로 표시하지 않음. 동일 문자열을 접근성 이름에도 사용. 신규 timer/Canvas 없음. 20001 실제 함수 V8 대비 표본 통과, Node 및 Qt 회귀 추가. 실제 Qt/화면 검증 전 Draft.

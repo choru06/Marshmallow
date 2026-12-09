@@ -22,6 +22,11 @@ function target(move, index, count, pageSize, columns, mirrored) {
     let next = -1;
     if (move === "home") next = 0;
     else if (move === "end") next = count - 1;
+    else if (move === "page-up" || move === "page-down") {
+        const destination = start + (move === "page-up" ? -pageSize : pageSize);
+        if (destination >= 0 && destination < count)
+            next = destination + Math.min(local, count - destination - 1);
+    }
     else if (move === "left") next = index - 1;
     else if (move === "right") next = index + 1;
     else if (move === "down") {

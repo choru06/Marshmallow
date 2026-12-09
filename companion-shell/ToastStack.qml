@@ -60,10 +60,12 @@ PanelWindow {
     onNotesChanged: syncCards()
     Component.onCompleted: syncCards()
     ListModel { id: cards }
-    readonly property int pad: Geometry.shadowPadding(availableWidth, shell.targetScreen.height - 2 * edgeMargin)
+    readonly property var budget: Geometry.windowBudget(availableWidth, shell.targetScreen.height,
+        Math.max(Number(shell.islandRowBottom) || 0, Number(shell.islandBottom) || 0), edgeMargin)
+    readonly property int pad: budget.pad
     readonly property int edgeMargin: 2
     readonly property real availableWidth: Math.max(1, shell.targetScreen.width - 2 * edgeMargin)
-    readonly property real availableHeight: Math.max(1, shell.targetScreen.height - margins.top - edgeMargin)
+    readonly property real availableHeight: budget.height
     // A growing stack moves older cards down before the native window has
     // followed. Judge them against the height being granted, so an arrival
     // does not pause and restart their reading time.
@@ -77,9 +79,7 @@ PanelWindow {
     anchors.right: true
     // Under the status chip, and below the island's own row on a narrow output,
     // folded or open, so a new popup is never hidden behind it.
-    readonly property real topClearance: Math.max(56, Math.ceil(Math.max(Number(shell.islandRowBottom) || 0,
-                                                                         Number(shell.islandBottom) || 0)) - pad)
-    margins.top: Math.min(topClearance, Math.max(edgeMargin, shell.targetScreen.height - 48 - 2 * pad - edgeMargin))
+    margins.top: budget.top
     margins.right: edgeMargin
     // Shadow space belongs to the native window's budget, not outside it.
     implicitWidth: Math.min(380 + 2 * pad, availableWidth)

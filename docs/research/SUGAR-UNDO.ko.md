@@ -1,0 +1,4 @@
+# Sugar Undo — 읽을 수 있는 되돌리기
+기준 a71d92b0f9588771014f91f1316386182dcb86b1. 기존 TasksWidget의 6초 undo window는 포커스나 누름과 무관하게 사라지고 onClicked에서 최신 stack top을 복원했습니다. 실제 표시한 record+generation을 press에서 고정하고 변경/철회/복귀 후에는 이전 action을 거부합니다. hover/keyboard focus/press 및 저장 중 기존 timer를 정지하고 떠난 뒤 새 6초를 제공합니다. 숨겨진 페이지는 만료 가능하며 새 영구 저장은 없습니다. 긴 이름은 2줄로 표시하고 accessible label에 실제 대상을 포함합니다. 기존 undo 5개/저장 확인/복구 위치 정책을 유지하며 timer 추가는 없습니다.
+
+통합 검증(2026-12-09): 관련 Node 39개 통과. Qt 6.12.1 offscreen·서비스 대역으로 planner 71개와 recent-files 20개가 경고 없이 통과했습니다. 실제 마우스 press 중 stack 변경 후 release가 새 대상을 복원하지 않는 경우, 키보드 되돌리기·저장 실패 재시도·이웃 기준 복구·입력 초안 유지와 adaptive search index의 이름 변경/삭제/undo 후 갱신을 확인했습니다. 첫 검색은 직접 비교하고 반복 검색에서만 index를 만들며, 검색을 닫으면 index를 해제하는 정책을 유지합니다. 새 Node 검사는 기존 `tests/test_*.js` CI 패턴에 포함됩니다. 실제 Wayland 세션·실기기 검수는 실행하지 않았습니다.

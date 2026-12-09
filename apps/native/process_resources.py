@@ -157,6 +157,26 @@ def _nvidia_identity(device, product):
         return None
 
 
+def _intel_identity(device, product, driver):
+    try:
+        resolved = device.resolve(strict=True)
+        if (Path(os.readlink(resolved/'driver')).name != driver
+                or _hex(resolved/'vendor') != '0x8086' or _hex(resolved/'device') != product):
+            return None
+        info = resolved.stat()
+        return resolved, info.st_dev, info.st_ino
+    except (OSError, RuntimeError):
+        return None
+
+
+def _optional_gpu_read(reader, *args):
+    try:
+        return reader(*args)
+    except (OSError, ValueError, RuntimeError):
+        # A failed optional reader must not erase other devices' observations.
+        return None
+
+
 def read_gpus(root=Path('/sys/class/drm'), *, nvidia=False, intel=False):
     try:
         cards = []
@@ -196,7 +216,7 @@ def read_gpus(root=Path('/sys/class/drm'), *, nvidia=False, intel=False):
         if nvidia and vendor == '0x10de' and driver == 'nvidia':
             nvidia_targets.append((row, device, _nvidia_identity(device, product)))
         if intel and vendor == '0x8086' and driver in ('i915', 'xe') and len(intel_targets) < 4:
-            intel_targets.append((row, card, driver))
+            intel_targets.append((row, card, driver, _intel_identity(device, product, driver)))
         devices.append(row)
     def apply_nvidia(observations):
         for row, device, identity in nvidia_targets:
@@ -205,27 +225,39 @@ def read_gpus(root=Path('/sys/class/drm'), *, nvidia=False, intel=False):
                 busy, used, total = observations.get(identity[0], (None, None, None))
                 row.update(busyPercent=busy, vramUsedBytes=used, vramTotalBytes=total)
 
+    def apply_intel(target, observation):
+        row, card, driver, identity = target
+        # The inventory and the optional reader are separate observations.
+        # A reused card name or driver rebind cannot inherit stale metrics.
+        if (observation is not None and identity is not None
+                and _intel_identity(root/card/'device', row['device'], driver) == identity):
+            row.update(observation)
+            row['intelSampled'] = True
+
     # One bounded NVIDIA query and at most four independent Intel queries.
     # Overlap them only when there is more than one job; the default and
     # single-job paths do not start additional workers.
     jobs = len(intel_targets) + bool(nvidia_targets)
     if jobs > 1:
         with ThreadPoolExecutor(max_workers=jobs, thread_name_prefix='mallow-gpu-detail') as pool:
-            nvidia_future = pool.submit(query_nvidia) if nvidia_targets else None
-            pending = [(row, pool.submit(query_intel, root, card, driver))
-                       for row, card, driver in intel_targets]
+            nvidia_future = pool.submit(_optional_gpu_read, query_nvidia) if nvidia_targets else None
+            pending = [(target, pool.submit(_optional_gpu_read, query_intel, root, target[1], target[2]))
+                       for target in intel_targets]
             nvidia_rows = nvidia_future.result() if nvidia_future is not None else None
-            for row, future in pending:
-                row.update(future.result())
-                row['intelSampled'] = True
+            intel_rows = [(target, future.result()) for target, future in pending]
+        # Apply all observations after all readers have finished, so a slow
+        # sibling cannot defer publication of an already retired device.
         if nvidia_rows is not None:
             apply_nvidia(nvidia_rows)
+        for target, observation in intel_rows:
+            apply_intel(target, observation)
     elif nvidia_targets:
-        apply_nvidia(query_nvidia())
+        observations = _optional_gpu_read(query_nvidia)
+        if observations is not None:
+            apply_nvidia(observations)
     elif intel_targets:
-        row, card, driver = intel_targets[0]
-        row.update(query_intel(root, card, driver))
-        row['intelSampled'] = True
+        target = intel_targets[0]
+        apply_intel(target, _optional_gpu_read(query_intel, root, target[1], target[2]))
     return {'status': 'limited' if len(cards) > MAX_GPUS else 'ok' if devices else 'empty',
             'devices': devices}
 

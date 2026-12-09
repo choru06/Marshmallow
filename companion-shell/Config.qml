@@ -799,11 +799,9 @@ Scope {
         return fresh;
     }
     function copyOptions(values) {
-        const copy = SettingsSchema.clone(values);
         // TasksState replaces the list when editing; readers keep its model
         // identity through queued writes and successful save completion.
-        if (Array.isArray(values.tasks)) copy.tasks = values.tasks;
-        return copy;
+        return SettingsSchema.copyOptions(values);
     }
     // A private copy of the newest requested options, safe to modify.
     function currentOptions() {
@@ -896,7 +894,9 @@ Scope {
         const inheritedUndo = queuedOptions ? queuedUndoGeneration : pendingOptions ? pendingUndoGeneration : 0;
         const inheritedAction = queuedOptions ? queuedHistoryAction : pendingOptions ? pendingHistoryAction : "change";
         const previous = currentOptions();
-        const options = SettingsSchema.clone(previous);
+        // Patch only top-level options; normalized() constructs new task
+        // rows. Keep the same read-only task snapshot until normalization.
+        const options = copyOptions(previous);
         values = SettingsSchema.quietOwnershipPatch(previous, SettingsSchema.normalizePatch(values));
         let recognized = false;
         for (const key of Object.keys(values)) {

@@ -44,6 +44,8 @@ class FontSearchIndex:
     def __init__(self, names):
         self._names = tuple(names)
         self._normalized = None
+        self._last_terms = ()
+        self._last_matches = ()
 
     def filter(self, favorites, query, only_favorites):
         if type(query) is not str or len(query) > 120 or type(only_favorites) is not bool:
@@ -51,17 +53,24 @@ class FontSearchIndex:
         # Sparse favorites and empty queries need no full normalized index.
         if only_favorites or not query.strip():
             return filtered(self._names, favorites, query, only_favorites)
-        terms = key(query).split()
+        terms = tuple(key(query).split())
         if self._normalized is None:
-            self._normalized = tuple(key(name) for name in self._names)
-        if len(terms) == 1:
+            self._normalized = tuple((name, key(name)) for name in self._names)
+        # Every previous term must be implied by a new term. This is safe
+        # even for reordered words, normalization, and an empty previous result.
+        candidates = self._normalized
+        if self._last_terms and all(any(old in new for new in terms) for old in self._last_terms):
+            candidates = self._last_matches
+        if terms == self._last_terms:
+            matches = candidates
+        elif len(terms) == 1:
             term = terms[0]
-            names = (name for name, normalized in zip(self._names, self._normalized)
-                     if term in normalized)
+            matches = tuple(entry for entry in candidates if term in entry[1])
         else:
-            names = (name for name, normalized in zip(self._names, self._normalized)
-                     if all(term in normalized for term in terms))
-        return [dict(family=name, favorite=name in favorites) for name in names]
+            matches = tuple(entry for entry in candidates if all(term in entry[1] for term in terms))
+        self._last_terms = terms
+        self._last_matches = matches
+        return [dict(family=name, favorite=name in favorites) for name, _ in matches]
 
 
 def data_path():

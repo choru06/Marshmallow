@@ -258,3 +258,9 @@ function observationArt(reading) {
     default: return null;
     }
 }
+
+// Qt timers do not count suspended time. Reject ambiguous backward clocks.
+function requestFresh(start,now,limit) {
+    return Number.isFinite(start) && Number.isFinite(now) && Number.isFinite(limit)
+        && start>0 && limit>0 && now>=start && now-start<limit;
+}

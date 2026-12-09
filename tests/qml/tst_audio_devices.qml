@@ -582,6 +582,39 @@ Item {
             verify(findChild(panel, "audioOutputsEmpty").visible);
         }
 
+        function test_status_seal_reserves_name_space_and_rejects_stale_selection() {
+            live();
+            const panel = createTemporaryObject(panelComponent, root);
+            const row = findChild(panel, "audioDeviceOutput_41");
+            const name = findChild(row, "audioDeviceName");
+            const seal = findChild(row, "audioDeviceStatusSeal");
+            const slot = findChild(row, "audioDeviceStatusSlot");
+            waitForRendering(panel);
+            const width = name.width;
+            const reserved = slot.width;
+            verify(!seal.visible);
+            mousePress(row);
+            // Same device object, but the observed default changed and
+            // returned during the held contact.
+            Pipewire.defaultAudioSink = root.buds;
+            Pipewire.defaultAudioSink = root.speaker;
+            mouseRelease(row);
+            compare(Pipewire.preferredDefaultAudioSink, null);
+            mouseClick(row);
+            compare(Pipewire.preferredDefaultAudioSink, root.hdmi);
+            tryVerify(() => row.waiting && seal.visible);
+            compare(name.width, width);
+            compare(slot.width, reserved);
+            Pipewire.defaultAudioSink = root.hdmi;
+            tryVerify(() => row.current && seal.visible);
+            compare(name.width, width);
+            compare(slot.width, reserved);
+            panel.width = 180;
+            tryVerify(() => !row.statusSlot.showText);
+            verify(seal.visible);
+            compare(row.Accessible.description, "사용 중");
+            verify(row.height >= 48);
+        }
         function test_virtual_default_is_named_not_hidden() {
             live();
             Pipewire.defaultAudioSink = root.nullSink;

@@ -280,6 +280,7 @@ MallowWindow {
         bodySearchField.selectAll()
     }
     function closeBodySearch(restoreFocus) {
+        bodyRevealGeneration += 1
         closeReplace()
         bodySearchOpen = false
         bodyMatchIndex = -1
@@ -292,12 +293,58 @@ MallowWindow {
     }
     function rebuildBodyMatches(selectFirst) {
         if (!bodySearchOpen) return
+        bodyRevealGeneration += 1
         bodyMatchIndex = -1
         bodyMatches = NoteEditor.matchStarts(editor.text, bodySearchField.text)
         if (selectFirst && bodySearchReady) {
             if (bodyMatches.length) stepBodyMatch(1, true)
             else editor.deselect()
         }
+    }
+    property double bodyRevealGeneration: 0
+    // Use the live document coordinates after layout; never move focus or
+    // rebuild the editor. A match larger than the viewport starts at its
+    // first line instead of chasing its last line.
+    function bodyRevealY(current, origin, extent, viewport, top, bottom, margin) {
+        const size = n => Number.isFinite(n) ? Math.max(0,n) : 0;
+        const low = Number.isFinite(origin) ? origin : 0;
+        const height = size(viewport), high = low + Math.max(0,size(extent)-height);
+        let next = Number.isFinite(current) ? current : low;
+        if (height > 0 && Number.isFinite(top) && Number.isFinite(bottom) && bottom >= top) {
+            const pad = Math.min(size(margin),height/4);
+            if (bottom - top + 2*pad > height || top < next + pad) next = top - pad;
+            else if (bottom > next + height - pad) next = bottom - height + pad;
+        }
+        return Math.max(low,Math.min(high,next));
+    }
+    function queueBodyReveal(start, end) {
+        const ticket = ++bodyRevealGeneration;
+        const source = editor.text, id = noteId, rev = revision, query = bodySearchField.text;
+        Qt.callLater(() => {
+            if (ticket !== bodyRevealGeneration || !selected || !bodySearchOpen || previewOpen
+                    || !editorViewport.visible || source !== editor.text || id !== noteId || rev !== revision
+                    || query !== bodySearchField.text || editor.selectionStart !== start || editor.selectionEnd !== end)
+                return;
+            // Search/replace can deliberately keep focus while the match
+            // is selected in the editor. Respect navigation out of both.
+            const focus = root.activeFocusItem;
+            let local = false;
+            for (let ancestor = focus; ancestor; ancestor = ancestor.parent) {
+                if (ancestor === editorViewport.parent) { local = true; break; }
+            }
+            if (!local) return;
+            const view = editorViewport.contentItem;
+            if (!view || view.height <= 0 || view.dragging) return;
+            const first = editor.positionToRectangle(start), last = editor.positionToRectangle(end);
+            const top = editor.mapToItem(view.contentItem, first.x, first.y).y;
+            const bottom = editor.mapToItem(view.contentItem, last.x, last.y + last.height).y;
+            const next = bodyRevealY(view.contentY, view.originY, view.contentHeight, view.height,
+                Math.min(top,bottom), Math.max(top,bottom), 12);
+            if (Math.abs(next-view.contentY) > 0.01) {
+                view.cancelFlick();
+                view.contentY = next;
+            }
+        });
     }
     function stepBodyMatch(direction, fromStart) {
         if (!bodySearchReady) return
@@ -308,7 +355,9 @@ MallowWindow {
         if (next < 0) return
         bodyMatchIndex = next
         const start = bodyMatches[next]
-        editor.select(start, start + bodySearchField.text.length)
+        const end = start + bodySearchField.text.length
+        editor.select(start, end)
+        queueBodyReveal(start, end)
     }
     function openReplace(preferQuery) {
         if (!selected || noteTrashed || composing || previewOpen || !bodySearchOpen
@@ -516,7 +565,10 @@ MallowWindow {
             statusText = result.error
             return
         }
-        statusText = qsTr("%1개 추가 · 기존 %2개 건너뜀").arg(result.value.added).arg(result.value.skipped)
+        statusText = result.value.conflicts > 0
+            ? qsTr("%1개 추가 · 동일 %2개 · 내용 또는 기록이 다른 %3개는 기존 메모 유지 (백업 파일 보관 권장)")
+                .arg(result.value.added).arg(result.value.skipped - result.value.conflicts).arg(result.value.conflicts)
+            : qsTr("%1개 추가 · 동일 %2개 건너뜀").arg(result.value.added).arg(result.value.skipped)
         // Refresh only the list. Even a dirty editor keeps its identity and text.
         refresh()
     }

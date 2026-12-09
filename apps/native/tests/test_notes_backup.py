@@ -30,12 +30,23 @@ class NotesBackupTests(unittest.TestCase):
         self.assertEqual(self.file.stat().st_mode & 0o777, 0o600)
         other = NotesStore(self.root / "other.sqlite3")
         self.addCleanup(other.close)
-        self.assertEqual(import_notes(other, self.file), {"added": 2, "skipped": 0})
+        self.assertEqual(import_notes(other, self.file), {"added": 2, "skipped": 0, "conflicts": 0})
         self.assertEqual(other.get(first["id"]), first)
         self.assertEqual(other.get(second["id"]), second)
+        self.assertEqual(import_notes(other, self.file), {"added": 0, "skipped": 2, "conflicts": 0})
         newer = other.save(first["id"], first["revision"], "newer", "keep")
-        self.assertEqual(import_notes(other, self.file), {"added": 0, "skipped": 2})
+        self.assertEqual(import_notes(other, self.file), {"added": 0, "skipped": 2, "conflicts": 1})
         self.assertEqual(other.get(first["id"]), newer)
+
+    def test_same_revision_different_body_is_reported_without_overwrite(self):
+        note = self.store.save("", 0, "note", "local")
+        export_notes(self.store, self.file)
+        backup = json.loads(self.file.read_text())
+        backup["notes"][0]["body"] = "remote"
+        self.file.write_text(json.dumps(backup))
+        self.assertEqual(import_notes(self.store, self.file),
+                         {"added": 0, "skipped": 1, "conflicts": 1})
+        self.assertEqual(self.store.get(note["id"]), note)
 
     def test_export_does_not_publish_retired_store_after_sync(self):
         from apps.native.notes_documents import export_document
@@ -199,7 +210,7 @@ class NotesImportSnapshotTests(unittest.TestCase):
             with self.assertRaisesRegex(NotesError, "import-file-changed"):
                 import_notes(self.store, path)
         self.assert_store_unchanged()
-        self.assertEqual(import_notes(self.store, path), {"added": 1, "skipped": 0})
+        self.assertEqual(import_notes(self.store, path), {"added": 1, "skipped": 0, "conflicts": 0})
         self.assertEqual(self.store.get(note["id"])["body"], "BBBB")
 
     def test_document_rejects_valid_but_mixed_text_before_save(self):

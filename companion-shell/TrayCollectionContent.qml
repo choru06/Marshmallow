@@ -3,6 +3,7 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Layouts
 import "ListSync.js" as ListSync
+import "icons/Fluent.js" as Fluent
 
 ColumnLayout {
     id: collection
@@ -21,6 +22,7 @@ ColumnLayout {
     readonly property var queryWords: words(search ? search.text : "")
     readonly property bool searching: queryWords.length > 0
     readonly property var shown: matchingEntries(uniqueEntries, queryWords, showPassive, passiveStatus, attentionStatus)
+    readonly property var shownSet: new Set(shown)
     spacing: 6
 
     function words(value) {
@@ -49,30 +51,28 @@ ColumnLayout {
     // A replacement object must never inherit an old button's in-flight action.
     // Search filtering and attention ordering only move or remove these rows.
     property var rowRecords: []
-    property int nextRowKey: 0
+    readonly property var rowByKey: new Map(rowRecords.map(record => [record.key, record.item]))
+    property double nextRowKey: 0
     property bool rowsReady: false
     ListModel { id: rowModel }
     function itemFor(key) {
-        const record = rowRecords.find(record => record.key === key);
-        return record ? record.item : null;
+        return rowByKey.get(key) || null;
     }
     function syncShown() {
-        const next = [];
-        for (const item of shown) {
-            const existing = rowRecords.find(record => record.item === item);
-            if (!next.some(record => record.item === item))
-                next.push(existing || {key: String(++nextRowKey), item: item});
-        }
+        const plan = ListSync.identityRecords(rowRecords, shown, nextRowKey);
+        const next = plan.records;
+        nextRowKey = plan.nextKey;
         const keys = next.map(record => record.key);
+        const keySet = new Set(keys);
         // Only return focus to search if the focused row is being removed.
         for (let index = 0; index < rowRepeater.count; ++index) {
             const row = rowRepeater.itemAt(index);
-            if (row && !keys.includes(row.entryKey) && (row.actionControl.activeFocus || row.menuControl.activeFocus || row.detailsFocused)) {
+            if (row && !keySet.has(row.entryKey) && (row.actionControl.activeFocus || row.menuControl.activeFocus || row.detailsFocused)) {
                 search.forceActiveFocus(Qt.TabFocusReason);
                 break;
             }
         }
-        if (detailsKey && !keys.includes(detailsKey)) detailsKey = "";
+        if (detailsKey && !keySet.has(detailsKey)) detailsKey = "";
         // Publish the lookup before inserting delegates; rows which stay keep
         // their key and therefore their controls, focus and pressed state.
         if (next.length !== rowRecords.length || next.some((record, index) => record !== rowRecords[index]))
@@ -99,7 +99,7 @@ ColumnLayout {
         } else if (direction < 0) return false;
         for (let index = start + direction; index >= 0 && index < rowRepeater.count; index += direction) {
             const row = rowRepeater.itemAt(index);
-            if (!row || !row.trayItem || !shown.includes(row.trayItem)) continue;
+            if (!row || !row.trayItem || !shownSet.has(row.trayItem)) continue;
             const controls = preferMenu ? [row.menuControl, row.actionControl] : [row.actionControl, row.menuControl];
             const target = controls.find(control => control.visible && control.enabled);
             if (target) {
@@ -139,11 +139,11 @@ ColumnLayout {
     function liveDetailsItem(key) {
         if (!key || key !== detailsKey) return null;
         const item = itemFor(key);
-        return item && shown.includes(item) && canDetails(item) ? item : null;
+        return item && shownSet.has(item) && canDetails(item) ? item : null;
     }
     function toggleDetails(key) {
         const item = itemFor(key);
-        if (!item || !shown.includes(item) || !canDetails(item)) return false;
+        if (!item || !shownSet.has(item) || !canDetails(item)) return false;
         detailsKey = detailsKey === key ? "" : key;
         return true;
     }
@@ -160,12 +160,12 @@ ColumnLayout {
         return true;
     }
     function menuFor(item, anchor) {
-        if (!panelWindow || !item || !shown.includes(item) || !item.hasMenu || !anchor) return;
+        if (!panelWindow || !item || !shownSet.has(item) || !item.hasMenu || !anchor) return;
         const point = anchor.mapToItem(null, 0, anchor.height);
         item.display(panelWindow, Math.round(point.x), Math.round(point.y));
     }
     function activate(item, anchor) {
-        if (!item || !shown.includes(item)) return;
+        if (!item || !shownSet.has(item)) return;
         if (item.onlyMenu) menuFor(item, anchor);
         else item.activate();
     }
@@ -185,12 +185,15 @@ ColumnLayout {
             label: "앱 상태 검색"
             placeholderText: "앱 이름 검색"
             Keys.onEscapePressed: event => {
-                if (inputMethodComposing || !text.length) { event.accepted = false; return; }
+                if (inputMethodComposing || !text.length
+                        || (event.modifiers & ~Qt.KeypadModifier) !== Qt.NoModifier) { event.accepted = false; return; }
                 clear();
                 event.accepted = true;
             }
             Keys.onDownPressed: event => {
-                if (inputMethodComposing) { event.accepted = false; return; }
+                if (inputMethodComposing || (event.modifiers & ~Qt.KeypadModifier) !== Qt.NoModifier) {
+                    event.accepted = false; return;
+                }
                 event.accepted = collection.focusRow("", 1, false);
             }
         }
@@ -243,17 +246,60 @@ ColumnLayout {
             readonly property bool attention: !!trayItem && trayItem.status === collection.attentionStatus
             readonly property bool detailsOpen: collection.detailsKey === entryKey && collection.canDetails(trayItem)
             onDetailsOpenChanged: if (!detailsOpen && detailsFocused && detailsButton.visible) detailsButton.forceActiveFocus(Qt.TabFocusReason)
-            RowLayout {
+            GridLayout {
+                id: primaryControls
+                objectName: "trayPrimaryControls"
                 Layout.fillWidth: true
-                spacing: 6
-            Image {
+                columns: collection.width >= 206 ? 4 : collection.width >= 102 ? 2 : 1
+                columnSpacing: 6
+                rowSpacing: 6
+            // The icon keeps its 28px slot when a provider has no icon or
+            // when attention changes. The raised sugar seal is not a button.
+            Item {
                 Layout.preferredWidth: 28
                 Layout.preferredHeight: 28
-                source: entry.trayItem ? entry.trayItem.icon || "" : ""
-                sourceSize: Qt.size(56, 56)
-                asynchronous: true
-                fillMode: Image.PreserveAspectFit
                 Accessible.ignored: true
+                Image {
+                    id: appIcon
+                    anchors.fill: parent
+                    source: entry.trayItem ? entry.trayItem.icon || "" : ""
+                    sourceSize: Qt.size(56, 56)
+                    asynchronous: true
+                    fillMode: Image.PreserveAspectFit
+                    visible: status === Image.Ready
+                    Accessible.ignored: true
+                }
+                ShellGlyph {
+                    objectName: "trayFallback-" + entry.entryKey
+                    anchors.centerIn: parent
+                    width: 22; height: 22
+                    theme: collection.theme
+                    tone: collection.theme.secondary
+                    source: Fluent.urlFor("view-grid")
+                    visible: appIcon.status !== Image.Ready
+                    Accessible.ignored: true
+                }
+                Rectangle {
+                    objectName: "trayAttention-" + entry.entryKey
+                    visible: entry.attention
+                    anchors.right: parent.right
+                    anchors.bottom: parent.bottom
+                    width: 14; height: 14; radius: 7
+                    color: collection.theme.paper
+                    border.width: collection.theme.highContrast === true ? 2 : 1
+                    border.color: collection.theme.berry
+                    Accessible.ignored: true
+                    Rectangle {
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        y: 3; width: 2; height: 5; radius: 1
+                        color: collection.theme.berry
+                    }
+                    Rectangle {
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        y: 9; width: 2; height: 2; radius: 1
+                        color: collection.theme.berry
+                    }
+                }
             }
             TouchButton {
                 id: activateButton
@@ -265,14 +311,23 @@ ColumnLayout {
                 accent: entry.attention
                 enabled: !!entry.trayItem && (!entry.trayItem.onlyMenu || (!!collection.panelWindow && entry.trayItem.hasMenu))
                 Keys.onUpPressed: event => {
+                    if ((event.modifiers & ~Qt.KeypadModifier) !== Qt.NoModifier) {
+                        event.accepted = false; return;
+                    }
                     collection.focusRow(entry.entryKey, -1, false);
                     event.accepted = true;
                 }
                 Keys.onDownPressed: event => {
+                    if ((event.modifiers & ~Qt.KeypadModifier) !== Qt.NoModifier) {
+                        event.accepted = false; return;
+                    }
                     collection.focusRow(entry.entryKey, 1, false);
                     event.accepted = true;
                 }
                 Keys.onEscapePressed: event => {
+                    if ((event.modifiers & ~Qt.KeypadModifier) !== Qt.NoModifier) {
+                        event.accepted = false; return;
+                    }
                     collection.focusSearch();
                     event.accepted = true;
                 }
@@ -288,14 +343,23 @@ ColumnLayout {
                 visible: !!entry.trayItem && entry.trayItem.hasMenu && !entry.trayItem.onlyMenu
                 enabled: !!collection.panelWindow
                 Keys.onUpPressed: event => {
+                    if ((event.modifiers & ~Qt.KeypadModifier) !== Qt.NoModifier) {
+                        event.accepted = false; return;
+                    }
                     collection.focusRow(entry.entryKey, -1, true);
                     event.accepted = true;
                 }
                 Keys.onDownPressed: event => {
+                    if ((event.modifiers & ~Qt.KeypadModifier) !== Qt.NoModifier) {
+                        event.accepted = false; return;
+                    }
                     collection.focusRow(entry.entryKey, 1, true);
                     event.accepted = true;
                 }
                 Keys.onEscapePressed: event => {
+                    if ((event.modifiers & ~Qt.KeypadModifier) !== Qt.NoModifier) {
+                        event.accepted = false; return;
+                    }
                     collection.focusSearch();
                     event.accepted = true;
                 }
@@ -340,8 +404,15 @@ ColumnLayout {
                     plain: true
                     onClicked: collection.secondary(entry.entryKey)
                 }
-                RowLayout {
+                GridLayout {
+                    id: scrollControls
+                    objectName: "trayScrollControls"
                     Layout.fillWidth: true
+                    // Four 48px touch targets must never force a narrow
+                    // sheet wider than its viewport. Keep delegate order.
+                    columns: collection.width >= 204 ? 4 : collection.width >= 100 ? 2 : 1
+                    columnSpacing: 4
+                    rowSpacing: 4
                     visible: collection.canScroll(entry.trayItem)
                     TouchButton {
                         id: verticalDown

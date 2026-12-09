@@ -134,7 +134,7 @@ fn close_batch_revalidates_without_topology_queries() {
         let (fixture,backend)=Fixture::start(name);
         let full=Full(backend.as_ref());
         let request=json!({"version":1,"requestId":1,"verb":"close","targets":
-            (1..=16).map(|i|json!({"id":id(name,i),"appId":"browser"})).collect::<Vec<_>>()});
+            (1..=16).map(|i|json!({"id":id(name,i),"appId":"Browser"})).collect::<Vec<_>>()});
         let mut samples=[Vec::new(),Vec::new()];
         for run in 0..5 {
             for index in if run%2==0 {[0,1]} else {[1,0]} {

@@ -82,6 +82,30 @@ Item {
     Shell.MediaSeekBar { id: progress; theme: theme; media: media; x: 20; y: 20; width: 320 }
     Shell.MediaArtwork { id: artwork; theme: theme; x: 380; y: 20; active: false }
     Shell.MediaCard { id: card; theme: theme; media: media; x: 20; y: 120; width: 360 }
+    Component {
+        id: presentedMediaFactory
+        Window {
+            id: mediaWindow
+            required property var theme
+            required property var media
+            width: 360
+            height: 180
+            visibility: Window.Windowed
+            Shell.MediaSeekBar {
+                objectName: "hostedMediaSeek"
+                theme: mediaWindow.theme
+                media: mediaWindow.media
+                width: 320
+            }
+            Shell.MediaArtwork {
+                objectName: "hostedMediaArtwork"
+                theme: mediaWindow.theme
+                y: 100
+                artworkUrl: Qt.resolvedUrl("shell/icons/play.svg").toString()
+                active: true
+            }
+        }
+    }
 
     TestCase {
         name: "MediaControls"
@@ -135,8 +159,14 @@ Item {
             theme.mediaArtworkMode = "local";
             artwork.artworkUrl = "";
             artwork.active = false;
+            artwork.visible = true;
+            artwork.width = 64;
+            artwork.height = 64;
+            artwork.radius = 14;
             card.media = media;
             card.width = 360;
+            progress.enabled = true;
+            progress.visible = true;
             progress.width = 320;
             root.forceActiveFocus(Qt.OtherFocusReason);
             mouseMove(root, 700, 780);
@@ -611,6 +641,73 @@ Item {
             compare(first.position, 240);
             compare(first.positionWrites, 1);
         }
+        function test_disabled_seek_retires_preview_and_cannot_commit_on_release() {
+            theme.travel = 12;
+            theme.motionEnabled = true;
+            const slider = progress.slider;
+            mousePress(slider, sliderX(0.125), slider.height / 2);
+            mouseMove(slider, sliderX(0.75), slider.height / 2);
+            verify(progress.previewActive);
+            tryVerify(() => slider.handle.scale > 1);
+            progress.enabled = false;
+            tryCompare(progress, "inputActive", false);
+            compare(progress.previewActive, false);
+            compare(slider.handle.scale, 1);
+            compare(first.positionWrites, 0);
+            fuzzyCompare(progress.paintedPosition, 30 / 240, 0.001);
+            verify(!progress.jumpTo(200));
+            mouseRelease(slider, sliderX(0.75), slider.height / 2);
+            compare(first.positionWrites, 0);
+            progress.enabled = true;
+            tryCompare(progress, "inputActive", true);
+            mouseClick(slider, sliderX(0.5), slider.height / 2);
+            compare(first.positionWrites, 1);
+            fuzzyCompare(first.position, 120, 1);
+        }
+
+        function test_window_visibility_retires_seek_and_artwork_data() {
+            return [{tag: "hidden", visibility: Window.Hidden},
+                    {tag: "minimized", visibility: Window.Minimized}];
+        }
+        function test_window_visibility_retires_seek_and_artwork(data) {
+            const host = presentedMediaFactory.createObject(null, {theme: theme, media: media});
+            verify(!!host, "Component exists");
+            try {
+                const bar = findChild(host, "hostedMediaSeek");
+                const cover = findChild(host, "hostedMediaArtwork");
+                verify(!!bar && !!cover, "Object exists");
+                tryCompare(bar, "visible", true);
+                tryCompare(cover, "showingArtwork", true);
+                const slider = bar.slider;
+                const target = slider.leftPadding + slider.handle.width / 2
+                    + 0.75 * (slider.availableWidth - slider.handle.width);
+                theme.travel = 12;
+                theme.motionEnabled = true;
+                mousePress(slider, slider.width / 2, slider.height / 2);
+                mouseMove(slider, target, slider.height / 2);
+                tryCompare(bar, "previewActive", true);
+                host.visibility = data.visibility;
+                tryCompare(bar, "inputActive", false);
+                compare(bar.previewActive, false);
+                compare(slider.handle.scale, 1);
+                fuzzyCompare(bar.paintedPosition, 30 / 240, 0.001);
+                compare(findChild(cover, "mediaArtworkImage").source.toString(), "");
+                verify(!bar.beginEdit());
+                verify(!bar.jumpTo(200));
+                host.visibility = Window.Windowed;
+                tryCompare(bar, "inputActive", true);
+                tryCompare(cover, "showingArtwork", true);
+                mouseRelease(slider, target, slider.height / 2);
+                tryCompare(first, "positionWrites", 0);
+                verify(bar.jumpTo(120));
+                compare(first.positionWrites, 1);
+                compare(first.position, 120);
+            } finally {
+                host.close();
+                host.destroy();
+            }
+        }
+
         function test_seek_jump_refuses_hidden_and_nonfinite_target() {
             verify(!progress.jumpTo(NaN));
             verify(!progress.jumpTo(Infinity));
@@ -708,7 +805,37 @@ Item {
             tryCompare(artwork, "showingArtwork", false);
             verify(placeholder.visible);
         }
+        function test_artwork_arrival_stays_in_rounded_tile_and_hidden_cover_is_released() {
+            artwork.artworkUrl = Qt.resolvedUrl("shell/icons/play.svg").toString();
+            artwork.active = true;
+            const cover = findChild(artwork,"mediaArtworkImage");
+            tryCompare(artwork,"showingArtwork",true,2000);
+            for (const dimensions of [[64,64,14],[48,48,24],[32,20,16],[8,8,4]]) {
+                artwork.width=dimensions[0]; artwork.height=dimensions[1]; artwork.radius=dimensions[2];
+                const r=Math.min(artwork.radius,artwork.width/2,artwork.height/2);
+                for (const shift of [0,3,12,-3]) {
+                    artwork.arrivalShift=shift;
+                    artwork.arrivalScale=1.2;
+                    for (const x of [0,cover.width]) for (const y of [0,cover.height]) {
+                        const p=cover.mapToItem(artwork,x,y);
+                        const dx=Math.max(0,r-p.x,p.x-(artwork.width-r));
+                        const dy=Math.max(0,r-p.y,p.y-(artwork.height-r));
+                        verify(p.x>=-0.001 && p.y>=-0.001 && p.x<=artwork.width+0.001 && p.y<=artwork.height+0.001);
+                        verify(Math.hypot(dx,dy)<=r+0.001,"cover corner remains inside rounded silhouette");
+                    }
+                }
+            }
+            artwork.visible=false;
+            compare(cover.source.toString(),"");
+            artwork.width=64; artwork.height=64; artwork.radius=14;
+            artwork.visible=true;
+            tryCompare(artwork,"showingArtwork",true,2000);
+            artwork.active=false;
+            compare(cover.source.toString(),"");
+        }
         function test_artwork_policy_and_empty_fallback() {
+            for (const policy of ["", "unknown", "off"])
+                compare(artwork.permittedSource("file:///tmp/cover.png", policy),"");
             compare(artwork.permittedSource("https://example.test/cover.png", "local"), "");
             compare(artwork.permittedSource("file://remote-host/cover.png", "local"), "");
             compare(artwork.permittedSource("file:///tmp/cover.png", "local"), "file:///tmp/cover.png");

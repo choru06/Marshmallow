@@ -32,6 +32,8 @@ function bodyPose(cheer, breath, stretch, amplitude, travel, active) {
     const c=bound(cheer,-1.2,1.2), b=bound(breath,0,1);
     const s=bound(stretch,0,0.25), a=bound(amplitude,0,0.12);
     const y=Math.max(0.7,Math.min(1.35,1+c*s+b*a));
-    const area=1-0.04*Math.max(0,-c)/1.2;
+    // Compression is the actual painted height, not the signed clock phase.
+    // Zero stretch must not narrow the body while it prepares to hop.
+    const area=1-0.04*Math.max(0,1-y)/0.3;
     return {x:area/y,y:y,lift:Math.max(0,c)*Math.min(10,bound(travel,0,100)*0.6)};
 }

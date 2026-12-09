@@ -17,10 +17,50 @@ Rectangle {
         return (typeof value === "number" && Number.isFinite(value)
             ? Math.max(0, Math.min(100, value)) : fallback) / 100;
     }
-    readonly property bool finishAllowed: available && !focused && !pressed
+    readonly property bool presentationActive: visible && enabled
+        && Window.visibility !== Window.Hidden && Window.visibility !== Window.Minimized
+    readonly property bool materialAllowed: presentationActive && available
+        && width >= 12 && height >= 12
         && theme.highContrast !== true && theme.reduceTransparency !== true
         && (theme.effectiveGraphicsQuality || theme.graphicsQuality) !== "simple"
         && (gloss > 0 || texture > 0)
+    readonly property bool contactClear: !focused && !pressed
+    readonly property bool finishAllowed: materialAllowed && contactClear
+    property bool ready: false
+    property real lipDepth: 0
+    readonly property bool finishRunning: recovery.running
+    MotionStyle {
+        id: motion
+        theme: well.theme
+        channel: "controls"
+        onSignatureChanged: well.syncLip(true)
+    }
+    // Hide the lip immediately on focus/press to preserve the semantic
+    // outline. Only recovery from actual contact is animated; a settings
+    // change or presentation boundary never leaves an obsolete writer alive.
+    function syncLip(immediate) {
+        if (!ready) return;
+        recovery.stop();
+        const target = materialAllowed && contactClear ? 1 : 0;
+        const time = motion.duration("settle");
+        if (immediate || target === 0 || !motion.spatial || !Number.isFinite(time)
+                || time <= 0 || Math.abs(lipDepth - target) < 0.0001) {
+            lipDepth = target;
+            return;
+        }
+        recovery.duration = time;
+        recovery.to = target;
+        recovery.start();
+    }
+    Component.onCompleted: { ready = true; syncLip(true); }
+    onContactClearChanged: syncLip(false)
+    onMaterialAllowedChanged: syncLip(true)
+    onThemeChanged: syncLip(true)
+    NumberAnimation {
+        id: recovery
+        target: well; property: "lipDepth"
+        easing.type: Easing.OutCubic
+    }
     radius: Math.max(0, Math.min(theme.radius ?? Design.radius, width / 2, height / 2))
     color: pressed ? theme.pressed : theme.card
     border.width: focused || theme.highContrast === true ? 2 : 1
@@ -31,10 +71,12 @@ Rectangle {
         anchors.fill: parent
         anchors.margins: 2
         radius: Math.max(0, well.radius - 2)
-        visible: well.finishAllowed && width >= 8 && height >= 8
+        visible: well.finishAllowed && width >= 8 && height >= 8 && opacity > 0.002
         enabled: false
         Accessible.ignored: true
-        readonly property real edge: Math.min(0.12, 4 / Math.max(1, height))
+        opacity: Math.max(0, Math.min(1, well.lipDepth))
+        // Recover the compressed 2px edge to its quiet 4px rest pose.
+        readonly property real edge: Math.min(0.12, (2 + 2 * opacity) / Math.max(1, height))
         readonly property color light: Qt.rgba(1, 1, 1, 0.18 * well.gloss)
         readonly property color shade: Qt.rgba(0, 0, 0, 0.12 * well.texture)
         gradient: Gradient {

@@ -1,0 +1,5 @@
+# Cream Note Reading — 검색 결과의 읽기 공간
+기준 a71d92b0f9588771014f91f1316386182dcb86b1. native Notes의 stepBodyMatch는 editor.select만 호출하고 검색/치환 입력이 포커스를 유지할 때 명시적인 viewport reveal이 없습니다. 실제 TextArea cursor geometry와 live Flickable origin/extent를 이용해 한 event turn 후 선택 구간을 드러냅니다. 기존 포커스·편집 객체·source·selection은 유지. generation, note id/revision, source/query/selection, 실제 detail focus 및 presentation 검증으로 stale 이동 차단. 손으로 드래그 중에는 reveal하지 않음. 긴 token은 공통 MallowTextArea의 word-boundary-or-anywhere로 읽기 폭 보존. rich HTML preformatted 블록 등의 독립 레이아웃 계약은 바꾸지 않음. 새 timer/Canvas 없음. V8 6000 geometry 조합, Node 및 실제 Notes Qt fixture 추가. 실제 Qt/CI/시각 검증 전 Draft.
+
+## Wave 5B 통합 검증 (2026-12-09)
+백업 복원 결과의 conflicts 집계와 읽기 위치 보존을 함께 통합했다. WSL의 test_notes*.py 152개 통과, Qt 6.12.1 offscreen 실제 키/포인터 기반 긴 경로·검색 결과 reveal·편집 객체/검색 포커스 보존 검사 통과. Node reveal geometry 2개도 통과했다. 이 환경에서는 긴 경로·reveal 신규 fixture가 기존 Qt 동작에서도 통과했으므로 단독으로 기존 버그의 RED 재현을 입증하지 않는다. stale reveal 차단 조건과 명시적인 geometry 계산을 추가로 보존했다. 실제 Wayland·물리 기기 검증은 수행하지 않았다.

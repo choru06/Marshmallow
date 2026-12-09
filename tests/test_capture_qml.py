@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
 """Run production capture state and panel with Qt; only process I/O is stubbed."""
+import base64
 import json
+import struct
+import zlib
 import os
 from pathlib import Path
 import shutil
@@ -1003,6 +1006,37 @@ QtObject {
         self.assertTrue(QMetaObject.invokeMethod(button, "clicked"))
         self.assertEqual(variant(self.opener.property("command"))[-2:],
                          ["copy-image", IMAGE["path"]])
+
+    def test_mark_drag_rejects_resize_and_only_saves_a_completed_selection(self):
+        self.start_capture()
+        self.complete()
+        self.click("captureMarkOpen")
+        def chunk(kind, data):
+            return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+        png = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 2, 1, 8, 2, 0, 0, 0))
+               + chunk(b"IDAT", zlib.compress(b"\x00" + b"\xff\x00\x00" * 2)) + chunk(b"IEND", b""))
+        preview = {"width":800,"height":400,"png":base64.b64encode(png).decode("ascii"),"token":"a"*64}
+        call(self.opener,"complete",json.dumps({"ok":True,"value":preview}),0,0)
+        QTest.qWait(80)
+        image = self.button("captureMarkImage")
+        save = self.button("captureMarkSave")
+        self.assertEqual(image.property("status"), 1)
+        self.assertTrue(call(self.panel,"beginMarkDrag",10,10))
+        self.assertTrue(call(self.panel,"moveMarkDrag",30,30))
+        self.assertFalse(save.isEnabled())
+        self.assertFalse(call(self.panel,"saveMark"))
+        self.panel.setWidth(240)
+        QTest.qWait(40)
+        self.assertIsNone(variant(self.panel.property("markDrag")))
+        self.assertFalse(call(self.panel,"endMarkDrag",30,30))
+        self.assertIsNone(variant(self.panel.property("markedRect")))
+        self.assertFalse(save.isEnabled())
+        self.assertTrue(call(self.panel,"beginMarkDrag",10,10))
+        self.assertTrue(call(self.panel,"endMarkDrag",30,30))
+        self.assertTrue(save.isEnabled())
+        self.assertTrue(call(self.panel,"saveMark"))
+        self.assertIn("redact", variant(self.opener.property("command")))
+        call(self.opener,"complete",'{"ok":false,"message":"fixture"}',1,0)
 
     def test_mark_preview_does_not_reappear_after_panel_closes(self):
         self.start_capture()

@@ -82,6 +82,8 @@ function decodeValue(v) {
         }
         const result = {appIds: Object.keys(counts).sort(), appCounts: counts, attentionIds: Object.keys(asking).sort(),
                 activeAppId: active ? active.appId : "", activeOutput: active ? active.output || "" : "", backend: backend, sessionEpoch: v.sessionEpoch || 0, windows: windows, capabilities: capabilities};
+        // Absence means an older folded-ID daemon; never infer exact identity.
+        if (v.appIdExact === true) result.appIdExact = true;
         if (workspaceRows !== null) result.workspaces = workspaceRows;
         if (displays !== null) result.displays = displays;
         return result;

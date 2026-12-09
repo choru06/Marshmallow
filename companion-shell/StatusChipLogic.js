@@ -19,3 +19,9 @@ function beadPose(phase, index, amplitude, travel, enabled) {
     const y = 1 + pulse * stretch;
     return {xScale:1/y, yScale:y, lift:pulse*height};
 }
+
+// A success receipt earns a complete reading window only while presented.
+function shouldRest(status, rested, presentation, milliseconds) {
+    return status === "applied" && !rested && presentation === true
+        && Number.isFinite(milliseconds) && milliseconds > 0;
+}

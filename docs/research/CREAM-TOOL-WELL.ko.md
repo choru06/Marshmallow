@@ -1,0 +1,3 @@
+# Cream Tool Well — 입력 표면의 회복
+기준 a71d92b0f9588771014f91f1316386182dcb86b1. 셸 ToolField 및 ToolChoice 공통 ToolWell의 lip이 접촉/포커스 종료 후 갑자기 나타납니다. native Cream Well의 설계 방향에 맞춰 2→4px diffuse lip이 기존 motion token settle 시간에 회복하도록 구현. 포커스/누름에 들어갈 때는 대비 outline과 semantic color를 즉시 보존하기 위해 lip을 즉시 제거. hidden/minimized, high contrast, reduce transparency, simple quality, unavailable, zero strengths, 극소 기하 및 motion policy 변경은 실제 writer를 정지하고 endpoint를 맞춤. 설정 복구 시 불필요한 애니메이션 없음. 기존 Rectangle 재사용, clock 1개 추가(유휴시 미실행), Canvas/레이어/입력 변화 없음.
+실제 후보 함수 V8 288 상태 조합 통과, Node 및 실제 Qt Quick field 회귀 추가. Qt/CI/시각 측정 전 Draft.

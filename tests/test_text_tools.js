@@ -210,3 +210,51 @@ test("preview is bounded without splitting a UTF-16 surrogate pair", () => {
     assert.equal(tools.previewText("a\n".repeat(100)), "a\n".repeat(20));
     assert.equal(tools.previewText("a\r\n".repeat(100)), "a\r\n".repeat(20));
 });
+
+
+test("long complex scan caches only scalar properties, not boundary state", () => {
+    const original = tools.isExtend, originalIndic = tools.isIndicConsonant;
+    let extend = 0, indic = 0;
+    const unit = "क्‍ष \u0301한👩🏻‍💻🇰🇷\r\n";
+    const expected = stats(unit), repeats = 600;
+    tools.isExtend = cp => { extend++; return original(cp); };
+    tools.isIndicConsonant = cp => { indic++; return originalIndic(cp); };
+    try {
+        assert.deepEqual(stats(unit.repeat(repeats)), [expected[0]*repeats,
+            expected[1]*repeats,expected[2]*repeats,(expected[3]-1)*repeats+1,expected[4]*repeats]);
+        assert.ok(extend < 64 && indic < 64, "classification repeated: "+extend+"/"+indic);
+        const prior=extend;
+        stats(unit.repeat(repeats));
+        assert.equal(extend,prior*2);
+    } finally { tools.isExtend=original; tools.isIndicConsonant=originalIndic; }
+});
+test("direct-mapped property collisions never reuse another code point", () => {
+    // U+0301 and U+0700 share a slot, but only the former is Extend.
+    assert.equal((0x301 ^ (0x301 >>> 10)) & 1023, (0x700 ^ (0x700 >>> 10)) & 1023);
+    const units=["a\u0301\r\n","a\u0700\r\n","क्‍ष\r\n","🇰🇷\r\n","👩🏻‍💻\r\n",
+        "\ud800\r\n","\u0600a\r\n","한\r\n"];
+    const expected=[0,0,0,1,0];
+    for(const unit of units) {
+        const one=stats(unit);
+        for(let i=0;i<5;i++) expected[i]+=(one[i]-(i===3?1:0))*100;
+    }
+    assert.deepEqual(stats(units.join("").repeat(100)),expected);
+});
+
+
+test("medium complex scans retain a bounded per-scan memo before page warmup", () => {
+    const fresh = vm.createContext({});
+    vm.runInContext(fs.readFileSync(path.join(__dirname, "../companion-shell/TextTools.js"), "utf8")
+        .replace(/^\.pragma library\s*$/m, ""), fresh);
+    const original = fresh.isExtend;
+    let calls = 0;
+    fresh.isExtend = cp => { calls++; return original(cp); };
+    const value = "क्‍ष é 👩🏻‍💻\r\n".repeat(20);
+    assert.ok(value.length >= 256 && value.length < 1024);
+    const first = JSON.stringify(fresh.count(value));
+    assert.equal(fresh.unicodePages, null);
+    assert.ok(calls > 0 && calls < 32);
+    const prior = calls;
+    assert.equal(JSON.stringify(fresh.count(value)), first);
+    assert.equal(calls, prior * 2);
+});

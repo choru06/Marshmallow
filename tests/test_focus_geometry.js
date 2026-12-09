@@ -73,3 +73,19 @@ test("axis aligned clips match independent positive-area intersections",()=>{
         else {assert.ok(Math.abs(actual.top-top)<1e-9);assert.ok(Math.abs(actual.bottom-bottom)<1e-9);}
     }
 });
+
+test("horizontal viewport clips the painted quad without clipping vertical reveal",()=>{
+    const canvas={visible:true};
+    for(let x=-150;x<=150;x++)for(const left of [-50,0,50]) {
+        const child={visible:true,width:20,height:40,parent:canvas,mapToItem:(_,a,b)=>({x:x+a,y:500+b+a})};
+        const a=Math.max(0,left-x),b=Math.min(20,left+100-x);
+        const result=G.visibleBounds(child,canvas,left,left+100);
+        if(a>=b)assert.equal(result,null);
+        else {assert.ok(Math.abs(result.top-(500+a))<1e-9);assert.ok(Math.abs(result.bottom-(540+b))<1e-9);}
+    }
+    const child={visible:true,width:20,height:40,parent:canvas,mapToItem:(_,a,b)=>({x:a+10,y:b+500})};
+    assert.equal(G.visibleBounds(child,canvas,0,0),null);
+    assert.equal(G.visibleBounds(child,canvas,NaN,100),null);
+    assert.equal(G.visibleBounds(child,canvas,0,undefined),null);
+    assert.equal(G.visibleBounds(child,canvas,0,100).top,500);
+});

@@ -32,7 +32,7 @@ struct Entry{
 impl Entry{
     fn visible(&self)->bool{self.ready && self.flags&(SKIP_TASKBAR|SKIP_SWITCHER)==0}
     fn row(&self,id:&str,active:bool)->Value{
-        let app=self.app.strip_suffix(".desktop").unwrap_or(&self.app).to_lowercase();
+        let app=self.app.strip_suffix(".desktop").unwrap_or(&self.app).to_owned();
         let geometry=self.geometry.map(|(x,y,w,h)|json!({"x":x,"y":y,"width":w,"height":h}));
         json!({"id":format!("kwin:{id}"),"appId":app,"title":self.title,"output":null,
             "workspace":null,"active":active,"geometry":geometry,"closeable":self.flags&CLOSEABLE!=0,"urgent":!active&&self.flags&DEMANDS_ATTENTION!=0,"minimized":self.flags&MINIMIZED!=0,"minimizable":self.flags&MINIMIZABLE!=0,"maximized":self.flags&MAXIMIZED!=0,"fullscreen":self.flags&FULLSCREEN!=0,"maximizable":self.flags&MAXIMIZABLE!=0,"fullscreenable":self.flags&FULLSCREENABLE!=0})
@@ -136,7 +136,7 @@ impl WindowBackend for KwinBackend{
         if shared.connection.is_none(){return Err(denied());}
         let active=shared.entries.iter().find(|(_,e)|e.visible()&&e.flags&ACTIVE!=0).map(|(id,_)|id);
         let rows:Vec<_>=shared.entries.iter().filter(|(_,e)|e.visible()).map(|(id,e)|e.row(id,active==Some(id))).collect();
-        let mut result=json!({"version":1,"backend":"kwin","ok":true,"windows":rows,"outputs":shared.outputs,
+        let mut result=json!({"version":1,"backend":"kwin","ok":true,"appIdExact":true,"windows":rows,"outputs":shared.outputs,
             "capabilities":["window-list","active-window","output-list","window-focus","window-close","window-minimize","window-maximize","window-fullscreen"]});
         if let Some(displays)=&shared.displays {
             result["displays"]=json!(displays);

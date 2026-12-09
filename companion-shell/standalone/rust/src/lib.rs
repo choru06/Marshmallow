@@ -124,7 +124,7 @@ fn hypr_identity(client: &Value) -> io::Result<Option<(String, String)>> {
     }
     let id = client["address"].as_str().and_then(canonical_hypr_address).ok_or_else(invalid)?;
     let app = client["class"].as_str().unwrap_or("");
-    Ok(Some((id, app.strip_suffix(".desktop").unwrap_or(app).to_lowercase())))
+    Ok(Some((id, app.strip_suffix(".desktop").unwrap_or(app).to_owned())))
 }
 
 pub(crate) fn identity_authority(
@@ -174,7 +174,7 @@ pub fn normalize(clients: &Value, monitors: &Value, active: &Value) -> io::Resul
         }
     }
     let names: BTreeSet<_> = outputs.values().copied().collect();
-    Ok(json!({"version": 1, "backend": "hyprland", "ok": true,
+    Ok(json!({"version": 1, "backend": "hyprland", "ok": true,"appIdExact":true,
               "windows": windows.into_values().collect::<Vec<_>>(), "outputs": names,
               "capabilities": ["window-list", "active-window", "output-list", "window-focus", "window-close", "window-move-workspace"]}))
 }
@@ -663,7 +663,7 @@ mod tests {
         let m = json!([{"id":2,"name":"DP-1"}]);
         let a = json!({"address":"0xabc"});
         let v = normalize(&json!([c.clone(), {"mapped":false}]), &m, &a).unwrap();
-        assert_eq!(v["windows"], json!([{"id":"0xabc","appId":"firefox","output":"DP-1","workspace":1,"active":true}]));
+        assert_eq!(v["windows"], json!([{"id":"0xabc","appId":"Firefox","output":"DP-1","workspace":1,"active":true}]));
         assert_eq!(v["outputs"], json!(["DP-1"]));
         assert!(normalize(&json!([c.clone(), c]), &m, &a).is_err());
         assert!(normalize(&json!({}), &m, &a).is_err());
@@ -678,6 +678,17 @@ mod tests {
         let snapshot = normalize(&json!([client.clone()]), &monitors, &active).unwrap();
         assert_eq!(snapshot["windows"][0]["id"], "0xabc");
         assert_eq!(snapshot["windows"][0]["active"], true);
+        assert_eq!(snapshot["windows"][0]["appId"], "Editor");
+        assert_eq!(snapshot["appIdExact"], true);
+        let mut lower = client.clone();
+        lower["address"] = json!("0xdef");
+        lower["class"] = json!("editor.desktop");
+        let distinct = normalize(&json!([client.clone(), lower]), &monitors, &active).unwrap();
+        assert_eq!(distinct["windows"][0]["appId"], "Editor");
+        assert_eq!(distinct["windows"][1]["appId"], "editor");
+        let authority = identity_authority([hypr_identity(&client),hypr_identity(&json!({"address":"0xdef","mapped":true,"class":"editor.desktop"}))], HYPR_WINDOW_CAPABILITIES).unwrap();
+        assert_eq!(authority["windows"][0]["appId"], "Editor");
+        assert_eq!(authority["windows"][1]["appId"], "editor");
         let mut duplicate = client.clone();
         duplicate["address"] = json!("0xabc");
         assert!(normalize(&json!([client.clone(), duplicate]), &monitors, &active).is_err());

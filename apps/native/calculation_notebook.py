@@ -36,6 +36,10 @@ def evaluate_notebook(source):
     return _evaluate(source)
 
 
+def _expression(raw):
+    return raw.split('#', 1)[0].translate(TRANSLATE).strip()
+
+
 def _evaluate(source, previous_lines=(), previous_rows=()):
     if not isinstance(source, str) or len(source) > MAX_SOURCE:
         return {'rows': [], 'error': '계산 노트는 16,384자까지 입력할 수 있습니다.'}
@@ -45,12 +49,12 @@ def _evaluate(source, previous_lines=(), previous_rows=()):
     values = {}
     rows = []
     for raw, prior, row in zip(lines, previous_lines, previous_rows):
-        if raw != prior:
+        if raw != prior and _expression(raw) != _expression(prior):
             break
         rows.append(dict(row))
         _apply_row(values, row)
     for number, raw in enumerate(lines[len(rows):], len(rows) + 1):
-        expression = raw.split('#', 1)[0].translate(TRANSLATE).strip()
+        expression = _expression(raw)
         row = {'line': number, 'kind': 'note', 'name': '', 'result': '', 'error': ''}
         rows.append(row)
         if not expression:

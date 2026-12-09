@@ -343,6 +343,46 @@ Item {
             compare(flow.submitted, ["1234"]);
         }
 
+        function test_held_cancel_cannot_cancel_replacement_flow() {
+            open(false);
+            const previous=flow, button=find("polkitCancel");
+            mousePress(button);
+            verify(button.pressed);
+            flow=createTemporaryObject(flowComponent,root);
+            prompt.flow=flow;
+            flow.request("Password: ",false);
+            mouseRelease(button);
+            compare(previous.cancelCount,0);
+            compare(flow.cancelCount,0);
+            mouseClick(button);
+            compare(flow.cancelCount,1);
+        }
+        function test_held_account_choice_cannot_cycle_replacement_identity() {
+            open(false);
+            const button=find("polkitSwitchIdentity");
+            mousePress(button);
+            verify(button.pressed);
+            flow.selectedIdentity=userB;
+            flow.selectedIdentity=userA;
+            mouseRelease(button);
+            compare(flow.selectedIdentity,userA);
+            mouseClick(button);
+            compare(flow.selectedIdentity,userB);
+        }
+        function test_cancel_rechecks_request_after_waiting_signal() {
+            open(false);
+            const previous=flow;
+            const replacement=createTemporaryObject(flowComponent,root);
+            prompt.waiting=true;
+            const change=()=>{if(!prompt.waiting) prompt.flow=replacement;};
+            prompt.waitingChanged.connect(change);
+            try {
+                prompt.cancel();
+                compare(previous.cancelCount,0);
+                compare(replacement.cancelCount,0);
+            } finally { prompt.waitingChanged.disconnect(change); }
+        }
+
         function test_other_identity_can_be_chosen() {
             open(false);
             typeText("partial");

@@ -43,11 +43,21 @@ MallowWindow {
         if (!selectedId) select(rows[0].id)
         focusReading = !!selectedId
     }
+    readonly property var navigation: articleNavigation(rows, selectedId, pageOffset, pageTotal,
+        queryPending || pageError || readerDialogVisible)
+    function articleNavigation(rows, selected, offset, total, blocked) {
+        const index = rows.findIndex(row => row.id === selected)
+        const ready = !blocked && rows.length > 0
+        return {position:index < 0 ? 0 : offset + index + 1,
+            previous:ready && (index < 0 || index > 0 || offset > 0),
+            next:ready && (index < 0 || index + 1 < rows.length || offset + rows.length < total)}
+    }
+
     function requestRefresh() {
         if (feed) host.refreshReader(feed)
         else refreshAllDialog.open()
     }
-    function refresh() {
+    function refresh(edgeDirection) {
         if (feed && !feeds.some(f => f.id === feed)) {
             feed = ""
             pageOffset = 0
@@ -58,7 +68,10 @@ MallowWindow {
         pageOffset = page.offset
         pageTotal = page.total
         pageSize = page.pageSize
-        select(rows.some(row => row.id === selectedId) ? selectedId : "")
+        const edge = edgeDirection === -1 ? rows.length - 1 : edgeDirection === 1 ? 0 : -1
+        const retained = page.ok && rows.some(row => row.id === selectedId) ? selectedId : ""
+        // Select the new edge before deciding whether focused reading survives.
+        select(!pageError && edge >= 0 && edge < rows.length ? rows[edge].id : retained)
         if (focusReading && !selectedId) focusReading = false
     }
     function resetPage() {
@@ -77,16 +90,16 @@ MallowWindow {
         const target = pageOffset + delta * pageSize
         if (target < 0 || target >= pageTotal) return
         pageOffset = target
-        refresh()
+        refresh(selectEdge ? delta : 0)
         list.positionViewAtBeginning()
-        if (selectEdge && rows.length) {
-            const index = delta < 0 ? rows.length - 1 : 0
-            select(rows[index].id)
-            list.positionViewAtIndex(index, ListView.Contain)
+        if (selectEdge && selectedId) {
+            const index = rows.findIndex(row => row.id === selectedId)
+            if (index >= 0) list.positionViewAtIndex(index, ListView.Contain)
         }
     }
     function stepArticle(delta) {
-        if (queryPending || pageError || !rows.length) return
+        if (delta !== -1 && delta !== 1) return
+        if (delta < 0 ? !navigation.previous : !navigation.next) return
         const current = rows.findIndex(r => r.id === selectedId)
         const index = current < 0 ? (delta < 0 ? rows.length - 1 : 0) : current + delta
         if (index < 0 || index >= rows.length) {
@@ -133,6 +146,18 @@ MallowWindow {
         sequence: "F5"
         enabled: root.feeds.length > 0 && !root.host.readerBusy && !root.readerDialogVisible
         onActivated: root.requestRefresh()
+    }
+    Shortcut {
+        sequence: "Alt+Left"
+        autoRepeat: false
+        enabled: root.navigation.previous
+        onActivated: root.stepArticle(-1)
+    }
+    Shortcut {
+        sequence: "Alt+Right"
+        autoRepeat: false
+        enabled: root.navigation.next
+        onActivated: root.stepArticle(1)
     }
     component ReaderMessageDialog: MallowConfirmDialog {
         // Size the dialog directly from its items when the confirmation message changes.
@@ -546,6 +571,10 @@ MallowWindow {
                 theme: root.theme
                 article: root.article
                 readingSize: root.readingSize
+                canPrevious: root.navigation.previous
+                canNext: root.navigation.next
+                position: root.navigation.position
+                total: root.pageTotal
                 onSizeRequested: value => root.readingSize = value
                 onPrevious: root.stepArticle(-1)
                 onNext: root.stepArticle(1)
