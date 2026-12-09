@@ -183,11 +183,38 @@ function inRanges(cp, ranges) {
     }
     return false;
 }
-function isExtend(cp) { return inRanges(cp, extendRanges); }
-function isSpacing(cp) { return inRanges(cp, spacingRanges); }
-function isPrepend(cp) { return inRanges(cp, prependRanges); }
-function isIndicConsonant(cp) { return inRanges(cp, consonantRanges); }
-function isIndicLinker(cp) { return inRanges(cp, linkerRanges); }
+// Unicode properties depend only on the scalar, never on the input text.
+// Materialize sparse 256-code-point pages only for a long complex scan;
+// short inputs and the independent ASCII/Hangul path need no table.
+var unicodePages = null;
+function buildUnicodePages() {
+    const pages = new Array(0x1100);
+    const tables = [extendRanges, spacingRanges, prependRanges, consonantRanges,
+        linkerRanges, controlRanges, pictographicRanges];
+    for (let bit = 0; bit < tables.length; ++bit) {
+        const ranges = tables[bit], mask = 1 << bit;
+        for (let i = 0; i < ranges.length; i += 2) {
+            for (let cp = ranges[i]; cp <= ranges[i + 1]; ++cp) {
+                const pageIndex = cp >>> 8;
+                let page = pages[pageIndex];
+                if (page === undefined) page = pages[pageIndex] = new Uint8Array(256);
+                page[cp & 255] |= mask;
+            }
+        }
+    }
+    unicodePages = pages;
+}
+function unicodeProperty(cp, mask, ranges) {
+    if (!unicodePages || (cp | 0) !== cp || cp < 0 || cp > 0x10ffff)
+        return inRanges(cp, ranges);
+    const page = unicodePages[cp >>> 8];
+    return page !== undefined && (page[cp & 255] & mask) !== 0;
+}
+function isExtend(cp) { return unicodeProperty(cp, 1, extendRanges); }
+function isSpacing(cp) { return unicodeProperty(cp, 2, spacingRanges); }
+function isPrepend(cp) { return unicodeProperty(cp, 4, prependRanges); }
+function isIndicConsonant(cp) { return unicodeProperty(cp, 8, consonantRanges); }
+function isIndicLinker(cp) { return unicodeProperty(cp, 16, linkerRanges); }
 function isRegional(cp) { return cp >= 0x1F1E6 && cp <= 0x1F1FF; }
 function isLeadJamo(cp) { return (cp >= 0x1100 && cp <= 0x115F) || (cp >= 0xA960 && cp <= 0xA97C); }
 function isVowelJamo(cp) { return (cp >= 0x1160 && cp <= 0x11A7) || (cp >= 0xD7B0 && cp <= 0xD7C6) || cp === 0x16D63 || (cp >= 0x16D67 && cp <= 0x16D6A); }
@@ -223,20 +250,13 @@ var pictographicRanges = [
 ];
 function isPictographic(cp) {
     if (cp < 0xA9 || cp > 0x1FFFD) return false;
-    let low = 0, high = pictographicRanges.length / 2 - 1;
-    while (low <= high) {
-        const mid = (low + high) >> 1;
-        if (cp < pictographicRanges[mid * 2]) high = mid - 1;
-        else if (cp > pictographicRanges[mid * 2 + 1]) low = mid + 1;
-        else return true;
-    }
-    return false;
+    return unicodeProperty(cp, 64, pictographicRanges);
 }
 
 // Control boundaries take precedence over combining marks and ZWJ. CRLF
 // is the one paired control sequence; other controls are separate clusters.
 function isControl(cp) {
-    return cp === 0x0D || cp === 0x0A || inRanges(cp, controlRanges);
+    return cp === 0x0D || cp === 0x0A || unicodeProperty(cp, 32, controlRanges);
 }
 
 // ASCII and precomposed Hangul syllables cannot join one another.
@@ -268,6 +288,7 @@ function scanSimple(text) {
 function scan(text) {
     text = String(text);
     if (!/[^\x00-\x7F\uAC00-\uD7A3]/.test(text)) return scanSimple(text);
+    if (!unicodePages && text.length >= 1024) buildUnicodePages();
     let characters = 0, nonSpace = 0, words = 0, lines = 0, bytes = 0;
     let base = -1, zwjBase = -1, last = -1, regionalRun = 0, indic = 0, inWord = false, clusterHasText = false;
     let lastSimple = false;
