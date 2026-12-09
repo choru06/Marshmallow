@@ -133,38 +133,35 @@ PanelWindow {
             }
         }
     }
-    // Settings name the cards this screen had to leave out.
-    readonly property var omitted: theme.desktopWidget ? board.omittedIds : []
+    // One report carries both measured rectangles and omitted IDs. A fresh
+    // token is issued for every screen attachment, including a move back to
+    // an earlier screen name. Late updates from a retired token are ignored.
     readonly property var layoutReport: theme.desktopWidget ? board.layoutReport : null
+    readonly property string screenKey: shell.targetScreen ? String(shell.targetScreen.name) : ""
     property string layoutScreen: ""
-    property int layoutOwner: 0
+    property double layoutOwner: 0
+    property bool layoutReportingReady: false
     function publishLayout() {
-        if (!layoutOwner || !theme || typeof theme.reportWidgetLayout !== "function") return;
-        if (layoutScreen && layoutScreen !== screenKey) theme.reportWidgetLayout(layoutScreen,null,layoutOwner);
-        layoutScreen = screenKey;
-        if (layoutScreen) theme.reportWidgetLayout(layoutScreen,layoutReport,layoutOwner);
+        if (!layoutReportingReady || !theme || typeof theme.reportWidgetLayout !== "function"
+                || typeof theme.allocateWidgetLayoutOwner !== "function") return;
+        if (layoutScreen !== screenKey) {
+            if (layoutScreen && layoutOwner && typeof theme.releaseWidgetLayout === "function")
+                theme.releaseWidgetLayout(layoutScreen,layoutOwner);
+            layoutScreen = screenKey;
+            layoutOwner = layoutScreen ? theme.allocateWidgetLayoutOwner() : 0;
+        }
+        if (layoutScreen && layoutOwner)
+            theme.reportWidgetLayout(layoutScreen,layoutReport,layoutOwner);
     }
     onLayoutReportChanged: publishLayout()
-    readonly property string screenKey: shell.targetScreen ? String(shell.targetScreen.name) : ""
-    property string reportedScreen: ""
-    function reportOverflow(ids) {
-        if (!theme || typeof theme.reportWidgetOverflow !== "function") return;
-        if (reportedScreen && reportedScreen !== screenKey)
-            theme.reportWidgetOverflow(reportedScreen, []);
-        reportedScreen = screenKey;
-        if (reportedScreen) theme.reportWidgetOverflow(reportedScreen, ids);
-    }
-    onOmittedChanged: reportOverflow(omitted)
-    onScreenKeyChanged: { reportOverflow(omitted); publishLayout(); }
+    onScreenKeyChanged: publishLayout()
     Component.onCompleted: {
-        if (theme && typeof theme.allocateWidgetLayoutOwner === "function") layoutOwner = theme.allocateWidgetLayoutOwner();
-        reportOverflow(omitted);
+        layoutReportingReady = true;
         publishLayout();
     }
     Component.onDestruction: {
-        if (reportedScreen && theme && typeof theme.reportWidgetOverflow === "function")
-            theme.reportWidgetOverflow(reportedScreen, []);
-        if (layoutScreen && theme && typeof theme.reportWidgetLayout === "function")
-            theme.reportWidgetLayout(layoutScreen,null,layoutOwner);
+        layoutReportingReady = false;
+        if (layoutScreen && layoutOwner && theme && typeof theme.releaseWidgetLayout === "function")
+            theme.releaseWidgetLayout(layoutScreen,layoutOwner);
     }
 }
