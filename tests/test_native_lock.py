@@ -3,9 +3,11 @@
 import importlib.util
 import os
 from pathlib import Path
+import socket
 import struct
 import subprocess
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -155,6 +157,67 @@ class CapabilityProbeTests(unittest.TestCase):
             for chunks in ([first + remove * 3 + done], [first, remove, remove, remove, done]):
                 with self.subTest(chunks=chunks), self.assertRaisesRegex(ValueError, 'message limit'):
                     capability.session_lock_advertised(FakeWayland(chunks))
+
+    def test_registry_exact_byte_limit_and_read_ahead(self):
+        lock = global_event(7, capability.PROTOCOL)
+        done = message(3, 0, struct.pack('=I', 1))
+        raw = lock + done
+        with patch.object(capability, 'MAX_REGISTRY_BYTES', len(raw)):
+            self.assertTrue(capability.session_lock_advertised(
+                FakeWayland([raw + global_event(8, b'wl_shm')])))
+            self.assertTrue(capability.session_lock_advertised(
+                FakeWayland([raw[i:i+5] for i in range(0, len(raw), 5)])))
+        with patch.object(capability, 'MAX_REGISTRY_BYTES', len(raw)-1), \
+             self.assertRaisesRegex(ValueError, 'byte limit'):
+            capability.session_lock_advertised(FakeWayland([raw]))
+
+    def test_registry_rejects_overlimit_header_before_body_read(self):
+        lock = global_event(7, capability.PROTOCOL)
+        other = global_event(8, b'x'*100)
+        done = message(3, 0, struct.pack('=I', 1))
+        connection = FakeWayland([lock+other[:8], other[8:]+done])
+        with patch.object(capability, 'MAX_REGISTRY_BYTES', len(lock)+len(other)-1), \
+             self.assertRaisesRegex(ValueError, 'byte limit'):
+            capability.session_lock_advertised(connection)
+        self.assertEqual(connection.chunks, [other[8:]+done])
+
+    def test_registry_actual_socket_byte_budget(self):
+        lock = global_event(7, capability.PROTOCOL)
+        done = message(3, 0, struct.pack('=I', 1))
+        oversized = lock+b''.join(global_event(i, b'x'*60000) for i in range(100, 140))+done
+        for wire, valid in ((lock+done, True), (oversized, False)):
+            with self.subTest(valid=valid):
+                a, b = socket.socketpair()
+                errors = []
+                def peer():
+                    try:
+                        with b:
+                            b.settimeout(2)
+                            request = bytearray()
+                            while len(request) < 24:
+                                data = b.recv(24-len(request))
+                                if not data:
+                                    return
+                                request.extend(data)
+                            b.sendall(wire)
+                    except (BrokenPipeError, ConnectionResetError) as error:
+                        if valid:
+                            errors.append(error)
+                    except BaseException as error:
+                        errors.append(error)
+                worker = threading.Thread(target=peer)
+                worker.start()
+                try:
+                    with a:
+                        if valid:
+                            self.assertTrue(capability.session_lock_advertised(a))
+                        else:
+                            with self.assertRaisesRegex(ValueError, 'byte limit'):
+                                capability.session_lock_advertised(a)
+                finally:
+                    worker.join(3)
+                self.assertFalse(worker.is_alive())
+                self.assertEqual(errors, [])
 
     def test_expired_sync_processing_cannot_confirm_support(self):
         lock = global_event(7, b'ext_session_lock_manager_v1')
