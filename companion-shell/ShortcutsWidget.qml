@@ -187,7 +187,10 @@ ColumnLayout {
                 Connections {
                     target: widget
                     function onInputActiveChanged() {
-                        if (!widget.inputActive && app.pressHeld) app.pressInvalidated = true;
+                        if (!widget.inputActive) {
+                            if (app.pressHeld) app.pressInvalidated = true;
+                            app.settleGlyph();
+                        }
                     }
                 }
                 function clearPress() { pressHeld = false; pressedEntry = null; pressInvalidated = false; }
@@ -273,7 +276,30 @@ ColumnLayout {
             plain: true
             text: (widget.page + 1) + "/" + widget.pageCount
             label: "다음 고정 앱 페이지, 현재 " + (widget.page + 1) + "/" + widget.pageCount
-            onClicked: widget.goToPage((widget.page + 1) % widget.pageCount, "")
+            property bool pageHeld: false
+            property bool pageInvalidated: false
+            property var heldPage: null
+            onPressed: {
+                pageHeld = true;
+                heldPage = widget.pageSnapshot;
+                pageInvalidated = !widget.inputActive;
+            }
+            Connections {
+                target: widget
+                function onPageSnapshotChanged() {
+                    if (pager.pageHeld && pager.heldPage !== widget.pageSnapshot) pager.pageInvalidated = true;
+                }
+                function onInputActiveChanged() {
+                    if (pager.pageHeld && !widget.inputActive) pager.pageInvalidated = true;
+                }
+            }
+            function clearPagePress() { pageHeld = false; pageInvalidated = false; heldPage = null; }
+            onCanceled: clearPagePress()
+            onClicked: {
+                const accepted = !pageInvalidated && (!pageHeld || heldPage === widget.pageSnapshot);
+                clearPagePress();
+                if (accepted) widget.goToPage((widget.page + 1) % widget.pageCount, "");
+            }
             ToolTip.visible: widget.inputActive && (hovered || visualFocus)
             ToolTip.text: label
             ToolTip.delay: 450

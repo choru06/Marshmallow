@@ -9,3 +9,5 @@
 
 ## 실제 전후 evidence
 `tests/render_sugar_pin_continuity.py` 및 전용 workflow를 추가했다. 원본/후보의 실제 Qt 입력·state readback, PNG/MP4, first frameSwapped 및 연속 callback 간격을 분리 수집한다. QML import는 단일 URI marker를 치환하고 engine warnings의 binding error를 실패 처리한다. 장면은 synthetic services이며 GPU render time/input-to-photon과 구분한다. 새 CI 결과는 아직 미확인.
+
+자체 리뷰 후 가림 중 복원 애니메이션까지 즉시 정리하도록 보강했다. pager 역시 누른 page snapshot이 변경·가림되면 이전 release를 폐기한다. 실제 Qt 회귀에 pointer press→cover→restore→release 및 pager press→pin reorder→release 추가. 실제 Node v22.16.0에서 원격과 동일 blob a45402b22dca5252c4026317763db1b7e5986a81 및 기존 loader bd58a850fa1497c50baeb3f31da9747608771579을 대조한 독립 2개 테스트 통과(별도 local oracle, 전체 원격 test runner와 구분).

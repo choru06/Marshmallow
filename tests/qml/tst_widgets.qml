@@ -622,8 +622,22 @@ Item {
                 verify(!widget.launchEntry(observed, null));
                 compare(scene.launched, null);
                 widget.presentationActive = true;
-                verify(widget.launchEntry(observed, pin));
+                mousePress(pin);
+                widget.presentationActive = false;
+                widget.presentationActive = true;
+                mouseRelease(pin);
+                compare(scene.launched, null, "covered and restored pointer session remains invalid");
+                mouseClick(pin);
                 compare(scene.launched.entry.id, entries[4].id);
+                const pager = findChild(widget,"widgetShortcutsNextPage");
+                verify(pager && pager.visible);
+                mousePress(pager);
+                theme.pinnedApps = [entries[4].id,entries[1].id,entries[0].id]
+                    .concat(entries.filter(entry => ![entries[4].id,entries[1].id,entries[0].id].includes(entry.id)).map(entry => entry.id));
+                mouseRelease(pager);
+                compare(widget.page,0,"an earlier pager press cannot navigate a replacement page");
+                mouseClick(pager);
+                compare(widget.page,1);
             } finally {
                 theme.pinnedApps = [];
                 DesktopEntries.applications = original;
