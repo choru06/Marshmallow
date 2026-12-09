@@ -22,12 +22,22 @@ def check_cancel(cancel):
 
 
 def _copy_range(src, out, done, end, cancel, progress):
+    # One reusable buffer for a multi-chunk userspace transfer. Keep the
+    # single-chunk read path (including small copies and short final extents).
+    buffer = None
+    if end - done > CHUNK:
+        check_cancel(cancel)
+        buffer = memoryview(bytearray(CHUNK))
     while done < end:
         check_cancel(cancel)
-        chunk = os.read(src, min(CHUNK, end - done))
-        if not chunk:
+        size = min(CHUNK, end - done)
+        if buffer is None:
+            view = memoryview(os.read(src, size))
+        else:
+            count = os.readv(src, (buffer[:size],))
+            view = buffer[:count]
+        if not view:
             raise ValueError('source shortened')
-        view = memoryview(chunk)
         while view:
             check_cancel(cancel)
             written = os.write(out, view)
