@@ -84,7 +84,7 @@ Rectangle {
         property int remaining: 300
         property real progress: 0
     }
-    Shell.MediaState { id: media }
+    Shell.MediaState { id: fixtureMedia }
     Text { x: 32; y: 28; color: fixtureTheme.ink; text: "MEDIA / COVER READINESS"; font.pixelSize: 16 }
     Shell.Island {
         id: island
@@ -92,7 +92,7 @@ Rectangle {
         availableWidth: 480; availableHeight: 250
         theme: fixtureTheme
         timer: countdown
-        media: media
+        media: fixtureMedia
         spectrumCommand: ["fixture-spectrum", "--audio-spectrum"]
     }
     Component.onCompleted: Mpris.players.values = [player]
