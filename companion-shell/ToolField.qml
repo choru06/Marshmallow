@@ -11,7 +11,7 @@ TextField {
     Layout.fillWidth: true
     FontMetrics { id: textMetrics; font: field.font }
     implicitHeight: Math.max(Design.touchTarget + Design.spacing[0],
-        Math.ceil(textMetrics.height) + topPadding + bottomPadding)
+        Math.ceil(Math.max(textMetrics.height, contentHeight)) + topPadding + bottomPadding)
     Layout.minimumHeight: implicitHeight
     implicitWidth: 140
     padding: Design.spacing[2]

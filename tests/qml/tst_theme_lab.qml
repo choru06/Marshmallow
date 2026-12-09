@@ -318,7 +318,9 @@ Item {
             flush();
             compare(config.material, "pudding");
             fuzzyCompare(live.sampleTheme.paper, preview.sampleTheme.paper, 0.005);
-            fuzzyCompare(live.sampleTheme.surfaceColor(false), preview.sampleTheme.surfaceColor(false), 0.005);
+            // surfaceColor() returns a colour string; fuzzyCompare only handles numbers and QColor.
+            compare(Qt.color(live.sampleTheme.surfaceColor(false)).toString(),
+                    Qt.color(preview.sampleTheme.surfaceColor(false)).toString());
             verify(waitForRendering(live));
             verify(!grabImage(live).equals(beforeImage), "changing material alters the rendered specimen");
             const writes = store.writeCount;

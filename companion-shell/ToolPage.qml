@@ -67,8 +67,11 @@ Item {
         if (!page.visible || scroll.height <= 0) return;
         if (interactionLocked) { revealPending = true; return; }
         const item = focusedDescendant();
-        const bounds = followFocus ? (revealCaret ? Geometry.editBounds(item, scroll.contentItem)
-            : Geometry.visibleBounds(item, scroll.contentItem)) : null;
+        const itemBounds = followFocus ? Geometry.visibleBounds(item, scroll.contentItem) : null;
+        // Prefer the whole field when it fits. Revealing only its caret can
+        // leave the field's padding and outline clipped after manual scrolling.
+        const bounds = revealCaret && itemBounds && itemBounds.bottom - itemBounds.top > scroll.height - 12
+            ? Geometry.editBounds(item, scroll.contentItem) : itemBounds;
         const next = Geometry.reveal(scroll.contentY, scroll.originY, scroll.contentHeight,
             scroll.height, bounds ? bounds.top : NaN, bounds ? bounds.bottom : NaN, 6, alignTallOnReveal);
         alignTallOnReveal = false;

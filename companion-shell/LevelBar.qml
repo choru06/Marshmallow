@@ -55,8 +55,10 @@ Slider {
     property string symbol: ""
     // Opt-in for callers that need the HIG's two-row layout on compact widths.
     property bool adaptiveLabel: false
+    // Stream metadata stays a single elided line, including above a compact track.
+    property bool elideLabel: false
     readonly property var readout: Geometry.readout(background ? background.width : width,
-        caption.implicitWidth, Math.max(valueMeasure.implicitWidth, endValueMeasure.implicitWidth,
+        elideLabel ? 0 : caption.implicitWidth, Math.max(valueMeasure.implicitWidth, endValueMeasure.implicitWidth,
             currentValueMeasure.implicitWidth), adaptiveLabel)
     readonly property bool stackedLabel: readout.stacked
     readonly property bool separateReadout: readout.separate
@@ -379,8 +381,8 @@ Slider {
             objectName: "levelCaption"
             x: bar.mirrored ? parent.width - bar.readout.leading - width : bar.readout.leading
             width: Math.min(implicitWidth, bar.readout.captionWidth)
-            wrapMode: bar.stackedLabel ? Text.Wrap : Text.NoWrap
-            elide: bar.stackedLabel ? Text.ElideNone : Text.ElideRight
+            wrapMode: bar.stackedLabel && !bar.elideLabel ? Text.Wrap : Text.NoWrap
+            elide: bar.stackedLabel && !bar.elideLabel ? Text.ElideNone : Text.ElideRight
             y: bar.separateReadout ? 6 + (bar.titleHeight - height) / 2
                 : ((bar.stackedLabel ? bar.headerHeight : parent.height) - height) / 2
             text: bar.label

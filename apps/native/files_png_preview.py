@@ -1,4 +1,23 @@
 """Bounded scanline sampler for large, non-interlaced 8-bit PNG previews."""
+# SPDX-License-Identifier: MIT
+# Paeth threshold formulation adapted from stb_image.h, 5c205738c191bcb0abc65c4febfa9bd25ff35234
+# Upstream MIT alternative (source: https://github.com/nothings/stb):
+# Copyright (c) 2017 Sean Barrett
+# Permission is hereby granted, free of charge, to any person obtaining a copy of
+# this software and associated documentation files (the "Software"), to deal in
+# the Software without restriction, including without limitation the rights to
+# use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies
+# of the Software, and to permit persons to whom the Software is furnished to do
+# so, subject to the following conditions:
+# The above copyright notice and this permission notice shall be included in all
+# copies or substantial portions of the Software.
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+# SOFTWARE.
 from math import gcd
 from operator import itemgetter
 import struct
@@ -160,8 +179,15 @@ def stream_png_preview(data, max_edge=MAX_PREVIEW_EDGE, *, sampling='nearest', c
                 else:
                     for i in range(bpp, row_size):
                         a, b, c = row[i - bpp], previous[i], previous[i - bpp]
-                        pa, pb, pc = abs(b - c), abs(a - c), abs(a + b - 2 * c)
-                        predictor = a if pa <= pb and pa <= pc else b if pb <= pc else c
+                        # Threshold formulation from stb_image (MIT option),
+                        # 5c205738c191bcb0abc65c4febfa9bd25ff35234.
+                        # Same predictor including PNG's tie order, fewer abs calls.
+                        threshold = 3 * c - (a + b)
+                        if a < b:
+                            lo, hi = a, b
+                        else:
+                            lo, hi = b, a
+                        predictor = hi if threshold <= lo else lo if hi <= threshold else c
                         row[i] = (row[i] + predictor) & 255
                 row = bytes(row)
             else:

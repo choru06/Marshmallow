@@ -11,7 +11,7 @@ ComboBox {
     property string label: ""
     property real popupWidth: width
     property real popupMaximumHeight: 280
-    FontMetrics { id: textMetrics; font: choice.contentItem ? choice.contentItem.font : choice.font }
+    FontMetrics { id: textMetrics; font: committedText.font }
     readonly property real stampSize: Math.max(24, Math.ceil(textMetrics.height) + Design.spacing[0])
     readonly property real stampReserve: stampSize + 2 * Design.spacing[1]
     readonly property real optionHeight: Math.max(Design.touchTarget + Design.spacing[0],
@@ -57,7 +57,7 @@ ComboBox {
     function syncDisclosure(immediate) {
         if (!motionReady) return;
         disclosureClock.stop();
-        const duration = motion.duration("press");
+        const duration = motion.times.press;
         if (immediate || !motion.spatial || !visible || !enabled || !duration) {
             disclosureAngle = targetAngle;
         } else if (disclosureAngle !== targetAngle) {

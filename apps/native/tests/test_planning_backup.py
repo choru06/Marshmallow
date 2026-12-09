@@ -404,3 +404,63 @@ class PlanningBackupTests(unittest.TestCase):
                 self.assertEqual(len(after), 4)
                 self.assertEqual(backup.restore_backup(kind, target, path),
                                  dict(added=0, skipped=4, conflicts=2))
+
+class FlatRecordBoundaryTests(unittest.TestCase):
+    def test_valid_scalar_records_match_standard_decoder(self):
+        import random
+        rng = random.Random(32)
+        alphabet = '한😀a\n"\\[,]{}\t'
+        for i in range(500):
+            value = {f'key{k}': ''.join(rng.choices(alphabet,k=rng.randrange(1,100)))
+                     for k in range(rng.randrange(1,12))}
+            value['key0'] = 2**63-1
+            for ascii_only in (True,False):
+                raw = json.dumps(value,ensure_ascii=ascii_only).encode()
+                self.assertEqual(backup._decode(raw),json.loads(raw))
+
+    def test_nested_or_excessive_fields_never_enter_container_decoder(self):
+        from unittest.mock import patch
+        for raw in (b'{"title":'+b'['*3000+b'0'+b']'*3000+b'}',
+                    b'{"title":{"inner":0}}',
+                    json.dumps({str(i):i for i in range(12)}).encode(), b'[]'):
+            original = backup._SCALAR_DECODER.raw_decode
+            def scalar(text,pos):
+                self.assertNotIn(text[pos:pos+1],('{','['))
+                return original(text,pos)
+            with patch.object(backup._SCALAR_DECODER,'raw_decode',side_effect=scalar), \
+                 patch.object(backup.json,'loads',side_effect=AssertionError('unexpected full decoder')), \
+                 self.assertRaisesRegex(ValueError,'invalid-backup'):
+                backup._decode(raw)
+
+    def test_invalid_json_and_numeric_grammar(self):
+        for raw in (b'{"a":1,"a":2}', b'{"a":1e999}', b'{"a":1.0}',
+                    b'{"a":'+b'1'*20+b'}', b'{"a":NaN}', b'{"a":}',
+                    b'{"a":"bad\\q"}', b'{"a":"unterminated}', b'{"a":1} x',
+                    b'{"a":1,}', b'{"a":1 "b":2}', b'{"a":01}',
+                    b'{"a":truex}', b'{"a":1}\v', b'{"a":1,,"b":2}'):
+            with self.subTest(raw=raw),self.assertRaisesRegex(ValueError,'invalid-backup'):
+                backup._decode(raw)
+
+    def test_mutated_flat_records_against_standard_json(self):
+        import random
+        rng = random.Random(123)
+        raw = b'{"a":"text,\\\"{}", "b":123, "c":true}'
+        for i in range(3000):
+            pos = rng.randrange(len(raw))
+            data = raw[:pos]+bytes([rng.randrange(32,127)])+raw[pos+1:]
+            try:
+                value = json.loads(data,object_pairs_hook=backup._unique)
+            except ValueError:
+                with self.assertRaises(ValueError):
+                    backup._decode(data)
+            else:
+                if type(value) is dict and all(type(x) in (int,str,bool,type(None)) for x in value.values()):
+                    self.assertEqual(backup._decode(data),value)
+
+    def test_large_key_record_rejects_before_full_decoder(self):
+        from unittest.mock import patch
+        raw = json.dumps({str(i):i for i in range(4000)},separators=(',',':')).encode()
+        self.assertLess(len(raw),backup.MAX_LINE)
+        with patch.object(backup.json,'loads',side_effect=AssertionError('unexpected full decoder')), \
+             self.assertRaisesRegex(ValueError,'invalid-backup'):
+            backup._decode(raw)

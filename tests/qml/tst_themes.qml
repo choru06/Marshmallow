@@ -269,11 +269,18 @@ Item {
             const face = specimen.background;
             const size = Qt.size(specimen.width, specimen.height);
             verify(face.animatePress);
-            const sorbetAmount = face.responseAmount;
-            studio.pairingPreview = "recommended";
-            tryVerify(() => face.responseAmount > sorbetAmount);
+            // A control hidden in the collapsed reveal keeps its pull suppressed until a
+            // fresh contact, so the live recipe amount is measured while pressed.
             mousePress(specimen);
             tryVerify(() => face.effectivePressure > 0.1);
+            const sorbetAmount = face.responseAmount;
+            verify(sorbetAmount > 0);
+            mouseRelease(specimen);
+            tryVerify(() => face.effectivePressure < 0.05);
+            studio.pairingPreview = "recommended";
+            mousePress(specimen);
+            tryVerify(() => face.effectivePressure > 0.1);
+            tryVerify(() => face.responseAmount > sorbetAmount);
             mouseRelease(specimen);
             compare(Qt.size(specimen.width, specimen.height), size);
             compare(store.writeCount,0);

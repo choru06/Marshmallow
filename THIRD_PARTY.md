@@ -61,6 +61,11 @@ MIT 라이선스의 `marshmallow-daemon`은 `companion-shell/standalone/rust/Car
 
 `compositor/`(전용 Wayland 컴포지터, 0단계)만 GPL-3.0-or-later이며 전문은 [compositor/LICENSE](compositor/LICENSE)에 있습니다. 셸·데몬·앱과 나머지 저장소는 MIT입니다. 두 부분은 별도 프로세스로 Wayland 프로토콜을 통해서만 연결되고 서로의 코드를 포함하지 않습니다. 컴포지터는 [Smithay](https://github.com/Smithay/smithay) 0.7(MIT, Copyright (c) 2017 Victor Berger and Victoria Brekenfeld)을 라이브러리로 쓰고, Smithay v0.7.0의 예제 anvil·smallvil 코드 일부를 고쳐 포함합니다. 파일별 출처·변경 내용과 Smithay MIT 원문은 [compositor/PROVENANCE.md](compositor/PROVENANCE.md)에 있습니다. 설치 번들(`touch_session.py`)은 `compositor/`를 배포하지 않습니다. [설계와 규칙](docs/COMPOSITOR.ko.md)
 
+## stb_image · Paeth predictor
+
+`apps/native/files_png_preview.py`의 Paeth 필터 threshold 판정은 [stb_image.h](
+https://github.com/nothings/stb/blob/5c205738c191bcb0abc65c4febfa9bd25ff35234/stb_image.h#L4657-L4668)의 C 구현을 Python으로 이식했습니다. Copyright (c) 2017 Sean Barrett, [선택 A MIT](https://github.com/nothings/stb/blob/5c205738c191bcb0abc65c4febfa9bd25ff35234/LICENSE). 원문 고지는 배포 Python 파일에 포함되며 전체 라이브러리 의존성은 없습니다. 고정 커밋과 변경·시험 기록은 [연구 문서](docs/research/STB-PAETH-PREVIEW.ko.md)에 있습니다.
+
 ## CAM16/HCT color science
 
 `companion-shell/cam16_hct.py` adapts the CAM16 equations, default viewing conditions and sRGB matrices from [Material Color Utilities](https://github.com/material-foundation/material-color-utilities) (Copyright 2021 Google LLC, Apache-2.0). The Python gamut solver uses bounded Newton/chroma searches rather than the upstream boundary solver. [Bundled Apache-2.0 license](companion-shell/colorize/LICENSE.txt).
@@ -68,3 +73,7 @@ MIT 라이선스의 `marshmallow-daemon`은 `companion-shell/standalone/rust/Car
 ## Bézier 역산 · BezierEasing
 
 `companion-shell/motion.js`의 `splineSlope`는 [gre/bezier-easing v2.1.0](https://github.com/gre/bezier-easing/blob/b9f7a8b623c00ecdbf304c2d542adfa9e5c63872/src/index.js)의 cubic Horner polynomial 및 Newton-Raphson 역산을 변형합니다. Copyright (c) 2014 Gaëtan Renaudeau, MIT ([원본 LICENSE](https://github.com/gre/bezier-easing/blob/b9f7a8b623c00ecdbf304c2d542adfa9e5c63872/LICENSE)). MIT 전문은 실제 배포되는 motion.js 안에 동봉합니다. 구간 정규화·조건 제한·6회 이하 시도·원래 32회 bisection 셀 검증 및 fallback을 추가했고 sample table과 모듈 의존성은 도입하지 않았습니다. 2026-12-09 변경 및 비교: [연구 기록](docs/research/MIT-BEZIER-INVERSION.ko.md).
+
+## Fuzzysort 문자 마스크
+
+`companion-shell/LauncherLogic.js`의 `searchLetterMask` 및 문자 존재 검사는 [Fuzzysort v4.0.2](https://github.com/farzher/fuzzysort/blob/ac4d42ec894a2125d78802ec9b5e74e43518d0fc/fuzzysort.js)의 `lowerInfoRemapped` bitflags를 변형합니다. Copyright (c) 2018 Stephen Kamenar, MIT. [원본 LICENSE](https://github.com/farzher/fuzzysort/blob/ac4d42ec894a2125d78802ec9b5e74e43518d0fc/LICENSE) 전문을 LauncherLogic.js 안에 동봉합니다. 기존 정규화 결과의 lowercase ASCII 문자만 사용하며 `TasksLogic.js`에서 공유합니다. 별도 패키지·점수 계산·remap·전역 인덱스를 이식하지 않았습니다. 2026-12-09 변경·측정: [연구 기록](docs/research/MIT-SEARCH-LETTER-MASK.ko.md).

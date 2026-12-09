@@ -223,8 +223,15 @@ Item {
                 output.height=size;
                 tryCompare(stack,"width",size);
                 tryCompare(stack,"height",size);
-                verify(stack.x>=0 && stack.x+stack.width<=output.width);
-                verify(stack.y>=0 && stack.y+stack.height<=output.height);
+                // Qt's offscreen platform keeps a 2px frame margin around top-level
+                // windows, so the native x/y cannot reach 0 here. Judge the placement
+                // the production layer-shell margins request instead.
+                const left = output.width - stack.width - stack.testRightMargin;
+                verify(stack.testRightMargin >= 0 && left >= 0, "horizontal placement fits " + size);
+                verify(stack.testTopMargin >= 0 && stack.testTopMargin + stack.height <= output.height,
+                       "vertical placement fits " + size);
+                tryVerify(() => stack.inputRegion.width === stack.width - 2 * stack.pad
+                                && stack.inputRegion.y + stack.inputRegion.height <= stack.height);
                 assertInputBounds();
             }
             output.width=360;
