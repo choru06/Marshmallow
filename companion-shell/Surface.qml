@@ -771,7 +771,8 @@ FocusScope {
         surfaceRole: "panel"
         holdFinishRaster: (view.chipMorph && view.chipProgress < 1) || panelWidthMotion.running || panelHeightMotion.running
         readonly property real available: Reach.availableHeight(view.width, view.height, view.inset,
-            view.reachable ? view.reachHand : "off", view.shown, layout.Layout.minimumHeight + 2 * view.pad)
+            view.reachable ? view.reachHand : "off", view.shown,
+            view.reachable && view.width < view.height ? layout.Layout.minimumHeight + 2 * view.pad : 0)
         readonly property real targetWidth: view.full ? Math.min(1120, view.width)
              : Math.min(view.shown === "motion" ? 960 : view.wide ? 780 : view.quick ? 400 : 760, Math.max(1, view.width - 2 * view.inset))
         readonly property real targetHeight: view.full ? view.height

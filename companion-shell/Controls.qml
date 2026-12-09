@@ -1299,7 +1299,7 @@ Item {
             interval: 0
             onTriggered: {
                 if (pose.running) return;
-                if (disclosure.expanded) scroller.revealFocus();
+                if (disclosure.expanded) scroller.scheduleFocusReveal();
                 disclosure.settled();
             }
         }
@@ -1917,9 +1917,8 @@ Item {
         function suspendFollowing() {
             followFocus = false;
             pendingReveal = null;
-            focusReveal.stop();
-            revealFollow.stop();
-            revealFollow.target = null;
+            if (focusReveal) focusReveal.stop();
+            if (revealFollow) { revealFollow.stop(); revealFollow.target = null; }
         }
         function revealPainted(item, alignTall) {
             if (!controls.visible || !followFocus || height <= 0 || dragging) return;
@@ -1954,6 +1953,7 @@ Item {
             if (interactionLocks > 0) return;
             sheetHold.stop();
             holdLocked = false;
+            clampContent();
             const item = pendingReveal;
             pendingReveal = null;
             // Focus may have moved to a different control while held.

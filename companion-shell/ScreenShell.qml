@@ -972,7 +972,10 @@ Scope {
     // Finger travel, in pixels, that brings a pulled sheet fully into place.
     readonly property real pullTravel: 120
     readonly property string reachHand: Reach.hand(theme.reachHand)
-    onReachHandChanged: cancelShellGestures()
+    onReachHandChanged: {
+        cancelShellGestures();
+        settlePull();
+    }
     function beginPull(name, origin) {
         // Keep the top-chip swipe as an explicit release action; its live
         // top-edge preview would contradict the bottom-anchored sheet.

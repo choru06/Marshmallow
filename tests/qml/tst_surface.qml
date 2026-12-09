@@ -129,7 +129,7 @@ Item {
             surface.forceActiveFocus();
             wait(100);
         }
-        function grip() { return findChild(surface, surface.fromTop ? "sheetTopGrip" : "sheetBottomGrip"); }
+        function grip() { return findChild(surface, surface.fromTop || surface.reachable ? "sheetTopGrip" : "sheetBottomGrip"); }
         function point(item) { return item.mapToItem(root, item.width / 2, item.height / 2); }
         function begin(item, dx, dy) {
             const p = point(item);
