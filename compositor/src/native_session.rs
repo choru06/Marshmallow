@@ -131,6 +131,7 @@ pub struct ResumeConfig {
     pub render: PathBuf,
     pub connector: String,
     pub gbm: bool,
+    pub allow_active_takeover: bool,
     pub input_paths: Vec<PathBuf>,
     pub input_auto: bool,
 }
@@ -195,7 +196,7 @@ pub fn register(
                     }
                     let source = crate::native_session::input(&session, &config.input_paths, config.input_auto)?;
                     let Backend::Headless(backend) = &mut state.backend else { return Err("missing native backend".into()); };
-                    backend.resume_native(&session, &primary, &config.connector, config.gbm, &state.output, &handle)?;
+                    backend.resume_native(&session, &primary, &config.connector, config.gbm, config.allow_active_takeover, &state.output, &handle)?;
                     input_token = install_input(&handle, session.clone(), source, tracker.clone())?;
                     // Force a new keyboard focus calculation after clearing grabs.
                     state.focus = None;
@@ -338,6 +339,8 @@ impl InputTracker {
             }
             InputEvent::DeviceAdded { device } => {
                 tracing::info!(device = %device.id(), "native input device connected");
+                let mut dev = device.clone();
+                crate::input_config::apply_libinput_device(&mut dev, &state.config.input);
                 // Forward topology so tablet-v2 clients see the actual device.
             }
             _ => {}

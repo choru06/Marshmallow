@@ -1,0 +1,556 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Black-box protocol tests for stage 1-5 prototypes:
+//! - wlr-screencopy-unstable-v1 (real SHM pixel readback + lock rejection)
+//! - wlr-foreign-toplevel-management-v1 (window metadata + minimize/maximize/close control)
+//! - --transform 90 output transform propagation
+
+#![allow(clippy::expect_used, clippy::unwrap_used)]
+
+use std::{
+    fs::{self, File},
+    io::{Read as _, Seek as _, SeekFrom, Write as _},
+    os::{
+        fd::AsFd,
+        unix::{fs::PermissionsExt, net::UnixStream},
+    },
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    sync::atomic::{AtomicU32, Ordering},
+    thread,
+    time::{Duration, Instant},
+};
+
+use wayland_client::{
+    delegate_noop,
+    protocol::{
+        wl_buffer::WlBuffer,
+        wl_compositor::WlCompositor,
+        wl_output::{self, WlOutput},
+        wl_registry::{self, WlRegistry},
+        wl_seat::WlSeat,
+        wl_shm::{self, WlShm},
+        wl_shm_pool::WlShmPool,
+        wl_surface::WlSurface,
+    },
+    Connection, Dispatch, EventQueue, QueueHandle, WEnum,
+};
+use wayland_protocols::{
+    ext::session_lock::v1::client::{
+        ext_session_lock_manager_v1::ExtSessionLockManagerV1,
+        ext_session_lock_v1::{self, ExtSessionLockV1},
+    },
+    xdg::shell::client::{
+        xdg_surface::{self, XdgSurface},
+        xdg_toplevel::{self, XdgToplevel},
+        xdg_wm_base::{self, XdgWmBase},
+    },
+};
+use wayland_protocols_wlr::{
+    foreign_toplevel::v1::client::{
+        zwlr_foreign_toplevel_handle_v1::{self as ft_handle, ZwlrForeignToplevelHandleV1},
+        zwlr_foreign_toplevel_manager_v1::{self as ft_manager, ZwlrForeignToplevelManagerV1},
+    },
+    screencopy::v1::client::{
+        zwlr_screencopy_frame_v1::{self as sc_frame, ZwlrScreencopyFrameV1},
+        zwlr_screencopy_manager_v1::ZwlrScreencopyManagerV1,
+    },
+};
+
+const TIMEOUT: Duration = Duration::from_secs(10);
+static NEXT_ID: AtomicU32 = AtomicU32::new(0);
+
+struct Compositor {
+    child: Child,
+    runtime_dir: PathBuf,
+    socket: PathBuf,
+}
+
+impl Compositor {
+    fn start(extra_args: &[&str]) -> Self {
+        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        let runtime_dir = std::env::temp_dir().join(format!("mm-proto-{}-{id}", std::process::id()));
+        let _ = fs::remove_dir_all(&runtime_dir);
+        fs::create_dir_all(&runtime_dir).unwrap();
+        fs::set_permissions(&runtime_dir, fs::Permissions::from_mode(0o700)).unwrap();
+        let socket_name = "wayland-proto";
+        let socket = runtime_dir.join(socket_name);
+        let cfg_dir = runtime_dir.join("marshmallow");
+        fs::create_dir_all(&cfg_dir).unwrap();
+        fs::write(cfg_dir.join("compositor.toml"), "window_animation_ms = 0\n").unwrap();
+
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_marshmallow-compositor"));
+        cmd.args(["--backend", "headless", "--no-autostart", "--socket", socket_name])
+            .args(extra_args)
+            .env("XDG_RUNTIME_DIR", &runtime_dir)
+            .env("XDG_CONFIG_HOME", &runtime_dir)
+            .env_remove("WAYLAND_DISPLAY")
+            .env_remove("WAYLAND_SOCKET")
+            .env_remove("DISPLAY")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        let mut child = cmd.spawn().expect("spawn compositor");
+        let deadline = Instant::now() + TIMEOUT;
+        while Instant::now() < deadline {
+            if socket.exists() {
+                return Self { child, runtime_dir, socket };
+            }
+            if let Some(status) = child.try_wait().unwrap() {
+                panic!("compositor exited early: {status}");
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        panic!("compositor socket did not appear");
+    }
+
+    fn connect(&self) -> (EventQueue<ClientState>, ClientState) {
+        let stream = UnixStream::connect(&self.socket).expect("connect wayland socket");
+        let conn = Connection::from_socket(stream).expect("wayland connection");
+        let mut queue = conn.new_event_queue::<ClientState>();
+        let qh = queue.handle();
+        let _registry = conn.display().get_registry(&qh, ());
+        let mut state = ClientState::default();
+        queue.roundtrip(&mut state).expect("initial roundtrip");
+        queue.roundtrip(&mut state).expect("output roundtrip");
+        (queue, state)
+    }
+}
+
+impl Drop for Compositor {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let _ = fs::remove_dir_all(&self.runtime_dir);
+    }
+}
+
+#[derive(Default)]
+struct ToplevelRecord {
+    handle: Option<ZwlrForeignToplevelHandleV1>,
+    title: String,
+    app_id: String,
+    maximized: bool,
+    minimized: bool,
+    activated: bool,
+    fullscreen: bool,
+    done: bool,
+    closed: bool,
+}
+
+#[derive(Default)]
+struct ScreencopyResult {
+    buffer_info: Option<(wl_shm::Format, u32, u32, u32)>,
+    buffer_done: bool,
+    ready: bool,
+    failed: bool,
+}
+
+#[derive(Default)]
+struct ClientState {
+    compositor: Option<WlCompositor>,
+    shm: Option<WlShm>,
+    wm_base: Option<XdgWmBase>,
+    output: Option<WlOutput>,
+    seat: Option<WlSeat>,
+    lock_manager: Option<ExtSessionLockManagerV1>,
+    screencopy_manager: Option<ZwlrScreencopyManagerV1>,
+    foreign_manager: Option<ZwlrForeignToplevelManagerV1>,
+    output_transform: Option<wl_output::Transform>,
+    xdg_configured: bool,
+    xdg_closed: bool,
+    xdg_maximized: bool,
+    locked: bool,
+    toplevels: Vec<ToplevelRecord>,
+    screencopy: ScreencopyResult,
+}
+
+impl Dispatch<WlRegistry, ()> for ClientState {
+    fn event(
+        state: &mut Self,
+        registry: &WlRegistry,
+        event: wl_registry::Event,
+        _: &(),
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+    ) {
+        if let wl_registry::Event::Global { name, interface, version } = event {
+            match interface.as_str() {
+                "wl_compositor" => state.compositor = Some(registry.bind(name, version.min(5), qh, ())),
+                "wl_shm" => state.shm = Some(registry.bind(name, version.min(2), qh, ())),
+                "xdg_wm_base" => state.wm_base = Some(registry.bind(name, version.min(6), qh, ())),
+                "wl_output" if state.output.is_none() => {
+                    state.output = Some(registry.bind(name, version.min(4), qh, ()));
+                }
+                "wl_seat" if state.seat.is_none() => {
+                    state.seat = Some(registry.bind(name, version.min(7), qh, ()));
+                }
+                "ext_session_lock_manager_v1" => {
+                    state.lock_manager = Some(registry.bind(name, 1, qh, ()));
+                }
+                "zwlr_screencopy_manager_v1" => {
+                    state.screencopy_manager = Some(registry.bind(name, version.min(3), qh, ()));
+                }
+                "zwlr_foreign_toplevel_manager_v1" => {
+                    state.foreign_manager = Some(registry.bind(name, version.min(3), qh, ()));
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+delegate_noop!(ClientState: ignore WlCompositor);
+delegate_noop!(ClientState: ignore WlShm);
+delegate_noop!(ClientState: ignore WlShmPool);
+delegate_noop!(ClientState: ignore WlBuffer);
+delegate_noop!(ClientState: ignore WlSurface);
+delegate_noop!(ClientState: ignore WlSeat);
+delegate_noop!(ClientState: ignore ExtSessionLockManagerV1);
+delegate_noop!(ClientState: ignore ZwlrScreencopyManagerV1);
+
+impl Dispatch<WlOutput, ()> for ClientState {
+    fn event(
+        state: &mut Self,
+        _: &WlOutput,
+        event: wl_output::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wl_output::Event::Geometry { transform: WEnum::Value(transform), .. } = event {
+            state.output_transform = Some(transform);
+        }
+    }
+}
+
+impl Dispatch<XdgWmBase, ()> for ClientState {
+    fn event(
+        _: &mut Self,
+        wm: &XdgWmBase,
+        event: xdg_wm_base::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let xdg_wm_base::Event::Ping { serial } = event {
+            wm.pong(serial);
+        }
+    }
+}
+
+impl Dispatch<XdgSurface, ()> for ClientState {
+    fn event(
+        state: &mut Self,
+        xdg: &XdgSurface,
+        event: xdg_surface::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let xdg_surface::Event::Configure { serial } = event {
+            xdg.ack_configure(serial);
+            state.xdg_configured = true;
+        }
+    }
+}
+
+impl Dispatch<XdgToplevel, ()> for ClientState {
+    fn event(
+        state: &mut Self,
+        _: &XdgToplevel,
+        event: xdg_toplevel::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            xdg_toplevel::Event::Configure { states, .. } => {
+                state.xdg_maximized = states
+                    .chunks_exact(4)
+                    .any(|b| u32::from_ne_bytes(b.try_into().unwrap()) == xdg_toplevel::State::Maximized as u32);
+            }
+            xdg_toplevel::Event::Close => state.xdg_closed = true,
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<ExtSessionLockV1, ()> for ClientState {
+    fn event(
+        state: &mut Self,
+        _: &ExtSessionLockV1,
+        event: ext_session_lock_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if matches!(event, ext_session_lock_v1::Event::Locked) {
+            state.locked = true;
+        }
+    }
+}
+
+impl Dispatch<ZwlrScreencopyFrameV1, ()> for ClientState {
+    fn event(
+        state: &mut Self,
+        _: &ZwlrScreencopyFrameV1,
+        event: sc_frame::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            sc_frame::Event::Buffer { format: WEnum::Value(format), width, height, stride } => {
+                if state.screencopy.buffer_info.is_none() {
+                    state.screencopy.buffer_info = Some((format, width, height, stride));
+                }
+            }
+            sc_frame::Event::BufferDone => state.screencopy.buffer_done = true,
+            sc_frame::Event::Ready { .. } => state.screencopy.ready = true,
+            sc_frame::Event::Failed => state.screencopy.failed = true,
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<ZwlrForeignToplevelManagerV1, ()> for ClientState {
+    fn event(
+        state: &mut Self,
+        _: &ZwlrForeignToplevelManagerV1,
+        event: ft_manager::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let ft_manager::Event::Toplevel { toplevel } = event {
+            state.toplevels.push(ToplevelRecord {
+                handle: Some(toplevel),
+                ..Default::default()
+            });
+        }
+    }
+    wayland_client::event_created_child!(
+        ClientState,
+        ZwlrForeignToplevelManagerV1,
+        [0 => (ZwlrForeignToplevelHandleV1, ())]
+    );
+}
+
+impl Dispatch<ZwlrForeignToplevelHandleV1, ()> for ClientState {
+    fn event(
+        state: &mut Self,
+        proxy: &ZwlrForeignToplevelHandleV1,
+        event: ft_handle::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        let Some(entry) = state.toplevels.iter_mut().find(|e| e.handle.as_ref() == Some(proxy)) else {
+            return;
+        };
+        match event {
+            ft_handle::Event::Title { title } => entry.title = title,
+            ft_handle::Event::AppId { app_id } => entry.app_id = app_id,
+            ft_handle::Event::State { state } => {
+                entry.maximized = false;
+                entry.minimized = false;
+                entry.activated = false;
+                entry.fullscreen = false;
+                for bytes in state.chunks_exact(4) {
+                    match u32::from_ne_bytes(bytes.try_into().unwrap()) {
+                        0 => entry.maximized = true,
+                        1 => entry.minimized = true,
+                        2 => entry.activated = true,
+                        3 => entry.fullscreen = true,
+                        _ => {}
+                    }
+                }
+            }
+            ft_handle::Event::Done => entry.done = true,
+            ft_handle::Event::Closed => entry.closed = true,
+            _ => {}
+        }
+    }
+}
+
+fn create_shm_buffer(
+    dir: &Path,
+    name: &str,
+    shm: &WlShm,
+    qh: &QueueHandle<ClientState>,
+    width: i32,
+    height: i32,
+    format: wl_shm::Format,
+    pixel_bgra: [u8; 4],
+) -> (File, WlBuffer) {
+    let stride = width * 4;
+    let size = (stride * height) as usize;
+    let path = dir.join(name);
+    let mut file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(&path)
+        .unwrap();
+    let mut data = Vec::with_capacity(size);
+    for _ in 0..(width * height) {
+        data.extend_from_slice(&pixel_bgra);
+    }
+    file.write_all(&data).unwrap();
+    let pool = shm.create_pool(file.as_fd(), size as i32, qh, ());
+    let buffer = pool.create_buffer(0, width, height, stride, format, qh, ());
+    pool.destroy();
+    (file, buffer)
+}
+
+#[test]
+fn screencopy_reads_real_window_pixels_and_blocks_while_locked() {
+    let comp = Compositor::start(&["--size", "320x240"]);
+    let (mut queue, mut state) = comp.connect();
+    let qh = queue.handle();
+
+    // Map a solid red window centered on the 320x240 output.
+    let surface = state.compositor.as_ref().unwrap().create_surface(&qh, ());
+    let xdg = state.wm_base.as_ref().unwrap().get_xdg_surface(&surface, &qh, ());
+    let toplevel = xdg.get_toplevel(&qh, ());
+    toplevel.set_title("RedBox".into());
+    toplevel.set_app_id("red.box".into());
+    surface.commit();
+    queue.roundtrip(&mut state).unwrap();
+    assert!(state.xdg_configured);
+
+    // Little-endian ARGB8888 red = [B=0, G=0, R=255, A=255]
+    let (_win_file, win_buf) = create_shm_buffer(
+        &comp.runtime_dir,
+        "win.shm",
+        state.shm.as_ref().unwrap(),
+        &qh,
+        160,
+        120,
+        wl_shm::Format::Argb8888,
+        [0, 0, 255, 255],
+    );
+    surface.attach(Some(&win_buf), 0, 0);
+    surface.damage_buffer(0, 0, 160, 120);
+    surface.commit();
+    queue.roundtrip(&mut state).unwrap();
+
+    // Capture full output via zwlr_screencopy_manager_v1.
+    let sc_mgr = state.screencopy_manager.as_ref().expect("screencopy global advertised");
+    let output = state.output.as_ref().unwrap();
+    let frame = sc_mgr.capture_output(0, output, &qh, ());
+    queue.roundtrip(&mut state).unwrap();
+    assert!(state.screencopy.buffer_done, "v3 should emit buffer_done");
+    let (format, width, height, stride) = state.screencopy.buffer_info.expect("buffer event");
+    assert_eq!((width, height, stride), (320, 240, 320 * 4));
+
+    let (mut cap_file, cap_buf) = create_shm_buffer(
+        &comp.runtime_dir,
+        "cap.shm",
+        state.shm.as_ref().unwrap(),
+        &qh,
+        width as i32,
+        height as i32,
+        format,
+        [0, 0, 0, 0],
+    );
+    frame.copy(&cap_buf);
+    queue.roundtrip(&mut state).unwrap();
+    assert!(state.screencopy.ready, "screencopy should complete with ready");
+    assert!(!state.screencopy.failed);
+
+    // Center pixel (160, 120) must be red (BGRA = [0, 0, 255, 255]).
+    let mut bytes = Vec::new();
+    cap_file.seek(SeekFrom::Start(0)).unwrap();
+    cap_file.read_to_end(&mut bytes).unwrap();
+    let center = (120 * 320 + 160) * 4;
+    assert_eq!(&bytes[center..center + 4], &[0, 0, 255, 255]);
+
+    // Lock the session and confirm screencopy refuses capture while locked.
+    let lock = state.lock_manager.as_ref().unwrap().lock(&qh, ());
+    let deadline = Instant::now() + TIMEOUT;
+    while !state.locked && Instant::now() < deadline {
+        queue.roundtrip(&mut state).unwrap();
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert!(state.locked);
+
+    state.screencopy = ScreencopyResult::default();
+    let _locked_frame = state
+        .screencopy_manager
+        .as_ref()
+        .unwrap()
+        .capture_output(0, state.output.as_ref().unwrap(), &qh, ());
+    queue.roundtrip(&mut state).unwrap();
+    assert!(state.screencopy.failed, "screencopy must fail while session is locked");
+    assert!(!state.screencopy.ready);
+    lock.unlock_and_destroy();
+}
+
+#[test]
+fn wlr_foreign_toplevel_reports_and_controls_windows() {
+    let comp = Compositor::start(&["--size", "640x480"]);
+    let (mut queue, mut state) = comp.connect();
+    let qh = queue.handle();
+    assert!(state.foreign_manager.is_some(), "zwlr_foreign_toplevel_manager_v1 advertised");
+
+    let surface = state.compositor.as_ref().unwrap().create_surface(&qh, ());
+    let xdg = state.wm_base.as_ref().unwrap().get_xdg_surface(&surface, &qh, ());
+    let toplevel = xdg.get_toplevel(&qh, ());
+    toplevel.set_title("ControlTarget".into());
+    toplevel.set_app_id("org.marshmallow.test".into());
+    surface.commit();
+    queue.roundtrip(&mut state).unwrap();
+
+    let (_f, buf) = create_shm_buffer(
+        &comp.runtime_dir,
+        "ctrl.shm",
+        state.shm.as_ref().unwrap(),
+        &qh,
+        200,
+        150,
+        wl_shm::Format::Argb8888,
+        [255, 128, 64, 255],
+    );
+    surface.attach(Some(&buf), 0, 0);
+    surface.commit();
+    queue.roundtrip(&mut state).unwrap();
+    queue.roundtrip(&mut state).unwrap();
+
+    let rec = state.toplevels.iter().find(|t| t.title == "ControlTarget").expect("toplevel announced");
+    assert_eq!(rec.app_id, "org.marshmallow.test");
+    assert!(rec.done);
+    assert!(rec.activated);
+    assert!(!rec.minimized);
+    let handle = rec.handle.clone().unwrap();
+
+    // Maximize via wlr-foreign-toplevel.
+    handle.set_maximized();
+    queue.roundtrip(&mut state).unwrap();
+    queue.roundtrip(&mut state).unwrap();
+    assert!(state.xdg_maximized, "set_maximized should configure toplevel maximized");
+
+    // Minimize and restore via wlr-foreign-toplevel.
+    handle.set_minimized();
+    queue.roundtrip(&mut state).unwrap();
+    queue.roundtrip(&mut state).unwrap();
+    assert!(state.toplevels.iter().find(|t| t.title == "ControlTarget").unwrap().minimized);
+
+    handle.unset_minimized();
+    queue.roundtrip(&mut state).unwrap();
+    queue.roundtrip(&mut state).unwrap();
+    assert!(!state.toplevels.iter().find(|t| t.title == "ControlTarget").unwrap().minimized);
+
+    // Close via wlr-foreign-toplevel.
+    handle.close();
+    queue.roundtrip(&mut state).unwrap();
+    assert!(state.xdg_closed, "close request should send xdg_toplevel.close");
+}
+
+#[test]
+fn output_transform_cli_propagates_to_wl_output() {
+    let comp = Compositor::start(&["--size", "640x480", "--transform", "90"]);
+    let (_queue, state) = comp.connect();
+    assert_eq!(state.output_transform, Some(wl_output::Transform::_90));
+}

@@ -490,6 +490,66 @@ impl State {
         }
     }
 
+    /// Capture RGBA pixels for a trusted wlr-screencopy request.
+    pub(crate) fn capture_screencopy_rgba(
+        &mut self,
+        output_index: usize,
+        overlay_cursor: bool,
+    ) -> Result<render::CapturedFrame, String> {
+        if self.lock.is_locked() {
+            return Err("screencopy is disabled while locking or locked".into());
+        }
+        if output_index == 0 {
+            return self.capture_frame(overlay_cursor).map_err(|err| err.to_string());
+        }
+        let cursor = if overlay_cursor { self.cursor_surface() } else { None };
+        let named_cursor = if overlay_cursor
+            && (self.pointer_constrained() || self.backend.is_native_output())
+            && !self.pointer_locked()
+        {
+            match &self.cursor_status {
+                CursorImageStatus::Named(icon) => self
+                    .seat
+                    .get_pointer()
+                    .map(|pointer| (*icon, pointer.current_location())),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        let usable = self.usable_area();
+        let viewport_offset = self.viewport_offset();
+        let strip_settle_offsets = self.strip_settle_render_offsets();
+        let window_fades = self.window_fade_scene();
+        let close_frames = self.close_animation_frames();
+        let Some(extra) = self.extra_outputs.get_mut(output_index - 1) else {
+            return Err("unknown screencopy output index".into());
+        };
+        let scene = Scene {
+            usable,
+            viewport_offset,
+            strip_settle_offsets,
+            window_fades,
+            close_frames,
+            strip_preview: None,
+            output: &extra.output,
+            space: &self.space,
+            windows: self.stack.visible_bottom_to_top().collect(),
+            fullscreen: Vec::new(),
+            lock: None,
+            cursor: cursor.as_ref().map(|(surface, pos)| (surface, *pos)),
+            named_cursor,
+            cursor_paint: &self.constraint_cursor_paint,
+            dnd_icon: None,
+            previews: [None, None],
+            assist_cards: Vec::new(),
+            thumbnail_paint: &self.assist_thumbnail_paint,
+            overview: self.overview.as_ref().map(|view| (view, &self.overview_paint)),
+            overview_exit: self.overview_exit.as_ref().map(|exit| (exit, &self.overview_paint)),
+        };
+        extra.backend.capture_rgba(&scene).map_err(|err| err.to_string())
+    }
+
     /// Read one bounded frame without performing file I/O or compression.
     fn capture_frame(&mut self, include_cursor: bool) -> Result<render::CapturedFrame, render::ScreenshotError> {
         let cursor = if include_cursor { self.cursor_surface() } else { None };

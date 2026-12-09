@@ -658,7 +658,7 @@ impl State {
                 info!("quit requested");
                 self.loop_signal.stop();
             }
-            Action::Spawn(argv) => spawn::spawn(&argv, &self.socket_name),
+            Action::Spawn(argv) => spawn::spawn_with_display(&argv, &self.socket_name, self.xwayland_display()),
             Action::Screenshot => self.take_user_screenshot(),
             Action::ConfirmRecording => {
                 if !self.lock.is_locked()
@@ -892,6 +892,7 @@ impl State {
 
     /// A physical unplug is not an intentional release of a shell action.
     /// Keep ordinary client button balancing, but disarm compositor picks.
+    #[cfg_attr(not(any(feature = "native-session", test)), allow(dead_code))]
     pub(crate) fn release_removed_buttons(&mut self, buttons: &[u32], time: u32) {
         if buttons.is_empty() { return; }
         if self.overview_pointer_press.is_some_and(|(button, _)| buttons.contains(&button)) {

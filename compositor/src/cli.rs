@@ -17,10 +17,13 @@ usage: marshmallow-compositor [options]
   --vkms-output PATH CONNECTOR  experimental headless scanout on unused VKMS only
   --vkms-multi-output PATH A,B[,C]  live Wayland outputs on idle multi-connector VKMS
   --lease-output SOCKET CONNECTOR  explicitly offered host DRM lease, direct GLES scanout
-  --native-output PATH|auto CONNECTOR  libseat native KMS (requires native-session feature)
+  --native-output PATH|auto CONNECTOR|auto  libseat native KMS (requires native-session feature)
   --native-multi-output PATH|auto A,B[,C]  same-GPU GBM multi-output (requires --native-gbm)
   --native-gbm               allocate scanout buffers using GBM (requires --native-output)
   --native-resume            opt-in VT suspend/resume with fresh KMS buffers
+  --allow-active-takeover    allow taking over an already active CRTC/fbcon (native only)
+  --transform TRANSFORM      output transform: normal, 90, 180, 270, flipped[-90|-180|-270]
+  --xwayland-satellite       start external xwayland-satellite and propagate DISPLAY
   --input-device PATH        explicit evdev input path for native session (repeatable)
   --input-auto               discover and hotplug inputs on active seat (native only)
   --headless-gles            render headless scenes with offscreen EGL/GLES
@@ -78,6 +81,9 @@ pub struct Options {
     pub native_multi_connectors: Vec<String>,
     pub native_gbm: bool,
     pub native_resume: bool,
+    pub allow_active_takeover: bool,
+    pub transform: Option<smithay::utils::Transform>,
+    pub xwayland_satellite: bool,
     pub input_devices: Vec<PathBuf>,
     pub input_auto: bool,
     pub headless_gles: bool,
@@ -110,6 +116,9 @@ impl Default for Options {
             native_multi_connectors: Vec::new(),
             native_gbm: false,
             native_resume: false,
+            allow_active_takeover: false,
+            transform: None,
+            xwayland_satellite: false,
             input_devices: Vec::new(),
             input_auto: false,
             headless_gles: false,
@@ -292,6 +301,11 @@ where
             }
             "--native-gbm" => options.native_gbm = true,
             "--native-resume" => options.native_resume = true,
+            "--allow-active-takeover" => options.allow_active_takeover = true,
+            "--transform" => {
+                options.transform = Some(crate::input_config::parse_output_transform(&value(&arg)?)?);
+            }
+            "--xwayland-satellite" => options.xwayland_satellite = true,
             "--input-device" => options.input_devices.push(PathBuf::from(value(&arg)?)),
             "--input-auto" => options.input_auto = true,
             "--headless-gles" => options.headless_gles = true,
@@ -365,6 +379,9 @@ where
     }
     if options.native_resume && options.native_output.is_none() {
         return Err("--native-resume requires --native-output".into());
+    }
+    if options.allow_active_takeover && options.native_output.is_none() {
+        return Err("--allow-active-takeover requires --native-output".into());
     }
     if !options.extra_outputs.is_empty() {
         if options.backend != BackendKind::Headless || options.headless_gles || options.native_output.is_some()

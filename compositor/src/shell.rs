@@ -3317,7 +3317,7 @@ impl State {
         }
         self.group_launch_throttle.record(&plan, now);
         for (_, argv) in &plan {
-            crate::spawn::spawn(argv, &self.socket_name);
+            crate::spawn::spawn_with_display(argv, &self.socket_name, self.xwayland_display());
         }
         Ok(plan.len())
     }

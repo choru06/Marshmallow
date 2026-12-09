@@ -372,6 +372,12 @@ pub struct Config {
     pub strip_pointer_reorder: bool,
     /// Commands started once the compositor socket is ready (argv form).
     pub autostart: Vec<Vec<String>>,
+    /// Per-device libinput preferences applied on native sessions.
+    pub input: crate::input_config::InputDeviceConfig,
+    /// Primary output transform (rotation / flip).
+    pub output_transform: smithay::utils::Transform,
+    /// Opt-in xwayland-satellite supervision settings.
+    pub xwayland: crate::xwayland::XWaylandConfig,
 }
 
 impl Default for Config {
@@ -402,6 +408,9 @@ impl Default for Config {
             viewport_boundary_resize: true,
             strip_pointer_reorder: true,
             autostart: Vec::new(),
+            input: crate::input_config::InputDeviceConfig::default(),
+            output_transform: smithay::utils::Transform::Normal,
+            xwayland: crate::xwayland::XWaylandConfig::default(),
         }
     }
 }
@@ -482,6 +491,34 @@ struct RawConfig {
     snap_zones: BTreeMap<String, Vec<u16>>,
     #[serde(default)]
     autostart: Vec<Vec<String>>,
+    #[serde(default)]
+    input: RawInputConfig,
+    #[serde(default)]
+    output_transform: Option<String>,
+    #[serde(default)]
+    xwayland: RawXWaylandConfig,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawInputConfig {
+    natural_scroll: Option<bool>,
+    tap_to_click: Option<bool>,
+    tap_and_drag: Option<bool>,
+    disable_while_typing: Option<bool>,
+    left_handed: Option<bool>,
+    accel_speed: Option<f64>,
+    accel_profile: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawXWaylandConfig {
+    #[serde(default)]
+    enabled: bool,
+    binary: Option<String>,
+    display: Option<u32>,
+    max_restarts: Option<u32>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -659,6 +696,32 @@ pub fn parse(text: &str) -> Result<Config, ConfigError> {
     if raw.window_animation_ms > MAX_WINDOW_ANIMATION_MS {
         return Err(ConfigError::Toml(format!("window_animation_ms must be 0..={MAX_WINDOW_ANIMATION_MS}")));
     }
+    let accel_profile = match raw.input.accel_profile {
+        Some(value) => Some(crate::input_config::AccelProfile::parse(&value).map_err(ConfigError::Toml)?),
+        None => None,
+    };
+    let input = crate::input_config::InputDeviceConfig {
+        natural_scroll: raw.input.natural_scroll,
+        tap_to_click: raw.input.tap_to_click,
+        tap_and_drag: raw.input.tap_and_drag,
+        disable_while_typing: raw.input.disable_while_typing,
+        left_handed: raw.input.left_handed,
+        accel_speed: raw.input.accel_speed,
+        accel_profile,
+    };
+    input.validate().map_err(ConfigError::Toml)?;
+    let output_transform = match raw.output_transform {
+        Some(value) => crate::input_config::parse_output_transform(&value).map_err(ConfigError::Toml)?,
+        None => smithay::utils::Transform::Normal,
+    };
+    let default_xw = crate::xwayland::XWaylandConfig::default();
+    let xwayland = crate::xwayland::XWaylandConfig {
+        enabled: raw.xwayland.enabled,
+        binary: raw.xwayland.binary.unwrap_or(default_xw.binary),
+        display: raw.xwayland.display,
+        max_restarts: raw.xwayland.max_restarts.unwrap_or(default_xw.max_restarts),
+    };
+    xwayland.validate().map_err(ConfigError::Toml)?;
     Ok(Config {
         keyboard: raw.keyboard,
         bindings,
@@ -685,6 +748,9 @@ pub fn parse(text: &str) -> Result<Config, ConfigError> {
         viewport_boundary_resize: raw.viewport_boundary_resize,
         strip_pointer_reorder: raw.strip_pointer_reorder,
         autostart,
+        input,
+        output_transform,
+        xwayland,
     })
 }
 

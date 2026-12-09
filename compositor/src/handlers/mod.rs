@@ -327,3 +327,5 @@ pub mod workspace;
 
 pub mod window_workspace;
 pub mod group_control;
+pub mod screencopy;
+pub mod foreign_toplevel;
