@@ -16,7 +16,8 @@ test("paint plans exactly preserve crystal geometry, vertices and order", () => 
                 for (const detailed of [false,true])
                     for (const frost of [false,true]) {
                         const args = [w,h,r,detailed,frost];
-                        assert.deepEqual(JSON.stringify(api.paintPlan(...args)), JSON.stringify(reference(api,args)));
+                        const plan = api.paintPlan(...args);
+                        assert.deepEqual(Array.from({length:plan.length}, (_,i)=>plan.at(i)), Array.from(reference(api,args)));
                     }
     for (const bad of [NaN,Infinity,undefined])
         assert.equal(api.paintPlan(bad,150,24,true,false).length,0);
@@ -30,9 +31,11 @@ test("stable geometry reuses an immutable plan and LRU is bounded", () => {
     assert.ok(Object.isFrozen(first));
     assert.equal(first.length % api.paintPlanStride,0);
     assert.ok(first.length <= 112 * api.paintPlanStride);
-    const value = first[0];
-    assert.equal(Reflect.set(first,0,-100),false);
-    assert.equal(first[0],value);
+    const value = first.at(0);
+    assert.equal(Reflect.set(first,"at",()=>-100),false);
+    assert.equal(Reflect.set(first,"length",0),false);
+    assert.equal(first.at(0),value);
+    assert.equal(first.at(first.length),undefined);
     for(let i=0;i<31;i++) api.paintPlan(500+i,150,24,true,true);
     assert.equal(api.paintPlan(...args),first); // touch MRU before eviction
     api.paintPlan(999,150,24,true,true);

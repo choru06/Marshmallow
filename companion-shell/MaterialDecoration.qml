@@ -211,10 +211,11 @@ Canvas {
             if (!(strength > 0)) return;
             const plan = Crystal.paintPlan(w, h, r, finish.detailed, frost);
             const stride = Crystal.paintPlanStride;
+            const at = plan.at;
             const body = mix(accent, white, dark ? 0.52 : 0.30);
             for (let i=0;i<plan.length;i+=stride) {
-                const x = plan[i], y = plan[i+1], size = plan[i+2], light = plan[i+3];
-                if (!plan[i+4]) {
+                const x = at(i), y = at(i+1), size = at(i+2), light = at(i+3);
+                if (!at(i+4)) {
                     const d = size * 1.25;
                     ellipse(x - d/2, y - d/2, d, d,
                         alpha(white, strength * light * 0.40));
@@ -222,15 +223,15 @@ Canvas {
                 }
                 const opacity = strength * light;
                 p.fillStyle = alpha(body, (dark ? 0.46 : 0.32) * opacity);
-                p.beginPath(); p.moveTo(plan[i+5],plan[i+6]);
-                for (let j=7;j<stride;j+=2) p.lineTo(plan[i+j],plan[i+j+1]);
+                p.beginPath(); p.moveTo(at(i+5),at(i+6));
+                for (let j=7;j<stride;j+=2) p.lineTo(at(i+j),at(i+j+1));
                 p.closePath(); p.fill();
                 // Upper-facing half is brighter. The split remains subtle,
                 // even at 100% texture/effect strength.
-                const upper = plan[i+8] < plan[i+12] ? i+7 : i+11;
+                const upper = at(i+8) < at(i+12) ? i+7 : i+11;
                 p.fillStyle = alpha(white, (frost ? 0.66 : 0.78) * opacity);
-                p.beginPath(); p.moveTo(plan[i+5],plan[i+6]);
-                p.lineTo(plan[upper],plan[upper+1]); p.lineTo(plan[i+9],plan[i+10]);
+                p.beginPath(); p.moveTo(at(i+5),at(i+6));
+                p.lineTo(at(upper),at(upper+1)); p.lineTo(at(i+9),at(i+10));
                 p.closePath(); p.fill();
             }
         }

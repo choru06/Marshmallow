@@ -20,9 +20,10 @@ function baseline(args) {
 function candidate(args) {
     let sum = 0;
     const plan = current.paintPlan(...args);
+    const at = plan.at;
     for (let i=0;i<plan.length;i+=current.paintPlanStride) {
-        sum += plan[i] + plan[i+1] + plan[i+2] + plan[i+3];
-        if(plan[i+4]) for(let j=5;j<13;j+=2) sum += plan[i+j] + plan[i+j+1];
+        sum += at(i) + at(i+1) + at(i+2) + at(i+3);
+        if(at(i+4)) for(let j=5;j<13;j+=2) sum += at(i+j) + at(i+j+1);
     }
     return sum;
 }

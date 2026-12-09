@@ -24,7 +24,8 @@ function buildCrystals(width, height, radius, detailed, frost, paint) {
     var r = Math.max(0, Math.min(radius,width/2,height/2));
     var limit = detailed ? 28 : 16;
     var pitch = frost ? 9 : 12;
-    var result = [];
+    var result = paint ? new Float64Array(4*limit*13) : [];
+    var offset = 0;
     var min = Math.min, max = Math.max, floor = Math.floor;
     var cosineOf = Math.cos, sineOf = Math.sin, pi = Math.PI;
     var hash = unit;
@@ -52,13 +53,17 @@ function buildCrystals(width, height, radius, detailed, frost, paint) {
                 var cosine = cosineOf(angle), sine = sineOf(angle);
                 var ux=cosine*size, uy=sine*size;
                 var vx=-sine*size*0.68, vy=cosine*size*0.68;
-                result.push(x,y,size,light,1,x+ux,y+uy,x+vx,y+vy,x-ux,y-uy,x-vx,y-vy);
+                result[offset++]=x; result[offset++]=y; result[offset++]=size; result[offset++]=light;
+                result[offset++]=1; result[offset++]=x+ux; result[offset++]=y+uy;
+                result[offset++]=x+vx; result[offset++]=y+vy; result[offset++]=x-ux;
+                result[offset++]=y-uy; result[offset++]=x-vx; result[offset++]=y-vy;
             } else {
-                result.push(x,y,size,light,0,0,0,0,0,0,0,0,0);
+                result[offset++]=x; result[offset++]=y; result[offset++]=size; result[offset++]=light;
+                offset+=9;
             }
         }
     }
-    return result;
+    return paint ? Object.freeze({length:offset,at:function(index){return index < offset ? result[index] : undefined;}}) : result;
 }
 
 // A crystal is a tiny diamond split into two differently lit planes. Use
@@ -74,13 +79,14 @@ function vertices(crystal) {
 // Flat immutable paint geometry: x, y, size, light, facet (0/1), followed
 // by four x/y vertex pairs (zero for round crystals). No per-crystal or
 // vertex arrays on the paint path. All values use the original arithmetic.
-// At most 32 plans * 112 crystals * 13 numeric slots in this engine.
+// Private Float64 buffers avoid boxing and freezing thousands of numeric properties.
+// At most 32 plans * 112 crystals * 13 * 8 bytes of numeric payload per engine.
 var paintPlanStride = 13;
 var paintPlans = new Map();
 var paintPlanLimit = 32;
 function paintPlan(width, height, radius, detailed, frost) {
     if (!Number.isFinite(width) || !Number.isFinite(height) || !Number.isFinite(radius) || width < 32 || height < 24)
-        return [];
+        return Object.freeze({length:0,at:function(){return undefined;}});
     var r = Math.max(0, Math.min(radius,width/2,height/2));
     var key = width + "|" + height + "|" + r + "|" + !!detailed + "|" + !!frost;
     if (paintPlans.has(key)) {
@@ -89,7 +95,7 @@ function paintPlan(width, height, radius, detailed, frost) {
         paintPlans.set(key,cached);
         return cached;
     }
-    var result = Object.freeze(buildCrystals(width,height,r,detailed,frost,true));
+    var result = buildCrystals(width,height,r,detailed,frost,true);
     if (paintPlans.size >= paintPlanLimit) paintPlans.delete(paintPlans.keys().next().value);
     paintPlans.set(key,result);
     return result;
