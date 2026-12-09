@@ -77,10 +77,28 @@ def plain(value, limit):
         parser.feed(value)
         parser.close()
         value = ''.join(parser.parts)
+    return _bounded_plain_text(value, limit)
+
+
+def _normalized_lines(value):
     lines = value.splitlines()
     if len(lines) == 1:
-        return ' '.join(lines[0].split())[:limit]
-    return '\n'.join(' '.join(line.split()) for line in lines if line.strip())[:limit]
+        return ' '.join(lines[0].split())
+    return '\n'.join(' '.join(line.split()) for line in lines if line.strip())
+
+
+def _bounded_plain_text(value, limit):
+    # Normalizing any prefix yields a prefix of the full normalized text:
+    # whitespace at its right edge can only contribute a later separator.
+    # Try a bounded slice first when the input is much larger than output.
+    if limit >= 0:
+        prefix_size = max(4096, 2 * limit)
+        if len(value) > prefix_size:
+            prefix = _normalized_lines(value[:prefix_size])
+            if len(prefix) >= limit:
+                return prefix[:limit]
+            # Preserve late visible text in whitespace-heavy documents.
+    return _normalized_lines(value)[:limit]
 
 
 def content(node, tag):
@@ -128,7 +146,7 @@ def atom_text(node, tag, limit):
     else:
         # Keep existing escaped HTML compatibility for other declared types.
         return plain(''.join(child.itertext()), limit)
-    return '\n'.join(' '.join(line.split()) for line in value.splitlines() if line.strip())[:limit]
+    return _bounded_plain_text(value, limit)
 
 
 def _https_reference(base, value):
