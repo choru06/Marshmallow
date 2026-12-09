@@ -27,3 +27,23 @@ function detentPose(availableWidth, gripWidth, ready) {
     return {visible: ready === true && width > 18
         && Number.isFinite(availableWidth) && availableWidth >= width, width: width};
 }
+
+// Keep instruction and painted grip in disjoint bands. Shrink the whole
+// capsule only when the physical target is smaller than its normal pose;
+// the recognizer and its thresholds do not depend on this paint geometry.
+function gripLayout(width,height,pose,direction,reveal,hintHeight,active) {
+    const w=Number.isFinite(width)?Math.max(0,width):0;
+    const h=Number.isFinite(height)?Math.max(0,height):0;
+    const hint=Number.isFinite(hintHeight)?Math.max(0,hintHeight):0;
+    const hintVisible=active===true && w>0 && hint>0 && h>=hint+6;
+    const reserved=hintVisible?hint+6:0;
+    const band=h-reserved;
+    const top=direction>0?0:reserved;
+    const scale=Math.max(0,Math.min(1,w/pose.width,band/pose.height));
+    const gw=pose.width*scale, gh=pose.height*scale;
+    const y=top+gripY(band,gh,direction,reveal);
+    const center=y+gh/2;
+    return {width:gw,height:gh,y:y,hintVisible,
+        hintY:direction>0?Math.max(0,h-hint-4):4,
+        dotsFit:center-2.5>=top && center+2.5<=top+band};
+}

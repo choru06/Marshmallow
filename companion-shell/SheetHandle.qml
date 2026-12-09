@@ -90,14 +90,17 @@ Button {
         color: handle.visualFocus || handle.down ? handle.theme.tint : "transparent"
     }
     contentItem: Item {
+        id: gripContent
+        readonly property var layout: Geometry.gripLayout(width,height,gripBar.pose,handle.direction,
+            handle.hintReveal,gestureHintText.implicitHeight,swipe.active)
         Rectangle {
             id: gripBar
             objectName: "sheetGrip"
             readonly property var pose: Geometry.gripPose(handle.moving ? handle.paintedProgress : 0, motion.stretch)
             anchors.horizontalCenter: parent.horizontalCenter
-            y: Geometry.gripY(parent.height, height, handle.direction, handle.hintReveal)
-            width: pose.width
-            height: pose.height
+            y: gripContent.layout.y
+            width: gripContent.layout.width
+            height: gripContent.layout.height
             radius: height / 2
             color: swipe.active || handle.visualFocus ? handle.theme.berry : handle.theme.secondary
             opacity: swipe.active || handle.visualFocus || handle.theme.highContrast === true
@@ -108,7 +111,7 @@ Button {
         Item {
             objectName: "sheetGripDetent"
             readonly property var pose: Geometry.detentPose(parent.width, gripBar.width,
-                handle.presentationActive && swipe.active && swipe.releaseCandidate !== 0)
+                handle.presentationActive && swipe.active && swipe.releaseCandidate !== 0 && gripContent.layout.dotsFit)
             visible: pose.visible
             width: pose.width
             height: 5
@@ -119,12 +122,13 @@ Button {
             Rectangle { width: 4; height: 4; radius: 2; anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter; color: handle.theme.berry }
         }
         Text {
+            id: gestureHintText
             objectName: "sheetGestureHint"
             width: parent.width
-            y: handle.direction > 0 ? Math.max(0, parent.height - height - 4) : 4
+            y: gripContent.layout.hintY
             horizontalAlignment: Text.AlignHCenter
             elide: Text.ElideRight
-            visible: swipe.active
+            visible: gripContent.layout.hintVisible
             text: handle.gestureHint
             color: handle.theme.berry
             font.family: handle.theme.fontFamily

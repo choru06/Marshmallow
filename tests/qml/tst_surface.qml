@@ -565,6 +565,27 @@ Item {
             compare(spy.count, 1);
             verify(!mark.visible);
         }
+        function test_grip_large_caption_and_constrained_target_do_not_overlap() {
+            const handle=createTemporaryObject(standaloneHandle,root,{theme:theme,width:48,height:48,y:200});
+            const bar=findChild(handle,"sheetGrip"), hint=findChild(handle,"sheetGestureHint");
+            const original=theme.typeScale;
+            try {
+                theme.typeScale={caption:30,control:32,body:34};
+                for (const direction of [1,-1]) {
+                    handle.direction=direction;
+                    const touch=begin(handle,0,60*direction);
+                    verify(handle.gesture.active);
+                    verify(bar.x>=-0.001 && bar.x+bar.width<=handle.width+0.001);
+                    verify(bar.y>=0 && bar.y+bar.height<=handle.height+0.001);
+                    if (hint.visible)
+                        verify(direction>0?bar.y+bar.height<=hint.y:bar.y>=hint.y+hint.height);
+                    verify(handle.Accessible.description.includes(handle.gestureHint));
+                    release(touch);
+                }
+                handle.width=20; handle.height=12;
+                verify(bar.width<=20 && bar.y+bar.height<=12.001);
+            } finally { theme.typeScale=original; }
+        }
         function test_grip_area_direction_and_interruption() {
             const handle = createTemporaryObject(standaloneHandle, root, {theme: theme, direction: 1, y: 200});
             waitForRendering(handle);

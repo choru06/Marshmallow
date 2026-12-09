@@ -41,3 +41,24 @@ test("ready dots occupy a bounded span and disappear on insufficient space", () 
     }
     assert.equal(G.detentPose(176, NaN, true).visible, false);
 });
+
+test("paint bands fit constrained handles and never cover large gesture instructions",()=>{
+    for (const width of [0,1,12,32,48,64,176])
+    for (const height of [0,1,8,16,24,48,80,120])
+    for (const hint of [0,13,24,32,48,100])
+    for (const direction of [-1,1]) for (const active of [false,true])
+    for (const progress of [0,0.25,0.5,1]) {
+        const pose=G.gripPose(progress,0.035);
+        const p=G.gripLayout(width,height,pose,direction,progress,hint,active);
+        assert.ok(p.width>=0 && p.width<=width+1e-9);
+        assert.ok(p.height>=0 && p.y>=0 && p.y+p.height<=height+1e-9);
+        if (p.hintVisible) {
+            assert.ok(p.hintY>=0 && p.hintY+hint<=height);
+            assert.ok(direction>0?p.y+p.height<=p.hintY:p.y>=p.hintY+hint);
+        }
+        if (p.dotsFit) assert.ok(p.y+p.height/2>=2.5 && p.y+p.height/2<=height-2.5);
+        if (width>=pose.width && height>hint+11)
+            assert.ok(Math.abs(p.width*p.height-(1-Math.PI/4)*p.height*p.height
+                -(44*5-(1-Math.PI/4)*25))<1e-9);
+    }
+});
