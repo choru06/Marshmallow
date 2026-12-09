@@ -237,3 +237,31 @@ test("microphone diagnostics require a uniquely observed serial in the entire in
     const wrongClass={...source,properties:{...source.properties,"media.class":"Audio/Sink"}};
     assert.equal(logic.microphoneTestSerial(true,[wrongClass],wrongClass,null),"");
 });
+
+
+test("unsafe or empty audio labels fall back to the first readable candidate", () => {
+    for (const bad of ["  ", "bad\u202eApp", "bad\nApp", "bad\u0000App", "bad\u2066App", "x".repeat(161), {}, 42]) {
+        const stream = node(17, {description:"  Player   2 ", properties:{"application.name":bad}});
+        assert.equal(logic.streamLabel(stream),"Player 2");
+        const device = node(18,{description:bad,nickname:" USB   DAC ",name:"alsa"});
+        assert.equal(logic.deviceLabel(device),"USB DAC");
+    }
+    assert.equal(logic.streamLabel(node(7,{description:"",name:"\u202e",properties:{"application.name":"\u0000"}})),"알 수 없는 앱");
+    assert.equal(logic.deviceLabel(node(9,{description:"\t",nickname:"",properties:{"node.nick":"\u202e","device.description":"Headset"}})),"Headset");
+    assert.equal(logic.streamLabel(node(1,{properties:{"application.name":"한글 👩‍💻"}})),"한글 👩‍💻");
+});
+test("mixer search and disambiguation use the same sanitized display names", () => {
+    const a=node(7,{description:"Player",properties:{"application.name":"bad\u202e","media.name":"Music"}});
+    const b=node(8,{properties:{"application.name":"  Player  ","media.name":"Video"}});
+    const c=node(9,{description:"Other",properties:{"application.name":"x".repeat(161)}});
+    const list=[a,b,c];
+    const labels=logic.streamDisplayLabels(list);
+    assert.equal(labels.get(a),"Music · Player");
+    assert.equal(labels.get(b),"Video · Player");
+    assert.equal(labels.get(c),"Other");
+    for(const n of list) assert.equal(labels.get(n),logic.streamDisplayLabel(n,list));
+    assert.deepEqual(Array.from(logic.filterStreams(list,"Player")),[a,b]);
+    assert.deepEqual(Array.from(logic.filterStreams(list,"bad")),[]);
+    assert.deepEqual(Array.from(logic.filterStreams(list,"xxx")),[]);
+    assert.deepEqual(Array.from(logic.filterStreams(list,"player music")),[a]);
+});

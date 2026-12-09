@@ -83,14 +83,21 @@ function playbackStreams(nodes) {
     return result;
 }
 
-// Trim the technical tails ALSA adds ("Analog Stereo", "Digital Stereo
-// (HDMI 2)") only when something readable remains, and keep the name short.
+// PipeWire labels are untrusted display metadata, not node identities.
+// Reject invisible formatting/control characters and unbounded labels;
+// choose the first usable candidate rather than truncating an identity.
+function readableLabel(raw) {
+    if (typeof raw !== "string" || raw.length > 160
+            || /[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/.test(raw)) return "";
+    return raw.trim().replace(/\s+/g, " ");
+}
+
 function deviceLabel(node) {
     if (!node) return "";
-    const raw = String(node.description || node.nickname || prop(node, ["node.nick", "device.description"])
-                       || node.name || "").trim();
-    if (!raw) return "장치 " + (node.id !== undefined ? node.id : "");
-    return raw.replace(/\s+/g, " ");
+    const values = props(node);
+    return readableLabel(node.description) || readableLabel(node.nickname)
+        || readableLabel(values["node.nick"]) || readableLabel(values["device.description"])
+        || readableLabel(node.name) || "장치 " + (node.id !== undefined ? node.id : "");
 }
 
 // Icon ids that exist in icons/Fluent.js. Unknown kinds fall back to the
@@ -128,18 +135,15 @@ function kindSymbol(kind, sink) {
 
 function streamLabel(node) {
     if (!node) return "";
-    const name = prop(node, ["application.name"]) || String(node.description || node.nickname || node.name || "").trim();
-    return name || "알 수 없는 앱";
+    return readableLabel(props(node)["application.name"]) || readableLabel(node.description)
+        || readableLabel(node.nickname) || readableLabel(node.name) || "알 수 없는 앱";
 }
 
 // Media titles are untrusted local metadata. They are display text only and
 // never identify the node to adjust. Avoid control/bidi characters and huge
 // labels; an absent or ambiguous title gets a short stream-ID label instead.
 function streamMediaLabel(node) {
-    const raw = props(node)["media.name"];
-    if (typeof raw !== "string" || raw.length > 160
-            || /[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/.test(raw)) return "";
-    const label = raw.trim().replace(/\s+/g, " ");
+    const label = readableLabel(props(node)["media.name"]);
     return label && labelKey(label) !== labelKey(streamLabel(node)) ? label : "";
 }
 function labelKey(text) {
