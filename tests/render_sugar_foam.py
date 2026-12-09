@@ -112,6 +112,10 @@ def main():
                     view.deleteLater()
                     app.processEvents()
 
+    # Compare the production marshmallow material on both source revisions.
+    from render_sugar_pore import render_study
+    render_study(app, repo, output / "pore")
+
 
 if __name__ == "__main__":
     main()
