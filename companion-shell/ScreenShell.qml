@@ -2243,6 +2243,7 @@ Scope {
             notice: scene.islandNotice
             noticeAction: scene.islandNoticeAction ? scene.islandNoticeAction.label : ""
             noticeActionName: scene.islandNoticeAction ? scene.islandNoticeAction.name || "" : ""
+            noticeActionToken: scene.islandNoticeAction
             onNoticeActionTriggered: scene.runNoticeAction()
             onExpandedChanged: if (expanded) island.requestControlsFocus()
         }
