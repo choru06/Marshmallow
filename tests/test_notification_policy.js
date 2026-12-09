@@ -475,3 +475,15 @@ test("delivery action targets reject redelivery, recycled IDs and action-only re
     note.body="new";
     assert.equal(policy.sameDeliveryActionTarget(delivery,policy.deliveryActionTarget(note,1)),false);
 });
+
+test('control-bearing app names cannot alias a muted display group', () => {
+    const muted = policy.changeMutedApps([], 'Mail App', true);
+    for (const name of ['Mail\nApp','Mail\tApp','Mail\rApp','Mail\u0085App','Mail\u0000App']) {
+        assert.equal(policy.muteKey(name), '', name);
+        assert.equal(policy.popupAllowed({appName:name,urgency:1},2,false,muted),true);
+        assert.equal(policy.changeMutedApps(muted,name,false),muted);
+    }
+    assert.equal(policy.muteKey(' Mail   App '),'Mail App');
+    assert.equal(policy.popupAllowed({appName:' Mail   App ',urgency:1},2,false,muted),false);
+    assert.equal(policy.popupAllowed({appName:'Mail App',urgency:2},2,true,muted),true);
+});
