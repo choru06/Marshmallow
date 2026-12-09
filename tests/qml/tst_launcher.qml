@@ -52,7 +52,7 @@ Item {
         property string page: "apps"
         property string initialQuery: ""
         property var runningIds: []
-        property bool standaloneMonitor: true
+        property bool standaloneMonitor: false
         property string actionMessage: ""
         property var notify: null
         property bool captureReady: false
@@ -91,6 +91,7 @@ Item {
             testTheme.favoriteFolders = [];
             testTheme.highContrast = false;
             testTheme.graphicsQuality = "balanced";
+            scene.standaloneMonitor = false;
             scene.runningIds = [];
             testTheme.recentApps = [];
             testTheme.motionEnabled = false;
@@ -709,6 +710,7 @@ Item {
             const upper = launcher.entries.find(e => e.id === "Test.Editor");
             const lower = launcher.entries.find(e => e.id === "test.editor");
             verify(!!upper && !!lower);
+            scene.standaloneMonitor = true;
             scene.runningIds = ["test.editor"];
             tryVerify(() => launcher.runningId(upper) === "" && launcher.runningId(lower) === "test.editor");
             scene.standaloneMonitor = false;
@@ -722,6 +724,7 @@ Item {
             compare(testTheme.pinnedApps.join(","), "Test.Editor,test.editor");
             launcher.togglePin(upper);
             compare(testTheme.pinnedApps.join(","), "test.editor");
+            scene.standaloneMonitor = false;
         }
     }
 }
