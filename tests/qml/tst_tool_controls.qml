@@ -78,6 +78,40 @@ Item {
             return button;
         }
 
+        function test_live_large_type_fits_field_and_choice_rows() {
+            const original = sampleTheme.typeScale;
+            try {
+                const initial = field.implicitHeight;
+                sampleTheme.typeScale = Object.assign({}, original, {body: 42, control: 42});
+                field.text = "한글 128.5";
+                tryVerify(() => field.implicitHeight > initial);
+                verify(field.height >= field.contentHeight + field.topPadding + field.bottomPadding - 1);
+                verify(choice.height >= choice.contentItem.implicitHeight + 2 * 8);
+                choice.forceActiveFocus(Qt.TabFocusReason);
+                keyClick(Qt.Key_Space);
+                tryCompare(choice.popup, "opened", true);
+                const list = choice.popup.contentItem;
+                tryVerify(() => list.itemAtIndex(choice.currentIndex) !== null);
+                const option = list.itemAtIndex(choice.currentIndex);
+                const stamp = findChild(option, "toolChoiceSelectionStamp");
+                verify(stamp && stamp.visible);
+                verify(stamp.height > 24);
+                verify(option.height >= stamp.height + 16);
+                verify(option.contentItem.rightPadding >= stamp.width + 16);
+                keyClick(Qt.Key_Escape);
+                controls.LayoutMirroring.enabled = true;
+                keyClick(Qt.Key_Space);
+                tryCompare(choice.popup, "opened", true);
+                tryVerify(() => choice.popup.contentItem.itemAtIndex(choice.currentIndex) !== null);
+                const mirrored = choice.popup.contentItem.itemAtIndex(choice.currentIndex);
+                verify(mirrored.contentItem.leftPadding >= choice.stampSize + 16);
+                compare(choice.currentIndex, 0);
+            } finally {
+                choice.popup.close();
+                controls.LayoutMirroring.enabled = false;
+                sampleTheme.typeScale = original;
+            }
+        }
         function test_choice_is_named_and_touch_sized() {
             compare(choice.Accessible.name, "길이 단위");
             verify(choice.height >= 48, "choice height " + choice.height);
