@@ -99,6 +99,7 @@ pub enum Action {
     SnapGroupRestoreProfile(String),
     SnapGroupLaunchProfile(String),
     RestoreFloating,
+    ToggleFloating,
     PlaceFloating(FloatingAnchor),
     NudgeFloating { direction: Nudge, fine: bool },
     PresetFloating(SizePreset),
@@ -245,6 +246,7 @@ impl Action {
             Action::Snap(SnapSide::Fill) => "snap-fill",
             Action::Snap(SnapSide::Grid(cell)) => return cell.action_name(),
             Action::RestoreFloating => "restore-floating",
+            Action::ToggleFloating => "toggle-floating",
             Action::Spawn(_) => "spawn",
             Action::SwitchWorkspace(number) => return format!("workspace-{number}"),
             Action::MoveToWorkspace(number) => return format!("move-to-workspace-{number}"),
@@ -389,6 +391,10 @@ pub struct Config {
     pub outputs: Vec<crate::output_config::OutputConfig>,
     /// Optional command spawned when Super_L/Super_R is tapped alone.
     pub super_tap_command: Option<Vec<String>>,
+    /// Cursor theme and logical size propagated to clients and software cursors.
+    pub cursor: crate::cursor_config::CursorConfig,
+    /// When true, hovering over a window moves keyboard focus to it without raising.
+    pub focus_follows_mouse: bool,
 }
 
 impl Default for Config {
@@ -426,6 +432,8 @@ impl Default for Config {
             window_rules: Vec::new(),
             outputs: Vec::new(),
             super_tap_command: None,
+            cursor: crate::cursor_config::CursorConfig::default(),
+            focus_follows_mouse: false,
         }
     }
 }
@@ -520,6 +528,10 @@ struct RawConfig {
     output: Vec<crate::output_config::RawOutputConfig>,
     #[serde(default)]
     super_tap_command: Option<Vec<String>>,
+    #[serde(default)]
+    cursor: crate::cursor_config::RawCursorConfig,
+    #[serde(default)]
+    focus_follows_mouse: bool,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -748,6 +760,7 @@ pub fn parse(text: &str) -> Result<Config, ConfigError> {
     };
     xwayland.validate().map_err(ConfigError::Toml)?;
     let appearance = crate::focus_ring::parse_appearance(raw.appearance).map_err(ConfigError::Toml)?;
+    let cursor = crate::cursor_config::parse_cursor(raw.cursor).map_err(ConfigError::Toml)?;
     let window_rules = crate::window_rules::parse_window_rules(raw.window_rule).map_err(ConfigError::Toml)?;
     let outputs = crate::output_config::parse_output_configs(raw.output).map_err(ConfigError::Toml)?;
     if let Some(ref argv) = raw.super_tap_command {
@@ -786,6 +799,8 @@ pub fn parse(text: &str) -> Result<Config, ConfigError> {
         window_rules,
         outputs,
         super_tap_command: raw.super_tap_command,
+        cursor,
+        focus_follows_mouse: raw.focus_follows_mouse,
     })
 }
 
@@ -894,16 +909,9 @@ impl Config {
     }
 }
 
-fn parse_binding(raw: &RawBinding, zones: &BTreeMap<String, SnapZone>) -> Result<Binding, ConfigError> {
-    let error = |reason: &str| ConfigError::Binding {
-        keys: raw.keys.clone(),
-        reason: reason.to_owned(),
-    };
-    let combo = parse_combo(&raw.keys).map_err(|reason| error(&reason))?;
-    if raw.action != "spawn" && !raw.command.is_empty() {
-        return Err(error("only spawn takes a command"));
-    }
-    let action = match raw.action.as_str() {
+/// Parses a single named compositor action (excluding `spawn`), for IPC and bindings.
+pub fn parse_action_name(name: &str, zones: &BTreeMap<String, SnapZone>) -> Result<Action, String> {
+    let action = match name {
         "close" => Action::CloseWindow,
         "screenshot" => Action::Screenshot,
         "confirm-recording" => Action::ConfirmRecording,
@@ -983,6 +991,7 @@ fn parse_binding(raw: &RawBinding, zones: &BTreeMap<String, SnapZone>) -> Result
         "viewport-width-reset" => Action::AdjustViewportWidth(ViewportWidthChange::Reset),
         "snap-fill" => Action::Snap(SnapSide::Fill),
         "restore-floating" => Action::RestoreFloating,
+        "toggle-floating" => Action::ToggleFloating,
         "snap-assist-next" => Action::SnapAssistNext,
         "snap-assist-accept" => Action::SnapAssistAccept,
         "snap-assist-cancel" => Action::SnapAssistCancel,
@@ -1021,10 +1030,6 @@ fn parse_binding(raw: &RawBinding, zones: &BTreeMap<String, SnapZone>) -> Result
         "place-floating-bottom-left" => Action::PlaceFloating(FloatingAnchor::BottomLeft),
         "place-floating-bottom" => Action::PlaceFloating(FloatingAnchor::Bottom),
         "place-floating-bottom-right" => Action::PlaceFloating(FloatingAnchor::BottomRight),
-        "spawn" => {
-            validate_command(&raw.command).map_err(error)?;
-            Action::Spawn(raw.command.clone())
-        },
         other => {
             let target = |suffix: &str| suffix.parse::<u8>().ok()
                 .filter(|number| (1..=WORKSPACE_COUNT).contains(number) && suffix == number.to_string());
@@ -1036,7 +1041,7 @@ fn parse_binding(raw: &RawBinding, zones: &BTreeMap<String, SnapZone>) -> Result
                 Action::SnapGroupLaunchProfile(name.to_owned())
             } else if let Some(name) = other.strip_prefix("snap-zone-") {
                 let zone = zones.get(name).copied()
-                    .ok_or_else(|| error(&format!("unknown snap zone {name:?}")))?;
+                    .ok_or_else(|| format!("unknown snap zone {name:?}"))?;
                 Action::Snap(SnapSide::Zone(zone))
             } else if let Some(number) = other
                 .strip_prefix("snap-group-move-to-workspace-")
@@ -1052,9 +1057,27 @@ fn parse_binding(raw: &RawBinding, zones: &BTreeMap<String, SnapZone>) -> Result
             } else if let Some(cell) = GridCell::parse(other) {
                 Action::Snap(SnapSide::Grid(cell))
             } else {
-                return Err(error(&format!("unknown or invalid action {other:?}")));
+                return Err(format!("unknown or invalid action {other:?}"));
             }
         }
+    };
+    Ok(action)
+}
+
+fn parse_binding(raw: &RawBinding, zones: &BTreeMap<String, SnapZone>) -> Result<Binding, ConfigError> {
+    let error = |reason: &str| ConfigError::Binding {
+        keys: raw.keys.clone(),
+        reason: reason.to_owned(),
+    };
+    let combo = parse_combo(&raw.keys).map_err(|reason| error(&reason))?;
+    if raw.action != "spawn" && !raw.command.is_empty() {
+        return Err(error("only spawn takes a command"));
+    }
+    let action = if raw.action == "spawn" {
+        validate_command(&raw.command).map_err(error)?;
+        Action::Spawn(raw.command.clone())
+    } else {
+        parse_action_name(&raw.action, zones).map_err(|reason| error(&reason))?
     };
     Ok(Binding { combo, action, allow_when_locked: raw.allow_when_locked })
 }
@@ -1226,6 +1249,7 @@ fn default_bindings() -> Vec<Binding> {
         ("Super+Ctrl+Alt+Shift+2", Action::SetViewportWidth(ViewportWidth::Normal)),
         ("Super+Ctrl+Alt+Shift+3", Action::SetViewportWidth(ViewportWidth::Wide)),
         ("Super+Down", Action::RestoreFloating),
+        ("Super+V", Action::ToggleFloating),
         ("Super+Alt+A", Action::SnapAssistNext),
         ("Super+Alt+Return", Action::SnapAssistAccept),
         ("Super+Alt+Escape", Action::SnapAssistCancel),

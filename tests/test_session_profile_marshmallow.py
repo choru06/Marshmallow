@@ -198,6 +198,26 @@ class MarshmallowLauncherTests(unittest.TestCase):
                 self.assertIn("--run", spawn)
         self.assertFalse((self.root / "state").exists(), "dry-run must not create logs")
 
+    def test_cursor_environment_default_and_propagation(self):
+        script = (STANDALONE / "marshmallow-session.sh").read_text(encoding="utf-8")
+        self.assertIn('XCURSOR_SIZE="${XCURSOR_SIZE:-24}"', script)
+        self.assertIn("export XCURSOR_SIZE", script)
+        for case, size, theme in (("default", None, None), ("custom", "32", "Adwaita")):
+            with self.subTest(case=case):
+                self.env.pop("XCURSOR_SIZE", None)
+                self.env.pop("XCURSOR_THEME", None)
+                if size:
+                    self.env["XCURSOR_SIZE"] = size
+                    self.env["XCURSOR_THEME"] = theme
+                command = self.command(self.launch("--nested", "--no-xwayland", "--dry-run"))
+                spawn = command[command.index("--spawn") + 1]
+                dbus, systemd = spawn.split("systemctl --user import-environment", 1)
+                names = "XCURSOR_SIZE XCURSOR_THEME" if theme else "XCURSOR_SIZE"
+                self.assertIn("dbus-update-activation-environment --systemd", dbus)
+                self.assertIn("DISPLAY %s >/dev/null" % names, dbus)
+                self.assertIn("DISPLAY %s >/dev/null" % names, systemd)
+                self.assertEqual("XCURSOR_THEME" in spawn, bool(theme))
+
     def test_launcher_script_is_valid_posix_sh(self):
         subprocess.run([shutil.which("sh"), "-n", str(STANDALONE / "marshmallow-session.sh")], check=True)
 

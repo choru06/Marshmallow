@@ -1,0 +1,853 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Bounded, one-request-per-connection IPC for a trusted per-user runtime directory.
+
+#![forbid(unsafe_code)]
+
+use std::fs::{self, Permissions};
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::net::Shutdown;
+use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+pub const MAX_REQUEST_BYTES: usize = 4096;
+pub const MAX_RESPONSE_BYTES: usize = 262_144;
+
+/// Derive an IPC socket path without allowing display names to escape the directory.
+pub fn socket_path_for(runtime_dir: &Path, wayland_socket: &str) -> Result<PathBuf, String> {
+    if wayland_socket.is_empty()
+        || wayland_socket.len() > 64
+        || matches!(wayland_socket, "." | "..")
+        || !wayland_socket
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+    {
+        return Err("invalid Wayland socket name: expected 1..=64 ASCII letters, digits, '-', '_' or '.', excluding '.' and '..'".into());
+    }
+    Ok(runtime_dir.join(format!("marshmallow-compositor-{wayland_socket}.sock")))
+}
+
+/// Resolve the per-user runtime directory and the selected Wayland display.
+pub fn default_socket_path(wayland_socket_override: Option<&str>) -> Result<PathBuf, String> {
+    let runtime_dir = std::env::var_os("XDG_RUNTIME_DIR")
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| "XDG_RUNTIME_DIR is missing or empty".to_owned())?;
+    let display = match wayland_socket_override {
+        Some(display) => display.to_owned(),
+        None => std::env::var("WAYLAND_DISPLAY")
+            .map_err(|_| "WAYLAND_DISPLAY is missing or is not valid UTF-8".to_owned())?,
+    };
+    if display.is_empty() {
+        return Err("WAYLAND_DISPLAY is empty".into());
+    }
+    socket_path_for(Path::new(&runtime_dir), &display)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum IpcRequest {
+    Status,
+    Outputs,
+    Windows,
+    Workspaces,
+    Reload,
+    Action(String),
+}
+
+/// Parse the plain-text request line; action names may contain printable UTF-8.
+pub fn parse_request(line: &str) -> Result<IpcRequest, String> {
+    let line = line.trim_matches(|character: char| character.is_ascii_whitespace());
+    match line {
+        "status" => Ok(IpcRequest::Status),
+        "outputs" => Ok(IpcRequest::Outputs),
+        "windows" => Ok(IpcRequest::Windows),
+        "workspaces" => Ok(IpcRequest::Workspaces),
+        "reload" => Ok(IpcRequest::Reload),
+        _ => {
+            if let Some(name) = line.strip_prefix("action ") {
+                let name = name.trim_matches(|character: char| character.is_ascii_whitespace());
+                if name.is_empty() || name.len() > 128 || name.chars().any(char::is_control) {
+                    return Err(
+                        "action name must be 1..=128 bytes with no control characters".into(),
+                    );
+                }
+                Ok(IpcRequest::Action(name.to_owned()))
+            } else {
+                Err("unknown request: expected status, outputs, windows, workspaces, reload or action <name>".into())
+            }
+        }
+    }
+}
+
+/// Format a request without its line terminator.
+pub fn format_request(req: &IpcRequest) -> String {
+    match req {
+        IpcRequest::Status => "status".into(),
+        IpcRequest::Outputs => "outputs".into(),
+        IpcRequest::Windows => "windows".into(),
+        IpcRequest::Workspaces => "workspaces".into(),
+        IpcRequest::Reload => "reload".into(),
+        IpcRequest::Action(name) => format!("action {name}"),
+    }
+}
+
+/// Quote a UTF-8 string for JSON, escaping all U+0000 through U+001F controls.
+pub fn json_escape(input: &str) -> String {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut escaped = String::new();
+    escaped.push('"');
+    for character in input.chars() {
+        match character {
+            '"' => escaped.push_str("\\\""),
+            '\\' => escaped.push_str("\\\\"),
+            '\u{8}' => escaped.push_str("\\b"),
+            '\u{c}' => escaped.push_str("\\f"),
+            '\n' => escaped.push_str("\\n"),
+            '\r' => escaped.push_str("\\r"),
+            '\t' => escaped.push_str("\\t"),
+            control if control < '\u{20}' => {
+                let byte = control as usize;
+                escaped.push_str("\\u00");
+                escaped.push(char::from(HEX[byte >> 4]));
+                escaped.push(char::from(HEX[byte & 0x0f]));
+            }
+            character => escaped.push(character),
+        }
+    }
+    escaped.push('"');
+    escaped
+}
+
+pub fn json_error(message: &str) -> String {
+    format!("{{\"ok\":false,\"error\":{}}}", json_escape(message))
+}
+
+pub fn json_ok_message(message: &str) -> String {
+    format!("{{\"ok\":true,\"message\":{}}}", json_escape(message))
+}
+
+fn optional_json_string(value: &Option<String>) -> String {
+    value.as_deref().map_or_else(|| "null".into(), json_escape)
+}
+
+fn json_array<T>(key: &str, items: &[T], serialize: impl Fn(&T) -> String) -> String {
+    let mut json = format!("{{\"ok\":true,{}:[", json_escape(key));
+    for (index, item) in items.iter().enumerate() {
+        if index != 0 {
+            json.push(',');
+        }
+        json.push_str(&serialize(item));
+    }
+    json.push_str("]}");
+    json
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StatusSnapshot {
+    pub version: String,
+    pub socket: String,
+    pub backend: String,
+    pub locked: bool,
+    pub workspace: u8,
+    pub focused_app_id: Option<String>,
+    pub focused_title: Option<String>,
+    pub window_count: usize,
+    pub output_count: usize,
+}
+
+impl StatusSnapshot {
+    pub fn to_json(&self) -> String {
+        format!(
+            concat!(
+                "{{\"ok\":true,\"version\":{},\"socket\":{},\"backend\":{},",
+                "\"locked\":{},\"workspace\":{},\"focused_app_id\":{},",
+                "\"focused_title\":{},\"window_count\":{},\"output_count\":{}}}"
+            ),
+            json_escape(&self.version),
+            json_escape(&self.socket),
+            json_escape(&self.backend),
+            self.locked,
+            self.workspace,
+            optional_json_string(&self.focused_app_id),
+            optional_json_string(&self.focused_title),
+            self.window_count,
+            self.output_count,
+        )
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct OutputSnapshot {
+    pub name: String,
+    pub make: String,
+    pub model: String,
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+    pub refresh_mhz: i32,
+    pub scale: f64,
+    pub transform: String,
+    pub primary: bool,
+}
+
+pub fn outputs_to_json(outputs: &[OutputSnapshot]) -> String {
+    json_array("outputs", outputs, |output| {
+        // JSON has no NaN or infinity literals.
+        let scale = if output.scale.is_finite() {
+            output.scale.to_string()
+        } else {
+            "null".into()
+        };
+        format!(
+            concat!(
+                "{{\"name\":{},\"make\":{},\"model\":{},\"x\":{},\"y\":{},",
+                "\"width\":{},\"height\":{},\"refresh_mhz\":{},\"scale\":{},",
+                "\"transform\":{},\"primary\":{}}}"
+            ),
+            json_escape(&output.name),
+            json_escape(&output.make),
+            json_escape(&output.model),
+            output.x,
+            output.y,
+            output.width,
+            output.height,
+            output.refresh_mhz,
+            scale,
+            json_escape(&output.transform),
+            output.primary,
+        )
+    })
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WindowSnapshot {
+    pub id: u64,
+    pub app_id: String,
+    pub title: String,
+    pub workspace: u8,
+    pub floating: bool,
+    pub focused: bool,
+    pub minimized: bool,
+    pub maximized: bool,
+    pub fullscreen: bool,
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+}
+
+pub fn windows_to_json(windows: &[WindowSnapshot]) -> String {
+    json_array("windows", windows, |window| {
+        format!(
+            concat!(
+                "{{\"id\":{},\"app_id\":{},\"title\":{},\"workspace\":{},",
+                "\"floating\":{},\"focused\":{},\"minimized\":{},\"maximized\":{},",
+                "\"fullscreen\":{},\"x\":{},\"y\":{},\"width\":{},\"height\":{}}}"
+            ),
+            window.id,
+            json_escape(&window.app_id),
+            json_escape(&window.title),
+            window.workspace,
+            window.floating,
+            window.focused,
+            window.minimized,
+            window.maximized,
+            window.fullscreen,
+            window.x,
+            window.y,
+            window.width,
+            window.height,
+        )
+    })
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkspaceSnapshot {
+    pub number: u8,
+    pub active: bool,
+    pub window_count: usize,
+    pub focused_app_id: Option<String>,
+}
+
+pub fn workspaces_to_json(workspaces: &[WorkspaceSnapshot]) -> String {
+    json_array("workspaces", workspaces, |workspace| {
+        format!(
+            "{{\"number\":{},\"active\":{},\"window_count\":{},\"focused_app_id\":{}}}",
+            workspace.number,
+            workspace.active,
+            workspace.window_count,
+            optional_json_string(&workspace.focused_app_id),
+        )
+    })
+}
+
+pub struct IpcServer {
+    listener: UnixListener,
+    path: PathBuf,
+}
+
+impl IpcServer {
+    /// Bind in a trusted runtime directory, preserving live sockets and non-socket files.
+    pub fn bind(path: PathBuf) -> io::Result<Self> {
+        match fs::symlink_metadata(&path) {
+            Ok(metadata) => {
+                if !metadata.file_type().is_socket() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::AlreadyExists,
+                        "IPC path exists and is not a socket",
+                    ));
+                }
+                match UnixStream::connect(&path) {
+                    Ok(_) => {
+                        return Err(io::Error::new(
+                            io::ErrorKind::AddrInUse,
+                            "IPC socket already active",
+                        ));
+                    }
+                    Err(error)
+                        if matches!(
+                            error.kind(),
+                            io::ErrorKind::ConnectionRefused | io::ErrorKind::NotFound
+                        ) =>
+                    {
+                        match fs::remove_file(&path) {
+                            Ok(()) => {}
+                            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                            Err(error) => return Err(error),
+                        }
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+        let listener = UnixListener::bind(&path)?;
+        // Own the path before fallible setup so Drop also cleans up setup failures.
+        let server = Self { listener, path };
+        fs::set_permissions(&server.path, Permissions::from_mode(0o600))?;
+        server.listener.set_nonblocking(true)?;
+        Ok(server)
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn listener(&self) -> &UnixListener {
+        &self.listener
+    }
+
+    /// Service at most `max_clients` connections, returning the number accepted.
+    /// Each client is synchronous and has 150 ms read/write syscall timeouts;
+    /// callers should keep the batch small and the handler quick in an event loop.
+    pub fn accept_pending(
+        &self,
+        max_clients: usize,
+        mut handle: impl FnMut(IpcRequest) -> String,
+    ) -> usize {
+        let mut accepted = 0;
+        for _ in 0..max_clients {
+            match self.listener.accept() {
+                Ok((mut stream, _)) => {
+                    accepted += 1;
+                    // A disconnected or timed-out client must not stop the batch.
+                    let _ = serve_client(&mut stream, &mut handle);
+                }
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(_) => break,
+            }
+        }
+        accepted
+    }
+}
+
+impl Drop for IpcServer {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+fn read_request(stream: &mut UnixStream) -> Result<IpcRequest, String> {
+    // The extra byte distinguishes a full request from an oversized unterminated one.
+    let mut reader = BufReader::new(stream.take(MAX_REQUEST_BYTES as u64 + 1));
+    let mut bytes = Vec::new();
+    reader
+        .read_until(b'\n', &mut bytes)
+        .map_err(|error| format!("could not read request: {error}"))?;
+    if bytes.last() == Some(&b'\n') {
+        bytes.pop();
+    }
+    if bytes.len() > MAX_REQUEST_BYTES {
+        return Err("request too large".into());
+    }
+    let line = std::str::from_utf8(&bytes).map_err(|_| "request must be valid UTF-8".to_owned())?;
+    parse_request(line)
+}
+
+fn serve_client(
+    stream: &mut UnixStream,
+    handle: &mut impl FnMut(IpcRequest) -> String,
+) -> io::Result<()> {
+    stream.set_nonblocking(false)?;
+    stream.set_read_timeout(Some(Duration::from_millis(150)))?;
+    stream.set_write_timeout(Some(Duration::from_millis(150)))?;
+    let mut response = match read_request(stream) {
+        Ok(request) => handle(request),
+        Err(error) => json_error(&error),
+    };
+    // The response limit includes the terminating newline.
+    if response.len().saturating_add(1) > MAX_RESPONSE_BYTES {
+        response = json_error("response too large");
+    }
+    stream.write_all(response.as_bytes())?;
+    stream.write_all(b"\n")?;
+    stream.flush()
+}
+
+/// Send one validated request and read a size-limited UTF-8 response.
+pub fn send_request(path: &Path, request: &IpcRequest) -> Result<String, String> {
+    let line = format_request(request);
+    // Public enum construction must not permit newline injection or lossy round trips.
+    if parse_request(&line).as_ref() != Ok(request) {
+        return Err("request cannot be represented as a single valid request line".into());
+    }
+    if line.len() > MAX_REQUEST_BYTES {
+        return Err("request too large".into());
+    }
+    let mut stream = UnixStream::connect(path).map_err(|error| {
+        format!(
+            "could not connect to IPC socket {}: {error}",
+            path.display()
+        )
+    })?;
+    stream
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .and_then(|()| stream.set_write_timeout(Some(Duration::from_secs(2))))
+        .map_err(|error| format!("could not configure IPC timeouts: {error}"))?;
+    stream
+        .write_all(line.as_bytes())
+        .and_then(|()| stream.write_all(b"\n"))
+        .and_then(|()| stream.flush())
+        .and_then(|()| stream.shutdown(Shutdown::Write))
+        .map_err(|error| format!("could not send IPC request: {error}"))?;
+    let mut response = String::new();
+    // One sentinel byte detects truncation instead of returning partial JSON as success.
+    stream
+        .take(MAX_RESPONSE_BYTES as u64 + 1)
+        .read_to_string(&mut response)
+        .map_err(|error| format!("could not read IPC response: {error}"))?;
+    if response.len() > MAX_RESPONSE_BYTES {
+        return Err("response too large".into());
+    }
+    let trimmed_length = response.trim_end_matches(['\r', '\n']).len();
+    response.truncate(trimmed_length);
+    if response.is_empty() {
+        return Err("IPC server returned an empty response".into());
+    }
+    Ok(response)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::DirBuilderExt;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::thread;
+    use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    struct TestDir(PathBuf);
+
+    impl TestDir {
+        fn new() -> io::Result<Self> {
+            static NEXT: AtomicUsize = AtomicUsize::new(0);
+            let stamp = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_err(io::Error::other)?
+                .as_nanos();
+            let path = std::env::temp_dir().join(format!(
+                "mm-ipc-{}-{stamp}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            fs::DirBuilder::new().mode(0o700).create(&path)?;
+            Ok(Self(path))
+        }
+
+        fn socket(&self) -> PathBuf {
+            self.0.join("ipc.sock")
+        }
+    }
+
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn serve_one(server: &IpcServer, mut handle: impl FnMut(IpcRequest) -> String) {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            if server.accept_pending(1, &mut handle) == 1 {
+                return;
+            }
+            assert!(Instant::now() < deadline, "client did not connect");
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    #[test]
+    fn socket_path_rejects_traversal_and_accepts_valid_names() -> TestResult {
+        let runtime = Path::new("/run/user/1000");
+        for invalid in [
+            "",
+            ".",
+            "..",
+            "../wayland-0",
+            "/tmp/a",
+            "a/b",
+            "a\\b",
+            "a b",
+            "한글",
+        ] {
+            assert!(socket_path_for(runtime, invalid).is_err(), "{invalid:?}");
+        }
+        assert!(socket_path_for(runtime, &"a".repeat(65)).is_err());
+        assert!(socket_path_for(runtime, &"a".repeat(64)).is_ok());
+        assert_eq!(
+            socket_path_for(runtime, "wayland-0_test.1")?,
+            runtime.join("marshmallow-compositor-wayland-0_test.1.sock")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn parse_and_format_request_roundtrip() -> TestResult {
+        for (line, request) in [
+            ("status", IpcRequest::Status),
+            ("outputs", IpcRequest::Outputs),
+            ("windows", IpcRequest::Windows),
+            ("workspaces", IpcRequest::Workspaces),
+            ("reload", IpcRequest::Reload),
+            ("action focus-next", IpcRequest::Action("focus-next".into())),
+            ("action 창 전환", IpcRequest::Action("창 전환".into())),
+        ] {
+            assert_eq!(parse_request(line)?, request);
+            assert_eq!(format_request(&request), line);
+            assert_eq!(parse_request(&format!(" \t{line}\r\n"))?, request);
+        }
+        assert_eq!(
+            parse_request("action   focus-next  ")?,
+            IpcRequest::Action("focus-next".into())
+        );
+        for invalid in [
+            "",
+            "unknown",
+            "STATUS",
+            "status extra",
+            "action",
+            "action ",
+            "action a\tb",
+            "action a\u{7f}b",
+            "action a\u{85}b",
+            "\u{a0}status",
+        ] {
+            assert!(parse_request(invalid).is_err(), "{invalid:?}");
+        }
+        assert!(parse_request(&format!("action {}", "a".repeat(128))).is_ok());
+        assert!(parse_request(&format!("action {}", "a".repeat(129))).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn json_escape_handles_quotes_controls_and_korean() {
+        assert_eq!(
+            json_escape("\"\\\u{8}\u{c}\n\r\t\0\u{1f}한글"),
+            "\"\\\"\\\\\\b\\f\\n\\r\\t\\u0000\\u001F한글\""
+        );
+        assert_eq!(json_escape(""), "\"\"");
+        assert_eq!(
+            json_error("bad\ninput"),
+            r#"{"ok":false,"error":"bad\ninput"}"#
+        );
+        assert_eq!(json_ok_message("완료"), r#"{"ok":true,"message":"완료"}"#);
+    }
+
+    #[test]
+    fn snapshots_serialize_expected_json_fields() {
+        let status = StatusSnapshot {
+            version: "0.1.0".into(),
+            socket: "wayland-0".into(),
+            backend: "winit".into(),
+            locked: false,
+            workspace: 2,
+            focused_app_id: Some("org.test".into()),
+            focused_title: None,
+            window_count: 3,
+            output_count: 1,
+        };
+        assert_eq!(
+            status.to_json(),
+            r#"{"ok":true,"version":"0.1.0","socket":"wayland-0","backend":"winit","locked":false,"workspace":2,"focused_app_id":"org.test","focused_title":null,"window_count":3,"output_count":1}"#
+        );
+        let mut output = OutputSnapshot {
+            name: "DP-1".into(),
+            make: "Maker".into(),
+            model: "Panel".into(),
+            x: -100,
+            y: 20,
+            width: 1920,
+            height: 1080,
+            refresh_mhz: 60000,
+            scale: 1.25,
+            transform: "normal".into(),
+            primary: true,
+        };
+        assert_eq!(
+            outputs_to_json(&[output.clone()]),
+            r#"{"ok":true,"outputs":[{"name":"DP-1","make":"Maker","model":"Panel","x":-100,"y":20,"width":1920,"height":1080,"refresh_mhz":60000,"scale":1.25,"transform":"normal","primary":true}]}"#
+        );
+        for scale in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            output.scale = scale;
+            assert!(outputs_to_json(&[output.clone()]).contains("\"scale\":null"));
+        }
+        let window = WindowSnapshot {
+            id: u64::MAX,
+            app_id: "app".into(),
+            title: "창\"\n".into(),
+            workspace: 2,
+            floating: true,
+            focused: false,
+            minimized: true,
+            maximized: false,
+            fullscreen: false,
+            x: -1,
+            y: 2,
+            width: 300,
+            height: 400,
+        };
+        assert_eq!(
+            windows_to_json(&[window]),
+            r#"{"ok":true,"windows":[{"id":18446744073709551615,"app_id":"app","title":"창\"\n","workspace":2,"floating":true,"focused":false,"minimized":true,"maximized":false,"fullscreen":false,"x":-1,"y":2,"width":300,"height":400}]}"#
+        );
+        let workspaces = [
+            WorkspaceSnapshot {
+                number: 1,
+                active: false,
+                window_count: 0,
+                focused_app_id: None,
+            },
+            WorkspaceSnapshot {
+                number: 2,
+                active: true,
+                window_count: 1,
+                focused_app_id: Some("app".into()),
+            },
+        ];
+        assert_eq!(
+            workspaces_to_json(&workspaces),
+            r#"{"ok":true,"workspaces":[{"number":1,"active":false,"window_count":0,"focused_app_id":null},{"number":2,"active":true,"window_count":1,"focused_app_id":"app"}]}"#
+        );
+        assert_eq!(outputs_to_json(&[]), r#"{"ok":true,"outputs":[]}"#);
+        assert_eq!(windows_to_json(&[]), r#"{"ok":true,"windows":[]}"#);
+        assert_eq!(workspaces_to_json(&[]), r#"{"ok":true,"workspaces":[]}"#);
+    }
+
+    #[test]
+    fn server_and_client_roundtrip_and_cleans_up_socket() -> TestResult {
+        let directory = TestDir::new()?;
+        let path = directory.socket();
+        let server = IpcServer::bind(path.clone())?;
+        assert_eq!(server.path(), path);
+        assert_eq!(
+            server.listener().local_addr()?.as_pathname(),
+            Some(path.as_path())
+        );
+        assert_eq!(fs::metadata(&path)?.permissions().mode() & 0o777, 0o600);
+        assert_eq!(
+            server.accept_pending(0, |_| panic!("no clients allowed")),
+            0
+        );
+        assert_eq!(
+            server.accept_pending(1, |_| panic!("no client connected")),
+            0
+        );
+        let client = thread::spawn(move || send_request(&path, &IpcRequest::Status));
+        serve_one(&server, |request| {
+            assert_eq!(request, IpcRequest::Status);
+            json_ok_message("ready")
+        });
+        assert_eq!(
+            client.join().map_err(|_| "client panicked")??,
+            r#"{"ok":true,"message":"ready"}"#
+        );
+        drop(server);
+        assert!(!directory.socket().exists());
+        Ok(())
+    }
+
+    #[test]
+    fn oversized_request_returns_json_error() -> TestResult {
+        let directory = TestDir::new()?;
+        let server = IpcServer::bind(directory.socket())?;
+        let mut client = UnixStream::connect(server.path())?;
+        client.set_read_timeout(Some(Duration::from_secs(2)))?;
+        client.write_all(&vec![b'x'; MAX_REQUEST_BYTES + 1])?;
+        assert_eq!(
+            server.accept_pending(1, |_| panic!("oversized request dispatched")),
+            1
+        );
+        let mut response = String::new();
+        client.read_to_string(&mut response)?;
+        assert_eq!(response, "{\"ok\":false,\"error\":\"request too large\"}\n");
+        Ok(())
+    }
+
+    #[test]
+    fn request_limit_accepts_exact_boundary_and_dispatches_only_the_first_line() -> TestResult {
+        let directory = TestDir::new()?;
+        let server = IpcServer::bind(directory.socket())?;
+        let padded = format!("status{}\n", " ".repeat(MAX_REQUEST_BYTES - 6));
+        for request in [padded.as_bytes(), &b"status\nreload\n"[..]] {
+            let mut client = UnixStream::connect(server.path())?;
+            client.set_read_timeout(Some(Duration::from_secs(2)))?;
+            client.write_all(request)?;
+            let mut dispatched = 0;
+            assert_eq!(
+                server.accept_pending(1, |request| {
+                    assert_eq!(request, IpcRequest::Status);
+                    dispatched += 1;
+                    json_ok_message("ready")
+                }),
+                1
+            );
+            assert_eq!(dispatched, 1);
+            let mut response = String::new();
+            client.read_to_string(&mut response)?;
+            assert_eq!(response, "{\"ok\":true,\"message\":\"ready\"}\n");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn accept_pending_respects_the_client_batch_limit() -> TestResult {
+        let directory = TestDir::new()?;
+        let server = IpcServer::bind(directory.socket())?;
+        let mut clients = Vec::new();
+        for _ in 0..3 {
+            let mut client = UnixStream::connect(server.path())?;
+            client.set_read_timeout(Some(Duration::from_secs(2)))?;
+            client.write_all(b"status\n")?;
+            clients.push(client);
+        }
+        let mut dispatched = 0;
+        assert_eq!(
+            server.accept_pending(2, |_| {
+                dispatched += 1;
+                json_ok_message("ready")
+            }),
+            2
+        );
+        assert_eq!(dispatched, 2);
+        assert_eq!(server.accept_pending(2, |_| json_ok_message("ready")), 1);
+        for mut client in clients {
+            let mut response = String::new();
+            client.read_to_string(&mut response)?;
+            assert_eq!(response, "{\"ok\":true,\"message\":\"ready\"}\n");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn binding_preserves_active_sockets_regular_files_and_symlinks() -> TestResult {
+        let directory = TestDir::new()?;
+        let path = directory.socket();
+        let server = IpcServer::bind(path.clone())?;
+        let error = IpcServer::bind(path.clone())
+            .err()
+            .ok_or("active socket replaced")?;
+        assert_eq!(error.kind(), io::ErrorKind::AddrInUse);
+        drop(server);
+        fs::write(&path, "keep")?;
+        assert!(IpcServer::bind(path.clone()).is_err());
+        assert_eq!(fs::read_to_string(&path)?, "keep");
+        fs::remove_file(&path)?;
+        std::os::unix::fs::symlink(directory.0.join("missing"), &path)?;
+        assert!(IpcServer::bind(path.clone()).is_err());
+        assert!(fs::symlink_metadata(path)?.file_type().is_symlink());
+        Ok(())
+    }
+
+    #[test]
+    fn binding_replaces_a_stale_socket() -> TestResult {
+        let directory = TestDir::new()?;
+        let path = directory.socket();
+        drop(UnixListener::bind(&path)?);
+        let server = IpcServer::bind(path.clone())?;
+        assert!(path.exists());
+        drop(server);
+        assert!(!path.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn invalid_utf8_and_unknown_requests_do_not_reach_the_handler() -> TestResult {
+        let directory = TestDir::new()?;
+        let server = IpcServer::bind(directory.socket())?;
+        for request in [&b"\xff\n"[..], &b"unknown\n"[..]] {
+            let mut client = UnixStream::connect(server.path())?;
+            client.set_read_timeout(Some(Duration::from_secs(2)))?;
+            client.write_all(request)?;
+            assert_eq!(
+                server.accept_pending(1, |_| panic!("invalid request dispatched")),
+                1
+            );
+            let mut response = String::new();
+            client.read_to_string(&mut response)?;
+            assert!(response.starts_with("{\"ok\":false,\"error\":"));
+            assert!(response.ends_with("}\n"));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn server_caps_handler_responses() -> TestResult {
+        let directory = TestDir::new()?;
+        let server = IpcServer::bind(directory.socket())?;
+        let path = directory.socket();
+        let client = thread::spawn(move || send_request(&path, &IpcRequest::Status));
+        serve_one(&server, |_| "x".repeat(MAX_RESPONSE_BYTES + 1));
+        assert_eq!(
+            client.join().map_err(|_| "client panicked")??,
+            r#"{"ok":false,"error":"response too large"}"#
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn client_rejects_oversized_responses_and_invalid_actions() -> TestResult {
+        let directory = TestDir::new()?;
+        let path = directory.socket();
+        assert!(send_request(&path, &IpcRequest::Action("a\nreload".into())).is_err());
+        let listener = UnixListener::bind(&path)?;
+        let peer = thread::spawn(move || -> io::Result<()> {
+            let (mut stream, _) = listener.accept()?;
+            stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+            stream.set_write_timeout(Some(Duration::from_secs(2)))?;
+            let mut request = String::new();
+            (&mut stream)
+                .take(MAX_REQUEST_BYTES as u64)
+                .read_to_string(&mut request)?;
+            assert_eq!(request, "status\n");
+            stream.write_all(&vec![b'x'; MAX_RESPONSE_BYTES + 1])
+        });
+        assert!(send_request(&path, &IpcRequest::Status).is_err());
+        peer.join().map_err(|_| "peer panicked")??;
+        Ok(())
+    }
+}

@@ -156,6 +156,14 @@ export XDG_SESSION_DESKTOP=marshmallow
 export XDG_SESSION_TYPE=wayland
 export MARSHMALLOW_STANDALONE=1
 export MARSHMALLOW_COMPOSITOR=marshmallow
+# Cursor size default (a user-supplied value wins); the theme is propagated only when set.
+XCURSOR_SIZE="${XCURSOR_SIZE:-24}"
+export XCURSOR_SIZE
+cursor_vars=XCURSOR_SIZE
+if [ -n "${XCURSOR_THEME:-}" ]; then
+    export XCURSOR_THEME
+    cursor_vars="$cursor_vars XCURSOR_THEME"
+fi
 
 shell_quote() {
     printf "'"
@@ -165,7 +173,7 @@ shell_quote() {
 
 # Quote the assignment as shell data, including quotes, dollars and backticks in
 # installation paths. The spawn command also stays usable outside this process.
-spawn="SHELL_START=$(shell_quote "$SHELL_START"); "'dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP XDG_SESSION_TYPE DISPLAY >/dev/null 2>&1 || true; systemctl --user import-environment WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP XDG_SESSION_TYPE DISPLAY >/dev/null 2>&1 || true; sh "$SHELL_START" --run'
+spawn="SHELL_START=$(shell_quote "$SHELL_START"); "'dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP XDG_SESSION_TYPE DISPLAY '"$cursor_vars"' >/dev/null 2>&1 || true; systemctl --user import-environment WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP XDG_SESSION_TYPE DISPLAY '"$cursor_vars"' >/dev/null 2>&1 || true; sh "$SHELL_START" --run'
 if [ "$mode" = native ]; then
     # Native KMS refuses to combine with the config autostart list.
     set -- --backend headless --no-autostart --headless-gles --native-output auto auto \

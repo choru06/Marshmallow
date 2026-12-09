@@ -959,3 +959,118 @@ fn window_rule_configures_size_and_focus_ring_renders_pastel_border() {
         "expected pastel focus ring #F4B6C2 (BGR=[194,182,244]), got {border:?}"
     );
 }
+
+#[test]
+fn ipc_msg_queries_live_state_and_runs_actions() {
+    let comp = Compositor::start(&["--size", "640x480"]);
+    let (mut queue, mut state) = comp.connect();
+    let qh = queue.handle();
+
+    let surface = state.compositor.as_ref().unwrap().create_surface(&qh, ());
+    let xdg_surface = state.xdg_wm_base.as_ref().unwrap().get_xdg_surface(&surface, &qh, ());
+    let toplevel = xdg_surface.get_toplevel(&qh, ());
+    toplevel.set_app_id("org.marshmallow.ipc".into());
+    toplevel.set_title("IPC Test Window".into());
+    surface.commit();
+    queue.roundtrip(&mut state).unwrap();
+
+    let (_win_file, win_buf) = create_shm_buffer(
+        &comp.runtime_dir,
+        "ipc_win.shm",
+        state.shm.as_ref().unwrap(),
+        &qh,
+        160,
+        100,
+        wl_shm::Format::Argb8888,
+        [200, 100, 50, 255],
+    );
+    surface.attach(Some(&win_buf), 0, 0);
+    surface.commit();
+    queue.roundtrip(&mut state).unwrap();
+
+    let run_msg = |args: &[&str]| -> String {
+        let out = Command::new(env!("CARGO_BIN_EXE_marshmallow-compositor"))
+            .env("XDG_RUNTIME_DIR", &comp.runtime_dir)
+            .env("WAYLAND_DISPLAY", &comp.socket)
+            .arg("msg")
+            .args(args)
+            .output()
+            .expect("run marshmallow-compositor msg");
+        assert!(
+            out.status.success(),
+            "msg {args:?} failed: stderr={}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap()
+    };
+
+    let status = run_msg(&["status"]);
+    assert!(status.contains("\"ok\":true"), "status={status}");
+    assert!(status.contains("\"workspace\":1"), "status={status}");
+    assert!(status.contains("\"focused_app_id\":\"org.marshmallow.ipc\""), "status={status}");
+
+    let outputs = run_msg(&["outputs"]);
+    assert!(outputs.contains("\"width\":640") && outputs.contains("\"height\":480"), "outputs={outputs}");
+
+    let windows = run_msg(&["windows"]);
+    assert!(windows.contains("\"app_id\":\"org.marshmallow.ipc\""), "windows={windows}");
+    assert!(windows.contains("\"title\":\"IPC Test Window\""), "windows={windows}");
+
+    let switch = run_msg(&["action", "workspace-2"]);
+    assert!(switch.contains("\"ok\":true"), "switch={switch}");
+
+    let status_after = run_msg(&["status"]);
+    assert!(status_after.contains("\"workspace\":2"), "status_after={status_after}");
+
+    let workspaces = run_msg(&["workspaces"]);
+    assert!(workspaces.contains("\"number\":2,\"active\":true"), "workspaces={workspaces}");
+
+    let bad = run_msg(&["action", "no-such-action-xyz"]);
+    assert!(bad.contains("\"ok\":false"), "bad={bad}");
+}
+
+#[test]
+fn appearance_background_color_renders_custom_backdrop_pixels() {
+    let comp = Compositor::start_with_config(
+        &["--size", "320x240"],
+        "[appearance]\nbackground_color = \"#224466\"\n",
+    );
+    let (mut queue, mut state) = comp.connect();
+    let qh = queue.handle();
+
+    let frame = state
+        .screencopy_manager
+        .as_ref()
+        .unwrap()
+        .capture_output(0, state.output.as_ref().unwrap(), &qh, ());
+    queue.roundtrip(&mut state).unwrap();
+    let (fmt, w, h, stride) = state.screencopy.buffer_info.expect("buffer info");
+    let (mut cap_file, cap_buf) = create_shm_buffer(
+        &comp.runtime_dir,
+        "bg_cap.shm",
+        state.shm.as_ref().unwrap(),
+        &qh,
+        w as i32,
+        h as i32,
+        fmt,
+        [0, 0, 0, 0],
+    );
+    frame.copy(&cap_buf);
+    let deadline = Instant::now() + TIMEOUT;
+    while !state.screencopy.ready && !state.screencopy.failed && Instant::now() < deadline {
+        queue.roundtrip(&mut state).unwrap();
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert!(state.screencopy.ready, "screencopy frame ready");
+
+    let mut data = vec![0u8; (stride * h) as usize];
+    cap_file.seek(SeekFrom::Start(0)).unwrap();
+    cap_file.read_exact(&mut data).unwrap();
+    let off = (120 * stride as usize) + (160 * 4);
+    let bg = [data[off], data[off + 1], data[off + 2], data[off + 3]];
+    // ARGB8888 little-endian bytes are [B, G, R, A] => #224466 is [0x66, 0x44, 0x22, 0xFF].
+    assert!(
+        bg[2].abs_diff(0x22) <= 2 && bg[1].abs_diff(0x44) <= 2 && bg[0].abs_diff(0x66) <= 2,
+        "expected backdrop #224466 (BGR=[102,68,34]), got {bg:?}"
+    );
+}

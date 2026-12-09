@@ -26,6 +26,12 @@ pub const DEFAULT_ACTIVE_COLOR: [f32; 4] = [0.956_862_75, 0.713_725_5, 0.760_784
 pub const DEFAULT_INACTIVE_COLOR: [f32; 4] = [0.290_196_1, 0.231_372_55, 0.321_568_64, 166.0 / 255.0];
 /// Number of inactive windows that get a stable ring identity.
 pub const MAX_INACTIVE_SLOTS: usize = 16;
+/// Default desktop backdrop `#1F1A24` (matches existing `CLEAR_COLOR`).
+pub const DEFAULT_BACKGROUND_COLOR: [f32; 4] = [0.12, 0.10, 0.14, 1.0];
+/// Inactive windows are drawn fully opaque unless configured otherwise.
+pub const DEFAULT_INACTIVE_OPACITY: f32 = 1.0;
+/// Lowest accepted inactive-window opacity.
+pub const MIN_INACTIVE_OPACITY: f32 = 0.2;
 
 /// Validated `[appearance]` settings.
 #[derive(Debug, Clone)]
@@ -34,6 +40,10 @@ pub struct AppearanceConfig {
     pub focus_ring_gap: i32,
     pub focus_ring_color: [f32; 4],
     pub inactive_border_color: [f32; 4],
+    /// Desktop backdrop colour; always opaque (alpha is forced to 1.0).
+    pub background_color: [f32; 4],
+    /// Opacity multiplier for inactive windows, `MIN_INACTIVE_OPACITY..=1.0`.
+    pub inactive_opacity: f32,
 }
 
 impl Default for AppearanceConfig {
@@ -43,7 +53,17 @@ impl Default for AppearanceConfig {
             focus_ring_gap: 0,
             focus_ring_color: DEFAULT_ACTIVE_COLOR,
             inactive_border_color: DEFAULT_INACTIVE_COLOR,
+            background_color: DEFAULT_BACKGROUND_COLOR,
+            inactive_opacity: DEFAULT_INACTIVE_OPACITY,
         }
+    }
+}
+
+impl AppearanceConfig {
+    /// Opaque framebuffer clear colour for the desktop backdrop.
+    pub fn background_clear_color(&self) -> Color32F {
+        let c = self.background_color;
+        Color32F::new(c[0], c[1], c[2], 1.0)
     }
 }
 
@@ -57,6 +77,8 @@ impl PartialEq for AppearanceConfig {
             && self.focus_ring_gap == other.focus_ring_gap
             && color_bits(&self.focus_ring_color) == color_bits(&other.focus_ring_color)
             && color_bits(&self.inactive_border_color) == color_bits(&other.inactive_border_color)
+            && color_bits(&self.background_color) == color_bits(&other.background_color)
+            && self.inactive_opacity.to_bits() == other.inactive_opacity.to_bits()
     }
 }
 impl Eq for AppearanceConfig {}
@@ -69,6 +91,8 @@ pub struct RawAppearanceConfig {
     pub focus_ring_gap: Option<i32>,
     pub focus_ring_color: Option<String>,
     pub inactive_border_color: Option<String>,
+    pub background_color: Option<String>,
+    pub inactive_opacity: Option<f32>,
 }
 
 /// Parse `#RRGGBB` or `#RRGGBBAA` into straight (non-premultiplied) RGBA.
@@ -113,6 +137,21 @@ pub fn parse_appearance(raw: RawAppearanceConfig) -> Result<AppearanceConfig, St
     if let Some(color) = raw.inactive_border_color {
         config.inactive_border_color =
             parse_hex_color(&color).map_err(|e| format!("appearance.inactive_border_color: {e}"))?;
+    }
+    if let Some(color) = raw.background_color {
+        let mut parsed =
+            parse_hex_color(&color).map_err(|e| format!("appearance.background_color: {e}"))?;
+        // The desktop clear colour is always opaque.
+        parsed[3] = 1.0;
+        config.background_color = parsed;
+    }
+    if let Some(opacity) = raw.inactive_opacity {
+        if !opacity.is_finite() || !(MIN_INACTIVE_OPACITY..=1.0).contains(&opacity) {
+            return Err(format!(
+                "appearance.inactive_opacity must be {MIN_INACTIVE_OPACITY}..=1.0, got {opacity}"
+            ));
+        }
+        config.inactive_opacity = opacity;
     }
     Ok(config)
 }
@@ -259,6 +298,7 @@ mod tests {
             focus_ring_gap: Some(3),
             focus_ring_color: Some("#112233".into()),
             inactive_border_color: Some("#44556677".into()),
+            ..Default::default()
         })
         .unwrap();
         assert_eq!((cfg.focus_ring_width, cfg.focus_ring_gap), (4, 3));
@@ -285,6 +325,42 @@ mod tests {
     fn raw_rejects_unknown_fields() {
         assert!(toml::from_str::<RawAppearanceConfig>("focus_ring_width = 2\nbogus = 1").is_err());
         assert!(toml::from_str::<RawAppearanceConfig>("focus_ring_width = 2").is_ok());
+    }
+
+    #[test]
+    fn background_color_default_parse_and_opaque() {
+        let cfg = AppearanceConfig::default();
+        assert!(close(cfg.background_color, DEFAULT_BACKGROUND_COLOR));
+        assert!(close(parse_hex_color("#1F1A24").unwrap(), [0.121_568_63, 0.101_960_786, 0.141_176_47, 1.0]));
+        let raw = |s: &str| RawAppearanceConfig { background_color: Some(s.into()), ..Default::default() };
+        let cfg = parse_appearance(raw("#102030")).unwrap();
+        assert!(close(cfg.background_color, parse_hex_color("#102030").unwrap()));
+        // Translucent backdrops are forced opaque.
+        let cfg = parse_appearance(raw("#10203040")).unwrap();
+        assert_eq!(cfg.background_color[3], 1.0);
+        let clear = cfg.background_clear_color();
+        assert_eq!(clear.a(), 1.0);
+        let err = parse_appearance(raw("blue")).unwrap_err();
+        assert!(err.starts_with("appearance.background_color: "), "{err}");
+        let mut other = AppearanceConfig::default();
+        other.background_color[0] += 0.01;
+        assert_ne!(AppearanceConfig::default(), other);
+    }
+
+    #[test]
+    fn inactive_opacity_bounds() {
+        let op = |v| RawAppearanceConfig { inactive_opacity: Some(v), ..Default::default() };
+        for ok in [0.2, 0.85, 1.0] {
+            assert_eq!(parse_appearance(op(ok)).unwrap().inactive_opacity, ok);
+        }
+        for bad in [0.19, 1.1, 0.0, -0.5, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let err = parse_appearance(op(bad)).unwrap_err();
+            assert!(err.starts_with("appearance.inactive_opacity"), "{err}");
+        }
+        assert_eq!(AppearanceConfig::default().inactive_opacity, DEFAULT_INACTIVE_OPACITY);
+        let mut other = AppearanceConfig::default();
+        other.inactive_opacity = 0.5;
+        assert_ne!(AppearanceConfig::default(), other);
     }
 
     fn assert_disjoint(rect: Rectangle<i32, Logical>, bars: &[Rectangle<i32, Logical>; 4]) {

@@ -141,7 +141,9 @@ class InstallTest(InstallBase):
         manifest = json.loads((share / "install-manifest.json").read_text(encoding="utf-8"))
         self.assertEqual(manifest["version"], ic.VERSION)
         self.assertTrue(manifest["timestamp"])
-        self.assertEqual(len(manifest["files"]), 5)
+        self.assertEqual(len(manifest["files"]), 6)
+        self.assertIn((bindir / "marshmallow-msg").as_posix(),
+                      [Path(f).as_posix() for f in manifest["files"]])
         self.assertIn((share / "marshmallow-portals.conf").as_posix(),
                       [Path(f).as_posix() for f in manifest["files"]])
         self.assertIn("ScreenCast=wlr", (share / "marshmallow-portals.conf").read_text(encoding="utf-8"))
@@ -163,6 +165,32 @@ class InstallTest(InstallBase):
         daemon = (self.prefix / "bin" / "marshmallow-daemon").as_posix()
         self.assertIn('[ -n "${MARSHMALLOW_DAEMON:-}" ] || MARSHMALLOW_DAEMON=%s' % ic.sh_quote(daemon), text)
         self.assertIn("export MARSHMALLOW_SHELL_DIR MARSHMALLOW_COMPOSITOR_BIN MARSHMALLOW_DAEMON", text)
+
+    def test_msg_wrapper_invokes_installed_compositor(self):
+        self.prefix = self.root / "prefix ' quoted"
+        self.assertEqual(self.install()[0], 0)
+        wrapper = self.prefix / "bin" / "marshmallow-msg"
+        self.assertTrue(wrapper.is_file())
+        if os.name == "posix":
+            self.assertTrue(os.access(wrapper, os.X_OK))
+            self.assertEqual(wrapper.stat().st_mode & 0o777, 0o755)
+        text = wrapper.read_text(encoding="utf-8")
+        compositor = (self.prefix / "bin" / "marshmallow-compositor").as_posix()
+        self.assertTrue(text.startswith("#!/bin/sh\n"))
+        self.assertIn("exec %s msg \"$@\"\n" % ic.sh_quote(compositor), text)
+
+    def test_starter_config_wave4_defaults_are_valid_toml(self):
+        import tomllib
+        self.install()
+        text = self.config.read_text(encoding="utf-8")
+        self.assertIn("marshmallow-msg", text)
+        data = tomllib.loads(text)
+        self.assertIs(data["focus_follows_mouse"], False)
+        self.assertEqual(data["appearance"]["background_color"], "#1F1A24")
+        self.assertEqual(data["appearance"]["inactive_opacity"], 1.0)
+        self.assertEqual(data["cursor"]["size"], 24)
+        self.assertNotIn("theme", data["cursor"])
+        self.assertIs(data["default_bindings"], True)
 
     def test_portal_config_seeded_only_when_absent(self):
         user = self.xdg / "xdg-desktop-portal" / "marshmallow-portals.conf"
@@ -267,7 +295,8 @@ class UninstallTest(InstallBase):
         code, _, err = run(["uninstall", "--prefix", str(self.prefix)])
         self.assertEqual(code, 0, err)
         bindir = self.prefix / "bin"
-        for name in ("marshmallow-compositor", "marshmallow-daemon", "marshmallow-session"):
+        for name in ("marshmallow-compositor", "marshmallow-daemon", "marshmallow-session",
+                     "marshmallow-msg"):
             self.assertFalse((bindir / name).exists())
         share = self.prefix / "share" / "marshmallow-compositor"
         self.assertFalse((share / "marshmallow.desktop").exists())
