@@ -14,7 +14,7 @@ Scope {
     property bool timedOut: false
     property int serial: 0
     // Non-notifying gate: reject reentry while retiring the old result.
-    readonly property var completionGate: ({busy:false})
+    readonly property var completionGate: ({busy:false,launching:false})
     readonly property bool running: active || worker.running
     signal finished(var result)
 
@@ -22,11 +22,20 @@ Scope {
     // Some helpers take private payloads through their environment, not argv.
     // Reset it for every accepted request and release it before completion.
     function startWithEnvironment(command, environment) {
-        if (running || completionGate.busy) return false;
+        if (running || completionGate.busy || completionGate.launching) return false;
         let launch;
-        try { launch = Logic.copyLaunch(command, environment); } catch (_) { return false; }
-        if (!launch) return false;
-        active = true;
+        completionGate.launching = true;
+        // Accessors on caller-owned JS containers can reenter before active
+        // has been published. Reserve the start during validation as well.
+        try {
+            launch = Logic.copyLaunch(command, environment);
+            if (!launch) return false;
+            active = true;
+        } catch (_) {
+            return false;
+        } finally {
+            completionGate.launching = false;
+        }
         timedOut = false;
         worker.reply = "";
         worker.outputDone = false;
@@ -44,7 +53,7 @@ Scope {
         return true;
     }
     function complete(ticket, exitCode, exitStatus) {
-        if (!active || ticket !== worker.ticket || completionGate.busy || worker.running) return;
+        if (!active || ticket !== worker.ticket || completionGate.busy || completionGate.launching || worker.running) return;
         completionGate.busy = true;
         if (worker.exitDone) {
             exitCode = worker.resultCode;

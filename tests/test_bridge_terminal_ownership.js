@@ -9,7 +9,7 @@ const Logic=new Function(logic+"\nreturn {copyLaunch};")();
 function fixture(){
     const timer=()=>({running:false,restart(){this.running=true},stop(){this.running=false}});
     const results=[],later=[];
-    const s={Logic,active:false,timedOut:false,serial:0,completionGate:{busy:false},
+    const s={Logic,active:false,timedOut:false,serial:0,completionGate:{busy:false,launching:false},
         worker:{running:false,ticket:0,resultCode:-1,resultStatus:0,reply:"",exitDone:false,outputDone:false},
         launchCheck:timer(),deadline:timer(),drain:timer(),Qt:{callLater:f=>later.push(f)},finished:r=>results.push(r)};
     s.request=s;
@@ -45,4 +45,20 @@ test("active release cannot interleave another launch before the old result",()=
     assert.equal(premature,false);assert.deepEqual(results,[{ok:true}]);
     assert.equal(s.startWithEnvironment(["next"],{}),true);
     assert.deepEqual(s.worker.command,["next"]);
+});
+
+test("caller-owned accessors cannot replace a request while its launch is copied",()=>{
+    const {s}=fixture();let reentered;
+    const command=["helper"];
+    Object.defineProperty(command,0,{get(){reentered=s.startWithEnvironment(["other"],{});return "helper"}});
+    assert.equal(s.startWithEnvironment(command,{}),true);
+    assert.equal(reentered,false);assert.equal(s.serial,1);
+    assert.deepEqual(s.worker.command,["helper"]);
+});
+test("throwing launch accessor releases the reservation",()=>{
+    const {s}=fixture();
+    const env={get PAYLOAD(){throw Error("fixture")}};
+    assert.equal(s.startWithEnvironment(["helper"],env),false);
+    assert.equal(s.active,false);
+    assert.equal(s.startWithEnvironment(["next"],{}),true);
 });
