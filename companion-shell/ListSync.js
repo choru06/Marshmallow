@@ -197,3 +197,20 @@ function syncKeyed(model, role, keys, values) {
         }
     }
 }
+
+// Reconcile visible object identities without reusing keys for removed objects.
+// Do not key by display name or app ID: both may be recycled by providers.
+function identityRecords(previous, items, lastKey) {
+    const byItem = new Map();
+    for (const record of previous)
+        if (record && record.item && !byItem.has(record.item))
+            byItem.set(record.item, record);
+    const seen = new Set(), records = [];
+    let nextKey = lastKey;
+    for (const item of items) {
+        if (!item || seen.has(item)) continue;
+        seen.add(item);
+        records.push(byItem.get(item) || {key: String(++nextKey), item});
+    }
+    return {records, nextKey};
+}

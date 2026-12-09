@@ -245,3 +245,33 @@ test('dense reorders preserve first delegates and avoid repeated array position 
     assert.equal(moves,keys.filter((_,i)=>i%13!==0).length-1);
     assert.equal(measured.searches,0);
 });
+
+test('visible object reconciliation keeps identity and never reuses a retired key', () => {
+    const a = {id:'same'}, b = {id:'same'}, c = {id:'other'};
+    let p = sync.identityRecords([], [a,b,a,null,c], 0);
+    assert.deepEqual(Array.from(p.records, r=>r.key), ['1','2','3']);
+    const first=p.records[0], second=p.records[1], third=p.records[2];
+    p=sync.identityRecords(p.records,[c,a,b,c],p.nextKey);
+    assert.equal(p.records[0],third);
+    assert.equal(p.records[1],first);
+    assert.equal(p.records[2],second);
+    assert.equal(p.nextKey,3);
+    p=sync.identityRecords(p.records,[b],p.nextKey);
+    assert.equal(p.records[0],second);
+    p=sync.identityRecords(p.records,[a,b,{id:'same'}],p.nextKey);
+    assert.deepEqual(Array.from(p.records,r=>r.key),['4','2','5']);
+    assert.equal(p.records[1],second);
+    assert.notEqual(p.records[0],first);
+    assert.equal(p.nextKey,5);
+});
+
+test('identity reconciliation remains correct across large reordered and duplicated lists', () => {
+    const items=Array.from({length:10000},(_,i)=>({id:String(i%10)}));
+    const first=sync.identityRecords([],items,0);
+    const next=items.filter((_,i)=>i%3!==0).reverse();
+    const plan=sync.identityRecords(first.records,next.concat(next),first.nextKey);
+    assert.equal(plan.records.length,next.length);
+    assert.equal(plan.nextKey,first.nextKey);
+    const reference=new Map(first.records.map(record=>[record.item,record]));
+    for(let i=0;i<next.length;i++) assert.equal(plan.records[i],reference.get(next[i]));
+});

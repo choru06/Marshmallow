@@ -1,0 +1,12 @@
+# Sugar Tray Attention — 앱 상태의 결정과 조작 경계
+
+기준 main `5ed64bdd450ad357ff477ae33d0d79a10ccd4a2f`. 시스템 트레이의 provider가 공급한 실제 attention 상태를 고정 28px 아이콘 슬롯의 14px 느낌표 인장으로 표현한다. 아이콘 없음/로딩/오류에는 기존 Fluent view-grid 폴백. 상태가 변해도 기존 앱 버튼, 조작 대상, 키보드 포커스와 행을 유지한다. 새 타이머·GPU 버퍼·애니메이션 없음. 기존 접근성 이름의 "확인 필요" 유지.
+
+## 근본적 변경
+- 기존 shown 갱신은 각 항목마다 rowRecords.find 및 next.some, 각 행의 itemFor도 선형 탐색. ListSync.identityRecords로 객체 identity Map/Set을 한 번 작성하고 이전 행 객체를 보존한다. 보이는 항목과 key lookup도 Set/Map을 사용. 기존 ListSync.syncKeyed의 최소 move 유지.
+- 표시 범위를 벗어난 객체의 key를 폐기하고 같은 app ID의 새 객체에 전달하지 않는다. 이전 상태의 스크롤/보조 동작은 기존 검증 계약으로 차단.
+- 키보드 수정키가 붙은 위/아래/Esc를 가로채지 않는다. 검색 IME 조합 보호 유지.
+- 네 개 스크롤 버튼이 좁은 화면에서 2열, 더 좁으면 1열로 재배치된다. 각 48px 터치 영역 및 기존 버튼 객체·순서 보존.
+
+## 검증
+순수 identity reconciliation 테스트 두 개 6678 assertions V8 호환 실행. 10,000 객체, 중복 서비스 ID, 제거/복귀/중복/재정렬 경계. QML 회귀 2개 추가(고정 seal, 수정키, 184px 및 500px 스크롤 버튼 재배치/포커스/실행). 실제 Qt와 GPU는 아직 미검증. 이 개선은 HIG의 기존 48px 및 상태 표시 원칙을 재사용한다.
