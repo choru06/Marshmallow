@@ -73,3 +73,40 @@ test('daemon precedence, source transitions and explicit absence remain intact',
     assert.equal(policy.reading({...fallback,present:false},undefined),null);
     assert.equal(policy.reading(fallback,{present:true,plugged:false,percent:101}).remainingSeconds,180);
 });
+
+
+// Exercise the actual provider bindings, not a second implementation of
+// the unit conversion. The daemon's normalized percent contract is separate.
+const qml = fs.readFileSync(path.join(__dirname, '../companion-shell/BatteryState.qml'), 'utf8');
+const presentExpr = qml.match(/readonly property bool present: ([\s\S]*?)\n    \/\/ /)[1];
+const percentBody = qml.match(/readonly property int percent: \{([\s\S]*?)\n    \}/)[1];
+const presentBinding = new Function('device', 'return (' + presentExpr + ');');
+const percentBinding = new Function('device', 'present', percentBody);
+function readingFromRaw(percentage) {
+    const device = {ready:true, isLaptopBattery:true, isPresent:true, percentage};
+    const present = presentBinding(device);
+    return {present, plugged:false, percent:percentBinding(device,present)};
+}
+
+test('documented normalized battery fraction remains exact at valid boundaries', () => {
+    for (const [raw, percent] of [[0,0],[0.01,1],[0.05,5],[0.195,20],[0.5,50],[0.99,99],[1,100]]) {
+        assert.deepEqual(readingFromRaw(raw), {present:true,plugged:false,percent});
+        assert.equal(policy.reading(readingFromRaw(raw), undefined).percent, percent);
+    }
+});
+
+test('malformed fraction never becomes a low or full battery or an accessible warning', () => {
+    for (const raw of [-1,-0.001,1.0001,1.01,1.5,5,50,100,150,NaN,Infinity,-Infinity]) {
+        const native = readingFromRaw(raw);
+        assert.deepEqual(native, {present:false,plugged:false,percent:0}, String(raw));
+        const reading = policy.reading(native, undefined);
+        assert.equal(reading, null);
+        assert.equal(policy.warningLevel(reading), 0);
+        assert.equal(policy.spokenSummary(reading), '');
+        assert.equal(policy.advance(policy.initial(), reading).event, '');
+        const daemon = {present:true,plugged:false,percent:50};
+        assert.deepEqual(plain(policy.reading(native, daemon)), daemon);
+    }
+    const unknown = policy.advance(policy.initial(), policy.reading(readingFromRaw(-1), undefined));
+    assert.equal(policy.advance(unknown.history, policy.reading(readingFromRaw(0.01), undefined)).event, 'critical');
+});
