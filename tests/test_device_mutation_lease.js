@@ -57,3 +57,20 @@ test("another service completion during retirement is drained without losing its
     s.finishMutation(audio,{ok:true,value:{sound:20}});
     assert.deepEqual(s.value,{sound:20,wifi:"new"});assert.equal(s.mutationBusy,false);
 });
+
+test("public scope availability does not cache a transient non-notifying gate",()=>{
+    const s=fixture();let available;
+    during(s,"scopedMutations",()=>{available=s.canBeginScopedMutation("network");});
+    assert.ok(s.beginScopedMutation("A","audio")>0);
+    assert.equal(available,true);
+    assert.equal(s.canBeginScopedMutation("audio"),false);
+});
+test("forget tolerates another same-owner slot completing during retirement",()=>{
+    const s=fixture(),owner={};
+    const audio=s.beginScopedMutation(owner,"audio"),network=s.beginScopedMutation(owner,"network");
+    assert.ok(audio>0&&network>0);
+    during(s,"message",()=>s.finishMutation(network,{ok:true,value:{wifi:"new"}}));
+    s.forget(owner);
+    assert.equal(s.mutationBusy,false);
+    assert.deepEqual(s.value,{wifi:"new"});
+});
