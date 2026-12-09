@@ -7,13 +7,13 @@ const source = fs.readFileSync(path.join(__dirname,"../companion-shell/TimerStat
 const format = fs.readFileSync(path.join(__dirname,"../companion-shell/Format.js"),"utf8");
 const Format = new Function(format.replace(/^\.pragma library\s*/,"")+"\nreturn {validTimerSeconds};")();
 function fixture({times, onComplete, focus=false}) {
-    const names=["validMinutes","pause","resume","add","subtractMinute","tick","soundAllowed"];
+    const names=["validMinutes","pause","resume","add","subtractMinute","tick","advanceTick","withTransition","soundAllowed","cancel"];
     const bodies=names.map(name=>{
         const start=source.indexOf("    function "+name+"("),end=source.indexOf("\n    }",start);
         assert.ok(start>=0&&end>start,name);
         return source.slice(start,end+6);
     });
-    const scope={sessionGeneration:1,endsAt:310000,lastTickAt:10000,total:300,remaining:300,
+    const scope={transitionGate:{busy:false,completion:null},sessionGeneration:1,endsAt:310000,lastTickAt:10000,total:300,remaining:300,
         paused:false,pausedMilliseconds:0,finished:false,focus,rest:false,lastWasFocus:false,lastWasRest:false,
         quietBefore:false,quietOwned:false,theme:{timerCompletionSound:true},writes:0,sounds:[],
         get running(){return this.endsAt>0},get active(){return this.running||this.paused},
@@ -60,4 +60,36 @@ test("adding time and resuming use a single timestamp",()=>{
     assert.equal(g.reads(),1);
     assert.equal(g.scope.endsAt,310000);
     assert.equal(g.scope.remaining,240);
+});
+
+test("property publication cannot re-enter a partially completed session",()=>{
+    for(const action of ["cancel","pause","add","subtractMinute","tick"]){
+        const f=fixture({times:[310000],focus:true});
+        let remaining=f.scope.remaining, attempts=0;
+        Object.defineProperty(f.scope,"remaining",{get(){return remaining},set(value){
+            remaining=value;
+            if(value===0 && attempts++===0) f.api[action](1);
+        }});
+        f.api.tick(310000);
+        assert.equal(f.scope.finished,true,action);
+        assert.equal(f.scope.endsAt,0,action);
+        assert.equal(f.scope.total,300,action);
+        assert.equal(f.scope.writes,1,action);
+        assert.deepEqual(f.scope.sounds,["focus"],action);
+        assert.equal(f.scope.transitionGate.busy,false,action);
+    }
+});
+test("a setting write cannot re-enter pause or cancel before the first edit commits",()=>{
+    const f=fixture({times:[70000]});
+    let nested=0;
+    f.scope.persist=function(){this.writes++;if(nested++===0)f.api.cancel()};
+    f.api.pause();
+    assert.equal(f.scope.paused,true);
+    assert.equal(f.scope.pausedMilliseconds,240000);
+    assert.equal(f.scope.total,300);
+    assert.equal(f.scope.writes,1);
+    // Fresh actions after release are still accepted.
+    f.api.cancel();
+    assert.equal(f.scope.total,0);
+    assert.equal(f.scope.writes,2);
 });
