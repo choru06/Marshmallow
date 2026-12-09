@@ -568,6 +568,37 @@ function workspaceLabel(row,workspaces) {
     const workspace = row && workspaces.find(ws=>ws.id===row.workspaceRef);
     return workspace ? (workspace.name || String(workspace.index)) : "";
 }
+// Index only the current snapshot; preserve unique endpoint checks and order.
+function workspaceDestinationRows(row,workspaces,caps) {
+    if (!row || !caps.includes("window-move-workspace-ref") || typeof row.workspaceRef !== "string") return [];
+    const counts = new Map();
+    for (const ws of workspaces) {
+        const id = ws.id;
+        counts.set(id,(counts.get(id)||0)+1);
+    }
+    if (counts.get(row.workspaceRef)!==1) return [];
+    const result=[];
+    for (const ws of workspaces) {
+        const id=ws.id;
+        if (id!==row.workspaceRef && counts.get(id)===1)
+            result.push({id:id,label:(ws.name || String(ws.index)) + (ws.output ? " · " + ws.output : "")});
+    }
+    return result;
+}
+
+// The first matching label is intentional: workspaceLabel uses find().
+function workspaceLabels(workspaces) {
+    const labels=new Map();
+    for (const ws of workspaces) {
+        const id=ws.id;
+        if (!labels.has(id)) labels.set(id,ws.name || String(ws.index));
+    }
+    return labels;
+}
+function indexedWorkspaceLabel(row,labels) {
+    return row && labels.has(row.workspaceRef) ? labels.get(row.workspaceRef) : "";
+}
+
 function canFocusWorkspace(rows,id,caps) {
     return caps.includes("workspace-focus") && rows.some(row=>row.id===id && !row.focused);
 }
