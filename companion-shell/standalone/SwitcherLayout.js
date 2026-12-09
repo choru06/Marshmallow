@@ -94,12 +94,21 @@ function selectionMarker(width, count, index, mirrored) {
 // activated, even if both rows claim the same application.
 function windowIndex(rows) {
     const index = new Map();
+    // Most snapshots contain only unique IDs. Track the exceptional
+    // duplicates separately, without a second traversal of the whole Map.
+    let duplicates = null;
     for (const row of rows) {
-        if (!row || typeof row.id !== "string" || !row.id) continue;
-        index.set(row.id, index.has(row.id) ? null : row);
+        const id = row && row.id;
+        if (typeof id !== "string" || !id) continue;
+        if (duplicates && duplicates.has(id)) continue;
+        if (index.has(id)) {
+            if (!duplicates) duplicates = new Set();
+            duplicates.add(id);
+            index.delete(id);
+        } else {
+            index.set(id, row);
+        }
     }
-    for (const [id, row] of index)
-        if (!row) index.delete(id);
     return index;
 }
 
