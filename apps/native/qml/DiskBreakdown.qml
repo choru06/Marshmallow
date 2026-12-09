@@ -75,8 +75,11 @@ RowLayout {
         Layout.preferredWidth: 104
         Layout.preferredHeight: 104
         readonly property int focusedSegment: panel.activeSegment
-        activeFocusOnTab: panel.interactive && panel.ranges.length > 0
-        Accessible.role: activeFocusOnTab ? Accessible.Button : Accessible.StaticText
+        readonly property bool navigable: panel.interactive && panel.ranges.length > 0
+        // Qt forbids clearing activeFocusOnTab while the item owns focus.
+        // Keep the current focus through a scan, but block its actions.
+        activeFocusOnTab: navigable || activeFocus
+        Accessible.role: navigable ? Accessible.Button : Accessible.StaticText
         Accessible.name: qsTr("용량 비중: %1 · 기타 %2").arg(panel.segments.map(r => r.name + " " + (panel.total > 0 ? r[panel.metric] / panel.total * 100 : 0).toFixed(1) + "%").join(", ")).arg(panel.formatBytes(panel.remaining))
             + (panel.activeSegment >= 0 && panel.segments[panel.activeSegment]
                 ? qsTr(" · 선택: %1").arg(panel.segments[panel.activeSegment].name) : "")
@@ -84,7 +87,7 @@ RowLayout {
         Accessible.onPressAction: panel.activateSegment()
         onActiveFocusChanged: requestPaint()
         Keys.onPressed: event => {
-            if (!activeFocusOnTab || (event.modifiers & ~Qt.KeypadModifier) !== Qt.NoModifier) {
+            if (!navigable || (event.modifiers & ~Qt.KeypadModifier) !== Qt.NoModifier) {
                 event.accepted = false
                 return
             }
