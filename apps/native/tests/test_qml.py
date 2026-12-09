@@ -7133,6 +7133,36 @@ class QmlTests(unittest.TestCase):
         self.assertFalse(self.window.property("dirty"))
         self.assertFalse(self.warnings, self.warnings)
 
+    def test_notes_long_path_and_search_reveal_preserve_editor_and_query_focus(self):
+        self.load("notes")
+        self.window.resize(340, 580)
+        self.click("newNote")
+        body = self.item("noteBody")
+        source = "/work/" + "unbroken_filename_" * 30 + ".blend\n" + "첫 번째 줄\n" * 65 + "마지막표식"
+        body.setProperty("text", source)
+        QTest.qWait(80)
+        self.assertLessEqual(body.property("contentWidth"), body.width() + 1)
+        self.assertGreater(body.property("contentHeight"), body.height() * 0.5)
+        self.click("openBodySearch")
+        query = self.item("bodySearchField")
+        query.forceActiveFocus()
+        query.setProperty("text", "마지막표식")
+        viewport = self.item("noteEditorViewport").property("contentItem")
+        for _ in range(100):
+            QTest.qWait(10)
+            if viewport.property("contentY") > viewport.property("originY") + 10:
+                break
+        self.assertGreater(viewport.property("contentY"), viewport.property("originY") + 10)
+        self.assertEqual(body.property("selectedText"), "마지막표식")
+        self.assertTrue(query.hasActiveFocus())
+        self.assertIs(body, self.item("noteBody"))
+        self.assertEqual(body.property("text"), source)
+        query.setProperty("text", "unbroken_filename_")
+        QTest.qWait(100)
+        self.assertLess(viewport.property("contentY"), viewport.property("originY") + 100)
+        self.assertTrue(query.hasActiveFocus())
+        self.assertFalse(self.warnings, self.warnings)
+
     def test_notes_body_search_resumes_from_editor_caret(self):
         self.load("notes")
         self.click("newNote")
