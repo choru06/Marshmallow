@@ -101,6 +101,15 @@ class OutputSafetyTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             out.parse_outputs('hyprland', json.dumps([hypr]))
 
+    def test_niri_requires_matching_map_key_and_integral_mode(self):
+        valid={"name":"DP-1","current_mode":0,"logical":{"scale":1.0,"transform":"Normal"}}
+        self.assertEqual(out.parse_outputs("niri",json.dumps({"DP-1":valid})),[out.row("DP-1",1.0,"normal")])
+        for data in ({"DP-2":valid}, {"DP-1":dict(valid,current_mode=True)},
+                     {"DP-1":dict(valid,current_mode=-1)}, {"DP-1":dict(valid,current_mode=1.5)},
+                     {"DP-2":dict(valid,current_mode=None)}):
+            with self.subTest(data=data), self.assertRaises(ValueError):
+                out.parse_outputs("niri",json.dumps(data))
+
     def test_malformed_preview_fails_without_traceback_or_write(self):
         env = {'MARSHMALLOW_STANDALONE': '1', 'MARSHMALLOW_COMPOSITOR': 'kwin', 'WAYLAND_DISPLAY': 'test'}
         with patch.dict(os.environ, env, clear=True), \

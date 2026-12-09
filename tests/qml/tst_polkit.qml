@@ -283,6 +283,66 @@ Item {
             }
         }
 
+        function test_prompt_changes_discard_partial_response() {
+            open(false);
+            const field = find("polkitResponse");
+            for (const change of [
+                () => flow.inputPrompt = "OTP:",
+                () => flow.responseVisible = true,
+                () => flow.selectedIdentity = userB,
+                () => flow.isResponseRequired = false
+            ]) {
+                field.text = "fixture";
+                change();
+                compare(field.text, "");
+                verify(!prompt.submit());
+                compare(flow.submitted, []);
+            }
+            flow.request("PIN:", true);
+            field.text = "1234";
+            verify(prompt.submit());
+            compare(flow.submitted, ["1234"]);
+        }
+        function test_reentrant_prompt_change_during_clear_does_not_send_old_response() {
+            open(false);
+            const field = find("polkitResponse");
+            field.text = "fixture";
+            const change = () => {
+                if (field.text === "") {
+                    flow.inputPrompt = "OTP:";
+                    flow.responseVisible = true;
+                }
+            };
+            field.textChanged.connect(change);
+            try {
+                verify(!prompt.submit());
+                compare(flow.submitted, []);
+                compare(field.text, "");
+            } finally { field.textChanged.disconnect(change); }
+            field.text = "1234";
+            verify(prompt.submit());
+            compare(flow.submitted, ["1234"]);
+        }
+
+        function test_reentrant_prompt_change_when_waiting_does_not_submit() {
+            open(false);
+            const field = find("polkitResponse");
+            field.text = "fixture";
+            const change = () => {
+                if (prompt.waiting) flow.inputPrompt = "OTP:";
+            };
+            prompt.waitingChanged.connect(change);
+            try {
+                verify(!prompt.submit());
+                compare(flow.submitted, []);
+                compare(field.text, "");
+                verify(!prompt.waiting);
+            } finally { prompt.waitingChanged.disconnect(change); }
+            field.text = "1234";
+            verify(prompt.submit());
+            compare(flow.submitted, ["1234"]);
+        }
+
         function test_other_identity_can_be_chosen() {
             open(false);
             typeText("partial");

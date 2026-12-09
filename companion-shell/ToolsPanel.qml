@@ -4,13 +4,39 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import Quickshell
+import "DesktopPaletteLogic.js" as Palette
+import "GroupProfileLogic.js" as Profiles
 
 ColumnLayout {
     id: tools
     required property var stateModel
     readonly property var theme: stateModel.theme
     readonly property string currentTool: stateModel.toolTab || "units"
-    readonly property var tabs: [["units", "단위"], ["ratio", "비율"], ["color", "색상"], ["date", "날짜"], ["text", "글자"], ["world", "세계"], ["split", "정산"], ["zones", "창 배치"], ["random", "뽑기"]]
+    readonly property var tabs: [["units", "단위"], ["ratio", "비율"], ["color", "색상"],
+        ["date", "날짜"], ["text", "글자"], ["world", "세계"], ["split", "정산"],
+        ["zones", "창 배치"], ["profiles", "작업 환경"], ["overview", "작업 공간"],
+        ["window-search", "창 검색"], ["navigator", "통합 탐색"], ["palette", "통합 검색"],
+        ["random", "뽑기"]]
+    property int routeSerial: 0
+    property var profileIntent: null
+    property var overviewIntent: null
+    property var searchIntent: null
+    function openRoute(route) {
+        if (!route) return;
+        if (route.kind === "profile" && Profiles.validName(route.name)) {
+            profileIntent = {serial: ++routeSerial, name: route.name};
+            stateModel.toolTab = "profiles";
+        } else if (route.kind === "workspace" && Number.isInteger(route.workspace)
+                   && route.workspace >= 1 && route.workspace <= 9) {
+            overviewIntent = {serial: ++routeSerial, workspace: route.workspace};
+            stateModel.toolTab = "overview";
+        } else if (route.kind === "search" && Palette.validQuery(route.query)) {
+            searchIntent = {serial: ++routeSerial, query: route.query};
+            stateModel.toolTab = "window-search";
+        } else if (route.kind === "tool" && tabs.some(row => row[0] === route.tab)) {
+            stateModel.toolTab = route.tab;
+        }
+    }
     readonly property int currentIndex: Math.max(0, tabs.findIndex(row => row[0] === currentTool))
     property string copyMessage: ""
     implicitHeight: 620
@@ -161,6 +187,52 @@ ColumnLayout {
         }
         ToolPane {
             index: 8
+            form: Component { GroupProfileTool {
+                theme: tools.theme; active: tools.currentTool === "profiles"
+                entryIntent: tools.profileIntent
+                onCopyRequested: text => tools.copy(text)
+            } }
+        }
+        ToolPane {
+            index: 9
+            form: Component { WorkspaceOverviewTool {
+                theme: tools.theme; active: tools.currentTool === "overview"
+                entryIntent: tools.overviewIntent
+                onProfilesRequested: tools.openRoute({kind: "tool", tab: "profiles"})
+                onProfileRequested: name => tools.openRoute({kind: "profile", name: name})
+                onSearchRequested: tools.openRoute({kind: "search", query: ""})
+                onNavigatorRequested: tools.openRoute({kind: "tool", tab: "navigator"})
+                onPaletteRequested: tools.openRoute({kind: "tool", tab: "palette"})
+            } }
+        }
+        ToolPane {
+            index: 10
+            form: Component { WindowSearchTool {
+                theme: tools.theme; active: tools.currentTool === "window-search"
+                entryIntent: tools.searchIntent
+                onOverviewRequested: tools.openRoute({kind: "tool", tab: "overview"})
+                onNavigatorRequested: tools.openRoute({kind: "tool", tab: "navigator"})
+                onPaletteRequested: tools.openRoute({kind: "tool", tab: "palette"})
+            } }
+        }
+        ToolPane {
+            index: 11
+            form: Component { DesktopNavigatorTool {
+                theme: tools.theme; active: tools.currentTool === "navigator"
+                onProfileRequested: name => tools.openRoute({kind: "profile", name: name})
+                onWindowSearchRequested: query => tools.openRoute({kind: "search", query: query})
+                onToolRequested: name => tools.openRoute({kind: "tool", tab: name})
+            } }
+        }
+        ToolPane {
+            index: 12
+            form: Component { DesktopPaletteTool {
+                theme: tools.theme; active: tools.currentTool === "palette"
+                onRouteRequested: route => tools.openRoute(route)
+            } }
+        }
+        ToolPane {
+            index: 13
             form: Component { RandomTool { theme: tools.theme; onCopyRequested: text => tools.copy(text) } }
         }
     }

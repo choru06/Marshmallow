@@ -4,7 +4,7 @@ function validName(name) {
     return typeof name === "string" && /^[a-z0-9_-]{1,32}$/.test(name);
 }
 function validBounds(b) {
-    return Array.isArray(b) && b.length === 4 && b.every(n => Number.isInteger(n) && n >= 0 && n <= 10000)
+    return Array.isArray(b) && b.length === 4 && Array.from(b).every(n => Number.isInteger(n) && n >= 0 && n <= 10000)
         && b[0] < b[2] && b[1] < b[3];
 }
 function validRows(rows) {
@@ -65,8 +65,29 @@ function preset(id) {
 }
 function validSlots(slots) {
     const ids=["creative","development","everyday"];
-    return Array.isArray(slots)&&slots.length===ids.length&&slots.every((s,i)=>s&&s.id===ids[i]
+    return Array.isArray(slots)&&slots.length===ids.length&&ids.every((id,i)=>{const s=slots[i]; return s&&s.id===id
         &&(s.revision===null||s.revision==="missing"||typeof s.revision==="string"&&/^[0-9a-f]{64}$/.test(s.revision))
         &&Number.isInteger(s.count)&&s.count>=0&&s.count<=32
-        &&((s.revision!==null&&s.revision!=="missing")||s.count===0));
+        &&((s.revision!==null&&s.revision!=="missing")||s.count===0);});
+}
+
+// Field edits are part of the draft even before Apply. Equivalent percentage
+// spellings are not changes; malformed text is still unsaved input.
+function fieldsChanged(row, name, fields) {
+    if (!row || !Array.isArray(fields) || fields.length !== 4) return false;
+    return name !== row.name || Array.from(fields).some((value,i) => percent(value) !== row.bounds[i]);
+}
+function validRevision(revision, rows, allowMissing) {
+    return typeof revision === "string" && (/^[0-9a-f]{64}$/.test(revision)
+        || (allowMissing === true && revision === "missing" && rows.length === 0));
+}
+// A response belongs to the slot captured when the command began, not to
+// the currently highlighted row. Never change any other slot's revision.
+function updateSlot(slots, id, revision, rows) {
+    if (!validSlots(slots) || !validRows(rows) || !validRevision(revision,rows,false)) return null;
+    const index = slots.findIndex(slot => slot.id === id);
+    if (index < 0) return null;
+    const next = slots.slice();
+    next[index] = {id:id,revision:revision,count:rows.length};
+    return next;
 }

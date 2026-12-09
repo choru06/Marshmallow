@@ -61,8 +61,10 @@ function observePointers(state, ids) {
     if (targets.length === state.pointer.length) return state;
     return {seen:state.seen, held:state.held, pointer:targets};
 }
-function coverage(state) {
-    return {keys:state.seen.length / keys.length, pointer:state.pointer.length / pointer.length};
+function coverage(state, group = "basic") {
+    const total = keyTargets(group).length;
+    return {keys:total ? seenCount(state,group) / total : 0,
+        pointer:pointer.filter(id => state.pointer.includes(id)).length / pointer.length};
 }
 function contactValid(start, current, testing, sameButton) {
     return testing === true && sameButton === true && Number.isSafeInteger(start)

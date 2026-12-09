@@ -18,7 +18,25 @@ WON = re.compile(r'(?<![A-Za-z0-9_가-힣.$,])(?:' + NAME + r'[ \t]+)?'
 ALLOWED = re.compile(r'[0-9eE+*/()%.,\- \t]+\Z', re.ASCII)
 
 
+def _apply_row(values, row):
+    name = row['name']
+    if row['kind'] == 'error':
+        values.pop('ans', None)
+        if name:
+            values.pop(name, None)
+    elif row['kind'] == 'result':
+        value = row['result']
+        if name:
+            values[name] = value
+        values[str(row['line'])] = value
+        values['ans'] = value
+
+
 def evaluate_notebook(source):
+    return _evaluate(source)
+
+
+def _evaluate(source, previous_lines=(), previous_rows=()):
     if not isinstance(source, str) or len(source) > MAX_SOURCE:
         return {'rows': [], 'error': '계산 노트는 16,384자까지 입력할 수 있습니다.'}
     lines = source.split('\n')
@@ -26,7 +44,12 @@ def evaluate_notebook(source):
         return {'rows': [], 'error': '계산 노트는 128줄까지 입력할 수 있습니다.'}
     values = {}
     rows = []
-    for number, raw in enumerate(lines, 1):
+    for raw, prior, row in zip(lines, previous_lines, previous_rows):
+        if raw != prior:
+            break
+        rows.append(dict(row))
+        _apply_row(values, row)
+    for number, raw in enumerate(lines[len(rows):], len(rows) + 1):
         expression = raw.split('#', 1)[0].translate(TRANSLATE).strip()
         row = {'line': number, 'kind': 'note', 'name': '', 'result': '', 'error': ''}
         rows.append(row)
@@ -61,17 +84,28 @@ def evaluate_notebook(source):
             value = result['text']
         except ValueError as error:
             row['error'] = str(error)
-            values.pop('ans', None)
-            if name:
-                values.pop(name, None)
         else:
             row['kind'] = 'result'
             row['result'] = value
-            if name:
-                values[name] = value
-            values[str(number)] = value
-            values['ans'] = value
+        _apply_row(values, row)
     return {'rows': rows, 'error': ''}
+
+class NotebookEvaluator:
+    """One window-local previous snapshot; reuse only the identical prefix."""
+    def __init__(self):
+        self._lines = ()
+        self._rows = ()
+
+    def evaluate(self, source):
+        result = _evaluate(source, self._lines, self._rows)
+        if result['error']:
+            self._lines = self._rows = ()
+        else:
+            self._lines = source.split('\n')
+            # Never trust mutable rows returned to the caller/Qt bridge.
+            self._rows = tuple(dict(row) for row in result['rows'])
+        return result
+
 
 def validate_notebook_source(source):
     if (not isinstance(source, str) or len(source) > MAX_SOURCE

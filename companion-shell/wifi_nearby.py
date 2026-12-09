@@ -13,29 +13,35 @@ class WifiError(ValueError):
         self.code, self.message = code, message
 
 
+UNSAFE_NAME = re.compile(r'[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]')
+FIELD_TOKEN = re.compile(r'\\[\\:]|\\|:')
+
+
 def valid_name(name):
-    return isinstance(name, str) and 0 < len(name) <= 256 and not any(
-        ord(char) < 32 or 127 <= ord(char) <= 159 or char in "\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069"
-        for char in name)
+    return isinstance(name, str) and 0 < len(name) <= 256 and UNSAFE_NAME.search(name) is None
 
 
 def fields(line):
     """nmcli terse mode escapes both colons and backslashes."""
-    result, part, escaped = [], [], False
-    for char in line:
-        if escaped:
-            if char not in "\\:":
-                return None
-            part.append(char)
-            escaped = False
-        elif char == "\\":
-            escaped = True
-        elif char == ":":
-            result.append("".join(part))
-            part = []
+    # Profile rows often have no escapes; split them entirely in C. For
+    # escaped rows, walk only delimiters/escapes, not every Unicode character.
+    if '\\' not in line:
+        return line.split(':')
+    result, part, start = [], [], 0
+    for match in FIELD_TOKEN.finditer(line):
+        token = match[0]
+        if token == '\\':
+            return None
+        part.append(line[start:match.start()])
+        start = match.end()
+        if token == ':':
+            result.append(''.join(part))
+            part.clear()
         else:
-            part.append(char)
-    return None if escaped else result + ["".join(part)]
+            part.append(token[1])
+    part.append(line[start:])
+    result.append(''.join(part))
+    return result
 
 
 def security_kind(security):
