@@ -15,6 +15,8 @@ Rectangle {
     property bool snappingMotion: false
     property bool paintReady: false
     property real paintedIndex: 0
+    property double choiceRevision: 0
+    onPaintActiveChanged: if (!paintActive) choiceRevision += 1
     readonly property bool paintActive: enabled && visible
         && Window.visibility !== Window.Hidden && Window.visibility !== Window.Minimized
     readonly property bool mirrored: optionsRow.effectiveLayoutDirection === Qt.RightToLeft
@@ -38,7 +40,10 @@ Rectangle {
             snappingMotion = false;
         }
     }
-    onOptionsChanged: if (paintReady) { syncIndicator(true); focusUpdate.restart(); }
+    onOptionsChanged: {
+        choiceRevision += 1;
+        if (paintReady) { syncIndicator(true); focusUpdate.restart(); }
+    }
     Component.onCompleted: { paintReady = true; syncIndicator(true); }
     NumberAnimation {
         id: indicatorMotion
@@ -100,14 +105,37 @@ Rectangle {
             }
         }
     }
+    function choicePresented() {
+        return enabled && visible && Window.visibility !== Window.Hidden
+            && Window.visibility !== Window.Minimized;
+    }
+    function captureChoice(button) {
+        if (!choicePresented() || !button || !button.enabled || !button.visible
+                || choices.itemAt(button.index) !== button) return null;
+        const intent = Geometry.choiceIntent(choiceRevision, button.index, button.modelData);
+        return Geometry.matchesChoice(intent, choiceRevision, button.index,
+            options[button.index], true) ? intent : null;
+    }
+    function acceptChoice(button, intent) {
+        if (!intent || !choicePresented() || choices.itemAt(intent.index) !== button
+                || !button || !button.enabled || !button.visible
+                || !Geometry.matchesChoice(intent, choiceRevision, button.index, button.modelData, true)
+                || !Geometry.matchesChoice(intent, choiceRevision, button.index, options[button.index], true))
+            return false;
+        if (current !== intent.value) chosen(intent.value);
+        return true;
+    }
     function chooseIndex(index) {
-        if (!enabled || !visible || options.length === 0) return;
+        if (!choicePresented() || options.length === 0) return;
         const next = Geometry.wrap(index, options.length);
         if (next < 0) return;
         const button = choices.itemAt(next);
-        if (!button) return;
+        const intent = captureChoice(button);
+        if (!intent) return;
         button.forceActiveFocus(Qt.TabFocusReason);
-        if (current !== options[next][0]) chosen(options[next][0]);
+        // Focus publication can synchronously replace the options or hide
+        // the page. Never index the new model with the old keyboard intent.
+        acceptChoice(button, intent);
     }
     Rectangle {
         id: indicator
@@ -152,9 +180,16 @@ Rectangle {
             model: track.options
             Button {
                 id: option
+                objectName: "segmentOption_" + index
                 required property int index
                 required property var modelData
                 readonly property bool on: track.current === modelData[0]
+                property bool choiceArmed: false
+                property var heldChoice: null
+                function clearChoice() {
+                    choiceArmed = false;
+                    heldChoice = null;
+                }
                 readonly property point pullOffset: pull.offset
                 // The chosen segment is an emphasized surface: holding it deepens the fill.
                 readonly property bool pullRaised: pressed || down || pull.activeMotion
@@ -170,8 +205,18 @@ Rectangle {
                 Accessible.name: modelData[1]
                 Accessible.checkable: true
                 Accessible.checked: on
-                Accessible.onToggleAction: if (option.enabled && !option.on) track.chosen(option.modelData[0])
-                onClicked: if (!on) track.chosen(modelData[0])
+                Accessible.onToggleAction: if (!choiceArmed)
+                    track.acceptChoice(option, track.captureChoice(option))
+                onPressed: {
+                    heldChoice = track.captureChoice(option);
+                    choiceArmed = true;
+                }
+                onCanceled: clearChoice()
+                onClicked: {
+                    const intent = choiceArmed ? heldChoice : track.captureChoice(option);
+                    clearChoice();
+                    track.acceptChoice(option, intent);
+                }
                 Keys.onRightPressed: event => {
                     if ((event.modifiers & ~Qt.KeypadModifier) !== Qt.NoModifier) { event.accepted = false; return; }
                     track.chooseIndex(index + (track.mirrored ? -1 : 1));
@@ -195,8 +240,8 @@ Rectangle {
                         event.accepted = true;
                     } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
                         event.accepted = true;
-                        if (!event.isAutoRepeat && option.enabled && !option.on)
-                            track.chosen(option.modelData[0]);
+                        if (!event.isAutoRepeat && !choiceArmed)
+                            track.acceptChoice(option, track.captureChoice(option));
                     } else event.accepted = false;
                 }
                 background: Item {

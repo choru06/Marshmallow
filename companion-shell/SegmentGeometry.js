@@ -137,3 +137,16 @@ function pullPose(pose,width,height,pillWidth,pillHeight,distance,dx,dy) {
     }
     return {x:x,y:y,scaleX:scaleX,scaleY:scaleY};
 }
+
+// Snapshot the semantic choice, not just its row number. A replacement model
+// or retired presentation cannot be authorized by an earlier contact/focus.
+function choiceIntent(revision, index, data) {
+    if (!Number.isSafeInteger(index) || index < 0 || !data || data.length < 2)
+        return null;
+    return {revision: revision, index: index, value: data[0], label: data[1]};
+}
+function matchesChoice(intent, revision, index, data, presented) {
+    return presented === true && !!intent && intent.revision === revision
+        && intent.index === index && !!data && data.length >= 2
+        && intent.value === data[0] && intent.label === data[1];
+}
