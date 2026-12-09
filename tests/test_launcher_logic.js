@@ -988,3 +988,65 @@ test('quiet mode exact navigation requires a live control and never guesses a co
     for (const query of ['집중', 'focus', '알림', 'dnd 10', ''])
         assert.equal(logic.doNotDisturbNavigation(query, {doNotDisturb:true}), null);
 });
+
+test('ranker narrows direct literal prefixes without losing recovery or category changes', () => {
+    const apps = Array.from({length: 5000}, (_, i) => ({
+        id: 'app'+i+'.desktop', name: i%37===0 ? 'Blender Render Asset '+i :
+            i%9===0 ? '작업 모델링 '+i : 'Utility '+i+' '+['Photo','Editor','System','Music','Archive','Camera','Browser'][i%7],
+        genericName: i%13===0 ? 'blender' : 'tool', keywords: [i%17===0 ? 'render' : 'application'],
+        categories: [i%2?'Graphics':'Utility']
+    }));
+    apps.push({id:'firefox.desktop',name:'Firefox',categories:['Utility']},
+        {id:'korean.desktop',name:'시스템 설정'},{id:'code',name:'Visual Studio Code'},
+        {id:'compact',name:'BlenderRender'},{id:'missingname'});
+    const index=logic.buildIndex(apps);
+    const queries=['b','bl','ble','blen','blend','blende','blender','blenderx','blender','blende','b',
+        'blender render','ㄱ','ㅅㅅㅌ','시스','시스템','시스템 ㅅㅈ','tl tm','firefx','firefox','vsc',
+        'visualstudiocode','ＢＬＥＮＤＥＲ','blender-render','blender render asset','utility','u','ut','uti',
+        'util','utili','utility','utility1','app','app1','app10','app100','app1000','app10000','',
+        'missingname','f','fi','fir','fire','firef','firefo','firefox'];
+    const digest=rows=>JSON.stringify(rows.map(x=>[x.entry.id,x.tier]));
+    for (const category of ['','Utility','Graphics','Nonexistent']) {
+        const rank=logic.createRanker(index);
+        for (let round=0;round<3;round++)
+            for (const q of queries)
+                assert.equal(digest(rank(q,category)),digest(logic.ranked(index,q,category)),q);
+    }
+    let seed=20261209, q='';
+    const random=()=>seed=(Math.imul(seed,1664525)+1013904223)>>>0;
+    const rank=logic.createRanker(index);
+    for (let i=0;i<800;i++) {
+        const category=['','Utility','Graphics'][random()%3], op=random()%5;
+        if (op===0) q=q.slice(0,-1);
+        else if (op===1) q=queries[random()%queries.length];
+        else q+=String.fromCharCode(97+random()%26);
+        if (q.length>30) q='';
+        assert.equal(digest(rank(q,category)),digest(logic.ranked(index,q,category)),q);
+    }
+});
+
+test('ranker scans only preceding direct records for a selective growing word', () => {
+    const apps=Array.from({length:4096},(_,i)=>({id:'app'+i,name:'Utility '+i}));
+    apps.push({id:'blend',name:'Blender'},{id:'render',name:'Render',keywords:['blend']});
+    const index=logic.buildIndex(apps);
+    const rank=logic.createRanker(index);
+    const original=logic.tierOf;
+    let calls=0;
+    logic.tierOf=(...args)=>{ calls++; return original(...args); };
+    try {
+        assert.equal(rank('bl','').length,2);
+        assert.equal(calls,index.length);
+        calls=0;
+        assert.equal(rank('blend','').length,2);
+        assert.equal(calls,2);
+        calls=0;
+        assert.equal(rank('blender','').length,1);
+        assert.equal(calls,2);
+        calls=0;
+        assert.equal(rank('ble','').length,2); // backspace: full scan
+        assert.equal(calls,index.length);
+        calls=0;
+        assert.equal(rank('blender','').length,1); // existing LRU hit
+        assert.equal(calls,0);
+    } finally { logic.tierOf=original; }
+});
