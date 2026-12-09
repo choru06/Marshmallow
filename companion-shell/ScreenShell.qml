@@ -620,6 +620,9 @@ Scope {
     readonly property bool startupAppsAvailable: standaloneMode && Quickshell.env("MARSHMALLOW_STARTUP_APPS") === "1"
         && Quickshell.env("MARSHMALLOW_SESSION_CONTROL") !== ""
     readonly property bool profileShortcuts: standaloneMode && Quickshell.env("MARSHMALLOW_PROFILE_SHORTCUTS") === "2"
+    readonly property string profileBackend: standaloneMode ? Quickshell.env("MARSHMALLOW_COMPOSITOR") : ""
+    readonly property bool taskManagerShortcut: profileShortcuts
+        && Quickshell.env("MARSHMALLOW_TASK_MANAGER_SHORTCUT") === "1"
     readonly property bool magnifierAvailable: standaloneMode && Quickshell.env("MARSHMALLOW_COMPOSITOR") === "hyprland"
         && Quickshell.env("MARSHMALLOW_MAGNIFIER_RESET") === "1"
     readonly property var profileKeymap: profileShortcuts
