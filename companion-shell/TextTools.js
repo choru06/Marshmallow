@@ -406,6 +406,39 @@ function count(text) {
 // Explicit, bounded transformations. Null denotes an unsupported operation
 // or a size limit; an empty string is a valid result. No external I/O.
 var transformLimit = 100000;
+
+// Decorate each line once. Compare numeric runs by significant length/text,
+// never Number, and use padding only after all semantic segments tie.
+// NFC/lowercase are comparison keys only; preserve the exact original lines.
+function naturalLineSort(lines) {
+    const records = lines.map(line => {
+        const parts = line.normalize("NFC").toLowerCase().split(/([0-9]+)/);
+        const padding = [];
+        for (let i = 1; i < parts.length; i += 2) {
+            const digits = parts[i];
+            parts[i] = digits.replace(/^0+/, "") || "0";
+            padding.push(digits.length);
+        }
+        return {line, parts, padding};
+    });
+    const compare = (a,b) => a < b ? -1 : a > b ? 1 : 0;
+    records.sort((a,b) => {
+        const size = Math.min(a.parts.length,b.parts.length);
+        for (let i=0;i<size;i++) {
+            const x=a.parts[i], y=b.parts[i];
+            const order=(i%2 ? x.length-y.length : 0) || compare(x,y);
+            if (order) return order;
+        }
+        const length=a.parts.length-b.parts.length;
+        if (length) return length;
+        for (let i=0;i<a.padding.length;i++) {
+            const order=a.padding[i]-b.padding[i];
+            if (order) return order;
+        }
+        return compare(a.line,b.line);
+    });
+    return records.map(record=>record.line);
+}
 function transform(text, operation) {
     if (typeof text !== "string" || text.length > transformLimit) return null;
     let result;
@@ -417,7 +450,8 @@ function transform(text, operation) {
     case "trim-lines":
     case "remove-empty":
     case "unique-lines":
-    case "sort-lines": {
+    case "sort-lines":
+    case "sort-natural": {
         const normalized = text.replace(/\r\n|\r/g, "\n");
         if (!normalized) return "";
         const trailing = normalized.endsWith("\n");
@@ -426,6 +460,7 @@ function transform(text, operation) {
         if (operation === "trim-lines") lines = lines.map(line => line.trim());
         else if (operation === "remove-empty") lines = lines.filter(line => line.trim() !== "");
         else if (operation === "unique-lines") lines = Array.from(new Set(lines));
+        else if (operation === "sort-natural") lines = naturalLineSort(lines);
         else lines.sort();
         result = lines.length ? lines.join("\n") + (trailing ? "\n" : "") : "";
         break;
