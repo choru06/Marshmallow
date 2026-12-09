@@ -62,3 +62,9 @@ test("a failed attach still starts exactly one owned helper",()=>{
     assert.deepEqual(s.calls,[["control",4000],["helper",4000]]);
     assert.equal(s.control.purpose,"");
 });
+
+test("publishing attachTried cannot start a helper before attach reservation",()=>{
+    const s=fixture();during(s,"attachTried",()=>s.reconcile());s.reconcile();
+    assert.deepEqual(s.calls,[["control",4000]]);
+    assert.equal(s.control.purpose,"attach");
+});
