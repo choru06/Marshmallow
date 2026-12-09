@@ -830,20 +830,13 @@ fn wlr_output_management_applies_scale_and_transform() {
 }
 
 #[test]
-fn wlr_output_power_fails_honestly_on_unsupported_headless_backend() {
+fn wlr_output_power_global_is_not_advertised_without_hardware_dpms() {
     let comp = Compositor::start(&["--size", "640x480"]);
-    let (mut q1, mut s1) = comp.connect();
-    let qh1 = q1.handle();
+    let (_q1, s1) = comp.connect();
 
-    let _p1 = s1
-        .output_power_manager
-        .as_ref()
-        .expect("output_power_manager")
-        .get_output_power(s1.output.as_ref().unwrap(), &qh1, ());
-    q1.roundtrip(&mut s1).unwrap();
     assert!(
-        s1.power_failed,
-        "headless backend without hardware DPMS must fail honestly instead of faking Off"
+        s1.output_power_manager.is_none(),
+        "zwlr_output_power_manager_v1 must not be advertised without hardware DPMS confirmation"
     );
 }
 
