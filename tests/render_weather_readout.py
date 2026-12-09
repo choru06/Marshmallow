@@ -29,6 +29,7 @@ Rectangle {
     property bool night: false
     property real cardWidth: 420
     property real readingScale: 1
+    onReadingScaleChanged: if (theme) theme.textScale = readingScale
     property bool showError: false
     property int refreshCount: 0
     Shell.Config {
@@ -37,13 +38,10 @@ Rectangle {
             appearanceMode: root.night ? "dark" : "light",
             material: "milk", animationsEnabled: true, reducedMotion: false,
             motionDistance: 12, graphicsQuality: "balanced",
-            glossStrength: 60, textureStrength: 45
+            glossStrength: 60, textureStrength: 45,
+            textScale: root.readingScale
         }))
-        textScale: root.readingScale
     }
-    // Config's applyOptions assigns textScale, so use an explicit binding
-    // after the initial appearance publication.
-    Binding { target: theme; property: "textScale"; value: root.readingScale }
     QtObject {
         id: observed
         property bool enabled: true
@@ -198,8 +196,11 @@ def visuals(view, out, work, require_reflow):
             frame_number += 1
             QTest.qWait(40)
         grab(view, out / (case[0]+"-updated.png"))
+        after = pose(view)
+        if require_reflow and (after["truncated"] or after["contentWidth"] > after["readout"][2]+1):
+            raise RuntimeError("Candidate updated readout clipped: " + repr(after))
         data[case[0]] = {"width":case[1], "textScale":case[2], "mockError":case[3],
-                        "beforeRefresh":before, "afterRefresh":pose(view)}
+                        "beforeRefresh":before, "afterRefresh":after}
     subprocess.run(["ffmpeg","-hide_banner","-loglevel","error","-y",
                     "-framerate","25","-i",str(frames/"%05d.png"),
                     "-c:v","libx264","-pix_fmt","yuv420p",str(out/"readout.mp4")], check=True)
