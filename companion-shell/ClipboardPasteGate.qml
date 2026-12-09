@@ -22,6 +22,7 @@ QtObject {
     property var handoff: null
     // Reserve before publishing any field; observed retirement is monotonic.
     property var arming: null
+    property bool cancelling: false
     // Absolute request time is carried through the helper launch. A delayed
     // event-loop callback must not beat the timer after resume.
     property double armedAt: 0
@@ -30,7 +31,7 @@ QtObject {
     readonly property bool busy: pending || worker.running
 
     function arm(key, value) {
-        if (!allowed || busy || handoff || arming || !key || typeof value !== "string" || !value || !eligible(value) || !shellFocused || activeKey !== "") return false;
+        if (!allowed || busy || handoff || arming || cancelling || !key || typeof value !== "string" || !value || !eligible(value) || !shellFocused || activeKey !== "") return false;
         const intent = {value:value, retired:false};
         arming = intent;
         try {
@@ -61,14 +62,19 @@ QtObject {
     function cancel(reason) {
         if (handoff) handoff.retired = true;
         if (arming) { arming.retired = true; return; }
-        if (!pending) return;
-        pending = false;
-        armedAt = 0;
-        target = "";
-        expected = "";
-        observedLoss = false;
-        deadline.stop();
-        message = reason || "자동 붙여넣기를 취소했습니다. 직접 붙여넣으세요.";
+        if (!pending || cancelling) return;
+        cancelling = true;
+        try {
+            pending = false;
+            armedAt = 0;
+            target = "";
+            expected = "";
+            observedLoss = false;
+            deadline.stop();
+            message = reason || "자동 붙여넣기를 취소했습니다. 직접 붙여넣으세요.";
+        } finally {
+            cancelling = false;
+        }
     }
     function clipboardChanged(value) {
         if (arming) {
@@ -98,6 +104,7 @@ QtObject {
             && Quickshell.clipboardText === intent.value;
     }
     function check() {
+        if (cancelling) return;
         if (arming) {
             if (!armCurrent(arming)) arming.retired = true;
             return;
