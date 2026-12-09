@@ -64,7 +64,7 @@ Dialog {
         padding: 16
         // Paths, IDs and localized words must remain readable even if they
         // cannot break at a conventional whitespace boundary.
-        wrapMode: Text.WrapAtWordBoundaryOrAnywhere
+        wrapMode: Text.Wrap
     }
     // Default message-only dialogs can receive a long path, warning or
     // translated paragraph. Reserve the actual action/header height before
@@ -132,7 +132,7 @@ Dialog {
             width: messageView.readingWidth
             theme: control.theme
             text: control.message
-            wrapMode: Text.WrapAtWordBoundaryOrAnywhere
+            wrapMode: Text.Wrap
         }
     }
     Binding {
