@@ -118,6 +118,13 @@ function review(draft,current) {
         if (current.surfaceMaterials[role] === draft.values.surfaceMaterials[role]) return;
         rows.push({id:key,label:roleLabels[role],before:roleSummary(current.surfaceMaterials[role]),
             after:roleSummary(draft.values.surfaceMaterials[role]),conflict:plan.conflicts.includes(key)});
+    }, (role,channel) => {
+        const key = "optic:" + role + ":" + channel;
+        const before = current.surfaceOptics[role][channel], after = draft.values.surfaceOptics[role][channel];
+        if (before === after) return;
+        const describe = n => n < 0 ? "전체와 같게" : n + "%";
+        rows.push({id:key,label:roleLabels[role] + " " + (channel === "glossStrength" ? "광택" : "질감"),
+            before:describe(before),after:describe(after),conflict:plan.conflicts.includes(key)});
     });
     return rows;
 }
@@ -129,6 +136,10 @@ function resetGroup(draft,current,id) {
         const role = id.slice(8);
         next.base.surfaceMaterials[role] = current.surfaceMaterials[role];
         next.values.surfaceMaterials[role] = current.surfaceMaterials[role];
+    } else if (id.startsWith("optic:")) {
+        const [prefix,role,key] = id.split(":");
+        next.base.surfaceOptics[role][key] = current.surfaceOptics[role][key];
+        next.values.surfaceOptics[role][key] = current.surfaceOptics[role][key];
     } else {
         const group = Catalog.draftGroups().find(keys => keys[0] === id);
         group.forEach(key => {

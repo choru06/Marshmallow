@@ -41,6 +41,7 @@ Scope {
     // Runtime power state is shared by every output and never written to disk.
     property bool onBatteryPower: false
     readonly property string effectiveGraphicsQuality: graphicsOnBattery && onBatteryPower ? "simple" : graphicsQuality
+    property var surfaceOptics: SettingsSchema.normalizeSurfaceOptics({})
     property var surfaceMaterials: ({panel: "inherit", dock: "inherit", widget: "inherit", control: "inherit"})
     property var favoriteThemes: []
     // Private local paths, excluded from appearance profiles.

@@ -20,7 +20,7 @@ var surfaceRoles = ["panel", "dock", "widget", "control"];
 var profileKeys = [
     "flavour", "appearanceMode", "nightStartHour", "nightEndHour", "material", "opacityPercent",
     "colorMode", "accentMode", "surfaceRadius", "decoration", "surfaceRoundness", "glossStrength", "textureStrength", "decorationStrength", "shadowStrength",
-    "customColorsEnabled", "customAccent", "customTint", "pressColorMode", "customPressColor", "effectLayers", "effectStrength", "surfaceMaterials",
+    "customColorsEnabled", "customAccent", "customTint", "pressColorMode", "customPressColor", "effectLayers", "effectStrength", "surfaceMaterials", "surfaceOptics",
     "styleApps", "appIconMode", "appIconTheme", "appIconOverlay", "dockAutoHide", "touchGesturesEnabled", "fontChoice", "textScale", "highContrast", "reduceTransparency", "animationsEnabled", "reducedMotion", "pressResponse", "motionStrength",
     "speed", "motionDistance", "graphicsQuality", "graphicsOnBattery", "motionSchema", "motionBase", "motionDessert", "motionOverrides",
     "roundedEdges", "edgeRadius", "fades", "desktopWidget", "widgetOrder",
@@ -223,6 +223,21 @@ function normalizeTasks(values) {
     }
     return result;
 }
+// Optical channels are independently inherited (-1), disabled (0), or tuned.
+function normalizeSurfaceOptics(value) {
+    const result = {};
+    surfaceRoles.forEach(role => {
+        const source = isObject(value) && own(value,role) && isObject(value[role]) ? value[role] : {};
+        const entry = {};
+        ["glossStrength","textureStrength"].forEach(key => {
+            const n = own(source,key) ? source[key] : -1;
+            entry[key] = typeof n === "number" && Number.isFinite(n) && n >= 0
+                ? Math.round(Math.min(100,n)) : -1;
+        });
+        result[role] = entry;
+    });
+    return result;
+}
 function surfaceOverrides(value) {
     var result = {};
     surfaceRoles.forEach(function (role) {
@@ -335,6 +350,7 @@ function normalize(data, design) {
         graphicsQuality: choice(data.graphicsQuality, ["simple", "balanced", "detail"], "balanced"),
         graphicsOnBattery: flag(data.graphicsOnBattery, false),
         surfaceMaterials: surfaceOverrides(data.surfaceMaterials),
+        surfaceOptics: normalizeSurfaceOptics(data.surfaceOptics),
         favoriteThemes: favoriteIds(data.favoriteThemes),
         favoriteFolders: Folders.normalizeFolders(data.favoriteFolders),
         styleApps: flag(data.styleApps, false),
@@ -469,7 +485,7 @@ var profileScopeKeys = {
     appearance: ["flavour","appearanceMode","nightStartHour","nightEndHour","material","opacityPercent",
         "colorMode","accentMode","surfaceRadius","decoration","surfaceRoundness","glossStrength","textureStrength",
         "decorationStrength","shadowStrength","customColorsEnabled","customAccent","customTint","pressColorMode",
-        "customPressColor","effectLayers","effectStrength","surfaceMaterials","styleApps","roundedEdges","edgeRadius","wallpaperMode"],
+        "customPressColor","effectLayers","effectStrength","surfaceMaterials","surfaceOptics","styleApps","roundedEdges","edgeRadius","wallpaperMode"],
     motion: ["pressResponse","motionStrength","speed","motionDistance","motionSchema","motionBase","motionDessert","motionOverrides"],
     layout: ["desktopWidget","widgetOrder","widgetEnabled","widgetPosition","widgetSize","widgetClockFormat","widgetShowMascot",
         "widgetWidth","widgetSpacing","widgetColumnLimit","widgetFlow",
@@ -520,6 +536,21 @@ function profileUndoPatch(before, applied, current) {
     var result = {};
     if (!isObject(before) || !isObject(applied) || !isObject(current)) return result;
     profileGroups().forEach(function (group) {
+        if (group[0] === "surfaceOptics") {
+            if (![before,applied,current].every(x => own(x,"surfaceOptics") && isObject(x.surfaceOptics))) return;
+            const old = normalizeSurfaceOptics(before.surfaceOptics);
+            const written = normalizeSurfaceOptics(applied.surfaceOptics);
+            const next = normalizeSurfaceOptics(current.surfaceOptics);
+            let changed = false;
+            surfaceRoles.forEach(role => ["glossStrength","textureStrength"].forEach(key => {
+                if (old[role][key] !== written[role][key] && next[role][key] === written[role][key]) {
+                    next[role][key] = old[role][key];
+                    changed = true;
+                }
+            }));
+            if (changed) result.surfaceOptics = next;
+            return;
+        }
         if (group[0] === "surfaceMaterials") {
             // Each role is independently reversible. Start with the newest
             // map so a subsequent role edit is never lost to a profile undo.

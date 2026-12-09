@@ -17,7 +17,7 @@ test("scope keys are disjoint and cover all appearance except explicit role over
     const keys = catalog.recipeScopes.filter(s => s.id !== "all")
         .flatMap(s => Object.keys(catalog.recipePatch(catalog.recipes[0].id, s.id)));
     assert.equal(new Set(keys).size, keys.length);
-    assert.deepEqual(plain(keys).sort(), plain(catalog.appearanceKeys).filter(k => k !== "surfaceMaterials").sort());
+    assert.deepEqual(plain(keys).sort(), plain(catalog.appearanceKeys).filter(k => k !== "surfaceMaterials" && k !== "surfaceOptics").sort());
     for (const invalid of ["unknown", "__proto__", "constructor", null, [], ["color"]]) {
         assert.equal(catalog.recipePatch(catalog.recipes[0].id, invalid), null);
     }
