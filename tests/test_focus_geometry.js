@@ -89,3 +89,101 @@ test("horizontal viewport clips the painted quad without clipping vertical revea
     assert.equal(G.visibleBounds(child,canvas,0,undefined),null);
     assert.equal(G.visibleBounds(child,canvas,0,100).top,500);
 });
+
+const workloads=require("./focus_geometry_fixture");
+const referenceBounds=(()=>{
+    function mappedQuad(item, canvas) {
+        if (!(item.width>0 && item.height>0)) return null;
+        const quad=[item.mapToItem(canvas,0,0),item.mapToItem(canvas,item.width,0),
+                    item.mapToItem(canvas,item.width,item.height),item.mapToItem(canvas,0,item.height)];
+        return quad.every(p=>Number.isFinite(p.x)&&Number.isFinite(p.y)) ? quad : null;
+    }
+    function cross(a,b,p) {
+        return (b.x-a.x)*(p.y-a.y)-(b.y-a.y)*(p.x-a.x);
+    }
+    function signedArea(points) {
+        // Translate to the first vertex to avoid cancellation at large origins.
+        let area=0;
+        for(let i=1;i+1<points.length;i++) area+=cross(points[0],points[i],points[i+1]);
+        return area;
+    }
+    // Intersect convex painted quadrilaterals, not just their vertical extents.
+    // Clipping may leave a polygon with more than four vertices. Mirrored
+    // transforms reverse the winding, so determine the interior per clip.
+    function clipPolygon(points, quad) {
+        const winding=Math.sign(signedArea(quad));
+        if (!winding) return [];
+        for(let i=0;i<quad.length && points.length;i++) {
+            const a=quad[i], b=quad[(i+1)%quad.length], next=[];
+            let previous=points[points.length-1], before=winding*cross(a,b,previous);
+            for(const point of points) {
+                const after=winding*cross(a,b,point);
+                if ((before>=0)!==(after>=0)) {
+                    const ratio=before/(before-after);
+                    next.push({x:previous.x+(point.x-previous.x)*ratio,
+                               y:previous.y+(point.y-previous.y)*ratio});
+                }
+                if(after>=0) next.push(point);
+                previous=point;
+                before=after;
+            }
+            points=next;
+        }
+        return points;
+    }
+    // Intersect only the horizontal viewport: vertically offscreen targets
+    // remain revealable, horizontally unreachable targets must not drag a page.
+    function clipX(points, edge, sign) {
+        if (!points.length) return points;
+        const next=[];
+        let previous=points[points.length-1],before=sign*(previous.x-edge);
+        for(const point of points) {
+            const after=sign*(point.x-edge);
+            if((before>=0)!==(after>=0)) {
+                const ratio=before/(before-after);
+                next.push({x:edge,y:previous.y+(point.y-previous.y)*ratio});
+            }
+            if(after>=0)next.push(point);
+            previous=point;before=after;
+        }
+        return next;
+    }
+    function referenceBounds(item, canvas, left, right) {
+        if (!item || !item.visible || item===canvas) return null;
+        // Reject foreign focus before mapping any points.
+        let ancestor=item.parent;
+        while (ancestor && ancestor!==canvas) ancestor=ancestor.parent;
+        if (ancestor!==canvas) return null;
+        let points=mappedQuad(item,canvas);
+        if (!points || !signedArea(points)) return null;
+        ancestor=item.parent;
+        while(ancestor && ancestor!==canvas) {
+            if (!ancestor.visible) return null;
+            if (ancestor.clip) {
+                const quad=mappedQuad(ancestor,canvas);
+                if (!quad) return null;
+                points=clipPolygon(points,quad);
+                if(points.length<3 || !signedArea(points)) return null;
+            }
+            ancestor=ancestor.parent;
+        }
+        if (left !== undefined || right !== undefined) {
+            if (!Number.isFinite(left) || !Number.isFinite(right) || right<=left) return null;
+            points=clipX(clipX(points,left,1),right,-1);
+            if(points.length<3 || !signedArea(points)) return null;
+        }
+        const ys=points.map(p=>p.y);
+        const top=Math.min(...ys), bottom=Math.max(...ys);
+        return ancestor===canvas && Number.isFinite(top) && Number.isFinite(bottom)
+            && bottom>top ? {top,bottom} : null;
+    }
+
+    return referenceBounds;
+})();
+test("contained and transformed clipped focus exactly match the original geometry",()=>{
+    const {mixed,contained}=workloads();
+    for(const args of [...mixed,...contained]){
+        const expected=referenceBounds(...args),actual=G.visibleBounds(...args);
+        assert.equal(JSON.stringify(actual),JSON.stringify(expected));
+    }
+});

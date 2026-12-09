@@ -54,8 +54,24 @@ function signedArea(points) {
 // Clipping may leave a polygon with more than four vertices. Mirrored
 // transforms reverse the winding, so determine the interior per clip.
 function clipPolygon(points, quad) {
-    const winding=Math.sign(signedArea(quad));
+    const area=signedArea(quad), winding=Math.sign(area);
     if (!winding) return [];
+    // Most focused controls are already inside an axis-aligned clip. Prove
+    // containment using the actual mapped corners, never their approximate
+    // bounding box for a rotated/sheared quadrilateral.
+    const a=quad[0], b=quad[1], c=quad[2], d=quad[3];
+    if (Number.isFinite(area) && ((a.y===b.y && b.x===c.x && c.y===d.y && d.x===a.x)
+            || (a.x===b.x && b.y===c.y && c.x===d.x && d.y===a.y))) {
+        const left=Math.min(a.x,c.x), right=Math.max(a.x,c.x);
+        const top=Math.min(a.y,c.y), bottom=Math.max(a.y,c.y);
+        let inside=true;
+        for (const point of points) {
+            if (!(point.x>=left && point.x<=right && point.y>=top && point.y<=bottom)) {
+                inside=false; break;
+            }
+        }
+        if (inside) return points;
+    }
     for(let i=0;i<quad.length && points.length;i++) {
         const a=quad[i], b=quad[(i+1)%quad.length], next=[];
         let previous=points[points.length-1], before=winding*cross(a,b,previous);
@@ -112,11 +128,22 @@ function visibleBounds(item, canvas, left, right) {
     }
     if (left !== undefined || right !== undefined) {
         if (!Number.isFinite(left) || !Number.isFinite(right) || right<=left) return null;
-        points=clipX(clipX(points,left,1),right,-1);
-        if(points.length<3 || !signedArea(points)) return null;
+        // The vertical reveal does not need new vertices when every mapped
+        // point is already in the horizontal viewport.
+        let inside=true;
+        for (const point of points) {
+            if (!(point.x>=left && point.x<=right)) { inside=false; break; }
+        }
+        if (!inside) {
+            points=clipX(clipX(points,left,1),right,-1);
+            if(points.length<3 || !signedArea(points)) return null;
+        }
     }
-    const ys=points.map(p=>p.y);
-    const top=Math.min(...ys), bottom=Math.max(...ys);
+    let top=Infinity, bottom=-Infinity;
+    for (const point of points) {
+        top=Math.min(top,point.y);
+        bottom=Math.max(bottom,point.y);
+    }
     return ancestor===canvas && Number.isFinite(top) && Number.isFinite(bottom)
         && bottom>top ? {top,bottom} : null;
 }
