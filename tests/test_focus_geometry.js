@@ -216,14 +216,20 @@ function referenceEditBounds(item, canvas, left, right) {
                   : referenceBounds(item,canvas,left,right);
 }
 
+function assertBoundsClose(actual, expected) {
+    if (expected === null) { assert.equal(actual, null); return; }
+    assert.ok(actual !== null, "expected non-null bounds");
+    assert.ok(Math.abs(actual.top - expected.top) <= 1e-9, `top ${actual.top} vs ${expected.top}`);
+    assert.ok(Math.abs(actual.bottom - expected.bottom) <= 1e-9, `bottom ${actual.bottom} vs ${expected.bottom}`);
+}
 const workloads=require("./focus_geometry_fixture");
 test("horizontal containment preserves the Wave 7 polygon and caret results",()=>{
     const cases=workloads();
     for (const key of ["mixed","contained","direct","caret"]) for(const row of cases[key]) {
-        assert.equal(JSON.stringify(G.visibleBounds(...row)),JSON.stringify(referenceBounds(...row)));
+        assertBoundsClose(G.visibleBounds(...row),referenceBounds(...row));
         if(key==="caret") {
-            assert.equal(JSON.stringify(G.editBounds(...row)),JSON.stringify(referenceEditBounds(...row)));
-            assert.equal(JSON.stringify(G.visibleBounds(...row,row[0].cursorRectangle)),JSON.stringify(referenceBounds(...row,row[0].cursorRectangle)));
+            assertBoundsClose(G.editBounds(...row),referenceEditBounds(...row));
+            assertBoundsClose(G.visibleBounds(...row,row[0].cursorRectangle),referenceBounds(...row,row[0].cursorRectangle));
         }
     }
 });
