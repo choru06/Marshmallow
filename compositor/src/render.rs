@@ -98,6 +98,7 @@ pub struct Scene<'a> {
     pub overview: Option<(&'a crate::overview::Overview<Window>, &'a OverviewPaint)>,
     pub overview_exit: Option<(&'a OverviewExit, &'a OverviewPaint)>,
     pub(crate) strip_preview: Option<(StripRenderPreview, &'a PreviewPaint, &'a PreviewPaint)>,
+    pub(crate) focus_ring: Option<(&'a crate::focus_ring::FocusRingPaint, &'a crate::focus_ring::AppearanceConfig, Option<Window>)>,
 }
 
 impl<'a> Scene<'a> {
@@ -409,8 +410,10 @@ where
     let Some(x) = location.x.checked_add(crate::shell::viewport_render_offset(window, offset)) else { return Vec::new(); };
     location.x = x;
     let Some(render_location) = native_root(location, window.geometry().loc, scale) else { return Vec::new(); };
-    let alpha = opacity * scene.window_fades.entering.iter()
-        .find(|(candidate, _)| candidate == window).map_or(1.0, |(_, alpha)| *alpha);
+    let alpha = opacity
+        * crate::shell::window_rule_opacity(window)
+        * scene.window_fades.entering.iter()
+            .find(|(candidate, _)| candidate == window).map_or(1.0, |(_, alpha)| *alpha);
     let elements = window.render_elements::<Element<R>>(renderer, render_location, scale, alpha);
     match clip {
         ViewportClip::Unrestricted => elements.into_iter().map(SceneElement::Surface).collect(),
@@ -1256,10 +1259,43 @@ fn append_native_scene<R>(
                 elements.extend(paint.elements::<R>(rect, scale));
             }
         }
+        let mut inactive_slot = 0usize;
+        let show_rings = scene.overview.is_none()
+            && scene.overview_exit.is_none()
+            && scene.lock.is_none()
+            && scene.fullscreen.is_empty()
+            && scene.strip_preview.is_none();
         for window in scene.windows.iter().rev() {
             if !scene.fullscreen.contains(window) && !omit(window)
                 && !scene.strip_preview.as_ref().is_some_and(|(preview, _, _)| &preview.dragged == *window) {
                 elements.extend(scene_window_elements(renderer, scene, window, scale, opacity));
+                if show_rings {
+                    if let Some((paint, appearance, ref focused)) = scene.focus_ring {
+                        if let (Some(offset), Some(mut location)) = (scene_window_offset(scene, window), scene.space.element_location(window)) {
+                            if crate::shell::viewport_clip(window, scene.usable, offset) != crate::wm::geometry::ViewportClip::Hidden {
+                                if let Some(x) = location.x.checked_add(crate::shell::viewport_render_offset(window, offset)) {
+                                    location.x = x;
+                                    let rect = Rectangle::new(location, window.geometry().size);
+                                    let active = focused.as_ref() == Some(*window);
+                                    let slot = if active { 0 } else {
+                                        let current = inactive_slot;
+                                        inactive_slot = inactive_slot.saturating_add(1);
+                                        current
+                                    };
+                                    let ring_alpha = opacity * scene.window_fades.entering.iter()
+                                        .find(|(candidate, _)| candidate == *window).map_or(1.0, |(_, a)| *a);
+                                    elements.extend(
+                                        crate::focus_ring::build_ring_elements(
+                                            paint, rect, scale, ring_alpha, appearance, active, slot,
+                                        )
+                                        .into_iter()
+                                        .map(SceneElement::Preview),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
         if scene.fullscreen.is_empty() {
@@ -1679,6 +1715,7 @@ mod tests {
             lock: None, cursor: Some((&cursor, (870, -80).into())), named_cursor: None,
             cursor_paint: &cursor_paint, dnd_icon: None, previews: [None, None], assist_cards: vec![],
             thumbnail_paint: &thumbnails, overview: None, overview_exit: None,
+            focus_ring: None,
         };
         let frame = capture_rgba::<_, smithay::reexports::pixman::Image<'static, 'static>>(backend.renderer(), &scene).unwrap();
         let pixel = |x: usize, y: usize| &frame.rgba[(y * 100 + x) * 4..][..4];
@@ -1714,6 +1751,7 @@ mod tests {
             lock: Some(Some(lock_surface)), cursor: None, named_cursor: Some((CursorIcon::Default, (50.0, 50.0).into())),
             cursor_paint: &cursor_paint, dnd_icon: None, previews: [None, None], assist_cards: vec![],
             thumbnail_paint: &thumbnails, overview: None, overview_exit: None,
+            focus_ring: None,
         };
         let with_cursor = scene_elements(backend.renderer(), &scene);
         assert!(with_cursor.iter().any(|element| element.geometry(Scale::from(1.0)).size == (32, 32).into()));
@@ -1749,6 +1787,7 @@ mod tests {
             lock: None, cursor: None, named_cursor: None, cursor_paint: &cursor_paint,
             dnd_icon: None, previews: [None, None], assist_cards: vec![],
             thumbnail_paint: &thumbnail_paint, overview: None, overview_exit: None,
+            focus_ring: None,
         };
         let mut cache = None;
         let first = capture_rgba_cached::<_, smithay::reexports::pixman::Image<'static, 'static>>(

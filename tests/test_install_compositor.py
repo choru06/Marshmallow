@@ -71,7 +71,8 @@ class CheckTest(unittest.TestCase):
         runtime = {i["name"]: i for i in data["runtime"]}
         for name in ("qs", "python3", "busctl"):
             self.assertTrue(runtime[name]["required"])
-        for name in ("xwayland-satellite", "grim", "gammastep/wlsunset", "fcitx5"):
+        for name in ("xwayland-satellite", "grim", "gammastep/wlsunset", "fcitx5",
+                     "xdg-desktop-portal-wlr", "wpctl", "brightnessctl", "playerctl"):
             self.assertFalse(runtime[name]["required"])
         for entry in data["build"] + data["runtime"]:
             self.assertEqual(set(entry), {"name", "ok", "required", "detail"})
@@ -139,7 +140,10 @@ class InstallTest(InstallBase):
         manifest = json.loads((share / "install-manifest.json").read_text(encoding="utf-8"))
         self.assertEqual(manifest["version"], ic.VERSION)
         self.assertTrue(manifest["timestamp"])
-        self.assertEqual(len(manifest["files"]), 4)
+        self.assertEqual(len(manifest["files"]), 5)
+        self.assertIn((share / "marshmallow-portals.conf").as_posix(),
+                      [Path(f).as_posix() for f in manifest["files"]])
+        self.assertIn("ScreenCast=wlr", (share / "marshmallow-portals.conf").read_text(encoding="utf-8"))
         self.assertFalse(any("compositor.toml" in f for f in manifest["files"]))
         self.assertIn("--nested", out)
         self.assertIn("--allow-active-takeover", out)
@@ -152,12 +156,32 @@ class InstallTest(InstallBase):
         self.assertIn("companion-shell", text)
         self.assertIn("marshmallow-compositor", text)
 
+    def test_session_wrapper_exports_daemon_default(self):
+        self.install()
+        text = (self.prefix / "bin" / "marshmallow-session").read_text(encoding="utf-8")
+        daemon = (self.prefix / "bin" / "marshmallow-daemon").as_posix()
+        self.assertIn('[ -n "${MARSHMALLOW_DAEMON:-}" ] || MARSHMALLOW_DAEMON=%s' % ic.sh_quote(daemon), text)
+        self.assertIn("export MARSHMALLOW_SHELL_DIR MARSHMALLOW_COMPOSITOR_BIN MARSHMALLOW_DAEMON", text)
+
+    def test_portal_config_seeded_only_when_absent(self):
+        user = self.xdg / "xdg-desktop-portal" / "marshmallow-portals.conf"
+        share = self.prefix / "share" / "marshmallow-compositor" / "marshmallow-portals.conf"
+        self.assertEqual(self.install()[0], 0)
+        self.assertEqual(user.read_text(encoding="utf-8"), share.read_text(encoding="utf-8"))
+        self.assertIn("[preferred]\ndefault=gtk\n", user.read_text(encoding="utf-8"))
+        user.write_text("# mine\n", encoding="utf-8")
+        self.assertEqual(self.install()[0], 0)
+        self.assertEqual(user.read_text(encoding="utf-8"), "# mine\n")
+
     def test_starter_config_created(self):
         self.install()
         text = self.config.read_text(encoding="utf-8")
         self.assertIn("default_bindings = true", text)
         self.assertIn("[input]", text)
-        self.assertIn("tap = true", text)
+        self.assertIn("tap_to_click = true", text)
+        self.assertIn("[appearance]", text)
+        self.assertIn("#F4B6C2", text)
+        self.assertIn("super_tap_command", text)
         self.assertIn("natural_scroll = true", text)
         self.assertIn("Super+Shift+E", text)
         self.assertIn("Super+Shift+R", text)
@@ -193,6 +217,14 @@ class UninstallTest(InstallBase):
         self.assertFalse((share / "install-manifest.json").exists())
         self.assertTrue(unrelated.exists())
         self.assertEqual(self.config.read_text(encoding="utf-8"), "# user\n")
+        self.assertFalse((share / "marshmallow-portals.conf").exists())
+
+    def test_uninstall_preserves_user_portal_config(self):
+        self.install()
+        user = self.xdg / "xdg-desktop-portal" / "marshmallow-portals.conf"
+        self.assertTrue(user.is_file())
+        self.assertEqual(run(["uninstall", "--prefix", str(self.prefix)])[0], 0)
+        self.assertTrue(user.is_file())
 
     def test_uninstall_without_manifest(self):
         code, _, err = run(["uninstall", "--prefix", str(self.prefix)])
