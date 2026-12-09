@@ -2240,7 +2240,7 @@ Item {
             verify(findChild(controls,"keepAwakeStatus").text.includes("약 1분 남음"));
             const previousTick=idleLease.lastScreenTick;
             idleLease.tickScreen(previousTick-120000);
-            compare(idleLease.remainingMinutes,1,"backward clock change preserves remaining time");
+            compare(idleLease.remainingMinutes,1,"invalid backward elapsed sample preserves remaining time");
             idleLease.tickScreen(idleLease.screenDeadline);
             verify(!idleLease.screenRequested);
             compare(idleLease.phase,"idle");
