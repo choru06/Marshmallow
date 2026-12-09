@@ -13,3 +13,12 @@ function intent(generation, kind, target, current, allowed) {
 function accepts(held, current, invalidated) {
     return !!current && !invalidated && (held === "" || held === current);
 }
+
+// Keep the displayed identity, labels and actual command in the intent.
+// Equivalent row projections can be rebuilt without invalidating a press.
+function navigationIntent(generation, row, command, allowed) {
+    if (allowed !== true || !row || !command || typeof row.kind !== "string"
+            || typeof row.key !== "string" || !Number.isSafeInteger(generation)) return "";
+    return JSON.stringify([generation,row.kind,row.key,row.title,row.detail,row.workspace,
+        row.count,row.hidden,command]);
+}

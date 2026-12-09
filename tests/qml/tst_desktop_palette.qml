@@ -33,6 +33,22 @@ Item {
             tryCompare(routeSpy,"count",1);
             compare(routeSpy.signalArguments[0][0].tab,"color");
         }
+        function test_held_open_action_does_not_follow_a_new_selected_row() {
+            create(paletteComponent,{active:true,category:"tool"});
+            routeSpy.target=widget; routeSpy.clear();
+            const open=child("desktopPaletteOpenSelection");
+            const first=widget.selectedKey;
+            open.forceActiveFocus(Qt.TabFocusReason);
+            keyPress(Qt.Key_Space);
+            verify(open.armed);
+            widget.move(1);
+            verify(widget.selectedKey!==first);
+            widget.select(first);
+            keyRelease(Qt.Key_Space);
+            compare(routeSpy.count,0);
+            keyClick(Qt.Key_Return);
+            compare(routeSpy.count,1);
+        }
         function test_window_acceptance_rejects_old_query() {
             create(paletteComponent);
             const spec={query:"blender",scope:0,filter:"all",page:0};

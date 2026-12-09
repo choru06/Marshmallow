@@ -97,7 +97,7 @@ for file in DdayWidget.qml DdayText.js HabitWidget.qml ShortcutsWidget.qml Syste
             AudioMeterLogic.js BatteryIndicator.qml BridgeRequestLogic.js CalendarGrid.js ColorPreview.js ControlTileFinish.js ControlTileMark.qml \
             DockCandy.js EdgeDetail.js EmptyStateLogic.js FocusGeometry.js GripGeometry.js IslandTimerDial.js LauncherShelf.js LevelGeometry.js \
             MascotExpression.js MediaPickerLogic.js MediaTimeline.js NetworkObservation.js NotificationPresentation.js PaletteSelection.js PolicySaveIntent.js \
-            PreviewPolicy.js RowCapsule.js SegmentGeometry.js SettingIntent.js StatusChipLogic.js TextureMath.js TimerProgressDial.qml ToastGeometry.js ToolWell.qml \
+            PreviewPolicy.js RowCapsule.js SegmentGeometry.js SettingIntent.js NavigationIntentButton.qml StatusChipLogic.js TextureMath.js TimerProgressDial.qml ToastGeometry.js ToolWell.qml \
             icons/check.svg standalone/SwitcherCandyFrame.js standalone/WallpaperComposition.js standalone/WallpaperPuff.qml \
             ../apps/__init__.py ../apps/lab/__init__.py ../apps/lab/cli.py ../apps/lab/catalog.py ../apps/lab/file_io.py \
             ../apps/lab/icon_renderer.py ../apps/lab/manager.py ../apps/lab/storage.py ../apps/lab/theme_adapter.py \

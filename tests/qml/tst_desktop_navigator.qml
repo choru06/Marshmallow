@@ -70,6 +70,26 @@ Item {
             tryCompare(widget,"pending",null);
             tryCompare(field,"activeFocus",true);
         }
+        SignalSpy { id: toolSpy; signalName: "toolRequested" }
+        function test_held_open_action_does_not_follow_a_new_selected_row() {
+            create(navigatorComponent,{active:true,kind:"tools"});
+            toolSpy.target=widget; toolSpy.clear();
+            const open=child("navigatorOpenSelection");
+            widget.selectedIndex=0;
+            verify(open.enabled);
+            open.forceActiveFocus(Qt.TabFocusReason);
+            keyPress(Qt.Key_Space);
+            verify(open.armed);
+            const first=widget.selected.key;
+            widget.selectedIndex=1;
+            verify(widget.selected.key!==first);
+            widget.selectedIndex=0;
+            keyRelease(Qt.Key_Space);
+            compare(toolSpy.count,0);
+            keyClick(Qt.Key_Return);
+            compare(toolSpy.count,1);
+            compare(toolSpy.signalArguments[0][0],first);
+        }
         function test_local_tools_keep_keyboard_selection() {
             create(navigatorComponent);
             widget.kind="tools";
