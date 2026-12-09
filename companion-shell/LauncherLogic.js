@@ -260,7 +260,7 @@ function recoverNameForms(index, query, category) {
 
 // [{entry, tier}] for every match, best tier first. The optional recovery is
 // for application names only, not settings suggestions or shell commands.
-function ranked(index, text, category, recover = true) {
+function ranked(index, text, category, recover = true, scan = null) {
     const query = normalized(text);
     const words = query.split(/\s+/).filter(Boolean);
     const initialsQuery = isInitialsQuery(query) ? query.replace(/\s+/g, "") : "";
@@ -268,10 +268,11 @@ function ranked(index, text, category, recover = true) {
     const keyWords = keys.split(/\s+/).filter(Boolean);
     const groups = Array.from({length: 10}, () => []);
     const directNames = [], keyboardNames = [];
-    for (const record of index) {
+    for (const record of scan ? scan.rows : index) {
         if (category && !record.categories.includes(category)) continue;
         const tier = tierOf(record, query, words, initialsQuery, keys, keyWords);
         if (tier < 0) continue;
+        if (scan) scan.matched.push(record);
         const result = {entry: record.entry, tier: tier};
         if (recover && query && tier === 3 && words.every(word => record.name.includes(word)))
             directNames.push(result);
@@ -312,6 +313,9 @@ function ranked(index, text, category, recover = true) {
 // Results are read-only, like the index itself.
 function createRanker(index) {
     const recent = new Map();
+    // Only direct literal matches are monotone. Never narrow from final
+    // results: typo/name-form/keyboard recovery can introduce new apps.
+    let previous = null;
     return function(text, category) {
         const key = JSON.stringify([String(text || ""), String(category || "")]);
         if (recent.has(key)) {
@@ -320,7 +324,19 @@ function createRanker(index) {
             recent.set(key, result);
             return result;
         }
-        const result = ranked(index, text, category);
+        const query = normalized(text);
+        // A single ASCII word has no initials/key-layout tiers. If it grows
+        // by a suffix, exact/prefix and search-substring hits can only shrink.
+        // Other queries (including IME composition and multiword edits)
+        // always take the full path. Recovery still receives the full index.
+        let scan = null;
+        if (index.length >= 256 && /^[a-z0-9]+$/.test(query)) {
+            const candidates = previous && previous.category === category
+                && query.startsWith(previous.query) ? previous.rows : index;
+            scan = {rows: candidates, matched: []};
+        }
+        const result = ranked(index, text, category, true, scan);
+        previous = scan ? {query: query, category: category, rows: scan.matched} : null;
         recent.set(key, result);
         if (recent.size > 16) recent.delete(recent.keys().next().value);
         return result;
