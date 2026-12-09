@@ -91,6 +91,10 @@ QtObject {
     readonly property bool positionSupported: !!player && player.positionSupported
     readonly property real duration: !!player && player.lengthSupported && Number.isFinite(player.length)
         ? Math.max(0, player.length) : 0
+    // A seek owns its coordinate plane, even if duration changes and returns
+    // to the same value during synchronous QML signal delivery.
+    property int durationRevision: 0
+    onDurationChanged: durationRevision += 1
     readonly property real position: !!player && player.positionSupported && Number.isFinite(player.position)
         ? Math.max(0, duration > 0 ? Math.min(duration, player.position) : player.position) : 0
     readonly property bool canSetPosition: canSeek && positionSupported && duration > 0
@@ -168,30 +172,35 @@ QtObject {
         return true;
     }
     function seekTo(seconds, expectedTrackKey) {
-        const target = player, key = trackKey;
+        const target = player, key = trackKey, observedDuration = duration, revision = durationRevision;
         if (!canSetPosition || !Number.isFinite(seconds)
             || (expectedTrackKey !== undefined && expectedTrackKey !== key)) return false;
         rememberPlayer();
-        if (!currentTransport(target, key) || !canSetPosition) return false;
+        if (!currentTransport(target, key) || !canSetPosition
+                || durationRevision !== revision || duration !== observedDuration) return false;
         // Quickshell's MPRIS API uses seconds, including for writable position.
-        target.position = Math.max(0, Math.min(duration, seconds));
+        target.position = Math.max(0, Math.min(observedDuration, seconds));
         return true;
     }
     function seekBy(seconds, expectedTrackKey) {
-        const target = player, key = trackKey;
+        const target = player, key = trackKey, observedDuration = duration, revision = durationRevision;
+        const absolute = canSetPosition;
         if (!canSeek || !Number.isFinite(seconds)
             || (expectedTrackKey !== undefined && expectedTrackKey !== key)) return false;
         // MPRIS interpolates on read; the UI binding may still be cached from
         // before the island or control center was opened (or the last tick).
-        if (canSetPosition) {
+        if (absolute) {
             const livePosition = target.position;
-            if (!currentTransport(target, key) || !canSeek) return false;
-            if (Number.isFinite(livePosition) && canSetPosition)
-                return seekTo(Math.max(0, Math.min(duration, livePosition)) + seconds, key);
+            if (!currentTransport(target, key) || !canSeek || !canSetPosition
+                    || durationRevision !== revision || duration !== observedDuration) return false;
+            if (Number.isFinite(livePosition))
+                return seekTo(Math.max(0, Math.min(observedDuration, livePosition)) + seconds, key);
         }
-        // Live streams or unavailable positions can still support relative seeking.
+        // Live streams or unavailable positions can still support relative seeking,
+        // but never switch routes after a capability/coordinate change.
         rememberPlayer();
-        if (!currentTransport(target, key) || !canSeek) return false;
+        if (!currentTransport(target, key) || !canSeek || canSetPosition !== absolute
+                || durationRevision !== revision || duration !== observedDuration) return false;
         target.seek(seconds);
         return true;
     }
