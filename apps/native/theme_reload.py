@@ -11,6 +11,8 @@ def snapshot_key(prefs, battery, font_family, source_root):
     or unsupported values disable the fast path rather than retaining stale UI.
     """
     try:
+        # Constructor and reload defaults describe the same effective inputs.
+        prefs = dict(effective_preferences(), **prefs)
         projected = json.dumps(prefs, sort_keys=True, separators=(",", ":"), allow_nan=False)
         palette = "dark-palettes.json" if prefs.get("dark", False) else "palettes.json"
         stamps = []
@@ -34,9 +36,12 @@ def initial_snapshot(prefs, battery, font_family, source_root, build):
     before = snapshot_key(prefs, battery, font_family(), source_root)
     theme = build()
     # A partial/fallback JS resolution must still get the historical retry.
-    if (before is None or theme.get("paletteSource") == "fallback"
+    settings = dict(prefs.get("motion_settings", {}),
+                    reducedMotion=prefs.get("reduced_motion", False))
+    expected_palette = "shared" if prefs.get("appearance_settings") else "native"
+    if (before is None or theme.get("paletteSource") != expected_palette
             or theme.get("motionAvailable") is not True
-            or "reducedMotion" not in theme.get("pageMotionSettings", {})):
+            or theme.get("pageMotionSettings") != settings):
         return theme, None
     after = snapshot_key(prefs, battery, font_family(), source_root)
     return theme, before if before == after else None
