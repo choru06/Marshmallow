@@ -108,3 +108,14 @@ function dragMark(x1, y1, x2, y2, width, height, preview) {
     return [Math.floor(l/width*preview.width), Math.floor(t/height*preview.height),
         Math.ceil(r/width*preview.width), Math.ceil(b/height*preview.height)].map(String);
 }
+
+// A drag belongs to the original preview lease and painted coordinate plane.
+// Do not reinterpret its origin after a resize, scroll, transform or new image.
+function sameMarkDrag(snapshot, owner, preview, kind, plane) {
+    return !!snapshot && !!owner && !!preview && snapshot.owner === owner
+        && snapshot.preview === preview && snapshot.kind === kind
+        && Array.isArray(snapshot.plane) && Array.isArray(plane)
+        && snapshot.plane.length === 8 && plane.length === 8
+        && snapshot.plane.every((value,index) => Number.isFinite(value)
+            && Number.isFinite(plane[index]) && Math.abs(value-plane[index]) <= 0.000001);
+}
