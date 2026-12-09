@@ -6,26 +6,28 @@ const test = require("node:test");
 const source = fs.readFileSync(path.join(__dirname,"../companion-shell/PowerPolicyState.qml"),"utf8");
 const logic = fs.readFileSync(path.join(__dirname,"../companion-shell/PowerPolicy.js"),"utf8").replace(/^\.pragma library\s*$/m,"");
 const Logic = new Function(logic+"\nreturn {eligible,step};")();
-function fixture(src) {
+function fixture(src, beforeAcquire = null) {
     const scope = {Logic, qsTr:s=>s, notice:()=>{}, started:true, token:0, pendingMonitor:null,
         pendingDeviceState:null, pendingEpoch:0, pendingOwner:null, pendingTarget:"", baseline:null,
-        message:"", input:{enabled:true,active:true,epoch:1,control:true,battery:{present:true,plugged:true,percent:80},
+        message:"", acquiring:null, input:{enabled:true,active:true,epoch:1,control:true,battery:{present:true,plugged:true,percent:80},
         profiles:["balanced","power-saver"],profile:"balanced",busy:false}};
     const device = ()=>({busy:false,completions:[],beginMutation(){this.busy=true;return 1},
         finishMutation(lease,result){assert.equal(lease,1);this.completions.push(result);this.busy=false}});
     const d=device(), other=device(), m={requests:[],sendRadio(verb,setting,owner){this.requests.push({verb,setting,owner});return true}};
     Object.assign(scope,{monitor:m,deviceState:d,policy:scope});
-    const funcs=["observe","finish","retireChangedRequest"].map(name=>{
+    const funcs=["dispatchCurrent","invalidateDispatch","observe","finish","retireChangedRequest"].map(name=>{
         const start=src.indexOf("    function "+name+"(");
         return start<0?"":src.slice(start,src.indexOf("\n    }",start)+6);
     }).join("\n");
-    const f=new Function("s","with(s){"+funcs+"; return {observe,finish,retire:typeof retireChangedRequest==='function'?retireChangedRequest:()=>{}};}")(scope);
+    const f=new Function("s","with(s){"+funcs+"; return {observe,finish,invalidateDispatch,retire:typeof retireChangedRequest==='function'?retireChangedRequest:()=>{}};}")(scope);
     const handler=src.match(/function onDeviceActionFinished\(owner, verb, result\) \{([\s\S]*?)\n        \}/)[1];
     scope.finish=f.finish;
     Object.defineProperty(scope,"busy",{get:()=>!!scope.token});
     const signal=new Function("s","owner","verb","result","with(s){"+handler+"}");
     const reply=(owner,target)=>signal(scope,owner,"power-profile",{ok:true,value:{powerProfile:target}});
-    f.observe();scope.input.battery.plugged=false;f.observe();
+    f.observe();
+    if (beforeAcquire) d.beginMutation=function(){this.busy=true;beforeAcquire(scope,f,m);return 1;};
+    scope.input.battery.plugged=false;f.observe();
     return {scope,d,other,m,f,reply};
 }
 test("completion after device replacement must release only the issuing lease",()=>{
@@ -55,4 +57,22 @@ test("same live request completes normally",()=>{
     reply(m.requests[0].owner,"power-saver");
     assert.equal(scope.token,0);
     assert.equal(d.completions[0].ok,true);
+});
+
+test("power transition cannot dispatch a stale write after lease acquisition",()=>{
+    for(const mutate of [
+        (s)=>{s.input.battery.plugged=true;},
+        (s)=>{s.input.profile="power-saver";},
+        (s)=>{s.input.profiles=["balanced"];},
+        (s)=>{s.input.epoch++;},
+        (s,f)=>{s.input.battery.plugged=true;f.invalidateDispatch();s.input.battery.plugged=false;},
+        (s,f,m)=>{m.actionBusy=true;},
+        (s,f)=>{s.input.control=false;f.invalidateDispatch();s.input.control=true;}
+    ]){
+        const {scope,d,m}=fixture(source,mutate);
+        assert.equal(m.requests.length,0);
+        assert.deepEqual(d.completions,[null]);
+        assert.equal(scope.token,0);
+        assert.equal(d.busy,false);
+    }
 });

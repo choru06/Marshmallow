@@ -19,6 +19,9 @@ Scope {
     property var pendingOwner: null
     property string message: ""
     property bool started: false
+    // Non-notifying dispatch reservation. Acquisition can synchronously
+    // publish new observations before the lease is returned.
+    property var acquiring: null
     signal notice(string message)
     readonly property bool busy: token !== 0
     readonly property var input: {
@@ -36,8 +39,17 @@ Scope {
                 || (typeof m.radioBusyFor === "function" && m.radioBusyFor("power-profile"))};
     }
     readonly property bool available: Logic.eligible(Object.assign({}, input, {enabled:true}))
+    function dispatchCurrent(intent) {
+        return !!intent && !intent.retired && started && intent.monitor === monitor
+            && intent.device === deviceState && Logic.eligible(input)
+            && intent.epoch === input.epoch && intent.plugged === input.battery.plugged
+            && intent.profile === input.profile && input.profiles.includes(intent.target);
+    }
+    function invalidateDispatch() {
+        if (acquiring && !dispatchCurrent(acquiring)) acquiring.retired = true;
+    }
     function observe() {
-        if (!started) return;
+        if (!started || acquiring) return;
         const next = Logic.step(baseline, input);
         baseline = next.baseline;
         if (!next.baseline) {
@@ -53,13 +65,19 @@ Scope {
         // Consume the transition before attempting to acquire the shared lease.
         const m = monitor, d = deviceState, epoch = input.epoch;
         if (!m || !d) return;
-        const lease = d.beginMutation(policy);
+        const intent = {monitor:m, device:d, epoch:epoch, plugged:next.baseline.plugged,
+            profile:input.profile, target:next.target, retired:false};
+        acquiring = intent;
+        let lease;
+        try { lease = d.beginMutation(policy); }
+        finally { acquiring = null; }
         if (!lease) {
             message = qsTr("다른 작업 중이어서 전원 모드를 유지했습니다.");
             notice(message);
             return;
         }
-        if (m !== monitor || d !== deviceState || epoch !== input.epoch || !Logic.eligible(input)) {
+        if (!dispatchCurrent(intent) || m.actionBusy === true
+                || (typeof m.radioBusyFor === "function" && m.radioBusyFor("power-profile"))) {
             d.finishMutation(lease, null);
             return;
         }
@@ -104,6 +122,7 @@ Scope {
         }
     }
     onInputChanged: {
+        invalidateDispatch();
         // Losing a service/active login resets the baseline even if it returns
         // before the next event-loop turn. Recovery alone never causes a write.
         if (!Logic.eligible(input)) baseline = null;
@@ -121,10 +140,12 @@ Scope {
         if (started) Qt.callLater(policy.observe);
     }
     onMonitorChanged: {
+        invalidateDispatch();
         baseline = null;
         retireChangedRequest();
     }
     onDeviceStateChanged: {
+        invalidateDispatch();
         baseline = null;
         retireChangedRequest();
     }
