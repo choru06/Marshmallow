@@ -159,7 +159,7 @@ MallowWindow {
     readonly property bool listingActionsReady: !host.busy && !host.previewBusy
         && !root.automaticRefreshBlocked && !showingCompactPlaces
     readonly property string copyTargetPath: selectedPath || host.currentPath
-    readonly property bool canCopyPath: listingActionsReady && !host.copySelectionMode && copyTargetPath.length > 0
+    readonly property bool canCopyPath: listingActionsReady && (host.copySelectionMode ? canCopySelected : copyTargetPath.length > 0)
     readonly property bool canSelectCopy: listingActionsReady && host.copyDestinationReady
     readonly property bool canCopyFile: canSelectCopy && !host.copySelectionMode && !!listing.currentItem
         && ["file", "directory"].includes(listing.currentItem.modelData.kind)
@@ -283,6 +283,14 @@ MallowWindow {
         if (!host.sortFiles(order)) return
         restoreSelection(path)
         if (listing.currentIndex < 0) listing.positionViewAtBeginning()
+    }
+    function copyCurrentPaths() {
+        if (!host.copySelectionMode) { copyPath(copyTargetPath); return }
+        const count = host.copySelectionPaths.length
+        copyStatus = host.copySelectedPaths()
+            ? qsTr("선택 경로 %1개를 복사했습니다.").arg(count)
+            : qsTr("선택 경로를 복사하지 못했습니다. 목록 변경 또는 경로의 제어문자를 확인하세요.")
+        copyTimer.restart()
     }
     function copyPath(path) {
         copyStatus = host.copyEntryPath(path)
@@ -506,7 +514,7 @@ MallowWindow {
         enabled: listing.activeFocus && root.canCopyPath
             && !pathField.inputMethodComposing && !searchField.inputMethodComposing
         autoRepeat: false
-        onActivated: root.copyPath(root.copyTargetPath)
+        onActivated: root.copyCurrentPaths()
     }
     Shortcut { sequence: "Delete"; autoRepeat: false; enabled: listing.activeFocus && (root.canTrash || root.canTrashSelected); onActivated: root.confirmTrash() }
     Shortcut { sequence: "Ctrl+Shift+N"; enabled: root.canMutate && !nameDialog.visible; onActivated: root.askName(false) }
@@ -1594,11 +1602,12 @@ MallowWindow {
             MallowButton {
                 objectName: "filesCopyPath"
                 theme: root.theme
-                text: qsTr("경로 복사")
-                Accessible.name: root.selectedPath ? qsTr("선택 항목 경로 복사") : qsTr("현재 폴더 경로 복사")
+                text: root.host.copySelectionMode ? qsTr("경로 %1개 복사").arg(root.host.copySelectionPaths.length) : qsTr("경로 복사")
+                Accessible.name: root.host.copySelectionMode ? qsTr("선택 경로 목록 복사")
+                    : root.selectedPath ? qsTr("선택 항목 경로 복사") : qsTr("현재 폴더 경로 복사")
                 Accessible.description: qsTr("목록에서 Ctrl+Shift+C")
                 enabled: root.canCopyPath
-                onClicked: root.copyPath(root.copyTargetPath)
+                onClicked: root.copyCurrentPaths()
             }
         }
     }

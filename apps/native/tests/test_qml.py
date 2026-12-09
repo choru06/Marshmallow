@@ -1381,6 +1381,12 @@ class QmlTests(unittest.TestCase):
             self.click("filesSelectCopy")
             self.click("filesSelectionAll")
             self.assertEqual(self.host.copySelectionPaths, [str(root / "a.txt"), str(root / "b.txt")])
+            prior_buffer = self.host.copiedName
+            self.click("filesCopyPath")
+            self.assertEqual(self.app.clipboard().text(), str(root / "a.txt") + "\n" + str(root / "b.txt"))
+            self.assertTrue(self.host.copySelectionMode)
+            self.assertEqual(self.host.copiedName, prior_buffer)
+            self.assertEqual(self.host.copySelectionPaths, [str(root / "a.txt"), str(root / "b.txt")])
             self.click("filesSelectionCopy")
             self.assertFalse(self.host.copySelectionMode)
             self.click("fileEntry1")

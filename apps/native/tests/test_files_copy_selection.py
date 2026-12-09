@@ -1,6 +1,6 @@
 import unittest
 
-from apps.native.files_copy_selection import CopySelection, make_plan
+from apps.native.files_copy_selection import CopySelection, make_plan, selection_path_text
 from apps.native.files_progress import CopyProgress
 
 
@@ -82,3 +82,35 @@ class CopySelectionTests(unittest.TestCase):
         progress = CopyProgress(8)
         progress.update(4)
         self.assertEqual(progress.percent, 50)
+
+
+class PathListTests(unittest.TestCase):
+    def fixture(self, names):
+        rows = [{'path': name, 'kind': 'file'} for name in names]
+        snapshot = {'directoryIdentity': (1,2,16384),
+                    'identities': {name:(1,i+3,5,6,7) for i,name in enumerate(names)},
+                    'mutationIdentities': {name:(1,i+3,33152,5,6,7) for i,name in enumerate(names)}}
+        return snapshot, rows
+
+    def test_paths_keep_selection_order_and_exact_spelling(self):
+        names = ['/work/한글 #%.blend', '/work/Cafe\u0301.png', '/work/Café.png']
+        snapshot, rows = self.fixture(names)
+        selected = CopySelection(snapshot,rows)
+        for name in reversed(names):
+            self.assertTrue(selected.toggle(name))
+        self.assertEqual(selection_path_text(snapshot,rows,selected.paths),'\n'.join(reversed(names)))
+        self.assertEqual(selected.paths,tuple(reversed(names)))
+
+    def test_rejects_hidden_duplicate_unsafe_or_over_limit(self):
+        names = ['/work/a','/work/b'] + ['/work/item'+ch+'name' for ch in ['\n','\r','\t','\u2028','\u2029','\u202e','\x85']]
+        snapshot, rows = self.fixture(names)
+        for paths in [(),(names[0],names[0]),('/work/absent',),*(tuple([names[0],name]) for name in names[2:])]:
+            with self.subTest(paths=paths), self.assertRaises(ValueError):
+                selection_path_text(snapshot,rows,paths)
+        with self.assertRaises(ValueError):
+            selection_path_text(snapshot,rows[1:],(names[0],))
+        names = ['/work/'+str(i) for i in range(101)]
+        snapshot,rows = self.fixture(names)
+        self.assertEqual(selection_path_text(snapshot,rows,names[:100]),'\n'.join(names[:100]))
+        with self.assertRaises(ValueError):
+            selection_path_text(snapshot,rows,names)
