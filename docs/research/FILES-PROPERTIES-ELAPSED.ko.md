@@ -5,3 +5,5 @@ Linux CPython 3.13.5: 원본/후보 전체 독립 모듈 FNV-1a UTF-16 4f0584b1/
 ```sh
 python3 -B -m unittest apps.native.tests.test_files_properties apps.native.tests.test_files_properties_elapsed
 ```
+
+추가 로컬 회귀: 기존 test_files_properties.py의 clock 관련 5 및 exact nested limit, unreadable, cancellation, FD cleanup 4 tests를 추출하여 새 clock seam으로 실행. 9/9 통과. 신규 4와 합계 13 tests; 전체 원본 suite/CI는 미실행.
