@@ -18,15 +18,25 @@ function crystals(width, height, radius, detailed, frost) {
     return buildCrystals(width,height,radius,detailed,frost,false);
 }
 
+function sampleCount(length,r,pitch,limit) {
+    var span=length-2*(r+4);
+    if(span<6)return 0;
+    return Math.min(limit,Math.floor(span/Math.max(pitch,span/limit)));
+}
+
 function buildCrystals(width, height, radius, detailed, frost, paint) {
     if (!Number.isFinite(width) || !Number.isFinite(height) || !Number.isFinite(radius) || width < 32 || height < 24)
         return [];
     var r = Math.max(0, Math.min(radius,width/2,height/2));
     var limit = detailed ? 28 : 16;
     var pitch = frost ? 9 : 12;
-    var result = paint ? new Float64Array(4*limit*13) : [];
+    // Count the actual samples before allocating. The old worst-case
+    // buffer reserved 4*limit records even when every edge was rounded away.
+    var horizontalCount = sampleCount(width,r,pitch,limit);
+    var verticalCount = sampleCount(height,r,pitch,limit);
+    var result = paint ? new Float64Array(2*(horizontalCount+verticalCount)*13) : [];
     var offset = 0;
-    var min = Math.min, max = Math.max, floor = Math.floor;
+    var max = Math.max;
     var cosineOf = Math.cos, sineOf = Math.sin, pi = Math.PI;
     var hash = unit;
     for (var side=0;side<4;side++) {
@@ -36,7 +46,7 @@ function buildCrystals(width, height, radius, detailed, frost, paint) {
         var span = length - margin * 2;
         if (span < 6) continue;
         var step = max(pitch,span/limit);
-        var count = min(limit,floor(span/step));
+        var count = horizontal ? horizontalCount : verticalCount;
         for (var i=0;i<count;i++) {
             var seed = 1 + side*4096 + i*17 + (frost ? 8192*2 : 0);
             var along = margin + step*(i+0.5+(hash(seed)-0.5)*0.48);
@@ -63,7 +73,8 @@ function buildCrystals(width, height, radius, detailed, frost, paint) {
             }
         }
     }
-    return paint ? Object.freeze({length:offset,at:function(index){return index < offset ? result[index] : undefined;}}) : result;
+    return paint ? Object.freeze({length:offset,bytes:result.byteLength,
+        at:function(index){return index < offset ? result[index] : undefined;}}) : result;
 }
 
 // A crystal is a tiny diamond split into two differently lit planes. Use
@@ -84,9 +95,10 @@ function vertices(crystal) {
 var paintPlanStride = 13;
 var paintPlans = new Map();
 var paintPlanLimit = 32;
+var emptyPlan=Object.freeze({length:0,bytes:0,at:function(){return undefined;}});
 function paintPlan(width, height, radius, detailed, frost) {
     if (!Number.isFinite(width) || !Number.isFinite(height) || !Number.isFinite(radius) || width < 32 || height < 24)
-        return Object.freeze({length:0,at:function(){return undefined;}});
+        return emptyPlan;
     var r = Math.max(0, Math.min(radius,width/2,height/2));
     var key = width + "|" + height + "|" + r + "|" + !!detailed + "|" + !!frost;
     if (paintPlans.has(key)) {
@@ -95,6 +107,10 @@ function paintPlan(width, height, radius, detailed, frost) {
         paintPlans.set(key,cached);
         return cached;
     }
+    // Empty geometries have one immutable shared result and do not evict
+    // useful plans from the LRU during a rounded or collapsed resize.
+    if (!sampleCount(width,r,frost?9:12,detailed?28:16)
+        && !sampleCount(height,r,frost?9:12,detailed?28:16)) return emptyPlan;
     var result = buildCrystals(width,height,r,detailed,frost,true);
     if (paintPlans.size >= paintPlanLimit) paintPlans.delete(paintPlans.keys().next().value);
     paintPlans.set(key,result);

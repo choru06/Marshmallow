@@ -7,7 +7,7 @@ const test = require("node:test");
 const qml = fs.readFileSync(path.join(__dirname, "../apps/native/qml/Marshmallow/Kit/MallowSwitch.qml"), "utf8");
 const scope = vm.createContext({});
 // Exercise the actual QML binding and functions, not a copied implementation.
-for (const name of ["foamWidth", "thumbLeft", "capsuleHeight"]) {
+for (const name of ["foamWidth", "thumbLeft", "capsuleHeight", "trackGeometry"]) {
     const source = qml.match(new RegExp("    function " + name + "\\([^]*?\\n    }"));
     if (source) vm.runInContext(source[0], scope);
 }
@@ -49,4 +49,26 @@ test("nominal center is unchanged whenever expansion fits the inset", () => {
         const p=i/100, w=width(p,20,.035);
         assert.ok(Math.abs(scope.thumbLeft(p,w,48)+w/2-(14+20*p))<1e-8);
     }
+});
+
+test("constrained native switch scales a single contour without changing detents",()=>{
+    for(const cw of [0,1,16,24,32,48,64,100,320])
+    for(const ch of [0,1,16,28,44,48,72])
+    for(const mirrored of [false,true])
+    for(const p of [0,.1,.5,.9,1]){
+        const g=scope.trackGeometry(cw,ch,8,8,8,8,mirrored);
+        assert.ok(g.scale>=0&&g.scale<=1);
+        assert.ok(g.x>=0&&g.x+g.width<=cw+1e-9);
+        assert.ok(g.y>=0&&g.y+g.height<=ch+1e-9);
+        for(const span of [18,20,26]){
+            const w=width(p,span,.035),h=scope.capsuleHeight(w);
+            const x=scope.thumbLeft(p,w,48)*g.scale;
+            assert.ok(x>=0&&x+w*g.scale<=g.width+1e-9);
+            assert.ok(h*g.scale<=g.height+1e-9);
+            const area=(w*h-(4-Math.PI)*Math.min(w,h)**2/4)*g.scale*g.scale;
+            assert.ok(Math.abs(area-100*Math.PI*g.scale*g.scale)<1e-8);
+        }
+    }
+    assert.equal(scope.trackGeometry(64,48,8,8,8,8,false).scale,1);
+    assert.equal(scope.trackGeometry(NaN,Infinity,8,8,8,8,false).scale,0);
 });

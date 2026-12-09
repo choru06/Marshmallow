@@ -43,12 +43,12 @@ class PlanningBackupTests(unittest.TestCase):
         self.assertEqual(self.path.stat().st_mode & 0o777, 0o600)
         self.assertEqual(backup.scan_backup('calendar', self.path), 2)
         target = self.store('calendar', 'target')
-        self.assertEqual(backup.restore_backup('calendar', target, self.path), dict(added=2, skipped=0))
+        self.assertEqual(backup.restore_backup('calendar', target, self.path), dict(added=2, skipped=0, conflicts=0))
         self.assertEqual(self.records('calendar', target), self.records('calendar', source))
         self.assertEqual(target.view('2027-01-01', True), source.view('2027-01-01', True))
         target.save(series, 2, '2026-12-08', '최신 편집', False, '09:00', '11:00', '')
         before = self.records('calendar', target)
-        self.assertEqual(backup.restore_backup('calendar', target, self.path), dict(added=0, skipped=2))
+        self.assertEqual(backup.restore_backup('calendar', target, self.path), dict(added=0, skipped=2, conflicts=1))
         self.assertEqual(self.records('calendar', target), before)
 
     def test_tasks_round_trip_completion_checklist_and_no_overwrite(self):
@@ -64,11 +64,11 @@ class PlanningBackupTests(unittest.TestCase):
         self.assertEqual(self.path.read_bytes(), raw)
         target = self.store('tasks', 'target')
         target.quick_add('기존 항목')
-        self.assertEqual(backup.restore_backup('tasks', target, self.path), dict(added=2, skipped=0))
+        self.assertEqual(backup.restore_backup('tasks', target, self.path), dict(added=2, skipped=0, conflicts=0))
         restored = target.view('2026-12-08', 'done')['rows'][0]
         self.assertEqual((restored['id'], restored['revision'], restored['checked'], restored['total']),
                          (task, 2, 1, 2))
-        self.assertEqual(backup.restore_backup('tasks', target, self.path), dict(added=0, skipped=2))
+        self.assertEqual(backup.restore_backup('tasks', target, self.path), dict(added=0, skipped=2, conflicts=0))
 
     def test_late_checksum_failure_leaves_destination_unchanged(self):
         source = self.store('tasks', 'source')
@@ -186,7 +186,7 @@ class PlanningBackupTests(unittest.TestCase):
                     return values
                 with patch.object(backup, '_validate', side_effect=interleave):
                     result = backup.restore_backup(kind, target, path)
-                self.assertEqual(result, dict(added=0, skipped=1))
+                self.assertEqual(result, dict(added=0, skipped=1, conflicts=0))
                 self.assertEqual(self.records(kind, target), self.records(kind, source))
 
     def test_preview_mismatch_does_not_start_write_transaction(self):
@@ -229,7 +229,7 @@ class PlanningBackupTests(unittest.TestCase):
                 self.assertEqual(len(inserts), 1)
                 self.assertEqual(self.records(kind, target), before)
                 self.assertFalse(target.db.in_transaction)
-                self.assertEqual(backup.restore_backup(kind, target, path), dict(added=3, skipped=0))
+                self.assertEqual(backup.restore_backup(kind, target, path), dict(added=3, skipped=0, conflicts=0))
                 self.assertEqual(self.records(kind, target), self.records(kind, source))
 
     def test_source_changed_during_insert_still_rolls_back(self):
@@ -290,7 +290,7 @@ class PlanningBackupTests(unittest.TestCase):
         self.assertFalse(target.db.in_transaction)
         current = backup.inspect_backup('tasks', self.path)
         self.assertEqual(backup.restore_backup('tasks', target, self.path, expected=current),
-                         dict(added=1, skipped=0))
+                         dict(added=1, skipped=0, conflicts=0))
 
     def test_migrated_calendar_v1_rows_can_be_backed_up(self):
         from apps.native import calendar_core
@@ -308,7 +308,7 @@ class PlanningBackupTests(unittest.TestCase):
         self.assertEqual(backup.export_backup('calendar', migrated, self.path), 1)
         target = self.store('calendar', 'target')
         self.assertEqual(backup.restore_backup('calendar', target, self.path),
-                         dict(added=1, skipped=0))
+                         dict(added=1, skipped=0, conflicts=0))
         self.assertEqual(self.records('calendar', target), self.records('calendar', migrated))
         row = self.records('calendar', target)[0]
         self.assertEqual((row['revision'], row['endDay'], row['repeat']),
@@ -365,7 +365,102 @@ class PlanningBackupTests(unittest.TestCase):
                 self.assertFalse((target_data / 'marshmallow' / kind).exists())
                 result = cli('restore', '--merge')
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(json.loads(result.stdout), dict(app=kind, added=1, skipped=0))
+                self.assertEqual(json.loads(result.stdout), dict(app=kind, added=1, skipped=0, conflicts=0))
                 with patch.dict(os.environ, {'XDG_DATA_HOME': str(target_data)}):
                     with closing(factory(backup.DATA_PATHS[kind]())) as target:
                         self.assertEqual(self.records(kind, target), rows)
+
+    def test_restore_distinguishes_same_revision_content_and_revision_conflicts(self):
+        for kind in ('calendar', 'tasks'):
+            with self.subTest(kind=kind):
+                source = self.store(kind, kind + '-collision-source')
+                target = self.store(kind, kind + '-collision-target')
+                path = self.root / (kind + '-collision.jsonl')
+                for title in ('same', 'revision', 'content', 'new'):
+                    if kind == 'calendar':
+                        source.save('', 0, '2026-12-08', title, True, '', '', '')
+                    else:
+                        source.quick_add(title)
+                backup.export_backup(kind, source, path)
+                rows = self.records(kind, source)
+                for row in rows:
+                    if row['title'] == 'new':
+                        continue
+                    current = dict(row)
+                    if row['title'] == 'revision':
+                        current['revision'] += 1
+                    if row['title'] == 'content':
+                        current['title'] = 'local edit'
+                    fields = backup.FIELDS[kind]
+                    target.db.execute('INSERT INTO ' + backup.TABLES[kind]
+                                      + ' (' + ','.join(fields) + ') VALUES ('
+                                      + ','.join('?' for _ in fields) + ')',
+                                      tuple(current[field] for field in fields))
+                before = {r['id']: r for r in self.records(kind, target)}
+                self.assertEqual(backup.restore_backup(kind, target, path),
+                                 dict(added=1, skipped=3, conflicts=2))
+                after = {r['id']: r for r in self.records(kind, target)}
+                self.assertTrue(all(after[key] == row for key, row in before.items()))
+                self.assertEqual(len(after), 4)
+                self.assertEqual(backup.restore_backup(kind, target, path),
+                                 dict(added=0, skipped=4, conflicts=2))
+
+class FlatRecordBoundaryTests(unittest.TestCase):
+    def test_valid_scalar_records_match_standard_decoder(self):
+        import random
+        rng = random.Random(32)
+        alphabet = '한😀a\n"\\[,]{}\t'
+        for i in range(500):
+            value = {f'key{k}': ''.join(rng.choices(alphabet,k=rng.randrange(1,100)))
+                     for k in range(rng.randrange(1,12))}
+            value['key0'] = 2**63-1
+            for ascii_only in (True,False):
+                raw = json.dumps(value,ensure_ascii=ascii_only).encode()
+                self.assertEqual(backup._decode(raw),json.loads(raw))
+
+    def test_nested_or_excessive_fields_never_enter_container_decoder(self):
+        from unittest.mock import patch
+        for raw in (b'{"title":'+b'['*3000+b'0'+b']'*3000+b'}',
+                    b'{"title":{"inner":0}}',
+                    json.dumps({str(i):i for i in range(12)}).encode(), b'[]'):
+            original = backup._SCALAR_DECODER.raw_decode
+            def scalar(text,pos):
+                self.assertNotIn(text[pos:pos+1],('{','['))
+                return original(text,pos)
+            with patch.object(backup._SCALAR_DECODER,'raw_decode',side_effect=scalar), \
+                 patch.object(backup.json,'loads',side_effect=AssertionError('unexpected full decoder')), \
+                 self.assertRaisesRegex(ValueError,'invalid-backup'):
+                backup._decode(raw)
+
+    def test_invalid_json_and_numeric_grammar(self):
+        for raw in (b'{"a":1,"a":2}', b'{"a":1e999}', b'{"a":1.0}',
+                    b'{"a":'+b'1'*20+b'}', b'{"a":NaN}', b'{"a":}',
+                    b'{"a":"bad\\q"}', b'{"a":"unterminated}', b'{"a":1} x',
+                    b'{"a":1,}', b'{"a":1 "b":2}', b'{"a":01}',
+                    b'{"a":truex}', b'{"a":1}\v', b'{"a":1,,"b":2}'):
+            with self.subTest(raw=raw),self.assertRaisesRegex(ValueError,'invalid-backup'):
+                backup._decode(raw)
+
+    def test_mutated_flat_records_against_standard_json(self):
+        import random
+        rng = random.Random(123)
+        raw = b'{"a":"text,\\\"{}", "b":123, "c":true}'
+        for i in range(3000):
+            pos = rng.randrange(len(raw))
+            data = raw[:pos]+bytes([rng.randrange(32,127)])+raw[pos+1:]
+            try:
+                value = json.loads(data,object_pairs_hook=backup._unique)
+            except ValueError:
+                with self.assertRaises(ValueError):
+                    backup._decode(data)
+            else:
+                if type(value) is dict and all(type(x) in (int,str,bool,type(None)) for x in value.values()):
+                    self.assertEqual(backup._decode(data),value)
+
+    def test_large_key_record_rejects_before_full_decoder(self):
+        from unittest.mock import patch
+        raw = json.dumps({str(i):i for i in range(4000)},separators=(',',':')).encode()
+        self.assertLess(len(raw),backup.MAX_LINE)
+        with patch.object(backup.json,'loads',side_effect=AssertionError('unexpected full decoder')), \
+             self.assertRaisesRegex(ValueError,'invalid-backup'):
+            backup._decode(raw)

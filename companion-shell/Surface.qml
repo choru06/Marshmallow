@@ -5,6 +5,7 @@ import QtQuick.Layouts
 import Quickshell
 import "motion.js" as Motion
 import "gesture.js" as Gesture
+import "ReachLayout.js" as Reach
 import "standalone" as StandaloneUi
 
 FocusScope {
@@ -45,7 +46,22 @@ FocusScope {
     property string sheetOrigin: ""
     readonly property bool leading: sheetOrigin === "lead" && !full && !quick
     // Sheets hanging from the top close by an upward pull on a grip under them.
-    readonly property bool fromTop: quick || leading
+    readonly property string reachHand: Reach.hand(theme.reachHand)
+    readonly property bool reachable: !full && reachHand !== "off"
+    readonly property bool fromTop: !reachable && (quick || leading)
+    // A saved preference can change while a sheet is open. Cancel every
+    // captured gesture before interpreting the new geometry or grip direction.
+    onReachHandChanged: {
+        if (!sharedReady) return;
+        cancelGestures();
+        stopSharedEntry();
+        sheetTransition.settle();
+        pageMotion.settle();
+        snappingMotion = true;
+        panel.layoutWidth = Qt.binding(() => panel.targetWidth);
+        panel.layoutHeight = Qt.binding(() => panel.targetHeight);
+        snappingMotion = false;
+    }
     readonly property bool closing: stateModel.page === ""
     readonly property real motionOffset: sheetTransition.poseY
     readonly property real motionOffsetX: sheetTransition.poseX
@@ -55,12 +71,12 @@ FocusScope {
     property bool sharedReady: false
     property real sharedProgress: 1
     readonly property bool sharedAnimating: sharedStart.running || sharedClock.running
-    readonly property bool chipMorph: motion.spatial
+    readonly property bool chipMorph: !reachable && motion.spatial
         && ((sheetOrigin === "lead" && shown === "windows") || (sheetOrigin === "status" && shown === "controls"))
         && Motion.validSharedRect(sharedSourceRect, width, height)
     readonly property real chipOvershoot: chipMorph ? Math.max(0, Math.min(0.28, sheetTransition.reveal - 1)) : 0
     readonly property real chipProgress: Math.max(0, Math.min(1, sheetTransition.reveal))
-    readonly property bool sharedAvailable: !chipMorph && motion.spatial && motion.resolved.sheetSharedElement > 0
+    readonly property bool sharedAvailable: !reachable && !chipMorph && motion.spatial && motion.resolved.sheetSharedElement > 0
         && Motion.validSharedRect(sharedSourceRect, width, height)
     readonly property var sharedPose: Motion.sharedElementPose(sharedSourceRect, panelBounds,
         sharedSourceRadius, panelRadius, sharedProgress, sharedAvailable ? motion.resolved.sheetSharedElement : 0)
@@ -151,7 +167,7 @@ FocusScope {
     readonly property bool operationBusy: shown === "windows" && pageLoader.item ? pageLoader.item.operationBusy === true : false
     readonly property bool gesturesEnabled: theme.touchGesturesEnabled !== false && !operationBusy
     readonly property bool positionalMotion: motion.spatial
-    readonly property var dismissGesture: fromTop ? lowerGrip.gesture : upperGrip.gesture
+    readonly property var dismissGesture: fromTop || reachable ? lowerGrip.gesture : upperGrip.gesture
     readonly property bool dragging: dismissGesture.active || backSwipe.active
     property bool gestureClosing: false
     property real closingOffset: 0
@@ -754,15 +770,18 @@ FocusScope {
         theme: view.theme
         surfaceRole: "panel"
         holdFinishRaster: (view.chipMorph && view.chipProgress < 1) || panelWidthMotion.running || panelHeightMotion.running
-        readonly property int available: Math.max(1, view.height - 2 * view.inset)
+        readonly property real available: Reach.availableHeight(view.width, view.height, view.inset,
+            view.reachable ? view.reachHand : "off", view.shown,
+            view.reachable && view.width < view.height ? layout.Layout.minimumHeight + 2 * view.pad : 0)
         readonly property real targetWidth: view.full ? Math.min(1120, view.width)
              : Math.min(view.shown === "motion" ? 960 : view.wide ? 780 : view.quick ? 400 : 760, Math.max(1, view.width - 2 * view.inset))
         readonly property real targetHeight: view.full ? view.height
               : Math.min(available, layout.implicitHeight + 2 * view.pad)
         property real layoutWidth: targetWidth
         property real layoutHeight: targetHeight
-        readonly property real targetX: view.quick ? view.width - layoutWidth - view.inset : view.leading ? view.inset
-            : Math.round((view.width - layoutWidth) / 2)
+        readonly property real targetX: Reach.horizontal(view.width, layoutWidth, view.inset,
+            view.reachable ? view.reachHand : "off", view.quick ? view.width - layoutWidth - view.inset : view.leading ? view.inset
+                : Math.round((view.width - layoutWidth) / 2))
         readonly property real targetY: view.full ? 0 : view.fromTop ? view.inset : view.height - layoutHeight - view.inset
         readonly property real targetRadius: view.full ? 0 : Math.min(view.theme.surfaceRoundness !== undefined
             ? view.theme.surfaceRoundness + 12 : 28, layoutWidth / 2, layoutHeight / 2)
@@ -779,8 +798,9 @@ FocusScope {
         nativeBackdropBlur: view.stateModel.blurAvailable === true
         opacity: view.sharedContentOpacity
         // A sheet grows out of the edge it belongs to: the status chip or the dock.
-        transformOrigin: view.quick ? Item.TopRight : view.leading ? Item.TopLeft : Item.Bottom
-        scale: view.chipMorph ? 1 + view.chipOvershoot * 0.12 : view.full || !motion.spatial ? 1 : Math.min(1.06, sheetTransition.poseScale)
+        transformOrigin: view.reachable ? (view.reachHand === "left" ? Item.BottomLeft : Item.BottomRight)
+            : view.quick ? Item.TopRight : view.leading ? Item.TopLeft : Item.Bottom
+        scale: view.chipMorph ? 1 + view.chipOvershoot * 0.12 : view.full || view.reachable || !motion.spatial ? 1 : Math.min(1.06, sheetTransition.poseScale)
         // Moving between the control center and its settings resizes the same sheet.
         Behavior on layoutWidth {
             enabled: view.settled && (!view.chipMorph || view.chipProgress >= 1) && motion.spatial && !view.snappingMotion
@@ -874,7 +894,7 @@ FocusScope {
                 theme: view.theme
                 feedbackOffset: Qt.point(view.paintedDragX / panel.scale, view.dragY / panel.scale)
                 direction: 1
-                visible: !view.fromTop && view.theme.touchGesturesEnabled !== false
+                visible: !view.fromTop && !view.reachable && view.theme.touchGesturesEnabled !== false
                 enabled: view.gesturesEnabled
                 Layout.alignment: Qt.AlignHCenter
                 Layout.preferredHeight: implicitHeight
@@ -889,7 +909,7 @@ FocusScope {
                 spacing: 8
                 Layout.fillWidth: true
                 TouchButton {
-                    visible: view.sub
+                    visible: view.sub && !view.reachable
                     theme: view.theme
                     Layout.preferredWidth: 48
                     Layout.leftMargin: -8
@@ -983,6 +1003,7 @@ FocusScope {
                 }
                 TouchButton {
                     objectName: "sheetCloseButton"
+                    visible: !view.reachable
                     theme: view.theme
                     Layout.preferredWidth: 48
                     Layout.alignment: Qt.AlignTop
@@ -1189,13 +1210,42 @@ FocusScope {
                 font.pixelSize: view.theme.typeScale.control
                 wrapMode: Text.Wrap
             }
+            RowLayout {
+                objectName: "sheetReachActions"
+                visible: view.reachable
+                Layout.fillWidth: true
+                spacing: 8
+                layoutDirection: view.reachHand === "left" ? Qt.LeftToRight : Qt.RightToLeft
+                TouchButton {
+                    objectName: "reachCloseButton"
+                    theme: view.theme
+                    Layout.preferredWidth: 48
+                    Layout.preferredHeight: 48
+                    symbol: "window-close"
+                    label: "닫기"
+                    enabled: !view.operationBusy
+                    onClicked: view.closePage()
+                }
+                TouchButton {
+                    objectName: "reachBackButton"
+                    visible: view.sub
+                    theme: view.theme
+                    Layout.preferredWidth: 48
+                    Layout.preferredHeight: 48
+                    symbol: "go-previous"
+                    label: "뒤로"
+                    enabled: !view.operationBusy
+                    onClicked: view.goBack()
+                }
+                Item { Layout.fillWidth: true }
+            }
             SheetHandle {
                 id: lowerGrip
                 objectName: "sheetTopGrip"
                 theme: view.theme
                 feedbackOffset: Qt.point(view.paintedDragX / panel.scale, view.dragY / panel.scale)
-                direction: -1
-                visible: view.fromTop && view.theme.touchGesturesEnabled !== false
+                direction: view.reachable ? 1 : -1
+                visible: (view.fromTop || view.reachable) && view.theme.touchGesturesEnabled !== false
                 enabled: view.gesturesEnabled
                 Layout.alignment: Qt.AlignHCenter
                 Layout.preferredHeight: implicitHeight

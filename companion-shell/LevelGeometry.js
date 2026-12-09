@@ -42,3 +42,24 @@ function observationKind(level, sent, pending) {
     if (pending.length && !near(sent) && pending.some(near)) return "stale";
     return pending.length && near(sent) ? "ack" : "observed";
 }
+
+// Readout geometry is logical, independent of RTL and of the painted fill.
+// Reserve the full endpoint string, not just the current number, to avoid
+// switching layouts while a finger is changing the level.
+function readout(width, captionWidth, valueWidth, adaptive) {
+    const w = Number.isFinite(width) ? Math.max(0, width) : 0;
+    captionWidth = Number.isFinite(captionWidth) ? Math.max(0, captionWidth) : 0;
+    valueWidth = Number.isFinite(valueWidth) ? Math.max(0, valueWidth) : 0;
+    const margin = Math.min(14, w / 8);
+    const icon = Math.min(22, Math.max(0, w - margin - 3 * Math.min(8, w / 8)));
+    const leading = Math.min(w - Math.min(18, w / 8), margin + icon + Math.min(10, w / 8));
+    const trailing = Math.min(18, w / 8);
+    const gap = Math.min(8, w / 8);
+    const available = Math.max(0, w - leading - trailing - gap);
+    const stacked = (adaptive && w < 360) || captionWidth + valueWidth + 22 > available;
+    const separate = stacked && captionWidth + valueWidth > available;
+    return {stacked: stacked, separate: separate, margin: margin, icon: icon,
+        leading: leading, trailing: trailing,
+        captionWidth: Math.max(0, separate ? w - leading - trailing : available - valueWidth),
+        valueWidth: Math.min(valueWidth, Math.max(0, w - 2 * trailing))};
+}

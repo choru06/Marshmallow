@@ -68,9 +68,9 @@ for file in DdayWidget.qml DdayText.js HabitWidget.qml HabitProgress.js Shortcut
             standalone/NativeSwitcher.qml standalone/SwitcherLayout.js standalone/NativeWallpaper.qml standalone/NativeWallpaperSettings.qml \
             templates/DisclosureSection.qml templates/EmptyStateCard.qml templates/InlineConfirmBar.qml templates/MarshmallowSection.qml templates/ScreenPageTemplate.qml templates/StatusChip.qml \
             icons/calendar.svg icons/clipboard.svg icons/cpu.svg icons/heart.svg icons/memo.svg icons/remote.svg icons/sparkle.svg icons/tasks.svg icons/tools.svg icons/volume-mute.svg icons/weather.svg \
-            shell.qml ScreenShell.qml Surface.qml SurfaceShadow.qml Corner.qml Controls.qml NetworkInfoCard.qml NetworkRoutingCard.qml NetworkConnectivityCard.qml CapabilityMonitor.qml SpectrumState.qml InputCheckCard.qml InputCheckLogic.js \
+            shell.qml ScreenShell.qml Surface.qml SurfaceShadow.qml Corner.qml Controls.qml NetworkInfoCard.qml NetworkRoutingCard.qml NetworkConnectivityCard.qml NetworkCopyButton.qml NetworkStatusSeal.qml CapabilityMonitor.qml SpectrumState.qml InputCheckCard.qml InputCheckLogic.js \
             AppearanceSettings.qml InteractionPreview.qml MotionSettings.qml MotionPreview.qml MotionGesturePreview.qml MotionStyle.qml MotionTransition.qml ConfirmationMotion.qml DisclosureMotion.qml DisclosureHeaderGeometry.js InlineDetails.qml KineticDriver.qml Launcher.qml Windows.qml TouchButton.qml PointerPull.qml PointerPullLogic.js ShellGlyph.qml GlyphCache.js PressSurface.qml Config.qml \
-            MaterialSurface.qml MaterialFinishPolicy.js MaterialDecoration.qml CrystalFinish.js ShadowLighting.js ThemeStudio.qml ThemeRecipeCard.qml ThemePreview.qml ThemeCatalog.js SettingsSchema.js \
+            MaterialSurface.qml MaterialFinishPolicy.js MaterialDecoration.qml CrystalFinish.js ShadowLighting.js ThemeStudio.qml ThemeRecipeCard.qml ThemePreview.qml ThemeCatalog.js SettingsSchema.js JsonValueEqual.js \
             SquircleSurface.qml StartupReveal.qml ShortcutCatalog.js ShortcutGuide.qml \
             ThemeEffectsSettings.qml ThemeRoleSettings.qml \
             AccentPreview.qml AppearanceColors.js CalendarInteraction.js CalendarWidget.qml TasksWidget.qml TasksState.qml TasksLogic.js \

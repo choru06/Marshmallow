@@ -433,6 +433,7 @@ FocusScope {
             ShortcutsWidget {
                 Layout.fillWidth: true
                 theme: board.theme
+                presentationActive: board.presentationActive
                 compact: board.compact
                 onAppsRequested: board.open("apps")
                 onLaunchRequested: (entry, source) => {

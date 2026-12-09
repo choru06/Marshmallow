@@ -31,19 +31,22 @@ ScrollView {
     property bool followFocus: true
     function suspendFocusFollowing() {
         followFocus = false;
+        revealCaret = false;
         revealPending = false;
         topPending = false;
         alignTallOnReveal = false;
     }
     property bool alignTallOnReveal: false
-    function resumeFocusFollowing() {
+    property bool revealCaret: false
+    function resumeFocusFollowing(editing) {
         const scroll = flickable;
         if (!presentationActive || !scroll || !focusedItem || focusedItem === scroll.contentItem) return;
         let item = focusedItem;
         while (item && item !== scroll.contentItem) item = item.parent;
         if (item !== scroll.contentItem) return;
         followFocus = true;
-        alignTallOnReveal = true;
+        revealCaret = editing === true;
+        alignTallOnReveal = !revealCaret;
         if (!interactionLocked) scroll.cancelFlick();
         scheduleReveal();
     }
@@ -119,6 +122,7 @@ ScrollView {
         topPending = false;
         flickable.cancelFlick();
         followFocus = true;
+        revealCaret = false;
         alignTallOnReveal = false;
         revealTimer.stop();
         flickable.contentY = flickable.originY;
@@ -128,8 +132,10 @@ ScrollView {
         if (!presentationActive || !scroll || scroll.height <= 0) return;
         if (interactionLocked) { revealPending = true; return; }
         const bounds = followFocus && !verticalBar.pressed
-            ? Geometry.visibleBounds(focusedItem, scroll.contentItem,
-                scroll.contentX, scroll.contentX + scroll.width) : null;
+            ? (revealCaret
+                ? Geometry.editBounds(focusedItem, scroll.contentItem, scroll.contentX, scroll.contentX + scroll.width)
+                : Geometry.visibleBounds(focusedItem, scroll.contentItem, scroll.contentX, scroll.contentX + scroll.width))
+            : null;
         const next = Geometry.reveal(scroll.contentY, scroll.originY, scroll.contentHeight,
             scroll.height, bounds ? bounds.top : NaN, bounds ? bounds.bottom : NaN,
             focusPadding, alignTallOnReveal);
@@ -137,6 +143,18 @@ ScrollView {
         if (Math.abs(scroll.contentY - next) > 0.5) {
             scroll.cancelFlick();
             scroll.contentY = next;
+        }
+    }
+    // An explicit edit/activation on the same focused field is navigation
+    // too: after a manual scroll, keyboard interaction should reveal it.
+    Connections {
+        target: view.focusedItem
+        ignoreUnknownSignals: true
+        function onTextEdited() { if (view.focusPath.length) view.resumeFocusFollowing(true); }
+        function onActivated() { if (view.focusPath.length) view.resumeFocusFollowing(true); }
+        function onClicked() { if (view.focusPath.length) view.resumeFocusFollowing(); }
+        function onCursorRectangleChanged() {
+            if (view.followFocus && view.revealCaret && view.focusPath.length) view.scheduleReveal();
         }
     }
     onFocusedItemChanged: resumeFocusFollowing()
@@ -150,14 +168,8 @@ ScrollView {
             revealPending = false;
             topPending = false;
             alignTallOnReveal = false;
+            revealCaret = false;
         }
-    }
-    Connections {
-        target: view.focusedItem
-        ignoreUnknownSignals: true
-        function onTextEdited() { view.resumeFocusFollowing(); }
-        function onActivated() { view.resumeFocusFollowing(); }
-        function onClicked() { view.resumeFocusFollowing(); }
     }
     onContentItemChanged: {
         if (contactLock) {

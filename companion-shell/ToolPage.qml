@@ -14,6 +14,7 @@ Item {
     readonly property alias scroller: scroll
     property bool followFocus: true
     property bool alignTallOnReveal: false
+    property bool revealCaret: false
     // Same contact-owner contract as FocusScrollView, used by the shared
     // PointerPull on every TouchButton. A quick drag is still a scroll;
     // a deliberate hold keeps the input plane and focus reveal stationary.
@@ -35,6 +36,7 @@ Item {
     function suspendFollowingFocus() {
         followFocus = false;
         alignTallOnReveal = false;
+        revealCaret = false;
         revealPending = false;
     }
     readonly property var focusPath: Geometry.focusPath(
@@ -52,7 +54,12 @@ Item {
     function revealFocusedItem() {
         if (!presentationActive || scroll.height <= 0) return;
         if (interactionLocked) { revealPending = true; return; }
-        const bounds = followFocus ? Geometry.visibleBounds(focusedDescendant(), scroll.contentItem) : null;
+        const item = focusedDescendant();
+        const itemBounds = followFocus ? Geometry.visibleBounds(item, scroll.contentItem) : null;
+        // Prefer the whole field when it fits. Revealing only its caret can
+        // leave the field's padding and outline clipped after manual scrolling.
+        const bounds = revealCaret && itemBounds && itemBounds.bottom - itemBounds.top > scroll.height - 12
+            ? Geometry.editBounds(item, scroll.contentItem) : itemBounds;
         const next = Geometry.reveal(scroll.contentY, scroll.originY, scroll.contentHeight,
             scroll.height, bounds ? bounds.top : NaN, bounds ? bounds.bottom : NaN, 6, alignTallOnReveal);
         alignTallOnReveal = false;
@@ -79,13 +86,14 @@ Item {
         else if (focusedDescendant()) resumeFollowingFocus();
         else revealAfterLayout();
     }
-    function resumeFollowingFocus() {
+    function resumeFollowingFocus(editing) {
         if (!presentationActive) return;
         if (!focusedDescendant()) return;
         // A new focus or an edit is explicit navigation, including while a
         // touch flick is settling. A resize alone does not restore stale focus.
         followFocus = true;
-        alignTallOnReveal = true;
+        revealCaret = editing === true;
+        alignTallOnReveal = !revealCaret;
         if (!interactionLocked) scroll.cancelFlick();
         revealFocusedItem();
         revealAfterLayout();
@@ -161,8 +169,11 @@ Item {
             // A focused field can remain focused after the user scrolls away.
             // Listen to user edits/actions, not programmatic text changes.
             function onPressed() { page.resumeFollowingFocus(); }
-            function onTextEdited() { page.resumeFollowingFocus(); }
-            function onActivated() { page.resumeFollowingFocus(); }
+            function onTextEdited() { page.resumeFollowingFocus(true); }
+            function onActivated() { page.resumeFollowingFocus(true); }
+            function onCursorRectangleChanged() {
+                if (page.followFocus && page.revealCaret && page.focusedDescendant()) page.revealAfterLayout();
+            }
             function onClicked() { page.resumeFollowingFocus(); }
         }
     ]

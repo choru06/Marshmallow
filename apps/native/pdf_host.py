@@ -13,7 +13,7 @@ from .host import AppHost
 from .future_delivery import FutureDelivery
 from .notes_files import read_regular_file, publish_new_file
 from .notes_store import NotesError
-from .pdf_core import MAX_BYTES, load_document, append_document, search_pages, export_pdf, page_indices, SearchCache
+from .pdf_core import MAX_BYTES, load_document, append_document, search_pages, export_pdf_checked, page_indices, SearchCache
 from .pdf_render_cache import PageRenderCache
 from .photo_history import EditHistory
 
@@ -136,7 +136,7 @@ class PdfHost(AppHost):
             self._history.push(snapshot)
         # Publishing is owner-thread only, with no search worker in flight.
         if documents is not self._documents:
-            self._search_cache.clear()
+            self._search_cache.prepare(documents)
         self._documents, self._pages, self._index = snapshot
         self._dirty = (documents, pages) != self._saved_layout
         self._revision += 1
@@ -338,7 +338,7 @@ class PdfHost(AppHost):
 
         def work():
             with publish_new_file(path) as target:
-                export_pdf(docs, pages, target)
+                export_pdf_checked(docs, pages, target)
 
         def done(_):
             if not extract:

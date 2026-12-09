@@ -9,7 +9,7 @@ mod audio_spectrum;
 mod window_actions;
 mod record_output;
 
-use marshmallow_daemon::{detect_backend, error_record, hyprland_path, stream, HyprlandBackend, WindowBackend, niri::NiriBackend, wayfire::WayfireBackend, kwin::KwinBackend, labwc::LabwcBackend, ext_toplevel::ExtToplevelBackend};
+use marshmallow_daemon::{detect_backend, error_record, hyprland_path, stream, HyprlandBackend, WindowBackend, niri::NiriBackend, wayfire::WayfireBackend, kwin::KwinBackend, labwc::LabwcBackend, marshmallow::MarshmallowBackend, ext_toplevel::ExtToplevelBackend};
 use serde_json::Value;
 use std::{env, io::{self, BufRead, Read, Write}, path::{Path, PathBuf}, process::ExitCode, sync::{Arc, atomic::{AtomicU32, Ordering}}, thread, time::{Duration, Instant}};
 
@@ -73,6 +73,7 @@ fn run() -> io::Result<u8> {
         },
         "kwin" => Arc::new(KwinBackend::new()),
         "labwc" => Arc::new(LabwcBackend::new()),
+        "marshmallow" => Arc::new(MarshmallowBackend::new()),
         "ext-toplevel" => Arc::new(ExtToplevelBackend::new()),
         _ => { emit(&error_record(name,"adapter-unimplemented"))?; return Ok(2); }
     };

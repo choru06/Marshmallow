@@ -1,4 +1,25 @@
 """Bounded scanline sampler for large, non-interlaced 8-bit PNG previews."""
+# SPDX-License-Identifier: MIT
+# Paeth threshold formulation adapted from stb_image.h, 5c205738c191bcb0abc65c4febfa9bd25ff35234
+# Upstream MIT alternative (source: https://github.com/nothings/stb):
+# Copyright (c) 2017 Sean Barrett
+# Permission is hereby granted, free of charge, to any person obtaining a copy of
+# this software and associated documentation files (the "Software"), to deal in
+# the Software without restriction, including without limitation the rights to
+# use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies
+# of the Software, and to permit persons to whom the Software is furnished to do
+# so, subject to the following conditions:
+# The above copyright notice and this permission notice shall be included in all
+# copies or substantial portions of the Software.
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+# SOFTWARE.
+from math import gcd
+from operator import itemgetter
 import struct
 import zlib
 
@@ -22,6 +43,53 @@ def png_dimensions(data):
 def _chunk(kind, payload):
     return (struct.pack('>I', len(payload)) + kind + payload
             + struct.pack('>I', zlib.crc32(payload, zlib.crc32(kind))))
+
+
+def _nearest_row_sampler(width, out_w, bpp):
+    """Compile the existing pixel-center gather once for this preview."""
+    if width == out_w:
+        return lambda row: row
+    if out_w == 1:
+        start = width // 2 * bpp
+        return lambda row: row[start:start + bpp]
+    if width % out_w == 0:
+        scale = width // out_w
+        start, step = scale // 2 * bpp, scale * bpp
+        if bpp == 1:
+            return lambda row: row[start::step]
+
+        def regular(row):
+            selected = bytearray(out_w * bpp)
+            for c in range(bpp):
+                selected[c::bpp] = row[start + c::step]
+            return bytes(selected)
+
+        return regular
+    # Rational scales with a short repeating phase (e.g. 3840 -> 1024)
+    # also have fixed strides within each phase. This is the same center
+    # formula, split into residue classes, not a different sampling rule.
+    common = gcd(width, out_w)
+    period = out_w // common
+    if period <= 16 and out_w >= 64:
+        step = width // common * bpp
+        offsets = tuple(((2 * x + 1) * width // (2 * out_w)) * bpp for x in range(period))
+        target_step = period * bpp
+
+        def periodic(row):
+            selected = bytearray(out_w * bpp)
+            for x, start in enumerate(offsets):
+                for c in range(bpp):
+                    selected[x * bpp + c::target_step] = row[start + c::step]
+            return bytes(selected)
+
+        return periodic
+    # Irregular ratios use exactly the same indices. Gather byte values in
+    # C rather than allocate a separate Python bytes slice for each pixel.
+    xs = [((2 * x + 1) * width // (2 * out_w)) * bpp for x in range(out_w)]
+    if out_w < 32:
+        return lambda row: b''.join(row[x:x + bpp] for x in xs)
+    gather = itemgetter(*(x + c for x in xs for c in range(bpp)))
+    return lambda row: bytes(gather(row))
 
 
 def stream_png_preview(data, max_edge=MAX_PREVIEW_EDGE, *, sampling='nearest', cancelled=None):
@@ -48,9 +116,9 @@ def stream_png_preview(data, max_edge=MAX_PREVIEW_EDGE, *, sampling='nearest', c
     longest = max(width, height)
     out_w = max(1, (width * min(longest, max_edge) + longest // 2) // longest)
     out_h = max(1, (height * min(longest, max_edge) + longest // 2) // longest)
-    xs = [((2 * x + 1) * width // (2 * out_w)) * bpp for x in range(out_w)]
-    ys = [(2 * y + 1) * height // (2 * out_h) for y in range(out_h)]
     box = BoxSampler(width, height, out_w, out_h, bpp, color in (4, 6)) if sampling == 'box' else None
+    nearest = _nearest_row_sampler(width, out_w, bpp) if box is None else None
+    ys = [(2 * y + 1) * height // (2 * out_h) for y in range(out_h)] if box is None else ()
     low = int.from_bytes(b'\x7f' * row_size, 'little')
     high = int.from_bytes(b'\x80' * row_size, 'little')
 
@@ -111,8 +179,15 @@ def stream_png_preview(data, max_edge=MAX_PREVIEW_EDGE, *, sampling='nearest', c
                 else:
                     for i in range(bpp, row_size):
                         a, b, c = row[i - bpp], previous[i], previous[i - bpp]
-                        pa, pb, pc = abs(b - c), abs(a - c), abs(a + b - 2 * c)
-                        predictor = a if pa <= pb and pa <= pc else b if pb <= pc else c
+                        # Threshold formulation from stb_image (MIT option),
+                        # 5c205738c191bcb0abc65c4febfa9bd25ff35234.
+                        # Same predictor including PNG's tie order, fewer abs calls.
+                        threshold = 3 * c - (a + b)
+                        if a < b:
+                            lo, hi = a, b
+                        else:
+                            lo, hi = b, a
+                        predictor = hi if threshold <= lo else lo if hi <= threshold else c
                         row[i] = (row[i] + predictor) & 255
                 row = bytes(row)
             else:
@@ -120,7 +195,7 @@ def stream_png_preview(data, max_edge=MAX_PREVIEW_EDGE, *, sampling='nearest', c
             if box is not None:
                 selected = box.push(row)
             elif sampled < out_h and rows == ys[sampled]:
-                selected = b''.join(row[x:x + bpp] for x in xs)
+                selected = nearest(row)
             else:
                 selected = None
             if selected is not None:

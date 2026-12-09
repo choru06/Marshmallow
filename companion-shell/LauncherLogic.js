@@ -70,6 +70,41 @@ function keyboardText(text) {
     return hangul ? result.toLocaleLowerCase().trim() : "";
 }
 
+/* Adapted from Fuzzysort v4.0.2 lowerInfoRemapped bitflags.
+ * https://github.com/farzher/fuzzysort/blob/ac4d42ec894a2125d78802ec9b5e74e43518d0fc/fuzzysort.js
+ * Use only ASCII lowercase letters in existing normalized text. Exact
+ * substring checks remain authoritative; non-ASCII is never rejected here.
+ * MIT License
+ *
+ * Copyright (c) 2018 Stephen Kamenar
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this software and associated documentation files (the "Software"), to deal
+ * in the Software without restriction, including without limitation the rights
+ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ * copies of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in all
+ * copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ * SOFTWARE.
+ */
+function searchLetterMask(text) {
+    let mask = 0;
+    for (let i = 0; i < text.length; ++i) {
+        const code = text.charCodeAt(i);
+        if (code >= 97 && code <= 122) mask |= 1 << (code - 97);
+    }
+    return mask;
+}
+
 function buildIndex(applications, recoverNames = true) {
     const seen = Object.create(null);
     const records = [];
@@ -94,6 +129,7 @@ function buildIndex(applications, recoverNames = true) {
             koreanName: recoverNames ? koreanSpelling(nameWords.join("")) : "",
             koreanWords: nameWords.map(koreanSpelling).filter(Boolean),
             search: search,
+            searchMask: applications.length >= 256 ? searchLetterMask(search) : undefined,
             nameInitials: initials(name),
             searchInitials: initials(search),
             categories: Array.from(entry.categories || [])
@@ -109,17 +145,19 @@ function buildIndex(applications, recoverNames = true) {
 // same four text tiers for Latin typed with the Korean input method left on.
 // Each tier keeps the index's stable alphabetical order, except application
 // name-only matches precede metadata-only matches within the substring tiers.
-function textTier(record, query, words) {
+function textTier(record, query, words, mask = 0) {
     if (record.name === query) return 0;
     if (record.name.startsWith(query)) return 1;
+    // Name tiers above remain independent of the metadata mask.
+    if (mask && record.searchMask !== undefined && (record.searchMask & mask) !== mask) return -1;
     if (!words.every(word => record.search.includes(word))) return -1;
     if (record.words.includes(" " + query)) return 2;
     return 3;
 }
 
-function tierOf(record, query, words, initialsQuery, keys, keyWords) {
+function tierOf(record, query, words, initialsQuery, keys, keyWords, mask = 0, keyMask = 0) {
     if (!query) return 3;
-    const direct = textTier(record, query, words);
+    const direct = textTier(record, query, words, mask);
     if (direct >= 0) return direct;
     if (initialsQuery) {
         // One consonant only starts a name; two or more can sit anywhere in it.
@@ -130,7 +168,7 @@ function tierOf(record, query, words, initialsQuery, keys, keyWords) {
     // Two keys at least, and a short guess must start a name or a word:
     // a stray "ㅊ" must not list every app with a "c" in it.
     if (keys.length >= 2) {
-        const keyed = textTier(record, keys, keyWords);
+        const keyed = textTier(record, keys, keyWords, keyMask);
         if (keyed >= 0 && (keyed <= 2 || keys.length >= 3)) return 6 + keyed;
     }
     return -1;
@@ -266,11 +304,12 @@ function ranked(index, text, category, recover = true, scan = null) {
     const initialsQuery = isInitialsQuery(query) ? query.replace(/\s+/g, "") : "";
     const keys = query && !initialsQuery ? keyboardText(text) : "";
     const keyWords = keys.split(/\s+/).filter(Boolean);
+    const mask = searchLetterMask(query), keyMask = searchLetterMask(keys);
     const groups = Array.from({length: 10}, () => []);
     const directNames = [], keyboardNames = [];
     for (const record of scan ? scan.rows : index) {
         if (category && !record.categories.includes(category)) continue;
-        const tier = tierOf(record, query, words, initialsQuery, keys, keyWords);
+        const tier = tierOf(record, query, words, initialsQuery, keys, keyWords, mask, keyMask);
         if (tier < 0) continue;
         if (scan) scan.matched.push(record);
         const result = {entry: record.entry, tier: tier};
@@ -443,6 +482,7 @@ var settingPages = [
     {id:"materials", name:"재질과 장식", keywords:["재질","토핑","광택","질감","효과","material","texture","effect"], page:"appearance", section:"appearance", hint:"모양 · 직접 조합"},
     {id:"font", name:"글꼴", keywords:["서체","글자","나눔스퀘어라운드","suit","font","typography"], page:"appearance", section:"appearance", hint:"모양 · 글꼴", focusTarget:"fontSelector"},
     {id:"accessibility", name:"접근성 설정", keywords:["접근성","accessibility"], page:"appearance", section:"behavior", hint:"모양 · 화면 동작"},
+    {id:"reach-hand", name:"한 손 조작", keywords:["한 손 조작","한손 모드","한 손 모드","one handed mode","reachability"], page:"appearance", section:"behavior", hint:"접근성 · 화면", focusTarget:"reachHandSelector"},
     {id:"contrast", name:"고대비 모드", keywords:["고대비","high contrast","contrast"], page:"appearance", section:"behavior", hint:"접근성 · 화면", focusTarget:"highContrastToggle"},
     {id:"transparency", name:"투명도 줄이기", keywords:["투명도 줄이기","투명도 감소","reduce transparency"], page:"appearance", section:"behavior", hint:"접근성 · 화면", focusTarget:"reduceTransparencyToggle"},
     {id:"text-size", name:"글자 크기", keywords:["글자 크기","글씨 크기","텍스트 크기","text size","font size"], page:"appearance", section:"appearance", hint:"접근성 · 글꼴", focusTarget:"textScaleSelector"},
@@ -495,7 +535,7 @@ var settingIndex = buildIndex(settingPages, false);
 function accessibilityNavigation(text) {
     const query = normalized(text);
     return settingPages.find(entry =>
-        ["accessibility","contrast","transparency","text-size","reduce-motion"].includes(entry.id)
+        ["accessibility","contrast","transparency","text-size","reduce-motion","reach-hand"].includes(entry.id)
         && [entry.name].concat(entry.keywords).some(word => normalized(word) === query)) || null;
 }
 
@@ -595,7 +635,7 @@ function settingSuggestions(text, features, taken) {
 
 // The only controls a settings result may ask the destination page to focus.
 var settingFocusTargets = ["wifiToggle", "networkInfoToggle", "brightnessSlider", "volumeSlider", "bluetoothToggle",
-    "fontSelector", "backupSection", "highContrastToggle", "reduceTransparencyToggle", "textScaleSelector", "reducedMotionToggle", "defaultAppsToggle", "magnifierToggle", "autoPowerModeToggle", "autoLockToggle", "systemTimeToggle", "startupAppsToggle",
+    "fontSelector", "backupSection", "reachHandSelector", "highContrastToggle", "reduceTransparencyToggle", "textScaleSelector", "reducedMotionToggle", "defaultAppsToggle", "magnifierToggle", "autoPowerModeToggle", "autoLockToggle", "systemTimeToggle", "startupAppsToggle",
     "homeStorageRefresh", "externalStorageRefresh", "recentFilesToggle", "deviceInfoToggle", "standaloneDiagnosticsToggle",
     "screenRecordingToggle", "clipboardCurrent", "timerCurrent", "audioOutputPicker", "audioInputPicker", "audioDevicesToggle", "inputCheckToggle", "keepAwakeCurrent", "dndToggle"];
 function settingFocusTarget(entry) {

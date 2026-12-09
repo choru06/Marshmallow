@@ -112,25 +112,41 @@ function formatEdit(source, start, end, command) {
     const lineEnd = newline < 0 ? source.length : newline;
     const lines = source.slice(lineStart, lineEnd).split("\n");
     const task = /^([ \t]*[-+*][ \t]+)\[([ xX])\](?=[ \t]|$)/;
-    // Only task toggling needs to inspect the whole selection in advance.
+    // A selected task may be inside a fence opened before the selection.
+    // Scan only to the end of the selected lines and preserve code verbatim.
+    let taskLines = null;
     let allChecked = false;
     if (command === "toggleTask") {
-        let foundTask = false;
+        let fence = "", foundTask = false;
         allChecked = true;
-        for (const line of lines) {
-            const match = task.exec(line);
-            if (!match) continue;
-            foundTask = true;
-            if (match[2] === " ") {
-                allChecked = false;
-                break;
+        const updateFence = line => {
+            const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line.replace(/\r$/, ""));
+            if (fence) {
+                if (marker && marker[1][0] === fence[0] && marker[1].length >= fence.length
+                        && /^[ \t]*$/.test(marker[2])) fence = "";
+                return true;
             }
-        }
+            if (marker && (marker[1][0] === "~" || !marker[2].includes("`"))) {
+                fence = marker[1];
+                return true;
+            }
+            return false;
+        };
+        if (lineStart > 0)
+            for (const line of source.slice(0, lineStart - 1).split("\n")) updateFence(line);
+        taskLines = lines.map(line => {
+            if (updateFence(line)) return false;
+            const match = task.exec(line);
+            if (!match) return false;
+            foundTask = true;
+            if (match[2] === " ") allChecked = false;
+            return true;
+        });
         allChecked = foundTask && allChecked;
     }
-    const replacement = lines.map(line => {
+    const replacement = lines.map((line, index) => {
         if (command === "toggleTask")
-            return line.replace(task, (_, prefix) => prefix + (allChecked ? "[ ]" : "[x]"));
+            return taskLines[index] ? line.replace(task, (_, prefix) => prefix + (allChecked ? "[ ]" : "[x]")) : line;
         if (!line.trim() && lines.length > 1) return line;
         const indent = /^[ \t]*/.exec(line)[0];
         const content = line.slice(indent.length);

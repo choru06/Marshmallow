@@ -18,8 +18,8 @@ Item {
     readonly property bool contact: pressed && !!control && control.down !== false
     // Lasts as long as the finger stays down, even after it slides off the button.
     property bool holding: false
+    property bool retiredContact: false
     property var lockedViews: []
-    property bool blockedUntilRelease: false
     MotionStyle { id: motion; theme: pull.theme; channel: "controls"; onSignatureChanged: if (rebound) pull.reset() }
     readonly property real limit: Math.min(6, motion.follow)
     readonly property bool available: usable && motion.spatial && limit > 0
@@ -37,7 +37,7 @@ Item {
     property point contactPosition: Qt.point(0.5, 0.5)
 
     function hold() {
-        if (holding || blockedUntilRelease) return;
+        if (holding || retiredContact) return;
         holding = true;
         // Every scrolling ancestor holds still, so an outer sheet cannot take
         // the drag from a control inside a nested list.
@@ -63,38 +63,32 @@ Item {
                 lease.view.releaseScrollLock(lease.token);
     }
     function retireContact() {
-        blockedUntilRelease = contact || pointer.active;
+        retiredContact = contact || (!!pointer && pointer.active);
         unhold();
-        cancel();
+        if (rebound) cancel();
     }
     function updateHold() {
-        if (!contact && !pointer.active) {
-            blockedUntilRelease = false;
-            unhold();
-        } else if (!usable) {
-            retireContact();
-        } else if (contact && (!follows || pointer.active)) {
-            hold();
-        }
+        if (!usable) { retireContact(); return; }
+        const next = PullLogic.holdState(retiredContact, usable, contact, !!pointer && pointer.active);
+        retiredContact = next.retired;
+        if (next.intent === "acquire" && (!follows || (!!pointer && pointer.active))) hold();
+        else if (next.intent === "release") unhold();
     }
-    onUsableChanged: {
-        updateHold();
-        if (!usable) cancel();
-    }
+    onUsableChanged: updateHold()
     onContactChanged: updateHold()
     Component.onCompleted: updateHold()
     Component.onDestruction: unhold()
     function reset() {
-        if (cancelCheck) cancelCheck.stop();
         rebound.stop();
+        if (cancelCheck) cancelCheck.stop();
         tracking = false;
         displacement = Qt.point(0, 0);
         contactAnchor = Qt.point(0, 0);
         fraction = 1;
     }
     function beginContact(localX, localY) {
-        if (!usable || blockedUntilRelease) return;
-        cancelCheck.stop();
+        if (!usable || retiredContact) return;
+        if (cancelCheck) cancelCheck.stop();
         // Snapshot the live pose before stopping its animation. Repressing
         // while the old contact rebounds must not teleport the surface.
         const prior = offset;
@@ -129,21 +123,19 @@ Item {
     }
     onAvailableChanged: if (!available) cancel()
     onPressedChanged: {
-        if (pressed && !blockedUntilRelease) {
+        if (pressed && !retiredContact) {
             suppressed = false;
             if (!pointer.active) contactPosition = Qt.point(0.5, 0.5);
             follow();
-        } else if (tracking) {
-            // A later press must never be canceled by an old queued callback.
-            cancelCheck.restart();
-        }
+        } else if (tracking) cancelCheck.restart();
     }
-
+    // An owned timer cannot call back into a destroyed delegate.
     Timer {
         id: cancelCheck
         interval: 0
         onTriggered: if (pull.tracking && pointer.active && !pull.pressed && !pull.holding) pull.cancel()
     }
+
     PointHandler {
         id: pointer
         parent: pull.control

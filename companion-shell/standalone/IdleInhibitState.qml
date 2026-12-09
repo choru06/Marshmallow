@@ -23,6 +23,10 @@ Scope {
         return stopSystem("세션 상태가 변경되어 시스템 유휴 억제를 해제합니다.");
     }
     property string mode: ""
+    // The screen request and the approximate system readout use elapsed
+    // monotonic milliseconds, never calendar time. The daemon still owns
+    // the actual system inhibitor deadline. Session loss revokes either.
+    ElapsedTimer { id: elapsedClock; objectName: "idleInhibitElapsedClock" }
     property double screenDeadline: 0
     property double lastScreenTick: 0
     // The system helper owns its actual monotonic deadline. These values
@@ -62,7 +66,8 @@ Scope {
             if (!stillStarting(generation,"screen")) return false;
             minutes=duration;
             if (!stillStarting(generation,"screen")) return false;
-            lastScreenTick=Date.now();
+            elapsedClock.restart();
+            lastScreenTick=0;
             if (!stillStarting(generation,"screen")) return false;
             screenDeadline=lastScreenTick+duration*60000;
             if (!stillStarting(generation,"screen")) return false;
@@ -88,16 +93,14 @@ Scope {
         return true;
     }
     function tickScreen(now) {
-        if (!screenRequested || !Number.isFinite(now)) return;
-        if (now<lastScreenTick) screenDeadline-=lastScreenTick-now;
+        if (!screenRequested || !Number.isFinite(now) || now<lastScreenTick) return;
         lastScreenTick=now;
         if (now>=screenDeadline) releaseScreen("화면 유휴 억제 시간이 끝났습니다.");
     }
     function tickSystem(now) {
-        if (mode!=="system" || phase!=="active" || !Number.isFinite(now)) return;
-        if (now<lastSystemTick) systemDeadline-=lastSystemTick-now;
+        if (mode!=="system" || phase!=="active" || !Number.isFinite(now) || now<lastSystemTick) return;
         lastSystemTick=now;
-        // A wall-clock jump is not evidence that the logind FD was released.
+        // An elapsed readout is not evidence that the logind FD was released.
         // Only the helper's terminal reply/exit can change this lease's phase.
     }
     Timer {
@@ -105,7 +108,7 @@ Scope {
         repeat:true
         running:lease.screenRequested || (lease.mode==="system" && lease.phase==="active")
         onTriggered: {
-            const now=Date.now();
+            const now=elapsedClock.elapsedMs();
             if (lease.screenRequested) lease.tickScreen(now);
             else lease.tickSystem(now);
         }
@@ -171,7 +174,8 @@ Scope {
         if (value.state==="active" && phase==="starting" && value.minutes===minutes) {
             const generation=ticket;
             startup.stop();
-            lastSystemTick=Date.now();
+            elapsedClock.restart();
+            lastSystemTick=0;
             if (!stillStarting(generation,"system")) return;
             systemDeadline=lastSystemTick+minutes*60000;
             if (!stillStarting(generation,"system")) return;

@@ -93,6 +93,40 @@ Item {
             card.requested = false;
             compare(card.recentRows.length, 0);
         }
+        function test_resolved_open_does_not_outlive_a_withdrawn_visible_target() {
+            card.requested = true;
+            reply({ok:true,value:{rows:[row(true)]}});
+            tryCompare(card,"busy",false);
+            const search = findChild(card,"recentFilesSearch");
+            const button = findChild(card,"recentOpen_" + key);
+            button.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            verify(card.busy);
+            search.text = "no match";
+            compare(card.openIntent,null);
+            search.text = "";
+            reply({ok:true,value:{uri:"file:///home/user/Documents/test.blend"}});
+            tryCompare(card,"busy",false);
+            compare(opened,"");
+            const copy = card.targetIntent(key,"path");
+            card.recentRows = [{id:key,name:"changed.blend",folder:"/home/user/Documents",canOpen:true}];
+            card.copyRecord(key,"path",copy);
+            compare(copied,"");
+            card.copyRecord(key,"path");
+            compare(copied,"/home/user/Documents/changed.blend");
+            card.select(key,"file");
+            verify(card.busy);
+            card.visible = false;
+            compare(card.openIntent,null);
+            card.visible = true;
+            reply({ok:true,value:{uri:"file:///home/user/Documents/changed.blend"}});
+            tryCompare(card,"busy",false);
+            compare(opened,"");
+            card.select(key,"file");
+            reply({ok:true,value:{uri:"file:///home/user/Documents/changed.blend"}});
+            tryCompare(card,"busy",false);
+            compare(opened,"file:///home/user/Documents/changed.blend");
+        }
         function test_close_discards_late_reply_and_reopen_reads_again() {
             card.requested = true;
             card.requested = false;

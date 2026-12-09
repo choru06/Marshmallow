@@ -97,7 +97,7 @@ def _source(path, expected, directory=False):
         os.close(fd)
 
 
-def _publish(destination, destination_id, name, cancel, build):
+def _publish(destination, destination_id, name, cancel, build, *, before_publish):
     _component(name)
     if not os.path.isabs(destination):
         raise ValueError('absolute destination required')
@@ -128,11 +128,12 @@ def _publish(destination, destination_id, name, cancel, build):
             before = entry_identity(os.fstat(staged_root))
             manifest = _plan(staged_root, before, destination_id, cancel,
                              max_entries=MAX_ENTRIES + 1, max_depth=MAX_DEPTH + 2)
+            check_cancel(cancel)
+            before_publish()
             if (directory_identity(os.lstat(destination)) != destination_id
                     or directory_identity(os.lstat(stage_path)) != stage_id
                     or entry_identity(os.stat(name, dir_fd=stage, follow_symlinks=False)) != before):
                 raise ValueError('destination or staging changed')
-            check_cancel(cancel)
             _rename_noreplace(stage, name, dest)
             published = True
             try:
@@ -201,6 +202,21 @@ def _transfer(src, dst, size, cancel, report):
     check_cancel(cancel)
 
 
+def _check_create_names(root_name, plan):
+    names = set()
+    components = {}
+    for relative, is_dir, _ in plan:
+        parts = _parts(root_name + ('/' + relative if relative else ''), is_dir, components)
+        if len(parts) == 1:
+            key = (unicodedata.normalize('NFC', parts[0]).casefold(),)
+            components[parts[0]] = key[0]
+        else:
+            key = tuple(components[part] for part in parts)
+        if key in names:
+            raise ValueError('conflicting ZIP paths')
+        names.add(key)
+
+
 def create_zip(source, expected, destination, destination_id, name, cancel, progress=None, *, compression=zipfile.ZIP_DEFLATED):
     """Create a conventional ZIP from one scanned file or directory."""
     if compression not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
@@ -225,13 +241,7 @@ def create_zip(source, expected, destination, destination_id, name, cancel, prog
             total = sum(identity[3] for _, is_dir, identity in plan if not is_dir)
             if total > MAX_BYTES:
                 raise ValueError('ZIP byte limit')
-            names = set()
-            for relative, is_dir, _ in plan:
-                parts = _parts(root_name + ('/' + relative if relative else ''), is_dir)
-                key = tuple(unicodedata.normalize('NFC', x).casefold() for x in parts)
-                if key in names:
-                    raise ValueError('conflicting ZIP paths')
-                names.add(key)
+            _check_create_names(root_name, plan)
             if progress:
                 progress(0, total)
             done = 0
@@ -365,6 +375,11 @@ def _extract_plan(archive, count, *, cancel=None):
                 or info.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)
                 or (directory and info.file_size != 0)):
             raise ValueError('unsupported ZIP entry')
+        # Stored entries are not compressed or encrypted. ZipExtFile can
+        # otherwise truncate extra stored bytes to file_size and accept the
+        # CRC of just that prefix (including a supposedly empty entry).
+        if info.compress_type == zipfile.ZIP_STORED and info.compress_size != info.file_size:
+            raise ValueError('ZIP stored size mismatch')
         if parts in explicit:
             raise ValueError('duplicate ZIP entry')
         explicit.add(parts)
@@ -438,7 +453,14 @@ def extract_zip(source, expected, destination, destination_id, name, cancel, pro
                     finally:
                         os.close(fd)
 
+    def before_publish():
+        # The staged tree walk can outlast the original input observation.
+        # Reopen only the approved regular inode before publishing output.
+        with _source(source, expected):
+            pass
+
     try:
-        return _publish(destination, destination_id, name, cancel, build)
+        return _publish(destination, destination_id, name, cancel, build,
+                        before_publish=before_publish)
     except (zipfile.BadZipFile, EOFError, zlib.error, NotImplementedError) as error:
         raise ValueError('invalid ZIP data') from error

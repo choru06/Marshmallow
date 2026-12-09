@@ -44,3 +44,28 @@ test("multi-window marker group stays centered with a four pixel gap", () => {
     }
     assert.equal(candy.primaryOffset(false),0);
 });
+
+test("live preview remains active for exactly the visible horizontal intersection",()=>{
+    for(const width of [1,24,80,168]) for(const viewport of [0,1,48,168,360])
+    for(let x=-200;x<=400;x++) {
+        const expected=viewport>0&&x<viewport&&x+width>0;
+        assert.equal(candy.previewVisible(x,width,0,viewport),expected);
+        assert.equal(candy.previewVisible(x+1234,width,1234,viewport),expected);
+    }
+    assert.equal(candy.previewVisible(0,168,167,168),true);
+    assert.equal(candy.previewVisible(0,168,168,168),false);
+    for(const bad of [NaN,Infinity,undefined]) assert.equal(candy.previewVisible(bad,168,0,168),false);
+});
+test("capture consent, eligibility, window identity and visibility are all required",()=>{
+    const key="01234567-1234-1234-1234-123456789abc";
+    for(const presented of [false,true])for(const consent of [false,true])
+    for(const allowed of [false,true])for(const minimized of [false,true])
+    for(const id of [key,"{"+key+"}","{"+key,key+"}","",null])
+    for(const x of [-169,-167,0,167,168]) {
+        const expected=presented&&consent&&allowed&&!minimized&&(id===key||id==="{"+key+"}")&&x<168&&x+168>0;
+        assert.equal(candy.previewAllowed(presented,consent,allowed,minimized,id,x,168,0,168),expected);
+    }
+    const source=fs.readFileSync(path.join(__dirname,"../companion-shell/ScreenShell.qml"),"utf8");
+    assert.match(source,/active: DockCandy\.previewAllowed\(/);
+    assert.match(source,/onLoaded: if \(item\) item\.windowId = Qt\.binding\(\(\) => windowCard\.windowKey\)/);
+});

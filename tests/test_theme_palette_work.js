@@ -4,11 +4,9 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const {test} = require('node:test');
-const source = fs.readFileSync(path.join(__dirname, '../companion-shell/ThemeCatalog.js'), 'utf8').replace(/^\.pragma library\s*/m, '');
+const load = require('./qml_js_loader');
 function context() {
-    const ctx = vm.createContext({});
-    vm.runInContext(source, ctx);
-    return ctx;
+    return load('ThemeCatalog.js');
 }
 const base = {paper:'#FAE8EF', card:'#FFF3F6', tint:'#EFD1DD', wallpaper:'#F0DDE8', berry:'#A34F70', ink:'#38232C', secondary:'#6C4251'};
 const options = {colorMode:'custom', customAccent:'#FFFFFF', customTint:'#F5CEDB', highContrast:true,
