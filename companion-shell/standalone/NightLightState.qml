@@ -56,6 +56,12 @@ Scope {
     readonly property var plan: Logic.evaluate(settings, now, override, rampMinutes)
     // hyprctl failed against our own helper: change values by restarting it.
     property bool controlBroken: false
+    // A stopped Process still owns its result until finishControl consumes
+    // it. Non-notifying gates also cover synchronous property observers.
+    readonly property var controlGate: ({launching:false, finishing:false})
+    function controlPending() {
+        return control.running || control.purpose !== "" || controlGate.launching || controlGate.finishing;
+    }
     readonly property bool liveAdjust: choice.liveAdjust && !controlBroken
     readonly property int desired: supported ? Logic.commandTemperature(plan, liveAdjust, settings.temperature) : 0
     onDesiredChanged: Qt.callLater(reconcile)
@@ -153,12 +159,13 @@ Scope {
             failures = 0;
             message = "";
         }
+        if (controlPending()) return;
         if (!supported) {
             if (helper.running && !helperStopping) stopHelper();
-            else if (!helper.running && external && applied !== 0 && !control.running) runControl(0, "set");
+            else if (!helper.running && external && applied !== 0) runControl(0, "set");
             return;
         }
-        if (control.running || helperStopping) return;
+        if (helperStopping) return;
         const want = desired;
         if (want === 0) {
             // A retry delay must never postpone turning the filter off.
@@ -180,7 +187,6 @@ Scope {
             // An already running hyprsunset (exec-once, or one left by an
             // earlier shell) is used as it is: never a second instance.
             if (!attachTried) {
-                attachTried = true;
                 runControl(want, "attach");
                 return;
             }
@@ -196,42 +202,57 @@ Scope {
 
     // ---- hyprctl ------------------------------------------------------------------
     function runControl(kelvin, purpose) {
-        const command = Logic.hyprctlCommand(programs.hyprctl, kelvin);
-        if (!command) return false;
-        control.purpose = purpose;
-        control.kelvin = kelvin;
-        control.exitCode = -1;
-        control.command = command;
-        control.running = true;
-        controlDeadline.restart();
-        if (kelvin !== 0 && phase !== "on") phase = "starting";
-        return true;
+        if (destroying || controlPending()) return false;
+        controlGate.launching = true;
+        try {
+            // Even the attach-attempt flag can synchronously call reconcile.
+            if (purpose === "attach") attachTried = true;
+            const command = Logic.hyprctlCommand(programs.hyprctl, kelvin);
+            if (!command) return false;
+            control.purpose = purpose;
+            control.kelvin = kelvin;
+            control.exitCode = -1;
+            control.command = command;
+            if (kelvin !== 0 && phase !== "on") phase = "starting";
+            // Arm before launch; a synchronous exit must not rearm it.
+            controlDeadline.restart();
+            control.running = true;
+            return true;
+        } finally {
+            controlGate.launching = false;
+            if (!control.running) Qt.callLater(finishControl);
+        }
     }
     function finishControl() {
-        if (control.running || control.purpose === "") return;
-        controlDeadline.stop();
-        const ok = control.exitCode === 0;
-        const purpose = control.purpose;
-        const kelvin = control.kelvin;
-        control.purpose = "";
-        if (ok) {
-            if (!helper.running) external = true;
-            applied = kelvin;
-            phase = kelvin ? "on" : "off";
-            if (!gaveUp) message = "";
-        } else if (helper.running) {
-            // A failed live write leaves its effect uncertain. The
-            // startup temperature is not proof of the current filter:
-            // it might have been changed by a previous successful write.
-            // Retire this owned helper even if its startup value equals
-            // desired; the next helper starts from a known temperature.
-            controlBroken = true;
-            if (!helperStopping) stopHelper();
-        } else if (purpose !== "attach") {
-            // The other hyprsunset went away; its filter went with it.
-            external = false;
-            applied = 0;
-            attachTried = false;
+        if (control.running || control.purpose === "" || controlGate.launching || controlGate.finishing) return;
+        controlGate.finishing = true;
+        try {
+            controlDeadline.stop();
+            const ok = control.exitCode === 0;
+            const purpose = control.purpose;
+            const kelvin = control.kelvin;
+            if (ok) {
+                if (!helper.running) external = true;
+                applied = kelvin;
+                phase = kelvin ? "on" : "off";
+                if (!gaveUp) message = "";
+            } else if (helper.running) {
+                // A failed live write leaves its effect uncertain. The
+                // startup temperature is not proof of the current filter:
+                // it might have been changed by a previous successful write.
+                // Retire this owned helper even if its startup value equals
+                // desired; the next helper starts from a known temperature.
+                controlBroken = true;
+                if (!helperStopping) stopHelper();
+            } else if (purpose !== "attach") {
+                // The other hyprsunset went away; its filter went with it.
+                external = false;
+                applied = 0;
+                attachTried = false;
+            }
+        } finally {
+            control.purpose = "";
+            controlGate.finishing = false;
         }
         Qt.callLater(reconcile);
     }
@@ -247,7 +268,10 @@ Scope {
     Timer {
         id: controlDeadline
         interval: 5000
-        onTriggered: if (control.running) control.signal(9)
+        onTriggered: {
+            if (control.running) control.signal(9);
+            else night.finishControl();
+        }
     }
 
     // ---- Helper process ---------------------------------------------------------------

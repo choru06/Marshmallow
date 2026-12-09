@@ -8,7 +8,9 @@ ColumnLayout {
     id: settings
     Layout.preferredWidth: 1
     required property var theme
-    readonly property var options: theme.editingOptions
+    property var options: theme.editingOptions
+    property var editOption: (key,value) => theme.setOption(key,value)
+    property var editRole: (role,value) => theme.setSurfaceMaterial(role,value)
     readonly property var materialChoices: [{id: "inherit", name: "전체와 같게"}].concat(theme.materialCatalog)
     spacing: 10
 
@@ -61,7 +63,7 @@ ColumnLayout {
                 }
                 Accessible.name: role.modelData.name + " 재질"
                 Accessible.description: "전체 재질을 따르거나 이 부위에만 다른 재질을 고르세요."
-                onActivated: settings.theme.setSurfaceMaterial(role.modelData.id, currentValue)
+                onActivated: settings.editRole(role.modelData.id, currentValue)
                 leftPadding: 14
                 rightPadding: 36
                 contentItem: Text {
@@ -147,6 +149,6 @@ ColumnLayout {
             const overrides = settings.options.surfaceMaterials || {};
             return ["panel", "dock", "widget", "control"].some(role => overrides[role] && overrides[role] !== "inherit");
         }
-        onClicked: settings.theme.setOption("surfaceMaterials", {panel: "inherit", dock: "inherit", widget: "inherit", control: "inherit"})
+        onClicked: settings.editOption("surfaceMaterials", {panel: "inherit", dock: "inherit", widget: "inherit", control: "inherit"})
     }
 }

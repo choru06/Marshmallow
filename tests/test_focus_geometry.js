@@ -107,3 +107,129 @@ test("caret reveal uses transformed local coordinates, clips ancestors and keeps
     assert.equal(G.editBounds(editor,canvas).top,100);
     assert.equal(G.editBounds(editor,canvas).bottom,500);
 });
+
+// Baseline polygon implementation, frozen at the Wave 7 integration.
+function mappedQuad(item, canvas, localRect) {
+    if (!(item.width>0 && item.height>0)) return null;
+    let left=0, top=0, right=item.width, bottom=item.height;
+    if (localRect) {
+        if (![localRect.x,localRect.y,localRect.width,localRect.height].every(Number.isFinite)) return null;
+        left=Math.max(left,localRect.x); top=Math.max(top,localRect.y);
+        right=Math.min(right,localRect.x+localRect.width); bottom=Math.min(bottom,localRect.y+localRect.height);
+        if (!(right>left && bottom>top)) return null;
+    }
+    const quad=[item.mapToItem(canvas,left,top),item.mapToItem(canvas,right,top),
+                item.mapToItem(canvas,right,bottom),item.mapToItem(canvas,left,bottom)];
+    return quad.every(p=>Number.isFinite(p.x)&&Number.isFinite(p.y)) ? quad : null;
+}
+function cross(a,b,p) {
+    return (b.x-a.x)*(p.y-a.y)-(b.y-a.y)*(p.x-a.x);
+}
+function signedArea(points) {
+    // Translate to the first vertex to avoid cancellation at large origins.
+    let area=0;
+    for(let i=1;i+1<points.length;i++) area+=cross(points[0],points[i],points[i+1]);
+    return area;
+}
+// Intersect convex painted quadrilaterals, not just their vertical extents.
+// Clipping may leave a polygon with more than four vertices. Mirrored
+// transforms reverse the winding, so determine the interior per clip.
+function clipPolygon(points, quad) {
+    const winding=Math.sign(signedArea(quad));
+    if (!winding) return [];
+    for(let i=0;i<quad.length && points.length;i++) {
+        const a=quad[i], b=quad[(i+1)%quad.length], next=[];
+        let previous=points[points.length-1], before=winding*cross(a,b,previous);
+        for(const point of points) {
+            const after=winding*cross(a,b,point);
+            if ((before>=0)!==(after>=0)) {
+                const ratio=before/(before-after);
+                next.push({x:previous.x+(point.x-previous.x)*ratio,
+                           y:previous.y+(point.y-previous.y)*ratio});
+            }
+            if(after>=0) next.push(point);
+            previous=point;
+            before=after;
+        }
+        points=next;
+    }
+    return points;
+}
+// Intersect only the horizontal viewport: vertically offscreen targets
+// remain revealable, horizontally unreachable targets must not drag a page.
+function clipX(points, edge, sign) {
+    if (!points.length) return points;
+    const next=[];
+    let previous=points[points.length-1],before=sign*(previous.x-edge);
+    for(const point of points) {
+        const after=sign*(point.x-edge);
+        if((before>=0)!==(after>=0)) {
+            const ratio=before/(before-after);
+            next.push({x:edge,y:previous.y+(point.y-previous.y)*ratio});
+        }
+        if(after>=0)next.push(point);
+        previous=point;before=after;
+    }
+    return next;
+}
+function referenceBounds(item, canvas, left, right, localRect) {
+    if (left && typeof left === "object") {
+        localRect = left;
+        left = undefined;
+        right = undefined;
+    }
+    if (!item || !item.visible || item===canvas) return null;
+    // Reject foreign focus before mapping any points.
+    let ancestor=item.parent;
+    while (ancestor && ancestor!==canvas) ancestor=ancestor.parent;
+    if (ancestor!==canvas) return null;
+    let points=mappedQuad(item,canvas,localRect);
+    if (!points || !signedArea(points)) return null;
+    ancestor=item.parent;
+    while(ancestor && ancestor!==canvas) {
+        if (!ancestor.visible) return null;
+        if (ancestor.clip) {
+            const quad=mappedQuad(ancestor,canvas);
+            if (!quad) return null;
+            points=clipPolygon(points,quad);
+            if(points.length<3 || !signedArea(points)) return null;
+        }
+        ancestor=ancestor.parent;
+    }
+    if (left !== undefined || right !== undefined) {
+        if (!Number.isFinite(left) || !Number.isFinite(right) || right<=left) return null;
+        points=clipX(clipX(points,left,1),right,-1);
+        if(points.length<3 || !signedArea(points)) return null;
+    }
+    const ys=points.map(p=>p.y);
+    const top=Math.min(...ys), bottom=Math.max(...ys);
+    return ancestor===canvas && Number.isFinite(top) && Number.isFinite(bottom)
+        && bottom>top ? {top,bottom} : null;
+}
+
+// Explicit editing may reveal the insertion caret inside a tall editor.
+// Use the real painted caret, never change editor scroll position or text.
+function referenceEditBounds(item, canvas, left, right) {
+    if (!item) return null;
+    const cursor=item.cursorRectangle;
+    return cursor ? referenceBounds(item,canvas,left,right,cursor) || referenceBounds(item,canvas,left,right)
+                  : referenceBounds(item,canvas,left,right);
+}
+
+function assertBoundsClose(actual, expected) {
+    if (expected === null) { assert.equal(actual, null); return; }
+    assert.ok(actual !== null, "expected non-null bounds");
+    assert.ok(Math.abs(actual.top - expected.top) <= 1e-9, `top ${actual.top} vs ${expected.top}`);
+    assert.ok(Math.abs(actual.bottom - expected.bottom) <= 1e-9, `bottom ${actual.bottom} vs ${expected.bottom}`);
+}
+const workloads=require("./focus_geometry_fixture");
+test("horizontal containment preserves the Wave 7 polygon and caret results",()=>{
+    const cases=workloads();
+    for (const key of ["mixed","contained","direct","caret"]) for(const row of cases[key]) {
+        assertBoundsClose(G.visibleBounds(...row),referenceBounds(...row));
+        if(key==="caret") {
+            assertBoundsClose(G.editBounds(...row),referenceEditBounds(...row));
+            assertBoundsClose(G.visibleBounds(...row,row[0].cursorRectangle),referenceBounds(...row,row[0].cursorRectangle));
+        }
+    }
+});

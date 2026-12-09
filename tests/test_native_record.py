@@ -6,6 +6,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "companion-shell"))
 import native_record as native
@@ -27,7 +28,8 @@ class NativeRecordTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 native.socket_path(root, "wayland-2")
 
-    def exchange(self, response, *, stopped=lambda: False, aborted=lambda: False, close_parent=False):
+    def exchange(self, response, *, stopped=lambda: False, aborted=lambda: False, close_parent=False,
+                 on_event=lambda phase: None, on_recv=lambda: None, on_timeout=lambda value: None):
         read, write = os.pipe()
         client, server = socket.socketpair()
         events, commands = [], []
@@ -51,8 +53,23 @@ class NativeRecordTests(unittest.TestCase):
             if close_parent:
                 os.close(write)
                 write = None
+            class ObservedPeer:
+                def fileno(self):
+                    return client.fileno()
+                def settimeout(self, value):
+                    client.settimeout(value)
+                    on_timeout(value)
+                def sendall(self, data):
+                    client.sendall(data)
+                def recv(self, size):
+                    data = client.recv(size)
+                    on_recv()
+                    return data
+            def emit(phase, **kw):
+                events.append((phase, kw))
+                on_event(phase)
             with client:
-                result = native.proxy(client, read, stopped, aborted, lambda phase, **kw: events.append((phase, kw)))
+                result = native.proxy(ObservedPeer(), read, stopped, aborted, emit)
             return result, events, commands
         finally:
             os.close(read)
@@ -81,11 +98,138 @@ class NativeRecordTests(unittest.TestCase):
         for value in (PATH.replace("/Videos/", "/../"), PATH.replace("Recordings", "Other"), PATH + "\n", "file://" + PATH):
             self.assertFalse(native.valid_path(value))
 
+    def test_elapsed_deadline_is_rechecked_after_socket_read(self):
+        now = [0.0]
+        events = []
+        with patch.object(native.time, 'monotonic', side_effect=lambda: now[0]), \
+                patch.object(native.time, 'clock_gettime', side_effect=lambda clock: now[0]), \
+                self.assertRaisesRegex(ValueError, 'Recording timed out'):
+            self.exchange([b"selecting\n"], on_event=events.append,
+                          on_recv=lambda: now.__setitem__(0, 105.0))
+        self.assertEqual(events, [])
+
+    def test_elapsed_deadline_rejects_saved_in_already_received_batch(self):
+        now = [0.0]
+        events = []
+        def observe(phase):
+            events.append(phase)
+            if phase == "stopping":
+                now[0] = 106.0
+        data = ("selecting\nconnecting\nrecording\nstopping\nsaved\t" + PATH + "\n").encode()
+        with patch.object(native.time, 'monotonic', side_effect=lambda: now[0]), \
+                patch.object(native.time, 'clock_gettime', side_effect=lambda clock: now[0]) as clock, \
+                self.assertRaisesRegex(ValueError, 'Recording timed out'):
+            self.exchange([data], on_event=observe)
+        self.assertEqual(events, ["selecting", "connecting", "recording", "stopping"])
+        self.assertTrue(all(call.args == (native.time.CLOCK_BOOTTIME,) for call in clock.call_args_list))
+        self.assertGreater(clock.call_count, 0)
+
+    def test_socket_io_timeout_is_clamped_to_remaining_consent_budget(self):
+        now = [0.0]
+        limits = []
+        def observe_timeout(value):
+            limits.append(value)
+            if len(limits) == 1:
+                now[0] = 104.75
+        with patch.object(native.time, 'clock_gettime', side_effect=lambda clock: now[0]):
+            result, _, _ = self.exchange([b"cancelled\n"], on_timeout=observe_timeout)
+        self.assertEqual(result, 0)
+        self.assertEqual(limits, [2, 0.25])
+
+    def test_abort_during_buffered_batch_retires_all_remaining_events(self):
+        events = []
+        with self.assertRaisesRegex(ValueError, 'Shell disconnected'):
+            self.exchange([b"selecting\nconnecting\ncancelled\n"], on_event=events.append,
+                          aborted=lambda: bool(events))
+        self.assertEqual(events, ["selecting"])
+
+    def test_final_validity_is_rechecked_after_event_validation(self):
+        # Expiry or a signal may arrive while a received line is validated,
+        # after the per-line guard and before its state is published.
+        for event in (b"selecting", b"cancelled"):
+            for reason in ("deadline", "abort"):
+                with self.subTest(event=event, reason=reason):
+                    now = [0.0]
+                    aborted = [False]
+                    events = []
+                    def validate_length(value):
+                        if isinstance(value, bytes) and value == event:
+                            if reason == "deadline":
+                                now[0] = 105.0
+                            else:
+                                aborted[0] = True
+                        return len(value)
+                    message = "Recording timed out" if reason == "deadline" else "Shell disconnected"
+                    with patch.object(native.time, "clock_gettime", side_effect=lambda _: now[0]), \
+                         patch.object(native, "len", side_effect=validate_length, create=True), \
+                         self.assertRaisesRegex(ValueError, message):
+                        self.exchange([event + b"\n"], aborted=lambda: aborted[0], on_event=events.append)
+                    self.assertEqual(events, [])
+
     def test_parent_disconnect_or_abort_never_sends_request(self):
         with self.assertRaises(ValueError):
             self.exchange(None, close_parent=True)
         with self.assertRaises(ValueError):
             self.exchange(None, aborted=lambda: True)
+
+
+BATCH = ("selecting\nconnecting\nrecording\nstopping\nsaved\t" + PATH + "\n").encode()
+
+
+class NativeRecordDeadlineTests(unittest.TestCase):
+    def exercise(self, mode):
+        read, write = os.pipe()
+        now = [100.0]
+        events = []
+        real_select = native.select.select
+        client, server = socket.socketpair()
+        try:
+            with client, server:
+                client.settimeout(1)
+                server.settimeout(1)
+                server.sendall(BATCH)
+                def select_ready(readers, writers, errors, timeout):
+                    ready = real_select(readers, writers, errors, timeout)
+                    if mode == "suspend-before-read" and client in readers:
+                        now[0] = 205.0
+                    return ready
+                def emit(phase, **_):
+                    events.append(phase)
+                    if phase == "selecting":
+                        if mode == "suspend-in-batch":
+                            now[0] = 205.0
+                        elif mode == "parent-in-batch":
+                            os.write(write, b"x")
+                def abort():
+                    return mode == "abort-in-batch" and bool(events)
+                with patch.object(native.time, "clock_gettime", side_effect=lambda _: now[0]), \
+                     patch.object(native.select, "select", side_effect=select_ready):
+                    if mode == "normal":
+                        self.assertEqual(native.proxy(client, read, lambda: False, abort, emit), 0)
+                    else:
+                        reason = "Recording timed out" if mode.startswith("suspend") else "Shell disconnected"
+                        with self.assertRaisesRegex(ValueError, reason):
+                            native.proxy(client, read, lambda: False, abort, emit)
+                self.assertEqual(server.recv(1), b"R")
+                self.assertEqual(events, ["selecting", "connecting", "recording", "stopping", "saved"] if mode == "normal"
+                                 else [] if mode == "suspend-before-read" else ["selecting"])
+        finally:
+            os.close(read)
+            os.close(write)
+
+    def test_elapsed_deadline_includes_suspend_and_covers_ready_read(self):
+        self.exercise("suspend-before-read")
+
+    def test_elapsed_deadline_rechecked_for_every_buffered_event(self):
+        self.exercise("suspend-in-batch")
+
+    def test_parent_or_abort_retires_remaining_buffered_events(self):
+        for mode in ("parent-in-batch", "abort-in-batch"):
+            with self.subTest(mode=mode):
+                self.exercise(mode)
+
+    def test_normal_complete_batch(self):
+        self.exercise("normal")
 
 
 if __name__ == "__main__":

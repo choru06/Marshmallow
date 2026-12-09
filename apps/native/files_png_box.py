@@ -1,6 +1,8 @@
 """Bounded integer-bin area reduction for 8-bit PNG scanlines."""
+from array import array
 from collections import OrderedDict
 from operator import mul
+from sys import byteorder
 
 STRIP_CACHE_LIMIT = 4
 
@@ -73,6 +75,68 @@ def _reduce_uniform_strip(rows, bins, bin_width, channels):
     result = bytearray(bins * channels)
     for c in range(channels):
         result[c::channels] = packed[c * lane + byte::bin_width * channels * lane]
+    return bytes(result)
+
+
+def _reduce_binary_strip(rows, bins, bin_width, channels):
+    """Exact box reduction when every alpha sample is 0 or 255.
+
+    Mask out hidden colors in 16-bit lanes; division by the opaque sample
+    count is identical to weighting by 255. A fully transparent bin still
+    averages its original hidden colors, as in the scalar path.
+    """
+    alphas = []
+    for row in rows:
+        values = row[channels - 1::channels]
+        if values.count(0) + values.count(255) != len(values):
+            return None
+        alphas.append(values)
+    count = bin_width * len(rows)
+    width = bins * bin_width * channels
+    step = channels * 16
+    raw = bytearray(width * 2)
+    mask = bytearray(width * 2)
+    unweighted = weighted = 0
+    for row, values in zip(rows, alphas):
+        raw[::2] = row
+        samples = int.from_bytes(raw, 'little')
+        unweighted += samples
+        # Repeat each binary alpha across the corresponding sample lanes.
+        for c in range(channels):
+            mask[c * 2::channels * 2] = values
+        weighted += samples & int.from_bytes(mask, 'little')
+
+    def reduce_lanes(vertical):
+        horizontal = vertical
+        span = 1
+        while span * 2 <= bin_width:
+            horizontal += horizontal >> (span * step)
+            span *= 2
+        for x in range(span, bin_width):
+            horizontal += vertical >> (x * step)
+        # 8*16*255 <= 32640: no carry can reach a neighboring lane.
+        values = array('H')
+        values.frombytes(horizontal.to_bytes(width * 2, 'little'))
+        if byteorder != 'little':
+            values.byteswap()
+        return values
+
+    visible = reduce_lanes(weighted)
+    hidden = None
+    result = bytearray(bins * channels)
+    for i in range(bins):
+        base = i * channels
+        start = i * bin_width * channels
+        alpha_sum = visible[start + channels - 1]
+        result[base + channels - 1] = (alpha_sum + count // 2) // count
+        if alpha_sum:
+            values, divisor = visible, alpha_sum // 255
+        else:
+            if hidden is None:
+                hidden = reduce_lanes(unweighted)
+            values, divisor = hidden, count
+        for c in range(channels - 1):
+            result[base + c] = (values[start + c] + divisor // 2) // divisor
     return bytes(result)
 
 
@@ -162,6 +226,9 @@ class BoxSampler:
             bin_width = self.width // period
             if not self.alpha or _uniform_alpha(rows, bpp):
                 return _reduce_uniform_strip(rows, period, bin_width, bpp)
+            binary = _reduce_binary_strip(rows, period, bin_width, bpp)
+            if binary is not None:
+                return binary
             count = bin_width * len(rows)
             planes = _bin_planes(rows, period, bin_width, bpp)
         result = bytearray(period * bpp)

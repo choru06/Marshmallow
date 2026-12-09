@@ -3,7 +3,7 @@ import os
 import stat
 import zipfile
 from .archive_fs import directory_identity, entry_identity, check_cancel
-from .archive_zip import MAX_ARCHIVE, _source, _central, _extract_plan, _component
+from .archive_zip import MAX_ARCHIVE, _source, _central, _extract_plan, _component, _member_chunks
 
 
 def capture(path, directory=None):
@@ -46,21 +46,10 @@ def verify_zip(path, expected, cancel, progress=None):
                 progress(0, total)
             for _, info in entries:
                 check_cancel(cancel)
-                size = 0
-                with archive.open(info) as member:
-                    while True:
-                        check_cancel(cancel)
-                        chunk = member.read(256 * 1024)
-                        if not chunk:
-                            break
-                        size += len(chunk)
-                        if size > info.file_size:
-                            raise ValueError('ZIP size mismatch')
-                        if progress:
-                            progress(done + size, total)
-                if size != info.file_size:
-                    raise ValueError('ZIP size mismatch')
-                done += size
+                for chunk in _member_chunks(archive, stream, info, cancel, chunk_size=256 * 1024):
+                    done += len(chunk)
+                    if progress:
+                        progress(done, total)
             check_cancel(cancel)
     check_cancel(cancel)
     return count

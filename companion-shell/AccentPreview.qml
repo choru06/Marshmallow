@@ -28,11 +28,9 @@ Rectangle {
         ? themeOptions.customAccent : seed
     readonly property var resolvedPalette: ThemeCatalog.resolvePalette(samplePalette, previewOptions, dark)
     readonly property bool glassInk: Policy.glassInk(previewOptions)
-    readonly property color resolvedAccent: glassInk
-        ? Qt.tint(resolvedPalette.berry, Qt.rgba(resolvedInk.r, resolvedInk.g, resolvedInk.b, 0.57)) : resolvedPalette.berry
+    readonly property color resolvedAccent: resolvedPalette.berry
     readonly property color resolvedInk: resolvedPalette.ink
-    readonly property color resolvedSecondary: glassInk
-        ? Qt.tint(resolvedPalette.secondary, Qt.rgba(resolvedInk.r, resolvedInk.g, resolvedInk.b, 0.65)) : resolvedPalette.secondary
+    readonly property color resolvedSecondary: resolvedPalette.secondary
     readonly property var colors: ({accent: resolvedAccent, tint: resolvedPalette.tint,
         contrast: AppearanceColors.minimumContrast(String(resolvedAccent), ThemeCatalog.textBackgrounds(resolvedPalette, previewOptions)),
         adjusted: AppearanceColors.normalizeHex(String(resolvedAccent)) !== AppearanceColors.normalizeHex(requestedSeed)})

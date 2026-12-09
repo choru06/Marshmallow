@@ -852,6 +852,38 @@ Item {
                 island.presentationActive = true;
             }
         }
+        function test_folded_media_cover_never_reflows_the_title() {
+            theme.reducedMotion = true;
+            Mpris.players.values = [first];
+            first.trackArtUrl = "";
+            const artwork = findChild(island,"islandCompactArtwork");
+            const glyph = findChild(island,"islandCompactGlyph");
+            const slot = findChild(island,"islandCompactIconSlot");
+            const label = findChild(island,"islandCompactLabel");
+            for (const height of [48,32]) {
+                island.compactHeight=height;
+                tryCompare(slot,"width",24);
+                verify(glyph.visible);
+                wait(0);
+                const origin=label.mapToItem(island.body,0,0);
+                const width=label.width;
+                const inputWidth=island.inputWidth;
+                first.trackArtUrl=Qt.resolvedUrl("shell/icons/play.svg").toString();
+                tryCompare(artwork,"showingArtwork",true,2000);
+                verify(!glyph.visible);
+                compare(slot.width,24);
+                fuzzyCompare(label.mapToItem(island.body,0,0).x,origin.x,0.01);
+                fuzzyCompare(label.width,width,0.01);
+                compare(island.inputWidth,inputWidth);
+                first.trackArtUrl="";
+                tryCompare(glyph,"visible",true);
+                fuzzyCompare(label.mapToItem(island.body,0,0).x,origin.x,0.01);
+                fuzzyCompare(label.width,width,0.01);
+            }
+            island.presentationActive=false;
+            compare(findChild(artwork,"mediaArtworkImage").source.toString(),"");
+            island.presentationActive=true;
+        }
         function test_folded_media_artwork_and_spectrum() {
             theme.motionEnabled = true;
             theme.travel = 12;

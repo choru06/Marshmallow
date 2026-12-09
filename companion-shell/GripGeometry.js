@@ -52,18 +52,24 @@ function hintPose(height, hintHeight, gripTop, gripHeight, direction) {
 
 // Keep instruction and painted grip in disjoint bands, even if a caller
 // constrains the target below its measured implicit height. Only paint shrinks.
-function gripLayout(width, height, pose, direction, reveal, hintHeight, active) {
+function gripLayout(width, height, pose, direction, reveal, hintHeight, active, presented) {
     const w = Number.isFinite(width) ? Math.max(0, width) : 0;
     const h = Number.isFinite(height) ? Math.max(0, height) : 0;
     const hint = Number.isFinite(hintHeight) ? Math.max(0, hintHeight) : 0;
-    const hintVisible = active === true && w > 0 && hint > 0 && h >= hint + 8;
-    const reserved = hintVisible ? hint + 8 : 0;
+    const visible = presented !== false;
+    const phase = visible ? clamp(reveal, 0, 1) : 0;
+    const fits = w > 0 && hint > 0 && h >= hint + 8;
+    const hintVisible = visible && active === true && fits;
+    // The action hint disappears immediately on release, but its occupied
+    // paint band follows the same recovery phase as the capsule. This
+    // preserves the painted pose when a large caption has compressed it.
+    const reserved = visible && fits ? (hint + 8) * (active === true ? 1 : phase) : 0;
     const band = h - reserved;
     const top = direction > 0 ? 0 : reserved;
     const scale = pose.width > 0 && pose.height > 0
         ? Math.max(0, Math.min(1, w / pose.width, band / pose.height)) : 0;
     const gw = pose.width * scale, gh = pose.height * scale;
-    const y = top + gripY(band, gh, direction, reveal);
+    const y = top + gripY(band, gh, direction, phase);
     const center = y + gh / 2;
     return {width: gw, height: gh, y: y, hintVisible: hintVisible,
         hintY: direction > 0 ? Math.max(0, h - hint - 4) : 4,

@@ -18,11 +18,10 @@ ColumnLayout {
     readonly property bool achieved: goal > 0 && count >= goal
     readonly property bool confirmedAchieved: theme.habitGoal > 0 && theme.habitCount >= theme.habitGoal
     readonly property bool writable: theme.settingsWritable !== false
-    readonly property real progress: Progress.fraction(count, goal)
-    // Use the same denominator for the visual comparison. The achievement
-    // stamp below requires the persisted goal and count, not queued intent.
-    readonly property real confirmedProgress: Progress.fraction(theme.habitCount, goal)
-    readonly property bool pendingProgress: count !== theme.habitCount || goal !== theme.habitGoal
+    readonly property var reading: Progress.reading(theme.habitCount, theme.habitGoal, count, goal)
+    readonly property real progress: reading.proposed
+    readonly property real confirmedProgress: reading.confirmed
+    readonly property bool pendingProgress: reading.pending
     readonly property bool achievementConfirmed: achieved && confirmedAchieved && !pendingProgress
     onPaintActiveChanged: if (!paintActive) {
         if (countLabel) countLabel.settle();
@@ -139,10 +138,12 @@ ColumnLayout {
         Accessible.role: Accessible.ProgressBar
         Accessible.name: "습관 진행률 " + Math.round(widget.progress * 100) + "%"
         Accessible.description: widget.pendingProgress
-            ? "저장된 횟수 " + widget.theme.habitCount + ", 저장 중인 횟수 " + widget.count
+            ? "저장된 횟수 " + widget.theme.habitCount + ", 목표 " + widget.theme.habitGoal
+                + ", 저장 중인 횟수 " + widget.count + ", 목표 " + widget.goal
+                + (widget.reading.goalChanged ? ", 목표 변경" : "")
                 + (widget.count > widget.theme.habitCount ? ", 횟수 증가"
                     : widget.count < widget.theme.habitCount ? ", 횟수 감소" : "")
-            : "저장된 횟수 " + widget.theme.habitCount
+            : "저장된 횟수 " + widget.theme.habitCount + ", 목표 " + widget.theme.habitGoal
         // Paint only one normalized fraction. Resize is exact geometry, not
         // another animation. Pending changes use a separate outlined segment.
         Rectangle {
@@ -203,6 +204,7 @@ ColumnLayout {
                 width: 7
                 height: 6
                 visible: pendingFill.span.markVisible && pendingFill.direction !== 0
+                    && widget.reading.mark === "count"
                 Accessible.ignored: true
                 Rectangle {
                     anchors.centerIn: parent
@@ -216,6 +218,21 @@ ColumnLayout {
                     color: widget.theme.berry
                     visible: pendingFill.direction > 0
                 }
+            }
+            // A small target diamond denotes denominator changes; never
+            // present a changed goal as a count addition/removal.
+            Rectangle {
+                objectName: "widgetHabitPendingGoal"
+                anchors.centerIn: parent
+                width: 4.5
+                height: width
+                rotation: 45
+                color: "transparent"
+                border.width: 1
+                border.color: widget.theme.berry
+                visible: pendingFill.span.markVisible && track.height >= 7
+                    && widget.reading.goalChanged
+                Accessible.ignored: true
             }
         }
     }
@@ -309,7 +326,9 @@ ColumnLayout {
         objectName: "widgetHabitSaveStatus"
         Layout.fillWidth: true
         visible: text !== ""
-        text: widget.saveError || (widget.countSaving ? "횟수 저장 중…" : "")
+        text: widget.saveError || (widget.reading.goalChanged
+            ? (widget.countSaving ? "횟수와 목표 저장 중…" : "목표 저장 중…")
+            : widget.countSaving ? "횟수 저장 중…" : "")
         textFormat: Text.PlainText
         wrapMode: Text.Wrap
         color: widget.saveError ? widget.theme.berry : widget.theme.secondary

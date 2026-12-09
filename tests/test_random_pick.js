@@ -126,9 +126,11 @@ test('parseItems preserves the nonempty item limit and truncation notice', () =>
                        text => pick.shuffleItems(text, () => 0.25)]) {
         const original = draw(prefix);
         const truncated = draw(longer);
-        assert.deepEqual(plain(truncated.values), plain(original.values));
-        assert.equal(truncated.text, original.text);
-        assert.equal(truncated.detail, original.detail + ' · 앞의 500개만 사용');
+        assert.equal(original.ok,true);
+        assert.equal(truncated.ok,false);
+        assert.deepEqual(plain(truncated.values),[]);
+        assert.equal(truncated.text,'');
+        assert.match(truncated.error,/전체 명단.*500개/);
     }
 });
 
@@ -233,4 +235,32 @@ test('grouping fails closed for impossible counts, truncated input and broken ra
         const sizes=r.groups.map(g=>g.length);
         assert.ok(Math.max(...sizes)-Math.min(...sizes)<=1);
     }
+});
+
+
+test('all roster actions reject excess before consulting randomness, even with deduplication',()=>{
+    const roster=Array.from({length:501},(_,i)=>'entry '+i).join('\n');
+    const duplicates='same,'.repeat(500)+'last';
+    let draws=0;
+    const rng=()=>{draws++;return 0;};
+    for(const input of [roster,duplicates]) for(const dedup of [false,true]){
+        for(const action of [()=>pick.pickItems(input,'1',rng,dedup),
+            ()=>pick.shuffleItems(input,rng,dedup),()=>pick.groupItems(input,'2',rng,dedup)]){
+            const result=action();
+            assert.equal(result.ok,false);
+            assert.match(result.error,/전체 명단.*500개/);
+            assert.deepEqual(plain(result.values),[]);
+            assert.equal(result.text,'');
+        }
+    }
+    assert.equal(draws,0);
+    const exact=Array.from({length:500},(_,i)=>'entry '+i).join('\n')+', \t\n';
+    const last=pick.pickItems(exact,'1',()=>0.999999);
+    assert.deepEqual(plain(last.values),['entry 499']);
+    const order=pick.shuffleItems(exact,()=>0);
+    assert.equal(new Set(order.values).size,500);
+    const groups=pick.groupItems(exact,'100',()=>0);
+    assert.equal(groups.ok,true);
+    assert.equal(groups.groups.length,100);
+    assert.equal(new Set(groups.groups.flat()).size,500);
 });

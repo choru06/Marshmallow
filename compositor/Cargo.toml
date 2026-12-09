@@ -22,7 +22,7 @@ native-session = ["smithay/backend_session_libseat", "smithay/backend_libinput",
 [dependencies]
 fontdue = { version = "=0.9.3", default-features = false, features = ["std"] }
 png = "0.17"
-rustix = { version = "1.1", features = ["fs"] }
+rustix = { version = "1.1", features = ["fs", "time"] }
 serde = { version = "1", features = ["derive"] }
 toml = { version = "0.8", default-features = false, features = ["parse"] }
 wayland-scanner = "0.31"

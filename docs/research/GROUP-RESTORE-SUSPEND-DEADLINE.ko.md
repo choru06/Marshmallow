@@ -1,0 +1,5 @@
+# Auto restore: suspend-inclusive intent lease
+
+기준 16a4d8c568bd56edc8df0052e80f53591b2b710f. 기존 Job expiry는 Linux std::time::Instant (CLOCK_MONOTONIC)의 active time에만 의존하므로 suspend 동안 6s poll lease와 30s 전체 기한이 정지한다. [Linux clock_gettime](https://www.man7.org/linux/man-pages/man2/clock_gettime.2.html), [rustix 1.1.6 ClockId](https://docs.rs/rustix/1.1.6/rustix/time/enum.ClockId.html). 기존 rustix dependency의 time feature만 활성화. RestoreClock의 BOOTTIME은 expiry, Instant는 500ms polling/700ms 동일 window identity stability에 각각 사용한다. Suspend가 stability의 증거가 되지 않으며, polling 검증 중 profile/readiness I/O가 기한을 넘기면 restore 전에 다시 거부한다. main event-loop expiry도 동일 clock. 명시적 cancel, workspace/epoch/profile equality, rate-limit, launches/placement 정책 변화 없음. 이미 시작한 앱을 자동 종료하지 않는다.
+
+독립 dual-clock 모델 49007 active/suspend 조합 검증, 기존 24500 조합의 lease expiry와 차이. 실제 Rust 테스트에 suspend 단독 경과, stability, lease 1ns 경계 추가. Rust compiler/Wayland/headless 없음으로 미실행; 실제 suspend 테스트 아님. 외부 의존성 신규 추가 없음, Cargo.lock의 rustix 1.1.6 유지. Draft.

@@ -97,6 +97,7 @@ function success(values, text, detail) {
 }
 
 var SOURCE_FAILED = "뽑지 못했습니다. 다시 누르세요.";
+var ITEMS_LIMIT_ERROR = "전체 명단을 최대 " + MAX_ITEMS + "개 항목으로 줄이세요. 일부만 추첨하지 않습니다.";
 
 function readCount(text, maximum) {
     var count = parseInteger(text);
@@ -136,6 +137,7 @@ function pickNumbers(minText, maxText, countText, allowRepeats, rng) {
 
 function pickItems(text, countText, rng, deduplicate) {
     var parsed = prepareItems(text,deduplicate);
+    if (parsed.truncated) return failure(ITEMS_LIMIT_ERROR);
     if (parsed.items.length === 0) return failure("항목을 줄바꿈이나 쉼표로 나눠 입력하세요.");
     var wanted = readCount(countText, MAX_PICK);
     if (wanted.error) return failure(wanted.error);
@@ -144,24 +146,24 @@ function pickItems(text, countText, rng, deduplicate) {
     var indexes = sampleIndexes(parsed.items.length, wanted.count, rng);
     if (!indexes) return failure(SOURCE_FAILED);
     var values = indexes.map(function (index) { return parsed.items[index]; });
-    return success(values, values.join(", "), parsed.items.length + "개 중 " + values.length + "개"
-        + (parsed.truncated ? " · 앞의 " + MAX_ITEMS + "개만 사용" : ""));
+    return success(values, values.join(", "), parsed.items.length + "개 중 " + values.length + "개");
 }
 
 function shuffleItems(text, rng, deduplicate) {
     var parsed = prepareItems(text,deduplicate);
+    if (parsed.truncated) return failure(ITEMS_LIMIT_ERROR);
     if (parsed.items.length === 0) return failure("항목을 줄바꿈이나 쉼표로 나눠 입력하세요.");
     var values = shuffle(parsed.items, rng);
     if (!values) return failure(SOURCE_FAILED);
     return success(values, values.map(function (value, index) { return (index + 1) + ". " + value; }).join("\n"),
-        values.length + "개 순서" + (parsed.truncated ? " · 앞의 " + MAX_ITEMS + "개만 사용" : ""));
+        values.length + "개 순서");
 }
 
 // A complete, unbiased shuffle precedes balanced partitioning. Reject a
 // truncated roster rather than quietly leaving participants out.
 function groupItems(text, countText, rng, deduplicate) {
     const parsed = prepareItems(text,deduplicate);
-    if (parsed.truncated) return failure("팀 나누기는 최대 " + MAX_ITEMS + "개 항목까지 가능합니다. 전체 명단을 줄이세요.");
+    if (parsed.truncated) return failure(ITEMS_LIMIT_ERROR);
     if (parsed.duplicates && deduplicate !== true)
         return failure("중복 항목이 있습니다. 이름을 구분하거나 중복 제외를 켜세요.");
     const count = parseInteger(countText), size = parsed.items.length;

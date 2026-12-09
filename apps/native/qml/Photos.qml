@@ -16,20 +16,34 @@ MallowWindow {
     property var pendingAction: null
     minimumHeight: 600
 
-    function zoomOffset(offset, extent, oldZoom, nextZoom) {
-        if (extent <= 0 || oldZoom <= 0) return 0
-        const anchor = (offset + extent/2)/oldZoom
-        return Math.max(0, Math.min(extent*(nextZoom-1), anchor*nextZoom-extent/2))
+    // The anchor is a point in viewport coordinates, not image pixels.
+    // With PreserveAspectFit, the entire painted image scales uniformly.
+    function zoomOffset(offset, extent, oldZoom, nextZoom, point) {
+        if (![offset, extent, oldZoom, nextZoom].every(Number.isFinite)
+                || extent <= 0 || oldZoom <= 0 || nextZoom < 1) return 0
+        const at = Number.isFinite(point) ? Math.max(0, Math.min(extent, point)) : extent/2
+        const anchor = (offset + at)/oldZoom
+        return Math.max(0, Math.min(extent*(nextZoom-1), anchor*nextZoom-at))
     }
-    function setInspectionZoom(value) {
+    function setInspectionZoom(value, pointX = NaN, pointY = NaN) {
+        if (!host.ready || host.busy || cropMode || !Number.isFinite(value)) return false
         const next = Math.max(1, Math.min(3, value))
-        if (next === zoom) return
+        if (next === zoom || photoCanvas.width <= 0 || photoCanvas.height <= 0) return false
         photoCanvas.cancelFlick()
-        const x = zoomOffset(photoCanvas.contentX, photoCanvas.width, zoom, next)
-        const y = zoomOffset(photoCanvas.contentY, photoCanvas.height, zoom, next)
+        const x = zoomOffset(photoCanvas.contentX, photoCanvas.width, zoom, next, pointX)
+        const y = zoomOffset(photoCanvas.contentY, photoCanvas.height, zoom, next, pointY)
         zoom = next
         photoCanvas.contentX = x
         photoCanvas.contentY = y
+        return true
+    }
+    function wheelInspectionZoom(angle, pixels, x, y) {
+        // Prefer a real pixel delta, never sum it with the angle delta.
+        // 120 angle units = one notch; pixel input remains fractional.
+        const steps = Number.isFinite(pixels) && pixels !== 0 ? pixels/120 : angle/120
+        if (!Number.isFinite(steps) || steps === 0 || !Number.isFinite(x) || !Number.isFinite(y))
+            return false
+        return setInspectionZoom(zoom * Math.pow(1.25, Math.max(-8, Math.min(8, steps))), x, y)
     }
     function navigate(action) {
         if (host.busy || discardDialog.visible) return
@@ -132,6 +146,22 @@ MallowWindow {
         sequence: "Right"
         enabled: root.host.index + 1 < root.host.photos.length && !root.host.busy && !root.showTools && !discardDialog.visible
         onActivated: root.navigate(function() { root.host.select(root.host.index + 1) })
+    }
+
+    Shortcut {
+        sequence: "Ctrl++"
+        enabled: root.host.ready && !root.host.busy && !root.cropMode && !discardDialog.visible
+        onActivated: root.setInspectionZoom(root.zoom + 0.5)
+    }
+    Shortcut {
+        sequence: "Ctrl+-"
+        enabled: root.host.ready && !root.host.busy && !root.cropMode && !discardDialog.visible
+        onActivated: root.setInspectionZoom(root.zoom - 0.5)
+    }
+    Shortcut {
+        sequence: "Ctrl+0"
+        enabled: root.host.ready && !root.host.busy && !root.cropMode && !discardDialog.visible
+        onActivated: root.setInspectionZoom(1)
     }
 
     Shortcut {
@@ -260,6 +290,26 @@ MallowWindow {
                             }
                         }
                     }
+                    // A sibling overlay keeps wheel coordinates in the viewport
+                    // rather than the translated Flickable content item.
+                    Item {
+                        anchors.fill: photoCanvas
+                        visible: photoCanvas.visible
+                        WheelHandler {
+                            id: inspectionWheel
+                            target: null
+                            acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+                            acceptedModifiers: Qt.ControlModifier
+                            enabled: root.host.ready && !root.host.busy && !root.cropMode
+                                     && !discardDialog.visible
+                            onWheel: event => {
+                                root.wheelInspectionZoom(event.angleDelta.y, event.pixelDelta.y,
+                                                         point.position.x, point.position.y)
+                                // Ctrl+wheel belongs to zoom, including at the limits.
+                                event.accepted = true
+                            }
+                        }
+                    }
                     ColumnLayout {
                         id: emptyState
                         anchors.centerIn: parent
@@ -315,8 +365,8 @@ MallowWindow {
                     MallowButton {
                         theme: root.theme
                         text: "−"
-                        Accessible.name: qsTr("축소")
-                        enabled: root.host.ready && root.zoom > 1 && !root.cropMode
+                        Accessible.name: qsTr("축소 (Ctrl+-)")
+                        enabled: root.host.ready && !root.host.busy && root.zoom > 1 && !root.cropMode
                         objectName: "photoZoomOut"
                         onClicked: root.setInspectionZoom(root.zoom - 0.5)
                     }
@@ -324,15 +374,17 @@ MallowWindow {
                         theme: root.theme
                         text: root.zoom === 1 ? qsTr("화면 맞춤") : Math.round(root.zoom * 100) + "%"
                         Layout.fillWidth: true
-                        enabled: root.host.ready
+                        Accessible.name: qsTr("화면 맞춤 (Ctrl+0)")
+                        Accessible.description: qsTr("Ctrl+휠로 포인터 위치를 중심으로 확대 축소")
+                        enabled: root.host.ready && !root.host.busy && !root.cropMode
                         objectName: "photoZoomFit"
                         onClicked: root.setInspectionZoom(1)
                     }
                     MallowButton {
                         theme: root.theme
                         text: "+"
-                        Accessible.name: qsTr("확대")
-                        enabled: root.host.ready && root.zoom < 3 && !root.cropMode
+                        Accessible.name: qsTr("확대 (Ctrl++)")
+                        enabled: root.host.ready && !root.host.busy && root.zoom < 3 && !root.cropMode
                         objectName: "photoZoomIn"
                         onClicked: root.setInspectionZoom(root.zoom + 0.5)
                     }
