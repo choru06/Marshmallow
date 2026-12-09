@@ -23,9 +23,9 @@ pub(crate) fn client_touch_grab_start(
         (grab_serial == serial && grab.is::<TouchDownGrab<State>>())
             .then(|| grab.start_data().clone())
     })??;
-    // Smithay retains the first Down serial while *any* finger remains down.
-    // Once its initiating finger lifts, that serial no longer authorizes a drag.
-    if !state.touch_input.has_contact(start.slot) {
+    // Smithay retains the first Down serial while any finger remains down.
+    // A reused slot is a new contact and cannot revive that serial.
+    if !state.touch_input.is_single_contact(start.slot, serial) {
         return None;
     }
     let (focus, _) = start.focus.as_ref()?;
@@ -224,7 +224,7 @@ impl State {
         start: GrabStartData<State>,
         serial: Serial,
     ) {
-        if !self.can_start_touch_window_grab(seat) {
+        if !self.can_start_touch_window_grab(seat) || self.focused_window().as_ref() != Some(&window) {
             return;
         }
         let Some(touch) = seat.get_touch() else {
@@ -264,7 +264,7 @@ impl State {
         start: GrabStartData<State>,
         serial: Serial,
     ) {
-        if !self.can_start_touch_window_grab(seat) {
+        if !self.can_start_touch_window_grab(seat) || self.focused_window().as_ref() != Some(&window) {
             return;
         }
         let Some(touch) = seat.get_touch() else {

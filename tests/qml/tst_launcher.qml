@@ -37,6 +37,8 @@ Item {
         property var recentApps: []
         property var pinnedApps: []
         property bool styleApps: false
+        property bool settingsLoaded: true
+        property var favoriteFolders: []
         property bool touchGesturesEnabled: true
         property string flavour: "Strawberry"
         property var flavours: []
@@ -56,6 +58,7 @@ Item {
         // ScreenShell's output-wide launcher; null runs the page's own.
         property var appLauncher: null
         function openPage(next) { page = next; }
+        function openFavoriteFolder(path) { return true; }
     }
     QtObject {
         id: sharedLauncher
@@ -84,6 +87,7 @@ Item {
             root.width = 800;
             root.height = 800;
             testTheme.pinnedApps = [];
+            testTheme.favoriteFolders = [];
             testTheme.highContrast = false;
             testTheme.graphicsQuality = "balanced";
             scene.runningIds = [];
@@ -131,6 +135,48 @@ Item {
             if (settleBeforeRelease) wait(180);
             finger.release(0, item, x + dx, y + dy).commit();
             wait(0);
+        }
+        function finishScoped(result) {
+            const request = part("launcherScopedRequest");
+            const worker = findChild(request, "bridgeWorker");
+            verify(worker.running);
+            worker.stdout.text = JSON.stringify(result);
+            worker.stdout.streamFinished();
+            worker.running = false;
+            worker.exited(0, 0);
+            tryVerify(() => !request.running);
+        }
+        function test_scoped_document_open_revalidates_current_action_and_uri() {
+            const folder = "/home/user/Assets", token = "a".repeat(64);
+            const row = {root:folder,path:folder+"/model #%.blend",kind:"file",openToken:token};
+            testTheme.favoriteFolders = [folder];
+            part("appSearch").text = "파일 검색: model";
+            launcher.scopedRows = [row];
+            let opened = "";
+            launcher.openScopedUri = uri => {opened = uri; return true;};
+            verify(launcher.toggleScopedActions(Object.assign({},row),launcher.scopedGeneration,launcher.scopedQuery));
+            const selected = launcher.scopedRows[0];
+            const open = part("launcherScoped_open_0");
+            tryVerify(() => open.visible && open.enabled && open.width >= 48 && open.height >= 48);
+            open.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            const worker = findChild(part("launcherScopedRequest"),"bridgeWorker");
+            compare(worker.command.slice(-4),["open-result",folder,row.path,token]);
+            const reply = {path:row.path,openToken:token,uri:"file:///home/user/Assets/model%20%23%25.blend"};
+            finishScoped({ok:true,value:Object.assign({},reply,{openToken:"b".repeat(64)})});
+            compare(opened, "");
+            verify(launcher.runScopedQuick("open",selected,launcher.scopedActionEpoch));
+            finishScoped({ok:true,value:Object.assign({},reply,{uri:"file:///tmp/other.blend"})});
+            compare(opened, "");
+            verify(launcher.runScopedQuick("open",selected,launcher.scopedActionEpoch));
+            launcher.closeScopedActions();
+            finishScoped({ok:true,value:reply});
+            compare(opened, "");
+            verify(launcher.toggleScopedActions(selected,launcher.scopedGeneration,launcher.scopedQuery));
+            verify(launcher.runScopedQuick("open",Object.assign({},selected),launcher.scopedActionEpoch));
+            finishScoped({ok:true,value:reply});
+            compare(opened, reply.uri);
+            compare(scene.page, "");
         }
         function test_catalog_is_shared_and_invalidates_when_applications_change() {
             const before = launcher.searchIndex;

@@ -1,5 +1,7 @@
 """Qt host for tabbed navigation, previews and serialized file operations."""
 import errno
+import os
+import stat
 from threading import Event
 from uuid import uuid4
 from weakref import ref
@@ -17,10 +19,11 @@ from .files_open_request import OpenDispatch
 from .files_compat import (inspect_compat, prepare_compat, start_approved, apk_readiness,
                            elf_library_readiness)
 from .files_image_preview import load_preview, load_preview_channel, load_thumbnail
-from .files_preview import PreviewPathChanged, preview_for_display, verify_path_identity
+from .files_preview import PreviewPathChanged, preview_for_display, verify_path_identity, verified_file
 from .files_preview_cache import PreviewCache
 from .files_thumbnail_window import ThumbnailWindow, MAX_VISIBLE
 from .files_places import PlacesStore, places_path
+from .files_properties import inspect_entry, property_identity
 from .files_tabs import BrowserTab, BrowserTabs, MAX_TABS, RefreshQueue, retains_selection, watch_needs_reset
 from .files_mutations import MutationCheckRequired, create_folder, rename_entry, validate_name
 from .files_copy import copy_file, CopyCancelled
@@ -54,6 +57,7 @@ class FilesHost(AppHost):
     compatChanged = Signal()
     thumbnailsChanged = Signal()
     _thumbnail_ready = Signal()
+    _preview_progress_ready = Signal(object, object)
     mutationChanged = Signal()
     trashChanged = Signal()
     copyChanged = Signal()
@@ -99,6 +103,7 @@ class FilesHost(AppHost):
         self.copySelectionChanged.connect(self.cancelTrashApproval)
         self._cut_mode = False
         self._transfer_approval = None
+        self._between_approval = None
         self._copy_progress = None
         self._last_progress = 0
         self.snapshotChanged.connect(self._clear_transfer_approval)
@@ -115,6 +120,9 @@ class FilesHost(AppHost):
         self._preview = {}
         self._preview_future = None
         self._preview_request = None
+        self._preview_properties = False
+        self._preview_fast = None
+        self.snapshotChanged.connect(self._cancel_properties_on_snapshot)
         self._preview_cancel = None
         self._preview_channel = None
         self._preview_cache = PreviewCache()
@@ -136,6 +144,7 @@ class FilesHost(AppHost):
         self._poll.timeout.connect(self._progress_tick)
         self._completion = FutureDelivery(self, self._finish)
         self._preview_completion = FutureDelivery(self, self._finish_preview)
+        self._preview_progress_ready.connect(self._apply_preview_progress, Qt.ConnectionType.QueuedConnection)
         self._compat_poll = QTimer(self)
         self._compat_poll.setInterval(250)
         self._compat_poll.timeout.connect(self._poll_compat_process)
@@ -566,6 +575,7 @@ class FilesHost(AppHost):
         if state != (self._split.query, self._split.hidden, self._split_order):
             self._split.query, self._split.hidden, self._split_order = state
             self._split_rows = self._split.visible_rows(order)
+            self._between_approval = None
             self.splitChanged.emit()
 
     @Slot(str, result=bool)
@@ -589,9 +599,125 @@ class FilesHost(AppHost):
     def refreshSplit(self):
         self.openSplit(self.splitPath or self.currentPath or self._home)
 
+    @Slot(str, bool, bool, result=str)
+    def prepareBetween(self, path, from_right, move):
+        self._between_approval = None
+        if not self._selection_idle() or self.copySelectionMode:
+            return ''
+        source = self._split if from_right else self._tab
+        destination = self._tab if from_right else self._split
+        rows = self._split_rows if from_right else self._rows
+        try:
+            plan = make_plan(source.snapshot, rows, (path,))
+        except ValueError:
+            return ''
+        target_id = destination.snapshot.get('directoryIdentity')
+        if plan.kind != 'file' or not target_id or target_id == plan.parent_id:
+            return ''
+        token = uuid4().hex
+        self._between_approval = (token, move, plan, self._tab, self._tab.snapshot,
+                                  self._split.snapshot, from_right)
+        return token
+
+    @Slot(str)
+    def cancelBetweenApproval(self, token):
+        if self._between_approval is not None and self._between_approval[0] == token:
+            self._between_approval = None
+
+    @Slot(str, result=bool)
+    def confirmBetween(self, token):
+        pending, self._between_approval = self._between_approval, None
+        if pending is None or pending[0] != token:
+            return False
+        _, move, plan, tab, left, right, from_right = pending
+        if (not self._selection_idle() or self.copySelectionMode or self._tab is not tab
+                or self._tab.snapshot is not left or self._split.snapshot is not right):
+            return False
+        destination = left if from_right else right
+        self._invalidate_auto_refresh()
+        self._copy_cancel = Event()
+        cancel = self._copy_cancel
+        self._copy_progress = None if move else CopyProgress(plan.total)
+        progress = self._copy_progress
+        item = plan.items[0]
+
+        def work():
+            error, clean = None, False
+            try:
+                if move:
+                    clean = move_file(item.path, item.entry, plan.parent_id,
+                                      destination['path'], destination['directoryIdentity'], cancel)
+                else:
+                    clean = copy_file(item.path, item.expected, destination['path'],
+                                      destination['directoryIdentity'], cancel, progress.update,
+                                      source_directory=plan.parent_id)
+            except (OSError, ValueError, RuntimeError) as caught:
+                error = caught
+            # Reconcile both directories even after cancellation, collisions or
+            # an uncertain publication. Never retain stale write approvals.
+            refreshed = []
+            for snapshot in (left, right):
+                try:
+                    result = scan_directory(snapshot['path'])
+                    if result['directoryIdentity'] != snapshot['directoryIdentity']:
+                        raise ValueError('directory replaced during transfer')
+                except (OSError, ValueError, RuntimeError):
+                    result = None
+                refreshed.append(result)
+            return clean, error, refreshed
+
+        self._last_progress = 0
+        self._action = 'split-move' if move else 'split-copy'
+        self._future = self._pool.submit(work)
+        self._set_copy_message('파일을 이동하는 중…' if move else '파일을 복사하는 중…')
+        self.busyChanged.emit()
+        if progress is not None:
+            self._poll.start()
+        self._completion.watch(self._future)
+        return True
+
+    def _finish_between(self, future):
+        move = self._action == 'split-move'
+        self._copy_progress = None
+        self._copy_cancel.clear()
+        clean, error, refreshed = future.result()
+        invalidate_operation_snapshots((*self._tabs.tabs, self._split))
+        for tab, snapshot in zip((self._tab, self._split), refreshed):
+            if snapshot is not None:
+                tab.commit(snapshot, 'refresh')
+            else:
+                tab.error = '폴더를 새로고침하지 못했습니다. 경로와 접근 권한을 확인하세요.'
+        self._rows = self._tab.visible_rows(self._order)
+        self._split_rows = self._split.visible_rows(self._split_order)
+        self._mutation_serial += 1
+        if isinstance(error, CopyCancelled):
+            message = '파일 작업을 취소했습니다.'
+        elif isinstance(error, FileExistsError):
+            message = '같은 이름이 이미 있습니다. 덮어쓰지 않았습니다.'
+        elif isinstance(error, OSError) and error.errno == errno.EXDEV:
+            message = '다른 파일시스템으로 이동할 수 없습니다. 원본을 삭제하지 않았습니다.'
+        elif error is not None:
+            message = '파일 작업 결과를 확인하지 못했습니다. 양쪽 폴더를 확인하세요.'
+        else:
+            self._last_progress = 100
+            message = '파일을 이동했습니다.' if move else '파일을 복사했습니다. 원본은 그대로입니다.'
+            if not clean:
+                message += ' 저장 동기화 또는 임시 데이터 정리를 확인하세요.'
+        if any(snapshot is None for snapshot in refreshed):
+            message += ' 양쪽 폴더를 새로고침하세요.'
+        if move:
+            self._copy_source = None
+            self._cut_mode = False
+        self._set_copy_message(message)
+        self.snapshotChanged.emit()
+        self.splitChanged.emit()
+        self._watch_current()
+        self.busyChanged.emit()
+
     def _start_aux_scan(self, path, action):
         # The right pane and failed tab reopens must not publish a left snapshot.
         self._invalidate_auto_refresh()
+        self._between_approval = None
         self._action = action
         self._future = self._pool.submit(scan_directory, path)
         self.busyChanged.emit()
@@ -642,7 +768,7 @@ class FilesHost(AppHost):
 
     def _progress_tick(self):
         if (self._future is not None and not self._future.done()
-                and self._action in ('copy-file', 'copy-batch', 'copy-folder')
+                and self._action in ('copy-file', 'copy-batch', 'copy-folder', 'split-copy')
                 and self._copy_progress is not None):
             percent = self._copy_progress.percent
             if percent != self._last_progress:
@@ -654,6 +780,9 @@ class FilesHost(AppHost):
             return
         future, self._future = self._future, None
         self._poll.stop()
+        if self._action in ('split-copy', 'split-move'):
+            self._finish_between(future)
+            return
         if self._action in ('split-scan', 'reopen-tab'):
             self._finish_aux_scan(future)
             return
@@ -1364,7 +1493,7 @@ class FilesHost(AppHost):
 
     @Property(bool, notify=busyChanged)
     def moving(self):
-        return self.busy and self._action == 'move-file'
+        return self.busy and self._action in ('move-file', 'split-move')
 
     @Property(str, notify=copyChanged)
     def copyMessage(self):
@@ -1372,7 +1501,7 @@ class FilesHost(AppHost):
 
     @Property(bool, notify=busyChanged)
     def copying(self):
-        return self.busy and self._action in ('copy-file', 'move-file', 'copy-batch', 'copy-folder')
+        return self.busy and self._action in ('copy-file', 'move-file', 'copy-batch', 'copy-folder', 'split-copy', 'split-move')
 
     @Property(bool, notify=copyChanged)
     def copyCancelPending(self):
@@ -1388,6 +1517,7 @@ class FilesHost(AppHost):
 
     def _clear_transfer_approval(self):
         self._transfer_approval = None
+        self._between_approval = None
 
     @Property(bool, notify=copySelectionChanged)
     def copySelectionMode(self):
@@ -1767,9 +1897,35 @@ class FilesHost(AppHost):
     def previewBusy(self):
         return self._preview_future is not None
 
+    def _cancel_properties_on_snapshot(self):
+        if self._preview_properties and self._preview_request is not None:
+            self.cancelPreview()
+
+    @Slot(str, result=bool)
+    def requestProperties(self, path):
+        if not self._selection_idle() or self.copySelectionMode:
+            return False
+        if path != self.currentPath and not any(
+                row['path'] == path and row['kind'] in ('file', 'directory') for row in self._rows):
+            return False
+        expected = self._tab.snapshot.get('propertyIdentities', {}).get(path)
+        if expected is None:
+            return False
+        self._invalidate_auto_refresh()
+        self.suspendThumbnails()
+        self._preview_properties = True
+        self._preview_request = (path, expected)
+        self._preview_cancel = Event()
+        self._preview = {'kind': 'loading', 'name': Path(path).name or path}
+        self._preview_future = self._preview_pool.submit(inspect_entry, path, expected, self._preview_cancel)
+        self.previewChanged.emit()
+        self._preview_completion.watch(self._preview_future)
+        return True
+
     @Slot(str, result=bool)
     def requestPreview(self, path):
-        if self.copySelectionMode or self._closed or self.busy or self.previewBusy or self._compat_target:
+        if (self.copySelectionMode or self._closed or self.busy or self.previewBusy or self._compat_target
+                or (self._preview_properties and self._preview_request is not None)):
             return False
         row = next((row for row in self._rows
                     if row['path'] == path and row['kind'] == 'file' and row['previewKind']), None)
@@ -1779,13 +1935,60 @@ class FilesHost(AppHost):
         self._invalidate_auto_refresh()
         self.suspendThumbnails()
         self._preview_request = (path, expected)
+        self._preview_properties = False
+        self._preview_fast = None
         self._preview = {'kind': 'loading', 'name': row['name']}
         self._preview_cancel = Event()
+        owner_ref, request = ref(self), self._preview_request
+
+        def publish(result):
+            owner = owner_ref()
+            if owner is not None and not owner._closed:
+                try:
+                    owner._preview_progress_ready.emit(request, result)
+                except RuntimeError:
+                    pass  # QObject was deleted while the worker unwound.
+
         self._preview_future = self._preview_pool.submit(
             self._preview_cache.load, path, expected, load_preview,
+            publish=publish,
             cancelled=self._preview_cancel.is_set)
         self.previewChanged.emit()
         self._preview_completion.watch(self._preview_future)
+        return True
+
+    @Slot(object, object)
+    def _apply_preview_progress(self, request, result):
+        if (self._closed or request is not self._preview_request or self._preview_properties
+                or self._preview_future is None or self._preview_channel is not None
+                or self._preview_cancel is None or self._preview_cancel.is_set()):
+            return
+        try:
+            displayed = preview_for_display(*request, result)
+        except (OSError, ValueError, RuntimeError):
+            return
+        self._preview_fast = displayed
+        self._preview = dict(displayed, refining=True)
+        self.previewChanged.emit()
+
+    @Slot(str, result=bool)
+    def requestPreviewQuality(self, mode):
+        if (mode not in ('fast', 'refined') or self._closed or self.busy or self.previewBusy
+                or self._preview_request is None or not self._preview.get('refinedSource')):
+            return False
+        try:
+            with verified_file(*self._preview_request):
+                pass
+        except (OSError, ValueError, RuntimeError):
+            self._preview = {'kind': 'error', 'name': self._preview.get('name', ''),
+                             'message': '파일이 변경됐거나 읽을 수 없습니다. 새로고침 후 다시 확인하세요.'}
+            self.previewChanged.emit()
+            return False
+        self._preview['qualityMode'] = mode
+        self._preview['channelMode'] = 'rgba'
+        self._preview.pop('channelSource', None)
+        self._preview.pop('channelError', None)
+        self.previewChanged.emit()
         return True
 
     @Slot(str, result=bool)
@@ -1796,8 +1999,10 @@ class FilesHost(AppHost):
             return False
         self._preview_channel = mode
         self._preview_cancel = Event()
+        source = (self._preview.get('refinedSource', self._preview['source'])
+                  if self._preview.get('qualityMode') != 'fast' else self._preview['source'])
         self._preview_future = self._preview_pool.submit(
-            self._preview_cache.load_channel, *self._preview_request, self._preview['source'],
+            self._preview_cache.load_channel, *self._preview_request, source,
             mode, load_preview_channel, cancelled=self._preview_cancel.is_set)
         self.previewChanged.emit()
         self._preview_completion.watch(self._preview_future)
@@ -1834,17 +2039,47 @@ class FilesHost(AppHost):
             path, expected = self._preview_request
             name = self._preview['name']
             try:
-                self._preview = preview_for_display(path, expected, future.result())
-            except (OSError, ValueError, RuntimeError):
-                self._preview = {'kind': 'error', 'name': name,
-                                 'message': ('BLEND 썸네일이 없거나 파일이 변경되었거나 압축/크기 제한 또는 읽기 오류로 미리 볼 수 없습니다.'
-                                             if Path(name).suffix.casefold() == '.blend' else
-                                             '파일이 변경됐거나 형식·크기 제한 또는 읽기 오류로 미리 볼 수 없습니다.')}
+                result = future.result()
+                if self._preview_properties:
+                    current = property_identity(os.lstat(path))
+                    if current != expected:
+                        if (result['kind'] != 'directory' or current[:2] != expected[:2]
+                                or stat.S_IFMT(current[2]) != stat.S_IFMT(expected[2])):
+                            raise ValueError('entry changed before delivery')
+                        result = dict(result, changed=True, partial=True)
+                    self._preview = dict(result, name=name)
+                else:
+                    displayed = preview_for_display(path, expected, result)
+                    if self._preview_fast is not None:
+                        self._preview = dict(self._preview_fast,
+                                             imageInfo=displayed.get('imageInfo', {}))
+                        if displayed['source'] != self._preview['source']:
+                            self._preview['refinedSource'] = displayed['source']
+                    else:
+                        self._preview = displayed
+            except (OSError, ValueError, RuntimeError, OverflowError):
+                # Refinement may fail after a valid fast image. Retain it only
+                # while the originally requested file is still readable/current.
+                usable_fast = self._preview_fast is not None and not self._preview_properties
+                if usable_fast:
+                    try:
+                        with verified_file(path, expected):
+                            pass
+                    except (OSError, ValueError, RuntimeError):
+                        usable_fast = False
+                if usable_fast:
+                    self._preview = dict(self._preview_fast, refinementFailed=True)
+                else:
+                    self._preview = {'kind': 'error', 'name': name,
+                                     'message': ('BLEND 썸네일이 없거나 파일이 변경되었거나 압축/크기 제한 또는 읽기 오류로 미리 볼 수 없습니다.'
+                                                 if Path(name).suffix.casefold() == '.blend' else
+                                                 '파일이 변경됐거나 형식·크기 제한 또는 읽기 오류로 미리 볼 수 없습니다.')}
         self.previewChanged.emit()
 
     @Slot()
     def stopPreviewWork(self):
         self._preview_request = None
+        self._preview_fast = None
         if self._preview_cancel is not None:
             self._preview_cancel.set()
 

@@ -29,6 +29,98 @@ struct PopupLifecycle {
     dismissed: AtomicBool,
 }
 
+#[cfg(test)]
+mod multi_output_tests {
+    use crate::{backend::headless, test_support::TestServer};
+    use wayland_protocols::xdg::shell::client::xdg_positioner::{Anchor, ConstraintAdjustment, Gravity};
+    use wayland_protocols_wlr::layer_shell::v1::client::{
+        zwlr_layer_shell_v1::Layer, zwlr_layer_surface_v1::KeyboardInteractivity,
+    };
+
+    #[test]
+    fn popup_on_secondary_output_is_constrained_to_that_output() {
+        let mut server = TestServer::new();
+        let outputs = headless::virtual_outputs(&server.state.output, &[((640, 480), 60_000)])
+            .expect("second output");
+        server.state.add_extra_outputs(outputs);
+        let mut client = server.connect();
+        let window = server.window(&mut client, 200, 100);
+        server.state.space.map_element(window.window.clone(), (1200, 100), false);
+        let qh = client.queue.handle();
+        let wm = client.data.wm_base.as_ref().unwrap();
+        let positioner = wm.create_positioner(&qh, ());
+        positioner.set_size(120, 80);
+        positioner.set_anchor_rect(190, 0, 10, 10);
+        positioner.set_anchor(Anchor::BottomRight);
+        positioner.set_gravity(Gravity::BottomRight);
+        positioner.set_constraint_adjustment(ConstraintAdjustment::SlideX);
+        positioner.set_reactive();
+        let surface = client.data.compositor.as_ref().unwrap().create_surface(&qh, ());
+        let xdg = wm.get_xdg_surface(&surface, &qh, ());
+        let popup = xdg.get_popup(Some(&window.xdg), &positioner, &qh, ());
+        surface.commit();
+        server.roundtrip(&mut client);
+        let geometry = client.data.popup_configures.iter().rev()
+            .find(|(role, _)| role == &popup).unwrap().1;
+        assert_eq!(geometry, (120, 10, 120, 80));
+        xdg.ack_configure(client.latest_configure(&xdg));
+        let buffer = server.buffer(&client, 120, 80);
+        surface.attach(Some(&buffer), 0, 0);
+        surface.commit();
+        server.roundtrip(&mut client);
+        server.state.space.map_element(window.window.clone(), (900, 100), false);
+        server.roundtrip(&mut client);
+        let geometry = client.data.popup_configures.iter().rev()
+            .find(|(role, _)| role == &popup).unwrap().1;
+        assert_eq!(geometry, (200, 10, 120, 80));
+    }
+
+    #[test]
+    fn secondary_exclusive_layer_blocks_other_clients_popup_grab() {
+        let mut server = TestServer::new();
+        let outputs = headless::virtual_outputs(&server.state.output, &[((640, 480), 60_000)])
+            .expect("second output");
+        server.state.add_extra_outputs(outputs);
+        let mut app = server.connect();
+        let window = server.window(&mut app, 200, 100);
+        let mut shell = server.connect();
+        let qh = shell.queue.handle();
+        let root = shell.data.compositor.as_ref().unwrap().create_surface(&qh, ());
+        let layer = shell.data.layer_shell.as_ref().unwrap().get_layer_surface(
+            &root, shell.data.output.as_ref(), Layer::Overlay, "exclusive".into(), &qh, (),
+        );
+        layer.set_size(100, 100);
+        layer.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
+        root.commit();
+        server.roundtrip(&mut shell);
+        let (_, serial, width, height) = shell.data.layer_configures.last().unwrap();
+        layer.ack_configure(*serial);
+        let buffer = server.buffer(&shell, *width as i32, *height as i32);
+        root.attach(Some(&buffer), 0, 0);
+        root.commit();
+        server.roundtrip(&mut shell);
+        assert_eq!(shell.data.keyboard_focus.as_ref(), Some(&root));
+        let server_root = server.surface(&shell, &root);
+        assert!(smithay::desktop::layer_map_for_output(&server.state.extra_outputs[0].output)
+            .layer_for_surface(&server_root, smithay::desktop::WindowSurfaceType::TOPLEVEL).is_some());
+
+        let serial = server.pointer_press(&window.server_surface, 0x110);
+        let qh = app.queue.handle();
+        let wm = app.data.wm_base.as_ref().unwrap();
+        let positioner = wm.create_positioner(&qh, ());
+        positioner.set_size(80, 60);
+        positioner.set_anchor_rect(0, 0, 10, 10);
+        let surface = app.data.compositor.as_ref().unwrap().create_surface(&qh, ());
+        let xdg = wm.get_xdg_surface(&surface, &qh, ());
+        let popup = xdg.get_popup(Some(&window.xdg), &positioner, &qh, ());
+        popup.grab(app.data.seat.as_ref().unwrap(), serial.into());
+        surface.commit();
+        server.roundtrip(&mut app);
+        assert!(app.data.dismissed_popups.contains(&popup));
+        assert!(!server.state.seat.get_keyboard().unwrap().is_grabbed());
+    }
+}
+
 impl State {
     /// The same wl_surface/xdg_surface can receive a fresh popup role after its
     /// old role is destroyed. Surface user data survives that role transition.
@@ -56,7 +148,19 @@ impl State {
         let kind = PopupKind::Xdg(popup.clone());
         let Ok(root) = find_popup_root_surface(&kind) else { return false; };
         let Some(parent_geometry) = self.surface_geometry(&root) else { return false; };
-        let mut target = self.output_geometry();
+        // A layer belongs to its assigned output even if its geometry extends
+        // outside it. For windows use the output containing the window centre.
+        let output = self.outputs().find(|output| {
+            layer_map_for_output(output)
+                .layer_for_surface(&root, WindowSurfaceType::TOPLEVEL).is_some()
+        }).or_else(|| {
+            let center = (
+                f64::from(parent_geometry.loc.x) + f64::from(parent_geometry.size.w) / 2.0,
+                f64::from(parent_geometry.loc.y) + f64::from(parent_geometry.size.h) / 2.0,
+            ).into();
+            self.output_at(center)
+        }).unwrap_or(&self.output);
+        let mut target = self.space.output_geometry(output).unwrap_or_else(|| self.output_geometry());
         target.loc -= get_popup_toplevel_coords(&kind);
         target.loc -= parent_geometry.loc;
         popup.with_pending_state(|state| {
@@ -73,7 +177,9 @@ impl State {
         if self.lock.is_locked() { return; }
         let mut roots: Vec<_> = self.stack.visible_bottom_to_top()
             .filter_map(|window| window.wl_surface().map(|surface| surface.into_owned())).collect();
-        roots.extend(layer_map_for_output(&self.output).layers().map(|layer| layer.wl_surface().clone()));
+        for output in self.outputs() {
+            roots.extend(layer_map_for_output(output).layers().map(|layer| layer.wl_surface().clone()));
+        }
         for root in roots {
             for (kind, _) in PopupManager::popups_for_surface(&root) {
                 let PopupKind::Xdg(popup) = kind else { continue; };
@@ -100,9 +206,10 @@ impl State {
         // An exclusive keyboard layer (launcher, lock-like panel) owns input;
         // another client's menu must not steal it with an old serial.
         let blocked_by_layer = match &self.focus {
-            Some(FocusTarget::Layer(focused)) if focused != &root => layer_map_for_output(&self.output)
-                .layer_for_surface(focused, WindowSurfaceType::TOPLEVEL)
-                .is_some_and(|layer| layer.cached_state().keyboard_interactivity == KeyboardInteractivity::Exclusive),
+            Some(FocusTarget::Layer(focused)) if focused != &root => self.outputs().any(|output| {
+                layer_map_for_output(output).layer_for_surface(focused, WindowSurfaceType::TOPLEVEL)
+                    .is_some_and(|layer| layer.cached_state().keyboard_interactivity == KeyboardInteractivity::Exclusive)
+            }),
             _ => false,
         };
         if blocked_by_layer { return false; }

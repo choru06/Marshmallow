@@ -12,13 +12,33 @@ usage: marshmallow-compositor [options]
   --socket NAME              Wayland socket name (default: first free wayland-N)
   --size WxH                 output size in logical pixels (default 1280x800)
   --refresh-mhz RATE         headless refresh in millihertz (default 60000; 1000..1000000)
+  --headless-output WxH@MILLIHZ  append a CPU virtual output to the right (repeatable)
+  --screenshot-output INDEX  1-based output index (default 1)
+  --vkms-output PATH CONNECTOR  experimental headless scanout on unused VKMS only
+  --vkms-multi-output PATH A,B[,C]  live Wayland outputs on idle multi-connector VKMS
+  --lease-output SOCKET CONNECTOR  explicitly offered host DRM lease, direct GLES scanout
+  --native-output PATH|auto CONNECTOR  libseat native KMS (requires native-session feature)
+  --native-multi-output PATH|auto A,B[,C]  same-GPU GBM multi-output (requires --native-gbm)
+  --native-gbm               allocate scanout buffers using GBM (requires --native-output)
+  --native-resume            opt-in VT suspend/resume with fresh KMS buffers
+  --input-device PATH        explicit evdev input path for native session (repeatable)
+  --input-auto               discover and hotplug inputs on active seat (native only)
+  --headless-gles            render headless scenes with offscreen EGL/GLES
+  --vkms-direct              render directly into exported VKMS DMA-BUFs (requires GLES and VKMS)
+  --render-node PATH|auto    exact EGL DRM render node (auto is native-only)
   --spawn COMMAND            run COMMAND with `sh -c` after start (repeatable)
   --no-autostart             ignore the config's autostart list
   --exit-after SECONDS       quit after SECONDS
   --screenshot PATH          write the composited output to PATH (PNG)
   --screenshot-after SECONDS when to take the screenshot (default 3)
+  --record PATH              experimental native WebM capture to a new file
+  --record-for SECONDS       required recording duration (integer 1–60)
+  --record-control           opt in to local recording requests (keyboard approval)
   --probe-drm PATH           read cached DRM topology and print an advisory CRTC plan
   --test-drm PATH CONNECTOR  run atomic TEST_ONLY for one connector on an idle DRM card
+  --test-drm-multi PATH A,B[,C]  combined atomic TEST_ONLY for 2-8 idle outputs
+  --verify-vkms-multi PATH A,B[,C]  real independent flips on idle VKMS only
+  --verify-vkms PATH CONNECTOR  perform real page flips on an unused VKMS device only
   -h, --help                 show this help
   -V, --version              show the version
 ";
@@ -36,11 +56,28 @@ pub struct Options {
     pub socket: Option<String>,
     pub size: (i32, i32),
     pub headless_refresh: Option<i32>,
+    pub extra_outputs: Vec<((i32, i32), i32)>,
+    pub screenshot_output: usize,
+    pub vkms_output: Option<(PathBuf, String)>,
+    pub vkms_multi_output: Option<(PathBuf, Vec<String>)>,
+    pub lease_output: Option<(PathBuf, String)>,
+    pub native_output: Option<(PathBuf, String)>,
+    pub native_multi_connectors: Vec<String>,
+    pub native_gbm: bool,
+    pub native_resume: bool,
+    pub input_devices: Vec<PathBuf>,
+    pub input_auto: bool,
+    pub headless_gles: bool,
+    pub vkms_direct: bool,
+    pub render_node: Option<PathBuf>,
     pub spawn: Vec<String>,
     pub autostart: bool,
     pub exit_after: Option<Duration>,
     pub screenshot: Option<PathBuf>,
     pub screenshot_after: Duration,
+    pub record: Option<PathBuf>,
+    pub record_for: Option<u32>,
+    pub record_control: bool,
 }
 
 impl Default for Options {
@@ -51,11 +88,28 @@ impl Default for Options {
             socket: None,
             size: (1280, 800),
             headless_refresh: None,
+            extra_outputs: Vec::new(),
+            screenshot_output: 1,
+            vkms_output: None,
+            vkms_multi_output: None,
+            lease_output: None,
+            native_output: None,
+            native_multi_connectors: Vec::new(),
+            native_gbm: false,
+            native_resume: false,
+            input_devices: Vec::new(),
+            input_auto: false,
+            headless_gles: false,
+            vkms_direct: false,
+            render_node: None,
             spawn: Vec::new(),
             autostart: true,
             exit_after: None,
             screenshot: None,
             screenshot_after: Duration::from_secs(3),
+            record: None,
+            record_for: None,
+            record_control: false,
         }
     }
 }
@@ -65,6 +119,9 @@ pub enum Command {
     Run(Options),
     ProbeDrm(PathBuf),
     TestDrm(PathBuf, String),
+    TestDrmMulti(PathBuf, Vec<String>),
+    VerifyVkmsMulti(PathBuf, Vec<String>),
+    VerifyVkms(PathBuf, String),
     Help,
     Version,
 }
@@ -101,6 +158,16 @@ fn socket_name(value: &str) -> Result<String, String> {
     }
 }
 
+fn connectors(value: &str) -> Result<Vec<String>, String> {
+    let names: Vec<_> = value.split(',').map(str::to_owned).collect();
+    if !(2..=8).contains(&names.len()) || names.iter().any(|name| name.is_empty() || name.len() > 64 || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+        || names.iter().collect::<std::collections::HashSet<_>>().len() != names.len()
+    {
+        return Err("expected 2-8 distinct comma-separated connector names".into());
+    }
+    Ok(names)
+}
+
 pub fn parse<I>(args: I) -> Result<Command, String>
 where
     I: IntoIterator<Item = OsString>,
@@ -132,6 +199,13 @@ where
             "-h" | "--help" => return Ok(Command::Help),
             "-V" | "--version" => return Ok(Command::Version),
             "--probe-drm" => return Ok(Command::ProbeDrm(PathBuf::from(value(&arg)?))),
+            "--test-drm-multi" | "--verify-vkms-multi" => {
+                let path = PathBuf::from(value(&arg)?);
+                let names = connectors(&value(&arg)?)?;
+                if args.next().is_some() { return Err("unexpected arguments after multi-output diagnostic".into()); }
+                return Ok(if arg == "--test-drm-multi" { Command::TestDrmMulti(path, names) } else { Command::VerifyVkmsMulti(path, names) });
+            }
+            "--verify-vkms" => return Ok(Command::VerifyVkms(PathBuf::from(value(&arg)?), value(&arg)?)),
             "--backend" => {
                 options.backend = match value(&arg)?.as_str() {
                     "winit" => BackendKind::Winit,
@@ -148,16 +222,136 @@ where
                     .filter(|rate| (1_000..=1_000_000).contains(rate))
                     .ok_or_else(|| format!("invalid refresh {raw:?}, expected 1000..1000000 mHz"))?);
             }
+            "--headless-output" => {
+                let spec = value(&arg)?;
+                let (dimensions, rate) = spec.split_once('@').ok_or("expected WxH@MILLIHZ")?;
+                let refresh = rate.parse::<i32>().ok().filter(|rate| (1000..=1_000_000).contains(rate))
+                    .ok_or("headless refresh must be 1000..1000000 mHz")?;
+                options.extra_outputs.push((size(dimensions)?, refresh));
+            }
+            "--screenshot-output" => options.screenshot_output = value(&arg)?.parse().map_err(|_| "invalid screenshot output index")?,
+            "--vkms-output" => options.vkms_output = Some((PathBuf::from(value(&arg)?), value(&arg)?)),
+            "--vkms-multi-output" => options.vkms_multi_output = Some((PathBuf::from(value(&arg)?), connectors(&value(&arg)?)?)),
+            "--lease-output" => options.lease_output = Some((PathBuf::from(value(&arg)?), value(&arg)?)),
+            "--native-output" => {
+                if options.native_output.is_some() { return Err("duplicate native output configuration".into()); }
+                options.native_output = Some((PathBuf::from(value(&arg)?), value(&arg)?));
+            }
+            "--native-multi-output" => {
+                if options.native_output.is_some() { return Err("duplicate native output configuration".into()); }
+                let path = PathBuf::from(value(&arg)?);
+                let names = connectors(&value(&arg)?)?;
+                options.native_output = Some((path, names[0].clone()));
+                options.native_multi_connectors = names;
+            }
+            "--native-gbm" => options.native_gbm = true,
+            "--native-resume" => options.native_resume = true,
+            "--input-device" => options.input_devices.push(PathBuf::from(value(&arg)?)),
+            "--input-auto" => options.input_auto = true,
+            "--headless-gles" => options.headless_gles = true,
+            "--vkms-direct" => options.vkms_direct = true,
+            "--render-node" => options.render_node = Some(PathBuf::from(value(&arg)?)),
             "--spawn" => options.spawn.push(value(&arg)?),
             "--no-autostart" => options.autostart = false,
             "--exit-after" => options.exit_after = Some(seconds(&value(&arg)?)?),
             "--screenshot" => options.screenshot = Some(PathBuf::from(value(&arg)?)),
             "--screenshot-after" => options.screenshot_after = seconds(&value(&arg)?)?,
+            "--record" => options.record = Some(PathBuf::from(value(&arg)?)),
+            "--record-control" => options.record_control = true,
+            "--record-for" => {
+                options.record_for = Some(value(&arg)?.parse::<u32>().ok()
+                    .filter(|seconds| (1..=60).contains(seconds))
+                    .ok_or_else(|| "--record-for needs an integer from 1 to 60".to_owned())?);
+            }
             other => return Err(format!("unknown option {other:?}")),
         }
     }
+    if options.vkms_output.is_some() && (options.backend != BackendKind::Headless || options.autostart) {
+        return Err("--vkms-output requires --backend headless --no-autostart".into());
+    }
+    if options.headless_gles && options.backend != BackendKind::Headless {
+        return Err("--headless-gles requires --backend headless".into());
+    }
+    if options.render_node.is_some() && !options.headless_gles {
+        return Err("--render-node requires --headless-gles".into());
+    }
+    if options.vkms_direct && (!options.headless_gles || options.vkms_output.is_none()) {
+        return Err("--vkms-direct requires --headless-gles and --vkms-output".into());
+    }
+    if let Some((socket, connector)) = &options.lease_output {
+        if options.backend != BackendKind::Headless || options.autostart || !options.headless_gles
+            || options.render_node.is_none() || options.vkms_output.is_some() || options.vkms_direct
+            || !socket.is_absolute() || connector.is_empty()
+        {
+            return Err("--lease-output requires --backend headless --no-autostart --headless-gles --render-node PATH and an absolute host socket; cannot combine with VKMS".into());
+        }
+    }
+    if let Some((path, connector)) = &options.native_output {
+        if options.backend != BackendKind::Headless || options.autostart || !options.headless_gles
+            || options.render_node.is_none() || options.vkms_output.is_some() || options.lease_output.is_some()
+            || options.vkms_direct || (!path.is_absolute() && path != std::path::Path::new("auto")) || connector.is_empty()
+        {
+            return Err("--native-output requires --backend headless --no-autostart --headless-gles --render-node PATH and an absolute DRM device or auto; cannot combine with VKMS or lease".into());
+        }
+    } else if !options.input_devices.is_empty() || options.input_auto {
+        return Err("native input options require --native-output".into());
+    }
+    if options.input_auto && !options.input_devices.is_empty() {
+        return Err("--input-auto cannot combine with --input-device".into());
+    }
+    if options.render_node.as_deref() == Some(std::path::Path::new("auto")) && options.native_output.is_none() {
+        return Err("--render-node auto requires --native-output".into());
+    }
+    if options.input_devices.iter().any(|path| !path.is_absolute()) {
+        return Err("--input-device requires an absolute evdev path".into());
+    }
+    if options.native_gbm && options.native_output.is_none() {
+        return Err("--native-gbm requires --native-output".into());
+    }
+    if !options.native_multi_connectors.is_empty() && (!options.native_gbm || options.native_resume) {
+        return Err("native multi-output requires --native-gbm and does not yet support --native-resume".into());
+    }
+    if options.native_resume && options.native_output.is_none() {
+        return Err("--native-resume requires --native-output".into());
+    }
+    if !options.extra_outputs.is_empty() {
+        if options.backend != BackendKind::Headless || options.headless_gles || options.native_output.is_some()
+            || options.vkms_output.is_some() || options.lease_output.is_some()
+        {
+            return Err("--headless-output currently requires CPU-only headless rendering".into());
+        }
+        let pixels = u64::try_from(options.size.0).unwrap_or_default() * u64::try_from(options.size.1).unwrap_or_default()
+            + options.extra_outputs.iter().map(|((w,h),_)| (*w as u64) * (*h as u64)).sum::<u64>();
+        if options.extra_outputs.len() > 7 || pixels > 32 * 1024 * 1024 {
+            return Err("virtual outputs limited to 8 total and 32 megapixels".into());
+        }
+    }
+    if let Some((path, _)) = &options.vkms_multi_output {
+        if options.backend != BackendKind::Headless || options.autostart || options.headless_gles
+            || options.vkms_output.is_some() || options.native_output.is_some() || options.lease_output.is_some()
+            || !options.extra_outputs.is_empty() || !path.is_absolute()
+        {
+            return Err("--vkms-multi-output requires CPU headless --no-autostart, an absolute device path, and no other output options".into());
+        }
+    }
+    let output_count = if options.native_multi_connectors.is_empty() {
+        options.vkms_multi_output.as_ref().map_or(options.extra_outputs.len() + 1, |(_, names)| names.len())
+    } else { options.native_multi_connectors.len() };
+    if options.screenshot_output == 0 || options.screenshot_output > output_count
+        || (options.screenshot_output != 1 && options.screenshot.is_none()) {
+        return Err("invalid screenshot output index or missing screenshot path".into());
+    }
     if options.headless_refresh.is_some() && options.backend != BackendKind::Headless {
         return Err("--refresh-mhz is only supported by the headless backend".into());
+    }
+    if options.record.is_some() != options.record_for.is_some() {
+        return Err("--record and --record-for must be used together".into());
+    }
+    if options.record.is_some() && options.screenshot.is_some() {
+        return Err("--record cannot be combined with --screenshot".into());
+    }
+    if options.record_control && (options.record.is_some() || options.screenshot.is_some()) {
+        return Err("--record-control cannot be combined with startup capture".into());
     }
     Ok(Command::Run(options))
 }
@@ -171,6 +365,107 @@ mod tests {
             Command::Run(options) => Ok(options),
             other => Err(format!("unexpected {other:?}")),
         }
+    }
+
+    #[test]
+    fn native_multi_output_requires_gbm_and_disallows_resume() {
+        let args = ["--backend", "headless", "--no-autostart", "--headless-gles", "--render-node", "auto", "--native-multi-output", "auto", "DP-1,HDMI-A-1", "--native-gbm", "--input-auto"];
+        let parsed = run(&args).unwrap();
+        assert_eq!(parsed.native_multi_connectors, vec!["DP-1", "HDMI-A-1"]);
+        assert!(run(&args[..args.len()-2]).is_err());
+        let mut resume = args.to_vec();
+        resume.push("--native-resume");
+        assert!(run(&resume).is_err());
+        let mut duplicate = args.to_vec();
+        duplicate.extend(["--native-output", "auto", "DP-1"]);
+        assert!(run(&duplicate).is_err());
+    }
+
+    #[test]
+    fn live_multi_vkms_is_opt_in_and_exclusive() {
+        let args = ["--backend", "headless", "--no-autostart", "--vkms-multi-output", "/dev/dri/card1", "Virtual-1,Virtual-2"];
+        assert_eq!(run(&args).unwrap().vkms_multi_output.unwrap().1.len(), 2);
+        assert!(run(&["--vkms-multi-output", "/dev/dri/card1", "Virtual-1,Virtual-2"]).is_err());
+        let mut conflict = args.to_vec();
+        conflict.extend(["--headless-output", "800x600@60000"]);
+        assert!(run(&conflict).is_err());
+        let mut capture = args.to_vec();
+        capture.extend(["--screenshot", "/tmp/output.png", "--screenshot-output", "2"]);
+        assert!(run(&capture).is_ok());
+    }
+
+    #[test]
+    fn multi_output_diagnostics_require_distinct_connector_list() {
+        let parse_args = |args: &[&str]| parse(args.iter().map(OsString::from));
+        assert_eq!(parse_args(&["--test-drm-multi", "/dev/dri/card1", "DP-1,HDMI-A-1"]),
+            Ok(Command::TestDrmMulti(PathBuf::from("/dev/dri/card1"), vec!["DP-1".into(), "HDMI-A-1".into()])));
+        assert!(matches!(parse_args(&["--verify-vkms-multi", "/dev/dri/card1", "Virtual-1,Virtual-2"]), Ok(Command::VerifyVkmsMulti(_, _))));
+        for invalid in ["DP-1", "DP-1,DP-1", "DP-1,", "DP-1, HDMI-A-1", "a,b,c,d,e,f,g,h,i"] {
+            assert!(parse_args(&["--test-drm-multi", "/dev/dri/card1", invalid]).is_err());
+        }
+        assert!(parse_args(&["--verify-vkms-multi", "/dev/dri/card1", "Virtual-1,Virtual-2", "--spawn"]).is_err());
+    }
+
+    #[test]
+    fn virtual_outputs_require_cpu_headless_and_valid_rates() {
+        let args = ["--backend", "headless", "--headless-output", "800x600@144000", "--headless-output", "640x480@59940"];
+        assert_eq!(run(&args).unwrap().extra_outputs, vec![((800,600),144000),((640,480),59940)]);
+        assert!(run(&["--headless-output", "800x600@144000"]).is_err());
+        assert!(run(&["--backend", "headless", "--headless-output", "800x600@0"]).is_err());
+        assert!(run(&["--backend", "headless", "--headless-gles", "--headless-output", "800x600@60000"]).is_err());
+        assert!(run(&["--backend", "headless", "--headless-output", "16384x16384@60000"]).is_err());
+        assert!(run(&["--screenshot-output", "2"]).is_err());
+    }
+
+    #[test]
+    fn recording_options_require_a_bounded_duration_and_exclude_other_capture() {
+        assert!(run(&["--record", "test.webm", "--record-for", "60"]).is_ok());
+        assert!(run(&["--record-control"]).is_ok());
+        for args in [
+            vec!["--record", "test.webm"],
+            vec!["--record-for", "1"],
+            vec!["--record", "test.webm", "--record-for", "0"],
+            vec!["--record", "test.webm", "--record-for", "61"],
+            vec!["--record", "test.webm", "--record-for", "1.5"],
+            vec!["--record", "test.webm", "--record-for", "1", "--screenshot", "test.png"],
+            vec!["--record-control", "--screenshot", "test.png"],
+            vec!["--record-control", "--record", "test.webm", "--record-for", "1"],
+        ] {
+            assert!(run(&args).is_err(), "accepted {args:?}");
+        }
+    }
+
+    #[test]
+    fn headless_refresh_accepts_fractional_hz_as_integer_millihertz() {
+        assert_eq!(run(&["--refresh-mhz", "59940", "--backend", "headless"]).map(|o| o.headless_refresh), Ok(Some(59_940)));
+        assert_eq!(run(&["--backend", "headless", "--refresh-mhz", "240000"]).map(|o| o.headless_refresh), Ok(Some(240_000)));
+        assert!(run(&["--refresh-mhz", "144000"]).is_err());
+        assert!(run(&["--backend", "headless", "--refresh-mhz", "0"]).is_err());
+        assert!(run(&["--backend", "headless", "--refresh-mhz", "1000001"]).is_err());
+    }
+
+    #[test]
+    fn drm_probe_requires_a_path_and_is_a_separate_command() {
+        let fixture_card = "fixture/card0";
+        assert_eq!(
+            parse(["--probe-drm", fixture_card].iter().map(OsString::from)),
+            Ok(Command::ProbeDrm(PathBuf::from(fixture_card))),
+        );
+        assert!(parse(["--probe-drm"].iter().map(OsString::from)).is_err());
+    }
+
+    #[test]
+    fn test_drm_requires_an_explicit_device_and_connector() {
+        let parsed = parse(["--test-drm", "fixture/card0", "Virtual-1"].iter().map(OsString::from));
+        assert_eq!(
+            parsed,
+            Ok(Command::TestDrm(PathBuf::from("fixture/card0"), "Virtual-1".into()))
+        );
+        assert!(parse(["--test-drm", "fixture/card0"].iter().map(OsString::from)).is_err());
+        assert!(parse(["--test-drm"].iter().map(OsString::from)).is_err());
+        assert!(parse(["--test-drm", "fixture/card0", ""].iter().map(OsString::from)).is_err());
+        assert!(parse(["--test-drm", "fixture/card0", "Virtual-1", "--backend", "winit"].iter().map(OsString::from)).is_err());
+        assert!(parse(["--no-autostart", "--test-drm", "fixture/card0", "Virtual-1"].iter().map(OsString::from)).is_err());
     }
 
     #[test]
@@ -205,15 +500,6 @@ mod tests {
     }
 
     #[test]
-    fn headless_refresh_accepts_fractional_hz_as_integer_millihertz() {
-        assert_eq!(run(&["--refresh-mhz", "59940", "--backend", "headless"]).map(|o| o.headless_refresh), Ok(Some(59_940)));
-        assert_eq!(run(&["--backend", "headless", "--refresh-mhz", "240000"]).map(|o| o.headless_refresh), Ok(Some(240_000)));
-        assert!(run(&["--refresh-mhz", "144000"]).is_err());
-        assert!(run(&["--backend", "headless", "--refresh-mhz", "0"]).is_err());
-        assert!(run(&["--backend", "headless", "--refresh-mhz", "1000001"]).is_err());
-    }
-
-    #[test]
     fn tiny_size_is_rejected() {
         assert!(run(&["--size", "10x10"]).is_err());
     }
@@ -242,29 +528,120 @@ mod tests {
     }
 
     #[test]
-    fn drm_probe_requires_a_path_and_is_a_separate_command() {
-        let fixture_card = "fixture/card0";
-        assert_eq!(
-            parse(["--probe-drm", fixture_card].iter().map(OsString::from)),
-            Ok(Command::ProbeDrm(PathBuf::from(fixture_card))),
-        );
-        assert!(parse(["--probe-drm"].iter().map(OsString::from)).is_err());
+    fn native_resume_is_explicit_and_native_only() {
+        assert!(!Options::default().native_resume);
+        assert!(run(&["--native-resume"]).is_err());
+        assert!(run(&["--backend", "headless", "--no-autostart", "--headless-gles", "--render-node", "auto", "--native-output", "auto", "DP-1", "--native-resume"]).unwrap().native_resume);
     }
 
     #[test]
-    fn test_drm_requires_an_explicit_device_and_connector() {
-        let parsed = parse(["--test-drm", "fixture/card0", "Virtual-1"].iter().map(OsString::from));
-        assert_eq!(
-            parsed,
-            Ok(Command::TestDrm(PathBuf::from("fixture/card0"), "Virtual-1".into()))
-        );
-        assert!(parse(["--test-drm", "fixture/card0"].iter().map(OsString::from)).is_err());
-        assert!(parse(["--test-drm"].iter().map(OsString::from)).is_err());
-        assert!(parse(["--test-drm", "fixture/card0", ""].iter().map(OsString::from)).is_err());
-        assert!(parse(["--test-drm", "fixture/card0", "Virtual-1", "--backend", "winit"].iter().map(OsString::from)).is_err());
-        assert!(parse(["--no-autostart", "--test-drm", "fixture/card0", "Virtual-1"].iter().map(OsString::from)).is_err());
+    fn native_discovery_is_opt_in_and_exclusive() {
+        let args = ["--backend", "headless", "--no-autostart", "--headless-gles", "--render-node", "auto", "--native-output", "auto", "DP-1", "--input-auto"];
+        let parsed = run(&args).unwrap();
+        assert!(parsed.input_auto);
+        assert_eq!(parsed.native_output.unwrap().0, PathBuf::from("auto"));
+        let mut conflict = args.to_vec();
+        conflict.extend(["--input-device", "/dev/input/event1"]);
+        assert!(run(&conflict).is_err());
+        assert!(run(&["--input-auto"]).is_err());
+        assert!(run(&["--backend", "headless", "--headless-gles", "--render-node", "auto"]).is_err());
     }
 
+    #[test]
+    fn gbm_is_explicit_and_native_only() {
+        assert!(!Options::default().native_gbm);
+        assert!(run(&["--native-gbm"]).is_err());
+        assert!(run(&["--backend", "headless", "--no-autostart", "--headless-gles", "--vkms-output", "/dev/dri/card1", "Virtual-1", "--native-gbm"]).is_err());
+        assert!(run(&["--backend", "headless", "--no-autostart", "--headless-gles", "--render-node", "/dev/dri/renderD128", "--native-output", "/dev/dri/card0", "DP-1", "--native-gbm"]).unwrap().native_gbm);
+    }
+
+    #[test]
+    fn native_session_is_explicit_and_exclusive() {
+        let base = ["--backend", "headless", "--no-autostart", "--headless-gles", "--render-node", "/dev/dri/renderD128"];
+        let mut args = base.to_vec();
+        args.extend(["--native-output", "/dev/dri/card0", "DP-1", "--input-device", "/dev/input/event1", "--input-device", "/dev/input/event2"]);
+        let options = run(&args).unwrap();
+        assert_eq!(options.input_devices.len(), 2);
+        assert_eq!(options.native_output, Some((PathBuf::from("/dev/dri/card0"), "DP-1".into())));
+        assert!(run(&["--native-output", "/dev/dri/card0", "DP-1"]).is_err());
+        assert!(run(&["--input-device", "/dev/input/event1"]).is_err());
+        args.extend(["--lease-output", "/run/user/1000/wayland-0", "DP-1"]);
+        assert!(run(&args).is_err());
+        let mut invalid = base.to_vec();
+        invalid.extend(["--native-output", "/dev/dri/card0", "DP-1", "--input-device", "event1"]);
+        assert!(run(&invalid).is_err());
+    }
+
+    #[test]
+    fn lease_requires_explicit_host_and_render_device() {
+        let base = ["--backend", "headless", "--no-autostart", "--headless-gles", "--render-node", "/dev/dri/renderD128"];
+        let mut args = base.to_vec();
+        args.extend(["--lease-output", "/run/user/1000/wayland-0", "DP-1"]);
+        assert_eq!(run(&args).unwrap().lease_output, Some((PathBuf::from("/run/user/1000/wayland-0"), "DP-1".into())));
+        assert!(run(&["--lease-output", "/run/user/1000/wayland-0", "DP-1"]).is_err());
+        args.extend(["--vkms-output", "/dev/dri/card1", "Virtual-1"]);
+        assert!(run(&args).is_err());
+        let mut relative = base.to_vec();
+        relative.extend(["--lease-output", "wayland-0", "DP-1"]);
+        assert!(run(&relative).is_err());
+    }
+
+    #[test]
+    fn direct_rendering_is_explicit_and_requires_gles_and_vkms() {
+        assert!(run(&["--vkms-direct"]).is_err());
+        assert!(run(&["--backend", "headless", "--headless-gles", "--vkms-direct"]).is_err());
+        assert!(run(&["--backend", "headless", "--no-autostart", "--vkms-output", "/dev/dri/card1", "Virtual-1", "--vkms-direct"]).is_err());
+        let args = ["--backend", "headless", "--no-autostart", "--vkms-output", "/dev/dri/card1", "Virtual-1", "--headless-gles", "--vkms-direct"];
+        assert!(run(&args).unwrap().vkms_direct);
+        assert!(!Options::default().vkms_direct);
+    }
+
+    #[test]
+    fn gles_requires_headless_and_render_node_requires_gles() {
+        assert!(run(&["--headless-gles"]).is_err());
+        assert!(run(&["--backend", "headless", "--render-node", "/dev/dri/renderD128"]).is_err());
+        assert_eq!(run(&["--backend", "headless", "--headless-gles", "--render-node", "/dev/dri/renderD128"]).map(|o| o.render_node),
+            Ok(Some(PathBuf::from("/dev/dri/renderD128"))));
+        assert!(run(&["--backend", "headless", "--headless-gles"]).unwrap().headless_gles);
+    }
+
+    #[test]
+    fn vkms_output_requires_explicit_headless_test_session() {
+        assert_eq!(
+            run(&["--backend", "headless", "--no-autostart", "--vkms-output", "/dev/dri/card1", "Virtual-1"]).map(|o| o.vkms_output),
+            Ok(Some((PathBuf::from("/dev/dri/card1"), "Virtual-1".into())))
+        );
+        assert!(run(&["--vkms-output", "/dev/dri/card1", "Virtual-1"]).is_err());
+        assert!(run(&["--backend", "headless", "--vkms-output", "/dev/dri/card1", "Virtual-1"]).is_err());
+        assert!(run(&["--backend", "headless", "--no-autostart", "--vkms-output", "/dev/dri/card1"]).is_err());
+    }
+
+    #[test]
+    fn vkms_verification_requires_an_explicit_device_and_connector() {
+        assert_eq!(
+            parse(["--verify-vkms", "/dev/dri/card1", "Virtual-1"].iter().map(OsString::from)),
+            Ok(Command::VerifyVkms(PathBuf::from("/dev/dri/card1"), "Virtual-1".into()))
+        );
+        assert!(parse(["--verify-vkms", "/dev/dri/card1"].iter().map(OsString::from)).is_err());
+    }
+
+    #[test]
+    fn drm_test_requires_an_explicit_connector() {
+        assert_eq!(
+            parse(["--test-drm", "/dev/dri/card0", "DP-1"].iter().map(OsString::from)),
+            Ok(Command::TestDrm(PathBuf::from("/dev/dri/card0"), "DP-1".into()))
+        );
+        assert!(parse(["--test-drm", "/dev/dri/card0"].iter().map(OsString::from)).is_err());
+    }
+
+    #[test]
+    fn drm_probe_is_a_separate_command() {
+        assert_eq!(
+            parse(["--probe-drm", "/dev/dri/card0"].iter().map(OsString::from)),
+            Ok(Command::ProbeDrm(PathBuf::from("/dev/dri/card0")))
+        );
+        assert!(parse(["--probe-drm"].iter().map(OsString::from)).is_err());
+    }
 
     #[test]
     fn help_wins_over_other_options() {

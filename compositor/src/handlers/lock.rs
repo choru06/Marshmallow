@@ -9,7 +9,7 @@ use smithay::{
     delegate_session_lock,
     desktop::PopupUngrabStrategy,
     input::pointer::{CursorImageStatus, MotionEvent},
-    reexports::wayland_server::protocol::{wl_output::WlOutput, wl_surface::WlSurface},
+    reexports::wayland_server::{protocol::{wl_output::WlOutput, wl_surface::WlSurface}, Resource},
     utils::SERIAL_COUNTER,
     wayland::session_lock::{
         LockSurface, SessionLockHandler, SessionLockManagerState, SessionLocker,
@@ -30,8 +30,22 @@ impl SessionLockHandler for State {
         // `locked` is sent by `render_frame` once a locked frame is shown.
         self.clear_drag_snap();
         self.clear_snap_assist();
+        self.lock_epoch = self.lock_epoch.wrapping_add(1);
         self.lock = LockState::Pending(confirmation);
+        self.clear_recording_capture();
+        if let Some(recording) = self.recording.as_mut() {
+            recording.abort();
+        }
+        if let Some(control) = self.recording_control.as_mut() {
+            control.revoke();
+        }
         self.lock_surface = None;
+        self.primary_lock_epoch = None;
+        for extra in &mut self.extra_outputs {
+            extra.lock_surface = None;
+            extra.lock_epoch = None;
+            extra.dirty = true;
+        }
         self.close_overview();
         self.cancel_session_input();
         self.needs_redraw = true;
@@ -42,18 +56,37 @@ impl SessionLockHandler for State {
     fn unlock(&mut self) {
         info!("session unlocked");
         self.invalidate_activation_tokens();
+        self.lock_epoch = self.lock_epoch.wrapping_add(1);
         self.lock = LockState::Unlocked;
         self.lock_surface = None;
+        self.primary_lock_epoch = None;
+        for extra in &mut self.extra_outputs {
+            extra.lock_surface = None;
+            extra.lock_epoch = None;
+            extra.dirty = true;
+        }
         self.cancel_session_input();
         self.needs_redraw = true;
         self.update_focus();
         self.refresh_workspace_pointer();
     }
 
-    fn new_surface(&mut self, surface: LockSurface, _output: WlOutput) {
-        // One output in stage 0, so every lock surface covers it.
-        self.configure_lock_surface(&surface);
-        self.lock_surface = Some(surface);
+    fn new_surface(&mut self, surface: LockSurface, wl_output: WlOutput) {
+        let Some(output) = smithay::output::Output::from_resource(&wl_output) else { return };
+        if output == self.output {
+            self.configure_lock_surface(&surface);
+            self.lock_surface = Some(surface);
+        } else {
+            let Some(size) = self.space.output_geometry(&output).map(|geometry| geometry.size) else { return };
+            let Some(extra) = self.extra_outputs.iter_mut().find(|extra| extra.output == output) else { return };
+            surface.with_pending_state(|state| {
+                state.size = Some((size.w.max(1) as u32, size.h.max(1) as u32).into());
+            });
+            surface.send_configure();
+            extra.lock_surface = Some(surface);
+            extra.dirty = true;
+        }
+        self.needs_redraw = true;
         self.update_focus();
         self.refresh_workspace_pointer();
     }
@@ -104,7 +137,10 @@ impl State {
     }
 
     pub fn lock_wl_surface(&self) -> Option<&WlSurface> {
-        self.lock_surface.as_ref().map(LockSurface::wl_surface)
+        self.lock_surface.as_ref().into_iter()
+            .chain(self.extra_outputs.iter().filter_map(|extra| extra.lock_surface.as_ref()))
+            .map(LockSurface::wl_surface)
+            .find(|surface| surface.is_alive())
     }
 }
 

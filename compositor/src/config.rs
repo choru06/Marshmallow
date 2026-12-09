@@ -50,6 +50,8 @@ pub enum SnapGroupAction {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
     CloseWindow,
+    Screenshot,
+    ConfirmRecording,
     Quit,
     ReleasePointer,
     ReloadConfig,
@@ -504,6 +506,8 @@ fn parse_binding(raw: &RawBinding, zones: &BTreeMap<String, SnapZone>) -> Result
     }
     let action = match raw.action.as_str() {
         "close" => Action::CloseWindow,
+        "screenshot" => Action::Screenshot,
+        "confirm-recording" => Action::ConfirmRecording,
         "quit" => Action::Quit,
         "release-pointer" => Action::ReleasePointer,
         "reload-config" => Action::ReloadConfig,
@@ -672,6 +676,8 @@ pub fn find_binding<'a>(
 fn default_bindings() -> Vec<Binding> {
     let table = [
         ("Super+Q", Action::CloseWindow),
+        ("Print", Action::Screenshot),
+        ("Super+Ctrl+Alt+R", Action::ConfirmRecording),
         ("Super+Shift+E", Action::Quit),
         ("Super+Escape", Action::ReleasePointer),
         ("Super+Shift+R", Action::ReloadConfig),
@@ -1014,6 +1020,22 @@ action = "snap-group-move-to-workspace-3""#,
         assert_eq!(action_for(&config, "Super+Q"), Some(Action::CloseWindow));
         assert_eq!(action_for(&config, "Super+Shift+E"), Some(Action::Quit));
         assert!(matches!(action_for(&config, "Super+Return"), Some(Action::Spawn(_))));
+    }
+
+    #[test]
+    fn native_recording_approval_binding_is_configurable() {
+        assert_eq!(action_for(&Config::default(), "Super+Ctrl+Alt+R"), Some(Action::ConfirmRecording));
+        let custom = parse("default_bindings = false\n[[binding]]\nkeys = \"Ctrl+Alt+R\"\naction = \"confirm-recording\"").unwrap();
+        assert_eq!(action_for(&custom, "Ctrl+Alt+R"), Some(Action::ConfirmRecording));
+        assert_eq!(action_for(&custom, "Super+Ctrl+Alt+R"), None);
+    }
+
+    #[test]
+    fn native_screenshot_binding_is_configurable() {
+        assert_eq!(action_for(&Config::default(), "Print"), Some(Action::Screenshot));
+        let custom = parse("default_bindings = false\n[[binding]]\nkeys = \"Ctrl+Alt+S\"\naction = \"screenshot\"").unwrap();
+        assert_eq!(action_for(&custom, "Ctrl+Alt+S"), Some(Action::Screenshot));
+        assert_eq!(action_for(&custom, "Print"), None);
     }
 
     #[test]

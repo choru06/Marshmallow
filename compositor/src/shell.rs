@@ -155,6 +155,21 @@ impl State {
         self.space.output_geometry(&self.output).unwrap_or_default()
     }
 
+    pub fn output_at(&self, point: Point<f64, Logical>) -> Option<&smithay::output::Output> {
+        self.outputs().find(|output| self.space.output_geometry(output).is_some_and(|rect| {
+            point.x >= f64::from(rect.loc.x) && point.y >= f64::from(rect.loc.y)
+                && point.x < f64::from(rect.loc.x) + f64::from(rect.size.w)
+                && point.y < f64::from(rect.loc.y) + f64::from(rect.size.h)
+        }))
+    }
+
+    pub fn usable_area_at(&self, point: Point<f64, Logical>) -> Rectangle<i32, Logical> {
+        let output = self.output_at(point).unwrap_or(&self.output);
+        let mut zone = layer_map_for_output(output).non_exclusive_zone();
+        zone.loc += self.space.output_geometry(output).unwrap_or_default().loc;
+        zone
+    }
+
     /// Output area left after layer-shell exclusive zones.
     pub fn usable_area(&self) -> Rectangle<i32, Logical> {
         let mut zone = layer_map_for_output(&self.output).non_exclusive_zone();
@@ -175,11 +190,13 @@ impl State {
         if let Some(window) = self.window_for_surface(surface) {
             return self.space.element_geometry(&window);
         }
-        let map = layer_map_for_output(&self.output);
-        let layer = map.layer_for_surface(surface, WindowSurfaceType::TOPLEVEL)?;
-        let mut geometry = map.layer_geometry(layer)?;
-        geometry.loc += self.output_geometry().loc;
-        Some(geometry)
+        self.outputs().find_map(|output| {
+            let map = layer_map_for_output(output);
+            let layer = map.layer_for_surface(surface, WindowSurfaceType::TOPLEVEL)?;
+            let mut geometry = map.layer_geometry(layer)?;
+            geometry.loc += self.space.output_geometry(output)?.loc;
+            Some(geometry)
+        })
     }
 
     pub fn top_fullscreen_window(&self) -> Option<Window> {
@@ -659,14 +676,14 @@ impl State {
     /// Re-evaluates the focus policy and applies the result if it changed.
     pub fn update_focus(&mut self) {
         self.refresh_popup_grab();
-        let layers: Vec<LayerCandidate<WlSurface>> = layer_map_for_output(&self.output)
-            .layers()
-            .map(|layer| LayerCandidate {
+        let mut layers: Vec<LayerCandidate<WlSurface>> = Vec::new();
+        for output in self.outputs() {
+            layers.extend(layer_map_for_output(output).layers().map(|layer| LayerCandidate {
                 id: layer.wl_surface().clone(),
                 level: layer_level(layer.layer()),
                 interactivity: interactivity(layer.cached_state().keyboard_interactivity),
-            })
-            .collect();
+            }));
+        }
         let top = self.stack.top_visible();
         let preferred = self.requested_window_focus.as_ref()
             .filter(|window| self.stack.is_visible(window)
@@ -750,9 +767,20 @@ impl State {
     pub fn output_layout_changed(&mut self) {
         self.clear_snap_assist();
         self.close_overview();
-        layer_map_for_output(&self.output).arrange();
+        for output in self.outputs() {
+            layer_map_for_output(output).arrange();
+        }
         if let Some(surface) = &self.lock_surface {
             self.configure_lock_surface(surface);
+        }
+        for extra in &self.extra_outputs {
+            if let (Some(surface), Some(geometry)) = (&extra.lock_surface, self.space.output_geometry(&extra.output)) {
+                let size = geometry.size;
+                surface.with_pending_state(|state| {
+                    state.size = Some((size.w.max(1) as u32, size.h.max(1) as u32).into());
+                });
+                surface.send_configure();
+            }
         }
         self.usable_area = self.usable_area();
         self.refit_windows();
@@ -797,7 +825,10 @@ impl State {
                 }
                 None => {
                     if let Some(location) = self.space.element_location(&window) {
-                        let clamped = keep_reachable(location, window.geometry().size, usable);
+                        let size = window.geometry().size;
+                        let center = (location + Point::from((size.w / 2, size.h / 2))).to_f64();
+                        let area = if self.extra_outputs.is_empty() { usable } else { self.usable_area_at(center) };
+                        let clamped = keep_reachable(location, size, area);
                         if clamped != location {
                             self.space.map_element(window.clone(), clamped, false);
                         }
@@ -1394,12 +1425,18 @@ impl State {
     /// What is under `point`, honouring the render order (lock screen,
     /// overlay, fullscreen window, top, windows, bottom, background).
     pub fn hit_test(&self, point: Point<f64, Logical>) -> Option<(Hit, WlSurface, Point<f64, Logical>)> {
+        let output = self.output_at(point)?;
+        let output_loc = self.space.output_geometry(output)?.loc;
         if self.lock.is_locked() {
-            let surface = self.lock_wl_surface()?;
-            return Some((Hit::Lock, surface.clone(), self.output_geometry().loc.to_f64()));
+            let surface = if output == &self.output {
+                self.lock_surface.as_ref()
+            } else {
+                self.extra_outputs.iter().find(|extra| &extra.output == output)?.lock_surface.as_ref()
+            }?.wl_surface();
+            if !surface.is_alive() { return None; }
+            return Some((Hit::Lock, surface.clone(), output_loc.to_f64()));
         }
-        let output_loc = self.output_geometry().loc;
-        let map = layer_map_for_output(&self.output);
+        let map = layer_map_for_output(output);
         let layer_hit = |layer: Layer| {
             let surface = map.layer_under(layer, point - output_loc.to_f64())?;
             let geometry = map.layer_geometry(surface)?;
@@ -1425,7 +1462,7 @@ impl State {
         if let Some(hit) = layer_hit(Layer::Overlay) {
             return Some(hit);
         }
-        let fullscreen = self.top_fullscreen_window();
+        let fullscreen = if output == &self.output { self.top_fullscreen_window() } else { None };
         let fullscreen_windows = fullscreen.as_ref()
             .map_or_else(Vec::new, |root| self.stack.visible_transient_tree(root));
         if let Some(hit) = fullscreen_windows.iter().rev().find_map(|window| window_hit(window)) {
@@ -1451,11 +1488,11 @@ impl State {
         match hit {
             Hit::Window(window) => self.activate_window(window),
             Hit::Layer(surface) => {
-                let wants_focus = layer_map_for_output(&self.output)
+                let wants_focus = self.outputs().any(|output| layer_map_for_output(output)
                     .layer_for_surface(surface, WindowSurfaceType::TOPLEVEL)
                     .is_some_and(|layer| {
                         layer.cached_state().keyboard_interactivity != KeyboardInteractivity::None
-                    });
+                    }));
                 if wants_focus && surface.is_alive() {
                     self.requested_layer = Some(surface.clone());
                     self.update_focus();
@@ -1493,3 +1530,20 @@ mod focus_isolation_tests;
 
 #[cfg(test)]
 mod transient_tests;
+
+#[cfg(test)]
+mod multi_output_tests {
+    use crate::{backend::headless, test_support::TestServer};
+
+    #[test]
+    fn output_routing_respects_boundary_and_rejects_points_outside_all_outputs() {
+        let mut server = TestServer::new();
+        let extra = headless::virtual_outputs(&server.state.output, &[((640, 480), 60_000)])
+            .expect("second output");
+        server.state.add_extra_outputs(extra);
+        assert_eq!(server.state.output_at((799.0, 10.0).into()), Some(&server.state.output));
+        assert_eq!(server.state.output_at((800.0, 10.0).into()), Some(&server.state.extra_outputs[0].output));
+        assert!(server.state.output_at((1440.0, 10.0).into()).is_none());
+        assert!(server.state.output_at((800.0, 480.0).into()).is_none());
+    }
+}

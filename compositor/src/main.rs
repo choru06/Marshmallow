@@ -6,15 +6,23 @@ mod activation;
 mod backend;
 mod cli;
 mod config;
+mod drm_lease;
 mod drm_probe;
+#[cfg(feature = "native-session")]
+mod gbm_scanout;
 mod grabs;
 mod handlers;
 mod input;
+#[cfg(feature = "native-session")]
+mod native_session;
 mod overview;
 mod overview_text;
 mod overview_skin;
 mod pointer_constraints;
 mod render;
+mod recording;
+mod recording_control;
+mod recording_lease;
 mod reload;
 mod shell;
 mod spawn;
@@ -50,6 +58,24 @@ const DEFAULT_LOG_FILTER: &str = "warn,marshmallow_compositor=info";
 fn main() -> ExitCode {
     let options = match cli::parse(std::env::args_os().skip(1)) {
         Ok(Command::Run(options)) => options,
+        Ok(Command::VerifyVkms(path, connector)) => {
+            return match drm_probe::verify_vkms(&path, &connector) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(err) => { eprintln!("VKMS verification {} {connector}: {err}", path.display()); ExitCode::FAILURE }
+            };
+        }
+        Ok(Command::TestDrmMulti(path, connectors)) => {
+            return match drm_probe::test_multi_atomic(&path, &connectors) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(err) => { eprintln!("multi-output DRM TEST_ONLY {}: {err}", path.display()); ExitCode::FAILURE }
+            };
+        }
+        Ok(Command::VerifyVkmsMulti(path, connectors)) => {
+            return match drm_probe::verify_multi_vkms(&path, &connectors) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(err) => { eprintln!("multi-output VKMS verification {}: {err}", path.display()); ExitCode::FAILURE }
+            };
+        }
         Ok(Command::ProbeDrm(path)) => {
             return match drm_probe::probe(&path) {
                 Ok(()) => ExitCode::SUCCESS,
@@ -124,6 +150,9 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
     let display: Display<State> = Display::new()?;
 
     let mut winit_events = None;
+    let mut multi_outputs = Vec::new();
+    #[cfg(feature = "native-session")]
+    let mut native_events = None;
     let (backend, output) = match options.backend {
         BackendKind::Winit => {
             let (backend, events, output) = backend::winit::init(options.size)?;
@@ -131,7 +160,41 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
             (Backend::Winit(backend), output)
         }
         BackendKind::Headless => {
-            let (backend, output) = backend::headless::init(options.size, options.headless_refresh.unwrap_or(60_000))?;
+            let (backend, output) = if let Some((path, names)) = &options.vkms_multi_output {
+                let (backend, output, extra) = backend::headless::init_multi_vkms(path, names)?;
+                multi_outputs = extra;
+                (backend, output)
+            } else if let Some((path, connector)) = &options.native_output {
+                #[cfg(not(feature = "native-session"))]
+                { let _ = (path, connector); return Err("native output requires a build with --features native-session".into()); }
+                #[cfg(feature = "native-session")]
+                {
+                    let (session, notifier) = native_session::open()?;
+                    let render = options.render_node.as_deref().ok_or("missing render node")?;
+                    let (path, render, monitor, device_id) = native_session::discover(&session, path, render)?;
+                    let input = native_session::input(&session, &options.input_devices, options.input_auto)?;
+                    let (backend, output) = if options.native_multi_connectors.is_empty() {
+                        backend::headless::init_native(&session, &path, connector, Some(&render), options.native_gbm)?
+                    } else {
+                        let (backend, output, extra) = backend::headless::init_multi_native(&session, &path, &options.native_multi_connectors, &render)?;
+                        multi_outputs = extra;
+                        (backend, output)
+                    };
+                    let resume = options.native_resume.then(|| native_session::ResumeConfig {
+                        primary: path, render, connector: connector.clone(), gbm: options.native_gbm,
+                        input_paths: options.input_devices.clone(), input_auto: options.input_auto,
+                    });
+                    native_events = Some((session, notifier, input, monitor, device_id, resume));
+                    (backend, output)
+                }
+            } else {
+                match (&options.lease_output, &options.vkms_output) {
+                    (Some((socket, connector)), None) => backend::headless::init_leased(socket, connector, options.render_node.as_deref())?,
+                    (None, Some((path, connector))) => backend::headless::init_vkms(path, connector, options.headless_gles, options.render_node.as_deref(), options.vkms_direct)?,
+                    (None, None) => backend::headless::init_with_renderer(options.size, options.headless_refresh.unwrap_or(60_000), options.headless_gles, options.render_node.as_deref())?,
+                    (Some(_), Some(_)) => return Err("conflicting KMS outputs".into()),
+                }
+            };
             (Backend::Headless(backend), output)
         }
     };
@@ -148,10 +211,19 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
     state.config_path = config_path;
     state.zone_profile_path = zone_profile_path;
     state.zone_profile_monitor = zone_monitor;
+    if multi_outputs.is_empty() {
+        multi_outputs = backend::headless::virtual_outputs(&state.output, &options.extra_outputs)?;
+    }
+    state.add_extra_outputs(multi_outputs);
 
     match winit_events {
         Some(events) => backend::winit::register(&mut state, events, &handle)?,
         None => backend::headless::register(&mut state)?,
+    }
+
+    #[cfg(feature = "native-session")]
+    if let Some((session, notifier, input, monitor, device_id, resume)) = native_events {
+        native_session::register(&handle, session, notifier, input, monitor, device_id, resume)?;
     }
 
     if let Some(after) = options.exit_after {
@@ -162,9 +234,33 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
         })?;
     }
     if let Some(path) = options.screenshot.clone() {
+        let output_index = options.screenshot_output;
         handle.insert_source(Timer::from_duration(options.screenshot_after), move |_, _, state| {
-            state.take_screenshot(&path);
+            if output_index == 1 { state.take_screenshot(&path); }
+            else { state.capture_virtual(output_index - 2, &path); }
             TimeoutAction::Drop
+        })?;
+    }
+
+    if options.record_control {
+        state.recording_control = Some(recording_control::Control::bind(&state.socket_name)?);
+        handle.insert_source(Timer::from_duration(Duration::ZERO), |_, _, state| {
+            if let Some(mut control) = state.recording_control.take() {
+                control.poll(state);
+                state.recording_control = Some(control);
+            }
+            TimeoutAction::ToDuration(Duration::from_millis(20))
+        })?;
+    }
+    if let (Some(path), Some(seconds)) = (&options.record, options.record_for) {
+        state.begin_recording(path, seconds, recording_lease::RecordingLease::acquire()?)?;
+        handle.insert_source(Timer::from_duration(Duration::ZERO), |_, _, state| {
+            let _ = state.tick_recording(|| true);
+            if state.recording.is_some() {
+                TimeoutAction::ToDuration(Duration::from_millis(20))
+            } else {
+                TimeoutAction::Drop
+            }
         })?;
     }
 
@@ -187,10 +283,23 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
     // need not poll at 60 Hz.
     run_event_loop(&mut event_loop, &mut state, |state| state.service_occluded_frames(), |state| {
         state.refresh();
-        if state.needs_redraw {
+        if matches!(&state.backend, Backend::Headless(_)) {
+            state.fanout_redraw();
+            if let Err(err) = backend::headless::schedule_virtual_frames(state) {
+                state.fail_kms(&err);
+            }
+        }
+        if state.needs_redraw || state.primary_dirty {
             state.backend.schedule_redraw(&state.loop_handle);
         }
     })?;
+    if matches!(&state.backend, Backend::Headless(backend) if backend.failed()) {
+        return Err("KMS scanout failed".into());
+    }
+    state.clear_recording_capture();
+    if let Some(mut recording) = state.recording.take() {
+        recording.discard();
+    }
     info!("compositor stopped");
     Ok(())
 }

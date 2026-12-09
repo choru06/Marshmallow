@@ -19,8 +19,11 @@ Rectangle {
     property bool decorative: true
     // Structural transitions stretch the existing cached finish, not its Canvas.
     property bool holdFinishRaster: false
-    // Opt-in diagnostics may observe the actual Canvas without traversing children.
-    readonly property alias finishRaster: finishCanvas
+    // Null until first visible use; diagnostics must guard this optional Canvas.
+    readonly property var finishRaster: finishLoader.item
+    readonly property bool finishRequested: visible
+        && FinishPolicy.raster(finishQuality, theme.highContrast, preserveContentColor,
+            color.a, finish, decorative ? ornament : "none", activeEffects.length)
     // Explicit opt-in only for actual dock and sheet surfaces. Never capture
     // the compositor or change the rectangle, content, or input bounds.
     property real glassStrength: 0
@@ -77,22 +80,32 @@ Rectangle {
         }
     }
 
-    MaterialDecoration {
-        id: finishCanvas
-        objectName: "materialFinish"
-        theme: surface.theme
-        cornerRadius: surface.radius
-        holdRaster: surface.holdFinishRaster
-        surfaceColor: surface.color
-        material: surface.finish
-        decoration: surface.decorative ? surface.ornament : "none"
-        effectLayers: surface.activeEffects
-        effectStrength: surface.setting(surface.effectStrengthOverride, "effectStrength", 55) / 100
-        gloss: surface.setting(surface.glossOverride, "glossStrength", 60) / 100
-        texture: surface.setting(surface.textureOverride, "textureStrength", 45) / 100
-        // Fallbacks are Config's defaults (SettingsSchema).
-        ornaments: surface.setting(surface.decorationStrengthOverride, "decorationStrength", 40) / 100
-        visible: FinishPolicy.raster(surface.finishQuality, surface.theme.highContrast, surface.preserveContentColor,
-            surface.color.a, material, decoration, effectLayers.length)
+    Loader {
+        id: finishLoader
+        objectName: "materialFinishLoader"
+        active: false
+        visible: surface.finishRequested
+        // Keep the first raster across hover, visibility and policy changes.
+        readonly property bool requested: surface.finishRequested
+        onRequestedChanged: if (requested) active = true
+        Component.onCompleted: if (requested) active = true
+        // No Loader size: the raster owns its throttled/held geometry.
+        sourceComponent: MaterialDecoration {
+            objectName: "materialFinish"
+            targetWidth: surface.width
+            targetHeight: surface.height
+            theme: surface.theme
+            cornerRadius: surface.radius
+            holdRaster: surface.holdFinishRaster
+            surfaceColor: surface.color
+            material: surface.finish
+            decoration: surface.decorative ? surface.ornament : "none"
+            effectLayers: surface.activeEffects
+            effectStrength: surface.setting(surface.effectStrengthOverride, "effectStrength", 55) / 100
+            gloss: surface.setting(surface.glossOverride, "glossStrength", 60) / 100
+            texture: surface.setting(surface.textureOverride, "textureStrength", 45) / 100
+            // Fallbacks are Config's defaults (SettingsSchema).
+            ornaments: surface.setting(surface.decorationStrengthOverride, "decorationStrength", 40) / 100
+        }
     }
 }

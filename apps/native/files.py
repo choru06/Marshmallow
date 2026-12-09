@@ -6,6 +6,7 @@ import unicodedata
 from pathlib import Path
 
 from .files_preview import file_identity, preview_kind
+from .files_properties import property_identity
 from .files_open import open_candidate
 from .files_compat import compat_candidate
 from .files_mutations import directory_identity, entry_identity, open_directory
@@ -90,7 +91,9 @@ def _scan_once(directory, directory_id, limit):
     selection_identities = {}
     uid = os.getuid()
     with open_directory(directory, directory_id) as fd, os.scandir(fd) as entries:
-        before = entry_identity(os.fstat(fd))
+        root_info = os.fstat(fd)
+        before = entry_identity(root_info)
+        property_identities = {directory: property_identity(root_info)}
         for index, entry in enumerate(entries):
             if index >= limit:
                 limited = True
@@ -114,6 +117,7 @@ def _scan_once(directory, directory_id, limit):
             if kind == 'file':
                 identities[entry_path] = file_identity(info)
             if kind in ('file', 'directory'):
+                property_identities[entry_path] = property_identity(info)
                 mutation_identities[entry_path] = entry_identity(info)
             rows.append({'name': entry.name, 'path': entry_path, 'kind': kind,
                          'previewKind': preview, 'canOpen': can_open, 'canCompat': can_compat,
@@ -131,7 +135,7 @@ def _scan_once(directory, directory_id, limit):
             'skipped': skipped, 'limited': limited, 'identities': identities,
             'nameOrdered': True,
             'directoryIdentity': directory_id, 'mutationIdentities': mutation_identities,
-            'selectionIdentities': selection_identities}
+            'selectionIdentities': selection_identities, 'propertyIdentities': property_identities}
 
 
 def index_names(rows):

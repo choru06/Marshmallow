@@ -3,7 +3,7 @@ from collections import OrderedDict
 from copy import deepcopy
 from threading import Lock
 
-from .files_preview import check_preview_cancel, preview_kind, verified_file
+from .files_preview import PreviewPathChanged, check_preview_cancel, preview_kind, verified_file
 
 MAX_ENTRIES = 12
 MAX_BYTES = 8 * 1024 * 1024
@@ -45,7 +45,7 @@ class PreviewCache:
             self._items.clear()
             self._bytes = 0
 
-    def load(self, path, expected, decoder, *, cancelled=None):
+    def load(self, path, expected, decoder, *, publish=None, cancelled=None):
         check_preview_cancel(cancelled)
         kwargs = {}
         if cancelled is not None:
@@ -67,9 +67,37 @@ class PreviewCache:
                     self._items.move_to_end(key)
             return deepcopy(hit[0])
 
-        result = decoder(path, expected, **kwargs)
+        def verify_progressive():
+            try:
+                self._verify_current(key)
+            except (OSError, ValueError, RuntimeError) as error:
+                if isinstance(error, PreviewPathChanged):
+                    raise
+                # A readable fast snapshot must not survive a lost path/access
+                # during refinement. Keep legacy cache-hit OSError semantics.
+                raise PreviewPathChanged('file unavailable') from error
+
+        if publish is not None:
+            def checked_publish(result):
+                check_preview_cancel(cancelled)
+                verify_progressive()
+                check_preview_cancel(cancelled)
+                publish(result)
+            kwargs['publish'] = checked_publish
+        try:
+            result = decoder(path, expected, **kwargs)
+        except (OSError, ValueError, RuntimeError):
+            check_preview_cancel(cancelled)
+            if publish is not None:
+                verify_progressive()
+            else:
+                self._verify_current(key)
+            raise
         check_preview_cancel(cancelled)
-        self._verify_current(key)
+        if publish is not None:
+            verify_progressive()
+        else:
+            self._verify_current(key)
         source = result.get('source', '')
         if result.get('kind') == 'image' and _encoded(source) and len(source) <= self._max_bytes:
             with self._lock:

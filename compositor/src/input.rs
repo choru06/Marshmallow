@@ -42,6 +42,51 @@ fn clamp_pointer(location: Point<f64, Logical>, output: Rectangle<i32, Logical>)
     Some((location.x.clamp(left, right), location.y.clamp(top, bottom)).into())
 }
 
+fn native_named_cursor_moved(
+    previous: Point<f64, Logical>, current: Point<f64, Logical>,
+    status: &smithay::input::pointer::CursorImageStatus, native_output: bool,
+) -> bool {
+    native_output && previous != current
+        && matches!(status, smithay::input::pointer::CursorImageStatus::Named(_))
+}
+
+// A relative device cannot accumulate movement in an unmapped gap. When it
+// pushes outward from an edge, cross to the nearest aligned output instead.
+fn bridge_pointer_gap(
+    current: Point<f64, Logical>, wanted: Point<f64, Logical>, outputs: &[Rectangle<i32, Logical>],
+) -> Option<Point<f64, Logical>> {
+    if outputs.iter().any(|output| output.to_f64().contains(wanted)) { return None; }
+    let source = outputs.iter().find(|output| output.to_f64().contains(current))?;
+    let left = f64::from(source.loc.x);
+    let top = f64::from(source.loc.y);
+    let right = left + f64::from(source.size.w);
+    let bottom = top + f64::from(source.size.h);
+    const EDGE: f64 = 1.0 / 1024.0;
+    outputs.iter().filter_map(|output| {
+        if output == source || output.size.w <= 0 || output.size.h <= 0 { return None; }
+        let x = f64::from(output.loc.x);
+        let y = f64::from(output.loc.y);
+        let far_x = x + f64::from(output.size.w);
+        let far_y = y + f64::from(output.size.h);
+        let aligned_y = wanted.y >= y && wanted.y < far_y;
+        let aligned_x = wanted.x >= x && wanted.x < far_x;
+        if current.x >= right - EDGE && wanted.x > current.x && x > right && aligned_y {
+            Some(Point::from((x, wanted.y)))
+        } else if current.x <= left && wanted.x < current.x && far_x < left && aligned_y {
+            Some(Point::from((far_x - EDGE, wanted.y)))
+        } else if current.y >= bottom - EDGE && wanted.y > current.y && y > bottom && aligned_x {
+            Some(Point::from((wanted.x, y)))
+        } else if current.y <= top && wanted.y < current.y && far_y < top && aligned_x {
+            Some(Point::from((wanted.x, far_y - EDGE)))
+        } else {
+            None
+        }
+    }).min_by(|a, b| {
+        (current.x - a.x).hypot(current.y - a.y)
+            .total_cmp(&(current.x - b.x).hypot(current.y - b.y))
+    })
+}
+
 const BTN_LEFT: u32 = 0x110;
 const BTN_RIGHT: u32 = 0x111;
 
@@ -143,6 +188,7 @@ impl State {
             InputEvent::TouchDown { event } => {
                 let output = self.output_geometry();
                 let location = touch_location.unwrap_or_else(|| event.position_transformed(output.size) + output.loc.to_f64());
+                if !location.x.is_finite() || !location.y.is_finite() { return; }
                 let slot = event.slot();
                 self.assist_touch.forget_orphan(slot);
                 self.discarded_overview_touches.retain(|old| *old != slot);
@@ -163,6 +209,7 @@ impl State {
             InputEvent::TouchMotion { event } => {
                 let output = self.output_geometry();
                 let location = touch_location.unwrap_or_else(|| event.position_transformed(output.size) + output.loc.to_f64());
+                if !location.x.is_finite() || !location.y.is_finite() { return; }
                 if self.assist_touch.is_orphaned(event.slot()) || self.discarded_overview_touches.contains(&event.slot()) {
                     return;
                 }
@@ -424,6 +471,11 @@ impl State {
             {
                 return FilterResult::Forward;
             }
+            if binding.action == Action::ConfirmRecording
+                && !state.recording_control.as_ref().is_some_and(|control| control.awaiting_confirmation())
+            {
+                return FilterResult::Forward;
+            }
             state.suppressed_keys.push(keycode);
             FilterResult::Intercept(Some(binding.action.clone()))
         });
@@ -464,6 +516,17 @@ impl State {
                 self.loop_signal.stop();
             }
             Action::Spawn(argv) => spawn::spawn(&argv, &self.socket_name),
+            Action::Screenshot => self.take_user_screenshot(),
+            Action::ConfirmRecording => {
+                if !self.lock.is_locked()
+                    && self.recording_control.as_ref().is_some_and(|control| control.awaiting_confirmation())
+                {
+                    if let Some(mut control) = self.recording_control.take() {
+                        control.confirm(self);
+                        self.recording_control = Some(control);
+                    }
+                }
+            }
             Action::CloseWindow => {
                 if let Some(toplevel) = self.focused_window().and_then(|w| w.toplevel().cloned()) {
                     toplevel.send_close();
@@ -584,9 +647,17 @@ impl State {
         let Some(pointer) = self.seat.get_pointer() else {
             return;
         };
+        let previous = pointer.current_location();
         let constrained = self.constrain_pointer_motion(location);
         let Some(mut location) = constrained.as_ref().map(|(position, _, _)| *position)
-            .or_else(|| clamp_pointer(location, self.output_geometry())) else { return; };
+            .or_else(|| {
+                let outputs: Vec<_> = self.space.outputs().filter_map(|output| self.space.output_geometry(output)).collect();
+                relative.as_ref().and_then(|_| bridge_pointer_gap(pointer.current_location(), location, &outputs))
+                    .or_else(|| outputs.into_iter().filter_map(|output| clamp_pointer(location, output)).min_by(|a, b| {
+                    (location.x - a.x).hypot(location.y - a.y)
+                        .total_cmp(&(location.x - b.x).hypot(location.y - b.y))
+                }))
+            }) else { return; };
         if let Some((position, surface, origin)) = &constrained {
             location = *position;
             if self.pointer_locked() {
@@ -626,7 +697,10 @@ impl State {
         self.refresh_pointer_constraints();
         self.refresh_overview_cursor();
         if self.dnd_icon.is_some() || self.pointer_constrained()
-            || !matches!(self.cursor_status, smithay::input::pointer::CursorImageStatus::Named(_)) {
+            || !matches!(self.cursor_status, smithay::input::pointer::CursorImageStatus::Named(_))
+            || native_named_cursor_moved(previous, pointer.current_location(), &self.cursor_status,
+                self.backend.is_native_output() || self.extra_outputs.iter().any(|output| output.backend.is_native()))
+        {
             self.needs_redraw = true;
         }
     }
@@ -827,6 +901,7 @@ impl State {
     }
 
     fn on_touch_down(&mut self, slot: smithay::backend::input::TouchSlot, location: Point<f64, Logical>, time: u32) {
+        if !location.x.is_finite() || !location.y.is_finite() { return; }
         let Some(touch) = self.seat.get_touch() else {
             return;
         };
@@ -852,6 +927,7 @@ impl State {
         }
         let under = hit.map(|(_, surface, loc)| (surface, loc));
         let serial = SERIAL_COUNTER.next_serial();
+        self.touch_input.set_contact_serial(slot, serial);
         let activation_focus = if touch.is_grabbed() { None } else { under.as_ref().map(|(surface, _)| surface.clone()) };
         touch.down(
             self,
@@ -885,6 +961,104 @@ mod activation_tests {
     use super::*;
     use crate::test_support::{TestClient, TestServer};
     use wayland_client::protocol::wl_surface::WlSurface;
+
+    #[test]
+    fn non_finite_touch_down_does_not_create_a_contact() {
+        for location in [(f64::NAN, 10.0), (10.0, f64::INFINITY)] {
+            let mut server = TestServer::new();
+            server.state.on_touch_down(Some(0).into(), location.into(), 1);
+            assert!(!server.state.touch_input.has_contacts());
+        }
+    }
+
+    #[test]
+    fn touch_window_request_does_not_reactivate_an_unfocused_window() {
+        let mut server = TestServer::new();
+        let mut app = server.connect();
+        let target = server.window(&mut app, 300, 200);
+        let other = server.window(&mut app, 300, 200);
+        server.state.activate_window(&target.window);
+        let location = server.state.space.element_geometry(&target.window).unwrap().loc.to_f64()
+            + Point::from((30.0, 30.0));
+        server.state.on_touch_down(Some(0).into(), location, 1);
+        let seat = server.state.seat.clone();
+        let serial = seat.get_touch().unwrap().with_grab(|serial, _| serial).unwrap();
+        let start = crate::grabs::client_touch_grab_start(&server.state, &seat, &target.server_surface, serial).unwrap();
+        server.state.activate_window(&other.window);
+        server.state.start_touch_move(&seat, target.window, start, serial);
+        assert_eq!(server.state.focused_window(), Some(other.window));
+        assert!(!server.state.touch_window_grab_active());
+    }
+
+    #[test]
+    fn touch_window_requests_reject_multiple_contacts_and_reused_initiating_slot() {
+        use wayland_client::protocol::wl_touch;
+        use wayland_protocols::xdg::shell::client::xdg_toplevel::ResizeEdge;
+
+        for resize in [false, true] {
+            let mut server = TestServer::new();
+            let mut app = server.connect();
+            let window = server.window(&mut app, 300, 200);
+            server.state.space.map_element(window.window.clone(), (100, 100), true);
+            let first = Some(0).into();
+            let second = Some(1).into();
+            server.state.on_touch_down(first, (120.0, 120.0).into(), 1);
+            server.state.on_touch_frame();
+            server.roundtrip(&mut app);
+            let serial = app.data.touch_events.iter().find_map(|event| match event {
+                wl_touch::Event::Down { serial, id: 0, .. } => Some(*serial),
+                _ => None,
+            }).unwrap();
+            server.state.on_touch_down(second, (140.0, 140.0).into(), 2);
+            server.state.on_touch_frame();
+            for reused in [false, true] {
+                if reused {
+                    server.state.on_touch_up(first, 3);
+                    server.state.on_touch_down(first, (120.0, 120.0).into(), 4);
+                    server.state.on_touch_up(second, 5);
+                    server.state.on_touch_frame();
+                }
+                if resize {
+                    window.toplevel.resize(app.data.seat.as_ref().unwrap(), serial, ResizeEdge::Right);
+                } else {
+                    window.toplevel._move(app.data.seat.as_ref().unwrap(), serial);
+                }
+                server.roundtrip(&mut app);
+                assert!(!server.state.touch_window_grab_active(), "resize={resize}, reused={reused}");
+                assert!(!app.data.touch_events.iter().any(|event| matches!(event, wl_touch::Event::Cancel)));
+                assert_eq!(server.state.space.element_location(&window.window), Some((100, 100).into()));
+            }
+        }
+    }
+
+    #[test]
+    fn new_single_touch_sequence_authorizes_a_window_move_after_slot_reuse() {
+        use wayland_client::protocol::wl_touch;
+
+        let mut server = TestServer::new();
+        let mut app = server.connect();
+        let window = server.window(&mut app, 300, 200);
+        server.state.space.map_element(window.window.clone(), (100, 100), true);
+        let slot = Some(0).into();
+        server.state.on_touch_down(slot, (120.0, 120.0).into(), 1);
+        server.state.on_touch_up(slot, 2);
+        server.state.on_touch_frame();
+        server.roundtrip(&mut app);
+        app.data.touch_events.clear();
+        server.state.on_touch_down(slot, (120.0, 120.0).into(), 3);
+        server.state.on_touch_frame();
+        server.roundtrip(&mut app);
+        let serial = app.data.touch_events.iter().find_map(|event| match event {
+            wl_touch::Event::Down { serial, id: 0, .. } => Some(*serial),
+            _ => None,
+        }).unwrap();
+        window.toplevel._move(app.data.seat.as_ref().unwrap(), serial);
+        server.roundtrip(&mut app);
+        assert!(server.state.touch_window_grab_active());
+        server.state.on_touch_motion(slot, (170.0, 150.0).into(), 4);
+        server.state.on_touch_up(slot, 5);
+        assert_eq!(server.state.space.element_location(&window.window), Some((150, 130).into()));
+    }
 
     fn token_for(server: &mut TestServer, client: &mut TestClient, serial: u32, surface: Option<&WlSurface>) -> String {
         let manager = client.data.activation.as_ref().expect("activation manager");
@@ -961,6 +1135,159 @@ mod activation_tests {
         assert_eq!(location.y, 0.0);
         server.state.on_pointer_motion((f64::NAN, 100.0).into(), 2);
         assert_eq!(pointer.current_location(), location);
+    }
+
+    #[test]
+    fn pointer_motion_uses_mapped_outputs_and_never_stops_in_a_gap() {
+        use smithay::{output::{Mode, Output, PhysicalProperties, Subpixel}, utils::Transform};
+
+        let mut server = TestServer::new();
+        let extra = Output::new("pointer-test".into(), PhysicalProperties {
+            size: (0, 0).into(), subpixel: Subpixel::Unknown, make: "test".into(), model: "test".into(),
+        });
+        extra.change_current_state(Some(Mode { size: (400, 300).into(), refresh: 60_000 }),
+            Some(Transform::Normal), None, Some((800, 100).into()));
+        server.state.space.map_output(&extra, (800, 100));
+        let pointer = server.state.seat.get_pointer().unwrap();
+        server.state.on_pointer_motion((950.0, 150.0).into(), 1);
+        assert_eq!(pointer.current_location(), (950.0, 150.0).into());
+        server.state.on_relative_pointer_motion(RelativeMotionEvent {
+            delta: (-200.0, 0.0).into(), delta_unaccel: (-200.0, 0.0).into(), utime: 2000,
+        }, 2);
+        assert_eq!(pointer.current_location(), (750.0, 150.0).into());
+
+        server.state.space.map_output(&extra, (1000, 100));
+        server.state.on_pointer_motion((850.0, 150.0).into(), 3);
+        let gap_edge = pointer.current_location();
+        assert!(gap_edge.x < 800.0 && gap_edge.x > 799.0);
+        assert_eq!(gap_edge.y, 150.0);
+        server.state.on_relative_pointer_motion(RelativeMotionEvent {
+            delta: (10.0, 0.0).into(), delta_unaccel: (10.0, 0.0).into(), utime: 3500,
+        }, 3);
+        assert_eq!(pointer.current_location(), (1000.0, 150.0).into());
+        server.state.on_pointer_motion((1100.0, 150.0).into(), 4);
+        assert_eq!(pointer.current_location(), (1100.0, 150.0).into());
+
+        server.state.space.map_output(&extra, (-400, -300));
+        server.state.on_pointer_motion((-250.0, -200.0).into(), 5);
+        assert_eq!(pointer.current_location(), (-250.0, -200.0).into());
+        server.state.on_pointer_motion((f64::NAN, 0.0).into(), 6);
+        assert_eq!(pointer.current_location(), (-250.0, -200.0).into());
+    }
+
+    #[test]
+    fn pointer_constraints_activate_and_clip_on_extra_outputs() {
+        use wayland_protocols::wp::pointer_constraints::zv1::client::zwp_pointer_constraints_v1::Lifetime;
+
+        for output_origin in [(800, 100), (-400, -300)] {
+            for locked in [false, true] {
+                let mut server = TestServer::new();
+                let extra = crate::backend::headless::virtual_outputs(&server.state.output, &[((400, 300), 60_000)]).unwrap();
+                server.state.add_extra_outputs(extra);
+                let output = server.state.extra_outputs[0].output.clone();
+                server.state.space.map_output(&output, output_origin);
+                let mut app = server.connect();
+                let window = server.window(&mut app, 300, 200);
+                let window_origin = (output_origin.0 + 250, output_origin.1 + 60);
+                server.state.space.map_element(window.window.clone(), window_origin, true);
+                server.state.activate_window(&window.window);
+                let start = Point::from((f64::from(output_origin.0 + 300), f64::from(output_origin.1 + 100)));
+                server.state.on_pointer_motion(start, 1);
+                server.roundtrip(&mut app);
+                assert_eq!(server.state.seat.get_pointer().unwrap().current_focus().as_ref(), Some(&window.server_surface));
+
+                let manager = app.data.pointer_constraints.as_ref().unwrap();
+                let pointer = app.data.pointer.as_ref().unwrap();
+                let qh = app.queue.handle();
+                if locked {
+                    let object = manager.lock_pointer(&window.surface, pointer, None, Lifetime::Persistent, &qh, ());
+                    server.roundtrip(&mut app);
+                    assert_eq!(app.data.locked_events, vec![(object, true)]);
+                    server.state.on_pointer_motion((f64::from(output_origin.0 + 600), start.y).into(), 2);
+                    assert_eq!(server.state.seat.get_pointer().unwrap().current_location(), start);
+                } else {
+                    let object = manager.confine_pointer(&window.surface, pointer, None, Lifetime::Persistent, &qh, ());
+                    server.roundtrip(&mut app);
+                    assert_eq!(app.data.confined_events, vec![(object, true)]);
+                    server.state.on_pointer_motion((f64::from(output_origin.0 + 600), start.y).into(), 2);
+                    let position = server.state.seat.get_pointer().unwrap().current_location();
+                    let right = f64::from(output_origin.0 + 400);
+                    assert!(position.x < right && position.x > right - 1.0, "{position:?}");
+                    assert_eq!(position.y, start.y);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn native_named_cursor_requests_redraw_only_when_position_changes() {
+        use smithay::input::pointer::{CursorIcon, CursorImageStatus};
+        let named = CursorImageStatus::Named(CursorIcon::Default);
+        let start = (100.0, 100.0).into();
+        let moved = (120.0, 110.0).into();
+        assert!(native_named_cursor_moved(start, moved, &named, true));
+        assert!(!native_named_cursor_moved(start, start, &named, true));
+        assert!(!native_named_cursor_moved(start, moved, &named, false));
+        assert!(!native_named_cursor_moved(start, moved, &CursorImageStatus::Hidden, true));
+    }
+
+    #[test]
+    fn named_cursor_motion_keeps_headless_idle_but_confined_motion_redraws() {
+        use smithay::input::pointer::{CursorIcon, CursorImageStatus};
+        use wayland_protocols::wp::pointer_constraints::zv1::client::zwp_pointer_constraints_v1::Lifetime;
+        let mut server = TestServer::new();
+        let mut app = server.connect();
+        let window = server.window(&mut app, 300, 200);
+        let origin = server.state.space.element_geometry(&window.window).unwrap().loc.to_f64();
+        server.state.cursor_status = CursorImageStatus::Named(CursorIcon::Default);
+        let start = origin + Point::from((60.0, 60.0));
+        server.state.on_pointer_motion(start, 1);
+        server.state.needs_redraw = false;
+        server.state.on_pointer_motion(start + Point::from((10.0, 0.0)), 2);
+        assert!(!server.state.needs_redraw, "unconstrained headless output does not paint the named cursor");
+        server.state.on_pointer_motion(start + Point::from((10.0, 0.0)), 3);
+        assert!(!server.state.needs_redraw, "stationary input must not schedule a frame");
+
+        let confined = app.data.pointer_constraints.as_ref().unwrap().confine_pointer(
+            &window.surface, app.data.pointer.as_ref().unwrap(), None, Lifetime::Persistent, &app.queue.handle(), (),
+        );
+        server.roundtrip(&mut app);
+        assert!(server.state.pointer_constrained());
+        server.state.needs_redraw = false;
+        server.state.on_pointer_motion(start + Point::from((20.0, 0.0)), 4);
+        assert!(server.state.needs_redraw, "confinement paints a software cursor");
+
+        confined.destroy();
+        server.roundtrip(&mut app);
+        let _locked = app.data.pointer_constraints.as_ref().unwrap().lock_pointer(
+            &window.surface, app.data.pointer.as_ref().unwrap(), None, Lifetime::Persistent, &app.queue.handle(), (),
+        );
+        server.roundtrip(&mut app);
+        assert!(server.state.pointer_locked());
+        server.state.needs_redraw = false;
+        server.state.on_pointer_motion(start + Point::from((30.0, 0.0)), 5);
+        assert!(!server.state.needs_redraw, "a locked, hidden cursor did not move");
+    }
+
+    #[test]
+    fn recording_approval_shortcut_is_forwarded_without_a_pending_request() {
+        let mut server = TestServer::new();
+        let mut app = server.connect();
+        let window = server.window(&mut app, 300, 200);
+        server.state.activate_window(&window.window);
+        server.roundtrip(&mut app);
+        app.data.keyboard_keys.clear();
+        for key in [133u32, 64, 27] {
+            server.state.on_key(key.into(), KeyState::Pressed, 1);
+        }
+        for key in [27u32, 64, 133] {
+            server.state.on_key(key.into(), KeyState::Released, 2);
+        }
+        server.roundtrip(&mut app);
+        assert!(app.data.keyboard_keys.iter().any(|(_, key, state)|
+            *key == 19 && *state == wayland_client::WEnum::Value(wayland_client::protocol::wl_keyboard::KeyState::Pressed)));
+        assert!(app.data.keyboard_keys.iter().any(|(_, key, state)|
+            *key == 19 && *state == wayland_client::WEnum::Value(wayland_client::protocol::wl_keyboard::KeyState::Released)));
     }
 
     #[test]

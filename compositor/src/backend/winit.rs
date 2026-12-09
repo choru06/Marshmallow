@@ -84,7 +84,7 @@ fn touch_location(
     }
     let x = raw.x / f64::from(physical.0) * f64::from(output.size.w);
     let y = raw.y / f64::from(physical.1) * f64::from(output.size.h);
-    Some(Point::from((x.max(0.0), y.max(0.0))) + output.loc.to_f64())
+    Some(Point::from((x, y)) + output.loc.to_f64())
 }
 
 fn frame_buffer_age(pending_lock: bool, observed: Option<usize>) -> usize {
@@ -385,7 +385,9 @@ impl DmabufHandler for State {
     fn dmabuf_imported(&mut self, _global: &DmabufGlobal, dmabuf: Dmabuf, notifier: ImportNotifier) {
         let imported = match &mut self.backend {
             Backend::Winit(backend) => backend.renderer().import_dmabuf(&dmabuf, None).is_ok(),
-            Backend::Headless(_) => false,
+            Backend::Headless(backend) => backend.import_dmabuf(&dmabuf)
+                && self.extra_outputs.iter_mut().filter(|extra| extra.backend.is_gles())
+                    .all(|extra| extra.backend.import_dmabuf(&dmabuf)),
         };
         if imported {
             let _ = notifier.successful::<State>();
@@ -508,6 +510,13 @@ mod tests {
         }
         let empty = Rectangle::new((0, 0).into(), (0, 600).into());
         assert_eq!(touch_location((10.0, 20.0).into(), (1600, 1200), empty), None);
+    }
+
+    #[test]
+    fn touch_mapping_preserves_motion_outside_the_host_window() {
+        let output = Rectangle::new((-800, -300).into(), (800, 600).into());
+        assert_eq!(touch_location((-200.0, -100.0).into(), (1600, 1200), output), Some((-900.0, -350.0).into()));
+        assert_eq!(touch_location((1800.0, 1300.0).into(), (1600, 1200), output), Some((100.0, 350.0).into()));
     }
 
     #[test]

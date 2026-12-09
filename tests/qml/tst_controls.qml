@@ -13,6 +13,7 @@ Item {
     Shell.TimerState { id: countdown; theme: config }
     Shell.MediaState { id: sharedMedia }
     Standalone.IdleInhibitState { id: idleLease; executable:"fixture-daemon" }
+    Component { id: recordingComponent; Shell.RecordingState { allowed: true } }
     Component { id: extrasComponent; Shell.SessionExtras {} }
     Component { id: timedQuietCenterComponent; Shell.NotifyCenter {} }
     Component {
@@ -68,6 +69,7 @@ Item {
         property var notify: null
         property bool quiet: false
         property bool calendarOpen: false
+        property var recordingTool: null
         property bool captureReady: false
         property bool pairingVerified: false
         property bool pairingRequested: false
@@ -154,6 +156,73 @@ Item {
     TestCase {
         name: "ControlCenterActions"
         when: windowShown
+        function closeRecording(recording) {
+            const worker = findChild(recording, "recordingWorker");
+            if (recording.busy) {
+                worker.running = false;
+                worker.exited(1, 0);
+                tryCompare(recording, "busy", false);
+            }
+            scene.recordingTool = null;
+        }
+        function test_recording_native_keyboard_start_and_cancel() {
+            const recording = createTemporaryObject(recordingComponent, root, {nativeMode: true});
+            verify(!!recording, "Component exists");
+            scene.recordingTool = recording;
+            scene.standaloneMode = true;
+            activate("screenRecordingToggle");
+            tryCompare(recording, "phase", "selecting");
+            const worker = findChild(recording, "recordingWorker");
+            verify(worker.command[2].endsWith("/native_record.py"));
+            const toggle = button("screenRecordingToggle");
+            compare(toggle.text, "요청 취소");
+            activate("screenRecordingToggle");
+            tryCompare(recording, "phase", "stopping");
+            compare(worker.sentSignals.slice(-1)[0], 2);
+            closeRecording(recording);
+        }
+        function test_recording_result_request_blocks_start_across_controls() {
+            const recording = createTemporaryObject(recordingComponent, root);
+            verify(!!recording, "Component exists");
+            scene.recordingTool = recording;
+            scene.standaloneMode = true;
+            const path = "/tmp/Recordings/marshmallow-20261207-123456-" + "a".repeat(32) + ".webm";
+            recording.recentRecordings = [{path:path, savedAt:Date.now()}];
+            verify(recording.runResult("inspect", path));
+            tryCompare(findChild(controls, "screenRecordingToggle"), "enabled", false);
+            const worker = findChild(findChild(recording, "recordingResultWorker"), "bridgeWorker");
+            worker.stdout.text = JSON.stringify({ok:true,value:{path:path,bytes:1024,duration:null}});
+            worker.stdout.streamFinished();
+            worker.running = false;
+            worker.exited(0, 0);
+            tryCompare(recording, "resultBusy", false);
+            tryCompare(findChild(controls, "screenRecordingToggle"), "enabled", true);
+            compare(recording.resultInfo.bytes, 1024);
+            closeRecording(recording);
+        }
+        function test_recording_held_stop_never_starts_a_new_generation() {
+            const recording = createTemporaryObject(recordingComponent, root);
+            verify(!!recording, "Component exists");
+            scene.recordingTool = recording;
+            scene.standaloneMode = true;
+            verify(recording.start());
+            controls.focusControl("screenRecordingToggle");
+            const toggle = button("screenRecordingToggle");
+            tryVerify(() => toggle.mapToItem(controls, 0, 0).y >= 0
+                && toggle.mapToItem(controls, 0, 0).y + toggle.height <= controls.height);
+            toggle.forceActiveFocus(Qt.TabFocusReason);
+            keyPress(Qt.Key_Space);
+            tryCompare(toggle, "pressed", true);
+            const worker = findChild(recording, "recordingWorker");
+            worker.stdout.read(JSON.stringify({phase:"cancelled"}));
+            worker.running = false;
+            worker.exited(0, 0);
+            tryCompare(recording, "phase", "idle");
+            keyRelease(Qt.Key_Space);
+            tryCompare(recording, "phase", "idle");
+            compare(recording.generation, 1);
+            closeRecording(recording);
+        }
         function test_network_addresses_without_wifi_and_stale_reply() {
             scene.standaloneMode = true;
             scene.device = null;
@@ -503,6 +572,7 @@ Item {
             verify(!label.visible);
         }
         function init() {
+            scene.recordingTool = null;
             countdown.cancel();
             config.pendingOptions = null;
             config.queuedOptions = null;

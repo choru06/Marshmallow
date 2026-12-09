@@ -16,7 +16,7 @@ use smithay::{
         wayland_server::{
             backend::{ClientData, ClientId, DisconnectReason},
             protocol::wl_surface::WlSurface,
-            Client, Display, DisplayHandle,
+            Client, Display, DisplayHandle, Resource,
         },
     },
     utils::{Clock, Logical, Monotonic, Rectangle},
@@ -122,6 +122,8 @@ pub struct State {
 
     // Window model
     pub output: Output,
+    pub extra_outputs: Vec<crate::backend::headless::VirtualOutput>,
+    pub primary_lock_epoch: Option<u64>,
     pub space: Space<Window>,
     pub stack: Stack<Window>,
     pub workspace_subscribers: Vec<crate::handlers::workspace::Subscription>,
@@ -146,6 +148,7 @@ pub struct State {
 
     // Session lock
     pub lock: LockState,
+    pub lock_epoch: u64,
     pub lock_surface: Option<LockSurface>,
 
     // Input
@@ -169,6 +172,11 @@ pub struct State {
 
     // Rendering
     pub needs_redraw: bool,
+    pub primary_dirty: bool,
+    pub screenshot_job: Option<std::thread::JoinHandle<()>>,
+    pub recording: Option<crate::recording::Recording>,
+    pub recording_capture: crate::backend::RecordingCapture,
+    pub recording_control: Option<crate::recording_control::Control>,
     pub drag_snap: Option<crate::grabs::DragSnap>,
     pub snap_preview_paint: crate::render::PreviewPaint,
     pub overview: Option<crate::overview::Overview<Window>>,
@@ -371,6 +379,8 @@ impl State {
             zone_profile_monitor: None,
             config_reload,
             output,
+            extra_outputs: Vec::new(),
+            primary_lock_epoch: None,
             space,
             stack: Stack::default(),
             workspace_subscribers: Vec::new(),
@@ -385,6 +395,7 @@ impl State {
             requested_layer: None,
             usable_area,
             lock: LockState::Unlocked,
+            lock_epoch: 0,
             lock_surface: None,
             seat,
             cursor_status: CursorImageStatus::default_named(),
@@ -398,6 +409,11 @@ impl State {
             pointer_constraint_state: Default::default(),
             activation_ledger: crate::activation::ActivationLedger::default(),
             needs_redraw: true,
+            primary_dirty: false,
+            screenshot_job: None,
+            recording: None,
+            recording_capture: Default::default(),
+            recording_control: None,
             drag_snap: None,
             snap_preview_paint: crate::render::PreviewPaint::default(),
             overview: None,
@@ -448,12 +464,56 @@ impl State {
         }
     }
 
+    pub fn outputs(&self) -> impl Iterator<Item = &Output> {
+        std::iter::once(&self.output).chain(self.extra_outputs.iter().map(|extra| &extra.output))
+    }
+
+    /// Publish additional outputs after initialization and before dispatching clients.
+    pub fn add_extra_outputs(&mut self, outputs: Vec<crate::backend::headless::VirtualOutput>) {
+        for extra in &outputs {
+            let _global = extra.output.create_global::<Self>(&self.display_handle);
+            self.space.map_output(&extra.output, extra.output.current_location());
+        }
+        self.extra_outputs.extend(outputs);
+        self.needs_redraw = true;
+    }
+
+    pub fn fanout_redraw(&mut self) {
+        if std::mem::take(&mut self.needs_redraw) {
+            self.primary_dirty = true;
+            for extra in &mut self.extra_outputs {
+                extra.dirty = true;
+            }
+        }
+    }
+
     /// Work done after every event-loop dispatch.
     pub fn refresh(&mut self) {
         self.space.refresh();
         self.validate_overview();
         self.validate_snap_assist();
         self.popups.cleanup();
+        let mut lock_surface_removed = false;
+        if self.lock_surface.as_ref().is_some_and(|surface| !surface.wl_surface().is_alive()) {
+            self.lock_surface = None;
+            lock_surface_removed = true;
+        }
+        for extra in &mut self.extra_outputs {
+            if extra.lock_surface.as_ref().is_some_and(|surface| !surface.wl_surface().is_alive()) {
+                extra.lock_surface = None;
+                extra.dirty = true;
+                lock_surface_removed = true;
+            }
+        }
+        if lock_surface_removed {
+            self.cancel_lost_lock_input();
+            self.needs_redraw = true;
+            self.update_focus();
+            self.refresh_workspace_pointer();
+        }
+        for output in self.outputs() {
+            layer_map_for_output(output).cleanup();
+        }
         self.refresh_layer_surfaces();
         if self.refresh_popup_grab() {
             self.update_focus();

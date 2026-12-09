@@ -123,10 +123,7 @@ impl State {
         let keyboard_focus = keyboard.current_focus()?;
         let focus = pointer.current_focus()?;
         let location = pointer.current_location();
-        let output = self.output_geometry();
-        if !output.to_f64().contains(location) {
-            return None;
-        }
+        let output = self.space.output_geometry(self.output_at(location)?)?;
         if self.assist_card_at(location).is_some() {
             return None;
         }

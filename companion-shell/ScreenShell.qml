@@ -101,7 +101,8 @@ Scope {
     property var remoteTool: null
     property string toolTab: "units"
     function openTools(tab) {
-        if (["units", "ratio", "color", "date", "text", "split", "zones", "random"].includes(tab)) toolTab = tab;
+        if (["units", "ratio", "color", "date", "text", "world", "split", "zones",
+             "profiles", "overview", "window-search", "navigator", "palette", "random"].includes(tab)) toolTab = tab;
         openPage("tools");
     }
     // Capture is shared by every output (CaptureState in shell.qml). Each
@@ -2184,13 +2185,14 @@ Scope {
                 target: island.body ? island.body.finishRaster : null
                 enabled: islandProbe.armed
                 function onPainted() {
-                    if (island.morphing && island.body.finishRaster.visible)
+                    const raster = island.body ? island.body.finishRaster : null;
+                    if (island.morphing && raster && raster.visible)
                         ++islandProbe.finishPainted;
                 }
             }
             function sampleFinish() {
-                const raster = island.body.finishRaster;
-                if (!raster.visible || !raster.available) {
+                const raster = island.body ? island.body.finishRaster : null;
+                if (!raster || !raster.visible || !raster.available) {
                     previousHeldRaster = "";
                     return;
                 }

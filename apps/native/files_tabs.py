@@ -7,6 +7,7 @@ from .files import filter_rows, index_names
 
 MAX_TABS = 8
 MAX_HISTORY = 100
+MAX_CLOSED_TABS = MAX_TABS
 
 
 def empty_snapshot():
@@ -108,11 +109,24 @@ class BrowserTab:
         return previous != self.path
 
 
+@dataclass(frozen=True)
+class ClosedTab:
+    # Preserve navigation only; rows and approval identities require a fresh scan.
+    index: int
+    path: str
+    back: tuple
+    forward: tuple
+    query: str
+    hidden: bool
+    grid: bool
+    category: str
+
+
 class BrowserTabs:
     def __init__(self):
         self.tabs = [BrowserTab()]
         self.index = 0
-        self.closed_paths = []
+        self._closed_tabs = []
 
     @property
     def active(self):
@@ -147,32 +161,36 @@ class BrowserTabs:
 
     @property
     def reopen_path(self):
-        if not self.closed_paths or len(self.tabs) >= MAX_TABS:
+        if not self._closed_tabs or len(self.tabs) >= MAX_TABS:
             return ''
-        return self.closed_paths[-1]
+        return self._closed_tabs[-1].path
 
     def discard_closed(self):
-        if not self.closed_paths:
+        if not self._closed_tabs:
             return False
-        self.closed_paths.pop()
+        self._closed_tabs.pop()
         return True
 
     def reopen(self, snapshot):
         path = self.reopen_path
         if not path or snapshot['path'] != path:
             return False
-        self.tabs.append(BrowserTab(snapshot=snapshot))
-        self.index = len(self.tabs) - 1
-        self.closed_paths.pop()
+        closed = self._closed_tabs.pop()
+        self.index = min(closed.index, len(self.tabs))
+        self.tabs.insert(self.index, BrowserTab(
+            snapshot=snapshot, back=list(closed.back), forward=list(closed.forward),
+            query=closed.query, hidden=closed.hidden, grid=closed.grid, category=closed.category))
         return True
 
     def close_current(self):
         if len(self.tabs) == 1:
             return False
-        if self.active.path:
-            self.closed_paths.append(self.active.path)
-            self.closed_paths = self.closed_paths[-MAX_TABS:]
-        self.tabs.pop(self.index)
+        tab = self.tabs.pop(self.index)
+        if tab.path:
+            self._closed_tabs.append(ClosedTab(
+                self.index, tab.path, tuple(tab.back[-MAX_HISTORY:]), tuple(tab.forward[-MAX_HISTORY:]),
+                tab.query, tab.hidden, tab.grid, tab.category))
+            self._closed_tabs = self._closed_tabs[-MAX_CLOSED_TABS:]
         self.index = min(self.index, len(self.tabs) - 1)
         return True
 

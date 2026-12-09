@@ -2664,11 +2664,12 @@ class QmlTests(unittest.TestCase):
             QTest.keyClick(self.window, Qt.Key.Key_T,
                            Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier)
             self.files_until(lambda: not self.host.busy and self.host.currentPath == str(right))
-            self.assertEqual(self.host.searchQuery, "")
-            self.assertEqual(self.host.filterCategory, "all")
-            self.assertFalse(self.host.showHidden)
-            self.assertFalse(self.host.canBack)
-            self.assertIn("fresh.txt", [row["name"] for row in self.host.rows])
+            self.assertEqual(self.host.searchQuery, "match")
+            self.assertEqual(self.host.filterCategory, "document")
+            self.assertTrue(self.host.showHidden)
+            self.assertTrue(self.host.canBack)
+            # Search state is preserved; check the fresh scan before filtering.
+            self.assertIn("fresh.txt", [row["name"] for row in self.host._tab.snapshot["rows"]])
             self.assertEqual(search.property("text"), "match")
             self.window.resize(600, 760)
             self.files_until(lambda: not search.isVisible())

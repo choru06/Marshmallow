@@ -29,6 +29,50 @@ use smithay::{
 
 use crate::state::{ClientState, State};
 
+impl State {
+    pub(crate) fn cancel_lost_lock_input(&mut self) {
+        self.cancel_session_input();
+    }
+}
+
+#[cfg(test)]
+mod multi_output_tests {
+    use crate::{backend::headless, test_support::TestServer};
+    use smithay::input::pointer::CursorImageStatus;
+
+    #[test]
+    fn destroying_secondary_lock_surface_cancels_input_without_losing_primary() {
+        let mut server = TestServer::new();
+        let mut locker = server.connect();
+        let primary_output = locker.data.output.clone().unwrap();
+        let outputs = headless::virtual_outputs(&server.state.output, &[((640, 480), 60_000)])
+            .expect("second output");
+        server.state.add_extra_outputs(outputs);
+        server.roundtrip(&mut locker);
+        let secondary_output = locker.data.output.clone().unwrap();
+        let qh = locker.queue.handle();
+        let lock = locker.data.lock_manager.as_ref().unwrap().lock(&qh, ());
+        server.roundtrip(&mut locker);
+        let primary = locker.data.compositor.as_ref().unwrap().create_surface(&qh, ());
+        let primary_role = lock.get_lock_surface(&primary, &primary_output, &qh, ());
+        let secondary = locker.data.compositor.as_ref().unwrap().create_surface(&qh, ());
+        let secondary_role = lock.get_lock_surface(&secondary, &secondary_output, &qh, ());
+        server.roundtrip(&mut locker);
+        let server_primary = server.surface(&locker, &primary);
+        assert!(server.state.extra_outputs[0].lock_surface.is_some());
+        server.state.cursor_status = CursorImageStatus::Surface(server_primary.clone());
+
+        secondary_role.destroy();
+        secondary.destroy();
+        server.roundtrip(&mut locker);
+        assert!(server.state.lock.is_locked());
+        assert_eq!(server.state.lock_surface.as_ref().map(|surface| surface.wl_surface()), Some(&server_primary));
+        assert!(server.state.extra_outputs[0].lock_surface.is_none());
+        assert!(matches!(server.state.cursor_status, CursorImageStatus::Named(_)));
+        drop(primary_role);
+    }
+}
+
 /// Returned for clients inserted without [`ClientState`]; never expected in
 /// practice because every insertion path attaches one.
 static FALLBACK_CLIENT_STATE: std::sync::OnceLock<CompositorClientState> = std::sync::OnceLock::new();
@@ -111,16 +155,31 @@ impl CompositorHandler for State {
             self.dnd_icon = None;
             self.needs_redraw = true;
         }
-        if self.lock_wl_surface() == Some(surface) {
+        // Compare stored roots directly: a wl_surface can already be dead when
+        // this callback runs, and lock_wl_surface filters dead resources.
+        let primary_lock = self.lock_surface.as_ref()
+            .is_some_and(|lock| lock.wl_surface() == surface);
+        let extra_lock = self.extra_outputs.iter()
+            .position(|extra| extra.lock_surface.as_ref().is_some_and(|lock| lock.wl_surface() == surface));
+        if primary_lock || extra_lock.is_some() {
             // Surface loss leaves the session locked with a black fallback.
-            self.lock_surface = None;
+            if primary_lock {
+                self.lock_surface = None;
+            }
+            if let Some(index) = extra_lock {
+                self.extra_outputs[index].lock_surface = None;
+                self.extra_outputs[index].dirty = true;
+            }
             self.cancel_session_input();
             self.update_focus();
             self.refresh_workspace_pointer();
             self.needs_redraw = true;
         } else {
             self.cancel_touch_on_surface_destruction(surface);
-            if self.lock_wl_surface().is_some_and(|root| self.surface_belongs_to_root(surface, root)) {
+            let lock_roots = self.lock_surface.as_ref().into_iter()
+                .chain(self.extra_outputs.iter().filter_map(|extra| extra.lock_surface.as_ref()));
+            if lock_roots.map(|lock| lock.wl_surface())
+                .any(|root| self.surface_belongs_to_root(surface, root)) {
                 self.needs_redraw = true;
             }
         }

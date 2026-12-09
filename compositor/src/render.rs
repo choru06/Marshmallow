@@ -324,7 +324,7 @@ where
     )
 }
 
-fn layer_elements<R>(renderer: &mut R, output: &Output, layer: Layer, scale: Scale<f64>, alpha: f32) -> Vec<Element<R>>
+fn layer_elements<R>(renderer: &mut R, output: &Output, origin: Point<i32, Logical>, layer: Layer, scale: Scale<f64>, alpha: f32) -> Vec<Element<R>>
 where
     R: Renderer + ImportAll + ImportMem,
     R::TextureId: Clone + Texture + Send + 'static,
@@ -339,7 +339,7 @@ where
         };
         elements.extend(surface.render_elements::<Element<R>>(
             renderer,
-            geometry.loc.to_physical_precise_round(scale),
+            (geometry.loc + origin).to_physical_precise_round(scale),
             scale,
             alpha,
         ));
@@ -1040,7 +1040,22 @@ where R: Renderer + ImportAll + ImportMem, R::TextureId: Clone + Texture + Send 
 }
 
 /// Render elements for the whole output, front (topmost) first.
-pub fn scene_elements<R>(renderer: &mut R, scene: &Scene<'_>) -> Vec<SceneElement<R>>
+pub fn scene_elements<R>(renderer: &mut R, scene: &Scene<'_>) -> Vec<RelocateRenderElement<SceneElement<R>>>
+where
+    R: Renderer + ImportAll + ImportMem,
+    R::TextureId: Clone + Texture + Send + 'static,
+{
+    let scale = Scale::from(scene.output.current_scale().fractional_scale());
+    let origin = scene.space.output_geometry(scene.output)
+        .map(|geometry| geometry.loc).unwrap_or_else(|| scene.output.current_location());
+    let physical: Point<i32, Physical> = origin.to_physical_precise_round(scale);
+    let offset: Point<i32, Physical> = (physical.x.saturating_neg(), physical.y.saturating_neg()).into();
+    global_scene_elements(renderer, scene, origin).into_iter()
+        .map(|element| RelocateRenderElement::from_element(element, offset, Relocate::Relative))
+        .collect()
+}
+
+fn global_scene_elements<R>(renderer: &mut R, scene: &Scene<'_>, origin: Point<i32, Logical>) -> Vec<SceneElement<R>>
 where
     R: Renderer + ImportAll + ImportMem,
     R::TextureId: Clone + Texture + Send + 'static,
@@ -1053,13 +1068,18 @@ where
         // the lock screen. Only a cursor belonging to the current locker
         // is allowed on this branch.
         if let Some(lock_surface) = lock_surface {
+            if let Some((icon, location)) = scene.named_cursor {
+                if let Ok(element) = scene.cursor_paint.element(renderer, icon, location, scale) {
+                    elements.push(SceneElement::Label(element));
+                }
+            }
             if let Some((surface, location)) = scene.pointer_overlays()[0] {
                 elements.extend(surface_tree(renderer, surface, location, scale).into_iter().map(SceneElement::Surface));
             }
             elements.extend(surface_tree(
                 renderer,
                 lock_surface.wl_surface(),
-                Point::default(),
+                origin,
                 scale,
             ).into_iter().map(SceneElement::Surface));
         }
@@ -1123,12 +1143,14 @@ fn append_native_scene<R>(
     scale: Scale<f64>, opacity: f32, omit: impl Fn(&Window) -> bool,
 ) where R: Renderer + ImportAll + ImportMem, R::TextureId: Clone + Texture + Send + 'static {
     let output = scene.output;
+    let origin = scene.space.output_geometry(output)
+        .map(|geometry| geometry.loc).unwrap_or_else(|| output.current_location());
     if opacity > 0.0 {
-        elements.extend(layer_elements(renderer, output, Layer::Overlay, scale, opacity).into_iter().map(SceneElement::Surface));
+        elements.extend(layer_elements(renderer, output, origin, Layer::Overlay, scale, opacity).into_iter().map(SceneElement::Surface));
         for window in scene.fullscreen.iter().rev().filter(|window| !omit(window)) {
             elements.extend(window_elements(renderer, scene.space, window, scale, opacity).into_iter().map(SceneElement::Surface));
         }
-        elements.extend(layer_elements(renderer, output, Layer::Top, scale, opacity).into_iter().map(SceneElement::Surface));
+        elements.extend(layer_elements(renderer, output, origin, Layer::Top, scale, opacity).into_iter().map(SceneElement::Surface));
         // Snap Assist and drag previews sit below shell layers and fullscreen.
         // Overview's entry and exit can paint the desktop without either chooser.
         if scene.overview.is_none() && scene.overview_exit.is_none() {
@@ -1142,9 +1164,9 @@ fn append_native_scene<R>(
                 elements.extend(window_elements(renderer, scene.space, window, scale, opacity).into_iter().map(SceneElement::Surface));
             }
         }
-        elements.extend(layer_elements(renderer, output, Layer::Bottom, scale, opacity).into_iter().map(SceneElement::Surface));
+        elements.extend(layer_elements(renderer, output, origin, Layer::Bottom, scale, opacity).into_iter().map(SceneElement::Surface));
     }
-    elements.extend(layer_elements(renderer, output, Layer::Background, scale, 1.0).into_iter().map(SceneElement::Surface));
+    elements.extend(layer_elements(renderer, output, origin, Layer::Background, scale, 1.0).into_iter().map(SceneElement::Surface));
 }
 
 /// Records which output each surface is primarily shown on and updates the
@@ -1298,6 +1320,150 @@ impl std::fmt::Display for ScreenshotError {
 
 impl std::error::Error for ScreenshotError {}
 
+// A single bounded, tightly packed top-down frame. Keep acquisition separate
+// from compression and publication so recording can consume pixels directly.
+pub struct CapturedFrame {
+    pub size: Size<i32, Physical>,
+    pub rgba: Vec<u8>,
+}
+
+const MAX_CAPTURE_PIXELS: usize = 16_000_000;
+static CAPTURE_SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn rgba_byte_len(width: i32, height: i32) -> Result<usize, ScreenshotError> {
+    let pixels = usize::try_from(width).ok().zip(usize::try_from(height).ok())
+        .and_then(|(w, h)| w.checked_mul(h))
+        .filter(|pixels| (1..=MAX_CAPTURE_PIXELS).contains(pixels));
+    pixels.and_then(|n| n.checked_mul(4))
+        .ok_or_else(|| ScreenshotError::Render("capture size exceeds 16 million pixels".into()))
+}
+
+pub fn capture_id() -> String {
+    let timestamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+    let sequence = CAPTURE_SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    format!("{}-{:09}-{}-{sequence}", timestamp.as_secs(), timestamp.subsec_nanos(), std::process::id())
+}
+
+/// A recording owns exactly one offscreen target and its damage history.
+pub struct CaptureTarget<T> {
+    target: T,
+    tracker: OutputDamageTracker,
+    size: Size<i32, Physical>,
+    scale: f64,
+}
+
+/// One-shot captures never share pixels or damage history with a recording.
+pub fn capture_rgba<R, T>(renderer: &mut R, scene: &Scene<'_>) -> Result<CapturedFrame, ScreenshotError>
+where
+    R: Renderer + ImportAll + ImportMem + Offscreen<T> + ExportMem,
+    R::TextureId: Clone + Texture + Send + 'static,
+{
+    capture_rgba_inner::<R, T>(renderer, scene, &mut None, true)?
+        .ok_or_else(|| ScreenshotError::Render("initial capture had no pixels".into()))
+}
+
+/// Return None only if the retained target has no new visible damage.
+/// Any failure invalidates the target and its associated damage history.
+pub fn capture_rgba_cached<R, T>(
+    renderer: &mut R, scene: &Scene<'_>, cache: &mut Option<CaptureTarget<T>>,
+) -> Result<Option<CapturedFrame>, ScreenshotError>
+where
+    R: Renderer + ImportAll + ImportMem + Offscreen<T> + ExportMem,
+    R::TextureId: Clone + Texture + Send + 'static,
+{
+    capture_rgba_inner(renderer, scene, cache, false)
+}
+
+fn capture_rgba_inner<R, T>(
+    renderer: &mut R, scene: &Scene<'_>, cache: &mut Option<CaptureTarget<T>>, allow_locked: bool,
+) -> Result<Option<CapturedFrame>, ScreenshotError>
+where
+    R: Renderer + ImportAll + ImportMem + Offscreen<T> + ExportMem,
+    R::TextureId: Clone + Texture + Send + 'static,
+{
+    let previous = cache.take();
+    let render_err = |err: &dyn std::fmt::Display| ScreenshotError::Render(err.to_string());
+    if scene.lock.is_some() && !allow_locked {
+        return Err(ScreenshotError::Render("capture is disabled while locking or locked".into()));
+    }
+    let output = scene.output;
+    let mode = output.current_mode()
+        .ok_or_else(|| ScreenshotError::Render("output has no mode".into()))?;
+    let size = mode.size;
+    let byte_len = rgba_byte_len(size.w, size.h)?;
+    let scale = output.current_scale().fractional_scale();
+    let (mut target, age) = match previous {
+        Some(target) if target.size == size && target.scale == scale => (target, 1),
+        _ => {
+            let target = renderer
+                .create_buffer(Fourcc::Abgr8888, size.to_logical(1).to_buffer(1, Transform::Normal))
+                .map_err(|err| render_err(&err))?;
+            (CaptureTarget { target, tracker: OutputDamageTracker::new(size, scale, Transform::Normal),
+                             size, scale }, 0)
+        }
+    };
+    let elements = scene_elements(renderer, scene);
+    let mapping = {
+        let mut framebuffer = renderer.bind(&mut target.target).map_err(|err| render_err(&err))?;
+        let changed = target.tracker
+            .render_output(renderer, &mut framebuffer, age, &elements, scene.clear_color())
+            .map_err(|err| render_err(&format!("{err:?}")))?.damage.is_some();
+        if age == 1 && !changed {
+            None
+        } else {
+            let region = Rectangle::from_size(size.to_logical(1).to_buffer(1, Transform::Normal));
+            Some(renderer.copy_framebuffer(&framebuffer, region, Fourcc::Abgr8888)
+                .map_err(|err| render_err(&err))?)
+        }
+    };
+    let frame = if let Some(mapping) = mapping {
+        // Keep the established top-down RGBA readback convention.
+        let pixels = renderer.map_texture(&mapping).map_err(|err| render_err(&err))?;
+        let pixels = pixels.get(..byte_len)
+            .ok_or_else(|| ScreenshotError::Render("short pixel read-back".into()))?;
+        Some(CapturedFrame { size, rgba: pixels.to_vec() })
+    } else {
+        None
+    };
+    *cache = Some(target);
+    Ok(frame)
+}
+
+impl CapturedFrame {
+    /// Publish a completed private file without truncating an existing path.
+    /// The stage is in the destination directory; a hard link publishes it
+    /// atomically without replacing a file or following a final symlink.
+    pub fn save_png(&self, path: &Path) -> Result<(), ScreenshotError> {
+        use std::{io::Write, os::unix::fs::OpenOptionsExt};
+        let encode_err = |err: &dyn std::fmt::Display| ScreenshotError::Encode(err.to_string());
+        if self.rgba.len() != rgba_byte_len(self.size.w, self.size.h)? {
+            return Err(ScreenshotError::Encode("invalid frame length".into()));
+        }
+        let parent = path.parent().filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        let stage = parent.join(format!(".marshmallow-shot-{}.tmp", capture_id()));
+        let file = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600)
+            .open(&stage).map_err(|err| encode_err(&err))?;
+        let result = (|| {
+            let mut output = BufWriter::new(file);
+            let width = u32::try_from(self.size.w).map_err(|err| encode_err(&err))?;
+            let height = u32::try_from(self.size.h).map_err(|err| encode_err(&err))?;
+            let mut encoder = png::Encoder::new(&mut output, width, height);
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.set_depth(png::BitDepth::Eight);
+            let mut writer = encoder.write_header().map_err(|err| encode_err(&err))?;
+            writer.write_image_data(&self.rgba).map_err(|err| encode_err(&err))?;
+            writer.finish().map_err(|err| encode_err(&err))?;
+            output.flush().map_err(|err| encode_err(&err))?;
+            output.get_ref().sync_all().map_err(|err| encode_err(&err))?;
+            std::fs::hard_link(&stage, path).map_err(|err| encode_err(&err))
+        })();
+        // Never remove the destination, even on failure. Only our exclusive stage.
+        let cleanup = std::fs::remove_file(&stage).map_err(|err| encode_err(&err));
+        result.and(cleanup)
+    }
+}
+
 /// Renders the scene into an offscreen buffer and writes it as an RGBA PNG.
 pub fn capture_png<R, T>(renderer: &mut R, scene: &Scene<'_>, path: &Path) -> Result<Size<i32, Physical>, ScreenshotError>
 where
@@ -1363,6 +1529,115 @@ fn write_png(path: &Path, size: Size<i32, Physical>, rgba: &[u8]) -> Result<(), 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn secondary_output_composites_global_window_and_cursor_in_local_pixels() {
+        let mut server = crate::test_support::TestServer::new();
+        let mut client = server.connect();
+        let window = server.window(&mut client, 30, 30);
+        server.state.space.map_element(window.window.clone(), (820, -90), false);
+        let (mut backend, output) = crate::backend::headless::init((100, 100), 60_000).unwrap();
+        output.change_current_state(None, None, None, Some((800, -120).into()));
+        server.state.space.map_output(&output, (800, -120));
+        let qh = client.queue.handle();
+        let cursor = client.data.compositor.as_ref().unwrap().create_surface(&qh, ());
+        let buffer = server.buffer_color(&client, 8, 8, 0xff_00_ff_00);
+        cursor.attach(Some(&buffer), 0, 0);
+        cursor.damage_buffer(0, 0, 8, 8);
+        cursor.commit();
+        server.roundtrip(&mut client);
+        let cursor = server.surface(&client, &cursor);
+        let cursor_paint = CursorPaint::default();
+        let thumbnails = ThumbnailPaint::default();
+        let scene = Scene {
+            output: &output, space: &server.state.space, windows: vec![&window.window], fullscreen: vec![],
+            lock: None, cursor: Some((&cursor, (870, -80).into())), named_cursor: None,
+            cursor_paint: &cursor_paint, dnd_icon: None, previews: [None, None], assist_cards: vec![],
+            thumbnail_paint: &thumbnails, overview: None, overview_exit: None,
+        };
+        let frame = capture_rgba::<_, smithay::reexports::pixman::Image<'static, 'static>>(backend.renderer(), &scene).unwrap();
+        let pixel = |x: usize, y: usize| &frame.rgba[(y * 100 + x) * 4..][..4];
+        assert_eq!(pixel(25, 35), &[255, 255, 255, 255]);
+        assert_eq!(pixel(72, 42), &[0, 255, 0, 255]);
+        assert_ne!(pixel(5, 5), &[255, 255, 255, 255]);
+    }
+
+    #[test]
+    fn named_cursor_is_drawn_above_a_live_lock_surface() {
+        let mut server = crate::test_support::TestServer::new();
+        let mut client = server.connect();
+        let qh = client.queue.handle();
+        let lock = client.data.lock_manager.as_ref().unwrap().lock(&qh, ());
+        server.roundtrip(&mut client);
+        let surface = client.data.compositor.as_ref().unwrap().create_surface(&qh, ());
+        let role = lock.get_lock_surface(&surface, client.data.output.as_ref().unwrap(), &qh, ());
+        server.roundtrip(&mut client);
+        let (_, serial, width, height) = client.data.lock_configures.last().unwrap();
+        role.ack_configure(*serial);
+        let buffer = server.buffer(&client, *width as i32, *height as i32);
+        surface.attach(Some(&buffer), 0, 0);
+        surface.commit();
+        server.roundtrip(&mut client);
+        let lock_surface = server.state.lock_surface.as_ref().unwrap();
+        let (mut backend, _) = crate::backend::headless::init((800, 600), 60_000).unwrap();
+        let cursor_paint = CursorPaint::default();
+        let thumbnails = ThumbnailPaint::default();
+        let mut scene = Scene {
+            output: &server.state.output, space: &server.state.space, windows: vec![], fullscreen: vec![],
+            lock: Some(Some(lock_surface)), cursor: None, named_cursor: Some((CursorIcon::Default, (50.0, 50.0).into())),
+            cursor_paint: &cursor_paint, dnd_icon: None, previews: [None, None], assist_cards: vec![],
+            thumbnail_paint: &thumbnails, overview: None, overview_exit: None,
+        };
+        let with_cursor = scene_elements(backend.renderer(), &scene);
+        assert!(with_cursor.iter().any(|element| element.geometry(Scale::from(1.0)).size == (32, 32).into()));
+        scene.named_cursor = None;
+        let without_cursor = scene_elements(backend.renderer(), &scene);
+        assert!(!without_cursor.iter().any(|element| element.geometry(Scale::from(1.0)).size == (32, 32).into()));
+    }
+
+    #[test]
+    fn captured_png_does_not_replace_an_existing_file() {
+        let dir = std::env::temp_dir().join(format!("mm-png-{}", capture_id()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("shot.png");
+        std::fs::write(&path, b"existing").unwrap();
+        let frame = CapturedFrame { size: (2, 1).into(), rgba: vec![255; 8] };
+        assert!(frame.save_png(&path).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"existing");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn recording_capture_reuses_unchanged_pixels_and_discards_on_lock() {
+        let (mut backend, output) = crate::backend::headless::init((64, 64), 60_000).unwrap();
+        let space = Space::<Window>::default();
+        let paint = PreviewPaint::default();
+        let cursor_paint = CursorPaint::default();
+        let thumbnail_paint = ThumbnailPaint::default();
+        let mut scene = Scene {
+            output: &output, space: &space, windows: vec![], fullscreen: vec![],
+            lock: None, cursor: None, named_cursor: None, cursor_paint: &cursor_paint,
+            dnd_icon: None, previews: [None, None], assist_cards: vec![],
+            thumbnail_paint: &thumbnail_paint, overview: None, overview_exit: None,
+        };
+        let mut cache = None;
+        let first = capture_rgba_cached::<_, smithay::reexports::pixman::Image<'static, 'static>>(
+            backend.renderer(), &scene, &mut cache).unwrap().unwrap();
+        assert_eq!(first.rgba.len(), 64 * 64 * 4);
+        assert!(capture_rgba_cached(backend.renderer(), &scene, &mut cache).unwrap().is_none());
+        scene.previews[1] = Some((Rectangle::new((8, 8).into(), (24, 24).into()), &paint));
+        let changed = capture_rgba_cached(backend.renderer(), &scene, &mut cache).unwrap().unwrap();
+        assert_ne!(first.rgba, changed.rgba);
+        let full = capture_rgba::<_, smithay::reexports::pixman::Image<'static, 'static>>(
+            backend.renderer(), &scene).unwrap();
+        assert_eq!(changed.rgba, full.rgba);
+        scene.previews[1] = None;
+        assert_eq!(capture_rgba_cached(backend.renderer(), &scene, &mut cache).unwrap().unwrap().rgba, first.rgba);
+        scene.lock = Some(None);
+        assert!(capture_rgba_cached(backend.renderer(), &scene, &mut cache).is_err());
+        assert!(cache.is_none());
+    }
 
     #[test]
     fn minimap_preserves_aspect_and_clips_offscreen_windows() {

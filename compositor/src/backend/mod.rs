@@ -11,10 +11,11 @@ mod frame_clock;
 pub mod headless;
 pub mod winit;
 
-use std::{path::Path, time::Duration};
+use std::{fs, path::{Path, PathBuf}, thread, time::Duration};
 
 use smithay::{
-    backend::renderer::{element::RenderElementStates, gles::GlesRenderbuffer},
+    backend::renderer::gles::GlesRenderbuffer,
+    desktop::utils::OutputPresentationFeedback,
     input::pointer::{CursorImageStatus, CursorImageSurfaceData},
     reexports::{
         calloop::LoopHandle,
@@ -31,15 +32,44 @@ use crate::{
     state::{LockState, State},
 };
 
+/// Session-local recording buffers; only the active backend populates one.
+#[derive(Default)]
+pub struct RecordingCapture {
+    winit: Option<render::CaptureTarget<GlesRenderbuffer>>,
+    headless: Option<render::CaptureTarget<Image<'static, 'static>>>,
+    headless_gles: Option<render::CaptureTarget<GlesRenderbuffer>>,
+}
+
+struct PendingPresentation {
+    feedback: OutputPresentationFeedback,
+    lock_epoch: Option<u64>,
+}
+
+impl Drop for PendingPresentation {
+    fn drop(&mut self) { self.feedback.discarded(); }
+}
+
+fn confirms_lock(submitted: Option<u64>, current: u64) -> bool {
+    submitted == Some(current)
+}
+
 pub enum Backend {
     Winit(winit::WinitBackend),
     Headless(headless::HeadlessBackend),
 }
 
 impl Backend {
+    pub fn is_native_output(&self) -> bool {
+        matches!(self, Self::Headless(backend) if backend.is_native())
+    }
+
     pub fn seat_name(&self) -> &'static str {
         match self {
             Self::Winit(_) => "winit",
+            Self::Headless(b) if b.is_native() => "native-kms",
+            Self::Headless(b) if b.is_leased() => "drm-lease",
+            Self::Headless(b) if b.is_kms() => "vkms",
+            Self::Headless(b) if b.is_gles() => "headless-gles",
             Self::Headless(_) => "headless",
         }
     }
@@ -75,7 +105,7 @@ macro_rules! scene {
                 .is_locked()
                 .then_some($state.lock_surface.as_ref()),
             cursor: $cursor,
-            named_cursor: if $state.pointer_constrained() && !$state.pointer_locked() {
+            named_cursor: if ($state.pointer_constrained() || $state.backend.is_native_output()) && !$state.pointer_locked() {
                 match &$state.cursor_status {
                     CursorImageStatus::Named(icon) => $state.seat.get_pointer()
                         .map(|pointer| (*icon, pointer.current_location())),
@@ -120,8 +150,12 @@ impl State {
 
     /// Renders one frame (if anything is damaged) and delivers frame callbacks.
     pub fn render_frame(&mut self) {
+        if matches!(&self.backend, Backend::Headless(backend) if backend.busy() || backend.failed() || backend.is_suspended()) {
+            return;
+        }
         self.validate_overview();
-        self.needs_redraw = false;
+        self.fanout_redraw();
+        self.primary_dirty = false;
         let animation_pending = self.advance_overview_animation();
         self.refresh_overview_cursor();
         let cursor = self.cursor_surface();
@@ -132,7 +166,8 @@ impl State {
             .map(|pointer| pointer.current_location().to_i32_round())
             .unwrap_or_default();
 
-        let pending_lock = matches!(self.lock, LockState::Pending(_));
+        let pending_lock = matches!(self.lock, LockState::Pending(_)) && self.primary_lock_epoch != Some(self.lock_epoch);
+        let lock_epoch = pending_lock.then_some(self.lock_epoch);
         let result = {
             let mut scene = scene!(
                 self,
@@ -149,6 +184,13 @@ impl State {
         let frame_rendered = matches!(&result, Ok(Some(_)));
         if let Err(err) = &result {
             warn!(%err, "rendering failed");
+            if matches!(&self.backend, Backend::Headless(backend) if backend.is_kms()) {
+                self.fail_kms(err);
+                return;
+            }
+            if let Backend::Headless(backend) = &mut self.backend {
+                backend.reset_damage(&self.output);
+            }
             // A transient EGL/pixman failure must not strand the desktop.
             self.needs_redraw = true;
         }
@@ -167,19 +209,33 @@ impl State {
             let mut scene = scene!(self, fullscreen.as_ref(),
                 cursor.as_ref().map(|(surface, pos)| (surface, *pos)));
             scene.dnd_icon = self.dnd_icon.as_ref().map(|icon| (icon, pointer_location));
-            if let Ok(Some(states)) = &result {
-                self.after_render(&scene, states, time);
-            }
+            let feedback = if let Ok(Some(states)) = &result {
+                render::update_primary_outputs(&scene, states);
+                Some(render::take_presentation_feedback(&scene, states))
+            } else { None };
             render::send_frames(&scene, time);
+            if let Some(mut feedback) = feedback {
+                let refresh = self.presentation_refresh();
+                if let Backend::Headless(backend) = &mut self.backend {
+                    if backend.is_kms() {
+                        backend.pending_presentation = Some(PendingPresentation { feedback, lock_epoch });
+                    } else {
+                        feedback.presented::<_, Monotonic>(time, refresh, 0, wp_presentation_feedback::Kind::empty());
+                    }
+                } else {
+                    feedback.presented::<_, Monotonic>(time, refresh, 0, wp_presentation_feedback::Kind::empty());
+                }
+            }
         }
 
+        if let Err(err) = headless::ensure_watchdog(self) {
+            self.fail_kms(&err);
+            return;
+        }
         // ext-session-lock: `locked` may only be sent once nothing but the
         // lock screen is on screen, which is the case after this frame.
-        if pending_lock && frame_rendered {
-            if let LockState::Pending(locker) = std::mem::replace(&mut self.lock, LockState::Locked) {
-                locker.lock();
-                info!("session locked");
-            }
+        if pending_lock && frame_rendered && !matches!(&self.backend, Backend::Headless(backend) if backend.is_kms()) {
+            self.confirm_lock(lock_epoch);
         }
     }
 
@@ -190,43 +246,378 @@ impl State {
         if self.overview.is_none() && self.overview_exit.is_none() && !self.lock.is_locked() {
             return;
         }
-        render::send_occluded_frames(&scene!(self, None, None), Duration::from(self.clock.now()));
+        let time = Duration::from(self.clock.now());
+        render::send_occluded_frames(&scene!(self, None, None), time);
+        for extra in &self.extra_outputs {
+            let mut scene = scene!(self, None, None);
+            scene.output = &extra.output;
+            scene.lock = self.lock.is_locked().then_some(extra.lock_surface.as_ref());
+            render::send_occluded_frames(&scene, time);
+        }
     }
 
-    fn after_render(&self, scene: &Scene<'_>, states: &RenderElementStates, time: Duration) {
-        // The same submitted scene supplies both attribution and presentation feedback.
-        render::update_primary_outputs(scene, states);
-        let mut feedback = render::take_presentation_feedback(scene, states);
-        let refresh = self
-            .output
-            .current_mode()
-            .and_then(|mode| self::frame_clock::FrameClock::interval_for(mode.refresh))
-            .map(Refresh::fixed)
-            .unwrap_or(Refresh::Unknown);
-        feedback.presented::<_, Monotonic>(time, refresh, 0, wp_presentation_feedback::Kind::empty());
+    fn presentation_refresh(&self) -> Refresh {
+        self.output.current_mode()
+            .and_then(|mode| u64::try_from(mode.refresh).ok())
+            .filter(|millihertz| *millihertz > 0)
+            .map(|millihertz| Refresh::fixed(Duration::from_nanos(1_000_000_000_000 / millihertz)))
+            .unwrap_or(Refresh::Unknown)
     }
 
-    /// Writes the composited output to `path` as PNG.
-    pub fn take_screenshot(&mut self, path: &Path) {
-        self.validate_overview();
+    fn confirm_lock(&mut self, epoch: Option<u64>) {
+        if confirms_lock(epoch, self.lock_epoch) {
+            self.primary_lock_epoch = epoch;
+        }
+        self.finish_multi_lock();
+    }
+
+    fn finish_multi_lock(&mut self) {
+        if self.primary_lock_epoch == Some(self.lock_epoch)
+            && self.extra_outputs.iter().all(|extra| extra.lock_epoch == Some(self.lock_epoch))
+            && matches!(self.lock, LockState::Pending(_)) {
+            if let LockState::Pending(locker) = std::mem::replace(&mut self.lock, LockState::Locked) {
+                locker.lock();
+                info!("session locked");
+            }
+        }
+    }
+
+    pub(super) fn fail_kms(&mut self, error: &str) {
+        warn!(%error, "KMS scanout failed");
+        if let Backend::Headless(backend) = &mut self.backend {
+            backend.mark_failed();
+        }
+        for extra in &mut self.extra_outputs { extra.backend.mark_failed(); }
+        self.loop_signal.stop();
+    }
+
+    pub(super) fn handle_kms_event(&mut self) {
+        if self.extra_outputs.iter().any(|extra| extra.backend.is_kms()) {
+            self.handle_multi_kms_events();
+            return;
+        }
+        let result = match &mut self.backend {
+            Backend::Headless(backend) if !backend.failed() && !backend.is_suspended() => backend.receive_completion()
+                .map(|completion| completion.map(|completion| (completion, backend.pending_presentation.take()))),
+            _ => return,
+        };
+        match result {
+            Ok(Some((completion, Some(mut pending)))) => {
+                let time = completion.monotonic_time.unwrap_or_else(|| Duration::from(self.clock.now()));
+                // Do not claim HW_CLOCK or HW_COMPLETION without explicit driver guarantees.
+                pending.feedback.presented::<_, Monotonic>(
+                    time, self.presentation_refresh(), completion.sequence, wp_presentation_feedback::Kind::Vsync,
+                );
+                self.confirm_lock(pending.lock_epoch);
+                if self.primary_dirty || self.needs_redraw {
+                    self.render_frame();
+                }
+            }
+            Ok(Some((_, None))) => self.fail_kms("completion without submitted presentation"),
+            Ok(None) => {}
+            Err(err) => self.fail_kms(&err),
+        }
+    }
+
+    /// Shared fd, one reader. A CRTC can only complete its own pending
+    /// framebuffer and presentation snapshot. No other output's dirty bit,
+    /// refresh metadata or lock epoch is changed by that completion.
+    fn handle_multi_kms_events(&mut self) {
+        let events = match &self.backend {
+            Backend::Headless(backend) => backend.read_flip_events(),
+            _ => return,
+        };
+        let events = match events {
+            Ok(events) => events,
+            Err(err) => { self.fail_kms(&err); return; }
+        };
+        for event in events {
+            let primary = matches!(&self.backend, Backend::Headless(backend) if backend.matches_crtc(&event));
+            let result = if primary {
+                let Backend::Headless(backend) = &mut self.backend else { return };
+                backend.complete_event(&event).map(|completion| completion.map(|completion| (completion, backend.pending_presentation.take())))
+            } else {
+                let Some(extra) = self.extra_outputs.iter_mut().find(|extra| extra.backend.matches_crtc(&event)) else { continue };
+                extra.backend.complete_event(&event).map(|completion| completion.map(|completion| (completion, extra.backend.pending_presentation.take())))
+            };
+            match result {
+                Ok(Some((completion, Some(mut pending)))) => {
+                    let time = completion.monotonic_time.unwrap_or_else(|| Duration::from(self.clock.now()));
+                    let refresh = if primary { self.presentation_refresh() } else {
+                        let Some(extra) = self.extra_outputs.iter().find(|extra| extra.backend.matches_crtc(&event)) else { continue };
+                        extra.output.current_mode().map(|mode| Refresh::fixed(Duration::from_nanos(1_000_000_000_000 / mode.refresh as u64))).unwrap_or(Refresh::Unknown)
+                    };
+                    pending.feedback.presented::<_, Monotonic>(time, refresh, completion.sequence, wp_presentation_feedback::Kind::Vsync);
+                    if primary {
+                        self.confirm_lock(pending.lock_epoch);
+                    } else if confirms_lock(pending.lock_epoch, self.lock_epoch) {
+                        if let Some(extra) = self.extra_outputs.iter_mut().find(|extra| extra.backend.matches_crtc(&event)) {
+                            extra.lock_epoch = pending.lock_epoch;
+                        }
+                        self.finish_multi_lock();
+                    }
+                }
+                Ok(Some((_, None))) => { self.fail_kms("completion without submitted presentation"); return; }
+                Ok(None) => {}
+                Err(err) => { self.fail_kms(&err); return; }
+            }
+        }
+        // The main dispatch callback schedules only ready dirty outputs.
+        // Do not immediately submit another flip from this event callback.
+    }
+
+    /// Render and complete one secondary output independently of the primary.
+    pub fn render_virtual(&mut self, index: usize) {
         let cursor = self.cursor_surface();
+        let pointer = self.seat.get_pointer().map(|p| p.current_location()).unwrap_or_default();
+        let named_cursor = if !self.pointer_locked() && (self.pointer_constrained()
+            || self.extra_outputs.get(index).is_some_and(|extra| extra.backend.is_native())) {
+            match self.cursor_status { CursorImageStatus::Named(icon) => Some((icon, pointer)), _ => None }
+        } else { None };
+        let locked = self.lock.is_locked();
+        let pending = matches!(self.lock, LockState::Pending(_));
+        let epoch = self.lock_epoch;
+        let time = Duration::from(self.clock.now());
+        let Some(extra) = self.extra_outputs.get_mut(index) else { return };
+        if extra.backend.busy() || extra.backend.failed()
+            || (!extra.dirty && !(pending && extra.lock_epoch != Some(epoch))) { return; }
+        extra.dirty = false;
+        let scene = Scene {
+            output: &extra.output,
+            space: &self.space,
+            windows: self.stack.visible_bottom_to_top().collect(),
+            fullscreen: Vec::new(),
+            lock: locked.then_some(extra.lock_surface.as_ref()),
+            cursor: cursor.as_ref().map(|(surface, pos)| (surface, *pos)),
+            named_cursor,
+            cursor_paint: &self.constraint_cursor_paint,
+            dnd_icon: self.dnd_icon.as_ref().map(|icon| (icon, pointer.to_i32_round())),
+            previews: [None, None],
+            assist_cards: Vec::new(),
+            thumbnail_paint: &self.assist_thumbnail_paint,
+            overview: self.overview.as_ref().map(|view| (view, &self.overview_paint)),
+            overview_exit: self.overview_exit.as_ref().map(|exit| (exit, &self.overview_paint)),
+        };
+        match extra.backend.render(&scene, pending && extra.lock_epoch != Some(epoch)) {
+            Ok(Some(states)) => {
+                render::update_primary_outputs(&scene, &states);
+                let mut feedback = render::take_presentation_feedback(&scene, &states);
+                if extra.backend.is_kms() {
+                    extra.backend.pending_presentation = Some(PendingPresentation { feedback, lock_epoch: pending.then_some(epoch) });
+                } else {
+                    let refresh = extra.output.current_mode()
+                        .and_then(|mode| frame_clock::FrameClock::interval_for(mode.refresh))
+                        .map(Refresh::fixed).unwrap_or(Refresh::Unknown);
+                    feedback.presented::<_, Monotonic>(time, refresh, 0, wp_presentation_feedback::Kind::empty());
+                    if pending { extra.lock_epoch = Some(epoch); }
+                }
+            }
+            Ok(None) => {
+                if pending && extra.lock_epoch != Some(epoch) { extra.dirty = true; }
+            }
+            Err(err) => {
+                self.fail_kms(&err);
+                return;
+            }
+        }
+        render::send_frames(&scene, time);
+        if let Err(err) = headless::ensure_watchdog(self) {
+            self.fail_kms(&err);
+            return;
+        }
+        self.finish_multi_lock();
+    }
+
+    pub fn capture_virtual(&mut self, index: usize, path: &Path) {
+        let cursor = self.cursor_surface();
+        let named_cursor = if !self.pointer_locked() && self.pointer_constrained() {
+            match self.cursor_status {
+                CursorImageStatus::Named(icon) => self.seat.get_pointer().map(|p| (icon, p.current_location())),
+                _ => None,
+            }
+        } else { None };
+        let Some(extra) = self.extra_outputs.get_mut(index) else { return };
+        let scene = Scene {
+            output: &extra.output, space: &self.space,
+            windows: self.stack.visible_bottom_to_top().collect(), fullscreen: Vec::new(),
+            lock: self.lock.is_locked().then_some(extra.lock_surface.as_ref()),
+            cursor: cursor.as_ref().map(|(surface, pos)| (surface, *pos)), named_cursor,
+            cursor_paint: &self.constraint_cursor_paint, dnd_icon: None, previews: [None, None],
+            assist_cards: Vec::new(), thumbnail_paint: &self.assist_thumbnail_paint,
+            overview: self.overview.as_ref().map(|view| (view, &self.overview_paint)),
+            overview_exit: self.overview_exit.as_ref().map(|exit| (exit, &self.overview_paint)),
+        };
+        match extra.backend.capture(&scene, path) {
+            Ok(size) => info!(path = %path.display(), width = size.w, height = size.h, "virtual screenshot written"),
+            Err(err) => warn!(%err, "virtual screenshot failed"),
+        }
+    }
+
+    /// Read one bounded frame without performing file I/O or compression.
+    fn capture_frame(&mut self, include_cursor: bool) -> Result<render::CapturedFrame, render::ScreenshotError> {
+        let cursor = if include_cursor { self.cursor_surface() } else { None };
         let fullscreen = self.top_fullscreen_window();
-        let scene = scene!(
+        let mut scene = scene!(
             self,
             fullscreen.as_ref(),
             cursor.as_ref().map(|(surface, pos)| (surface, *pos))
         );
-        let result = match &mut self.backend {
+        if !include_cursor {
+            scene.named_cursor = None;
+        }
+        match &mut self.backend {
             Backend::Winit(backend) => {
-                render::capture_png::<_, GlesRenderbuffer>(backend.renderer(), &scene, path)
+                render::capture_rgba::<_, GlesRenderbuffer>(backend.renderer(), &scene)
             }
             Backend::Headless(backend) => {
-                render::capture_png::<_, Image<'static, 'static>>(backend.renderer(), &scene, path)
+                backend.capture_rgba(&scene)
             }
-        };
-        match result {
+        }
+    }
+
+    fn capture_recording_frame(&mut self) -> Result<Option<render::CapturedFrame>, render::ScreenshotError> {
+        if self.lock.is_locked() {
+            self.clear_recording_capture();
+            return Err(render::ScreenshotError::Render("capture is disabled while locking or locked".into()));
+        }
+        let fullscreen = self.top_fullscreen_window();
+        let mut scene = scene!(self, fullscreen.as_ref(), None);
+        scene.named_cursor = None;
+        match &mut self.backend {
+            Backend::Winit(backend) => render::capture_rgba_cached(
+                backend.renderer(), &scene, &mut self.recording_capture.winit),
+            Backend::Headless(backend) => backend.capture_recording(
+                &scene, &mut self.recording_capture.headless, &mut self.recording_capture.headless_gles),
+        }
+    }
+
+    pub fn clear_recording_capture(&mut self) {
+        self.recording_capture = RecordingCapture::default();
+    }
+
+    /// Explicit startup screenshot used by headless tests and development.
+    pub fn take_screenshot(&mut self, path: &Path) {
+        match self.capture_frame(true).and_then(|frame| {
+            let file = fs::File::create(path)
+                .map_err(|err| render::ScreenshotError::Encode(err.to_string()))?;
+            let mut encoder = png::Encoder::new(file, frame.size.w as u32, frame.size.h as u32);
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.set_depth(png::BitDepth::Eight);
+            let mut writer = encoder.write_header()
+                .map_err(|err| render::ScreenshotError::Encode(err.to_string()))?;
+            writer.write_image_data(&frame.rgba)
+                .map_err(|err| render::ScreenshotError::Encode(err.to_string()))?;
+            Ok(frame.size)
+        }) {
             Ok(size) => info!(path = %path.display(), width = size.w, height = size.h, "screenshot written"),
             Err(err) => warn!(%err, path = %path.display(), "screenshot failed"),
+        }
+    }
+
+    fn recording_geometry(&self) -> Option<crate::recording::Geometry> {
+        let mode = self.output.current_mode()?;
+        Some(crate::recording::Geometry {
+            width: mode.size.w,
+            height: mode.size.h,
+            scale: self.output.current_scale().fractional_scale(),
+        })
+    }
+
+    pub fn begin_recording(&mut self, path: &Path, seconds: u32, lease: crate::recording_lease::RecordingLease) -> std::io::Result<()> {
+        if self.lock.is_locked() || self.recording.is_some() {
+            return Err(std::io::Error::other("recording is unavailable"));
+        }
+        let geometry = self.recording_geometry()
+            .ok_or_else(|| std::io::Error::other("output mode unavailable"))?;
+        self.clear_recording_capture();
+        self.recording = Some(crate::recording::Recording::start(path, geometry, seconds, lease)?);
+        Ok(())
+    }
+
+    // The timer exists only for an explicitly started recording. Check the
+    // lease before every readback and again before publishing the worker result.
+    pub fn tick_recording(&mut self, before_publish: impl FnOnce() -> bool) -> Option<std::io::Result<PathBuf>> {
+        let mut recording = self.recording.take()?;
+        if self.lock.is_locked() {
+            recording.abort();
+        }
+        if let Some(slot) = recording.next_slot(std::time::Instant::now(), self.recording_geometry()) {
+            match self.capture_recording_frame() {
+                Ok(Some(frame)) => recording.submit(slot, frame),
+                Ok(None) => recording.submit_unchanged(slot),
+                Err(err) => {
+                    warn!(%err, "recording capture failed");
+                    recording.abort();
+                }
+            }
+        }
+        if !recording.active() || recording.stopping() {
+            self.clear_recording_capture();
+        }
+        if recording.completion_ready() && !before_publish() {
+            recording.abort();
+        }
+        if let Some(result) = recording.complete() {
+            self.clear_recording_capture();
+            match &result {
+                Ok(path) => info!(path = %path.display(), captured = recording.captured, unchanged = recording.unchanged, "recording saved"),
+                Err(err) => warn!(%err, "recording discarded"),
+            }
+            Some(result)
+        } else {
+            self.recording = Some(recording);
+            None
+        }
+    }
+
+    /// Native Print Screen: one in-flight job, no external capture client.
+    pub fn take_user_screenshot(&mut self) {
+        if self.lock.is_locked() || self.recording.is_some() {
+            return;
+        }
+        if self.screenshot_job.as_ref().is_some_and(|job| !job.is_finished()) {
+            return;
+        }
+        if let Some(job) = self.screenshot_job.take() {
+            if job.join().is_err() {
+                warn!("screenshot worker terminated unexpectedly");
+            }
+        }
+        let folder = std::env::var_os("MARSHMALLOW_SCREENSHOT_DIR").map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join("Pictures/Screenshots")));
+        let Some(folder) = folder.filter(|folder| folder.is_absolute()) else {
+            warn!("no absolute screenshot directory");
+            return;
+        };
+        let frame = match self.capture_frame(false) {
+            Ok(frame) => frame,
+            Err(err) => {
+                warn!(%err, "screenshot failed");
+                return;
+            }
+        };
+        let filename = format!("marshmallow-native-{}.png", render::capture_id());
+        let path = folder.join(&filename);
+        let socket = self.socket_name.clone();
+        // No renderer, Wayland objects or mutable compositor state cross the
+        // thread boundary. Only the owned pixels are sent to the PNG worker.
+        match thread::Builder::new().name("screenshot".into()).spawn(move || {
+            let result = fs::create_dir_all(&folder)
+                .map_err(|err| render::ScreenshotError::Encode(err.to_string()))
+                .and_then(|()| frame.save_png(&path));
+            match result {
+                Ok(()) => {
+                    info!(path = %path.display(), "screenshot written");
+                    crate::spawn::spawn(&["notify-send".into(), "--".into(), "스크린샷을 저장했습니다".into(), filename], &socket);
+                }
+                Err(err) => {
+                    warn!(%err, "screenshot failed");
+                    crate::spawn::spawn(&["notify-send".into(), "--".into(), "스크린샷을 저장하지 못했습니다".into(), "저장 폴더와 공간을 확인하세요.".into()], &socket);
+                }
+            }
+        }) {
+            Ok(job) => self.screenshot_job = Some(job),
+            Err(err) => warn!(%err, "cannot start screenshot worker"),
         }
     }
 }
@@ -235,6 +626,40 @@ impl State {
 mod tests {
     use super::*;
     use crate::test_support::TestServer;
+
+    #[test]
+    fn maintenance_services_hidden_secondary_layer_without_a_render() {
+        use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::Layer;
+
+        let mut server = TestServer::new();
+        let outputs = headless::virtual_outputs(&server.state.output, &[((640, 480), 60_000)]).unwrap();
+        server.state.add_extra_outputs(outputs);
+        let mut client = server.connect();
+        let output = client.data.output.clone().unwrap();
+        let qh = client.queue.handle();
+        let surface = client.data.compositor.as_ref().unwrap().create_surface(&qh, ());
+        let layer = client.data.layer_shell.as_ref().unwrap()
+            .get_layer_surface(&surface, Some(&output), Layer::Top, "hidden-secondary".into(), &qh, ());
+        layer.set_size(100, 30);
+        surface.commit();
+        server.roundtrip(&mut client);
+        let serial = client.data.layer_configures.iter().find(|(role, ..)| role == &layer).unwrap().1;
+        layer.ack_configure(serial);
+        let buffer = server.buffer(&client, 100, 30);
+        surface.attach(Some(&buffer), 0, 0);
+        surface.commit();
+        server.roundtrip(&mut client);
+        assert_eq!(smithay::desktop::layer_map_for_output(&server.state.extra_outputs[0].output).layers().count(), 1);
+
+        server.state.lock = LockState::Locked;
+        surface.frame(&qh, 99);
+        surface.commit();
+        server.roundtrip(&mut client);
+        assert!(!client.data.overlay_frames.contains(&99));
+        server.state.service_occluded_frames();
+        server.roundtrip(&mut client);
+        assert!(client.data.overlay_frames.contains(&99));
+    }
 
     #[test]
     fn session_lock_waits_for_a_rendered_frame() {

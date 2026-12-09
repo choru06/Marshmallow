@@ -325,6 +325,7 @@ ShellRoot {
     }
     RecordingState {
         id: sharedRecording
+        nativeMode: Quickshell.env("MARSHMALLOW_NATIVE_RECORDING") === "1"
         allowed: root.standaloneMode && Standalone.idleSessionAllowed(
             root.taskMonitor ? root.taskMonitor.sessionLifecycle : null,
             Quickshell.env("MARSHMALLOW_SESSION_CONTROL") !== "", lockRouter.lockState, lockRouter.pending)

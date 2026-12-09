@@ -107,6 +107,9 @@ const TIMEOUT: Duration = Duration::from_secs(10);
 
 static NEXT_ID: AtomicU32 = AtomicU32::new(0);
 
+#[path = "headless/recording.rs"]
+mod recording;
+
 #[path = "headless/activation.rs"]
 mod activation;
 

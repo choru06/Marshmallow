@@ -5,7 +5,7 @@ use smithay::{
     backend::input::TouchSlot,
     desktop::Window,
     input::touch::{MotionEvent, TouchDownGrab, TouchHandle, UpEvent},
-    utils::{Logical, Point, Rectangle, SERIAL_COUNTER},
+    utils::{Logical, Point, Rectangle, Serial, SERIAL_COUNTER},
 };
 use wayland_server::{
     backend::ClientId,
@@ -18,12 +18,17 @@ use crate::wm::geometry::SnapSide;
 
 #[derive(Default)]
 pub(crate) struct TouchInputState {
-    contacts: Vec<MotionEvent>,
+    contacts: Vec<Contact>,
     origin: Option<(WlSurface, ClientId)>,
     /// A cancelled gesture ends only once every physical contact has lifted.
     /// New contacts during that interval belong to the same discarded gesture.
     draining: bool,
     finished_window_drop: Option<(Window, SnapSide, Rectangle<i32, Logical>)>,
+}
+
+struct Contact {
+    sample: MotionEvent,
+    serial: Option<Serial>,
 }
 
 impl TouchInputState {
@@ -32,27 +37,38 @@ impl TouchInputState {
     }
 
     pub(crate) fn has_contact(&self, slot: TouchSlot) -> bool {
-        !self.draining && self.contacts.iter().any(|contact| contact.slot == slot)
+        !self.draining && self.contacts.iter().any(|contact| contact.sample.slot == slot)
+    }
+
+    pub(crate) fn is_single_contact(&self, slot: TouchSlot, serial: Serial) -> bool {
+        !self.draining && matches!(self.contacts.as_slice(), [contact]
+            if contact.sample.slot == slot && contact.serial == Some(serial))
     }
 
     pub(crate) fn begin(&mut self, sample: MotionEvent) -> bool {
-        if self.contacts.iter().any(|contact| contact.slot == sample.slot) {
+        if self.contacts.iter().any(|contact| contact.sample.slot == sample.slot) {
             return false;
         }
-        self.contacts.push(sample);
+        self.contacts.push(Contact { sample, serial: None });
         !self.draining
     }
 
+    pub(crate) fn set_contact_serial(&mut self, slot: TouchSlot, serial: Serial) {
+        if let Some(contact) = self.contacts.iter_mut().find(|contact| contact.sample.slot == slot) {
+            contact.serial = Some(serial);
+        }
+    }
+
     fn motion(&mut self, sample: &MotionEvent) -> bool {
-        let Some(contact) = self.contacts.iter_mut().find(|contact| contact.slot == sample.slot) else {
+        let Some(contact) = self.contacts.iter_mut().find(|contact| contact.sample.slot == sample.slot) else {
             return false;
         };
-        *contact = sample.clone();
+        contact.sample = sample.clone();
         !self.draining
     }
 
     fn end(&mut self, slot: TouchSlot) -> bool {
-        let Some(index) = self.contacts.iter().position(|contact| contact.slot == slot) else {
+        let Some(index) = self.contacts.iter().position(|contact| contact.sample.slot == slot) else {
             return false;
         };
         self.contacts.swap_remove(index);
@@ -62,6 +78,41 @@ impl TouchInputState {
             self.origin = None;
         }
         forward
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn contact_serial_tracks_lifetime_and_drain_boundary() {
+        let mut state = TouchInputState::default();
+        let first = Some(0).into();
+        let second = Some(1).into();
+        let sample = |slot| MotionEvent { slot, location: (10.0, 20.0).into(), time: 1 };
+        let original = 10u32.into();
+        let replacement = 11u32.into();
+        assert!(state.begin(sample(first)));
+        state.set_contact_serial(first, original);
+        assert!(state.is_single_contact(first, original));
+        assert!(!state.begin(sample(first)), "duplicate down must not replace the serial");
+        assert!(state.is_single_contact(first, original));
+        assert!(state.motion(&MotionEvent { time: 2, ..sample(first) }));
+        assert!(state.is_single_contact(first, original));
+        assert!(state.begin(sample(second)));
+        assert!(!state.is_single_contact(first, original));
+        assert!(state.end(first));
+        assert!(state.begin(sample(first)));
+        state.set_contact_serial(first, replacement);
+        assert!(state.end(second));
+        assert!(!state.is_single_contact(first, original));
+        assert!(state.is_single_contact(first, replacement));
+        state.draining = true;
+        assert!(!state.is_single_contact(first, replacement));
+        assert!(!state.end(first));
+        assert!(state.begin(sample(first)));
+        assert!(!state.is_single_contact(first, replacement));
     }
 }
 
@@ -199,7 +250,8 @@ impl State {
             // move a window or update a drag-and-drop operation.
             touch.frame(self);
             if replay_samples {
-                for sample in self.touch_input.contacts.clone() {
+                let samples: Vec<_> = self.touch_input.contacts.iter().map(|contact| contact.sample.clone()).collect();
+                for sample in samples {
                     touch.motion(self, None, &sample);
                 }
             }
