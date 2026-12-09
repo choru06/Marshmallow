@@ -37,13 +37,13 @@ Rectangle {
     readonly property string dockMaterial: config.editingOptions.surfaceMaterials.dock
     readonly property int editingGloss: config.editingOptions.glossStrength
     readonly property int savedGloss: config.glossStrength
+    readonly property bool saving: config.optionsSaving
+    readonly property int composedGloss: studio["detailOptions"] !== undefined
+        ? studio["detailOptions"].glossStrength : editingGloss
     readonly property bool hasSignature: studio.galleryCategories.some(category => category.id === "signature")
     readonly property string activeRecipe: config.activeThemeRecipe
     readonly property int decorationStrength: config.decorationStrength
     readonly property int effectCount: config.effectLayers.length
-    readonly property bool saving: config.optionsSaving
-    readonly property int composedGloss: studio["detailOptions"] !== undefined
-        ? studio["detailOptions"].glossStrength : editingGloss
     color: config.paper
 
     Shell.Config {
