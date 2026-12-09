@@ -204,7 +204,8 @@ Slider {
             const angle = event.angleDelta;
             // The same direction as Qt's own sliders, natural scrolling included.
             const delta = Math.abs(angle.y) >= Math.abs(angle.x) ? (event.inverted ? -angle.y : angle.y) : angle.x;
-            const plan = Geometry.wheelStep(bar.wheelRemainder, delta, bar.contactActive);
+            const plan = Geometry.wheelStep(bar.wheelRemainder, delta, bar.contactActive,
+                bar.value <= bar.from, bar.value >= bar.to);
             bar.wheelRemainder = plan.remainder;
             event.accepted = true;
             if (plan.steps === 0) return;
@@ -212,6 +213,8 @@ Slider {
             const next = bar.clamped(Math.round(bar.value / bar.stepSize) * bar.stepSize + steps * bar.stepSize);
             if (next === bar.value) { bar.wheelRemainder = 0; return; }
             bar.value = next;
+            if ((next <= bar.from && bar.wheelRemainder < 0) || (next >= bar.to && bar.wheelRemainder > 0))
+                bar.wheelRemainder = 0;
             bar.commit();
         }
     }
