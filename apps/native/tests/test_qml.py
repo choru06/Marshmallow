@@ -5777,7 +5777,6 @@ class QmlTests(unittest.TestCase):
         self.assertEqual(self.warnings, [])
 
     def test_resource_graph_distinguishes_zero_and_missing_without_slot_overlap(self):
-        from PySide6.QtQuick import QQuickItem
         def reader():
             return {"rows": [], "skipped": 0, "limited": False,
                     "resources": {"cpuPercent": 20.0, "memory": {"percent": 50.0}}}
@@ -5792,9 +5791,16 @@ class QmlTests(unittest.TestCase):
         graph.setProperty("samples", [{"cpu": 0}, {"cpu": None}, {"cpu": 25},
                                        {"cpu": 100}, {"cpu": -1}, {"cpu": 101}])
         QTest.qWait(80)
-        plot = graph.findChild(QQuickItem, "resourceObservationPlot")
-        bars = [graph.findChild(QQuickItem, "resourceObservation_" + str(i)) for i in range(6)]
-        self.assertTrue(all(b is not None for b in bars))
+        def visual_child(root, name):
+            pending = [root]
+            while pending:
+                item = pending.pop()
+                if item.objectName() == name:
+                    return item
+                pending.extend(item.childItems())
+            self.fail("Missing visual child: " + name)
+        plot = visual_child(graph, "resourceObservationPlot")
+        bars = [visual_child(plot, "resourceObservation_" + str(i)) for i in range(6)]
         self.assertEqual([b.isVisible() for b in bars], [True, False, True, True, False, False])
         self.assertEqual(bars[0].height(), 1)
         self.assertEqual(bars[3].height(), plot.height())

@@ -27,7 +27,7 @@ MallowCard {
         const gap = Math.min(1, slot / 3);
         const barWidth = validIndex ? Math.max(0, slot - gap) : 0;
         const zero = known && value === 0;
-        const barHeight = known ? Math.min(h, Math.max(Math.min(1, h), h * value / maximum)) : 0;
+        const barHeight = known ? Math.min(h, Math.max(Math.min(1, h), h * (value / maximum))) : 0;
         return {known:known, zero:zero, width:barWidth, height:barHeight,
             x:validIndex ? (60 - count + index) * slot + gap / 2 : 0,
             y:h - barHeight};
