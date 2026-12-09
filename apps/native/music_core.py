@@ -156,41 +156,44 @@ def inspect_track(value, *, cache=None, _artwork=None):
         if fingerprint(os.fstat(pinned)) != before:
             raise ValueError('changed-file')
         fd = os.open(f'/proc/self/fd/{pinned}', os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
-        with os.fdopen(fd, 'rb') as stream:
-            if fingerprint(os.fstat(stream.fileno())) != before:
-                raise ValueError('changed-file')
-            # Include the name because an untagged file uses its stem as
-            # title. A folder scan's temporary procfd path is not stable.
-            key = (before, path.name)
-            observed = cache.get(key) if cache is not None else None
-            if observed is not None:
-                row = dict(observed, path=str(path), identity=before)
-            else:
-                media = mutagen.File(stream)
-                if media is None or not hasattr(media.info, 'length'):
-                    raise ValueError('file-type')
-                length = media.info.length
-                if not math.isfinite(length) or not 0 < length <= 86400:
-                    raise ValueError('file-type')
-                tags = media.tags or {}
-                def field(*keys):
-                    return next((result for key in keys if (result := safe_text(tags.get(key)))), '')
-                art = b''
-                pictures = getattr(media, 'pictures', [])
-                if pictures:
-                    art = pictures[0].data
-                elif hasattr(tags, 'getall'):
-                    pictures = tags.getall('APIC')
+        try:
+            with os.fdopen(fd, 'rb', closefd=False) as stream:
+                if fingerprint(os.fstat(stream.fileno())) != before:
+                    raise ValueError('changed-file')
+                # Include the name because an untagged file uses its stem as
+                # title. A folder scan's temporary procfd path is not stable.
+                key = (before, path.name)
+                observed = cache.get(key) if cache is not None else None
+                if observed is not None:
+                    row = dict(observed, path=str(path), identity=before)
+                else:
+                    media = mutagen.File(stream)
+                    if media is None or not hasattr(media.info, 'length'):
+                        raise ValueError('file-type')
+                    length = media.info.length
+                    if not math.isfinite(length) or not 0 < length <= 86400:
+                        raise ValueError('file-type')
+                    tags = media.tags or {}
+                    def field(*keys):
+                        return next((result for key in keys if (result := safe_text(tags.get(key)))), '')
+                    art = b''
+                    pictures = getattr(media, 'pictures', [])
                     if pictures:
                         art = pictures[0].data
-                elif tags.get('covr'):
-                    art = tags['covr'][0]
-                row = {'path': str(path), 'identity': before, 'title': field('TIT2', 'title', '\xa9nam') or safe_text(path.stem) or '—',
-                       'artist': field('TPE1', 'artist', '\xa9ART'), 'album': field('TALB', 'album', '\xa9alb'),
-                       'duration': round(length * 1000), 'art': thumbnail(art) if _artwork is None else _artwork.render(art)}
-            if (fingerprint(os.fstat(stream.fileno())) != before
-                    or fingerprint(path.lstat()) != before):
-                raise ValueError('changed-file')
+                    elif hasattr(tags, 'getall'):
+                        pictures = tags.getall('APIC')
+                        if pictures:
+                            art = pictures[0].data
+                    elif tags.get('covr'):
+                        art = tags['covr'][0]
+                    row = {'path': str(path), 'identity': before, 'title': field('TIT2', 'title', '\xa9nam') or safe_text(path.stem) or '—',
+                           'artist': field('TPE1', 'artist', '\xa9ART'), 'album': field('TALB', 'album', '\xa9alb'),
+                           'duration': round(length * 1000), 'art': thumbnail(art) if _artwork is None else _artwork.render(art)}
+                if (fingerprint(os.fstat(stream.fileno())) != before
+                        or fingerprint(path.lstat()) != before):
+                    raise ValueError('changed-file')
+        finally:
+            os.close(fd)
     finally:
         os.close(pinned)
     if cache is not None and observed is None and (not art or row["art"]):
