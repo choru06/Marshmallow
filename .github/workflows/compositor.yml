@@ -63,6 +63,21 @@ jobs:
           cargo test --locked --manifest-path compositor/Cargo.toml --test headless
           shift_drag:: -- --ignored --test-threads=1
 
+
+      # These modules are compiled only with native-session. The default test
+      # step cannot run their controller/seat recovery regression tests.
+      - name: Verify native-session input ownership and scanout policy
+        shell: bash
+        run: |
+          args=(--locked --features native-session --manifest-path compositor/Cargo.toml --bin marshmallow-compositor)
+          inventory="$RUNNER_TEMP/marshmallow-native-tests.txt"
+          cargo test "${args[@]}" -- --list > "$inventory"
+          for module in controller_device native_session gbm_scanout; do
+            # A misspelled filter can otherwise succeed with zero tests.
+            grep -Eq "^${module}::.*: test$" "$inventory"
+            cargo test "${args[@]}" "${module}::"
+          done
+
   nested-overview:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
