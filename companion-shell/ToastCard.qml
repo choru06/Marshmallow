@@ -659,7 +659,7 @@ FocusScope {
                                 width: parent.width
                                 text: card.center.clean(card.note.body)
                                 textFormat: Text.PlainText
-                                wrapMode: Text.WrapAtWordBoundaryOrAnywhere
+                                wrapMode: Text.Wrap
                                 maximumLineCount: card.bodyExpanded ? 24 : card.floating ? 3 : 6
                                 elide: Text.ElideRight
                                 font.family: card.theme.fontFamily
