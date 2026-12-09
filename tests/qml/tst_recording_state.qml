@@ -54,6 +54,43 @@ Item {
             tryCompare(recording,"phase","idle");
             compare(recording.lastPath,path);
         }
+        function test_revocation_during_start_prevents_portal_launch() {
+            const w = worker();
+            for (const boundary of ["generation","phase","command"]) {
+                const revoke = () => {
+                    if (boundary === "phase" && recording.phase !== "selecting") return;
+                    recording.allowed=false;
+                    recording.allowed=true;
+                };
+                const signal = boundary === "generation" ? recording.generationChanged
+                    : boundary === "phase" ? recording.phaseChanged : w.commandChanged;
+                signal.connect(revoke);
+                try {
+                    // Force a distinct command so the command signal is emitted.
+                    if (boundary === "command") {
+                        signal.disconnect(revoke);
+                        w.command=["fixture"];
+                        signal.connect(revoke);
+                    }
+                    verify(!recording.start());
+                    compare(recording.phase,"idle");
+                    verify(!w.running);
+                    verify(!findChild(recording,"recordingPreparation").running);
+                } finally { signal.disconnect(revoke); }
+            }
+            verify(recording.start());
+            finish(1,0);
+        }
+        function test_late_started_after_revocation_is_terminated() {
+            verify(recording.start());
+            recording.allowed=false;
+            recording.allowed=true;
+            const count=worker().sentSignals.length;
+            worker().started();
+            compare(worker().sentSignals.length,count+1);
+            compare(worker().sentSignals.slice(-1)[0],15);
+            finish(1,0);
+        }
         function test_progress_stop_and_exit_before_success() {
             verify(recording.start());
             verify(!recording.start());

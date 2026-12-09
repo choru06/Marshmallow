@@ -30,28 +30,59 @@ Scope {
     property int exitCode: -1
     property int exitStatus: -1
     property int generation: 0
-    onAllowedChanged: if (!allowed && busy) abort("화면이 잠겼거나 녹화 환경이 바뀌었습니다.")
+    // A non-notifying attempt latch covers synchronous changes even before
+    // phase becomes busy. Recovery must not revive a retired start.
+    readonly property var launchGate: ({attempt:null})
+    onAllowedChanged: if (!allowed) {
+        if (launchGate.attempt) launchGate.attempt.retired = true;
+        if (busy) abort("화면이 잠겼거나 녹화 환경이 바뀌었습니다.");
+    }
+    function startCurrent(attempt, ticket) {
+        return launchGate.attempt === attempt && !attempt.retired && allowed
+            && ticket === generation && phase === "selecting" && !aborting && !exitSeen;
+    }
 
     function start() {
-        if (!allowed || busy) return false;
-        generation++;
-        terminal=null;
-        stopReason="";
-        aborting=false;
-        exitSeen=false;
-        shutdownArmed=false;
-        exitCode=-1;
-        exitStatus=-1;
-        elapsed=0;
-        startedAt=0;
-        phase="selecting";
-        message="녹화할 화면을 선택하세요. 소리는 녹음하지 않습니다.";
-        worker.command=["python3","-B",Quickshell.shellPath("portal_record.py"),"--shell"];
-        startup.restart();
-        preparation.interval=285000;
-        preparation.restart();
-        worker.running=true;
-        return true;
+        if (!allowed || busy || launchGate.attempt) return false;
+        const attempt = {retired:false};
+        launchGate.attempt = attempt;
+        let dispatched = false;
+        const ticket = ++generation;
+        try {
+            terminal=null;
+            stopReason="";
+            aborting=false;
+            exitSeen=false;
+            shutdownArmed=false;
+            exitCode=-1;
+            exitStatus=-1;
+            elapsed=0;
+            startedAt=0;
+            if (attempt.retired || !allowed) return false;
+            phase="selecting";
+            if (!startCurrent(attempt,ticket)) return false;
+            message="녹화할 화면을 선택하세요. 소리는 녹음하지 않습니다.";
+            if (!startCurrent(attempt,ticket)) return false;
+            worker.command=["python3","-B",Quickshell.shellPath("portal_record.py"),"--shell"];
+            if (!startCurrent(attempt,ticket)) return false;
+            startup.restart();
+            preparation.interval=285000;
+            preparation.restart();
+            if (!startCurrent(attempt,ticket)) return false;
+            dispatched = true;
+            worker.running=true;
+            return !attempt.retired && !aborting;
+        } finally {
+            if (!dispatched) {
+                startup.stop();
+                preparation.stop();
+                if (phase !== "idle") {
+                    abort("화면이 잠겼거나 녹화 환경이 바뀌었습니다.");
+                    finish(ticket);
+                }
+            }
+            launchGate.attempt = null;
+        }
     }
     function stop() {
         if (!stoppable) return false;
@@ -162,6 +193,13 @@ Scope {
         objectName: "recordingWorker"
         stdinEnabled: true
         stdout: SplitParser { onRead: line => recording.accept(line) }
+        onStarted: {
+            // Process start may be acknowledged after the session is revoked.
+            if (recording.aborting || !recording.allowed || recording.phase === "idle") {
+                recording.armShutdown();
+                worker.signal(15);
+            }
+        }
         onExited: (code,status) => {
             if (recording.phase==="idle" || recording.exitSeen) return;
             recording.exitSeen=true;
