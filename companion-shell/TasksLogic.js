@@ -140,6 +140,29 @@ function searchIndexedTasks(index, query) {
     return result;
 }
 
+// A row gesture owns the identity and text it displayed. Completion is
+// independent of renaming, but part of toggle and deletion intent.
+function taskActionTarget(id, text, done) {
+    return typeof id === "string" && id && typeof text === "string" && typeof done === "boolean"
+        ? {id, text, done} : null;
+}
+
+function taskActionItem(items, id, expected, action) {
+    if (!Array.isArray(items)) return null;
+    let found = null;
+    for (const item of items) {
+        if (!item || item.id !== id) continue;
+        if (found) return null;
+        found = item;
+    }
+    if (!found || !["edit", "toggle", "remove"].includes(action)) return null;
+    if (expected === undefined) return found; // non-gesture callers
+    if (!expected || expected.id !== id || expected.text !== found.text
+            || typeof expected.done !== "boolean"
+            || (action !== "edit" && expected.done !== found.done)) return null;
+    return found;
+}
+
 // The displayed adjacent identity must still match the latest queued list.
 // Preserve task objects (including text and completion) and the source list.
 function moveTask(items, id, direction, neighborId) {

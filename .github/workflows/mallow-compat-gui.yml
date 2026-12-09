@@ -1,0 +1,47 @@
+name: Mallow Compat GUI
+"on":
+  push:
+    paths:
+      - 'apps/compat/**'
+      - 'apps/native/host.py'
+      - 'apps/native/core.py'
+      - 'apps/native/qml/Marshmallow/Kit/**'
+      - '.github/workflows/mallow-compat-gui.yml'
+  pull_request:
+    paths:
+      - 'apps/compat/**'
+      - 'apps/native/host.py'
+      - 'apps/native/core.py'
+      - 'apps/native/qml/Marshmallow/Kit/**'
+      - '.github/workflows/mallow-compat-gui.yml'
+permissions:
+  contents: read
+jobs:
+  compat-gui:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Prepare existing MallowKit Qt runtime
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libgl1 libegl1
+          python3 -m venv "$RUNNER_TEMP/compat-qt"
+          "$RUNNER_TEMP/compat-qt/bin/python" -m pip install --disable-pip-version-check PySide6-Essentials==6.12.1
+      - name: Load GUI with empty temporary profile
+        env:
+          QT_QPA_PLATFORM: offscreen
+          QT_QUICK_BACKEND: software
+        run: |
+          profile=$(mktemp -d)
+          trap 'rm -rf -- "$profile"' EXIT
+          XDG_DATA_HOME="$profile/data" XDG_CONFIG_HOME="$profile/config" "$RUNNER_TEMP/compat-qt/bin/python" -B -m apps.compat.gui --check-runtime
+          test ! -e "$profile/data"
+      - name: Qt host lifecycle and approval tests
+        env:
+          QT_QPA_PLATFORM: offscreen
+          QT_QUICK_BACKEND: software
+        run: |
+          "$RUNNER_TEMP/compat-qt/bin/python" -B -m unittest discover -s apps/compat/gui_tests -v

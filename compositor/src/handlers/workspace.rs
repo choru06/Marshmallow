@@ -34,6 +34,7 @@ fn flags(number: u8, active: u8) -> workspace::State {
 impl State {
     pub fn refresh_workspace_subscribers(&mut self) {
         let active = self.stack.active_workspace();
+        let outputs: Vec<_> = self.outputs().cloned().collect();
         self.workspace_subscribers.retain_mut(|sub| {
             let Some(client) = sub.manager.client() else { return false; };
             if !sub.manager.is_alive() { return false; }
@@ -41,7 +42,7 @@ impl State {
             let mut changed = false;
             if sub.group.is_alive() {
                 sub.outputs.retain(|output| output.is_alive());
-                for output in self.output.client_outputs(&client) {
+                for output in outputs.iter().flat_map(|output| output.client_outputs(&client)) {
                     if !sub.outputs.contains(&output) {
                         sub.group.output_enter(&output);
                         sub.outputs.push(output);
@@ -77,7 +78,7 @@ impl GlobalDispatch<ExtWorkspaceManagerV1, ()> for State {
         };
         manager.workspace_group(&group);
         group.capabilities(group::GroupCapabilities::empty());
-        let outputs: Vec<_> = state.output.client_outputs(client).collect();
+        let outputs: Vec<_> = state.outputs().flat_map(|output| output.client_outputs(client)).collect();
         for output in &outputs { group.output_enter(output); }
         let active = state.stack.active_workspace();
         let mut handles = Vec::new();

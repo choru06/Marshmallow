@@ -45,3 +45,11 @@ test('timecode and session markers are bounded and sorted', () => {
     assert.equal(first.length, 1);
     assert.equal(context.insertMarker(second, 100, 1000, 'dup'), null);
 });
+
+test('end of media retains review clip and prioritizes explicit loop', () => {
+    for (const loop of [false,true]) for (const auto of [false,true])
+        for (const next of [false,true]) for (const review of [false,true]) {
+            const expected = loop ? 'loop' : !auto || !next ? 'finished' : review ? 'hold' : 'next';
+            assert.equal(context.endAction(loop,auto,next,review),expected);
+        }
+});

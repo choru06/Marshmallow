@@ -22,3 +22,22 @@ function emptyHint(searching, composing, unreadOnly, selectedApp, muted, searchO
     if (selectedApp) return "전체를 선택하면 다른 앱의 알림도 볼 수 있습니다.";
     return "";
 }
+
+// One state for both the existing expiry timer and the painted reading seal.
+// A temporary pause is not a persisted notification, nor a running countdown.
+function readingWindow(floating, critical, interval, available, held, settling, dismissing) {
+    if (floating !== true || available !== true || dismissing === true) return "inactive";
+    if (critical === true || interval === 0) return "manual";
+    if (!Number.isFinite(interval) || interval <= 0) return "inactive";
+    if (held === true) return "held";
+    if (settling === true) return "settling";
+    return "reading";
+}
+
+function readingDescription(state) {
+    if (state === "manual") return "자동으로 닫히지 않습니다.";
+    if (state === "held") return "읽기 시간이 일시 정지되었습니다.";
+    if (state === "settling") return "전환이 끝나면 읽기 시간이 시작됩니다.";
+    if (state === "reading") return "읽기 시간이 지나면 자동으로 닫힙니다.";
+    return "";
+}

@@ -15,14 +15,21 @@ description = "Marshmallow desktop's own Wayland compositor (stage 0: nested win
 name = "marshmallow-compositor"
 path = "src/main.rs"
 
+[features]
+default = []
+native-session = ["smithay/backend_session_libseat", "smithay/backend_libinput", "smithay/backend_gbm", "smithay/backend_udev"]
+
 [dependencies]
 fontdue = { version = "=0.9.3", default-features = false, features = ["std"] }
 png = "0.17"
+rustix = { version = "1.1", features = ["fs"] }
 serde = { version = "1", features = ["derive"] }
 toml = { version = "0.8", default-features = false, features = ["parse"] }
 wayland-scanner = "0.31"
 wayland-backend = "0.3"
 wayland-server = "0.31"
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["env-filter", "fmt", "ansi"] }
 
@@ -34,8 +41,6 @@ default-features = false
 features = ["backend_drm", "backend_winit", "desktop", "renderer_gl", "renderer_pixman", "use_system_lib", "wayland_frontend"]
 
 [dev-dependencies]
-wayland-client = "0.31"
-wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 
 [lints.rust]

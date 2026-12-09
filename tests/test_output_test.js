@@ -1,11 +1,7 @@
 // SPDX-License-Identifier: MIT
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const path = require("node:path");
-const vm = require("node:vm");
 const {test} = require("node:test");
-const logic = vm.runInNewContext(fs.readFileSync(path.join(__dirname,"../companion-shell/OutputTestLogic.js"),"utf8")
-    .replace(/^\.pragma library\s*$/m,"")+"\n({target,stereo,allowedMode,freshResults,recordResult,clearResult, playbackTargetMatches: typeof playbackTargetMatches === 'function' ? playbackTargetMatches : undefined})");
+const logic = require("./qml_js_loader")("OutputTestLogic.js");
 const sink = {ready:true,isSink:true,isStream:false,audio:{muted:false},
     properties:{"media.class":"Audio/Sink","device.api":"alsa","object.serial":"18446744073709551615",
         "audio.position":"[ FL, FR ]","audio.channels":"2"}};
@@ -68,4 +64,16 @@ test("a playback target must retain both its live object and serial",()=>{
     assert.equal(logic.playbackTargetMatches(sink,serial,sink,"42"),false);
     assert.equal(logic.playbackTargetMatches(sink,serial,null,serial),false);
     assert.equal(logic.playbackTargetMatches(null,"",null,""),false);
+});
+
+test("speaker diagnostics reject serial collisions outside the filtered output list",()=>{
+    const alias={ready:false,properties:{"object.serial":sink.properties["object.serial"]}};
+    const other={ready:false,properties:{"object.serial":"42"}};
+    assert.equal(logic.target(true,[sink],sink,null,[sink,other]),sink.properties["object.serial"]);
+    assert.equal(logic.target(true,[sink],sink,null,[sink,alias]),"");
+    assert.equal(logic.target(true,[sink],sink,null,[alias,sink]),"");
+    assert.equal(logic.target(true,[sink],sink,null,[other]),"");
+    const selected={...sink,properties:{...sink.properties,"object.serial":"42"}};
+    const numeric={properties:{"object.serial":42}};
+    assert.equal(logic.target(true,[selected],selected,null,[selected,numeric]),"");
 });
