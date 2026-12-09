@@ -1,12 +1,7 @@
 // SPDX-License-Identifier: MIT
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const fs = require('node:fs');
-const vm = require('node:vm');
-const path = require('node:path');
-const shelf = vm.createContext({});
-vm.runInContext(fs.readFileSync(path.join(__dirname, '../companion-shell/LauncherShelf.js'), 'utf8')
-    .replace(/^\.pragma library\s*$/m, ''), shelf);
+const shelf = require("./qml_js_loader")("LauncherShelf.js");
 
 test('shelf and icon fit the content area without entering the menu hit target', () => {
     for (let width = 0; width <= 480; width++) {
@@ -61,4 +56,30 @@ test('ambiguous folded desktop IDs never select a different app through a direct
     const unique = Object.assign(Object.create(null),{editor:lower,alias:lower});
     assert.equal(shelf.runningId(upper,unique,shelf.runningIndex(['ALIAS'],unique)),'');
     assert.equal(shelf.runningId(lower,unique,shelf.runningIndex(['ALIAS'],unique)),'ALIAS');
+});
+
+test("launcher never activates the other case-distinct app or an ambiguous alias", () => {
+    const a={id:"Editor"}, b={id:"editor"}, c={id:"Krita"};
+    const known=Object.assign(Object.create(null),{editor:null,upper:a,lower:b,krita:c});
+    const exact={Editor:a,editor:b,Krita:c};
+    for (const [ids,expected] of [
+        [["editor"],["","editor",""]],
+        [["Editor"],["Editor","",""]],
+        [["EDITOR"],["","",""]],
+        [["LOWER","Editor","KRITA"],["Editor","LOWER","KRITA"]],
+        [["UPPER","Editor","editor"],["UPPER","editor",""]]
+    ]) {
+        const index=shelf.runningIndex(ids,known,exact);
+        assert.deepEqual([a,b,c].map(entry=>shelf.runningId(entry,known,index)),expected);
+    }
+});
+
+test("legacy folded catalogue must not resolve a collision as an exact ID", () => {
+    const upper={id:"Editor"}, lower={id:"editor"}, known={editor:null}, exact={Editor:upper,editor:lower};
+    const legacy=shelf.runningIndex(["editor"],known,null);
+    assert.equal(shelf.runningId(upper,known,legacy),"");
+    assert.equal(shelf.runningId(lower,known,legacy),"");
+    const native=shelf.runningIndex(["editor"],known,exact);
+    assert.equal(shelf.runningId(upper,known,native),"");
+    assert.equal(shelf.runningId(lower,known,native),"editor");
 });

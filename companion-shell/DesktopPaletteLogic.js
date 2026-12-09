@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 .pragma library
+.import "WindowSearchLogic.js" as Search
 
 // A closed catalog of internal shell routes. Never derive argv or a tab
 // identifier from a window title, saved app ID or a search string.
@@ -40,7 +41,7 @@ function tokenScore(field,token) {
     return 0;
 }
 function rank(query,fields) {
-    const terms=fold(query).trim().split(/\s+/).filter(Boolean);
+    const terms=Search.queryTokens(fold(query));
     const prepared=fields.map(fold);
     let score=0;
     for (const t of terms) {
@@ -50,11 +51,7 @@ function rank(query,fields) {
     }
     return score;
 }
-function validQuery(query) {
-    return typeof query==="string"&&Array.from(query).length<=128
-        &&!/[\x00-\x1f\x7f-\x9f]/.test(query)
-        &&(!query.trim()||query.trim().split(/\s+/).length<=8);
-}
+function validQuery(query) { return Search.validQuery(query); }
 function safeLabel(s) {
     return s.replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g,"\ufffd");
 }
@@ -95,10 +92,10 @@ function windowRows(reply) {
 function combinedRows(query,category,profiles,reply) {
     if (!validQuery(query)||!categories.includes(category)) return [];
     const local=localRows(query,category,profiles);
-    const windows=(category==="all"||category==="window")&&reply&&reply.query===query.trim()?windowRows(reply):[];
+    const windows=(category==="all"||category==="window")&&reply&&reply.query===query?windowRows(reply):[];
     // The remote search has its own relevance order. Do not pretend that
     // scores from different engines are comparable.
-    return query.trim()?[...windows,...local]:[...local,...windows];
+    return Search.queryTokens(query).length?[...windows,...local]:[...local,...windows];
 }
 function selection(rows,key) {
     return rows.some(r=>r.key===key)?key:rows.length?rows[0].key:"";

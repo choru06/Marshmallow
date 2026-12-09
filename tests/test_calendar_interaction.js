@@ -1,0 +1,44 @@
+// SPDX-License-Identifier: MIT
+const assert = require("node:assert/strict");
+const test = require("node:test");
+const fs = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
+const G = vm.createContext({});
+vm.runInContext(fs.readFileSync(path.join(__dirname, "../companion-shell/CalendarInteraction.js"), "utf8").replace(/^\.pragma library\s*$/m, ""), G);
+
+test("horizontal arrows follow physical neighbours in both directions", () => {
+    for (const direction of [-1,1]) {
+        assert.equal(G.horizontalDelta(direction,false),direction);
+        assert.equal(G.horizontalDelta(direction,true),-direction);
+    }
+    for (const direction of [0,2,NaN,null]) assert.equal(G.horizontalDelta(direction,true),0);
+});
+test("reveal is bounded, retains a visible date, and exposes the complete cell when possible", () => {
+    for (const origin of [-80,0,60]) for (const cell of [44,48,61])
+    for (const viewport of [0,1,44,80,190,300,500])
+    for (const current of [origin-50,origin,origin+40,origin+100,origin+400,NaN])
+    for (let column=0;column<7;column++) {
+        const extent=7*cell, left=origin+column*cell;
+        const next=G.reveal(current,origin,extent,viewport,left,cell);
+        assert.ok(Number.isFinite(next));
+        assert.ok(next>=origin&&next<=origin+Math.max(0,extent-viewport));
+        if(viewport>=cell){
+            assert.ok(next<=left+1e-9&&next+viewport>=left+cell-1e-9);
+            if(current>=origin&&current<=origin+Math.max(0,extent-viewport)
+               &&current<=left&&current+viewport>=left+cell)assert.equal(next,current);
+        }
+    }
+});
+test("date actions reflow before losing their reading space or touch widths", () => {
+    for(const w of [0,48,80,104,120,190,240,300,400,800,NaN])
+    for(const today of [0,48,80,120,200,NaN])
+    for(const copy of [0,48,80,120,200,NaN])
+    for(const font of [12,15,25,36,NaN]){
+        const n=G.actionColumns(w,today,copy,font,8);
+        const safe=x=>Number.isFinite(x)?Math.max(0,x):0;
+        const actions=Math.max(48,safe(today))+Math.max(48,safe(copy))+8;
+        const reading=Math.max(96,6*safe(font));
+        assert.equal(n,safe(w)>=actions+reading+8?3:safe(w)>=actions?2:1);
+    }
+});

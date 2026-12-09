@@ -52,3 +52,53 @@ test("navigation and relocation use each result's actual workspace",()=>{
     assert.equal(logic.matchesAction({ok:true,operation:"group",workspace:1,destination:2},{operation:"group",workspace:1,destination:2}),true);
     assert.equal(logic.matchesAction({ok:true,operation:"group",workspace:2,destination:2},{operation:"group",workspace:1,destination:2}),false);
 });
+
+test("all navigation surfaces use the Rust Unicode scalar and whitespace contract",()=>{
+    const nav=require("./qml_js_loader")("DesktopNavigatorLogic.js");
+    const palette=require("./qml_js_loader")("DesktopPaletteLogic.js");
+    const specs=q=>[logic.validSpec({...spec(),query:q}),nav.validSpec({query:q,kind:"all",page:0}),palette.validQuery(q)];
+    for(const separator of [" ","\u00a0","\u1680",...Array.from({length:11},(_,i)=>String.fromCharCode(0x2000+i)),"\u2028","\u2029","\u202f","\u205f","\u3000"]) {
+        assert.deepEqual(specs(Array(8).fill("a").join(separator)),[true,true,true]);
+        assert.deepEqual(specs(Array(9).fill("a").join(separator)),[false,false,false]);
+    }
+    for(const q of ["\ud800","\udc00","a\ud800b","\na","a\u0085","😀".repeat(129),"a".repeat(129)])
+        assert.deepEqual(specs(q),[false,false,false]);
+    for(const q of ["😀".repeat(128),"a".repeat(128),Array(9).fill("a").join("\ufeff"),"\ufeff","a b"])
+        assert.deepEqual(specs(q),[true,true,true]);
+    assert.equal(logic.command({...spec(),query:" \ufeff "})[3]," \ufeff ");
+    assert.equal(nav.command({query:" \ufeff ",kind:"all",page:0})[3]," \ufeff ");
+    assert.equal(palette.rank("\ufeff",["색상"]),-1);
+    assert.equal(nav.localRows({query:"\ufeff",kind:"tools",page:0},[]).length,0);
+    assert.equal(palette.combinedRows(" blender ","window",[],{...sample(),query:" blender "}).length,2);
+    assert.equal(palette.combinedRows(" blender ","window",[],{...sample(),query:"blender"}).length,0);
+});
+
+test("held window actions bind the displayed identity, command, stage and destination",()=>{
+    const r=sample(),s=spec();
+    const intent=(operation,destination,confirming=true,index=0,generation=7,reply=r)=>
+        logic.actionIntent(reply,s,index,operation,destination,generation,confirming);
+    const first=intent("move-window",2);
+    assert.ok(first);
+    assert.equal(intent("move-window",0),"");
+    assert.ok(intent("move-window",0,false));
+    for(const other of [intent("move-window",4),intent("move-group",2),
+        intent("move-window",2,true,1),intent("move-window",2,true,0,8),
+        intent("move-window",0,false),intent("window",0),
+        intent("move-window",2,true,0,7,{...r,epoch:"1111111111111111"}),
+        intent("move-window",2,true,0,7,{...r,windows:[{...r.windows[0],title:"New title"},r.windows[1]]})]){
+        assert.ok(other);
+        assert.notEqual(first,other);
+        const held=logic.beginAction(first);
+        assert.equal(logic.acceptsAction(held,other),false);
+        const retired=logic.observeAction(held,other);
+        assert.equal(logic.acceptsAction(logic.observeAction(retired,first),first),false);
+    }
+    const held=logic.beginAction(first);
+    assert.equal(logic.observeAction(held,first),held);
+    assert.equal(logic.acceptsAction(held,first),true);
+    assert.equal(logic.acceptsAction(null,first),true);
+    assert.equal(logic.acceptsAction(null,""),false);
+    assert.equal(logic.acceptsAction(logic.beginAction(""),first),false);
+    assert.equal(logic.acceptsAction(logic.observeAction(held,""),first),false);
+    assert.equal(logic.actionIntent(r,s,0,"unknown",2,7,false),"");
+});

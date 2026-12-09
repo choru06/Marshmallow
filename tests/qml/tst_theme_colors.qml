@@ -157,7 +157,9 @@ Item {
                 const contrast = findChild(light,"accentPreviewContrast");
                 tryVerify(() => light.visible);
                 const priorWidth = light.minimumReadWidth;
-                config.textScale = 1.5;
+                // At 1.5x the text can still fit below the preview's 132px
+                // minimum, depending on the installed font metrics.
+                config.textScale = 2;
                 tryVerify(() => light.minimumReadWidth > priorWidth);
                 tryCompare(grid,"columns",1);
                 compare(heading.font.pixelSize,config.typeScale.body);
@@ -170,7 +172,8 @@ Item {
                 verify(light.Accessible.name.includes(light.contrastReadout));
                 for (const label of [heading, selection, action, contrast]) {
                     verify(!label.truncated);
-                    verify(label.contentWidth <= label.width + 1);
+                    tryVerify(() => label.contentWidth <= label.width + 1, 5000,
+                        label.objectName + " fits after the text scale layout update");
                 }
                 compare(store.writeCount,0);
             } finally {

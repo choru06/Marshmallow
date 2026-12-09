@@ -944,6 +944,7 @@ FocusScope {
                     foreground: island.text
                     artworkUrl: island.media ? (island.media.artworkUrl || "") : ""
                     title: island.mediaTitle
+                    preloadForReady: true
                     active: island.presentationVisible && !island.expanded && island.primaryKind === "media"
                 }
                 Rectangle {

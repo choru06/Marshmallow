@@ -17,3 +17,21 @@ function levels(result) {
         + " · 큰 글자 AA " + (result.large ? "충족" : "미달")
         + " · AAA " + (result.aaa ? "충족" : "미달");
 }
+
+// Only inputs relevant to the requested color operation own its intent.
+// Source codes do not depend on background/opacity; composite and the
+// contrast recommendation do, even if rounding yields the same HEX.
+function actionIntent(kind,mode,foreground,background,rgba,result,suggestion,ready) {
+    if (ready !== true || !foreground || typeof foreground.hex !== "string") return "";
+    const source=[kind,mode,foreground.hex];
+    if (["HEX","RGB","HSL"].includes(kind)) return JSON.stringify(source);
+    if (!rgba || !rgba.ok || !Number.isFinite(rgba.alpha)) return "";
+    source.push(rgba.alpha);
+    if (kind==="RGBA") return JSON.stringify(source);
+    if (!background || !result || !result.ok) return "";
+    source.push(background.hex,result.compositeHex);
+    if (kind==="composite") return JSON.stringify(source);
+    if (kind==="suggestion" && suggestion && suggestion.ok && suggestion.changed)
+        return JSON.stringify(source.concat([suggestion.hex,suggestion.text]));
+    return "";
+}

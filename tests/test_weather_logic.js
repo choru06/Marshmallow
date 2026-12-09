@@ -180,3 +180,14 @@ test("weather sugar artwork distinguishes observations and never invents a sky",
     assert.equal(drawings.size, cases.length);
     assert.equal(O.observationArt({code:61,isDay:false}).kind, "rain");
 });
+
+const F = vm.runInNewContext(source.replace(/^\.pragma library\s*$/m, '')+'\n({requestFresh})');
+test("request leases expire by wall time including suspend and backward clock",()=>{
+    const start=Date.UTC(2026,11,9);
+    for (let delta=-20000;delta<=30000;delta++)
+        assert.equal(F.requestFresh(start,start+delta,15000),delta>=0&&delta<15000);
+    for (const invalid of [NaN,Infinity,undefined,null,"100",0,-1]) {
+        assert.equal(F.requestFresh(invalid,start,15000),false);
+        assert.equal(F.requestFresh(start,start,invalid),false);
+    }
+});

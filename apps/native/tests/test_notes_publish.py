@@ -161,7 +161,7 @@ class NotesPublishTests(unittest.TestCase):
                         if suffix == "json":
                             restored = NotesStore(self.root / "restored.sqlite3")
                             try:
-                                self.assertEqual(import_notes(restored, saved), {"added": 2, "skipped": 0})
+                                self.assertEqual(import_notes(restored, saved), {"added": 2, "skipped": 0, "conflicts": 0})
                                 self.assertEqual(restored.get(note["id"]), note)
                                 self.assertEqual(restored.get(trash["id"]), trash)
                             finally:

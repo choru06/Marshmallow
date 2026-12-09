@@ -34,3 +34,39 @@ test("readable binary units retain byte boundaries", () => {
         [1073741824,"1 GiB"],[Number.MAX_SAFE_INTEGER,"8 PiB"],[-1,""],[NaN,""]])
         assert.equal(displayBytes(n),label);
 });
+
+test("block compression charges partial blocks and every mip tail exactly",()=>{
+    const M=load("TextureMath.js");
+    for (const [id,w,h,mips,count,base,total,levels] of [
+        ["bc1",4096,4096,true,1,8388608,11184824,13],
+        ["bc7",4096,4096,false,1,16777216,16777216,1],
+        ["bc1",5,7,true,2,32,96,3],
+        ["astc-6x6",5,7,true,1,32,64,3],
+        ["astc-12x12",1,1,true,1,16,16,1]
+    ]) {
+        const result=M.estimateBlock(w,h,id,mips,count);
+        assert.equal(result.baseBytes,base); assert.equal(result.totalBytes,total); assert.equal(result.levels,levels);
+    }
+    for (const bad of [[0,1,"bc1",true,1],[1,1,"bc8",false,1],[1,1,"astc-7x7",false,1],
+        [1,1,"bc7","true",1],[1,1,"bc7",true,0],[10000000,10000000,"bc7",true,1000]])
+        assert.equal(M.estimateBlock(...bad),null);
+});
+test("all specified block footprints match an independent integer reference",()=>{
+    const M=load("TextureMath.js");
+    const formats=[...["bc1","bc4"].map(id=>[id,4,4,8]),...["bc2","bc3","bc5","bc6h","bc7"].map(id=>[id,4,4,16]),
+        ...[[4,4],[5,4],[5,5],[6,5],[6,6],[8,5],[8,6],[8,8],[10,5],[10,6],[10,8],[10,10],[12,10],[12,12]].map(([w,h])=>["astc-"+w+"x"+h,w,h,16])];
+    assert.equal(M.blockFormats.length,formats.length);
+    for (const [id,bw,bh,bytes] of formats)
+    for (let w=1;w<=33;w++) for (let h=1;h<=33;h++) for (const mipmaps of [false,true]) {
+        let x=BigInt(w),y=BigInt(h),total=0n,levels=0;
+        do {
+            total+=((x+BigInt(bw)-1n)/BigInt(bw))*((y+BigInt(bh)-1n)/BigInt(bh))*BigInt(bytes);
+            levels++;
+            if (!mipmaps || (x===1n&&y===1n)) break;
+            x=x>1n?x/2n:1n; y=y>1n?y/2n:1n;
+        } while(true);
+        const result=M.estimateBlock(w,h,id,mipmaps,3);
+        assert.equal(BigInt(result.totalBytes),total*3n);
+        assert.equal(result.levels,levels);
+    }
+});

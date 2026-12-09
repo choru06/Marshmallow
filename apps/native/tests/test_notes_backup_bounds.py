@@ -52,14 +52,14 @@ class BackupBoundsTests(unittest.TestCase):
         rows = [self.row(i) for i in range(MAX_NOTES)]
         rows[0]['body'] = body
         self.write(rows, ensure_ascii=True, indent=1)
-        self.assertEqual(backup.import_notes(self.store, self.path), {'added': MAX_NOTES, 'skipped': 0})
+        self.assertEqual(backup.import_notes(self.store, self.path), {'added': MAX_NOTES, 'skipped': 0, 'conflicts': 0})
         self.assertEqual(self.store.get(rows[0]['id'])['body'], body)
 
     def test_version_one_and_invalid_escape_preserve_contract(self):
         row = self.row(body='literal " { [ } ] \\ 😀')
         del row['tags']
         self.write([row], version=1, ensure_ascii=False)
-        self.assertEqual(backup.import_notes(self.store, self.path), {'added': 1, 'skipped': 0})
+        self.assertEqual(backup.import_notes(self.store, self.path), {'added': 1, 'skipped': 0, 'conflicts': 0})
         self.assertEqual(self.store.get(row['id'])['body'], row['body'])
         self.assertEqual(self.store.get(row['id'])['tags'], '')
         raw = self.path.read_bytes().replace(b'literal ', b'bad\\q ')
@@ -95,5 +95,5 @@ class BackupBoundsTests(unittest.TestCase):
                 self.assertEqual(self.store.get(existing['id']), existing)
                 self.assertEqual(len(self.store.list()), 1)
         self.write([self.row(1, updated=2**63 - 1)])
-        self.assertEqual(backup.import_notes(self.store, self.path), {'added': 1, 'skipped': 0})
+        self.assertEqual(backup.import_notes(self.store, self.path), {'added': 1, 'skipped': 0, 'conflicts': 0})
         self.assertEqual(self.store.get(self.row(1)['id'])['updated'], 2**63 - 1)

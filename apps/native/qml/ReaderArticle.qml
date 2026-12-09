@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import Marshmallow.Kit 1.0
+import "Marshmallow/Kit/MallowDialogGeometry.js" as Geometry
 
 MallowCard {
     id: panel
@@ -10,6 +11,10 @@ MallowCard {
     signal star(bool starred)
     signal original()
     required property int readingSize
+    required property bool canPrevious
+    required property bool canNext
+    required property int position
+    required property int total
     signal sizeRequested(int value)
     signal previous()
     signal next()
@@ -33,7 +38,9 @@ MallowCard {
         MallowLabel {
             theme: panel.theme
             Layout.fillWidth: true
-            text: panel.article.published || ""
+            objectName: "readerArticlePosition"
+            text: [panel.position > 0 ? qsTr("%1 / %2번째 기사").arg(panel.position).arg(panel.total) : "",
+                   panel.article.published || ""].filter(value => value).join(" · ")
             visible: text.length > 0
             font.pixelSize: panel.theme.caption
             wrapMode: Text.WrapAnywhere
@@ -42,8 +49,8 @@ MallowCard {
         }
         RowLayout {
             Layout.fillWidth: true
-            MallowButton { theme: panel.theme; objectName: "readerPreviousArticle"; text: "‹"; Accessible.name: qsTr("이전 기사"); onClicked: panel.previous() }
-            MallowButton { theme: panel.theme; objectName: "readerNextArticle"; text: "›"; Accessible.name: qsTr("다음 기사"); onClicked: panel.next() }
+            MallowButton { theme: panel.theme; objectName: "readerPreviousArticle"; text: "‹"; Accessible.name: qsTr("이전 기사 (Alt+Left)"); enabled: panel.canPrevious; onClicked: panel.previous() }
+            MallowButton { theme: panel.theme; objectName: "readerNextArticle"; text: "›"; Accessible.name: qsTr("다음 기사 (Alt+Right)"); enabled: panel.canNext; onClicked: panel.next() }
             MallowButton { theme: panel.theme; text: "A−"; Accessible.name: qsTr("글자 축소"); enabled: panel.readingSize > 12; onClicked: panel.sizeRequested(panel.readingSize - 2) }
             MallowLabel { theme: panel.theme; text: panel.readingSize + "px"; Layout.fillWidth: true; horizontalAlignment: Text.AlignHCenter }
             MallowButton { theme: panel.theme; text: "A+"; Accessible.name: qsTr("글자 확대"); enabled: panel.readingSize < 36; onClicked: panel.sizeRequested(panel.readingSize + 2) }
@@ -59,6 +66,24 @@ MallowCard {
             contentHeight: body.implicitHeight
             clip: true
             ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+            focusPolicy: panel.article.id && contentHeight > availableHeight + 1 ? Qt.StrongFocus : Qt.NoFocus
+            Accessible.name: qsTr("기사 본문")
+            Accessible.description: qsTr("방향키, Page Up, Page Down, Home, End로 읽기")
+            Keys.onPressed: event => {
+                if (event.modifiers !== Qt.NoModifier || !contentItem || !panel.article.id
+                        || contentHeight <= availableHeight + 1) {
+                    event.accepted = false
+                    return
+                }
+                const command = event.key === Qt.Key_Home ? "home" : event.key === Qt.Key_End ? "end"
+                    : event.key === Qt.Key_Up ? "up" : event.key === Qt.Key_Down ? "down"
+                    : event.key === Qt.Key_PageUp ? "pageUp" : event.key === Qt.Key_PageDown ? "pageDown" : ""
+                if (!command) { event.accepted = false; return }
+                contentItem.cancelFlick()
+                contentItem.contentY = Geometry.scrollTarget(contentItem.originY,
+                    contentHeight, availableHeight, contentItem.contentY, command)
+                event.accepted = true
+            }
             Text {
                 id: body
                 objectName: "readerArticleBody"

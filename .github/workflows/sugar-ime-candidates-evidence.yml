@@ -1,0 +1,57 @@
+name: Sugar IME candidate QML evidence
+
+"on":
+  pull_request:
+    paths:
+      - 'tests/sugar_evidence.py'
+      - 'tests/test_sugar_evidence.py'
+      - 'companion-shell/ImeState.qml'
+      - 'companion-shell/ImePopup.qml'
+      - 'companion-shell/ImeCandidateList.qml'
+      - 'companion-shell/ImeLookupLogic.js'
+      - 'tests/render_sugar_skin.py'
+      - 'tests/render_sugar_ime_candidates.py'
+      - '.github/workflows/sugar-ime-candidates-evidence.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sugar-ime-candidates-evidence-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  candidate-fixture:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          path: candidate
+          persist-credentials: false
+      - name: Validate fixture templates before installing Qt
+        run: python3 -B candidate/tests/test_sugar_evidence.py
+      - name: Install fixture runtime
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libgl1 libegl1 ffmpeg
+          python3 -m venv "$RUNNER_TEMP/sugar-ime-candidates-qt"
+          "$RUNNER_TEMP/sugar-ime-candidates-qt/bin/python" -m pip install --disable-pip-version-check PySide6-Essentials==6.12.1
+      - name: Render and verify the production candidate view
+        env:
+          QT_QPA_PLATFORM: offscreen
+          QT_QUICK_BACKEND: software
+        run: |
+          set -euo pipefail
+          export XDG_RUNTIME_DIR="$(mktemp -d "$RUNNER_TEMP/sugar-ime-candidates-runtime.XXXXXXXX")"
+          trap 'rm -rf -- "$XDG_RUNTIME_DIR"' EXIT
+          "$RUNNER_TEMP/sugar-ime-candidates-qt/bin/python" -B candidate/tests/render_sugar_ime_candidates.py \
+            --repo candidate --output-dir "$RUNNER_TEMP/sugar-ime-candidates-evidence"
+      - name: Upload actual fixture PNG, MP4 and JSON timing reports
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: sugar-ime-candidates-evidence
+          path: ${{ runner.temp }}/sugar-ime-candidates-evidence
+          if-no-files-found: warn
+          retention-days: 14

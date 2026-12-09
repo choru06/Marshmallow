@@ -33,6 +33,17 @@ def civil(value):
     return date.fromisoformat(value).isoformat()
 
 
+def valid_task_date(value):
+    """Validate the optional planned date without changing any task."""
+    if value == '':
+        return True
+    try:
+        civil(value)
+        return True
+    except ValueError:
+        return False
+
+
 def text(value, limit, single=False):
     if type(value) is not str or len(value) > limit or '\0' in value or (single and any(c in value for c in '\r\n')):
         raise ValueError('invalid-content')
@@ -232,9 +243,19 @@ class TaskStore:
             if row['details'] is None:
                 continue
             if terms:
-                key = search_key(' '.join(row[k] for k in ('title', 'project', 'details', 'checklist')))
-                if not all(term in key for term in terms):
-                    continue
+                title, details, checklist = row['title'], row['details'], row['checklist']
+                if not all(type(value) is str for value in (title, row_project, details, checklist)):
+                    # Preserve the original failure for malformed database fields.
+                    key = search_key(' '.join((title, row_project, details, checklist)))
+                    if not all(term in key for term in terms):
+                        continue
+                else:
+                    metadata = search_key(title + ' ' + row_project)
+                    missing = [term for term in terms if term not in metadata]
+                    if missing:
+                        body = search_key(details + ' ' + checklist)
+                        if not all(term in body for term in missing):
+                            continue
             row = dict(row)
             row['done'] = done
             items = checklist_items(row['checklist'])

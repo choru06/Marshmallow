@@ -5,6 +5,7 @@ import QtQuick.Layouts
 import "DesktopPaletteLogic.js" as Palette
 import "WindowSearchLogic.js" as Windows
 import "GroupProfileLogic.js" as Profiles
+import "SettingIntent.js" as Intent
 
 ToolPage {
     id: palette
@@ -65,7 +66,7 @@ ToolPage {
     }
     function requestWindows() {
         if (!active||!visible||!wantsWindows()||field.inputMethodComposing||windowBridge.running) return;
-        const spec={query:query.trim(),scope:0,filter:"all",page:0};
+        const spec={query:query,scope:0,filter:"all",page:0};
         const args=Windows.command(spec);
         if (!args) return;
         requestSpec=spec;
@@ -101,6 +102,11 @@ ToolPage {
     }
     function move(delta) {
         select(Palette.moveSelection(rows,selectedKey,delta));
+    }
+    function selectionIntent(row,operation) {
+        if (!row) return "";
+        const command = row.kind==="window" ? Windows.actionCommand(windowReply,windowSpec,row.index,operation,0) : Palette.route(row,query);
+        return Intent.navigationIntent(generation,row,command,active && visible && !actionBusy && !field.inputMethodComposing);
     }
     function openSelected() {
         if (!active||!visible||actionBusy||field.inputMethodComposing||!selected) return;
@@ -189,7 +195,7 @@ ToolPage {
         theme: palette.theme
         label: "통합 검색어"
         placeholderText: "예: 블렌더, ㅈㅇㅎㄱ, workspace 3, 색상"
-        maximumLength: 128
+        maximumLength: 256
         readOnly: palette.actionBusy
         text: palette.query
         onTextEdited: palette.query=text
@@ -239,7 +245,7 @@ ToolPage {
         TouchButton {
             theme: palette.theme; Layout.fillWidth: true; text: "고급 창 검색"
             enabled: Palette.validQuery(palette.query)&&!palette.actionBusy
-            onClicked: palette.routeRequested({kind:"search",query:palette.query.trim()})
+            onClicked: palette.routeRequested({kind:"search",query:palette.query})
         }
     }
     ToolLabel { theme: palette.theme; visible: palette.wantsWindows()&&text!==""; text: palette.windowMessage; Accessible.role: Accessible.AlertMessage }
@@ -254,18 +260,21 @@ ToolPage {
     RowLayout {
         visible: !!palette.selected
         Layout.fillWidth: true
-        TouchButton {
+        NavigationIntentButton {
+            objectName: "desktopPaletteOpenSelection"
+            actionIntent: palette.selectionIntent(palette.selected,"window")
             theme: palette.theme; Layout.fillWidth: true
             text: palette.selected&&palette.selected.kind==="window"?"창 전환":"열기"
             enabled: !!palette.selected&&!palette.actionBusy&&(palette.selected.kind!=="window"||!!Windows.actionCommand(palette.windowReply,palette.windowSpec,palette.selected.index,"window",0))
-            onClicked: palette.openSelected()
+            onIntentAccepted: palette.openSelected()
         }
-        TouchButton {
+        NavigationIntentButton {
+            actionIntent: palette.selectionIntent(palette.selected,"group")
             theme: palette.theme; Layout.fillWidth: true
             text: "그룹 전환"
             visible: !!palette.selected&&palette.selected.kind==="window"
             enabled: !!palette.selected&&palette.selected.kind==="window"&&!windowBridge.running&&!!Windows.actionCommand(palette.windowReply,palette.windowSpec,palette.selected.index,"group",0)
-            onClicked: palette.chooseWindow("group")
+            onIntentAccepted: palette.chooseWindow("group")
         }
     }
     ToolLabel {
@@ -275,7 +284,7 @@ ToolPage {
     RowLayout {
         visible: palette.pendingOperation!==""
         Layout.fillWidth: true
-        TouchButton { objectName: "desktopPaletteConfirm"; theme: palette.theme; Layout.fillWidth: true; text: "확인"; enabled: !!palette.selected&&palette.selected.key===palette.pendingKey&&!windowBridge.running; onClicked: palette.confirm() }
+        NavigationIntentButton { objectName: "desktopPaletteConfirm"; theme: palette.theme; Layout.fillWidth: true; text: "확인"; enabled: !!palette.selected&&palette.selected.key===palette.pendingKey&&!windowBridge.running; actionIntent: palette.pendingOperation && palette.selected && palette.selected.key===palette.pendingKey ? palette.selectionIntent(palette.selected,palette.pendingOperation) : ""; onIntentAccepted: palette.confirm() }
         TouchButton { id: cancelButton; theme: palette.theme; Layout.fillWidth: true; text: "취소"; onClicked: palette.cancelPending() }
     }
     Repeater {

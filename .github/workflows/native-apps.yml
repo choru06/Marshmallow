@@ -63,7 +63,7 @@ jobs:
       - name: Offline core contracts
         run: |
           python3 -B -m unittest discover -s apps/native/tests -p test_app_catalog.py -v
-          python3 -B -m unittest discover -s apps/native/tests -p test_native_registration.py -v
+          python3 -B -m unittest discover -s apps/native/tests -p 'test_native*.py' -v
           python3 -B -m unittest discover -s apps/native/tests -p test_diagnostic.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_core.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_calculator_context.py -v
@@ -78,28 +78,13 @@ jobs:
           python3 -B -m unittest discover -s apps/native/tests -p test_compat_wine.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_intents.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_intent_lease.py -v
-          python3 -B -m unittest discover -s apps/native/tests -p test_notes.py -v
-          python3 -B -m unittest discover -s apps/native/tests -p test_notes_initialize.py -v
-          python3 -B -m unittest discover -s apps/native/tests -p test_notes_cache.py -v
-          python3 -B -m unittest discover -s apps/native/tests -p test_notes_record_bounds.py -v
-          python3 -B -m unittest discover -s apps/native/tests -p test_notes_backup.py -v
-          python3 -B -m unittest discover -s apps/native/tests -p test_notes_backup_bounds.py -v
-          python3 -B -m unittest discover -s apps/native/tests -p test_calendar_core.py -v
-          python3 -B -m unittest discover -s apps/native/tests -p test_calendar_series.py -v
-          python3 -B -m unittest discover -s apps/native/tests -p test_task_store.py -v
+          python3 -B -m unittest discover -s apps/native/tests -p 'test_notes*.py' -v
+          python3 -B -m unittest discover -s apps/native/tests -p 'test_calendar*.py' -v
+          python3 -B -m unittest discover -s apps/native/tests -p 'test_task*.py' -v
           python3 -B -m unittest discover -s apps/native/tests -p test_planning_backup.py -v
-          python3 -B -m unittest discover -s apps/native/tests -p test_notes_documents.py -v
-          python3 -B -m unittest discover -s apps/native/tests -p test_notes_import_path.py -v
-          python3 -B -m unittest discover -s apps/native/tests -p test_notes_read_boundary.py -v
-          python3 -B -m unittest discover -s apps/native/tests -p test_notes_terminal_export.py -v
-          python3 -B -m unittest discover -s apps/native/tests -p test_notes_publish.py -v
           python3 -B -m unittest discover -s apps/native/tests -p 'test_archive*.py' -v
           python3 -B -m unittest discover -s apps/native/tests -p test_font_catalog.py -v
           python3 -B -m unittest discover -s apps/native/tests -p 'test_disk*.py' -v
-          python3 -B -m unittest discover -s apps/native/tests -p test_notes_drafts.py -v
-          python3 -B -m unittest discover -s apps/native/tests -p test_notes_tags.py -v
-          python3 -B -m unittest discover -s apps/native/tests -p test_notes_preview.py -v
-          python3 -B -m unittest discover -s apps/native/tests -p test_notes_preview_output.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_processes.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_process_cpu.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_process_observation.py -v
@@ -121,17 +106,16 @@ jobs:
           python3 -B -m unittest discover -s apps/native/tests -p test_process_gpu_query.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_process_intel.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_process_intel_groups.py -v
-          python3 -B -m unittest discover -s apps/native/tests -p test_task_launcher.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_compat_launcher_paths.py -v
-          python3 -B -m unittest discover -s apps/native/tests -p test_native_package.py -v
           python3 -B -m unittest discover -s apps/native/tests -p 'test_reader*.py' -v
           python3 -B -m unittest discover -s apps/native/tests -p test_photo_history.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_video_core.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_video_overlap.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_video_reselect.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_video_subtitle_budget.py -v
-          node --test tests/test_note_editor.js tests/test_note_outline.js tests/test_file_viewport.js tests/test_calculator_format.js tests/test_mallow_tab_seal.js apps/native/tests/test_video_review.js
+          node --test tests/test_note_editor.js tests/test_note_outline.js tests/test_file_viewport.js tests/test_calculator_format.js tests/test_mallow_tab_seal.js apps/native/tests/test_*.js
       - name: Prepare required Qt runtime
+        id: qt_runtime
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends libgl1 libegl1
@@ -143,21 +127,76 @@ jobs:
           QT_QUICK_BACKEND: software
         run: |
           "$RUNNER_TEMP/mallowkit-qt/bin/python" -B tests/test_native_installed.py
-      - name: Real Qt Quick inputs and theme
+      - name: Real Qt Quick inputs and theme — prerequisites
+        if: ${{ !cancelled() && steps.qt_runtime.outcome == 'success' }}
         env:
           QT_QPA_PLATFORM: offscreen
           QT_QUICK_BACKEND: software
+          PYTHONFAULTHANDLER: "1"
         run: |
           "$RUNNER_TEMP/mallowkit-qt/bin/python" -B -m unittest discover -s apps/native/tests -p test_qt_files_blend_thumbnail_fast.py -v
           "$RUNNER_TEMP/mallowkit-qt/bin/python" -B -m unittest discover -s apps/native/tests -p 'test_files*.py' -v
           "$RUNNER_TEMP/mallowkit-qt/bin/python" -B -m unittest discover -s apps/native/tests -p test_future_delivery_qt.py -v
           "$RUNNER_TEMP/mallowkit-qt/bin/python" -B -m apps.native.tests.benchmark_future_delivery --samples 100
+      - name: Real Qt Quick inputs and theme
+        id: qml_suite
+        if: ${{ !cancelled() && steps.qt_runtime.outcome == 'success' }}
+        env:
+          QT_QPA_PLATFORM: offscreen
+          QT_QUICK_BACKEND: software
+          PYTHONFAULTHANDLER: "1"
+        run: |
           "$RUNNER_TEMP/mallowkit-qt/bin/python" -B -m unittest discover -s apps/native/tests -p test_qml.py -v
+      # Preserve the full-suite failure, but distinguish a single-test failure
+      # from a teardown/order-dependent crash in the original shared process.
+      - name: Diagnose Qt thumbnail crash in fresh process
+        if: ${{ !cancelled() && steps.qml_suite.outcome == 'failure' }}
+        env:
+          QT_QPA_PLATFORM: offscreen
+          QT_QUICK_BACKEND: software
+          PYTHONFAULTHANDLER: "1"
+        run: |
+          "$RUNNER_TEMP/mallowkit-qt/bin/python" -B -m unittest discover -s apps/native/tests -p test_qml.py -k test_files_auto_refresh_retains_unchanged_thumbnails -v
+      - name: Diagnose Qt disk-to-thumbnail transition
+        if: ${{ !cancelled() && steps.qml_suite.outcome == 'failure' }}
+        env:
+          QT_QPA_PLATFORM: offscreen
+          QT_QUICK_BACKEND: software
+          PYTHONFAULTHANDLER: "1"
+        run: |
+          "$RUNNER_TEMP/mallowkit-qt/bin/python" -B -m unittest discover -s apps/native/tests -p test_qml.py -k test_disk_search_is_scoped_to_successful_folder_navigation -k test_files_auto_refresh_retains_unchanged_thumbnails -v
+      - name: Native startup frame, data and verified input
+        if: ${{ !cancelled() && steps.qt_runtime.outcome == 'success' }}
+        env:
+          QT_QPA_PLATFORM: offscreen
+          QT_QUICK_BACKEND: software
+          PYTHONFAULTHANDLER: "1"
+        run: |
           python3 -B tests/test_native_startup_latency.py
           "$RUNNER_TEMP/mallowkit-qt/bin/python" -B tests/benchmark_native_startup.py --smoke
+      - name: Reader contracts with Qt runtime
+        if: ${{ !cancelled() && steps.qt_runtime.outcome == 'success' }}
+        env:
+          QT_QPA_PLATFORM: offscreen
+          QT_QUICK_BACKEND: software
+          PYTHONFAULTHANDLER: "1"
+        run: |
           "$RUNNER_TEMP/mallowkit-qt/bin/python" -B -m unittest discover -s apps/native/tests -p 'test_reader*.py' -v
-
+      - name: Photos with Qt runtime
+        if: ${{ !cancelled() && steps.qt_runtime.outcome == 'success' }}
+        env:
+          QT_QPA_PLATFORM: offscreen
+          QT_QUICK_BACKEND: software
+          PYTHONFAULTHANDLER: "1"
+        run: |
           "$RUNNER_TEMP/mallowkit-qt/bin/python" -B -m unittest discover -s apps/native/tests -p test_photos_qt.py -v
+      - name: Planning backup with Qt runtime
+        if: ${{ !cancelled() && steps.qt_runtime.outcome == 'success' }}
+        env:
+          QT_QPA_PLATFORM: offscreen
+          QT_QUICK_BACKEND: software
+          PYTHONFAULTHANDLER: "1"
+        run: |
           "$RUNNER_TEMP/mallowkit-qt/bin/python" -B -m unittest discover -s apps/native/tests -p test_planning_backup_host.py -v
 
   native-pdf:

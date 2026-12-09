@@ -489,6 +489,55 @@ Item {
             keyClick(Qt.Key_Tab);
             verify(findChild(calendar, "calendarToday").activeFocus, "Tab leaves the date grid after one date");
         }
+        function test_calendar_mirrored_arrow_tracks_the_displayed_neighbor() {
+            const oldWidth = calendarScroll.width;
+            try {
+                calendarScroll.width = 190;
+                calendar.LayoutMirroring.enabled = true;
+                calendar.LayoutMirroring.childrenInherit = true;
+                calendar.select(new Date(2024, 1, 14, 12), true);
+                tryVerify(() => calendar.mirroredDays && selectedDay().activeFocus);
+                const prior = selectedDay().x;
+                keyClick(Qt.Key_Left);
+                compareDate(calendar.selectedDate, 2024, 1, 15);
+                tryVerify(() => selectedDay().x < prior);
+                const grid = calendar.gridViewport;
+                tryVerify(() => {
+                    const day = selectedDay();
+                    const p = day.mapToItem(grid, 0, 0);
+                    return p.x >= -1 && p.x + day.width <= grid.width + 1;
+                });
+                keyClick(Qt.Key_Right);
+                compareDate(calendar.selectedDate, 2024, 1, 14);
+                keyClick(Qt.Key_Down);
+                compareDate(calendar.selectedDate, 2024, 1, 21);
+            } finally {
+                calendar.LayoutMirroring.enabled = false;
+                calendar.LayoutMirroring.childrenInherit = false;
+                calendarScroll.width = oldWidth;
+            }
+        }
+        function test_calendar_actions_reflow_with_live_text_scale() {
+            const oldWidth = calendarScroll.width;
+            const oldScale = config.textScale;
+            try {
+                calendarScroll.width = 330;
+                calendar.select(new Date(2024, 1, 29, 12), false);
+                const row = findChild(calendar, "calendarSelectionRow");
+                const today = findChild(calendar, "calendarToday");
+                const copy = findChild(calendar, "calendarCopyDate");
+                tryVerify(() => row.visible && row.columns === 3);
+                config.textScale = 1.5;
+                calendarScroll.width = 180;
+                tryVerify(() => row.columns < 3);
+                verify(today.width >= 48 && copy.width >= 48);
+                verify(today.mapToItem(row, today.width, 0).x <= row.width + 1);
+                verify(copy.mapToItem(row, copy.width, 0).x <= row.width + 1);
+            } finally {
+                config.textScale = oldScale;
+                calendarScroll.width = oldWidth;
+            }
+        }
         function test_calendar_deferred_reveal_does_not_steal_new_focus() {
             const month = findChild(calendar, "calendarMonth");
             const field = findChild(calendar, "calendarJumpDate");
@@ -670,11 +719,47 @@ Item {
             keyClick(Qt.Key_Escape);
             keyClick(Qt.Key_Escape);
             tryCompare(tasks,"searchOpen",false);
+            verify(tasks.taskSearchIndex === null);
             verify(toggle.activeFocus);
             compare(entry.text,"작성 중인 새 할 일");
             tasks.rowLimit = 2;
             tryCompare(toggle,"visible",false);
             tasks.rowLimit = 0;
+        }
+        function test_task_search_index_refreshes_after_rename_delete_and_undo() {
+            config.applyOptions(config.normalized({animationsEnabled:false, tasksShowCompleted:true,
+                tasks:[{id:"a",text:"한글 렌더링",done:false},
+                    {id:"b",text:"한글 모델링",done:false},{id:"c",text:"다른 작업",done:false}]}));
+            root.panel = "tasks";
+            tasks.openSearch();
+            const field = findChild(tasks, "taskSearch");
+            verify(!!field, "Object exists");
+            field.text = "한글";
+            field.text = "ㅎㄱ";
+            compare(tasks.shownItems.map(item => item.id).join(","), "a,b");
+            const firstIndex = tasks.taskSearchIndex;
+            verify(firstIndex.records !== null);
+            verify(firstScreen.rename("a", "한글 렌더링", "영문 렌더링"));
+            finishWrites();
+            compare(tasks.shownItems.map(item => item.id).join(","), "b");
+            verify(tasks.taskSearchIndex !== firstIndex);
+            field.text = "모델링";
+            field.text = "ㅎㄱ";
+            verify(tasks.taskSearchIndex.records !== null);
+            tasks.changeTask("b", true);
+            finishWrites();
+            tryCompare(tasks, "canUndo", true);
+            compare(tasks.shownItems.length, 0);
+            compare(tasks.undoItem.id, "b");
+            tasks.undoRemove(tasks.undoIntent());
+            finishWrites();
+            tryCompare(tasks, "pendingUndo", "");
+            compare(tasks.shownItems.map(item => item.id).join(","), "b");
+            compare(config.tasks.map(item => item.id).join(","), "a,b,c");
+            compare(config.tasks[0].text, "영문 렌더링");
+            compare(tasks.undoStack.length, 0);
+            tasks.closeSearch(false);
+            compare(tasks.taskSearchIndex, null);
         }
         function test_task_pressed_actions_do_not_mutate_newer_rows() {
             config.applyOptions(config.normalized({animationsEnabled:false,tasksShowCompleted:true,
@@ -1266,6 +1351,70 @@ Item {
             finishWrites();
             compare(config.tasks.length, 1);
             compare(config.tasks[0].id, "second");
+        }
+        function test_task_undo_reading_window_and_intent_are_owned_by_current_record() {
+            config.applyOptions(config.normalized({animationsEnabled:false, tasksShowCompleted:true,
+                tasks:[{id:"a",text:"첫째",done:false},{id:"b",text:"둘째",done:false},{id:"c",text:"셋째",done:false}]}));
+            root.panel = "tasks";
+            wait(20);
+            tasks.changeTask("a",true);
+            finishWrites();
+            tryVerify(() => tasks.canUndo);
+            const undo = findChild(tasks,"taskUndo");
+            undo.forceActiveFocus(Qt.TabFocusReason);
+            verify(tasks.undoHeld);
+            tasks.expireUndo();
+            compare(tasks.undoItem.id,"a");
+            const old = tasks.undoIntent();
+            tasks.changeTask("b",true);
+            finishWrites();
+            tryVerify(() => tasks.canUndo);
+            compare(tasks.undoItem.id,"b");
+            verify(!tasks.undoIntentValid(old));
+            tasks.undoRemove(old);
+            compare(config.tasks.map(item=>item.id).join(","),"c");
+            undo.forceActiveFocus(Qt.TabFocusReason);
+            verify(undo.Accessible.name.includes("둘째"));
+            keyClick(Qt.Key_Space);
+            finishWrites();
+            compare(config.tasks.map(item=>item.id).join(","),"b,c");
+            compare(tasks.undoItem.id,"a");
+            findChild(tasks,"taskEntry").forceActiveFocus(Qt.TabFocusReason);
+            mouseMove(root, 1, 1);
+            tryVerify(() => !tasks.undoHeld);
+            tasks.expireUndo();
+            compare(tasks.undoStack.length,0);
+            compare(config.tasks.map(item=>item.id).join(","),"b,c");
+        }
+        function test_task_undo_press_does_not_restore_a_new_stack_top() {
+            config.applyOptions(config.normalized({animationsEnabled:false, tasksShowCompleted:true,
+                tasks:[{id:"a",text:"첫째",done:false},{id:"b",text:"둘째",done:false},
+                    {id:"c",text:"셋째",done:false}]}));
+            root.panel = "tasks";
+            tasks.changeTask("a", true);
+            finishWrites();
+            const undo = findChild(tasks, "taskUndo");
+            verify(!!undo, "Object exists");
+            tryCompare(undo, "enabled", true);
+            mousePress(undo);
+            tryCompare(undo, "pressed", true);
+            const held = undo.heldIntent;
+            verify(!!held);
+            compare(held.id, "a");
+            tasks.changeTask("b", true);
+            finishWrites();
+            tryCompare(undo, "enabled", true);
+            verify(!tasks.undoIntentValid(held));
+            mouseRelease(undo);
+            tryCompare(undo, "pressed", false);
+            tryCompare(config, "optionsSaving", false);
+            compare(config.tasks.map(item => item.id).join(","), "c");
+            compare(tasks.undoItem.id, "b");
+            mouseClick(undo);
+            finishWrites();
+            tryCompare(tasks, "pendingUndo", "");
+            compare(config.tasks.map(item => item.id).join(","), "b,c");
+            compare(tasks.undoItem.id, "a");
         }
         function test_failed_task_undo_retains_record_and_retries() {
             config.applyOptions(config.normalized({animationsEnabled: false, tasksShowCompleted: true,
