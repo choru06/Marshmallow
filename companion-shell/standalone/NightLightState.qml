@@ -39,7 +39,12 @@ Scope {
     onSettingsChanged: {
         // A temporary tile override belongs to one enabled schedule. Turning
         // the feature off in Settings retires it even if its edge is future.
-        if (!settings.enabled) override = null;
+        if (!settings.enabled) {
+            override = null;
+            // Disabling is an explicit cancellation, even if the desired
+            // temperature was already neutral while retrying or failed.
+            Qt.callLater(reconcile);
+        }
         now = Date.now();
     }
     // A tap in the control centre, kept only until the schedule's next edge.
@@ -142,21 +147,30 @@ Scope {
     property double helperStarted: 0
     function reconcile() {
         if (destroying) return;
+        if (!settings.enabled) {
+            retryTimer.stop();
+            gaveUp = false;
+            failures = 0;
+            message = "";
+        }
         if (!supported) {
             if (helper.running && !helperStopping) stopHelper();
             else if (!helper.running && external && applied !== 0 && !control.running) runControl(0, "set");
             return;
         }
-        if (gaveUp || retryTimer.running || control.running || helperStopping) return;
+        if (control.running || helperStopping) return;
         const want = desired;
         if (want === 0) {
+            // A retry delay must never postpone turning the filter off.
+            retryTimer.stop();
             attachTried = false;
             if (helper.running) { stopHelper(); return; }
             if (external && applied !== 0) { runControl(0, "set"); return; }
             applied = 0;
-            phase = "off";
+            if (!gaveUp) { phase = "off"; message = ""; }
             return;
         }
+        if (gaveUp || retryTimer.running) return;
         if (helper.running && !helperReady) return;
         if (backend === "hyprsunset" && liveAdjust) {
             if (helper.running || external) {
@@ -206,8 +220,13 @@ Scope {
             phase = kelvin ? "on" : "off";
             if (!gaveUp) message = "";
         } else if (helper.running) {
-            // Our helper runs but does not answer: fall back to restarts.
+            // A failed live write leaves its effect uncertain. The
+            // startup temperature is not proof of the current filter:
+            // it might have been changed by a previous successful write.
+            // Retire this owned helper even if its startup value equals
+            // desired; the next helper starts from a known temperature.
             controlBroken = true;
+            if (!helperStopping) stopHelper();
         } else if (purpose !== "attach") {
             // The other hyprsunset went away; its filter went with it.
             external = false;

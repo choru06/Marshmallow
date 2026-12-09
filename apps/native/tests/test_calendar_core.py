@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
-from apps.native.calendar_core import CalendarStore, civil, view_days, step_date
+from apps.native.calendar_core import CalendarStore, civil, view_days, step_date, shift_day
 
 
 class CalendarTests(unittest.TestCase):
@@ -25,6 +25,27 @@ class CalendarTests(unittest.TestCase):
         for value in ('2025-02-29', '2026-2-01', '1899-12-31', '20261207'):
             with self.assertRaises(ValueError):
                 civil(value)
+
+    def test_preferred_month_day_and_civil_keyboard_navigation(self):
+        for year, february in ((2024, 29), (2025, 28), (2100, 28)):
+            january = f'{year}-01-31'
+            feb = step_date(january, 1, False, 31)
+            self.assertEqual(feb, f'{year}-02-{february}')
+            self.assertEqual(step_date(feb, 1, False, 31), f'{year}-03-31')
+            self.assertEqual(step_date(feb, -1, False, 31), january)
+        self.assertEqual(step_date('1900-01-01', -1, False, 31), '1900-01-01')
+        self.assertEqual(step_date('2100-12-30', 1, False, 30), '2100-12-31')
+        self.assertEqual(shift_day('2024-02-28', 1), '2024-02-29')
+        self.assertEqual(shift_day('2024-02-29', 1), '2024-03-01')
+        self.assertEqual(shift_day('2024-03-01', -7), '2024-02-23')
+        self.assertEqual(shift_day('1900-01-01', -7), '1900-01-01')
+        self.assertEqual(shift_day('2100-12-31', 7), '2100-12-31')
+        for value in (True, 0, 32, '31'):
+            with self.assertRaises(ValueError):
+                step_date('2024-01-31', 1, False, value)
+        for amount in (True, 0, 2, -8):
+            with self.assertRaises(ValueError):
+                shift_day('2024-01-31', amount)
 
     def test_grid_and_agenda(self):
         self.add()

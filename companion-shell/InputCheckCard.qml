@@ -20,7 +20,7 @@ ColumnLayout {
     readonly property var keyRows: Logic.keyTargets(keyGroup).map(id => ({id:id,label:card.keyLabel(id)}))
     property var observation: Logic.fresh()
     property int sessionGeneration: 0
-    readonly property var coverage: Logic.coverage(observation)
+    readonly property var coverage: Logic.coverage(observation, keyGroup)
     function newSession() {
         sessionGeneration = sessionGeneration === 2147483647 ? 0 : sessionGeneration + 1;
         observation = Logic.fresh();
@@ -298,7 +298,7 @@ ColumnLayout {
         objectName: "inputCheckKeyboardCoverage"
         visible: card.testing
         fraction: card.coverage.keys
-        spoken: qsTr("키보드 확인 %1/%2").arg(card.observation.seen.length).arg(Logic.keys.length)
+        spoken: qsTr("키보드 확인 %1/%2").arg(Logic.seenCount(card.observation, card.keyGroup)).arg(card.keyRows.length)
     }
     GridLayout {
         Layout.fillWidth: true

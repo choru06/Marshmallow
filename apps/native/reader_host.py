@@ -1,9 +1,10 @@
 """Qt bridge for explicit, single-feed refresh and local reading state."""
 from concurrent.futures import ThreadPoolExecutor
 import sqlite3
-from PySide6.QtCore import Property, Signal, Slot, QTimer, QUrl
+from PySide6.QtCore import Property, Signal, Slot, QUrl
 from PySide6.QtGui import QDesktopServices
 from .host import AppHost
+from .future_delivery import FutureDelivery
 from .reader_core import ReaderStore, data_path, https_url, PAGE_SIZE
 from .reader_network import fetch_feed
 from .reader_opml import load_opml, import_subscriptions, encode_opml, save_opml
@@ -27,9 +28,7 @@ class ReaderHost(AppHost):
         self._batch_cancelled = False
         self._fetcher = reader_fetcher if reader_fetcher is not None else fetch_feed
         self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='mallow-reader')
-        self._poll = QTimer(self)
-        self._poll.setInterval(80)
-        self._poll.timeout.connect(self._finish)
+        self._completion = FutureDelivery(self, self._finish)
         try:
             self._store = ReaderStore(reader_path if reader_path is not None else data_path())
             self._reload()
@@ -153,7 +152,7 @@ class ReaderHost(AppHost):
         self._job = (url, existing)
         self._future = self._pool.submit(self._fetcher, url)
         self._message(f'전체 갱신 {self._batch_done + 1}/{self._batch_total}…' if batch else '피드를 가져오는 중…')
-        self._poll.start()
+        self._completion.watch(self._future)
         return True
 
     @Slot(str, result=bool)
@@ -246,7 +245,6 @@ class ReaderHost(AppHost):
     def _finish(self):
         if self._future is None or not self._future.done():
             return
-        self._poll.stop()
         future, self._future = self._future, None
         url, existing = self._job
         self._job = None
@@ -313,7 +311,7 @@ class ReaderHost(AppHost):
             return False
 
     def close_reader(self):
-        self._poll.stop()
+        self._completion.close()
         self._pool.shutdown(wait=True, cancel_futures=True)
         self._future = None
         self._job = None

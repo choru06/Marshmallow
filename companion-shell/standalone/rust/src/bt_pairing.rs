@@ -514,7 +514,14 @@ pub async fn serve(conn: Connection, limits: Limits, first: Option<PairingReques
         };
         if let Some(request) = request {
             let error = worker.handle(&request.verb, &mut flow).await;
-            worker.refresh().await;
+            // While a pairing is active, discovery has already stopped and
+            // every operation that could use the nearby list is rejected as
+            // busy. Pair() obtained fresh target authority before installing
+            // the flow. A whole-object read here would stop polling that flow
+            // for up to CALL_TIMEOUT, including after a user answers a prompt.
+            // Publish control state/ack promptly; completion still refreshes
+            // the nearby list before publishing its result.
+            if flow.is_none() { worker.refresh().await; }
             worker.publish(&mut out)?;
             out(&request.reply(error))?;
         } else {
@@ -619,6 +626,7 @@ mod tests {
     #[derive(Default)]
     struct World {
         powered: bool, starts: usize, stops: usize, pair_calls: usize, registrations: usize, unregistrations: usize,
+        managed_reads: usize, managed_delay: Duration,
         agent: Option<(String, String)>, devices: BTreeMap<String, FakeDevice>,
     }
     type Shared = Arc<(Mutex<World>, tokio::sync::Notify)>;
@@ -633,7 +641,13 @@ mod tests {
     struct FakeManager(Shared);
     #[zbus::interface(name = "org.freedesktop.DBus.ObjectManager")]
     impl FakeManager {
-        fn get_managed_objects(&self) -> zbus::fdo::ManagedObjects {
+        async fn get_managed_objects(&self) -> zbus::fdo::ManagedObjects {
+            let delay = {
+                let mut world = self.0 .0.lock().unwrap();
+                world.managed_reads += 1;
+                world.managed_delay
+            };
+            if !delay.is_zero() { tokio::time::sleep(delay).await; }
             let world = self.0 .0.lock().unwrap();
             let mut result = zbus::fdo::ManagedObjects::new();
             let path = |p: &str| OwnedObjectPath::try_from(p.to_owned()).unwrap();
@@ -865,6 +879,46 @@ mod tests {
             assert!(device.paired && device.trusted && device.connected);
             assert_eq!((world.pair_calls, world.registrations, world.unregistrations), (1, 1, 1));
             assert!(world.agent.is_none());
+        }).await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    #[ignore = "requires private dbus-daemon"]
+    async fn private_bus_pairing_control_does_not_wait_for_object_snapshot() {
+        let world = world();
+        let w = world.clone();
+        // Leave enough time for the fixture to hold the final observation.
+        let limits = Limits { pair: Duration::from_secs(5), ..limits() };
+        with_shell(&world, limits, |mut shell| async move {
+            assert_eq!(shell.send("discover-start", Value::Null).await, "");
+            shell.until("listed", |s| s["nearby"].as_array().is_some_and(|r| r.len() == 4)).await;
+            assert_eq!(shell.send("discover-stop", Value::Null).await, "");
+            let before = w.0.lock().unwrap().managed_reads;
+            assert_eq!(shell.send("pair", json!({"address":SPEAKER})).await, "");
+            assert_eq!(w.0.lock().unwrap().managed_reads, before+1,
+                       "only the fresh target authority is read, not a second snapshot");
+            shell.until("confirm", |s| s["pairing"]["phase"] == "confirm").await;
+            let before_confirm = w.0.lock().unwrap().managed_reads;
+            w.0.lock().unwrap().managed_delay = Duration::from_secs(1);
+            // The old request path reads GetManagedObjects even for a
+            // rejected operation and for a local agent confirmation.
+            let start = std::time::Instant::now();
+            let busy = tokio::time::timeout(Duration::from_millis(500),
+                shell.send("remove",json!({"address":HEADSET}))).await.expect("busy reply waited for snapshot");
+            assert_eq!(busy,"busy");
+            assert_eq!(w.0.lock().unwrap().managed_reads,before_confirm);
+            let reply = tokio::time::timeout(Duration::from_millis(500),
+                shell.send("confirm",json!({"accept":true}))).await.expect("confirmation waited for snapshot");
+            assert_eq!(reply,"");
+            println!("busy plus confirmation control ack: {:.3}ms",start.elapsed().as_secs_f64()*1000.0);
+            let result=shell.result().await;
+            assert_eq!(result["ok"],true);
+            assert!(!addresses(&shell.state).contains(&SPEAKER));
+            let world=w.0.lock().unwrap();
+            assert_eq!(world.managed_reads,before_confirm+1,
+                       "one fresh observation after the flow completes");
+            assert_eq!(world.pair_calls,1);
+            assert_eq!((world.registrations,world.unregistrations),(1,1));
         }).await;
     }
 

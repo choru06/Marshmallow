@@ -38,3 +38,15 @@ test("wheel fractions never accumulate during another contact", () => {
         assert.equal(G.wheelStep(0,sign*30,false).steps,0);
     }
 });
+
+test("observations distinguish retired writes from the latest echo and external input", () => {
+    for (let sent=0;sent<=100;sent+=5) for (let earlier=0;earlier<=100;earlier+=5)
+    for (let level=0;level<=100;level++) {
+        const expected = Math.abs(level-sent)<=1 ? "ack"
+            : Math.abs(level-earlier)<=1 ? "stale" : "observed";
+        assert.equal(G.observationKind(level,sent,[earlier,sent]),expected);
+        assert.equal(G.observationKind(level,sent,[]),"observed");
+    }
+    for (const level of [NaN,Infinity,undefined,null,"30"])
+        assert.equal(G.observationKind(level,30,[30]),"invalid");
+});

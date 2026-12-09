@@ -232,3 +232,21 @@ test("localized time zone labels retain exact provider identifiers and no invent
     const zones=["America/New_York","Asia/Seoul","America/Los_Angeles"];
     assert.deepEqual(Array.from(clock.systemZoneFilter(zones,"")),zones);
 });
+
+test("time zone index reuses exact label rows and never leaks retired snapshots", () => {
+    const zones = ["Asia/Seoul", "UTC", "America/New_York", "asia/seoul", "", null, "UTC"];
+    const index = clock.buildSystemZoneIndex(zones);
+    const all = clock.filterSystemZoneIndex(index, "");
+    assert.deepEqual(JSON.parse(JSON.stringify(all)), [
+        {id:"Asia/Seoul", label:"서울 · Asia/Seoul"},
+        {id:"UTC", label:"UTC"},
+        {id:"America/New_York", label:"뉴욕 · America/New_York"},
+        {id:"asia/seoul", label:"asia/seoul"},
+        {id:"UTC", label:"UTC"}
+    ]);
+    assert.equal(clock.filterSystemZoneIndex(index, "한국")[0], all[0]);
+    assert.equal(clock.filterSystemZoneIndex(index, "new york")[0], all[2]);
+    assert.deepEqual(Array.from(clock.filterSystemZoneIndex(clock.buildSystemZoneIndex(["UTC"]), "서울")), []);
+    assert.deepEqual(Array.from(clock.filterSystemZoneIndex(index, "서울 런던")), []);
+    assert.deepEqual(Array.from(clock.filterSystemZoneIndex(index, "seoul"), row => row.id), ["Asia/Seoul","asia/seoul"]);
+});
