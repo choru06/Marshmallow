@@ -775,7 +775,12 @@ Item {
             verify(request.running);
             compare(findChild(request, "bridgeWorker").command.slice(-4), ["resolve-search", row.id, "file", "한글"]);
             finishRecent({ok:true, value:{uri:"file:///home/user/Documents/test.blend"}}, 0);
-            compare(opened, "file:///home/user/Documents/test.blend");
+            compare(opened, "");
+            compare(model.page, "apps");
+            verify(launcher.selectRecent(launcher.recentRows[0],launcher.recentGeneration));
+            const expected = "file:///home/user/Documents/%ED%95%9C%EA%B8%80.blend";
+            finishRecent({ok:true, value:{uri:expected}}, 0);
+            compare(opened, expected);
             compare(model.page, "");
         }
         function test_recent_file_search_discards_stale_search_and_open_replies() {

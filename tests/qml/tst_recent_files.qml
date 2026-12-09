@@ -89,7 +89,12 @@ Item {
             compare(worker.command.slice(-3), ["resolve", key, "file"]);
             reply({ok:true,value:{uri:"file:///home/user/Documents/test.blend"}});
             tryCompare(card, "busy", false);
-            compare(opened, "file:///home/user/Documents/test.blend");
+            compare(opened, "");
+            verify(card.select(key,"file"));
+            const expected = "file:///home/user/Documents/%ED%95%9C%EA%B8%80.blend";
+            reply({ok:true,value:{uri:expected}});
+            tryCompare(card, "busy", false);
+            compare(opened, expected);
             card.requested = false;
             compare(card.recentRows.length, 0);
         }
@@ -177,9 +182,9 @@ Item {
             tryCompare(folder, "activeFocus", true);
             keyClick(Qt.Key_Return);
             compare(worker.command.slice(-3), ["resolve", second.id, "folder"]);
-            reply({ok:true,value:{uri:"file:///home/user/작업"}});
+            reply({ok:true,value:{uri:"file:///home/user/%EC%9E%91%EC%97%85"}});
             tryCompare(card, "busy", false);
-            compare(opened, "file:///home/user/작업");
+            compare(opened, "file:///home/user/%EC%9E%91%EC%97%85");
             search.forceActiveFocus(Qt.TabFocusReason);
             search.text = "CAFÉ";
             compare(card.shownRows.map(item => item.id), [third.id]);
