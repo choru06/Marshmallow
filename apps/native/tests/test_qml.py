@@ -7897,6 +7897,47 @@ class QmlTests(unittest.TestCase):
             self.assertIs(field, self.item("sampleField"))
         self.assertFalse(self.warnings, self.warnings)
 
+    def test_initial_shell_snapshot_is_reused_only_for_matching_inputs(self):
+        from unittest.mock import patch
+        from apps.native.core import shell_preferences
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "settings.json"
+            initial = dict(schemaVersion=5, flavour="Mint", appearanceMode="light",
+                           fontChoice="system", graphicsQuality="detail", graphicsOnBattery=True)
+            path.write_text(json.dumps(initial), encoding="utf-8")
+            prefs = shell_preferences(path, strict=True)
+            with patch("apps.native.host.on_battery", return_value=False) as battery:
+                host = make_host("gallery", prime_shell_snapshot=True, **prefs)
+                try:
+                    self.assertIsNotNone(host._last_shell_key)
+                    before = host.theme
+                    with patch.object(host, "_snapshot", wraps=host._snapshot) as build:
+                        host.follow_shell(path)
+                        self.assertEqual(build.call_count, 0)
+                        self.assertEqual(host.theme, before)
+                        battery.return_value = True
+                        host.reload_shell()
+                        self.assertEqual(build.call_count, 1)
+                        self.assertEqual(host.theme["effectiveGraphicsQuality"], "simple")
+                        path.write_text(json.dumps({**initial, "appearanceMode": "dark"}), encoding="utf-8")
+                        host.reload_shell()
+                        self.assertEqual(build.call_count, 2)
+                        self.assertTrue(host.theme["dark"])
+                finally:
+                    dispose_native_host(host)
+
+            host = make_host("gallery", prime_shell_snapshot=True, **prefs)
+            try:
+                self.assertTrue(host.selectTheme("Cream", False, 16, False))
+                self.assertIsNone(host._last_shell_key)
+                with patch.object(host, "_snapshot", wraps=host._snapshot) as build:
+                    host.follow_shell(path)
+                    self.assertEqual(build.call_count, 1)
+                    self.assertEqual(host.theme["flavour"], "Mint")
+                    self.assertTrue(host.theme["dark"])
+            finally:
+                dispose_native_host(host)
+
     def test_shell_theme_projection_skips_private_writes_but_not_external_inputs(self):
         from unittest.mock import patch
         self.load("gallery")
