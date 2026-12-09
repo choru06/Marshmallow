@@ -92,6 +92,7 @@ Item {
             worker.stdout.streamFinished(); worker.running=false; worker.exited(0,0);
             tryCompare(bridge,"running",false);
             widget.choose("move-window");
+            tryCompare(child("windowSearchDestination"),"activeFocus",true);
             widget.destination=2;
             const confirm=child("windowSearchConfirm");
             tryCompare(confirm,"enabled",true);
