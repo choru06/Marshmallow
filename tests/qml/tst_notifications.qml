@@ -110,6 +110,13 @@ Item {
             function expire() { expired++; tracked=false; }
         }
     }
+    Component {
+        id: liveActionComponent
+        QtObject {
+            property string identifier: "reply"
+            property string text: "Reply"
+        }
+    }
     SignalSpy { id: swiped; signalName: "swiped" }
     SignalSpy { id: expired; signalName: "expired" }
     SignalSpy { id: closeRequested; signalName: "closeRequested" }
@@ -168,6 +175,7 @@ Item {
             const value=createTemporaryObject(liveNoteComponent,root);
             server.track(value);
             server.notification(value);
+            tryCompare(liveCenter,"nextArrival",1);
             liveCenter.quiet=true;
             // Initial transient has been expired by quiet; replace with a
             // live, non-transient delivery. The replacement publishes
@@ -178,6 +186,7 @@ Item {
             const next=createTemporaryObject(liveNoteComponent,root,{id:82,transient:false});
             server.track(next);
             server.notification(next);
+            tryCompare(liveCenter,"nextArrival",2);
             const revision=liveCenter.arrivalOrder[82];
             next.transient=true;
             next.summary="new";
@@ -188,16 +197,18 @@ Item {
             compare(next.expired,0);
             verify(liveCenter.popups.includes(next));
             const after=liveCenter.arrivalOrder[82];
-            next.actions=[{identifier:"reply",text:"Reply"}];
+            const action=createTemporaryObject(liveActionComponent,root);
+            next.actions=[action];
             tryCompare(liveCenter,"nextArrival",after+1);
+            action.text="Open";
+            tryCompare(liveCenter,"nextArrival",after+2);
             next.summary="retired";
             server.untrack(next);
             const replacement=createTemporaryObject(liveNoteComponent,root,{id:82,urgency:2,transient:false});
             server.track(replacement);
             server.notification(replacement);
             const latest=liveCenter.nextArrival;
-            wait(0);
-            compare(liveCenter.nextArrival,latest);
+            tryCompare(liveCenter,"nextArrival",latest+1);
             verify(liveCenter.popups.includes(replacement));
         }
         function test_history_pruning_only_publishes_changed_maps() {

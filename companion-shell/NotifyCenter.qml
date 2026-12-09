@@ -144,7 +144,12 @@ Scope {
     readonly property var updateBatch: ({pending:new Set()})
     function noteUpdated(note) {
         if (!note || !note.tracked || !server.trackedNotifications.values.includes(note)) return;
-        // Keep the last observed update order when different notes change.
+        enqueueNote(note);
+    }
+    function enqueueNote(note) {
+        // New arrivals are inserted into Quickshell's model only after
+        // onNotification returns. Validate their membership at flush.
+        // Keep the last observed order of both new and replacement notes.
         updateBatch.pending.delete(note);
         updateBatch.pending.add(note);
         Qt.callLater(center.flushNoteUpdates);
@@ -155,6 +160,23 @@ Scope {
         for (const note of pending) {
             if (note && note.tracked && server.trackedNotifications.values.includes(note))
                 present(note);
+        }
+    }
+    function watchActionLabels(note, observed) {
+        const current = new Set(Array.from(note.actions || []));
+        for (const [action, changed] of observed) {
+            if (!current.has(action)) {
+                if (action && action.textChanged) action.textChanged.disconnect(changed);
+                observed.delete(action);
+            }
+        }
+        for (const action of current) {
+            if (!action || !action.textChanged || observed.has(action)) continue;
+            const changed = () => {
+                if (observed.has(action)) center.noteUpdated(note);
+            };
+            observed.set(action, changed);
+            action.textChanged.connect(changed);
         }
     }
     function forgetPopup(note) {
@@ -199,14 +221,19 @@ Scope {
             note.bodyChanged.connect(changed);
             note.urgencyChanged.connect(changed);
             note.appNameChanged.connect(changed);
-            note.actionsChanged.connect(changed);
+            const observedActions = new Map();
+            note.actionsChanged.connect(() => {
+                center.watchActionLabels(note, observedActions);
+                changed();
+            });
+            center.watchActionLabels(note, observedActions);
             note.residentChanged.connect(changed);
             note.transientChanged.connect(changed);
             note.expireTimeoutChanged.connect(changed);
             note.appIconChanged.connect(changed);
             note.desktopEntryChanged.connect(changed);
             note.imageChanged.connect(changed);
-            center.present(note);
+            center.enqueueNote(note);
         }
     }
 }

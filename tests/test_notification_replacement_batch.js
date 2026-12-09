@@ -11,7 +11,7 @@ function fixture(){
         present(note){observed.push({note,urgency:note.urgency})},
         Qt:{callLater(fn){queue.add(fn)}}};
     s.center=s;
-    const names=["noteUpdated","flushNoteUpdates"];
+    const names=["noteUpdated","enqueueNote","flushNoteUpdates","watchActionLabels"];
     const funcs=names.map(n=>{const i=source.indexOf("    function "+n+"(");return source.slice(i,source.indexOf("\n    }",i)+6)}).join("\n");
     Object.assign(s,new Function("s","with(s){"+funcs+";return {"+names.join(",")+"};}")(s));
     function flush(){const batch=[...queue];queue.clear();for(const fn of batch)fn();}
@@ -38,4 +38,33 @@ test("updates triggered during delivery belong to the next batch",()=>{
     s.present=note=>{original(note);if(note===first)s.noteUpdated(second);};
     s.noteUpdated(first);flush();assert.equal(observed.length,1);
     flush();assert.equal(observed.length,2);assert.equal(observed[1].note,second);
+});
+
+test("new arrivals share the batch even before the server inserts them",()=>{
+    const {s,first,observed,flush}=fixture();
+    const third={id:3,tracked:true};
+    s.noteUpdated(first);
+    s.enqueueNote(third);
+    s.server.trackedNotifications.values.push(third);
+    flush();
+    assert.deepEqual(observed.map(x=>x.note),[first,third]);
+});
+test("reused action text signals are observed once and retired labels cannot redeliver",()=>{
+    const {s,first,observed,flush}=fixture();
+    const signal=()=>{
+        const slots=new Set();
+        return {slots,connect(fn){slots.add(fn)},disconnect(fn){slots.delete(fn)},emit(){for(const fn of slots)fn()}};
+    };
+    const action={textChanged:signal()}, next={textChanged:signal()}, watched=new Map();
+    first.actions=[action];
+    s.watchActionLabels(first,watched);
+    s.watchActionLabels(first,watched);
+    assert.equal(action.textChanged.slots.size,1);
+    action.textChanged.emit();flush();
+    assert.equal(observed.length,1);
+    first.actions=[next];
+    s.watchActionLabels(first,watched);
+    assert.equal(action.textChanged.slots.size,0);
+    action.textChanged.emit();flush();assert.equal(observed.length,1);
+    next.textChanged.emit();flush();assert.equal(observed.length,2);
 });
