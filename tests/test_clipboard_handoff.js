@@ -3,7 +3,7 @@ const assert=require("node:assert/strict"),test=require("node:test"),fs=require(
 const source=fs.readFileSync(path.join(__dirname,"../companion-shell/ClipboardPasteGate.qml"),"utf8");
 function fixture(){
     const s={allowed:true,eligibleValues:["fixture"],activeKey:"",shellFocused:true,target:"",expected:"",
-        pending:false,handoff:null,arming:null,armedAt:0,observedLoss:false,message:"",deadline:{restart(){},stop(){}},
+        pending:false,handoff:null,arming:null,cancelling:false,armedAt:0,observedLoss:false,message:"",deadline:{restart(){},stop(){}},
         Quickshell:{clipboardText:"fixture",shellPath:s=>s},worker:{running:false,calls:[],start(args){this.calls.push(args);return true;}}};
     Object.defineProperty(s,"busy",{get:()=>s.pending||s.worker.running});
     const names=["eligible","arm","cancel","clipboardChanged","currentHandoff","check","armCurrent","historyChanged"].filter(n=>source.includes("    function "+n+"("));
@@ -54,5 +54,23 @@ test("arming cannot resurrect a revoked gesture or accept a nested gesture",()=>
             assert.equal(s.worker.calls.length,reason==="nested"?1:0);
             if(reason==="nested")assert.equal(s.worker.calls[0]?.[4],"123");
         }
+    }
+});
+
+test("cancel retires the previous gesture before another can reserve the slot",()=>{
+    for(const field of ["pending","armedAt","target","expected","observedLoss","message"]){
+        const s=fixture();assert.equal(s.arm("123","fixture"),true);
+        let value=s[field],attempts=0;
+        Object.defineProperty(s,field,{get:()=>value,set:v=>{
+            value=v;
+            if(++attempts===1)assert.equal(s.arm("456","fixture"),false,field);
+        }});
+        s.cancel("cancelled");
+        assert.equal(s.pending,false);assert.equal(s.expected,"");assert.equal(s.target,"");
+        assert.equal(s.armedAt,0);assert.equal(s.cancelling,false);
+        assert.equal(s.arm("456","fixture"),true);
+        s.shellFocused=false;s.activeKey="456";s.check();
+        assert.equal(s.worker.calls.length,1);
+        assert.equal(s.worker.calls[0][4],"456");
     }
 });
