@@ -105,7 +105,7 @@ function searchLetterMask(text) {
     return mask;
 }
 
-function buildIndex(applications, recoverNames = true) {
+function buildIndex(applications, recoverNames = true, previous = null, next = null) {
     const seen = Object.create(null);
     const records = [];
     for (const entry of applications) {
@@ -114,8 +114,19 @@ function buildIndex(applications, recoverNames = true) {
         const name = normalized(entry.name || entry.id);
         const search = normalized([entry.name, entry.genericName, entry.id]
             .concat(Array.from(entry.keywords || [])).join(" "));
+        const cached = previous && previous.get(entry.id);
+        if (cached && cached.name === name && cached.search === search) {
+            // Keep the current QObject and category observation; derived
+            // strings/arrays are immutable and depend only on these inputs.
+            const record = Object.assign({}, cached, {
+                entry: entry, categories: Array.from(entry.categories || [])
+            });
+            records.push(record);
+            next.set(entry.id, record);
+            continue;
+        }
         const nameWords = recoverNames ? name.split(/[\s\-_.·]+/).filter(Boolean) : [];
-        records.push({
+        const record = {
             entry: entry,
             name: name,
             compactName: nameWords.join(""),
@@ -133,10 +144,26 @@ function buildIndex(applications, recoverNames = true) {
             nameInitials: initials(name),
             searchInitials: initials(search),
             categories: Array.from(entry.categories || [])
-        });
+        };
+        records.push(record);
+        if (next) next.set(entry.id, record);
     }
     return records.sort((a, b) => a.name.localeCompare(b.name)
         || String(a.entry.id).localeCompare(String(b.entry.id)));
+}
+
+// One current-generation index map per engine. Reuse normalized metadata
+// derivatives; never carry the old entry or categories into a new record.
+// Stay on the original path for small or exceptionally large catalogues.
+function createIndexBuilder() {
+    let previous = null;
+    return function(applications) {
+        const bounded = applications.length >= 256 && applications.length <= 4096;
+        const next = bounded ? new Map() : null;
+        const result = buildIndex(applications, true, bounded ? previous : null, next);
+        previous = next;
+        return result;
+    };
 }
 
 // How well a record matches, best first: 0 exact name, 1 name prefix, 2 a word
