@@ -74,7 +74,7 @@ QtObject {
             if (generation === run) clock.start();
         } else plans = [];
     }
-    function phaseChanged() {
+    function handlePhase() {
         if (clockGeneration !== generation) return;
         // The terminal value belongs to finished(), not two publications
         // (phase==1 and finished). Let the Qt clock retire before calling
@@ -93,7 +93,7 @@ QtObject {
         if (generation !== run) return;
         driving = false;
     }
-    onPhaseChanged: phaseChanged()
+    onPhaseChanged: handlePhase()
 
     property NumberAnimation clock: NumberAnimation {
         target: root
