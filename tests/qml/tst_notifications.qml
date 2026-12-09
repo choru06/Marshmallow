@@ -93,7 +93,8 @@ Item {
     Component {
         id: liveNoteComponent
         QtObject {
-            property int id: 81
+            id: liveNote
+            property int notificationId: 81
             property bool tracked: true
             property string appName: "Mail"
             property string summary: "old"
@@ -108,6 +109,36 @@ Item {
             property var actions: []
             property int expired: 0
             function expire() { expired++; tracked=false; }
+            // QML reserves the name "id"; expose the external notification
+            // interface via a stable object with live getters and signals.
+            readonly property var note: ({
+                get id() { return liveNote.notificationId; },
+                get tracked() { return liveNote.tracked; },
+                set tracked(value) { liveNote.tracked=value; },
+                get appName() { return liveNote.appName; },
+                get summary() { return liveNote.summary; },
+                get body() { return liveNote.body; },
+                get urgency() { return liveNote.urgency; },
+                get resident() { return liveNote.resident; },
+                get transient() { return liveNote.transient; },
+                get expireTimeout() { return liveNote.expireTimeout; },
+                get appIcon() { return liveNote.appIcon; },
+                get desktopEntry() { return liveNote.desktopEntry; },
+                get image() { return liveNote.image; },
+                get actions() { return liveNote.actions; },
+                summaryChanged:liveNote.summaryChanged,
+                bodyChanged:liveNote.bodyChanged,
+                urgencyChanged:liveNote.urgencyChanged,
+                appNameChanged:liveNote.appNameChanged,
+                residentChanged:liveNote.residentChanged,
+                transientChanged:liveNote.transientChanged,
+                expireTimeoutChanged:liveNote.expireTimeoutChanged,
+                appIconChanged:liveNote.appIconChanged,
+                desktopEntryChanged:liveNote.desktopEntryChanged,
+                imageChanged:liveNote.imageChanged,
+                actionsChanged:liveNote.actionsChanged,
+                expire() { liveNote.expire(); }
+            })
         }
     }
     Component {
@@ -173,8 +204,8 @@ Item {
             const liveCenter=createTemporaryObject(timedCenterComponent,root);
             const server=findChild(liveCenter,"notificationServer");
             const value=createTemporaryObject(liveNoteComponent,root);
-            server.track(value);
-            server.notification(value);
+            server.track(value.note);
+            server.notification(value.note);
             tryCompare(liveCenter,"nextArrival",1);
             liveCenter.quiet=true;
             // Initial transient has been expired by quiet; replace with a
@@ -182,10 +213,10 @@ Item {
             // transient before summary and urgency last. The old immediate
             // summary handler would expire the still-ordinary intermediate.
             // The final critical delivery must survive quiet mode.
-            server.untrack(value);
-            const next=createTemporaryObject(liveNoteComponent,root,{id:82,transient:false});
-            server.track(next);
-            server.notification(next);
+            server.untrack(value.note);
+            const next=createTemporaryObject(liveNoteComponent,root,{notificationId:82,transient:false});
+            server.track(next.note);
+            server.notification(next.note);
             tryCompare(liveCenter,"nextArrival",2);
             const revision=liveCenter.arrivalOrder[82];
             next.transient=true;
@@ -195,7 +226,7 @@ Item {
             compare(next.expired,0);
             tryCompare(liveCenter,"nextArrival",revision+1);
             compare(next.expired,0);
-            verify(liveCenter.popups.includes(next));
+            verify(liveCenter.popups.includes(next.note));
             const after=liveCenter.arrivalOrder[82];
             const action=createTemporaryObject(liveActionComponent,root);
             next.actions=[action];
@@ -203,13 +234,13 @@ Item {
             action.text="Open";
             tryCompare(liveCenter,"nextArrival",after+2);
             next.summary="retired";
-            server.untrack(next);
-            const replacement=createTemporaryObject(liveNoteComponent,root,{id:82,urgency:2,transient:false});
-            server.track(replacement);
-            server.notification(replacement);
+            server.untrack(next.note);
+            const replacement=createTemporaryObject(liveNoteComponent,root,{notificationId:82,urgency:2,transient:false});
+            server.track(replacement.note);
+            server.notification(replacement.note);
             const latest=liveCenter.nextArrival;
             tryCompare(liveCenter,"nextArrival",latest+1);
-            verify(liveCenter.popups.includes(replacement));
+            verify(liveCenter.popups.includes(replacement.note));
         }
         function test_history_pruning_only_publishes_changed_maps() {
             const liveCenter = createTemporaryObject(timedCenterComponent, root);
