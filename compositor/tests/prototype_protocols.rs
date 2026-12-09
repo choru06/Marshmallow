@@ -82,6 +82,10 @@ struct Compositor {
 
 impl Compositor {
     fn start(extra_args: &[&str]) -> Self {
+        Self::start_with_config(extra_args, "window_animation_ms = 0\n")
+    }
+
+    fn start_with_config(extra_args: &[&str], config_toml: &str) -> Self {
         let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
         let runtime_dir = std::env::temp_dir().join(format!("mm-proto-{}-{id}", std::process::id()));
         let _ = fs::remove_dir_all(&runtime_dir);
@@ -91,7 +95,7 @@ impl Compositor {
         let socket = runtime_dir.join(socket_name);
         let cfg_dir = runtime_dir.join("marshmallow");
         fs::create_dir_all(&cfg_dir).unwrap();
-        fs::write(cfg_dir.join("compositor.toml"), "window_animation_ms = 0\n").unwrap();
+        fs::write(cfg_dir.join("compositor.toml"), config_toml).unwrap();
 
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_marshmallow-compositor"));
         cmd.args(["--backend", "headless", "--no-autostart", "--socket", socket_name])
@@ -192,6 +196,7 @@ struct ClientState {
     gamma_size: Option<u32>,
     gamma_failed: bool,
     xdg_configured: bool,
+    xdg_configure_size: Option<(i32, i32)>,
     xdg_closed: bool,
     xdg_maximized: bool,
     locked: bool,
@@ -435,7 +440,10 @@ impl Dispatch<XdgToplevel, ()> for ClientState {
         _: &QueueHandle<Self>,
     ) {
         match event {
-            xdg_toplevel::Event::Configure { states, .. } => {
+            xdg_toplevel::Event::Configure { width, height, states } => {
+                if width > 0 && height > 0 {
+                    state.xdg_configure_size = Some((width, height));
+                }
                 state.xdg_maximized = states
                     .chunks_exact(4)
                     .any(|b| u32::from_ne_bytes(b.try_into().unwrap()) == xdg_toplevel::State::Maximized as u32);
@@ -867,4 +875,105 @@ fn wlr_gamma_control_enforces_exclusivity_and_resets_on_disconnect() {
     q2.roundtrip(&mut s2).unwrap();
     assert!(!s2.gamma_failed);
     assert_eq!(s2.gamma_size, Some(size as u32));
+}
+
+#[test]
+fn output_config_applies_scale_and_transform_from_toml() {
+    let comp = Compositor::start_with_config(
+        &["--size", "640x480"],
+        "window_animation_ms = 0\n[[output]]\nname = \"*\"\nscale = 2.0\ntransform = \"270\"\n",
+    );
+    let (_queue, state) = comp.connect();
+    assert_eq!(state.output_scale, Some(2));
+    assert_eq!(state.output_transform, Some(wl_output::Transform::_270));
+}
+
+#[test]
+fn window_rule_configures_size_and_focus_ring_renders_pastel_border() {
+    let cfg = concat!(
+        "window_animation_ms = 0\n",
+        "[appearance]\n",
+        "focus_ring_width = 4\n",
+        "focus_ring_gap = 0\n",
+        "focus_ring_color = \"#F4B6C2\"\n",
+        "[[window_rule]]\n",
+        "app_id = \"org.marshmallow.ring\"\n",
+        "size = [200, 120]\n",
+        "center = true\n",
+    );
+    let comp = Compositor::start_with_config(&["--size", "640x480"], cfg);
+    let (mut queue, mut state) = comp.connect();
+    let qh = queue.handle();
+
+    let surface = state.compositor.as_ref().unwrap().create_surface(&qh, ());
+    let xdg = state.wm_base.as_ref().unwrap().get_xdg_surface(&surface, &qh, ());
+    let toplevel = xdg.get_toplevel(&qh, ());
+    toplevel.set_app_id("org.marshmallow.ring".into());
+    toplevel.set_title("RingTest".into());
+    surface.commit();
+    queue.roundtrip(&mut state).unwrap();
+    assert_eq!(state.xdg_configure_size, Some((200, 120)));
+
+    // Attach solid pure-blue window (BGRA = [255, 0, 0, 255]).
+    let (_win_file, win_buf) = create_shm_buffer(
+        &comp.runtime_dir,
+        "ring_win.shm",
+        state.shm.as_ref().unwrap(),
+        &qh,
+        200,
+        120,
+        wl_shm::Format::Argb8888,
+        [255, 0, 0, 255],
+    );
+    surface.attach(Some(&win_buf), 0, 0);
+    surface.commit();
+    queue.roundtrip(&mut state).unwrap();
+    queue.roundtrip(&mut state).unwrap();
+
+    // Capture full screen via zwlr_screencopy_manager_v1 and inspect pixels.
+    let frame = state
+        .screencopy_manager
+        .as_ref()
+        .unwrap()
+        .capture_output(0, state.output.as_ref().unwrap(), &qh, ());
+    queue.roundtrip(&mut state).unwrap();
+    let (fmt, w, h, stride) = state.screencopy.buffer_info.expect("buffer info");
+    assert_eq!((w, h), (640, 480));
+    let (mut cap_file, cap_buf) = create_shm_buffer(
+        &comp.runtime_dir,
+        "ring_cap.shm",
+        state.shm.as_ref().unwrap(),
+        &qh,
+        w as i32,
+        h as i32,
+        fmt,
+        [0, 0, 0, 0],
+    );
+    frame.copy(&cap_buf);
+    let deadline = Instant::now() + TIMEOUT;
+    while !state.screencopy.ready && !state.screencopy.failed && Instant::now() < deadline {
+        queue.roundtrip(&mut state).unwrap();
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert!(state.screencopy.ready, "screencopy frame ready");
+
+    let mut data = vec![0u8; (stride * h) as usize];
+    cap_file.seek(SeekFrom::Start(0)).unwrap();
+    cap_file.read_exact(&mut data).unwrap();
+
+    let pixel = |x: usize, y: usize| -> [u8; 4] {
+        let off = y * stride as usize + x * 4;
+        [data[off], data[off + 1], data[off + 2], data[off + 3]]
+    };
+    // Centered 200x120 inside 640x480 sits at x=220..420, y=180..300.
+    // Interior pixel at (320, 240) must be blue (BGR = [255, 0, 0]).
+    let center = pixel(320, 240);
+    assert!(center[0] > 240 && center[1] < 15 && center[2] < 15, "center={center:?}");
+
+    // Top focus-ring bar at (320, 178) must be Marshmallow pastel #F4B6C2 (B=194, G=182, R=244).
+    let border = pixel(320, 178);
+    assert!(
+        border[2].abs_diff(0xF4) <= 3 && border[1].abs_diff(0xB6) <= 3 && border[0].abs_diff(0xC2) <= 3,
+        "expected pastel focus ring #F4B6C2 (BGR=[194,182,244]), got {border:?}"
+    );
 }

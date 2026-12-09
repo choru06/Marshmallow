@@ -174,6 +174,18 @@ struct WindowExtra {
     minimized_at: Option<Point<i32, Logical>>,
     /// Entry in ext-foreign-toplevel-list while the window is mapped.
     foreign: Option<ForeignToplevelHandle>,
+    /// Per-window opacity set by `[[window_rule]]`.
+    rule_opacity: Option<f32>,
+    /// Whether `[[window_rule]]` explicitly pinned this window floating.
+    rule_floating: bool,
+}
+
+pub(crate) fn window_title_and_app_id(window: &Window) -> (String, String) {
+    title_and_app_id(window)
+}
+
+pub(crate) fn window_rule_opacity(window: &Window) -> f32 {
+    with_extra(window, |extra| extra.rule_opacity).unwrap_or(1.0)
 }
 
 fn with_extra<T>(window: &Window, f: impl FnOnce(&mut WindowExtra) -> T) -> T {
@@ -575,13 +587,30 @@ impl State {
         let parent_workspace = parent_surface.as_ref()
             .map(|_| parent.as_ref().and_then(|parent| self.stack.workspace_of(parent)));
         let active = self.stack.active_workspace();
-        let workspace = self.config.initial_workspace(&app_id, parent_workspace, active);
+        let rule_effect = if self.config.window_rules.is_empty() {
+            crate::window_rules::RuleEffect::default()
+        } else {
+            crate::window_rules::evaluate_rules(
+                &self.config.window_rules,
+                (!app_id.is_empty()).then_some(app_id.as_str()),
+                (!title.is_empty()).then_some(title.as_str()),
+            )
+        };
+        with_extra(&window, |extra| {
+            extra.rule_opacity = rule_effect.opacity;
+            extra.rule_floating = rule_effect.is_floating();
+        });
+        let workspace = rule_effect
+            .workspace
+            .unwrap_or_else(|| self.config.initial_workspace(&app_id, parent_workspace, active));
         let output = self.output_geometry();
         let usable = self.usable_area();
         let location = if has_state(&window, xdg_toplevel::State::Fullscreen) {
             output.loc
         } else if has_state(&window, xdg_toplevel::State::Maximized) {
             usable.loc
+        } else if rule_effect.center == Some(true) {
+            crate::window_rules::compute_centered_origin(usable, window.geometry().size)
         } else if self.config.smart_placement {
             let size = window.geometry().size;
             let dialog_origin = parent.as_ref()
@@ -2285,6 +2314,13 @@ impl State {
             if self.stack.viewport_enabled() { self.disable_auto_layout(); self.refresh_workspace_pointer(); }
             return;
         };
+        let windows: Vec<_> = windows
+            .into_iter()
+            .filter(|window| !with_extra(window, |extra| extra.rule_floating))
+            .collect();
+        if windows.is_empty() {
+            return;
+        }
         if windows.iter().any(|window| window.toplevel().map_or(true, |toplevel| toplevel.parent().is_some())
             || self.space.element_geometry(window).is_none()
             || has_state(window, xdg_toplevel::State::Fullscreen)
