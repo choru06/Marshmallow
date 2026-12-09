@@ -115,9 +115,16 @@ def supervise(command, runtime, *, stop_timeout=8):
                     except (AttributeError, OSError):
                         pass
                     else:
-                        stack.callback(os.close, pidfd)
-                        selector.register(pidfd, selectors.EVENT_READ)
-                        poll_timeout = None
+                        try:
+                            selector.register(pidfd, selectors.EVENT_READ)
+                        except OSError:
+                            # Opening a pidfd does not guarantee that the
+                            # event backend can watch it. Keep bounded polling
+                            # instead of terminating the live compositor.
+                            os.close(pidfd)
+                        else:
+                            stack.callback(os.close, pidfd)
+                            poll_timeout = None
                 while child.poll() is None:
                     if stop_requested:
                         terminate()
