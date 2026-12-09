@@ -412,6 +412,11 @@ Item {
             tryVerify(() => !copy.enabled);
             click(preview);
             compare(child("textTransformResult").text, "A\nb\nb\n");
+            input.text = "frame10\nframe2\nframe02\n";
+            mode.currentIndex = 8;
+            click(preview);
+            compare(child("textTransformResult").text, "frame2\nframe02\nframe10\n");
+            compare(input.text, "frame10\nframe2\nframe02\n");
             input.text = " \n\t";
             mode.currentIndex = 3;
             click(preview);
