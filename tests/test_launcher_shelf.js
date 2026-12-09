@@ -73,3 +73,13 @@ test("launcher never activates the other case-distinct app or an ambiguous alias
         assert.deepEqual([a,b,c].map(entry=>shelf.runningId(entry,known,index)),expected);
     }
 });
+
+test("legacy folded catalogue must not resolve a collision as an exact ID", () => {
+    const upper={id:"Editor"}, lower={id:"editor"}, known={editor:null}, exact={Editor:upper,editor:lower};
+    const legacy=shelf.runningIndex(["editor"],known,null);
+    assert.equal(shelf.runningId(upper,known,legacy),"");
+    assert.equal(shelf.runningId(lower,known,legacy),"");
+    const native=shelf.runningIndex(["editor"],known,exact);
+    assert.equal(shelf.runningId(upper,known,native),"");
+    assert.equal(shelf.runningId(lower,known,native),"editor");
+});

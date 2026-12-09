@@ -52,6 +52,7 @@ Item {
         property string page: "apps"
         property string initialQuery: ""
         property var runningIds: []
+        property bool standaloneMonitor: true
         property string actionMessage: ""
         property var notify: null
         property bool captureReady: false
@@ -710,6 +711,9 @@ Item {
             verify(!!upper && !!lower);
             scene.runningIds = ["test.editor"];
             tryVerify(() => launcher.runningId(upper) === "" && launcher.runningId(lower) === "test.editor");
+            scene.standaloneMonitor = false;
+            tryVerify(() => launcher.runningId(upper) === "" && launcher.runningId(lower) === "");
+            scene.standaloneMonitor = true;
             scene.runningIds = ["TEST.EDITOR"];
             tryVerify(() => launcher.runningId(upper) === "" && launcher.runningId(lower) === "");
             testTheme.pinnedApps = [];

@@ -71,7 +71,7 @@ test("ambiguous canonical key cannot override a resolved alias or mark another a
     const source=fs.readFileSync(path.join(__dirname,"../companion-shell/ScreenShell.qml"),"utf8");
     const start=source.indexOf("    function rowIsApp("), end=source.indexOf("\n    }",start);
     assert.ok(start>=0 && end>start);
-    const matches=new Function("Artwork","DockEntries",source.slice(start,end+6)+";return rowIsApp;")({AppIcons:{entries}},DockEntries);
+    const matches=new Function("Artwork","DockEntries","scene",source.slice(start,end+6)+";return rowIsApp;")({AppIcons:{entries}},DockEntries,{standaloneMonitor:false});
     assert.equal(matches({entry,running:"ALIAS"},"EDITOR"),false);
     assert.equal(matches({entry,running:"ALIAS"},"alias"),true);
 });
@@ -91,4 +91,16 @@ test("exact case-distinct desktop IDs stay distinct while ambiguous spelling fai
     assert.equal(pinIndex(["EDITOR"],a,entries,exact),-1);
     assert.equal(pinIndex(["UPPER"],a,entries,exact),0);
     assert.equal(pinIndex(["KRITA"],c,entries,exact),0);
+});
+
+test("folded legacy observations never impersonate exact desktop IDs", () => {
+    const upper={id:"Editor"}, lower={id:"editor"}, exact={Editor:upper,editor:lower};
+    const entries=Object.assign(Object.create(null),{editor:null,upper:{id:"Editor"}});
+    assert.deepEqual(plain(pinnedRows(["Editor","editor"],["editor"],entries,exact,false)),
+        plain([{entry:upper,pinned:true,running:""},{entry:lower,pinned:true,running:""}]));
+    assert.deepEqual(plain(pinnedRows([],["editor"],entries,exact,false)),[]);
+    assert.deepEqual(plain(pinnedRows(["Editor"],["UPPER"],entries,exact,false)),
+        plain([{entry:upper,pinned:true,running:"UPPER"}]));
+    assert.deepEqual(plain(pinnedRows(["Editor","editor"],["editor"],entries,exact,true)),
+        plain([{entry:upper,pinned:true,running:""},{entry:lower,pinned:true,running:"editor"}]));
 });

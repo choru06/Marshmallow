@@ -528,7 +528,8 @@ Scope {
     readonly property var runningIds: standaloneMonitor ? taskMonitor.appIds : windowState.item && windowState.item.appIds ? windowState.item.appIds : []
     // Pinned apps first, then other apps that have a window open. The dock
     // shows ten icons and counts the rest on its "+N" button.
-    readonly property var pinnedEntries: DockEntries.pinnedRows(theme.pinnedApps, runningIds, Artwork.AppIcons.entries, Artwork.AppIcons.exactEntries)
+    readonly property var pinnedEntries: DockEntries.pinnedRows(theme.pinnedApps, runningIds, Artwork.AppIcons.entries,
+        Artwork.AppIcons.exactEntries, standaloneMonitor)
     // One feedback endpoint for this output and its library. The root owns
     // the execution queue, so neither closing a sheet nor removing an output
     // interrupts an already accepted request. Isolated scenes use a local queue.
@@ -608,7 +609,9 @@ Scope {
     // Whether a window's application ID belongs to this dock row.
     function rowIsApp(row, appId) {
         if (!row || !row.entry) return false;
-        return DockEntries.resolveEntry(appId,Artwork.AppIcons.entries,Artwork.AppIcons.exactEntries) === row.entry;
+        const entry = DockEntries.resolveEntry(appId, Artwork.AppIcons.entries,
+            scene.standaloneMonitor ? Artwork.AppIcons.exactEntries : null);
+        return !!entry && entry.id === row.entry.id;
     }
     // Plasma's task model (window-state/ActiveWindowMonitor.qml), shared by
     // every output through shell.qml. Null where it is not available.
@@ -714,7 +717,7 @@ Scope {
             if (Object.prototype.hasOwnProperty.call(entries, key)) return false;
             return raw === id;
         };
-        return (scene.runningIds || []).some(open => matches(open, true))
+        return (scene.runningIds || []).some(open => matches(open, scene.standaloneMonitor))
             || Object.keys(runningCounts).some(open => Number(runningCounts[open]) > 0
                 && matches(open, scene.standaloneMonitor));
     }

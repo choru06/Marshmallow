@@ -929,7 +929,8 @@ ColumnLayout {
     // Shared by the visible app tiles and launch/menu actions. Rebuild only
     // when the observed running IDs or the icon identity catalog changes.
     readonly property var runningCatalog: Artwork.AppIcons.entries || {}
-    readonly property var runningSnapshot: Shelf.runningIndex(stateModel.runningIds || [], runningCatalog, Artwork.AppIcons.exactEntries)
+    readonly property var runningSnapshot: Shelf.runningIndex(stateModel.runningIds || [], runningCatalog,
+        stateModel.standaloneMonitor ? Artwork.AppIcons.exactEntries : null)
     function runningId(entry) {
         return Shelf.runningId(entry, runningCatalog, runningSnapshot);
     }
