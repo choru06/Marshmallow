@@ -47,10 +47,11 @@ PanelWindow {
         // Model changes may arrive in a burst before Column has polished.
         // Carry the original candidate offsets through the entire burst.
         if (viewport && popupCards) {
-            if (viewport.moving || viewport.contentY <= viewport.originY + 1) readingCandidates = null;
+            if (viewport.moving) readingCandidates = null;
             else if (readingCandidates === null)
-                readingCandidates = Geometry.anchorCandidates(cardRows(), viewport.contentY,
-                    viewport.height, viewport.originY, viewport.moving);
+                readingCandidates = viewport.contentY <= viewport.originY + 1 ? []
+                    : Geometry.anchorCandidates(cardRows(), viewport.contentY,
+                        viewport.height, viewport.originY, false);
         }
         // Keep the old lookup alive until the old delegates are removed.
         ListSync.syncKeyed(cards, "noteKey", keys);
@@ -105,6 +106,9 @@ PanelWindow {
     // Only cancel actual out-of-bounds scrolling or a reading-anchor correction.
     function clampScroll() {
         if (!visible) { readingCandidates = null; return; }
+        // Column may not yet have polished the last model mutation.
+        // Read final geometry only after its positioner has run.
+        toastColumn.forceLayout();
         const rows = readingCandidates && !viewport.moving ? cardRows() : [];
         const anchor = readingCandidates && !viewport.moving
             ? Geometry.survivingAnchor(readingCandidates, new Set(rows.map(row => row.key))) : null;
