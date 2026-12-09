@@ -22,6 +22,7 @@ class DiskHost(AppHost):
         super().__init__(*args, **kwargs)
         self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='mallow-disk')
         self._future = None
+        self._closed = False
         self._cancel = Event()
         self._result = {}
         self._view = {}
@@ -61,17 +62,25 @@ class DiskHost(AppHost):
         self.diskStateChanged.emit()
 
     def _start(self, path, going_back=False):
-        if self.diskBusy:
+        if self._closed or self.diskBusy:
             return False
         self._cancel.clear()
+        self._progress_count = 0
+        try:
+            future = self._pool.submit(scan, path, self._cancel.is_set, progress=self._update_progress)
+        except RuntimeError:
+            self._message('분석을 시작하지 못했습니다. 다시 시도하세요. 이전 결과는 유지됩니다.')
+            return False
         self._target = path
         self._going_back = going_back
-        self._progress_count = self._reported_count = 0
-        self._future = self._pool.submit(scan, path, self._cancel.is_set, progress=self._update_progress)
-        self._message('분석 중: ' + display(path))
+        self._reported_count = 0
+        self._future = future
+        # Install ownership and delivery before synchronous observers can
+        # cancel or close the host. FutureDelivery queues even inline callbacks.
         self._poll.start()
-        self._completion.watch(self._future)
-        return True
+        self._completion.watch(future)
+        self._message('분석 중: ' + display(path))
+        return not self._closed
 
     def _update_progress(self, count):
         # The worker publishes only an integer; Qt signals stay on the owner thread.
@@ -158,7 +167,7 @@ class DiskHost(AppHost):
 
     @Slot()
     def cancelDisk(self):
-        if self.diskBusy:
+        if self._future is not None and not self._future.done():
             self._cancel.set()
             self._message('분석 중단 요청…')
 
@@ -169,15 +178,25 @@ class DiskHost(AppHost):
             self.diskStateChanged.emit()
 
     def _finish(self):
-        if self._future is None or not self._future.done():
+        future = self._future
+        if self._closed or future is None or not future.done():
             return
         self._poll.stop()
-        future, self._future = self._future, None
         try:
-            result = future.result()
-            def rows(key):
-                return [dict(r, path=display(r['path']), name=display(r['name']), rankIndex=i)
-                        for i, r in enumerate(result[key])]
+            try:
+                result = future.result()
+                def rows(key):
+                    return [dict(r, path=display(r['path']), name=display(r['name']), rankIndex=i)
+                            for i, r in enumerate(result[key])]
+                view = dict(result, path=display(result['path']), children=rows('children'), files=rows('files'),
+                            logicalChildren=rows('logicalChildren'), logicalFiles=rows('logicalFiles'),
+                            hasParent=Path(result['path']).parent != Path(result['path']))
+            except (OSError, ValueError, OverflowError) as error:
+                if str(error) == 'root-directory-changed':
+                    self._status = '분석 중 선택한 폴더가 교체되었습니다. 이전 결과만 유지합니다. 다시 분석하세요.'
+                else:
+                    self._status = '폴더를 분석하지 못했습니다. 경로, 접근 권한 및 심볼릭 링크를 확인하세요. 이전 결과는 유지됩니다.'
+                return
             previous = self._result.get('path')
             if previous and previous != result['path']:
                 if self._going_back and self._history and self._history[-1] == result['path']:
@@ -187,22 +206,23 @@ class DiskHost(AppHost):
                     self._history = self._history[-32:]
             self._reported_count = result['counters']['entries']
             self._result = result
-            self._view = dict(result, path=display(result['path']), children=rows('children'), files=rows('files'),
-                              logicalChildren=rows('logicalChildren'), logicalFiles=rows('logicalFiles'),
-                              hasParent=Path(result['path']).parent != Path(result['path']))
-            # Compare raw paths, not the lossy display representation. A
-            # failed scan or same-folder refresh must not clear the query.
+            self._view = view
+            self._status = ''
+            # Hold ownership through both synchronous result notifications.
+            # A new operation may start only after the final idle signal.
             if previous != result['path']:
                 self.diskLocationChanged.emit()
-            self.diskChanged.emit()
-            self._message('')
-        except (OSError, ValueError, OverflowError) as error:
-            if str(error) == 'root-directory-changed':
-                self._message('분석 중 선택한 폴더가 교체되었습니다. 이전 결과만 유지합니다. 다시 분석하세요.')
-            else:
-                self._message('폴더를 분석하지 못했습니다. 경로, 접근 권한 및 심볼릭 링크를 확인하세요. 이전 결과는 유지됩니다.')
+            if not self._closed:
+                self.diskChanged.emit()
+        finally:
+            if not self._closed:
+                self._future = None
+                self.diskStateChanged.emit()
 
     def close_disk(self):
+        if self._closed:
+            return
+        self._closed = True
         self._completion.close()
         self._poll.stop()
         self._cancel.set()

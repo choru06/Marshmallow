@@ -1,0 +1,172 @@
+"""Synchronous observer reentry at the disk worker publication boundary."""
+from concurrent.futures import Future
+import importlib.util
+from pathlib import Path
+import sys
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, patch
+
+
+class DirectSignal:
+    def __init__(self):
+        self.listeners = []
+
+    def connect(self, listener):
+        self.listeners.append(listener)
+
+    def emit(self):
+        for listener in list(self.listeners):
+            listener()
+
+
+class Timer:
+    def __init__(self, parent):
+        self.timeout = DirectSignal()
+        self.active = False
+
+    def setInterval(self, interval):
+        pass
+
+    def start(self):
+        self.active = True
+
+    def stop(self):
+        self.active = False
+
+
+class Delivery:
+    def __init__(self, parent, finish):
+        self.watched = None
+        self.closed = False
+
+    def watch(self, future):
+        self.watched = future
+
+    def close(self):
+        self.closed = True
+        self.watched = None
+
+
+def result(path, entries=3):
+    return dict(path=path, counters={'entries': entries}, children=[], files=[],
+                logicalChildren=[], logicalFiles=[])
+
+
+class DiskHostTransactionTests(unittest.TestCase):
+    def setUp(self):
+        core = SimpleNamespace(Property=lambda *a, **kw: property,
+                               Signal=DirectSignal, Slot=lambda *a, **kw: lambda fn: fn,
+                               QTimer=Timer, QUrl=object)
+        gui = SimpleNamespace(QGuiApplication=object)
+        spec = importlib.util.spec_from_file_location('apps.native._disk_host_test',
+                    Path(__file__).resolve().parents[1] / 'disk_host.py')
+        module = importlib.util.module_from_spec(spec)
+        with patch.dict(sys.modules, {'PySide6': SimpleNamespace(QtCore=core, QtGui=gui),
+                                     'PySide6.QtCore': core, 'PySide6.QtGui': gui,
+                                     'apps.native.host': SimpleNamespace(AppHost=object),
+                                     'apps.native.future_delivery': SimpleNamespace(FutureDelivery=Delivery),
+                                     'apps.native.disk_scan': SimpleNamespace(scan=lambda *a, **kw: None)}):
+            spec.loader.exec_module(module)
+        self.pool = Mock()
+        self.pool.submit.side_effect = lambda *a, **kw: Future()
+        with patch.object(module, 'ThreadPoolExecutor', return_value=self.pool):
+            self.host = module.DiskHost()
+        self.addCleanup(self.host.close_disk)
+
+    def complete(self, path, entries=3):
+        self.host._future.set_result(result(path, entries))
+        self.host._finish()
+
+    def test_result_notifications_hold_ownership_until_final_state(self):
+        self.assertTrue(self.host._start('/first'))
+        observed = []
+        attempts = []
+        def location():
+            observed.append((self.host.diskBusy, self.host.diskStatus,
+                             self.host.diskResult['path']))
+            attempts.append(self.host._start('/too-early'))
+        def changed():
+            attempts.append(self.host._start('/still-too-early'))
+        def state():
+            if not self.host.diskBusy and self.host.diskResult.get('path') == '/first':
+                attempts.append(self.host._start('/second'))
+        self.host.diskLocationChanged.connect(location)
+        self.host.diskChanged.connect(changed)
+        self.host.diskStateChanged.connect(state)
+        self.complete('/first')
+        self.assertEqual(observed, [(True, '', '/first')])
+        self.assertEqual(attempts, [False, False, True])
+        self.assertEqual(self.host.diskStatus, '분석 중: /second')
+        self.assertTrue(self.host.diskBusy)
+        self.assertTrue(self.host._poll.active)
+        self.assertIs(self.host._completion.watched, self.host._future)
+        self.assertEqual(self.pool.submit.call_count, 2)
+
+    def test_close_from_start_notification_cannot_restart_timer_or_worker(self):
+        self.host.diskStateChanged.connect(self.host.close_disk)
+        self.assertFalse(self.host._start('/first'))
+        self.assertFalse(self.host._poll.active)
+        self.assertFalse(self.host.diskBusy)
+        self.assertIsNone(self.host._completion.watched)
+        self.assertFalse(self.host.refreshDisk())
+        self.host.close_disk()
+        self.pool.shutdown.assert_called_once_with(wait=True, cancel_futures=True)
+        self.assertEqual(self.pool.submit.call_count, 1)
+
+    def test_submit_failure_preserves_previous_result_and_is_recoverable(self):
+        self.assertTrue(self.host._start('/first'))
+        self.complete('/first', entries=17)
+        previous = self.host.diskResult
+        self.pool.submit.side_effect = RuntimeError('executor unavailable')
+        self.assertFalse(self.host._start('/failed'))
+        self.assertFalse(self.host.diskBusy)
+        self.assertFalse(self.host._poll.active)
+        self.assertIs(self.host.diskResult, previous)
+        self.assertEqual(self.host.diskEntries, 17)
+        self.assertEqual(self.host._target, '/first')
+        self.pool.submit.side_effect = lambda *a, **kw: Future()
+        self.assertTrue(self.host.refreshDisk())
+        self.assertEqual(self.host.diskStatus, '분석 중: /first')
+
+    def test_worker_failure_releases_ownership_before_retry_notification(self):
+        self.assertTrue(self.host._start('/first'))
+        self.complete('/first')
+        previous = self.host.diskResult
+        self.assertTrue(self.host._start('/missing'))
+        failures = []
+        def retry():
+            if not self.host.diskBusy and '폴더를 분석하지 못했습니다' in self.host.diskStatus:
+                failures.append((self.host.diskResult is previous, self.host.refreshDisk()))
+        self.host.diskStateChanged.connect(retry)
+        self.host._future.set_exception(OSError('missing'))
+        self.host._finish()
+        self.assertEqual(failures, [(True, True)])
+        self.assertTrue(self.host.diskBusy)
+        self.assertEqual(self.host.diskStatus, '분석 중: /first')
+        self.assertIs(self.host._completion.watched, self.host._future)
+
+    def test_close_during_publication_suppresses_later_notifications(self):
+        self.assertTrue(self.host._start('/first'))
+        changed = []
+        states = []
+        self.host.diskLocationChanged.connect(self.host.close_disk)
+        self.host.diskChanged.connect(lambda: changed.append(True))
+        self.host.diskStateChanged.connect(lambda: states.append(True))
+        self.complete('/first')
+        self.assertEqual(changed, [])
+        self.assertEqual(states, [])
+        self.assertFalse(self.host.diskBusy)
+        self.assertFalse(self.host._poll.active)
+
+    def test_completed_future_cannot_be_cancelled_during_publication(self):
+        self.assertTrue(self.host._start('/first'))
+        self.host.diskChanged.connect(self.host.cancelDisk)
+        self.complete('/first')
+        self.assertFalse(self.host._cancel.is_set())
+        self.assertEqual(self.host.diskStatus, '')
+        self.assertFalse(self.host.diskBusy)
+
+
+if __name__ == '__main__':
+    unittest.main()
