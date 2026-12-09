@@ -3,6 +3,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import "CivilDate.js" as CivilDate
+import "ListSync.js" as ListSync
 import "templates" as Templates
 
 ColumnLayout {
@@ -21,6 +22,23 @@ ColumnLayout {
     function cardName(id) {
         return id === "system" ? "기기 상태" : id === "shortcuts" ? "빠른 앱" : theme.widgetName(id);
     }
+    // Preserve editors, input drafts and confirmations when the order changes.
+    readonly property string orderKey: (options.widgetOrder || []).join("|")
+    ListModel { id: widgetRowsModel }
+    function syncRows() {
+        if (!widgetRowsModel || !cardRows) return;
+        ListSync.syncKeyed(widgetRowsModel, "widgetKey", options.widgetOrder || []);
+        if (refocus) {
+            const request = refocus;
+            Qt.callLater(() => {
+                if (!settings.visible || !settings.refocus || settings.refocus.id !== request.id) return;
+                const item = cardRows.itemAt(settings.options.widgetOrder.indexOf(request.id));
+                if (item) item.focusArrow(request);
+            });
+        }
+    }
+    onOrderKeyChanged: syncRows()
+    Component.onCompleted: syncRows()
     // {id, offset} of a widget just moved from the keyboard, until its write settles.
     property var refocus: null
     function move(id, offset, fromKeyboard) {
@@ -379,15 +397,11 @@ ColumnLayout {
         enabled: settings.options.desktopWidget
         Repeater {
             id: cardRows
-            model: settings.options.widgetOrder
-            // Reordering rebuilds the rows (once queued, once saved); keep the
-            // keyboard on the arrow that was used so a widget can move several places.
-            onItemAdded: (index, item) => {
-                if (settings.refocus && item.modelData === settings.refocus.id) Qt.callLater(() => item.focusArrow(settings.refocus));
-            }
+            model: widgetRowsModel
             ColumnLayout {
                 id: widgetRow
-                required property string modelData
+                required property string widgetKey
+                readonly property string modelData: widgetKey
                 required property int index
                 function focusToggle() { cardToggle.forceActiveFocus(Qt.OtherFocusReason); }
                 function focusArrow(request) {
@@ -498,6 +512,47 @@ ColumnLayout {
                 current: settings.options.widgetSize
                 onChosen: value => settings.theme.setOption("widgetSize", value)
             }
+            Caption { text: "카드 너비"; Accessible.role: Accessible.Heading }
+            Segmented {
+                objectName: "widgetWidth"
+                theme: settings.theme
+                Layout.fillWidth: true
+                label: "카드 너비"
+                options: [["narrow","좁게"],["standard","기본"],["wide","넓게"]]
+                current: settings.options.widgetWidth || "standard"
+                onChosen: value => settings.theme.setOption("widgetWidth", value)
+            }
+            Caption { text: "카드 간격"; Accessible.role: Accessible.Heading }
+            Segmented {
+                objectName: "widgetSpacing"
+                theme: settings.theme
+                Layout.fillWidth: true
+                label: "카드 간격"
+                options: [["tight","촘촘"],["normal","기본"],["airy","여유"]]
+                current: settings.options.widgetSpacing || "normal"
+                onChosen: value => settings.theme.setOption("widgetSpacing", value)
+            }
+            Caption { text: "최대 열 수"; Accessible.role: Accessible.Heading }
+            Segmented {
+                objectName: "widgetColumnLimit"
+                theme: settings.theme
+                Layout.fillWidth: true
+                label: "최대 열 수"
+                options: [[0,"자동"],[1,"1"],[2,"2"],[3,"3"]]
+                current: settings.options.widgetColumnLimit || 0
+                onChosen: value => settings.theme.setOption("widgetColumnLimit", value)
+            }
+            Caption { text: "열의 시작 방향"; Accessible.role: Accessible.Heading }
+            Segmented {
+                objectName: "widgetFlow"
+                theme: settings.theme
+                Layout.fillWidth: true
+                label: "열의 시작 방향"
+                options: [["reading","왼쪽부터"],["edge","화면 끝부터"]]
+                current: settings.options.widgetFlow || "reading"
+                onChosen: value => settings.theme.setOption("widgetFlow", value)
+            }
+            Caption { text: "화면에 맞춰 열과 카드 크기를 줄입니다. 자리가 부족하면 뒤쪽 카드가 표시되지 않을 수 있습니다." }
             Caption { text: "시각 표시"; Accessible.role: Accessible.Heading }
             Segmented {
                 theme: settings.theme

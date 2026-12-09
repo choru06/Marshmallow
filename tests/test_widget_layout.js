@@ -105,4 +105,33 @@ test("first-card settings height is planned before selection and remains inside 
         assert.equal(JSON.stringify(plan), JSON.stringify(layout.fit(keys, base, limit, columns, 8, first)));
     }
 });
+test("independent geometry tokens preserve bounds and priority in every combination", () => {
+    for (const w of [0,240,320,390,800,1200,1920]) for (const h of [0,250,600,1500])
+        for (const compact of [false,true]) for (const width of ["narrow","standard","wide"])
+            for (const spacing of ["tight","normal","airy"]) for (const cap of [0,1,2,3]) {
+                const g = layout.columnGeometry(w,compact,width,spacing,cap);
+                const result = layout.fit(ids,heights,w > 0 ? h : 0,g.columns,g.gap);
+                assertWhole(result,heights,h);
+                assert.ok(!cap || result.columns <= cap);
+                if (result.shown.length) assert.ok(result.columns*g.width+(result.columns-1)*g.gap <= w);
+                for (const right of [false,true]) for (const bottom of [false,true]) {
+                    const pos = layout.physicalPositions(result,g.width,g.gap,right,bottom);
+                    for (const id of result.shown) {
+                        assert.ok(pos[id].x >= 0 && pos[id].x+g.width <= w);
+                        assert.ok(pos[id].y >= 0 && pos[id].y+heights[id] <= h);
+                        if (id === result.shown[0])
+                            assert.equal(pos[id].x,right ? (result.columns-1)*(g.width+g.gap) : 0);
+                    }
+                }
+            }
+    assert.deepEqual(JSON.parse(JSON.stringify(layout.columnGeometry(1000,false,"standard","normal",0))),
+        {width:368,gap:12,columns:2});
+    assert.deepEqual(JSON.parse(JSON.stringify(layout.columnGeometry(1000,true,"standard","normal",0))),
+        {width:300,gap:12,columns:3});
+});
+test("missing measurements are omitted until positive and finite", () => {
+    const result = layout.fit(["a","b","c","d","e"],{a:0,b:NaN,c:-5,d:Infinity,e:60},100,1,12);
+    assert.deepEqual(Array.from(result.shown),["e"]);
+    assert.deepEqual(Array.from(result.omitted),["a","b","c","d"]);
+});
 console.log(`${count} widget layout tests passed`);

@@ -61,6 +61,10 @@ Scope {
     property var widgetEnabled: ["clock", "timer"]
     property string widgetPosition: "top-left"
     property string widgetSize: "comfortable"
+    property string widgetWidth: "standard"
+    property string widgetSpacing: "normal"
+    property int widgetColumnLimit: 0
+    property string widgetFlow: "reading"
     property string widgetClockFormat: "24h"
     property bool widgetShowMascot: true
     property string calendarWeekStart: "system"

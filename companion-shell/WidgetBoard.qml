@@ -19,6 +19,8 @@ FocusScope {
     property bool fitToAvailableSpace: false
     // Columns hang from the bottom edge when the board sits at the bottom.
     property bool alignBottom: false
+    property bool alignRight: false
+    readonly property bool mirrorColumns: fitting && alignRight && theme.widgetFlow === "edge"
     // False while the board cannot be seen (a maximized window covers the
     // desktop): its ambient decoration (the mascot's breathing) then rests.
     property bool presentationActive: true
@@ -29,11 +31,17 @@ FocusScope {
     property bool autoCompact: false
     readonly property bool compact: userCompact || autoCompact
     readonly property var widgetIds: theme.widgetOrder.filter(id => theme.widgetEnabled.includes(id))
-    readonly property int gap: 12
-    readonly property int comfortableColumn: 368
-    readonly property int compactColumn: 300
-    // Only used while fitting; otherwise each card takes the board's width.
-    readonly property real columnWidth: fitting ? Math.min(fitWidth, compact ? compactColumn : comfortableColumn) : 0
+    readonly property var comfortableGeometry: WidgetLayout.columnGeometry(fitWidth, false, theme.widgetWidth,
+        theme.widgetSpacing, theme.widgetColumnLimit)
+    readonly property var compactGeometry: WidgetLayout.columnGeometry(fitWidth, true, theme.widgetWidth,
+        theme.widgetSpacing, theme.widgetColumnLimit)
+    readonly property var columnGeometry: compact ? compactGeometry : comfortableGeometry
+    readonly property int gap: fitting ? columnGeometry.gap : 12
+    readonly property real columnWidth: fitting ? columnGeometry.width : 0
+    // A cached comfortable measurement belongs to a particular width, font
+    // and set of cards. Re-probe even when the board is currently compact.
+    readonly property string comfortableMeasureKey: JSON.stringify([comfortableGeometry.width,
+        theme.fontFamily, theme.typeScale, widgetIds.slice().sort()])
     readonly property var cardComponents: ({
         clock: clockCard, timer: timerCard, memo: memoCard, media: mediaCard,
         calendar: calendarCard, tasks: tasksCard, weather: weatherCard,
@@ -130,7 +138,7 @@ FocusScope {
                     ? comfortableFirstHeights[id] : (measurement.first[id] || 0);
             }
             const roomy = WidgetLayout.fit(ids, full, heightLimit,
-                WidgetLayout.maxColumns(fitWidth, Math.min(fitWidth, comfortableColumn), gap), gap, fullFirst);
+                comfortableGeometry.columns, comfortableGeometry.gap, fullFirst);
             const needed = roomy.omitted.length > 0;
             if (needed !== autoCompact) {
                 autoCompact = needed;
@@ -142,23 +150,9 @@ FocusScope {
             scheduleLayout();
         }
         const result = fitting
-            ? WidgetLayout.fit(ids, measured, heightLimit, WidgetLayout.maxColumns(fitWidth, columnWidth, gap), gap, measurement.first)
+            ? WidgetLayout.fit(ids, measured, heightLimit, columnGeometry.columns, gap, measurement.first)
             : WidgetLayout.fit(ids, measured, Infinity, 1, gap, measurement.first);
-        const columnHeights = [];
-        for (const id of result.shown) {
-            const bottom = result.positions[id].y + result.heights[id];
-            const column = result.positions[id].column;
-            columnHeights[column] = Math.max(columnHeights[column] || 0, bottom);
-        }
-        const next = {};
-        for (const id of result.shown) {
-            const place = result.positions[id];
-            next[id] = {
-                x: place.column * (columnWidth + gap),
-                y: place.y + (alignBottom ? result.height - columnHeights[place.column] : 0)
-            };
-        }
-        placements = next;
+        placements = WidgetLayout.physicalPositions(result, columnWidth, gap, mirrorColumns, alignBottom);
         columnCount = result.columns;
         boardHeight = result.height;
         if (shownIds.join() !== result.shown.join()) shownIds = result.shown;
@@ -186,6 +180,15 @@ FocusScope {
     onFitWidthChanged: scheduleLayout()
     onFitHeightChanged: scheduleLayout()
     onAlignBottomChanged: scheduleLayout()
+    onMirrorColumnsChanged: scheduleLayout()
+    onGapChanged: scheduleLayout()
+    onColumnGeometryChanged: scheduleLayout()
+    onComfortableMeasureKeyChanged: {
+        comfortableHeights = ({});
+        comfortableFirstHeights = ({});
+        if (!userCompact) autoCompact = false;
+        scheduleLayout();
+    }
     onColumnWidthChanged: scheduleLayout()
     onUserCompactChanged: scheduleLayout()
     Component.onCompleted: syncCards()

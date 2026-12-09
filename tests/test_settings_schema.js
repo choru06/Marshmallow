@@ -22,6 +22,17 @@ for (const patch of [{memo: "draft"}, {doNotDisturb: "false"},
 equal(schema.quietOwnershipPatch({timerSession: {...ownedFocus, quietOwned: false}}, {doNotDisturb: true}), {doNotDisturb: true});
 equal(schema.quietOwnershipPatch({timerSession: null}, {doNotDisturb: false}), {doNotDisturb: false});
 const defaults = schema.normalize({});
+const widgetGeometry = {widgetWidth:"wide",widgetSpacing:"airy",widgetColumnLimit:2,widgetFlow:"edge"};
+for (const key of Object.keys(widgetGeometry)) {
+    equal(schema.normalize(widgetGeometry)[key],widgetGeometry[key]);
+    equal(schema.normalize({[key]:"__proto__"})[key],defaults[key]);
+    equal(schema.scopedProfile(schema.normalize(widgetGeometry),"layout")[key],widgetGeometry[key]);
+}
+equal(schema.importProfile(schema.exportProfile(widgetGeometry,false,"layout")),widgetGeometry);
+equal(schema.normalize({widgetColumnLimit:"2"}).widgetColumnLimit,0);
+equal(schema.normalize({widgetColumnLimit:99}).widgetColumnLimit,0);
+rejects(() => schema.importProfile(JSON.stringify({format:"marshmallow-customization",version:1,
+    settings:{widgetColumnLimit:99}})),/설정|범위/);
 equal(defaults.autoPowerMode, false);
 equal(defaults.timerCompletionSound, false);
 equal(schema.normalize({timerCompletionSound:true}).timerCompletionSound, true);

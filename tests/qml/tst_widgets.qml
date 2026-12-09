@@ -44,6 +44,10 @@ Item {
         property var widgetOrder: ["clock", "timer", "memo", "media"]
         property var widgetEnabled: ["clock", "timer"]
         property string widgetSize: "comfortable"
+        property string widgetWidth: "standard"
+        property string widgetSpacing: "normal"
+        property int widgetColumnLimit: 0
+        property string widgetFlow: "reading"
         property string widgetClockFormat: "24h"
         property bool widgetShowMascot: true
         property string memo: ""
@@ -81,6 +85,7 @@ Item {
         readonly property var editingOptions: ({
             desktopWidget: desktopWidget, widgetEnabled: widgetEnabled, widgetOrder: widgetOrder,
             widgetSize: widgetSize, widgetPosition: "top-left", widgetClockFormat: widgetClockFormat,
+            widgetWidth: widgetWidth, widgetSpacing: widgetSpacing, widgetColumnLimit: widgetColumnLimit, widgetFlow: widgetFlow,
             widgetShowMascot: widgetShowMascot, calendarWeekStart: "system", tasksShowCompleted: false,
             focusMinutes: focusMinutes, breakMinutes: breakMinutes,
             ddayTitle: ddayTitle, ddayDate: queuedDdayDate === null ? ddayDate : queuedDdayDate, habitTitle: habitTitle, habitGoal: habitGoal,
@@ -1021,6 +1026,32 @@ Item {
             showCards(["habit"]);
             compare(findChild(settings, "widgetDdayDate"), null);
         }
+        function test_widget_settings_preserve_failed_editor_on_reorder() {
+            theme.ddayDate = "2026-12-02";
+            theme.holdDdayWrites = true;
+            showCards(["dday","habit"]);
+            const settings = createTemporaryObject(widgetSettings, root, {theme: theme});
+            const date = findChild(settings,"widgetDdayDate");
+            verify(date !== null);
+            date.forceActiveFocus();
+            date.selectAll();
+            for (const key of "2028/2/29") keyClick(key);
+            keyClick(Qt.Key_Return);
+            verify(date.submitting);
+            theme.finishDdayWrite(false);
+            tryVerify(() => !date.submitting && date.dirty);
+            theme.widgetOrder = ["dday"].concat(theme.widgetOrder.filter(id => id !== "dday"));
+            wait(20);
+            compare(findChild(settings,"widgetDdayDate"),date);
+            compare(date.text,"2028/2/29");
+            verify(date.dirty && date.saveError !== "");
+            date.forceActiveFocus();
+            keyClick(Qt.Key_Return);
+            verify(date.submitting);
+            theme.finishDdayWrite(true);
+            tryCompare(date,"dirty",false);
+            compare(theme.ddayDate,"2028-02-29");
+        }
         function test_settings_drop_rejected_draft_when_value_changes_elsewhere() {
             showCards(["dday"]);
             theme.ddayDate = "2028-02-29";
@@ -1405,8 +1436,19 @@ Item {
             theme.memo = "첫 줄\n둘째 줄\n셋째 줄\n넷째 줄\n다섯째 줄";
             media.present = true;
             fitBoard.alignBottom = false;
+            fitBoard.alignRight = false;
+            theme.widgetWidth = "standard";
+            theme.widgetSpacing = "normal";
+            theme.widgetColumnLimit = 0;
+            theme.widgetFlow = "reading";
         }
-        function cleanup() { fitBoard.visible = false; fitBoard.fitWidth = 0; fitBoard.fitHeight = 0; theme.memo = ""; }
+        function cleanup() {
+            theme.widgetWidth = "standard";
+            theme.widgetSpacing = "normal";
+            theme.widgetColumnLimit = 0;
+            theme.widgetFlow = "reading";
+            fitBoard.alignRight = false;
+            fitBoard.visible = false; fitBoard.fitWidth = 0; fitBoard.fitHeight = 0; theme.memo = ""; }
         function settle() {
             // Two passes: a compaction re-measures the cards once.
             for (let i = 0; i < 4; i++) wait(30);
@@ -1513,6 +1555,34 @@ Item {
             assertWhole();
         }
 
+        function test_custom_board_geometry_and_edge_flow_keep_card_instances() {
+            fitBoard.visible = true;
+            fitBoard.fitWidth = 1600;
+            fitBoard.fitHeight = 320;
+            settle();
+            const first = card("clock");
+            verify(first !== null);
+            theme.widgetWidth = "wide";
+            theme.widgetSpacing = "airy";
+            theme.widgetColumnLimit = 2;
+            theme.widgetFlow = "edge";
+            fitBoard.alignRight = true;
+            settle();
+            verify(fitBoard.columnCount <= 2);
+            compare(fitBoard.gap,20);
+            compare(fitBoard.columnWidth,fitBoard.compact ? 352 : 420);
+            compare(card("clock"),first);
+            if (fitBoard.shownIds.includes("clock"))
+                compare(first.x,(fitBoard.columnCount-1)*(fitBoard.columnWidth+fitBoard.gap));
+            assertWhole();
+            fitBoard.fitHeight = 2000;
+            settle();
+            compare(fitBoard.compact,false);
+            compare(fitBoard.columnCount,1);
+            compare(fitBoard.columnWidth,420);
+            compare(card("clock"),first);
+            assertWhole();
+        }
         function test_bottom_placement_hangs_columns_from_the_bottom() {
             fitBoard.alignBottom = true;
             fitBoard.fitWidth = 1200;
