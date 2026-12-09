@@ -191,3 +191,41 @@ test('compact title precedes optional workspace context before elision', () => {
         'Blender · 작업 공간 렌더링 · HDMI-A-1');
     assert.equal(logic.cardTitle('Blender',true,false,'DP-1'),'지금 · Blender · DP-1');
 });
+
+test('switcher identity index reads each ID once and never re-admits repeated IDs', () => {
+    let reads = 0;
+    const rows = Array.from({length: 4096}, (_, i) => ({
+        get id() { reads++; return String(i); }, appId: "editor"
+    }));
+    const index = logic.windowIndex(rows);
+    assert.equal(index.size, rows.length);
+    assert.equal(reads, rows.length);
+    const a = {id:"a", appId:"editor"}, b = {id:"b", appId:"browser"},
+        c = {id:"c", appId:"editor"}, d = {id:"d", appId:"viewer"};
+    const repeated = [a,b,c,a,d,{...a},c,c,null,{id:""}];
+    assert.deepEqual(Array.from(logic.windowIndex(repeated).values()), [b,d]);
+    assert.deepEqual(Array.from(logic.orderedWindows(repeated, ["c","d","a"])), [d,b]);
+    assert.deepEqual(Array.from(logic.pruneWindows([a,b,c,d], repeated)), [b,d]);
+});
+
+test('switcher index preserves reference behavior over repeated and invalid IDs', () => {
+    function reference(rows) {
+        const index = new Map();
+        for (const row of rows) {
+            if (!row || typeof row.id !== "string" || !row.id) continue;
+            index.set(row.id, index.has(row.id) ? null : row);
+        }
+        for (const [id, row] of index)
+            if (!row) index.delete(id);
+        return index;
+    }
+    let seed = 129;
+    const random = n => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) % n);
+    for (let i = 0; i < 3000; i++) {
+        const rows = Array.from({length: random(100)}, () => random(11) === 0 ? null
+            : {id: random(9) === 0 ? "" : String(random(65)), appId: String(random(5))});
+        const expected = Array.from(reference(rows).entries());
+        const actual = Array.from(logic.windowIndex(rows).entries(), ([id,row]) => [id,row]);
+        assert.deepEqual(actual, expected);
+    }
+});
