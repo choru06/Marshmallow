@@ -57,6 +57,11 @@ MIT 라이선스의 `marshmallow-daemon`은 `companion-shell/standalone/rust/Car
 
 `compositor/`(전용 Wayland 컴포지터, 0단계)만 GPL-3.0-or-later이며 전문은 [compositor/LICENSE](compositor/LICENSE)에 있습니다. 셸·데몬·앱과 나머지 저장소는 MIT입니다. 두 부분은 별도 프로세스로 Wayland 프로토콜을 통해서만 연결되고 서로의 코드를 포함하지 않습니다. 컴포지터는 [Smithay](https://github.com/Smithay/smithay) 0.7(MIT, Copyright (c) 2017 Victor Berger and Victoria Brekenfeld)을 라이브러리로 쓰고, Smithay v0.7.0의 예제 anvil·smallvil 코드 일부를 고쳐 포함합니다. 파일별 출처·변경 내용과 Smithay MIT 원문은 [compositor/PROVENANCE.md](compositor/PROVENANCE.md)에 있습니다. 설치 번들(`touch_session.py`)은 `compositor/`를 배포하지 않습니다. [설계와 규칙](docs/COMPOSITOR.ko.md)
 
+## stb_image · Paeth predictor
+
+`apps/native/files_png_preview.py`의 Paeth 필터 threshold 판정은 [stb_image.h](
+https://github.com/nothings/stb/blob/5c205738c191bcb0abc65c4febfa9bd25ff35234/stb_image.h#L4657-L4668)의 C 구현을 Python으로 이식했습니다. Copyright (c) 2017 Sean Barrett, [선택 A MIT](https://github.com/nothings/stb/blob/5c205738c191bcb0abc65c4febfa9bd25ff35234/LICENSE). 원문 고지는 배포 Python 파일에 포함되며 전체 라이브러리 의존성은 없습니다. 고정 커밋과 변경·시험 기록은 [연구 문서](docs/research/STB-PAETH-PREVIEW.ko.md)에 있습니다.
+
 ## CAM16/HCT color science
 
 `companion-shell/cam16_hct.py` adapts the CAM16 equations, default viewing conditions and sRGB matrices from [Material Color Utilities](https://github.com/material-foundation/material-color-utilities) (Copyright 2021 Google LLC, Apache-2.0). The Python gamut solver uses bounded Newton/chroma searches rather than the upstream boundary solver. [Bundled Apache-2.0 license](companion-shell/colorize/LICENSE.txt).
