@@ -41,3 +41,26 @@ test("ready dots occupy a bounded span and disappear on insufficient space", () 
     }
     assert.equal(G.detentPose(176, NaN, true).visible, false);
 });
+
+test("narrow grip keeps a scaled foam area and the stable hint slot fits large text", () => {
+    for (const width of [0,1,12,40,44,48,64,176])
+    for (const height of [0,1,3,5,48,100])
+    for(let i=0;i<=100;i++) {
+        const p=G.gripPose(i/100,.035,width,height);
+        const factor=Math.min(1,width/44,height/5);
+        assert.ok(p.width>=0 && p.width<=width+1e-9);
+        assert.ok(p.height>=0 && p.height<=height+1e-9);
+        assert.ok(Math.abs(p.width*p.height-(1-Math.PI/4)*p.height*p.height
+            -(44*5-(1-Math.PI/4)*25)*factor*factor)<1e-9);
+    }
+    for(const textHeight of [1,13,20,32,48,64,100])
+    for(const direction of [-1,1]) {
+        const height=G.requiredHeight(textHeight);
+        const y=G.gripY(height,5,direction,1);
+        const hint=G.hintPose(height,textHeight,y,5,direction);
+        assert.ok(height>=48 && hint.fits);
+        assert.ok(hint.y>=0 && hint.y+textHeight<=height);
+    }
+    assert.equal(G.hintPose(48,40,8,5,1).fits,false);
+    assert.equal(G.gripPose(1,.035,NaN,48).width,0);
+});
