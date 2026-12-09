@@ -8504,6 +8504,33 @@ class QmlTests(unittest.TestCase):
         QTest.qWait(1200)
         self.assertFalse(self.warnings, self.warnings)
 
+    def test_page_motion_hidden_changes_settle_without_replaying_on_restore(self):
+        from PySide6.QtCore import QObject
+        self.load("gallery", reduced_motion=False, motion_settings={"speed": 0.5})
+        self.click("tabDialogs")
+        motion = self.window.findChild(QObject, "galleryDialogsMotion")
+        self.assertTrue(motion.property("running"))
+        self.window.hide()
+        self.assertFalse(motion.property("presentationActive"))
+        self.assertFalse(motion.property("running"))
+        self.assertEqual(motion.property("scale"), 1)
+        self.assertEqual(motion.property("y"), 0)
+        self.assertEqual(motion.property("opacity"), 1)
+        # Logical navigation can continue while the native window is hidden.
+        motion.setProperty("active", False)
+        self.assertFalse(motion.property("running"))
+        motion.setProperty("active", True)
+        self.assertFalse(motion.property("running"))
+        self.assertEqual(motion.property("scale"), 1)
+        self.window.show()
+        QTest.qWait(30)
+        self.assertTrue(motion.property("presentationActive"))
+        self.assertFalse(motion.property("running"))
+        self.assertEqual(motion.property("scale"), 1)
+        motion.setProperty("active", False)
+        self.assertTrue(motion.property("running"), "a fresh visible change still animates")
+        self.assertFalse(self.warnings, self.warnings)
+
     def test_page_reversal_keeps_pose_and_dialog_exit_is_modal(self):
         from PySide6.QtCore import QObject, QMetaObject
         self.load("gallery", reduced_motion=False, motion_settings={"speed": 0.5})
