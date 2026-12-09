@@ -65,3 +65,71 @@ test('area loss follows actual compression including a partially inhaled pose', 
     assert.equal(rest.x,1);
     assert.equal(rest.y,1);
 });
+
+
+test('a held touch compresses aerated foam with a bounded, recipe-scaled depth', () => {
+    const regular = face.bodyPose(0,0,.035,.03,12,true,1);
+    assert.ok(regular.y < .90 && regular.y >= .86);
+    assert.ok(regular.x > 1.10 && regular.x < 1.18);
+    for (const stretch of [0,.001,.035,.08,.16,.25,1,NaN]) {
+        let previous = 1;
+        for (let i=0;i<=120;i++) {
+            const pose = face.bodyPose(0,0,stretch,.03,12,true,i/100);
+            assert.ok(pose.y <= previous + 1e-12);
+            assert.ok(pose.y >= .86-1e-12 && pose.y <= 1);
+            assert.ok(pose.x*pose.y >= .96 && pose.x*pose.y <= 1+1e-12);
+            assert.equal(pose.lift,0);
+            previous = pose.y;
+        }
+    }
+});
+
+test('contact rebound is bounded and respects disabled motion, zero stretch and travel', () => {
+    for (const phase of [-100,-1,-.25,-.1]) {
+        const p = face.bodyPose(0,0,.035,.03,12,true,phase);
+        assert.ok(p.y > 1 && p.y <= 1.035);
+        assert.ok(p.x < 1 && p.lift > 0 && p.lift <= 1);
+        assert.ok(Math.abs(p.x*p.y-1)<1e-12);
+    }
+    for (const phase of [-1,0,1,NaN,Infinity,undefined]) {
+        assert.equal(JSON.stringify(face.bodyPose(0,0,0,.03,12,true,phase)), '{"x":1,"y":1,"lift":0}');
+        assert.equal(JSON.stringify(face.bodyPose(1,1,.16,.08,100,false,phase)), '{"x":1,"y":1,"lift":0}');
+    }
+    assert.equal(face.bodyPose(0,0,.035,0,0,true,-.25).lift,0);
+    assert.equal(JSON.stringify(face.bodyPose(0,0,.035,.03,12,true,NaN)), '{"x":1,"y":1,"lift":0}');
+    assert.equal(JSON.stringify(face.bodyPose(.4,.5,.035,.03,12,true,0)),
+        JSON.stringify(face.bodyPose(.4,.5,.035,.03,12,true)));
+});
+
+test('contact optics conserve the core shadow and diffuse with altitude', () => {
+    const rest = face.contactLight(0,1,.6,.45);
+    assert.equal(rest.width,68);
+    assert.equal(rest.opacity,.55);
+    const compressed = face.contactLight(0,1.12,.6,.45);
+    const raised = face.contactLight(10,.95,.6,.45);
+    assert.ok(compressed.width > rest.width && compressed.haloWidth > rest.haloWidth);
+    assert.ok(compressed.crownOpacity < rest.crownOpacity);
+    assert.ok(raised.width > rest.width && raised.opacity < rest.opacity);
+    assert.ok(raised.haloWidth > rest.haloWidth && raised.haloHeight > rest.haloHeight);
+    assert.ok(raised.haloOpacity < rest.haloOpacity);
+    const plain = face.contactLight(0,1,0,0);
+    assert.equal(plain.haloOpacity,0);
+    assert.equal(plain.crownOpacity,0);
+    for (const altitude of [-100,0,1,10,100,NaN,Infinity])
+        for (const width of [-1,0,1,1.2,100,NaN])
+            for (const strength of [-1,0,.5,1,100,NaN]) {
+                const p = face.contactLight(altitude,width,strength,strength);
+                assert.ok(Object.values(p).every(Number.isFinite));
+                assert.ok(p.width>=68 && p.width<=78);
+                assert.ok(p.haloOpacity>=0 && p.haloOpacity<=.28);
+                assert.ok(p.crownOpacity>=0 && p.crownOpacity<=.34);
+            }
+});
+
+test('landing intensity is bounded and absent when recipe bounce is zero', () => {
+    assert.equal(face.landingPhase(0),0);
+    assert.equal(face.landingPhase(NaN),0);
+    assert.equal(face.landingPhase(-1),0);
+    assert.ok(face.landingPhase(.65)<0);
+    assert.equal(face.landingPhase(100),-.4);
+});

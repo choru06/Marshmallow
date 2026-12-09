@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Controls as Controls
 import "MascotExpression.js" as Expression
 
 // The marshmallow from the wallpaper, small, with a face that follows what the shell is doing.
@@ -6,6 +7,16 @@ Item {
     id: mascot
     required property var theme
     property bool presentationActive: true
+    // Only explicit, full-size owner surfaces may turn the character into a
+    // control. Empty-state and status-only mascots remain passive artwork.
+    property bool interactive: false
+    readonly property bool touchAvailable: interactive && presentationVisible && enabled && width >= 48 && height >= 48
+    readonly property bool touchDown: touchAvailable && touchOwned && !!touchTarget.item && touchTarget.item.down
+    property bool touchOwned: false
+    property bool tapEligible: false
+    property bool autoReturn: false
+    property real contactPhase: 0
+    readonly property bool touching: touchOwned || contactIn.running || contactOut.running
     readonly property bool presentationVisible: visible && presentationActive
         && Window.visibility !== Window.Hidden && Window.visibility !== Window.Minimized
     // "calm", "sleep", "happy", "curious" or "relieved"
@@ -17,7 +28,7 @@ Item {
     property real cheerPhase: 0
     property real breathPhase: 0
     readonly property var bodyPose: Expression.bodyPose(cheerPhase, breathPhase,
-        mascotMotion.stretch, mascotMotion.ambientAmplitude, mascotMotion.travel, lively && presentationVisible)
+        mascotMotion.stretch, mascotMotion.ambientAmplitude, mascotMotion.travel, lively && presentationVisible, contactPhase)
     readonly property real bodyScaleX: bodyPose.x
     readonly property real bodyScaleY: bodyPose.y
     MotionStyle {
@@ -31,7 +42,7 @@ Item {
     readonly property bool happy: mood === "happy"
     readonly property bool curious: mood === "curious"
     readonly property bool relieved: mood === "relieved"
-    readonly property var expression: Expression.expression(mood, blinking)
+    readonly property var expression: Expression.expression(mood, blinking || touchDown)
     // Keep the character's own recognizable toasted-milk palette in every
     // theme; the surrounding shell still uses the user's semantic colors.
     readonly property bool highContrast: theme.highContrast === true
@@ -45,27 +56,72 @@ Item {
             ? Math.max(0, Math.min(100, value)) / 100 : fallback;
     }
     readonly property real lift: bodyPose.lift
-    // A stationary contact shadow gets wider and softer as the body rises.
-    function shadowPose(lift, scaleX) {
-        const altitude = Math.max(0, Math.min(1, lift / 12));
-        // Compression broadens the contact patch; airborne elongation must
-        // not narrow a shadow that is supposed to diffuse with altitude.
-        const compression = Math.max(0, Math.min(0.12, scaleX - 1));
-        return {width: 68 * (1 + 0.08 * altitude + 0.5 * compression),
-            opacity: 0.55 - 0.30 * altitude};
-    }
-    readonly property var contactPose: shadowPose(lift, bodyScaleX)
+    // The contact core and soft penumbra never follow the airborne figure.
+    readonly property var contactPose: Expression.contactLight(lift, bodyScaleX, gloss, texture)
+    readonly property real landingPhase: Expression.landingPhase(mascotMotion.overshoot)
+    readonly property int fallTime: landingPhase < 0 ? Math.round(mascotMotion.duration("release") * 0.58)
+        : mascotMotion.duration("release")
+    readonly property int landingTime: mascotMotion.duration("release") - fallTime
     property bool blinking: false
     implicitWidth: 76
     implicitHeight: 60
 
     function cheer() {
-        if (!motionReady || !lively || !presentationVisible) return;
+        if (!motionReady || !lively || !presentationVisible || touching) return;
         breathe.stop();
         // Keep the painted breath until the compression group takes over.
         hop.restart();
     }
+    function stopContact() {
+        contactIn.stop();
+        contactOut.stop();
+        touchOwned = false;
+        tapEligible = false;
+        autoReturn = false;
+        contactPhase = 0;
+    }
+    function beginContact() {
+        tapEligible = false;
+        if (!motionReady || !touchAvailable) return;
+        touchOwned = true;
+        reopen.stop();
+        blinking = false;
+        if (!lively) return;
+        hop.stop();
+        breathe.stop();
+        contactOut.stop();
+        contactIn.stop();
+        autoReturn = false;
+        // No explicit from: retarget the currently painted foam, including a
+        // partially completed hop, breath, or earlier contact release.
+        contactIn.start();
+    }
+    function settleContact() {
+        contactIn.stop();
+        autoReturn = false;
+        contactOut.restart();
+    }
+    function finishContact(cancelled) {
+        if (!touchOwned) return;
+        touchOwned = false;
+        tapEligible = !cancelled && touchAvailable && lively;
+        if (touchAvailable && lively) settleContact();
+        else refreshMotion();
+    }
+    function activateContact() {
+        // Keyboard/accessibility click() and very quick taps may release
+        // before the first animation frame. Give those activations the same
+        // finite squeeze, without synthesizing a semantic mood or OS action.
+        const eligible = tapEligible;
+        tapEligible = false;
+        if (!eligible || !touchAvailable || !lively || contactPhase >= 0.3) return;
+        contactOut.stop();
+        contactIn.stop();
+        autoReturn = true;
+        contactIn.start();
+    }
     function refreshMotion() {
+        stopContact();
         hop.stop();
         breathe.stop();
         reopen.stop();
@@ -79,7 +135,7 @@ Item {
         refreshMotion();
         if (mood === "happy") cheer();
     }
-    onMoodChanged: if (motionReady) {
+    onMoodChanged: if (motionReady && !touching) {
         if (mood === "happy" && lively && presentationVisible) {
             reopen.stop();
             blinking = false;
@@ -88,12 +144,13 @@ Item {
     }
     onPresentationVisibleChanged: if (motionReady) refreshMotion()
     onDecorativeChanged: if (motionReady) refreshMotion()
+    onTouchAvailableChanged: if (motionReady && !touchAvailable && touching) refreshMotion()
 
     // No decorative timers or repeating motion remain active when ambient motion is off.
     Timer {
         objectName: "mascotBlink"
         interval: 2600 + Math.random() * 2600
-        running: !mascot.asleep && !mascot.relieved && mascot.decorative
+        running: !mascot.asleep && !mascot.relieved && mascot.decorative && !mascot.touching
         repeat: true
         onTriggered: { mascot.blinking = true; reopen.restart(); interval = 2600 + Math.random() * 2600; }
     }
@@ -120,12 +177,18 @@ Item {
             easing.bezierCurve: mascotMotion.bezierCurve("enter")
             easing.overshoot: mascotMotion.overshoot
         }
+        // Descent transfers energy into a brief grounded compression.
+        // Split the original release budget rather than prolonging feedback.
+        NumberAnimation {
+            target: mascot; property: "cheerPhase"; to: mascot.landingPhase
+            duration: mascot.fallTime
+            easing.type: Easing.InQuad
+        }
         NumberAnimation {
             target: mascot; property: "cheerPhase"; to: 0
-            duration: mascotMotion.duration("release")
+            duration: mascot.landingTime
             easing.type: mascotMotion.easing("release")
             easing.bezierCurve: mascotMotion.bezierCurve("release")
-            easing.overshoot: mascotMotion.overshoot
         }
         onFinished: if (mascot.decorative && mascot.asleep) breathe.restart()
     }
@@ -145,6 +208,49 @@ Item {
         }
     }
 
+    ParallelAnimation {
+        id: contactIn
+        objectName: "mascotContactIn"
+        NumberAnimation {
+            target: mascot; property: "contactPhase"; to: 1
+            duration: mascotMotion.duration("press")
+            easing.type: mascotMotion.easing("press")
+            easing.bezierCurve: mascotMotion.bezierCurve("press")
+        }
+        NumberAnimation {
+            target: mascot; property: "cheerPhase"; to: 0
+            duration: mascotMotion.duration("press")
+            easing.type: Easing.OutCubic
+        }
+        NumberAnimation {
+            target: mascot; property: "breathPhase"; to: 0
+            duration: mascotMotion.duration("press")
+            easing.type: Easing.OutCubic
+        }
+        onFinished: if (mascot.autoReturn && !mascot.touchOwned) mascot.settleContact()
+    }
+    ParallelAnimation {
+        id: contactOut
+        objectName: "mascotContactOut"
+        NumberAnimation {
+            target: mascot; property: "contactPhase"; to: 0
+            duration: mascotMotion.duration("release")
+            easing.type: mascotMotion.easing("release")
+            easing.bezierCurve: mascotMotion.bezierCurve("release")
+        }
+        NumberAnimation {
+            target: mascot; property: "cheerPhase"; to: 0
+            duration: mascotMotion.duration("release")
+            easing.type: Easing.OutCubic
+        }
+        NumberAnimation {
+            target: mascot; property: "breathPhase"; to: 0
+            duration: mascotMotion.duration("release")
+            easing.type: Easing.OutCubic
+        }
+        onFinished: if (mascot.decorative && mascot.asleep && !mascot.touchOwned) breathe.restart()
+    }
+
     // The original 76×60 artwork remains proportionate in compact empty
     // states and larger previews. Scale the entire drawing, not individual
     // facial coordinates, and keep the bottom contact point anchored.
@@ -159,6 +265,18 @@ Item {
         scale: Math.max(0, Math.min(mascot.width / width, mascot.height / height))
         Accessible.ignored: true
 
+        Rectangle {
+            objectName: "mascotContactPenumbra"
+            anchors.horizontalCenter: parent.horizontalCenter
+            anchors.bottom: parent.bottom
+            width: mascot.contactPose.haloWidth
+            height: mascot.contactPose.haloHeight
+            radius: height / 2
+            color: "#E7A0AD"
+            opacity: mascot.contactPose.haloOpacity
+            visible: mascot.richFinish && opacity > 0
+            antialiasing: true
+        }
         Rectangle {
             objectName: "mascotContactShadow"
             anchors.horizontalCenter: parent.horizontalCenter
@@ -207,6 +325,19 @@ Item {
                     GradientStop { position: 1; color: Qt.tint(bodyShape.color, Qt.rgba(0.87, 0.59, 0.60, 0.50 * mascot.texture)) }
                 }
                 antialiasing: true
+                // Broad, low-contrast sheen rather than a glass-like point
+                // reflection. It flattens under a load with the foam surface.
+                Rectangle {
+                    objectName: "mascotCrownSheen"
+                    x: 17; y: 11
+                    width: 27; height: 6
+                    radius: height / 2
+                    rotation: -13
+                    color: "#FFFFFF"
+                    opacity: mascot.contactPose.crownOpacity
+                    visible: mascot.richFinish && opacity > 0
+                    antialiasing: true
+                }
             }
             Repeater {
                 model: [-1, 1]
@@ -238,7 +369,7 @@ Item {
                             radius: 1
                             color: "#FFF6EE"
                             opacity: 0.9 * mascot.gloss
-                            visible: mascot.richFinish && !mascot.asleep && !mascot.relieved && !mascot.blinking
+                            visible: mascot.richFinish && !mascot.asleep && !mascot.relieved && !mascot.blinking && !mascot.touchDown
                                 && eye.height >= 5 && opacity > 0
                         }
                         // Stop any in-flight blink dimensions when ambient motion
@@ -323,6 +454,53 @@ Item {
             font.weight: Font.Bold
             opacity: mascot.decorative && mascotMotion.fade && !mascot.opaqueFinish ? 1 - mascot.breathPhase * 0.65 : 1
             Accessible.ignored: true
+        }
+    }
+
+    // Keep the actual hit plane stable while the artwork deforms. Allocate
+    // no input handler, focus target or accessibility button for passive art.
+    Loader {
+        id: touchTarget
+        anchors.fill: parent
+        active: mascot.interactive
+        visible: mascot.touchAvailable
+        enabled: mascot.touchAvailable
+        sourceComponent: Controls.AbstractButton {
+            id: target
+            objectName: "mascotTouchTarget"
+            focusPolicy: Qt.StrongFocus
+            hoverEnabled: true
+            Accessible.role: Accessible.Button
+            Accessible.ignored: !mascot.touchAvailable
+            Accessible.name: "마시멜로 눌러보기"
+            Accessible.description: "누르면 말랑하게 반응합니다. 시스템 상태는 바뀌지 않습니다."
+            contentItem: Item {}
+            background: Rectangle {
+                color: "transparent"
+                radius: Math.min(mascot.theme.radius, 16)
+                border.width: target.visualFocus || (mascot.touchDown && !mascot.lively) ? 2 : 0
+                border.color: mascot.highContrast ? mascot.theme.ink : mascot.theme.berry
+            }
+            HoverHandler {
+                enabled: target.enabled
+                cursorShape: Qt.PointingHandCursor
+            }
+            onPressed: mascot.beginContact()
+            onReleased: mascot.finishContact(false)
+            onCanceled: mascot.finishContact(true)
+            onClicked: mascot.activateContact()
+            Keys.onPressed: event => {
+                if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter)
+                        && (event.modifiers & ~Qt.KeypadModifier) === Qt.NoModifier) {
+                    event.accepted = true;
+                    if (!event.isAutoRepeat && target.enabled) target.click();
+                }
+            }
+            Keys.onReleased: event => {
+                if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter)
+                        && (event.modifiers & ~Qt.KeypadModifier) === Qt.NoModifier)
+                    event.accepted = true;
+            }
         }
     }
 }

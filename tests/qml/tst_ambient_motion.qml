@@ -182,6 +182,158 @@ Item {
             compare(findChild(mascot, "mascotBlink").running, false);
             compare(mascot.cheerPhase, 0);
         }
+        function test_mascot_touch_has_fixed_hit_plane_and_preserves_mood() {
+            const passive = make(mascotComponent, {x: 300});
+            compare(findChild(passive, "mascotTouchTarget"), null);
+            const mascot = make(mascotComponent, {interactive: true, width: 76, height: 60});
+            const target = findChild(mascot, "mascotTouchTarget");
+            verify(target !== null && target.visible && target.enabled);
+            const before = target.mapToItem(root, 0, 0);
+            mousePress(target, 38, 30, Qt.LeftButton);
+            verify(mascot.touchOwned);
+            tryVerify(() => mascot.contactPhase > 0.95);
+            verify(mascot.bodyScaleY < 0.91 && mascot.bodyScaleX > 1.09);
+            compare(mascot.mood, "calm");
+            compare(target.width, 76);
+            compare(target.height, 60);
+            compare(target.mapToItem(root, 0, 0), before);
+            mouseRelease(target, 38, 30, Qt.LeftButton);
+            tryVerify(() => !mascot.touching);
+            compare(mascot.contactPhase, 0);
+            compare(mascot.bodyScaleY, 1);
+            compare(mascot.mood, "calm");
+            mascot.width = 47;
+            compare(target.enabled, false);
+        }
+        function test_mascot_short_click_and_keyboard_have_finite_feedback() {
+            const mascot = make(mascotComponent, {interactive: true, width: 76, height: 60});
+            const target = findChild(mascot, "mascotTouchTarget");
+            mouseClick(target, 38, 30, Qt.LeftButton);
+            tryVerify(() => mascot.contactPhase > 0.5);
+            tryVerify(() => !mascot.touching);
+            target.forceActiveFocus();
+            keyClick(Qt.Key_Return);
+            tryVerify(() => mascot.contactPhase > 0.5);
+            tryVerify(() => !mascot.touching);
+            keyPress(Qt.Key_Space);
+            tryVerify(() => mascot.contactPhase > 0.95);
+            keyRelease(Qt.Key_Space);
+            tryVerify(() => !mascot.touching);
+            compare(mascot.contactPhase, 0);
+        }
+        function test_mascot_repeated_contact_and_policy_retire_previous_intent() {
+            const mascot = make(mascotComponent, {interactive: true, width: 76, height: 60});
+            const target = findChild(mascot, "mascotTouchTarget");
+            mousePress(target, 38, 30, Qt.LeftButton);
+            tryVerify(() => mascot.contactPhase > 0.95);
+            mouseRelease(target, 38, 30, Qt.LeftButton);
+            wait(30);
+            const before = mascot.contactPhase;
+            mousePress(target, 38, 30, Qt.LeftButton);
+            fuzzyCompare(mascot.contactPhase, before, 0.12);
+            tryVerify(() => mascot.contactPhase > 0.95);
+            ambientTheme.reducedMotion = true;
+            compare(mascot.touching, false);
+            compare(mascot.contactPhase, 0);
+            compare(mascot.bodyScaleY, 1);
+            ambientTheme.reducedMotion = false;
+            mouseRelease(target, 38, 30, Qt.LeftButton);
+            wait(100);
+            compare(mascot.contactPhase, 0);
+            mousePress(target, 38, 30, Qt.LeftButton);
+            tryVerify(() => mascot.contactPhase > 0.5);
+            mascot.presentationActive = false;
+            compare(mascot.touching, false);
+            compare(mascot.contactPhase, 0);
+            compare(target.enabled, false);
+            mascot.presentationActive = true;
+            mouseRelease(target, 38, 30, Qt.LeftButton);
+            wait(100);
+            compare(mascot.contactPhase, 0);
+            compare(mascot.touching, false);
+        }
+        function test_mascot_real_touch_and_static_reduced_motion_feedback() {
+            ambientTheme.reducedMotion = true;
+            const mascot = make(mascotComponent, {interactive: true, width: 76, height: 60});
+            const target = findChild(mascot, "mascotTouchTarget");
+            const finger = touchEvent(target);
+            finger.press(0, target, 38, 30).commit();
+            try {
+                tryVerify(() => mascot.touchDown);
+                compare(mascot.contactPhase, 0);
+                compare(mascot.bodyScaleY, 1);
+                compare(findChild(mascot, "mascotLeftEye").height, 2);
+                compare(mascot.mood, "calm");
+            } finally {
+                finger.release(0, target, 38, 30).commit();
+            }
+            tryVerify(() => !mascot.touchDown && !mascot.touching);
+            compare(findChild(mascot, "mascotLeftEye").height, 7);
+            ambientTheme.reducedMotion = false;
+            finger.press(0, target, 38, 30).commit();
+            try {
+                tryVerify(() => mascot.contactPhase > 0.9);
+                compare(findChild(mascot, "mascotBlink").running, false);
+            } finally {
+                finger.release(0, target, 38, 30).commit();
+            }
+            tryVerify(() => !mascot.touching);
+            compare(mascot.contactPhase, 0);
+        }
+        function test_mascot_contact_cancels_when_dragged_outside() {
+            const mascot = make(mascotComponent, {interactive: true, width: 76, height: 60});
+            const target = findChild(mascot, "mascotTouchTarget");
+            mousePress(target, 38, 30, Qt.LeftButton);
+            try {
+                tryVerify(() => mascot.contactPhase > 0.9);
+                mouseMove(target, target.width + 40, 30);
+            } finally {
+                mouseRelease(target, target.width + 40, 30, Qt.LeftButton);
+            }
+            tryVerify(() => !mascot.touching);
+            compare(mascot.contactPhase, 0);
+            compare(mascot.tapEligible, false);
+            compare(mascot.mood, "calm");
+        }
+        function test_sleep_contact_retires_breath_and_resumes_without_celebration() {
+            const mascot = make(mascotComponent, {interactive: true, width: 76, height: 60, mood: "sleep"});
+            const target = findChild(mascot, "mascotTouchTarget");
+            const breathing = findChild(mascot, "mascotBreathing");
+            tryVerify(() => mascot.breathPhase > 0.3, 3000);
+            const painted = mascot.breathPhase;
+            mousePress(target, 38, 30, Qt.LeftButton);
+            try {
+                compare(breathing.running, false);
+                fuzzyCompare(mascot.breathPhase, painted, 0.12);
+                tryVerify(() => mascot.contactPhase > 0.95);
+                compare(mascot.breathPhase, 0);
+                compare(mascot.celebrating, false);
+            } finally {
+                mouseRelease(target, 38, 30, Qt.LeftButton);
+            }
+            tryCompare(breathing, "running", true);
+            compare(mascot.contactPhase, 0);
+            compare(mascot.mood, "sleep");
+        }
+        function test_mascot_landing_has_grounded_compression_and_finish_fallback() {
+            const mascot = make(mascotComponent);
+            const halo = findChild(mascot, "mascotContactPenumbra");
+            const sheen = findChild(mascot, "mascotCrownSheen");
+            verify(halo.visible && sheen.visible);
+            mascot.cheer();
+            tryVerify(() => mascot.lift > 1);
+            tryVerify(() => mascot.cheerPhase < -0.03 && mascot.lift === 0);
+            tryVerify(() => !mascot.celebrating);
+            compare(mascot.cheerPhase, 0);
+            ambientTheme.graphicsQuality = "simple";
+            verify(!halo.visible && !sheen.visible);
+            ambientTheme.graphicsQuality = "balanced";
+            ambientTheme.reduceTransparency = true;
+            verify(!halo.visible && !sheen.visible);
+            ambientTheme.reduceTransparency = false;
+            ambientTheme.highContrast = true;
+            verify(!halo.visible && !sheen.visible);
+        }
         function test_mascot_contact_shadow_stays_on_the_ground() {
             const mascot = make(mascotComponent);
             const shadow = findChild(mascot, "mascotContactShadow");
