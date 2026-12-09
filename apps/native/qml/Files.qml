@@ -1602,8 +1602,8 @@ MallowWindow {
             MallowButton {
                 objectName: "filesCopyPath"
                 theme: root.theme
-                text: root.host.copySelectionMode ? qsTr("경로 %1개 복사").arg(root.host.copySelectionPaths.length) : qsTr("경로 복사")
-                Accessible.name: root.host.copySelectionMode ? qsTr("선택 경로 목록 복사")
+                text: qsTr("경로 복사")
+                Accessible.name: root.host.copySelectionMode ? qsTr("선택 경로 %1개 복사").arg(root.host.copySelectionPaths.length)
                     : root.selectedPath ? qsTr("선택 항목 경로 복사") : qsTr("현재 폴더 경로 복사")
                 Accessible.description: qsTr("목록에서 Ctrl+Shift+C")
                 enabled: root.canCopyPath
