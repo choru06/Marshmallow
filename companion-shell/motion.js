@@ -1574,14 +1574,27 @@ function pressResponsePose(mode, stretch, pressure, hover) {
     pressure = bounded(pressure, 0, -2, 3);
     var p = bounded(pressure, 0, 0, 1), h = bounded(hover, 0, 0, 1);
     var amount = Math.min(1.5, stretch / 0.035);
-    var x = mode === "squish" ? 1 + amount * (0.035*p + 0.006*h)
-        : mode === "lift" ? 1 + amount * (0.012*h - 0.014*p)
-        : mode === "tilt" ? 1 : 1 + pressure * stretch * 0.30;
-    var y = mode === "squish" ? 1 + amount * (-0.065*p + 0.006*h)
-        : mode === "lift" || mode === "tilt" ? x : 1 - pressure * stretch;
-    return {scaleX: bounded(x, 1, 0.84, 1.16), scaleY: bounded(y, 1, 0.84, 1.16),
-        rotation: mode === "tilt" ? amount * (0.7*h - 1.5*p) : 0,
-        lift: mode === "lift" ? -amount * (2*h + 0.9*p) : 0};
+    if (mode === "lift" || mode === "tilt") {
+        var size = mode === "lift" ? 1 + amount * (0.012*h - 0.014*p) : 1;
+        return {scaleX: size, scaleY: size,
+            rotation: mode === "tilt" ? amount * (0.7*h - 1.5*p) : 0,
+            lift: mode === "lift" ? -amount * (2*h + 0.9*p) : 0};
+    }
+    // Aerated sugar foam: compression loses a little projected area, then
+    // restores it on release. The signed recipe phase must survive zero:
+    // rebound stretches vertically while the waist contracts. No new clock,
+    // hit geometry, texture or independent overshoot on the effects track.
+    var squash = mode === "squish";
+    var compression = bounded(squash ? amount * 0.065 * bounded(pressure, 0, -1, 1)
+        : stretch * pressure, 0, -0.16, 0.16);
+    // Hover is a small isotropic swell; it yields continuously to contact.
+    var swell = squash ? amount * 0.006 * h * (1 - p) : 0;
+    var y = bounded(1 - compression + swell, 1, 0.84, 1.16);
+    // A stylized area proxy (not a measured material modulus). At maximum
+    // compression the face loses at most 3.84% before the user's scale cap.
+    var area = (1 + swell) * (1 + swell) - 0.24 * Math.max(0, compression);
+    var x = bounded(area / y, 1, 0.84, 1.16);
+    return {scaleX: x, scaleY: y, rotation: 0, lift: 0};
 }
 
 function resolve(settings, channel) {

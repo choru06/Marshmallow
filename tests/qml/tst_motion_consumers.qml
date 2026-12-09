@@ -655,6 +655,36 @@ Item {
             compare(clicks.count, 2);
         }
 
+        function test_foam_press_preserves_area_and_input_plane() {
+            for (const response of ["classic", "squish"]) {
+                theme.setOption("pressResponse", response);
+                settleSettings();
+                const face = button.background;
+                const bounds = button.mapToItem(root, 0, 0);
+                const width = button.width;
+                const height = button.height;
+                pressButton();
+                tryVerify(() => face.responseScaleY < 0.999);
+                verify(face.responseScaleX > 1);
+                verify(face.responseScaleX * face.responseScaleY >= 0.9616 - 0.00001);
+                compare(button.width, width);
+                compare(button.height, height);
+                compare(button.mapToItem(root, 0, 0), bounds);
+                releaseButton();
+                mouseMove(root, root.width - 1, root.height - 1);
+                tryVerify(() => Math.abs(face.responseScaleY - 1) < 0.0001
+                    && Math.abs(face.responseScaleX - 1) < 0.0001, motion.duration("release") + 500);
+            }
+            compare(clicks.count, 2);
+            theme.setOption("reducedMotion", true);
+            settleSettings();
+            pressButton();
+            compare(button.background.responseScaleX, 1);
+            compare(button.background.responseScaleY, 1);
+            releaseButton();
+            compare(clicks.count, 3);
+        }
+
         function test_recipe_changes_preserve_materials_and_the_chosen_press_response() {
             theme.applyOptions(theme.normalized({pressResponse: "tilt", material: "jelly",
                 surfaceMaterials: {control: "porcelain"}, motionDessert: "mochi"}));
