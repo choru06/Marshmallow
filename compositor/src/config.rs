@@ -7,7 +7,7 @@
 //! way to quit.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fmt,
     fs::File,
     io::Read,
@@ -46,6 +46,8 @@ pub enum SnapGroupAction {
     MoveToWorkspace(u8),
 }
 
+use crate::group_session;
+
 /// Something a keybinding can do.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
@@ -81,6 +83,11 @@ pub enum Action {
     SnapAssistAccept,
     SnapAssistCancel,
     SnapGroup(SnapGroupAction),
+    SnapGroupSaveSession,
+    SnapGroupRestoreSession,
+    SnapGroupSaveProfile(String),
+    SnapGroupRestoreProfile(String),
+    SnapGroupLaunchProfile(String),
     RestoreFloating,
     PlaceFloating(FloatingAnchor),
     NudgeFloating { direction: Nudge, fine: bool },
@@ -187,6 +194,13 @@ pub struct Config {
     pub overview_animations: bool,
     /// Automatically offer a recommendation after a successful snap.
     pub auto_snap_assist: bool,
+    /// Explicitly opt in to saving one app-ID-only snap group on disk.
+    pub snap_group_session: bool,
+    /// Permit explicit profile operations from non-sandboxed Wayland clients.
+    pub snap_group_control: bool,
+    pub snap_group_profiles: BTreeSet<String>,
+    /// Trusted, profile-scoped application argv; never read from snapshots.
+    pub snap_group_launch: BTreeMap<String, BTreeMap<String, Vec<String>>>,
     /// Hold Shift alone during a move to select a configured snap zone.
     pub drag_snap_zones: bool,
     pub snap_zones: BTreeMap<String, SnapZone>,
@@ -208,6 +222,10 @@ impl Default for Config {
             window_magnet_distance: 0,
             overview_animations: true,
             auto_snap_assist: false,
+            snap_group_session: false,
+            snap_group_control: false,
+            snap_group_profiles: BTreeSet::new(),
+            snap_group_launch: BTreeMap::new(),
             drag_snap_zones: false,
             snap_zones: BTreeMap::new(),
             workspace_window_control: false,
@@ -255,6 +273,14 @@ struct RawConfig {
     overview_animations: bool,
     #[serde(default)]
     auto_snap_assist: bool,
+    #[serde(default)]
+    snap_group_session: bool,
+    #[serde(default)]
+    snap_group_control: bool,
+    #[serde(default)]
+    snap_group_profiles: Vec<String>,
+    #[serde(default)]
+    snap_group_launch: BTreeMap<String, BTreeMap<String, Vec<String>>>,
     #[serde(default)]
     drag_snap_zones: bool,
     #[serde(default)]
@@ -355,6 +381,19 @@ pub fn parse(text: &str) -> Result<Config, ConfigError> {
             )));
         }
     }
+    let profiles: BTreeSet<_> = raw.snap_group_profiles.iter().cloned().collect();
+    if profiles.len() != raw.snap_group_profiles.len() || profiles.len() > 16
+        || profiles.iter().any(|name| !group_session::valid_profile_name(name)) {
+        return Err(ConfigError::Toml("invalid or duplicate group profile names (max 16)".into()));
+    }
+    for (profile, commands) in &raw.snap_group_launch {
+        if !profiles.contains(profile) || commands.len() > 32
+            || commands.iter().any(|(id, argv)| !group_session::valid_id(id)
+                || argv.is_empty() || argv.len()>32 || argv[0].trim().is_empty()
+                || argv.iter().any(|arg| arg.len()>4096 || arg.contains('\0'))) {
+            return Err(ConfigError::Toml("invalid group profile launch allowlist".into()));
+        }
+    }
 
     let zones = parse_snap_zones(raw.snap_zones)?;
     if raw.binding.len() > MAX_USER_BINDINGS {
@@ -362,8 +401,19 @@ pub fn parse(text: &str) -> Result<Config, ConfigError> {
     }
     let defaults = if raw.default_bindings { default_bindings() } else { Vec::new() };
     // Validate every declaration, even if a later binding overrides it.
-    let user = raw.binding.iter().map(|entry| parse_binding(entry, &zones))
-        .collect::<Result<Vec<_>, _>>()?;
+    let user = raw.binding.iter().map(|entry| {
+        let binding = parse_binding(entry, &zones)?;
+        if let Action::SnapGroupSaveProfile(name) | Action::SnapGroupRestoreProfile(name)
+            | Action::SnapGroupLaunchProfile(name) = &binding.action {
+            if !profiles.contains(name) {
+                return Err(ConfigError::Binding {
+                    keys: entry.keys.clone(),
+                    reason: "undeclared group profile".into(),
+                });
+            }
+        }
+        Ok(binding)
+    }).collect::<Result<Vec<_>, ConfigError>>()?;
     let bindings = merge_bindings(defaults.into_iter().chain(user));
     let autostart: Vec<_> = raw.autostart.into_iter().filter(|argv| !argv.is_empty()).collect();
     if autostart.len() > MAX_AUTOSTART_COMMANDS {
@@ -382,6 +432,10 @@ pub fn parse(text: &str) -> Result<Config, ConfigError> {
         window_magnet_distance: raw.window_magnet_distance,
         overview_animations: raw.overview_animations,
         auto_snap_assist: raw.auto_snap_assist,
+        snap_group_session: raw.snap_group_session,
+        snap_group_control: raw.snap_group_control,
+        snap_group_profiles: profiles,
+        snap_group_launch: raw.snap_group_launch,
         drag_snap_zones: raw.drag_snap_zones,
         snap_zones: zones,
         workspace_window_control: raw.workspace_window_control,
@@ -550,6 +604,8 @@ fn parse_binding(raw: &RawBinding, zones: &BTreeMap<String, SnapZone>) -> Result
         "snap-assist-next" => Action::SnapAssistNext,
         "snap-assist-accept" => Action::SnapAssistAccept,
         "snap-assist-cancel" => Action::SnapAssistCancel,
+        "snap-group-save-session" => Action::SnapGroupSaveSession,
+        "snap-group-restore-session" => Action::SnapGroupRestoreSession,
         "snap-group-next" => Action::SnapGroup(SnapGroupAction::Next),
         "snap-group-minimize" => Action::SnapGroup(SnapGroupAction::Minimize),
         "snap-group-restore" => Action::SnapGroup(SnapGroupAction::Restore),
@@ -590,7 +646,13 @@ fn parse_binding(raw: &RawBinding, zones: &BTreeMap<String, SnapZone>) -> Result
         other => {
             let target = |suffix: &str| suffix.parse::<u8>().ok()
                 .filter(|number| (1..=WORKSPACE_COUNT).contains(number) && suffix == number.to_string());
-            if let Some(name) = other.strip_prefix("snap-zone-") {
+            if let Some(name) = other.strip_prefix("snap-group-save-profile-").filter(|n| group_session::valid_profile_name(n)) {
+                Action::SnapGroupSaveProfile(name.to_owned())
+            } else if let Some(name) = other.strip_prefix("snap-group-restore-profile-").filter(|n| group_session::valid_profile_name(n)) {
+                Action::SnapGroupRestoreProfile(name.to_owned())
+            } else if let Some(name) = other.strip_prefix("snap-group-launch-profile-").filter(|n| group_session::valid_profile_name(n)) {
+                Action::SnapGroupLaunchProfile(name.to_owned())
+            } else if let Some(name) = other.strip_prefix("snap-zone-") {
                 let zone = zones.get(name).copied()
                     .ok_or_else(|| error(&format!("unknown snap zone {name:?}")))?;
                 Action::Snap(SnapSide::Zone(zone))
@@ -745,6 +807,8 @@ fn default_bindings() -> Vec<Binding> {
         ("Super+Alt+F8", Action::ArrangeWindows(BatchLayout::MainLeft)),
         ("Super+Alt+F9", Action::ArrangeWindows(BatchLayout::MainRight)),
         ("Super+Alt+F10", Action::RestoreArrangedWindows),
+        ("Super+Alt+Shift+S", Action::SnapGroupSaveSession),
+        ("Super+Alt+Shift+R", Action::SnapGroupRestoreSession),
     ];
     let mut bindings: Vec<_> = table
         .into_iter()
@@ -846,6 +910,90 @@ action = "snap-group-move-to-workspace-3""#,
                 action_for(&defaults, &format!("Super+Shift+{number}")),
                 Some(Action::MoveToWorkspace(number))
             );
+        }
+    }
+
+    #[test]
+    fn named_group_profiles_and_launch_argv_are_explicit_and_validated() {
+        let config = parse(r#"
+            snap_group_session = true
+            snap_group_profiles = ["creative", "dev"]
+            [snap_group_launch.creative]
+            "org.blender.Blender" = ["blender", "--factory-startup"]
+            [[binding]]
+            keys = "Super+Ctrl+F1"
+            action = "snap-group-save-profile-creative"
+            [[binding]]
+            keys = "Super+Ctrl+F2"
+            action = "snap-group-restore-profile-dev"
+            [[binding]]
+            keys = "Super+Ctrl+F3"
+            action = "snap-group-launch-profile-creative"
+        "#).unwrap();
+        assert_eq!(config.snap_group_profiles.len(),2);
+        assert_eq!(action_for(&config,"Super+Ctrl+F1"),Some(Action::SnapGroupSaveProfile("creative".into())));
+        assert_eq!(action_for(&config,"Super+Ctrl+F2"),Some(Action::SnapGroupRestoreProfile("dev".into())));
+        assert_eq!(action_for(&config,"Super+Ctrl+F3"),Some(Action::SnapGroupLaunchProfile("creative".into())));
+        assert_eq!(config.snap_group_launch["creative"]["org.blender.Blender"],vec!["blender","--factory-startup"]);
+        assert!(Config::default().snap_group_profiles.is_empty());
+        for bad in [
+            "snap_group_profiles = [\"../x\"]",
+            "snap_group_profiles = [\"dev\",\"dev\"]",
+            "[snap_group_launch.dev]\napp = [\"run\"]",
+            "snap_group_profiles = [\"dev\"]\n[snap_group_launch.dev]\napp = []",
+            "[[binding]]\nkeys = \"Alt+F1\"\naction = \"snap-group-save-profile-dev\"",
+            "snap_group_profiles = [\"dev\"]\n[[binding]]\nkeys = \"Alt+F1\"\naction = \"snap-group-launch-profile-dev\"\ncommand = [\"run\"]",
+        ] { assert!(parse(bad).is_err(), "{bad}"); }
+    }
+
+    #[test]
+    fn profile_bindings_are_validated_before_later_overrides() {
+        for action in ["save", "restore", "launch"] {
+            let bindings = format!(r#"
+                default_bindings = false
+                [[binding]]
+                keys = "Super+F1"
+                action = "snap-group-{action}-profile-dev"
+                [[binding]]
+                keys = "Win+F1"
+                action = "close"
+            "#);
+            assert!(matches!(parse(&bindings), Err(ConfigError::Binding { .. })));
+
+            let declared = parse(&format!("snap_group_profiles = [\"dev\"]\n{bindings}")).unwrap();
+            assert_eq!(declared.bindings.len(), 1);
+            assert_eq!(action_for(&declared, "Super+F1"), Some(Action::CloseWindow));
+        }
+    }
+
+    #[test]
+    fn group_control_requires_explicit_boolean_opt_in() {
+        assert!(!Config::default().snap_group_control);
+        assert!(!parse("snap_group_session = true").unwrap().snap_group_control);
+        assert!(parse("snap_group_control = true").unwrap().snap_group_control);
+        assert!(parse("snap_group_control = \"true\"").is_err());
+    }
+
+    #[test]
+    fn group_session_is_opt_in_and_actions_are_remappable() {
+        let defaults=Config::default();
+        assert!(!defaults.snap_group_session);
+        assert_eq!(action_for(&defaults,"Super+Alt+Shift+S"),Some(Action::SnapGroupSaveSession));
+        assert_eq!(action_for(&defaults,"Super+Alt+Shift+R"),Some(Action::SnapGroupRestoreSession));
+        assert!(parse("snap_group_session = true").unwrap().snap_group_session);
+        assert!(parse("snap_group_session = \"true\"").is_err());
+        let custom=parse("default_bindings = false\n[[binding]]\nkeys = \"Alt+F1\"\naction = \"snap-group-restore-session\"").unwrap();
+        assert_eq!(action_for(&custom,"Alt+F1"),Some(Action::SnapGroupRestoreSession));
+    }
+
+    #[test]
+    fn manual_group_and_batch_move_actions_are_remappable() {
+        let defaults=Config::default();
+        assert_eq!(action_for(&defaults,"Super+Alt+Shift+J"),Some(Action::SnapGroup(SnapGroupAction::Create)));
+        assert_eq!(action_for(&defaults,"Super+Alt+Shift+9"),Some(Action::SnapGroup(SnapGroupAction::MoveToWorkspace(9))));
+        assert_eq!(action_for(&defaults,"Super+Shift+9"),Some(Action::MoveToWorkspace(9)));
+        for suffix in ["0","10","01","-1","x"] {
+            assert!(parse(&format!("[[binding]]\nkeys = \"Alt+F1\"\naction = \"snap-group-move-to-workspace-{suffix}\"")).is_err());
         }
     }
 

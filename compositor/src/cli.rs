@@ -39,6 +39,17 @@ usage: marshmallow-compositor [options]
   --test-drm-multi PATH A,B[,C]  combined atomic TEST_ONLY for 2-8 idle outputs
   --verify-vkms-multi PATH A,B[,C]  real independent flips on idle VKMS only
   --verify-vkms PATH CONNECTOR  perform real page flips on an unused VKMS device only
+  --group-profiles           read-only JSON inventory of default group profiles (standalone option)
+  --group-control inspect NAME | save|launch|restore|auto-start|auto-poll|auto-cancel NAME WORKSPACE TARGET REVISION EPOCH
+                             explicit profile IPC; use '-' for the unnamed slot
+  --group-control overview WORKSPACE PAGE | navigate workspace|window|group SOURCE DEST TARGET EPOCH
+                             explicit workspace overview and navigation (protocol v2)
+  --group-control relocate window|group ACTIVE ORIGIN DEST TARGET EPOCH
+                             move without switching workspace (protocol v3)
+  --group-control search QUERY WORKSPACE FILTER PAGE
+                             cross-workspace window search (protocol v4; 0 = all)
+  --group-control catalog QUERY all|apps|groups|workspaces PAGE
+                             live desktop catalog (protocol v5)
   -h, --help                 show this help
   -V, --version              show the version
 ";
@@ -122,6 +133,8 @@ pub enum Command {
     TestDrmMulti(PathBuf, Vec<String>),
     VerifyVkmsMulti(PathBuf, Vec<String>),
     VerifyVkms(PathBuf, String),
+    GroupProfiles,
+    GroupControl(crate::group_control_client::Request),
     Help,
     Version,
 }
@@ -172,6 +185,14 @@ pub fn parse<I>(args: I) -> Result<Command, String>
 where
     I: IntoIterator<Item = OsString>,
 {
+    let args: Vec<_> = args.into_iter().collect();
+    if args.first().is_some_and(|arg| arg == "--group-control") {
+        return crate::group_control_client::parse(&args[1..]).map(Command::GroupControl);
+    }
+    if args.len() == 1 && args[0] == "--group-profiles" { return Ok(Command::GroupProfiles); }
+    if args.iter().any(|arg| arg == "--group-profiles") {
+        return Err("--group-profiles must be used alone".into());
+    }
     let mut options = Options::default();
     let mut args = args.into_iter().peekable();
     if args.peek().is_some_and(|arg| arg == "--test-drm") {
@@ -466,6 +487,51 @@ mod tests {
         assert!(parse(["--test-drm", "fixture/card0", ""].iter().map(OsString::from)).is_err());
         assert!(parse(["--test-drm", "fixture/card0", "Virtual-1", "--backend", "winit"].iter().map(OsString::from)).is_err());
         assert!(parse(["--no-autostart", "--test-drm", "fixture/card0", "Virtual-1"].iter().map(OsString::from)).is_err());
+    }
+
+    #[test]
+    fn group_profile_inventory_is_standalone() {
+        assert_eq!(parse(["--group-profiles"].iter().map(OsString::from)),Ok(Command::GroupProfiles));
+        assert!(parse(["--group-profiles","--spawn","bad"].iter().map(OsString::from)).is_err());
+        assert!(parse(["--config","test","--group-profiles"].iter().map(OsString::from)).is_err());
+    }
+
+    #[test]
+    fn group_control_routes_profile_and_auto_restore_requests() {
+        use crate::group_control_client::Request;
+
+        assert_eq!(
+            parse(["--group-control", "inspect", "-"].iter().map(OsString::from)),
+            Ok(Command::GroupControl(Request::Inspect(String::new())))
+        );
+        for operation in ["save", "launch", "restore", "auto-start", "auto-poll", "auto-cancel"] {
+            assert_eq!(
+                parse([
+                    "--group-control", operation, "dev", "3", "0011223344556677",
+                    "0123456789abcdef", "fedcba9876543210",
+                ].iter().map(OsString::from)),
+                Ok(Command::GroupControl(Request::Execute {
+                    operation: operation.into(),
+                    profile: "dev".into(),
+                    workspace: 3,
+                    target: "0011223344556677".into(),
+                    revision: "0123456789abcdef".into(),
+                    epoch: "fedcba9876543210".into(),
+                }))
+            );
+        }
+    }
+
+    #[test]
+    fn group_control_rejects_startup_and_diagnostic_option_mixing() {
+        for args in [
+            vec!["--group-control"],
+            vec!["--group-control", "inspect", "-", "--record-control"],
+            vec!["--group-control", "inspect", "-", "--probe-drm", "fixture/card0"],
+            vec!["--record-control", "--group-control", "inspect", "-"],
+        ] {
+            assert!(parse(args.iter().map(OsString::from)).is_err(), "accepted {args:?}");
+        }
     }
 
     #[test]

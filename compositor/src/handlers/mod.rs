@@ -323,3 +323,4 @@ delegate_security_context!(State);
 pub mod workspace;
 
 pub mod window_workspace;
+pub mod group_control;

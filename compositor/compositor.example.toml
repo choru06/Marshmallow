@@ -65,6 +65,13 @@ overview_animations = true
 # Optional: preview a suggested window immediately after snapping.
 # Super+Alt+A cycles, Super+Alt+Return accepts, Super+Alt+Escape cancels.
 auto_snap_assist = false
+# Opt in to one manually saved snap group (app IDs and relative areas only).
+# Super+Alt+Shift+S saves; Super+Alt+Shift+R restores in the saved workspace.
+snap_group_session = false
+# Explicit opt-in: allow non-sandboxed Wayland clients to control group profiles.
+snap_group_control = false
+# Optional named slots (max 16). Declare before TOML tables.
+# snap_group_profiles = ["creative", "dev"]
 # Accepting a Snap Assist candidate groups it with the snapped window for this session.
 # Super+Alt+G cycles groups; Super+Alt+R restores the latest group batch.
 # Super+Alt+Shift+G dissolves the focused group. Group minimize has no default.
@@ -133,3 +140,17 @@ action = "quit"
 # [[binding]]
 # keys = "Ctrl+Alt+2"
 # action = "snap-group-move-to-workspace-2"
+
+# Named profile example (uncomment the corresponding top-level profile list):
+# [snap_group_launch.creative]
+# "org.blender.Blender" = ["blender"]
+# "org.kde.krita" = ["krita"]
+# [[binding]]
+# keys = "Super+Ctrl+F1"
+# action = "snap-group-save-profile-creative"
+# [[binding]]
+# keys = "Super+Ctrl+F2"
+# action = "snap-group-launch-profile-creative"
+# [[binding]]
+# keys = "Super+Ctrl+F3"
+# action = "snap-group-restore-profile-creative"

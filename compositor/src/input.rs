@@ -430,6 +430,12 @@ impl State {
                     return FilterResult::Forward;
                 }
             }
+            if matches!(&binding.action, Action::SnapGroupSaveSession | Action::SnapGroupRestoreSession
+                | Action::SnapGroupSaveProfile(_) | Action::SnapGroupRestoreProfile(_) | Action::SnapGroupLaunchProfile(_))
+                && !state.can_snap_group_session_action(&binding.action)
+            {
+                return FilterResult::Forward;
+            }
             if binding.action == Action::SnapAssistNext && !state.can_offer_snap_assist() {
                 return FilterResult::Forward;
             }
@@ -582,6 +588,11 @@ impl State {
             Action::SnapAssistAccept => self.accept_snap_assist(),
             Action::SnapAssistCancel => self.clear_snap_assist(),
             Action::SnapGroup(action) => self.snap_group_action(action),
+            Action::SnapGroupSaveSession => self.save_snap_group_session(None),
+            Action::SnapGroupRestoreSession => self.restore_snap_group_session(None),
+            Action::SnapGroupSaveProfile(name) => self.save_snap_group_session(Some(&name)),
+            Action::SnapGroupRestoreProfile(name) => self.restore_snap_group_session(Some(&name)),
+            Action::SnapGroupLaunchProfile(name) => self.launch_snap_group_profile(&name),
             Action::PlaceFloating(anchor) => self.place_focused_floating(anchor),
             action @ (Action::NudgeFloating { .. } | Action::PresetFloating(_)) => self.apply_keyboard_geometry(action),
             Action::ArrangeWindows(layout) => self.arrange_windows(layout),

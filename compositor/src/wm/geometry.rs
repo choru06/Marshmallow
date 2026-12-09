@@ -474,6 +474,11 @@ impl SnapZone {
             .then_some(Self { x1, y1, x2, y2 })
     }
 
+    /// Return the exact normalized endpoints for profile serialization.
+    pub fn bounds(self) -> [u16; 4] {
+        [self.x1, self.y1, self.x2, self.y2]
+    }
+
     fn rect(self, usable: Rectangle<i32, Logical>, limits: SizeLimits) -> Option<Rectangle<i32, Logical>> {
         // i64 avoids intermediate overflow for large logical dimensions.
         let scale = |length: i32, edge: u16| (i64::from(length) * i64::from(edge) / 10_000) as i32;
@@ -1691,4 +1696,12 @@ mod tests {
             }
         );
     }
+
+    #[test]
+    fn custom_zone_bounds_preserve_exact_endpoints() {
+        for bounds in [[0, 0, 10_000, 10_000], [1, 2, 9_999, 10_000]] {
+            assert_eq!(SnapZone::new(bounds).unwrap().bounds(), bounds);
+        }
+    }
+
 }

@@ -30,6 +30,13 @@ mod state;
 mod touch;
 mod wm;
 mod zone_profile;
+mod group_session;
+mod group_inventory;
+mod group_control_client;
+mod group_auto_restore;
+mod group_overview;
+mod window_search;
+mod desktop_catalog;
 
 #[cfg(test)]
 mod test_support;
@@ -58,6 +65,14 @@ const DEFAULT_LOG_FILTER: &str = "warn,marshmallow_compositor=info";
 fn main() -> ExitCode {
     let options = match cli::parse(std::env::args_os().skip(1)) {
         Ok(Command::Run(options)) => options,
+        Ok(Command::GroupControl(request)) => {
+            println!("{}", group_control_client::run(request));
+            return ExitCode::SUCCESS;
+        }
+        Ok(Command::GroupProfiles) => {
+            println!("{}", group_inventory::default_inventory());
+            return ExitCode::SUCCESS;
+        }
         Ok(Command::VerifyVkms(path, connector)) => {
             return match drm_probe::verify_vkms(&path, &connector) {
                 Ok(()) => ExitCode::SUCCESS,
@@ -134,8 +149,10 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
         .and_then(|path| path.parent()?.parent())
         .map(|base| base.join("marshmallow-snap-zones.toml"));
     let mut zone_monitor = None;
+    let mut main_valid = false;
     let config = match &config_path {
         Some(path) => config::load(path).map(|mut loaded| {
+            main_valid = true;
             zone_monitor = zone_profile::Monitor::initialize(
                 zone_profile_path.as_deref(), &mut loaded, Some(event_loop.get_signal()),
             );
@@ -211,6 +228,14 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
     state.config_path = config_path;
     state.zone_profile_path = zone_profile_path;
     state.zone_profile_monitor = zone_monitor;
+    // Explicit --config sessions are isolated from the default user's snapshot.
+    if options.config.is_none() && main_valid && state.config.snap_group_session {
+        state.group_session_path = state.config_path.as_deref().and_then(|p| p.parent())
+            .filter(|p| p.is_absolute()).map(|p| p.join("snap-group-session.toml"));
+    }
+    if state.config.snap_group_control && state.group_session_path.is_some() {
+        state.display_handle.create_global::<State, handlers::group_control::Manager, _>(5, ());
+    }
     if multi_outputs.is_empty() {
         multi_outputs = backend::headless::virtual_outputs(&state.output, &options.extra_outputs)?;
     }
@@ -282,6 +307,9 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
     // timers and protocol sources wake the loop on demand; an idle desktop
     // need not poll at 60 Hz.
     run_event_loop(&mut event_loop, &mut state, |state| state.service_occluded_frames(), |state| {
+        if state.auto_restore.as_ref().is_some_and(|job| job.expired(std::time::Instant::now())) {
+            state.auto_restore = None;
+        }
         state.refresh();
         if matches!(&state.backend, Backend::Headless(_)) {
             state.fanout_redraw();

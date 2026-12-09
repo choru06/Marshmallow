@@ -85,7 +85,20 @@ mod tests {
         drop(lease);
         assert!(RecordingLease::acquire_in(&runtime.0).is_err());
         drop(worker);
-        let _next = RecordingLease::acquire_in(&runtime.0).unwrap();
+        // Parallel tests can fork while the lease is open. CLOEXEC closes
+        // that inherited descriptor at exec, so allow the child to reach it
+        // before asserting that the final open-file-description owner is gone.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let _next = loop {
+            match RecordingLease::acquire_in(&runtime.0) {
+                Ok(lease) => break lease,
+                Err(err) if err.kind() == io::ErrorKind::WouldBlock
+                    && std::time::Instant::now() < deadline => {
+                        std::thread::sleep(std::time::Duration::from_millis(1));
+                    }
+                Err(err) => panic!("recording lease was not released: {err}"),
+            }
+        };
         assert_eq!(fs::metadata(&lock).unwrap().ino(), inode);
     }
 

@@ -121,6 +121,30 @@ impl<T: Clone + Eq> Groups<T> {
         true
     }
 
+    /// Explicitly relocate a group from any workspace, including a hidden
+    /// anchor. Validation precedes all mutation; the restore batch and its
+    /// timestamp travel with the group without changing the active workspace.
+    pub fn relocate_with_stack(
+        &mut self,
+        stack: &mut Stack<T>,
+        anchor: &T,
+        source: u8,
+        destination: u8,
+    ) -> bool
+    where T: Hash
+    {
+        let Some(group) = self.groups.iter_mut().find(|group| {
+            group.workspace == source && group.members.contains(anchor)
+        }) else {
+            return false;
+        };
+        if !stack.move_batch_to_workspace(&group.members, source, destination) {
+            return false;
+        }
+        group.workspace = destination;
+        true
+    }
+
     /// Removing or re-placing a member does not move any other window.
     /// A singleton dissolves; its hidden window stays individually minimized.
     pub fn detach(&mut self, item: &T) {
@@ -511,4 +535,145 @@ mod tests {
         assert_eq!(g.group_of(&0).unwrap().members.len(), MAX_MEMBERS);
         assert!(g.group_of(&(MAX_GROUPS * 2 - 1)).is_some());
     }
+    fn r(x:i32,y:i32,w:i32,h:i32)->Rect { Rect::new((x,y).into(),(w,h).into()) }
+
+    #[test]
+    fn manual_group_connects_edges_not_corners_or_overlapping_regions() {
+        let candidates=vec![(&1,r(-20,40,500,700)),(&2,r(480,40,300,350)),
+            (&3,r(480,390,300,350)),(&4,r(780,740,100,100)),
+            (&5,r(470,40,310,700)),(&6,r(900,40,100,100))];
+        assert_eq!(connected_members(&1,&candidates),vec![1,2,3]);
+        assert!(connected_members(&6,&candidates).is_empty());
+        assert!(connected_members(&99,&candidates).is_empty());
+        assert!(!shares_edge(r(0,0,100,100),r(100,100,100,100)));
+        assert!(shares_edge(r(0,0,100,100),r(100,30,100,100)));
+    }
+
+    #[test]
+    fn manual_group_creation_and_relocation_preserve_hidden_batch() {
+        let mut groups=Groups::default();
+        assert!(!groups.create(1,vec![1,1]));
+        assert!(!groups.create(0,vec![1,2]));
+        assert!(groups.create(1,vec![1,2,3]));
+        assert!(!groups.create(1,vec![3,4]));
+        let mut stack=Stack::default();
+        for item in 1..=4 { stack.push(item); }
+        assert!(stack.minimize(&2));
+        groups.record_hidden(&1,&[2]);
+        assert!(!groups.relocate_with_stack(&mut stack,&1,2,3));
+        assert!(!groups.relocate_with_stack(&mut stack,&1,1,10));
+        // Simulate a stale membership: one member has already moved.
+        assert!(stack.move_to_workspace(&3,2));
+        assert!(!groups.relocate_with_stack(&mut stack,&1,1,3));
+        assert_eq!(stack.workspace_of(&1),Some(1));
+        assert_eq!(groups.group_of(&1).unwrap().workspace,1);
+        assert!(stack.move_to_workspace(&3,1));
+        assert!(groups.relocate_with_stack(&mut stack,&1,1,3));
+        assert!(!groups.has_hidden(1));
+        assert_eq!(groups.group_of(&3).unwrap().workspace,3);
+        assert_eq!(stack.active_workspace(),1);
+        assert_eq!(stack.visible_bottom_to_top().copied().collect::<Vec<_>>(),vec![4]);
+        assert!(stack.switch_workspace(3));
+        assert_eq!(stack.visible_bottom_to_top().copied().collect::<Vec<_>>(),vec![1,3]);
+        assert!(stack.is_minimized(&2));
+        assert_eq!(groups.take_latest_hidden(3),vec![2]);
+        assert!(stack.restore(&2));
+        assert_eq!(stack.visible_bottom_to_top().copied().collect::<Vec<_>>(),vec![1,3,2]);
+    }
+
+    #[test]
+    fn move_from_inactive_space_to_active_and_between_inactive_spaces() {
+        let mut stack=Stack::default();
+        for item in 1..=4 { stack.push(item); }
+        assert!(stack.minimize(&2));
+        let mut groups=Groups::default();
+        assert!(groups.create(1,vec![1,2,3]));
+        groups.record_hidden(&1,&[2]);
+        assert!(groups.relocate_with_stack(&mut stack,&1,1,3));
+        assert!(groups.relocate_with_stack(&mut stack,&2,3,4));
+        assert_eq!(stack.active_workspace(),1);
+        assert_eq!(stack.visible_bottom_to_top().copied().collect::<Vec<_>>(),vec![4]);
+        assert!(groups.relocate_with_stack(&mut stack,&2,4,1));
+        assert_eq!(stack.active_workspace(),1);
+        assert_eq!(stack.visible_bottom_to_top().copied().collect::<Vec<_>>(),vec![4,1,3]);
+        assert!(stack.is_minimized(&2));
+        assert_eq!(groups.take_latest_hidden(1),vec![2]);
+    }
+
+    #[test]
+    fn moved_group_is_removed_from_old_show_desktop_batch() {
+        use super::super::stack::DesktopChange;
+        let mut stack=Stack::default();
+        for item in 1..=3 { stack.push(item); }
+        let mut groups=Groups::default();
+        assert!(groups.create(1,vec![1,2]));
+        assert_eq!(stack.toggle_desktop(),DesktopChange::Hidden(vec![1,2,3]));
+        assert!(stack.restore(&1));
+        assert!(groups.relocate_with_stack(&mut stack,&1,1,2));
+        assert_eq!(stack.toggle_desktop(),DesktopChange::Restored(vec![3]));
+        assert!(stack.switch_workspace(2));
+        assert!(stack.is_minimized(&2));
+        assert!(!groups.has_hidden(2));
+        assert_eq!(stack.visible_bottom_to_top().copied().collect::<Vec<_>>(),vec![1]);
+    }
+
+    #[test]
+    fn standard_move_rejects_minimized_anchor_without_consuming_hidden_batch() {
+        let mut stack = Stack::default();
+        stack.push(1);
+        stack.push(2);
+        let mut groups = Groups::default();
+        assert!(groups.create(1, vec![1, 2]));
+        assert!(stack.minimize(&1));
+        groups.record_hidden(&1, &[1]);
+
+        assert!(groups.movable_group(&stack, &1, 2).is_none());
+        assert!(!groups.move_with_stack(&mut stack, &1, 2));
+        assert_eq!(stack.workspace_of(&1), Some(1));
+        assert_eq!(stack.workspace_of(&2), Some(1));
+        assert_eq!(groups.group_of(&1).unwrap().workspace, 1);
+        assert_eq!(groups.take_latest_hidden(1), vec![1]);
+    }
+
+    #[test]
+    fn standard_move_rejects_inactive_group_without_changing_stack() {
+        let mut stack = Stack::default();
+        stack.push(1);
+        stack.push(2);
+        let mut groups = Groups::default();
+        assert!(groups.create(1, vec![1, 2]));
+        assert!(stack.switch_workspace(2));
+
+        assert!(groups.movable_group(&stack, &1, 3).is_none());
+        assert!(!groups.move_with_stack(&mut stack, &1, 3));
+        assert_eq!(stack.active_workspace(), 2);
+        assert_eq!(stack.workspace_of(&1), Some(1));
+        assert_eq!(stack.workspace_of(&2), Some(1));
+        assert_eq!(groups.group_of(&1).unwrap().workspace, 1);
+        assert_eq!(stack.visible_bottom_to_top().count(), 0);
+    }
+
+    #[test]
+    fn explicit_relocation_preserves_hidden_batch_restore_priority() {
+        let mut stack = Stack::default();
+        stack.push(1);
+        stack.push(2);
+        let mut groups = Groups::default();
+        assert!(groups.create(1, vec![1, 2]));
+        assert!(stack.minimize(&2));
+        groups.record_hidden(&1, &[2]);
+        assert!(stack.switch_workspace(2));
+        stack.push(3);
+        stack.push(4);
+        assert!(groups.create(2, vec![3, 4]));
+        assert!(stack.minimize(&4));
+        groups.record_hidden(&3, &[4]);
+
+        assert!(groups.relocate_with_stack(&mut stack, &1, 1, 2));
+        assert_eq!(stack.active_workspace(), 2);
+        assert_eq!(groups.take_latest_hidden(2), vec![4]);
+        assert_eq!(groups.take_latest_hidden(2), vec![2]);
+        assert!(stack.is_minimized(&2));
+    }
+
 }
