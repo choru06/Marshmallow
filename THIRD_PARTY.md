@@ -101,3 +101,7 @@ https://github.com/nothings/stb/blob/5c205738c191bcb0abc65c4febfa9bd25ff35234/st
 ## HEX 색상 변환 · @kurkle/color
 
 `companion-shell/ThemeCatalog.js`의 nibble lookup 및 byte 분리는 [@kurkle/color 고정 소스](https://github.com/kurkle/color/blob/83b07109628a774bed2728084db9f1340a9c23e7/src/hex.ts)를 변형했습니다. Copyright (c) 2018-2024 Jukka Kurkela, [MIT](https://github.com/kurkle/color/blob/83b07109628a774bed2728084db9f1340a9c23e7/LICENSE) 전문은 해당 JS에 동봉합니다. 2026-12-10 변경: 6자리 RGB 검증, clamp/round/NaN 계약 유지, 신규 의존성 없음. [연구 및 검증](docs/research/MIT-HEX-NIBBLES.ko.md).
+
+## 고정 배경 대비 탐색 · Lodash
+
+`companion-shell/ThemeCatalog.js`의 `nextFixedStep`은 [Lodash baseSortedIndexBy](https://github.com/lodash/lodash/blob/2b5e6f7399a7b48005140b5d5c6bc6c0e62919a8/lodash.js)의 lower-bound loop를 변형합니다. Copyright OpenJS Foundation and other contributors; Underscore.js copyright Jeremy Ashkenas, DocumentCloud and Investigative Reporters & Editors. [MIT 원문](https://github.com/lodash/lodash/blob/2b5e6f7399a7b48005140b5d5c6bc6c0e62919a8/LICENSE)은 해당 JS에 포함합니다. 2026-12-10 변경: implicit RGB step, 동일 ratio predicate, 고정 배경 실패 구간만 탐색, 동적 배경 기존 검사 유지. [연구 및 검증](docs/research/MIT-CONTRAST-LOWER-BOUND.ko.md).

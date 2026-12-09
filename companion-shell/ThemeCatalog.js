@@ -518,6 +518,80 @@ function rgbLuminance(channels) {
 function luminancePasses(first, second, minimum) {
     return (Math.max(first, second) + 0.05) / (Math.min(first, second) + 0.05) >= minimum;
 }
+/* Lower-bound loop adapted from Lodash baseSortedIndexBy (MIT).
+ * https://github.com/lodash/lodash/blob/2b5e6f7399a7b48005140b5d5c6bc6c0e62919a8/lodash.js
+ * Changes: implicit integer steps, exact contrast predicate, no generic array
+ * ordering, monotone fixed backgrounds only, preserve dynamic shade search.
+ *
+ * Copyright OpenJS Foundation and other contributors <https://openjsf.org/>
+ *
+ * Based on Underscore.js, copyright Jeremy Ashkenas,
+ * DocumentCloud and Investigative Reporters & Editors <http://underscorejs.org/>
+ *
+ * This software consists of voluntary contributions made by many
+ * individuals. For exact contribution history, see the revision history
+ * available at https://github.com/lodash/lodash
+ *
+ * The following license applies to all parts of this software except as
+ * documented below:
+ *
+ * ====
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining
+ * a copy of this software and associated documentation files (the
+ * "Software"), to deal in the Software without restriction, including
+ * without limitation the rights to use, copy, modify, merge, publish,
+ * distribute, sublicense, and/or sell copies of the Software, and to
+ * permit persons to whom the Software is furnished to do so, subject to
+ * the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be
+ * included in all copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+ * EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+ * MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+ * NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE
+ * LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+ * OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
+ * WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+ *
+ * ====
+ *
+ * Copyright and related rights for sample code are waived via CC0. Sample
+ * code is defined as all source code displayed within the prose of the
+ * documentation.
+ *
+ * CC0: http://creativecommons.org/publicdomain/zero/1.0/
+ *
+ * ====
+ *
+ * Files located in the node_modules and vendor directories are externally
+ * maintained libraries used by this software which have their own
+ * licenses; we recommend you read them, as their terms may differ from the
+ * terms above.
+ */
+// A failed fixed contrast predicate lies inside its forbidden luminance
+// interval. Along a monotone rounded RGB path to black or white it cannot
+// pass and then fail again after this point. Find the first passing step,
+// using the original ratio comparison (not rearranged floating-point bounds).
+function nextFixedStep(source, pole, step, steps, ground, minimum) {
+    if (!luminancePasses(rgbLuminance(pole), ground, minimum)) return steps + 1;
+    var low = step + 1, high = steps;
+    while (low < high) {
+        var mid = Math.floor((low + high) / 2);
+        var light = rgbLuminance(roundedMixRGB(source, pole, mid / steps));
+        if (!luminancePasses(light, ground, minimum)) low = mid + 1;
+        else high = mid;
+    }
+    return low;
+}
+function blockedGround(grounds, light, minimum) {
+    // Like Array.every, skip holes in sparse arrays.
+    for (var i = 0; i < grounds.length; ++i)
+        if (i in grounds && !luminancePasses(light, grounds[i], minimum)) return i;
+    return -1;
+}
 function readable(colour, backgrounds, dark, minimum) {
     var target = dark ? "#FFFFFF" : "#000000";
     var source = rgb(colour), pole = rgb(target), limit = minimum || 4.5;
@@ -525,23 +599,35 @@ function readable(colour, backgrounds, dark, minimum) {
     for (var step = 0; step <= 100; ++step) {
         var candidate = roundedMixRGB(source, pole, step / 100);
         var light = rgbLuminance(candidate);
-        if (grounds.every(function (ground) { return luminancePasses(light, ground, limit); })) return hex(candidate);
+        var blocked = blockedGround(grounds, light, limit);
+        if (blocked < 0) return hex(candidate);
+        if (typeof limit === "number" && step < 100)
+            step = nextFixedStep(source, pole, step, 100, grounds[blocked], limit) - 1;
     }
     return target;
 }
 // The hover and selected backgrounds change with the candidate. Fixed
-// surfaces do not; testing them first preserves the same AND predicate
-// without repeatedly mixing strings, parsing colours or removing duplicates.
+// surfaces do not. Only skip on fixed-surface failure; the dynamic tests
+// retain the exact original order at every remaining candidate.
 function readableBerry(palette, fixed, accent, dark, minimum, steps) {
     var source = rgb(accent), pole = rgb(dark ? "#FFFFFF" : "#000000");
     var paper = rgb(palette.paper), tint = rgb(palette.tint);
     var grounds = fixed.map(luminance);
+    var jump = typeof minimum === "number" && Number.isInteger(steps) && steps > 0 && steps <= 1024;
     var candidate;
     for (var step = 0; step <= steps; ++step) {
         candidate = roundedMixRGB(source, pole, step / steps);
         var light = rgbLuminance(candidate);
-        if (grounds.every(function (ground) { return luminancePasses(light, ground, minimum); })
-                && luminancePasses(light, rgbLuminance(roundedMixRGB(paper, candidate, 0.08)), minimum)
+        var blocked = blockedGround(grounds, light, minimum);
+        if (blocked >= 0) {
+            if (jump && step < steps) {
+                var next = nextFixedStep(source, pole, step, steps, grounds[blocked], minimum);
+                if (next > steps) return hex(pole);
+                step = next - 1;
+            }
+            continue;
+        }
+        if (luminancePasses(light, rgbLuminance(roundedMixRGB(paper, candidate, 0.08)), minimum)
                 && luminancePasses(light, rgbLuminance(roundedMixRGB(tint, candidate, 0.15)), minimum)) break;
     }
     return hex(candidate);

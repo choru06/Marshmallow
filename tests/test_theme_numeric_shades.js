@@ -8,7 +8,7 @@ const hard = {colorMode:'custom',customAccent:'#FFFFFF',customTint:'#F5CEDB',hig
     material:'glass',opacityPercent:82,surfaceMaterials:{panel:'glass',dock:'honey',widget:'knit',control:'translucent'}};
 const JsonValueEqual = require('./qml_js_loader.js')('JsonValueEqual.js');
 function load(source, parse = parseInt) {
-    return new Function('JsonValueEqual', 'parseInt', source.replace(/^\.pragma library\s*/, '').replace(/^\.import\s+[^\r\n]+\r?\n/gm, '')+'\nreturn {rgb,hex,resolvePalette,readable,readableBerry:typeof readableBerry==="function"?readableBerry:null,mix,contrast,staticTextBackgrounds,textBackgroundsWithStatic,materials,recipes,reset:()=>paletteCache.length=0,track:()=>{let n=0;const old=rgb;rgb=x=>{n++;return old(x)};return ()=>n}};')(JsonValueEqual, parse);
+    return new Function('JsonValueEqual', 'parseInt', source.replace(/^\.pragma library\s*/, '').replace(/^\.import\s+[^\r\n]+\r?\n/gm, '')+'\nreturn {rgb,hex,resolvePalette,readable,readableBerry:typeof readableBerry==="function"?readableBerry:null,mix,contrast,staticTextBackgrounds,textBackgroundsWithStatic,materials,recipes,reset:()=>paletteCache.length=0,trackMixes:()=>{let n=0;const old=roundedMixRGB;roundedMixRGB=(...args)=>{n++;return old(...args)};return ()=>n},track:()=>{let n=0;const old=rgb;rgb=x=>{n++;return old(x)};return ()=>n}};')(JsonValueEqual, parse);
 }
 function fixture(name, api) {
     if(name==='custom-high') return Array.from({length:8},()=>[base,hard,false]);
@@ -82,4 +82,31 @@ test('six-digit RGB uses nibble lookup while preserving validation and byte roun
     for(const channel of [NaN,undefined,null,Infinity,-Infinity,-0,-1,0.5,254.5,255.5,'42',true])
         assert.equal(api.hex([channel,channel,channel]),referenceHex([channel,channel,channel]));
     assert.equal(genericParses,0,'validated RGB needs no generic parseInt calls');
+});
+
+test('fixed contrast failures skip rejected quantized shades without changing output',()=>{
+    const api=load(source), mixes=api.trackMixes();
+    assert.equal(api.readable('#FFFFFF',['#FFFFFF'],false,7),'#595959');
+    assert.ok(mixes()<=12,'fixed-background shade evaluations: '+mixes());
+    const before=mixes();
+    const palette={...base,paper:'#FFFFFF',tint:'#FFFFFF'};
+    assert.equal(api.readableBerry(palette,['#FFFFFF','#000000'],'#FFFFFF',false,7,255),'#000000');
+    assert.ok(mixes()-before<=16,'unreachable fixed contrast must skip to the endpoint');
+});
+test('jump search preserves exact first shade for mixed grounds, ties and sparse inputs',()=>{
+    const api=load(source);
+    let seed=9867123;
+    const random=()=>((seed=Math.imul(seed,1664525)+1013904223|0)>>>0)/2**32;
+    const color=()=>"#"+Math.floor(random()*0x1000000).toString(16).padStart(6,"0");
+    for(let i=0;i<4000;i++){
+        const c=i%50===0?null:color(), dark=i%2===0;
+        const grounds=Array.from({length:i%12},color);
+        if(i%17===0 && grounds.length>1) delete grounds[1];
+        const p={...base,paper:color(),tint:color()};
+        const steps=[100,255,1,2,10,100.5][i%6];
+        const edge=api.contrast(api.mix(c,dark?'#FFFFFF':'#000000',(i%100)/100),p.paper);
+        const limit=[undefined,3,4.5,7,21,0,1,Infinity,NaN,-1,edge,"7"][i%12];
+        assert.equal(api.readable(c,grounds,dark,limit),referenceReadable(api,c,grounds,dark,limit));
+        assert.equal(api.readableBerry(p,grounds,c,dark,limit,steps),referenceBerry(api,p,grounds,c,dark,limit,steps));
+    }
 });
