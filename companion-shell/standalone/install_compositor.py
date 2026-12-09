@@ -290,9 +290,12 @@ def session_script_text(prefix):
         "# --- install_compositor.py 가 추가한 설정 (이미 지정한 값은 유지) ---\n"
         '[ -n "${MARSHMALLOW_SHELL_DIR:-}" ] || MARSHMALLOW_SHELL_DIR=%s\n'
         '[ -n "${MARSHMALLOW_COMPOSITOR_BIN:-}" ] || MARSHMALLOW_COMPOSITOR_BIN=%s\n'
-        "export MARSHMALLOW_SHELL_DIR MARSHMALLOW_COMPOSITOR_BIN\n"
+        '[ -n "${MARSHMALLOW_DAEMON:-}" ] || MARSHMALLOW_DAEMON=%s\n'
+        "export MARSHMALLOW_SHELL_DIR MARSHMALLOW_COMPOSITOR_BIN MARSHMALLOW_DAEMON\n"
         "# ---------------------------------------------------------------\n"
-    ) % (sh_quote(shell_dir.as_posix()), sh_quote((Path(prefix) / "bin" / "marshmallow-compositor").as_posix()))
+    ) % (sh_quote(shell_dir.as_posix()),
+         sh_quote((Path(prefix) / "bin" / "marshmallow-compositor").as_posix()),
+         sh_quote((Path(prefix) / "bin" / "marshmallow-daemon").as_posix()))
     base_pattern = re.compile(r"^base=\$\(CDPATH=.*\)$", re.MULTILINE)
     new_base = 'base="$MARSHMALLOW_SHELL_DIR/standalone"'
     if "set -eu" in text and base_pattern.search(text):
