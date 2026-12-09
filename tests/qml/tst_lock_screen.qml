@@ -638,6 +638,33 @@ TestCase {
         compare(router.lastRequest,[]);
         verify(lock.locked);
     }
+    function test_pending_publication_cannot_lock_replacement() {
+        config.applyOptions({lockProvider:"native"});
+        const router=makeRouter(true);
+        const original=router.nativeLock;
+        const replacement=createTemporaryObject(nativeLockDouble,test,{controller:control});
+        const changed=()=>{if(router.pending==="suspend")router.nativeLock=replacement;};
+        router.pendingChanged.connect(changed);
+        verify(router.request("suspend"));
+        router.pendingChanged.disconnect(changed);
+        compare(original.locks,0);
+        compare(replacement.locks,0);
+        compare(router.pending,"");
+        compare(router.lastRequest,[]);
+    }
+    function test_secure_retirement_rechecks_provider_after_pending_changed() {
+        config.applyOptions({lockProvider:"native"});
+        const router=makeRouter(true);
+        verify(router.request("suspend"));
+        const replacement=createTemporaryObject(nativeLockDouble,test,{controller:control});
+        const changed=()=>{if(!router.pending)router.nativeLock=replacement;};
+        router.pendingChanged.connect(changed);
+        lock.secure=true;
+        router.pendingChanged.disconnect(changed);
+        compare(router.lastRequest,[]);
+        verify(lock.locked);
+        compare(router.pending,"");
+    }
     function test_unconfirmed_suspend_is_dropped_and_stays_locked() {
         config.applyOptions({lockProvider: "native"});
         const router = makeRouter(true);

@@ -25,15 +25,17 @@ Scope {
     // "secure" | "pending" | "unlocked" | "unavailable" (for IPC and guards)
     readonly property string lockState: !nativeLock || !controller ? "unavailable"
         : controller.locked ? controller.state : nativeEffective ? controller.state : "unavailable"
-    // What the native lock asked for and has not settled yet: "", "lock", "suspend".
-    property string pending: ""
-    // A deferred sleep request belongs to the exact provider and controller
-    // that received it. A replacement lock cannot inherit the user's intent.
-    property var pendingLock: null
-    property var pendingController: null
-    onNativeLockChanged: cancelIfRetired()
-    onControllerChanged: cancelIfRetired()
-    onNativeEffectiveChanged: cancelIfRetired()
+    // Publish the kind and both identities together. No observer can see a
+    // pending request whose provider was taken from a different generation.
+    property var pendingIntent: null
+    readonly property string pending: pendingIntent ? pendingIntent.kind : ""
+    readonly property var pendingLock: pendingIntent ? pendingIntent.lock : null
+    readonly property var pendingController: pendingIntent ? pendingIntent.controller : null
+    // Plain JS object: reservation/retirement cannot itself emit Qt signals.
+    readonly property var requestGate: ({generation:0, requesting:false, dispatching:false, retiring:false})
+    onNativeLockChanged: providerChanged()
+    onControllerChanged: providerChanged()
+    onNativeEffectiveChanged: providerChanged()
     // The settings page's 미리 보기 window (shell.qml); never a lock.
     property bool previewOpen: false
     // The bridge verbs last sent (["session", "lock"]), for checks.
@@ -43,73 +45,101 @@ Scope {
     function handles(kind) {
         return nativeEffective && (kind === "lock" || kind === "suspend");
     }
-    function pendingCurrent() {
-        return !!pending && nativeEffective && !!controller && pendingLock === nativeLock
-            && pendingController === controller;
+    function intentCurrent(intent) {
+        return !!intent && nativeEffective && !!controller && intent.lock === nativeLock
+            && intent.controller === controller && nativeLock.controller === controller
+            && nativeLock.available === true && theme.lockProvider === "native"
+            && intent.generation === requestGate.generation;
     }
-    function clearPending() {
-        pending = "";
-        pendingLock = null;
-        pendingController = null;
-        suspendDeadline.stop();
+    function pendingCurrent() {
+        return intentCurrent(pendingIntent);
+    }
+    function providerChanged() {
+        if (!requestGate) return;
+        ++requestGate.generation;
+        cancelIfRetired();
+    }
+    function clearPending(intent) {
+        if (!intent) intent = pendingIntent;
+        if (!intent || pendingIntent !== intent || requestGate.retiring) return false;
+        requestGate.retiring = true;
+        try {
+            pendingIntent = null;
+            suspendDeadline.stop();
+            return true;
+        } finally { requestGate.retiring = false; }
     }
     function cancelIfRetired() {
-        if (!pending || pendingCurrent()) return false;
-        const kind = pending;
-        clearPending();
-        notice(kind === "suspend"
+        const intent = pendingIntent;
+        if (!intent || intentCurrent(intent)) return false;
+        if (!clearPending(intent)) return true;
+        notice(intent.kind === "suspend"
             ? "잠금 제공자가 변경되어 절전하지 않았습니다."
             : "잠금 제공자가 변경되어 잠금 요청을 확인하지 못했습니다.");
         return true;
     }
     function secureObserved() {
-        if (!pending || cancelIfRetired() || !controller.locked || !controller.secure) return;
-        if (pending === "suspend") startSuspend();
-        else clearPending();
+        const intent = pendingIntent;
+        if (!intent || cancelIfRetired() || !intent.controller.locked || !intent.controller.secure) return;
+        if (intent.kind === "suspend") startSuspend(intent);
+        else clearPending(intent);
     }
     function request(kind) {
-        if (!handles(kind) || !controller || pending === "suspend" || suspendRequest.running) return false;
-        if (controller.locked && controller.secure) {
-            if (kind === "suspend") startSuspend();
+        if (!handles(kind) || !controller || (pendingIntent && pendingIntent.kind === "suspend")
+                || suspendRequest.running || requestGate.requesting || requestGate.dispatching || requestGate.retiring)
+            return false;
+        const intent = {kind:kind, lock:nativeLock, controller:controller, generation:requestGate.generation};
+        if (!intentCurrent(intent)) return false;
+        requestGate.requesting = true;
+        try {
+            pendingIntent = intent;
+            if (pendingIntent !== intent || cancelIfRetired()) return true;
+            if (intent.controller.locked && intent.controller.secure) {
+                secureObserved();
+                return true;
+            }
+            let started = false;
+            try { started = intent.lock.lock() === true; } catch (_) { started = false; }
+            // Synchronous success, refusal or provider retirement may have
+            // already consumed this exact intent. Never act on another one.
+            if (pendingIntent !== intent || cancelIfRetired()) return true;
+            if (!started) {
+                fallback("마시멜로 잠금을 시작하지 못해 기본 잠금(swaylock)을 사용합니다.");
+                return true;
+            }
+            if (kind === "suspend") suspendDeadline.restart();
             return true;
-        }
-        pendingLock = nativeLock;
-        pendingController = controller;
-        pending = kind;
-        let started = false;
-        try { started = nativeLock.lock() === true; } catch (_) { started = false; }
-        // A refusal can arrive synchronously through onLockFailed, which has
-        // already fallen back and cleared `pending`.
-        if (!started) {
-            if (pending === kind) fallback("마시멜로 잠금을 시작하지 못해 기본 잠금(swaylock)을 사용합니다.");
-            return true;
-        }
-        if (kind === "suspend" && pending === "suspend") suspendDeadline.restart();
-        return true;
+        } finally { requestGate.requesting = false; }
     }
     // The existing bridge command, exactly as Controls.runSession sends it.
     function fallback(reason) {
-        if (!pending || cancelIfRetired()) return;
-        const kind = pending;
-        clearPending();
-        if (reason) notice(reason);
-        const command = ["python3", "-B", helper, "session", kind];
-        for (const color of [theme.paper, theme.berry])
-            command.push(Qt.rgba(color.r, color.g, color.b, 1).toString());
-        if (swaylockRequest.start(command)) lastRequest = ["session", kind];
-        else notice("잠금 요청이 이미 진행 중입니다.");
+        const intent = pendingIntent;
+        if (!intent || cancelIfRetired() || requestGate.dispatching) return;
+        requestGate.dispatching = true;
+        try {
+            if (!clearPending(intent)) return;
+            if (reason) notice(reason);
+            const command = ["python3", "-B", helper, "session", intent.kind];
+            for (const color of [theme.paper, theme.berry])
+                command.push(Qt.rgba(color.r, color.g, color.b, 1).toString());
+            // A notice or pendingChanged handler can change the provider,
+            // including changing away and back, before process admission.
+            if (!intentCurrent(intent)) return;
+            if (swaylockRequest.start(command)) lastRequest = ["session", intent.kind];
+            else notice("잠금 요청이 이미 진행 중입니다.");
+        } finally { requestGate.dispatching = false; }
     }
-    function startSuspend() {
-        if (pending && cancelIfRetired()) return;
-        if (!nativeEffective || !controller || !controller.locked || !controller.secure) {
-            clearPending();
-            return;
-        }
-        clearPending();
-        // The bridge rechecks the session, the permission and, over IPC, that
-        // this lock is still secure before it asks logind to suspend.
-        if (suspendRequest.start(["python3", "-B", helper, "session", "suspend-locked"]))
-            lastRequest = ["session", "suspend-locked"];
+    function startSuspend(intent) {
+        if (!intent || pendingIntent !== intent || cancelIfRetired() || requestGate.dispatching) return;
+        requestGate.dispatching = true;
+        try {
+            if (!clearPending(intent)) return;
+            if (!intentCurrent(intent) || !intent.controller.locked || !intent.controller.secure) return;
+            // The bridge rechecks the session, the permission and, over IPC,
+            // that this lock is still secure before it asks logind to suspend.
+            if (suspendRequest.start(["python3", "-B", helper, "session", "suspend-locked"]))
+                lastRequest = ["session", "suspend-locked"];
+        } finally { requestGate.dispatching = false; }
     }
     // Sleep guards: lock natively when it is the effective provider; the
     // caller then polls lockState until "secure". Never unlocks.
@@ -139,9 +169,10 @@ Scope {
         id: suspendDeadline
         interval: router.suspendTimeoutMs
         // Unconfirmed: never suspend, never unlock; the lock request stays.
-        onTriggered: if (router.pending === "suspend") {
-            router.clearPending();
-            router.notice("잠금을 확인하지 못해 절전하지 않았습니다.");
+        onTriggered: {
+            const intent = router.pendingIntent;
+            if (intent && intent.kind === "suspend" && router.clearPending(intent))
+                router.notice("잠금을 확인하지 못해 절전하지 않았습니다.");
         }
     }
     Shell.BridgeProcess {
