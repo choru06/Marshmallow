@@ -100,6 +100,7 @@ def main():
     gaps = []
     dispatch = []
     phase_counts = []
+    by_control = {}
 
     def swapped():
         swaps.append(perf_counter_ns())
@@ -107,6 +108,7 @@ def main():
     window.frameSwapped.connect(swapped, Qt.ConnectionType.DirectConnection)
     try:
         for control in (button, switch):
+            metrics = by_control[control.objectName()] = {"dispatch": [], "gaps": [], "counts": []}
             for _ in range(12):
                 QTest.mouseMove(window, point(control))
                 QTest.qWait(press_ms + 50)
@@ -114,6 +116,7 @@ def main():
                 t = perf_counter_ns()
                 press(control)
                 dispatch.append((perf_counter_ns() - t) / 1e6)
+                metrics["dispatch"].append(dispatch[-1])
                 try:
                     QTest.qWait(press_ms + 35)
                     mid = len(swaps)
@@ -123,7 +126,10 @@ def main():
                 end = len(swaps)
                 for samples in (swaps[start:mid], swaps[mid:end]):
                     phase_counts.append(len(samples))
-                    gaps.extend((b-a) / 1e6 for a, b in zip(samples, samples[1:]))
+                    intervals = [(b-a) / 1e6 for a, b in zip(samples, samples[1:])]
+                    gaps.extend(intervals)
+                    metrics["gaps"].extend(intervals)
+                    metrics["counts"].append(len(samples))
                 QTest.mouseMove(window, away)
                 QTest.qWait(release_ms + 50)
     finally:
@@ -180,6 +186,26 @@ def main():
     grab(output / "05-switch-settled.png")
     QTest.mouseMove(window, away)
     hold(160)
+    # An external state update isolates the travel silhouette from the press
+    # clock. Capture a real intermediate pose, not a forced animation value.
+    switch.setProperty("checked", not switch.property("checked"))
+    transit = None
+    thumb = item("switchThumb")
+    for _ in range(100):
+        QTest.qWait(8)
+        phase = switch.property("paintedPosition")
+        if .20 <= phase <= .80 and transit is None:
+            grab(output / "06-switch-travel.png")
+            transit = {"phase": phase, "width": thumb.width(), "height": thumb.height()}
+        if switch.property("paintedPosition") == switch.property("visualPosition"):
+            break
+    hold(160)
+    grab(output / "07-switch-external-settled.png")
+    # Record a second external transition in the video; keep the high-rate
+    # intermediate screenshot sampling above separate from PNG encoding.
+    switch.setProperty("checked", not switch.property("checked"))
+    hold(max(400, release_ms) + 100)
+    hold(160)
     video = shutil.which("ffmpeg")
     if video:
         subprocess.run([video, "-loglevel", "error", "-y", "-framerate", "25",
@@ -194,6 +220,12 @@ def main():
               "dispatchAndReadback": summary(dispatch),
               "frameSwappedGaps": summary(gaps),
               "phaseCallbackCounts": phase_counts,
+              "switchTravelCapture": transit,
+              "perControl": {name: {"dispatchAndReadback": summary(m["dispatch"]),
+                                   "frameSwappedGaps": summary(m["gaps"]),
+                                   "phaseCallbackCounts": m["counts"],
+                                   "frameCadenceComplete": all(n >= 2 for n in m["counts"])}
+                             for name, m in by_control.items()},
               "frameCadenceComplete": all(n >= 2 for n in phase_counts),
               "captureTimesMs": capture_times, "videoNominalFps": 25 if video else None,
               "warnings": warnings,
