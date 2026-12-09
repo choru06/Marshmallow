@@ -2,7 +2,7 @@
 
 우유빛 종이, 코코아색 글자, 말랑한 버튼으로 만드는 **디저트 데스크톱**입니다. Quickshell QML 터치 셸과 Rust 데몬(`companion-shell/standalone/`)을 현재 개발·검증 기준으로 삼아 앱 바·제어 센터·바탕 화면 위젯·다이나믹 아일랜드·창 배치·네이티브 앱(`apps/native/`)을 제공합니다. 가로에서는 두 창이나 사분면을 나란히 배치하고, 세로에서는 위아래로 펼쳐 쓸 수 있습니다.
 
-**장기적으로는 전용 Wayland 컴포지터 [`compositor/`](compositor/) (`marshmallow-compositor`, Smithay 0.7 · GPL-3.0-or-later)까지 자체 개발해 주력 컴포지터로 전환할 예정입니다.** 현재는 0단계(중첩 `winit` · `headless`, 4방향 스냅·드래그 미리보기·번호 작업 공간 9개)를 구현하며 독립 세션의 `ext-toplevel` 경로로 연결되고 있으며, 과도기 기준으로는 기존 컴포지터(Hyprland·Niri·Wayfire·Labwc·KWin) 위 독립 세션을 함께 유지합니다. KDE Plasma 6 전역 테마·패널·알림 호환 경로는 아직 동작하지만 곧 제거할 예정입니다.
+**장기적으로는 전용 Wayland 컴포지터 [`compositor/`](compositor/) (`marshmallow-compositor`, Smithay 0.7 · GPL-3.0-or-later)까지 자체 개발해 주력 컴포지터로 전환할 예정입니다.** 현재 0단계(중첩 `winit` · `headless`, 4방향/사용자 정의 스냅·스냅 그룹·Overview·연속 스트립·번호 작업 공간 9개)에 더해, Stage 1~6 프로토타입(`wlr-screencopy-unstable-v1` 화면 캡처, `xwayland-satellite` 연동, `wlr-foreign-toplevel-management` 창 제어 및 `MARSHMALLOW_COMPOSITOR=marshmallow` 데몬 백엔드, 터치패드 제스처·`tablet-v2`, DRM 커넥터 자동 선택·`--allow-active-takeover`·출력 회전·libinput 설정, 로그인 세션 프로토타입)까지 구현돼 있으며, 과도기 기준으로는 기존 컴포지터(Hyprland·Niri·Wayfire·Labwc·KWin) 위 독립 세션을 함께 유지합니다. KDE Plasma 6 전역 테마·패널·알림 호환 경로는 아직 동작하지만 곧 제거할 예정입니다.
 
 | 문서 | 다루는 내용 |
 | --- | --- |
@@ -36,12 +36,14 @@ python3 touch_session.py install --standalone --apply
 sh companion-shell/standalone/start.sh --recovery-ui
 ```
 
-### 2. 전용 Wayland 컴포지터 `compositor/` (0단계 개발 중)
+### 2. 전용 Wayland 컴포지터 `compositor/` (0단계 + Stage 1~6 프로토타입)
 
-저장소 루트의 [`compositor/`](compositor/)는 차기 주력 컴포지터를 목표로 개발 중인 Smithay 0.7 기반 Wayland 컴포지터입니다. 현재 0단계에서는 기존 데스크톱 안의 `winit` 중첩 창 또는 `headless` 백엔드로 실행하며, `ext-workspace-v1`과 `marshmallow-window-workspace-v1`으로 9개 작업 공간과 셸을 연결합니다. ([빌드·규격·6단계 로드맵](docs/COMPOSITOR.ko.md))
+저장소 루트의 [`compositor/`](compositor/)는 차기 주력 컴포지터를 목표로 개발 중인 Smithay 0.7 기반 Wayland 컴포지터입니다. 중첩 `winit` · `headless` 백엔드와 함께 `ext-workspace-v1` · `marshmallow-window-workspace-v1` · `zwlr_foreign_toplevel_manager_v1` · `zwlr_screencopy_manager_v1` · `xwayland-satellite` 감독 · 출력 회전(`--transform`) · libinput 설정 · 실험적 `native-session`(libseat/DRM/GBM/커넥터 자동 탐색·`--allow-active-takeover`) 및 로그인 세션 래퍼([`marshmallow-session.sh`](companion-shell/standalone/marshmallow-session.sh), [`marshmallow.desktop`](companion-shell/standalone/marshmallow.desktop)) 프로토타입을 포함합니다. ([빌드·규격·6단계 로드맵](docs/COMPOSITOR.ko.md))
 
 ```sh
-cargo run --manifest-path compositor/Cargo.toml -- --backend winit --spawn "MARSHMALLOW_COMPOSITOR=ext-toplevel sh companion-shell/standalone/start.sh --run"
+cargo build --locked --manifest-path compositor/Cargo.toml
+MARSHMALLOW_COMPOSITOR_BIN=./compositor/target/debug/marshmallow-compositor \
+    sh companion-shell/standalone/marshmallow-session.sh --nested
 ```
 
 ### 3. 기존 KDE Plasma 6 시작 도구 및 호환 경로 (제거 예정)
@@ -136,6 +138,10 @@ python3 touch_session.py install --autostart --desktop-font --gtk3 --apply
 
 **14가지 재질과 10가지 토핑 선택**, 기존 네 팔레트와 직접 입력한 강조색·바탕색을 자유롭게 조합합니다. **프리즘·오로라·설탕가루·비눗방울·바느질·금박** 효과를 두 겹까지 더하고, 패널·독·위젯·버튼마다 다른 재질을 고를 수 있습니다. 랜덤 뽑기·색상 유지 뽑기·되돌리기와 말랑·둥실·갸웃 버튼 반응도 제공합니다. 둥근 정도·광택·질감·그림자·효과 농도까지 내 프리셋과 JSON에 보관하며, 테마를 골라도 움직임·접근성·위젯·아일랜드 설정은 유지합니다.
 
+| 테마 공방 직접 조합 (`Theme-Mixer.png`) | 빠른 도구 색상·대비 (`Everyday-Color.png`) |
+| --- | --- |
+| ![테마 공방 직접 조합 최신 Qt 6.12.1 offscreen 렌더](art/Theme-Mixer.png) | ![빠른 도구 색상·대비 최신 Qt 6.12.1 offscreen 렌더](art/Everyday-Color.png) |
+
 [테마 24종과 자세한 사용법](docs/THEMES.ko.md) · [밝은 테마](art/Material-Themes-Light.png) · [밤 테마](art/Material-Themes-Dark.png) · [효과와 부분별 조합](art/Theme-Effects-Light.png) · [직접 조합 화면](art/Theme-Mixer.png)
 
 위 테마 이미지는 Qt 6.12.1 offscreen·software로 렌더한 실제 QML 부품과 예시 내용입니다. 새 질감과 사용자 색상은 터치 셸에 적용하며, 지원 앱은 기존 네 바탕 팔레트를 사용합니다.
@@ -155,6 +161,12 @@ python3 touch_session.py install --autostart --desktop-font --gtk3 --apply
 셸 외곽을 넘어 전용 앱과 호환성·AI 기반도 같은 저장소에서 함께 개발하고 있습니다.
 
 - **네이티브 앱과 MallowKit ([`apps/native/`](apps/native/README.ko.md))**: 공통 QML UI 키트(`MallowKit` 15종 등록 컴포넌트), 계산기(계산 기록 포함), 메모(Markdown 서식·읽기 전용 미리보기·태그·초안 복구·리터럴 찾기/바꾸기·JSON 백업), **작업 관리자 `processes`**(OS-09: `pid:` 정확 검색·정렬·프로세스 트리·`pidfd` 종료·DRM/NVIDIA/Intel GPU 상세, `--standalone --task-manager` 번들 런처 설치 지원). [기획 문서](docs/NATIVE-APPS.ko.md)
+
+| MallowKit 컨트롤 갤러리 (`Native-Apps-Gallery.png`) | 네이티브 메모 앱 (`Native-Notes.png`) |
+| --- | --- |
+| ![MallowKit 공통 컨트롤 갤러리 Qt 6.12.1 offscreen 렌더](art/Native-Apps-Gallery.png) | ![네이티브 메모 앱 Qt 6.12.1 offscreen 렌더](art/Native-Notes.png) |
+
+위 네이티브 앱 화면은 Qt 6.12.1 offscreen·software로 렌더한 실제 QML 앱 화면(샘플 데이터)입니다. 물리 기기 촬영 화면이 아닙니다.
 - **Mallow Compat ([`apps/compat/`](apps/compat/))**: Wine·Waydroid(Android)·Flatpak·Snap·Steam·AppImage와 Java·.NET·Mono·Python·Node.js·DOSBox·ScummVM·Box64·FEX·QEMU user-mode·Bottles·Distrobox 런타임을 명시적으로 계획·실행하고 파일별 호환 경로 후보를 조회하는 앱 호환성 CLI/플래너 계층(실제 앱 호환성은 별도 검증 필요). [호환 계층 문서](docs/MALLOW-COMPAT.ko.md)
 - **Mallow AI / Agent Desktop ([`mallow_agent/`](mallow_agent/))**: 승인 기반 프로토콜·OpenAI opt-in 어댑터·QML 미리보기 패널·CU0 의미 기반 컴퓨터 사용 fixture. [AI 기획](docs/AI-ASSISTANT.ko.md) · [CU0 설계](docs/AI-COMPUTER-USE.ko.md)
 

@@ -197,6 +197,7 @@ struct Client {
     frame_callbacks: usize,
     presentation: Option<WpPresentation>,
     presentation_sequences: Vec<u64>,
+    presentation_refreshes: Vec<u32>,
     foreign_titles: Vec<String>,
     pending_title: Option<String>,
 }
@@ -432,8 +433,9 @@ impl Dispatch<WlCallback, ()> for Client {
 
 impl Dispatch<WpPresentationFeedback, ()> for Client {
     fn event(state: &mut Self, _: &WpPresentationFeedback, event: wp_presentation_feedback::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
-        if let wp_presentation_feedback::Event::Presented { seq_hi, seq_lo, .. } = event {
+        if let wp_presentation_feedback::Event::Presented { seq_hi, seq_lo, refresh, .. } = event {
             state.presentation_sequences.push((u64::from(seq_hi) << 32) | u64::from(seq_lo));
+            state.presentation_refreshes.push(refresh);
         }
     }
 }
@@ -771,6 +773,7 @@ fn virtual_output_has_own_mode_layer_presentation_and_pixels() {
     surface.damage_buffer(0, 0, 800, 40);
     surface.commit();
     wait_until(&mut queue, &mut client, "secondary frame and presentation", |c| c.frame_callbacks == 1 && c.presentation_sequences.len() == 1);
+    assert_eq!(client.presentation_refreshes, vec![6_944_445]);
     let deadline = Instant::now() + TIMEOUT;
     while !path.exists() {
         assert!(Instant::now() < deadline, "secondary screenshot missing");

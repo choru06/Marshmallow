@@ -79,6 +79,40 @@ def thumbnail(raw):
         return b''
 
 
+class _BatchArtwork:
+    """Bounded exact-byte reuse for successful covers in one import batch."""
+    def __init__(self, max_entries=4, max_bytes=4 * 1024 * 1024):
+        self.entries = OrderedDict()
+        self.bytes = 0
+        self.max_entries = max_entries
+        self.max_bytes = max_bytes
+
+    def render(self, raw):
+        # MP4Cover is a bytes subclass; a plain immutable key is sufficient.
+        if not isinstance(raw, bytes) or not 0 < len(raw) <= min(MAX_ART, self.max_bytes):
+            return thumbnail(raw)
+        source = bytes(raw)
+        # A small index avoids hashing every large unique image. A hit is
+        # authorized only by the complete bytes, never by this signature.
+        key = (len(source), source[:32], source[-32:])
+        entry = self.entries.get(key)
+        if entry is not None and entry[0] == source:
+            self.entries.move_to_end(key)
+            return entry[1]
+        result = thumbnail(raw)
+        cost = len(source) + len(result)
+        if result and self.max_entries > 0 and cost <= self.max_bytes:
+            if entry is not None:
+                del self.entries[key]
+                self.bytes -= len(entry[0]) + len(entry[1])
+            while self.entries and (len(self.entries) >= self.max_entries or self.bytes + cost > self.max_bytes):
+                _, (old, value) = self.entries.popitem(last=False)
+                self.bytes -= len(old) + len(value)
+            self.entries[key] = (source, result)
+            self.bytes += cost
+        return result
+
+
 class InspectionCache:
     """One import worker's bounded cache of immutable observations, not file authority."""
     def __init__(self, max_entries=MAX_FOLDER_TRACKS, max_bytes=20 * 1024 * 1024):
@@ -112,7 +146,7 @@ class InspectionCache:
         self.bytes += cost
 
 
-def inspect_track(value, *, cache=None):
+def inspect_track(value, *, cache=None, _artwork=None):
     path = Path(value)
     if not path.is_absolute() or path.suffix.lower() not in SUFFIXES:
         raise ValueError('file-type')
@@ -153,7 +187,7 @@ def inspect_track(value, *, cache=None):
                     art = tags['covr'][0]
                 row = {'path': str(path), 'identity': before, 'title': field('TIT2', 'title', '\xa9nam') or safe_text(path.stem) or '—',
                        'artist': field('TPE1', 'artist', '\xa9ART'), 'album': field('TALB', 'album', '\xa9alb'),
-                       'duration': round(length * 1000), 'art': thumbnail(art)}
+                       'duration': round(length * 1000), 'art': thumbnail(art) if _artwork is None else _artwork.render(art)}
             if (fingerprint(os.fstat(stream.fileno())) != before
                     or fingerprint(path.lstat()) != before):
                 raise ValueError('changed-file')
@@ -167,9 +201,11 @@ def inspect_batch(paths, limit=MAX_BATCH, *, cache=None):
     if not paths or len(paths) > min(limit, MAX_FOLDER_TRACKS):
         raise ValueError('batch-limit')
     rows, skipped = [], 0
-    for path in dict.fromkeys(paths):
+    unique = dict.fromkeys(paths)
+    artwork = _BatchArtwork() if len(unique) > 1 else None
+    for path in unique:
         try:
-            rows.append(inspect_track(path) if cache is None else inspect_track(path, cache=cache))
+            rows.append(inspect_track(path, cache=cache, _artwork=artwork))
         except (OSError, ValueError, mutagen.MutagenError, OverflowError):
             skipped += 1
     return rows, skipped
@@ -320,7 +356,13 @@ class MusicLibrary:
         return self._playlist_snapshot()[0]
 
     def _playlist_snapshot(self, existing=None):
-        rows = [dict(row) for row in self.db.execute('SELECT * FROM playlists LIMIT ?', (MAX_PLAYLISTS + 1,))]
+        # Bound each value before SQLite materializes it in Python. A corrupt
+        # row must not allocate arbitrarily large strings or BLOBs in a view.
+        rows = [dict(row) for row in self.db.execute(
+            "SELECT CASE WHEN typeof(id)='text' AND length(CAST(id AS BLOB))<=32 THEN id END AS id, "
+            "CASE WHEN typeof(name)='text' AND length(CAST(name AS BLOB))<=320 THEN name END AS name, "
+            "CASE WHEN typeof(trackIds)='text' AND length(CAST(trackIds AS BLOB))<=? THEN trackIds END AS trackIds "
+            "FROM playlists LIMIT ?", (MAX_TRACKS * 36 + 2, MAX_PLAYLISTS + 1))]
         if len(rows) > MAX_PLAYLISTS:
             raise ValueError('playlist-limit')
         if existing is None:
@@ -331,9 +373,13 @@ class MusicLibrary:
         validated = set()
         valid_id = re.compile(r'[0-9a-f]{32}').fullmatch
         for row in rows:
-            if len(row['trackIds']) > MAX_TRACKS * 36 + 2:
+            if (any(row[key] is None for key in ('id', 'name', 'trackIds'))
+                    or len(row['name']) > 80):
                 raise ValueError('invalid-playlist')
-            ids = json.loads(row['trackIds'])
+            try:
+                ids = json.loads(row['trackIds'])
+            except (ValueError, RecursionError) as error:
+                raise ValueError('invalid-playlist') from error
             if type(ids) is not list or len(ids) > MAX_TRACKS:
                 raise ValueError('invalid-playlist')
             seen, kept = set(), []

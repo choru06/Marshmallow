@@ -497,6 +497,7 @@ ColumnLayout {
                 theme: panel.theme
                 Layout.fillWidth: true
                 adaptiveLabel: true
+                elideLabel: true
                 enabled: stream.visible && !streamSearch.inputMethodComposing && stream.percent >= 0 && audio.canAdjustNode(stream.modelData)
                 targetKey: stream.modelData
                 label: stream.name

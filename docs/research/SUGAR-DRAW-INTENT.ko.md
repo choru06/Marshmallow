@@ -1,0 +1,2 @@
+# Sugar Draw Intent — 무작위 도구의 요청 일관성
+기준 a71d92b0f9588771014f91f1316386182dcb86b1. 기존 draw는 release 시점의 mode/범위/항목/수량/중복 정책을 읽으므로 손을 누른 도중 입력이 바뀌어도 다른 추첨이 실행됩니다. active recipe의 실제 입력과 세대를 묶고, 변경/ABA/IME/숨김/최소화 동안 old contact를 철회. 단순 철회는 RNG 호출 0회, 결과와 접근성 안내 변경 없음. 계산 도중 reentrant RNG(테스트 또는 미래 공급자)는 중복을 차단하고 결과 공개 전 세대를 재검증. 새 키보드/접근성/포인터 활성화 및 이미 뽑은 결과를 다음 요청까지 보존하는 기존 정책 유지. 신규 timer/렌더러 없음. Node actual-source 회귀 3개 및 Qt Quick 실제 pointer 회귀 추가. 실제 Qt/CI 전 Draft.

@@ -40,7 +40,8 @@ def _expression(raw):
     return raw.split('#', 1)[0].translate(TRANSLATE).strip()
 
 
-def _evaluate(source, previous_lines=(), previous_rows=()):
+def _evaluate(source, previous_lines=(), previous_rows=(), *,
+              previous_calculations=(), calculations=None):
     if not isinstance(source, str) or len(source) > MAX_SOURCE:
         return {'rows': [], 'error': '계산 노트는 16,384자까지 입력할 수 있습니다.'}
     lines = source.split('\n')
@@ -53,10 +54,14 @@ def _evaluate(source, previous_lines=(), previous_rows=()):
             break
         rows.append(dict(row))
         _apply_row(values, row)
+    if calculations is not None:
+        calculations.extend(previous_calculations[:len(rows)])
     for number, raw in enumerate(lines[len(rows):], len(rows) + 1):
         expression = _expression(raw)
         row = {'line': number, 'kind': 'note', 'name': '', 'result': '', 'error': ''}
         rows.append(row)
+        if calculations is not None:
+            calculations.append(None)
         if not expression:
             continue
         assignment = ASSIGN.fullmatch(expression)
@@ -82,10 +87,21 @@ def _evaluate(source, previous_lines=(), previous_rows=()):
                 raise ValueError('숫자, 연산자, 변수 참조($이름)를 확인하세요.')
             if len(expanded) > MAX_INPUT:
                 raise ValueError('참조를 펼친 식은 128자까지 계산할 수 있습니다.')
-            result = calculate(expanded)
-            if not result['ok']:
-                raise ValueError(result['error'])
-            value = result['text']
+            if calculations is None:
+                result = calculate(expanded)
+                ok, value, error = result['ok'], result['text'], result['error']
+            else:
+                # Resolve and validate every reference first. Only the exact
+                # expanded expression is a safe key, including after line
+                # insertion, renaming or an earlier calculation failure.
+                entry = previous_calculations[number - 1] if number <= len(previous_calculations) else None
+                if entry is None or entry[0] != expanded:
+                    result = calculate(expanded)
+                    entry = (expanded, result['ok'], result['text'], result['error'])
+                calculations[-1] = entry
+                _, ok, value, error = entry
+            if not ok:
+                raise ValueError(error)
         except ValueError as error:
             row['error'] = str(error)
         else:
@@ -95,19 +111,23 @@ def _evaluate(source, previous_lines=(), previous_rows=()):
     return {'rows': rows, 'error': ''}
 
 class NotebookEvaluator:
-    """One window-local previous snapshot; reuse only the identical prefix."""
+    """One window-local snapshot, with exact expanded-expression reuse."""
     def __init__(self):
         self._lines = ()
         self._rows = ()
+        self._calculations = ()
 
     def evaluate(self, source):
-        result = _evaluate(source, self._lines, self._rows)
+        calculations = []
+        result = _evaluate(source, self._lines, self._rows,
+                           previous_calculations=self._calculations, calculations=calculations)
         if result['error']:
-            self._lines = self._rows = ()
+            self._lines = self._rows = self._calculations = ()
         else:
             self._lines = source.split('\n')
             # Never trust mutable rows returned to the caller/Qt bridge.
             self._rows = tuple(dict(row) for row in result['rows'])
+            self._calculations = tuple(calculations)
         return result
 
 

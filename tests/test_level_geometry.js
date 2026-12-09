@@ -80,3 +80,30 @@ test("signed wheel stream conserves angle units across reversals and multi-notch
         assert.equal(next.remainder,0);
     }
 });
+
+test("readout reserves endpoint and keeps separate lines within narrow geometry", () => {
+    for (const width of [48,80,120,240,359,360,400,800])
+    for (const caption of [0,20,100,350])
+    for (const value of [20,48,100,300])
+    for (const adaptive of [false,true]) {
+        const p=G.readout(width,caption,value,adaptive);
+        assert.ok(p.captionWidth>=0 && p.valueWidth>=0);
+        assert.ok(p.leading+p.captionWidth<=width-p.trailing+1e-9);
+        assert.ok(p.valueWidth<=width-2*p.trailing+1e-9);
+        if (!p.separate) assert.ok(p.leading+p.captionWidth+p.valueWidth<=width-p.trailing+1e-9);
+        if (!p.stacked) assert.ok(caption<=p.captionWidth);
+    }
+    assert.equal(G.readout(400,40,35,false).stacked,false);
+    assert.equal(G.readout(240,40,35,true).stacked,true);
+    assert.equal(G.readout(120,200,80,false).separate,true);
+});
+
+test("readout is finite at transient collapsed widths",()=>{
+    for(const width of [0,1,12,24,32,NaN,Infinity]){
+        const p=G.readout(width,NaN,20,false);
+        const w=Number.isFinite(width)?width:0;
+        assert.ok(Object.values(p).every(x=>typeof x==="boolean"||Number.isFinite(x)));
+        assert.ok(p.leading+p.captionWidth+p.trailing<=w+1e-9);
+        assert.ok(p.margin+p.icon<=w+1e-9);
+    }
+});

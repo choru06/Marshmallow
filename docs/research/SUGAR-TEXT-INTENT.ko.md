@@ -1,0 +1,2 @@
+# Sugar Text Intent — 입력과 읽은 결과의 세대
+기준 a71d92b0f9588771014f91f1316386182dcb86b1. 텍스트 도구는 clear/restore/preview/copy의 release에서 그때의 입력을 다시 읽으므로 누른 뒤 입력·선택·변환 모드가 바뀌거나 동일 값으로 돌아온 경우에도 새 내용에 작용할 수 있습니다. 한 개 actionGeneration으로 기존 invalidation 경로를 확장하고 press 시점의 세대에 묶습니다. IME 조합의 시작/종료, 숨김/최소화/비활성, 새 preview도 이전 의도를 무효화. 취소/키보드의 새 action은 기존 계약을 유지합니다. 원문·클립보드·되돌리기 데이터 보관 정책 변화 없음, 추가 timer/renderer 없음. Node source-extraction 회귀 3개 및 실제 Qt Quick 입력 회귀 추가. Qt/CI 전 Draft.

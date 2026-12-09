@@ -484,12 +484,9 @@ Canvas {
             } else if (effect === "sugar") {
                 crystalEdge(strength, false);
             } else if (effect === "bubbles") {
-                const count = Math.min(12, Math.max(4, Math.floor((w + h) / 44)));
-                for (let i = 0; i < count; ++i) {
-                    const side = i % 4;
-                    const along = (i * 47 + r + 12);
-                    const x = side < 2 ? along % Math.max(1, w - 18) + 9 : side === 2 ? 5.5 : w - 5.5;
-                    const y = side < 2 ? side === 0 ? 5.5 : h - 5.5 : along % Math.max(1, h - 18) + 9;
+                const plan = Edge.perimeterPlan(w,h,r,18,Math.min(12,Math.max(4,Math.floor((w+h)/44))),5,5.5);
+                for (let i = 0; i < plan.length; ++i) {
+                    const x = plan[i].x, y = plan[i].y;
                     const size = 2.4 + i % 3 * 0.7;
                     ellipse(x - size, y - size, size * 2, size * 2, alpha(mix(accent, white, 0.6), 0.16 * strength));
                     p.strokeStyle = alpha(mix(accent, white, dark ? 0.7 : 0.2), 0.62 * strength); p.lineWidth = 0.85;
@@ -512,11 +509,9 @@ Canvas {
                 }
             } else if (effect === "foil") {
                 const gold = Qt.rgba(0.85, 0.62, 0.26, 1), paleGold = Qt.rgba(1, 0.9, 0.58, 1);
-                for (let i = 0; i < Math.min(34, Math.ceil((w + h) / 18)); ++i) {
-                    const side = i % 4, along = i * 43 + 17;
-                    const edge = 3 + i % 3 * 2;
-                    const x = side < 2 ? along % w : side === 2 ? edge : w - edge;
-                    const y = side < 2 ? side === 0 ? edge : h - edge : along % h;
+                const plan = Edge.perimeterPlan(w,h,r,12,Math.min(34,Math.ceil((w+h)/18)),4,5);
+                for (let i = 0; i < plan.length; ++i) {
+                    const x = plan[i].x, y = plan[i].y;
                     const size = 1.7 + i % 3 * 0.8;
                     p.fillStyle = alpha(i % 2 ? paleGold : gold, 0.82 * strength);
                     p.beginPath(); p.moveTo(x, y - size); p.lineTo(x + size * 0.9, y - size * 0.25);
@@ -548,10 +543,9 @@ Canvas {
 
         // Decorations sit in the lower edge gutter. Compact controls stay quiet.
         if (ornamentPaint) {
-            const count = Math.min(9, Math.max(3, Math.floor(w / 58)));
-            const start = Math.max(r + 8, 18), end = Math.max(start, w - r - 8);
-            for (let i = 0; i < count; ++i) {
-                const x = start + (end - start) * (count === 1 ? 0.5 : i / (count - 1));
+            const plan = Edge.ornamentPlan(w,r);
+            for (let i = 0; i < plan.count; ++i) {
+                const x = plan.start + plan.step * i;
                 const y = h - 6 - (i % 2);
                 const tone = i % 2 ? accent : mix(accent, tint, 0.45);
                 p.save(); p.translate(x, y);

@@ -46,3 +46,18 @@ test("island clearance consumes shadow before readable space",()=> {
     }
     assert.equal(G.windowBudget(640,240,200,2).pad,0);
 });
+
+test("collapsed output geometry sacrifices edges before the reading viewport",()=>{
+    for(let w=1;w<=100;w++)for(let h=1;h<=100;h++)
+    for(const edge of [0,2,20,100,NaN])for(const b of [0,56,1000,NaN]){
+        const x=G.outputEdge(w,edge,true), available=w-2*x;
+        const p=G.windowBudget(available,h,b,edge);
+        assert.ok(x>=0&&available>=Math.min(w,48));
+        assert.ok(p.top>=0&&p.height>=Math.min(48,h));
+        assert.equal(p.top+p.height+p.bottomEdge,h);
+        assert.ok(p.pad===0);
+    }
+    assert.equal(G.outputEdge(320,2,true),2);
+    assert.equal(G.windowBudget(316,480,0,2).top,56);
+    assert.deepEqual({...G.windowBudget(1,1,1000,2)},{pad:0,top:0,height:1,bottomEdge:0});
+});

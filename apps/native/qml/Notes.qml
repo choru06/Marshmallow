@@ -1085,7 +1085,7 @@ MallowWindow {
                       ? qsTr("%1개 제목").arg(outlineDialog.outlineResult.items.length)
                           + (outlineDialog.outlineResult.limited ? qsTr(" · 일부만 표시") : "")
                       : outlineDialog.outlineResult.limited ? qsTr("본문이 목차 처리 한도를 초과했습니다.")
-                          : qsTr("# 제목 형식의 Markdown 제목이 없습니다.")
+                          : qsTr("Markdown 제목이 없습니다. (# 또는 밑줄 형식)")
             }
             ListView {
                 id: outlineList

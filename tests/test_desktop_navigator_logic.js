@@ -52,3 +52,42 @@ test("keyboard selection clamps and preserves category identity",()=>{
     assert.equal(logic.restoreIndex(rows,{kind:"workspace",key:"missing"}),0);
     assert.equal(logic.safeLabel("a\u202eb"),"a\ufffdb");
 });
+
+test("query plan preserves original relevance across mixed script and delimiter inputs",()=>{
+    const Search=require("./qml_js_loader")("WindowSearchLogic.js");
+    function initials(s) {
+    const letters="ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ";
+    return Array.from(s,c=>{const n=c.charCodeAt(0);return n>=0xac00&&n<=0xd7a3?letters[Math.floor((n-0xac00)/588)]:c;}).join("");
+}
+
+    function reference(query,fields) {
+    const tokens=Search.queryTokens(query.toLowerCase());
+    const values=fields.map(v=>String(v).toLowerCase());
+    let score=0;
+    for (const t of tokens) {
+        let best=0;
+        for (const v of values) {
+            const compact=v.replace(/[\s._-]/g,""),needle=t.replace(/[\s._-]/g,"");
+            best=Math.max(best,v===t?100:v.startsWith(t)?85:v.includes(t)?65:
+                needle&&compact.includes(needle)?50:/^[ㄱ-ㅎ]+$/.test(t)&&initials(v).includes(t)?45:0);
+        }
+        if (!best) return -1;
+        score+=best;
+    }
+    return score;
+}
+
+    const words=["","blender","Blender","org.kde.krita","a-b","a_b","a/b","a.b","a\ufeffb",
+        "a\u2003b","한글","작업환경","ㅈㅇㅎㄱ","ㄱ","ㄳ","Éditeur","😀","x/y","_","-","/","İ","Σ","a b","B","a"];
+    let seed=0x12345678;
+    function random(n) { seed=(Math.imul(seed,1664525)+1013904223)>>>0; return (seed>>>8)%n; }
+    for(let i=0;i<2000;i++) {
+        const fields=Array.from({length:random(35)},()=>words[random(words.length)]);
+        const query=Array.from({length:random(9)},()=>words[random(words.length)]).join([" ","\u3000","\u00a0"][random(3)]);
+        assert.equal(logic.localScore(query,fields),reference(query,fields),JSON.stringify({query,fields}));
+    }
+    // Exact matches must still beat earlier prefixes, compact and initial matches.
+    assert.equal(logic.localScore("blender",["blender project","b-l-e-n-d-e-r","Blender"]),100);
+    assert.equal(logic.localScore("blender krita",["Blender","Krita"]),200);
+    assert.equal(logic.localScore("","".split("")),0);
+});

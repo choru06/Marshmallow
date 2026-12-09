@@ -32,8 +32,9 @@ function subtitlePosition(position, delay) {
 
 function parseTimecode(text, duration) {
     if (typeof text !== "string" || text.length > 16) return -1;
-    const match = /^(?:(\d{1,3}):)?([0-5]?\d):([0-5]\d)(?:\.(\d{1,3}))?$/.exec(text.trim());
-    if (!match) return -1;
+    // Two fields mean elapsed minutes; three fields use clock minutes.
+    const match = /^(?:(\d{1,3}):)?(\d{1,5}):([0-5]\d)(?:\.(\d{1,3}))?$/.exec(text.trim());
+    if (!match || (match[1] !== undefined && !/^[0-5]?\d$/.test(match[2]))) return -1;
     const ms = (Number(match[1] || 0)*3600 + Number(match[2])*60 + Number(match[3]))*1000
         + Number((match[4] || "").padEnd(3, "0"));
     return validPosition(ms, duration) ? ms : -1;

@@ -2,11 +2,14 @@
 import os
 from pathlib import Path
 import sqlite3
+import stat
 import unicodedata
 from .notes_store import private_path
 
 MAX_FAMILIES = 4096
 MAX_FAVORITES = 512
+# Four UTF-8 bytes per code point plus SQLite row/header overhead.
+MAX_FAVORITE_ROW_BYTES = 4 * 256 + 1024
 SCHEMA = 'CREATE TABLE favorites (family TEXT PRIMARY KEY NOT NULL)'
 
 
@@ -81,16 +84,25 @@ def data_path():
 
 class Favorites:
     def __init__(self, path):
-        self.db = sqlite3.connect(private_path(path), timeout=0.2, isolation_level=None)
+        self.path = private_path(path)
+        self._directory_info = self.path.parent.lstat()
+        self._file_info = self.path.lstat()
+        self._invalid = False
+        self._check_storage()
+        self.db = sqlite3.connect(self.path, timeout=0.2, isolation_level=None)
         try:
+            self._check_storage()
+            self.db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, MAX_FAVORITE_ROW_BYTES)
             self.db.execute('PRAGMA trusted_schema=OFF')
             # Existing stores need only a read snapshot. Release it before
             # acquiring a writer lock, then recheck concurrent creation.
             for write in (False, True):
+                self._check_storage()
                 self.db.execute('BEGIN IMMEDIATE' if write else 'BEGIN')
                 version = self.db.execute('PRAGMA user_version').fetchone()[0]
                 objects = self.db.execute("SELECT type,name,sql FROM sqlite_master WHERE name NOT GLOB 'sqlite_*' LIMIT 2").fetchall()
                 if version == 1 and objects == [('table', 'favorites', SCHEMA)]:
+                    self._check_storage()
                     self.db.execute('COMMIT')
                     break
                 if version != 0 or objects:
@@ -98,16 +110,40 @@ class Favorites:
                 if write:
                     self.db.execute(SCHEMA)
                     self.db.execute('PRAGMA user_version=1')
+                self._check_storage()
                 self.db.execute('COMMIT')
         except BaseException:
             self.db.close()
             raise
 
+    def _check_storage(self):
+        if self._invalid:
+            raise ValueError('unsafe-storage')
+        try:
+            directory = self.path.parent.lstat()
+            info = self.path.lstat()
+            if (not os.path.samestat(directory, self._directory_info)
+                    or not stat.S_ISDIR(directory.st_mode) or directory.st_uid != os.getuid()
+                    or directory.st_mode & 0o077
+                    or not os.path.samestat(info, self._file_info)
+                    or not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                    or info.st_mode & 0o077 or info.st_nlink != 1):
+                raise ValueError('unsafe-storage')
+        except (OSError, ValueError) as error:
+            # A retired connection must never be revived by restoring its name.
+            self._invalid = True
+            raise ValueError('unsafe-storage') from error
+
     def close(self):
         self.db.close()
 
     def names(self):
-        rows = [row[0] for row in self.db.execute('SELECT family FROM favorites LIMIT ?', (MAX_FAVORITES + 1,))]
+        self._check_storage()
+        try:
+            rows = [row[0] for row in self.db.execute('SELECT family FROM favorites LIMIT ?', (MAX_FAVORITES + 1,))]
+        except sqlite3.DataError as error:
+            raise ValueError('invalid-favorites') from error
+        self._check_storage()
         if len(rows) > MAX_FAVORITES or not all(valid_name(name) for name in rows):
             raise ValueError('invalid-favorites')
         return set(rows)
@@ -115,6 +151,7 @@ class Favorites:
     def set(self, family, enabled):
         if not valid_name(family) or type(enabled) is not bool:
             raise ValueError('invalid-favorite')
+        self._check_storage()
         self.db.execute('BEGIN IMMEDIATE')
         try:
             existing = self.names()
@@ -124,6 +161,7 @@ class Favorites:
                 self.db.execute('INSERT OR IGNORE INTO favorites VALUES (?)', (family,))
             else:
                 self.db.execute('DELETE FROM favorites WHERE family=?', (family,))
+            self._check_storage()
             self.db.execute('COMMIT')
         except BaseException:
             if self.db.in_transaction:

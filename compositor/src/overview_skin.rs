@@ -94,12 +94,24 @@ fn raster(key: Key) -> Option<(Vec<u8>, i32, i32)> {
             let d = distance(x, y, w, h, radius);
             let outer = coverage(d);
             let inner = coverage(d + border).min(outer);
+            let i = ((row * rw + col) * 4) as usize;
+            // Fully covered fill has exactly the original premultiplied
+            // RGBA value. Most large card texels need no shadow or blend.
+            if inner == 1.0 && outer == 1.0 {
+                pixels[i..i + 3].copy_from_slice(&style.fill);
+                pixels[i + 3] = 255;
+                continue;
+            }
+            // The allocation is already transparent; no blend or write is
+            // necessary outside a plate without a shadow.
+            if outer == 0.0 && !style.shadow {
+                continue;
+            }
             // Compact smooth shadow falloff; not a live backdrop blur.
             let shadow = if style.shadow && outer < 1.0 {
                 let t = (distance(x, y - 3.0, w, h, radius).max(0.0) / 9.0).clamp(0.0, 1.0);
                 0.42 * (1.0 - t * t * (3.0 - 2.0 * t)) * (1.0 - outer)
             } else { 0.0 };
-            let i = ((row * rw + col) * 4) as usize;
             let alpha = ((outer + shadow) * 255.0).round() as u8;
             for channel in 0..3 {
                 let value = f64::from(style.fill[channel]) * inner
@@ -195,5 +207,79 @@ mod tests {
         drop(slots);
         assert!(skins.with_buffer(SLOT_COUNT, rect, style, 2, |_, _| ()).is_none());
         assert!(skins.with_buffer(0, Rectangle::new((0, 0).into(), (0, 30).into()), style, 2, |_, _| ()).is_none());
+    }
+
+    // Original blend, independent of the candidate's uniform-pixel paths.
+    fn reference_raster(key: Key) -> Option<(Vec<u8>, i32, i32)> {
+        let (rw, rh) = key.raster_size()?;
+        let style = key.style;
+        let pad = f64::from(style.pad());
+        let (w, h) = (f64::from(key.width), f64::from(key.height));
+        let (dx, dy) = ((w + 2.0 * pad) / f64::from(rw), (h + 2.0 * pad) / f64::from(rh));
+        let aa = dx.max(dy);
+        let radius = f64::from(style.radius);
+        let border = f64::from(style.border).min(w * 0.5).min(h * 0.5);
+        let coverage = |d: f64| (0.5 - d / aa).clamp(0.0, 1.0);
+        let mut pixels = vec![0u8; (rw * rh * 4) as usize];
+        for row in 0..rh {
+            let y = (f64::from(row) + 0.5) * dy - pad;
+            for col in 0..rw {
+                let x = (f64::from(col) + 0.5) * dx - pad;
+                let d = distance(x, y, w, h, radius);
+                let outer = coverage(d);
+                let inner = coverage(d + border).min(outer);
+                // Compact smooth shadow falloff; not a live backdrop blur.
+                let shadow = if style.shadow && outer < 1.0 {
+                    let t = (distance(x, y - 3.0, w, h, radius).max(0.0) / 9.0).clamp(0.0, 1.0);
+                    0.42 * (1.0 - t * t * (3.0 - 2.0 * t)) * (1.0 - outer)
+                } else { 0.0 };
+                let i = ((row * rw + col) * 4) as usize;
+                let alpha = ((outer + shadow) * 255.0).round() as u8;
+                for channel in 0..3 {
+                    let value = f64::from(style.fill[channel]) * inner
+                        + f64::from(style.rim[channel]) * (outer - inner);
+                    pixels[i + channel] = (value.round() as u8).min(alpha);
+                }
+                pixels[i + 3] = alpha;
+            }
+        }
+        Some((pixels, rw, rh))
+    }
+    
+    #[test]
+    fn uniform_pixels_preserve_every_rgba_byte() {
+        for (w,h) in [(1,1),(2,3),(7,2),(20,31),(128,72),(320,180),(1000,4),(513,700),(i32::MAX,i32::MAX)] {
+            for scale in 1..=4 {
+                for (radius,border,shadow) in [(0,0,false),(6,0,false),(16,4,false),(0,2,true),(12,2,true),(16,4,true)] {
+                    let style=Style::new(Color32F::new(0.123,0.67,0.91,1.0),Color32F::new(0.9,0.2,0.01,1.0),radius,border,shadow);
+                    let key=Key{width:w,height:h,scale,style};
+                    assert_eq!(raster(key),reference_raster(key),"{key:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "manual release-mode raster benchmark"]
+    fn benchmark_uniform_pixels() {
+        use std::{hint::black_box,time::Instant};
+        let keys:Vec<_>=[(320,180),(480,260),(120,50),(48,48)].into_iter().flat_map(|(width,height)|
+            [1,2,4].into_iter().map(move |scale| Key{width,height,scale,style:Style::new(
+                Color32F::new(0.1,0.2,0.3,1.0),Color32F::new(0.8,0.5,0.2,1.0),12,2,true)})).collect();
+        let run=|reference:bool| {
+            let start=Instant::now();
+            for key in &keys {
+                let _ = black_box(if reference {reference_raster(*key)} else {raster(*key)});
+            }
+            start.elapsed()
+        };
+        for _ in 0..3 {black_box(run(true));black_box(run(false));}
+        let mut old=Vec::new();let mut new=Vec::new();
+        for i in 0..15 {
+            if i%2==0 {old.push(run(true));new.push(run(false));}
+            else {new.push(run(false));old.push(run(true));}
+        }
+        old.sort_unstable();new.sort_unstable();
+        eprintln!("12 plates per sample: old p50={:?} p95={:?}, new p50={:?} p95={:?}",old[7],old[14],new[7],new[14]);
     }
 }

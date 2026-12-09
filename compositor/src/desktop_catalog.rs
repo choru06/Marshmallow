@@ -4,13 +4,13 @@ use std::{cmp::Ordering,collections::BTreeMap};
 use smithay::desktop::Window;
 use crate::{group_inventory::quoted,group_overview::{group_marker,label,page_range,window_marker},
     group_session,handlers::group_control::{epoch,error},shell::title_and_app_id,state::State,
-    window_search::{self,Field},wm::stack::WORKSPACE_COUNT};
+    window_search::{self,Field,QueryToken,max_score},wm::stack::WORKSPACE_COUNT};
 
 pub fn valid_kind(kind:&str)->bool { matches!(kind,"all"|"apps"|"groups"|"workspaces") }
-fn score(tokens:&[String],fields:&[Field])->Option<u32> {
+fn score(tokens:&[QueryToken],fields:&[Field])->Option<u32> {
     let mut total=0;
     for token in tokens {
-        let best=fields.iter().map(|f|f.score(token)).max().unwrap_or(0);
+        let best=max_score(fields.iter().map(|f|f.score(token)));
         if best==0 { return None; }
         total+=best;
     }

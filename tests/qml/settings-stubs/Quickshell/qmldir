@@ -4,3 +4,4 @@ Scope 1.0 Scope.qml
 DesktopEntry 1.0 DesktopEntry.qml
 singleton DesktopEntries 1.0 DesktopEntries.qml
 SystemClock 1.0 SystemClock.qml
+ElapsedTimer 1.0 ElapsedTimer.qml

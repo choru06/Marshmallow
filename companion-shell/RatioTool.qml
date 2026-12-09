@@ -23,6 +23,8 @@ ToolPage {
         : scaling ? MathTools.scaleSize(sourceWidth.text, sourceHeight.text, scaleAmount.text)
         : MathTools.resize(sourceWidth.text, sourceHeight.text, targetSize.text, axis)
     readonly property var pixels: MathTools.pixelSummary(sourceWidth.text, sourceHeight.text, result)
+    readonly property bool cropComposing: sourceWidth.inputMethodComposing || sourceHeight.inputMethodComposing
+        || cropWidth.inputMethodComposing || cropHeight.inputMethodComposing
     readonly property var percentage: MathTools.percent(percentBase.text, percentAmount.text, percentMode.currentValue || "part")
 
     ToolLabel { theme: tool.theme; text: "원래 크기 (가로 × 세로)" }
@@ -145,35 +147,103 @@ ToolPage {
             }
         }
         ToolLabel { theme: tool.theme; text: "원본 안에서 정확한 비율을 이루는 최대 정수 픽셀 영역을 구합니다. 파일은 변경하지 않습니다." }
-        Rectangle {
-            id: cropPreview
-            objectName: "ratioCropPreview"
-            visible: tool.cropping && tool.result.ok
-            Layout.fillWidth: true
-            implicitHeight: 144
-            radius: tool.theme.radius
-            color: tool.theme.card
-            readonly property real factor: visible ? Math.min(Math.max(0,width - 24)/tool.result.sourceWidth,120/tool.result.sourceHeight) : 0
-            Accessible.role: Accessible.StaticText
-            Accessible.name: visible ? tool.result.text + " px 자르기 미리보기, " + tool.result.boundsText : ""
-            Rectangle {
-                id: originalOutline
-                anchors.centerIn: parent
-                width: cropPreview.visible ? tool.result.sourceWidth * cropPreview.factor : 0
-                height: cropPreview.visible ? tool.result.sourceHeight * cropPreview.factor : 0
-                color: tool.theme.tint
-                border.color: tool.theme.secondary
-                border.width: 1
+    }
+    // The two non-crop panels share the same scale, so a size comparison
+    // cannot make a much smaller result look equal to the source.
+    Rectangle {
+        id: sizePreview
+        objectName: tool.cropping ? "ratioCropPreview" : "ratioSizePreview"
+        visible: tool.visible && tool.result.ok
+        Layout.fillWidth: true
+        implicitHeight: previewContent.implicitHeight + 24
+        radius: tool.theme.radius
+        color: tool.theme.card
+        readonly property var geometry: visible ? MathTools.ratioPreviewGeometry(canvas.width, canvas.height,
+            MathTools.number(sourceWidth.text), MathTools.number(sourceHeight.text), tool.result,
+            tool.fitting ? {width: MathTools.number(maxWidth.text), height: MathTools.number(maxHeight.text)} : null) : null
+        Accessible.role: Accessible.StaticText
+        Accessible.name: !visible ? "" : tool.cropping
+            ? tool.result.text + " px 자르기 미리보기, " + tool.result.boundsText
+            : "원본 " + MathTools.number(sourceWidth.text) + " × " + MathTools.number(sourceHeight.text)
+                + " px, 결과 " + tool.result.text + " px"
+                + (tool.fitting ? ", 최대 영역 " + MathTools.number(maxWidth.text) + " × " + MathTools.number(maxHeight.text) + " px" : "")
+        ColumnLayout {
+            id: previewContent
+            anchors.fill: parent
+            anchors.margins: 12
+            spacing: 6
+            Text {
+                Layout.fillWidth: true
+                text: tool.cropping ? "원본 안의 자르기 영역" : tool.fitting ? "원본 · 최대 영역과 결과" : "원본 · 결과"
+                textFormat: Text.PlainText
+                color: tool.theme.secondary
+                font.family: tool.theme.fontFamily
+                font.pixelSize: tool.theme.typeScale.caption
+                wrapMode: Text.Wrap
+                Accessible.ignored: true
+            }
+            Item {
+                id: canvas
+                objectName: "ratioPreviewCanvas"
+                Layout.fillWidth: true
+                Layout.preferredHeight: 120
+                clip: true
+                Accessible.ignored: true
                 Rectangle {
-                    objectName: "ratioCropArea"
-                    x: cropPreview.visible ? tool.result.left * cropPreview.factor : 0
-                    y: cropPreview.visible ? tool.result.top * cropPreview.factor : 0
-                    width: cropPreview.visible ? tool.result.width * cropPreview.factor : 0
-                    height: cropPreview.visible ? tool.result.height * cropPreview.factor : 0
+                    id: originalOutline
+                    objectName: "ratioPreviewSource"
+                    readonly property var rect: sizePreview.geometry ? sizePreview.geometry.source : null
+                    visible: !!rect && sizePreview.geometry?.legible === true
+                    x: rect ? rect.x : 0; y: rect ? rect.y : 0
+                    width: rect ? rect.width : 0; height: rect ? rect.height : 0
+                    color: tool.theme.tint
+                    border.color: tool.theme.secondary
+                    border.width: tool.theme.highContrast === true ? 2 : 1
+                }
+                Rectangle {
+                    objectName: "ratioFitBounds"
+                    readonly property var rect: sizePreview.geometry ? sizePreview.geometry.limit : null
+                    visible: !!rect && sizePreview.geometry?.legible === true
+                    x: rect ? rect.x : 0; y: rect ? rect.y : 0
+                    width: rect ? rect.width : 0; height: rect ? rect.height : 0
+                    color: "transparent"
+                    border.color: tool.theme.secondary
+                    border.width: tool.theme.highContrast === true ? 2 : 1
+                }
+                Rectangle {
+                    objectName: tool.cropping ? "ratioCropArea" : "ratioPreviewOutput"
+                    readonly property var rect: sizePreview.geometry ? sizePreview.geometry.output : null
+                    visible: !!rect && sizePreview.geometry?.legible === true
+                    x: rect ? rect.x : 0; y: rect ? rect.y : 0
+                    width: rect ? rect.width : 0; height: rect ? rect.height : 0
                     color: tool.theme.paper
                     border.color: tool.theme.berry
-                    border.width: 2
+                    border.width: Math.min(2, width/2, height/2)
                 }
+                Text {
+                    anchors.centerIn: parent
+                    width: parent.width
+                    visible: !sizePreview.geometry || !sizePreview.geometry.legible
+                    text: "비율 차이가 커서 도형 대신 아래의 정확한 수치를 확인하세요."
+                    color: tool.theme.secondary
+                    font.family: tool.theme.fontFamily
+                    font.pixelSize: tool.theme.typeScale.caption
+                    horizontalAlignment: Text.AlignHCenter
+                    wrapMode: Text.Wrap
+                    Accessible.ignored: true
+                }
+            }
+            Text {
+                Layout.fillWidth: true
+                text: tool.cropping ? "안쪽 윤곽 = 남기는 영역 · 나머지 = 잘리는 영역"
+                    : tool.fitting ? "왼쪽 원본 · 오른쪽 결과와 최대 영역 · 같은 축척"
+                    : "왼쪽 원본 · 오른쪽 결과 · 같은 축척"
+                textFormat: Text.PlainText
+                color: tool.theme.secondary
+                font.family: tool.theme.fontFamily
+                font.pixelSize: tool.theme.typeScale.caption
+                wrapMode: Text.Wrap
+                Accessible.ignored: true
             }
         }
     }
@@ -193,15 +263,36 @@ ToolPage {
         onCopyRequested: text => tool.copyRequested(text)
     }
     TouchButton {
+        id: coordinateCopy
         objectName: "ratioCopyCropCoordinates"
         theme: tool.theme
         visible: tool.cropping && tool.result.ok
-        enabled: visible
+        enabled: snapshot !== ""
         Layout.fillWidth: true
         plain: true
-        text: "자르기 좌표 복사"
+        property bool held: false
+        property bool invalidated: false
+        property bool retry: false
+        property string pressedSnapshot: ""
+        readonly property string snapshot: tool.cropping && tool.result.ok && visible && tool.visible && tool.enabled && !tool.cropComposing
+            && Window.visibility !== Window.Hidden && Window.visibility !== Window.Minimized
+            ? tool.result.sourceWidth + "x" + tool.result.sourceHeight + ":" + tool.result.coordinates : ""
+        onSnapshotChanged: {
+            if (held && snapshot !== pressedSnapshot) invalidated = true;
+            if (!snapshot) retry = false;
+        }
+        function clearPress() { held = false; invalidated = false; pressedSnapshot = ""; }
+        onPressed: { pressedSnapshot = snapshot; invalidated = !snapshot; held = true; retry = false; }
+        onCanceled: clearPress()
+        text: retry ? "자르기 좌표 다시 복사" : "자르기 좌표 복사"
         label: visible ? text + ", " + tool.result.coordinates : text
-        onClicked: if (tool.cropping && tool.result.ok) tool.copyRequested(tool.result.coordinates)
+        onClicked: {
+            const expected = held ? pressedSnapshot : snapshot;
+            const accepted = !invalidated && expected !== "" && expected === snapshot;
+            clearPress();
+            retry = !accepted && snapshot !== "";
+            if (accepted && expected === snapshot) tool.copyRequested(tool.result.coordinates);
+        }
     }
     TouchButton {
         objectName: "ratioTextureToggle"
@@ -220,22 +311,51 @@ ToolPage {
         visible: tool.textureOpen
         Layout.fillWidth: true
         spacing: 8
-        readonly property string formatId: textureFormat.currentValue || "raw"
+        readonly property string kind: textureKind.currentValue || "2d"
+        readonly property string formatId: kind === "volume" ? "raw" : textureFormat.currentValue || "raw"
         readonly property bool raw: formatId === "raw"
         readonly property var block: raw ? null : TextureMath.blockFormat(formatId)
         readonly property var estimate: visible && tool.result.ok
-            ? (raw ? TextureMath.estimate(tool.result.width, tool.result.height,
-                Number(textureChannels.currentValue), Number(textureBits.currentValue),
-                tool.textureMipmaps, MathTools.number(textureCount.text))
-                : TextureMath.estimateBlock(tool.result.width,tool.result.height,formatId,
-                    tool.textureMipmaps,MathTools.number(textureCount.text))) : null
-        ToolLabel { theme: tool.theme; heading: true; text: "2D 텍스처 데이터 용량" }
+            ? TextureMath.estimateTexture(tool.result.width,tool.result.height,
+                kind === "volume" ? MathTools.number(textureDepth.text) : 1, kind, formatId,
+                Number(textureChannels.currentValue),Number(textureBits.currentValue),
+                tool.textureMipmaps,MathTools.number(textureCount.text)) : null
+        ToolLabel { theme: tool.theme; heading: true; text: "텍스처 데이터 용량" }
         ToolLabel {
             theme: tool.theme
             text: tool.result.ok ? "계산된 크기: " + tool.result.text + " px" : "먼저 올바른 크기를 계산하세요."
         }
         ToolChoice {
+            id: textureKind
+            objectName: "textureKind"
+            theme: tool.theme
+            label: "텍스처 종류"
+            model: [{id:"2d",label:"2D 텍스처"},{id:"cube",label:"큐브맵 · 6면"},
+                {id:"volume",label:"3D 볼륨 · 비압축"}]
+            currentIndex: 0
+        }
+        ToolLabel {
+            theme: tool.theme
+            visible: texturePanel.kind === "volume"
+            text: "깊이 (텍셀) · 밉맵마다 세 축 모두 절반으로 감소"
+        }
+        ToolField {
+            id: textureDepth
+            objectName: "textureDepth"
+            visible: texturePanel.kind === "volume"
+            theme: tool.theme
+            label: "볼륨 깊이 (텍셀, 1~10000000)"
+            text: "1"
+            inputMethodHints: Qt.ImhDigitsOnly
+        }
+        ToolLabel {
+            theme: tool.theme
+            visible: texturePanel.kind === "cube"
+            text: "정사각형 한 면의 크기로 6면 전체를 계산합니다."
+        }
+        ToolChoice {
             id: textureFormat
+            visible: texturePanel.kind !== "volume"
             objectName: "textureFormat"
             theme: tool.theme
             label: "텍스처 저장 형식"
@@ -264,7 +384,7 @@ ToolPage {
             id: textureCount
             objectName: "textureCount"
             theme: tool.theme
-            label: "같은 크기·형식 텍스처 수 (1~1000)"
+            label: texturePanel.kind === "cube" ? "큐브맵 수 (1~1000)" : texturePanel.kind === "volume" ? "볼륨 수 (1~1000)" : "같은 크기·형식 텍스처 수 (1~1000)"
             text: "1"
             inputMethodHints: Qt.ImhDigitsOnly
         }
@@ -290,7 +410,9 @@ ToolPage {
                 + texturePanel.estimate.levels + " 레벨" : ""
             copyValue: valid ? String(texturePanel.estimate.totalBytes) : ""
             copyLabel: "텍스처 전체 바이트 수 복사"
-            error: tool.result.ok ? "텍스처 수와 계산 범위를 확인하세요." : "먼저 올바른 크기를 계산하세요."
+            error: !tool.result.ok ? "먼저 올바른 크기를 계산하세요."
+                : texturePanel.kind === "cube" && tool.result.width !== tool.result.height ? "큐브맵은 가로와 세로가 같아야 합니다."
+                : "텍스처 수·깊이와 계산 범위를 확인하세요."
             onCopyRequested: text => tool.copyRequested(text)
         }
         ToolLabel {

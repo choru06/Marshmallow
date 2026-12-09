@@ -120,6 +120,38 @@ Item {
             picker.visible = false;
             verify(!picker.applySuggestion());
         }
+        function test_palette_permission_loss_cannot_revive_press() {
+            const picker = createTemporaryObject(palettePickerComponent, root);
+            verify(picker !== null);
+            picker.suggestions = [{accent:"#226688", tint:"#DDB0EA"}];
+            const apply = findChild(picker, "paletteApply");
+            verify(picker.canApply);
+            waitForRendering(picker);
+            mousePress(apply, apply.width / 2, apply.height / 2);
+            verify(picker.pressedSuggestion !== null);
+            config.settingsWritable = false;
+            verify(picker.invalidatedPress || picker.pressedSuggestion === null);
+            config.settingsWritable = true;
+            mouseRelease(apply, apply.width / 2, apply.height / 2);
+            compare(store.writeCount, 0);
+            verify(picker.applySuggestion());
+            flush();
+            compare(config.customAccent, "#226688");
+        }
+        function test_palette_disabled_request_and_navigation() {
+            const picker = createTemporaryObject(palettePickerComponent, root);
+            verify(picker !== null);
+            picker.suggestions = [{accent:"#226688", tint:"#DDB0EA"},{accent:"#934358", tint:"#F5CEDB"}];
+            picker.enabled = false;
+            verify(!picker.presentationActive);
+            verify(!picker.applySuggestion());
+            verify(!picker.moveSelection(1));
+            picker.request(false);
+            compare(picker.suggestions.length,2);
+            picker.enabled = true;
+            verify(picker.moveSelection(1));
+            compare(picker.selectedIndex,1);
+        }
         function test_save_status_and_text_scale() {
             const chip = findChild(appearance, "saveStatusChip");
             const selector = findChild(appearance, "textScaleSelector");
@@ -237,11 +269,18 @@ Item {
             const face = specimen.background;
             const size = Qt.size(specimen.width, specimen.height);
             verify(face.animatePress);
-            const sorbetAmount = face.responseAmount;
-            studio.pairingPreview = "recommended";
-            tryVerify(() => face.responseAmount > sorbetAmount);
+            // A control hidden in the collapsed reveal keeps its pull suppressed until a
+            // fresh contact, so the live recipe amount is measured while pressed.
             mousePress(specimen);
             tryVerify(() => face.effectivePressure > 0.1);
+            const sorbetAmount = face.responseAmount;
+            verify(sorbetAmount > 0);
+            mouseRelease(specimen);
+            tryVerify(() => face.effectivePressure < 0.05);
+            studio.pairingPreview = "recommended";
+            mousePress(specimen);
+            tryVerify(() => face.effectivePressure > 0.1);
+            tryVerify(() => face.responseAmount > sorbetAmount);
             mouseRelease(specimen);
             compare(Qt.size(specimen.width, specimen.height), size);
             compare(store.writeCount,0);

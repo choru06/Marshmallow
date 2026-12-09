@@ -95,3 +95,32 @@ class SearchCacheTests(unittest.TestCase):
             self.search('Blender',(core.Page(0,0),core.Page(0,999)))
         self.assertIsNone(self.cache.documents)
         self.assertEqual(self.cache.bytes,0)
+
+    def test_append_undo_redo_and_partial_replacement_preserve_only_unchanged_text(self):
+        from sys import getsizeof
+        original = core.pdfium.PdfPage.get_textpage
+        extracted = []
+        def extract(page):
+            extracted.append(1)
+            return original(page)
+        first_docs = self.docs[:1]
+        first_pages = self.pages[:3]
+        with patch.object(core.pdfium.PdfPage, 'get_textpage', extract):
+            self.assertEqual(core.search_pages(first_docs, first_pages, 'Blender', cache=self.cache), [0])
+            self.assertEqual(len(extracted), 3)
+            self.assertEqual(self.search('Blender'), [0, 3])
+            self.assertEqual(len(extracted), 5)
+            self.assertEqual(core.search_pages(first_docs, first_pages, 'Blender', cache=self.cache), [0])
+            self.assertEqual(len(extracted), 5)
+            self.assertEqual(set(self.cache.texts), {(0, 0), (0, 1), (0, 2)})
+            self.assertEqual(self.search('Blender'), [0, 3])
+            self.assertEqual(len(extracted), 7)
+            replacement = core.load_document('a.pdf', text_pdf(['Other', 'Mallow', '']))
+            docs = (replacement, self.docs[1])
+            self.assertEqual(core.search_pages(docs, self.pages, 'Blender', cache=self.cache), [3])
+            self.assertEqual(len(extracted), 10)
+            self.assertEqual(self.cache.bytes, sum(getsizeof(k) + getsizeof(v) + 128
+                                                  for k, v in self.cache.texts.items()))
+            self.cache.prepare(())
+            self.assertEqual(self.cache.bytes, 0)
+            self.assertFalse(self.cache.texts)

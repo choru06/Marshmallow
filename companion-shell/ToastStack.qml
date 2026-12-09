@@ -64,7 +64,8 @@ PanelWindow {
         Math.max(Number(shell.islandRowBottom) || 0, Number(shell.islandBottom) || 0), edgeMargin)
     readonly property int pad: budget.pad
     readonly property int edgeMargin: 2
-    readonly property real availableWidth: Math.max(1, shell.targetScreen.width - 2 * edgeMargin)
+    readonly property int horizontalEdge: Geometry.outputEdge(shell.targetScreen.width,edgeMargin,true)
+    readonly property real availableWidth: Math.max(1, shell.targetScreen.width - 2 * horizontalEdge)
     readonly property real availableHeight: budget.height
     // A growing stack moves older cards down before the native window has
     // followed. Judge them against the height being granted, so an arrival
@@ -80,7 +81,7 @@ PanelWindow {
     // Under the status chip, and below the island's own row on a narrow output,
     // folded or open, so a new popup is never hidden behind it.
     margins.top: budget.top
-    margins.right: edgeMargin
+    margins.right: horizontalEdge
     // Shadow space belongs to the native window's budget, not outside it.
     implicitWidth: Math.min(380 + 2 * pad, availableWidth)
     implicitHeight: Math.min(toastColumn.implicitHeight + 2 * pad, availableHeight)

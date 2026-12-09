@@ -146,7 +146,10 @@ def scan(path, cancelled=lambda: False, clock=boot_clock, progress=None):
                                 if (actual.st_dev, actual.st_ino) != ident:
                                     raise OSError('directory changed')
                                 dirs.add(ident)
-                                a, l = walk(child, target, depth+1, actual)
+                                # Retain the first observation, not the later open
+                                # stamp: changes between stat and open also make
+                                # this recursive aggregate a partial observation.
+                                a, l = walk(child, target, depth+1, info)
                                 a += actual.st_blocks * 512
                             finally:
                                 os.close(child)

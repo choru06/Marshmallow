@@ -13,6 +13,7 @@ Item {
     Shell.TimerState { id: countdown; theme: config }
     Shell.MediaState { id: sharedMedia }
     Standalone.IdleInhibitState { id: idleLease; executable:"fixture-daemon" }
+    Component { id: networkCopyFixture; Shell.NetworkCopyButton {} }
     Component { id: recordingComponent; Shell.RecordingState { allowed: true } }
     Component { id: extrasComponent; Shell.SessionExtras {} }
     Component { id: timedQuietCenterComponent; Shell.NotifyCenter {} }
@@ -378,6 +379,8 @@ Item {
             tryVerify(() => check.snapshot !== null);
             compare(findChild(check, "networkConnectivityStatus").text, "인터넷 검사 · 로그인 필요");
             compare(findChild(check, "networkResolutionStatus").text, "이름 해석 · 확인 실패");
+            compare(findChild(check,"networkConnectivitySeal").kind,"attention");
+            compare(findChild(check,"networkResolutionSeal").kind,"cross");
             verify(findChild(check, "networkConnectivityAdvice").text.includes("로그인"));
             verify(findChild(check, "networkResolutionAdvice").text.includes("DNS"));
             verify(check.connectivityAdvice("full") === "");
@@ -424,6 +427,29 @@ Item {
             tryVerify(()=>addrReq.running&&routeReq.running);
             verify(!checkReq.running && check.snapshot===null);
             verify(!card.summaryReady);
+        }
+        function test_network_copy_contact_cannot_cross_observation_replacement() {
+            const button=createTemporaryObject(networkCopyFixture,root,{theme:config,width:160,height:50,z:1000,
+                observation:{},payload:"192.0.2.1",text:"복사"});
+            verify(button);
+            let values=[];
+            button.observedCopy.connect(value=>values.push(value));
+            const old=button.observation;
+            mousePress(button,80,25);
+            verify(button.pressed);
+            button.observation={};
+            button.observation=old;
+            mouseRelease(button,80,25);
+            compare(values,[]);
+            mouseClick(button,80,25);
+            compare(values,["192.0.2.1"]);
+            mousePress(button,80,25);
+            button.payload="192.0.2.2";
+            mouseRelease(button,80,25);
+            compare(values.length,1);
+            button.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            compare(values,["192.0.2.1","192.0.2.2"]);
         }
         function test_network_summary_copy_excludes_addresses_and_waits_for_current_results() {
             scene.standaloneMode = true;
@@ -474,6 +500,29 @@ Item {
             verify(report.includes("IPv6 기본 경로: 확인 불가"));
             verify(report.includes("시스템 DNS: 1개"));
             verify(report.includes("연결 검사: 미실행"));
+            verify(card.summaryCopied);
+            const receipt = findChild(card, "networkSummaryReceipt");
+            verify(receipt.visible);
+            const previous = card.rows;
+            verify(fresh.focusControl(button.objectName));
+            keyPress(Qt.Key_Space);
+            verify(button.pressed);
+            card.rows = previous.concat([{name:"extra-private-device",linkState:"pending",addresses:[]}]);
+            verify(!card.summaryCopied);
+            keyRelease(Qt.Key_Space);
+            compare(Quickshell.clipboardText, report, "held copy cannot publish the new report");
+            verify(card.summaryRetry && receipt.visible);
+            verify(receipt.text.includes("다시 복사"));
+            keyClick(Qt.Key_Space);
+            verify(card.summaryCopied && !card.summaryRetry);
+            verify(Quickshell.clipboardText.includes("활성 네트워크 장치: 3개"));
+            verify(!Quickshell.clipboardText.includes("extra-private-device"));
+            const obsolete = card.summaryIntent();
+            card.rows = previous;
+            verify(!card.summaryCopied && !receipt.visible);
+            verify(!card.copySummary(obsolete));
+            verify(card.copySummary());
+            compare(Quickshell.clipboardText, report);
             for (const secret of ["private-device", "other-device", "192.0.2.8",
                     "2001:db8::8", "192.0.2.1", "127.0.0.53"])
                 verify(!report.includes(secret), secret);
@@ -929,6 +978,35 @@ Item {
             verify(point.y >= 0 && point.y <= controls.height, "focused timer action is scrolled into view");
             keyClick(Qt.Key_Space);
             compare(countdown.active, false);
+        }
+        function test_focus_reveal_waits_for_last_contact_and_respects_manual_scroll() {
+            controls.height = 160;
+            countdown.startFocus(5);
+            wait(20);
+            const scroller = findChild(controls, "controlsScroller");
+            const cancel = button("timerCancel");
+            scroller.contentY = scroller.originY;
+            scroller.acquireScrollLock(true);
+            scroller.acquireScrollLock(true);
+            const before = scroller.contentY;
+            cancel.forceActiveFocus(Qt.TabFocusReason);
+            wait(50);
+            compare(scroller.contentY, before);
+            scroller.releaseScrollLock();
+            wait(50);
+            compare(scroller.contentY, before);
+            scroller.releaseScrollLock();
+            tryVerify(() => {
+                const p = cancel.mapToItem(scroller, cancel.width / 2, cancel.height / 2);
+                return p.y >= 0 && p.y <= scroller.height;
+            });
+            scroller.suspendFollowing();
+            scroller.contentY = scroller.originY;
+            controls.height += 20;
+            wait(50);
+            compare(scroller.contentY, scroller.originY);
+            verify(cancel.activeFocus);
+            compare(countdown.active, true);
         }
         function test_calendar_navigation_and_today_use_the_shared_component() {
             scene.calendarOpen = true;
@@ -2095,6 +2173,31 @@ Item {
             compare(card.keyGroup,"basic");
         }
 
+        function test_identify_publication_retires_transient_topology_loss() {
+            const a={name:"DP-1",x:0,y:0,width:1280,height:720};
+            const b={name:"HDMI-A-1",x:1280,y:0,width:1280,height:720};
+            scene.standaloneMode=true;
+            scene.standaloneScreens=[a,b];
+            let nested=null;
+            const revoke=()=>{
+                if (identifyFixture.request) {
+                    nested=identifyFixture.begin(b.name,b);
+                    scene.standaloneScreens=[Object.assign({},a),b];
+                    scene.standaloneScreens=[a,b];
+                }
+            };
+            identifyFixture.requestChanged.connect(revoke);
+            try {
+                verify(!identifyFixture.begin(a.name,a));
+                compare(nested,false);
+                verify(!identifyFixture.active);
+                compare(identifyFixture.request,null);
+                verify(!identifyFixture.expiry.running);
+            } finally { identifyFixture.requestChanged.disconnect(revoke); }
+            verify(identifyFixture.begin(b.name,b));
+            verify(identifyFixture.active);
+            identifyFixture.cancel();
+        }
         function test_display_identify_is_explicit_shared_and_stops_on_topology_change() {
             scene.standaloneMode=true;
             const a={name:"DP-1",x:0,y:0,width:1280,height:720};
@@ -2240,7 +2343,7 @@ Item {
             verify(findChild(controls,"keepAwakeStatus").text.includes("약 1분 남음"));
             const previousTick=idleLease.lastScreenTick;
             idleLease.tickScreen(previousTick-120000);
-            compare(idleLease.remainingMinutes,1,"backward clock change preserves remaining time");
+            compare(idleLease.remainingMinutes,1,"invalid backward elapsed sample preserves remaining time");
             idleLease.tickScreen(idleLease.screenDeadline);
             verify(!idleLease.screenRequested);
             compare(idleLease.phase,"idle");
@@ -3009,6 +3112,35 @@ Item {
             verify(!retry.running);
             retry.triggered();
             verify(!probe.running && !lock.running);
+        }
+        function test_auto_lock_reentrant_idle_revocation_prevents_dispatch() {
+            const policy = createTemporaryObject(autoLockFixture, root);
+            policy.minutes = 5;
+            policy.lifecycle = {active:true,preparingForSleep:false,lockedHint:false};
+            policy.protocolAvailable = true;
+            const probe = findChild(policy,"autoLockProbe");
+            const request = findChild(policy,"autoLockRequest");
+            const grace = findChild(policy,"autoLockGrace");
+            tryVerify(() => probe.running);
+            finishRequest(probe,{available:true});
+            tryVerify(() => policy.watching && grace.running);
+            const monitor = findChild(policy,"autoLockMonitorFixture");
+            monitor.isIdle = true;
+            const revoke = () => {
+                if (policy.message === "화면 잠금 요청 중…") {
+                    monitor.isIdle = false;
+                    monitor.isIdle = true;
+                }
+            };
+            policy.messageChanged.connect(revoke);
+            try {
+                grace.triggered();
+                verify(!request.running);
+            } finally { policy.messageChanged.disconnect(revoke); }
+            monitor.isIdle = false;
+            monitor.isIdle = true;
+            tryVerify(() => request.running);
+            finishRequest(request,{requested:true,alreadyLocked:false});
         }
         function test_auto_lock_only_attempts_once_per_fresh_idle_period() {
             const policy = createTemporaryObject(autoLockFixture, root);

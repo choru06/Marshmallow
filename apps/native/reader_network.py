@@ -2,6 +2,7 @@
 import http.client
 import io
 import ipaddress
+import re
 import socket
 import ssl
 import time
@@ -10,6 +11,9 @@ from .reader_core import https_url, MAX_FEED, parse_feed
 
 FETCH_TIMEOUT = 20
 IO_TIMEOUT = 8
+MAX_CHUNK_LINE = 8192
+MAX_TRAILER_BYTES = 65536
+MAX_TRAILER_FIELDS = 100
 
 
 def public_address(value):
@@ -67,6 +71,56 @@ class _ResponseSocket:
         return io.BufferedReader(_DeadlineReader(self.sock, self.deadline))
 
 
+class FeedResponse(http.client.HTTPResponse):
+    """Require complete chunk framing before a feed can be published."""
+
+    def _read_next_chunk_size(self):
+        line = self.fp.readline(MAX_CHUNK_LINE + 1)
+        if len(line) > MAX_CHUNK_LINE or not line.endswith(b'\r\n'):
+            raise ValueError('invalid-chunk-size')
+        size, sep, extension = line[:-2].partition(b';')
+        if sep:
+            size = size.rstrip(b' \t')
+        if (not re.fullmatch(rb'[0-9A-Fa-f]{1,16}', size)
+                or any(c < 32 and c != 9 or c == 127 for c in extension)):
+            raise ValueError('invalid-chunk-size')
+        count = int(size, 16)
+        if count > MAX_FEED:
+            raise ValueError('feed-limit')
+        return count
+
+    def _read_and_discard_trailer(self):
+        total = fields = 0
+        while True:
+            line = self.fp.readline(min(MAX_CHUNK_LINE, MAX_TRAILER_BYTES-total) + 1)
+            total += len(line)
+            if total > MAX_TRAILER_BYTES or len(line) > MAX_CHUNK_LINE or not line.endswith(b'\r\n'):
+                raise ValueError('invalid-chunk-trailer')
+            if line == b'\r\n':
+                return
+            fields += 1
+            name, sep, value = line[:-2].partition(b':')
+            if (fields > MAX_TRAILER_FIELDS or not sep
+                    or not re.fullmatch(rb"[!#$%&'*+.^_\x60|~0-9A-Za-z-]+", name)
+                    or any(c < 32 and c != 9 or c == 127 for c in value)):
+                raise ValueError('invalid-chunk-trailer')
+
+    def _get_chunk_left(self):
+        # http.client otherwise discards two arbitrary bytes after a chunk
+        # and accepts EOF in place of the final empty trailer line.
+        left = self.chunk_left
+        if not left:
+            if left is not None and self._safe_read(2) != b'\r\n':
+                raise ValueError('invalid-chunk-delimiter')
+            left = self._read_next_chunk_size()
+            if left == 0:
+                self._read_and_discard_trailer()
+                self._close_conn()
+                left = None
+            self.chunk_left = left
+        return left
+
+
 class PinnedHTTPS(http.client.HTTPSConnection):
     def __init__(self, host, rows, deadline):
         super().__init__(host, 443, timeout=IO_TIMEOUT, context=ssl.create_default_context())
@@ -75,7 +129,7 @@ class PinnedHTTPS(http.client.HTTPSConnection):
         self.deadline = deadline
 
     def response_class(self, sock, *args, **kwargs):
-        return http.client.HTTPResponse(_ResponseSocket(sock, self.deadline), *args, **kwargs)
+        return FeedResponse(_ResponseSocket(sock, self.deadline), *args, **kwargs)
 
     def connect(self):
         _deadline_check(self.deadline)

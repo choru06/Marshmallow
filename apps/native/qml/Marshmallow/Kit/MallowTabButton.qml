@@ -8,6 +8,12 @@ TabButton {
     required property var theme
     implicitHeight: Math.max(theme.target, contentItem.implicitHeight + topPadding + bottomPadding)
     implicitWidth: Math.max(theme.target, contentItem.implicitWidth + leftPadding + rightPadding)
+    readonly property var owningBar: TabBar.tabBar
+    // A layout may still explicitly override width. For the shared TabBar,
+    // preserve every natural label and let Qt own overflow scrolling.
+    width: owningBar && owningBar.widthPlan && TabBar.index >= 0
+        && TabBar.index < owningBar.widthPlan.widths.length
+        ? owningBar.widthPlan.widths[TabBar.index] : implicitWidth
     padding: 8
     Layout.minimumWidth: theme.target
     Layout.minimumHeight: implicitHeight
