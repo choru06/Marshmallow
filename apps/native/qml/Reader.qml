@@ -57,7 +57,7 @@ MallowWindow {
         if (feed) host.refreshReader(feed)
         else refreshAllDialog.open()
     }
-    function refresh() {
+    function refresh(edgeDirection) {
         if (feed && !feeds.some(f => f.id === feed)) {
             feed = ""
             pageOffset = 0
@@ -68,7 +68,10 @@ MallowWindow {
         pageOffset = page.offset
         pageTotal = page.total
         pageSize = page.pageSize
-        select(rows.some(row => row.id === selectedId) ? selectedId : "")
+        const edge = edgeDirection === -1 ? rows.length - 1 : edgeDirection === 1 ? 0 : -1
+        const retained = rows.some(row => row.id === selectedId) ? selectedId : ""
+        // Select the new edge before deciding whether focused reading survives.
+        select(!pageError && edge >= 0 && edge < rows.length ? rows[edge].id : retained)
         if (focusReading && !selectedId) focusReading = false
     }
     function resetPage() {
@@ -87,12 +90,11 @@ MallowWindow {
         const target = pageOffset + delta * pageSize
         if (target < 0 || target >= pageTotal) return
         pageOffset = target
-        refresh()
+        refresh(selectEdge ? delta : 0)
         list.positionViewAtBeginning()
-        if (selectEdge && rows.length) {
-            const index = delta < 0 ? rows.length - 1 : 0
-            select(rows[index].id)
-            list.positionViewAtIndex(index, ListView.Contain)
+        if (selectEdge && selectedId) {
+            const index = rows.findIndex(row => row.id === selectedId)
+            if (index >= 0) list.positionViewAtIndex(index, ListView.Contain)
         }
     }
     function stepArticle(delta) {
