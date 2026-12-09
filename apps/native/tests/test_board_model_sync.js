@@ -34,6 +34,44 @@ assert.ok(operations.every(x=>x[0]==='move'||x[0]==='remove'));
 assert.deepEqual(data.map(r=>r.cardKey),edited.filter(r=>r.id!=='card31').map(r=>r.id));
 console.log('64-card identity, no-op, two-role edit, reorder and removal checks passed');
 
+{
+    // Filter the actual production model without deleting a live card.
+    sync(model, rows);
+    const retained = data.slice();
+    const only = rows.filter(r=>r.id==='card31');
+    operations.length=0;
+    sync(model,rows,only);
+    assert.equal(data.length,64);
+    assert.ok(operations.length===63);
+    assert.ok(operations.every(x=>x[0]==='set'&&x[2]==='cardPresented'));
+    for(let i=0;i<64;i++){
+        assert.equal(data[i],retained[i]);
+        assert.equal(data[i].cardPresented,i===31);
+    }
+    operations.length=0;
+    sync(model,rows,[]);
+    assert.deepEqual(operations,[['set',31,'cardPresented']]);
+    const hiddenEdit=rows.map((r,i)=>i===7?{...r,revision:2,source:'file:///new-preview.jpg'}:r);
+    operations.length=0;
+    sync(model,hiddenEdit,[]);
+    assert.deepEqual(operations,[['set',7,'cardRevision'],['set',7,'cardSource']]);
+    assert.equal(data[7],retained[7]);
+    operations.length=0;
+    sync(model,hiddenEdit,hiddenEdit);
+    assert.equal(operations.length,64);
+    assert.ok(operations.every(x=>x[0]==='set'&&x[2]==='cardPresented'));
+    for(let i=0;i<64;i++){
+        assert.equal(data[i],retained[i]);
+        assert.equal(data[i].cardPresented,true);
+    }
+    assert.equal(data[7].cardSource,'file:///new-preview.jpg');
+    // True deletion is still structural.
+    sync(model,hiddenEdit.filter(r=>r.id!=='card7'));
+    assert.equal(data.length,63);
+    assert.ok(!data.some(r=>r.cardKey==='card7'));
+}
+console.log('filter-only role changes, hidden preview update, recovery and actual deletion passed');
+
 // Check actual QML fit geometry without requiring a scene graph.
 const fitSource = qml.slice(qml.indexOf('    function fitGeometry('), qml.indexOf('    function fit()'));
 const fitGeometry = new Function(fitSource + ';return fitGeometry')();
