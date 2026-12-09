@@ -13,6 +13,15 @@ function marker(count, front, pending) {
 function primaryOffset(multi) { return multi ? -5 : 0; }
 function secondaryOffset(primaryWidth) { return primaryWidth / 2 + 2; }
 
+// The second bead grows from the first bead's edge; the whole silhouette
+// stays centered even when the width spring is interrupted mid-flight.
+function splitPose(primaryWidth, phase) {
+    const w = Number.isFinite(primaryWidth) ? Math.max(0, primaryWidth) : 0;
+    const p = Number.isFinite(phase) ? Math.max(0, Math.min(1, phase)) : 0;
+    return {progress: p, primary: -5 * p || 0, secondary: w / 2 + 2 * p,
+        dotWidth: 6 * p};
+}
+
 // Keep the resting icon inside its slot even at maximum hover. The existing
 // press spring and pointer-follow motion remain independent of this pose.
 function hoverPose(presence, width, height, iconSize) {
