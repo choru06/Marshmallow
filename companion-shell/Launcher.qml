@@ -1171,31 +1171,13 @@ ColumnLayout {
     // control can follow the finger instead (see PointerPull). The lists here
     // are covered with such controls, so a drag that starts at once still
     // scrolls: only a press that stays put for a moment takes the hold.
-    component HoldLock: Timer {
-        id: hold
+    component HoldLock: ScrollContactLock {
         required property Flickable view
-        // Another gesture already owns the finger.
         property bool busy: false
-        property int holders: 0
-        property bool locked: false
-        readonly property bool scrolling: busy || view.dragging
-        interval: 160
-        function acquire() {
-            holders = Math.max(0, holders) + 1;
-            if (holders === 1 && !locked && !scrolling) restart();
-        }
-        function release() {
-            holders = Math.max(0, holders - 1);
-            if (holders > 0) return;
-            stop();
-            locked = false;
-        }
-        onScrollingChanged: if (scrolling) stop()
-        onTriggered: {
-            if (holders <= 0 || scrolling) return;
-            locked = true;
-            view.cancelFlick();
-        }
+        presentationActive: view.visible && view.enabled && !!view.Window.window
+            && view.Window.visibility !== Window.Hidden && view.Window.visibility !== Window.Minimized
+        dragging: busy || view.dragging
+        onLockStarted: view.cancelFlick()
     }
     component EnterRing: Rectangle {
         objectName: "enterRing"
@@ -1619,9 +1601,9 @@ ColumnLayout {
         clip: true
         boundsBehavior: Flickable.StopAtBounds
         HoldLock { id: filterHold; view: filterStrip }
-        readonly property int interactionLocks: filterHold.holders
-        function acquireScrollLock() { filterHold.acquire(); }
-        function releaseScrollLock() { filterHold.release(); }
+        readonly property int interactionLocks: filterHold.count
+        function acquireScrollLock(immediate) { return filterHold.acquire(immediate); }
+        function releaseScrollLock(token) { filterHold.release(token); }
         interactive: !filterHold.locked
         Row {
             id: filters
@@ -1790,9 +1772,9 @@ ColumnLayout {
         contentWidth: width
         contentHeight: actionColumn.implicitHeight
         HoldLock { id: actionHold; view: actionScroll }
-        readonly property int interactionLocks: actionHold.holders
-        function acquireScrollLock() { actionHold.acquire(); }
-        function releaseScrollLock() { actionHold.release(); }
+        readonly property int interactionLocks: actionHold.count
+        function acquireScrollLock(immediate) { return actionHold.acquire(immediate); }
+        function releaseScrollLock(token) { actionHold.release(token); }
         interactive: contentHeight > height && !actionHold.locked
         clip: contentHeight > height
         boundsBehavior: Flickable.StopAtBounds
@@ -2026,9 +2008,9 @@ ColumnLayout {
                 boundsBehavior: Flickable.StopAtBounds
                 clip: true
                 HoldLock { id: recentHold; view: recentScroll }
-                readonly property int interactionLocks: recentHold.holders
-                function acquireScrollLock() { recentHold.acquire(); }
-                function releaseScrollLock() { recentHold.release(); }
+                readonly property int interactionLocks: recentHold.count
+                function acquireScrollLock(immediate) { return recentHold.acquire(immediate); }
+                function releaseScrollLock(token) { recentHold.release(token); }
                 interactive: !recentHold.locked
                 ScrollIndicator.horizontal: ScrollIndicator {}
                 Row {
@@ -2201,9 +2183,9 @@ ColumnLayout {
             boundsBehavior: Flickable.StopAtBounds
             flickableDirection: Flickable.VerticalFlick
             HoldLock { id: gridHold; view: grid; busy: categorySwipe.active }
-            readonly property int interactionLocks: gridHold.holders
-            function acquireScrollLock() { gridHold.acquire(); }
-            function releaseScrollLock() { gridHold.release(); }
+            readonly property int interactionLocks: gridHold.count
+            function acquireScrollLock(immediate) { return gridHold.acquire(immediate); }
+            function releaseScrollLock(token) { gridHold.release(token); }
             interactive: !gridHold.locked
             readonly property int columns: Math.max(1, Math.floor(gridFrame.width / 148))
             cellWidth: Math.floor(width / columns)

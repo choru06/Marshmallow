@@ -3156,27 +3156,16 @@ Scope {
                     // A finger resting on an icon keeps the row still, so the icon
                     // can follow it (see PointerPull). The row is all icons, so a
                     // drag that starts at once still scrolls it.
-                    property int interactionLocks: 0
-                    property bool holdLocked: false
-                    function acquireScrollLock() {
-                        interactionLocks = Math.max(0, interactionLocks) + 1;
-                        if (interactionLocks === 1 && !holdLocked && !dragging) pinnedHold.restart();
-                    }
-                    function releaseScrollLock() {
-                        interactionLocks = Math.max(0, interactionLocks - 1);
-                        if (interactionLocks > 0) return;
-                        pinnedHold.stop();
-                        holdLocked = false;
-                    }
-                    onDraggingChanged: if (dragging) pinnedHold.stop()
-                    Timer {
+                    readonly property int interactionLocks: pinnedHold.count
+                    readonly property bool holdLocked: pinnedHold.locked
+                    function acquireScrollLock(immediate) { return pinnedHold.acquire(immediate); }
+                    function releaseScrollLock(token) { pinnedHold.release(token); }
+                    ScrollContactLock {
                         id: pinnedHold
-                        interval: 160
-                        onTriggered: {
-                            if (pinnedScroll.interactionLocks <= 0 || pinnedScroll.dragging) return;
-                            pinnedScroll.holdLocked = true;
-                            pinnedScroll.cancelFlick();
-                        }
+                        presentationActive: pinnedScroll.visible && pinnedScroll.enabled && !!pinnedScroll.Window.window
+                            && pinnedScroll.Window.visibility !== Window.Hidden && pinnedScroll.Window.visibility !== Window.Minimized
+                        dragging: pinnedScroll.dragging
+                        onLockStarted: pinnedScroll.cancelFlick()
                     }
                     interactive: contentWidth > width && !holdLocked
                     flickableDirection: Flickable.HorizontalFlick
@@ -3629,27 +3618,16 @@ Scope {
                     boundsBehavior: Flickable.StopAtBounds
                     flickableDirection: Flickable.HorizontalFlick
                     // As in the icon row: a resting finger holds the cards still.
-                    property int interactionLocks: 0
-                    property bool holdLocked: false
-                    function acquireScrollLock() {
-                        interactionLocks = Math.max(0, interactionLocks) + 1;
-                        if (interactionLocks === 1 && !holdLocked && !dragging) previewHold.restart();
-                    }
-                    function releaseScrollLock() {
-                        interactionLocks = Math.max(0, interactionLocks - 1);
-                        if (interactionLocks > 0) return;
-                        previewHold.stop();
-                        holdLocked = false;
-                    }
-                    onDraggingChanged: if (dragging) previewHold.stop()
-                    Timer {
+                    readonly property int interactionLocks: previewHold.count
+                    readonly property bool holdLocked: previewHold.locked
+                    function acquireScrollLock(immediate) { return previewHold.acquire(immediate); }
+                    function releaseScrollLock(token) { previewHold.release(token); }
+                    ScrollContactLock {
                         id: previewHold
-                        interval: 160
-                        onTriggered: {
-                            if (previewStrip.interactionLocks <= 0 || previewStrip.dragging) return;
-                            previewStrip.holdLocked = true;
-                            previewStrip.cancelFlick();
-                        }
+                        presentationActive: previewStrip.visible && previewStrip.enabled && !!previewStrip.Window.window
+                            && previewStrip.Window.visibility !== Window.Hidden && previewStrip.Window.visibility !== Window.Minimized
+                        dragging: previewStrip.dragging
+                        onLockStarted: previewStrip.cancelFlick()
                     }
                     interactive: !holdLocked
                     Row {
