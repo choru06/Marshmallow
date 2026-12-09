@@ -129,7 +129,7 @@ if [ "$check" = 1 ]; then
         ready=1
     fi
     for tool in qs python3 busctl; do report_required "$tool" "$tool"; done
-    for tool in xwayland-satellite wlr-randr grim slurp gammastep wlsunset; do
+    for tool in xwayland-satellite xdg-desktop-portal-wlr wlr-randr grim slurp gammastep wlsunset; do
         if location=$(command -v "$tool" 2>/dev/null); then
             printf 'optional: %s: %s\n' "$tool" "$location"
         else
@@ -165,7 +165,7 @@ shell_quote() {
 
 # Quote the assignment as shell data, including quotes, dollars and backticks in
 # installation paths. The spawn command also stays usable outside this process.
-spawn="SHELL_START=$(shell_quote "$SHELL_START"); "'dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP XDG_SESSION_TYPE DISPLAY >/dev/null 2>&1 || true; sh "$SHELL_START" --run'
+spawn="SHELL_START=$(shell_quote "$SHELL_START"); "'dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP XDG_SESSION_TYPE DISPLAY >/dev/null 2>&1 || true; systemctl --user import-environment WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP XDG_SESSION_TYPE DISPLAY >/dev/null 2>&1 || true; sh "$SHELL_START" --run'
 if [ "$mode" = native ]; then
     # Native KMS refuses to combine with the config autostart list.
     set -- --backend headless --no-autostart --headless-gles --native-output auto auto \

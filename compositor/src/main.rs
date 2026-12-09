@@ -12,6 +12,7 @@ mod controller;
 mod controller_device;
 mod drm_lease;
 mod drm_probe;
+mod focus_ring;
 #[cfg(feature = "native-session")]
 mod gbm_scanout;
 mod grabs;
@@ -20,6 +21,7 @@ mod input;
 mod input_config;
 #[cfg(feature = "native-session")]
 mod native_session;
+mod output_config;
 mod overview;
 mod overview_text;
 mod overview_skin;
@@ -45,6 +47,7 @@ mod group_inventory;
 mod group_control_client;
 mod group_auto_restore;
 mod group_overview;
+mod window_rules;
 mod window_search;
 mod desktop_catalog;
 
@@ -287,10 +290,10 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(feature = "native-session")]
     if let Some((session, notifier, input, monitor, device_id, resume)) = native_events {
         state.vt_switcher = Some(native_session::vt_switcher(&session));
-        native_session::register(&handle, session, notifier, input, monitor, device_id, resume,
+        state.input_reloader = Some(native_session::register(&handle, session, notifier, input, monitor, device_id, resume,
             options.controller_device.clone().map(|path| crate::controller_device::Config {
                 path, stick_range: options.controller_stick_range,
-            }))?;
+            }))?);
     }
 
     if let Some(after) = options.exit_after {
