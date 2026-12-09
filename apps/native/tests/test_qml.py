@@ -7272,6 +7272,37 @@ class QmlTests(unittest.TestCase):
         QTest.mouseRelease(self.window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, pos)
         self.assertFalse(self.warnings, self.warnings)
 
+    def test_tab_selection_seal_tracks_committed_choice_without_reflow(self):
+        from PySide6.QtQuick import QQuickItem
+        self.load("gallery", reduced_motion=False, motion_settings={"speed": 0.5})
+        first = self.item("tabControls")
+        second = self.item("tabDialogs")
+        def seal(tab):
+            return tab.property("background").findChild(QQuickItem, "mallowTabSeal")
+        a, b = seal(first), seal(second)
+        self.assertIsNotNone(a)
+        self.assertIsNotNone(b)
+        self.assertTrue(a.isVisible())
+        self.assertFalse(b.isVisible())
+        bounds = (second.x(), second.y(), second.width(), second.height())
+        self.assertGreaterEqual(a.y(), first.height() - first.property("bottomPadding"))
+        self.assertLessEqual(a.y() + a.height(), first.height())
+        second.forceActiveFocus()
+        QTest.keyClick(self.window, Qt.Key.Key_Return)
+        self.assertTrue(second.property("checked"))
+        self.assertTrue(b.isVisible())
+        self.assertFalse(a.isVisible())
+        self.assertEqual((second.x(), second.y(), second.width(), second.height()), bounds)
+        self.assertEqual(b.property("color"), second.property("contentInk"))
+        self.host._appearance_settings.update(highContrast=True)
+        self.assertTrue(self.host.selectTheme("Mint", True, 16, True))
+        self.assertTrue(b.isVisible())
+        self.assertEqual(b.width(), 24)
+        second.setProperty("enabled", False)
+        self.assertTrue(b.isVisible())
+        self.assertEqual(b.property("color"), second.property("contentInk"))
+        self.assertFalse(self.warnings, self.warnings)
+
     def test_tactile_rim_preserves_input_and_obeys_accessibility(self):
         from PySide6.QtQuick import QQuickItem
         self.load("gallery", reduced_motion=False, motion_settings={"speed": 0.5},
