@@ -97,7 +97,7 @@ def _source(path, expected, directory=False):
         os.close(fd)
 
 
-def _publish(destination, destination_id, name, cancel, build):
+def _publish(destination, destination_id, name, cancel, build, *, before_publish):
     _component(name)
     if not os.path.isabs(destination):
         raise ValueError('absolute destination required')
@@ -128,11 +128,12 @@ def _publish(destination, destination_id, name, cancel, build):
             before = entry_identity(os.fstat(staged_root))
             manifest = _plan(staged_root, before, destination_id, cancel,
                              max_entries=MAX_ENTRIES + 1, max_depth=MAX_DEPTH + 2)
+            check_cancel(cancel)
+            before_publish()
             if (directory_identity(os.lstat(destination)) != destination_id
                     or directory_identity(os.lstat(stage_path)) != stage_id
                     or entry_identity(os.stat(name, dir_fd=stage, follow_symlinks=False)) != before):
                 raise ValueError('destination or staging changed')
-            check_cancel(cancel)
             _rename_noreplace(stage, name, dest)
             published = True
             try:
@@ -438,7 +439,14 @@ def extract_zip(source, expected, destination, destination_id, name, cancel, pro
                     finally:
                         os.close(fd)
 
+    def before_publish():
+        # The staged tree walk can outlast the original input observation.
+        # Reopen only the approved regular inode before publishing output.
+        with _source(source, expected):
+            pass
+
     try:
-        return _publish(destination, destination_id, name, cancel, build)
+        return _publish(destination, destination_id, name, cancel, build,
+                        before_publish=before_publish)
     except (zipfile.BadZipFile, EOFError, zlib.error, NotImplementedError) as error:
         raise ValueError('invalid ZIP data') from error
