@@ -98,7 +98,7 @@ pub fn inventory(state:&State,workspace:u32,page:u32)->String {
     for (window,number,is_hidden) in state.stack.overview_entries() {
         let index=usize::from(number-1);
         counts[index]+=1;
-        hidden[index]+=usize::from(is_hidden);
+        hidden[index]+=usize::from(is_hidden as u8);
         if let Some(group)=observation(window) { groups[index].insert(group.marker.as_str()); }
         if number==selected { selected_windows.push((window,is_hidden)); }
     }
@@ -232,6 +232,33 @@ mod tests {
         assert!(observed.iter().all(|g|!g.visible));
         assert!((0..32).all(|w|!index.contains_key(&w)));
         assert_eq!(index.len(),992);
+    }
+
+    #[test]
+    fn inventory_markers_match_live_wayland_windows_after_group_state_changes() {
+        use crate::test_support::TestServer;
+        let mut server=TestServer::new();
+        let mut client=server.connect();
+        let first=server.window(&mut client,160,120);
+        let second=server.window(&mut client,180,140);
+        assert!(server.state.snap_groups.create(1,vec![first.window.clone(),second.window.clone()]));
+        let check=|state:&State,visible:bool,hidden:usize| {
+            let reply=inventory(state,1,0);
+            assert!(reply.contains(&format!("{{\"number\":1,\"windows\":2,\"hidden\":{hidden},\"groups\":1}}")));
+            let group=group_marker(state,&first.window).unwrap();
+            for window in [&first.window,&second.window] {
+                let id=window_marker(state,window).unwrap();
+                assert!(reply.contains(&format!("\"id\":{}",quoted(&id))));
+            }
+            assert_eq!(reply.matches(&format!("\"group\":{},\"groupVisible\":{visible}",quoted(&group))).count(),2);
+        };
+        check(&server.state,true,0);
+        assert!(server.state.stack.minimize(&first.window));
+        check(&server.state,true,1);
+        assert!(server.state.stack.minimize(&second.window));
+        check(&server.state,false,2);
+        assert!(server.state.stack.restore(&first.window));
+        check(&server.state,true,1);
     }
 
     #[test]
