@@ -24,7 +24,8 @@ def allowed_folders():
 
 
 def signature(info):
-    return (info.st_dev, info.st_ino, info.st_mode, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+    return (info.st_dev, info.st_ino, info.st_mode, info.st_uid, info.st_nlink,
+            info.st_size, info.st_mtime_ns, info.st_ctime_ns)
 
 
 @contextmanager
@@ -38,21 +39,31 @@ def validated(path):
         raise ValueError('Invalid recording location')
     directory = os.open(target.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
-        fd = os.open(target.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+        # Pin metadata without opening a device, FIFO or a symlink for I/O.
+        pinned = os.open(target.name, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=directory)
         try:
-            info = os.fstat(fd)
+            info = os.fstat(pinned)
             if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1
-                    or info.st_mode & 0o7177 or not 4 < info.st_size <= MAX_BYTES or os.pread(fd, 4, 0) != MAGIC):
+                    or info.st_mode & 0o7177 or not 4 < info.st_size <= MAX_BYTES):
                 raise ValueError('Invalid recording')
-            def recheck():
-                current = os.stat(target.name, dir_fd=directory, follow_symlinks=False)
-                opened, actual = os.fstat(directory), target.parent.lstat()
-                if (signature(info) != signature(os.fstat(fd)) or signature(info) != signature(current)
-                        or (opened.st_dev, opened.st_ino) != (actual.st_dev, actual.st_ino)):
-                    raise ValueError('Recording changed')
-            yield fd, info, recheck
+            fd = os.open(f'/proc/self/fd/{pinned}', os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+            try:
+                def recheck():
+                    current = os.stat(target.name, dir_fd=directory, follow_symlinks=False)
+                    opened, actual = os.fstat(directory), target.parent.lstat()
+                    if (signature(info) != signature(os.fstat(fd)) or signature(info) != signature(current)
+                            or (opened.st_dev, opened.st_ino) != (actual.st_dev, actual.st_ino)):
+                        raise ValueError('Recording changed')
+                # Reject replacement before reading even the magic bytes.
+                recheck()
+                if os.pread(fd, 4, 0) != MAGIC:
+                    raise ValueError('Invalid recording')
+                recheck()
+                yield fd, info, recheck
+            finally:
+                os.close(fd)
         finally:
-            os.close(fd)
+            os.close(pinned)
     finally:
         os.close(directory)
 
