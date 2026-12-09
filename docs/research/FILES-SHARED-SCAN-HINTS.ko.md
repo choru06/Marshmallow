@@ -1,0 +1,9 @@
+# 파일 스캔의 공유 metadata hint 판정
+기준 a71d92b0f9588771014f91f1316386182dcb86b1. 일반 파일에서 preview/open/compat 각각 suffix를 계산하고 open/compat는 같은 경로 안전 검사 반복. 한 번 suffix, non-file 빠른 종료, 열기/호환 후보가 있는 경우에만 공통 안전 경로 검사 1회. preview의 기존 정책(unsafe name이라도 preview metadata 가능) 및 4096 compat path 제한 보존. 공개 검증 API는 별도 호출과 자체 suffix/path/mode 검사 유지; hint를 실행 승인으로 사용하지 않는다. 각 suffix 정책 helper 공유, 새 배포 모듈 없음. scan consistency fixture의 injection seam은 새 _scan_hints로 이동(기존 케이스 삭제 없음).
+
+Linux CPython 3.13.5에서 실제 함수 추출본 + 실제 suffix 집합, 1170개 name/mode/path 조합 동일, RED 1 failure(3 suffix calls), GREEN 2/2(1 suffix call). 원본/후보 함수 FNV-1a UTF-16: preview cc57d5c0/5b67c54a, open 6e6582d0/c1ca1672, compat e43fdd8b/50918093, scan helper e6221491.
+5000행 60쌍 교대 A/B, p50/p95 ms: asset 9.100/10.578→4.197/4.379, mixed 9.389/12.388→4.514/5.652. 함수 분류 단계의 합성 데이터 측정이며 stat/전체 scan/Qt 지연의 개선율은 아님. 재현 benchmark는 새 공개 validators를 baseline으로 사용해 독립 판정을 비교(원본 추출 benchmark의 baseline과 소량 wrapper 차이 가능). 전체 CI 미검증. 기존 test_files*.py discovery.
+```sh
+python3 -B -m unittest apps.native.tests.test_files_scan_hints apps.native.tests.test_files_scan_consistency
+python3 -B -m apps.native.tests.benchmark_files_scan_hints
+```
