@@ -29,7 +29,9 @@ ColumnLayout {
     readonly property var profiles: theme.editingOptions ? theme.editingOptions.customProfiles : theme.customProfiles
     readonly property var undoValues: previousSettings === "" ? ({})
         : SettingsSchema.profileUndoPatch(JSON.parse(previousSettings).settings, appliedSettings, theme.editingOptions)
-    readonly property bool canUndo: undoRequested === null && Object.keys(undoValues).length > 0
+    // Wait for a pending replacement to settle; a failed write's reload does not block retry.
+    readonly property bool canUndo: undoRequested === null && !theme.optionsSaving
+        && theme.settingsWritable !== false && Object.keys(undoValues).length > 0
     spacing: 14
 
     function scopeName(id) {
