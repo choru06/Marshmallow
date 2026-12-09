@@ -197,3 +197,41 @@ class FilesTests(unittest.TestCase):
         self.assertEqual(filter_rows(rows, '', False, category='archive'), rows[9:10])
         with self.assertRaises(ValueError):
             filter_rows(rows, '', False, category='invalid')
+
+    def test_scan_reuses_safe_parent_but_checks_each_name_and_keeps_preview(self):
+        import stat
+        from unittest.mock import patch
+        from apps.native.files_open import _safe_candidate_path, open_candidate
+        from apps.native.files_compat import compat_candidate
+        from apps.native.files_preview import preview_kind
+
+        with tempfile.TemporaryDirectory() as tmp:
+            for parent in ('normal', 'unsafe\u202e'):
+                folder = Path(tmp) / parent
+                folder.mkdir()
+                for name in ('plain.txt', '.hidden.png', 'file.', '..name', 'a\u202e.png',
+                             'a\x01.exe', 'Cafe\u0301.BLEND', 'launch.exe', 'raw',
+                             'file\x7f.txt', 'b\\a.jpg'):
+                    (folder / name).touch()
+                (folder / 'exec').touch()
+                (folder / 'exec').chmod(0o755)
+                (folder / 'dir.png').mkdir()
+                (folder / 'link.png').symlink_to('plain.txt')
+                os.mkfifo(folder / 'pipe.png')
+                fd = os.open(os.fsencode(folder) + b'/invalid-\xff', os.O_CREAT | os.O_WRONLY, 0o600)
+                os.close(fd)
+                with patch('apps.native.files._safe_candidate_path', wraps=_safe_candidate_path) as check:
+                    snapshot = scan_directory(str(folder))
+                    check.assert_called_once_with(str(folder.resolve()))
+                self.assertEqual(snapshot['skipped'], 1)
+                self.assertEqual(len(snapshot['rows']), 15)
+                for row in snapshot['rows']:
+                    mode = os.lstat(row['path']).st_mode
+                    self.assertEqual(row['canOpen'], open_candidate(row['path'], mode))
+                    self.assertEqual(row['canCompat'], compat_candidate(row['path'], mode))
+                    self.assertEqual(row['previewKind'], preview_kind(row['path']) if stat.S_ISREG(mode) else '')
+                # A rejected path remains visible and may still have a metadata preview.
+                unsafe = next(row for row in snapshot['rows'] if row['name'] == 'a\u202e.png')
+                self.assertFalse(unsafe['canOpen'])
+                self.assertFalse(unsafe['canCompat'])
+                self.assertEqual(unsafe['previewKind'], 'image')
