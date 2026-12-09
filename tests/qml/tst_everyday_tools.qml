@@ -1354,6 +1354,32 @@ Item {
                 verify(child("worldRuleNotice").visible);
             });
         }
+        function test_world_clock_minute_keeps_rows_and_invalidates_held_copy() {
+            withClock(Date.UTC(2026,11,6,0,30), () => {
+                create(toolsComponent, {width:600,height:820});
+                click(child("toolTab_world"));
+                const row = child("worldRow_seoul");
+                const copy = child("worldCopy");
+                Quickshell.clipboardText = "unchanged";
+                mousePress(copy);
+                sampleState.clock.date = new Date(Date.UTC(2026,11,6,0,31));
+                compare(child("worldRow_seoul"), row);
+                compare(child("worldTime_seoul").text, "09:31");
+                mouseRelease(copy);
+                compare(Quickshell.clipboardText, "unchanged");
+                compare(copy.text, "다시 복사");
+                click(copy);
+                verify(Quickshell.clipboardText.includes("09:31"));
+                compare(copy.text, "복사");
+                typeInto("worldTime", "14:30");
+                const typedRow = child("worldRow_seoul");
+                mousePress(copy);
+                sampleState.clock.date = new Date(Date.UTC(2026,11,6,0,32));
+                compare(child("worldRow_seoul"), typedRow);
+                mouseRelease(copy);
+                verify(Quickshell.clipboardText.includes("14:30"), "unchanged typed conversion remains valid");
+            });
+        }
         function test_world_clock_common_time_phrases() {
             withClock(Date.UTC(2026,11,6,0,30), () => {
                 create(toolsComponent, {width:600,height:820});
