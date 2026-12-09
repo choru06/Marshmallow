@@ -1,5 +1,7 @@
 """Local reference boards with bounded, independent image previews."""
-from contextlib import contextmanager
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager, nullcontext
+from threading import Condition
 from io import BytesIO
 import os
 import math
@@ -53,7 +55,26 @@ def fingerprint(info):
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
 
 
-def preview_file(value):
+class _DecodeBudget:
+    """Per-batch admission for full-resolution image decoding."""
+    def __init__(self):
+        self.condition = Condition()
+        self.used = 0
+
+    @contextmanager
+    def reserve(self, pixels):
+        with self.condition:
+            self.condition.wait_for(lambda: self.used + pixels <= 32_000_000)
+            self.used += pixels
+        try:
+            yield
+        finally:
+            with self.condition:
+                self.used -= pixels
+                self.condition.notify_all()
+
+
+def preview_file(value, *, _budget=None):
     path = Path(value)
     if not path.is_absolute() or path.suffix.lower() not in {'.png', '.jpg', '.jpeg', '.webp'}:
         raise ValueError('invalid-file')
@@ -62,34 +83,52 @@ def preview_file(value):
     with os.fdopen(fd, 'rb') as stream:
         if fingerprint(os.fstat(stream.fileno())) != before:
             raise ValueError('changed-file')
-        raw = stream.read(MAX_FILE + 1)
+        raw = stream.read(before[2] + 1)
         if len(raw) != before[2] or fingerprint(os.fstat(stream.fileno())) != before:
             raise ValueError('changed-file')
     with Image.open(BytesIO(raw), formats=['PNG', 'JPEG', 'WEBP']) as image:
         if max(image.size) > 8192 or image.width * image.height > 32_000_000 or getattr(image, 'is_animated', False):
             raise ValueError('image-limit')
-        image = ImageOps.exif_transpose(image)
-        image.thumbnail((512, 512))
-        rgba = image.convert('RGBA')
-        flattened = Image.new('RGB', rgba.size, 'white')
-        flattened.paste(rgba, mask=rgba.getchannel('A'))
-        output = BytesIO()
-        flattened.save(output, 'JPEG', quality=78)
-        if len(output.getvalue()) > MAX_PREVIEW:
-            raise ValueError('image-limit')
-        return label(path.name, 256), output.getvalue()
+        # Reserve decoded pixel capacity until the image is closed. The caller
+        # holds the compressed bytes separately (at most two bounded inputs).
+        with (_budget.reserve(image.width * image.height) if _budget else nullcontext()):
+            try:
+                ImageOps.exif_transpose(image, in_place=True)
+                image.thumbnail((512, 512))
+                rgba = image.convert('RGBA')
+                flattened = Image.new('RGB', rgba.size, 'white')
+                flattened.paste(rgba, mask=rgba.getchannel('A'))
+                output = BytesIO()
+                flattened.save(output, 'JPEG', quality=78)
+                result = output.getvalue()
+                if len(result) > MAX_PREVIEW:
+                    raise ValueError('image-limit')
+                return label(path.name, 256), result
+            finally:
+                image.close()
 
 
 def inspect_batch(paths):
     if not 0 < len(paths) <= MAX_BATCH:
         raise ValueError('batch-limit')
-    rows, skipped = [], 0
-    for path in dict.fromkeys(paths):
+    unique = tuple(dict.fromkeys(paths))
+    budget = _DecodeBudget() if len(unique) > 1 else None
+
+    def inspect(path):
         try:
-            rows.append(preview_file(path))
+            return preview_file(path, _budget=budget)
         except (OSError, ValueError, Image.DecompressionBombError):
-            skipped += 1
-    return rows, skipped
+            return None
+
+    if budget is None:
+        results = [inspect(unique[0])]
+    else:
+        # Separate files have no shared decoder or database transaction.
+        # map preserves input order; at most two decodes and reads are live.
+        with ThreadPoolExecutor(max_workers=2, thread_name_prefix='mallow-image') as pool:
+            results = list(pool.map(inspect, unique))
+    rows = [row for row in results if row is not None]
+    return rows, len(results) - len(rows)
 
 
 def geometry(x, y, size):
