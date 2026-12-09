@@ -1,0 +1,63 @@
+// SPDX-License-Identifier: MIT
+const assert=require('node:assert/strict');
+const fs=require('node:fs');
+const path=require('node:path');
+const {test}=require('node:test');
+const base = {paper:'#FAE8EF',card:'#FFF3F6',tint:'#EFD1DD',wallpaper:'#F0DDE8',berry:'#A34F70',ink:'#38232C',secondary:'#6C4251'};
+const hard = {colorMode:'custom',customAccent:'#FFFFFF',customTint:'#F5CEDB',highContrast:true,
+    material:'glass',opacityPercent:82,surfaceMaterials:{panel:'glass',dock:'honey',widget:'knit',control:'translucent'}};
+function load(source) {
+    return new Function(source.replace(/^\.pragma library\s*/, '')+'\nreturn {resolvePalette,readable,readableBerry:typeof readableBerry==="function"?readableBerry:null,mix,contrast,staticTextBackgrounds,textBackgroundsWithStatic,materials,recipes,reset:()=>paletteCache.length=0,track:()=>{let n=0;const old=rgb;rgb=x=>{n++;return old(x)};return ()=>n}};')();
+}
+function fixture(name, api) {
+    if(name==='custom-high') return Array.from({length:8},()=>[base,hard,false]);
+    if(name==='accent') return Array.from({length:8},(_,i)=>[base,{...hard,colorMode:'accent',customAccent:['#FFFFFF','#FFFF00','#00FFFF','#AABBCC'][i%4],highContrast:false},false]);
+    if(name==='ordinary') return Array.from({length:16},()=>[base,{colorMode:'palette',material:'milk'},false]);
+    if(name==='recipes') return api.recipes.slice(0,12).map((entry,i)=>[base,entry.settings,i%2===0]);
+    throw Error(name);
+}
+function equal(a,b) {return JSON.stringify(a)===JSON.stringify(b);}
+function referenceReadable(api,colour,grounds,dark,min) {
+    const target=dark?'#FFFFFF':'#000000';
+    for(let step=0;step<=100;step++) {
+        const c=api.mix(colour,target,step/100);
+        if(grounds.every(g=>api.contrast(c,g)>=(min||4.5)))return c;
+    }
+    return target;
+}
+function referenceBerry(api,palette,fixed,accent,dark,min,steps) {
+    const p={...palette};
+    for(let step=0;step<=steps;step++) {
+        p.berry=api.mix(accent,dark?'#FFFFFF':'#000000',step/steps);
+        if(api.textBackgroundsWithStatic(p,fixed).every(g=>api.contrast(p.berry,g)>=min))break;
+    }
+    return p.berry;
+}
+
+const source=fs.readFileSync(path.join(__dirname,'../companion-shell/ThemeCatalog.js'),'utf8');
+test('numeric shade search preserves the original rounded shade and predicate',()=>{
+    const api=load(source);
+    let seed=27182;
+    const random=()=>((seed=Math.imul(seed,1664525)+1013904223|0)>>>0)/2**32;
+    const color=()=>"#"+Math.floor(random()*0x1000000).toString(16).padStart(6,"0");
+    for(let i=0;i<1000;i++) {
+        const c=i%20===0?null:color(), grounds=Array.from({length:i%12},color);
+        const dark=i%2===0,min=[undefined,3,4.5,7,21,0][i%6];
+        assert.equal(api.readable(c,grounds,dark,min),referenceReadable(api,c,grounds,dark,min));
+        const palette={...base,paper:color(),tint:color()};
+        const fixed=api.staticTextBackgrounds(palette,{...hard,material:api.materials[i%14].id});
+        const steps=i%2===0?100:255, minimum=i%3===0?7:4.5;
+        assert.equal(api.readableBerry(palette,fixed,c,dark,minimum,steps),
+            referenceBerry(api,palette,fixed,c,dark,minimum,steps));
+    }
+});
+test('cold palette avoids repeated HEX parsing and keeps shared cache contract',()=>{
+    const api=load(source), count=api.track();
+    const first=api.resolvePalette(base,hard,false);
+    assert.ok(count()<250,'RGB parses: '+count());
+    const calls=count();
+    assert.equal(api.resolvePalette(base,hard,false),first);
+    assert.equal(count(),calls);
+    assert.equal(first.berry,referenceBerry(api,first,api.staticTextBackgrounds(first,hard),
+        first.berry,false,7,100));
+});
