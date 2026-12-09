@@ -83,13 +83,23 @@ impl ViewportSwipe {
         let dt = time.wrapping_sub(self.last_time);
         if (1..=100).contains(&dt) {
             let sample = (dx / f64::from(dt)).clamp(-4.0, 4.0);
+            // Preserve the old response at 20 ms, but decay by elapsed time
+            // rather than event count. Splitting a constant-velocity movement
+            // into smaller samples must not change its release prediction.
+            let retention = 0.35_f64.powf(f64::from(dt) / 20.0);
+            let alpha = 1.0 - retention;
             // A direction change invalidates the old momentum immediately.
             self.velocity = if sample == 0.0 || self.velocity.signum() != sample.signum() {
-                sample * 0.65
+                sample * alpha
             } else {
-                self.velocity * 0.35 + sample * 0.65
+                self.velocity * retention + sample * alpha
             };
-        } else if dt != 0 { self.velocity = 0.0; }
+        } else if dt != 0 || dx == 0.0 || self.velocity.signum() != dx.signum() {
+            // Multiple events can share a millisecond timestamp. Do not
+            // invent a velocity for them, but never retain momentum across
+            // a stop or reversal, even when the elapsed time is zero.
+            self.velocity = 0.0;
+        }
         self.last_time = time;
 
         let deadzone = 12.0_f64.min(self.width * 0.25);
@@ -176,6 +186,74 @@ impl StripEdgeScroll {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn constant_velocity_settles_equally_across_sample_intervals() {
+        for start in [0u32, u32::MAX - 219] {
+            for direction in [-1.0_f64, 1.0] {
+                for step in [1u32, 2, 4, 5, 8, 10, 20, 40] {
+                    let mut page = ViewportSwipe::new("page".into(), 1000, 4, 4, start).unwrap();
+                    let mut strip = ViewportSwipe::new_strip("strip".into(), 1000, 4000, 4000, start).unwrap();
+                    let base = start.wrapping_add(200);
+                    // Move beyond one page, then sample the same 40 ms of
+                    // constant-speed movement following a stale velocity.
+                    for swipe in [&mut page, &mut strip] {
+                        swipe.update(direction * 1370.0, 0.0, base);
+                        for elapsed in (step..=40).step_by(step as usize) {
+                            swipe.update(direction * f64::from(step), 0.0, base.wrapping_add(elapsed));
+                        }
+                        assert_eq!(swipe.offset(), (direction * 1410.0) as i32);
+                        assert!((swipe.velocity - direction * 0.8775).abs() < 1e-10);
+                    }
+                    let end = base.wrapping_add(40);
+                    assert_eq!(page.target(false, end), Some((-direction * 2.0) as i8));
+                    assert_eq!(strip.strip_release(false, end), Some((direction * 1515.0) as i32));
+                    assert_eq!(page.target(true, end), None);
+                    assert_eq!(strip.strip_release(true, end), None);
+                    assert_eq!(page.target(false, end.wrapping_add(101)), Some(-direction as i8));
+                    assert_eq!(strip.strip_release(false, end.wrapping_add(101)), Some(strip.offset()));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn same_timestamp_stop_or_reversal_invalidates_momentum() {
+        for direction in [-1.0_f64, 1.0] {
+            for delta in [0.0, -direction] {
+                let mut page = ViewportSwipe::new("page".into(), 1000, 4, 4, 0).unwrap();
+                let mut strip = ViewportSwipe::new_strip("strip".into(), 1000, 4000, 4000, 0).unwrap();
+                for swipe in [&mut page, &mut strip] {
+                    swipe.update(direction * 1400.0, 0.0, 20);
+                    assert!(swipe.velocity.abs() > 0.65);
+                    swipe.update(delta, 0.0, 20);
+                    assert_eq!(swipe.velocity, 0.0);
+                    assert_eq!(swipe.offset(), (direction * 1400.0 + delta) as i32);
+                }
+                assert_eq!(page.target(false, 20), Some(-direction as i8));
+                assert_eq!(strip.strip_release(false, 20), Some(strip.offset()));
+            }
+        }
+    }
+
+    #[test]
+    fn irregular_intervals_and_same_timestamp_forward_motion_are_bounded() {
+        let mut swipe = ViewportSwipe::new_strip("strip".into(), 1000, 4000, 4000, 0).unwrap();
+        swipe.update(-1370.0, 0.0, 200);
+        let mut time = 200;
+        for dt in [3u32, 7, 1, 13, 16] {
+            time += dt;
+            swipe.update(-f64::from(dt), 0.0, time);
+        }
+        assert_eq!(swipe.strip_release(false, time), Some(-1515));
+        let velocity = swipe.velocity;
+        swipe.update(-1.0, 0.0, time);
+        assert_eq!(swipe.velocity, velocity);
+        assert_eq!(swipe.offset(), -1411);
+        swipe.update(-1.0, 0.0, time + 101);
+        assert_eq!(swipe.velocity, 0.0);
+        assert_eq!(swipe.strip_release(false, time + 101), Some(-1412));
+    }
 
     #[test]
     fn edge_scroll_uses_elapsed_time_and_exact_bounds() {
