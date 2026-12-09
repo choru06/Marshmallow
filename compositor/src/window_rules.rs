@@ -42,7 +42,33 @@ impl PartialEq for RuleEffect {
 
 impl Eq for RuleEffect {}
 
+/// The initial configure owns one mutually exclusive display mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InitialMode {
+    Normal,
+    Maximized,
+    Fullscreen,
+}
+
 impl RuleEffect {
+    /// Resolve explicit rules before client requests; false suppresses only
+    /// its own mode. A size rule never overwrites fullscreen geometry.
+    pub fn initial_mode(&self, client_maximized: bool, client_fullscreen: bool) -> InitialMode {
+        if self.is_floating() {
+            InitialMode::Normal
+        } else if self.wants_fullscreen() {
+            InitialMode::Fullscreen
+        } else if self.wants_maximized() {
+            InitialMode::Maximized
+        } else if client_fullscreen && self.fullscreen != Some(false) {
+            InitialMode::Fullscreen
+        } else if client_maximized && self.maximized != Some(false) {
+            InitialMode::Maximized
+        } else {
+            InitialMode::Normal
+        }
+    }
+
     /// Explicit floating takes priority over both fullscreen and maximized.
     pub fn is_floating(&self) -> bool {
         self.floating == Some(true)
@@ -248,6 +274,29 @@ mod tests {
             app_id,
             title,
         )
+    }
+
+    #[test]
+    fn initial_modes_resolve_client_requests_and_explicit_true_false() {
+        use InitialMode::*;
+        for client_maximized in [false, true] {
+            for client_fullscreen in [false, true] {
+                for floating in [None, Some(false), Some(true)] {
+                    for maximized in [None, Some(false), Some(true)] {
+                        for fullscreen in [None, Some(false), Some(true)] {
+                            let effect = RuleEffect { floating, maximized, fullscreen, ..RuleEffect::default() };
+                            let expected = if floating == Some(true) { Normal }
+                                else if fullscreen == Some(true) { Fullscreen }
+                                else if maximized == Some(true) { Maximized }
+                                else if client_fullscreen && fullscreen != Some(false) { Fullscreen }
+                                else if client_maximized && maximized != Some(false) { Maximized }
+                                else { Normal };
+                            assert_eq!(effect.initial_mode(client_maximized, client_fullscreen), expected);
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]
