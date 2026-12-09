@@ -2,7 +2,8 @@
 const assert = require("node:assert/strict");
 const test = require("node:test");
 const load = require("./qml_js_loader");
-const {pinnedRows} = load("DockEntries.js");
+const DockEntries = load("DockEntries.js");
+const {pinnedRows,pinIndex,resolveEntry} = DockEntries;
 const plain = value => JSON.parse(JSON.stringify(value));
 
 // Straightforward case-folded reference, independent of the indexed path.
@@ -70,7 +71,24 @@ test("ambiguous canonical key cannot override a resolved alias or mark another a
     const source=fs.readFileSync(path.join(__dirname,"../companion-shell/ScreenShell.qml"),"utf8");
     const start=source.indexOf("    function rowIsApp("), end=source.indexOf("\n    }",start);
     assert.ok(start>=0 && end>start);
-    const matches=new Function("Artwork",source.slice(start,end+6)+";return rowIsApp;")({AppIcons:{entries}});
+    const matches=new Function("Artwork","DockEntries",source.slice(start,end+6)+";return rowIsApp;")({AppIcons:{entries}},DockEntries);
     assert.equal(matches({entry,running:"ALIAS"},"EDITOR"),false);
     assert.equal(matches({entry,running:"ALIAS"},"alias"),true);
+});
+
+test("exact case-distinct desktop IDs stay distinct while ambiguous spelling fails closed", () => {
+    const a={id:"Editor"}, b={id:"editor"}, c={id:"Krita"};
+    const entries=Object.assign(Object.create(null),{editor:null,upper:a,lower:b,krita:c});
+    const exact=Object.assign(Object.create(null),{Editor:a,editor:b,Krita:c});
+    assert.equal(resolveEntry("Editor",entries,exact),a);
+    assert.equal(resolveEntry("editor",entries,exact),b);
+    assert.equal(resolveEntry("EDITOR",entries,exact),null);
+    assert.equal(resolveEntry("KRITA",entries,exact),c);
+    assert.deepEqual(plain(pinnedRows(["Editor","editor","KRITA"],["editor","UPPER","EDITOR"],entries,exact)),
+        plain([{entry:a,pinned:true,running:"UPPER"},{entry:b,pinned:true,running:"editor"},{entry:c,pinned:true,running:""}]));
+    assert.equal(pinIndex(["Editor","editor"],b,entries,exact),1);
+    assert.equal(pinIndex(["Editor","editor"],a,entries,exact),0);
+    assert.equal(pinIndex(["EDITOR"],a,entries,exact),-1);
+    assert.equal(pinIndex(["UPPER"],a,entries,exact),0);
+    assert.equal(pinIndex(["KRITA"],c,entries,exact),0);
 });

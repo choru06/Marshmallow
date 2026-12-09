@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 .pragma library
+.import "DockEntries.js" as Dock
 
 // Content width excludes the tile's 8px padding. Leave the menu's 48px
 // target (40px inside content) and a four-pixel gap beside the icon.
@@ -14,23 +15,17 @@ function geometry(width) {
 
 // Index once per observed running-app snapshot, rather than scanning it
 // independently in every visible tile. Preserve the original first-match rule.
-function runningIndex(ids, known) {
+function runningIndex(ids, known, exact) {
     const ordered = Array.from(ids || []);
-    const direct = new Map();
-    const aliases = new Map();
+    const first = new Map();
     for (let i = 0; i < ordered.length; ++i) {
-        const live = String(ordered[i]).toLowerCase();
-        if (!direct.has(live)) direct.set(live, i);
-        const entry = known[live];
-        if (entry && !aliases.has(entry)) aliases.set(entry, i);
+        const entry = Dock.resolveEntry(ordered[i], known, exact);
+        if (entry && !first.has(entry.id)) first.set(entry.id,i);
     }
-    return {ordered, direct, aliases};
+    return {ordered, first};
 }
-
 function runningId(entry, known, index) {
-    if (!entry) return '';
-    const own = String(entry.id).toLowerCase();
-    const first = Math.min(index.direct.get(own) ?? Infinity,
-        index.aliases.get(entry) ?? Infinity, index.aliases.get(known[own]) ?? Infinity);
-    return Number.isFinite(first) ? index.ordered[first] || '' : '';
+    if (!entry) return "";
+    const first=index.first.get(entry.id);
+    return first === undefined ? "" : index.ordered[first] || "";
 }

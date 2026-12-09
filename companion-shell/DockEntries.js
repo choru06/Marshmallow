@@ -2,19 +2,30 @@
 .pragma library
 
 // Preserve the first running identity (direct ID or alias) and pinned order.
-// Index the same case-folded catalogue keys used by the launcher. Keep the
-// original compositor ID in runningIds for exact dispatch, never send the key.
-function pinnedRows(pinnedIds, runningIds, entries) {
+// Resolve exact desktop IDs before the unambiguous folded/alias catalog.
+// A null folded key quarantines every spelling without an exact match.
+function resolveEntry(id, entries, exactEntries) {
+    if (typeof id !== "string" || !id) return null;
+    if (exactEntries && Object.prototype.hasOwnProperty.call(exactEntries,id))
+        return exactEntries[id] || null;
+    const key=id.toLowerCase();
+    return entries && Object.prototype.hasOwnProperty.call(entries,key) ? entries[key] || null : null;
+}
+function pinIndex(pins,entry,entries,exactEntries) {
+    if (!entry) return -1;
+    return pins.findIndex(id=>id===entry.id || resolveEntry(id,entries,exactEntries)?.id===entry.id);
+}
+// Keep the original compositor ID in runningIds for exact dispatch.
+function pinnedRows(pinnedIds, runningIds, entries, exactEntries) {
     const firstEntry = new Map();
     for (let i = 0; i < runningIds.length; ++i) {
-        const id = String(runningIds[i]).toLowerCase();
-        const entry = entries[id];
+        const entry = resolveEntry(runningIds[i],entries,exactEntries);
         if (entry && !firstEntry.has(entry)) firstEntry.set(entry, i);
     }
     const rows = [];
     const seen = new Set();
     function add(id, pinned) {
-        const entry = entries[String(id).toLowerCase()];
+        const entry = resolveEntry(id,entries,exactEntries);
         if (!entry || seen.has(entry)) return;
         // A null catalogue key represents an ambiguous identity. Never
         // bypass that decision by matching an entry's folded ID directly.
