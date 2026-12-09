@@ -169,6 +169,15 @@ Item {
             function onPressed() { page.resumeFollowingFocus(); }
             function onTextEdited() { page.resumeFollowingFocus(true); }
             function onActivated() { page.resumeFollowingFocus(true); }
+            // Cursor-only navigation (arrows, Home/End, selection) is not a
+            // text edit. Follow its caret only while focus owns scrolling;
+            // a programmatic move must not override a manual scroll.
+            function onCursorPositionChanged() {
+                if (!page.presentationActive || !page.followFocus || !page.focusedDescendant()) return;
+                page.revealCaret = true;
+                page.alignTallOnReveal = false;
+                page.revealAfterLayout();
+            }
             function onCursorRectangleChanged() {
                 if (page.followFocus && page.revealCaret && page.focusedDescendant()) page.revealAfterLayout();
             }

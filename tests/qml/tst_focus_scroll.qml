@@ -658,6 +658,34 @@ Item {
             tryVerify(() => shortEditorScroll.followFocus);
             tryVerify(() => visibleIn(shortEditor,flick));
         }
+        function test_keyboard_cursor_navigation_reveals_tall_editor_caret_without_editing() {
+            tallEditor.text = Array(20).fill("입력 위치").join("\n");
+            tallEditor.cursorPosition = 0;
+            root.panel = "tall";
+            wait(30);
+            tallEditor.forceActiveFocus(Qt.TabFocusReason);
+            tryVerify(() => Math.abs(tallEditor.mapToItem(tallScroll, 0, 0).y - tallScroll.focusPadding) < 1);
+            const original = tallEditor.text;
+            const flick = tallScroll.flickable;
+            const before = flick.contentY;
+            keyClick(Qt.Key_End, Qt.ControlModifier);
+            tryCompare(tallEditor, "cursorPosition", tallEditor.length);
+            compare(tallEditor.text, original);
+            tryVerify(() => {
+                const rect = tallEditor.cursorRectangle;
+                const caret = tallEditor.mapToItem(tallScroll, rect.x, rect.y);
+                return caret.y >= -1 && caret.y + rect.height <= tallScroll.height + 1;
+            });
+            verify(flick.contentY > before);
+            // A programmatic caret change must not reclaim a manual scroll.
+            tallScroll.suspendFocusFollowing();
+            flick.contentY = flick.originY;
+            tallEditor.cursorPosition = 0;
+            tallEditor.cursorPosition = tallEditor.length;
+            wait(50);
+            compare(flick.contentY, flick.originY);
+            verify(!tallScroll.followFocus);
+        }
         function test_editing_same_focused_editor_restores_caret_after_manual_scroll() {
             root.panel = "tall";
             wait(30);
