@@ -13,3 +13,6 @@
 
 ## 자동 증거
 실제 ToastCard의 정상/held/manual/keyboard-held 화면과 읽기·닫기 영상, 실제 pointer close의 frameSwapped 및 입력 dispatch readback, modifier Delete 비교를 같은 Qt 환경에서 base/head 각각 수집한다. 기존 fixture와 동일한 모의 notification이며 현재 workflow 실행 전이다. 실제 물리 입력 또는 GPU 측정과 구분한다.
+
+## CI 실제 실패 및 복구 (2026-12-09)
+paired CI 48180294412 성공, PNG/MP4 및 JSON artifact 16233598851 실제 수집. P95 frameSwapped light 20.6656→20.7581ms / dark 20.7065→20.7303ms, close dispatch readback light 1.6241→1.8184ms / dark 2.6217→1.7197ms (12회씩). Ctrl+Delete baseline 1건 → candidate 0건, 일반 Delete 양쪽 1건. 단, 캡처를 실제 열어 보니 제목·본문이 빠지고 로그에서 theme/center undefined 다수 확인. QML required property와 같은 fixture ID의 자기 참조가 원인으로 판단되어 이름을 분리하고 다시 수집한다. 기존 픽셀 자료는 시각 승인으로 사용하지 않는다.

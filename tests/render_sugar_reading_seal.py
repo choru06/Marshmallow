@@ -20,12 +20,12 @@ from render_sugar_skin import capture, distribution
 
 SCENE = '''
 import QtQuick
-import "%s" as Shell
+import "__SHELL_URI__" as Shell
 
 Rectangle {
     id: root
     width: 720; height: 440
-    color: theme.paper
+    color: fixtureTheme.paper
     property bool night: false
     property bool held: false
     property int timeout: 60000
@@ -39,7 +39,7 @@ Rectangle {
         loader.active = true;
     }
     Shell.Config {
-        id: theme
+        id: fixtureTheme
         Component.onCompleted: applyOptions(normalized({
             appearanceMode: root.night ? "dark" : "light",
             material: "milk", animationsEnabled: true, reducedMotion: false,
@@ -48,7 +48,7 @@ Rectangle {
         }))
     }
     QtObject {
-        id: center
+        id: fixtureCenter
         property var list: []
         property var arrivalOrder: ({1:1})
         property var readOrder: null
@@ -57,7 +57,7 @@ Rectangle {
     }
     Text {
         x: 30; y: 22; text: "NOTIFICATION / READING WINDOW"
-        color: theme.berry; font.pixelSize: 15
+        color: fixtureTheme.berry; font.pixelSize: 15
     }
     Loader {
         id: loader
@@ -65,7 +65,7 @@ Rectangle {
         sourceComponent: Shell.ToastCard {
             width: loader.width
             height: implicitHeight
-            theme: theme; center: center; floating: true
+            theme: fixtureTheme; center: fixtureCenter; floating: true
             expiryPaused: root.held
             when: "방금"
             note: ({id:1, urgency:1, appName:"마시멜로", summary:"작업을 저장했습니다",
@@ -231,7 +231,7 @@ def main():
             work=Path(directory)
             imports=prepare_imports(work / "imports")
             source=work / "ReadingStudy.qml"
-            source.write_text(SCENE % (repo / "companion-shell").as_uri(),encoding="utf-8")
+            source.write_text(SCENE.replace("__SHELL_URI__", (repo / "companion-shell").as_uri()),encoding="utf-8")
             view=QQuickView()
             view.engine().addImportPath(str(imports))
             view.setInitialProperties({"night":mode=="dark"})
