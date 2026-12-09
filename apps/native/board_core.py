@@ -220,6 +220,33 @@ def layout_positions(rows, mode, dx=0, dy=0):
     if mode == 'top':
         top = min(r['y'] for r in rows)
         return [(r['x'], top) for r in rows]
+    if mode in ('right', 'center-x', 'bottom', 'center-y', 'distribute-x', 'distribute-y'):
+        axis = 'x' if mode in ('right', 'center-x', 'distribute-x') else 'y'
+        other = 'y' if axis == 'x' else 'x'
+        low = min(r[axis] for r in rows)
+        high = max(r[axis] + r['size'] for r in rows)
+        if mode in ('right', 'bottom'):
+            offsets = [high - r['size'] for r in rows]
+        elif mode in ('center-x', 'center-y'):
+            # Integer canvas coordinates: mixed odd/even sizes may differ
+            # by half a pixel at the center. Never resize a card to fix it.
+            offsets = [(low + high - r['size']) // 2 for r in rows]
+        else:
+            if len(rows) < 3:
+                raise ValueError('layout-needs-three')
+            free = high - low - sum(r['size'] for r in rows)
+            if free < 0:
+                raise ValueError('layout-insufficient-span')
+            # Distribute edge-to-edge gaps inside the original selection
+            # bounds. Remainder pixels are allocated deterministically.
+            order = sorted(range(len(rows)), key=lambda i: (rows[i][axis], rows[i][other], rows[i]['id']))
+            offsets = [0] * len(rows)
+            used = low
+            for ordinal, i in enumerate(order):
+                offsets[i] = used + free * ordinal // (len(rows) - 1)
+                used += rows[i]['size']
+        return [(offset, row['y']) if axis == 'x' else (row['x'], offset)
+                for row, offset in zip(rows, offsets, strict=True)]
     if mode not in ('grid', 'horizontal', 'vertical'):
         raise ValueError('invalid-layout')
     gap, margin = 24, 32
