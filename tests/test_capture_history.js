@@ -135,3 +135,20 @@ test("undo never overwrites a changed or reordered history, and expires across c
         assert.equal(undo.restoreForgotten(snapshot.after,snapshot,now),null);
     assert.equal(undo.restoreForgotten(snapshot.after,null,1001),null);
 });
+
+test("mark drag owns preview lease, kind and exact painted plane",()=>{
+    const H=vm.runInNewContext(source+"\n({sameMarkDrag})");
+    const owner={}, preview={width:800,height:400}, plane=[200,100,10,20,210,20,10,120];
+    const snapshot={owner,preview,kind:"redact",plane:plane.slice()};
+    assert.equal(H.sameMarkDrag(snapshot,owner,preview,"redact",plane),true);
+    for (let i=0;i<plane.length;i++) {
+        for (const delta of [-100,-1,0.01,1,100,NaN,Infinity]) {
+            const changed=plane.slice(); changed[i]+=delta;
+            assert.equal(H.sameMarkDrag(snapshot,owner,preview,"redact",changed),false);
+        }
+    }
+    assert.equal(H.sameMarkDrag(snapshot,{},preview,"redact",plane),false);
+    assert.equal(H.sameMarkDrag(snapshot,owner,{...preview},"redact",plane),false);
+    assert.equal(H.sameMarkDrag(snapshot,owner,preview,"outline",plane),false);
+    assert.equal(H.sameMarkDrag(null,owner,preview,"redact",plane),false);
+});
