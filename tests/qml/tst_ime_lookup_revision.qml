@@ -31,6 +31,48 @@ Item {
                 rect: rect
             }});
         }
+        function test_disable_during_launch_publication_never_starts_worker() {
+            ime.setEnabled(false);
+            worker.running = false;
+            worker.exited(0,0);
+            const revoke = () => { if (ime.requested) ime.setEnabled(false); };
+            ime.requestedChanged.connect(revoke);
+            try {
+                verify(!ime.setEnabled(true));
+                verify(!worker.running);
+                verify(!ime.requested && !ime.ready);
+            } finally { ime.requestedChanged.disconnect(revoke); }
+            verify(ime.setEnabled(true));
+            verify(worker.running);
+        }
+        function test_late_started_child_is_stopped_and_escalated() {
+            ime.setEnabled(false);
+            const before=worker.sentSignals.length;
+            worker.started();
+            compare(worker.sentSignals.length,before+1);
+            compare(worker.sentSignals[before],15);
+            const deadline=findChild(ime,"imeStopDeadline");
+            verify(deadline.running);
+            deadline.triggered();
+            compare(worker.sentSignals[before+1],9);
+            verify(!ime.setEnabled(true));
+            worker.running=false;
+            worker.exited(0,0);
+            verify(!deadline.running);
+            verify(ime.setEnabled(true));
+        }
+        function test_disabled_state_publication_cannot_restore_status() {
+            const retire=()=>{ if (ime.state) ime.setEnabled(false); };
+            ime.stateChanged.connect(retire);
+            try {
+                ime.accept({state:{revision:1,labelRevision:1,label:"한",aux:"",preedit:"",
+                    auxVisible:false,preeditVisible:false,lookup:true,rows:[{index:0,label:"1",text:"한"}],
+                    previous:false,following:false,cursor:0,rect:[0,0,0,0]}});
+                verify(!ime.showStatus);
+                compare(ime.lastLabelRevision,0);
+                compare(ime.state,null);
+            } finally { ime.stateChanged.disconnect(retire); }
+        }
         function test_replaced_candidates_and_pages_reject_old_press() {
             publish(4, "한", true, true, 0, [0, 0, 10, 20]);
             const pressedRevision = ime.state.revision;
