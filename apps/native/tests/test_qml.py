@@ -8017,6 +8017,43 @@ class QmlTests(unittest.TestCase):
         self.assertEqual(well.property("outlineWidth"), 2)
         self.assertFalse(self.warnings, self.warnings)
 
+    def test_input_well_depth_stops_on_motion_and_finish_policy(self):
+        self.load("gallery", reduced_motion=False,
+                  motion_settings={"speed": 0.5},
+                  appearance_settings={"graphicsQuality": "detail", "graphicsOnBattery": False,
+                                       "glossStrength": 60, "textureStrength": 45})
+        field = self.item("sampleField")
+        other = self.item("sampleNormalButton")
+        well = field.property("background")
+        other.forceActiveFocus()
+        QTest.qWait(self.host.theme["releaseMs"] + 100)
+        self.assertEqual(well.property("lipDepth"), 1)
+        bounds = (field.x(), field.y(), field.width(), field.height())
+        field.setProperty("text", "한글 ABC")
+        field.forceActiveFocus()
+        self.assertEqual(well.property("outlineWidth"), 2)
+        self.assertTrue(well.property("finishRunning"))
+        self.shortcut(Qt.Key.Key_A)
+        self.assertTrue(self.host.selectTheme("Strawberry", False, 16, True))
+        self.assertFalse(well.property("finishRunning"))
+        self.assertEqual(well.property("lipDepth"), 0)
+        QTest.qWait(80)
+        self.assertEqual(well.property("lipDepth"), 0)
+        self.assertEqual(field.property("selectedText"), "한글 ABC")
+        other.forceActiveFocus()
+        self.assertEqual(well.property("lipDepth"), 1)
+        field.setProperty("readOnly", True)
+        self.assertFalse(well.property("finishAllowed"))
+        self.assertEqual(well.property("lipDepth"), 0)
+        field.setProperty("readOnly", False)
+        self.assertEqual(well.property("lipDepth"), 1)
+        self.host._appearance_settings.update(glossStrength=0, textureStrength=0)
+        self.assertTrue(self.host.selectTheme("Strawberry", False, 16, True))
+        self.assertFalse(well.property("finishAllowed"))
+        self.assertEqual(well.property("lipDepth"), 0)
+        self.assertEqual((field.x(), field.y(), field.width(), field.height()), bounds)
+        self.assertFalse(self.warnings, self.warnings)
+
     def test_field_selection_visible_across_live_themes(self):
         self.load("gallery")
         field = self.item("sampleField")
