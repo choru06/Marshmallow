@@ -7,7 +7,7 @@ Linux 컨테이너에서 저장소의 독립 모듈 disk_scan.py 전체를 옮�
 - ties p50 27.718→27.599ms, p95 30.375→28.710ms.
 실제 파일시스템이지만 합성 파일 구성, GUI나 실제 디스크 cold cache 결과 아님. 실기/전체 CI 미검증.
 ```sh
-python3 -B -m unittest apps.native.tests.test_disk_rank
+python3 -B -m unittest apps.native.tests.test_disk_rank apps.native.tests.test_disk_lazy_rank
 git show a71d92b0f9588771014f91f1316386182dcb86b1:apps/native/disk_scan.py >/tmp/mm-disk-base.py
 python3 -B apps/native/tests/benchmark_disk_rank.py --baseline /tmp/mm-disk-base.py --candidate apps/native/disk_scan.py
 ```
