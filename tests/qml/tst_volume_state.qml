@@ -227,6 +227,25 @@ Item {
             compare(state.soundObservation(mic), null);
             verify(state.soundObservation(state.requestSound("volume", "80")).matches);
         }
+        function test_unknown_gain_does_not_present_zero_or_previous_device() {
+            const out = {id:42, isSink:true, isStream:false, ready:true, audio:outputAudio};
+            bindDefaults(out,inputOne);
+            state.snapshot = {sound:{value:75,muted:false},mic:{available:true,value:60,muted:true}};
+            for (const invalid of [NaN, Infinity, -0.01, 21474836.48]) {
+                outputAudio.volume = invalid;
+                inputAudio.volume = invalid;
+                compare(state.percent,-1);
+                compare(state.ready,false);
+                compare(state.micPercent,-1);
+                compare(state.requestSound("sound","up"),null);
+                const mute = state.requestSound("sound","mute");
+                verify(state.soundObservation(mute).matches);
+                compare(state.soundObservation(mute).value.sound,null);
+                const gain = state.requestSound("volume","30");
+                verify(state.soundObservation(gain).matches);
+                compare(state.percent,30);
+            }
+        }
         function test_output_acknowledges_only_the_written_field() {
             bindDefaults({id:42, isSink:true, isStream:false, ready:true, audio:outputAudio}, null);
             const gain = state.requestSound("volume", "80");
