@@ -157,6 +157,8 @@ Scope {
     property var widgetOverflow: ({})
     // Per-output measured layout, runtime only. Never a settings/profile key.
     property var widgetLayouts: ({})
+    property var widgetLayoutOwners: ({})
+    property int nextWidgetLayoutOwner: 0
     readonly property var defaultPinned: ["org.kde.dolphin", "firefox", "org.kde.konsole", "org.kde.kate", "systemsettings"]
     property string fontChoice: "rounded"
     property real textScale: 1.0
@@ -1113,12 +1115,19 @@ Scope {
         return replaceCustomization(SettingsSchema.lookOnly(SettingsSchema.profile(normalized({}))),
             "모양·글꼴·움직임 스타일·위젯·아일랜드를 기본값으로 되돌렸습니다. 움직임 줄이기·애니메이션·제스처·독 자동 숨기기·날씨 단위와 메모·할 일은 그대로입니다.");
     }
-    function reportWidgetLayout(screen, report) {
+    function allocateWidgetLayoutOwner() { return ++nextWidgetLayoutOwner; }
+    function reportWidgetLayout(screen, report, owner) {
         if (typeof screen !== "string" || !screen) return;
+        const token = Number.isInteger(owner) && owner > 0 ? owner : 0;
+        const currentOwner = Object.prototype.hasOwnProperty.call(widgetLayoutOwners,screen) ? widgetLayoutOwners[screen] : -1;
+        // A retiring output instance cannot erase or replace its successor.
+        if (report ? currentOwner > token : currentOwner !== token) return;
         const next = Object.assign(Object.create(null),widgetLayouts);
-        if (report) next[screen] = report;
-        else delete next[screen];
+        const owners = Object.assign(Object.create(null),widgetLayoutOwners);
+        if (report) { next[screen] = report; owners[screen] = token; }
+        else { delete next[screen]; delete owners[screen]; }
         if (!SettingsSchema.sameValue(widgetLayouts,next)) widgetLayouts = next;
+        if (!SettingsSchema.sameValue(widgetLayoutOwners,owners)) widgetLayoutOwners = owners;
     }
     function reportWidgetOverflow(screen, ids) {
         const next = Object.assign({}, widgetOverflow);

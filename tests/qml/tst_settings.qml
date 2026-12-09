@@ -640,7 +640,14 @@ TestCase {
         compare(config.widgetLayouts["DP-1"].width,1000);
         verify(!Object.prototype.hasOwnProperty.call(config.editingOptions,"widgetLayouts"));
         verify(!JSON.stringify(JSON.parse(config.exportCustomization()).settings).includes("DP-1"));
-        config.reportWidgetLayout("DP-1",null);
+        const first = config.allocateWidgetLayoutOwner();
+        const second = config.allocateWidgetLayoutOwner();
+        config.reportWidgetLayout("DP-1",report,first);
+        config.reportWidgetLayout("DP-1",Object.assign({},report,{width:1600}),second);
+        config.reportWidgetLayout("DP-1",null,first);
+        config.reportWidgetLayout("DP-1",report,first);
+        compare(config.widgetLayouts["DP-1"].width,1600);
+        config.reportWidgetLayout("DP-1",null,second);
         compare(Object.keys(config.widgetLayouts).length,0);
         compare(store.writeCount,writes);
     }

@@ -137,11 +137,12 @@ PanelWindow {
     readonly property var omitted: theme.desktopWidget ? board.omittedIds : []
     readonly property var layoutReport: theme.desktopWidget ? board.layoutReport : null
     property string layoutScreen: ""
+    property int layoutOwner: 0
     function publishLayout() {
-        if (!theme || typeof theme.reportWidgetLayout !== "function") return;
-        if (layoutScreen && layoutScreen !== screenKey) theme.reportWidgetLayout(layoutScreen,null);
+        if (!layoutOwner || !theme || typeof theme.reportWidgetLayout !== "function") return;
+        if (layoutScreen && layoutScreen !== screenKey) theme.reportWidgetLayout(layoutScreen,null,layoutOwner);
         layoutScreen = screenKey;
-        if (layoutScreen) theme.reportWidgetLayout(layoutScreen,layoutReport);
+        if (layoutScreen) theme.reportWidgetLayout(layoutScreen,layoutReport,layoutOwner);
     }
     onLayoutReportChanged: publishLayout()
     readonly property string screenKey: shell.targetScreen ? String(shell.targetScreen.name) : ""
@@ -155,11 +156,15 @@ PanelWindow {
     }
     onOmittedChanged: reportOverflow(omitted)
     onScreenKeyChanged: { reportOverflow(omitted); publishLayout(); }
-    Component.onCompleted: { reportOverflow(omitted); publishLayout(); }
+    Component.onCompleted: {
+        if (theme && typeof theme.allocateWidgetLayoutOwner === "function") layoutOwner = theme.allocateWidgetLayoutOwner();
+        reportOverflow(omitted);
+        publishLayout();
+    }
     Component.onDestruction: {
         if (reportedScreen && theme && typeof theme.reportWidgetOverflow === "function")
             theme.reportWidgetOverflow(reportedScreen, []);
         if (layoutScreen && theme && typeof theme.reportWidgetLayout === "function")
-            theme.reportWidgetLayout(layoutScreen,null);
+            theme.reportWidgetLayout(layoutScreen,null,layoutOwner);
     }
 }

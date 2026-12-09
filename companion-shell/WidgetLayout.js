@@ -121,3 +121,12 @@ function screenReport(result, positions, columnWidth, gap, availableWidth, avail
                 width:columnWidth,height:result.heights[id]};
         }),omitted:result.omitted.slice()};
 }
+
+// Quantize sub-pixel layout jitter, retaining shape and membership only.
+// No text or activity state is needed for an automatic density re-probe.
+function measurementKey(ids, heights, firstHeights) {
+    function value(number) { return Number.isFinite(number) ? Math.round(number*2)/2 : null; }
+    return JSON.stringify(ids.slice().sort().map(function(id) {
+        return [id,value(heights[id]),value(firstHeights[id])];
+    }));
+}

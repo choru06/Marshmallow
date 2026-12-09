@@ -155,4 +155,14 @@ test("per-output reports contain actual anchored rectangles and no content", () 
             } else assert.equal(report.columns,0);
         }
 });
+test("density measurement key ignores order and subpixel noise but detects content geometry",()=>{
+    const keys=["clock","memo"];
+    const first={clock:80,memo:100};
+    const key=layout.measurementKey(keys,{clock:60,memo:90},first);
+    assert.equal(key,layout.measurementKey(keys.slice().reverse(),{memo:90.04,clock:60.02},first));
+    assert.notEqual(key,layout.measurementKey(keys,{clock:60,memo:120},first));
+    assert.notEqual(key,layout.measurementKey(keys,{clock:60,memo:90},{...first,memo:120}));
+    assert.notEqual(key,layout.measurementKey(["clock"],{clock:60,memo:90},first));
+    assert.notEqual(key,layout.measurementKey(keys,{clock:60},first));
+});
 console.log(`${count} widget layout tests passed`);

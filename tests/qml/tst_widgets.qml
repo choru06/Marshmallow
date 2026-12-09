@@ -1604,6 +1604,29 @@ Item {
             assertWhole();
         }
 
+        function test_density_reprobes_when_live_card_content_shrinks() {
+            fitBoard.visible = true;
+            theme.widgetEnabled = ["memo","clock"];
+            theme.widgetOrder = ["memo","clock","timer","media"];
+            theme.memo = "첫 줄\n둘째 줄\n셋째 줄\n넷째 줄\n다섯째 줄";
+            fitBoard.fitWidth = 380;
+            fitBoard.fitHeight = 2000;
+            settle();
+            const tall = fitBoard.implicitHeight;
+            theme.memo = "";
+            settle();
+            const short = fitBoard.implicitHeight;
+            verify(short < tall);
+            theme.memo = "첫 줄\n둘째 줄\n셋째 줄\n넷째 줄\n다섯째 줄";
+            fitBoard.fitHeight = Math.floor((tall+short)/2);
+            settle();
+            verify(fitBoard.autoCompact);
+            theme.memo = "";
+            tryCompare(fitBoard,"autoCompact",false);
+            settle();
+            compare(fitBoard.shownIds.join(),"memo,clock");
+            assertWhole();
+        }
         function test_measured_layout_report_matches_live_cards_and_does_not_include_content() {
             fitBoard.visible = true;
             fitBoard.fitWidth = 1400;

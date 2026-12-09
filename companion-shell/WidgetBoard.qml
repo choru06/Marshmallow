@@ -63,6 +63,7 @@ FocusScope {
     property var compactHeights: ({})
     property var comfortableFirstHeights: ({})
     property var compactFirstHeights: ({})
+    property string compactMeasurementKey: ""
     implicitWidth: fitting ? columnCount * columnWidth + (columnCount - 1) * gap : 0
     implicitHeight: boardHeight
 
@@ -128,10 +129,24 @@ FocusScope {
                     targetX: card.x, targetY: card.y, scale: card.scale, velocity: card.currentVelocity()};
         }
         const measurement = measuredHeights(), measured = measurement.base;
-        const cache = Object.assign({}, compact ? compactHeights : comfortableHeights, measured);
-        const firstCache = Object.assign({}, compact ? compactFirstHeights : comfortableFirstHeights, measurement.first);
-        if (compact) { compactHeights = cache; compactFirstHeights = firstCache; }
+        const measuredCompact = compact;
+        const cache = Object.assign({}, measuredCompact ? compactHeights : comfortableHeights, measured);
+        const firstCache = Object.assign({}, measuredCompact ? compactFirstHeights : comfortableFirstHeights, measurement.first);
+        if (measuredCompact) { compactHeights = cache; compactFirstHeights = firstCache; }
         else { comfortableHeights = cache; comfortableFirstHeights = firstCache; }
+        // Compact content can change while its comfortable measurement is
+        // cached. A changed *measured* compact shape requests one fresh
+        // comfortable probe, never a re-probe from the first compact frame.
+        if (fitting && autoCompact && !userCompact) {
+            const key = WidgetLayout.measurementKey(ids,measured,measurement.first);
+            if (compactMeasurementKey && key !== compactMeasurementKey) {
+                compactMeasurementKey = "";
+                autoCompact = false;
+                scheduleLayout();
+                return;
+            }
+            compactMeasurementKey = key;
+        } else compactMeasurementKey = "";
         if (fitting && !userCompact) {
             const full = {}, fullFirst = {};
             for (const id of ids) {
@@ -144,12 +159,17 @@ FocusScope {
             const needed = roomy.omitted.length > 0;
             if (needed !== autoCompact) {
                 autoCompact = needed;
-                // Measure again once the cards have taken their new size.
+                // Never publish geometry using measurements taken at a
+                // different density. The next turn measures the new shape.
+                compactMeasurementKey = "";
                 scheduleLayout();
+                return;
             }
         } else if (autoCompact) {
             autoCompact = false;
+            compactMeasurementKey = "";
             scheduleLayout();
+            return;
         }
         const result = fitting
             ? WidgetLayout.fit(ids, measured, heightLimit, columnGeometry.columns, gap, measurement.first)
@@ -191,14 +211,24 @@ FocusScope {
     onWidgetIdsChanged: syncCards()
     onFittingChanged: scheduleLayout()
     onFitWidthChanged: scheduleLayout()
-    onFitHeightChanged: scheduleLayout()
+    onFitHeightChanged: {
+        // On a larger or rotated output, remeasure instead of using a stale
+        // comfortable height from the old content / aspect ratio.
+        if (autoCompact && !userCompact) {
+            autoCompact = false;
+            compactMeasurementKey = "";
+        }
+        scheduleLayout();
+    }
     onAlignBottomChanged: scheduleLayout()
+    onAlignRightChanged: scheduleLayout()
     onMirrorColumnsChanged: scheduleLayout()
     onGapChanged: scheduleLayout()
     onColumnGeometryChanged: scheduleLayout()
     onComfortableMeasureKeyChanged: {
         comfortableHeights = ({});
         comfortableFirstHeights = ({});
+        compactMeasurementKey = "";
         if (!userCompact) autoCompact = false;
         scheduleLayout();
     }
