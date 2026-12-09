@@ -177,6 +177,31 @@ def _optional_gpu_read(reader, *args):
         return None
 
 
+def _gpu_inventory_stamp(card):
+    # The clock may be under the DRM card rather than its PCI device. Both
+    # identities, including the driver link, must survive the observation.
+    try:
+        card_info = card.stat()
+        device_info = (card/'device').stat()
+        driver_info = (card/'device'/'driver').lstat()
+    except OSError:
+        return None
+    return (card_info.st_dev, card_info.st_ino, device_info.st_dev, device_info.st_ino,
+            driver_info.st_dev, driver_info.st_ino, driver_info.st_ctime_ns)
+
+
+def _gpu_inventory_current(card, stamp, vendor, product, driver):
+    if stamp is None:
+        return False
+    device = card/'device'
+    try:
+        return (_hex(device/'vendor') == vendor and _hex(device/'device') == product
+                and Path(os.readlink(device/'driver')).name == driver
+                and _gpu_inventory_stamp(card) == stamp)
+    except OSError:
+        return False
+
+
 def read_gpus(root=Path('/sys/class/drm'), *, nvidia=False, intel=False):
     try:
         cards = []
@@ -191,8 +216,11 @@ def read_gpus(root=Path('/sys/class/drm'), *, nvidia=False, intel=False):
     devices = []
     nvidia_targets = []
     intel_targets = []
+    inventory = []
     for card in sorted(cards, key=lambda x: int(x[4:]))[:MAX_GPUS]:
-        device = root/card/'device'
+        card_path = root/card
+        stamp = _gpu_inventory_stamp(card_path)
+        device = card_path/'device'
         vendor, product = _hex(device/'vendor'), _hex(device/'device')
         try:
             driver = Path(os.readlink(device/'driver')).name
@@ -218,6 +246,7 @@ def read_gpus(root=Path('/sys/class/drm'), *, nvidia=False, intel=False):
         if intel and vendor == '0x8086' and driver in ('i915', 'xe') and len(intel_targets) < 4:
             intel_targets.append((row, card, driver, _intel_identity(device, product, driver)))
         devices.append(row)
+        inventory.append((row, card_path, stamp, vendor, product, driver))
     def apply_nvidia(observations):
         for row, device, identity in nvidia_targets:
             # A replacement or driver rebind invalidates the observation.
@@ -258,6 +287,16 @@ def read_gpus(root=Path('/sys/class/drm'), *, nvidia=False, intel=False):
     elif intel_targets:
         target = intel_targets[0]
         apply_intel(target, _optional_gpu_read(query_intel, root, target[1], target[2]))
+    # Direct sysfs metrics can also outlive a card replacement, including
+    # while another card's optional reader is running. Retire all metrics
+    # from that row, without dropping stable siblings or inventing zeroes.
+    for row, card_path, stamp, vendor, product, driver in inventory:
+        if (row.get('intelSampled') or any(row[key] is not None for key in
+                ('clockMHz', 'busyPercent', 'vramUsedBytes', 'vramTotalBytes'))):
+            if not _gpu_inventory_current(card_path, stamp, vendor, product, driver):
+                row.clear()
+                row.update(card=card_path.name, vendor=vendor, device=product,
+                           clockMHz=None, busyPercent=None, vramUsedBytes=None, vramTotalBytes=None)
     return {'status': 'limited' if len(cards) > MAX_GPUS else 'ok' if devices else 'empty',
             'devices': devices}
 

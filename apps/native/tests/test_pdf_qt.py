@@ -163,6 +163,9 @@ class PdfQtTests(unittest.TestCase):
                 status = host.status
                 self.assertEqual(host.rangePageCount('2,1'), 2)
                 self.assertEqual(host.rangePageCount('2,2'), 0)
+                self.assertEqual(host.rangePageCount('마지막-1'), 2)
+                self.assertEqual(host.rangePageCount('홀수,짝수'), 2)
+                self.assertEqual(host.rangePageCount('짝수,2'), 0)
                 self.assertEqual(host.status, status)
                 click('pdfRangeExtract')
                 field = item_named('pdfRange', True)

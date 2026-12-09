@@ -165,7 +165,7 @@ ColumnLayout {
         required property string objectPrefix
         signal selected(string scope)
         Layout.fillWidth: true
-        columns: width >= 660 ? 6 : width >= 360 ? 3 : 2
+        columns: width >= 770 ? 7 : width >= 440 ? 4 : width >= 330 ? 3 : 2
         columnSpacing: 6
         rowSpacing: 6
         Repeater {

@@ -18,34 +18,22 @@ Item {
     // Same contact-owner contract as FocusScrollView, used by the shared
     // PointerPull on every TouchButton. A quick drag is still a scroll;
     // a deliberate hold keeps the input plane and focus reveal stationary.
-    property int interactionLocks: 0
+    readonly property bool presentationActive: visible && enabled && !!Window.window
+        && Window.visibility !== Window.Hidden && Window.visibility !== Window.Minimized
+    readonly property int interactionLocks: contactLock.count
     readonly property bool interactionLocked: interactionLocks > 0
-    property bool holdLocked: false
+    readonly property bool holdLocked: contactLock.locked
     property bool revealPending: false
-    function acquireScrollLock(immediate) {
-        interactionLocks = Math.max(0, interactionLocks) + 1;
-        if (holdLocked) return;
-        if (immediate === true) lockHold();
-        else if (!holdDelay.running && !scroll.dragging) holdDelay.restart();
-    }
-    function lockHold() {
-        holdDelay.stop();
-        if (!interactionLocked) return;
-        holdLocked = true;
-        scroll.cancelFlick();
-    }
-    function releaseScrollLock() {
-        interactionLocks = Math.max(0, interactionLocks - 1);
-        if (interactionLocked) return;
-        holdDelay.stop();
-        holdLocked = false;
+    function acquireScrollLock(immediate) { return contactLock.acquire(immediate); }
+    function releaseScrollLock(token) { contactLock.release(token); }
+    onInteractionLockedChanged: {
+        if (interactionLocked || !presentationActive) return;
         if (revealPending) {
             revealPending = false;
             revealAfterLayout();
         }
     }
     function suspendFollowingFocus() {
-        holdDelay.stop();
         followFocus = false;
         alignTallOnReveal = false;
         revealCaret = false;
@@ -64,7 +52,7 @@ Item {
         return ancestor ? item : null;
     }
     function revealFocusedItem() {
-        if (!page.visible || scroll.height <= 0) return;
+        if (!presentationActive || scroll.height <= 0) return;
         if (interactionLocked) { revealPending = true; return; }
         const item = focusedDescendant();
         const itemBounds = followFocus ? Geometry.visibleBounds(item, scroll.contentItem) : null;
@@ -84,15 +72,14 @@ Item {
         // Result visibility and wrapped labels can change geometry after focus
         // moves. Coalesce updates in an owned timer so closing the page also
         // cancels pending work instead of calling into a destroyed QML context.
-        if (!page.visible || !focusUpdate) return;
+        if (!presentationActive || !focusUpdate) return;
         if (interactionLocked) { revealPending = true; return; }
         focusUpdate.restart();
     }
-    onVisibleChanged: {
+    onPresentationActiveChanged: {
         if (!focusUpdate) return;
-        if (!visible) {
+        if (!presentationActive) {
             focusUpdate.stop();
-            holdDelay.stop();
             revealPending = false;
             alignTallOnReveal = false;
         }
@@ -100,7 +87,7 @@ Item {
         else revealAfterLayout();
     }
     function resumeFollowingFocus(editing) {
-        if (!page.visible) return;
+        if (!presentationActive) return;
         if (!focusedDescendant()) return;
         // A new focus or an edit is explicit navigation, including while a
         // touch flick is settling. A resize alone does not restore stale focus.
@@ -112,10 +99,11 @@ Item {
         revealAfterLayout();
     }
     data: [
-        Timer {
-            id: holdDelay
-            interval: 160
-            onTriggered: if (page.visible && page.interactionLocked && !scroll.dragging) page.lockHold()
+        ScrollContactLock {
+            id: contactLock
+            presentationActive: page.presentationActive
+            dragging: scroll.dragging
+            onLockStarted: scroll.cancelFlick()
         },
         Timer {
             id: focusUpdate
@@ -167,6 +155,12 @@ Item {
             target: page.Window.window
             function onActiveFocusItemChanged() {
                 page.resumeFollowingFocus();
+            }
+            function onActiveChanged() {
+                if (!page.Window.window || !page.Window.window.active) {
+                    page.suspendFollowingFocus();
+                    contactLock.reset();
+                }
             }
         },
         Connections {

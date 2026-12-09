@@ -32,7 +32,13 @@ ShellRoot {
     Config {
         id: palette
         onBatteryPower: powerSource.onBatteryPower
+        iconThemeChoices: Artwork.AppIcons.installedThemes
+        iconPackState: Artwork.AppIcons.packState
+        onRefreshIconThemes: Artwork.AppIcons.queueCatalogRefresh()
     }
+    Binding { target: Artwork.AppIcons; property: "iconMode"; value: palette.appIconMode }
+    Binding { target: Artwork.AppIcons; property: "selectedPack"; value: palette.appIconTheme }
+    Binding { target: Artwork.AppIcons; property: "overlayCustom"; value: palette.appIconOverlay }
     // One profile execution queue survives the lifetime of any one output.
     AppLaunch.AppLauncher {
         id: rootAppLauncher

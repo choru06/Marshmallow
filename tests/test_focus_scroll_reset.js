@@ -6,7 +6,7 @@ const path = require("node:path");
 const vm = require("node:vm");
 const qml = fs.readFileSync(path.join(__dirname,"../companion-shell/FocusScrollView.qml"),"utf8");
 function fixture(){
-    const s={visible:true,presentationActive:true,interactionLocked:true,topPending:false,revealPending:false,
+    const s={visible:true,enabled:true,presentationActive:true,interactionLocked:true,topPending:false,revealPending:false,
         alignTallOnReveal:true,followFocus:true,
         flickable:{contentY:110,originY:10,cancels:0,cancelFlick(){this.cancels++}},
         revealTimer:{running:true,restart(){this.running=true},stop(){this.running=false}}};

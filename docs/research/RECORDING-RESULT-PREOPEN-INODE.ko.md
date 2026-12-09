@@ -1,0 +1,5 @@
+# Recording result: regular inode before I/O
+
+기준 16a4d8c568bd56edc8df0052e80f53591b2b710f. 기존 validated는 O_NONBLOCK|O_NOFOLLOW로 열고 fstat하여 유형을 확인한다. O_NONBLOCK는 device open side effect 방지 계약이 아니다. Linux O_PATH|O_NOFOLLOW로 먼저 inode metadata를 pin하고 regular/private/single-link/size 검증 이후 procfs fd를 읽기용으로 reopen한다. 파일 경로 및 부모 directory가 처음 관측과 일치하는지 magic read 직전/직후, probe/play 전후 기존 계약에 맞게 확인. signature에 uid/nlink도 추가. #1600은 Rust compositor publication, 이번 PR은 Python 결과 읽기/검증으로 별개. 기존 xdg-open의 경로 기반 player reopen 한계는 유지하며 pinned external playback이라고 주장하지 않는다.
+
+실제 Linux Python 실행: 원본 source/test Git blob f691556cedfd8963b7d3869d332dd0fe6e4649ff / 6470e00ba29097c2d7beac8ab8080975ac067a58 일치. 동일 regression suite baseline 4 failures (FIFO/directory/symlink subtests 및 pin/reopen replacement), candidate 11/11 pass 0.506s. 실제 ffmpeg/ffprobe WebM 생성·duration 테스트 포함. 검증 환경은 portal_record.recording_folder import stub(모든 test가 allowed_folders를 patch), full repo/portal runtime 미실행. 검증 candidate blob d589d6ff0ece8d69d424f53c6aefde08589b8abe / 74c530e9ccd0eed611fbc4716b8e9901a064278f. 외부 의존성 없음. Draft.

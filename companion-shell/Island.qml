@@ -7,6 +7,7 @@ import QtQuick.Layouts
 import "icons/Fluent.js" as Fluent
 import "Format.js" as Format
 import "IslandTimerDial.js" as TimerDial
+import "ArtworkGeometry.js" as ArtworkGeometry
 
 // One compact glance, with all ongoing activities available together when opened.
 // Transient feedback never destroys the expanded controls or the selected player.
@@ -929,31 +930,51 @@ FocusScope {
             ]
             enabled: false
             Accessible.ignored: true
+            // Keep one fixed slot across loading, failure, policy and ready
+            // states. Album art may replace the glyph but cannot reflow text.
             Item {
-                visible: compactArtwork.showingArtwork
-                Layout.preferredWidth: Math.min(24, island.compactRest - 8)
+                id: compactIconSlot
+                objectName: "islandCompactIconSlot"
+                visible: island.compactTimerDial === null
+                Layout.preferredWidth: ArtworkGeometry.compactSlot(island.shownKind, island.compactRest)
                 Layout.preferredHeight: Layout.preferredWidth
-                clip: true
-                MediaArtwork {
-                    id: compactArtwork
-                    objectName: "islandCompactArtwork"
-                    // MediaArtwork insets its image by six pixels.
+                Item {
                     anchors.fill: parent
-                    anchors.margins: -6
-                    theme: island.theme
-                    foreground: island.text
-                    artworkUrl: island.media ? (island.media.artworkUrl || "") : ""
-                    title: island.mediaTitle
-                    preloadForReady: true
-                    active: island.presentationVisible && !island.expanded && island.primaryKind === "media"
+                    visible: island.shownKind === "media" && compactArtwork.showingArtwork
+                    clip: true
+                    MediaArtwork {
+                        id: compactArtwork
+                        objectName: "islandCompactArtwork"
+                        // MediaArtwork insets its image by six pixels.
+                        anchors.fill: parent
+                        anchors.margins: -6
+                        theme: island.theme
+                        foreground: island.text
+                        artworkUrl: island.media ? (island.media.artworkUrl || "") : ""
+                        title: island.mediaTitle
+                        preloadForReady: true
+                        active: island.presentationVisible && !island.expanded && island.primaryKind === "media"
+                            && compactIconSlot.width > 0
+                    }
+                    Rectangle {
+                        anchors.fill: parent
+                        anchors.margins: -4
+                        color: "transparent"
+                        border.color: island.ground
+                        border.width: 4
+                        radius: 10
+                    }
                 }
-                Rectangle {
-                    anchors.fill: parent
-                    anchors.margins: -4
-                    color: "transparent"
-                    border.color: island.ground
-                    border.width: 4
-                    radius: 10
+                ShellGlyph {
+                    objectName: "islandCompactGlyph"
+                    visible: island.compactTimerDial === null
+                        && !(island.shownKind === "media" && compactArtwork.showingArtwork)
+                    anchors.centerIn: parent
+                    width: Math.min(18, parent.width, parent.height)
+                    height: width
+                    theme: island.theme
+                    tone: island.text
+                    source: Fluent.urlFor(island.compactSymbol)
                 }
             }
             // Reuse the exact 18px glyph slot: the reading never changes the
@@ -971,15 +992,6 @@ FocusScope {
                     foreground: island.text
                     highContrast: island.theme.highContrast === true
                 }
-            }
-            ShellGlyph {
-                objectName: "islandCompactGlyph"
-                visible: !compactArtwork.showingArtwork && island.compactTimerDial === null
-                theme: island.theme
-                tone: island.text
-                source: Fluent.urlFor(island.compactSymbol)
-                Layout.preferredWidth: 18
-                Layout.preferredHeight: 18
             }
             ProgressTrack {
                 visible: island.shownKind === "volume"

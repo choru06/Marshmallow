@@ -24,3 +24,10 @@ function presentation(active,visible,width,height) {
     return active === true && visible === true && Number.isFinite(width)
         && Number.isFinite(height) && width > 0 && height > 0;
 }
+
+// Reserve the maximum media artwork slot before the image request resolves.
+// Loading, failure and disabled artwork cannot move the surrounding labels.
+function compactSlot(kind, height) {
+    const room = Number.isFinite(height) ? Math.max(0, height - 8) : 0;
+    return Math.min(kind === "media" ? 24 : 18, room);
+}

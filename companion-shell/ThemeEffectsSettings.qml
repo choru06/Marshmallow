@@ -9,14 +9,15 @@ ColumnLayout {
     Layout.preferredWidth: 1
     required property var theme
     required property var previewTheme
-    readonly property var options: theme.editingOptions
+    property var options: theme.editingOptions
+    property var editOption: (key,value) => theme.setOption(key,value)
     readonly property var layers: options.effectLayers || []
     spacing: 10
 
     function toggleLayer(id) {
         const selected = layers.indexOf(id) >= 0;
         if (!selected && layers.length >= 2) return;
-        theme.setOption("effectLayers", selected ? layers.filter(layer => layer !== id) : layers.concat([id]));
+        editOption("effectLayers", selected ? layers.filter(layer => layer !== id) : layers.concat([id]));
     }
 
     Text {
@@ -124,7 +125,7 @@ ColumnLayout {
             unit: "%"
             enabled: settings.layers.length > 0
             divider: false
-            onSettled: amount => settings.theme.setOption("effectStrength", amount)
+            onSettled: amount => settings.editOption("effectStrength", amount)
         }
     }
 }

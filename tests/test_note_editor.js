@@ -240,3 +240,46 @@ test('task toggle recognizes an opening fence before the selection and strict cl
     const at=source.indexOf('actual');
     assert.deepEqual(formatted(source,at,at,'toggleTask'),[source.replace('- [ ] actual','- [x] actual'),at,at]);
 });
+
+
+test('case-insensitive literal search preserves original UTF-16 positions',()=>{
+    for(const [source,query,expected] of [
+        ['😀a.A A.a aXa','a.a',[2,6]],['K K k','k',[0,2,4]],['Σ σ ς','σ',[0,2,4]],
+        ['𐐀 𐐨','𐐨',[0,3]],['İ i ı I','i',[2,6]],['Straße STRASSE','straße',[0]],
+        ['e\u0301 é','é',[3]],['aAaa','aa',[0,2]]])
+        assert.deepEqual(Array.from(matchStarts(source,query,true)),expected);
+    for(const char of ['[',']','(',')','{','}','\\','^','$','*','+','?','|','.','/'])
+        assert.deepEqual(Array.from(matchStarts('x'+char+'y'+char,char,true)),[1,3]);
+});
+test('case-insensitive replacement excludes unchanged occurrences',()=>{
+    const source='😀foo FOO FoO bar foo';
+    assert.deepEqual({...replacementPlan(source,'foo','foo',-1,true,true)},{start:6,end:13,count:2});
+    assert.deepEqual({...replacementEdit(source,'foo','foo',-1,true,true)},
+        {start:6,end:13,text:'foo foo',count:2,caret:13});
+    assert.equal(replacementEdit(source,'foo','foo',2,false,true),null);
+    assert.deepEqual({...replacementEdit(source,'foo','foo',6,false,true)},
+        {start:6,end:9,text:'foo',count:1,caret:9});
+    assert.equal(replacementPlan('foo foo','foo','foo',-1,true,true),null);
+    assert.equal(replacementPlan('FOO','foo','foo',-1,true),null);
+    assert.equal(replacementEdit('A'.repeat(65536),'a','aa',-1,true,true),null);
+    assert.equal(replacementEdit('𐐀'.repeat(65536),'𐐨','',-1,true,true).count,65536);
+});
+test('case-insensitive preview and edit agree across offsets and case combinations',()=>{
+    for(const source of ['aAaAa','😀foo FOO Foo','Σ σ ς','K K k','𐐀 𐐨','a.a A.A',''])
+        for(const query of ['a','aa','foo','FOO','σ','k','𐐨','a.a',''])
+            for(const replacement of ['',query,'foo','$&','😀'])
+                for(const all of [true,false])
+                    for(let offset=-1;offset<=source.length;offset++){
+                        const plan=replacementPlan(source,query,replacement,offset,all,true);
+                        const edit=replacementEdit(source,query,replacement,offset,all,true);
+                        assert.deepEqual(plan&&{...plan},edit&&{start:edit.start,end:edit.end,count:edit.count});
+                        if(edit) {
+                            const matches=Array.from(matchStarts(source,query,true))
+                                .filter(at=>(all||at===offset)&&source.slice(at,at+query.length)!==replacement);
+                            assert.equal(edit.count,matches.length);
+                            let expected=source;
+                            for(const at of matches.reverse())expected=expected.slice(0,at)+replacement+expected.slice(at+query.length);
+                            assert.equal(source.slice(0,edit.start)+edit.text+source.slice(edit.end),expected);
+                        }
+                    }
+});

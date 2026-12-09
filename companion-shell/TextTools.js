@@ -283,8 +283,42 @@ function scanSimple(text) {
     return {characters, nonSpace, words, lines, bytes};
 }
 
+/* UTF-16 cursor traversal adapted from unicode-segmenter countGraphemes.
+ * https://github.com/cometkim/unicode-segmenter/blob/5d3c7380a85bf518cb9937427926c27a2159313d/src/grapheme.js
+ * Changes: preserve existing Unicode 16 segmentation and scalar statistics;
+ * apply cursor to UTF-8 byte counting and exact ECMAScript whitespace test.
+ *
+ * MIT License
+ *
+ * Copyright (c) 2024 Hyeseong Kim <hey@hyeseong.kim>
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this software and associated documentation files (the "Software"), to deal
+ * in the Software without restriction, including without limitation the rights
+ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ * copies of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in all
+ * copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ * SOFTWARE.
+ */
 // UAX #29 Unicode 16 extended grapheme boundary rules, without requiring
 // Intl.Segmenter in QML. Keep the independent ASCII/Hangul fast path.
+// ECMAScript WhiteSpace + LineTerminator for non-ASCII scalars, not Unicode
+// White_Space (U+0085 intentionally excluded, U+FEFF intentionally included).
+function unicodeWhitespace(cp) {
+    return cp === 0xA0 || cp === 0x1680 || (cp >= 0x2000 && cp <= 0x200A)
+        || cp === 0x2028 || cp === 0x2029 || cp === 0x202F || cp === 0x205F
+        || cp === 0x3000 || cp === 0xFEFF;
+}
 function scan(text) {
     text = String(text);
     if (!/[^\x00-\x7F\uAC00-\uD7A3]/.test(text)) return scanSimple(text);
@@ -298,11 +332,20 @@ function scan(text) {
     // scans read all seven property bits from the shared immutable pages
     // directly, avoiding both repeated classifier calls and a second cache.
     const properties = !pages && text.length >= 256 ? new Uint32Array(1024) : null;
-    // Iterate directly: live counting need not allocate a code-point array.
-    for (const ch of text) {
-        const cp = ch.codePointAt(0);
+    // Walk the original UTF-16 string without materializing scalar substrings.
+    // Decode surrogate pairs via charCodeAt to avoid Node 24/V8 vm codePointAt JIT miscompilation on lone surrogates.
+    for (let cursor = 0; cursor < text.length;) {
+        const unit = text.charCodeAt(cursor++);
+        let cp = unit;
+        if (unit >= 0xD800 && unit <= 0xDBFF && cursor < text.length) {
+            const low = text.charCodeAt(cursor);
+            if (low >= 0xDC00 && low <= 0xDFFF) {
+                cp = ((unit - 0xD800) << 10) + (low - 0xDC00) + 0x10000;
+                cursor++;
+            }
+        }
         const simple = cp <= 0x7F || isSyllable(cp);
-        const whitespace = simple ? cp === 32 || (cp >= 9 && cp <= 13) : /\s/.test(ch);
+        const whitespace = simple ? cp === 32 || (cp >= 9 && cp <= 13) : unicodeWhitespace(cp);
         if (!whitespace && !inWord) words++;
         inWord = !whitespace;
         if (last < 0) lines = 1;
@@ -391,8 +434,10 @@ function graphemes(text) { return scan(String(text)).characters; }
 
 function utf8Bytes(text) {
     let bytes = 0;
-    for (const ch of String(text)) {
-        const cp = ch.codePointAt(0);
+    const value = String(text);
+    for (let cursor = 0; cursor < value.length;) {
+        const cp = value.codePointAt(cursor);
+        cursor += cp > 0xFFFF ? 2 : 1;
         bytes += cp < 0x80 ? 1 : cp < 0x800 ? 2 : cp < 0x10000 ? 3 : 4;
     }
     return bytes;
@@ -406,6 +451,39 @@ function count(text) {
 // Explicit, bounded transformations. Null denotes an unsupported operation
 // or a size limit; an empty string is a valid result. No external I/O.
 var transformLimit = 100000;
+
+// Decorate each line once. Compare numeric runs by significant length/text,
+// never Number, and use padding only after all semantic segments tie.
+// NFC/lowercase are comparison keys only; preserve the exact original lines.
+function naturalLineSort(lines) {
+    const records = lines.map(line => {
+        const parts = line.normalize("NFC").toLowerCase().split(/([0-9]+)/);
+        const padding = [];
+        for (let i = 1; i < parts.length; i += 2) {
+            const digits = parts[i];
+            parts[i] = digits.replace(/^0+/, "") || "0";
+            padding.push(digits.length);
+        }
+        return {line, parts, padding};
+    });
+    const compare = (a,b) => a < b ? -1 : a > b ? 1 : 0;
+    records.sort((a,b) => {
+        const size = Math.min(a.parts.length,b.parts.length);
+        for (let i=0;i<size;i++) {
+            const x=a.parts[i], y=b.parts[i];
+            const order=(i%2 ? x.length-y.length : 0) || compare(x,y);
+            if (order) return order;
+        }
+        const length=a.parts.length-b.parts.length;
+        if (length) return length;
+        for (let i=0;i<a.padding.length;i++) {
+            const order=a.padding[i]-b.padding[i];
+            if (order) return order;
+        }
+        return compare(a.line,b.line);
+    });
+    return records.map(record=>record.line);
+}
 function transform(text, operation) {
     if (typeof text !== "string" || text.length > transformLimit) return null;
     let result;
@@ -417,7 +495,8 @@ function transform(text, operation) {
     case "trim-lines":
     case "remove-empty":
     case "unique-lines":
-    case "sort-lines": {
+    case "sort-lines":
+    case "sort-natural": {
         const normalized = text.replace(/\r\n|\r/g, "\n");
         if (!normalized) return "";
         const trailing = normalized.endsWith("\n");
@@ -426,6 +505,7 @@ function transform(text, operation) {
         if (operation === "trim-lines") lines = lines.map(line => line.trim());
         else if (operation === "remove-empty") lines = lines.filter(line => line.trim() !== "");
         else if (operation === "unique-lines") lines = Array.from(new Set(lines));
+        else if (operation === "sort-natural") lines = naturalLineSort(lines);
         else lines.sort();
         result = lines.length ? lines.join("\n") + (trailing ? "\n" : "") : "";
         break;

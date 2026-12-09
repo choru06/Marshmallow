@@ -25,6 +25,9 @@ QtObject {
     property int verifyTimeout: 4000
     // A headset can change both defaults concurrently. Each direction owns
     // its own observation deadline and error, never the other direction's.
+    // Non-notifying per-direction transaction owner. The other direction
+    // remains independently selectable during publication and retirement.
+    readonly property var selectionGate: ({output:null,input:null})
     property var outputRequest: null
     property var inputRequest: null
     property string outputMessage: ""
@@ -48,55 +51,99 @@ QtObject {
     function observedDefault(sink) {
         return sink ? Pipewire.defaultAudioSink : Pipewire.defaultAudioSource;
     }
+    function gateKey(sink) { return sink ? "output" : "input"; }
+    function liveRequest(sink, request) {
+        return Pipewire.ready && Logic.liveNode(Logic.hardwareDevices(liveNodes(), sink), request.node);
+    }
     function select(sink, node) {
-        if (!Pipewire.ready || !node || !Number.isInteger(node.id)) return false;
-        const list = Logic.hardwareDevices(liveNodes(), sink);
-        if (!Logic.liveNode(list, node)) return false;
-        const current = observedDefault(sink);
-        const pending = pendingFor(sink);
-        if (current === node || (pending && pending.node === node)) return false;
-        setMessage(sink, "");
+        const key = gateKey(sink);
+        if (selectionGate[key] || !Pipewire.ready || !node || !Number.isInteger(node.id)) return false;
         const request = {id: node.id, node: node, label: Logic.deviceLabel(node)};
-        setPending(sink, request);
-        timerFor(sink).restart();
+        if (!liveRequest(sink, request)) return false;
+        const current = observedDefault(sink), pending = pendingFor(sink);
+        if (current === node || (pending && pending.node === node)) return false;
+        const attempt = {request:request, retired:false};
+        selectionGate[key] = attempt;
         try {
-            if (sink) Pipewire.preferredDefaultAudioSink = node;
-            else Pipewire.preferredDefaultAudioSource = node;
-        } catch (error) {
-            fail(sink, "기본 장치를 바꾸지 못했습니다: " + request.label);
+            timerFor(sink).stop();
+            setPending(sink, request);
+            setMessage(sink, "");
+            // A notification can remove and re-add the same node while
+            // publishing pending/message. Once retired, never write it.
+            if (attempt.retired || !liveRequest(sink, request)) {
+                finish(sink, request, "장치가 분리되어 바꾸지 못했습니다: " + request.label);
+                return false;
+            }
+            if (observedDefault(sink) !== node) {
+                try {
+                    if (sink) Pipewire.preferredDefaultAudioSink = node;
+                    else Pipewire.preferredDefaultAudioSource = node;
+                } catch (_) {
+                    finish(sink, request, "기본 장치를 바꾸지 못했습니다: " + request.label);
+                    return true;
+                }
+            }
+            if (attempt.retired || !liveRequest(sink, request)) {
+                finish(sink, request, "장치가 분리되어 바꾸지 못했습니다: " + request.label);
+                return true;
+            }
+            if (observedDefault(sink) === node) finish(sink, request, "");
+            else timerFor(sink).restart();
             return true;
+        } finally {
+            selectionGate[key] = null;
+            if (pendingFor(sink) === request) {
+                if (attempt.retired) finish(sink, request, "장치가 분리되어 바꾸지 못했습니다: " + request.label);
+                else check(sink);
+            }
         }
-        check(sink);
-        return true;
+    }
+    function finish(sink, request, text) {
+        const key = gateKey(sink), prior = selectionGate[key];
+        if (pendingFor(sink) !== request) return;
+        if (!prior) selectionGate[key] = {request:request,retired:true};
+        try {
+            timerFor(sink).stop();
+            if (text !== undefined) setMessage(sink, text);
+            setPending(sink, null);
+        } finally {
+            if (!prior) selectionGate[key] = null;
+        }
     }
     function clear(sink) {
-        setPending(sink, null);
-        timerFor(sink).stop();
+        const attempt = selectionGate[gateKey(sink)];
+        if (attempt) { attempt.retired = true; return; }
+        finish(sink, pendingFor(sink));
     }
     function fail(sink, text) {
-        setMessage(sink, text);
-        clear(sink);
+        const attempt = selectionGate[gateKey(sink)];
+        if (attempt) { attempt.retired = true; return; }
+        finish(sink, pendingFor(sink), text);
     }
     function check(sink) {
+        const attempt = selectionGate[gateKey(sink)];
+        if (attempt) {
+            if (!liveRequest(sink, attempt.request)) attempt.retired = true;
+            return;
+        }
         const pending = pendingFor(sink);
         if (!pending) return;
         if (!Pipewire.ready) {
-            fail(sink, "PipeWire 연결이 끊겨 장치를 바꾸지 못했습니다.");
+            finish(sink, pending, "PipeWire 연결이 끊겨 장치를 바꾸지 못했습니다.");
             return;
         }
-        const list = Logic.hardwareDevices(liveNodes(), sink);
-        if (!Logic.liveNode(list, pending.node)) {
-            fail(sink, "장치가 분리되어 바꾸지 못했습니다: " + pending.label);
+        if (!liveRequest(sink, pending)) {
+            finish(sink, pending, "장치가 분리되어 바꾸지 못했습니다: " + pending.label);
             return;
         }
-        const current = observedDefault(sink);
-        if (current === pending.node) clear(sink);
+        if (observedDefault(sink) === pending.node) finish(sink, pending, "");
     }
     function expired(sink) {
-        check(sink);
+        if (selectionGate[gateKey(sink)]) return;
         const pending = pendingFor(sink);
-        if (!pending) return;
-        fail(sink, (sink ? "소리 출력이" : "마이크가") + " 바뀌지 않았습니다: "
+        check(sink);
+        if (!pending || pendingFor(sink) !== pending) return;
+        finish(sink, pending, (sink ? "소리 출력이" : "마이크가") + " 바뀌지 않았습니다: "
              + pending.label + ". 장치가 응답하지 않습니다.");
     }
     onDefaultSinkChanged: check(true)

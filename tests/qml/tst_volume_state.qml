@@ -194,8 +194,41 @@ Item {
             verify(state.setMicMuted(true));
             verify(outputAudio.muted);
         }
+        function bindDefaults(sink, source) {
+            Pipewire.nodes = {values: [sink, source].filter(node => !!node)};
+            Pipewire.ready = true;
+            Pipewire.defaultAudioSink = sink;
+            Pipewire.defaultAudioSource = source;
+        }
+        function test_default_lifetime_retires_receipts_and_stale_writes() {
+            const out = {id:61, isSink:true, isStream:false, audio:outputAudio, ready:true};
+            const other = {id:62, isSink:true, isStream:false, audio:inputAudio, ready:true};
+            bindDefaults(out, inputOne);
+            const gain = state.requestSound("volume", "70");
+            const mic = state.requestSound("mic-volume", "40");
+            verify(state.soundObservation(gain).matches);
+            Pipewire.nodes = {values:[inputOne]};
+            verify(!state.sinkReady);
+            compare(state.requestSound("volume", "90"), null);
+            compare(outputAudio.volume, 0.7);
+            Pipewire.nodes = {values:[out,inputOne,other]};
+            compare(state.soundObservation(gain), null);
+            verify(state.soundObservation(mic).matches);
+            const fresh = state.requestSound("volume", "70");
+            Pipewire.defaultAudioSink = other;
+            Pipewire.defaultAudioSink = out;
+            compare(state.soundObservation(fresh), null);
+            Pipewire.ready = false;
+            compare(state.requestSound("mic-volume", "90"), null);
+            verify(!state.setMicMuted(false));
+            compare(inputAudio.volume, 0.4);
+            verify(inputAudio.muted);
+            Pipewire.ready = true;
+            compare(state.soundObservation(mic), null);
+            verify(state.soundObservation(state.requestSound("volume", "80")).matches);
+        }
         function test_output_acknowledges_only_the_written_field() {
-            Pipewire.defaultAudioSink = {id: 42, ready: true, audio: outputAudio};
+            bindDefaults({id:42, isSink:true, isStream:false, ready:true, audio:outputAudio}, null);
             const gain = state.requestSound("volume", "80");
             outputAudio.muted = true;
             verify(state.soundObservation(gain).matches);
@@ -206,7 +239,7 @@ Item {
             verify(!state.soundObservation(gain).matches);
         }
         function test_source_only_and_muted_gain() {
-            Pipewire.defaultAudioSource = {id: 41, ready: true, audio: inputAudio};
+            bindDefaults(null, {id:41, isSink:false, isStream:false, ready:true, audio:inputAudio});
             compare(state.sinkReady, false);
             compare(state.sourceReady, true);
             compare(state.micPercent, 40);
@@ -223,13 +256,15 @@ Item {
             compare(inputAudio.volume, 0.65);
         }
         function test_source_change_does_not_confirm_another_device() {
-            Pipewire.defaultAudioSource = {id: 41, ready: true, audio: inputAudio};
-            Pipewire.defaultAudioSink = {id: 42, ready: true, audio: outputAudio};
+            bindDefaults({id:42, isSink:true, isStream:false, ready:true, audio:outputAudio},
+                {id:41, isSink:false, isStream:false, ready:true, audio:inputAudio});
             const expected = state.requestSound("mic-volume", "25");
             compare(outputAudio.volume, 0.7);
             inputAudio.volume = 0.30;
             verify(!state.soundObservation(expected).matches);
-            Pipewire.defaultAudioSource = {id: 43, ready: true, audio: outputAudio};
+            const replacement = {id:43, isSink:false, isStream:false, ready:true, audio:outputAudio};
+            Pipewire.nodes = {values:[Pipewire.defaultAudioSink,replacement]};
+            Pipewire.defaultAudioSource = replacement;
             compare(state.soundObservation(expected), null);
             compare(outputAudio.volume, 0.7);
             Pipewire.defaultAudioSource = null;
@@ -237,13 +272,14 @@ Item {
             compare(state.requestSound("mic-volume", "70"), null);
         }
         function test_recycled_default_id_never_confirms_a_previous_write() {
-            const oldSink = {id: 42, ready: true, audio: outputAudio};
-            const newSink = {id: 42, ready: true, audio: inputAudio};
-            Pipewire.defaultAudioSink = oldSink;
+            const oldSink = {id:42, isSink:true, isStream:false, ready:true, audio:outputAudio};
+            const newSink = {id:42, isSink:true, isStream:false, ready:true, audio:inputAudio};
+            bindDefaults(oldSink, null);
             const output = state.requestSound("volume", "40");
             verify(state.soundObservation(output).matches);
             inputAudio.volume = 0.4;
             inputAudio.muted = false;
+            Pipewire.nodes = {values:[newSink]};
             Pipewire.defaultAudioSink = newSink;
             compare(state.soundObservation(output), null, "same ID and level are not the same output");
             const newOutput = state.requestSound("volume", "65");
@@ -251,11 +287,13 @@ Item {
             compare(outputAudio.volume, 0.4);
             compare(inputAudio.volume, 0.65);
 
-            const oldSource = {id: 51, ready: true, audio: inputAudio};
-            const newSource = {id: 51, ready: true, audio: outputAudio};
+            const oldSource = {id:51, isSink:false, isStream:false, ready:true, audio:inputAudio};
+            const newSource = {id:51, isSink:false, isStream:false, ready:true, audio:outputAudio};
+            Pipewire.nodes = {values:[newSink,oldSource]};
             Pipewire.defaultAudioSource = oldSource;
             const mic = state.requestSound("mic-volume", "40");
             verify(state.soundObservation(mic).matches);
+            Pipewire.nodes = {values:[newSink,newSource]};
             Pipewire.defaultAudioSource = newSource;
             compare(state.soundObservation(mic), null, "same ID and gain are not the same input");
             const newMic = state.requestSound("mic-volume", "55");

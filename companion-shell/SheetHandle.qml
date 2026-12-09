@@ -92,7 +92,7 @@ Button {
     contentItem: Item {
         id: gripContent
         readonly property var layout: Geometry.gripLayout(width, height, gripBar.pose, handle.direction,
-            handle.hintReveal, hintMeasure.implicitHeight, handle.presentationActive && swipe.active)
+            handle.hintReveal, hintMeasure.implicitHeight, swipe.active, handle.presentationActive)
         // The longest direction label reserves wrapped height at the current
         // text scale. Its contents do not change during a held gesture.
         Text {

@@ -77,6 +77,41 @@ Item {
             tryVerify(() => !original.running && !override.running);
             verify(!override.running && !overrideReload.running && !reload.running);
         }
+        function test_pack_switch_ignores_stale_reply_and_preserves_custom_overrides() {
+            const icons = Artwork.AppIcons;
+            const scan = findChild(icons,"appIconPackScan");
+            const reload = findChild(icons,"appIconPackReload");
+            icons.originals = ({editor:"file:///original.svg"});
+            icons.overrides = ({editor:"file:///custom.svg"});
+            const entry = {id:"editor",icon:"editor"};
+            icons.iconMode = "custom";
+            compare(icons.source(entry,"","application-x-executable"),"file:///custom.svg");
+            icons.iconMode = "original";
+            compare(icons.source(entry,"","application-x-executable"),"file:///original.svg");
+            icons.iconMode = "pack";
+            icons.selectedPack = "Dessert";
+            trigger(reload);
+            verify(scan.running);
+            icons.selectedPack = "Second";
+            trigger(reload);
+            finish(scan,'{"ok":true,"theme":"Dessert","value":{"editor":"file:///stale.svg"}}');
+            tryVerify(() => scan.running && icons.requestedPack === "Second");
+            compare(icons.source(entry,"","application-x-executable"),"file:///original.svg");
+            finish(scan,'{"ok":true,"theme":"Second","value":{"editor":"file:///second.svg"}}');
+            tryCompare(icons,"packState","ready");
+            compare(icons.source(entry,"","application-x-executable"),"file:///second.svg");
+            icons.overlayCustom = true;
+            compare(icons.source(entry,"","application-x-executable"),"file:///custom.svg");
+            icons.overlayCustom = false;
+            icons.acceptPack({ok:true,theme:"Second",value:{editor:"https://example.com/bad.svg"}},"Second");
+            compare(icons.packState,"error");
+            compare(icons.source(entry,"","application-x-executable"),"file:///second.svg");
+            icons.iconMode = "custom";
+            compare(icons.source(entry,"","application-x-executable"),"file:///custom.svg");
+            icons.selectedPack = "";
+            icons.loadedPack = "";
+            icons.packIcons = ({});
+        }
         function test_failed_scans_keep_confirmed_icons_and_wait_for_exit() {
             const icons = Artwork.AppIcons;
             const original = findChild(icons, "appIconOriginalScan");

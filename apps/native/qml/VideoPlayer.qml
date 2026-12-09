@@ -16,6 +16,10 @@ MallowWindow {
     readonly property var queue: host.videoQueue
     property int currentIndex: -1
     property int generation: 0
+    property int navigationEpoch: 0
+    onQueueChanged: cancelNavigation()
+    onAutoNextChanged: cancelNavigation()
+    onLoopActiveChanged: if (loopActive) cancelNavigation()
     property bool queueVisible: true
     property string statusText: ""
     property string subtitleName: ""
@@ -45,6 +49,7 @@ MallowWindow {
     }
     function markStart() {
         if (!loaded || !player.seekable || !Review.validPosition(player.position, player.duration)) return
+        cancelNavigation()
         clearLoop()
         loopStart = player.position
         statusText = ""
@@ -67,6 +72,7 @@ MallowWindow {
     }
     function seekTo(position) {
         if (!loaded || !player.seekable) return
+        cancelNavigation()
         const target = Math.round(Math.max(0, Math.min(player.duration, position)))
         if (loopActive && Review.outside(target, loopStart, loopEnd, player.duration)) clearLoop()
         player.position = target
@@ -94,6 +100,20 @@ MallowWindow {
             statusText = ""
         } else statusText = qsTr("중복 위치 또는 마커 한도(128개)를 확인하세요.")
     }
+    function markerCopyIntent() {
+        return loaded && reviewDialog.visible && !reviewDialog.composing
+            ? {generation:generation,index:currentIndex,text:Review.markerReport(currentName, markers)} : null
+    }
+    function copyReviewMarkers(expected) {
+        const current = markerCopyIntent()
+        if (!Review.sameMarkerReport(expected, current)) return false
+        if (!host.copyVideoReviewText(current.text)) {
+            statusText = qsTr("검토 마커를 복사하지 못했습니다.")
+            return false
+        }
+        statusText = qsTr("검토 마커를 복사했습니다.")
+        return true
+    }
     function seekReviewTimecode() {
         if (!loaded || !player.seekable || timecodeField.inputMethodComposing) return
         const ms = Review.parseTimecode(timecodeField.text, player.duration)
@@ -103,6 +123,7 @@ MallowWindow {
         } else statusText = qsTr("영상 범위 안의 HH:MM:SS.mmm 값을 입력하세요.")
     }
     function unload() {
+        cancelNavigation()
         generation += 1
         clearReviewDraft()
         markers = []
@@ -113,9 +134,19 @@ MallowWindow {
         output.clearOutput()
         resetSubtitles()
     }
+    function cancelNavigation() {
+        navigationEpoch += 1
+    }
     function playIndex(index) {
+        cancelNavigation()
+        return tryPlayIndex(index, false)
+    }
+    function tryPlayIndex(index, silent) {
         const result = host.videoSource(index)
-        if (!result.ok) { statusText = result.error; return false }
+        if (!result.ok) {
+            if (!silent) statusText = result.error
+            return false
+        }
         generation += 1
         clearReviewDraft()
         markers = []
@@ -130,7 +161,37 @@ MallowWindow {
         player.play()
         return true
     }
+    // A navigation gesture owns the observed queue and current clip. Check
+    // one candidate per event-loop turn after a failure, never wrap or remove
+    // entries, and never reinterpret an explicit row activation.
+    function step(direction, automatic) {
+        if (direction !== 1 && direction !== -1) return false
+        cancelNavigation()
+        const entries = queue.map(row => row.path)
+        if (automatic && (!autoNext || loopActive || reviewDialog.visible
+                || player.mediaStatus !== MediaPlayer.EndOfMedia)) return false
+        const index = currentIndex + direction
+        if (index < 0 || index >= entries.length) return false
+        advanceNavigation(navigationEpoch, generation, entries, index, direction, automatic === true, 0)
+        return true
+    }
+    function advanceNavigation(epoch, clip, entries, index, direction, automatic, skipped) {
+        if (epoch !== navigationEpoch || clip !== generation || entries.length !== queue.length
+                || (automatic && (!autoNext || loopActive || reviewDialog.visible
+                    || player.mediaStatus !== MediaPlayer.EndOfMedia))) return
+        if (index < 0 || index >= entries.length) {
+            statusText = qsTr("재생할 수 있는 영상이 없습니다. 파일을 다시 선택하세요.")
+            return
+        }
+        if (queue[index].path !== entries[index]) return
+        if (tryPlayIndex(index, true)) {
+            if (skipped) statusText = qsTr("읽을 수 없는 영상 %1개를 건너뛰었습니다.").arg(skipped)
+            return
+        }
+        Qt.callLater(() => advanceNavigation(epoch, clip, entries, index + direction, direction, automatic, skipped + 1))
+    }
     function addFiles(urls) {
+        cancelNavigation()
         const result = host.addVideoFiles(Array.from(urls))
         if (!result.ok) { statusText = result.error; return }
         statusText = ""
@@ -140,17 +201,19 @@ MallowWindow {
             statusText = qsTr("영상이 갱신되었습니다. 목록에서 다시 재생하세요.")
             return
         }
-        if (!loaded && queue.length) playIndex(0)
+        if (!loaded && queue.length) step(1, false)
     }
     function removeIndex(index) {
         if (index < 0 || index >= queue.length) return
+        cancelNavigation()
         if (index === currentIndex) unload()
         else if (index < currentIndex) currentIndex -= 1
         host.removeVideo(index)
         statusText = ""
     }
     function togglePlay() {
-        if (!loaded) { if (queue.length) playIndex(0); else openDialog.open(); return }
+        cancelNavigation()
+        if (!loaded) { if (queue.length) step(1, false); else openDialog.open(); return }
         if (player.playing) player.pause()
         else if (player.mediaStatus === MediaPlayer.InvalidMedia) playIndex(currentIndex)
         else if (player.mediaStatus === MediaPlayer.EndOfMedia) {
@@ -256,13 +319,14 @@ MallowWindow {
         }
         onMediaStatusChanged: {
             if (player.mediaStatus !== MediaPlayer.EndOfMedia || !root.loaded) return
-            const token = root.generation
+            const token = root.generation, epoch = root.navigationEpoch
             Qt.callLater(() => {
-                if (token !== root.generation || player.mediaStatus !== MediaPlayer.EndOfMedia) return
+                if (token !== root.generation || epoch !== root.navigationEpoch
+                        || player.mediaStatus !== MediaPlayer.EndOfMedia) return
                 const action = Review.endAction(root.loopActive, root.autoNext,
                     root.currentIndex + 1 < root.queue.length, reviewDialog.visible)
                 if (action === "loop") root.restartLoop(true)
-                else if (action === "next") root.playIndex(root.currentIndex + 1)
+                else if (action === "next") root.step(1, true)
                 else if (action === "hold")
                     root.statusText = qsTr("검토 중인 영상의 재생이 끝났습니다. 검토를 닫고 다음 영상을 선택할 수 있습니다.")
                 else root.statusText = root.autoNext ? qsTr("재생 목록이 끝났습니다.") : qsTr("재생이 끝났습니다.")
@@ -282,6 +346,7 @@ MallowWindow {
         modal: true
         readonly property bool composing: markerLabel.inputMethodComposing || timecodeField.inputMethodComposing
         closePolicy: composing ? Popup.NoAutoClose : Popup.CloseOnEscape
+        onVisibleChanged: if (visible) root.cancelNavigation()
         onClosed: if (root.visible) reviewButton.forceActiveFocus()
         background: Rectangle {
             color: root.theme.window
@@ -408,6 +473,22 @@ MallowWindow {
                         text: qsTr("마커 추가")
                         enabled: root.loaded && player.seekable && !markerLabel.inputMethodComposing && !!markerLabel.text.trim()
                         onClicked: root.addReviewMarker()
+                    }
+                }
+                MallowButton {
+                    theme: root.theme
+                    objectName: "videoCopyMarkers"
+                    Layout.fillWidth: true
+                    text: qsTr("검토 마커 %1개 복사").arg(root.markers.length)
+                    Accessible.description: qsTr("현재 영상 이름과 타임코드, 메모를 클립보드에 복사합니다.")
+                    enabled: root.loaded && root.markers.length > 0 && !reviewDialog.composing
+                    property var heldReport: undefined
+                    onPressed: heldReport = root.markerCopyIntent()
+                    onCanceled: heldReport = undefined
+                    onClicked: {
+                        const expected = heldReport === undefined ? root.markerCopyIntent() : heldReport
+                        heldReport = undefined
+                        root.copyReviewMarkers(expected)
                     }
                 }
                 Repeater {
@@ -756,7 +837,7 @@ MallowWindow {
                 Layout.preferredWidth: 48
                 text: qsTr("이전")
                 enabled: root.currentIndex > 0
-                onClicked: root.playIndex(root.currentIndex - 1)
+                onClicked: root.step(-1, false)
             }
             MallowButton {
                 theme: root.theme
@@ -774,7 +855,7 @@ MallowWindow {
                 Layout.preferredWidth: 48
                 text: qsTr("다음")
                 enabled: root.currentIndex >= 0 && root.currentIndex + 1 < root.queue.length
-                onClicked: root.playIndex(root.currentIndex + 1)
+                onClicked: root.step(1, false)
             }
             MallowButton {
                 theme: root.theme
