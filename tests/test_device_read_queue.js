@@ -5,7 +5,8 @@ function fixture(full){
     const modern=source.includes("    function queueRead(");
     const s={revision:3,serial:0,activeRead:0,mutationBusy:false,mutationToken:0,
         mutationOwner:null,mutationRevision:0,queuedRead:full?2:1,pending:true,pendingFull:full,
-        readGate:{launching:false},liveRadios:["wifi"],helper:"/bridge.py",standaloneMode:false,
+        readGate:{launching:false},mutationGate:{busy:false,registering:null,finishing:0,draining:false,deferred:[]},
+        scopedMutations:{},liveRadios:["wifi"],helper:"/bridge.py",standaloneMode:false,
         value:{wifi:{}},stale:false,message:"",reader:{running:false,full:false,generation:0,ticket:0,calls:[],
             start(args){this.calls.push(args);return true;}},Qt:{callLater(){}},
         object:v=>v!==null&&typeof v==="object",validSnapshot:()=>true,validPartial:()=>false,
@@ -14,7 +15,7 @@ function fixture(full){
         Object.defineProperty(s,"pending",{get:()=>s.queuedRead!==0});
         Object.defineProperty(s,"pendingFull",{get:()=>s.queuedRead===2});
     }
-    const names=["queueRead","failed","refresh","pump","beginMutation","finishMutation"].filter(n=>source.includes("    function "+n+"("));
+    const names=["queueRead","failed","refresh","pump","liveMutation","registerMutation","drainMutationCompletions","beginMutation","finishMutation","completeMutation"].filter(n=>source.includes("    function "+n+"("));
     const fns=names.map(n=>{const i=source.indexOf("    function "+n+"(");return source.slice(i,source.indexOf("\n    }",i)+6);}).join("\n");
     Object.assign(s,new Function("s","with(s){"+fns+";return {"+names.join(",")+"}}")(s));
     return s;
