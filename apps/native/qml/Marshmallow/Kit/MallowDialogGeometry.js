@@ -21,3 +21,14 @@ function scrollTarget(origin, extent, viewport, current, command) {
     else if (command === "pageDown") next += page;
     return Math.max(low, Math.min(high, next));
 }
+
+// The end of an entrance animation must not replace a user-selected focus
+// target. Root identity, not a label or object name, owns the decision.
+function focusWithin(item, roots) {
+    if (!item || !Array.isArray(roots)) return false;
+    for (let node = item; node; node = node.parent) {
+        if (node.visible === false || node.enabled === false) return false;
+        if (roots.includes(node)) return true;
+    }
+    return false;
+}
