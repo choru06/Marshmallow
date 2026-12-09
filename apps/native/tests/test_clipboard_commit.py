@@ -82,7 +82,8 @@ class HostCommitTests(unittest.TestCase):
                                Property=lambda *a, **kw: property,
                                Signal=Mock, Slot=lambda *a, **kw: lambda fn: fn,
                                QTimer=lambda *a: Mock())
-        gui = SimpleNamespace(QGuiApplication=object, QImage=object, QPainter=object, QPixmap=type('Pixmap', (), {}))
+        gui = SimpleNamespace(QGuiApplication=object, QImage=type('Image', (), {}), QPainter=object,
+                              QPixmap=type('Pixmap', (), {}))
         package = SimpleNamespace(QtCore=core, QtGui=gui)
         spec = importlib.util.spec_from_file_location('apps.native._clipboard_host_test',
                     Path(__file__).resolve().parents[1] / 'clipboard_host.py')
@@ -148,7 +149,7 @@ class HostCommitTests(unittest.TestCase):
                 if replacement:
                     self.clipboard.mimeData.side_effect = [self.mime, Mock()]
                 else:
-                    self.mime.formats.side_effect = ['text/plain'.split(), ['application/x-kde-passwordmanagerhint']]
+                    self.mime.formats.side_effect = [['text/plain'], ['application/x-kde-passwordmanagerhint']]
                 self.assertEqual(self.host.captureClipboard(), '')
                 self.assertEqual([entry.id for entry in self.host._history.items], [self.old])
 
