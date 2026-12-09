@@ -419,13 +419,16 @@ Item {
 
         function test_ripple_envelope_is_maximal_and_reused_across_phase() {
             const face = button.background;
-            const oldWidth = button.width, oldHeight = button.height, oldCurve = button.curve;
+            const oldWidth = button.width, oldHeight = button.height;
+            const pull = part(face, "pressPointerPull");
+            const oldContact = pull.contactPosition, oldPhase = face.ripplePhase;
             try {
                 button.width = 72;
                 button.height = 72;
                 button.curve = 36;
                 theme.setMotionOption("pressRipple", 1);
                 settleSettings();
+                pull.contactPosition = Qt.point(0.5, 0.5);
                 const p = face.rippleEnvelope;
                 fuzzyCompare(p.radius, 34, 0.001);
                 const x = p.x, y = p.y;
@@ -441,14 +444,19 @@ Item {
                 tryVerify(() => face.rippleRunning);
                 const ring = part(face, "pressRippleRing");
                 tryVerify(() => ring.width > 0);
+                tryVerify(() => pull.contactPosition.x < 0.25 && pull.contactPosition.y < 0.25);
                 const center = face.rippleEnvelope;
+                verify(center.x < 36 && center.y < 36);
                 // Radius 36: the ring and its two pixel margin fit the disk.
                 verify(Math.hypot(center.x-36,center.y-36)+center.radius+2 <= 36.001);
                 releaseButton(4,4);
             } finally {
+                if (root.mouseHeld) releaseButton(4,4);
+                pull.contactPosition = oldContact;
+                face.ripplePhase = oldPhase;
                 button.width = oldWidth;
                 button.height = oldHeight;
-                button.curve = oldCurve;
+                button.curve = Qt.binding(() => theme.radius);
             }
         }
         function test_opt_in_ripple_uses_contact_and_stops_on_accessibility_change() {
