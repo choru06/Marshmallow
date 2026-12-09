@@ -17,6 +17,7 @@ from PySide6.QtGui import QGuiApplication
 from PySide6.QtQuick import QQuickItem, QQuickView
 from PySide6.QtTest import QTest
 from render_sugar_skin import capture, distribution
+from qml_visual_lookup import active_target, visual_match
 
 SCENE = '''
 import QtQuick
@@ -87,10 +88,7 @@ Rectangle {
 '''
 
 def target(view, name):
-    item = view.rootObject().findChild(QQuickItem, name)
-    if item is None or not item.isVisible() or not item.isEnabled():
-        raise RuntimeError("missing active production control: " + name)
-    return item
+    return active_target(view.rootObject(), name)
 
 def click(view, name):
     item = target(view, name)
@@ -163,12 +161,16 @@ def visual_pass(view, output, work):
     root.setNarrow(True)
     QTest.qWait(150)
     capture(view,output/"narrow-details.png")
-    grid_item=root.findChild(QQuickItem,"trayScrollControls")
+    grid_item=visual_match(root,"trayScrollControls")
     geometry={}
     for name in ("trayScrollDown","trayScrollUp","trayScrollLeft","trayScrollRight"):
         control=target(view,name)
         geometry[name]={"width":control.width(),"height":control.height(),
                         "right":control.mapToScene(QPointF(control.width(),0)).x()}
+    if grid_item is not None:
+        for name, bounds in geometry.items():
+            if bounds["width"] < 48 or bounds["height"] < 48 or bounds["right"] > 241:
+                raise RuntimeError("candidate scroll target exceeds geometry contract: " + name)
     before=root.property("scrollCount")
     target(view,"trayScrollLeft").forceActiveFocus(Qt.FocusReason.TabFocusReason)
     QTest.keyClick(view,Qt.Key.Key_Return)
@@ -209,6 +211,8 @@ def main():
             source=work/"TrayStudy.qml"
             source.write_text(SCENE.replace("__SHELL_URI__",(repo/"companion-shell").as_uri()),encoding="utf-8")
             view=QQuickView()
+            warnings = []
+            view.engine().warnings.connect(lambda errors: warnings.extend(error.toString() for error in errors))
             view.engine().addImportPath(str(imports))
             view.setInitialProperties({"night":mode=="dark"})
             view.setSource(QUrl.fromLocalFile(str(source)))
@@ -216,11 +220,17 @@ def main():
                 raise RuntimeError("\n".join(e.toString() for e in view.errors()))
             view.show()
             QTest.qWait(700)
-            report=timing_pass(view)
-            report["source_commit"]=subprocess.check_output(["git","-C",str(repo),"rev-parse","HEAD"],text=True).strip()
-            report["appearance"]=mode
-            (dest/"timing.json").write_text(json.dumps(report,indent=2)+"\n",encoding="utf-8")
-            visual_pass(view,dest,work)
+            try:
+                report=timing_pass(view)
+                report["source_commit"]=subprocess.check_output(["git","-C",str(repo),"rev-parse","HEAD"],text=True).strip()
+                report["appearance"]=mode
+                (dest/"timing.json").write_text(json.dumps(report,indent=2)+"\n",encoding="utf-8")
+                visual_pass(view,dest,work)
+            finally:
+                (dest/"qml-warnings.json").write_text(json.dumps(warnings,ensure_ascii=False,indent=2)+"\n",encoding="utf-8")
+            if any(marker in message for message in warnings for marker in
+                   ("TypeError:", "ReferenceError:", "Unable to assign", "Binding loop")):
+                raise RuntimeError("invalid QML binding in evidence: " + "\n".join(warnings))
             view.close()
             view.deleteLater()
             app.processEvents()

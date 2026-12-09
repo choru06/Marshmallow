@@ -7,6 +7,8 @@ name: Sugar Tray Attention paired QML evidence
       - 'companion-shell/ListSync.js'
       - 'tests/render_sugar_skin.py'
       - 'tests/render_sugar_tray_attention.py'
+      - 'tests/qml_visual_lookup.py'
+      - 'tests/test_qml_visual_lookup.py'
       - '.github/workflows/sugar-tray-attention-evidence.yml'
 
 permissions:
@@ -30,6 +32,8 @@ jobs:
           ref: ${{ github.event.pull_request.base.sha }}
           path: baseline
           persist-credentials: false
+      - name: Validate delegate lookup
+        run: python3 -B candidate/tests/test_qml_visual_lookup.py
       - name: Install fixture runtime
         run: |
           sudo apt-get update

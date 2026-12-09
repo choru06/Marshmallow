@@ -13,3 +13,6 @@
 
 ## 자체 리뷰 및 실제 증거 워크플로우
 주 조작 행도 최소 48px 버튼 3개와 아이콘으로 인해 좁은 화면에서 넘칠 수 있어 4/2/1열 GridLayout으로 동일 객체를 재배치한다. 폭 분기는 레이아웃 자체의 암시 폭이 아닌 상위 viewport 폭을 사용한다. paired CI는 기준/후보의 실제 정상·attention·상세/좁은 화면 PNG, 영상, 12회 실제 클릭/모드 및 frameSwapped, 실제 keyboard scroll과 조작 영역 좌표를 수집한다. 명시적 URI marker와 독립 ID를 사용한다. 아직 CI 실행 전.
+
+## 2026-12-09 실제 CI 후속
+Native job 147989453861의 TrayCollection 전체 14개 항목(init/cleanup 포함) 통과, 새 attention/modified key와 좁은 화면 두 regression 모두 실제 Qt에서 성공. runtime integration 48211751367 성공. paired job 147989452724는 baseline의 QObject.findChild가 Repeater 시각 delegate를 찾지 못해 중단; Qt는 visual parent와 QObject parent를 별개로 관리한다(https://doc.qt.io/qt-6/qtquick-visualcanvas-visualparent.html). 시각 childItems 탐색, 중복/비활성 거부 및 실패 이름 목록, QML warning JSON, 후보의 48px/viewport 검증 추가. 원래 실패의 정확한 하위 원인(null/disabled)은 이전 로그에 분리 기록되지 않았으므로 가설이며 재실행에서 확인한다. 다른 suite compile 오류와 설치 목록은 #1416로 별도 수정. 전체 suite 95/96 pass로 tray 자체는 통과했으나 전체 green 아님.
