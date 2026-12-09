@@ -559,8 +559,8 @@ Item {
             field.forceActiveFocus(Qt.TabFocusReason);
             field.text = "푸딩";
             compare(studio.galleryLimit, 8);
-            compare(studio.filteredRecipes.map(entry => entry.id), ["custard-pudding", "strawberry-pudding"]);
-            compare(control("themeGalleryCount").text, "검색 결과 2개");
+            compare(studio.filteredRecipes.map(entry => entry.id), ["custard-pudding", "strawberry-pudding", "matcha-mousse"]);
+            compare(control("themeGalleryCount").text, "검색 결과 3개");
             field.text = "하트 푸딩";
             compare(studio.filteredRecipes.map(entry => entry.id), ["strawberry-pudding"]);
             compare(config.activeThemeRecipe, "");
@@ -590,7 +590,7 @@ Item {
             compare(config.activeThemeRecipe, "");
         }
         function test_gallery_filters_and_more_keep_the_gallery_bounded() {
-            compare(studio.filteredRecipes.length, 24);
+            compare(studio.filteredRecipes.length, Catalog.recipes.length);
             compare(studio.displayedRecipes.length, 8);
             const more = control("moreThemes");
             more.forceActiveFocus(Qt.TabFocusReason);
@@ -599,12 +599,35 @@ Item {
             compare(studio.displayedRecipes.length, 16);
             studio.recipeFilter = "cozy";
             wait(20);
-            verify(studio.filteredRecipes.length > 0 && studio.filteredRecipes.length < 24);
+            verify(studio.filteredRecipes.length > 0 && studio.filteredRecipes.length < Catalog.recipes.length);
             for (const recipe of studio.filteredRecipes) compare(recipe.category, "cozy");
             compare(studio.galleryLimit, 8);
             studio.recipeFilter = "favorites";
             wait(20);
             compare(studio.displayedRecipes.length, 0);
+        }
+        function test_signature_gallery_is_accessible_and_preserves_personal_settings() {
+            config.applyOptions(config.normalized({appearanceMode:"dark", highContrast:true,
+                reducedMotion:true, animationsEnabled:false, memo:"개인 메모", motionDessert:"mochi"}));
+            activate("recipeFilter_signature");
+            compare(studio.filteredRecipes.length, 4);
+            const preview = control("recipeSpecimen_vanilla-souffle");
+            compare(preview.values.decoration, "none");
+            compare(preview.values.effectLayers.length, 0);
+            compare(preview.values.material, "marshmallow");
+            verify(preview.sampleTheme.highContrast);
+            verify(waitForRendering(preview));
+            activate("favoriteTheme_vanilla-souffle");
+            flush();
+            verify(config.favoriteThemes.includes("vanilla-souffle"));
+            activate("themeRecipe_vanilla-souffle");
+            flush();
+            compare(config.activeThemeRecipe, "vanilla-souffle");
+            compare(config.material, "marshmallow");
+            compare(config.motionDessert, "mochi");
+            compare(config.memo, "개인 메모");
+            verify(config.highContrast);
+            verify(config.reducedMotion);
         }
         function test_shuffle_preserves_private_choices_and_kept_colors() {
             config.applyOptions(config.normalized({flavour: "Mint", customColorsEnabled: true,

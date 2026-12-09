@@ -976,7 +976,7 @@ ColumnLayout {
         GridLayout {
             objectName: "recipeFilter"
             Layout.fillWidth: true
-            columns: width >= 600 ? 6 : 3
+            columns: width >= 720 ? 7 : width >= 600 ? 4 : width >= 330 ? 3 : 2
             columnSpacing: 6
             rowSpacing: 6
             Repeater {
