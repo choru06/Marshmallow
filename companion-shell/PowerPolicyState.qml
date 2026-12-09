@@ -79,7 +79,7 @@ Scope {
         if (!token) return;
         const lease = token, d = pendingDeviceState;
         const target = pendingTarget;
-        const current = pendingMonitor === monitor && d === deviceState
+        const current = pendingOwner !== null && pendingMonitor === monitor && d === deviceState
             && pendingEpoch === input.epoch && Logic.eligible(input);
         pendingOwner = null;
         pendingTarget = "";
@@ -93,10 +93,15 @@ Scope {
             : (result && result.message || qsTr("전원 모드를 확인하지 못했습니다. 직접 선택하세요."));
         notice(message);
     }
-    function retireChangedRequest() {
-        if (token && (pendingMonitor !== monitor || pendingDeviceState !== deviceState
-                || pendingEpoch !== input.epoch || !Logic.eligible(input)))
-            finish({ok:false,message:qsTr("전원 서비스 연결이 변경되었습니다.")});
+    function retireChangedRequest(deferRelease = false) {
+        if (token && (pendingOwner === null || pendingMonitor !== monitor || pendingDeviceState !== deviceState
+                || pendingEpoch !== input.epoch || !Logic.eligible(input))) {
+            // Invalidate consent immediately, even if the service recovers or
+            // delivers a reply before the deferred lease release.
+            pendingOwner = null;
+            if (deferRelease) Qt.callLater(policy.retireChangedRequest);
+            else finish({ok:false,message:qsTr("전원 서비스 연결이 변경되었습니다.")});
+        }
     }
     onInputChanged: {
         // Losing a service/active login resets the baseline even if it returns
@@ -110,7 +115,9 @@ Scope {
             baseline = skipped.baseline;
             if (skipped.skipped) message = qsTr("다른 작업 중이어서 전원 모드를 유지했습니다.");
         }
-        retireChangedRequest();
+        // Retirement releases the device lease and changes busy, both inputs
+        // to this binding. Finish it after input has finished evaluating.
+        retireChangedRequest(true);
         if (started) Qt.callLater(policy.observe);
     }
     onMonitorChanged: {

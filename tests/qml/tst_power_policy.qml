@@ -235,5 +235,19 @@ Item {
             tryVerify(() => p.baseline !== null && !p.baseline.plugged);
             compare(m.requests.length,0);
         }
+        function test_transient_epoch_loss_retires_before_a_same_turn_reply() {
+            const f = createTemporaryObject(fixture, root);
+            const p = f.policy, m = f.monitor, d = f.devices;
+            tryVerify(() => p.baseline !== null);
+            m.power(false, "balanced");
+            tryVerify(() => p.busy);
+            m.observedEpoch++;
+            m.observedEpoch--;
+            m.finish(true, "power-saver");
+            tryVerify(() => !p.busy);
+            compare(d.completions.length, 1);
+            compare(d.completions[0], null);
+            compare(m.requests.length, 1);
+        }
     }
 }

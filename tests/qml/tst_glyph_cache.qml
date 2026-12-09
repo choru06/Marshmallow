@@ -54,10 +54,12 @@ Item {
             TestFileStore.reset();
         }
         function test_translucent_tone_reuses_rgb_url_and_preserves_artwork_fallback() {
-            TestFileStore.files[Quickshell.shellPath("icons/alpha-fixture.svg")] =
+            // Use a shipped asset: the FileView double supplies tinted bytes,
+            // but Image loads the real URL when monochrome is disabled.
+            TestFileStore.files[Quickshell.shellPath("icons/camera.svg")] =
                 '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"><rect width="24" height="24" fill="#212121"/></svg>';
             const glyph = createTemporaryObject(lightGlyph,root,{
-                source: Qt.resolvedUrl("shell/icons/alpha-fixture.svg"),
+                source: Qt.resolvedUrl("shell/icons/camera.svg"),
                 tone: Qt.rgba(1,0.5,0,0.25)
             });
             const rendered = findChild(glyph,"shellGlyphImage");
@@ -77,6 +79,7 @@ Item {
             glyph.monochrome=false;
             compare(glyph.tinted,"");
             compare(rendered.opacity,1);
+            tryCompare(rendered, "status", Image.Ready);
             TestFileStore.reset();
         }
         function test_tone_cache_stays_bounded_during_live_colour_edits() {

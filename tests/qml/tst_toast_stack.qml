@@ -123,8 +123,14 @@ Item {
         }
         function make(count, properties) {
             const notes = [];
-            for (let i = 0; i < count; ++i)
-                notes.push(createTemporaryObject(noteComponent, root, properties || {}));
+            for (let i = 0; i < count; ++i) {
+                const note = createTemporaryObject(noteComponent, root, properties || {});
+                // Passing JS actions through createObject's QVariantMap copies
+                // them on each read. Real notification actions have stable
+                // object identity, which the press-time delivery guard requires.
+                if (properties && properties.actions) note.actions = properties.actions;
+                notes.push(note);
+            }
             center.popups = notes;
             stack = createTemporaryObject(stackComponent, root);
             verify(stack !== null);
@@ -317,7 +323,7 @@ Item {
             }
             compare(expiry.running, false, "a card taller than the viewport stays for manual action");
             mouseClick(buttons[6]);
-            compare(root.actionCalls, 1);
+            tryCompare(root, "actionCalls", 1);
             compare(root.popupCalls, 1);
         }
         function test_offscreen_popup_gets_a_fresh_reading_window_when_revealed() {

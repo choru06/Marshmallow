@@ -10,10 +10,14 @@ Item {
     id: root
     width: 720
     height: 1000
+    property var detachedCommands: []
     Shell.Config { id: config }
     Component {
         id: stateFactory
-        Standalone.NightLightState { theme: config; standalone: true; compositor: "hyprland" }
+        Standalone.NightLightState {
+            theme: config; standalone: true; compositor: "hyprland"
+            runDetached: command => root.detachedCommands = root.detachedCommands.concat([command])
+        }
     }
     Component {
         id: settingsFactory
@@ -30,6 +34,7 @@ Item {
         when: windowShown
 
         function init() {
+            root.detachedCommands = [];
             config.pendingOptions = null;
             config.queuedOptions = null;
             config.applyOptions(config.normalized({animationsEnabled: false}));
@@ -163,6 +168,10 @@ Item {
             compare(state.applied, 4000);
             compare(state.failures, 0);
             verify(!control.running);
+            state.shutdown();
+            compare(root.detachedCommands, [["hyprctl", "hyprsunset", "identity"]]);
+            compare(helper.sentSignals, [15, 15]);
+            compare(state.applied, 0);
         }
 
         function test_disabling_cancels_retry_and_failure_state() {
