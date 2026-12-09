@@ -42,3 +42,38 @@ function observationKind(level, sent, pending) {
     if (pending.length && !near(sent) && pending.some(near)) return "stale";
     return pending.length && near(sent) ? "ack" : "observed";
 }
+
+
+// One stream owns one unit/axis/inversion policy. Pixel data wins as a
+// complete vector; never compare pixels on one axis with angles on another.
+// A 40 logical-pixel step is a deliberate UI sensitivity, not a hardware unit.
+function wheelStream(remainder, channel, angleX, angleY, pixelX, pixelY, inverted, contact) {
+    const empty={steps:0,remainder:0,channel:""};
+    if (contact || ![angleX,angleY,pixelX,pixelY].every(Number.isSafeInteger)) return empty;
+    const pixels=pixelX!==0 || pixelY!==0;
+    const x=pixels?pixelX:angleX, y=pixels?pixelY:angleY;
+    const horizontal=Math.abs(x)>Math.abs(y);
+    const delta=(horizontal?x:y)*(inverted===true?-1:1);
+    if (!delta) return empty;
+    const key=(pixels?"pixel":"angle")+":"+(horizontal?"x":"y")+":"+(inverted===true?"inverse":"normal");
+    const threshold=pixels?40:120;
+    let rest=channel===key && Number.isSafeInteger(remainder) && Math.abs(remainder)<threshold?remainder:0;
+    // A reversal is new intent; don't require paying off stale movement.
+    if (rest && Math.sign(rest)!==Math.sign(delta)) rest=0;
+    // One faulty sample must not issue unbounded writes or leave a debt.
+    const capped=clamp(delta,-8*threshold,8*threshold);
+    const total=rest+capped;
+    const steps=Math.trunc(total/threshold)||0;
+    return {steps,remainder:Math.abs(delta)>8*threshold?0:(total-steps*threshold||0),channel:key};
+}
+function steppedValue(value,steps,from,to,step) {
+    if (![value,steps,from,to,step].every(Number.isFinite) || to<from || step<=0 || !Number.isInteger(steps))
+        return value;
+    if (!steps) return value;
+    const base=from+Math.round((value-from)/step)*step;
+    return clamp(base+steps*step,from,to);
+}
+function rememberWrite(pending,amount) {
+    // A repeated amount does not add information to observationKind.
+    return pending.includes(amount)?pending:pending.concat([amount]);
+}
