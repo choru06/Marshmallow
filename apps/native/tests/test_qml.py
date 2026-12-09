@@ -5226,6 +5226,18 @@ class QmlTests(unittest.TestCase):
             self.assertEqual([row["name"] for row in self.host.rows], ["b.txt", "c.txt", "a.txt"])
             self.assertFalse(self.host.sortFiles("invalid"))
             self.assertEqual(self.host.order, "size")
+            self.click("filesSortTools")
+            self.click("filesSortSizeAsc")
+            self.assertEqual([row["name"] for row in self.host.rows], ["a.txt", "b.txt", "c.txt"])
+            self.assertEqual(self.window.property("selectedPath"), selected)
+            self.click("filesSortTools")
+            self.click("filesSortModifiedAsc")
+            self.assertEqual([row["name"] for row in self.host.rows], ["a.txt", "b.txt", "c.txt"])
+            self.assertIn("수정", self.item("fileEntry0").property("metadata"))
+            self.click("filesSortTools")
+            self.click("filesSortNameDesc")
+            self.assertEqual([row["name"] for row in self.host.rows], ["c.txt", "b.txt", "a.txt"])
+            self.assertEqual(self.window.property("selectedPath"), selected)
             self.assertFalse(self.warnings, self.warnings)
 
 
