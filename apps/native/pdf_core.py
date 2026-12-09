@@ -113,11 +113,16 @@ class SearchCache:
         self.bytes = 0
 
     def prepare(self, documents):
-        # A layout edit preserves the exact immutable document tuple. A new
-        # open/append/undo to different documents must not inherit its text.
-        if self.documents is not documents:
-            self.clear()
-            self.documents = documents
+        if self.documents is documents:
+            return
+        # Same immutable document at the same source index: preserve text.
+        # Do not compare PDF bytes or retain retired documents.
+        unchanged = {i for i, (old, new) in enumerate(zip(self.documents or (), documents))
+                     if old is new}
+        for key in tuple(self.texts):
+            if key[0] not in unchanged:
+                self.bytes -= getsizeof(self.texts.pop(key)) + getsizeof(key) + 128
+        self.documents = documents
 
     def get(self, key):
         return self.texts.get(key)

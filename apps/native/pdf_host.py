@@ -136,7 +136,7 @@ class PdfHost(AppHost):
             self._history.push(snapshot)
         # Publishing is owner-thread only, with no search worker in flight.
         if documents is not self._documents:
-            self._search_cache.clear()
+            self._search_cache.prepare(documents)
         self._documents, self._pages, self._index = snapshot
         self._dirty = (documents, pages) != self._saved_layout
         self._revision += 1
