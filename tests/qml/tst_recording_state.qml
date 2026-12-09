@@ -417,6 +417,29 @@ Item {
                 compare(recording.recentRecordings.length,2);
             }
         }
+        function test_progress_revocation_keeps_abort_state_and_deadline() {
+            for (const target of ["connecting","recording","stopping"]) {
+                verify(recording.start());
+                if (target!=="connecting") line({phase:"connecting"});
+                if (target==="stopping") line({phase:"recording"});
+                let armed=true;
+                const revoke=()=>{
+                    if (!armed || recording.phase!==target) return;
+                    armed=false;
+                    recording.allowed=false;
+                    recording.allowed=true;
+                };
+                recording.phaseChanged.connect(revoke);
+                try { line({phase:target,reason:"time-limit"}); }
+                finally { recording.phaseChanged.disconnect(revoke); }
+                verify(!armed);
+                compare(recording.phase,"stopping");
+                verify(recording.message.includes("잠겼거나"));
+                verify(!findChild(recording,"recordingPreparation").running);
+                compare(worker().sentSignals.slice(-1)[0],15);
+                finish(1,0);
+            }
+        }
         function test_invalid_path_and_failed_exit_do_not_publish() {
             verify(recording.start());
             line({phase:"connecting"});

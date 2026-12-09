@@ -114,12 +114,20 @@ Scope {
             launchGate.attempt = null;
         }
     }
+    function transitionCurrent(ticket, expected) {
+        return generation===ticket && allowed && !aborting && !finishGate.attempt && phase===expected;
+    }
     function stop() {
-        if (!stoppable) return false;
+        if (!stoppable || !allowed || aborting || finishGate.attempt) return false;
+        const ticket=generation;
         phase="stopping";
+        if (!transitionCurrent(ticket,"stopping")) return false;
         message="녹화를 종료하고 있습니다.";
+        if (!transitionCurrent(ticket,"stopping")) return false;
         preparation.stop();
+        if (!transitionCurrent(ticket,"stopping")) return false;
         armShutdown();
+        if (!transitionCurrent(ticket,"stopping") || exitSeen || !worker.running) return false;
         worker.signal(2);
         return true;
     }
@@ -160,9 +168,11 @@ Scope {
     function armShutdown() {
         // The first stop owns the deadline. Progress and terminal lines may
         // not extend it or recreate it after process exit.
-        if (exitSeen || shutdownArmed) return;
+        if (exitSeen || shutdownArmed || finishGate.attempt || phase!=="stopping") return;
+        const ticket=generation;
         shutdownArmed=true;
-        shutdown.start();
+        if (!exitSeen && generation===ticket && phase==="stopping" && !finishGate.attempt)
+            shutdown.start();
     }
     function validPath(path, nativeBackend) {
         if (typeof path!=="string" || path.length>4096 || !path.startsWith("/")
@@ -176,30 +186,40 @@ Scope {
         return nativeBackend===undefined ? portal || local : nativeBackend ? local : portal;
     }
     function accept(line) {
-        if (!busy || finishGate.attempt || terminal || aborting || typeof line!=="string" || line.length>8192) return;
+        if (!busy || !allowed || finishGate.attempt || terminal || aborting || typeof line!=="string" || line.length>8192) return;
         let value;
         try { value=JSON.parse(line); } catch (_) { return; }
         if (!value || Array.isArray(value) || typeof value!=="object") return;
+        const ticket=generation;
         if (nativeMode && value.phase==="selecting" && phase==="selecting") {
             message="20초 안에 Super+Alt+R(기본 단축키)을 눌러 녹화를 승인하세요. 소리는 녹음하지 않습니다.";
         } else if (value.phase==="connecting" && phase==="selecting") {
+            if (exitSeen) return;
             phase="connecting";
+            if (!transitionCurrent(ticket,"connecting") || exitSeen) return;
             message="녹화 연결 중";
+            if (!transitionCurrent(ticket,"connecting") || exitSeen) return;
             preparation.interval=30000;
-            preparation.restart();
+            if (transitionCurrent(ticket,"connecting") && !exitSeen) preparation.restart();
         } else if (value.phase==="recording" && phase==="connecting") {
+            if (exitSeen) return;
             phase="recording";
+            if (!transitionCurrent(ticket,"recording") || exitSeen) return;
             startedAt=Date.now();
+            if (!transitionCurrent(ticket,"recording") || exitSeen) return;
             preparation.stop();
-            message="녹화 중 · 소리 없음";
+            if (transitionCurrent(ticket,"recording") && !exitSeen) message="녹화 중 · 소리 없음";
         } else if (value.phase==="stopping" && ["connecting","recording","stopping"].includes(phase)) {
             phase="stopping";
+            if (!transitionCurrent(ticket,"stopping")) return;
             preparation.stop();
+            if (!transitionCurrent(ticket,"stopping")) return;
             if (!stopReason && ["manual","time-limit","size-limit"].includes(value.reason))
                 stopReason=value.reason;
+            if (!transitionCurrent(ticket,"stopping")) return;
             const limit=stopLimitLabel();
             message=limit ? limit + "에 도달하여 영상을 저장하고 있습니다." : "녹화 영상을 저장하고 있습니다.";
-            armShutdown();
+            if (transitionCurrent(ticket,"stopping")) armShutdown();
         } else if (value.phase==="saved" && phase==="stopping" && validPath(value.path,nativeMode)) {
             terminal={phase:"saved",path:value.path};
         } else if (value.phase==="cancelled") {
@@ -208,10 +228,11 @@ Scope {
             terminal={phase:"error",message:typeof value.message==="string" ? value.message.slice(0,256) : ""};
         }
         // Keep the lease until exit, even when a terminal line arrives first.
-        if (terminal) {
+        if (terminal && generation===ticket && allowed && !aborting && !finishGate.attempt && phase!=="idle") {
             phase="stopping";
+            if (!transitionCurrent(ticket,"stopping")) return;
             preparation.stop();
-            armShutdown();
+            if (transitionCurrent(ticket,"stopping")) armShutdown();
         }
     }
     function retireFinish(reason) {

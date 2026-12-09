@@ -12,6 +12,7 @@ function fixture(){
         message:"",lastPath:"",recentRecordings:[],History,finishGate:{attempt:null},startup:timer(),preparation:timer(),shutdown:timer(),drain:timer(),
         worker:{running:false,signals:[],signal(n){this.signals.push(n)}},Quickshell:{shellPath:s=>s}};
     Object.defineProperty(s,"busy",{get:()=>s.phase!=="idle"||s.worker.running});
+    Object.defineProperty(s,"stoppable",{get:()=>s.busy&&s.phase!=="stopping"&&!s.exitSeen&&s.worker.running});
     const names=[...source.matchAll(/^    function (\w+)\(/gm)].map(x=>x[1]);
     const functions=names.map(n=>{const i=source.indexOf("    function "+n+"(");return source.slice(i,source.indexOf("\n    }",i)+6)}).join("\n");
     Object.assign(s,new Function("s","with(s){"+functions+";return {"+names.join(",")+"};}")(s));
@@ -173,4 +174,53 @@ test("revocation does not resurrect a history row removed by an earlier observer
     assert.equal(s.recentRecordings,independentlyChanged);
     assert.equal(s.lastPath,savedFile(1));
     assert.equal(s.message,"revoked");
+});
+
+test("progress publication cannot overwrite a synchronous revocation or rearm preparation",()=>{
+    for(const target of ["connecting","recording","stopping"]){
+        const {s,revoke}=fixture();
+        assert.equal(s.start(),true);
+        if(target!=="connecting")s.accept(JSON.stringify({phase:"connecting"}));
+        if(target==="stopping")s.accept(JSON.stringify({phase:"recording"}));
+        let phase=s.phase,armed=true;
+        Object.defineProperty(s,"phase",{get:()=>phase,set:v=>{
+            phase=v;
+            if(armed&&v===target){armed=false;revoke();}
+        }});
+        s.accept(JSON.stringify({phase:target,reason:"time-limit"}));
+        assert.equal(armed,false,target);
+        assert.equal(s.phase,"stopping",target);
+        assert.equal(s.message,"revoked",target);
+        assert.equal(s.preparation.running,false,target);
+        assert.deepEqual(s.worker.signals,[15]);
+        s.worker.running=false;s.finish(s.generation);
+        assert.equal(s.phase,"idle");
+    }
+});
+test("manual stop revoked synchronously does not send SIGINT after SIGTERM",()=>{
+    const {s,revoke}=fixture();
+    assert.equal(s.start(),true);
+    s.accept(JSON.stringify({phase:"connecting"}));
+    let phase=s.phase,armed=true;
+    Object.defineProperty(s,"phase",{get:()=>phase,set:v=>{
+        phase=v;if(armed&&v==="stopping"){armed=false;revoke();}
+    }});
+    assert.equal(s.stop(),false);
+    assert.deepEqual(s.worker.signals,[15]);
+    assert.equal(s.message,"revoked");
+    assert.equal(s.preparation.running,false);
+});
+test("shutdown deadline cannot be armed after exit during its ownership publication",()=>{
+    const {s}=fixture();
+    assert.equal(s.start(),true);
+    s.accept(JSON.stringify({phase:"connecting"}));
+    let armed=s.shutdownArmed;
+    Object.defineProperty(s,"shutdownArmed",{get:()=>armed,set:v=>{
+        armed=v;if(v){s.exitSeen=true;s.worker.running=false;}
+    }});
+    assert.equal(s.stop(),false);
+    assert.equal(s.shutdown.running,false);
+    assert.deepEqual(s.worker.signals,[]);
+    s.finish(s.generation);
+    assert.equal(s.phase,"idle");
 });
