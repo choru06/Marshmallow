@@ -11,10 +11,13 @@ function fixture(fields={}) {
     const end = source.indexOf("\n    }",start);
     const property = /^    readonly property bool canResetPaused: (.+)$/m.exec(source);
     assert.ok(start>=0 && end>start && property,"production reset function and guard must exist");
-    const scope = Object.assign({paused:true,running:false,finished:false,total:90,pausedMilliseconds:12500,
+    const scope = Object.assign({transitionGate:{busy:false,completion:null},paused:true,running:false,finished:false,total:90,pausedMilliseconds:12500,
         remaining:13,endsAt:0,focus:true,rest:false,quietClaimed:true,quietBefore:false,writes:0,
         persist(){scope.writes++;}},fields);
-    const api = new Function("scope","Format","with(scope){return {reset:"+source.slice(start,end+6)
+    const transitionStart = source.indexOf("    function withTransition(");
+    const transitionEnd = source.indexOf("\n    }",transitionStart);
+    const transition = transitionStart >= 0 ? source.slice(transitionStart,transitionEnd+6) : "";
+    const api = new Function("scope","Format","with(scope){"+transition+";return {reset:"+source.slice(start,end+6)
         +",canReset:()=>("+property[1]+")};}")(scope,Format);
     Object.defineProperty(scope,"canResetPaused",{get:api.canReset});
     return {scope,reset:api.reset};

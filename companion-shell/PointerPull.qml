@@ -17,9 +17,13 @@ Item {
     // A preview may paint a button as pressed without anyone holding it.
     readonly property bool contact: pressed && !!control && control.down !== false
     // Lasts as long as the finger stays down, even after it slides off the button.
-    property bool holding: false
+    // Publish owner and leases together. QML observers may synchronously
+    // replace a hold from holdingChanged or an ancestor's acquire/release.
+    property var leaseState: ({owner:null, views:[]})
+    readonly property bool holding: leaseState.owner !== null
+    readonly property var lockedViews: leaseState.views
     property bool retiredContact: false
-    property var lockedViews: []
+    property bool destroying: false
     MotionStyle { id: motion; theme: pull.theme; channel: "controls"; onSignatureChanged: if (rebound) pull.reset() }
     readonly property real limit: Math.min(6, motion.follow)
     readonly property bool available: usable && motion.spatial && limit > 0
@@ -37,27 +41,37 @@ Item {
     property point contactPosition: Qt.point(0.5, 0.5)
 
     function hold() {
-        if (holding || retiredContact) return;
-        holding = true;
+        if (leaseState.owner !== null || retiredContact || destroying || !usable || !control) return;
+        const owner = {};
+        const target = control;
+        leaseState = {owner:owner, views:[]};
         // Every scrolling ancestor holds still, so an outer sheet cannot take
-        // the drag from a control inside a nested list.
-        for (let node = control.parent; node && holding; node = node.parent) {
-            if (typeof node.acquireScrollLock !== "function") continue;
-            // Keep the exact lease with its original scrolling ancestor.
+        // the drag from a control inside a nested list. A returned token may
+        // belong to a hold that was retired while acquireScrollLock ran.
+        if (leaseState.owner !== owner || !target) return;
+        for (let node = target.parent; node && leaseState.owner === owner;) {
+            const ancestor = node.parent;
+            if (typeof node.acquireScrollLock !== "function") { node = ancestor; continue; }
             const token = node.acquireScrollLock(!follows);
-            if (!token) continue;
-            if (!holding) { node.releaseScrollLock(token); break; }
-            lockedViews = lockedViews.concat([{view:node,token:token}]);
+            if (!token) { node = ancestor; continue; }
+            if (leaseState.owner !== owner) {
+                if (node && typeof node.releaseScrollLock === "function") node.releaseScrollLock(token);
+                break;
+            }
+            leaseState = {owner:owner, views:leaseState.views.concat([{view:node,token:token}])};
+            if (leaseState.owner !== owner) break;
+            node = ancestor;
         }
-        if (!holding) return;
-        if (typeof control.focusPolicy === "number" && control.focusPolicy !== Qt.NoFocus && !control.activeFocus)
-            control.forceActiveFocus(Qt.MouseFocusReason);
+        if (leaseState.owner !== owner || !target || control !== target) return;
+        if (typeof target.focusPolicy === "number" && target.focusPolicy !== Qt.NoFocus && !target.activeFocus)
+            target.forceActiveFocus(Qt.MouseFocusReason);
     }
     function unhold() {
-        if (!holding) return;
-        holding = false;
-        const views = lockedViews;
-        lockedViews = [];
+        if (leaseState.owner === null) return;
+        // Retire the old lease set before announcing holding=false. A new
+        // hold started by an observer must not be cleared by this release.
+        const views = leaseState.views;
+        leaseState = {owner:null, views:[]};
         for (const lease of views)
             if (lease.view && typeof lease.view.releaseScrollLock === "function")
                 lease.view.releaseScrollLock(lease.token);
@@ -77,7 +91,7 @@ Item {
     onUsableChanged: updateHold()
     onContactChanged: updateHold()
     Component.onCompleted: updateHold()
-    Component.onDestruction: unhold()
+    Component.onDestruction: { destroying = true; unhold(); }
     function reset() {
         rebound.stop();
         if (cancelCheck) cancelCheck.stop();

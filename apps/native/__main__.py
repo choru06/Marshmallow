@@ -114,8 +114,10 @@ def _run(options, **app_options):
     if options.reduced_motion:
         overrides["reduced_motion"] = True
     preferences.update(overrides)
+    # A successful shell projection always contains appearance_settings.
+    # Missing/invalid settings retain the existing independent startup path.
     host = make_host(options.app, ai_demo=options.ai_demo, compat_app_id=options.app_id,
-                     **preferences, **app_options)
+                     prime_shell_snapshot="appearance_settings" in preferences, **preferences, **app_options)
     engine = None
     try:
         if options.check_runtime and options.app in ("calendar", "tasks") and not host.planningBackup.available:

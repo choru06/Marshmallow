@@ -49,6 +49,7 @@ def _evaluate(source, previous_lines=(), previous_rows=(), *,
         return {'rows': [], 'error': '계산 노트는 128줄까지 입력할 수 있습니다.'}
     values = {}
     rows = []
+    by_expression = None
     for raw, prior, row in zip(lines, previous_lines, previous_rows):
         if raw != prior and _expression(raw) != _expression(prior):
             break
@@ -96,8 +97,16 @@ def _evaluate(source, previous_lines=(), previous_rows=(), *,
                 # insertion, renaming or an earlier calculation failure.
                 entry = previous_calculations[number - 1] if number <= len(previous_calculations) else None
                 if entry is None or entry[0] != expanded:
-                    result = calculate(expanded)
-                    entry = (expanded, result['ok'], result['text'], result['error'])
+                    # Build the temporary index only on a positional miss.
+                    # The previous snapshot and this evaluation are bounded;
+                    # deleted expressions never survive into the next snapshot.
+                    if by_expression is None:
+                        by_expression = {item[0]: item for item in previous_calculations if item is not None}
+                    entry = by_expression.get(expanded)
+                    if entry is None:
+                        result = calculate(expanded)
+                        entry = (expanded, result['ok'], result['text'], result['error'])
+                        by_expression[expanded] = entry
                 calculations[-1] = entry
                 _, ok, value, error = entry
             if not ok:

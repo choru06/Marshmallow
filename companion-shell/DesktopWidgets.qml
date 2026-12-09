@@ -3,6 +3,7 @@ import QtQuick
 import QtQuick.Layouts
 import Quickshell
 import Quickshell.Wayland
+import "WidgetLayout.js" as WidgetLayout
 
 // Widgets live below application windows. Only their visible rectangle accepts
 // input, so the surrounding desktop remains usable in every corner placement.
@@ -36,7 +37,49 @@ PanelWindow {
     implicitWidth: Math.max(1, viewport.width + 2 * pad)
     implicitHeight: Math.max(1, viewport.height + 2 * pad)
     color: "transparent"
-    mask: Region { item: viewport }
+    // The bounding viewport also contains gutters and unused column tails.
+    // Only the actual card rectangles participate in the Wayland input mask.
+    mask: Region {
+        CardInputRegion { key: "clock" }
+        CardInputRegion { key: "timer" }
+        CardInputRegion { key: "memo" }
+        CardInputRegion { key: "media" }
+        CardInputRegion { key: "calendar" }
+        CardInputRegion { key: "tasks" }
+        CardInputRegion { key: "weather" }
+        CardInputRegion { key: "system" }
+        CardInputRegion { key: "shortcuts" }
+        CardInputRegion { key: "dday" }
+        CardInputRegion { key: "habit" }
+        CardInputRegion { key: "" }
+    }
+    component CardInputRegion: Region {
+        required property string key
+        readonly property var bounds: desktop.inputRect(key)
+        x: bounds.x
+        y: bounds.y
+        width: bounds.width
+        height: bounds.height
+    }
+    function inputRect(key) {
+        const empty = WidgetLayout.pixelInputRect(null,0,0);
+        if (!desktop.visible || !board.presentationActive || !viewport.visible
+                || viewport.opacity <= 0) return empty;
+        const item = key === "" ? (showEmpty && emptyCard.item ? emptyCard : null) : board.inputItem(key);
+        if (!item || !item.visible || item.opacity <= 0) return empty;
+        // mapToItem is not reactive: read the real geometry and transform
+        // properties so the binding tracks both startup and card motion.
+        const tracked = [item.x,item.y,item.width,item.height,item.scale,
+            viewport.x,viewport.y,viewport.width,viewport.height,viewport.scale,
+            viewport.transformOrigin,startupTranslation.y,
+            board.x,board.y,board.width,board.height,
+            key === "" ? 0 : item.inputTranslationX,
+            key === "" ? 0 : item.inputTranslationY];
+        if (!tracked.every(Number.isFinite) || item.scale <= 0 || viewport.scale <= 0)
+            return empty;
+        const rect = item.mapToItem(desktop.contentItem,0,0,item.width,item.height);
+        return WidgetLayout.pixelInputRect(rect,desktop.width,desktop.height);
+    }
     exclusionMode: ExclusionMode.Ignore
     // Desktop content: KWin keeps a "desktop" surface while Show Desktop hides the windows.
     WlrLayershell.namespace: "desktop"
@@ -48,7 +91,10 @@ PanelWindow {
         opacity: desktop.shell.startupReveal ? desktop.shell.startupReveal.widgets : 1
         scale: desktop.shell.startupReveal ? desktop.shell.startupReveal.widgetsScale : 1
         transformOrigin: desktop.bottomSide ? Item.Bottom : Item.Top
-        transform: Translate { y: desktop.shell.startupReveal ? desktop.shell.startupReveal.widgetsY : 0 }
+        transform: Translate {
+            id: startupTranslation
+            y: desktop.shell.startupReveal ? desktop.shell.startupReveal.widgetsY : 0
+        }
         x: desktop.pad
         y: desktop.pad
         width: desktop.showEmpty ? emptyCard.width : board.implicitWidth
@@ -133,38 +179,35 @@ PanelWindow {
             }
         }
     }
-    // Settings name the cards this screen had to leave out.
-    readonly property var omitted: theme.desktopWidget ? board.omittedIds : []
+    // One report carries both measured rectangles and omitted IDs. A fresh
+    // token is issued for every screen attachment, including a move back to
+    // an earlier screen name. Late updates from a retired token are ignored.
     readonly property var layoutReport: theme.desktopWidget ? board.layoutReport : null
+    readonly property string screenKey: shell.targetScreen ? String(shell.targetScreen.name) : ""
     property string layoutScreen: ""
-    property int layoutOwner: 0
+    property double layoutOwner: 0
+    property bool layoutReportingReady: false
     function publishLayout() {
-        if (!layoutOwner || !theme || typeof theme.reportWidgetLayout !== "function") return;
-        if (layoutScreen && layoutScreen !== screenKey) theme.reportWidgetLayout(layoutScreen,null,layoutOwner);
-        layoutScreen = screenKey;
-        if (layoutScreen) theme.reportWidgetLayout(layoutScreen,layoutReport,layoutOwner);
+        if (!layoutReportingReady || !theme || typeof theme.reportWidgetLayout !== "function"
+                || typeof theme.allocateWidgetLayoutOwner !== "function") return;
+        if (layoutScreen !== screenKey) {
+            if (layoutScreen && layoutOwner && typeof theme.releaseWidgetLayout === "function")
+                theme.releaseWidgetLayout(layoutScreen,layoutOwner);
+            layoutScreen = screenKey;
+            layoutOwner = layoutScreen ? theme.allocateWidgetLayoutOwner() : 0;
+        }
+        if (layoutScreen && layoutOwner)
+            theme.reportWidgetLayout(layoutScreen,layoutReport,layoutOwner);
     }
     onLayoutReportChanged: publishLayout()
-    readonly property string screenKey: shell.targetScreen ? String(shell.targetScreen.name) : ""
-    property string reportedScreen: ""
-    function reportOverflow(ids) {
-        if (!theme || typeof theme.reportWidgetOverflow !== "function") return;
-        if (reportedScreen && reportedScreen !== screenKey)
-            theme.reportWidgetOverflow(reportedScreen, []);
-        reportedScreen = screenKey;
-        if (reportedScreen) theme.reportWidgetOverflow(reportedScreen, ids);
-    }
-    onOmittedChanged: reportOverflow(omitted)
-    onScreenKeyChanged: { reportOverflow(omitted); publishLayout(); }
+    onScreenKeyChanged: publishLayout()
     Component.onCompleted: {
-        if (theme && typeof theme.allocateWidgetLayoutOwner === "function") layoutOwner = theme.allocateWidgetLayoutOwner();
-        reportOverflow(omitted);
+        layoutReportingReady = true;
         publishLayout();
     }
     Component.onDestruction: {
-        if (reportedScreen && theme && typeof theme.reportWidgetOverflow === "function")
-            theme.reportWidgetOverflow(reportedScreen, []);
-        if (layoutScreen && theme && typeof theme.reportWidgetLayout === "function")
-            theme.reportWidgetLayout(layoutScreen,null,layoutOwner);
+        layoutReportingReady = false;
+        if (layoutScreen && layoutOwner && theme && typeof theme.releaseWidgetLayout === "function")
+            theme.releaseWidgetLayout(layoutScreen,layoutOwner);
     }
 }

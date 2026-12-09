@@ -152,6 +152,15 @@ ScrollView {
         function onTextEdited() { if (view.focusPath.length) view.resumeFocusFollowing(true); }
         function onActivated() { if (view.focusPath.length) view.resumeFocusFollowing(true); }
         function onClicked() { if (view.focusPath.length) view.resumeFocusFollowing(); }
+        // Cursor-only navigation (arrows, Home/End, selection) is not a
+        // text edit. Follow its caret only while focus owns scrolling;
+        // a programmatic move must not override a manual scroll.
+        function onCursorPositionChanged() {
+            if (!view.presentationActive || !view.followFocus || !view.focusPath.length) return;
+            view.revealCaret = true;
+            view.alignTallOnReveal = false;
+            view.scheduleReveal();
+        }
         function onCursorRectangleChanged() {
             if (view.followFocus && view.revealCaret && view.focusPath.length) view.scheduleReveal();
         }

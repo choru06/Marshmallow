@@ -784,9 +784,9 @@ MallowWindow {
                 id: searchField
                 objectName: "filesSearch"
                 theme: root.theme
-                placeholderText: qsTr("이 폴더에서 단어로 찾기")
+                placeholderText: qsTr("단어 또는 초성으로 찾기")
                 Accessible.name: qsTr("이 폴더의 이름 검색")
-                Accessible.description: qsTr("공백으로 구분한 모든 단어를 찾습니다. 전체 검색어를 큰따옴표로 묶으면 연속된 문구를 찾습니다.")
+                Accessible.description: qsTr("공백으로 구분한 단어와 한글 초성(예: ㄱㅅ)을 모두 찾습니다. 전체 검색어를 큰따옴표로 묶으면 초성 변환 없이 연속된 문구를 찾습니다.")
                 Layout.fillWidth: true
                 maximumLength: 256
                 enabled: !root.host.tabRestoreBusy

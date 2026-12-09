@@ -407,8 +407,10 @@ Scope {
         when: volumeState.item !== null
     }
     // The control center's volume and mute follow this live reading.
-    readonly property var liveVolume: audioState && audioState.ready === true
-        && audioState.percent >= 0 ? audioState : null
+    // Preserve native ownership even when its gain is unknown. Falling
+    // through to an older bridge snapshot can display a different device.
+    readonly property var liveVolume: audioState && (audioState.sinkReady === true
+        || (audioState.ready === true && audioState.percent >= 0)) ? audioState : null
     property int shownLevel: -1
     property string islandNotice: ""
     // Optional single action for the notice: {kind, label, name, run}.
@@ -1373,7 +1375,7 @@ Scope {
     function nativeAudio(verb) {
         if (!standaloneMode || !audioState) return false;
         if (verb === "mic-volume") return audioState.sourceReady === true && audioState.micPercent >= 0;
-        return liveVolume && liveVolume.sinkReady === true && ["sound","volume"].includes(verb);
+        return audioState.sinkReady === true && ["sound","volume"].includes(verb);
     }
     // The queued gesture owns the provider and its continuous default-device
     // lifetime, not whichever node happens to be default at dispatch.
