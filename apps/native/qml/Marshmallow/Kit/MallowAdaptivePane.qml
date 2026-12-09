@@ -58,14 +58,16 @@ Item {
         id: navMotion
         objectName: "adaptiveNavigationMotion"
         theme: pane.theme
-        animate: pane.compact && pane.presentationActive && !pane.structureSettling
+        animate: pane.compact && !pane.structureSettling
+        presentationActive: pane.presentationActive
         active: pane.navigationShown
     }
     MallowPageMotion {
         id: detailMotion
         objectName: "adaptiveDetailMotion"
         theme: pane.theme
-        animate: pane.compact && pane.presentationActive && !pane.structureSettling
+        animate: pane.compact && !pane.structureSettling
+        presentationActive: pane.presentationActive
         active: pane.detailShown
     }
 
