@@ -7,3 +7,9 @@ Linux CPython 3.13.5에서 실제 함수 추출본 + 실제 suffix 집합, 1170�
 python3 -B -m unittest apps.native.tests.test_files_scan_hints apps.native.tests.test_files_scan_consistency
 python3 -B -m apps.native.tests.benchmark_files_scan_hints
 ```
+
+추가 실제 디렉터리 관측: _scan_once 전체 함수 원본/후보 FNV f68b636b/f9ad94b6, 실제 scan_directory, open_directory, identity/name key 함수 추출본. 5000항목(regular, dir, symlink, FIFO), 전체 snapshot 결과 동등. 최초 21쌍 p50/p95 ms: assets 53.358/74.183→51.747/88.451, mixed 47.484/54.104→42.872/80.769. GC를 매 측정 전 실행하고 결과 해제를 타이밍 밖에서 수행한 별도 41쌍: assets 43.697/67.107→39.187/78.335, mixed 41.432/44.164→36.719/38.687. p95 개선을 일반화하지 않는다(assets tail 악화, mixed 결과 변동). warm synthetic filesystem이며 실기/Qt 측정 아님. 기존 scan consistency 5 tests 모두 로컬 통과, 실제 디렉터리 판정 및 identity 신규 fixture 추가. 전체 CI 대기. 재현 benchmark의 --baseline old files.py는 현재 공개 validator를 참조하므로 추출 기준과 wrapper 차이가 있을 수 있다.
+```sh
+git show a71d92b0f9588771014f91f1316386182dcb86b1:apps/native/files.py >/tmp/mm-files-base.py
+python3 -B -m apps.native.tests.benchmark_files_scan_hints --baseline /tmp/mm-files-base.py
+```
