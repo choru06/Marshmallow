@@ -175,6 +175,17 @@ impl State {
     }
 
     pub(crate) fn on_touch_motion(&mut self, slot: TouchSlot, location: Point<f64, Logical>, time: u32) {
+        if !location.x.is_finite() || !location.y.is_finite() {
+            // A malformed sample from the owner is not a pause. Cancel the
+            // pending action and keep draining the physical releases. Never
+            // publish non-finite coordinates or overwrite last real samples.
+            if self.assist_touch.owns(slot) {
+                self.assist_touch.cancel();
+            } else if self.touch_input.has_contact(slot) {
+                self.cancel_touch_stream();
+            }
+            return;
+        }
         if self.assist_touch.active() {
             // Motion without a matching down does not belong to the chooser.
             // In particular, it must not replace the held contact's last point.
