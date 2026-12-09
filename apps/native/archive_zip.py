@@ -234,23 +234,29 @@ def _central(stream, size, *, cancel=None):
         if stream.read(4) == b'PK\x06\x07':
             raise ValueError('ZIP64 unsupported')
     # Reject forged counts before ZipFile allocates one object per entry.
+    # The directory length is already capped. Scan one bounded byte buffer,
+    # avoiding a read/seek/tell cycle per member. Do not retain it in ZipFile.
+    if cancel is not None:
+        check_cancel(cancel)
     stream.seek(start)
+    directory = stream.read(length)
+    if len(directory) != length:
+        raise ValueError('invalid ZIP central header')
+    position = 0
     for _ in range(count):
         if cancel is not None:
             check_cancel(cancel)
-        header = stream.read(46)
-        if len(header) != 46 or header[:4] != b'PK\x01\x02':
+        if position + 46 > length or not directory.startswith(b'PK\x01\x02', position):
             raise ValueError('invalid ZIP central header')
-        sizes = struct.unpack_from('<3H', header, 28)
-        if stream.tell() + sum(sizes) > end:
+        sizes = struct.unpack_from('<3H', directory, position + 28)
+        position += 46 + sum(sizes)
+        if position > length:
             raise ValueError('ZIP central directory overrun')
-        stream.seek(sum(sizes), os.SEEK_CUR)
-    if stream.tell() != end:
+    if position != length:
         raise ValueError('ZIP entry count mismatch')
     if cancel is not None:
         check_cancel(cancel)
     return count
-
 
 def _extract_plan(archive, count, *, cancel=None):
     if cancel is not None:
