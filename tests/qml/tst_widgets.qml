@@ -1548,6 +1548,31 @@ Item {
                 compare(fitBoard.implicitHeight <= fitBoard.fitHeight + 0.5, true);
             }
         }
+        function test_input_items_follow_visibility_and_delegate_lifecycle() {
+            fitBoard.visible = true;
+            fitBoard.presentationActive = true;
+            fitBoard.fitWidth = 1200;
+            fitBoard.fitHeight = 2000;
+            settle();
+            const clock = card("clock");
+            compare(fitBoard.inputItem("clock"), clock);
+            verify(fitBoard.inputItem("unknown") === null);
+            theme.widgetEnabled = ["timer", "memo", "media"];
+            settle();
+            verify(fitBoard.inputItem("clock") === null);
+            theme.widgetEnabled = four;
+            settle();
+            verify(fitBoard.inputItem("clock") !== null);
+            fitBoard.presentationActive = false;
+            verify(fitBoard.inputItem("clock") === null);
+            fitBoard.presentationActive = true;
+            fitBoard.visible = false;
+            verify(fitBoard.inputItem("clock") === null);
+            fitBoard.visible = true;
+            fitBoard.fitHeight = 1;
+            settle();
+            verify(fitBoard.inputItem("clock") === null);
+        }
         function test_settings_header_cannot_oscillate_at_fit_boundary() {
             // The fit fixture is intentionally hidden in other tests.
             fitBoard.visible = true;
