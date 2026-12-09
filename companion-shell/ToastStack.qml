@@ -47,11 +47,11 @@ PanelWindow {
         // Model changes may arrive in a burst before Column has polished.
         // Carry the original candidate offsets through the entire burst.
         if (viewport && popupCards) {
-            if (viewport.moving) readingCandidates = null;
-            else if (readingCandidates === null)
-                readingCandidates = viewport.contentY <= viewport.originY + 1 ? []
-                    : Geometry.anchorCandidates(cardRows(), viewport.contentY,
-                        viewport.height, viewport.originY, false);
+            // A return to the top overrides even an unconsumed burst anchor.
+            // Otherwise keep the first snapshot through intermediate layouts.
+            readingCandidates = Geometry.carryReadingCandidates(readingCandidates,
+                readingCandidates === null ? cardRows() : [], viewport.contentY,
+                viewport.height, viewport.originY, viewport.moving);
         }
         // Keep the old lookup alive until the old delegates are removed.
         ListSync.syncKeyed(cards, "noteKey", keys);
@@ -109,8 +109,9 @@ PanelWindow {
         // Column may not yet have polished the last model mutation.
         // Read final geometry only after its positioner has run.
         toastColumn.forceLayout();
-        const rows = readingCandidates && !viewport.moving ? cardRows() : [];
-        const anchor = readingCandidates && !viewport.moving
+        const preserve = readingCandidates && !viewport.moving && viewport.contentY > viewport.originY + 0.5;
+        const rows = preserve ? cardRows() : [];
+        const anchor = preserve
             ? Geometry.survivingAnchor(readingCandidates, new Set(rows.map(row => row.key))) : null;
         readingCandidates = null;
         const next = Geometry.anchoredPosition(anchor, rows,

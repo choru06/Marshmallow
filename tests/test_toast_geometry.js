@@ -77,3 +77,13 @@ test("a burst retains the original offsets of every visible surviving candidate"
     assert.equal(G.anchorCandidates(rows,0,250,0,false).length,0);
     assert.equal(G.anchorCandidates(rows,130,250,0,true).length,0);
 });
+
+test("returning to the top supersedes an unconsumed reader snapshot",()=>{
+    const rows=[{key:"a",y:0,height:100},{key:"b",y:110,height:100},{key:"c",y:220,height:100}];
+    const snapshot=G.carryReadingCandidates(null,rows,130,180,0,false);
+    assert.equal(snapshot.length,2);
+    assert.equal(G.carryReadingCandidates(snapshot,[],150,180,0,false),snapshot);
+    assert.equal(G.carryReadingCandidates(snapshot,[],0,180,0,false).length,0);
+    assert.equal(G.carryReadingCandidates(snapshot,[],130,180,0,true).length,0);
+    assert.equal(G.carryReadingCandidates(snapshot,[],50,180,50,false).length,0);
+});

@@ -50,3 +50,10 @@ function windowBudget(width,height,islandBottom,edge) {
     const top=Math.min(Math.max(56,bottom-pad),Math.max(0,h-48-2*pad-e));
     return {pad:pad,top:top,height:h-top-e,bottomEdge:e};
 }
+
+// Top is a deliberate presentation boundary: a stale burst snapshot must
+// not pull a reader away from the newest notification after they return.
+function carryReadingCandidates(previous, rows, position, height, origin, moving) {
+    if (moving || position <= origin + 0.5) return [];
+    return previous === null ? anchorCandidates(rows,position,height,origin,false) : previous;
+}
