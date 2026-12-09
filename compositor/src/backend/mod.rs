@@ -249,7 +249,11 @@ impl State {
     /// outstanding frame request. Service only those clients without
     /// repainting or changing the active output's animation clock.
     pub fn service_occluded_frames(&self) {
-        if self.overview.is_none() && self.overview_exit.is_none() && !self.lock.is_locked() {
+        // Parked viewport/strip tiles use the same hidden-surface throttle
+        // as filtered Overview windows. A callback-only commit may render
+        // once before that throttle is due, then leave the output idle.
+        if self.overview.is_none() && self.overview_exit.is_none() && !self.lock.is_locked()
+            && !self.stack.viewport_enabled() {
             return;
         }
         let time = Duration::from(self.clock.now());
