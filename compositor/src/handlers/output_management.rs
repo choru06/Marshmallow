@@ -1,12 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Trusted wlr-output-management subscriptions and atomic configuration plans.
 //!
-//! Add `State::output_management: OutputManagementState`, initialize it with
-//! `Default::default()`, register the global, and call `sync_outputs` before
-//! flushing clients in `State::refresh`. Disabled secondary outputs remain in
-//! `State::extra_outputs` for later re-enabling but are unmapped from `Space`.
-//! Backends must also skip/blank unmapped outputs when submitting frames; these
-//! setters update Smithay's logical output state, not physical DRM modes/DPMS.
+//! The registered manager synchronizes observed outputs and accepts logical
+//! position, scale and transform changes. Mode/enable transitions require a
+//! backend transaction that recreates render targets and commits scanout.
+//! Until that is implemented, Test and Apply both reject those transitions
+//! rather than publishing unsupported physical state.
 
 use std::sync::Mutex;
 
@@ -33,7 +32,7 @@ use smithay::{
 };
 
 use crate::state::State;
-use validation::{add_plan, validate_plan, Head, ModeSpec, Plan, PlanError};
+use validation::{add_plan, validate_plan, validate_fixed_target, Head, ModeSpec, Plan, PlanError};
 
 #[derive(Clone, PartialEq)]
 struct Snapshot {
@@ -635,6 +634,17 @@ fn finish_configuration(
             return;
         }
     }
+    // The current backends allocate their render/scanout targets at
+    // initialization (or host resize), not through this protocol. A logical
+    // mode or enabled-state change alone cannot fulfill that hardware
+    // request. Test and Apply must reject it before any head is mutated.
+    if pending.plans.iter().any(|(index, plan)| {
+        let row = &current[*index];
+        !validate_fixed_target(row.enabled, row.current, plan)
+    }) {
+        resource.failed();
+        return;
+    }
     if !apply {
         resource.succeeded();
         return;
@@ -646,20 +656,11 @@ fn finish_configuration(
     for (index, plan) in &plans {
         let output = &outputs[*index];
         if !plan.enabled {
-            state.space.unmap_output(output);
+            // Only an already-disabled head can reach this branch.
             continue;
         }
-        let mode = plan
-            .custom_mode
-            .or(plan.mode)
-            .map(|(width, height, refresh)| Mode {
-                size: (width, height).into(),
-                refresh: if refresh == 0 {
-                    output.current_mode().map_or(60_000, |mode| mode.refresh)
-                } else {
-                    refresh
-                },
-            });
+        // The selected mode was proven to be the current allocated target.
+        // Leave the mode and frame pacer untouched; apply logical changes only.
         let scale = plan.scale.map(|scale| {
             if scale.fract() == 0.0 {
                 Scale::Integer(scale as i32)
@@ -668,7 +669,7 @@ fn finish_configuration(
             }
         });
         output.change_current_state(
-            mode,
+            None,
             plan.transform.and_then(from_wl_transform),
             scale,
             plan.position.map(Into::into),
@@ -988,6 +989,19 @@ mod validation {
         Ok(())
     }
 
+    /// Fixed-size render targets and physical scanout cannot be recreated by
+    /// output-management yet. Explicitly restating their existing mode is
+    /// valid, including a custom refresh of zero (unspecified).
+    pub(super) fn validate_fixed_target(enabled: bool, current: Option<ModeSpec>, plan: &Plan) -> bool {
+        if plan.enabled != enabled { return false; }
+        if !enabled { return true; }
+        let Some((w,h,r)) = current else { return false; };
+        if let Some((width,height,refresh)) = plan.custom_mode {
+            return width == w && height == h && (refresh == 0 || refresh == r);
+        }
+        plan.mode.map_or(true, |mode| mode == (w,h,r))
+    }
+
     pub(super) fn validate_plan(
         serial: u32,
         current_serial: u32,
@@ -1082,6 +1096,30 @@ mod validation {
             Plan {
                 enabled: true,
                 ..Plan::default()
+            }
+        }
+
+        #[test]
+        fn fixed_target_rejects_changes_that_cannot_reach_the_backend() {
+            let current = Some((1920,1080,60_000));
+            for mode in [(1920,1080,60_000), (1920,1080,144_000), (1280,720,60_000),
+                         (1920,1080,0), (16384,16384,60_000)] {
+                let advertised = Plan { mode: Some(mode), ..enabled() };
+                let custom = Plan { custom_mode: Some(mode), ..enabled() };
+                assert_eq!(validate_fixed_target(true,current,&advertised), Some(mode)==current);
+                assert_eq!(validate_fixed_target(true,current,&custom),
+                    mode.0==1920 && mode.1==1080 && (mode.2==0 || mode.2==60_000));
+            }
+            assert!(!validate_fixed_target(true,current,&Plan::default()));
+            assert!(!validate_fixed_target(false,current,&enabled()));
+            assert!(validate_fixed_target(false,current,&Plan::default()));
+            assert!(!validate_fixed_target(true,None,&enabled()));
+            for scale in [0.25,1.0,1.5,4.0] {
+                for transform in 0..8 {
+                    let logical = Plan { scale:Some(scale), transform:Some(transform),
+                        position:Some((-1920,100)), ..enabled() };
+                    assert!(validate_fixed_target(true,current,&logical));
+                }
             }
         }
 
