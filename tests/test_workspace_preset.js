@@ -183,3 +183,20 @@ test("name validation bounds input and rejects controls and bidi overrides",()=>
     for (const value of [null,3,"x".repeat(33),"x\ny","x\u202ey","x\u0000y","x\u2028y","x\u2066y"])
         assert.equal(logic.normalizedName(value),null);
 });
+
+test("observed arrival retires the source for queued and pending moves",()=>{
+    const p=logic.capture(first);
+    const swapped={...first,windows:[{...a,workspaceRef:b.workspaceRef},{...b,workspaceRef:a.workspaceRef}]};
+    const queue=logic.restoreQueue(p,swapped);
+    assert.equal(logic.observeRestoreQueue(queue,swapped),queue);
+    const partial={...swapped,windows:[swapped.windows[0],b]};
+    const observed=logic.observeRestoreQueue(queue,partial);
+    assert.equal(observed[0],queue[0]);
+    assert.equal(observed[1].arrived,true);
+    assert.equal(queue[1].arrived,undefined);
+    assert.equal(logic.observeRestoreQueue(observed,partial),observed);
+    assert.equal(logic.observeRestoreQueue(observed,swapped),null);
+    const pending=logic.observeRestoreEntry(queue[0],first);
+    assert.equal(pending.arrived,true);
+    assert.equal(logic.observeRestoreEntry(pending,swapped),null);
+});

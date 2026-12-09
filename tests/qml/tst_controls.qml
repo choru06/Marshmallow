@@ -13,6 +13,7 @@ Item {
     Shell.TimerState { id: countdown; theme: config }
     Shell.MediaState { id: sharedMedia }
     Standalone.IdleInhibitState { id: idleLease; executable:"fixture-daemon" }
+    Component { id: recordingComponent; Shell.RecordingState { allowed: true } }
     Component { id: extrasComponent; Shell.SessionExtras {} }
     Component { id: timedQuietCenterComponent; Shell.NotifyCenter {} }
     Component {
@@ -68,6 +69,7 @@ Item {
         property var notify: null
         property bool quiet: false
         property bool calendarOpen: false
+        property var recordingTool: null
         property bool captureReady: false
         property bool pairingVerified: false
         property bool pairingRequested: false
@@ -154,6 +156,73 @@ Item {
     TestCase {
         name: "ControlCenterActions"
         when: windowShown
+        function closeRecording(recording) {
+            const worker = findChild(recording, "recordingWorker");
+            if (recording.busy) {
+                worker.running = false;
+                worker.exited(1, 0);
+                tryCompare(recording, "busy", false);
+            }
+            scene.recordingTool = null;
+        }
+        function test_recording_native_keyboard_start_and_cancel() {
+            const recording = createTemporaryObject(recordingComponent, root, {nativeMode: true});
+            verify(!!recording, "Component exists");
+            scene.recordingTool = recording;
+            scene.standaloneMode = true;
+            activate("screenRecordingToggle");
+            tryCompare(recording, "phase", "selecting");
+            const worker = findChild(recording, "recordingWorker");
+            verify(worker.command[2].endsWith("/native_record.py"));
+            const toggle = button("screenRecordingToggle");
+            compare(toggle.text, "요청 취소");
+            activate("screenRecordingToggle");
+            tryCompare(recording, "phase", "stopping");
+            compare(worker.sentSignals.slice(-1)[0], 2);
+            closeRecording(recording);
+        }
+        function test_recording_result_request_blocks_start_across_controls() {
+            const recording = createTemporaryObject(recordingComponent, root);
+            verify(!!recording, "Component exists");
+            scene.recordingTool = recording;
+            scene.standaloneMode = true;
+            const path = "/tmp/Recordings/marshmallow-20261207-123456-" + "a".repeat(32) + ".webm";
+            recording.recentRecordings = [{path:path, savedAt:Date.now()}];
+            verify(recording.runResult("inspect", path));
+            tryCompare(findChild(controls, "screenRecordingToggle"), "enabled", false);
+            const worker = findChild(findChild(recording, "recordingResultWorker"), "bridgeWorker");
+            worker.stdout.text = JSON.stringify({ok:true,value:{path:path,bytes:1024,duration:null}});
+            worker.stdout.streamFinished();
+            worker.running = false;
+            worker.exited(0, 0);
+            tryCompare(recording, "resultBusy", false);
+            tryCompare(findChild(controls, "screenRecordingToggle"), "enabled", true);
+            compare(recording.resultInfo.bytes, 1024);
+            closeRecording(recording);
+        }
+        function test_recording_held_stop_never_starts_a_new_generation() {
+            const recording = createTemporaryObject(recordingComponent, root);
+            verify(!!recording, "Component exists");
+            scene.recordingTool = recording;
+            scene.standaloneMode = true;
+            verify(recording.start());
+            controls.focusControl("screenRecordingToggle");
+            const toggle = button("screenRecordingToggle");
+            tryVerify(() => toggle.mapToItem(controls, 0, 0).y >= 0
+                && toggle.mapToItem(controls, 0, 0).y + toggle.height <= controls.height);
+            toggle.forceActiveFocus(Qt.TabFocusReason);
+            keyPress(Qt.Key_Space);
+            tryCompare(toggle, "pressed", true);
+            const worker = findChild(recording, "recordingWorker");
+            worker.stdout.read(JSON.stringify({phase:"cancelled"}));
+            worker.running = false;
+            worker.exited(0, 0);
+            tryCompare(recording, "phase", "idle");
+            keyRelease(Qt.Key_Space);
+            tryCompare(recording, "phase", "idle");
+            compare(recording.generation, 1);
+            closeRecording(recording);
+        }
         function test_network_addresses_without_wifi_and_stale_reply() {
             scene.standaloneMode = true;
             scene.device = null;
@@ -503,6 +572,7 @@ Item {
             verify(!label.visible);
         }
         function init() {
+            scene.recordingTool = null;
             countdown.cancel();
             config.pendingOptions = null;
             config.queuedOptions = null;
@@ -1595,6 +1665,13 @@ Item {
             activate("bluetoothSettings");
             compare(choice.currentValue,"");
             verify(button("btDevice_"+a.address).visible);
+            // A fresh snapshot with a renamed peer must immediately remove
+            // the old disambiguating address, even when the filter is open.
+            scene.device={bluetooth:{enabled:true},btDevices:[a,Object.assign({},b,{name:"Other headset"}),c]};
+            tryVerify(()=>!button("btDevice_"+a.address).wrapDetail);
+            verify(!button("btDevice_"+a.address).label.includes(a.address));
+            scene.device={bluetooth:{enabled:true},btDevices:[a,b,c]};
+            tryVerify(()=>button("btDevice_"+a.address).wrapDetail);
         }
         function test_paired_bluetooth_search_composes_with_state_and_rejects_hidden_targets() {
             const a={address:"00:11:22:33:44:55",name:"USB Headset",connected:false};
@@ -1979,11 +2056,20 @@ Item {
             tryVerify(()=>pad.activeFocus);
             keyClick(Qt.Key_F12);
             compare(card.observation.seen,["z","0","num-0","f12"]);
+            const coverage = findChild(card,"inputCheckKeyboardCoverage");
+            fuzzyCompare(coverage.fraction,1/12,0.0001);
+            compare(coverage.Accessible.name,"키보드 확인 1/12");
+            verify(card.selectGroup("basic"));
+            compare(coverage.fraction,0);
+            compare(coverage.Accessible.name,"키보드 확인 0/16");
+            verify(card.selectGroup("functions"));
             const shortcut={key:Qt.Key_F4,modifiers:Qt.AltModifier,isAutoRepeat:false,accepted:true};
             card.handleKey(shortcut,true);
             verify(!shortcut.accepted);
             verify(card.selectGroup("letters"));
             tryVerify(()=>findChild(card,"inputCheckKey-z") !== null && findChild(card,"inputCheckKey-z").seen);
+            fuzzyCompare(coverage.fraction,1/26,0.0001);
+            compare(coverage.Accessible.name,"키보드 확인 1/26");
             verify(!card.selectGroup("unknown"));
             card.recordDoubleClick(Qt.LeftButton);
             compare(card.observation.pointer,["left-click","double-click"]);
@@ -2175,6 +2261,30 @@ Item {
             idleLease.sessionAllowed=true;
             verify(!idleLease.busy);
             verify(!worker.running);
+        }
+        function test_idle_inhibit_revocation_during_start_reasserts_stop() {
+            const worker=findChild(idleLease,"idleInhibitWorker");
+            verify(idleLease.start(15));
+            idleLease.sessionAllowed=false;
+            compare(idleLease.phase,"stopping");
+            const watchdog=findChild(idleLease,"idleInhibitShutdown");
+            const count=worker.sentSignals.length;
+            watchdog.stop();
+            worker.started();
+            compare(worker.sentSignals.length,count+1);
+            compare(worker.sentSignals.slice(-1)[0],15);
+            verify(watchdog.running);
+            worker.stdout.read(JSON.stringify({version:1,kind:"idle-inhibit",state:"active",minutes:15}));
+            compare(idleLease.phase,"stopping");
+            worker.running=false;
+            tryCompare(idleLease,"phase","idle");
+            verify(idleLease.message.endsWith("해제했습니다."));
+            idleLease.sessionAllowed=true;
+            verify(idleLease.start(15));
+            worker.running=false;
+            idleLease.sessionAllowed=false;
+            compare(idleLease.phase,"idle");
+            verify(idleLease.message.endsWith("해제했습니다."));
         }
         function test_idle_inhibit_is_shared_bounded_and_requires_active_ack() {
             scene.standaloneMode=true;
@@ -2850,6 +2960,37 @@ Item {
             worker.running = false;
             worker.exited(0,0);
             tryVerify(() => !request.running);
+        }
+        function test_auto_lock_probe_retries_only_while_enabled_and_recovers_fresh_grace() {
+            const policy = createTemporaryObject(autoLockFixture, root);
+            verify(policy !== null);
+            policy.minutes = 5;
+            policy.lifecycle = {active:true,preparingForSleep:false,lockedHint:false};
+            policy.protocolAvailable = true;
+            const probe = findChild(policy,"autoLockProbe");
+            const retry = findChild(policy,"autoLockProbeRetry");
+            const lock = findChild(policy,"autoLockRequest");
+            const grace = findChild(policy,"autoLockGrace");
+            tryVerify(() => probe.running);
+            finishRequest(probe,{available:false});
+            verify(!policy.watching && retry.running && !lock.running);
+            compare(retry.interval,2000);
+            retry.triggered();
+            tryVerify(() => probe.running);
+            finishRequest(probe,{available:false});
+            compare(retry.interval,5000);
+            retry.triggered();
+            tryVerify(() => probe.running);
+            finishRequest(probe,{available:true});
+            verify(policy.watching && grace.running && !policy.gracePassed);
+            verify(!retry.running && !lock.running);
+            verify(policy.refresh());
+            finishRequest(probe,{available:false});
+            verify(retry.running);
+            policy.minutes = 0;
+            verify(!retry.running);
+            retry.triggered();
+            verify(!probe.running && !lock.running);
         }
         function test_auto_lock_only_attempts_once_per_fresh_idle_period() {
             const policy = createTemporaryObject(autoLockFixture, root);

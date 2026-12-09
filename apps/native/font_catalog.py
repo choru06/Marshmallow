@@ -39,6 +39,31 @@ def filtered(names, favorites, query, only_favorites):
     return rows
 
 
+class FontSearchIndex:
+    """One bounded catalog generation; favorites remain live per query."""
+    def __init__(self, names):
+        self._names = tuple(names)
+        self._normalized = None
+
+    def filter(self, favorites, query, only_favorites):
+        if type(query) is not str or len(query) > 120 or type(only_favorites) is not bool:
+            raise ValueError('invalid-filter')
+        # Sparse favorites and empty queries need no full normalized index.
+        if only_favorites or not query.strip():
+            return filtered(self._names, favorites, query, only_favorites)
+        terms = key(query).split()
+        if self._normalized is None:
+            self._normalized = tuple(key(name) for name in self._names)
+        if len(terms) == 1:
+            term = terms[0]
+            names = (name for name, normalized in zip(self._names, self._normalized)
+                     if term in normalized)
+        else:
+            names = (name for name, normalized in zip(self._names, self._normalized)
+                     if all(term in normalized for term in terms))
+        return [dict(family=name, favorite=name in favorites) for name in names]
+
+
 def data_path():
     configured = os.environ.get('XDG_DATA_HOME', '')
     root = Path(configured) if configured and Path(configured).is_absolute() else Path.home() / '.local/share'
@@ -50,15 +75,21 @@ class Favorites:
         self.db = sqlite3.connect(private_path(path), timeout=0.2, isolation_level=None)
         try:
             self.db.execute('PRAGMA trusted_schema=OFF')
-            self.db.execute('BEGIN IMMEDIATE')
-            version = self.db.execute('PRAGMA user_version').fetchone()[0]
-            objects = self.db.execute("SELECT type,name,sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'").fetchall()
-            if version == 0 and not objects:
-                self.db.execute(SCHEMA)
-                self.db.execute('PRAGMA user_version=1')
-            elif version != 1 or objects != [('table', 'favorites', SCHEMA)]:
-                raise ValueError('unsupported-schema')
-            self.db.execute('COMMIT')
+            # Existing stores need only a read snapshot. Release it before
+            # acquiring a writer lock, then recheck concurrent creation.
+            for write in (False, True):
+                self.db.execute('BEGIN IMMEDIATE' if write else 'BEGIN')
+                version = self.db.execute('PRAGMA user_version').fetchone()[0]
+                objects = self.db.execute("SELECT type,name,sql FROM sqlite_master WHERE name NOT GLOB 'sqlite_*' LIMIT 2").fetchall()
+                if version == 1 and objects == [('table', 'favorites', SCHEMA)]:
+                    self.db.execute('COMMIT')
+                    break
+                if version != 0 or objects:
+                    raise ValueError('unsupported-schema')
+                if write:
+                    self.db.execute(SCHEMA)
+                    self.db.execute('PRAGMA user_version=1')
+                self.db.execute('COMMIT')
         except BaseException:
             self.db.close()
             raise

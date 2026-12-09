@@ -18,9 +18,7 @@ Scope {
         if (!busy) return false;
         if (mode==="screen") return releaseScreen("세션 상태가 변경되어 화면 유휴 억제를 해제했습니다.");
         if (phase==="stopping") return false;
-        const stopped=stop();
-        if (stopped) message="세션 상태가 변경되어 시스템 유휴 억제를 해제합니다.";
-        return stopped;
+        return stop(true);
     }
     property string mode: ""
     property double screenDeadline: 0
@@ -87,19 +85,27 @@ Scope {
         phase="starting";
         message="유휴 절전 억제를 요청하는 중입니다.";
         worker.command=[executable,"--idle-inhibit",String(duration)];
-        worker.running=true;
         startup.restart();
+        worker.running=true;
         return true;
     }
-    function stop() {
+    function stop(revoked) {
         if (mode==="screen") return releaseScreen("화면 유휴 억제 요청을 해제했습니다.");
         if (phase==="idle" || phase==="stopping") return false;
         phase="stopping";
         startup.stop();
-        message="유휴 절전 억제를 해제하는 중입니다.";
-        if (worker.running) { worker.signal(15); shutdown.restart(); }
+        message=revoked === true ? "세션 상태가 변경되어 시스템 유휴 억제를 해제합니다."
+            : "유휴 절전 억제를 해제하는 중입니다.";
+        if (worker.running) { shutdown.restart(); worker.signal(15); }
         else finish(ticket);
         return true;
+    }
+    function startedWorker() {
+        // A stop/revocation can be requested before the executable starts.
+        // Reassert termination once there is a real process to signal.
+        if (mode!=="system" || phase!=="stopping") return;
+        if (!shutdown.running) shutdown.restart();
+        worker.signal(15);
     }
     function accept(line) {
         if (mode!=="system" || phase==="idle" || phase==="stopping") return;
@@ -139,6 +145,7 @@ Scope {
         objectName:"idleInhibitWorker"
         stdinEnabled:true
         stdout: SplitParser {onRead: line=>lease.accept(line)}
+        onStarted: lease.startedWorker()
         onRunningChanged: if (!running && lease.phase!=="idle") {
             const generation=lease.ticket;
             Qt.callLater(()=>lease.finish(generation));
@@ -151,7 +158,7 @@ Scope {
             if (lease.phase!=="starting") return;
             lease.message="유휴 절전 억제 응답이 없습니다.";
             lease.phase="stopping";
-            if (worker.running) { worker.signal(15); shutdown.restart(); }
+            if (worker.running) { shutdown.restart(); worker.signal(15); }
             else lease.finish(lease.ticket);
         }
     }

@@ -15,7 +15,7 @@
 | `src/handlers/layer.rs` | `anvil/src/shell/mod.rs` (레이어 커밋), `anvil/src/state.rs` | 커밋 시 `arrange` 후 최초 configure | 사용 가능 영역 변경 감지와 포커스 재계산을 연결 |
 | `src/grabs.rs` | `smallvil/src/grabs/move_grab.rs`, `smallvil/src/grabs/resize_grab.rs` | 이동·크기 조절 포인터 grab, 위·왼쪽 모서리 크기 조절 뒤 원점 보정 상태 | 계산을 `wm::geometry`로 옮기고 음수 크기를 만들지 않게 함, 이동 시 제목줄이 사용 영역 밖으로 나가지 않게 제한, 최대화된 창을 끌면 복원, `unwrap` 제거, 반복 메서드는 매크로로 |
 | `src/input.rs` | `smallvil/src/input.rs`, `anvil/src/input_handler.rs` | 키 입력 필터와 눌림 억제, 스크롤 프레임 구성, 포인터 처리 | 설정 기반 키 바인딩, 잠금·단축키 억제 중 동작 제한, Super+끌기, 터치 처리, 레이어·잠금 화면 적중 시험 |
-| `src/backend/winit.rs` | `smallvil/src/winit.rs`, `anvil/src/winit.rs` (`run_winit`, `DmabufHandler`) | winit 창·출력 생성, dmabuf 전역과 기본 피드백, 이벤트 처리 | 호스트 배율을 출력 배율로 사용, 버퍼 나이 조회 제거(항상 전체 다시 그림), 손상 기반 렌더와 `request_redraw` 일정 |
+| `src/backend/winit.rs` | `smallvil/src/winit.rs`, `anvil/src/winit.rs` (`run_winit`, `DmabufHandler`) | winit 창·출력 생성, dmabuf 전역과 기본 피드백, 이벤트 처리 | 호스트 배율을 출력 배율로 사용, 현재 EGL 표면을 바인딩한 뒤 버퍼 나이 조회, 손상 기반 렌더와 출력 주사율에 맞춘 `request_redraw` 일정. 현재의 독자 개선 범위는 아래에 기록 |
 | `src/render.rs` | `anvil/src/state.rs` (`post_repaint`, `update_primary_scanout_output`, `take_presentation_feedback`) | 프레임 콜백·주 출력·presentation 피드백 수집 | fifo/syncobj·dmabuf 피드백 선택 제거, 잠금 화면 장면, 렌더러 제네릭 장면 구성과 PNG 캡처는 새로 작성 |
 
 ## 저장소 브랜치에서 가져와 고친 코드
@@ -68,6 +68,76 @@ Smithay [#2174](https://github.com/Smithay/smithay/pull/2174)의 수정 커밋
 [xdg-activation XML](https://gitlab.freedesktop.org/wayland/wayland-protocols/-/blob/main/staging/xdg-activation/xdg-activation-v1.xml),
 [wlr-layer-shell XML](https://gitlab.freedesktop.org/wlroots/wlr-protocols/-/blob/master/unstable/wlr-layer-shell-unstable-v1.xml)입니다.
 기존 Smithay 유래 핸들러의 MIT 고지는 유지합니다.
+
+## 창·팝업·터치·유휴 처리 개선의 근거
+
+`src/wm/stack/transient.rs`, `src/shell/transient.rs`, `src/grabs/touch.rs`와
+관련 회귀 테스트는 이 프로젝트에서 작성했습니다. 부모 관계와 grab 권한은
+xdg-shell XML의 `set_parent`, `move`, `resize`, `xdg_popup.grab`, reactive
+positioner 설명을 따릅니다. `src/handlers/popup.rs`의 위치 제한은 위 표에 기록한
+Smithay anvil 유래 계산을 분리·확장한 것이며 기존 MIT 고지를 유지합니다.
+
+Smithay v0.7.0, 커밋 `a166cf4c94b5aedc332a65aa1dd753e8148829c3`(MIT)의
+`src/desktop/wayland/popup/{manager,grab}.rs`, `src/input/{pointer,touch}/`,
+`src/wayland/shell/xdg/`를 읽어 grab 교체·해제 순서와 commit 상태를 확인했습니다.
+`src/backend/winit/mod.rs`에서 터치 y 정규화가 창 너비를 사용함을 확인했고,
+`src/backend/winit/input.rs`의 `TouchFrameEvent = UnusedEvent`로 별도 TouchFrame이
+없음을 확인하여 로컬 어댑터와 회귀 테스트로 보정했습니다.
+upstream 구현을 새로 복사한 부분은 없습니다.
+
+이벤트 루프의 무기한 대기·LoopSignal 알림, 작업 결과 게시 순서와 테스트 fixture의
+private socketpair 초기화 분리는 기존 calloop/Smithay API를 사용해 작성했습니다.
+Niri·Hyprland·Sway·KWin은 공식 README·사용 문서·기능 수용 기준으로 비교했습니다.
+비교표, 수정 동작, 검증 범위와 남은 단계는
+[`docs/COMPOSITOR-DESKTOP-QUALITY.ko.md`](../docs/COMPOSITOR-DESKTOP-QUALITY.ko.md)에 있습니다.
+
+## 포인터 제약·팝업·중첩 렌더링 개선의 근거
+
+아래 정책·알고리즘·회귀 테스트는 이 저장소에서 새로 작성했습니다. 다른 컴포지터의
+구현 코드를 가져오지 않았습니다. Smithay의 기존 API와 수명 규칙은 위와 같은
+**v0.7.0**, 커밋 `a166cf4c94b5aedc332a65aa1dd753e8148829c3`의 MIT 소스에서
+확인했습니다. 이는 외부 소스를 보지 않았다는 의미의 클린룸 구현 주장이 아닙니다.
+기존 Smithay 유래 코드와 MIT 고지는 그대로 유지합니다. 공식 기능 문서에 따른
+비교 범위와 실행별 검증 결과는
+[`docs/COMPOSITOR-RUNTIME-QUALITY.ko.md`](../docs/COMPOSITOR-RUNTIME-QUALITY.ko.md)에 기록합니다.
+
+| 이 저장소 | 새로 작성한 부분과 확인한 근거 |
+| --- | --- |
+| `src/pointer_constraints.rs`, `src/input.rs`, `src/state.rs`, `src/handlers/mod.rs` | pointer-constraints의 lock·confine·수명·commit 적용 규칙을 Smithay 핸들러에 연결합니다. 매핑·키보드/포인터 포커스·팝업·잠금·컴포지터 상호작용에 따른 활성화와 해제, 사용자 탈출 및 재활성화 정책, 과도한 영역 연산 수의 제한은 독자 작성했습니다. 상대 이동 전달은 relative-pointer XML을 따릅니다. 중첩 winit의 호스트 절대 위치에서 얻는 이동량은 실제 raw 입력과 구분합니다. |
+| `src/pointer_constraints/region.rs` | `wl_region`의 순서 있는 add/subtract, 표면 경계 및 입력 영역과의 교집합을 평가하고, 이동 선분이 처음 영역을 벗어나는 지점에 제한하는 계산은 독자 작성했습니다. 반열린 경계, 빈 영역, 구멍, 떨어진 영역, 좌표 오버플로와 부동소수점 경계를 검증합니다. Smithay 0.7의 표면 적중 시험이 입력 좌표를 정수로 반올림하는 동작도 실제 포커스와 맞춥니다. |
+| `src/handlers/xdg.rs`, `src/activation.rs`, `src/handlers/activation.rs`, `src/shell.rs` | xdg-shell XML의 명시적 팝업 grab 및 중첩 부모 규칙을 바탕으로 좌석·매핑·실제 입력 serial·클라이언트·입력 원점과 현재 포커스를 검사하는 정책을 작성했습니다. 기존 입력 기록의 5초 유효 기간을 재사용하며, 살아 있는 중첩 팝업의 원래 trigger도 유지합니다. 요청 검증을 공유 grab 스택 변경보다 먼저 수행하고, 거부된 자식은 정상 부모를 유지하면서 장면에서 제거합니다. 포인터 grab 교체의 unset 훅이 새 키보드 grab을 취소하지 않도록 순서를 정하며, 부모 숨김·제거·독점 레이어 포커스 전환 때의 해제도 독자 작성했습니다. |
+| `src/backend/winit.rs`, `src/backend/frame_clock.rs`, `src/backend/mod.rs`, `src/main.rs` | 현재 EGL 컨텍스트/표면 바인딩 후 버퍼 나이를 조회하고, 손상 이력을 재사용하며, 제출 실패 뒤 이력을 초기화하는 통합 코드를 작성했습니다. 타이머 요청부터 호스트 redraw까지 하나의 대기 상태로 합치고 실제 프레임 시작을 기준으로 출력 주사율에 맞춰 요청하는 정책은 독자 작성했습니다. ext-session-lock의 `locked` 통지가 보호 장면 제출 뒤에만 나가도록 강제 다시 그리기도 유지합니다. |
+| `src/render/cursor.rs`, `src/render.rs`, `src/input/cursor_render_tests.rs` | 제약된 중첩 포인터의 실제 게스트 위치에 그릴 소프트웨어 커서의 도형·래스터화·캐시·배율 처리와 렌더 검증은 독자 작성했습니다. 외부 커서 테마, 이미지, SVG, 폰트 또는 다른 에셋을 들여오지 않았습니다. Smithay의 `MemoryRenderBuffer` 및 기존 렌더 요소 API를 사용합니다. |
+| `src/test_support.rs`, `src/state.rs`의 테스트 생성자, `src/handlers/xdg/popup_tests.rs`, `src/input/pointer_constraint_tests.rs` | 실제 Wayland 클라이언트와 서버가 Unix socketpair로 통신하는 회귀 검사를 작성했습니다. 테스트 생성자만 사용하지 않는 공개 소켓 리스너를 만들지 않으며, 운영 경로의 리스너 생성은 유지합니다. |
+
+확인한 Smithay 소스는 다음과 같습니다. 링크는 모두 같은 고정 커밋을 가리킵니다.
+
+- [`src/wayland/pointer_constraints.rs`](https://github.com/Smithay/smithay/blob/a166cf4c94b5aedc332a65aa1dd753e8148829c3/src/wayland/pointer_constraints.rs): 제약 객체와 pending/current 영역, 활성화·해제·cursor position hint의 수명.
+- [`src/desktop/wayland/popup/grab.rs`](https://github.com/Smithay/smithay/blob/a166cf4c94b5aedc332a65aa1dd753e8148829c3/src/desktop/wayland/popup/grab.rs), [`manager.rs`](https://github.com/Smithay/smithay/blob/a166cf4c94b5aedc332a65aa1dd753e8148829c3/src/desktop/wayland/popup/manager.rs): 공유 중첩 grab 스택, 포인터 unset 시 키보드 정리, 팝업 해제. 입력 serial의 정당성 검사는 컴포지터가 추가합니다.
+- [`src/input/pointer/mod.rs`](https://github.com/Smithay/smithay/blob/a166cf4c94b5aedc332a65aa1dd753e8148829c3/src/input/pointer/mod.rs), [`src/input/keyboard/mod.rs`](https://github.com/Smithay/smithay/blob/a166cf4c94b5aedc332a65aa1dd753e8148829c3/src/input/keyboard/mod.rs), [`src/input/touch/mod.rs`](https://github.com/Smithay/smithay/blob/a166cf4c94b5aedc332a65aa1dd753e8148829c3/src/input/touch/mod.rs): implicit grab의 serial·입력 원점, grab 교체 및 해제 훅.
+- [`src/wayland/seat/pointer.rs`](https://github.com/Smithay/smithay/blob/a166cf4c94b5aedc332a65aa1dd753e8148829c3/src/wayland/seat/pointer.rs): 표면에서 나갈 때 포인터·제스처·스크롤 상태 및 제약을 정리하는 순서.
+- [`src/backend/winit/mod.rs`](https://github.com/Smithay/smithay/blob/a166cf4c94b5aedc332a65aa1dd753e8148829c3/src/backend/winit/mod.rs), [`src/backend/egl/surface.rs`](https://github.com/Smithay/smithay/blob/a166cf4c94b5aedc332a65aa1dd753e8148829c3/src/backend/egl/surface.rs), [`src/backend/renderer/gles/mod.rs`](https://github.com/Smithay/smithay/blob/a166cf4c94b5aedc332a65aa1dd753e8148829c3/src/backend/renderer/gles/mod.rs): EGL 바인딩·렌더 프레임·버퍼 나이 조회·제출의 순서.
+- [`src/backend/renderer/damage/mod.rs`](https://github.com/Smithay/smithay/blob/a166cf4c94b5aedc332a65aa1dd753e8148829c3/src/backend/renderer/damage/mod.rs), [`src/backend/renderer/element/memory.rs`](https://github.com/Smithay/smithay/blob/a166cf4c94b5aedc332a65aa1dd753e8148829c3/src/backend/renderer/element/memory.rs): 손상 이력과 재사용 가능한 메모리 렌더 요소.
+
+프로토콜 근거는 upstream
+[pointer-constraints XML](https://gitlab.freedesktop.org/wayland/wayland-protocols/-/blob/main/unstable/pointer-constraints/pointer-constraints-unstable-v1.xml),
+[relative-pointer XML](https://gitlab.freedesktop.org/wayland/wayland-protocols/-/blob/main/unstable/relative-pointer/relative-pointer-unstable-v1.xml),
+[xdg-shell XML](https://gitlab.freedesktop.org/wayland/wayland-protocols/-/blob/main/stable/xdg-shell/xdg-shell.xml),
+[Wayland core XML](https://gitlab.freedesktop.org/wayland/wayland/-/blob/main/protocol/wayland.xml)의
+`wl_region`·`wl_surface.set_input_region`,
+[ext-session-lock XML](https://gitlab.freedesktop.org/wayland/wayland-protocols/-/blob/main/staging/ext-session-lock/ext-session-lock-v1.xml)입니다.
+
+Smithay 0.7의 표면 leave 훅은 이미 비활성화된 persistent 제약에도 `deactivate`를
+호출합니다. 따라서 사용자 탈출 뒤 나중에 표면을 떠나면 종료 통지가 다시 올 수 있습니다.
+세션 잠금에서는 포인터 포커스를 먼저 해제한 뒤 내부 정책을 정리해 이 경로의 중복을
+피합니다. 일반 leave의 제스처·스크롤·포커스 정리를 생략하는 우회나 의존성 교체는 하지
+않습니다. 프로토콜 XML은 종료 통지를 더 이상 활성 상태가 아니라는 알림으로 정의합니다.
+
+검증 범위는 구분합니다. 순수 시간·영역 테스트는 계산 정책을, socketpair 테스트는 실제
+프로토콜 이벤트와 포커스·수명 전환을, pixman 렌더 테스트는 손상 이력과 커서 픽셀을
+검증합니다. 이 결과만으로 실제 중첩 EGL 창·GPU 드라이버·DRM/KMS 동작을 검증했다고
+주장하지 않습니다. 중첩 EGL 검사는 별도 실행 항목이며 실행 여부와 결과를 위 품질 문서에
+기록합니다.
 
 ## 클린룸 구현
 

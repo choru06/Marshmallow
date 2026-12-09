@@ -1293,10 +1293,11 @@ Item {
             verify(strip.interactive);
             for (const tab of widget.tabs) verify(child("toolTab_" + tab[0]).width >= 48);
             child("toolTab_units").forceActiveFocus(Qt.TabFocusReason);
+            const lastTabId = widget.tabs[widget.tabs.length - 1][0];
             keyClick(Qt.Key_End);
-            compare(widget.currentTool, "random");
-            verify(child("toolTab_random").activeFocus);
-            tryVerify(() => fullyVisible(child("toolTab_random")), 1000, "End scrolls the last tab into view");
+            compare(widget.currentTool, lastTabId);
+            verify(child("toolTab_" + lastTabId).activeFocus);
+            tryVerify(() => fullyVisible(child("toolTab_" + lastTabId)), 1000, "End scrolls the last tab into view");
             verify(strip.contentX > 0);
             keyClick(Qt.Key_Home);
             compare(widget.currentTool, "units");
@@ -1305,7 +1306,7 @@ Item {
             // A selection made elsewhere (state restore, routing) is revealed too.
             sampleState.toolTab = "world";
             tryVerify(() => fullyVisible(child("toolTab_world")), 1000);
-            widget.width = 600;
+            widget.width = Math.ceil(strip.contentWidth) + 80;
             settleLayout();
             verify(!strip.interactive, "Tabs share a wide panel without scrolling");
             tryCompare(strip, "contentX", 0);

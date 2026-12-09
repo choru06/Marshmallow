@@ -47,6 +47,38 @@ class FavoriteFolderTests(unittest.TestCase):
         self.assertEqual(skipped, 2)
         self.assertEqual(constructor.call_count, 1)
 
+    def test_child_validation_matches_full_path_and_byte_limits(self):
+        names = ('x', 'a.blend', 'a.ＢＬＥＮＤ', 'a..blend', 'a.', '한글', 'é',
+                 'bad\n', 'bad\u202e', 'bad\udcff', '\x00', 'a' * 4094,
+                 '한' * 1364, '한' * 1365)
+        for prefix in ('/', '/a/', '/한글/', '/' + 'a' * 4000 + '/'):
+            for name in names:
+                with self.subTest(prefix=prefix[:20], name=name[:20]):
+                    try:
+                        expected = favorites._checked_path_text(prefix + name)
+                    except favorites.FolderError:
+                        with self.assertRaises(favorites.FolderError):
+                            favorites._checked_child_text(prefix, len(prefix.encode()), name)
+                    else:
+                        self.assertEqual(favorites._checked_child_text(prefix, len(prefix.encode()), name), expected)
+
+    def test_extension_only_scan_preserves_literal_unicode_paths_and_excludes_special_files(self):
+        import os
+        nested = self.root / '프로젝트'
+        nested.mkdir()
+        for name in ('a.blend', 'a..blend', 'a.ＢＬＥＮＤ', 'a.', 'bad\n.blend', 'bad\u202e.blend'):
+            (nested / name).touch()
+        (nested / 'link.blend').symlink_to(nested / 'a.blend')
+        os.mkfifo(nested / 'fifo.blend')
+        fd = os.open(os.fsencode(nested) + b'/bad\xff.blend', os.O_WRONLY | os.O_CREAT, 0o600)
+        os.close(fd)
+        result = self.search('ext:blend')
+        self.assertEqual({row['path'] for row in result['rows']}, {
+            str(nested / name) for name in ('a.blend', 'a..blend', 'a.ＢＬＥＮＤ')
+        })
+        self.assertEqual(result['skipped'], 3)
+        self.assertFalse(result['limited'])
+
     def test_valid_folder_and_uri_preserve_literal_special_characters(self):
         folder = self.root / '작업 #?% 😀 '
         folder.mkdir()

@@ -102,3 +102,52 @@ class VideoTests(unittest.TestCase):
         link.symlink_to(a)
         with self.assertRaises(ValueError):
             load_subtitles(link)
+
+    def test_explicit_reselection_refreshes_identity_without_reordering(self):
+        a, b = self.file('a.mp4'), self.file('b.mp4')
+        self.assertEqual(self.queue.add([a, b]), [])
+        a.write_bytes(b'new render')
+        with self.assertRaisesRegex(ValueError, 'changed-file'):
+            self.queue.source(0)
+        self.assertEqual(self.queue.add([a, a]), [0])
+        self.assertEqual(self.queue.source(0), str(a))
+        self.assertEqual(self.queue.source(1), str(b))
+        self.assertEqual(self.queue.add([a, b]), [])
+        a.write_bytes(b'newer render')
+        with self.assertRaisesRegex(ValueError, 'changed-file'):
+            self.queue.source(0)
+
+    def test_reselection_is_atomic_on_invalid_or_over_limit_batch(self):
+        a, b = self.file('a.mp4'), self.file('b.mp4')
+        self.queue.add([a])
+        a.write_bytes(b'new render')
+        before = list(self.queue.entries)
+        link = self.root / 'link.mp4'
+        link.symlink_to(a)
+        with self.assertRaises(ValueError):
+            self.queue.add([a, link])
+        self.assertEqual(self.queue.entries, before)
+        with patch('apps.native.video_core.MAX_QUEUE', 1):
+            with self.assertRaisesRegex(ValueError, 'queue-limit'):
+                self.queue.add([a, b])
+        self.assertEqual(self.queue.entries, before)
+
+    def test_reselection_rejects_file_changed_during_batch(self):
+        from apps.native.video_core import regular
+        a = self.file('a.mp4')
+        self.queue.add([a])
+        before = list(self.queue.entries)
+        a.write_bytes(b'new render')
+        calls = 0
+
+        def replace(path, suffixes):
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                a.write_bytes(b'another render during selection')
+            return regular(path, suffixes)
+
+        with patch('apps.native.video_core.regular', side_effect=replace):
+            with self.assertRaisesRegex(ValueError, 'changed-file'):
+                self.queue.add([a])
+        self.assertEqual(self.queue.entries, before)

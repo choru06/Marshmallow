@@ -26,3 +26,18 @@ test("reduced motion and invalid parameters leave finite geometry", () => {
     assert.equal(G.gripY(48,5,1,1),8);
     assert.equal(G.gripY(48,5,-1,1),35);
 });
+
+test("ready dots occupy a bounded span and disappear on insufficient space", () => {
+    for (const width of [0, 20, 44, 48, 64, 80, 176, 320, Infinity, NaN]) {
+        for (const progress of [0, .2, .5, 1]) {
+            const bar = G.gripPose(progress, .035);
+            for (const ready of [false, true]) {
+                const p = G.detentPose(width, bar.width, ready);
+                assert.equal(p.visible, ready && Number.isFinite(width) && width >= bar.width + 18);
+                assert.equal(p.width, bar.width + 18);
+                if (p.visible) assert.ok(p.width <= width);
+            }
+        }
+    }
+    assert.equal(G.detentPose(176, NaN, true).visible, false);
+});
