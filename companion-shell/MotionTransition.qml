@@ -74,7 +74,11 @@ Item {
     }
     // A terminal input signal and its deferred release form one presentation.
     // Keep the surface alive between the two, including a cancelled dock reveal.
-    readonly property bool running: releasePending || movement.running || kineticMovement.running || fade.running
+    // Replacing clocks is a synchronous handoff, not a terminal state.
+    // Visibility consumers must not see a false running pulse before the
+    // replacement starts or the exact settled pose is published.
+    property bool retainingPresentation: false
+    readonly property bool running: retainingPresentation || releasePending || movement.running || kineticMovement.running || fade.running
     readonly property bool kineticActive: kineticMovement.running
     // Native Popup lifecycle uses the actual retarget duration, not just a recipe estimate.
     readonly property int plannedDuration: Math.max(movement.running ? progressAnimation.duration : 0,
@@ -103,7 +107,20 @@ Item {
         poseRotation = anchorRotation * (1-progress);
         fadeAmount = style.fade ? anchorFade + (1 - anchorFade) * progress : 1;
     }
+    function retainPresentation() {
+        if (!running || retainingPresentation) return false;
+        retainingPresentation = true;
+        return true;
+    }
     function settle() {
+        const retained = retainPresentation();
+        try {
+            settlePose();
+        } finally {
+            if (retained) retainingPresentation = false;
+        }
+    }
+    function settlePose() {
         stop();
         releaseTurn.stop();
         releasePending = false;
@@ -125,6 +142,14 @@ Item {
         if (!initialized) return;
         if (!presentationActive || trackingSuppressed) { settle(); return; }
         if (trackingActive) { follow(); return; }
+        const retained = retainPresentation();
+        try {
+            retarget(restartEntry);
+        } finally {
+            if (retained) retainingPresentation = false;
+        }
+    }
+    function retarget(restartEntry) {
         let inherited = !restartEntry && !releasePending && kineticMovement.running
             ? kineticMovement.currentVelocities() : null;
         if (inherited === null && !restartEntry && !releasePending && movement.running
