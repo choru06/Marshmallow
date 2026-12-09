@@ -57,3 +57,22 @@ function canCommit(active, invalidated, moved, sameMedia, sameTrack, pressedDura
         && sameMedia === true && sameTrack === true
         && validDestination(pressedDuration, duration, destination);
 }
+
+// A compressed sugar-foam bead spreads across the rail and returns through
+// its circular rest pose. Rounded-rectangle area, not bounding-box area,
+// is conserved; these are stylized screen dimensions, not a material modulus.
+// The fixed slider handle owns input and the painted center never moves.
+function foamPose(size, pressure, stretch) {
+    const d = Number.isFinite(size) ? Math.max(0, Math.min(20, size)) : 0;
+    const p = Number.isFinite(pressure) ? Math.max(-0.25, Math.min(1, pressure)) : 0;
+    const s = Number.isFinite(stretch) ? Math.max(0, Math.min(1, stretch / 0.035)) : 0;
+    if (!d) return {width: 0, height: 0, radius: 0, contact: 0};
+    const width = d * (1 + 0.22 * p * s);
+    const corner = 1 - Math.PI / 4;
+    const area = Math.PI * d * d / 4;
+    const height = width >= d
+        ? 2 * area / (width + Math.sqrt(Math.max(0, width * width - 4 * corner * area)))
+        : (area + corner * width * width) / width;
+    return {width, height, radius: Math.min(width, height) / 2,
+        contact: Math.max(0, p) * s};
+}

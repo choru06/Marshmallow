@@ -115,3 +115,29 @@ test("only presented, usable media can acquire or commit a seek", () => {
     }
     assert.equal(timeline.canInteract(true,true,undefined,true,true),false);
 });
+
+test("foam scrub conserves rounded silhouette area, bounds rebound and respects motion strength", () => {
+    for (const d of [0, 1, 8, 14, 20]) {
+        for (const strength of [0, .005, .0175, .035, .16, Infinity, NaN]) {
+            for (let i = -60; i <= 240; i++) {
+                const p = timeline.foamPose(d, i / 100, strength);
+                const area = p.width * p.height - (4 - Math.PI) * p.radius * p.radius;
+                assert.ok(Math.abs(area - Math.PI * d * d / 4) < 1e-9);
+                assert.ok(p.width >= d * .945 - 1e-9 && p.width <= d * 1.22 + 1e-9);
+                assert.ok(p.height >= 0 && p.height <= d * 1.2 + 1e-9);
+                assert.ok(p.contact >= 0 && p.contact <= 1);
+                if (!strength || !Number.isFinite(strength)) {
+                    assert.equal(p.width, d);
+                    assert.ok(Math.abs(p.height - d) < 1e-9);
+                }
+            }
+        }
+    }
+    const held = timeline.foamPose(20, 1, .035);
+    assert.ok(held.width > 24 && held.height < 16);
+    const rebound = timeline.foamPose(20, -.25, .035);
+    assert.ok(rebound.width < 20 && rebound.height > 20);
+    assert.equal(rebound.contact, 0);
+    assert.equal(timeline.foamPose(20, NaN, .035).width, 20);
+    assert.equal(timeline.foamPose(Infinity, 1, .035).width, 0);
+});
