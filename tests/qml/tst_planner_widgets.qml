@@ -532,9 +532,11 @@ Item {
                     config.textScale=scale;
                     for (const width of [180,240,330,180]) {
                         calendarScroll.width=width;
-                        tryVerify(()=>row.width<=calendar.width+1);
-                        // Once the parent grants a width, both fixed-identity
-                        // controls must already fit that width in either direction.
+                        tryVerify(()=>Math.abs(calendar.width-calendarScroll.availableWidth)<1
+                            && Math.abs(row.width-calendar.width)<1
+                            && Math.abs(row.height-row.implicitHeight)<1);
+                        // Wait for the outer parent to grant the new dimensions;
+                        // the inner action slots must already fit those dimensions.
                         for (const mirrored of [false,true]) {
                             calendar.LayoutMirroring.enabled=mirrored;
                             calendar.LayoutMirroring.childrenInherit=mirrored;
