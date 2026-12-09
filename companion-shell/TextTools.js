@@ -271,6 +271,10 @@ function scan(text) {
     let characters = 0, nonSpace = 0, words = 0, lines = 0, bytes = 0;
     let base = -1, zwjBase = -1, last = -1, regionalRun = 0, indic = 0, inWord = false, clusterHasText = false;
     let lastSimple = false;
+    // Cache only immutable Unicode properties, never grapheme state or text.
+    // A direct-mapped 4 KiB table is local to long complex scans; collisions
+    // replace the old entry and are verified by the full code point tag.
+    const properties = text.length >= 256 ? new Uint32Array(1024) : null;
     // Iterate directly: live counting need not allocate a code-point array.
     for (const ch of text) {
         const cp = ch.codePointAt(0);
@@ -295,8 +299,20 @@ function scan(text) {
             continue;
         }
         lastSimple = simple;
-        const extend = isExtend(cp);
-        const consonant = isIndicConsonant(cp);
+        let extend, consonant;
+        if (properties === null) {
+            extend = isExtend(cp);
+            consonant = isIndicConsonant(cp);
+        } else {
+            const slot = (cp ^ (cp >>> 10)) & 1023;
+            let entry = properties[slot];
+            if ((entry >>> 2) !== cp + 1) {
+                entry = ((cp + 1) << 2) | (isExtend(cp) ? 1 : 0) | (isIndicConsonant(cp) ? 2 : 0);
+                properties[slot] = entry;
+            }
+            extend = (entry & 1) !== 0;
+            consonant = (entry & 2) !== 0;
+        }
         let joins = false;
         if (last < 0) joins = false;
         else if (last === 0x0D && cp === 0x0A) joins = true;
