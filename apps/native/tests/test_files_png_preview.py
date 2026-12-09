@@ -330,7 +330,7 @@ class PngPreviewTests(unittest.TestCase):
                     with self.subTest(channels=channels, width=width, out_width=out_width, mismatch=mismatch):
                         self.assertEqual(sampler._reduce(rows), expected)
 
-    def test_box_planar_bins_match_scalar_and_fallback(self):
+    def test_box_accelerated_bins_match_scalar_and_fallback(self):
         import random
         from unittest.mock import patch
         from apps.native import files_png_box as box
@@ -341,13 +341,15 @@ class PngPreviewTests(unittest.TestCase):
                     (1024, 256, 4, True), (2048, 256, 8, True),
                     (2051, 256, 8, False), (4096, 256, 16, False),
                     (512, 128, 4, False), (1024, 256, 1, False)):
-                for opacity in ('mixed', 'opaque', 'transparent') if alpha else ('opaque',):
+                for opacity in ('mixed', 'binary', 'opaque', 'transparent') if alpha else ('opaque',):
                     rows = [rng.randbytes(width * channels) for _ in range(height)]
                     if alpha and opacity != 'mixed':
                         value = 255 if opacity == 'opaque' else 0
                         for i, row in enumerate(rows):
                             changed = bytearray(row)
-                            changed[channels - 1::channels] = bytes([value]) * width
+                            changed[channels - 1::channels] = (
+                                bytes(255 * rng.randrange(2) for _ in range(width))
+                                if opacity == 'binary' else bytes([value]) * width)
                             rows[i] = bytes(changed)
                     expected = bytearray()
                     for x in range(out_width):
@@ -364,10 +366,19 @@ class PngPreviewTests(unittest.TestCase):
                                 total, divisor = sum(p[c] for p in pixels), n
                             expected.append((total + divisor // 2) // divisor)
                     sampler = box.BoxSampler(width, height, out_width, 1, channels, alpha)
-                    with self.subTest(channels=channels, width=width, opacity=opacity), \
-                            patch.object(box, '_bin_planes', wraps=box._bin_planes) as planes:
+                    with (self.subTest(channels=channels, width=width, opacity=opacity),
+                          patch.object(box, '_bin_planes', wraps=box._bin_planes) as planes,
+                          patch.object(box, '_reduce_uniform_strip', wraps=box._reduce_uniform_strip) as uniform,
+                          patch.object(box, '_reduce_binary_strip', wraps=box._reduce_binary_strip) as binary):
                         self.assertEqual(sampler._reduce(rows), expected)
-                        self.assertEqual(planes.call_count, int(accelerated))
+                        # All paths are compared to the same independent scalar
+                        # oracle. Assert which optimized path actually ran.
+                        uniform_expected = accelerated and (not alpha or opacity in ('opaque', 'transparent'))
+                        binary_expected = accelerated and alpha and opacity in ('mixed', 'binary')
+                        planar_expected = accelerated and alpha and opacity == 'mixed'
+                        self.assertEqual(uniform.call_count, int(uniform_expected))
+                        self.assertEqual(binary.call_count, int(binary_expected))
+                        self.assertEqual(planes.call_count, int(planar_expected))
 
     def test_box_planar_preserves_exact_tile_shortcut(self):
         import random
