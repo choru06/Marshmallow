@@ -611,6 +611,29 @@ Item {
             compare(first.position, 240);
             compare(first.positionWrites, 1);
         }
+        function test_disabled_seek_retires_preview_and_cannot_commit_on_release() {
+            theme.travel = 12;
+            theme.motionEnabled = true;
+            const slider = progress.slider;
+            mousePress(slider, sliderX(0.125), slider.height / 2);
+            mouseMove(slider, sliderX(0.75), slider.height / 2);
+            verify(progress.previewActive);
+            tryVerify(() => slider.handle.scale > 1);
+            progress.enabled = false;
+            tryCompare(progress, "inputActive", false);
+            compare(progress.previewActive, false);
+            compare(slider.handle.scale, 1);
+            fuzzyCompare(progress.paintedPosition, 30 / 240, 0.001);
+            verify(!progress.jumpTo(200));
+            mouseRelease(slider, sliderX(0.75), slider.height / 2);
+            compare(first.positionWrites, 0);
+            progress.enabled = true;
+            tryCompare(progress, "inputActive", true);
+            mouseClick(slider, sliderX(0.5), slider.height / 2);
+            compare(first.positionWrites, 1);
+            fuzzyCompare(first.position, 120, 1);
+        }
+
         function test_seek_jump_refuses_hidden_and_nonfinite_target() {
             verify(!progress.jumpTo(NaN));
             verify(!progress.jumpTo(Infinity));

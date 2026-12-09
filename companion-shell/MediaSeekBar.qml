@@ -15,6 +15,9 @@ ColumnLayout {
     readonly property real duration: media && Number.isFinite(media.duration) ? Math.max(0, media.duration) : 0
     // A live stream has no length; its position still counts up.
     readonly property bool durationKnown: duration > 0
+    readonly property bool windowPresented: !Window.window
+        || (Window.visibility !== Window.Hidden && Window.visibility !== Window.Minimized)
+    readonly property bool inputActive: Timeline.canInteract(visible, enabled, windowPresented, seekable, durationKnown)
     readonly property real playhead: media && Number.isFinite(media.position)
         ? Math.max(0, durationKnown ? Math.min(duration, media.position) : media.position) : 0
     readonly property int seekStep: Format.seekStep(theme)
@@ -22,7 +25,7 @@ ColumnLayout {
     readonly property real previewPosition: editing && !invalidated ? draftPosition : playhead
     readonly property alias slider: seek
     readonly property string spokenValue: Format.spokenPosition(previewPosition, duration)
-    readonly property bool previewActive: editing && !invalidated && movedDuringEdit && seekable && durationKnown
+    readonly property bool previewActive: editing && !invalidated && movedDuringEdit && inputActive
     readonly property var railPose: Timeline.geometry(seek.availableWidth, 20, paintedPosition, seek.mirrored)
     readonly property var observedPose: Timeline.geometry(seek.availableWidth, 20,
         durationKnown ? playhead / duration : 0, seek.mirrored)
@@ -31,7 +34,7 @@ ColumnLayout {
         && (theme.effectiveGraphicsQuality || theme.graphicsQuality) !== "simple"
     readonly property real gloss: Number.isFinite(theme.glossStrength)
         ? Math.max(0, Math.min(100, theme.glossStrength)) / 100 : 0.6
-    readonly property var ribbonPose: Timeline.previewRibbon(previewActive && visible && enabled,
+    readonly property var ribbonPose: Timeline.previewRibbon(previewActive,
         observedPose, railPose, richFinish && seekMotion.spatial)
     readonly property string remainingTime: Format.mediaRemaining(previewPosition, duration)
     readonly property string spokenRemaining: Format.spokenRemaining(previewPosition, duration)
@@ -54,16 +57,17 @@ ColumnLayout {
     function jumpTo(seconds) {
         // A keyboard jump is a new gesture, not permission to commit a
         // pointer (or another key) edit that has not been released yet.
-        if (!seekable || !enabled || !visible || !durationKnown || editing
+        if (!inputActive || editing
                 || seek.pressed || !Number.isFinite(seconds)) return false;
-        beginEdit();
+        if (!beginEdit()) return false;
         draftPosition = Math.max(0, Math.min(duration, seconds));
         movedDuringEdit = true;
         finishEdit();
         return true;
     }
     function beginEdit() {
-        if (editing) return;
+        if (editing) return !invalidated && inputActive;
+        if (!inputActive) return false;
         gestureMedia = media;
         gestureTrack = currentTrackKey;
         gestureDuration = duration;
@@ -72,6 +76,7 @@ ColumnLayout {
         invalidated = false;
         editing = true;
         interacted();
+        return true;
     }
     function cancelEdit() {
         if (!editing) return false;
@@ -82,9 +87,9 @@ ColumnLayout {
     }
     function finishEdit() {
         if (!editing) return;
-        const commit = !invalidated && movedDuringEdit && seekable && enabled && visible
-            && gestureMedia === media && gestureTrack === currentTrackKey
-            && Timeline.validDestination(gestureDuration, duration, draftPosition);
+        const commit = Timeline.canCommit(inputActive, invalidated, movedDuringEdit,
+            gestureMedia === media, gestureTrack === currentTrackKey,
+            gestureDuration, duration, draftPosition);
         const destination = draftPosition;
         const key = gestureTrack;
         editing = false;
@@ -94,14 +99,15 @@ ColumnLayout {
     }
     onCurrentTrackKeyChanged: cancelEdit()
     onMediaChanged: cancelEdit()
-    onSeekableChanged: if (!seekable) cancelEdit()
-    onVisibleChanged: if (!visible) {
-        cancelEdit();
+    onInputActiveChanged: {
+        if (!inputActive) cancelEdit();
         syncPaintedPosition(true);
         syncKnob(true);
     }
-    onEnabledChanged: if (!enabled) cancelEdit()
-    onInvalidatedChanged: if (editing && invalidated) syncPaintedPosition(true)
+    onInvalidatedChanged: if (editing && invalidated) {
+        syncPaintedPosition(true);
+        syncKnob(true);
+    }
     onPlayheadChanged: if (editing && invalidated) syncPaintedPosition(true)
     onDurationChanged: if (editing) {
         cancelEdit();
@@ -112,10 +118,10 @@ ColumnLayout {
     // values continue to use the slider and follow a drag without interpolation.
     function syncPaintedPosition(immediate) {
         if (!paintReady) return;
-        const target = editing && invalidated
+        const target = !inputActive || (editing && invalidated)
             ? (durationKnown ? Math.max(0, Math.min(1, playhead / duration)) : 0)
             : seek.position;
-        if (immediate || seek.pressed || !visible || !seekMotion.spatial || !positionMotion.duration) {
+        if (immediate || seek.pressed || !inputActive || !seekMotion.spatial || !positionMotion.duration) {
             positionMotion.stop();
             paintedPosition = target;
         } else if (!positionMotion.running || positionMotion.to !== target) {
@@ -128,8 +134,8 @@ ColumnLayout {
     function syncKnob(immediate) {
         if (!paintReady) return;
         knobMotion.stop();
-        const target = visible && seekMotion.spatial && seek.pressed ? 1.3 : 1;
-        if (immediate || !knobMotion.duration) seek.handle.scale = target;
+        const target = inputActive && editing && !invalidated && seekMotion.spatial && seek.pressed ? 1.3 : 1;
+        if (immediate || !inputActive || !seekMotion.spatial || !knobMotion.duration) seek.handle.scale = target;
         else {
             knobMotion.to = target;
             knobMotion.start();
@@ -176,7 +182,7 @@ ColumnLayout {
         stepSize: progress.seekStep
         snapMode: Slider.NoSnap
         live: true
-        enabled: progress.seekable
+        enabled: progress.inputActive
         focusPolicy: Qt.StrongFocus
         Accessible.name: "재생 위치"
         Accessible.description: progress.spokenValue + (progress.spokenRemaining ? ", " + progress.spokenRemaining : "") + ", "
@@ -224,8 +230,7 @@ ColumnLayout {
         }
         onPositionChanged: progress.syncPaintedPosition(false)
         onMoved: {
-            progress.beginEdit();
-            if (progress.invalidated) return;
+            if (!progress.beginEdit() || progress.invalidated) return;
             progress.draftPosition = value;
             progress.movedDuringEdit = true;
             if (!pressed) progress.finishEdit();
