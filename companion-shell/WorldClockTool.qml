@@ -55,7 +55,9 @@ ToolPage {
         copyGeneration += 1;
         if (!copyPayload) copyRetry = false;
     }
-    function copyIntent() { return {generation:copyGeneration, payload:copyPayload}; }
+    function copyIntent() {
+        return {generation:copyGeneration, payload:copyPayload};
+    }
     function copyReading(expected) {
         if (copyDispatching) return false;
         const current = copyIntent();
