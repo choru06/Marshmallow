@@ -20,6 +20,7 @@ mod overview_text;
 mod overview_skin;
 mod pointer_constraints;
 mod client_gestures;
+mod tablet_input;
 mod render;
 mod recording;
 mod recording_control;

@@ -159,8 +159,10 @@ delegate_content_type!(State);
 delegate_text_input_manager!(State);
 delegate_virtual_keyboard_manager!(State);
 
-// No tablet input before stage 2; cursor-shape requires the trait anyway.
+// Tablet events are independent of the mouse cursor. App-requested tablet
+// cursor images need a separate render path, not a mutation of wl_pointer.
 impl smithay::wayland::tablet_manager::TabletSeatHandler for State {}
+smithay::delegate_tablet_manager!(State);
 
 impl FractionalScaleHandler for State {
     fn new_fractional_scale(&mut self, surface: WlSurface) {

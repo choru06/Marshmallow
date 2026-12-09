@@ -340,7 +340,7 @@ impl InputTracker {
             }
             InputEvent::DeviceAdded { device } => {
                 tracing::info!(device = %device.id(), "native input device connected");
-                return;
+                // Forward topology so tablet-v2 clients see the actual device.
             }
             _ => {}
         }

@@ -162,7 +162,10 @@ impl State {
             InputEvent::TouchDown { .. } | InputEvent::PointerAxis { .. } => self.cancel_overview_exit(),
             _ => {}
         }
-        self.idle_notifier_state.notify_activity(&self.seat);
+        // Plug/unplug is topology, not deliberate user activity.
+        if !matches!(&event, InputEvent::DeviceAdded { .. } | InputEvent::DeviceRemoved { .. }) {
+            self.idle_notifier_state.notify_activity(&self.seat);
+        }
         match event {
             InputEvent::Keyboard { event } => {
                 if event.state() == KeyState::Pressed {
@@ -221,12 +224,20 @@ impl State {
             InputEvent::GesturePinchEnd { event } => self.end_client_gesture(Kind::Pinch, &event.device().id(), event.cancelled(), event.time_msec()),
             InputEvent::GestureHoldBegin { event } => self.begin_input_gesture(Kind::Hold, event.device().id(), event.fingers(), event.time_msec()),
             InputEvent::GestureHoldEnd { event } => self.end_client_gesture(Kind::Hold, &event.device().id(), event.cancelled(), event.time_msec()),
+            InputEvent::DeviceAdded { device } => {
+                if device.has_capability(DeviceCapability::TabletTool) { self.register_tablet(&device); }
+            }
+            InputEvent::TabletToolProximity { event } => self.tablet_proximity::<B>(&event),
+            InputEvent::TabletToolAxis { event } => self.tablet_axis::<B>(&event),
+            InputEvent::TabletToolTip { event } => self.tablet_tip::<B>(&event),
+            InputEvent::TabletToolButton { event } => self.tablet_button::<B>(&event),
             InputEvent::DeviceRemoved { device } => {
                 let time = std::time::Duration::from(self.clock.now()).as_millis() as u32;
                 if self.client_gesture.as_ref().is_some_and(|gesture| gesture.device == device.id()) {
                     self.cancel_client_gesture(time);
                 }
                 self.overview_scroll.remove_device(&device.id());
+                if device.has_capability(DeviceCapability::TabletTool) { self.remove_tablet(&device, time); }
                 if self.viewport_swipe.as_ref().is_some_and(|swipe| swipe.owns_device(&device.id())) {
                     self.abort_viewport_swipe();
                 }
@@ -240,8 +251,7 @@ impl State {
             InputEvent::TouchDown { event } => {
                 self.cancel_client_gesture(event.time_msec());
                 self.abort_viewport_swipe();
-                let output = self.output_geometry();
-                let location = touch_location.unwrap_or_else(|| event.position_transformed(output.size) + output.loc.to_f64());
+                let location = touch_location.unwrap_or_else(|| self.map_direct_input::<B, _>(&event));
                 if !location.x.is_finite() || !location.y.is_finite() { return; }
                 let slot = event.slot();
                 self.assist_touch.forget_orphan(slot);
@@ -261,8 +271,7 @@ impl State {
                 self.on_touch_down(slot, location, event.time_msec());
             }
             InputEvent::TouchMotion { event } => {
-                let output = self.output_geometry();
-                let location = touch_location.unwrap_or_else(|| event.position_transformed(output.size) + output.loc.to_f64());
+                let location = touch_location.unwrap_or_else(|| self.map_direct_input::<B, _>(&event));
                 if !location.x.is_finite() || !location.y.is_finite() { return; }
                 if self.assist_touch.is_orphaned(event.slot()) || self.discarded_overview_touches.contains(&event.slot()) {
                     return;
@@ -291,7 +300,7 @@ impl State {
             }
             InputEvent::TouchFrame { .. } => self.on_touch_frame(),
             InputEvent::TouchCancel { .. } => self.cancel_physical_touch(),
-            // Tablets and switches retain the existing stage-0 routing policy.
+            // Switches retain the existing stage-0 routing policy.
             _ => {}
         }
     }
@@ -324,6 +333,7 @@ impl State {
     /// Ordinary client presses still receive matching releases via their grab.
     pub(crate) fn recover_host_input(&mut self, keys: &[smithay::input::keyboard::Keycode], buttons: &[u32], time: u32) {
         self.cancel_client_gesture(time);
+        self.reset_tablet_devices(time);
         self.overview_scroll.reset();
         self.abort_viewport_swipe();
         self.release_pointer_constraint();
