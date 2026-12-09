@@ -812,7 +812,9 @@ impl State {
         }
     }
 
-    fn on_pointer_button(&mut self, button: u32, button_state: ButtonState, time: u32) {
+    // Native device retirement releases held buttons through the same
+    // dispatch path as physical input, preserving modal/grab bookkeeping.
+    pub(crate) fn on_pointer_button(&mut self, button: u32, button_state: ButtonState, time: u32) {
         let Some(pointer) = self.seat.get_pointer() else {
             return;
         };
