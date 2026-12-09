@@ -180,6 +180,31 @@ Item {
             drawer.LayoutMirroring.enabled = false;
             compare(chevron.rotation, 0);
         }
+        function test_changed_confirmation_wording_requires_a_new_approval() {
+            config.applyOptions(config.normalized({animationsEnabled:false}));
+            const bar=createTemporaryObject(confirmFixture,root);
+            let accepted=0, canceled=0;
+            bar.confirmed.connect(()=>accepted++);
+            bar.canceled.connect(()=>canceled++);
+            verify(bar.ask(null));
+            const oldEpoch=bar.confirmationEpoch;
+            bar.message="다른 내용을 지웁니다.";
+            verify(!bar.confirming);
+            compare(canceled,1);
+            verify(!bar.accept());
+            verify(bar.ask(null));
+            verify(bar.confirmationEpoch!==oldEpoch);
+            const button=bar.confirmButton;
+            mousePress(button,button.width/2,button.height/2);
+            bar.confirmText="모두 지우기";
+            verify(!bar.confirming);
+            mouseRelease(button,button.width/2,button.height/2);
+            compare(accepted,0);
+            compare(canceled,2);
+            verify(bar.ask(null));
+            mouseClick(button,button.width/2,button.height/2);
+            compare(accepted,1);
+        }
         function test_narrow_confirmation_preserves_both_action_targets() {
             config.applyOptions(config.normalized({animationsEnabled:false, textScale:1.3}));
             const bar = createTemporaryObject(confirmFixture, root, {width:260,
