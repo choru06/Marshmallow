@@ -232,7 +232,10 @@ class MusicLibrary:
         return sorted(rows, key=lambda row: tuple(search_key(row[k]) for k in ('artist', 'album', 'title', 'path')))
 
     def source(self, track_id):
-        row = self.db.execute('SELECT path,identity,art FROM tracks WHERE id=?', (track_id,)).fetchone()
+        # Artwork is optional; do not materialize an oversized or mistyped
+        # stored value in Python, or let a corrupt thumbnail block playback.
+        row = self.db.execute("SELECT path,identity,CASE WHEN typeof(art)='blob' AND length(art)<=65536 "
+                              "THEN art ELSE X'' END AS art FROM tracks WHERE id=?", (track_id,)).fetchone()
         if row is None:
             raise ValueError('missing-track')
         path = Path(row['path'])
