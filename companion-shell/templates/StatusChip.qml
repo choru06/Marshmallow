@@ -54,7 +54,11 @@ Item {
         reveal = Qt.binding(() => chip.active ? 1 : 0);
         snappingMotion = false;
     }
-    readonly property bool restEligible: Logic.shouldRest(kind, rested, presentationActive, restMs)
+    // A receipt earns its reading interval after BOTH its entry and state
+    // nudge have settled. An overshooting curve crossing 1 is not a rest.
+    readonly property bool readingSettled: reveal === 1 && nudge === 1
+        && !revealMotion.running && !nudgeMotion.running
+    readonly property bool restEligible: Logic.shouldRest(kind, rested, presentationActive, restMs, readingSettled)
     onPresentationActiveChanged: if (!presentationActive) settlePresentation()
     onRestMsChanged: if (ready && restEligible) rest.restart()
     function refresh() {
@@ -102,6 +106,7 @@ Item {
         enabled: chip.presentationActive && chip.kind !== "failed"
             && !chip.snappingMotion && motion.duration("enter") > 0
         NumberAnimation {
+            id: revealMotion
             duration: motion.duration(chip.active ? "enter" : "exit")
             easing.type: motion.easing(chip.active ? "enter" : "exit")
             easing.bezierCurve: motion.bezierCurve(chip.active ? "enter" : "exit")
