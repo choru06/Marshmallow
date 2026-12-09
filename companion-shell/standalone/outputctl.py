@@ -21,7 +21,7 @@ import termios
 import sys
 import time
 
-BACKENDS = ("kwin", "wayfire", "labwc", "hyprland", "niri")
+BACKENDS = ("kwin", "wayfire", "labwc", "hyprland", "niri", "marshmallow")
 ROTATIONS = ("normal", "90", "180", "270")
 KWIN_ROT = {1:"normal", 2:"90", 4:"180", 8:"270"}
 KWIN_ARG = {"normal":"normal","90":"left","180":"inverted","270":"right"}
@@ -127,7 +127,7 @@ def output_records(backend, data):
 
 
 def parse_outputs(backend, raw):
-    if backend in ("wayfire","labwc"):
+    if backend in ("wayfire","labwc","marshmallow"):
         rows = parse_wlr(raw)
     else:
         data = json.loads(raw, object_pairs_hook=unique_fields)
@@ -193,7 +193,7 @@ def parse_outputs(backend, raw):
 def current_outputs(backend):
     command = {"kwin":["kscreen-doctor","-j"],"wayfire":["wlr-randr"],
                "labwc":["wlr-randr"],"niri":["niri","msg","-j","outputs"],
-               "hyprland":["hyprctl","-j","monitors"]}[backend]
+               "hyprland":["hyprctl","-j","monitors"],"marshmallow":["wlr-randr"]}[backend]
     return parse_outputs(backend,run(command))
 
 
@@ -207,7 +207,7 @@ def plan(backend, state, scale, rotation, hypr_format=""):
         if type(ident) is not int or ident < 0:
             raise ValueError("invalid output id")
         return [["kscreen-doctor",f"output.{ident}.scale.{number}",f"output.{ident}.rotation.{KWIN_ARG[rotation]}"]]
-    if backend in ("wayfire","labwc"):
+    if backend in ("wayfire","labwc","marshmallow"):
         return [["wlr-randr","--output",name,"--scale",number,"--transform",rotation]]
     if backend == "niri":
         return [["niri","msg","output",name,"scale",number],
@@ -393,7 +393,7 @@ def transact(backend,original,scale,rotation,hypr_format,confirm):
     if scale==original["scale"] and rotation==original["rotation"]:
         verify(backend,original,scale,rotation)
         return True
-    if backend in ("wayfire","labwc"):
+    if backend in ("wayfire","labwc","marshmallow"):
         run(["wlr-randr","--dryrun",*commands[0][1:]])
         # A dry run is a separate round trip, not a reservation. Refuse a
         # changed topology or setting before claiming any write/rollback.

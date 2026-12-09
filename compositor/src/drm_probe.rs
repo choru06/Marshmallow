@@ -1379,6 +1379,24 @@ impl VkmsOutput {
         self.plan.crtc
     }
 
+    pub fn gamma_length(&self) -> Option<usize> {
+        if !self.session_active() {
+            return None;
+        }
+        self.device
+            .get_crtc(self.plan.crtc)
+            .ok()
+            .map(|info| info.gamma_length() as usize)
+            .filter(|&len| len >= 2)
+    }
+
+    pub fn set_gamma(&self, red: &[u16], green: &[u16], blue: &[u16]) -> io::Result<()> {
+        if !self.session_active() {
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, "KMS session inactive"));
+        }
+        self.device.set_gamma(self.plan.crtc, red, green, blue)
+    }
+
     pub fn complete_event(&mut self, event: &drm::control::PageFlipEvent) -> io::Result<Option<FlipCompletion>> {
         if event.crtc != self.plan.crtc { return Ok(None); }
         if self.poisoned || !self.session_active() { return Err(io::Error::other("KMS output inactive")); }

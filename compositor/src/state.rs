@@ -144,6 +144,10 @@ pub struct State {
     pub(crate) membership_publication: Option<crate::handlers::window_workspace::Publication>,
     pub screencopy: crate::handlers::screencopy::ScreencopyState,
     pub wlr_foreign_toplevel: crate::handlers::foreign_toplevel::WlrForeignToplevelState,
+    pub output_management: crate::handlers::output_management::OutputManagementState,
+    pub output_power: crate::handlers::output_power::OutputPowerState,
+    pub gamma_control: crate::handlers::gamma_control::GammaControlState,
+    pub vt_switcher: Option<Box<dyn FnMut(i32) -> Result<(), String>>>,
     pub xwayland: Option<crate::xwayland::XWaylandSupervisor>,
     /// Toplevels that exist but have not committed a buffer yet (or unmapped).
     pub unmapped: Vec<Window>,
@@ -391,6 +395,15 @@ impl State {
         dh.create_global::<Self, smithay::reexports::wayland_protocols::ext::workspace::v1::server::ext_workspace_manager_v1::ExtWorkspaceManagerV1, _>(1, ());
         crate::handlers::screencopy::register(&dh);
         crate::handlers::foreign_toplevel::register(&dh);
+        crate::handlers::output_management::register(&dh);
+        crate::handlers::output_power::register(&dh);
+        crate::handlers::gamma_control::register(&dh);
+        let mut gamma_control = crate::handlers::gamma_control::GammaControlState::default();
+        if let Backend::Headless(ref headless) = backend {
+            if let Some(len) = headless.gamma_length() {
+                gamma_control.set_output_gamma_size(&output.name(), len);
+            }
+        }
         let mut space = Space::default();
         space.map_output(&output, (0, 0));
         let usable_area = layer_map_for_output(&output).non_exclusive_zone();
@@ -431,6 +444,10 @@ impl State {
             membership_publication: None,
             screencopy: crate::handlers::screencopy::ScreencopyState::default(),
             wlr_foreign_toplevel: crate::handlers::foreign_toplevel::WlrForeignToplevelState::default(),
+            output_management: crate::handlers::output_management::OutputManagementState::default(),
+            output_power: crate::handlers::output_power::OutputPowerState::default(),
+            gamma_control,
+            vt_switcher: None,
             xwayland: None,
             unmapped: Vec::new(),
             layer_surfaces: Vec::new(),
@@ -610,8 +627,54 @@ impl State {
         self.advance_closed_animations();
         self.refresh_workspace_subscribers();
         self.prune_membership_subscribers();
+        self.apply_pending_gamma();
+        crate::handlers::output_management::sync_outputs(self);
         if let Err(err) = self.display_handle.flush_clients() {
             warn!(%err, "cannot flush clients");
+        }
+    }
+
+    pub fn request_vt_switch(&mut self, vt: u8) {
+        if !(1..=12).contains(&vt) {
+            warn!(vt, "ignoring out-of-range VT switch request");
+            return;
+        }
+        match self.vt_switcher.as_mut() {
+            Some(switcher) => match switcher(i32::from(vt)) {
+                Ok(()) => info!(vt, "VT switch requested"),
+                Err(err) => warn!(vt, %err, "VT switch failed"),
+            },
+            None => tracing::debug!(vt, "VT switch ignored on non-native backend"),
+        }
+    }
+
+    pub(crate) fn apply_pending_gamma(&mut self) {
+        let updates = self.gamma_control.take_dirty_outputs();
+        if updates.is_empty() {
+            return;
+        }
+        let primary_name = self.output.name();
+        for (name, ramp) in updates {
+            let apply_to = |headless: &crate::backend::headless::HeadlessBackend,
+                            ramp: &Option<crate::handlers::gamma_control::GammaRamp>| {
+                let len = headless
+                    .gamma_length()
+                    .unwrap_or(crate::handlers::gamma_control::DEFAULT_GAMMA_SIZE);
+                let table = match ramp {
+                    Some(r) if r.red.len() == len => r.clone(),
+                    _ => crate::handlers::gamma_control::GammaRamp::identity(len),
+                };
+                if let Err(err) = headless.set_gamma(&table.red, &table.green, &table.blue) {
+                    warn!(output = %name, %err, "failed to apply DRM gamma ramp");
+                }
+            };
+            if name == primary_name {
+                if let Backend::Headless(ref headless) = self.backend {
+                    apply_to(headless, &ramp);
+                }
+            } else if let Some(extra) = self.extra_outputs.iter().find(|e| e.output.name() == name) {
+                apply_to(&extra.backend, &ramp);
+            }
         }
     }
 }

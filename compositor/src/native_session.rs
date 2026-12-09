@@ -148,6 +148,11 @@ fn install_input(handle: &LoopHandle<'static, State>, session: LibSeatSession,
     }).map(Some).map_err(|err| err.to_string())
 }
 
+pub fn vt_switcher(session: &LibSeatSession) -> Box<dyn FnMut(i32) -> Result<(), String>> {
+    let mut session = session.clone();
+    Box::new(move |vt| session.change_vt(vt).map_err(|err| err.to_string()))
+}
+
 pub fn register(
     handle: &LoopHandle<'static, State>,
     session: LibSeatSession,

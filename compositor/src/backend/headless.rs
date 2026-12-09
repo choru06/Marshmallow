@@ -268,6 +268,17 @@ impl HeadlessBackend {
         self.damage_tracker = OutputDamageTracker::from_output(output);
     }
 
+    pub fn gamma_length(&self) -> Option<usize> {
+        self.vkms.as_ref().and_then(|output| output.gamma_length())
+    }
+
+    pub fn set_gamma(&self, red: &[u16], green: &[u16], blue: &[u16]) -> Result<(), String> {
+        match &self.vkms {
+            Some(output) => output.set_gamma(red, green, blue).map_err(|err| err.to_string()),
+            None => Ok(()),
+        }
+    }
+
     pub fn render(&mut self, scene: &render::Scene<'_>, force_redraw: bool) -> Result<Option<RenderElementStates>, String> {
         match &mut self.target {
             RenderTarget::Pixman { renderer, image } =>

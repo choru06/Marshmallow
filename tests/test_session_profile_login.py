@@ -46,7 +46,7 @@ class LoginTests(unittest.TestCase):
         (self.bin / "python3").symlink_to(sys.executable)
         # Never launch a real compositor or require root/TTY access in a test.
         self.executable(self.bin / "id", "printf '1000\\n'\n")
-        for name in ("qs", "niri", "kwin_wayland", "wayfire", "labwc", "Hyprland"):
+        for name in ("qs", "niri", "kwin_wayland", "wayfire", "labwc", "Hyprland", "marshmallow-compositor"):
             self.executable(self.bin / name, "exit 99\n")
         self.bundle = self.executable(self.repo / "companion-shell/bin/marshmallow-daemon")
         self.build = self.repo / "build/standalone-rust/release/marshmallow-daemon"

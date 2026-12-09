@@ -32,6 +32,17 @@ use crate::{
     wm::geometry::nearest_corner,
 };
 
+/// Map XKB `XF86_Switch_VT_1`..=`XF86_Switch_VT_12` keysyms to VT numbers 1..=12.
+fn vt_switch_from_keysym(raw: u32) -> Option<u8> {
+    const XF86_SWITCH_VT_1: u32 = 0x1008_fe01;
+    const XF86_SWITCH_VT_12: u32 = 0x1008_fe0c;
+    if (XF86_SWITCH_VT_1..=XF86_SWITCH_VT_12).contains(&raw) {
+        Some((raw - XF86_SWITCH_VT_1 + 1) as u8)
+    } else {
+        None
+    }
+}
+
 /// Preserve continuous pixel motion and discrete v120 independently, while
 /// refusing values outside Wayland's signed fixed-point wire range.
 fn axis_payload(amount: Option<f64>, v120: Option<f64>, source: AxisSource) -> (f64, Option<i32>, bool) {
@@ -427,6 +438,12 @@ impl State {
             }
             let mut syms = handle.raw_syms();
             syms.extend(handle.raw_latin_sym_or_raw_current_sym());
+            // Standard Linux Ctrl+Alt+F1..F12 (XF86_Switch_VT_1..12) stays
+            // reachable even when a client inhibits shortcuts or locks input.
+            if let Some(vt) = vt_switch_from_keysym(handle.modified_sym().raw()) {
+                state.suppressed_keys.push(keycode);
+                return FilterResult::Intercept(Some(Action::SwitchVt(vt)));
+            }
             // Reserved escape remains available even with custom bindings or
             // client shortcut inhibition; a client cannot trap the pointer.
             if state.pointer_constrained()
@@ -663,6 +680,7 @@ impl State {
         match action {
             Action::ReloadConfig => self.request_config_reload(),
             Action::ReleasePointer => self.release_pointer_constraint(),
+            Action::SwitchVt(vt) => self.request_vt_switch(vt),
             Action::Quit => {
                 info!("quit requested");
                 self.loop_signal.stop();
@@ -1644,5 +1662,15 @@ mod tests {
         assert!(!discarded.contains(&1));
         assert!(discarded.contains(&3));
         assert!(!consume_discarded(&mut discarded, 9, false));
+    }
+
+    #[test]
+    fn vt_switch_keysym_maps_f1_through_f12_only() {
+        assert_eq!(super::vt_switch_from_keysym(0x1008_fe00), None);
+        for vt in 1u8..=12 {
+            assert_eq!(super::vt_switch_from_keysym(0x1008_fe00 + u32::from(vt)), Some(vt));
+        }
+        assert_eq!(super::vt_switch_from_keysym(0x1008_fe0d), None);
+        assert_eq!(super::vt_switch_from_keysym(0xff1b), None); // Escape
     }
 }

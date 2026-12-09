@@ -329,3 +329,6 @@ pub mod window_workspace;
 pub mod group_control;
 pub mod screencopy;
 pub mod foreign_toplevel;
+pub mod output_management;
+pub mod output_power;
+pub mod gamma_control;

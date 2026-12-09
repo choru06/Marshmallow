@@ -1,0 +1,538 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""marshmallow-compositor, marshmallow-daemon, marshmallow-session 설치 도우미.
+
+하위 명령:
+  check      빌드·실행 사전 조건 점검 (--json 지원)
+  install    빌드(선택) 후 <prefix>/bin 에 설치. sudo 는 절대 자동 실행하지 않습니다.
+  uninstall  설치 매니페스트에 적힌 파일만 제거. 사용자 compositor.toml 은 보존합니다.
+"""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+sys.dont_write_bytecode = True
+
+REPO = Path(__file__).resolve().parents[2]
+VERSION = "0.1.0"
+MIN_RUSTC = (1, 80, 1)  # compositor/Cargo.toml 의 rust-version
+SHARE_NAME = "marshmallow-compositor"
+MANIFEST_NAME = "install-manifest.json"
+DESKTOP_NAME = "marshmallow.desktop"
+WAYLAND_SESSION_DESKTOP = "/usr/share/wayland-sessions/marshmallow.desktop"
+
+# (표시 이름, pkg-config 모듈)
+PKG_CONFIG_LIBS = (
+    ("libseat", "libseat"),
+    ("libdrm", "libdrm"),
+    ("gbm", "gbm"),
+    ("libinput", "libinput"),
+    ("xkbcommon", "xkbcommon"),
+    ("egl", "egl"),
+    ("libudev", "libudev"),
+)
+REQUIRED_COMMANDS = ("qs", "python3", "busctl")
+# (표시 이름, 후보 명령들 중 하나면 충족)
+RECOMMENDED_COMMANDS = (
+    ("xwayland-satellite", ("xwayland-satellite",)),
+    ("wlr-randr", ("wlr-randr",)),
+    ("grim", ("grim",)),
+    ("slurp", ("slurp",)),
+    ("gammastep/wlsunset", ("gammastep", "wlsunset")),
+    ("fcitx5", ("fcitx5",)),
+    ("dbus-update-activation-environment", ("dbus-update-activation-environment",)),
+)
+
+# 항목 → 배포판별 패키지 이름 (arch, fedora, debian)
+PACKAGES = {
+    "cargo": ("rust", "cargo rust", "cargo rustc"),
+    "rustc": ("rust", "cargo rust", "cargo rustc"),
+    "pkg-config": ("pkgconf", "pkgconf-pkg-config", "pkg-config"),
+    "libseat": ("seatd", "libseat-devel", "libseat-dev"),
+    "libdrm": ("libdrm", "libdrm-devel", "libdrm-dev"),
+    "gbm": ("mesa", "mesa-libgbm-devel", "libgbm-dev"),
+    "libinput": ("libinput", "libinput-devel", "libinput-dev"),
+    "xkbcommon": ("libxkbcommon", "libxkbcommon-devel", "libxkbcommon-dev"),
+    "egl": ("mesa", "mesa-libEGL-devel", "libegl-dev"),
+    "libudev": ("systemd-libs", "systemd-devel", "libudev-dev"),
+    "qs": ("quickshell", "quickshell", "quickshell"),
+    "python3": ("python", "python3", "python3"),
+    "busctl": ("systemd", "systemd", "systemd"),
+    "xwayland-satellite": ("xwayland-satellite", "xwayland-satellite", "xwayland-satellite"),
+    "wlr-randr": ("wlr-randr", "wlr-randr", "wlr-randr"),
+    "grim": ("grim", "grim", "grim"),
+    "slurp": ("slurp", "slurp", "slurp"),
+    "gammastep/wlsunset": ("gammastep", "gammastep", "gammastep"),
+    "fcitx5": ("fcitx5", "fcitx5", "fcitx5"),
+    "dbus-update-activation-environment": ("dbus", "dbus-tools", "dbus-bin"),
+    "seatd/logind": ("seatd", "seatd", "seatd"),
+    "drm": ("mesa", "mesa-dri-drivers", "libgl1-mesa-dri"),
+}
+
+
+class InstallError(Exception):
+    pass
+
+
+# --------------------------------------------------------------------------
+# 점검(probe). 테스트에서 이 함수들을 대체할 수 있습니다.
+# --------------------------------------------------------------------------
+
+def probe_command(name):
+    return shutil.which(name) is not None
+
+
+def parse_rustc_version(text):
+    """`rustc 1.82.0-nightly (abc 2024-08-01)` 같은 문자열에서 (major, minor, patch) 추출."""
+    match = re.search(r"\brustc\s+(\d+)\.(\d+)\.(\d+)", text or "")
+    if not match:
+        match = re.search(r"\b(\d+)\.(\d+)\.(\d+)", text or "")
+    if not match:
+        return None
+    return tuple(int(part) for part in match.groups())
+
+
+def rustc_ok(version):
+    return version is not None and tuple(version) >= MIN_RUSTC
+
+
+def probe_rustc():
+    """(설치 여부, 버전 튜플|None, 원문)"""
+    exe = shutil.which("rustc")
+    if not exe:
+        return False, None, ""
+    try:
+        out = subprocess.run([exe, "--version"], capture_output=True, text=True, timeout=20).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return True, None, ""
+    return True, parse_rustc_version(out), out
+
+
+def probe_pkg_config(module):
+    exe = shutil.which("pkg-config")
+    if not exe:
+        return False
+    try:
+        return subprocess.run([exe, "--exists", module], capture_output=True, timeout=20).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def probe_drm():
+    dri = Path("/dev/dri")
+    try:
+        names = sorted(p.name for p in dri.iterdir())
+    except OSError:
+        names = []
+    return {
+        "card": [n for n in names if n.startswith("card")],
+        "render": [n for n in names if n.startswith("renderD")],
+    }
+
+
+def probe_seat():
+    """seatd 또는 systemd-logind 가 살아 있는지 (소켓/디렉터리 존재로 판단)."""
+    found = []
+    if os.path.exists("/run/seatd.sock"):
+        found.append("seatd")
+    if os.path.isdir("/run/systemd/seats") or os.path.exists("/run/systemd/users"):
+        found.append("systemd-logind")
+    return found
+
+
+def item(name, ok, required, detail=""):
+    return {"name": name, "ok": bool(ok), "required": required, "detail": detail}
+
+
+def collect_report():
+    build, runtime = [], []
+    for name in ("cargo",):
+        build.append(item(name, probe_command(name), True))
+    present, version, raw = probe_rustc()
+    detail = raw or ""
+    ok = present and rustc_ok(version)
+    if present and version is not None and not ok:
+        detail = "%s (최소 %s 필요)" % (raw, ".".join(map(str, MIN_RUSTC)))
+    build.append(item("rustc", ok, True, detail))
+    build.append(item("pkg-config", probe_command("pkg-config"), True))
+    for label, module in PKG_CONFIG_LIBS:
+        build.append(item(label, probe_pkg_config(module), True, "pkg-config " + module))
+
+    for name in REQUIRED_COMMANDS:
+        runtime.append(item(name, probe_command(name), True))
+    for label, candidates in RECOMMENDED_COMMANDS:
+        runtime.append(item(label, any(probe_command(c) for c in candidates), False))
+    drm = probe_drm()
+    runtime.append(item("/dev/dri/card*", bool(drm["card"]), False, ", ".join(drm["card"])))
+    runtime.append(item("/dev/dri/renderD*", bool(drm["render"]), False, ", ".join(drm["render"])))
+    seat = probe_seat()
+    runtime.append(item("seatd/logind", bool(seat), False, ", ".join(seat)))
+    return build, runtime
+
+
+def install_hints(items):
+    """누락 항목 → 배포판별 설치 명령."""
+    missing = [i["name"] for i in items if not i["ok"]]
+    pick = {0: [], 1: [], 2: []}
+    for name in missing:
+        names = PACKAGES.get(name)
+        if not names:
+            continue
+        for index, pkgs in enumerate(names):
+            for pkg in pkgs.split():
+                if pkg not in pick[index]:
+                    pick[index].append(pkg)
+    hints = {}
+    if pick[0]:
+        hints["arch"] = "sudo pacman -S --needed " + " ".join(pick[0])
+    if pick[1]:
+        hints["fedora"] = "sudo dnf install " + " ".join(pick[1])
+    if pick[2]:
+        hints["debian"] = "sudo apt install " + " ".join(pick[2])
+    return hints
+
+
+def report_dict():
+    build, runtime = collect_report()
+    required_ok = all(i["ok"] for i in build + runtime if i["required"])
+    allitems = build + runtime
+    return {
+        "version": VERSION,
+        "min_rustc": ".".join(map(str, MIN_RUSTC)),
+        "ok": required_ok,
+        "build": build,
+        "runtime": runtime,
+        "install_hints": install_hints(allitems),
+    }
+
+
+def cmd_check(args):
+    report = report_dict()
+    if args.json:
+        print(json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True))
+        return 0 if report["ok"] else 1
+
+    def show(title, items):
+        print("\n[%s]" % title)
+        for entry in items:
+            mark = "OK  " if entry["ok"] else ("없음" if entry["required"] else "권장")
+            tier = "필수" if entry["required"] else "권장"
+            extra = "  - " + entry["detail"] if entry["detail"] else ""
+            print("  [%s] (%s) %s%s" % (mark, tier, entry["name"], extra))
+
+    print("마시멜로 컴포지터 사전 점검 (rustc >= %s)" % report["min_rustc"])
+    show("빌드", report["build"])
+    show("실행", report["runtime"])
+    missing_required = [i["name"] for i in report["build"] + report["runtime"] if i["required"] and not i["ok"]]
+    missing_rec = [i["name"] for i in report["runtime"] if not i["required"] and not i["ok"]]
+    print()
+    if missing_required:
+        print("필수 항목 부족: " + ", ".join(missing_required))
+    else:
+        print("필수 항목은 모두 충족했습니다.")
+    if missing_rec:
+        print("권장 항목 부족(없어도 시작은 가능): " + ", ".join(missing_rec))
+    if report["install_hints"]:
+        print("\n설치 힌트 (직접 복사해서 실행하세요):")
+        for distro, label in (("arch", "Arch"), ("fedora", "Fedora"), ("debian", "Ubuntu/Debian")):
+            if distro in report["install_hints"]:
+                print("  %-14s %s" % (label + ":", report["install_hints"][distro]))
+    return 0 if report["ok"] else 1
+
+
+# --------------------------------------------------------------------------
+# 설치
+# --------------------------------------------------------------------------
+
+def config_dir():
+    base = os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config")
+    return Path(base) / "marshmallow"
+
+
+def atomic_write(path, data, mode=None):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix="." + path.name + ".", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        if mode is not None:
+            os.chmod(tmp, mode)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def copy_executable(src, dst):
+    atomic_write(dst, Path(src).read_bytes(), 0o755)
+
+
+def session_script_text(prefix):
+    """설치용 marshmallow-session: 어디서 실행해도 저장소의 셸(start.sh)을 찾도록 고정."""
+    source = REPO / "companion-shell" / "standalone" / "marshmallow-session.sh"
+    text = source.read_text(encoding="utf-8")
+    shell_dir = REPO / "companion-shell"
+    header = (
+        "# --- install_compositor.py 가 추가한 설정 (이미 지정한 값은 유지) ---\n"
+        '[ -n "${MARSHMALLOW_SHELL_DIR:-}" ] || MARSHMALLOW_SHELL_DIR=%s\n'
+        '[ -n "${MARSHMALLOW_COMPOSITOR_BIN:-}" ] || MARSHMALLOW_COMPOSITOR_BIN=%s\n'
+        "export MARSHMALLOW_SHELL_DIR MARSHMALLOW_COMPOSITOR_BIN\n"
+        "# ---------------------------------------------------------------\n"
+    ) % (sh_quote(shell_dir.as_posix()), sh_quote((Path(prefix) / "bin" / "marshmallow-compositor").as_posix()))
+    base_pattern = re.compile(r"^base=\$\(CDPATH=.*\)$", re.MULTILINE)
+    new_base = 'base="$MARSHMALLOW_SHELL_DIR/standalone"'
+    if "set -eu" in text and base_pattern.search(text):
+        text = base_pattern.sub(lambda _m: new_base, text, count=1)
+        text = text.replace("set -eu\n", "set -eu\n" + header, 1)
+    else:
+        # 알 수 없는 형태: 환경 변수만 앞에 주입하고 원본은 그대로 둔다.
+        lines = text.split("\n", 1)
+        text = lines[0] + "\n" + header + (lines[1] if len(lines) > 1 else "")
+    return text.replace("\r\n", "\n")
+
+
+def sh_quote(value):
+    return "'" + str(value).replace("'", "'\\''") + "'"
+
+
+def desktop_text(prefix):
+    exe = (Path(prefix) / "bin" / "marshmallow-session").as_posix()
+    comp = (Path(prefix) / "bin" / "marshmallow-compositor").as_posix()
+    if any(c in exe for c in " \t"):
+        exe = '"%s"' % exe
+    return (
+        "[Desktop Entry]\n"
+        "Name=Marshmallow (Wayland)\n"
+        "Comment=Marshmallow standalone Wayland session powered by marshmallow-compositor\n"
+        "Exec=%s --native\n"
+        "TryExec=%s\n"
+        "Type=Application\n"
+        "DesktopNames=marshmallow\n"
+    ) % (exe, comp)
+
+
+STARTER_CONFIG = """\
+# marshmallow-compositor 설정 (install_compositor.py 가 처음 한 번만 만든 시작 파일)
+# 이 파일은 설치/삭제 때 절대 덮어쓰거나 지우지 않습니다.
+#
+# 비상 키:
+#   Super+Shift+E  비상 종료 (세션 즉시 종료)
+#   Super+Shift+R  설정 다시 읽기
+
+default_bindings = true
+
+[input]
+tap = true            # 터치패드 탭으로 클릭
+natural_scroll = true # 자연스러운 스크롤 방향
+"""
+
+
+def resolve_binary(explicit, build_dir, sub, name, skip_build):
+    if explicit:
+        path = Path(explicit).expanduser()
+    else:
+        path = Path(build_dir) / sub / "release" / name
+    if not path.is_file():
+        hint = "" if explicit or not skip_build else " (--compositor-bin/--daemon-bin 으로 지정할 수 있습니다)"
+        raise InstallError("%s 실행 파일을 찾을 수 없습니다: %s%s" % (name, path, hint))
+    return path
+
+
+def run_build(cmd):
+    print("$ " + " ".join(str(c) for c in cmd))
+    result = subprocess.run([str(c) for c in cmd])
+    if result.returncode != 0:
+        raise InstallError("빌드 실패 (종료 코드 %d): %s" % (result.returncode, " ".join(str(c) for c in cmd[:3])))
+
+
+def cmd_install(args):
+    prefix = Path(args.prefix).expanduser().resolve()
+    build_dir = Path(args.build_dir).expanduser().resolve()
+    try:
+        if not args.skip_build:
+            build = ["cargo", "build", "--locked", "--release"]
+            if not args.no_native_session:
+                build += ["--features", "native-session"]
+            build += ["--manifest-path", REPO / "compositor" / "Cargo.toml",
+                      "--target-dir", build_dir / "compositor"]
+            run_build(build)
+            run_build(["cargo", "build", "--locked", "--release",
+                       "--manifest-path", REPO / "companion-shell" / "standalone" / "rust" / "Cargo.toml",
+                       "--target-dir", build_dir / "daemon"])
+        compositor = resolve_binary(args.compositor_bin, build_dir, "compositor", "marshmallow-compositor", args.skip_build)
+        daemon = resolve_binary(args.daemon_bin, build_dir, "daemon", "marshmallow-daemon", args.skip_build)
+        session_text = session_script_text(prefix)
+    except (InstallError, OSError) as error:
+        print("오류: %s" % error, file=sys.stderr)
+        return 1
+
+    bindir = prefix / "bin"
+    sharedir = prefix / "share" / SHARE_NAME
+    installed = []
+    try:
+        copy_executable(compositor, bindir / "marshmallow-compositor")
+        installed.append(bindir / "marshmallow-compositor")
+        copy_executable(daemon, bindir / "marshmallow-daemon")
+        installed.append(bindir / "marshmallow-daemon")
+        atomic_write(bindir / "marshmallow-session", session_text.encode("utf-8"), 0o755)
+        installed.append(bindir / "marshmallow-session")
+        atomic_write(sharedir / DESKTOP_NAME, desktop_text(prefix).encode("utf-8"), 0o644)
+        installed.append(sharedir / DESKTOP_NAME)
+        manifest = {
+            "version": VERSION,
+            "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+            "prefix": str(prefix),
+            "files": [str(p) for p in installed],
+        }
+        atomic_write(sharedir / MANIFEST_NAME,
+                     (json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode("utf-8"), 0o644)
+    except OSError as error:
+        print("오류: 설치 중 실패: %s" % error, file=sys.stderr)
+        return 1
+
+    # 사용자 설정: 절대 덮어쓰지 않음. 없을 때만 시작 파일 작성.
+    config = config_dir() / "compositor.toml"
+    if config.exists():
+        config_note = "기존 설정 유지: %s" % config
+    else:
+        try:
+            atomic_write(config, STARTER_CONFIG.encode("utf-8"), 0o644)
+            config_note = "시작 설정 생성: %s" % config
+        except OSError as error:
+            config_note = "시작 설정을 만들지 못했습니다 (%s): %s" % (config, error)
+
+    session = (prefix / "bin" / "marshmallow-session").as_posix()
+    desktop = (sharedir / DESKTOP_NAME).as_posix()
+    print("\n설치 완료: %s" % prefix)
+    for path in installed:
+        print("  " + str(path))
+    print("  " + str(sharedir / MANIFEST_NAME))
+    print(config_note)
+    if str(bindir) not in os.environ.get("PATH", "").split(os.pathsep):
+        print("\n참고: %s 가 PATH 에 없습니다. 전체 경로로 실행하거나 PATH 에 추가하세요." % bindir)
+    print("\n다음 단계:")
+    print("  1. 안전한 중첩 창 테스트:")
+    print("       %s --nested" % session)
+    print("  2. 실기기 TTY 테스트: Ctrl+Alt+F3 로그인 후")
+    print("       %s --native --allow-active-takeover" % session)
+    print("     (비상 종료: Super+Shift+E)")
+    print("  3. 로그인 매니저(SDDM/GDM/greetd) 등록 - 자동 실행하지 않습니다. 직접 실행하세요:")
+    print("       sudo install -Dm644 %s %s" % (desktop, WAYLAND_SESSION_DESKTOP))
+    return 0
+
+
+# --------------------------------------------------------------------------
+# 제거
+# --------------------------------------------------------------------------
+
+def inside(path, root):
+    try:
+        Path(path).relative_to(root)
+        return True
+    except ValueError:
+        return False
+
+
+def cmd_uninstall(args):
+    prefix = Path(args.prefix).expanduser().resolve()
+    manifest_path = prefix / "share" / SHARE_NAME / MANIFEST_NAME
+    if not manifest_path.is_file():
+        print("오류: 설치 매니페스트가 없습니다: %s" % manifest_path, file=sys.stderr)
+        return 1
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        entries = manifest["files"]
+        if not isinstance(entries, list) or not all(isinstance(e, str) for e in entries):
+            raise ValueError("files 형식 오류")
+    except (OSError, ValueError, KeyError) as error:
+        print("오류: 매니페스트를 읽을 수 없습니다: %s" % error, file=sys.stderr)
+        return 1
+
+    targets = []
+    for entry in entries:
+        raw = Path(entry)
+        candidate = raw if raw.is_absolute() else prefix / raw
+        # 심볼릭 링크 자체를 지우므로 부모만 resolve 해서 경계를 확인한다.
+        resolved = candidate.parent.resolve() / candidate.name
+        if ".." in raw.parts or not inside(resolved, prefix) or resolved == prefix:
+            print("오류: prefix 밖의 경로가 매니페스트에 있어 중단합니다: %s" % entry, file=sys.stderr)
+            return 1
+        targets.append(resolved)
+
+    removed = 0
+    for target in targets:
+        try:
+            if target.is_symlink() or target.is_file():
+                target.unlink()
+                removed += 1
+                print("삭제: %s" % target)
+        except OSError as error:
+            print("경고: 삭제 실패 %s: %s" % (target, error), file=sys.stderr)
+    try:
+        manifest_path.unlink()
+        print("삭제: %s" % manifest_path)
+    except OSError as error:
+        print("경고: 매니페스트 삭제 실패: %s" % error, file=sys.stderr)
+    for directory in (manifest_path.parent,):
+        try:
+            directory.rmdir()  # 비어 있을 때만
+        except OSError:
+            pass
+
+    print("\n%d개 파일을 제거했습니다." % removed)
+    print("사용자 설정은 그대로 둡니다: %s" % (config_dir() / "compositor.toml"))
+    if os.path.exists(WAYLAND_SESSION_DESKTOP):
+        print("참고: %s 는 직접 설치한 파일이라 남아 있습니다. 필요하면 직접 삭제하세요:" % WAYLAND_SESSION_DESKTOP)
+        print("       sudo rm %s" % WAYLAND_SESSION_DESKTOP)
+    else:
+        print("로그인 매니저에 %s 를 직접 등록했다면 그 파일은 별도로 삭제해야 합니다." % WAYLAND_SESSION_DESKTOP)
+    return 0
+
+
+def build_parser():
+    parser = argparse.ArgumentParser(prog="install_compositor.py",
+                                     description="marshmallow-compositor 빌드/설치/제거 도우미")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    check = sub.add_parser("check", help="사전 조건 점검")
+    check.add_argument("--json", action="store_true", help="JSON 으로 출력")
+    check.set_defaults(func=cmd_check)
+
+    install = sub.add_parser("install", help="빌드 후 설치")
+    install.add_argument("--prefix", default="~/.local")
+    install.add_argument("--build-dir", default=str(REPO / "build" / "compositor-install"))
+    install.add_argument("--skip-build", action="store_true")
+    install.add_argument("--no-native-session", action="store_true", help="native-session 기능 없이 빌드")
+    install.add_argument("--compositor-bin")
+    install.add_argument("--daemon-bin")
+    install.add_argument("--with-default-config", action="store_true",
+                         help="(기본 동작과 동일) 설정이 없으면 시작 compositor.toml 작성")
+    install.set_defaults(func=cmd_install)
+
+    uninstall = sub.add_parser("uninstall", help="매니페스트에 적힌 파일만 제거")
+    uninstall.add_argument("--prefix", default="~/.local")
+    uninstall.set_defaults(func=cmd_uninstall)
+    return parser
+
+
+def main(argv=None):
+    args = build_parser().parse_args(argv)
+    return args.func(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

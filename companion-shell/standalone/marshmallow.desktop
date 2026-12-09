@@ -2,7 +2,7 @@
 [Desktop Entry]
 Name=Marshmallow (Wayland Prototype)
 Comment=Marshmallow standalone Wayland session powered by marshmallow-compositor (prototype)
-Exec=marshmallow-session
+Exec=marshmallow-session --native
 TryExec=marshmallow-compositor
 Type=Application
 DesktopNames=marshmallow

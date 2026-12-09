@@ -1,0 +1,1298 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Trusted wlr-output-management subscriptions and atomic configuration plans.
+//!
+//! Add `State::output_management: OutputManagementState`, initialize it with
+//! `Default::default()`, register the global, and call `sync_outputs` before
+//! flushing clients in `State::refresh`. Disabled secondary outputs remain in
+//! `State::extra_outputs` for later re-enabling but are unmapped from `Space`.
+//! Backends must also skip/blank unmapped outputs when submitting frames; these
+//! setters update Smithay's logical output state, not physical DRM modes/DPMS.
+
+use std::sync::Mutex;
+
+use smithay::{
+    desktop::layer_map_for_output,
+    output::{Mode, Output, Scale},
+    reexports::{
+        wayland_protocols_wlr::output_management::v1::server::{
+            zwlr_output_configuration_head_v1::{
+                self as configuration_head, ZwlrOutputConfigurationHeadV1,
+            },
+            zwlr_output_configuration_v1::{self as configuration, ZwlrOutputConfigurationV1},
+            zwlr_output_head_v1::{self as head, ZwlrOutputHeadV1},
+            zwlr_output_manager_v1::{self as manager, ZwlrOutputManagerV1},
+            zwlr_output_mode_v1::{self as mode, ZwlrOutputModeV1},
+        },
+        wayland_server::{
+            backend::ClientId, protocol::wl_output, Client, DataInit, Dispatch, DisplayHandle,
+            GlobalDispatch, New, Resource, WEnum,
+        },
+    },
+    utils::Transform,
+    wayland::fractional_scale::with_fractional_scale,
+};
+
+use crate::state::State;
+use validation::{add_plan, validate_plan, Head, ModeSpec, Plan, PlanError};
+
+#[derive(Clone, PartialEq)]
+struct Snapshot {
+    output: Output,
+    name: String,
+    description: String,
+    physical_size: (i32, i32),
+    make: String,
+    model: String,
+    modes: Vec<ModeSpec>,
+    preferred: Option<ModeSpec>,
+    current: Option<ModeSpec>,
+    enabled: bool,
+    position: (i32, i32),
+    transform: Transform,
+    scale: f64,
+}
+
+fn mode_spec(mode: Mode) -> ModeSpec {
+    (mode.size.w, mode.size.h, mode.refresh)
+}
+
+fn snapshots(state: &State) -> Vec<Snapshot> {
+    std::iter::once(&state.output)
+        .chain(state.extra_outputs.iter().map(|extra| &extra.output))
+        .map(|output| {
+            let physical = output.physical_properties();
+            let position = state
+                .space
+                .output_geometry(output)
+                .map_or_else(|| output.current_location(), |geometry| geometry.loc);
+            Snapshot {
+                output: output.clone(),
+                name: output.name(),
+                description: output.description(),
+                physical_size: (physical.size.w, physical.size.h),
+                make: physical.make,
+                model: physical.model,
+                modes: output.modes().into_iter().map(mode_spec).collect(),
+                preferred: output.preferred_mode().map(mode_spec),
+                current: output.current_mode().map(mode_spec),
+                enabled: state.space.outputs().any(|mapped| mapped == output),
+                position: (position.x, position.y),
+                transform: output.current_transform(),
+                scale: output.current_scale().fractional_scale(),
+            }
+        })
+        .collect()
+}
+
+struct AdvertisedMode {
+    resource: ZwlrOutputModeV1,
+    mode: ModeSpec,
+    preferred: bool,
+}
+
+struct AdvertisedHead {
+    resource: ZwlrOutputHeadV1,
+    snapshot: Snapshot,
+    modes: Vec<AdvertisedMode>,
+}
+
+impl AdvertisedHead {
+    fn finish(&self) {
+        for mode in &self.modes {
+            if mode.resource.is_alive() {
+                mode.resource.finished();
+            }
+        }
+        if self.resource.is_alive() {
+            self.resource.finished();
+        }
+    }
+
+    fn update(
+        &mut self,
+        client: &Client,
+        dh: &DisplayHandle,
+        next: &Snapshot,
+        initial: bool,
+    ) -> Result<(), ()> {
+        let resource = &self.resource;
+        if !resource.is_alive() {
+            return Ok(());
+        }
+        if initial {
+            resource.name(next.name.clone());
+            resource.description(next.description.clone());
+            resource.physical_size(next.physical_size.0, next.physical_size.1);
+            if resource.version() >= 2 {
+                resource.make(next.make.clone());
+                resource.model(next.model.clone());
+                // Smithay 0.7 PhysicalProperties has no monitor serial number.
+                // An empty serial explicitly advertises that it is unknown.
+                resource.serial_number(String::new());
+            }
+            if resource.version() >= 4 {
+                resource.adaptive_sync(head::AdaptiveSyncState::Disabled);
+            }
+        }
+        self.modes.retain(|mode| {
+            let keep = next.modes.contains(&mode.mode)
+                && (!mode.preferred || next.preferred == Some(mode.mode));
+            if !keep && mode.resource.is_alive() {
+                mode.resource.finished();
+            }
+            keep
+        });
+        for spec in &next.modes {
+            let preferred = next.preferred == Some(*spec);
+            if let Some(mode) = self.modes.iter_mut().find(|mode| mode.mode == *spec) {
+                if preferred && !mode.preferred && mode.resource.is_alive() {
+                    mode.resource.preferred();
+                }
+                mode.preferred = preferred;
+                continue;
+            }
+            let mode = client
+                .create_resource::<ZwlrOutputModeV1, ModeData, State>(
+                    dh,
+                    resource.version().min(3),
+                    ModeData {
+                        head: resource.clone(),
+                        mode: *spec,
+                    },
+                )
+                .map_err(|_| ())?;
+            resource.mode(&mode);
+            mode.size(spec.0, spec.1);
+            mode.refresh(spec.2);
+            if preferred {
+                mode.preferred();
+            }
+            self.modes.push(AdvertisedMode {
+                resource: mode,
+                mode: *spec,
+                preferred,
+            });
+        }
+        let previous = &self.snapshot;
+        if initial || previous.enabled != next.enabled {
+            resource.enabled(i32::from(next.enabled));
+        }
+        if next.enabled {
+            // Always resend current_mode: its resource may have been replaced
+            // when a preferred flag was removed without changing the mode.
+            if let Some(mode) = self
+                .modes
+                .iter()
+                .find(|mode| Some(mode.mode) == next.current && mode.resource.is_alive())
+            {
+                resource.current_mode(&mode.resource);
+            }
+            if initial || !previous.enabled || previous.position != next.position {
+                resource.position(next.position.0, next.position.1);
+            }
+            if initial || !previous.enabled || previous.transform != next.transform {
+                resource.transform(to_wl_transform(next.transform));
+            }
+            if initial || !previous.enabled || previous.scale != next.scale {
+                resource.scale(next.scale);
+            }
+        }
+        self.snapshot = next.clone();
+        Ok(())
+    }
+}
+
+struct Subscription {
+    manager: ZwlrOutputManagerV1,
+    heads: Vec<AdvertisedHead>,
+    retired: Vec<Output>,
+}
+
+impl Subscription {
+    fn finish(&self) {
+        for head in &self.heads {
+            head.finish();
+        }
+        if self.manager.is_alive() {
+            self.manager.finished();
+        }
+    }
+
+    fn refresh(&mut self, dh: &DisplayHandle, snapshots: &[Snapshot], serial: u32) -> bool {
+        if !self.manager.is_alive() {
+            return false;
+        }
+        let Some(client) = self.manager.client() else {
+            return false;
+        };
+        self.retired
+            .retain(|output| snapshots.iter().any(|row| &row.output == output));
+        self.heads.retain(|head| {
+            let keep = snapshots
+                .iter()
+                .any(|row| row.output == head.snapshot.output);
+            if !keep {
+                head.finish();
+            }
+            keep
+        });
+        for row in snapshots {
+            if self.retired.contains(&row.output) {
+                continue;
+            }
+            if let Some(index) = self
+                .heads
+                .iter()
+                .position(|head| head.snapshot.output == row.output)
+            {
+                if !self.heads[index].resource.is_alive() {
+                    self.retired.push(row.output.clone());
+                    continue;
+                }
+                // These properties are immutable during a head's lifetime.
+                let old = &self.heads[index].snapshot;
+                if old.name == row.name
+                    && old.description == row.description
+                    && old.physical_size == row.physical_size
+                    && old.make == row.make
+                    && old.model == row.model
+                {
+                    if self.heads[index].update(&client, dh, row, false).is_err() {
+                        self.finish();
+                        return false;
+                    }
+                    continue;
+                }
+                self.heads.remove(index).finish();
+            }
+            let Ok(head) = client.create_resource::<ZwlrOutputHeadV1, HeadData, State>(
+                dh,
+                self.manager.version(),
+                HeadData {
+                    manager: self.manager.clone(),
+                    output: row.output.clone(),
+                },
+            ) else {
+                self.finish();
+                return false;
+            };
+            self.manager.head(&head);
+            let mut entry = AdvertisedHead {
+                resource: head,
+                snapshot: row.clone(),
+                modes: Vec::new(),
+            };
+            if entry.update(&client, dh, row, true).is_err() {
+                entry.finish();
+                self.finish();
+                return false;
+            }
+            self.heads.push(entry);
+        }
+        self.manager.done(serial);
+        true
+    }
+}
+
+/// Protocol serial and the last enabled/disabled topology sent to subscribers.
+pub struct OutputManagementState {
+    serial: u32,
+    initialized: bool,
+    snapshots: Vec<Snapshot>,
+    subscribers: Vec<Subscription>,
+}
+
+impl Default for OutputManagementState {
+    fn default() -> Self {
+        Self {
+            serial: 1,
+            initialized: false,
+            snapshots: Vec::new(),
+            subscribers: Vec::new(),
+        }
+    }
+}
+
+impl OutputManagementState {
+    /// Publish protocol versions 1 through 4 to trusted clients only.
+    pub fn register(dh: &DisplayHandle) {
+        dh.create_global::<State, ZwlrOutputManagerV1, _>(4, ());
+    }
+
+    /// Broadcast changes to the enabled/disabled output topology.
+    pub fn sync_outputs(state: &mut State) {
+        broadcast(state, false);
+    }
+}
+
+/// Resource data retain output identity across hotplug and index changes.
+pub struct HeadData {
+    manager: ZwlrOutputManagerV1,
+    output: Output,
+}
+
+/// An advertised mode belongs to exactly one head resource.
+pub struct ModeData {
+    head: ZwlrOutputHeadV1,
+    mode: ModeSpec,
+}
+
+struct Transaction {
+    serial: u32,
+    manager: ZwlrOutputManagerV1,
+    outputs: Vec<Output>,
+    plans: Vec<(usize, Plan)>,
+    children: Vec<ZwlrOutputConfigurationHeadV1>,
+    used: bool,
+    destroyed: bool,
+    invalid: bool,
+}
+
+/// Single-use configuration shared with its per-head configuration resources.
+pub struct ConfigurationData {
+    pending: Mutex<Transaction>,
+}
+
+/// Per-head overrides live in the parent transaction, never in compositor state.
+pub struct ConfigurationHeadData {
+    configuration: ZwlrOutputConfigurationV1,
+    head: ZwlrOutputHeadV1,
+    index: Option<usize>,
+}
+
+/// Publish protocol versions 1 through 4 to trusted clients only.
+pub fn register(dh: &DisplayHandle) {
+    OutputManagementState::register(dh);
+}
+
+/// Reconcile after backend resize, hotplug, layout, scale or transform changes.
+pub fn sync_outputs(state: &mut State) {
+    OutputManagementState::sync_outputs(state);
+}
+
+fn broadcast(state: &mut State, force: bool) {
+    let next = snapshots(state);
+    let management = &mut state.output_management;
+    management.subscribers.retain(|sub| sub.manager.is_alive());
+    if management.initialized && next == management.snapshots && !force {
+        return;
+    }
+    if management.initialized {
+        // Exhaustion is fail-closed instead of reusing a serial belonging to
+        // an ancient transaction. A u32 cannot increase beyond this point.
+        let Some(serial) = management.serial.checked_add(1) else {
+            for sub in &management.subscribers {
+                sub.finish();
+            }
+            management.subscribers.clear();
+            return;
+        };
+        management.serial = serial;
+    }
+    management.initialized = true;
+    management.snapshots = next;
+    management.subscribers.retain_mut(|sub| {
+        sub.refresh(
+            &state.display_handle,
+            &management.snapshots,
+            management.serial,
+        )
+    });
+}
+
+fn from_wl_transform(value: u32) -> Option<Transform> {
+    match value {
+        0 => Some(Transform::Normal),
+        1 => Some(Transform::_90),
+        2 => Some(Transform::_180),
+        3 => Some(Transform::_270),
+        4 => Some(Transform::Flipped),
+        5 => Some(Transform::Flipped90),
+        6 => Some(Transform::Flipped180),
+        7 => Some(Transform::Flipped270),
+        _ => None,
+    }
+}
+
+fn to_wl_transform(value: Transform) -> wl_output::Transform {
+    value.into()
+}
+
+fn configured_index(
+    state: &State,
+    pending: &Transaction,
+    resource: &ZwlrOutputHeadV1,
+) -> Option<usize> {
+    let sub = state
+        .output_management
+        .subscribers
+        .iter()
+        .find(|sub| sub.manager == pending.manager && sub.manager.is_alive())?;
+    let head = sub
+        .heads
+        .iter()
+        .find(|head| &head.resource == resource && resource.is_alive())?;
+    let data = resource.data::<HeadData>()?;
+    if data.manager != pending.manager || data.output != head.snapshot.output {
+        return None;
+    }
+    pending
+        .outputs
+        .iter()
+        .position(|output| output == &data.output)
+}
+
+impl GlobalDispatch<ZwlrOutputManagerV1, ()> for State {
+    fn can_view(client: Client, _: &()) -> bool {
+        crate::state::is_trusted(&client)
+    }
+
+    fn bind(
+        state: &mut Self,
+        dh: &DisplayHandle,
+        _: &Client,
+        resource: New<ZwlrOutputManagerV1>,
+        _: &(),
+        init: &mut DataInit<'_, Self>,
+    ) {
+        let manager = init.init(resource, ());
+        sync_outputs(state);
+        if state.output_management.subscribers.len() >= 32
+            || state.output_management.serial == u32::MAX
+        {
+            manager.finished();
+            return;
+        }
+        let mut sub = Subscription {
+            manager,
+            heads: Vec::new(),
+            retired: Vec::new(),
+        };
+        if sub.refresh(
+            dh,
+            &state.output_management.snapshots,
+            state.output_management.serial,
+        ) {
+            state.output_management.subscribers.push(sub);
+        }
+    }
+}
+
+impl Dispatch<ZwlrOutputManagerV1, ()> for State {
+    fn request(
+        state: &mut Self,
+        _: &Client,
+        resource: &ZwlrOutputManagerV1,
+        request: manager::Request,
+        _: &(),
+        _: &DisplayHandle,
+        init: &mut DataInit<'_, Self>,
+    ) {
+        match request {
+            manager::Request::Stop => {
+                state
+                    .output_management
+                    .subscribers
+                    .retain(|sub| &sub.manager != resource);
+                resource.finished();
+            }
+            manager::Request::CreateConfiguration { id, serial } => {
+                sync_outputs(state);
+                init.init(
+                    id,
+                    ConfigurationData {
+                        pending: Mutex::new(Transaction {
+                            serial,
+                            manager: resource.clone(),
+                            outputs: state
+                                .output_management
+                                .snapshots
+                                .iter()
+                                .map(|row| row.output.clone())
+                                .collect(),
+                            plans: Vec::new(),
+                            children: Vec::new(),
+                            used: false,
+                            destroyed: false,
+                            invalid: false,
+                        }),
+                    },
+                );
+            }
+            _ => {}
+        }
+    }
+
+    fn destroyed(state: &mut Self, _: ClientId, resource: &ZwlrOutputManagerV1, _: &()) {
+        state
+            .output_management
+            .subscribers
+            .retain(|sub| &sub.manager != resource);
+    }
+}
+
+impl Dispatch<ZwlrOutputHeadV1, HeadData> for State {
+    fn request(
+        _: &mut Self,
+        _: &Client,
+        _: &ZwlrOutputHeadV1,
+        _: head::Request,
+        _: &HeadData,
+        _: &DisplayHandle,
+        _: &mut DataInit<'_, Self>,
+    ) {
+    }
+}
+
+impl Dispatch<ZwlrOutputModeV1, ModeData> for State {
+    fn request(
+        _: &mut Self,
+        _: &Client,
+        _: &ZwlrOutputModeV1,
+        _: mode::Request,
+        _: &ModeData,
+        _: &DisplayHandle,
+        _: &mut DataInit<'_, Self>,
+    ) {
+    }
+}
+
+fn finish_configuration(
+    state: &mut State,
+    resource: &ZwlrOutputConfigurationV1,
+    data: &ConfigurationData,
+    apply: bool,
+) {
+    sync_outputs(state);
+    let Ok(mut pending) = data.pending.lock() else {
+        resource.failed();
+        return;
+    };
+    if pending.used {
+        resource.post_error(
+            configuration::Error::AlreadyUsed,
+            "configuration has already been used",
+        );
+        return;
+    }
+    pending.used = true;
+    if pending.serial != state.output_management.serial {
+        resource.cancelled();
+        return;
+    }
+    if state.lock.is_locked() || pending.invalid || state.output_management.serial == u32::MAX {
+        resource.failed();
+        return;
+    }
+    let current = &state.output_management.snapshots;
+    if pending.outputs.len() != current.len()
+        || pending
+            .outputs
+            .iter()
+            .zip(current)
+            .any(|(output, row)| output != &row.output)
+    {
+        resource.cancelled();
+        return;
+    }
+    let heads: Vec<_> = current
+        .iter()
+        .map(|row| Head {
+            modes: row.modes.clone(),
+            current: row.current,
+            scale: row.scale,
+            position: row.position,
+            transform: to_wl_transform(row.transform) as u32,
+        })
+        .collect();
+    match validate_plan(
+        pending.serial,
+        state.output_management.serial,
+        &heads,
+        &pending.plans,
+    ) {
+        Ok(()) => {}
+        Err(PlanError::Cancelled) => {
+            resource.cancelled();
+            return;
+        }
+        Err(PlanError::DuplicateHead) => {
+            resource.post_error(
+                configuration::Error::AlreadyConfiguredHead,
+                "head configured twice",
+            );
+            return;
+        }
+        Err(PlanError::UnconfiguredHead) => {
+            resource.post_error(
+                configuration::Error::UnconfiguredHead,
+                "every head must be configured",
+            );
+            return;
+        }
+        Err(PlanError::Invalid) => {
+            resource.failed();
+            return;
+        }
+    }
+    if !apply {
+        resource.succeeded();
+        return;
+    }
+    let plans = pending.plans.clone();
+    let outputs = pending.outputs.clone();
+    drop(pending);
+    // All validation precedes mutation. Smithay's following setters are infallible.
+    for (index, plan) in &plans {
+        let output = &outputs[*index];
+        if !plan.enabled {
+            state.space.unmap_output(output);
+            continue;
+        }
+        let mode = plan
+            .custom_mode
+            .or(plan.mode)
+            .map(|(width, height, refresh)| Mode {
+                size: (width, height).into(),
+                refresh: if refresh == 0 {
+                    output.current_mode().map_or(60_000, |mode| mode.refresh)
+                } else {
+                    refresh
+                },
+            });
+        let scale = plan.scale.map(|scale| {
+            if scale.fract() == 0.0 {
+                Scale::Integer(scale as i32)
+            } else {
+                Scale::Fractional(scale)
+            }
+        });
+        output.change_current_state(
+            mode,
+            plan.transform.and_then(from_wl_transform),
+            scale,
+            plan.position.map(Into::into),
+        );
+        state.space.map_output(output, output.current_location());
+        layer_map_for_output(output).arrange();
+    }
+    state.output_layout_changed();
+    state.space.refresh();
+    // The renderer refines this choice using primary scanout on the next frame.
+    // Update mapped windows immediately, including all subsurfaces and popups.
+    for window in state.space.elements() {
+        let scale = state
+            .space
+            .outputs_for_element(window)
+            .into_iter()
+            .map(|output| output.current_scale().fractional_scale())
+            .fold(None::<f64>, |max, scale| {
+                Some(max.map_or(scale, |max| max.max(scale)))
+            })
+            .unwrap_or_else(|| state.output.current_scale().fractional_scale());
+        window.with_surfaces(|_, data| {
+            with_fractional_scale(data, |fractional| fractional.set_preferred_scale(scale));
+        });
+    }
+    for output in state.space.outputs() {
+        let scale = output.current_scale().fractional_scale();
+        for layer in layer_map_for_output(output).layers() {
+            layer.with_surfaces(|_, data| {
+                with_fractional_scale(data, |fractional| fractional.set_preferred_scale(scale));
+            });
+        }
+    }
+    // Pending and unmapped top-levels use the primary output until first map.
+    for window in &state.unmapped {
+        window.with_surfaces(|_, data| {
+            with_fractional_scale(data, |fractional| {
+                fractional.set_preferred_scale(state.output.current_scale().fractional_scale());
+            });
+        });
+    }
+    state.needs_redraw = true;
+    broadcast(state, true);
+    resource.succeeded();
+}
+
+impl Dispatch<ZwlrOutputConfigurationV1, ConfigurationData> for State {
+    fn request(
+        state: &mut Self,
+        _: &Client,
+        resource: &ZwlrOutputConfigurationV1,
+        request: configuration::Request,
+        data: &ConfigurationData,
+        dh: &DisplayHandle,
+        init: &mut DataInit<'_, Self>,
+    ) {
+        match request {
+            configuration::Request::Test => {
+                finish_configuration(state, resource, data, false);
+                return;
+            }
+            configuration::Request::Apply => {
+                finish_configuration(state, resource, data, true);
+                return;
+            }
+            configuration::Request::Destroy => {
+                let children = if let Ok(mut pending) = data.pending.lock() {
+                    pending.used = true;
+                    pending.destroyed = true;
+                    std::mem::take(&mut pending.children)
+                } else {
+                    Vec::new()
+                };
+                for child in children {
+                    let _ = dh.backend_handle().destroy_object::<State>(&child.id());
+                }
+                return;
+            }
+            _ => {}
+        }
+        let Ok(mut pending) = data.pending.lock() else {
+            if let configuration::Request::EnableHead { id, head } = request {
+                init.init(
+                    id,
+                    ConfigurationHeadData {
+                        configuration: resource.clone(),
+                        head,
+                        index: None,
+                    },
+                );
+            }
+            resource.failed();
+            return;
+        };
+        let (head, enabled) = match request {
+            configuration::Request::EnableHead { id, head } => {
+                let index = configured_index(state, &pending, &head);
+                let child = init.init(
+                    id,
+                    ConfigurationHeadData {
+                        configuration: resource.clone(),
+                        head: head.clone(),
+                        index,
+                    },
+                );
+                pending.children.push(child);
+                (head, true)
+            }
+            configuration::Request::DisableHead { head } => (head, false),
+            _ => return,
+        };
+        if pending.used {
+            resource.post_error(
+                configuration::Error::AlreadyUsed,
+                "configuration has already been used",
+            );
+            return;
+        }
+        let Some(index) = configured_index(state, &pending, &head) else {
+            pending.invalid = true;
+            return;
+        };
+        if add_plan(
+            &mut pending.plans,
+            index,
+            Plan {
+                enabled,
+                ..Plan::default()
+            },
+        )
+        .is_err()
+        {
+            resource.post_error(
+                configuration::Error::AlreadyConfiguredHead,
+                "head configured twice",
+            );
+        }
+    }
+
+    fn destroyed(
+        _: &mut Self,
+        _: ClientId,
+        _: &ZwlrOutputConfigurationV1,
+        data: &ConfigurationData,
+    ) {
+        if let Ok(mut pending) = data.pending.lock() {
+            pending.used = true;
+            pending.destroyed = true;
+            pending.children.clear();
+        }
+    }
+}
+
+impl Dispatch<ZwlrOutputConfigurationHeadV1, ConfigurationHeadData> for State {
+    fn request(
+        state: &mut Self,
+        _: &Client,
+        resource: &ZwlrOutputConfigurationHeadV1,
+        request: configuration_head::Request,
+        data: &ConfigurationHeadData,
+        _: &DisplayHandle,
+        _: &mut DataInit<'_, Self>,
+    ) {
+        let Some(configuration) = data.configuration.data::<ConfigurationData>() else {
+            return;
+        };
+        let Ok(mut pending) = configuration.pending.lock() else {
+            return;
+        };
+        if pending.destroyed {
+            return;
+        }
+        if pending.used {
+            data.configuration.post_error(
+                configuration::Error::AlreadyUsed,
+                "configuration has already been used",
+            );
+            return;
+        }
+        let Some(index) = data.index else {
+            pending.invalid = true;
+            return;
+        };
+        let Some((_, plan)) = pending
+            .plans
+            .iter_mut()
+            .find(|(configured, _)| *configured == index)
+        else {
+            return;
+        };
+        let already_set = match request {
+            configuration_head::Request::SetMode { .. }
+            | configuration_head::Request::SetCustomMode { .. } => {
+                plan.mode.is_some() || plan.custom_mode.is_some()
+            }
+            configuration_head::Request::SetPosition { .. } => plan.position.is_some(),
+            configuration_head::Request::SetTransform { .. } => plan.transform.is_some(),
+            configuration_head::Request::SetScale { .. } => plan.scale.is_some(),
+            configuration_head::Request::SetAdaptiveSync { .. } => plan.adaptive_sync.is_some(),
+            _ => return,
+        };
+        if already_set {
+            resource.post_error(
+                configuration_head::Error::AlreadySet,
+                "property has already been set",
+            );
+            return;
+        }
+        match request {
+            configuration_head::Request::SetMode { mode } => {
+                let advertised = state.output_management.subscribers.iter().any(|sub| {
+                    sub.heads.iter().any(|head| {
+                        head.resource == data.head
+                            && head.modes.iter().any(|entry| entry.resource == mode)
+                    })
+                });
+                let mode_data = mode.data::<ModeData>().filter(|mode_data| {
+                    advertised && mode_data.head == data.head && mode.is_alive()
+                });
+                if let Some(mode_data) = mode_data {
+                    plan.mode = Some(mode_data.mode);
+                } else {
+                    pending.invalid = true;
+                    resource.post_error(
+                        configuration_head::Error::InvalidMode,
+                        "mode does not belong to head",
+                    );
+                }
+            }
+            configuration_head::Request::SetCustomMode {
+                width,
+                height,
+                refresh,
+            } => plan.custom_mode = Some((width, height, refresh)),
+            configuration_head::Request::SetPosition { x, y } => plan.position = Some((x, y)),
+            configuration_head::Request::SetTransform { transform } => {
+                plan.transform = Some(match transform {
+                    WEnum::Value(value) => value as u32,
+                    WEnum::Unknown(value) => value,
+                })
+            }
+            configuration_head::Request::SetScale { scale } => plan.scale = Some(scale),
+            configuration_head::Request::SetAdaptiveSync { state } => {
+                plan.adaptive_sync = Some(match state {
+                    WEnum::Value(value) => value as u32,
+                    WEnum::Unknown(value) => value,
+                })
+            }
+            _ => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn transform_conversion_roundtrips_all_eight_variants() {
+        for (wayland, smithay) in [
+            (wl_output::Transform::Normal, Transform::Normal),
+            (wl_output::Transform::_90, Transform::_90),
+            (wl_output::Transform::_180, Transform::_180),
+            (wl_output::Transform::_270, Transform::_270),
+            (wl_output::Transform::Flipped, Transform::Flipped),
+            (wl_output::Transform::Flipped90, Transform::Flipped90),
+            (wl_output::Transform::Flipped180, Transform::Flipped180),
+            (wl_output::Transform::Flipped270, Transform::Flipped270),
+        ] {
+            assert_eq!(from_wl_transform(wayland as u32), Some(smithay));
+            assert_eq!(to_wl_transform(smithay), wayland);
+        }
+        assert_eq!(from_wl_transform(8), None);
+        assert_eq!(from_wl_transform(u32::MAX), None);
+    }
+}
+
+mod validation {
+    pub(super) type ModeSpec = (i32, i32, i32);
+
+    #[derive(Clone, Debug, Default)]
+    pub(super) struct Plan {
+        pub enabled: bool,
+        pub mode: Option<ModeSpec>,
+        pub custom_mode: Option<ModeSpec>,
+        pub position: Option<(i32, i32)>,
+        pub transform: Option<u32>,
+        pub scale: Option<f64>,
+        pub adaptive_sync: Option<u32>,
+    }
+
+    pub(super) struct Head {
+        pub modes: Vec<ModeSpec>,
+        pub current: Option<ModeSpec>,
+        pub scale: f64,
+        pub position: (i32, i32),
+        pub transform: u32,
+    }
+
+    #[derive(Debug, PartialEq, Eq)]
+    pub(super) enum PlanError {
+        Cancelled,
+        DuplicateHead,
+        UnconfiguredHead,
+        Invalid,
+    }
+
+    pub(super) fn add_plan(
+        plans: &mut Vec<(usize, Plan)>,
+        index: usize,
+        plan: Plan,
+    ) -> Result<(), PlanError> {
+        if plans.iter().any(|(configured, _)| *configured == index) {
+            return Err(PlanError::DuplicateHead);
+        }
+        plans.push((index, plan));
+        Ok(())
+    }
+
+    pub(super) fn validate_plan(
+        serial: u32,
+        current_serial: u32,
+        heads: &[Head],
+        plans: &[(usize, Plan)],
+    ) -> Result<(), PlanError> {
+        if serial != current_serial {
+            return Err(PlanError::Cancelled);
+        }
+        let mut seen = vec![false; heads.len()];
+        let mut enabled = 0;
+        for (index, plan) in plans {
+            let Some(head) = heads.get(*index) else {
+                return Err(PlanError::Invalid);
+            };
+            if seen[*index] {
+                return Err(PlanError::DuplicateHead);
+            }
+            seen[*index] = true;
+            if !plan.enabled {
+                // State::output owns the primary backend. No safe backend/seat
+                // promotion exists yet, even with a mapped secondary output.
+                if *index == 0 {
+                    return Err(PlanError::Invalid);
+                }
+                continue;
+            }
+            enabled += 1;
+            let scale = plan.scale.unwrap_or(head.scale);
+            if !scale.is_finite()
+                || scale <= 0.0
+                || plan
+                    .scale
+                    .is_some_and(|scale| !(0.25..=4.0).contains(&scale))
+            {
+                return Err(PlanError::Invalid);
+            }
+            if plan.transform.is_some_and(|transform| transform > 7)
+                || plan.adaptive_sync.is_some_and(|value| value != 0)
+                || (plan.mode.is_some() && plan.custom_mode.is_some())
+                || plan.mode.is_some_and(|mode| !head.modes.contains(&mode))
+            {
+                return Err(PlanError::Invalid);
+            }
+            let mode = plan.custom_mode.or(plan.mode).or(head.current);
+            let Some((width, height, refresh)) = mode else {
+                return Err(PlanError::Invalid);
+            };
+            if !(1..=16384).contains(&width) || !(1..=16384).contains(&height) || refresh < 0 {
+                return Err(PlanError::Invalid);
+            }
+            let (x, y) = plan.position.unwrap_or(head.position);
+            let (width, height) = if plan.transform.unwrap_or(head.transform) % 2 == 1 {
+                (height, width)
+            } else {
+                (width, height)
+            };
+            let width = (f64::from(width) / scale).ceil();
+            let height = (f64::from(height) / scale).ceil();
+            if width > f64::from(i32::MAX)
+                || height > f64::from(i32::MAX)
+                || x.checked_add(width as i32).is_none()
+                || y.checked_add(height as i32).is_none()
+            {
+                return Err(PlanError::Invalid);
+            }
+        }
+        if seen.iter().any(|seen| !seen) {
+            return Err(PlanError::UnconfiguredHead);
+        }
+        if enabled == 0 {
+            return Err(PlanError::Invalid);
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        fn head() -> Head {
+            Head {
+                modes: vec![(1920, 1080, 60_000)],
+                current: Some((1920, 1080, 60_000)),
+                scale: 1.0,
+                position: (0, 0),
+                transform: 0,
+            }
+        }
+
+        fn enabled() -> Plan {
+            Plan {
+                enabled: true,
+                ..Plan::default()
+            }
+        }
+
+        #[test]
+        fn stale_serial_cancels_before_validating_the_plan() {
+            assert_eq!(
+                validate_plan(1, 2, &[head()], &[]),
+                Err(PlanError::Cancelled)
+            );
+        }
+
+        #[test]
+        fn duplicate_enable_and_disable_requests_preserve_the_first_plan() {
+            for first in [enabled(), Plan::default()] {
+                for second in [enabled(), Plan::default()] {
+                    let mut plans = Vec::new();
+                    assert_eq!(add_plan(&mut plans, 0, first.clone()), Ok(()));
+                    assert_eq!(
+                        add_plan(&mut plans, 0, second),
+                        Err(PlanError::DuplicateHead)
+                    );
+                    assert_eq!(plans.len(), 1);
+                    assert_eq!(plans[0].1.enabled, first.enabled);
+                }
+            }
+        }
+
+        #[test]
+        fn disabling_the_last_output_is_rejected() {
+            assert_eq!(
+                validate_plan(1, 1, &[head()], &[(0, Plan::default())]),
+                Err(PlanError::Invalid)
+            );
+        }
+
+        #[test]
+        fn primary_disable_is_fail_closed_without_backend_promotion() {
+            assert_eq!(
+                validate_plan(
+                    1,
+                    1,
+                    &[head(), head()],
+                    &[(0, Plan::default()), (1, enabled())]
+                ),
+                Err(PlanError::Invalid)
+            );
+        }
+
+        #[test]
+        fn invalid_scales_are_rejected() {
+            for scale in [
+                f64::NAN,
+                f64::INFINITY,
+                f64::NEG_INFINITY,
+                -1.0,
+                0.0,
+                0.249,
+                4.001,
+            ] {
+                let plan = Plan {
+                    scale: Some(scale),
+                    ..enabled()
+                };
+                assert_eq!(
+                    validate_plan(1, 1, &[head()], &[(0, plan)]),
+                    Err(PlanError::Invalid)
+                );
+            }
+        }
+
+        #[test]
+        fn valid_scale_transform_and_position_are_accepted() {
+            for scale in [0.25, 1.0, 1.5, 4.0] {
+                for transform in 0..8 {
+                    let plan = Plan {
+                        scale: Some(scale),
+                        transform: Some(transform),
+                        position: Some((-1920, 100)),
+                        ..enabled()
+                    };
+                    assert_eq!(validate_plan(1, 1, &[head()], &[(0, plan)]), Ok(()));
+                }
+            }
+        }
+
+        #[test]
+        fn missing_duplicate_and_unknown_heads_are_rejected() {
+            assert_eq!(
+                validate_plan(1, 1, &[head()], &[]),
+                Err(PlanError::UnconfiguredHead)
+            );
+            assert_eq!(
+                validate_plan(1, 1, &[head()], &[(0, enabled()), (0, enabled())]),
+                Err(PlanError::DuplicateHead)
+            );
+            assert_eq!(
+                validate_plan(1, 1, &[head()], &[(1, enabled())]),
+                Err(PlanError::Invalid)
+            );
+        }
+
+        #[test]
+        fn invalid_mode_transform_and_adaptive_sync_are_rejected() {
+            for plan in [
+                Plan {
+                    mode: Some((800, 600, 60_000)),
+                    ..enabled()
+                },
+                Plan {
+                    transform: Some(8),
+                    ..enabled()
+                },
+                Plan {
+                    adaptive_sync: Some(1),
+                    ..enabled()
+                },
+                Plan {
+                    mode: Some((1920, 1080, 60_000)),
+                    custom_mode: Some((800, 600, 60_000)),
+                    ..enabled()
+                },
+            ] {
+                assert_eq!(
+                    validate_plan(1, 1, &[head()], &[(0, plan)]),
+                    Err(PlanError::Invalid)
+                );
+            }
+        }
+
+        #[test]
+        fn custom_mode_dimensions_and_refresh_are_checked() {
+            for mode in [
+                (0, 600, 0),
+                (-1, 600, 0),
+                (800, 0, 0),
+                (16385, 600, 0),
+                (800, 16385, 0),
+                (800, 600, -1),
+            ] {
+                let plan = Plan {
+                    custom_mode: Some(mode),
+                    ..enabled()
+                };
+                assert_eq!(
+                    validate_plan(1, 1, &[head()], &[(0, plan)]),
+                    Err(PlanError::Invalid)
+                );
+            }
+            for mode in [(800, 600, 0), (16384, 16384, 60_000)] {
+                let plan = Plan {
+                    custom_mode: Some(mode),
+                    ..enabled()
+                };
+                assert_eq!(validate_plan(1, 1, &[head()], &[(0, plan)]), Ok(()));
+            }
+        }
+
+        #[test]
+        fn secondary_output_can_be_disabled_and_enabled_again() {
+            assert_eq!(
+                validate_plan(
+                    1,
+                    1,
+                    &[head(), head()],
+                    &[(0, enabled()), (1, Plan::default())]
+                ),
+                Ok(())
+            );
+            assert_eq!(
+                validate_plan(1, 1, &[head(), head()], &[(0, enabled()), (1, enabled())]),
+                Ok(())
+            );
+        }
+
+        #[test]
+        fn inherited_geometry_is_checked_after_scale_and_rotation_changes() {
+            let current = Head {
+                position: (i32::MAX - 2000, 0),
+                ..head()
+            };
+            let plan = Plan {
+                scale: Some(0.25),
+                ..enabled()
+            };
+            assert_eq!(
+                validate_plan(1, 1, &[current], &[(0, plan)]),
+                Err(PlanError::Invalid)
+            );
+
+            let current = Head {
+                scale: 0.25,
+                ..head()
+            };
+            let plan = Plan {
+                position: Some((i32::MAX - 2000, 0)),
+                ..enabled()
+            };
+            assert_eq!(
+                validate_plan(1, 1, &[current], &[(0, plan)]),
+                Err(PlanError::Invalid)
+            );
+
+            let current = Head {
+                position: (i32::MAX - 1100, 0),
+                ..head()
+            };
+            let plan = Plan {
+                transform: Some(1),
+                ..enabled()
+            };
+            assert_eq!(validate_plan(1, 1, &[current], &[(0, plan)]), Ok(()));
+        }
+    }
+}

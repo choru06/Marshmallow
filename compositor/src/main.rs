@@ -286,6 +286,7 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
 
     #[cfg(feature = "native-session")]
     if let Some((session, notifier, input, monitor, device_id, resume)) = native_events {
+        state.vt_switcher = Some(native_session::vt_switcher(&session));
         native_session::register(&handle, session, notifier, input, monitor, device_id, resume,
             options.controller_device.clone().map(|path| crate::controller_device::Config {
                 path, stick_range: options.controller_stick_range,

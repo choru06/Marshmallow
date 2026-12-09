@@ -63,6 +63,8 @@ jobs:
           python3 -B tests/test_session_profile.py
           python3 -B tests/test_session_profile_publication.py
           python3 -B tests/test_session_profile_login.py
+          python3 -B tests/test_session_profile_marshmallow.py
+          python3 -B tests/test_install_compositor.py
           python3 -B tests/test_sleep_guard.py
           python3 -B tests/test_session_diagnostics.py
           python3 -B tests/test_session_supervisor.py

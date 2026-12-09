@@ -50,6 +50,21 @@ use wayland_protocols_wlr::{
         zwlr_foreign_toplevel_handle_v1::{self as ft_handle, ZwlrForeignToplevelHandleV1},
         zwlr_foreign_toplevel_manager_v1::{self as ft_manager, ZwlrForeignToplevelManagerV1},
     },
+    gamma_control::v1::client::{
+        zwlr_gamma_control_manager_v1::ZwlrGammaControlManagerV1,
+        zwlr_gamma_control_v1::{self as gc, ZwlrGammaControlV1},
+    },
+    output_management::v1::client::{
+        zwlr_output_configuration_head_v1::ZwlrOutputConfigurationHeadV1,
+        zwlr_output_configuration_v1::{self as om_cfg, ZwlrOutputConfigurationV1},
+        zwlr_output_head_v1::{self as om_head, ZwlrOutputHeadV1},
+        zwlr_output_manager_v1::{self as om_mgr, ZwlrOutputManagerV1},
+        zwlr_output_mode_v1::{self as om_mode, ZwlrOutputModeV1},
+    },
+    output_power_management::v1::client::{
+        zwlr_output_power_manager_v1::ZwlrOutputPowerManagerV1,
+        zwlr_output_power_v1::{self as op, ZwlrOutputPowerV1},
+    },
     screencopy::v1::client::{
         zwlr_screencopy_frame_v1::{self as sc_frame, ZwlrScreencopyFrameV1},
         zwlr_screencopy_manager_v1::ZwlrScreencopyManagerV1,
@@ -146,6 +161,15 @@ struct ScreencopyResult {
 }
 
 #[derive(Default)]
+struct OutputHeadRecord {
+    head: Option<ZwlrOutputHeadV1>,
+    name: String,
+    scale: f64,
+    transform: Option<wl_output::Transform>,
+    modes: Vec<ZwlrOutputModeV1>,
+}
+
+#[derive(Default)]
 struct ClientState {
     compositor: Option<WlCompositor>,
     shm: Option<WlShm>,
@@ -155,7 +179,18 @@ struct ClientState {
     lock_manager: Option<ExtSessionLockManagerV1>,
     screencopy_manager: Option<ZwlrScreencopyManagerV1>,
     foreign_manager: Option<ZwlrForeignToplevelManagerV1>,
+    output_manager: Option<ZwlrOutputManagerV1>,
+    output_power_manager: Option<ZwlrOutputPowerManagerV1>,
+    gamma_manager: Option<ZwlrGammaControlManagerV1>,
     output_transform: Option<wl_output::Transform>,
+    output_scale: Option<i32>,
+    output_heads: Vec<OutputHeadRecord>,
+    output_manager_serial: Option<u32>,
+    output_config_result: Option<&'static str>,
+    power_modes: Vec<op::Mode>,
+    power_failed: bool,
+    gamma_size: Option<u32>,
+    gamma_failed: bool,
     xdg_configured: bool,
     xdg_closed: bool,
     xdg_maximized: bool,
@@ -193,6 +228,15 @@ impl Dispatch<WlRegistry, ()> for ClientState {
                 "zwlr_foreign_toplevel_manager_v1" => {
                     state.foreign_manager = Some(registry.bind(name, version.min(3), qh, ()));
                 }
+                "zwlr_output_manager_v1" => {
+                    state.output_manager = Some(registry.bind(name, version.min(4), qh, ()));
+                }
+                "zwlr_output_power_manager_v1" => {
+                    state.output_power_manager = Some(registry.bind(name, 1, qh, ()));
+                }
+                "zwlr_gamma_control_manager_v1" => {
+                    state.gamma_manager = Some(registry.bind(name, 1, qh, ()));
+                }
                 _ => {}
             }
         }
@@ -207,6 +251,9 @@ delegate_noop!(ClientState: ignore WlSurface);
 delegate_noop!(ClientState: ignore WlSeat);
 delegate_noop!(ClientState: ignore ExtSessionLockManagerV1);
 delegate_noop!(ClientState: ignore ZwlrScreencopyManagerV1);
+delegate_noop!(ClientState: ignore ZwlrOutputPowerManagerV1);
+delegate_noop!(ClientState: ignore ZwlrGammaControlManagerV1);
+delegate_noop!(ClientState: ignore ZwlrOutputConfigurationHeadV1);
 
 impl Dispatch<WlOutput, ()> for ClientState {
     fn event(
@@ -217,8 +264,132 @@ impl Dispatch<WlOutput, ()> for ClientState {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if let wl_output::Event::Geometry { transform: WEnum::Value(transform), .. } = event {
-            state.output_transform = Some(transform);
+        match event {
+            wl_output::Event::Geometry { transform: WEnum::Value(transform), .. } => {
+                state.output_transform = Some(transform);
+            }
+            wl_output::Event::Scale { factor } => {
+                state.output_scale = Some(factor);
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<ZwlrOutputManagerV1, ()> for ClientState {
+    fn event(
+        state: &mut Self,
+        _: &ZwlrOutputManagerV1,
+        event: om_mgr::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            om_mgr::Event::Head { head } => {
+                state.output_heads.push(OutputHeadRecord {
+                    head: Some(head),
+                    ..OutputHeadRecord::default()
+                });
+            }
+            om_mgr::Event::Done { serial } => {
+                state.output_manager_serial = Some(serial);
+            }
+            _ => {}
+        }
+    }
+
+    wayland_client::event_created_child!(ClientState, ZwlrOutputManagerV1, [
+        om_mgr::EVT_HEAD_OPCODE => (ZwlrOutputHeadV1, ()),
+    ]);
+}
+
+impl Dispatch<ZwlrOutputHeadV1, ()> for ClientState {
+    fn event(
+        state: &mut Self,
+        head: &ZwlrOutputHeadV1,
+        event: om_head::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        let Some(rec) = state.output_heads.iter_mut().find(|r| r.head.as_ref() == Some(head)) else {
+            return;
+        };
+        match event {
+            om_head::Event::Name { name } => rec.name = name,
+            om_head::Event::Scale { scale } => rec.scale = scale,
+            om_head::Event::Transform { transform: WEnum::Value(t) } => rec.transform = Some(t),
+            om_head::Event::Mode { mode } => rec.modes.push(mode),
+            _ => {}
+        }
+    }
+
+    wayland_client::event_created_child!(ClientState, ZwlrOutputHeadV1, [
+        om_head::EVT_MODE_OPCODE => (ZwlrOutputModeV1, ()),
+    ]);
+}
+
+impl Dispatch<ZwlrOutputModeV1, ()> for ClientState {
+    fn event(
+        _: &mut Self,
+        _: &ZwlrOutputModeV1,
+        _: om_mode::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+impl Dispatch<ZwlrOutputConfigurationV1, ()> for ClientState {
+    fn event(
+        state: &mut Self,
+        _: &ZwlrOutputConfigurationV1,
+        event: om_cfg::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            om_cfg::Event::Succeeded => state.output_config_result = Some("succeeded"),
+            om_cfg::Event::Failed => state.output_config_result = Some("failed"),
+            om_cfg::Event::Cancelled => state.output_config_result = Some("cancelled"),
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<ZwlrOutputPowerV1, ()> for ClientState {
+    fn event(
+        state: &mut Self,
+        _: &ZwlrOutputPowerV1,
+        event: op::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            op::Event::Mode { mode: WEnum::Value(mode) } => state.power_modes.push(mode),
+            op::Event::Failed => state.power_failed = true,
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<ZwlrGammaControlV1, ()> for ClientState {
+    fn event(
+        state: &mut Self,
+        _: &ZwlrGammaControlV1,
+        event: gc::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            gc::Event::GammaSize { size } => state.gamma_size = Some(size),
+            gc::Event::Failed => state.gamma_failed = true,
+            _ => {}
         }
     }
 }
@@ -553,4 +724,147 @@ fn output_transform_cli_propagates_to_wl_output() {
     let comp = Compositor::start(&["--size", "640x480", "--transform", "90"]);
     let (_queue, state) = comp.connect();
     assert_eq!(state.output_transform, Some(wl_output::Transform::_90));
+}
+
+#[test]
+fn wlr_output_management_applies_scale_and_transform() {
+    let comp = Compositor::start(&["--size", "800x600"]);
+    let (mut queue, mut state) = comp.connect();
+    let qh = queue.handle();
+    assert!(state.output_manager.is_some(), "zwlr_output_manager_v1 advertised");
+    let serial = state.output_manager_serial.expect("initial done serial");
+    assert_eq!(state.output_heads.len(), 1);
+    let head = state.output_heads[0].head.clone().unwrap();
+
+    // Stale serial must cancel without mutating output.
+    let stale_cfg = state
+        .output_manager
+        .as_ref()
+        .unwrap()
+        .create_configuration(serial.wrapping_add(7), &qh, ());
+    let stale_head = stale_cfg.enable_head(&head, &qh, ());
+    stale_head.set_scale(2.0);
+    stale_cfg.apply();
+    queue.roundtrip(&mut state).unwrap();
+    assert_eq!(state.output_config_result, Some("cancelled"));
+
+    // Valid serial applies scale=2.0 and transform=90 live.
+    state.output_config_result = None;
+    let cfg = state
+        .output_manager
+        .as_ref()
+        .unwrap()
+        .create_configuration(serial, &qh, ());
+    let cfg_head = cfg.enable_head(&head, &qh, ());
+    cfg_head.set_scale(2.0);
+    cfg_head.set_transform(wl_output::Transform::_90);
+    cfg.apply();
+    queue.roundtrip(&mut state).unwrap();
+    queue.roundtrip(&mut state).unwrap();
+
+    assert_eq!(state.output_config_result, Some("succeeded"));
+    assert_ne!(state.output_manager_serial, Some(serial));
+    assert_eq!(state.output_transform, Some(wl_output::Transform::_90));
+    assert_eq!(state.output_scale, Some(2));
+}
+
+#[test]
+fn wlr_output_power_toggles_dpms_and_broadcasts() {
+    let comp = Compositor::start(&["--size", "640x480"]);
+    let (mut q1, mut s1) = comp.connect();
+    let (mut q2, mut s2) = comp.connect();
+    let qh1 = q1.handle();
+    let qh2 = q2.handle();
+
+    let p1 = s1
+        .output_power_manager
+        .as_ref()
+        .expect("output_power_manager")
+        .get_output_power(s1.output.as_ref().unwrap(), &qh1, ());
+    let p2 = s2
+        .output_power_manager
+        .as_ref()
+        .expect("output_power_manager")
+        .get_output_power(s2.output.as_ref().unwrap(), &qh2, ());
+    q1.roundtrip(&mut s1).unwrap();
+    q2.roundtrip(&mut s2).unwrap();
+    assert_eq!(s1.power_modes.last().copied(), Some(op::Mode::On));
+    assert_eq!(s2.power_modes.last().copied(), Some(op::Mode::On));
+
+    p1.set_mode(op::Mode::Off);
+    q1.roundtrip(&mut s1).unwrap();
+    q2.roundtrip(&mut s2).unwrap();
+    assert_eq!(s1.power_modes.last().copied(), Some(op::Mode::Off));
+    assert_eq!(s2.power_modes.last().copied(), Some(op::Mode::Off));
+
+    p2.set_mode(op::Mode::On);
+    q2.roundtrip(&mut s2).unwrap();
+    q1.roundtrip(&mut s1).unwrap();
+    assert_eq!(s1.power_modes.last().copied(), Some(op::Mode::On));
+    assert_eq!(s2.power_modes.last().copied(), Some(op::Mode::On));
+}
+
+#[test]
+fn wlr_gamma_control_enforces_exclusivity_and_resets_on_disconnect() {
+    let comp = Compositor::start(&["--size", "640x480"]);
+    let (mut q1, mut s1) = comp.connect();
+    let (mut q2, mut s2) = comp.connect();
+    let qh1 = q1.handle();
+    let qh2 = q2.handle();
+
+    let g1 = s1
+        .gamma_manager
+        .as_ref()
+        .expect("gamma_manager")
+        .get_gamma_control(s1.output.as_ref().unwrap(), &qh1, ());
+    q1.roundtrip(&mut s1).unwrap();
+    let size = s1.gamma_size.expect("gamma_size advertised") as usize;
+    assert_eq!(size, 256);
+    assert!(!s1.gamma_failed);
+
+    // Second client must fail while first holds exclusive ownership.
+    let _g2 = s2
+        .gamma_manager
+        .as_ref()
+        .unwrap()
+        .get_gamma_control(s2.output.as_ref().unwrap(), &qh2, ());
+    q2.roundtrip(&mut s2).unwrap();
+    assert!(s2.gamma_failed, "second gamma client must be rejected while first owns output");
+
+    // First client sets a valid warm ramp (R=1.0, G=0.8, B=0.6).
+    let ramp_path = comp.runtime_dir.join("warm.gamma");
+    let mut ramp_file = File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(&ramp_path)
+        .unwrap();
+    let mut bytes = Vec::with_capacity(size * 3 * 2);
+    for scale in [1.0f32, 0.8, 0.6] {
+        for i in 0..size {
+            let v = ((i as f32 / (size - 1) as f32) * scale * 65535.0).round() as u16;
+            bytes.extend_from_slice(&v.to_ne_bytes());
+        }
+    }
+    ramp_file.write_all(&bytes).unwrap();
+    ramp_file.seek(SeekFrom::Start(0)).unwrap();
+    g1.set_gamma(ramp_file.as_fd());
+    q1.roundtrip(&mut s1).unwrap();
+    assert!(!s1.gamma_failed);
+
+    // Destroying first controller releases exclusivity so a new client can acquire it.
+    g1.destroy();
+    q1.roundtrip(&mut s1).unwrap();
+
+    s2.gamma_failed = false;
+    s2.gamma_size = None;
+    let _g3 = s2
+        .gamma_manager
+        .as_ref()
+        .unwrap()
+        .get_gamma_control(s2.output.as_ref().unwrap(), &qh2, ());
+    q2.roundtrip(&mut s2).unwrap();
+    assert!(!s2.gamma_failed);
+    assert_eq!(s2.gamma_size, Some(size as u32));
 }

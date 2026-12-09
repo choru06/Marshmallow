@@ -173,6 +173,11 @@ impl State {
         if matches!(&self.backend, Backend::Headless(backend) if backend.busy() || backend.failed() || backend.is_suspended()) {
             return;
         }
+        let pending_lock_early = matches!(self.lock, LockState::Pending(_)) && self.primary_lock_epoch != Some(self.lock_epoch);
+        if self.output_power.is_off(&self.output.name()) && !pending_lock_early {
+            self.primary_dirty = false;
+            return;
+        }
         self.validate_overview();
         self.fanout_redraw();
         self.primary_dirty = false;
