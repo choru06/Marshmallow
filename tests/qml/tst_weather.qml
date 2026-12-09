@@ -517,6 +517,37 @@ Item {
             network.respond(2, {results: [location("늦은 검색")]});
             compare(weather.results.length, 0);
         }
+        function test_wall_deadlines_and_duplicate_callbacks_cannot_publish() {
+            selectSaved();
+            network.respond(0,forecast(0,12));
+            network.respond(0,forecast(0,30));
+            compare(weather.data.temperature,12);
+            verify(weather.refresh());
+            weather.forecastStartedAt=Date.now()-16000;
+            network.respond(1,forecast(0,35));
+            compare(weather.data.temperature,12);
+            verify(weather.stale && !weather.loading && network.requests[1].aborted);
+            verify(weather.refresh());
+            weather.forecastStartedAt=Date.now()+3600000;
+            verify(!weather.refreshIfDue());
+            verify(network.requests[2].aborted);
+            network.respond(2,forecast(0,40));
+            compare(weather.data.temperature,12);
+            verify(weather.refresh());
+            network.respond(3,forecast(0,8));
+            compare(weather.data.temperature,8);
+            verify(!weather.stale);
+            verify(weather.search("서울"));
+            network.respond(4,{results:[location("서울")]});
+            network.respond(4,{results:[location("중복")]});
+            compare(weather.results[0].name,"서울");
+            verify(weather.search("부산"));
+            weather.searchStartedAt=Date.now()-16000;
+            network.respond(5,{results:[location("늦은 검색")]});
+            compare(weather.results.length,0);
+            verify(!weather.searching && weather.searchError.includes("늦습니다"));
+            verify(network.requests[5].aborted);
+        }
         function test_weather_timeout_and_invalid_temperature_do_not_become_zero() {
             selectSaved();
             const malformed = forecast();

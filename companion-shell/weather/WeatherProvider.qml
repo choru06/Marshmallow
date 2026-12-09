@@ -50,6 +50,8 @@ QtObject {
     property string loadedLocation: ""
     property int forecastToken: 0
     property int searchToken: 0
+    property double forecastStartedAt: 0
+    property double searchStartedAt: 0
     property var forecastRequest: null
     property var searchRequest: null
     property bool ready: false
@@ -68,6 +70,7 @@ QtObject {
         forecastToken++;
         const active = forecastRequest;
         forecastRequest = null;
+        forecastStartedAt = 0;
         loading = false;
         forecastDeadline.stop();
         if (active && typeof active.abort === "function") active.abort();
@@ -76,9 +79,21 @@ QtObject {
         searchToken++;
         const active = searchRequest;
         searchRequest = null;
+        searchStartedAt = 0;
         searching = false;
         searchDeadline.stop();
         if (active && typeof active.abort === "function") active.abort();
+    }
+    function expireForecast() {
+        if (!loading) return;
+        abortForecast();
+        error = "날씨 서비스 응답이 늦습니다. 잠시 후 다시 시도해 주세요.";
+        scheduleRetry();
+    }
+    function expireSearch() {
+        if (!searching) return;
+        abortSearch();
+        searchError = "지역 검색 응답이 늦습니다. 잠시 후 다시 시도해 주세요.";
     }
     // A manual/visibility refresh can run before the coalesced configure().
     // Reconcile first; never relabel the old reading with the new location.
@@ -113,10 +128,15 @@ QtObject {
     function refresh() {
         if (!enabled || !locationValid) return false;
         if (loadedLocation !== locationKey) reconcileLocation();
-        if (loading) return false;
+        if (loading) {
+            if (Logic.requestFresh(forecastStartedAt,Date.now(),forecastDeadline.interval)) return false;
+            observeWake(Date.now());
+            expireForecast();
+        }
         const key = locationKey;
         const token = ++forecastToken;
         previousReadingStale = stale;
+        forecastStartedAt = Date.now();
         loading = true;
         error = "";
         wakeRetryTimer.stop();
@@ -124,11 +144,20 @@ QtObject {
         forecastDeadline.restart();
         try {
             const active = get(Logic.forecastUrl(latitude, longitude), (status, body) => {
-                if (token !== weather.forecastToken || !weather.enabled || key !== weather.locationKey) return;
+                if (token !== weather.forecastToken || !weather.loading || !weather.enabled || key !== weather.locationKey) return;
+                const now = Date.now();
+                if (!Logic.requestFresh(weather.forecastStartedAt,now,forecastDeadline.interval)) {
+                    weather.clockNow = now;
+                    weather.observeWake(now);
+                    weather.expireForecast();
+                    return;
+                }
+                weather.forecastToken++;
+                weather.forecastStartedAt = 0;
                 weather.forecastRequest = null;
                 weather.loading = false;
                 forecastDeadline.stop();
-                weather.clockNow = Date.now();
+                weather.clockNow = now;
                 const parsed = status >= 200 && status < 300 ? Logic.parseCurrent(body, weather.clockNow) : null;
                 if (parsed) {
                     weather.data = parsed;
@@ -145,8 +174,8 @@ QtObject {
             // A fixture or a cache can complete synchronously during get().
             if (loading && token === forecastToken) forecastRequest = active;
         } catch (_) {
-            loading = false;
-            forecastDeadline.stop();
+            if (token !== forecastToken || !loading) return true;
+            abortForecast();
             error = "날씨 서비스에 연결하지 못했습니다.";
             scheduleRetry();
         }
@@ -180,6 +209,11 @@ QtObject {
         const now = Date.now();
         clockNow = now;
         observeWake(now);
+        if (searching && !Logic.requestFresh(searchStartedAt,now,searchDeadline.interval)) expireSearch();
+        if (loading && !Logic.requestFresh(forecastStartedAt,now,forecastDeadline.interval)) {
+            expireForecast();
+            return false;
+        }
         if (!enabled || !locationValid) return false;
         if (loadedLocation !== locationKey) return refresh();
         if (loading || !due(now)) return false;
@@ -224,12 +258,19 @@ QtObject {
         const url = Logic.searchUrl(searchedQuery);
         if (!url) { searchError = "도시나 지역 이름을 두 글자 이상 입력해 주세요."; return false; }
         const token = ++searchToken;
+        searchStartedAt = Date.now();
         searching = true;
         searchError = "";
         searchDeadline.restart();
         try {
             const active = get(url, (status, body) => {
-                if (token !== weather.searchToken) return;
+                if (token !== weather.searchToken || !weather.searching) return;
+                if (!Logic.requestFresh(weather.searchStartedAt,Date.now(),searchDeadline.interval)) {
+                    weather.expireSearch();
+                    return;
+                }
+                weather.searchToken++;
+                weather.searchStartedAt = 0;
                 weather.searchRequest = null;
                 weather.searching = false;
                 searchDeadline.stop();
@@ -241,8 +282,8 @@ QtObject {
             });
             if (searching && token === searchToken) searchRequest = active;
         } catch (_) {
-            searching = false;
-            searchDeadline.stop();
+            if (token !== searchToken || !searching) return true;
+            abortSearch();
             searchError = "지역 검색 서비스에 연결하지 못했습니다.";
         }
         return true;
@@ -278,22 +319,13 @@ QtObject {
         id: forecastDeadline
         objectName: "weatherRequestTimeout"
         interval: 15000
-        onTriggered: {
-            if (!weather.loading) return;
-            weather.abortForecast();
-            weather.error = "날씨 서비스 응답이 늦습니다. 잠시 후 다시 시도해 주세요.";
-            weather.scheduleRetry();
-        }
+        onTriggered: weather.expireForecast()
     }
     property QtObject searchTimeout: Timer {
         id: searchDeadline
         objectName: "weatherSearchTimeout"
         interval: 15000
-        onTriggered: {
-            if (!weather.searching) return;
-            weather.abortSearch();
-            weather.searchError = "지역 검색 응답이 늦습니다. 잠시 후 다시 시도해 주세요.";
-        }
+        onTriggered: weather.expireSearch()
     }
     // One cheap minute tick drives both the age display and the 30-minute
     // cadence, so a resume is noticed within a minute without extra polling.
