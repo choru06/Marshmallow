@@ -1375,13 +1375,38 @@ Scope {
         if (verb === "mic-volume") return audioState.sourceReady === true && audioState.micPercent >= 0;
         return liveVolume && liveVolume.sinkReady === true && ["sound","volume"].includes(verb);
     }
-    function startNativeAudio(verb,arg) {
+    // The queued gesture owns the provider and its continuous default-device
+    // lifetime, not whichever node happens to be default at dispatch.
+    function audioAuthority(verb) {
+        if (!nativeAudio(verb)) return null;
+        const input = verb === "mic-volume";
+        return {verb:verb, state:audioState, node:input ? audioState.source : audioState.sink,
+            epoch:input ? audioState.sourceEpoch : audioState.sinkEpoch};
+    }
+    function audioAuthorityCurrent(authority) {
+        if (!authority || authority.state !== audioState || !nativeAudio(authority.verb)) return false;
+        const input = authority.verb === "mic-volume";
+        return authority.node === (input ? audioState.source : audioState.sink)
+            && authority.epoch === (input ? audioState.sourceEpoch : audioState.sinkEpoch);
+    }
+    function startNativeAudio(verb,arg,authority) {
+        if (!audioAuthorityCurrent(authority)) {
+            actionMessage = "소리 장치가 변경되었습니다. 다시 조절하세요.";
+            Qt.callLater(nextAction);
+            return false;
+        }
         audioConfirm.token = deviceState.beginScopedMutation(scene, "audio");
         if (!audioConfirm.token) return false;
         actionMessage = "";
+        // Slot and message publication can synchronously change the default.
+        if (!deviceState.liveMutation(audioConfirm.token) || !audioAuthorityCurrent(authority)) {
+            finishNativeAudio({ok:false,message:"소리 장치가 변경되었습니다. 다시 조절하세요."});
+            return false;
+        }
         let expected = null;
-        try { expected = audioState.requestSound(verb,arg); } catch (_) {}
+        try { expected = authority.state.requestSound(verb,arg); } catch (_) {}
         if (!expected) { finishNativeAudio({ok:false,message:"소리 설정을 시작하지 못했습니다."}); return false; }
+        audioConfirm.authority = authority;
         audioConfirm.expected = expected;
         audioConfirm.attempts = 0;
         audioConfirm.restart();
@@ -1389,6 +1414,7 @@ Scope {
     }
     function finishNativeAudio(result) {
         const token = audioConfirm.token;
+        audioConfirm.authority = null;
         audioConfirm.token = 0;
         deviceState.finishMutation(token, result);
         if (!result.ok) {
@@ -1402,11 +1428,12 @@ Scope {
         interval: 150
         repeat: true
         property var expected: null
+        property var authority: null
         property int token: 0
         property int attempts: 0
         onTriggered: {
             attempts++;
-            const observed = scene.audioState ? scene.audioState.soundObservation(expected) : null;
+            const observed = scene.audioAuthorityCurrent(authority) ? authority.state.soundObservation(expected) : null;
             if ((observed && observed.matches) || attempts >= 12 || !observed) {
                 stop();
                 expected = null;
@@ -1625,15 +1652,20 @@ Scope {
         }
         // PipeWire writes are independently confirmed; do not wait for a
         // native D-Bus radio request on this or another output.
-        if (nativeAudio(verb) && !action.running && actionQueue.length === 0 && !deviceActionBlocked(verb))
-            return startNativeAudio(verb,arg);
+        const audioIntent = audioAuthority(verb);
+        if (audioIntent && !action.running && actionQueue.length === 0 && !deviceActionBlocked(verb))
+            return startNativeAudio(verb,arg,audioIntent);
         if (nativeRadio(verb) && !action.running && !action.mutationToken && actionQueue.length === 0 && !deviceActionBlocked(verb))
             return startRadioSlot(verb,arg);
         if (action.running || action.mutationToken || actionQueue.length > 0 || deviceActionBlocked(verb)
                 || ((audioConfirm.token || nativeRadioBusy) && !nativeRadio(verb) && !nativeAudio(verb))) {
             // Keep taps made while the helper is busy, such as repeated volume steps.
-            const epoch = nativeRadio(verb) ? taskMonitor.radioQueueEpoch(verb) : "";
-            const queued = ActionQueue.append(actionQueue, verb, arg, 8, epoch);
+            const epoch = audioIntent || (nativeRadio(verb) ? taskMonitor.radioQueueEpoch(verb) : "");
+            // Retired native audio gestures must not occupy the bounded queue
+            // and prevent the first new gesture on the replacement device.
+            const pending = actionQueue.filter(entry => !entry[2] || typeof entry[2] !== "object"
+                || audioAuthorityCurrent(entry[2]));
+            const queued = ActionQueue.append(pending, verb, arg, 8, epoch);
             if (queued) actionQueue = queued;
             else actionMessage = "앞선 작업을 마친 뒤 다시 시도하세요.";
             Qt.callLater(nextAction);
@@ -1642,8 +1674,9 @@ Scope {
         startAction(verb, arg);
     }
     function startAction(verb, arg) {
+        const audioIntent = audioAuthority(verb);
+        if (audioIntent) { startNativeAudio(verb,arg,audioIntent); return; }
         actionMessage = "";
-        if (nativeAudio(verb)) { startNativeAudio(verb,arg); return; }
         if (nativeRadio(verb)) { startRadioSlot(verb,arg); return; }
         action.verb = verb;
         action.mutationToken = deviceVerbs.includes(verb) ? deviceState.beginMutation(scene) : 0;
@@ -1665,8 +1698,9 @@ Scope {
     }
     function nextAction() {
         if (action.running || actionQueue.length === 0) return;
-        const retired = entry => typeof entry[2] === "string" && ActionQueue.retiredNative(entry,
-            standaloneMonitor ? taskMonitor.radioQueueEpoch(entry[0]) : "", nativeRadio(entry[0]));
+        const retired = entry => entry[2] && typeof entry[2] === "object" ? !audioAuthorityCurrent(entry[2])
+            : typeof entry[2] === "string" && ActionQueue.retiredNative(entry,
+                standaloneMonitor ? taskMonitor.radioQueueEpoch(entry[0]) : "", nativeRadio(entry[0]));
         const ready = entry => {
             if (retired(entry)) return true;
             const verb = entry[0];
@@ -1680,8 +1714,13 @@ Scope {
         const next = actionQueue[index];
         actionQueue = actionQueue.slice(0,index).concat(actionQueue.slice(index+1));
         if (retired(next)) {
-            actionMessage = "기기 제어 연결이 변경되었습니다. 다시 선택하세요.";
+            actionMessage = typeof next[2] === "object" ? "소리 장치가 변경되었습니다. 다시 조절하세요."
+                : "기기 제어 연결이 변경되었습니다. 다시 선택하세요.";
             Qt.callLater(nextAction);
+            return;
+        }
+        if (next[2] && typeof next[2] === "object") {
+            startNativeAudio(next[0],next[1],next[2]);
             return;
         }
         startAction(next[0], next[1]);

@@ -93,7 +93,7 @@ def screen_fixture(source):
             raise AssertionError(f"Expected the production {module} import")
         imports.extend(matches)
     parts = [block(source, r"^    function " + name + r"\([^\n]*\) \{")
-             for name in ("nativeAudio", "startNativeAudio", "finishNativeAudio", "nativeRadio", "nativeMutationScope", "deviceActionBlocked", "finishNativeRadio", "acquireRadioSlot", "finishRadioSlot", "startRadioSlot", "joinSecureWifi", "runAction", "startAction", "nextAction", "cancelFilePlace", "cancelDisplayIdentification", "hasFavoriteFolder", "openFilePlace", "discardPendingMicLevels")]
+             for name in ("nativeAudio", "audioAuthority", "audioAuthorityCurrent", "startNativeAudio", "finishNativeAudio", "nativeRadio", "nativeMutationScope", "deviceActionBlocked", "finishNativeRadio", "acquireRadioSlot", "finishRadioSlot", "startRadioSlot", "joinSecureWifi", "runAction", "startAction", "nextAction", "cancelFilePlace", "cancelDisplayIdentification", "hasFavoriteFolder", "openFilePlace", "discardPendingMicLevels")]
     parts.extend([
         block(source, r"^    BridgeProcess \{\n        id: action\b"),
         block(source, r"^    BridgeProcess \{\n        id: filePlaceRequest\b"),
@@ -229,6 +229,12 @@ QtObject {
         property bool sourceReady: true
         property var sink: null
         property var source: null
+        property double sinkEpoch: 0
+        property double sourceEpoch: 0
+        onSinkChanged: sinkEpoch++
+        onSourceChanged: sourceEpoch++
+        onSinkReadyChanged: sinkEpoch++
+        onSourceReadyChanged: sourceEpoch++
         property bool sourceSelectionBusy: false
         property bool sinkSelectionBusy: false
         property int micPercent: 45
@@ -716,7 +722,7 @@ QtObject {
         self.assertEqual(self.audio.property("writes"),1)
         call(self.b,"runAction","volume","65")
         self.assertEqual(self.audio.property("writes"),1, "same audio lease is shared across outputs")
-        self.assertEqual(value(self.b,"actionQueue"),[["volume","65"]])
+        self.assertEqual([row[:2] for row in value(self.b,"actionQueue")],[["volume","65"]])
         self.assertEqual(self.worker_a.property("starts"),0)
         QTest.qWait(220)
         self.assertTrue(self.monitor.property("radioBusy"))
@@ -788,7 +794,7 @@ QtObject {
         self.assertTrue(self.state.property("mutationBusy"))
         call(self.b, "runAction", "volume", "65")
         call(self.b, "runAction", "brightness", "50")
-        self.assertEqual(value(self.b, "actionQueue"), [["volume", "65"], ["brightness", "50"]])
+        self.assertEqual([row[:2] for row in value(self.b, "actionQueue")], [["volume", "65"], ["brightness", "50"]])
         self.audio.setProperty("defaultSink", 2)
         self.assertEqual(value(self.b, "actionQueue"), [["brightness", "50"]])
         self.complete(self.worker_a, {"ok": True, "value": {**FULL, "brightness": 80}})
@@ -809,13 +815,32 @@ QtObject {
         call(self.a, "runAction", "brightness", "80")
         call(self.b, "runAction", "volume", "65")
         call(self.b, "runAction", "brightness", "50")
-        self.assertEqual(value(self.b, "actionQueue"), [["volume", "65"], ["brightness", "50"]])
+        self.assertEqual([row[:2] for row in value(self.b, "actionQueue")], [["volume", "65"], ["brightness", "50"]])
         self.audio.setProperty("sink", second_sink)
         self.assertEqual(self.audio.property("defaultSink"), 1)
         self.assertEqual(value(self.b, "actionQueue"), [["brightness", "50"]])
         self.complete(self.worker_a, {"ok": True, "value": {**FULL, "brightness": 80}})
         self.assertEqual(self.command(self.worker_b), ["brightness", "50"])
         self.assertEqual(self.audio.property("writes"), 0)
+
+    def test_native_sound_queue_retires_on_provider_loss_and_recovers(self):
+        self.enable_native_radios()
+        self.a.setProperty("audioState", self.audio)
+        self.b.setProperty("audioState", self.audio)
+        call(self.a, "runAction", "brightness", "80")
+        call(self.b, "runAction", "sound", "mute")
+        self.assertEqual([row[:2] for row in value(self.b, "actionQueue")], [["sound", "mute"]])
+        self.audio.setProperty("sinkReady", False)
+        self.complete(self.worker_a, {"ok": True, "value": {**FULL, "brightness": 80}})
+        QTest.qWait(10)
+        self.assertEqual(value(self.b, "actionQueue"), [])
+        self.assertEqual(self.audio.property("writes"), 0)
+        self.assertEqual(self.worker_b.property("starts"), 0)
+        self.audio.setProperty("sinkReady", True)
+        self.assertTrue(call(self.b, "runAction", "volume", "25"))
+        self.assertEqual(self.audio.property("writes"), 1)
+        QTest.qWait(220)
+        self.assertEqual(value(self.state, "value")["sound"]["value"], 25)
 
     def test_paired_device_list_reuses_live_record(self):
         self.enable_native_radios()
