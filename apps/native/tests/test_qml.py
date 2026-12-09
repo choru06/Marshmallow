@@ -398,6 +398,48 @@ class QmlTests(unittest.TestCase):
         self.assertEqual(len(clears), 3)
         self.assertFalse(self.warnings, self.warnings)
 
+    def test_clipboard_removed_selection_and_transform_are_revoked(self):
+        from PySide6.QtCore import QMimeData
+        class FixtureClipboard:
+            def __init__(self):
+                self.mime = QMimeData()
+                self.written = []
+            def mimeData(self):
+                return self.mime
+            def setText(self, text):
+                self.written.append(text)
+        clipboard = FixtureClipboard()
+        self.load("clipboard", clipboard=clipboard, clipboard_clock=lambda: 0)
+        self.window.resize(960, 740)
+        QTest.qWait(60)
+        for text in ("first", "second"):
+            clipboard.mime.setText(text)
+            self.click("clipCapture")
+            self.click("confirmButton")
+        selected = self.window.property("selectedId")
+        button = self.item("clipCopy")
+        p = button.mapToScene(button.boundingRect().center())
+        point = QPoint(round(p.x()), round(p.y()))
+        QTest.mousePress(self.window, Qt.MouseButton.LeftButton, pos=point)
+        self.assertTrue(button.property("down"))
+        self.assertTrue(self.host.removeClipboard(selected))
+        QTest.mouseRelease(self.window, Qt.MouseButton.LeftButton, pos=point)
+        QTest.qWait(50)
+        self.assertEqual(clipboard.written, [])
+        self.assertEqual(self.window.property("selectedId"), "")
+        self.assertEqual(self.item("clipTextPreview").property("text"), "")
+        self.assertFalse(button.isEnabled())
+        self.click("clipRow0")
+        self.assertEqual(self.item("clipTextPreview").property("text"), "first")
+        self.click("clipTransform")
+        self.assertEqual(self.item("clipTransformPreview").property("text"), "first")
+        self.assertTrue(self.host.removeClipboard(self.window.property("selectedId")))
+        QTest.qWait(80)
+        self.assertFalse(self.item("clipCopy").isEnabled())
+        self.assertEqual(self.item("clipTextPreview").property("text"), "")
+        self.assertEqual(clipboard.written, [])
+        self.assertFalse(self.warnings, self.warnings)
+
     def test_clipboard_session_end_resets_search_filters(self):
         from PySide6.QtCore import QMimeData
 
