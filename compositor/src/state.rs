@@ -648,32 +648,56 @@ impl State {
         }
     }
 
+    fn gamma_backend(&self, output: &Output) -> Option<&crate::backend::headless::HeadlessBackend> {
+        if !self.space.outputs().any(|mapped| mapped == output) {
+            return None;
+        }
+        if output == &self.output {
+            return match &self.backend {
+                Backend::Headless(backend) => Some(backend),
+                _ => None,
+            };
+        }
+        self.extra_outputs.iter().find(|extra| &extra.output == output).map(|extra| &extra.backend)
+    }
+
+    pub(crate) fn gamma_output_size(&self, output: &Output) -> Option<usize> {
+        let name = output.name();
+        if self.outputs().filter(|known| known.name() == name).count() != 1 {
+            return None;
+        }
+        self.gamma_backend(output)?.gamma_length()
+            .filter(|&size| crate::handlers::gamma_control::supported_size(size))
+    }
+
     pub(crate) fn apply_pending_gamma(&mut self) {
         let updates = self.gamma_control.take_dirty_outputs();
         if updates.is_empty() {
             return;
         }
-        let primary_name = self.output.name();
         for (name, ramp) in updates {
-            let apply_to = |headless: &crate::backend::headless::HeadlessBackend,
-                            ramp: &Option<crate::handlers::gamma_control::GammaRamp>| {
-                let len = headless
-                    .gamma_length()
-                    .unwrap_or(crate::handlers::gamma_control::DEFAULT_GAMMA_SIZE);
-                let table = match ramp {
-                    Some(r) if r.red.len() == len => r.clone(),
-                    _ => crate::handlers::gamma_control::GammaRamp::identity(len),
+            let result = (|| {
+                let mut matches = self.outputs().filter(|output| output.name() == name);
+                let output = matches.next().ok_or("gamma output disappeared")?;
+                if matches.next().is_some() { return Err("ambiguous gamma output".to_owned()); }
+                let len = self.gamma_output_size(output).ok_or("gamma unsupported by output")?;
+                let backend = self.gamma_backend(output).ok_or("gamma backend unavailable")?;
+                let identity;
+                let table = match ramp.as_ref() {
+                    Some(r) if r.red.len() == len && r.green.len() == len && r.blue.len() == len => r,
+                    Some(_) => return Err("hardware gamma size changed".to_owned()),
+                    None => {
+                        identity = crate::handlers::gamma_control::GammaRamp::identity(len);
+                        &identity
+                    }
                 };
-                if let Err(err) = headless.set_gamma(&table.red, &table.green, &table.blue) {
-                    warn!(output = %name, %err, "failed to apply DRM gamma ramp");
+                backend.set_gamma(&table.red, &table.green, &table.blue)
+            })();
+            if let Err(err) = result {
+                warn!(output = %name, %err, "failed to apply DRM gamma ramp");
+                if ramp.is_some() {
+                    self.gamma_control.fail_output(&name);
                 }
-            };
-            if name == primary_name {
-                if let Backend::Headless(ref headless) = self.backend {
-                    apply_to(headless, &ramp);
-                }
-            } else if let Some(extra) = self.extra_outputs.iter().find(|e| e.output.name() == name) {
-                apply_to(&extra.backend, &ramp);
             }
         }
     }
