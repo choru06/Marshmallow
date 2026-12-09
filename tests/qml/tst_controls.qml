@@ -13,6 +13,7 @@ Item {
     Shell.TimerState { id: countdown; theme: config }
     Shell.MediaState { id: sharedMedia }
     Standalone.IdleInhibitState { id: idleLease; executable:"fixture-daemon" }
+    Component { id: networkCopyFixture; Shell.NetworkCopyButton {} }
     Component { id: recordingComponent; Shell.RecordingState { allowed: true } }
     Component { id: extrasComponent; Shell.SessionExtras {} }
     Component { id: timedQuietCenterComponent; Shell.NotifyCenter {} }
@@ -428,9 +429,7 @@ Item {
             verify(!card.summaryReady);
         }
         function test_network_copy_contact_cannot_cross_observation_replacement() {
-            const component=Qt.createComponent("../../companion-shell/NetworkCopyButton.qml");
-            compare(component.status,Component.Ready,component.errorString());
-            const button=createTemporaryObject(component,root,{theme:config,width:160,height:50,
+            const button=createTemporaryObject(networkCopyFixture,root,{theme:config,width:160,height:50,z:1000,
                 observation:{},payload:"192.0.2.1",text:"복사"});
             verify(button);
             let values=[];

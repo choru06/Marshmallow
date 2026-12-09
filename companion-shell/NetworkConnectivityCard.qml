@@ -129,6 +129,10 @@ ColumnLayout {
             objectName: "networkConnectivitySeal"
             theme: card.theme
             Layout.alignment: Qt.AlignTop
+            Layout.minimumWidth: 20
+            Layout.minimumHeight: 20
+            Layout.maximumWidth: 20
+            Layout.maximumHeight: 20
             kind: Observation.connectivityMark(card.snapshot ? card.snapshot.connectivity : "", false)
         }
         ToolLabel {
@@ -153,6 +157,10 @@ ColumnLayout {
             objectName: "networkResolutionSeal"
             theme: card.theme
             Layout.alignment: Qt.AlignTop
+            Layout.minimumWidth: 20
+            Layout.minimumHeight: 20
+            Layout.maximumWidth: 20
+            Layout.maximumHeight: 20
             kind: Observation.connectivityMark(card.snapshot ? card.snapshot.resolution : "", true)
         }
         ToolLabel {

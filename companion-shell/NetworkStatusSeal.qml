@@ -6,7 +6,8 @@ Rectangle {
     id: seal
     required property var theme
     property string kind: "unknown"
-    width: 20; height: 20; radius: 10
+    implicitWidth: 20; implicitHeight: 20
+    width: implicitWidth; height: implicitHeight; radius: 10
     color: theme.paper
     border.width: theme.highContrast === true ? 2 : 1
     border.color: theme.berry
