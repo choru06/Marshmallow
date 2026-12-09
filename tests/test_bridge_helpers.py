@@ -1321,6 +1321,30 @@ esac"""
         self.assertEqual(result["session"], ["lock", "logout", "suspend", "poweroff"])
         session.assert_called_once_with()
 
+    def test_power_actions_overlaps_permission_reads_on_one_session(self):
+        import threading
+        spec = importlib.util.spec_from_file_location("bridge_power_reads", BRIDGE)
+        bridge = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(bridge)
+        context = (":1.42", "/org/freedesktop/login1/session/_32")
+        barrier = threading.Barrier(2)
+
+        def permission(observed, method):
+            self.assertEqual(observed, context)
+            barrier.wait(timeout=2)
+            return method == "PowerOff"
+
+        with patch.object(bridge, "local_session", return_value=context) as session, \
+                patch.object(bridge, "can_power", side_effect=permission) as can:
+            self.assertEqual(bridge.power_actions(), ["poweroff"])
+            session.assert_called_once_with()
+            self.assertCountEqual([call.args for call in can.call_args_list],
+                                  [(context, "Reboot"), (context, "PowerOff")])
+        with patch.object(bridge, "local_session", return_value=None), \
+                patch.object(bridge, "can_power") as can:
+            self.assertEqual(bridge.power_actions(), [])
+            can.assert_not_called()
+
     def test_standalone_power_checks_session_and_noninteractive_authorization(self):
         def bus(remote, allowed):
             return f"""case "$*" in

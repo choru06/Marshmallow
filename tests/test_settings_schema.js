@@ -436,3 +436,30 @@ for (const id of ["soft", "focus", "evening", "minimal"]) equal(Object.hasOwn(sc
 equal(schema.preset("__proto__"), null);
 equal(schema.preset("unknown"), null);
 console.log(`PASS settings schema: ${assertions} migration, validation, privacy, schedule, and preset assertions`);
+
+// Compare against the original scalar-loop contract, including malformed
+// UTF-16 units and a pair crossing the editor's 160-unit limit.
+{
+    function reference(value) {
+        if (typeof value !== "string") return "";
+        let result = "";
+        for (const ch of value.trim()) {
+            if (result.length + ch.length > 160) break;
+            const cp = ch.charCodeAt(0);
+            result += ch.length === 1 && cp >= 0xd800 && cp <= 0xdfff ? "\uFFFD" : ch;
+        }
+        return result.trim();
+    }
+    const alphabet = ["한","a"," ","\r","\n","\t","\u00a0","\ud800","\udc00","😀","e\u0301","ᄀ","ᅡ"];
+    for (const left of alphabet) for (const right of alphabet)
+        for (const n of [0,1,157,158,159,160,161,162])
+            equal(schema.taskText("한".repeat(n)+left+right+"  끝 "), reference("한".repeat(n)+left+right+"  끝 "));
+    const rows = [{id:"same",text:" "},{id:"same",text:"valid"},{id:"same",text:"duplicate"},
+        {id:"__proto__",text:"원본"}, {id:"constructor",text:"😀"}, {id:"bad space",text:"invalid"}];
+    for (let i=0;i<120;i++) rows.push({id:"task-"+i,text:"한글 "+i,done:i%2===0});
+    const actual = schema.normalizeTasks(rows);
+    equal(actual.length,100);
+    equal(Array.from(actual.slice(0,3),row=>row.id),["same","__proto__","constructor"]);
+    equal(actual[0].text,"valid");
+    equal(actual[99].id,"task-96");
+}

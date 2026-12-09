@@ -190,8 +190,14 @@ function calendarDate(value) {
 // units explicitly so a recovered task is valid Unicode, not silently lost.
 function taskText(value) {
     if (typeof value !== "string") return "";
+    const trimmed = value.trim();
+    // Ordinary BMP text needs no scalar-by-scalar repair. Inspect only
+    // the retained prefix; a high surrogate at its boundary takes the
+    // existing code-point path, which never splits a valid pair.
+    const prefix = trimmed.slice(0, 160);
+    if (!/[\uD800-\uDFFF]/.test(prefix)) return prefix.trim();
     let result = "";
-    for (const character of value.trim()) {
+    for (const character of trimmed) {
         if (result.length + character.length > 160) break;
         const code = character.charCodeAt(0);
         result += character.length === 1 && code >= 0xd800 && code <= 0xdfff ? "\uFFFD" : character;
@@ -200,15 +206,15 @@ function taskText(value) {
 }
 function normalizeTasks(values) {
     if (!Array.isArray(values)) return [];
-    var result = [], ids = [];
+    var result = [], ids = new Set();
     for (var index = 0; index < values.length && result.length < 100; index++) {
         var item = values[index];
         if (!isObject(item) || typeof item.id !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(item.id)
-            || ids.indexOf(item.id) >= 0 || typeof item.text !== "string") continue;
+            || ids.has(item.id) || typeof item.text !== "string") continue;
         var text = taskText(item.text);
         if (!text) continue;
         result.push({id: item.id, text: text, done: flag(item.done, false)});
-        ids.push(item.id);
+        ids.add(item.id);
     }
     return result;
 }

@@ -54,3 +54,28 @@ test("keyboard selection clamps and preserves category identity",()=>{
     assert.equal(logic.restoreIndex(rows,{kind:"workspace",key:"missing"}),0);
     assert.equal(logic.safeLabel("a\u202eb"),"a\ufffdb");
 });
+
+test("compiled scoring preserves exact rank, duplicate terms and punctuation",()=>{
+    function reference(query,fields) {
+        const tokens=query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+        const values=fields.map(v=>String(v).toLowerCase());
+        let score=0;
+        for(const t of tokens) {
+            let best=0;
+            for(const v of values) {
+                const compact=v.replace(/[\s._-]/g,""),needle=t.replace(/[\s._-]/g,"");
+                best=Math.max(best,v===t?100:v.startsWith(t)?85:v.includes(t)?65:
+                    needle&&compact.includes(needle)?50:/^[ㄱ-ㅎ]+$/.test(t)&&logic.initials(v).includes(t)?45:0);
+            }
+            if(!best)return -1;
+            score+=best;
+        }
+        return score;
+    }
+    const fields=["org.blender.Blender","Blender","창 검색","작업 환경","café","ＡＢＣ","file_02","", "a-b"];
+    const queries=["","blender","blender blender","orgblender","ㅊ ㄱㅅ","ㅈㅇ","ㄱ","file02","_","-","a.b","café","abc","none"];
+    for(const q of queries) for(let i=0;i<fields.length;i++) for(let j=i;j<fields.length;j++) {
+        const values=[fields[i],fields[j]];
+        assert.equal(logic.localScore(q,values),reference(q,values),JSON.stringify([q,values]));
+    }
+});

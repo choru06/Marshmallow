@@ -1817,8 +1817,9 @@ def can_power(context, method):
 
 
 def power_actions():
-    context = local_session()
-    return [action for action, method in POWER_METHODS.items() if can_power(context, method)]
+    # This is a display-only capability read. The actual power action
+    # independently rechecks the active local session and authorization.
+    return capability_power_actions(local_session(), include_suspend=False)
 
 
 def capability_power_actions(context, *, include_suspend):

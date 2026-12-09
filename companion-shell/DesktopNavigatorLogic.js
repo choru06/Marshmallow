@@ -51,31 +51,50 @@ function initials(s) {
     const letters="ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ";
     return Array.from(s,c=>{const n=c.charCodeAt(0);return n>=0xac00&&n<=0xd7a3?letters[Math.floor((n-0xac00)/588)]:c;}).join("");
 }
-function localScore(query,fields) {
-    const tokens=query.trim().toLowerCase().split(/\s+/).filter(Boolean);
-    const values=fields.map(v=>String(v).toLowerCase());
+// Compile query terms once for all local candidates. Compute punctuation
+// folding and Hangul initials only when lower-ranked matches need them.
+function localTerms(query) {
+    return query.trim().toLowerCase().split(/\s+/).filter(Boolean).map(text => ({
+        text, needle: text.replace(/[\s._-]/g, ""), fuzzy: /^[ㄱ-ㅎ]+$/.test(text)
+    }));
+}
+function scoreLocalTerms(tokens, fields) {
+    if (!tokens.length) return 0;
+    const values=fields.map(v=>({text:String(v).toLowerCase()}));
     let score=0;
-    for (const t of tokens) {
+    for (const {text:t, needle, fuzzy} of tokens) {
         let best=0;
-        for (const v of values) {
-            const compact=v.replace(/[\s._-]/g,""),needle=t.replace(/[\s._-]/g,"");
-            best=Math.max(best,v===t?100:v.startsWith(t)?85:v.includes(t)?65:
-                needle&&compact.includes(needle)?50:/^[ㄱ-ㅎ]+$/.test(t)&&initials(v).includes(t)?45:0);
+        for (const value of values) {
+            const v=value.text;
+            if (v===t) { best=100; break; }
+            if (best<85 && v.startsWith(t)) { best=85; continue; }
+            if (best<65 && v.includes(t)) { best=65; continue; }
+            if (best<50 && needle) {
+                if (value.compact===undefined) value.compact=v.replace(/[\s._-]/g,"");
+                if (value.compact.includes(needle)) { best=50; continue; }
+            }
+            if (best<45 && fuzzy) {
+                if (value.leading===undefined) value.leading=initials(v);
+                if (value.leading.includes(t)) best=45;
+            }
         }
         if (!best) return -1;
         score+=best;
     }
     return score;
 }
+function localScore(query,fields) {
+    return scoreLocalTerms(localTerms(query),fields);
+}
 function localRows(s,profiles) {
     if (!validSpec(s)) return [];
-    const rows=[];
+    const rows=[], terms=localTerms(s.query);
     if (s.kind==="all"||s.kind==="profiles") {
         for (const p of profiles) {
             if (p.status!=="saved") continue;
             const title=p.name||"기본 슬롯";
             const apps=p.members.map(m=>m.appId);
-            const rank=localScore(s.query,[title,"프로필 작업 환경 profile",String(p.workspace),...apps]);
+            const rank=scoreLocalTerms(terms,[title,"프로필 작업 환경 profile",String(p.workspace),...apps]);
             if (rank>=0) {
                 rows.push({kind:"profile",key:p.name,title,rank,detail:apps.slice(0,3).map(a=>a.slice(0,40)).join(" / "),
                     workspace:p.workspace,count:p.members.length,hidden:0,target:""});
@@ -84,7 +103,7 @@ function localRows(s,profiles) {
     }
     if (s.kind==="all"||s.kind==="tools") {
         for (const t of tools) {
-            const rank=localScore(s.query,[t.title,t.detail,t.key]);
+            const rank=scoreLocalTerms(terms,[t.title,t.detail,t.key]);
             if (rank>=0) rows.push(Object.assign({},t,{rank:rank,kind:"tool",workspace:0,count:0,hidden:0,target:""}));
         }
     }
