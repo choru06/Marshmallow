@@ -14,7 +14,10 @@ Item {
     readonly property var groups: Catalog.visibleGroups({
         standalone: stateModel.standaloneMode !== false,
         profileShortcuts: stateModel.profileShortcuts === true,
-        profileKeymap: stateModel.profileKeymap
+        profileKeymap: stateModel.profileKeymap,
+        profileBackend: stateModel.profileBackend,
+        taskManagerShortcut: stateModel.taskManagerShortcut === true,
+        magnifierAvailable: stateModel.magnifierAvailable === true
     })
     readonly property var shownGroups: Catalog.filterGroups(groups, search.text)
     readonly property int resultCount: shownGroups.reduce((count, group) => count + group.entries.length, 0)

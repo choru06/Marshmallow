@@ -353,6 +353,8 @@ def generate(backend, destination, repo, hypr_format="lua", *, session_bus="inhe
                         else "unset MARSHMALLOW_MAGNIFIER_RESET\n")
     shortcut_marker += ("export MARSHMALLOW_PROFILE_KEYMAP=" + shlex.quote(json.dumps(keymap, separators=(",", ":"))) + "\n"
                         if backend != "kwin" else "unset MARSHMALLOW_PROFILE_KEYMAP\n")
+    shortcut_marker += ("export MARSHMALLOW_TASK_MANAGER_SHORTCUT=1\n" if task_manager
+                        else "unset MARSHMALLOW_TASK_MANAGER_SHORTCUT\n")
     files.append(("shell.sh", "#!/bin/sh\nset -eu\n" + shortcut_marker
               + "exec " + shlex.quote(start) + " --run\n", True))
     login = """#!/bin/sh

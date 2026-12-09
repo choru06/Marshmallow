@@ -49,6 +49,9 @@ Item {
         property bool standaloneMode: true
         property bool profileShortcuts: true
         property var profileKeymap: ({})
+        property string profileBackend: ""
+        property bool taskManagerShortcut: false
+        property bool magnifierAvailable: false
     }
     Shell.ShortcutGuide {
         id: guide
@@ -67,6 +70,10 @@ Item {
             guide.height = 420;
             model.standaloneMode = true;
             model.profileShortcuts = true;
+            model.profileBackend = "";
+            model.profileKeymap = ({});
+            model.taskManagerShortcut = false;
+            model.magnifierAvailable = false;
             findChild(guide, "shortcutGuideScroll").flickable.contentY = 0;
             wait(20);
         }
@@ -122,6 +129,24 @@ Item {
             compare(next.Accessible.name, "다음 창으로 전환, Alt + Tab 키");
             verify(row("global", "lock") !== null);
             verify(row("sheet", "back") !== null, "the shell's own keys stay");
+        }
+
+        function test_backend_and_optional_shortcuts_are_live() {
+            model.profileBackend = "niri";
+            model.profileKeymap = ({apps: "Super+Ctrl+K"});
+            model.taskManagerShortcut = true;
+            tryVerify(() => row("global", "apps").Accessible.name === "앱 보관함 열기, Super + Ctrl + K 키");
+            const field = findChild(guide, "shortcutSearch");
+            field.text = "Ctrl+Shift+Esc";
+            tryVerify(() => row("global", "task-manager") !== null);
+            model.taskManagerShortcut = false;
+            tryVerify(() => row("global", "task-manager") === null);
+            field.text = "Super+Alt+0";
+            model.magnifierAvailable = true;
+            wait(20);
+            compare(row("global", "magnifier-reset"), null);
+            model.profileBackend = "hyprland";
+            tryVerify(() => row("global", "magnifier-reset") !== null);
         }
 
         function test_search_keyboard_navigation_and_recovery() {
