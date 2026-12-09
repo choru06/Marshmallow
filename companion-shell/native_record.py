@@ -59,12 +59,12 @@ def proxy(peer, parent_fd, stopped, aborted, emit):
             raise ValueError("Recording timed out")
         return remaining
 
-    guard()
+    peer.settimeout(min(2, guard()))
     peer.sendall(b"R")
     while True:
         guard()
         if stopped() and not sent_stop and phase != "request":
-            guard()
+            peer.settimeout(min(2, guard()))
             peer.sendall(b"S")
             sent_stop = True
         readable, _, _ = select.select([parent_fd, peer], [], [], min(0.1, guard()))
@@ -73,6 +73,7 @@ def proxy(peer, parent_fd, stopped, aborted, emit):
         guard()
         if peer not in readable:
             continue
+        peer.settimeout(min(2, guard()))
         data = peer.recv(MAX_LINE)
         guard()
         if not data:
