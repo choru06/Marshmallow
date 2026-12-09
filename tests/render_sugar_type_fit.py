@@ -22,20 +22,20 @@ from PySide6.QtTest import QTest
 SCENE = '''
 import QtQuick
 import QtQuick.Layouts
-import "%s" as Shell
+import "__SHELL_URI__" as Shell
 
 Rectangle {
     id: root
     width: 640; height: 540
-    color: theme.paper
+    color: fixtureTheme.paper
     property bool night: false
     property bool mirror: false
     property real typeFactor: 1
     property string specimenFont: "sans"
-    property alias field: field
-    property alias choice: choice
+    property alias field: fixtureField
+    property alias choice: fixtureChoice
     EverydayTheme {
-        id: theme
+        id: fixtureTheme
         isDark: root.night
         fontFamily: root.specimenFont
         typeScale: ({caption: Math.round(13*root.typeFactor),
@@ -49,12 +49,12 @@ Rectangle {
     }
     Text {
         x: 32; y: 22
-        color: theme.berry; font.pixelSize: 16; font.family: theme.fontFamily
+        color: fixtureTheme.berry; font.pixelSize: 16; font.family: fixtureTheme.fontFamily
         text: "SUGAR TYPE FIT / READING STUDY"
     }
     Text {
         x: 32; y: 52
-        color: theme.ink; font.pixelSize: 23; font.family: theme.fontFamily
+        color: fixtureTheme.ink; font.pixelSize: 23; font.family: fixtureTheme.fontFamily
         text: "글꼴과 조작 공간 · " + root.typeFactor.toFixed(1) + "× · " + (root.mirror ? "RTL" : "LTR")
     }
     ColumnLayout {
@@ -63,16 +63,16 @@ Rectangle {
         LayoutMirroring.enabled: root.mirror
         LayoutMirroring.childrenInherit: true
         Shell.ToolField {
-            id: field
+            id: fixtureField
             objectName: "fixtureField"
-            theme: theme
+            theme: fixtureTheme
             label: "거리"
             text: "128.5"
         }
         Shell.ToolChoice {
-            id: choice
+            id: fixtureChoice
             objectName: "fixtureChoice"
-            theme: theme
+            theme: fixtureTheme
             label: "길이 단위"
             model: [{id:"mm",label:"밀리미터"},{id:"cm",label:"센티미터"},{id:"m",label:"미터"}]
             currentIndex: 1
@@ -198,6 +198,7 @@ def main():
     output.mkdir(parents=True, exist_ok=True)
     sys.path.insert(0, str(repo / "tests"))
     from qml_fixtures import prepare_imports
+    from sugar_evidence import render_scene
     app = QGuiApplication(sys.argv[:1])
     regular = QFontDatabase.addApplicationFont(str(repo / "typography/rounded/NanumSquareRoundR.ttf"))
     QFontDatabase.addApplicationFont(str(repo / "typography/rounded/NanumSquareRoundB.ttf"))
@@ -212,7 +213,7 @@ def main():
             imports = prepare_imports(work / "imports")
             shutil.copy2(repo / "tests/qml/EverydayTheme.qml", work / "EverydayTheme.qml")
             source = work / "TypeFit.qml"
-            source.write_text(SCENE.replace("%s", (repo / "companion-shell").as_uri(), 1), encoding="utf-8")
+            source.write_text(render_scene(SCENE, repo / "companion-shell"), encoding="utf-8")
             warnings = []
             def message(kind, context, text):
                 if kind in (QtMsgType.QtWarningMsg, QtMsgType.QtCriticalMsg, QtMsgType.QtFatalMsg):

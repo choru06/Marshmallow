@@ -546,8 +546,8 @@ class SnapshotReadAllocationTests(unittest.TestCase):
                 requests = []
 
                 @contextmanager
-                def observe(number, mode):
-                    with fdopen(number, mode) as stream:
+                def observe(number, mode, **kwargs):
+                    with fdopen(number, mode, **kwargs) as stream:
                         with patch.object(stream, 'read', wraps=stream.read) as read:
                             yield stream
                             requests.extend(call.args[0] for call in read.call_args_list)
@@ -577,8 +577,8 @@ class SnapshotReadAllocationTests(unittest.TestCase):
                         snapshots._read(fd, path.name)
 
                 @contextmanager
-                def mutate(number, mode):
-                    with fdopen(number, mode) as stream:
+                def mutate(number, mode, **kwargs):
+                    with fdopen(number, mode, **kwargs) as stream:
                         read = stream.read
                         def change(size):
                             result = read(size)
