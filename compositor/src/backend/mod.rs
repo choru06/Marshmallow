@@ -739,7 +739,7 @@ mod tests {
     #[test]
     fn unsupported_dpms_is_not_advertised_and_cannot_pause_rendering() {
         let mut server = TestServer::new();
-        let client = server.connect();
+        let mut client = server.connect();
         assert!(!server.state.backend.supports_output_power());
         assert!(!client.data.registry_interfaces.iter().any(|name|
             name == "zwlr_output_power_manager_v1"));
@@ -747,12 +747,18 @@ mod tests {
         assert!(client.data.registry_interfaces.iter().any(|name|
             name == "zwlr_output_manager_v1"));
         // A stale internal flag must never stop physical rendering.
+        let window = server.window(&mut client, 160, 120);
         let name = server.state.output.name();
         server.state.output_power.set_mode(&name, crate::handlers::output_power::PowerMode::Off);
+        window.surface.frame(&client.queue.handle(), 101);
+        window.surface.commit();
+        server.roundtrip(&mut client);
+        assert!(!client.data.overlay_frames.contains(&101));
         server.state.needs_redraw = true;
         server.state.render_frame();
+        server.roundtrip(&mut client);
+        assert!(client.data.overlay_frames.contains(&101), "stale flag must not strand a visible client");
         assert!(!server.state.primary_dirty);
-        assert!(!server.state.backend.supports_output_power());
     }
 
     #[test]
