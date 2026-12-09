@@ -187,16 +187,21 @@ class NativePackageTests(unittest.TestCase):
         root = Path(__file__).resolve().parents[3]
         script = """
 import sys
-sys.path.insert(0, sys.argv[1])
 from apps.native import __main__ as launch
 from apps.native import bundle_guard
 assert launch.installed_bundle_guard is bundle_guard.installed_bundle_guard
 assert 'apps.native.native_package' not in sys.modules
 assert 'apps.native.task_launcher' not in sys.modules
 """
-        result = subprocess.run([sys.executable, '-I', '-B', '-c', script, str(root)],
-                                capture_output=True, text=True, timeout=30)
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        commands = (
+            ['-I', '-B', '-c', f'import sys\nsys.path.insert(0, {str(root)!r})\n' + script],
+            ['-E', '-s', '-B', '-c', script],
+        )
+        for command in commands:
+            with self.subTest(mode=command[0]):
+                result = subprocess.run([sys.executable, *command], cwd=root,
+                                        capture_output=True, text=True, timeout=30)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_symlink_bundle_rejected(self):
         base = self.root / 'marshmallow-standalone'
