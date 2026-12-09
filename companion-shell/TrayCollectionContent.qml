@@ -246,9 +246,13 @@ ColumnLayout {
             readonly property bool attention: !!trayItem && trayItem.status === collection.attentionStatus
             readonly property bool detailsOpen: collection.detailsKey === entryKey && collection.canDetails(trayItem)
             onDetailsOpenChanged: if (!detailsOpen && detailsFocused && detailsButton.visible) detailsButton.forceActiveFocus(Qt.TabFocusReason)
-            RowLayout {
+            GridLayout {
+                id: primaryControls
+                objectName: "trayPrimaryControls"
                 Layout.fillWidth: true
-                spacing: 6
+                columns: collection.width >= 206 ? 4 : collection.width >= 102 ? 2 : 1
+                columnSpacing: 6
+                rowSpacing: 6
             // The icon keeps its 28px slot when a provider has no icon or
             // when attention changes. The raised sugar seal is not a button.
             Item {
@@ -406,7 +410,7 @@ ColumnLayout {
                     Layout.fillWidth: true
                     // Four 48px touch targets must never force a narrow
                     // sheet wider than its viewport. Keep delegate order.
-                    columns: width >= 204 ? 4 : width >= 100 ? 2 : 1
+                    columns: collection.width >= 204 ? 4 : collection.width >= 100 ? 2 : 1
                     columnSpacing: 4
                     rowSpacing: 4
                     visible: collection.canScroll(entry.trayItem)

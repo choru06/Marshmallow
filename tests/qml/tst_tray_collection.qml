@@ -421,6 +421,13 @@ Item {
             verify(tray !== null);
             findChild(tray,"trayDetails-active").clicked();
             const grid = findChild(tray,"trayScrollControls");
+            const primary = findChild(tray,"trayPrimaryControls");
+            tryCompare(primary,"columns",2);
+            for (const name of ["trayActivate-active","trayMenu-active","trayDetails-active"]) {
+                const button = findChild(tray,name);
+                verify(button.width >= 48 && button.height >= 48);
+                verify(button.x + button.width <= primary.width + 1);
+            }
             const down = findChild(tray,"trayScrollDown");
             const up = findChild(tray,"trayScrollUp");
             const left = findChild(tray,"trayScrollLeft");
@@ -435,6 +442,7 @@ Item {
             compare(activeItem.scrollCalls,[{delta:-120,horizontal:true}]);
             tray.width = 500;
             tryCompare(grid,"columns",4);
+            tryCompare(primary,"columns",4);
             verify(left.activeFocus);
             compare(findChild(tray,"trayScrollLeft"),left);
             keyClick(Qt.Key_Return);

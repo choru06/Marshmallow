@@ -10,3 +10,6 @@
 
 ## 검증
 순수 identity reconciliation 테스트 두 개 6678 assertions V8 호환 실행. 10,000 객체, 중복 서비스 ID, 제거/복귀/중복/재정렬 경계. QML 회귀 2개 추가(고정 seal, 수정키, 184px 및 500px 스크롤 버튼 재배치/포커스/실행). 실제 Qt와 GPU는 아직 미검증. 이 개선은 HIG의 기존 48px 및 상태 표시 원칙을 재사용한다.
+
+## 자체 리뷰 및 실제 증거 워크플로우
+주 조작 행도 최소 48px 버튼 3개와 아이콘으로 인해 좁은 화면에서 넘칠 수 있어 4/2/1열 GridLayout으로 동일 객체를 재배치한다. 폭 분기는 레이아웃 자체의 암시 폭이 아닌 상위 viewport 폭을 사용한다. paired CI는 기준/후보의 실제 정상·attention·상세/좁은 화면 PNG, 영상, 12회 실제 클릭/모드 및 frameSwapped, 실제 keyboard scroll과 조작 영역 좌표를 수집한다. 명시적 URI marker와 독립 ID를 사용한다. 아직 CI 실행 전.
