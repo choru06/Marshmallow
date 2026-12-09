@@ -77,6 +77,8 @@ Rectangle {
             else config.setOption("glossStrength", 65);
         } else if (phase === 3) {
             studio["applyRecipeDraft"]();
+        } else if (phase === 4 && candidate) {
+            studio["readabilityOpen"] = true;
         }
     }
     onGlossProbeChanged: config.setOption("glossStrength", glossProbe)
@@ -208,6 +210,12 @@ def main():
             if total_writes != expected_writes + 1:
                 raise RuntimeError(f"Unexpected total writes: {total_writes}")
             capture(view, dest / "after.png")
+            if args.candidate:
+                root.setProperty("phase", 4)
+                QTest.qWait(250)
+                capture(view, dest / "readability.png")
+                if store.property("writeCount") - initial_writes != total_writes:
+                    raise RuntimeError("Readability report must not persist settings")
             report.update({"source_commit": commit, "qt": qVersion(), "scenario": name,
                            "dimensions": [width, height], "candidate": args.candidate,
                            "global_material": actual[0], "dock_override": actual[1],

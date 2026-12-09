@@ -24,6 +24,7 @@ ColumnLayout {
     readonly property var draftUndoStack: theme.themeComposition.undo
     readonly property var draftRedoStack: theme.themeComposition.redo
     property bool draftReviewOpen: false
+    property bool readabilityOpen: false
     readonly property var draftReview: draftReviewOpen && composing
         ? ThemeDraft.review(recipeDraft,recipeSource) : []
     readonly property bool composing: recipeDraft !== null
@@ -621,6 +622,27 @@ ColumnLayout {
                     text: "색과 재질, 속도, 직접 조절한 곡선, 접근성 설정은 그대로 유지합니다."
                 }
             }
+        }
+    }
+
+    TouchButton {
+        objectName: "themeReadabilityToggle"
+        theme: studio.theme
+        Layout.fillWidth: true
+        text: studio.readabilityOpen ? "가독성 점검 닫기" : "가독성 점검 · 밝게 / 어둡게"
+        Accessible.checkable: true
+        Accessible.checked: studio.readabilityOpen
+        onClicked: studio.readabilityOpen = !studio.readabilityOpen
+    }
+    Loader {
+        objectName: "themeReadabilityLoader"
+        Layout.fillWidth: true
+        active: studio.readabilityOpen && studio.visible
+        visible: active
+        sourceComponent: ThemeReadability {
+            theme: studio.theme
+            values: studio.recipeOptions
+            staged: studio.composing
         }
     }
 
@@ -1323,7 +1345,7 @@ ColumnLayout {
                         samplePalette: (studio.theme.darkPalettes || studio.theme.lightPalettes)[studio.detailOptions.flavour]
                         themeOptions: studio.draftColorOptions
                         title: "어두운 화면"
-                        dark: true
+                        dark: !!studio.theme.darkPalettes
                         seed: studio.draftAccent || studio.detailOptions.customAccent
                         custom: studio.draftColorOptions.colorMode !== "palette"
                         cornerRadius: studio.detailOptions.surfaceRoundness
