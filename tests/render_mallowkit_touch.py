@@ -201,6 +201,11 @@ def main():
             break
     hold(160)
     grab(output / "07-switch-external-settled.png")
+    # Record a second external transition in the video; keep the high-rate
+    # intermediate screenshot sampling above separate from PNG encoding.
+    switch.setProperty("checked", not switch.property("checked"))
+    hold(max(400, release_ms) + 100)
+    hold(160)
     video = shutil.which("ffmpeg")
     if video:
         subprocess.run([video, "-loglevel", "error", "-y", "-framerate", "25",

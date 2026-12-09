@@ -14,5 +14,5 @@
 ## 검증
 - `node --test tests/test_native_switch_foam.js`: 실제 QML 바인딩/함수 추출, 단면적/경계/RTL/동시 변형/중립화. baseline 실제 width binding 중간 위치 20px → 목표 26px(RED).
 - native Qt gallery 회귀: 외부 변경, 중간 변형, 반전, 숨김/disabled/reduced-motion 중화(기존 테스트 포함), 입력과 레이아웃 불변.
-- 기존 Native apps / MallowKit → tactile-evidence에서 같은 renderer로 base/candidate 밝은/어두운 Gallery를 캡처. 06-switch-travel.png는 실제 중간 pose가 관측될 때만 생성. report.json에 중간 좌표·크기와 컨트롤별 QTest dispatch/readback, frameSwapped 간격의 raw samples 포함. MP4는 기존 실제 press/release 경로이며 명목 25fps, 소프트웨어 offscreen. 프로그램 변경 중간 pose는 별도 PNG로 기록.
+- 기존 Native apps / MallowKit → tactile-evidence에서 같은 renderer로 base/candidate 밝은/어두운 Gallery를 캡처. 06-switch-travel.png는 실제 중간 pose가 관측될 때만 생성. report.json에 중간 좌표·크기와 컨트롤별 QTest dispatch/readback, frameSwapped 간격의 raw samples 포함. MP4는 실제 press/release 및 별도의 외부 전환을 포함하며 명목 25fps, 소프트웨어 offscreen. 프로그램 변경 중간 pose는 고속 샘플링의 별도 PNG로 기록.
 - 로컬 Git 직접 접근 및 PySide6 미지원. 실제 Qt 실행 및 CI artifact 검증 전 Draft. 화면·영상·GPU 프레임 시간·실기 입력 지연이 측정되었다고 주장하지 않음.

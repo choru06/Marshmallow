@@ -7256,6 +7256,11 @@ class QmlTests(unittest.TestCase):
         self.assertLessEqual(thumb.x() + thumb.width(), 44)
         QTest.mouseRelease(self.window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, switch_pos)
         QTest.qWait(settle + 100)
+        for _ in range(200):
+            if switch.property("paintedPosition") == switch.property("visualPosition"):
+                break
+            QTest.qWait(10)
+        self.assertEqual(switch.property("paintedPosition"), switch.property("visualPosition"))
         self.assertEqual(thumb.width(), 20)
         self.assertAlmostEqual(thumb.height(), 20, delta=0.001)
         tab = self.item("tabDialogs")
