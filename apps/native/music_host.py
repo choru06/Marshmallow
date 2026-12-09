@@ -129,20 +129,29 @@ class MusicHost(AppHost):
             return {'ok': False, 'error': '라이브러리를 열 수 없습니다.'}
         try:
             path, art = self._store.source(track_id)
-            art_url = QUrl()
-            old = self._art_path
-            if art and len(art) <= 65536:
-                target = Path(self._art.name) / (uuid.uuid4().hex + '.jpg')
-                target.write_bytes(art)
-                self._art_path = target
-                art_url = QUrl.fromLocalFile(str(target))
-            else:
-                self._art_path = None
-            if old:
-                old.unlink(missing_ok=True)
-            return {'ok': True, 'url': QUrl.fromLocalFile(path), 'art': art_url}
         except (OSError, ValueError, sqlite3.Error):
             return {'ok': False, 'error': '파일이 없거나 변경되었습니다. 다시 가져오세요.'}
+        # Audio approval and optional artwork I/O have different failure domains.
+        art_url = QUrl()
+        old, self._art_path = self._art_path, None
+        if isinstance(art, bytes) and 0 < len(art) <= 65536:
+            target = Path(self._art.name) / (uuid.uuid4().hex + '.jpg')
+            try:
+                target.write_bytes(art)
+            except OSError:
+                try:
+                    target.unlink(missing_ok=True)
+                except OSError:
+                    pass  # The private temporary directory owns final cleanup.
+            else:
+                self._art_path = target
+                art_url = QUrl.fromLocalFile(str(target))
+        if old:
+            try:
+                old.unlink(missing_ok=True)
+            except OSError:
+                pass  # Stale artwork must not prevent a valid audio dispatch.
+        return {'ok': True, 'url': QUrl.fromLocalFile(path), 'art': art_url}
 
     @Slot(str, result=bool)
     def removeMusic(self, track_id):

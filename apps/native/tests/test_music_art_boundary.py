@@ -29,3 +29,31 @@ class MusicArtBoundary(unittest.TestCase):
                     library.source(track)
             finally:
                 library.close()
+
+    def test_artwork_io_failure_does_not_block_audio_dispatch(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+        from apps.native.music_host import MusicHost
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            path = str(root / 'clip.wav')
+            old = root / 'old.jpg'
+            old.write_bytes(b'old')
+            host = SimpleNamespace(_store=Mock(), _art=SimpleNamespace(name=folder), _art_path=old)
+            host._store.source.return_value = (path, b'cover')
+            with patch.object(Path, 'write_bytes', side_effect=OSError('disk full')):
+                result = MusicHost.musicSource(host, 'track')
+                self.assertTrue(result['ok'])
+                self.assertEqual(result['url'].toLocalFile(), path)
+                self.assertTrue(result['art'].isEmpty())
+                self.assertIsNone(host._art_path)
+                self.assertFalse(old.exists())
+            old.write_bytes(b'old')
+            host._art_path = old
+            with patch.object(Path, 'unlink', side_effect=OSError('denied')):
+                result = MusicHost.musicSource(host, 'track')
+                self.assertTrue(result['ok'])
+                self.assertFalse(result['art'].isEmpty())
+                self.assertTrue(host._art_path.exists())
+            host._store.source.side_effect = ValueError('changed-file')
+            self.assertFalse(MusicHost.musicSource(host, 'track')['ok'])
