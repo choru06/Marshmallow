@@ -166,6 +166,54 @@ Item {
             tryCompare(slider, "value", 1);
         }
 
+        function test_adjust_row_cancelled_contact_restores_preview_after_release() {
+            adjust.visible = true;
+            adjust.enabled = true;
+            adjust.value = 1;
+            settled.clear();
+            const slider = findChild(adjust, "speedSlider");
+            mousePress(slider, slider.width - 2, slider.height / 2);
+            tryVerify(() => slider.pressed && slider.value !== adjust.value);
+            slider.cancelPointer();
+            wait(20); // any first queued reconcile runs while still pressed
+            verify(slider.pointerInvalidated);
+            mouseMove(slider, slider.width / 2, slider.height / 2);
+            mouseRelease(slider, slider.width / 2, slider.height / 2);
+            tryCompare(slider, "value", 1);
+            compare(settled.count, 0);
+            verify(!slider.pointerInvalidated);
+            mouseClick(slider, slider.width - 2, slider.height / 2);
+            tryCompare(adjust, "value", 2);
+            compare(settled.count, 1);
+            adjust.value = 1;
+        }
+        function test_adjust_row_foam_rail_preserves_geometry_and_reduced_motion() {
+            const old = theme.animationsEnabled;
+            const reduced = theme.reducedMotion;
+            const slider = findChild(adjust, "speedSlider");
+            const rail = findChild(adjust, "speedRail");
+            const handle = slider.handle;
+            try {
+                theme.animationsEnabled = true;
+                theme.reducedMotion = false;
+                adjust.value = 1;
+                const x = rail.x, w = rail.width, handleWidth = handle.width;
+                mousePress(slider, slider.width / 2, slider.height / 2);
+                tryVerify(() => rail.height > 6.01);
+                verify(rail.height <= 8);
+                compare(rail.x, x);
+                compare(rail.width, w);
+                compare(handle.width, handleWidth);
+                theme.reducedMotion = true;
+                compare(rail.height, 6);
+                compare(handle.scaleX, 1);
+                mouseRelease(slider, slider.width / 2, slider.height / 2);
+            } finally {
+                theme.animationsEnabled = old;
+                theme.reducedMotion = reduced;
+                adjust.value = 1;
+            }
+        }
         function test_adjust_row_returns_to_the_value_in_effect_after_a_refused_change() {
             const slider = findChild(refused, "refusedSlider");
             mouseClick(slider, slider.width - 2, slider.height / 2);
