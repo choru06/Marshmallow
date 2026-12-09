@@ -365,6 +365,7 @@ class CalendarStore:
             grid_start = date.fromisoformat(first)
             selected = civil(value)
             deltas = [0] * (len(days) + 1)
+            monthly_indices = None
             for row, start, end, repeat in schedules:
                 offset = (start - grid_start).days
                 lo = max(0, offset)
@@ -375,9 +376,16 @@ class CalendarStore:
                     deltas[lo] += 1
                     deltas[hi + 1] -= 1
                 elif repeat in ('weekly', 'monthly'):
-                    indices = (range(lo + (offset - lo) % 7, hi + 1, 7)
-                               if repeat == 'weekly' else
-                               (i for i in range(lo, hi + 1) if days[i]['number'] == start.day))
+                    if repeat == 'weekly':
+                        indices = range(lo + (offset - lo) % 7, hi + 1, 7)
+                    else:
+                        # A 42-day grid contains at most two cells for a
+                        # day-of-month. Build this index only if needed.
+                        if monthly_indices is None:
+                            monthly_indices = [[] for _ in range(32)]
+                            for i, day in enumerate(days):
+                                monthly_indices[day['number']].append(i)
+                        indices = (i for i in monthly_indices[start.day] if lo <= i <= hi)
                     for i in indices:
                         deltas[i] += 1
                         deltas[i + 1] -= 1
