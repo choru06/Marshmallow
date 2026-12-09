@@ -35,6 +35,39 @@ class TasksTests(unittest.TestCase):
         self.assertEqual((row['checked'], row['total']), (1, 2))
         self.assertEqual(checklist_items(row['checklist'])[1]['title'], '메시')
 
+    def test_view_projection_keeps_counts_order_and_search_payload(self):
+        a = self.store.save('', 0, 'A', '', '', '한글 memo', '- [x] UV')
+        b = self.store.save('', 0, 'B', 'Alpha', '2026-12-07', 'memo', '- [ ] UV')
+        c = self.store.save('', 0, 'C', 'alpha', '2026-12-08', '', '')
+        d = self.store.save('', 0, 'D', 'Alpha', '2026-12-06', '', '')
+        self.store.set_done(d, 1, True)
+        counts = dict(inbox=1, today=1, upcoming=1, projects=2, done=1, all=3)
+        projects = [{'name': 'Alpha', 'count': 1}, {'name': 'alpha', 'count': 1}]
+        for mode, project, expected in (
+            ('inbox', '', [a]), ('today', '', [b]), ('upcoming', '', [c]),
+            ('projects', '', [b, c]), ('projects', 'Alpha', [b]),
+            ('projects', 'alpha', [c]), ('projects', 'missing', []),
+            ('done', '', [d]), ('all', '', [a, b, c]),
+        ):
+            with self.subTest(mode=mode, project=project):
+                result = self.view(mode, project)
+                self.assertEqual([row['id'] for row in result['rows']], expected)
+                self.assertEqual(result['counts'], counts)
+                self.assertEqual(result['projects'], projects)
+        result = self.view('all', query='한글 uv')
+        self.assertEqual(result['counts'], counts)
+        self.assertEqual(result['rows'][0]['id'], a)
+        self.assertEqual(result['rows'][0]['details'], '한글 memo')
+        self.assertEqual(result['rows'][0]['checked'], 1)
+        self.assertEqual(result['rows'][0]['total'], 1)
+
+    def test_view_keeps_limit_even_if_group_is_empty(self):
+        self.add('A', 'Project')
+        self.add('B', 'Project')
+        with patch('apps.native.task_store.MAX_TASKS', 1):
+            with self.assertRaisesRegex(ValueError, 'task-limit'):
+                self.view('inbox')
+
     def test_completion_conflict_and_reopen(self):
         task = self.add()
         other = TaskStore(self.path)

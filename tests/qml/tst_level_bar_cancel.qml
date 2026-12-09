@@ -147,6 +147,41 @@ Item {
             mouseRelease(bar, 280, bar.height / 2);
             compare(writes.count, 0);
         }
+        function test_external_reading_during_contact_updates_write_baseline_not_preview() {
+            // A track click at the already displayed value is still an
+            // explicit choice if the device changes before release.
+            bar.adaptiveLabel = true;
+            bar.width = 240;
+            tryCompare(bar, "stackedLabel", true);
+            const x = bar.width * 0.30, y = bar.height - 24;
+            mousePress(bar, x, y);
+            verify(bar.held);
+            fuzzyCompare(bar.value, 30, 0.01);
+            bar.level = 70;
+            compare(bar.sent, 70);
+            fuzzyCompare(bar.value, 30, 0.01);
+            compare(writes.count, 0);
+            mouseRelease(bar, x, y);
+            compare(writes.count, 1);
+            compare(writes.signalArguments[0][0], 30);
+            bar.level = 30;
+            compare(bar.awaitingEcho, false);
+            compare(bar.value, 30);
+        }
+        function test_acknowledgements_during_contact_preserve_preview() {
+            mousePress(bar, 280, bar.height / 2);
+            mouseMove(bar, 320, bar.height / 2, 10);
+            tryVerify(() => writes.count > 0, 1000);
+            const amount = writes.signalArguments[writes.count - 1][0];
+            const preview = bar.value;
+            bar.level = amount;
+            compare(bar.awaitingEcho, false);
+            compare(bar.value, preview);
+            mouseRelease(bar, 320, bar.height / 2);
+            compare(bar.held, false);
+            compare(bar.awaitingEcho, false);
+            compare(bar.value, bar.level);
+        }
         function test_interrupted_track_press_data() {
             return [{tag: "disabled", property: "enabled"}, {tag: "hidden", property: "visible"}];
         }

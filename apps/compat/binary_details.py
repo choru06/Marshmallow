@@ -176,10 +176,35 @@ def elf_details(stream, size, *, search_paths=False):
                 if string_table is None or not string_size:
                     return result
                 location, _ = mapped_range(mappings, string_table, string_size)
-                for index in needed:
-                    if index >= string_size:
+                window = None
+                # Dense DT_NEEDED strings usually share the same few bytes
+                # of the string table. Keep the original small/sparse path;
+                # never read an entire potentially huge string table.
+                if len(needed) >= 4:
+                    first, last = min(needed), max(needed)
+                    if last >= string_size:
                         return result
-                    names.add(library_name(stream, size, location + index, string_size - index))
+                    span = min(string_size, last + MAX_NAME) - first
+                    if span <= MAX_NAME * len(needed):
+                        try:
+                            window = read_at(stream, size, location + first, span)
+                        except (OSError, ValueError):
+                            # On a failed bulk read, retry the exact old reads.
+                            pass
+                if window is None:
+                    for index in needed:
+                        if index >= string_size:
+                            return result
+                        names.add(library_name(stream, size, location + index, string_size - index))
+                else:
+                    # Apply the same MAX_NAME, NUL and NAME grammar directly
+                    # to each subrange, without allocating overlapping slices.
+                    for index in needed:
+                        start = index - first
+                        end = window.find(b'\0', start, start + MAX_NAME)
+                        if end < 0 or not NAME.fullmatch(window, start, end):
+                            return result
+                        names.add(window[start:end].decode('ascii'))
                 for tag, index in path_offsets.items():
                     if index >= string_size:
                         return result

@@ -148,6 +148,33 @@ Item {
             tryCompare(state, "sinkSelectionBusy", false);
             verify(state.sinkSelectionMessage !== "");
         }
+        function test_pending_input_rejects_gain_and_mute_writes() {
+            Pipewire.ready = true;
+            Pipewire.nodes = {values: [inputOne, inputTwo]};
+            Pipewire.defaultAudioSource = inputOne;
+            const expected = state.requestSound("mic-volume", "40");
+            verify(state.selectSource(inputTwo));
+            compare(state.requestSound("mic-volume", "90"), null);
+            verify(!state.setMicMuted(false));
+            compare(state.soundObservation(expected), null);
+            compare(inputAudio.volume, 0.4);
+            verify(inputAudio.muted);
+            Pipewire.defaultAudioSource = inputTwo;
+            verify(!state.sourceSelectionBusy);
+            verify(state.setMicMuted(true));
+            verify(outputAudio.muted);
+        }
+        function test_output_acknowledges_only_the_written_field() {
+            Pipewire.defaultAudioSink = {id: 42, ready: true, audio: outputAudio};
+            const gain = state.requestSound("volume", "80");
+            outputAudio.muted = true;
+            verify(state.soundObservation(gain).matches);
+            const mute = state.requestSound("sound", "mute");
+            outputAudio.volume = 0.3;
+            verify(state.soundObservation(mute).matches);
+            outputAudio.volume = 0.5;
+            verify(!state.soundObservation(gain).matches);
+        }
         function test_source_only_and_muted_gain() {
             Pipewire.defaultAudioSource = {id: 41, ready: true, audio: inputAudio};
             compare(state.sinkReady, false);

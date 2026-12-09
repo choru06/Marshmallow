@@ -7,7 +7,7 @@
 | 문서 | 다루는 내용 |
 | --- | --- |
 | [독립 세션 안내](docs/STANDALONE.ko.md) · [세션 프로필](docs/SESSION-PROFILES.ko.md) | 현재 개발 기준인 Rust 데몬 + Quickshell 독립 Wayland 세션과 실험 로그인 프로필 |
-| [전용 컴포지터](docs/COMPOSITOR.ko.md) · [컴포지터 평가](docs/COMPOSITOR-EVALUATION.ko.md) | 자체 개발 중인 `marshmallow-compositor`(0단계~6단계)와 기존 5종 컴포지터 어댑터 비교 |
+| [전용 컴포지터](docs/COMPOSITOR.ko.md) · [컴포지터 평가](docs/COMPOSITOR-EVALUATION.ko.md) · [데스크톱 품질 개선](docs/COMPOSITOR-DESKTOP-QUALITY.ko.md) | 자체 개발 중인 `marshmallow-compositor`(0단계~6단계), 창·팝업·터치·유휴 처리와 외부 컴포지터 비교 |
 | [제품 방향](docs/PRODUCT-DIRECTION.ko.md) · [개발 로드맵](docs/ROADMAP.ko.md) · [기술 전략](docs/OS-TECHNOLOGY-STRATEGY.ko.md) | 제품 원칙, v0.1~v1.0 및 OS-01~60 백로그, 전용 컴포지터·앱·AI 확장 방향 |
 | [인수인계](HANDOFF.ko.md) · [검증 기록](VERIFICATION.md) · [현대 OS 확장](docs/MODERN-OS-FOUNDATION.ko.md) | PR #1~#297 반영 현황, 8개 CI 워크플로우, OS-08 복구·OS-09 작업 관리자 상세 |
 

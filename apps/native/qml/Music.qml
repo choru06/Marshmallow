@@ -27,8 +27,10 @@ MallowWindow {
     readonly property bool wide: width >= 780
     readonly property var artists: [...new Set(tracks.map(t => t.artist).filter(t => t))]
     readonly property var albums: [...new Set(tracks.filter(t => !artist || t.artist === artist).map(t => t.album).filter(t => t))]
-    readonly property var filtered: tracks.filter(t => (!artist || t.artist === artist) && (!album || t.album === album)
-        && (t.title + " " + t.artist + " " + t.album).normalize("NFC").toLowerCase().includes(query.normalize("NFC").toLowerCase()))
+    // One lazy search cache per library observation, never per query.
+    readonly property var searchIndex: ({tracks: tracks, keys: []})
+    readonly property var filtered: filterTracks(searchIndex, artist, album, query)
+    readonly property bool filtersActive: !!artist || !!album || query.length > 0
     readonly property var trackIndex: {
         const byId = ({})
         for (const track of tracks) byId[track.id] = track
@@ -37,6 +39,34 @@ MallowWindow {
     readonly property var current: trackIndex[currentId] || ({})
     readonly property var visibleTracks: showQueue ? queue.map(id => trackIndex[id]).filter(t => t) : filtered
     readonly property int queueIndex: queue.indexOf(currentId)
+
+    function filterTracks(index, artist, album, query) {
+        const needle = query.normalize("NFC").toLowerCase()
+        const result = []
+        for (let i = 0; i < index.tracks.length; ++i) {
+            const track = index.tracks[i]
+            if ((artist && track.artist !== artist) || (album && track.album !== album)) continue
+            if (needle) {
+                let key = index.keys[i]
+                if (key === undefined) {
+                    key = (track.title + " " + track.artist + " " + track.album).normalize("NFC").toLowerCase()
+                    index.keys[i] = key
+                }
+                if (!key.includes(needle)) continue
+            }
+            result.push(track)
+        }
+        return result
+    }
+
+    function clearFilters() {
+        if (search.inputMethodComposing) return
+        search.clear()
+        query = ""
+        artist = ""
+        album = ""
+        search.forceActiveFocus()
+    }
 
     function timeText(ms) {
         const seconds = Math.max(0, Math.floor(ms / 1000))
@@ -94,7 +124,10 @@ MallowWindow {
     function togglePlay() {
         if (!currentId) {
             if (visibleTracks.length) startTrack(visibleTracks[0].id, !showQueue)
-            else openDialog.open()
+            else if (tracks.length) {
+                showQueue = false
+                search.forceActiveFocus()
+            } else openDialog.open()
         } else if (player.playing) player.pause()
         else if (player.mediaStatus === MediaPlayer.InvalidMedia) startTrack(currentId, false)
         else if (player.mediaStatus === MediaPlayer.EndOfMedia) startTrack(currentId, false)
@@ -440,6 +473,28 @@ MallowWindow {
                 currentIndex: Math.max(0, root.albums.indexOf(root.album) + 1)
                 Accessible.name: qsTr("앨범 필터")
                 onActivated: index => root.album = index > 0 ? root.albums[index - 1] : ""
+            }
+        }
+        RowLayout {
+            Layout.fillWidth: true
+            visible: !root.showQueue && root.filtersActive
+            MallowLabel {
+                theme: root.theme
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                objectName: "musicSearchCount"
+                text: root.filtered.length
+                    ? qsTr("%1 / %2곡").arg(root.filtered.length).arg(root.tracks.length)
+                    : qsTr("일치하는 곡이 없습니다")
+                maximumLineCount: 2
+                elide: Text.ElideRight
+            }
+            MallowButton {
+                theme: root.theme
+                objectName: "musicClearFilters"
+                text: qsTr("필터 초기화")
+                enabled: !search.inputMethodComposing
+                onClicked: root.clearFilters()
             }
         }
         RowLayout {
