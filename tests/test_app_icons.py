@@ -113,6 +113,30 @@ class OriginalIconTests(unittest.TestCase):
                      + r"/tab\tline\nreturn\r.svg" + "\n")
         self.assertEqual(icons.original_icons()[str(image)], image.as_uri())
 
+
+    def test_absolute_scan_matches_full_parser_across_line_boundaries(self):
+        for sep in ("\n", "\r", "\r\n", "\v", "\f", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029"):
+            with self.subTest(separator=repr(sep)):
+                path = self.desktop("absolute.desktop", sep.join((
+                    "[Desktop Entry]", "Name=Example", "Exec=/usr/bin/example",
+                    "Icon=theme", "Icon[ko] = /한글\\sicon.svg",
+                    "\u00a0Icon\t=\tfile:///tmp/image.svg",
+                    "Icon[" + "a" * 300 + "]=/tmp/long.svg",
+                    "Icon=\\s/not-absolute", "[Desktop Action New]",
+                    "Icon=/tmp/not-main.svg", "[Desktop Entry]", "Icon=/tmp/last.svg",
+                )))
+                full = list(icons.desktop_icon_names(path))
+                self.assertEqual(list(icons.desktop_icon_names(path, absolute_only=True)),
+                                 [name for name in full if name.startswith(("/", "file:///"))])
+                self.assertEqual(list(icons.desktop_icon_names(path, absolute_only=True)),
+                                 ["/한글 icon.svg", "file:///tmp/image.svg", "/tmp/long.svg", "/tmp/last.svg"])
+
+    def test_theme_only_metadata_skips_parser_but_full_mode_keeps_names(self):
+        path = self.desktop("theme.desktop", "[Desktop Entry]\nExec=/usr/bin/example\nIcon=theme\n")
+        self.assertEqual(list(icons.desktop_icon_names(path)), ["theme"])
+        with patch.object(icons.re, "fullmatch", side_effect=AssertionError("unneeded metadata parse")):
+            self.assertEqual(list(icons.desktop_icon_names(path, absolute_only=True)), [])
+
     def test_all_localized_icons_are_cached_but_actions_are_not(self):
         default = self.image(self.home / "default.svg")
         korean = self.image(self.home / "한국어.svg")
