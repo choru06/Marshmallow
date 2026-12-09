@@ -167,6 +167,24 @@ Item {
                 compare(bar.wheelRemainder, 0);
             }
         }
+        function test_wheel_remainder_is_retired_on_session_end_and_device_switch() {
+            const x=Math.round(bar.width*0.7),y=bar.height/2;
+            mouseWheel(bar,x,y,0,60);
+            compare(bar.wheelRemainder,60);
+            tryCompare(bar,"wheelRemainder",0,1000);
+            mouseWheel(bar,x,y,0,60);
+            compare(writes.count,0);
+            const a={},b={};
+            const sample={angleDelta:Qt.point(0,0),pixelDelta:Qt.point(0,20),
+                modifiers:Qt.NoModifier,buttons:Qt.NoButton,inverted:false,accepted:false};
+            bar.handleWheel(sample,a);
+            compare(bar.wheelRemainder,20);
+            bar.handleWheel(sample,b);
+            compare(bar.wheelRemainder,20);
+            compare(writes.count,0);
+            bar.handleWheel(sample,b);
+            compare(writes.count,1);
+        }
         function test_contact_owns_keyboard_wheel_and_direct_paint() {
             const fill = findChild(bar, "levelFill");
             bar.wheelRemainder = 60;

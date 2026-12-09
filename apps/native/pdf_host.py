@@ -307,7 +307,7 @@ class PdfHost(AppHost):
         if self.busy:
             return False
         if not self.rangePageCount(spec):
-            self._status = '페이지 범위를 확인하세요 (예: 1-3, 5). 중복 페이지는 허용하지 않습니다.'
+            self._status = '페이지 범위를 확인하세요 (예: 1-3, 마지막 또는 홀수). 중복 페이지는 허용하지 않습니다.'
             self.changed.emit()
             return False
         return True

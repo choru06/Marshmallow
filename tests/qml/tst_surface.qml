@@ -655,6 +655,41 @@ Item {
             }
         }
 
+        function test_grip_cancel_preserves_constrained_painted_pose() {
+            const original=theme.typeScale;
+            try {
+                theme.typeScale=({caption:32,control:15,body:16});
+                theme.durationLimit=1000;
+                const handle=createTemporaryObject(standaloneHandle,root,
+                    {theme:theme,width:176,y:200});
+                // The measured hint must leave exactly one pixel of paint
+                // room; a fixed 48px could instead hide a wrapped large hint.
+                verify(handle.implicitHeight>48);
+                handle.height=handle.implicitHeight-15;
+                waitForRendering(handle);
+                const bar=findChild(handle,"sheetGrip");
+                const hint=findChild(handle,"sheetGestureHint");
+                for (const direction of [1,-1]) {
+                    handle.direction=direction;
+                    const touch=begin(handle,0,direction*60);
+                    verify(handle.gesture.active);
+                    verify(handle.hintReveal===1);
+                    verify(bar.height<=2.001,"the measured hint constrains the held foam");
+                    const before={x:bar.x,y:bar.y,width:bar.width,height:bar.height};
+                    handle.gesture.cancel();
+                    verify(!hint.visible);
+                    fuzzyCompare(bar.y,before.y,0.01);
+                    fuzzyCompare(bar.width,before.width,0.01);
+                    fuzzyCompare(bar.height,before.height,0.01);
+                    release(touch);
+                    tryCompare(handle,"hintReveal",0,2000);
+                    fuzzyCompare(bar.y,(handle.height-bar.height)/2,0.01);
+                    theme.reducedMotion=true;
+                    compare(handle.paintedProgress,0);
+                    theme.reducedMotion=false;
+                }
+            } finally { theme.typeScale=original; }
+        }
         function test_grip_area_direction_and_interruption() {
             const handle = createTemporaryObject(standaloneHandle, root, {theme: theme, direction: 1, y: 200});
             waitForRendering(handle);

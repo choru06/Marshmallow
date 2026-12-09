@@ -44,6 +44,10 @@ Item {
         property var widgetOrder: ["clock", "timer", "memo", "media"]
         property var widgetEnabled: ["clock", "timer"]
         property string widgetSize: "comfortable"
+        property string widgetWidth: "standard"
+        property string widgetSpacing: "normal"
+        property int widgetColumnLimit: 0
+        property string widgetFlow: "reading"
         property string widgetClockFormat: "24h"
         property bool widgetShowMascot: true
         property string memo: ""
@@ -78,9 +82,11 @@ Item {
             } else optionsSaveFailed();
         }
         property bool desktopWidget: true
+        property var widgetLayouts: ({})
         readonly property var editingOptions: ({
             desktopWidget: desktopWidget, widgetEnabled: widgetEnabled, widgetOrder: widgetOrder,
             widgetSize: widgetSize, widgetPosition: "top-left", widgetClockFormat: widgetClockFormat,
+            widgetWidth: widgetWidth, widgetSpacing: widgetSpacing, widgetColumnLimit: widgetColumnLimit, widgetFlow: widgetFlow,
             widgetShowMascot: widgetShowMascot, calendarWeekStart: "system", tasksShowCompleted: false,
             focusMinutes: focusMinutes, breakMinutes: breakMinutes,
             ddayTitle: ddayTitle, ddayDate: queuedDdayDate === null ? ddayDate : queuedDdayDate, habitTitle: habitTitle, habitGoal: habitGoal,
@@ -828,6 +834,36 @@ Item {
             verify(!pending.visible && !mark.visible);
             compare(theme.habitCount, 1);
         }
+        function test_habit_goal_draft_preserves_saved_ratio_and_separate_mark() {
+            theme.habitCount=4;
+            theme.habitGoal=8;
+            showCards(["habit"]);
+            const card=findChild(board,"widget-habit");
+            const track=findChild(card,"widgetHabitProgress");
+            const solid=findChild(card,"widgetHabitConfirmedFill");
+            const pending=findChild(card,"widgetHabitPendingFill");
+            const countMark=findChild(card,"widgetHabitPendingMark");
+            const goalMark=findChild(card,"widgetHabitPendingGoal");
+            const status=findChild(card,"widgetHabitSaveStatus");
+            verify(track && solid && pending && countMark && goalMark && status);
+            theme.queuedHabitGoal=4;
+            fuzzyCompare(solid.width/track.width,0.5,0.001);
+            fuzzyCompare(pending.width/track.width,0.5,0.001);
+            verify(goalMark.visible && !countMark.visible);
+            compare(status.text,"목표 저장 중…");
+            verify(track.Accessible.description.includes("목표 8"));
+            verify(track.Accessible.description.includes("목표 4"));
+            verify(track.Accessible.description.includes("목표 변경"));
+            theme.queuedHabitCount=2;
+            // Ratio is unchanged, but two values are still being saved.
+            verify(!pending.visible);
+            compare(status.text,"횟수와 목표 저장 중…");
+            theme.queuedHabitCount=-1;
+            theme.queuedHabitGoal=-1;
+            tryCompare(status,"visible",false);
+            verify(!pending.visible && !goalMark.visible);
+            fuzzyCompare(solid.width/track.width,0.5,0.001);
+        }
         function test_habit_count_save_feedback_and_retry() {
             showCards(["habit"]);
             const card = findChild(board, "widget-habit");
@@ -1069,6 +1105,32 @@ Item {
             showCards(["habit"]);
             compare(findChild(settings, "widgetDdayDate"), null);
         }
+        function test_widget_settings_preserve_failed_editor_on_reorder() {
+            theme.ddayDate = "2026-12-02";
+            theme.holdDdayWrites = true;
+            showCards(["dday","habit"]);
+            const settings = createTemporaryObject(widgetSettings, root, {theme: theme});
+            const date = findChild(settings,"widgetDdayDate");
+            verify(date !== null);
+            date.forceActiveFocus();
+            date.selectAll();
+            for (const key of "2028/2/29") keyClick(key);
+            keyClick(Qt.Key_Return);
+            verify(date.submitting);
+            theme.finishDdayWrite(false);
+            tryVerify(() => !date.submitting && date.dirty);
+            theme.widgetOrder = ["dday"].concat(theme.widgetOrder.filter(id => id !== "dday"));
+            wait(20);
+            compare(findChild(settings,"widgetDdayDate"),date);
+            compare(date.text,"2028/2/29");
+            verify(date.dirty && date.saveError !== "");
+            date.forceActiveFocus();
+            keyClick(Qt.Key_Return);
+            verify(date.submitting);
+            theme.finishDdayWrite(true);
+            tryCompare(date,"dirty",false);
+            compare(theme.ddayDate,"2028-02-29");
+        }
         function test_settings_drop_rejected_draft_when_value_changes_elsewhere() {
             showCards(["dday"]);
             theme.ddayDate = "2028-02-29";
@@ -1251,7 +1313,11 @@ Item {
             const mascot = findChild(board, "boardMascot");
             verify(mascot !== null);
             compare(mascot.presentationActive, true);
+            compare(mascot.interactive, true);
+            const target = findChild(mascot, "mascotTouchTarget");
+            verify(target !== null && target.enabled);
             board.presentationActive = false;
+            compare(target.enabled, false);
             compare(mascot.presentationVisible, false, "no breathing or blinking behind a maximized window");
             compare(findChild(mascot, "mascotBreathing").running, false);
             board.presentationActive = true;
@@ -1453,8 +1519,19 @@ Item {
             theme.memo = "첫 줄\n둘째 줄\n셋째 줄\n넷째 줄\n다섯째 줄";
             media.present = true;
             fitBoard.alignBottom = false;
+            fitBoard.alignRight = false;
+            theme.widgetWidth = "standard";
+            theme.widgetSpacing = "normal";
+            theme.widgetColumnLimit = 0;
+            theme.widgetFlow = "reading";
         }
-        function cleanup() { fitBoard.visible = false; fitBoard.fitWidth = 0; fitBoard.fitHeight = 0; theme.memo = ""; }
+        function cleanup() {
+            theme.widgetWidth = "standard";
+            theme.widgetSpacing = "normal";
+            theme.widgetColumnLimit = 0;
+            theme.widgetFlow = "reading";
+            fitBoard.alignRight = false;
+            fitBoard.visible = false; fitBoard.fitWidth = 0; fitBoard.fitHeight = 0; theme.memo = ""; }
         function settle() {
             // Two passes: a compaction re-measures the cards once.
             for (let i = 0; i < 4; i++) wait(30);
@@ -1561,6 +1638,90 @@ Item {
             assertWhole();
         }
 
+        function test_density_reprobes_when_live_card_content_shrinks() {
+            fitBoard.visible = true;
+            theme.widgetEnabled = ["memo","clock"];
+            theme.widgetOrder = ["memo","clock","timer","media"];
+            theme.memo = "첫 줄\n둘째 줄\n셋째 줄\n넷째 줄\n다섯째 줄";
+            fitBoard.fitWidth = 380;
+            fitBoard.fitHeight = 2000;
+            settle();
+            const tall = fitBoard.implicitHeight;
+            theme.memo = "";
+            settle();
+            const short = fitBoard.implicitHeight;
+            verify(short < tall);
+            theme.memo = "첫 줄\n둘째 줄\n셋째 줄\n넷째 줄\n다섯째 줄";
+            fitBoard.fitHeight = Math.floor((tall+short)/2);
+            settle();
+            verify(fitBoard.autoCompact);
+            theme.memo = "";
+            tryCompare(fitBoard,"autoCompact",false);
+            settle();
+            compare(fitBoard.shownIds.join(),"memo,clock");
+            assertWhole();
+        }
+        function test_measured_layout_report_matches_live_cards_and_does_not_include_content() {
+            fitBoard.visible = true;
+            fitBoard.fitWidth = 1400;
+            fitBoard.fitHeight = 500;
+            fitBoard.alignRight = true;
+            fitBoard.alignBottom = true;
+            theme.widgetFlow = "edge";
+            theme.memo = "비공개 내용";
+            settle();
+            const report = fitBoard.layoutReport;
+            verify(report !== null);
+            compare(report.cards.map(c=>c.id).join(),fitBoard.shownIds.join());
+            compare(report.omitted.join(),fitBoard.omittedIds.join());
+            verify(!JSON.stringify(report).includes("비공개 내용"));
+            const dx = fitBoard.fitWidth-fitBoard.implicitWidth;
+            const dy = fitBoard.fitHeight-fitBoard.implicitHeight;
+            for(const entry of report.cards) {
+                const item = card(entry.id);
+                fuzzyCompare(entry.x,item.x+dx,0.5);
+                fuzzyCompare(entry.y,item.y+dy,0.5);
+                fuzzyCompare(entry.height,item.item.implicitHeight,0.5);
+            }
+            theme.widgetLayouts = ({"DP-1":report});
+            const settings = createTemporaryObject(widgetSettings,root,{theme:theme});
+            verify(settings !== null);
+            const status = findChild(settings,"widgetMeasuredStatus");
+            verify(status.text.includes("DP-1"));
+            const map = findChild(settings,"widgetLayoutMap");
+            verify(map !== null);
+            verify(waitForRendering(map));
+            verify(grabImage(map).width > 0);
+            theme.widgetLayouts = ({});
+        }
+        function test_custom_board_geometry_and_edge_flow_keep_card_instances() {
+            fitBoard.visible = true;
+            fitBoard.fitWidth = 1600;
+            fitBoard.fitHeight = 320;
+            settle();
+            const first = card("clock");
+            verify(first !== null);
+            theme.widgetWidth = "wide";
+            theme.widgetSpacing = "airy";
+            theme.widgetColumnLimit = 2;
+            theme.widgetFlow = "edge";
+            fitBoard.alignRight = true;
+            settle();
+            verify(fitBoard.columnCount <= 2);
+            compare(fitBoard.gap,20);
+            compare(fitBoard.columnWidth,fitBoard.compact ? 352 : 420);
+            compare(card("clock"),first);
+            if (fitBoard.shownIds.includes("clock"))
+                compare(first.x,(fitBoard.columnCount-1)*(fitBoard.columnWidth+fitBoard.gap));
+            assertWhole();
+            fitBoard.fitHeight = 2000;
+            settle();
+            compare(fitBoard.compact,false);
+            compare(fitBoard.columnCount,1);
+            compare(fitBoard.columnWidth,420);
+            compare(card("clock"),first);
+            assertWhole();
+        }
         function test_bottom_placement_hangs_columns_from_the_bottom() {
             fitBoard.alignBottom = true;
             fitBoard.fitWidth = 1200;

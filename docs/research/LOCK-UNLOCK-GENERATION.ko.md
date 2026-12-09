@@ -1,0 +1,5 @@
+# Lock authentication: final unlock generation
+
+기준 16a4d8c568bd56edc8df0052e80f53591b2b710f. PAM success 또는 logind Unlock handler는 closeAttempt/finishAttempt 동안 여러 QML property signal 및 pam.abort를 실행한 뒤 sessionLock.locked=false를 쓴다. 동일 lock 객체가 그 사이에 재잠금되거나 sessionLock이 교체되면 기존 성공이 신규 lock으로 전달될 수 있다. lock identity + non-notifying generation을 성공 관측 시 고정, 최종 UI 정리 이후 및 unlockRequested 게시 이후 정확한 owner/generation을 재검증. 새 lock은 새 승인 필요. unlock dispatch gate로 nested finalizer 차단. 기존 PAM result policy, compositor secure 관측, retry cooldown, password clearing, logind request path 및 swaylock fallback은 유지. 별개 #1615는 LockRouter provider dispatch; 이 PR은 LockScreenController의 최종 unlock 경계. 두 PR이 동일 Qt test 파일의 다른 위치를 수정하므로 통합 시 검사 필요.
+
+실제 QML 함수와 실제 StandaloneLogic V8 대역: base 2 pass/4 fail → candidate 6 pass/0 fail, 14 assertions. Qt test 1개 추가(미실행). PAM completion signal에 별도 per-conversation ID가 없으므로 이번 PR은 완료 관측 이후 synchronous generation 경계 보호에 한정하며 native PAM module의 late callback 전반을 해결했다고 주장하지 않는다. Rust/Qt/Wayland/PAM 실기기 미실행, Draft.

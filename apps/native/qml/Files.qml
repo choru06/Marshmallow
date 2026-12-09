@@ -1174,7 +1174,10 @@ MallowWindow {
                             model: [
                                 {order: "name", key: "filesSortName", label: qsTr("이름순"), spoken: qsTr("이름 오름차순 정렬")},
                                 {order: "size", key: "filesSortSize", label: qsTr("큰 파일순"), spoken: qsTr("파일 크기 내림차순 정렬")},
-                                {order: "modified", key: "filesSortModified", label: qsTr("최근 수정순"), spoken: qsTr("최근 수정한 파일 먼저 정렬")}
+                                {order: "modified", key: "filesSortModified", label: qsTr("최근 수정순"), spoken: qsTr("최근 수정한 파일 먼저 정렬")},
+                                {order: "name-desc", key: "filesSortNameDesc", label: qsTr("이름 역순"), spoken: qsTr("이름 내림차순 정렬")},
+                                {order: "size-asc", key: "filesSortSizeAsc", label: qsTr("작은 파일순"), spoken: qsTr("파일 크기 오름차순 정렬")},
+                                {order: "modified-asc", key: "filesSortModifiedAsc", label: qsTr("오래된 수정순"), spoken: qsTr("오래전에 수정한 파일 먼저 정렬")}
                             ]
                             MallowButton {
                                 required property var modelData
@@ -1383,7 +1386,7 @@ MallowWindow {
                             Accessible.checked: copySelected
                             readonly property string metadata: modelData.kind === "directory" ? qsTr("폴더")
                                 : modelData.kind === "link" ? qsTr("심볼릭 링크")
-                                : modelData.kind === "file" ? (root.host.order === "modified"
+                                : modelData.kind === "file" ? ((root.host.order === "modified" || root.host.order === "modified-asc")
                                     ? qsTr("수정 · %1").arg(Qt.formatDateTime(new Date(modelData.modifiedMs), "yyyy-MM-dd hh:mm"))
                                     : qsTr("파일 · %1").arg(Format.storageBytes(modelData.size) || qsTr("크기 표시 범위 초과")))
                                 : qsTr("특수 항목")

@@ -10,14 +10,28 @@ function characterCount(text) {
     return count;
 }
 
-// TextEdit.select() uses UTF-16 positions. Keep the original text and query
-// unchanged, so case folding or normalization never shifts a selection.
-function matchStarts(text, query) {
+// TextEdit uses original UTF-16 positions. Simple Unicode case matching
+// avoids lowercasing a copy whose offsets might change.
+function literalMatcher(query, ignoreCase) {
+    if (ignoreCase !== true) return (text, offset) => text.indexOf(query, offset);
+    const pattern = new RegExp(query.replace(/[.*+?^$(){}|[\]\\]/g, "\\$&"), "giu");
+    return (text, offset) => {
+        pattern.lastIndex = offset;
+        let match;
+        while ((match = pattern.exec(text)) !== null) {
+            // All consumers share fixed-width UTF-16 positions.
+            if (match[0].length === query.length) return match.index;
+        }
+        return -1;
+    };
+}
+function matchStarts(text, query, ignoreCase = false) {
     const positions = [];
     if (!query.length) return positions;
+    const find = literalMatcher(query, ignoreCase);
     let offset = 0;
     while (offset <= text.length - query.length) {
-        const found = text.indexOf(query, offset);
+        const found = find(text, offset);
         if (found < 0) break;
         positions.push(found);
         offset = found + query.length;
@@ -163,12 +177,12 @@ function formatEdit(source, start, end, command) {
 }
 
 
-// Match the existing literal, case-sensitive search and UTF-16 positions.
+// Match the selected literal search mode and original UTF-16 positions.
 // Preview counts matches without building the replacement string or storing
 // every position. The edit path collects positions only for replace-all.
-function scanReplacement(source, query, replacement, offset, all, collectPositions) {
+function scanReplacement(source, query, replacement, offset, all, collectPositions, ignoreCase = false) {
     if (typeof source !== "string" || typeof query !== "string" || !query.length
-            || typeof replacement !== "string" || query === replacement
+            || typeof replacement !== "string" || (query === replacement && ignoreCase !== true)
             || typeof all !== "boolean" || replacement.length > 131072
             || (!all && (!Number.isInteger(offset) || offset < 0))) return null;
     function validText(value) {
@@ -178,14 +192,20 @@ function scanReplacement(source, query, replacement, offset, all, collectPositio
     }
     if (!validText(query) || !validText(replacement)) return null;
     const positions = collectPositions ? [] : null;
+    const find = literalMatcher(query, ignoreCase);
     let count = 0, start = -1, end = -1, cursor = 0;
     while (cursor <= source.length - query.length) {
-        const found = source.indexOf(query, cursor);
+        const found = find(source, cursor);
         if (found < 0 || (!all && found > offset)) break;
         cursor = found + query.length;
         // A single replacement still follows the original non-overlapping
         // search from the beginning, but never scans beyond the chosen match.
         if (!all && found !== offset) continue;
+        // Already identical occurrences are not edits.
+        if (ignoreCase === true && source.slice(found, cursor) === replacement) {
+            if (!all) break;
+            continue;
+        }
         if (count === 0) start = found;
         end = cursor;
         count++;
@@ -197,13 +217,13 @@ function scanReplacement(source, query, replacement, offset, all, collectPositio
     return {start, end, count, positions};
 }
 
-function replacementPlan(source, query, replacement, offset, all) {
-    const plan = scanReplacement(source, query, replacement, offset, all, false);
+function replacementPlan(source, query, replacement, offset, all, ignoreCase = false) {
+    const plan = scanReplacement(source, query, replacement, offset, all, false, ignoreCase);
     return plan ? {start:plan.start, end:plan.end, count:plan.count} : null;
 }
 
-function replacementEdit(source, query, replacement, offset, all) {
-    const plan = scanReplacement(source, query, replacement, offset, all, all);
+function replacementEdit(source, query, replacement, offset, all, ignoreCase = false) {
+    const plan = scanReplacement(source, query, replacement, offset, all, all, ignoreCase);
     if (!plan) return null;
     const {start, end, count, positions} = plan;
     if (count === 1)

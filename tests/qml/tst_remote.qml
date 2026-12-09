@@ -347,6 +347,22 @@ Item {
             finish(probe, {ok: true, value: probeResult(mockRemote.profiles)});
         }
 
+        function test_cancel_while_remote_launch_is_published_never_starts_process() {
+            const state = createRemote();
+            finish(findChild(state, "remoteProbeProcess"), {ok: true, value: probeResult(mockRemote.profiles)});
+            const worker = findChild(state, "remoteSessionProcess");
+            const cancel = () => { if (state.phase === "connecting") state.disconnect(); };
+            state.phaseChanged.connect(cancel);
+            verify(!state.connect(mockRemote.profiles[0], "secret", true));
+            state.phaseChanged.disconnect(cancel);
+            compare(state.phase, "idle");
+            verify(!worker.running);
+            compare(Object.keys(worker.environment).length, 0);
+            verify(state.connect(mockRemote.profiles[0], "", false));
+            verify(worker.running);
+            state.disconnect();
+        }
+
         function test_cancel_ignores_late_connect_events_and_finishes_once() {
             const state = createRemote();
             const worker = findChild(state, "remoteSessionProcess");

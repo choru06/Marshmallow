@@ -68,6 +68,36 @@ class FilesTests(unittest.TestCase):
             self.assertEqual([r['name'] for r in filter_rows(rows, '', False)], ['zFolder', 'a.txt', 'broken', 'link', 'pipe'])
             self.assertEqual([r['name'] for r in filter_rows(rows, 'A.TXT', True)], ['a.txt'])
 
+    def test_reverse_orders_preserve_partitions_ties_and_filters(self):
+        from apps.native.files import _name_key
+        def row(name, kind='file', size=0, mtime=0):
+            return dict(name=name, kind=kind, hidden=name.startswith('.'), size=size, modifiedMs=mtime)
+        rows = [row('folder2', 'directory'), row('folder10', 'directory'),
+                row('frame2.blend', size=5, mtime=30), row('frame10.blend', size=5, mtime=10),
+                row('frame3.blend', size=1, mtime=30), row('link', 'link'), row('pipe', 'other'),
+                row('.frame4.blend', size=0, mtime=0)]
+        rows.sort(key=lambda r: (r['kind'] != 'directory', _name_key(r['name'])))
+        def names(order, query='', hidden=False, category='all'):
+            return [r['name'] for r in filter_rows(rows, query, hidden, order,
+                    name_ordered=True, category=category)]
+        self.assertEqual(names('name-desc'), ['folder10','folder2','pipe','link','frame10.blend','frame3.blend','frame2.blend'])
+        self.assertEqual(names('size-asc'), ['folder2','folder10','frame3.blend','frame2.blend','frame10.blend','link','pipe'])
+        self.assertEqual(names('modified-asc'), ['folder2','folder10','frame10.blend','frame2.blend','frame3.blend','link','pipe'])
+        self.assertEqual(names('size-asc','frame blend',True,'file'), ['.frame4.blend','frame3.blend','frame2.blend','frame10.blend'])
+
+    def test_reverse_orders_agree_with_unordered_snapshot(self):
+        import random
+        from apps.native.files import _name_key
+        rng = random.Random(17)
+        rows = [dict(name=f'{i:03}-frame{i%21}.blend', kind=rng.choice(['file','directory','link','other']),
+                     hidden=False, size=rng.randrange(5), modifiedMs=rng.randrange(7)) for i in range(500)]
+        ordered = sorted(rows, key=lambda r: (r['kind'] != 'directory', _name_key(r['name'])))
+        for order in ('name-desc','size-asc','modified-asc','size','modified'):
+            for query in ('','frame','frame1 blend','"frame2.blend"','notfound'):
+                self.assertEqual(filter_rows(ordered, query, True, order, name_ordered=True),
+                                 filter_rows(rows, query, True, order))
+                self.assertEqual(ordered, sorted(rows, key=lambda r: (r['kind'] != 'directory', _name_key(r['name']))))
+
     def test_sort_snapshot(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)

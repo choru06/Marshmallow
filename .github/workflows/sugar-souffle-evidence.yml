@@ -1,0 +1,64 @@
+name: Sugar Soufflé paired mascot evidence
+"on":
+  pull_request:
+    paths:
+      - 'companion-shell/Mascot.qml'
+      - 'companion-shell/MascotExpression.js'
+      - 'companion-shell/WidgetBoard.qml'
+      - 'companion-shell/motion.js'
+      - 'tests/render_sugar_souffle.py'
+      - 'tests/render_sugar_skin.py'
+      - 'tests/sugar_evidence.py'
+      - 'tests/qml_fixtures.py'
+      - '.github/workflows/sugar-souffle-evidence.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sugar-souffle-evidence-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  paired-mascot:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: candidate
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: baseline
+          persist-credentials: false
+      - name: Validate fixture templates before installing Qt
+        run: python3 -B candidate/tests/test_sugar_evidence.py
+      - name: Install fixture runtime
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libgl1 libegl1 ffmpeg
+          python3 -m venv "$RUNNER_TEMP/souffle-qt"
+          "$RUNNER_TEMP/souffle-qt/bin/python" -m pip install --disable-pip-version-check PySide6-Essentials==6.12.1
+      - name: Capture baseline and candidate
+        env:
+          QT_QPA_PLATFORM: offscreen
+          QT_QUICK_BACKEND: software
+        run: |
+          set -euo pipefail
+          export XDG_RUNTIME_DIR="$(mktemp -d "$RUNNER_TEMP/souffle-runtime.XXXXXXXX")"
+          trap 'rm -rf -- "$XDG_RUNTIME_DIR"' EXIT
+          "$RUNNER_TEMP/souffle-qt/bin/python" -B candidate/tests/render_sugar_souffle.py \
+            --repo baseline --output-dir "$RUNNER_TEMP/souffle-evidence/baseline"
+          "$RUNNER_TEMP/souffle-qt/bin/python" -B candidate/tests/render_sugar_souffle.py \
+            --repo candidate --candidate --output-dir "$RUNNER_TEMP/souffle-evidence/candidate"
+      - name: Upload PNG, MP4 and timing JSON
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: sugar-souffle-evidence
+          path: ${{ runner.temp }}/souffle-evidence
+          if-no-files-found: warn
+          retention-days: 14

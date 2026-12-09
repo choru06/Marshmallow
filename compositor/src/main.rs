@@ -366,7 +366,7 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
         state.service_occluded_frames();
         state.poll_xwayland();
     }, |state| {
-        if state.auto_restore.as_ref().is_some_and(|job| job.expired(std::time::Instant::now())) {
+        if state.auto_restore.as_ref().is_some_and(|job| job.expired(group_auto_restore::RestoreClock::now())) {
             state.auto_restore = None;
         }
         state.refresh();

@@ -10,6 +10,8 @@ ColumnLayout {
     id: picker
     required property var theme
     property string artwork: ""
+    // Optional synchronous appearance staging, never a live settings write.
+    property var draftApply: null
     readonly property bool localArtwork: theme.mediaArtworkMode !== "off" && /^file:\/\/(?:\/|localhost\/)/i.test(artwork)
     property var suggestions: []
     property int selectedIndex: 0
@@ -23,7 +25,7 @@ ColumnLayout {
     readonly property bool presentationActive: Selection.presented(visible, enabled,
         !hostWindow || (hostWindow.visibility !== Window.Hidden && hostWindow.visibility !== Window.Minimized))
     readonly property bool canApply: presentationActive && !reader.running && !saving
-        && theme.settingsWritable !== false && theme.optionsSaving !== true
+        && (draftApply !== null || (theme.settingsWritable !== false && theme.optionsSaving !== true))
         && !!suggestion && (!coverRequest || !coverStale)
     onSuggestionChanged: if (pressedSuggestion && !Selection.samePair(pressedSuggestion, suggestion)) invalidatedPress = true
     onPresentationActiveChanged: {
@@ -65,6 +67,11 @@ ColumnLayout {
     function applySuggestion() {
         if (!canApply) return false;
         const pair = {accent: suggestion.accent, tint: suggestion.tint};
+        if (draftApply !== null) {
+            const accepted = draftApply({colorMode:"custom",customAccent:pair.accent,customTint:pair.tint});
+            message = accepted ? "추천 색을 조합판에 담았습니다." : "조합판에 담지 못했습니다.";
+            return accepted === true;
+        }
         submitted = pair;
         message = "추천 색 저장 중…";
         if (!theme.setOptions({colorMode: "custom", customAccent: pair.accent,

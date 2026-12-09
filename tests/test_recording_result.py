@@ -56,7 +56,7 @@ class RecordingResultTests(unittest.TestCase):
             result.inspect(str(outside))
         self.target.unlink()
         self.target.symlink_to(native)
-        with self.assertRaises(OSError):
+        with self.assertRaises((OSError, ValueError)):
             result.inspect(str(self.target))
         self.target.unlink()
         os.mkfifo(self.target, 0o600)
@@ -67,6 +67,52 @@ class RecordingResultTests(unittest.TestCase):
         self.target.chmod(0o600)
         with self.assertRaises(ValueError):
             result.inspect(str(self.target))
+
+    def test_nonregular_recordings_are_never_opened_for_io(self):
+        real_open = os.open
+        for kind in ('fifo', 'directory', 'symlink'):
+            with self.subTest(kind=kind):
+                if self.target.is_dir() and not self.target.is_symlink():
+                    self.target.rmdir()
+                else:
+                    self.target.unlink()
+                if kind == 'fifo':
+                    os.mkfifo(self.target, 0o600)
+                elif kind == 'directory':
+                    self.target.mkdir()
+                else:
+                    self.target.symlink_to('/dev/null')
+                with patch.object(result.os, 'open', wraps=real_open) as opened, \
+                        self.assertRaises((OSError, ValueError)):
+                    result.inspect(str(self.target))
+                for entry in opened.call_args_list:
+                    path, flags = entry.args[:2]
+                    if path == self.target.name:
+                        self.assertTrue(flags & os.O_PATH, 'unvalidated inode opened for I/O')
+                    self.assertFalse(str(path).startswith('/proc/self/fd/'), 'nonregular inode reopened')
+
+    def test_replacement_between_pin_and_reopen_is_rejected_before_read(self):
+        real_open = os.open
+        replacement = self.folder / NATIVE
+        replacement.write_bytes(MAGIC + b'new')
+        replacement.chmod(0o600)
+        replaced = False
+        def swap(path, flags, *args, **kwargs):
+            nonlocal replaced
+            fd = real_open(path, flags, *args, **kwargs)
+            if path == self.target.name and flags & os.O_PATH:
+                self.target.unlink()
+                replacement.rename(self.target)
+                replaced = True
+            return fd
+        with patch.object(result.os, 'open', side_effect=swap), \
+                patch.object(result.os, 'pread', wraps=os.pread) as read, \
+                patch.object(result, 'duration') as probe, self.assertRaises(ValueError):
+            result.inspect(str(self.target))
+        self.assertTrue(replaced)
+        read.assert_not_called()
+        probe.assert_not_called()
+        self.assertEqual(self.target.read_bytes(), MAGIC + b'new')
 
     def test_replaced_file_and_failed_probe(self):
         def replace(_fd):

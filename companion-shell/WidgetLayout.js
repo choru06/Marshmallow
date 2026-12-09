@@ -46,8 +46,9 @@ function fit(ids, heights, limit, maxColumns, gap, firstHeights) {
         // The settings affordance belongs to the first placed card. Decide
         // its height before selecting that card, never from last frame's owner.
         const height = eligible.length === 0 && firstHeights && Number.isFinite(firstHeights[id])
-            ? firstHeights[id] : heights[id] || 0;
-        if (height <= limit) {
+            ? firstHeights[id] : heights[id];
+        // An unmeasured card must not consume a slot or acquire a zero-height hit region.
+        if (Number.isFinite(height) && height > 0 && height <= limit) {
             eligible.push(id);
             sizes.push(height);
         }
@@ -75,4 +76,57 @@ function fit(ids, heights, limit, maxColumns, gap, firstHeights) {
 function maxColumns(width, columnWidth, gap) {
     if (!(width > 0) || !(columnWidth > 0)) return 1;
     return Math.max(1, Math.floor((width + gap) / (columnWidth + gap)));
+}
+
+// Density, width and column budget are independent. Preserve legacy defaults.
+function columnGeometry(width, compact, widthChoice, spacingChoice, columnLimit) {
+    var preferred = widthChoice === "wide" ? (compact ? 352 : 420)
+        : widthChoice === "narrow" ? (compact ? 300 : 328) : (compact ? 300 : 368);
+    var gap = spacingChoice === "tight" ? 8 : spacingChoice === "airy" ? 20 : 12;
+    var available = Number.isFinite(width) ? Math.max(0, width) : 0;
+    var column = Math.min(available, preferred);
+    var allowed = maxColumns(available, column, gap);
+    if ([1, 2, 3].indexOf(columnLimit) >= 0) allowed = Math.min(allowed, columnLimit);
+    return {width: column, gap: gap, columns: allowed};
+}
+// Mirror only the physical coordinates, never logical priority or membership.
+function physicalPositions(result, width, gap, alignRight, alignBottom) {
+    var columnHeights = [], positions = {};
+    for (const id of result.shown) {
+        var slot = result.positions[id];
+        columnHeights[slot.column] = Math.max(columnHeights[slot.column] || 0, slot.y + result.heights[id]);
+    }
+    for (const id of result.shown) {
+        var slot = result.positions[id];
+        var column = alignRight ? result.columns - 1 - slot.column : slot.column;
+        positions[id] = {x: column * (width + gap),
+            y: slot.y + (alignBottom ? result.height - columnHeights[slot.column] : 0)};
+    }
+    return positions;
+}
+
+// Publish only measured rectangles and widget identifiers, never their
+// text, time, weather, account details or live widget objects.
+function screenReport(result, positions, columnWidth, gap, availableWidth, availableHeight,
+                      alignRight, alignBottom, compact, autoCompact) {
+    var width = Number.isFinite(availableWidth) ? Math.max(0,availableWidth) : 0;
+    var height = Number.isFinite(availableHeight) ? Math.max(0,availableHeight) : 0;
+    var boardWidth = result.shown.length ? result.columns * columnWidth + (result.columns-1)*gap : 0;
+    var offsetX = alignRight ? Math.max(0,width-boardWidth) : 0;
+    var offsetY = alignBottom ? Math.max(0,height-result.height) : 0;
+    return {width:width,height:height,columns:result.shown.length ? result.columns : 0,
+        compact:compact === true,autoCompact:autoCompact === true,
+        cards:result.shown.map(function (id) {
+            return {id:id,x:offsetX+positions[id].x,y:offsetY+positions[id].y,
+                width:columnWidth,height:result.heights[id]};
+        }),omitted:result.omitted.slice()};
+}
+
+// Quantize sub-pixel layout jitter, retaining shape and membership only.
+// No text or activity state is needed for an automatic density re-probe.
+function measurementKey(ids, heights, firstHeights) {
+    function value(number) { return Number.isFinite(number) ? Math.round(number*2)/2 : null; }
+    return JSON.stringify(ids.slice().sort().map(function(id) {
+        return [id,value(heights[id]),value(firstHeights[id])];
+    }));
 }

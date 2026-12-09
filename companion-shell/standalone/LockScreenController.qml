@@ -49,6 +49,11 @@ QtObject {
     // Bumped after every finished attempt: surfaces clear and refocus fields.
     property int attempt: 0
     property bool unlockRequested: false
+    // The same QML lock object may be unlocked and locked again. Its
+    // identity alone cannot authorize an older PAM completion.
+    readonly property var lockEpoch: ({value:0})
+    readonly property var unlockGate: ({busy:false})
+    onSessionLockChanged: if (lockEpoch) lockEpoch.value += 1
 
     signal lockFailed(string reason)   // compositor refused before confirming
     signal lockEnded()                 // the lock went away without our unlock
@@ -124,9 +129,10 @@ QtObject {
         if (!locked || !attemptOpen) return;
         const outcome = Logic.lockAuthOutcome(result);
         if (outcome.unlock) {
+            const owner = sessionLock, epoch = lockEpoch.value;
             failures = 0;
             finishAttempt("", false, false);
-            finishUnlock();
+            finishUnlock(owner, epoch);
             return;
         }
         if (outcome.failure) failures += 1;
@@ -165,26 +171,43 @@ QtObject {
         message = text;
         messageIsError = isError === true;
     }
-    // Reached only from PAM success or logind's Unlock request.
-    function finishUnlock() {
-        if (!locked) return;
-        unlockRequested = true;
-        message = "";
-        failures = 0;
-        clearRetry();
-        sessionLock.locked = false;
+    function unlockCurrent(owner, epoch) {
+        return !!owner && locked && sessionLock === owner && owner.locked === true
+            && lockEpoch.value === epoch;
+    }
+    // Reached only from PAM success or logind's Unlock request. Revalidate
+    // after observable UI cleanup and again after publishing unlockRequested.
+    function finishUnlock(owner, epoch) {
+        if (unlockGate.busy || !unlockCurrent(owner, epoch)) return false;
+        unlockGate.busy = true;
+        try {
+            message = "";
+            failures = 0;
+            clearRetry();
+            if (!unlockCurrent(owner, epoch)) return false;
+            unlockRequested = true;
+            if (!unlockCurrent(owner, epoch)) {
+                unlockRequested = false;
+                return false;
+            }
+            owner.locked = false;
+            return true;
+        } finally {
+            unlockGate.busy = false;
+        }
     }
     // logind's Unlock signal for this session (loginctl unlock-session).
     function sessionUnlockRequested() {
-        if (!locked) return false;
+        if (!locked || unlockGate.busy) return false;
+        const owner = sessionLock, epoch = lockEpoch.value;
         closeAttempt();
-        finishUnlock();
-        return true;
+        return finishUnlock(owner, epoch);
     }
 
     property bool wasSecure: false
     onSecureChanged: if (secure) wasSecure = true
     onLockedChanged: {
+        if (lockEpoch) lockEpoch.value += 1;
         if (locked) return;
         const confirmed = wasSecure;
         wasSecure = false;

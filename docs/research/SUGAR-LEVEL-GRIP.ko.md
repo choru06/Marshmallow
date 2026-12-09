@@ -13,3 +13,7 @@
 ## 자체 리뷰 보강
 
 Behavior가 release 대상 20px을 이미 향하고 있을 때 숨김/장치 교체가 발생하면 대상 변경이 없어서 기존 writer가 계속될 수 있다. 기존 그립 NumberAnimation을 명시적 단일 writer로 이동해 숨김·취소·좌표 폐기·모션 레시피 변경 시 stop 및 직접 정착. 새 애니메이션 객체를 추가하지 않았다. Qt 숨김 중 release 회귀 추가(미실행).
+
+## Wave main 갱신
+
+`6e0fc25924f6a6250a04f371ccce7c80951d0bc1`의 wheelStream/steppedValue/rememberWrite, device+axis+session wheel 정책, 범위 변경 resetTarget, focus loss 취소, finite write 검사 및 별도 wheel 회귀를 모두 보존한 병합. 기존 grip, width/header retire, 직접 action guard만 재적용. 새 LevelGeometry로 대상 테스트 재실행 예정. 이전 main 검증은 새 합성본의 검증으로 오해하지 않는다.

@@ -186,14 +186,17 @@ def _open_backup(path):
         if not 0 < before.st_size <= MAX_BYTES:
             raise ValueError('backup-limit')
         fd = os.open(f'/proc/self/fd/{pinned}', os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
-        with os.fdopen(fd, 'rb') as stream:
-            if _stamp(os.fstat(stream.fileno())) != _stamp(before):
-                raise ValueError('source-changed')
-            yield stream
-            if (stream.tell() != before.st_size
-                    or _stamp(os.fstat(stream.fileno())) != _stamp(before)
-                    or _stamp(os.lstat(path)) != _stamp(before)):
-                raise ValueError('source-changed')
+        try:
+            with os.fdopen(fd, 'rb', closefd=False) as stream:
+                if _stamp(os.fstat(stream.fileno())) != _stamp(before):
+                    raise ValueError('source-changed')
+                yield stream
+                if (stream.tell() != before.st_size
+                        or _stamp(os.fstat(stream.fileno())) != _stamp(before)
+                        or _stamp(os.lstat(path)) != _stamp(before)):
+                    raise ValueError('source-changed')
+        finally:
+            os.close(fd)
     finally:
         os.close(pinned)
 
