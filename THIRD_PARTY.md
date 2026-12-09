@@ -60,3 +60,7 @@ MIT 라이선스의 `marshmallow-daemon`은 `companion-shell/standalone/rust/Car
 ## CAM16/HCT color science
 
 `companion-shell/cam16_hct.py` adapts the CAM16 equations, default viewing conditions and sRGB matrices from [Material Color Utilities](https://github.com/material-foundation/material-color-utilities) (Copyright 2021 Google LLC, Apache-2.0). The Python gamut solver uses bounded Newton/chroma searches rather than the upstream boundary solver. [Bundled Apache-2.0 license](companion-shell/colorize/LICENSE.txt).
+
+## Fuzzysort 문자 마스크
+
+`companion-shell/LauncherLogic.js`의 `searchLetterMask` 및 문자 존재 검사는 [Fuzzysort v4.0.2](https://github.com/farzher/fuzzysort/blob/ac4d42ec894a2125d78802ec9b5e74e43518d0fc/fuzzysort.js)의 `lowerInfoRemapped` bitflags를 변형합니다. Copyright (c) 2018 Stephen Kamenar, MIT. [원본 LICENSE](https://github.com/farzher/fuzzysort/blob/ac4d42ec894a2125d78802ec9b5e74e43518d0fc/LICENSE) 전문을 LauncherLogic.js 안에 동봉합니다. 기존 정규화 결과의 lowercase ASCII 문자만 사용하며 `TasksLogic.js`에서 공유합니다. 별도 패키지·점수 계산·remap·전역 인덱스를 이식하지 않았습니다. 2026-12-09 변경·측정: [연구 기록](docs/research/MIT-SEARCH-LETTER-MASK.ko.md).
