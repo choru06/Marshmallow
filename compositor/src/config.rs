@@ -51,6 +51,7 @@ pub enum SnapGroupAction {
 pub enum Action {
     CloseWindow,
     Quit,
+    ReleasePointer,
     ReloadConfig,
     Spawn(Vec<String>),
     Minimize,
@@ -504,6 +505,7 @@ fn parse_binding(raw: &RawBinding, zones: &BTreeMap<String, SnapZone>) -> Result
     let action = match raw.action.as_str() {
         "close" => Action::CloseWindow,
         "quit" => Action::Quit,
+        "release-pointer" => Action::ReleasePointer,
         "reload-config" => Action::ReloadConfig,
         "minimize" => Action::Minimize,
         "restore-minimized" => Action::RestoreMinimized,
@@ -671,6 +673,7 @@ fn default_bindings() -> Vec<Binding> {
     let table = [
         ("Super+Q", Action::CloseWindow),
         ("Super+Shift+E", Action::Quit),
+        ("Super+Escape", Action::ReleasePointer),
         ("Super+Shift+R", Action::ReloadConfig),
         ("Super+Return", Action::Spawn(vec!["kitty".into()])),
         ("Super+M", Action::Minimize),

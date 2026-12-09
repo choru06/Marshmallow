@@ -3,8 +3,9 @@
 
 use smithay::{
     backend::input::TouchSlot,
+    desktop::Window,
     input::touch::{MotionEvent, TouchDownGrab, TouchHandle, UpEvent},
-    utils::{Logical, Point, SERIAL_COUNTER},
+    utils::{Logical, Point, Rectangle, SERIAL_COUNTER},
 };
 use wayland_server::{
     backend::ClientId,
@@ -13,6 +14,7 @@ use wayland_server::{
 };
 
 use crate::state::State;
+use crate::wm::geometry::SnapSide;
 
 #[derive(Default)]
 pub(crate) struct TouchInputState {
@@ -21,11 +23,16 @@ pub(crate) struct TouchInputState {
     /// A cancelled gesture ends only once every physical contact has lifted.
     /// New contacts during that interval belong to the same discarded gesture.
     draining: bool,
+    finished_window_drop: Option<(Window, SnapSide, Rectangle<i32, Logical>)>,
 }
 
 impl TouchInputState {
     pub(crate) fn has_contacts(&self) -> bool {
         !self.contacts.is_empty()
+    }
+
+    pub(crate) fn has_contact(&self, slot: TouchSlot) -> bool {
+        !self.draining && self.contacts.iter().any(|contact| contact.slot == slot)
     }
 
     pub(crate) fn begin(&mut self, sample: MotionEvent) -> bool {
@@ -59,6 +66,24 @@ impl TouchInputState {
 }
 
 impl State {
+    /// End application delivery but retain physical contacts for a compositor grab.
+    pub(crate) fn take_over_touch_stream(&mut self) {
+        let origin = self.touch_input.origin.clone();
+        self.finish_touch_cancel(true);
+        self.touch_input.origin = origin;
+        self.touch_input.draining = false;
+    }
+
+    pub(crate) fn drain_touch_contacts(&mut self) {
+        self.touch_input.origin = None;
+        self.touch_input.draining = self.touch_input.has_contacts();
+        self.touch_input.finished_window_drop = None;
+    }
+
+    pub(crate) fn queue_touch_window_drop(&mut self, window: Window, side: SnapSide, original: Rectangle<i32, Logical>) {
+        self.touch_input.finished_window_drop = Some((window, side, original));
+    }
+
     pub(crate) fn remember_touch_origin(&mut self, surface: &WlSurface) {
         self.touch_input.origin = surface.client().map(|client| (surface.clone(), client.id()));
     }
@@ -128,6 +153,9 @@ impl State {
         }
         if let Some(touch) = self.seat.get_touch() {
             touch.up(self, &UpEvent { slot, serial: SERIAL_COUNTER.next_serial(), time });
+        }
+        if let Some((window, side, original)) = self.touch_input.finished_window_drop.take() {
+            self.snap_window_from_drag(&window, side, original);
         }
     }
 

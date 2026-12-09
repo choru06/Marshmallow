@@ -88,6 +88,9 @@ pub trait WindowBackend: Send + Sync {
         self.move_to_workspace(window, workspace)
     }
     fn snapshot(&self) -> io::Result<Value>;
+    /// Fresh authorization data for ordinary window mutations. This is never
+    /// published as observation telemetry. Workspace actions use snapshot().
+    fn window_authority(&self) -> io::Result<Value> { self.snapshot() }
     fn subscribe(&self) -> io::Result<Box<dyn BufRead>>;
     fn stream_records(&self, publish: &mut dyn FnMut(&Value) -> io::Result<()>) -> io::Result<()> {
         let mut events = self.subscribe()?;
@@ -112,6 +115,33 @@ fn canonical_hypr_address(address: &str) -> Option<String> {
     canonical_hypr_digits(address.strip_prefix("0x")?)
 }
 
+// Both observation and authorization use the identical eligibility and
+// identity normalization. Never authorize an unmapped/hidden or ambiguous ID.
+fn hypr_identity(client: &Value) -> io::Result<Option<(String, String)>> {
+    if !client.is_object() { return Err(invalid()); }
+    if client["mapped"].as_bool() != Some(true) || client["hidden"].as_bool() == Some(true) {
+        return Ok(None);
+    }
+    let id = client["address"].as_str().and_then(canonical_hypr_address).ok_or_else(invalid)?;
+    let app = client["class"].as_str().unwrap_or("");
+    Ok(Some((id, app.strip_suffix(".desktop").unwrap_or(app).to_lowercase())))
+}
+
+pub(crate) fn identity_authority(
+    rows: impl IntoIterator<Item = io::Result<Option<(String, String)>>>,
+    capabilities: &[&str],
+) -> io::Result<Value> {
+    let mut windows = BTreeMap::new();
+    for row in rows {
+        let Some((id, app)) = row? else { continue; };
+        let value = json!({"id":id,"appId":app});
+        if windows.insert(id, value).is_some() { return Err(invalid()); }
+    }
+    Ok(json!({"windows":windows.into_values().collect::<Vec<_>>(),"capabilities":capabilities}))
+}
+
+const HYPR_WINDOW_CAPABILITIES: &[&str] = &["window-focus","window-close","window-move-workspace"];
+
 pub fn normalize(clients: &Value, monitors: &Value, active: &Value) -> io::Result<Value> {
     let clients = clients.as_array().ok_or_else(invalid)?;
     let monitors = monitors.as_array().ok_or_else(invalid)?;
@@ -127,15 +157,7 @@ pub fn normalize(clients: &Value, monitors: &Value, active: &Value) -> io::Resul
     }
     let mut windows = BTreeMap::new();
     for client in clients {
-        if !client.is_object() {
-            return Err(invalid());
-        }
-        if client["mapped"].as_bool() != Some(true) || client["hidden"].as_bool() == Some(true) {
-            continue;
-        }
-        let id = client["address"].as_str().and_then(canonical_hypr_address).ok_or_else(invalid)?;
-        let app = client["class"].as_str().unwrap_or("");
-        let app = app.strip_suffix(".desktop").unwrap_or(app).to_lowercase();
+        let Some((id, app)) = hypr_identity(client)? else { continue; };
         let output = client["monitor"].as_i64().and_then(|id| outputs.get(&id));
         let workspace = client["workspace"]["id"].as_i64();
         let mut record = json!({"id": id, "appId": app, "output": output,
@@ -349,6 +371,11 @@ fn guarded_action_reply(backend: &dyn WindowBackend, request: &Value, current: i
     let Some(verb) = request["verb"].as_str() else { return reply(false, "invalid-action", 0); };
     let Some(targets) = request["targets"].as_array() else { return reply(false, "invalid-action", 0); };
     let workspace = request["workspace"].as_i64();
+    let output_guard = ["sourceOutput", "destinationOutput", "destinationActive"]
+        .iter().any(|key| request.get(*key).is_some());
+    if output_guard && verb != "move-workspace-ref" {
+        return reply(false, "invalid-action", 0);
+    }
     if verb == "focus-workspace" {
         let Some(id) = request["workspaceRef"].as_str().filter(|id| !id.is_empty() && id.len() <= 64) else {
             return reply(false, "invalid-action", 0);
@@ -384,9 +411,9 @@ fn guarded_action_reply(backend: &dyn WindowBackend, request: &Value, current: i
         if !snapshot["capabilities"].as_array().is_some_and(|caps| caps.iter().any(|c| c == "window-move-workspace-ref")) {
             return reply(false,"unsupported-action",0);
         }
-        if unique_snapshot_row(&snapshot["workspaces"], destination).is_none() {
+        let Some(destination_row) = unique_snapshot_row(&snapshot["workspaces"], destination) else {
             return reply(false,"workspace-unavailable",0);
-        }
+        };
         let Some(row) = unique_snapshot_row(&snapshot["windows"], id).filter(|row| row["appId"] == app) else {
             return reply(false,"window-closed",0);
         };
@@ -405,6 +432,24 @@ fn guarded_action_reply(backend: &dyn WindowBackend, request: &Value, current: i
             request["sourceWorkspaceRef"].as_str() == Some(*source)
             && unique_snapshot_row(&snapshot["workspaces"], source).is_some()
         ) else { return reply(false,"stale-workspace",0); };
+        // Output-targeted moves and saved layouts bind the reviewed topology
+        // as well as opaque membership. A connector can keep the same
+        // workspace ID while moving it to another physical output.
+        if output_guard {
+            let valid_output = |value: &Value| value.as_str().is_some_and(|name|
+                !name.is_empty() && name.len() <= 512 && !name.chars().any(char::is_control));
+            if !valid_output(&request["sourceOutput"]) || !valid_output(&request["destinationOutput"])
+                || !request["destinationActive"].is_boolean() {
+                return reply(false,"invalid-action",0);
+            }
+            let source_row = unique_snapshot_row(&snapshot["workspaces"], source);
+            if !source_row.is_some_and(|row| row["output"] == request["sourceOutput"])
+                || destination_row["output"] != request["destinationOutput"]
+                || (request["destinationActive"] == true && destination_row["active"] != true) {
+                return reply(false,"stale-workspace",0);
+            }
+        }
+        if !current() { return reply(false,"stale-session",0); }
         if source == destination { return reply(true,"",1); }
         if backend.move_to_workspace_checked(id,Some(source),destination).is_err() { return reply(false,"dispatch-failed",0); }
         return if current() { reply(true,"",1) } else { reply(false,"stale-session",1) };
@@ -428,7 +473,8 @@ fn guarded_action_reply(backend: &dyn WindowBackend, request: &Value, current: i
     // Revalidate identities against the compositor immediately before dispatch.
     // Addresses remain session-local; no action is retried automatically.
     if !current() { return reply(false, "stale-session", 0); }
-    let Ok(snapshot) = backend.snapshot() else { return reply(false, "disconnected", 0); };
+    let authority = || if verb == "move-workspace" { backend.snapshot() } else { backend.window_authority() };
+    let Ok(snapshot) = authority() else { return reply(false, "disconnected", 0); };
     let windows = &snapshot["windows"];
     if !windows.is_array() { return reply(false, "disconnected", 0); }
     let capability = match verb { "activate" => "window-focus", "close" => "window-close", "minimize" | "restore" => "window-minimize", "maximize" | "unmaximize" => "window-maximize", "fullscreen" | "unfullscreen" => "window-fullscreen", "snap-left" => "window-snap-left", "snap-right" => "window-snap-right", "move-workspace" => "window-move-workspace", _ => "" };
@@ -447,7 +493,7 @@ fn guarded_action_reply(backend: &dyn WindowBackend, request: &Value, current: i
         if !current() { return reply(false, "stale-session", completed); }
         // Refresh each subsequent member; a prior close may change the list.
         if completed > 0 {
-            let Ok(fresh) = backend.snapshot() else { return reply(false, "disconnected", completed); };
+            let Ok(fresh) = authority() else { return reply(false, "disconnected", completed); };
             if !fresh["capabilities"].as_array().is_some_and(|caps| caps.iter().any(|cap| cap.as_str() == Some(capability))) {
                 return reply(false, "unsupported-action", completed);
             }
@@ -487,6 +533,12 @@ impl WindowBackend for HyprlandBackend {
 
     fn next_change(&self, reader: &mut dyn BufRead) -> io::Result<()> {
         self.apply_event(&next_event(reader)?)
+    }
+
+    fn window_authority(&self) -> io::Result<Value> {
+        let clients = self.request("j/clients")?;
+        identity_authority(clients.as_array().ok_or_else(invalid)?.iter().map(hypr_identity),
+            HYPR_WINDOW_CAPABILITIES)
     }
 
     fn snapshot(&self) -> io::Result<Value> {
@@ -837,6 +889,48 @@ mod tests {
         assert_eq!(backend.0.load(Ordering::SeqCst),1);
     }
 
+
+
+    #[test]
+    fn output_guard_rejects_moved_or_inactive_workspace_before_dispatch() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        struct Fake { data: Value, calls: AtomicUsize }
+        impl WindowBackend for Fake {
+            fn name(&self) -> &'static str { "niri" }
+            fn snapshot(&self) -> io::Result<Value> { Ok(self.data.clone()) }
+            fn subscribe(&self) -> io::Result<Box<dyn BufRead>> { Err(invalid()) }
+            fn move_to_workspace(&self, _: &str, _: &str) -> io::Result<()> {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            }
+        }
+        let data = json!({"capabilities":["window-move-workspace-ref"],
+            "workspaces":[{"id":"niri:1","output":"DP-1","active":true},
+                          {"id":"niri:2","output":"DP-2","active":true}],
+            "windows":[{"id":"niri:4","appId":"editor","workspaceRef":"niri:1"}]});
+        let request = json!({"version":1,"requestId":1,"sessionEpoch":3,"verb":"move-workspace-ref",
+            "targets":[{"id":"niri:4","appId":"editor"}],"sourceWorkspaceRef":"niri:1","workspaceRef":"niri:2",
+            "sourceOutput":"DP-1","destinationOutput":"DP-2","destinationActive":true});
+        let mut backend = Fake { data: data.clone(), calls: AtomicUsize::new(0) };
+        for (index,key,value) in [(0,"output",json!("DP-3")),(1,"output",json!("DP-3")),
+                                 (1,"active",json!(false))] {
+            backend.data = data.clone();
+            backend.data["workspaces"][index][key] = value;
+            assert_eq!(session_action_reply(&backend,&request,||3)["error"],"stale-workspace");
+        }
+        assert_eq!(backend.calls.load(Ordering::SeqCst),0);
+        backend.data = data.clone();
+        let mut bad = request.clone();
+        bad.as_object_mut().unwrap().remove("sourceOutput");
+        assert_eq!(session_action_reply(&backend,&bad,||3)["error"],"invalid-action");
+        assert_eq!(backend.calls.load(Ordering::SeqCst),0);
+        assert_eq!(session_action_reply(&backend,&request,||3)["ok"],true);
+        backend.data["workspaces"][1]["active"]=json!(false);
+        let mut preset = request.clone();
+        preset["destinationActive"]=json!(false);
+        assert_eq!(session_action_reply(&backend,&preset,||3)["ok"],true);
+        assert_eq!(backend.calls.load(Ordering::SeqCst),2);
+    }
 
     #[test]
     fn workspace_moves_bind_source_for_every_backend_and_reject_ambiguous_rows() {

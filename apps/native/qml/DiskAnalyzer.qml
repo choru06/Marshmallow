@@ -29,6 +29,10 @@ MallowWindow {
         "time-limit": qsTr("시간 한도")
     })
 
+    function clearFilter() {
+        filterText = ""
+        filter.clear()
+    }
     function bytes(value) {
         let v = Math.max(0, Number(value) || 0)
         const units = ["B", "KiB", "MiB", "GiB", "TiB", "PiB"]
@@ -44,6 +48,7 @@ MallowWindow {
     }
     Connections {
         target: root.host
+        function onDiskLocationChanged() { root.clearFilter() }
         function onDiskChanged() { root.selectedRank = -1; list.positionViewAtBeginning() }
     }
     NativeDialogs.FolderDialog {
@@ -177,7 +182,7 @@ MallowWindow {
                         if (!row) return
                         if (row.directory) root.host.drillDiskRank(index, root.logicalMode)
                         else {
-                            root.typeMode = false; root.largest = false; root.filterText = ""; filter.clear()
+                            root.typeMode = false; root.largest = false; root.clearFilter()
                             root.selectedRank = row.rankIndex
                             list.positionViewAtIndex(index, ListView.Contain)
                         }
@@ -256,7 +261,7 @@ MallowWindow {
             theme: root.theme
             Layout.fillWidth: true
             visible: root.hasResult
-            text: root.typeMode ? qsTr("확장자 기준 파일 분류 · 디렉터리 자체 할당량 제외") : qsTr("%1 기준 상위 %2개 · %3").arg(root.logicalMode ? qsTr("논리 크기") : qsTr("할당량")).arg(root.rows.length)
+            text: root.typeMode ? qsTr("확장자 기준 파일 분류 · 디렉터리 자체 할당량 제외") : qsTr("%1 기준 상위 %2개 중 %3개 표시 · %4").arg(root.logicalMode ? qsTr("논리 크기") : qsTr("할당량")).arg(root.sourceRows.length).arg(root.rows.length)
                 .arg(root.largest ? qsTr("전체 하위 파일") : qsTr("직접 하위 항목"))
             font.pixelSize: root.theme.caption
         }
@@ -280,7 +285,7 @@ MallowWindow {
                 width: list.width
                 height: Math.max(66, implicitHeight)
                 text: root.typeMode ? (root.categoryLabels[modelData.name] || modelData.name) : root.largest ? modelData.path : modelData.name
-                Accessible.name: (modelData.directory ? qsTr("폴더 분석: ") : qsTr("파일: ")) + text
+                Accessible.name: (root.typeMode ? qsTr("파일 유형: ") : modelData.directory ? qsTr("폴더 분석: ") : qsTr("파일 경로 복사: ")) + text
                     + " · " + root.bytes(modelData[root.metric])
                 primary: !root.typeMode && root.selectedRank === modelData.rankIndex
                 enabled: !root.host.diskBusy && !root.typeMode

@@ -47,7 +47,7 @@ impl Backend {
     /// Asks the backend to call [`State::render_frame`] soon.
     pub fn schedule_redraw(&mut self, handle: &LoopHandle<'static, State>) {
         match self {
-            Self::Winit(backend) => backend.schedule_redraw(),
+            Self::Winit(backend) => backend.schedule_redraw(handle),
             Self::Headless(backend) => backend.schedule_redraw(handle),
         }
     }
@@ -69,12 +69,20 @@ macro_rules! scene {
             output: &$state.output,
             space: &$state.space,
             windows: $state.stack.visible_bottom_to_top().collect(),
-            fullscreen: $fullscreen,
+            fullscreen: $fullscreen.map_or_else(Vec::new, |root| $state.stack.visible_transient_tree(root)),
             lock: $state
                 .lock
                 .is_locked()
                 .then_some($state.lock_surface.as_ref()),
             cursor: $cursor,
+            named_cursor: if $state.pointer_constrained() && !$state.pointer_locked() {
+                match &$state.cursor_status {
+                    CursorImageStatus::Named(icon) => $state.seat.get_pointer()
+                        .map(|pointer| (*icon, pointer.current_location())),
+                    _ => None,
+                }
+            } else { None },
+            cursor_paint: &$state.constraint_cursor_paint,
             dnd_icon: None,
             previews: [
                 assist.map(|(source, _, _)| (source, &$state.assist_candidate_paint)),
@@ -90,6 +98,9 @@ macro_rules! scene {
 
 impl State {
     fn cursor_surface(&self) -> Option<(WlSurface, Point<i32, Logical>)> {
+        if self.pointer_locked() {
+            return None;
+        }
         let CursorImageStatus::Surface(surface) = &self.cursor_status else {
             return None;
         };
@@ -130,7 +141,7 @@ impl State {
             );
             scene.dnd_icon = self.dnd_icon.as_ref().map(|icon| (icon, pointer_location));
             match &mut self.backend {
-                Backend::Winit(backend) => backend.render(&scene),
+                Backend::Winit(backend) => backend.render(&scene, pending_lock),
                 Backend::Headless(backend) => backend.render(&scene, pending_lock),
             }
         };

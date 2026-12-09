@@ -11,6 +11,9 @@ autostart = [
 # Keep the built-in bindings (Super+Q close, Super+Shift+E quit,
 # Super+Return kitty, Super+M minimize, Super+Shift+M restore,
 # Super+Up maximize, Super+F fullscreen, Alt+Tab/Alt+Shift+Tab cycle windows).
+# Super+Escape releases an application's pointer lock or confinement, even
+# with default_bindings=false or shortcut inhibition. Additional escape keys
+# may use action = "release-pointer"; this reserved chord remains available.
 # Super+Alt+H/J/K/L focus the window to the left/down/up/right, without moving it.
 # Alt+grave / Alt+Shift+grave: cycle visible windows of the focused app.
 # Super+Alt+Tab: switch to the topmost different identified app.

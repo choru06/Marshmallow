@@ -1595,6 +1595,13 @@ Item {
             activate("bluetoothSettings");
             compare(choice.currentValue,"");
             verify(button("btDevice_"+a.address).visible);
+            // A fresh snapshot with a renamed peer must immediately remove
+            // the old disambiguating address, even when the filter is open.
+            scene.device={bluetooth:{enabled:true},btDevices:[a,Object.assign({},b,{name:"Other headset"}),c]};
+            tryVerify(()=>!button("btDevice_"+a.address).wrapDetail);
+            verify(!button("btDevice_"+a.address).label.includes(a.address));
+            scene.device={bluetooth:{enabled:true},btDevices:[a,b,c]};
+            tryVerify(()=>button("btDevice_"+a.address).wrapDetail);
         }
         function test_paired_bluetooth_search_composes_with_state_and_rejects_hidden_targets() {
             const a={address:"00:11:22:33:44:55",name:"USB Headset",connected:false};
@@ -1979,11 +1986,20 @@ Item {
             tryVerify(()=>pad.activeFocus);
             keyClick(Qt.Key_F12);
             compare(card.observation.seen,["z","0","num-0","f12"]);
+            const coverage = findChild(card,"inputCheckKeyboardCoverage");
+            fuzzyCompare(coverage.fraction,1/12,0.0001);
+            compare(coverage.Accessible.name,"키보드 확인 1/12");
+            verify(card.selectGroup("basic"));
+            compare(coverage.fraction,0);
+            compare(coverage.Accessible.name,"키보드 확인 0/16");
+            verify(card.selectGroup("functions"));
             const shortcut={key:Qt.Key_F4,modifiers:Qt.AltModifier,isAutoRepeat:false,accepted:true};
             card.handleKey(shortcut,true);
             verify(!shortcut.accepted);
             verify(card.selectGroup("letters"));
             tryVerify(()=>findChild(card,"inputCheckKey-z") !== null && findChild(card,"inputCheckKey-z").seen);
+            fuzzyCompare(coverage.fraction,1/26,0.0001);
+            compare(coverage.Accessible.name,"키보드 확인 1/26");
             verify(!card.selectGroup("unknown"));
             card.recordDoubleClick(Qt.LeftButton);
             compare(card.observation.pointer,["left-click","double-click"]);
@@ -2175,6 +2191,30 @@ Item {
             idleLease.sessionAllowed=true;
             verify(!idleLease.busy);
             verify(!worker.running);
+        }
+        function test_idle_inhibit_revocation_during_start_reasserts_stop() {
+            const worker=findChild(idleLease,"idleInhibitWorker");
+            verify(idleLease.start(15));
+            idleLease.sessionAllowed=false;
+            compare(idleLease.phase,"stopping");
+            const watchdog=findChild(idleLease,"idleInhibitShutdown");
+            const count=worker.sentSignals.length;
+            watchdog.stop();
+            worker.started();
+            compare(worker.sentSignals.length,count+1);
+            compare(worker.sentSignals.slice(-1)[0],15);
+            verify(watchdog.running);
+            worker.stdout.read(JSON.stringify({version:1,kind:"idle-inhibit",state:"active",minutes:15}));
+            compare(idleLease.phase,"stopping");
+            worker.running=false;
+            tryCompare(idleLease,"phase","idle");
+            verify(idleLease.message.endsWith("해제했습니다."));
+            idleLease.sessionAllowed=true;
+            verify(idleLease.start(15));
+            worker.running=false;
+            idleLease.sessionAllowed=false;
+            compare(idleLease.phase,"idle");
+            verify(idleLease.message.endsWith("해제했습니다."));
         }
         function test_idle_inhibit_is_shared_bounded_and_requires_active_ack() {
             scene.standaloneMode=true;
@@ -2850,6 +2890,37 @@ Item {
             worker.running = false;
             worker.exited(0,0);
             tryVerify(() => !request.running);
+        }
+        function test_auto_lock_probe_retries_only_while_enabled_and_recovers_fresh_grace() {
+            const policy = createTemporaryObject(autoLockFixture, root);
+            verify(policy !== null);
+            policy.minutes = 5;
+            policy.lifecycle = {active:true,preparingForSleep:false,lockedHint:false};
+            policy.protocolAvailable = true;
+            const probe = findChild(policy,"autoLockProbe");
+            const retry = findChild(policy,"autoLockProbeRetry");
+            const lock = findChild(policy,"autoLockRequest");
+            const grace = findChild(policy,"autoLockGrace");
+            tryVerify(() => probe.running);
+            finishRequest(probe,{available:false});
+            verify(!policy.watching && retry.running && !lock.running);
+            compare(retry.interval,2000);
+            retry.triggered();
+            tryVerify(() => probe.running);
+            finishRequest(probe,{available:false});
+            compare(retry.interval,5000);
+            retry.triggered();
+            tryVerify(() => probe.running);
+            finishRequest(probe,{available:true});
+            verify(policy.watching && grace.running && !policy.gracePassed);
+            verify(!retry.running && !lock.running);
+            verify(policy.refresh());
+            finishRequest(probe,{available:false});
+            verify(retry.running);
+            policy.minutes = 0;
+            verify(!retry.running);
+            retry.triggered();
+            verify(!probe.running && !lock.running);
         }
         function test_auto_lock_only_attempts_once_per_fresh_idle_period() {
             const policy = createTemporaryObject(autoLockFixture, root);

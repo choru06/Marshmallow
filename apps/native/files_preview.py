@@ -128,14 +128,19 @@ def read_preview(path, expected, *, cancelled=None):
         raise ValueError('unsupported preview')
     with verified_file(path, expected) as (fd, before):
         if kind == 'blend':
-            return read_blend_thumbnail(
-                lambda offset, count: read_exact(fd, count, offset=offset, cancelled=cancelled), before.st_size)
-        if kind == 'image' and before.st_size > IMAGE_LIMIT:
-            raise ValueError('image too large')
-        limit = TEXT_LIMIT if kind == 'text' else IMAGE_LIMIT
-        available = glb_json_length(fd, before.st_size) if glb else before.st_size
-        data = read_exact(fd, min(limit + 1, available), cancelled=cancelled)
+            check_cancel = None if cancelled is None else lambda: check_preview_cancel(cancelled)
+            result = read_blend_thumbnail(
+                lambda offset, count: read_exact(fd, count, offset=offset, cancelled=cancelled),
+                before.st_size, check_cancel=check_cancel)
+        else:
+            if kind == 'image' and before.st_size > IMAGE_LIMIT:
+                raise ValueError('image too large')
+            limit = TEXT_LIMIT if kind == 'text' else IMAGE_LIMIT
+            available = glb_json_length(fd, before.st_size) if glb else before.st_size
+            data = read_exact(fd, min(limit + 1, available), cancelled=cancelled)
     check_preview_cancel(cancelled)
+    if kind == 'blend':
+        return result
     if kind == 'image':
         if len(data) > IMAGE_LIMIT:
             raise ValueError('image too large')
@@ -165,17 +170,25 @@ def channel_png(pixels, width, height, mode):
         raise ValueError('invalid channel')
     if len(pixels) != width * height * 4:
         raise ValueError('invalid RGBA size')
-    samples = pixels['rgba'.index(mode)::4]
-    raw = b''.join(b'\0' + samples[i:i + width] for i in range(0, len(samples), width))
+    channel = 'rgba'.index(mode)
+    compressor = zlib.compressobj(1)
+    compressed = []
+    # Match the saved BLEND encoder's bounded 64-row working set. Keep
+    # filter bytes, pixel order and compression level unchanged.
+    for first in range(0, height, 64):
+        end = min(first + 64, height)
+        samples = pixels[first * width * 4 + channel:end * width * 4:4]
+        raw = b''.join(b'\0' + samples[i:i + width] for i in range(0, len(samples), width))
+        compressed.append(compressor.compress(raw))
+    compressed.append(compressor.flush())
 
     def chunk(kind, data):
-        return (struct.pack('>I', len(data)) + kind + data
-                + struct.pack('>I', zlib.crc32(kind + data)))
+        return b''.join((struct.pack('>I', len(data)), kind, data,
+                         struct.pack('>I', zlib.crc32(data, zlib.crc32(kind)))))
 
-    return (b'\x89PNG\r\n\x1a\n'
-            + chunk(b'IHDR', struct.pack('>IIBBBBB', width, height, 8, 0, 0, 0, 0))
-            + chunk(b'IDAT', zlib.compress(raw, 1))
-            + chunk(b'IEND', b''))
+    return b''.join((b'\x89PNG\r\n\x1a\n',
+                     chunk(b'IHDR', struct.pack('>IIBBBBB', width, height, 8, 0, 0, 0, 0)),
+                     chunk(b'IDAT', b''.join(compressed)), chunk(b'IEND', b'')))
 
 
 def preview_for_display(path, expected, result):

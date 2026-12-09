@@ -72,6 +72,13 @@ ColumnLayout {
         launchCheck.restart();
         return true;
     }
+    function terminateWorker() {
+        if (!worker || !worker.running) return;
+        stopRequested = true;
+        try { worker.write("STOP\n"); } catch (_) {}
+        worker.signal(15);
+        stopCheck.restart();
+    }
     function stop(reason) {
         accepting = false;
         clearReading();
@@ -79,12 +86,8 @@ ColumnLayout {
         targetSerial = "";
         endReason = "";
         message = reason;
-        if (worker && worker.running && !stopRequested) {
-            stopRequested = true;
-            try { worker.write("STOP\n"); } catch (_) {}
-            worker.signal(15);
-            stopCheck.restart();
-        }
+        if (!stopRequested) terminateWorker();
+        if (awaitingExit && !stopCheck.running) stopCheck.restart();
         if (launchCheck && !awaitingExit) launchCheck.stop();
         if (deadline) deadline.stop();
     }
@@ -152,6 +155,9 @@ ColumnLayout {
         objectName: "microphoneTestWorker"
         stdinEnabled: true
         stdout: SplitParser { onRead: line => meter.read(line) }
+        // A start acknowledgement can follow cancellation. A signal sent
+        // to a not-yet-started child is not proof that capture has stopped.
+        onStarted: if (!meter.accepting || !meter.awaitingExit) meter.terminateWorker()
         onExited: (code,status) => meter.finish(code,status)
     }
     Timer {
@@ -164,7 +170,7 @@ ColumnLayout {
         id: stopCheck
         interval: 1000
         onTriggered: {
-            if (meter.awaitingExit && worker.running) worker.signal(9);
+            if (worker.running && (!meter.accepting || !meter.awaitingExit)) worker.signal(9);
             else if (meter.awaitingExit) meter.finish(-1,0);
         }
     }

@@ -11,7 +11,7 @@ from .host import AppHost
 from .future_delivery import FutureDelivery
 from .photo_history import EditHistory
 from .notes_store import NotesError
-from .photos import list_photos, read_photo, edit_photo, save_copy, RATIOS, compose_crop, rotate_crop
+from .photos import list_photos, read_photo, edit_photo, edit_geometry, edit_brightness, save_copy, RATIOS, compose_crop, rotate_crop
 
 
 class PhotoImages(QQuickImageProvider):
@@ -21,20 +21,27 @@ class PhotoImages(QQuickImageProvider):
         self.paths = {}
         self.original = QImage()
         self.edited = QImage()
+        self.original_revision = 0
+        self.edited_revision = 0
 
     def requestImage(self, image_id, size, requested_size):
         key = image_id.split("/")
         with self.lock:
             path = self.paths.get(image_id)
-            image = QImage(self.original if key[0] == "before" else self.edited) if key[0] in ("before", "after") else QImage()
+            image = QImage()
+            if key == ["before", str(self.original_revision)]:
+                image = QImage(self.original)
+            elif key == ["after", str(self.edited_revision)]:
+                image = QImage(self.edited)
         if path is not None:
             try:
                 image = read_photo(path, 160)
             except (OSError, ValueError, NotesError):
-                # A transparent placeholder prevents an expected corrupt file
-                # from becoming an engine-level missing-provider warning.
-                image = QImage(1, 1, QImage.Format.Format_ARGB32)
-                image.fill(Qt.GlobalColor.transparent)
+                pass
+        if image.isNull():
+            # An obsolete revision or corrupt entry never shows a different photo.
+            image = QImage(1, 1, QImage.Format.Format_ARGB32)
+            image.fill(Qt.GlobalColor.transparent)
         if size is not None:
             size.setWidth(image.width())
             size.setHeight(image.height())
@@ -61,6 +68,8 @@ class PhotosHost(AppHost):
         self._index = -1
         self._full = QImage()
         self._preview = QImage()
+        self._geometry_key = None
+        self._geometry_preview = QImage()
         self._turns = 0
         self._ratio = "original"
         self._brightness = 0
@@ -68,6 +77,7 @@ class PhotosHost(AppHost):
         self._history = EditHistory(self._saved)
         self._brightness_drag = False
         self._revision = 0
+        self._selection_revision = 0
         self._generation = 0
         self._status = "폴더를 열어 사진을 둘러보세요."
 
@@ -108,9 +118,9 @@ class PhotosHost(AppHost):
     def previewUrl(self):
         return f"image://photos/after/{self._revision}" if self.ready else ""
 
-    @Property(str, notify=previewChanged)
+    @Property(str, notify=selectionChanged)
     def originalUrl(self):
-        return f"image://photos/before/{self._revision}" if self.ready else ""
+        return f"image://photos/before/{self._selection_revision}" if self.ready else ""
 
     @Property(str, notify=changed)
     def ratio(self):
@@ -180,17 +190,24 @@ class PhotosHost(AppHost):
         self.changed.emit()
 
     def _refresh(self):
-        edited = edit_photo(self._preview, *self._edit())
-        with self.images.lock:
-            self.images.original = QImage(self._preview)
-            self.images.edited = edited
+        key = (self._turns, self._ratio)
+        if key != self._geometry_key:
+            self._geometry_preview = edit_geometry(self._preview, *key)
+            self._geometry_key = key
+        edited = edit_brightness(self._geometry_preview, self._brightness)
         self._revision += 1
+        with self.images.lock:
+            self.images.edited = edited
+            self.images.edited_revision = self._revision
         self.previewChanged.emit()
         self.changed.emit()
 
     def _set_photo(self, index, image):
         self._index = index
         self._full = image
+        self._geometry_key = None
+        self._geometry_preview = QImage()
+        self._selection_revision += 1
         self._turns, self._ratio, self._brightness = 0, "original", 0
         self._saved = self._edit()
         self._history.reset(self._saved)
@@ -199,14 +216,19 @@ class PhotosHost(AppHost):
             self._preview = QImage()
             with self.images.lock:
                 self.images.original = self.images.edited = QImage()
+                self.images.original_revision = self._selection_revision
             self._status = ("이 사진을 열 수 없습니다. 다른 사진을 선택하세요." if index >= 0
                             else "지원하는 사진이 없습니다. 다른 폴더를 열어 보세요.")
         else:
             self._preview = image.scaled(QSize(1600, 1600), Qt.AspectRatioMode.KeepAspectRatio,
                                          Qt.TransformationMode.SmoothTransformation) if max(image.width(), image.height()) > 1600 else QImage(image)
+            with self.images.lock:
+                self.images.original = QImage(self._preview)
+                self.images.original_revision = self._selection_revision
             self._status = "원본은 변경하지 않습니다."
             self._refresh()
-        self.previewChanged.emit()
+        if image.isNull():
+            self.previewChanged.emit()
         self.selectionChanged.emit()
 
     def _replace_collection(self, folder, paths, index, image):

@@ -42,7 +42,7 @@ REQUIRED = COMPAT_RUNTIME | REQUIRED_QML | frozenset({
     'apps/native/notes_files.py', 'apps/native/notes_store.py',
     'apps/native/photo_history.py', 'apps/native/photos.py', 'apps/native/photos_host.py',
     'apps/native/qml/Photos.qml', 'apps/native/qml/PhotosTools.qml',
-    'apps/native/pdf_core.py', 'apps/native/pdf_host.py',
+    'apps/native/pdf_core.py', 'apps/native/pdf_host.py', 'apps/native/pdf_render_cache.py',
     'apps/native/qml/Pdf.qml', 'apps/native/qml/PdfTools.qml',
     'apps/native/task_launcher.py', 'apps/native/processes.py', 'apps/native/process_stop.py',
     'apps/native/archive_catalog.py', 'apps/native/archive_fs.py',

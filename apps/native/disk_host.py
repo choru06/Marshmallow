@@ -15,6 +15,7 @@ def display(value):
 
 class DiskHost(AppHost):
     diskChanged = Signal()
+    diskLocationChanged = Signal()
     diskStateChanged = Signal()
 
     def __init__(self, *args, **kwargs):
@@ -189,6 +190,10 @@ class DiskHost(AppHost):
             self._view = dict(result, path=display(result['path']), children=rows('children'), files=rows('files'),
                               logicalChildren=rows('logicalChildren'), logicalFiles=rows('logicalFiles'),
                               hasParent=Path(result['path']).parent != Path(result['path']))
+            # Compare raw paths, not the lossy display representation. A
+            # failed scan or same-folder refresh must not clear the query.
+            if previous != result['path']:
+                self.diskLocationChanged.emit()
             self.diskChanged.emit()
             self._message('')
         except (OSError, ValueError, OverflowError) as error:

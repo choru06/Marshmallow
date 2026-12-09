@@ -46,3 +46,22 @@ test('empty hints follow the active scope and do not interrupt IME composition',
     assert.match(presentation.emptyHint(false,false,false,true,true,true), /검색을 닫고 팝업 켜기/);
     assert.match(presentation.emptyHint(false,false,false,true,true,false), /^팝업 켜기/);
 });
+
+test('reading window priority is identical for gate and presentation', () => {
+    for (const floating of [false,true])
+      for (const critical of [false,true])
+        for (const interval of [0,120,5000,-1,NaN,Infinity])
+          for (const available of [false,true])
+            for (const held of [false,true])
+              for (const settling of [false,true])
+                for (const dismissing of [false,true]) {
+                    const expected = !floating || !available || dismissing ? 'inactive'
+                        : critical || interval === 0 ? 'manual'
+                        : !Number.isFinite(interval) || interval <= 0 ? 'inactive'
+                        : held ? 'held' : settling ? 'settling' : 'reading';
+                    const actual = presentation.readingWindow(floating,critical,interval,available,held,settling,dismissing);
+                    assert.equal(actual,expected);
+                    assert.equal(presentation.readingDescription(actual) !== '',actual !== 'inactive');
+                }
+    assert.equal(presentation.readingDescription('unknown'),'');
+});

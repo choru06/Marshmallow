@@ -5,6 +5,9 @@
 // Frame-callback / presentation-feedback helpers adapted from Smithay's anvil
 // `state.rs` (MIT); see PROVENANCE.md.
 
+mod cursor;
+pub use cursor::CursorPaint;
+
 use std::{cell::RefCell, collections::HashMap, fs::File, io::BufWriter, path::Path, time::{Duration, Instant}};
 
 use smithay::{
@@ -32,6 +35,7 @@ use smithay::{
         Space, Window,
     },
     output::Output,
+    input::pointer::CursorIcon,
     reexports::wayland_server::{protocol::wl_surface::WlSurface, Resource},
     utils::{Buffer, Logical, Physical, Point, Rectangle, Scale, Size, Transform},
     wayland::{
@@ -51,12 +55,16 @@ pub struct Scene<'a> {
     pub space: &'a Space<Window>,
     /// Visible windows bottom to top.
     pub windows: Vec<&'a Window>,
-    /// The topmost window when it is fullscreen; drawn above the top layer.
-    pub fullscreen: Option<&'a Window>,
+    /// Active fullscreen root and its visible transient descendants, in stack
+    /// order. Draw this family above the top layer and below the overlay layer.
+    pub fullscreen: Vec<&'a Window>,
     /// `Some` while the session is locked (or being locked).
     pub lock: Option<Option<&'a LockSurface>>,
     /// Client cursor surface and the position of its top-left corner.
     pub cursor: Option<(&'a WlSurface, Point<i32, Logical>)>,
+    /// Confined named cursor and its exact guest hotspot position.
+    pub named_cursor: Option<(CursorIcon, Point<f64, Logical>)>,
+    pub cursor_paint: &'a CursorPaint,
     pub dnd_icon: Option<(&'a WlSurface, Point<i32, Logical>)>,
     pub previews: [Option<(Rectangle<i32, Logical>, &'a PreviewPaint)>; 2],
     pub assist_cards: Vec<crate::wm::snap_assist::Card<Window>>,
@@ -1058,6 +1066,13 @@ where
         return elements;
     }
 
+    if scene.overview.is_none() {
+        if let Some((icon, location)) = scene.named_cursor {
+            if let Ok(element) = scene.cursor_paint.element(renderer, icon, location, scale) {
+                elements.push(SceneElement::Label(element));
+            }
+        }
+    }
     for (surface, location) in scene.pointer_overlays().into_iter().flatten() {
         elements.extend(surface_tree(renderer, surface, location, scale).into_iter().map(SceneElement::Surface));
     }
@@ -1110,7 +1125,7 @@ fn append_native_scene<R>(
     let output = scene.output;
     if opacity > 0.0 {
         elements.extend(layer_elements(renderer, output, Layer::Overlay, scale, opacity).into_iter().map(SceneElement::Surface));
-        if let Some(window) = scene.fullscreen.filter(|window| !omit(window)) {
+        for window in scene.fullscreen.iter().rev().filter(|window| !omit(window)) {
             elements.extend(window_elements(renderer, scene.space, window, scale, opacity).into_iter().map(SceneElement::Surface));
         }
         elements.extend(layer_elements(renderer, output, Layer::Top, scale, opacity).into_iter().map(SceneElement::Surface));
@@ -1123,7 +1138,7 @@ fn append_native_scene<R>(
             }
         }
         for window in scene.windows.iter().rev() {
-            if Some(*window) != scene.fullscreen && !omit(window) {
+            if !scene.fullscreen.contains(window) && !omit(window) {
                 elements.extend(window_elements(renderer, scene.space, window, scale, opacity).into_iter().map(SceneElement::Surface));
             }
         }

@@ -26,6 +26,7 @@ use smithay::{
         content_type::ContentTypeState,
         cursor_shape::CursorShapeManagerState,
         relative_pointer::RelativePointerManagerState,
+        pointer_constraints::PointerConstraintsState,
         dmabuf::{DmabufGlobal, DmabufState},
         foreign_toplevel_list::ForeignToplevelListState,
         fractional_scale::FractionalScaleManagerState,
@@ -135,6 +136,9 @@ pub struct State {
     pub popup_grab: Option<PopupGrab<Self>>,
     /// Last decision of the focus policy; focus is only re-applied when it changes.
     pub focus: Option<FocusTarget<WlSurface>>,
+    /// Explicit focus within the foreground transient family. A parent can
+    /// receive keyboard input while its nonmodal dialogs remain stacked above.
+    pub(crate) requested_window_focus: Option<Window>,
     /// `on_demand` layer surface the user interacted with.
     pub requested_layer: Option<WlSurface>,
     /// Usable area at the last layout pass, to detect exclusive-zone changes.
@@ -147,6 +151,7 @@ pub struct State {
     // Input
     pub seat: Seat<State>,
     pub cursor_status: CursorImageStatus,
+    pub(crate) constraint_cursor_paint: crate::render::CursorPaint,
     pub dnd_icon: Option<WlSurface>,
     /// Key codes whose press was consumed by a compositor binding; their
     /// release must not reach clients either.
@@ -157,6 +162,7 @@ pub struct State {
     pub discarded_overview_touches: Vec<smithay::backend::input::TouchSlot>,
     pub idle_inhibitors: HashMap<WlSurface, usize>,
     pub(crate) touch_input: crate::touch::TouchInputState,
+    pub(crate) pointer_constraint_state: crate::pointer_constraints::ConstraintState,
     pub activation_ledger: crate::activation::ActivationLedger<
         ClientId, WlSurface, smithay::wayland::xdg_activation::XdgActivationToken,
     >,
@@ -234,25 +240,13 @@ pub struct InitParams {
 
 impl State {
     pub fn new(params: InitParams) -> Result<Self, InitError> {
-        let InitParams {
-            display,
-            loop_handle,
-            loop_signal,
-            backend,
-            output,
-            config,
-            socket,
-        } = params;
-        let dh = display.handle();
-        let clock = Clock::new();
-
-        let socket_source = match &socket {
+        let socket_source = match &params.socket {
             Some(name) => ListeningSocketSource::with_name(name),
             None => ListeningSocketSource::new_auto(),
         }
         .map_err(|err| InitError::Socket(err.to_string()))?;
         let socket_name = socket_source.socket_name().to_os_string();
-        loop_handle
+        params.loop_handle
             .insert_source(socket_source, |stream, _, state| {
                 if let Err(err) = state
                     .display_handle
@@ -262,6 +256,27 @@ impl State {
                 }
             })
             .map_err(|err| InitError::EventLoop(err.to_string()))?;
+        let state = Self::initialize(params, socket_name)?;
+        info!(socket = ?state.socket_name, "listening");
+        Ok(state)
+    }
+
+    /// Initialize the compositor and dispatch real Wayland clients independently
+    /// of how their connections are accepted. The standalone constructor adds
+    /// its listening socket; embedded callers can insert connected streams.
+    pub(crate) fn initialize(params: InitParams, socket_name: OsString) -> Result<Self, InitError> {
+        let InitParams {
+            display,
+            loop_handle,
+            loop_signal,
+            backend,
+            output,
+            config,
+            socket: _,
+        } = params;
+        let dh = display.handle();
+        let clock = Clock::new();
+
         loop_handle
             .insert_source(
                 Generic::new(display, Interest::READ, Mode::Level),
@@ -303,6 +318,7 @@ impl State {
         SinglePixelBufferState::new::<Self>(&dh);
         CursorShapeManagerState::new::<Self>(&dh);
         RelativePointerManagerState::new::<Self>(&dh);
+        PointerConstraintsState::new::<Self>(&dh);
         TextInputManagerState::new::<Self>(&dh);
         InputMethodManagerState::new::<Self, _>(&dh, is_trusted);
         VirtualKeyboardManagerState::new::<Self, _>(&dh, is_trusted);
@@ -340,7 +356,7 @@ impl State {
         space.map_output(&output, (0, 0));
         let usable_area = layer_map_for_output(&output).non_exclusive_zone();
 
-        info!(socket = ?socket_name, "listening");
+        let config_reload = crate::reload::ReloadTask::with_wakeup(loop_signal.clone());
 
         Ok(Self {
             display_handle: dh,
@@ -353,7 +369,7 @@ impl State {
             config_path: None,
             zone_profile_path: None,
             zone_profile_monitor: None,
-            config_reload: crate::reload::ReloadTask::default(),
+            config_reload,
             output,
             space,
             stack: Stack::default(),
@@ -365,18 +381,21 @@ impl State {
             popups: PopupManager::default(),
             popup_grab: None,
             focus: None,
+            requested_window_focus: None,
             requested_layer: None,
             usable_area,
             lock: LockState::Unlocked,
             lock_surface: None,
             seat,
             cursor_status: CursorImageStatus::default_named(),
+            constraint_cursor_paint: Default::default(),
             dnd_icon: None,
             suppressed_keys: Vec::new(),
             discarded_overview_buttons: Vec::new(),
             discarded_overview_touches: Vec::new(),
             idle_inhibitors: HashMap::new(),
             touch_input: crate::touch::TouchInputState::default(),
+            pointer_constraint_state: Default::default(),
             activation_ledger: crate::activation::ActivationLedger::default(),
             needs_redraw: true,
             drag_snap: None,
@@ -435,11 +454,14 @@ impl State {
         self.validate_overview();
         self.validate_snap_assist();
         self.popups.cleanup();
-        if self.popup_grab.as_ref().is_some_and(PopupGrab::has_ended) {
-            self.popup_grab = None;
-        }
         self.refresh_layer_surfaces();
+        if self.refresh_popup_grab() {
+            self.update_focus();
+            self.refresh_workspace_pointer();
+        }
+        self.refresh_popup_constraints();
         self.refresh_interactive_grabs();
+        self.refresh_pointer_constraints();
         self.refresh_activation_tokens();
         if self.config_reload.is_pending() {
             self.poll_config_reload();

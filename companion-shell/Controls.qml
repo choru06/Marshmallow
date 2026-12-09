@@ -331,6 +331,7 @@ Item {
     property string btForgetName: ""
     readonly property var btPaired: device ? device.btDevices : undefined
     readonly property var btSummary: Standalone.btPairedSummary(btPaired)
+    readonly property var btNameIndex: Standalone.btPairedNameIndex(btPaired)
     readonly property bool btFresh: stateModel.deviceState?.stale !== true
     readonly property bool btRowsEditable: btFresh && stateModel.deviceState?.mutationBusy !== true
         && !btSession
@@ -2491,7 +2492,7 @@ Item {
                                         : current ? "연결됨" : connecting ? "연결 중…" : radioDrawer.isWifi ? "" : "연결"
                                     readonly property var batteryPercent: radioDrawer.isWifi || !controls.btFresh ? null : Standalone.bluetoothBatteryPercent(modelData)
                                     readonly property string deviceKind: radioDrawer.isWifi || !controls.btFresh ? "" : Standalone.btPairedKind(modelData)
-                                    readonly property bool duplicateName: !radioDrawer.isWifi && Standalone.btPairedDuplicateName(controls.btPaired,modelData)
+                                    readonly property bool duplicateName: !radioDrawer.isWifi && Standalone.btPairedDuplicateName(controls.btPaired,modelData,controls.btNameIndex)
                                     symbol: deviceKind ? Standalone.btKindSymbol(deviceKind) : ""
                                     wrapDetail: duplicateName
                                     detail: [deviceKind ? Standalone.btKindLabel(deviceKind) : "",

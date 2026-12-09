@@ -6,6 +6,9 @@
 
 use std::{collections::HashSet, hash::Hash};
 
+#[path = "stack/transient.rs"]
+mod transient;
+
 /// Number of leading desired entries that need not be raised. When both
 /// orders contain the same unique elements (at a common z-index), the
 /// longest desired prefix already present as a subsequence can stay in
@@ -37,6 +40,7 @@ struct Entry<T> {
     item: T,
     minimized: bool,
     workspace: u8,
+    parent: Option<T>,
 }
 
 /// Numbered workspaces are available on demand; no windows are persisted.
@@ -177,19 +181,34 @@ impl<T: Clone + PartialEq> Stack<T> {
         self.raise(item)
     }
 
+    // Validate the complete batch against the authoritative stack in one
+    // pass. The set borrows the caller's IDs and never survives the action.
+    fn validated_batch<'a>(&self, members: &'a [T], source: u8, destination: u8)
+        -> Option<HashSet<&'a T>>
+    where T: Eq + Hash
+    {
+        if source == destination || !(1..=WORKSPACE_COUNT).contains(&source)
+            || !(1..=WORKSPACE_COUNT).contains(&destination) || members.is_empty()
+        {
+            return None;
+        }
+        let wanted: HashSet<&T> = members.iter().collect();
+        if wanted.len() != members.len() { return None; }
+        let found = self.entries.iter()
+            .filter(|entry| entry.workspace == source && wanted.contains(&entry.item))
+            .count();
+        (found == wanted.len()).then_some(wanted)
+    }
+
     pub(super) fn can_move_batch_to_workspace(
         &self,
         members: &[T],
         source: u8,
         destination: u8,
-    ) -> bool {
-        source != destination
-            && (1..=WORKSPACE_COUNT).contains(&source)
-            && (1..=WORKSPACE_COUNT).contains(&destination)
-            && !members.is_empty()
-            && members.iter().enumerate().all(|(index, item)| {
-                !members[..index].contains(item) && self.workspace_of(item) == Some(source)
-            })
+    ) -> bool
+    where T: Eq + Hash
+    {
+        self.validated_batch(members, source, destination).is_some()
     }
 
     /// Move the whole batch above existing destination windows. Validate before
@@ -199,14 +218,16 @@ impl<T: Clone + PartialEq> Stack<T> {
         members: &[T],
         source: u8,
         destination: u8,
-    ) -> bool {
-        if !self.can_move_batch_to_workspace(members, source, destination) {
+    ) -> bool
+    where T: Eq + Hash
+    {
+        let Some(wanted) = self.validated_batch(members, source, destination) else {
             return false;
-        }
+        };
         let mut remaining = Vec::with_capacity(self.entries.len());
         let mut moved = Vec::with_capacity(members.len());
         for mut entry in self.entries.drain(..) {
-            if members.contains(&entry.item) {
+            if wanted.contains(&entry.item) {
                 entry.workspace = destination;
                 moved.push(entry);
             } else {
@@ -215,9 +236,10 @@ impl<T: Clone + PartialEq> Stack<T> {
         }
         remaining.extend(moved);
         self.entries = remaining;
+        self.normalize_transients();
         // These visibility actions own batches only on the original workspace.
-        self.desktop_hidden.retain(|item| !members.contains(item));
-        self.isolation_hidden.retain(|item| !members.contains(item));
+        self.desktop_hidden.retain(|item| !wanted.contains(item));
+        self.isolation_hidden.retain(|item| !wanted.contains(item));
         true
     }
 
@@ -230,18 +252,15 @@ impl<T: Clone + PartialEq> Stack<T> {
                 item,
                 minimized: false,
                 workspace: self.active_workspace,
+                parent: None,
             });
         }
     }
 
-    /// Moves a window to the top. Returns `false` for unknown windows.
+    /// Raise a window and its ancestors, keeping transient descendants above
+    /// them. This changes stacking only, never workspace or minimized state.
     pub fn raise(&mut self, item: &T) -> bool {
-        let Some(index) = self.position(item) else {
-            return false;
-        };
-        let entry = self.entries.remove(index);
-        self.entries.push(entry);
-        true
+        self.raise_transient_chain(item)
     }
 
     pub fn remove(&mut self, item: &T) -> bool {
@@ -250,7 +269,15 @@ impl<T: Clone + PartialEq> Stack<T> {
         self.isolation_hidden.retain(|other| other != item);
         match self.position(item) {
             Some(index) => {
-                self.entries.remove(index);
+                let removed = self.entries.remove(index);
+                for entry in &mut self.entries {
+                    if entry.parent.as_ref() == Some(item) {
+                        entry.parent.clone_from(&removed.parent);
+                    }
+                }
+                // A parent on another workspace can leave its child below
+                // the newly inherited ancestor when that parent disappears.
+                self.normalize_transients();
                 true
             }
             None => false,
@@ -330,9 +357,12 @@ impl<T: Clone + PartialEq> Stack<T> {
         self.cycle_visible_matching(reverse, |_| true)
     }
 
-    /// Rotate only the selected visible slots. Other applications, minimized
-    /// entries and inactive workspaces retain their exact stack positions.
+    /// Rotate only the selected visible slots, grouped by transient family.
+    /// Other entries retain their slots unless ancestor ordering requires a lift.
     pub fn cycle_visible_matching(&mut self, reverse: bool, matches: impl Fn(&T) -> bool) -> bool {
+        if self.entries.iter().any(|entry| entry.parent.is_some()) {
+            return self.cycle_transient_families(reverse, &matches);
+        }
         // Scan in the same direction as the old adjacent-slot swaps.
         // The next index has not been mutated, so eligibility is evaluated
         // once per original entry, without allocating a slot vector.
@@ -354,27 +384,70 @@ impl<T: Clone + PartialEq> Stack<T> {
         changed
     }
 
+    /// Extract the local portion in the original hide order, independently
+    /// of any subsequent z-order change. Small batches avoid a hash allocation.
+    fn local_hidden(&self, hidden: &[T]) -> Vec<T>
+    where T: Eq + Hash
+    {
+        if hidden.len() <= 4 {
+            return hidden.iter().filter(|item| self.workspace_of(item) == Some(self.active_workspace))
+                .cloned().collect();
+        }
+        let local: HashSet<&T> = self.entries.iter()
+            .filter(|entry| entry.workspace == self.active_workspace)
+            .map(|entry| &entry.item).collect();
+        hidden.iter().filter(|item| local.contains(*item)).cloned().collect()
+    }
+
+    /// Restore the batch without raising it. Each history is filtered once,
+    /// and every entry is visited at most once, rather than once per ID.
+    fn restore_hidden(&mut self, batch: &[T], isolation: bool)
+    where T: Eq + Hash
+    {
+        let wanted: HashSet<&T> = batch.iter().collect();
+        let hidden = if isolation { &mut self.isolation_hidden } else { &mut self.desktop_hidden };
+        hidden.retain(|item| !wanted.contains(item));
+        for entry in &mut self.entries {
+            if wanted.contains(&entry.item) { entry.minimized = false; }
+        }
+        self.minimize_order.retain(|item| !wanted.contains(item));
+    }
+
+    /// Hide visible entries in bottom-to-top order with a single stack pass.
+    /// Like explicit minimize(), retire any superseded visibility ownership.
+    fn hide_visible(&mut self, keep: Option<&T>) -> Vec<T>
+    where T: Eq + Hash
+    {
+        let mut batch = Vec::new();
+        for entry in &mut self.entries {
+            if entry.workspace == self.active_workspace && !entry.minimized && Some(&entry.item) != keep {
+                entry.minimized = true;
+                batch.push(entry.item.clone());
+            }
+        }
+        if !batch.is_empty() {
+            if !self.desktop_hidden.is_empty() || !self.isolation_hidden.is_empty() {
+                let wanted: HashSet<&T> = batch.iter().collect();
+                self.desktop_hidden.retain(|item| !wanted.contains(item));
+                self.isolation_hidden.retain(|item| !wanted.contains(item));
+            }
+            self.minimize_order.extend(batch.iter().cloned());
+        }
+        batch
+    }
+
     /// Hide the currently visible windows, or restore only those still owned
     /// by the previous desktop action. Keep the stack order on restore, so
     /// a window opened or explicitly raised meanwhile stays above them.
-    pub fn toggle_desktop(&mut self) -> DesktopChange<T> {
-        let batch: Vec<T> = self.desktop_hidden.iter()
-            .filter(|item| self.workspace_of(item) == Some(self.active_workspace))
-            .cloned().collect();
+    pub fn toggle_desktop(&mut self) -> DesktopChange<T>
+    where T: Eq + Hash
+    {
+        let batch = self.local_hidden(&self.desktop_hidden);
         if !batch.is_empty() {
-            self.desktop_hidden.retain(|item| !batch.contains(item));
-            for item in &batch {
-                if let Some(index) = self.position(item) {
-                    self.entries[index].minimized = false;
-                }
-            }
-            self.minimize_order.retain(|item| !batch.contains(item));
+            self.restore_hidden(&batch, false);
             DesktopChange::Restored(batch)
         } else {
-            let batch: Vec<T> = self.visible_bottom_to_top().cloned().collect();
-            for item in &batch {
-                self.minimize(item);
-            }
+            let batch = self.hide_visible(None);
             self.desktop_hidden.extend(batch.iter().cloned());
             DesktopChange::Hidden(batch)
         }
@@ -382,36 +455,35 @@ impl<T: Clone + PartialEq> Stack<T> {
 
     /// Only a previous local batch or at least two visible windows can
     /// consume the isolation chord. A closed anchor does not strand a batch.
-    pub fn can_toggle_isolation(&self, keep: Option<&T>) -> bool {
-        self.isolation_hidden.iter().any(|item| self.workspace_of(item) == Some(self.active_workspace))
-            || keep.is_some_and(|item| self.is_visible(item)
+    pub fn can_toggle_isolation(&self, keep: Option<&T>) -> bool
+    where T: Eq + Hash
+    {
+        let local = if self.isolation_hidden.len() <= 4 {
+            self.isolation_hidden.iter().any(|item| self.workspace_of(item) == Some(self.active_workspace))
+        } else {
+            let hidden: HashSet<&T> = self.isolation_hidden.iter().collect();
+            self.entries.iter().any(|entry| entry.workspace == self.active_workspace
+                && hidden.contains(&entry.item))
+        };
+        local || keep.is_some_and(|item| self.is_visible(item)
                 && self.visible_bottom_to_top().any(|other| other != item))
     }
 
     /// Minimize the other currently visible windows or restore only the
     /// remaining windows from the local isolation batch. Keep stack order.
     /// Later windows, individual actions and show-desktop batches are not owned.
-    pub fn toggle_isolation(&mut self, keep: Option<&T>) -> DesktopChange<T> {
-        let batch: Vec<T> = self.isolation_hidden.iter()
-            .filter(|item| self.workspace_of(item) == Some(self.active_workspace))
-            .cloned().collect();
+    pub fn toggle_isolation(&mut self, keep: Option<&T>) -> DesktopChange<T>
+    where T: Eq + Hash
+    {
+        let batch = self.local_hidden(&self.isolation_hidden);
         if !batch.is_empty() {
-            self.isolation_hidden.retain(|item| !batch.contains(item));
-            for item in &batch {
-                if let Some(index) = self.position(item) {
-                    self.entries[index].minimized = false;
-                }
-            }
-            self.minimize_order.retain(|item| !batch.contains(item));
+            self.restore_hidden(&batch, true);
             return DesktopChange::Restored(batch);
         }
         let Some(keep) = keep.filter(|item| self.is_visible(item)) else {
             return DesktopChange::Hidden(Vec::new());
         };
-        let batch: Vec<T> = self.visible_bottom_to_top().filter(|item| *item != keep).cloned().collect();
-        for item in &batch {
-            self.minimize(item);
-        }
+        let batch = self.hide_visible(Some(keep));
         self.isolation_hidden.extend(batch.iter().cloned());
         DesktopChange::Hidden(batch)
     }
@@ -433,8 +505,97 @@ impl<T: Clone + PartialEq> Stack<T> {
 }
 
 #[cfg(test)]
+#[path = "stack/transient_tests.rs"]
+mod transient_tests;
+
+#[cfg(test)]
 mod tests {
     use super::{raise_suffix_start, DesktopChange, Stack};
+    use std::{cell::Cell, hash::{Hash, Hasher}, rc::Rc};
+
+    #[derive(Clone)]
+    struct CountedId {
+        value: usize,
+        comparisons: Rc<Cell<usize>>,
+    }
+
+    impl PartialEq for CountedId {
+        fn eq(&self, other: &Self) -> bool {
+            self.comparisons.set(self.comparisons.get() + 1);
+            self.value == other.value
+        }
+    }
+
+    impl Eq for CountedId {}
+
+    impl Hash for CountedId {
+        fn hash<H: Hasher>(&self, state: &mut H) {
+            self.value.hash(state);
+        }
+    }
+
+    fn counted_batch(size: usize) -> (Stack<CountedId>, Vec<CountedId>, Rc<Cell<usize>>) {
+        let comparisons = Rc::new(Cell::new(0));
+        // Build directly so setup does not count repeated single-window lookups.
+        // No transient parents: this isolates batch membership costs.
+        let stack = Stack {
+            entries: (0..size).map(|value| super::Entry {
+                item: CountedId { value, comparisons: Rc::clone(&comparisons) },
+                minimized: false,
+                workspace: 1,
+                parent: None,
+            }).collect(),
+            ..Stack::default()
+        };
+        let members = stack.entries.iter().step_by(2).rev()
+            .map(|entry| entry.item.clone()).collect();
+        (stack, members, comparisons)
+    }
+
+    #[test]
+    fn batch_validation_comparisons_scale_linearly_without_transient_parents() {
+        for size in [256, 1024, 4096] {
+            let (stack, members, comparisons) = counted_batch(size);
+            assert!(stack.can_move_batch_to_workspace(&members, 1, 2));
+            let count = comparisons.get();
+            eprintln!("batch validation: {size} windows, {count} comparisons");
+            // Allow hash collisions, but reject a scan per member or duplicate.
+            assert!(count <= 8 * size, "{size} windows required {count} comparisons");
+        }
+    }
+
+    #[test]
+    fn batch_relocation_comparisons_scale_linearly_without_transient_parents() {
+        for size in [256, 1024, 4096] {
+            // Exercise each visibility history separately so a slice scan in
+            // either cleanup cannot hide behind an empty history.
+            for isolation in [false, true] {
+                let (mut stack, members, comparisons) = counted_batch(size);
+                for entry in &mut stack.entries {
+                    entry.minimized = true;
+                }
+                stack.minimize_order = stack.entries.iter().map(|entry| entry.item.clone()).collect();
+                if isolation {
+                    stack.isolation_hidden = stack.minimize_order.clone();
+                } else {
+                    stack.desktop_hidden = stack.minimize_order.clone();
+                }
+                assert!(stack.move_batch_to_workspace(&members, 1, 2));
+                let count = comparisons.get();
+                eprintln!("batch relocation: {size} windows, isolation={isolation}, {count} comparisons");
+                assert!(count <= 16 * size, "{size} windows required {count} comparisons");
+                let hidden = if isolation { &stack.isolation_hidden } else { &stack.desktop_hidden };
+                assert_eq!(hidden.iter().map(|item| item.value).collect::<Vec<_>>(),
+                    (1..size).step_by(2).collect::<Vec<_>>());
+                assert!(stack.entries.iter().all(|entry| entry.minimized
+                    && entry.workspace == if entry.item.value % 2 == 0 { 2 } else { 1 }));
+                assert_eq!(stack.entries.iter().map(|entry| entry.item.value).collect::<Vec<_>>(),
+                    (1..size).step_by(2).chain((0..size).step_by(2)).collect::<Vec<_>>());
+                assert_eq!(stack.minimize_order.iter().map(|item| item.value).collect::<Vec<_>>(),
+                    (0..size).collect::<Vec<_>>());
+            }
+        }
+    }
 
     fn planned_raises(current: &[u32], desired: &[u32]) -> usize {
         let refs: Vec<_> = desired.iter().collect();
@@ -601,6 +762,117 @@ mod tests {
         assert!(!stack.move_visible_to_workspace(&3, 9));
         stack.switch_workspace(2);
         assert_eq!(visible(&stack), vec![4, 3]);
+    }
+
+    // Retain the pre-optimization algorithms as an independent oracle.
+    // Compare full stack/history state, not merely visible window counts.
+    fn legacy_toggle(stack: &mut Stack<u32>, isolation: bool, keep: Option<&u32>) -> DesktopChange<u32> {
+        let hidden = if isolation { &stack.isolation_hidden } else { &stack.desktop_hidden };
+        let batch: Vec<_> = hidden.iter()
+            .filter(|item| stack.workspace_of(item) == Some(stack.active_workspace)).copied().collect();
+        if !batch.is_empty() {
+            let hidden = if isolation { &mut stack.isolation_hidden } else { &mut stack.desktop_hidden };
+            hidden.retain(|item| !batch.contains(item));
+            for item in &batch {
+                if let Some(index) = stack.position(item) {
+                    stack.entries[index].minimized = false;
+                }
+            }
+            stack.minimize_order.retain(|item| !batch.contains(item));
+            return DesktopChange::Restored(batch);
+        }
+        if isolation && !keep.is_some_and(|item| stack.is_visible(item)) {
+            return DesktopChange::Hidden(Vec::new());
+        }
+        let batch: Vec<_> = stack.visible_bottom_to_top()
+            .filter(|item| !isolation || Some(*item) != keep).copied().collect();
+        for item in &batch { stack.minimize(item); }
+        let hidden = if isolation { &mut stack.isolation_hidden } else { &mut stack.desktop_hidden };
+        hidden.extend(batch.iter().copied());
+        DesktopChange::Hidden(batch)
+    }
+
+    fn legacy_move(stack: &mut Stack<u32>, members: &[u32], source: u8, destination: u8) -> bool {
+        if source == destination || !(1..=super::WORKSPACE_COUNT).contains(&source)
+            || !(1..=super::WORKSPACE_COUNT).contains(&destination) || members.is_empty()
+            || !members.iter().enumerate().all(|(i, item)| !members[..i].contains(item)
+                && stack.workspace_of(item) == Some(source))
+        {
+            return false;
+        }
+        let mut remaining = Vec::new();
+        let mut moved = Vec::new();
+        for mut entry in stack.entries.drain(..) {
+            if members.contains(&entry.item) {
+                entry.workspace = destination;
+                moved.push(entry);
+            } else { remaining.push(entry); }
+        }
+        remaining.extend(moved);
+        stack.entries = remaining;
+        stack.desktop_hidden.retain(|item| !members.contains(item));
+        stack.isolation_hidden.retain(|item| !members.contains(item));
+        true
+    }
+
+    fn assert_same_stack(a: &Stack<u32>, b: &Stack<u32>) {
+        assert_eq!(a.overview_entries().collect::<Vec<_>>(), b.overview_entries().collect::<Vec<_>>());
+        assert_eq!(a.active_workspace, b.active_workspace);
+        assert_eq!(a.previous_workspace, b.previous_workspace);
+        assert_eq!(a.minimize_order, b.minimize_order);
+        assert_eq!(a.desktop_hidden, b.desktop_hidden);
+        assert_eq!(a.isolation_hidden, b.isolation_hidden);
+        assert_eq!(a.minimized_recent_first().collect::<Vec<_>>(), b.minimized_recent_first().collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn linear_batches_match_legacy_across_mixed_workspace_and_identity_changes() {
+        for seed in 0..24u32 {
+            let mut rng = seed + 1;
+            let mut random = || { rng = rng.wrapping_mul(1664525).wrapping_add(1013904223); rng >> 16 };
+            let mut a = stack_of(&(0..40).collect::<Vec<_>>());
+            let mut b = a.clone();
+            // Explicit large batches in both ownership modes.
+            assert_eq!(a.toggle_desktop(), legacy_toggle(&mut b, false, None));
+            assert_same_stack(&a, &b);
+            assert_eq!(a.toggle_desktop(), legacy_toggle(&mut b, false, None));
+            assert_eq!(a.toggle_isolation(Some(&39)), legacy_toggle(&mut b, true, Some(&39)));
+            assert_same_stack(&a, &b);
+            assert_eq!(a.toggle_isolation(None), legacy_toggle(&mut b, true, None));
+            let members: Vec<_> = (0..30).rev().collect();
+            assert_eq!(a.move_batch_to_workspace(&members, 1, 2), legacy_move(&mut b, &members, 1, 2));
+            assert_same_stack(&a, &b);
+            for _ in 0..512 {
+                let item = random() % 48;
+                let destination = (random() % 11) as u8;
+                match random() % 10 {
+                    0 => { a.push(item); b.push(item); }
+                    1 => { assert_eq!(a.minimize(&item), b.minimize(&item)); }
+                    2 => { assert_eq!(a.restore(&item), b.restore(&item)); }
+                    3 => { assert_eq!(a.remove(&item), b.remove(&item)); }
+                    4 => { assert_eq!(a.raise(&item), b.raise(&item)); }
+                    5 => { assert_eq!(a.switch_workspace(destination), b.switch_workspace(destination)); }
+                    6 => { assert_eq!(a.move_to_workspace(&item, destination), b.move_to_workspace(&item, destination)); }
+                    7 => { assert_eq!(a.toggle_desktop(), legacy_toggle(&mut b, false, None)); }
+                    8 => {
+                        let keep = (item % 3 != 0).then_some(&item);
+                        let expected = b.isolation_hidden.iter().any(|item| b.workspace_of(item) == Some(b.active_workspace))
+                            || keep.is_some_and(|item| b.is_visible(item)
+                                && b.visible_bottom_to_top().any(|other| other != item));
+                        assert_eq!(a.can_toggle_isolation(keep), expected);
+                        assert_eq!(a.toggle_isolation(keep), legacy_toggle(&mut b, true, keep));
+                    }
+                    _ => {
+                        let members = [item, random() % 48, random() % 48];
+                        let source = a.active_workspace();
+                        let expected = legacy_move(&mut b, &members, source, destination);
+                        assert_eq!(a.can_move_batch_to_workspace(&members, source, destination), expected);
+                        assert_eq!(a.move_batch_to_workspace(&members, source, destination), expected);
+                    }
+                }
+                assert_same_stack(&a, &b);
+            }
+        }
     }
 
     #[test]

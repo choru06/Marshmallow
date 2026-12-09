@@ -41,6 +41,7 @@ use crate::{
 
 pub(crate) mod snap_assist;
 mod snap_groups;
+mod transient;
 
 /// Compositor-side bookkeeping attached to each window's user data.
 #[derive(Debug, Default)]
@@ -182,15 +183,15 @@ impl State {
     }
 
     pub fn top_fullscreen_window(&self) -> Option<Window> {
-        self.stack
-            .top_visible()
-            .filter(|window| has_state(window, xdg_toplevel::State::Fullscreen))
-            .cloned()
+        let top = self.stack.top_visible()?;
+        std::iter::once(top).chain(self.stack.ancestors(top)
+            .take_while(|ancestor| self.stack.is_visible(ancestor)))
+            .find(|window| has_state(window, xdg_toplevel::State::Fullscreen)).cloned()
     }
 
     /// Makes the Space's z-order match the stack without replaying raises
     /// for windows whose relative order can stay unchanged.
-    fn sync_space(&mut self) {
+    pub(crate) fn sync_space(&mut self) {
         // Geometry changes still need a frame even if stacking is unchanged.
         self.needs_redraw = true;
         if self.space.elements().eq(self.stack.visible_bottom_to_top()) {
@@ -219,7 +220,8 @@ impl State {
         self.unmapped.retain(|other| other != &window);
         let (title, app_id) = title_and_app_id(&window);
         let parent_surface = window.toplevel().and_then(|toplevel| toplevel.parent());
-        let parent = parent_surface.as_ref().and_then(|surface| self.window_for_surface(surface));
+        let parent = parent_surface.as_ref().and_then(|surface| self.window_for_surface(surface))
+            .filter(|parent| self.stack.contains(parent));
         let parent_workspace = parent_surface.as_ref()
             .map(|_| parent.as_ref().and_then(|parent| self.stack.workspace_of(parent)));
         let active = self.stack.active_workspace();
@@ -260,12 +262,15 @@ impl State {
             place_new_window(usable, window.geometry().size, &occupied)
         };
         self.stack.push(window.clone());
+        self.stack.set_parent(&window, parent.as_ref());
         if workspace != active {
             // Set membership before publishing the foreign handle. Never map
             // a background window into Space even for a single frame.
             self.stack.move_to_workspace(&window, workspace);
             with_extra(&window, |extra| extra.minimized_at = Some(location));
         } else {
+            self.stack.raise(&window);
+            self.requested_window_focus = None;
             self.space.map_element(window.clone(), location, false);
         }
         self.publish_toplevel(&window);
@@ -296,6 +301,10 @@ impl State {
 
     /// The client removed its buffer; it may map again later.
     pub fn unmap_window(&mut self, window: &Window) {
+        self.detach_transient_parent(window);
+        if let Some(surface) = window.wl_surface() {
+            self.dismiss_root_popups(&surface);
+        }
         self.cancel_window_touch(window);
         self.snap_groups.detach(window);
         self.clear_snap_assist_for(window);
@@ -317,12 +326,14 @@ impl State {
         if !self.unmapped.contains(window) {
             self.unmapped.push(window.clone());
         }
-        self.needs_redraw = true;
+        self.sync_space();
         self.update_focus_after_window_lifecycle();
     }
 
     pub fn remove_window(&mut self, window: &Window) {
+        self.detach_transient_parent(window);
         if let Some(surface) = window.wl_surface() {
+            self.dismiss_root_popups(&surface);
             self.cancel_touch_on_removed_root(&surface);
         }
         self.snap_groups.detach(window);
@@ -333,7 +344,7 @@ impl State {
         self.stack.remove(window);
         self.unmapped.retain(|other| other != window);
         self.retract_toplevel(window);
-        self.needs_redraw = true;
+        self.sync_space();
         self.update_focus_after_window_lifecycle();
     }
 
@@ -392,6 +403,7 @@ impl State {
                 return;
             }
         }
+        self.requested_window_focus = Some(window.clone());
         if self.stack.is_minimized(window) {
             self.restore(window);
             if switched { self.refresh_workspace_pointer(); }
@@ -409,6 +421,9 @@ impl State {
     fn hide_workspace_window(&mut self, window: &Window) {
         // Move-and-follow remaps the moved window in the same transaction.
         if !self.stack.is_visible(window) {
+            if let Some(surface) = window.wl_surface() {
+                self.dismiss_root_popups(&surface);
+            }
             self.cancel_window_touch(window);
         }
         crate::grabs::clear_resize_tracking(window);
@@ -434,6 +449,7 @@ impl State {
     /// Move-and-follow passes the pre-move snapshot so no intermediate source
     /// focus or membership notification is emitted.
     fn finish_workspace_switch(&mut self, workspace: u8, old: Vec<Window>) {
+        self.requested_window_focus = None;
         self.clear_drag_snap();
         for window in old {
             self.hide_workspace_window(&window);
@@ -535,6 +551,7 @@ impl State {
             return;
         }
         if self.stack.cycle_visible(reverse) {
+            self.requested_window_focus = None;
             self.sync_space();
             self.update_focus();
         }
@@ -610,6 +627,7 @@ impl State {
         match action {
             AppWindowAction::Cycle { reverse } => {
                 if self.stack.cycle_visible_matching(reverse, |window| targets.contains(window)) {
+                    self.requested_window_focus = None;
                     self.sync_space();
                     self.update_focus();
                 }
@@ -630,6 +648,7 @@ impl State {
                     self.restore_stacked_window(window);
                 }
                 self.stack.raise(&anchor);
+                self.requested_window_focus = Some(anchor);
                 self.refit_windows();
                 self.update_focus();
             }
@@ -639,6 +658,7 @@ impl State {
 
     /// Re-evaluates the focus policy and applies the result if it changed.
     pub fn update_focus(&mut self) {
+        self.refresh_popup_grab();
         let layers: Vec<LayerCandidate<WlSurface>> = layer_map_for_output(&self.output)
             .layers()
             .map(|layer| LayerCandidate {
@@ -647,9 +667,15 @@ impl State {
                 interactivity: interactivity(layer.cached_state().keyboard_interactivity),
             })
             .collect();
-        let top_window = self
-            .stack
-            .top_visible()
+        let top = self.stack.top_visible();
+        let preferred = self.requested_window_focus.as_ref()
+            .filter(|window| self.stack.is_visible(window)
+                && top.is_some_and(|top| self.stack.same_transient_family(window, top)))
+            .cloned();
+        if preferred.is_none() {
+            self.requested_window_focus = None;
+        }
+        let top_window = preferred.as_ref().or(top)
             .and_then(|window| window.wl_surface().map(|surface| surface.into_owned()));
         let target = choose_focus(&FocusInputs {
             locked: self.lock.is_locked(),
@@ -660,6 +686,18 @@ impl State {
         });
         if target == self.focus {
             return;
+        }
+        let target_surface = target.as_ref().map(|target| match target {
+            FocusTarget::Lock(surface) | FocusTarget::Layer(surface) | FocusTarget::Window(surface) => surface,
+        });
+        // A menu must not keep input ownership after focus leaves its root.
+        let popup_root = self.popup_grab.as_ref()
+            .filter(|grab| grab.keyboard_grab_start_data().focus.as_ref() != target_surface)
+            .map(|grab| grab.keyboard_grab_start_data().focus.clone());
+        match popup_root {
+            Some(Some(root)) => self.dismiss_root_popups(&root),
+            Some(None) => self.dismiss_popup_grab(),
+            None => {}
         }
         debug!(?target, "keyboard focus");
         let keep_overview = self.overview_editing && self.overview.is_some()
@@ -1042,7 +1080,18 @@ impl State {
             && with_extra(window, |extra| extra.placement.side()) == Some(side)
             && self.focused_window().as_ref() == Some(window)
         {
-            self.next_snap_assist();
+            // A drag drop can arrive inside Smithay's pointer grab lock.
+            // The chooser queries seat ownership, so offer it after dispatch.
+            let window = window.clone();
+            self.loop_handle.insert_idle(move |state| {
+                if state.config.auto_snap_assist
+                    && state.snap_assist.is_none()
+                    && state.focused_window().as_ref() == Some(&window)
+                    && with_extra(&window, |extra| extra.placement.side()) == Some(side)
+                {
+                    state.next_snap_assist();
+                }
+            });
         }
     }
 
@@ -1219,6 +1268,7 @@ impl State {
         !self.lock.is_locked()
             && !self.seat.get_pointer().is_some_and(|pointer| pointer.is_grabbed())
             && !self.seat.get_keyboard().is_some_and(|keyboard| keyboard.is_grabbed())
+            && !self.touch_window_grab_active()
     }
 
     /// Show the desktop or restore the exact batch hidden by this action.
@@ -1327,6 +1377,7 @@ impl State {
 
     pub fn restore(&mut self, window: &Window) {
         if self.restore_stacked_window(window) {
+            self.requested_window_focus = Some(window.clone());
             self.requested_layer = None;
             self.refit_windows();
             self.update_focus();
@@ -1375,7 +1426,9 @@ impl State {
             return Some(hit);
         }
         let fullscreen = self.top_fullscreen_window();
-        if let Some(hit) = fullscreen.as_ref().and_then(window_hit) {
+        let fullscreen_windows = fullscreen.as_ref()
+            .map_or_else(Vec::new, |root| self.stack.visible_transient_tree(root));
+        if let Some(hit) = fullscreen_windows.iter().rev().find_map(|window| window_hit(window)) {
             return Some(hit);
         }
         if let Some(hit) = layer_hit(Layer::Top) {
@@ -1385,7 +1438,7 @@ impl State {
             .stack
             .visible_bottom_to_top()
             .rev()
-            .filter(|window| Some(*window) != fullscreen.as_ref())
+            .filter(|window| !fullscreen_windows.contains(window))
             .find_map(window_hit)
         {
             return Some(hit);
@@ -1437,3 +1490,6 @@ mod app_window_tests;
 
 #[cfg(test)]
 mod focus_isolation_tests;
+
+#[cfg(test)]
+mod transient_tests;

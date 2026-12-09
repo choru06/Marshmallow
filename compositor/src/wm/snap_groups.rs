@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! In-memory snap groups, independent of the stack and Wayland lifetimes.
+use std::hash::Hash;
+
 use super::{
     snap_assist::{overlaps, Rect},
     stack::{Stack, WORKSPACE_COUNT},
@@ -83,7 +85,9 @@ impl<T: Clone + Eq> Groups<T> {
     }
 
     /// Find the active group only if the stack can relocate all its members.
-    pub fn movable_group(&self, stack: &Stack<T>, anchor: &T, destination: u8) -> Option<&Group<T>> {
+    pub fn movable_group(&self, stack: &Stack<T>, anchor: &T, destination: u8) -> Option<&Group<T>>
+    where T: Hash
+    {
         let group = self.group_of(anchor)?;
         (group.workspace == stack.active_workspace()
             && stack.is_visible(anchor)
@@ -98,7 +102,9 @@ impl<T: Clone + Eq> Groups<T> {
         stack: &mut Stack<T>,
         anchor: &T,
         destination: u8,
-    ) -> bool {
+    ) -> bool
+    where T: Hash
+    {
         let source = stack.active_workspace();
         if !stack.is_visible(anchor) {
             return false;
@@ -259,6 +265,37 @@ pub fn connected_members<T: Clone + Eq>(anchor: &T, candidates: &[(&T, Rect)]) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn non_relocation_operations_accept_non_hashable_handles() {
+        #[derive(Clone, PartialEq, Eq)]
+        struct Handle(u32);
+
+        let mut groups = Groups::default();
+        assert!(groups.create(1, vec![Handle(1), Handle(2)]));
+        assert!(groups.link(1, &Handle(1), &Handle(3)));
+        groups.detach(&Handle(2));
+        assert_eq!(groups.group_of(&Handle(1)).unwrap().members.len(), 2);
+    }
+
+    #[test]
+    fn group_relocation_reunites_parent_below_its_destination_transient() {
+        let mut stack = Stack::default();
+        for item in [1, 2, 3] {
+            stack.push(item);
+        }
+        assert!(stack.set_parent(&2, Some(&1)));
+        assert!(stack.move_to_workspace(&2, 2));
+        let mut groups = Groups::default();
+        assert!(groups.create(1, vec![1, 3]));
+        assert!(groups.movable_group(&stack, &1, 2).is_some());
+        assert!(groups.move_with_stack(&mut stack, &1, 2));
+        assert_eq!(groups.group_of(&1).unwrap().workspace, 2);
+        assert!(stack.switch_workspace(2));
+        assert_eq!(stack.visible_bottom_to_top().copied().collect::<Vec<_>>(), [1, 2, 3]);
+        assert_eq!(stack.ancestors(&2).copied().collect::<Vec<_>>(), [1]);
+    }
+
     #[test]
     fn manual_group_prefers_topmost_neighbors_and_rejects_corner_only_contact() {
         let rect = |x, y, width, height| Rect::new((x, y).into(), (width, height).into());

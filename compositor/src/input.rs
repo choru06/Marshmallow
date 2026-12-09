@@ -51,6 +51,15 @@ mod touch_tests;
 #[cfg(test)]
 #[path = "input/overview_tests.rs"]
 mod overview_tests;
+#[cfg(test)]
+#[path = "input/popup_tests.rs"]
+mod popup_tests;
+#[cfg(test)]
+#[path = "input/pointer_constraint_tests.rs"]
+mod pointer_constraint_tests;
+#[cfg(test)]
+#[path = "input/cursor_render_tests.rs"]
+mod cursor_render_tests;
 
 /// A discarded contact cannot leak a late release into the next client.
 /// A fresh down event with the same identifier begins a new transaction.
@@ -75,6 +84,28 @@ fn overview_number_action(searching: bool, modifiers: Modifiers, workspace: u8) 
 
 impl State {
     pub fn process_input_event<B: InputBackend>(&mut self, event: InputEvent<B>) {
+        self.process_input_event_with_touch_location(event, None);
+    }
+
+    /// Winit delivers individual touch samples, without a TouchFrame event.
+    pub(crate) fn process_nested_input_event<B: InputBackend>(
+        &mut self, event: InputEvent<B>, touch_location: Option<Point<f64, Logical>>,
+    ) {
+        let frame = matches!(&event, InputEvent::TouchDown { .. }
+            | InputEvent::TouchMotion { .. } | InputEvent::TouchUp { .. });
+        if touch_location.is_some() {
+            self.process_input_event_with_touch_location(event, touch_location);
+        } else {
+            self.process_input_event(event);
+        }
+        if frame { self.on_touch_frame(); }
+    }
+
+    /// Backends with physical touch coordinates can supply an already mapped
+    /// location while retaining the common gesture, activation and lock policy.
+    fn process_input_event_with_touch_location<B: InputBackend>(
+        &mut self, event: InputEvent<B>, touch_location: Option<Point<f64, Logical>>,
+    ) {
         self.validate_overview();
         // A new deliberate input must interact with the native layout, not
         // a moving preview. Do not cancel on the release that ended Overview.
@@ -99,7 +130,11 @@ impl State {
             InputEvent::PointerMotionAbsolute { event } => {
                 let output = self.output_geometry();
                 let location = event.position_transformed(output.size) + output.loc.to_f64();
-                self.on_pointer_motion(location, event.time_msec());
+                if matches!(&self.backend, crate::backend::Backend::Winit(_)) {
+                    self.on_host_pointer_motion(location, event.time_msec(), event.time());
+                } else {
+                    self.on_pointer_motion(location, event.time_msec());
+                }
             }
             InputEvent::PointerButton { event } => {
                 self.on_pointer_button(event.button_code(), event.state(), event.time_msec());
@@ -107,7 +142,7 @@ impl State {
             InputEvent::PointerAxis { event } => self.on_pointer_axis::<B>(&event),
             InputEvent::TouchDown { event } => {
                 let output = self.output_geometry();
-                let location = event.position_transformed(output.size) + output.loc.to_f64();
+                let location = touch_location.unwrap_or_else(|| event.position_transformed(output.size) + output.loc.to_f64());
                 let slot = event.slot();
                 self.assist_touch.forget_orphan(slot);
                 self.discarded_overview_touches.retain(|old| *old != slot);
@@ -127,7 +162,7 @@ impl State {
             }
             InputEvent::TouchMotion { event } => {
                 let output = self.output_geometry();
-                let location = event.position_transformed(output.size) + output.loc.to_f64();
+                let location = touch_location.unwrap_or_else(|| event.position_transformed(output.size) + output.loc.to_f64());
                 if self.assist_touch.is_orphaned(event.slot()) || self.discarded_overview_touches.contains(&event.slot()) {
                     return;
                 }
@@ -186,6 +221,7 @@ impl State {
     /// focus cannot select an Overview card or commit an edge snap.
     /// Ordinary client presses still receive matching releases via their grab.
     pub(crate) fn recover_host_input(&mut self, keys: &[smithay::input::keyboard::Keycode], buttons: &[u32], time: u32) {
+        self.release_pointer_constraint();
         self.abandon_snap_assist();
         self.invalidate_activation_tokens();
         self.close_overview_on_host_focus_loss();
@@ -223,6 +259,11 @@ impl State {
         };
         let serial = SERIAL_COUNTER.next_serial();
         let activation_focus = if keyboard.is_grabbed() { None } else { keyboard.current_focus() };
+        // Keys delivered through a live popup grab authorize nested menus,
+        // but never mint activation tokens for other windows.
+        let popup_keyboard = keyboard.with_grab(|_, grab| grab.is::<smithay::desktop::PopupKeyboardGrab<Self>>())
+            .unwrap_or(false) && self.popup_grab.as_ref().is_some_and(|grab| !grab.has_ended());
+        let popup_focus = popup_keyboard.then(|| keyboard.current_focus()).flatten();
         let action = keyboard.input(self, keycode, key_state, serial, time, |state, modifiers, handle| {
             if key_state == KeyState::Released {
                 if let Some(index) = state.suppressed_keys.iter().position(|key| *key == keycode) {
@@ -238,6 +279,16 @@ impl State {
             }
             let mut syms = handle.raw_syms();
             syms.extend(handle.raw_latin_sym_or_raw_current_sym());
+            // Reserved escape remains available even with custom bindings or
+            // client shortcut inhibition; a client cannot trap the pointer.
+            if state.pointer_constrained()
+                && Modifiers::from(modifiers) == (Modifiers { logo: true, ..Modifiers::default() })
+                && syms.contains(&smithay::input::keyboard::xkb::keysym_from_name(
+                    "Escape", smithay::input::keyboard::xkb::KEYSYM_CASE_INSENSITIVE))
+            {
+                state.suppressed_keys.push(keycode);
+                return FilterResult::Intercept(Some(Action::ReleasePointer));
+            }
             let binding = find_binding(&state.config.bindings, Modifiers::from(modifiers), &syms);
             if state.overview.is_some() && !state.lock.is_locked() && !state.seat.keyboard_shortcuts_inhibited() {
                 use smithay::input::keyboard::xkb;
@@ -298,7 +349,7 @@ impl State {
                 return FilterResult::Forward;
             };
             // Quit always works so a broken client can never trap the user.
-            let allowed = binding.action == Action::Quit
+            let allowed = matches!(binding.action, Action::Quit | Action::ReleasePointer)
                 || !(state.lock.is_locked() || state.seat.keyboard_shortcuts_inhibited());
             if !allowed {
                 return FilterResult::Forward;
@@ -380,6 +431,9 @@ impl State {
             if let Some(surface) = activation_focus.filter(|surface| keyboard.current_focus().as_ref() == Some(surface)) {
                 self.record_activation_input(InputKind::Keyboard, serial, &surface);
             }
+            if let Some(surface) = popup_focus.filter(|surface| keyboard.current_focus().as_ref() == Some(surface)) {
+                self.record_popup_input(InputKind::Keyboard, serial, &surface);
+            }
         }
         // Modifier-only changes must repaint the stationary pointer's preview.
         // Read after keyboard.input so the preview and button release use
@@ -404,6 +458,7 @@ impl State {
         debug!(?action, "keybinding");
         match action {
             Action::ReloadConfig => self.request_config_reload(),
+            Action::ReleasePointer => self.release_pointer_constraint(),
             Action::Quit => {
                 info!("quit requested");
                 self.loop_signal.stop();
@@ -499,6 +554,22 @@ impl State {
         self.dispatch_pointer_motion(location, time, None);
     }
 
+    /// Smithay's nested backend supplies host positions, not raw device
+    /// deltas. Keep a separate baseline while the guest cursor is locked.
+    /// These deltas remain limited by the host window and its acceleration.
+    fn on_host_pointer_motion(&mut self, location: Point<f64, Logical>, time: u32, utime: u64) {
+        if !location.x.is_finite() || !location.y.is_finite() { return; }
+        let previous = self.pointer_constraint_state.last_host_position.replace(location);
+        if self.pointer_locked() {
+            if let Some(previous) = previous {
+                let delta = location - previous;
+                self.on_relative_pointer_motion(RelativeMotionEvent { delta, delta_unaccel: delta, utime }, time);
+            }
+        } else {
+            self.on_pointer_motion(location, time);
+        }
+    }
+
     fn on_relative_pointer_motion(&mut self, event: RelativeMotionEvent, time: u32) {
         if !event.delta_unaccel.x.is_finite() || !event.delta_unaccel.y.is_finite() {
             return;
@@ -509,19 +580,32 @@ impl State {
     }
 
     fn dispatch_pointer_motion(&mut self, location: Point<f64, Logical>, time: u32, relative: Option<RelativeMotionEvent>) {
-        let Some(location) = clamp_pointer(location, self.output_geometry()) else {
-            return;
-        };
+        if !location.x.is_finite() || !location.y.is_finite() { return; }
         let Some(pointer) = self.seat.get_pointer() else {
             return;
         };
+        let constrained = self.constrain_pointer_motion(location);
+        let Some(mut location) = constrained.as_ref().map(|(position, _, _)| *position)
+            .or_else(|| clamp_pointer(location, self.output_geometry())) else { return; };
+        if let Some((position, surface, origin)) = &constrained {
+            location = *position;
+            if self.pointer_locked() {
+                if let Some(event) = relative {
+                    pointer.relative_motion(self, Some((surface.clone(), *origin)), &event);
+                    pointer.frame(self);
+                }
+                return;
+            }
+        }
         if let Some((button, mut press)) = self.overview_pointer_press {
             press.advance(location, self.overview_hit(location));
             self.overview_pointer_press = Some((button, press));
             self.set_overview_drag(Some(press));
         }
         if self.assist_pointer.active() { self.assist_pointer.motion(location); }
-        let under = if self.overview.is_some() || self.assist_pointer.active()
+        let under = if let Some((_, surface, origin)) = constrained {
+            Some((surface, origin))
+        } else if self.overview.is_some() || self.assist_pointer.active()
             || (!pointer.is_grabbed() && self.assist_card_at(location).is_some()) {
             None
         } else { self.hit_test(location).map(|(_, surface, loc)| (surface, loc)) };
@@ -539,8 +623,10 @@ impl State {
             pointer.relative_motion(self, relative_focus, &event);
         }
         pointer.frame(self);
+        self.refresh_pointer_constraints();
         self.refresh_overview_cursor();
-        if self.dnd_icon.is_some() || !matches!(self.cursor_status, smithay::input::pointer::CursorImageStatus::Named(_)) {
+        if self.dnd_icon.is_some() || self.pointer_constrained()
+            || !matches!(self.cursor_status, smithay::input::pointer::CursorImageStatus::Named(_)) {
             self.needs_redraw = true;
         }
     }
@@ -586,6 +672,25 @@ impl State {
                 if !self.assist_pointer.active() { self.refresh_workspace_pointer(); }
             }
             return;
+        }
+        let popup_ended = self.refresh_popup_grab();
+        let outside_popup = button_state == ButtonState::Pressed
+            && pointer.with_grab(|_, grab| grab.is::<smithay::desktop::PopupPointerGrab<Self>>()).unwrap_or(false)
+            && self.popup_grab.as_ref().is_some_and(|grab| {
+                let root = grab.keyboard_grab_start_data().focus.as_ref();
+                self.hit_test(pointer.current_location()).map_or(true, |(_, surface, _)| {
+                    root.map_or(true, |root| !self.surface_belongs_to_root(&surface, root))
+                })
+            });
+        if outside_popup {
+            // Dismiss before delivering the press: the normal path below must
+            // both focus its recipient and establish the implicit click grab.
+            // A still-held older button remains owned by the drain grab.
+            self.dismiss_popup_grab();
+        }
+        if popup_ended || outside_popup {
+            self.update_focus();
+            self.refresh_workspace_pointer();
         }
         if button_state == ButtonState::Pressed {
             let modified = self.seat.get_keyboard().is_some_and(|keyboard| {
@@ -661,6 +766,21 @@ impl State {
                 self.record_activation_input(InputKind::Pointer, serial, &surface);
             }
         }
+        // A press inside a live popup grab may open a submenu; it is recorded
+        // separately so it cannot mint an activation token.
+        if button_state == ButtonState::Pressed
+            && pointer.with_grab(|_, grab| grab.is::<smithay::desktop::PopupPointerGrab<Self>>()
+                && self.popup_grab.as_ref().is_some_and(|grab| !grab.has_ended())).unwrap_or(false)
+        {
+            if let Some(surface) = pointer.current_focus() {
+                self.record_popup_input(InputKind::Pointer, serial, &surface);
+            }
+        }
+        if button_state == ButtonState::Pressed && button == BTN_LEFT
+            && self.seat.get_keyboard().is_some_and(|keyboard| Modifiers::from(&keyboard.modifier_state()) == Modifiers::default())
+        {
+            self.rearm_pointer_constraint();
+        }
     }
 
     fn on_pointer_axis<B: InputBackend>(&mut self, event: &B::PointerAxisEvent) {
@@ -725,8 +845,10 @@ impl State {
             return;
         }
         let hit = self.hit_test(location);
-        if let Some((target, _, _)) = &hit {
-            self.focus_on_press(target);
+        if !touch.is_grabbed() {
+            if let Some((target, _, _)) = &hit {
+                self.focus_on_press(target);
+            }
         }
         let under = hit.map(|(_, surface, loc)| (surface, loc));
         let serial = SERIAL_COUNTER.next_serial();
@@ -744,7 +866,15 @@ impl State {
         if touch.has_grab(serial) {
             if let Some(surface) = activation_focus {
                 self.remember_touch_origin(&surface);
-                self.record_activation_input(InputKind::Touch, serial, &surface);
+                let popup_owned = self.popup_grab.as_ref().is_some_and(|grab| {
+                    !grab.has_ended() && grab.keyboard_grab_start_data().focus.as_ref()
+                        .is_some_and(|root| self.surface_belongs_to_root(&surface, root))
+                });
+                if popup_owned {
+                    self.record_popup_input(InputKind::Touch, serial, &surface);
+                } else {
+                    self.record_activation_input(InputKind::Touch, serial, &surface);
+                }
             }
         }
     }

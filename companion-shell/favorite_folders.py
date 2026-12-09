@@ -13,13 +13,16 @@ import time
 import unicodedata
 
 
+UNSAFE_PATH_TEXT = re.compile(r'[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]')
+
+
 class FolderError(ValueError):
     pass
 
 
 def _checked_path_text(value):
     if (not isinstance(value, str) or not value.startswith('/') or value.startswith('//')
-            or len(value) > 4096 or re.search(r'[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]', value)):
+            or len(value) > 4096 or UNSAFE_PATH_TEXT.search(value)):
         raise FolderError('로컬 폴더의 절대 경로를 확인하세요.')
     value = value.rstrip('/') or '/'
     if '//' in value or any(part in ('.', '..') for part in value.split('/')):
@@ -30,6 +33,19 @@ def _checked_path_text(value):
     except UnicodeError as error:
         raise FolderError('폴더 경로를 확인하세요.') from error
     return value
+
+
+def _checked_child_text(prefix, prefix_bytes, name):
+    """Append one scandir component to an already validated absolute prefix."""
+    if (not name or '/' in name or name in ('.', '..')
+            or len(prefix) + len(name) > 4096 or UNSAFE_PATH_TEXT.search(name)):
+        raise FolderError('로컬 폴더의 절대 경로를 확인하세요.')
+    try:
+        if prefix_bytes + len(name.encode('utf-8')) > 4096:
+            raise FolderError('폴더 경로가 너무 깁니다.')
+    except UnicodeError as error:
+        raise FolderError('폴더 경로를 확인하세요.') from error
+    return prefix + name
 
 
 def checked_path(value):
@@ -197,6 +213,10 @@ class FolderScan:
                     self.limited = True
                     return
                 parent, chain = pending.popleft()
+                # Parent was validated when pinned or discovered. Check its
+                # length/encoding once, and validate each new component only.
+                prefix = str(parent).rstrip('/') + '/'
+                prefix_bytes = len(prefix.encode('utf-8'))
                 # Only real path components from the descriptor-validated chain.
                 # Do not allocate a new relative Path for every directory entry.
                 relative_parent = '/'.join(part[0] for part in chain) + '/' if chain else ''
@@ -209,10 +229,8 @@ class FolderScan:
                                 return
                             if entry.name.startswith('.'):
                                 continue
-                            target = parent / entry.name
                             try:
-                                target_text = str(target)
-                                _checked_path_text(target_text)
+                                target_text = _checked_child_text(prefix, prefix_bytes, entry.name)
                                 info = entry.stat(follow_symlinks=False)
                                 is_dir = stat.S_ISDIR(info.st_mode)
                                 if info.st_dev != device:
@@ -221,8 +239,11 @@ class FolderScan:
                                 if not is_dir and not stat.S_ISREG(info.st_mode):
                                     continue
                                 if extension is None or (not is_dir and
-                                        unicodedata.normalize('NFKC', target.suffix).casefold() == extension):
-                                    rank = rank_target(target, relative_parent=relative_parent) if rank_target else 0
+                                        unicodedata.normalize('NFKC', os.path.splitext(entry.name)[1]).casefold() == extension):
+                                    # For extension-only scans no file Path is
+                                    # required. Preserve the ranker's Path stem
+                                    # semantics for textual queries.
+                                    rank = rank_target(parent / entry.name, relative_parent=relative_parent) if rank_target else 0
                                     if rank is not None:
                                         # Only actual candidates need the display ordering key.
                                         name = unicodedata.normalize('NFKC', entry.name).casefold()
@@ -231,7 +252,7 @@ class FolderScan:
                                     if len(chain) >= SEARCH_DEPTH:
                                         self.limited = True
                                         continue
-                                    pending.append((target, chain + ((entry.name, info.st_dev, info.st_ino),)))
+                                    pending.append((parent / entry.name, chain + ((entry.name, info.st_dev, info.st_ino),)))
                             except (FolderError, OSError):
                                 self.skipped += 1
                 except (FolderError, OSError):

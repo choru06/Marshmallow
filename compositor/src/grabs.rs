@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Interactive move and resize pointer grabs.
+//! Interactive move and resize grabs with shared pointer/touch geometry.
 //
 // Adapted from Smithay's smallvil `grabs/move_grab.rs` and
 // `grabs/resize_grab.rs` (MIT); geometry maths moved to `wm::geometry`. See
@@ -36,6 +36,9 @@ use crate::{
     state::State,
     wm::{geometry::{anchored_origin, keep_reachable, resize_rect, restore_drag_origin, Edges, SizeLimits}, magnet::magnetic_origin},
 };
+
+mod touch;
+pub(crate) use touch::client_touch_grab_start;
 
 /// Pointer grab methods that simply forward to the inner handle.
 macro_rules! forward_pointer_grab_methods {
@@ -224,6 +227,51 @@ pub struct MoveGrab {
 }
 
 impl MoveGrab {
+    fn drag_snap(&self) -> DragSnap {
+        DragSnap {
+            window: self.window.clone(),
+            start: self.start.location,
+            pointer: self.start.location,
+        }
+    }
+
+    fn apply_motion(&mut self, state: &mut State, location: Point<f64, Logical>) {
+        if self.canceled || !state.can_move_floating(&self.window)
+            || !state.drag_snap.as_ref().is_some_and(|drag| drag.window == self.window)
+        {
+            self.canceled = true;
+            state.clear_drag_snap();
+            return;
+        }
+        if let Some(drag) = &mut state.drag_snap {
+            drag.pointer = location;
+        }
+        self.has_motion |= location != self.start.location;
+        let location = self.move_origin(state, location);
+        state.space.map_element(self.window.clone(), location, true);
+        state.sync_space();
+    }
+
+    fn finish(&mut self, state: &mut State, location: Point<f64, Logical>) -> Option<crate::wm::geometry::SnapSide> {
+        let target = if self.canceled {
+            None
+        } else {
+            state.drag_snap_candidate(&self.window).map(|(side, _)| side)
+        };
+        // A modifier-only change may leave a custom zone without pointer motion.
+        if target.is_none() && !self.canceled && self.has_motion
+            && state.config.window_magnet_distance != 0
+            && state.can_move_floating(&self.window)
+            && state.drag_snap.as_ref().is_some_and(|drag| drag.window == self.window)
+        {
+            let location = self.move_origin(state, location);
+            state.space.map_element(self.window.clone(), location, true);
+            state.sync_space();
+        }
+        state.clear_drag_snap();
+        target
+    }
+
     fn move_origin(&self, state: &State, pointer: Point<f64, Logical>) -> Point<i32, Logical> {
         let delta = pointer - self.start.location;
         let wanted = (self.initial_location.to_f64() + delta).to_i32_round();
@@ -262,42 +310,13 @@ impl PointerGrab<State> for MoveGrab {
     ) {
         // No client has pointer focus while the grab is active.
         handle.motion(state, None, event);
-        if self.canceled || !state.can_move_floating(&self.window)
-            || !state.drag_snap.as_ref().is_some_and(|drag| drag.window == self.window)
-        {
-            self.canceled = true;
-            state.clear_drag_snap();
-            return;
-        }
-        if let Some(drag) = &mut state.drag_snap {
-            drag.pointer = event.location;
-        }
-        self.has_motion |= event.location != self.start.location;
-        let location = self.move_origin(state, event.location);
-        state.space.map_element(self.window.clone(), location, true);
-        state.needs_redraw = true;
+        self.apply_motion(state, event.location);
     }
 
     fn button(&mut self, state: &mut State, handle: &mut PointerInnerHandle<'_, State>, event: &ButtonEvent) {
         handle.button(state, event);
         if handle.current_pressed().is_empty() {
-            let target = if self.canceled {
-                None
-            } else {
-                state.drag_snap_candidate(&self.window).map(|(side, _)| side)
-            };
-            // Modifier-only changes can enter a custom-zone gap while the
-            // pointer is stationary. Recompute from raw motion on release,
-            // but never remap a canceled/hidden window or move on a click.
-            if target.is_none() && !self.canceled && self.has_motion
-                && state.config.window_magnet_distance != 0
-                && state.can_move_floating(&self.window)
-                && state.drag_snap.as_ref().is_some_and(|drag| drag.window == self.window)
-            {
-                let location = self.move_origin(state, handle.current_location());
-                state.space.map_element(self.window.clone(), location, true);
-                state.needs_redraw = true;
-            }
+            let target = self.finish(state, handle.current_location());
             let window = self.window.clone();
             let original = self.original;
             // Finish the grab first; no snap on cancellation or an intermediate
@@ -397,6 +416,42 @@ impl ResizeGrab {
                 with_resize_state(&surface, |resize| resize.is_active(self.started))
             })
     }
+
+    fn apply_motion(&mut self, state: &mut State, location: Point<f64, Logical>) {
+        if !self.valid(state) {
+            cancel_resize(&self.window);
+            return;
+        }
+        let delta = location - self.start.location;
+        self.last = resize_rect(self.initial, self.edges, delta, self.limits());
+        if let Some(toplevel) = self.window.toplevel() {
+            toplevel.with_pending_state(|pending| {
+                pending.states.set(xdg_toplevel::State::Resizing);
+                pending.size = Some(self.last.size);
+            });
+            toplevel.send_pending_configure();
+        }
+    }
+
+    fn finish(&mut self, state: &State) {
+        if !self.valid(state) {
+            cancel_resize(&self.window);
+            return;
+        }
+        if let Some(toplevel) = self.window.toplevel() {
+            toplevel.with_pending_state(|pending| {
+                pending.states.unset(xdg_toplevel::State::Resizing);
+                pending.size = Some(self.last.size);
+            });
+            // A definite final configure supplies a boundary even with no motion.
+            let finished = toplevel.send_configure();
+            let (edges, initial, started) = (self.edges, self.initial, self.started);
+            with_resize_state(toplevel.wl_surface(), |resize| {
+                *resize = ResizeState::WaitingForLastCommit { edges, initial, started, finished };
+            });
+            self.completed = true;
+        }
+    }
 }
 
 impl PointerGrab<State> for ResizeGrab {
@@ -408,19 +463,7 @@ impl PointerGrab<State> for ResizeGrab {
         event: &MotionEvent,
     ) {
         handle.motion(state, None, event);
-        if !self.valid(state) {
-            cancel_resize(&self.window);
-            return;
-        }
-        let delta = event.location - self.start.location;
-        self.last = resize_rect(self.initial, self.edges, delta, self.limits());
-        if let Some(toplevel) = self.window.toplevel() {
-            toplevel.with_pending_state(|pending| {
-                pending.states.set(xdg_toplevel::State::Resizing);
-                pending.size = Some(self.last.size);
-            });
-            toplevel.send_pending_configure();
-        }
+        self.apply_motion(state, event.location);
     }
 
     fn button(&mut self, state: &mut State, handle: &mut PointerInnerHandle<'_, State>, event: &ButtonEvent) {
@@ -431,22 +474,7 @@ impl PointerGrab<State> for ResizeGrab {
         if !handle.current_pressed().is_empty() {
             return;
         }
-        if self.valid(state) {
-            if let Some(toplevel) = self.window.toplevel() {
-                toplevel.with_pending_state(|pending| {
-                    pending.states.unset(xdg_toplevel::State::Resizing);
-                    pending.size = Some(self.last.size);
-                });
-                // A definite final configure supplies an unambiguous boundary
-                // even when no motion changed the requested size.
-                let finished = toplevel.send_configure();
-                let (edges, initial, started) = (self.edges, self.initial, self.started);
-                with_resize_state(toplevel.wl_surface(), |resize| {
-                    *resize = ResizeState::WaitingForLastCommit { edges, initial, started, finished };
-                });
-                self.completed = true;
-            }
-        }
+        self.finish(state);
         handle.unset_grab(self, state, event.serial, event.time, false);
         // A window may have hidden without pointer motion. Resolve the current
         // scene instead of restoring Smithay's pre-grab pending focus.
@@ -516,7 +544,7 @@ impl State {
         start: PointerGrabStartData<State>,
         serial: Serial,
     ) {
-        if seat != &self.seat {
+        if seat != &self.seat || self.touch_window_grab_active() {
             return;
         }
         let Some(pointer) = seat.get_pointer() else {
@@ -525,6 +553,15 @@ impl State {
         if pointer.with_grab(|_, grab| !grab.is::<ClickGrab<State>>()).unwrap_or(false) {
             return;
         }
+        let Some(grab) = self.prepare_move_grab(window, start) else {
+            return;
+        };
+        let drag = grab.drag_snap();
+        pointer.set_grab(self, grab, serial, Focus::Clear);
+        self.drag_snap = Some(drag);
+    }
+
+    fn prepare_move_grab(&mut self, window: Window, start: PointerGrabStartData<State>) -> Option<MoveGrab> {
         // A delayed client move request must not remap a hidden window,
         // including one that was maximized before show-desktop.
         if self.lock.is_locked() || !self.stack.contains(&window)
@@ -532,16 +569,12 @@ impl State {
             || self.space.element_location(&window).is_none()
             || window.toplevel().is_some_and(|toplevel| toplevel.with_pending_state(|s| s.states.contains(xdg_toplevel::State::Fullscreen)))
         {
-            return;
+            return None;
         }
-        let Some(original) = self.floating_drag_geometry(&window) else {
-            return;
-        };
+        let original = self.floating_drag_geometry(&window)?;
         // Capture the rendered footprint before changing the fixed placement.
         // A delayed snap/maximize ack can still be displaying the old buffer.
-        let Some(rendered) = self.space.element_geometry(&window) else {
-            return;
-        };
+        let rendered = self.space.element_geometry(&window)?;
         clear_resize_tracking(&window);
         let restored = if self.is_snapped(&window) {
             self.unsnap_window(&window);
@@ -559,16 +592,9 @@ impl State {
             let location = restore_drag_origin(rendered, original.size, start.location, self.usable_area());
             self.space.map_element(window.clone(), location, true);
         }
-        let Some(initial_location) = self.space.element_location(&window) else {
-            return;
-        };
+        let initial_location = self.space.element_location(&window)?;
         self.activate_window(&window);
-        let drag = DragSnap {
-            window: window.clone(),
-            start: start.location,
-            pointer: start.location,
-        };
-        let grab = MoveGrab {
+        Some(MoveGrab {
             // Authorization used the client's focus above. The compositor grab
             // must survive that surface's death until its buttons are drained.
             start: PointerGrabStartData { focus: None, ..start },
@@ -577,14 +603,12 @@ impl State {
             original,
             canceled: false,
             has_motion: false,
-        };
-        pointer.set_grab(self, grab, serial, Focus::Clear);
-        self.drag_snap = Some(drag);
+        })
     }
 
     pub fn start_resize(&mut self, seat: &Seat<State>, request: ResizeStart, serial: Serial) {
         let ResizeStart { window, edges, start } = request;
-        if seat != &self.seat || !self.can_move_floating(&window) {
+        if seat != &self.seat || self.touch_window_grab_active() {
             return;
         }
         let Some(pointer) = seat.get_pointer() else {
@@ -593,22 +617,28 @@ impl State {
         if pointer.with_grab(|_, grab| !grab.is::<ClickGrab<State>>()).unwrap_or(false) {
             return;
         }
-        let Some(toplevel) = window.toplevel() else {
+        let Some(grab) = self.prepare_resize_grab(window, edges, start) else {
             return;
         };
+        pointer.set_grab(self, grab, serial, Focus::Clear);
+    }
+
+    fn prepare_resize_grab(&mut self, window: Window, edges: Edges, start: PointerGrabStartData<State>) -> Option<ResizeGrab> {
+        if !self.can_move_floating(&window) {
+            return None;
+        }
+        let toplevel = window.toplevel()?;
         let fixed = toplevel.with_pending_state(|state| {
             state.states.contains(xdg_toplevel::State::Maximized)
                 || state.states.contains(xdg_toplevel::State::Fullscreen)
         });
         if fixed || self.is_snapped(&window) || edges.is_empty() {
-            return;
+            return None;
         }
-        let Some(location) = self.space.element_location(&window) else {
-            return;
-        };
+        let location = self.space.element_location(&window)?;
         self.activate_window(&window);
         if self.focused_window().as_ref() != Some(&window) {
-            return;
+            return None;
         }
         let initial = Rectangle::new(location, window.geometry().size);
         toplevel.with_pending_state(|state| state.states.set(xdg_toplevel::State::Resizing));
@@ -616,7 +646,7 @@ impl State {
         with_resize_state(toplevel.wl_surface(), |resize| {
             *resize = ResizeState::Resizing { edges, initial, started };
         });
-        let grab = ResizeGrab {
+        Some(ResizeGrab {
             start: PointerGrabStartData { focus: None, ..start },
             window,
             edges,
@@ -624,13 +654,13 @@ impl State {
             last: initial,
             started,
             completed: false,
-        };
-        pointer.set_grab(self, grab, serial, Focus::Clear);
+        })
     }
 
     /// Cancel invalid resize sessions even if the pointer stops moving. Keep
     /// the grab until all buttons are up so an unmatched release cannot leak.
     pub(crate) fn refresh_interactive_grabs(&mut self) {
+        self.refresh_touch_window_grab();
         let canceled = self.seat.get_pointer().and_then(|pointer| {
             pointer.with_grab(|_, grab| {
                 grab.downcast_ref::<ResizeGrab>()
@@ -674,6 +704,7 @@ impl State {
         let location = anchored_origin(initial, edges, current, window.geometry().size);
         if location != current {
             self.space.map_element(window, location, false);
+            self.sync_space();
         }
     }
 }
@@ -904,6 +935,68 @@ mod tests {
             focus: None, button: LEFT, location: (100.0, 100.0).into(),
         }, 100.into());
         assert!(!pointer.is_grabbed());
+    }
+
+    #[test]
+    fn pointer_edge_drop_with_automatic_assist_does_not_reenter_the_grab_lock() {
+        // A regression used to deadlock inside PointerGrab::button. Bound the
+        // failure without making the rest of the protocol suite wait forever.
+        let (done, result) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let mut server = TestServer::new();
+            let mut client = server.connect();
+            let _candidate = server.window(&mut client, 300, 200);
+            let moving = server.window(&mut client, 300, 200);
+            server.state.config.auto_snap_assist = true;
+            server.state.config.drag_snap = true;
+            let serial = server.pointer_press(&moving.server_surface, LEFT);
+            moving.toplevel._move(client.data.seat.as_ref().unwrap(), serial.into());
+            server.roundtrip(&mut client);
+            server.pointer_motion((0.0, 300.0).into());
+            server.pointer_release(LEFT);
+            assert!(server.state.is_snapped(&moving.window));
+            assert!(!server.state.seat.get_pointer().unwrap().is_grabbed());
+            server.pump();
+            assert!(server.state.snap_assist_preview().is_some());
+            done.send(()).unwrap();
+        });
+        assert_eq!(result.recv_timeout(std::time::Duration::from_secs(10)), Ok(()),
+            "automatic Snap Assist must complete after the pointer grab lock is released");
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn queued_automatic_assist_does_not_open_for_a_different_snapped_focus() {
+        let mut server = TestServer::new();
+        let mut client = server.connect();
+        let _candidate = server.window(&mut client, 300, 200);
+        let peer = server.window(&mut client, 300, 200);
+        server.state.snap_window(&peer.window, crate::wm::geometry::SnapSide::Right);
+        let moving = server.window(&mut client, 300, 200);
+        server.state.config.auto_snap_assist = true;
+        server.state.snap_window(&moving.window, crate::wm::geometry::SnapSide::Left);
+        server.state.activate_window(&peer.window);
+        server.pump();
+        assert!(server.state.snap_assist_preview().is_none());
+    }
+
+    #[test]
+    fn queued_automatic_assist_does_not_advance_an_explicit_selection() {
+        let mut server = TestServer::new();
+        let mut client = server.connect();
+        let first = server.window(&mut client, 240, 160);
+        let second = server.window(&mut client, 260, 180);
+        server.state.space.map_element(first.window, (430, 40), false);
+        server.state.space.map_element(second.window, (440, 260), false);
+        let anchor = server.window(&mut client, 300, 200);
+        server.state.config.auto_snap_assist = true;
+        server.state.snap_window(&anchor.window, crate::wm::geometry::SnapSide::Left);
+        server.state.next_snap_assist();
+        let selected = server.state.snap_assist_preview();
+        assert!(selected.is_some());
+        server.pump();
+        assert_eq!(server.state.snap_assist_preview(), selected,
+            "an automatic callback must not advance the user's active chooser");
     }
 
     #[test]

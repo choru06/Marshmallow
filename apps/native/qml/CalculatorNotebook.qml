@@ -24,6 +24,10 @@ Dialog {
     property bool savingReport: false
     property string savedSource: ""
     readonly property bool dirty: editor.text !== savedSource
+    readonly property bool composing: editor.inputMethodComposing
+    function focusEditor() {
+        if (visible) editor.forceActiveFocus()
+    }
     signal returnRequested()
 
     background: Rectangle {
