@@ -22,11 +22,12 @@ from PySide6.QtCore import QPoint, QUrl, Qt, qVersion
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtQuick import QQuickView
 from PySide6.QtTest import QTest
+from sugar_evidence import EvidenceWarnings, render_scene
 
 
 SCENE = '''
 import QtQuick
-import "%s" as Shell
+import "__SHELL_URI__" as Shell
 
 Rectangle {
     id: root
@@ -35,10 +36,10 @@ Rectangle {
     property bool night: false
     readonly property bool buttonDown: button.down
     property int clicks: 0
-    color: theme.paper
+    color: fixtureTheme.paper
 
     Shell.Config {
-        id: theme
+        id: fixtureTheme
         Component.onCompleted: applyOptions(normalized({
             appearanceMode: root.night ? "dark" : "light",
             material: "milk", animationsEnabled: true, reducedMotion: false,
@@ -50,18 +51,18 @@ Rectangle {
     Text {
         x: 36; y: 25
         text: "SUGAR SKIN / CONTACT STUDY"
-        color: theme.berry; font.pixelSize: 15
+        color: fixtureTheme.berry; font.pixelSize: 15
     }
     Text {
         x: 36; y: 58
         text: "손끝을 기억하는 설탕막"
-        color: theme.ink; font.pixelSize: 28
-        font.family: theme.fontFamily
+        color: fixtureTheme.ink; font.pixelSize: 28
+        font.family: fixtureTheme.fontFamily
     }
     Shell.TouchButton {
         id: button
         x: 200; y: 135; width: 320; height: 96
-        theme: theme
+        theme: fixtureTheme
         text: "마시멜로"
         hoverEnabled: true
         onClicked: root.clicks++
@@ -70,8 +71,8 @@ Rectangle {
         anchors.horizontalCenter: parent.horizontalCenter
         y: 276
         text: "좌측 · 중앙 · 우측 · 하단"
-        color: theme.secondary; font.pixelSize: 16
-        font.family: theme.fontFamily
+        color: fixtureTheme.secondary; font.pixelSize: 16
+        font.family: fixtureTheme.fontFamily
     }
 }
 '''
@@ -225,8 +226,10 @@ def main():
             work = Path(directory)
             imports = prepare_imports(work / "imports")
             source = work / "ContactStudy.qml"
-            source.write_text(SCENE % (repo / "companion-shell").as_uri(), encoding="utf-8")
+            source.write_text(render_scene(SCENE, repo / "companion-shell"), encoding="utf-8")
             view = QQuickView()
+            warnings = EvidenceWarnings()
+            view.engine().warnings.connect(warnings.collect)
             view.engine().addImportPath(str(imports))
             view.setInitialProperties({"night": mode == "dark"})
             view.setSource(QUrl.fromLocalFile(str(source)))
@@ -234,12 +237,16 @@ def main():
                 raise RuntimeError("\n".join(e.toString() for e in view.errors()))
             view.show()
             QTest.qWait(700)
+            warnings.verify(dest, "ready")
             report = timing_pass(view)
             report["source_commit"] = subprocess.check_output(
                 ["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip()
             report["appearance"] = mode
             (dest / "timing.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
-            visual_pass(view, dest, work)
+            try:
+                visual_pass(view, dest, work)
+            finally:
+                warnings.verify(dest, "captured")
             view.close()
             view.deleteLater()
             app.processEvents()

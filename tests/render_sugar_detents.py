@@ -17,17 +17,18 @@ from PySide6.QtCore import QPoint, QUrl, Qt, qVersion
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtQuick import QQuickView
 from PySide6.QtTest import QTest
+from sugar_evidence import EvidenceWarnings, render_scene
 from render_sugar_skin import capture, distribution
 
 SCENE = '''
 import QtQuick
-import "%s" as Shell
-import "%s/ThemeCatalog.js" as Catalog
+import "__SHELL_URI__" as Shell
+import "__SHELL_URI__/ThemeCatalog.js" as Catalog
 
 Rectangle {
     id: root
     width: 900; height: 660
-    color: theme.paper
+    color: fixtureTheme.paper
     property bool night: false
     property int dismissals: 0
     property bool selected: false
@@ -38,11 +39,11 @@ Rectangle {
     readonly property bool timerExpanded: island.expanded
     function openTimer() { island.expand(); island.pinned = true; }
     function setProgress(value) {
-        timer.progress = value;
-        timer.remaining = Math.round(timer.total * (1 - value));
+        fixtureTimer.progress = value;
+        fixtureTimer.remaining = Math.round(fixtureTimer.total * (1 - value));
     }
     Shell.Config {
-        id: theme
+        id: fixtureTheme
         Component.onCompleted: applyOptions(normalized({
             appearanceMode: root.night ? "dark" : "light",
             material: "milk", animationsEnabled: true, reducedMotion: false,
@@ -52,26 +53,26 @@ Rectangle {
     }
     Text {
         x: 32; y: 25; text: "SHEET / TIMER / THEME"
-        color: theme.berry; font.pixelSize: 15
+        color: fixtureTheme.berry; font.pixelSize: 15
     }
     Rectangle {
         x: 32; y: 65; width: 360; height: 232
-        radius: 24; color: theme.card
+        radius: 24; color: fixtureTheme.card
         Text {
             x: 20; y: 16; text: "시트 손잡이"
-            color: theme.ink; font.family: theme.fontFamily; font.pixelSize: 18
+            color: fixtureTheme.ink; font.family: fixtureTheme.fontFamily; font.pixelSize: 18
         }
         Shell.SheetHandle {
             id: grip
             x: 92; y: 58; width: 176; height: 48
-            direction: 1; theme: theme
+            direction: 1; theme: fixtureTheme
             onDismissed: root.dismissals++
         }
     }
     Shell.ThemeRecipeCard {
         id: recipe
         x: 32; y: 315; width: 260; height: 180
-        theme: theme
+        theme: fixtureTheme
         recipe: Catalog.recipes.find(entry => entry.id === "custard-pudding")
         chosen: root.selected
         favorite: root.favorited
@@ -79,7 +80,7 @@ Rectangle {
         onFavoriteRequested: root.favorited = !root.favorited
     }
     QtObject {
-        id: timer
+        id: fixtureTimer
         property bool running: true
         property bool paused: false
         property bool finished: false
@@ -102,7 +103,7 @@ Rectangle {
         id: island
         x: 480; y: 65
         availableWidth: 360; availableHeight: 560
-        theme: theme; timer: timer
+        theme: fixtureTheme; timer: fixtureTimer
     }
 }
 '''
@@ -231,7 +232,6 @@ def main():
     sys.path.insert(0, str(repo / "tests"))
     from qml_fixtures import prepare_imports
     app = QGuiApplication(sys.argv[:1])
-    shell = (repo / "companion-shell").as_uri()
     for mode in ("light", "dark"):
         dest = output / mode
         dest.mkdir(parents=True, exist_ok=True)
@@ -239,8 +239,10 @@ def main():
             work = Path(directory)
             imports = prepare_imports(work / "imports")
             source = work / "DetentStudy.qml"
-            source.write_text(SCENE % (shell, shell), encoding="utf-8")
+            source.write_text(render_scene(SCENE, repo / "companion-shell"), encoding="utf-8")
             view = QQuickView()
+            warnings = EvidenceWarnings()
+            view.engine().warnings.connect(warnings.collect)
             view.engine().addImportPath(str(imports))
             view.setInitialProperties({"night": mode == "dark"})
             view.setSource(QUrl.fromLocalFile(str(source)))
@@ -252,12 +254,16 @@ def main():
             QTest.qWait(700)
             if not view.rootObject().property("timerExpanded"):
                 raise RuntimeError("timer must be expanded")
+            warnings.verify(dest, "ready")
             report = timing_pass(view)
             report["source_commit"] = subprocess.check_output(
                 ["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip()
             report["appearance"] = mode
             (dest / "timing.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
-            visual_pass(view, dest, work)
+            try:
+                visual_pass(view, dest, work)
+            finally:
+                warnings.verify(dest, "captured")
             view.close()
             view.deleteLater()
             app.processEvents()

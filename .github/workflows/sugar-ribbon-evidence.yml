@@ -6,6 +6,8 @@ name: Sugar Ribbon paired QML evidence
       - 'companion-shell/MediaSeekBar.qml'
       - 'companion-shell/MediaTimeline.js'
       - 'tests/render_sugar_skin.py'
+      - 'tests/sugar_evidence.py'
+      - 'tests/test_sugar_evidence.py'
       - 'tests/render_sugar_ribbon.py'
       - '.github/workflows/sugar-ribbon-evidence.yml'
 
@@ -30,6 +32,8 @@ jobs:
           ref: ${{ github.event.pull_request.base.sha }}
           path: baseline
           persist-credentials: false
+      - name: Validate fixture templates before installing Qt
+        run: python3 -B candidate/tests/test_sugar_evidence.py
       - name: Install fixture runtime
         run: |
           sudo apt-get update

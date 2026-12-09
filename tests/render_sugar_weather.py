@@ -16,26 +16,27 @@ from PySide6.QtCore import QPointF, QUrl, Qt, qVersion
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtQuick import QQuickItem, QQuickView
 from PySide6.QtTest import QTest
+from sugar_evidence import EvidenceWarnings, render_scene
 from render_sugar_skin import capture, distribution
 
 SCENE = '''
 import QtQuick
-import "%s" as Shell
+import "__SHELL_URI__" as Shell
 
 Rectangle {
     id: root
     width: 600; height: 360
     property bool night: false
-    readonly property int index: weather.index
-    color: theme.paper
-    function resetObservation() { weather.index = 0; }
+    readonly property int index: fixtureWeather.index
+    color: fixtureTheme.paper
+    function resetObservation() { fixtureWeather.index = 0; }
     function setAppearance(quality, contrast, opacityReduced) {
-        theme.graphicsQuality = quality;
-        theme.highContrast = contrast;
-        theme.reduceTransparency = opacityReduced;
+        fixtureTheme.graphicsQuality = quality;
+        fixtureTheme.highContrast = contrast;
+        fixtureTheme.reduceTransparency = opacityReduced;
     }
     Shell.Config {
-        id: theme
+        id: fixtureTheme
         Component.onCompleted: applyOptions(normalized({
             appearanceMode: root.night ? "dark" : "light",
             material: "milk", animationsEnabled: true, reducedMotion: false,
@@ -44,7 +45,7 @@ Rectangle {
         }))
     }
     QtObject {
-        id: weather
+        id: fixtureWeather
         property int index: 0
         readonly property var codes: [0, 0, 3, 61, 73, 95, 45]
         property bool enabled: true
@@ -67,14 +68,14 @@ Rectangle {
     Text {
         x: 30; y: 22
         text: "OBSERVED WEATHER / STUDY"
-        color: theme.berry; font.pixelSize: 15
+        color: fixtureTheme.berry; font.pixelSize: 15
     }
     Rectangle {
         x: 90; y: 70; width: 420; height: 250
-        radius: 28; color: theme.card
+        radius: 28; color: fixtureTheme.card
         Shell.WeatherWidget {
             x: 24; y: 22; width: 372
-            theme: theme; weather: weather; compact: true
+            theme: fixtureTheme; weather: fixtureWeather; compact: true
         }
     }
 }
@@ -176,8 +177,10 @@ def main():
             work = Path(directory)
             imports = prepare_imports(work / "imports")
             source = work / "WeatherStudy.qml"
-            source.write_text(SCENE % (repo / "companion-shell").as_uri(), encoding="utf-8")
+            source.write_text(render_scene(SCENE, repo / "companion-shell"), encoding="utf-8")
             view = QQuickView()
+            warnings = EvidenceWarnings()
+            view.engine().warnings.connect(warnings.collect)
             view.engine().addImportPath(str(imports))
             view.setInitialProperties({"night": mode == "dark"})
             view.setSource(QUrl.fromLocalFile(str(source)))
@@ -185,12 +188,16 @@ def main():
                 raise RuntimeError("\n".join(e.toString() for e in view.errors()))
             view.show()
             QTest.qWait(700)
+            warnings.verify(dest, "ready")
             report = timing_pass(view)
             report["source_commit"] = subprocess.check_output(
                 ["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip()
             report["appearance"] = mode
             (dest / "timing.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
-            visual_pass(view, dest, work)
+            try:
+                visual_pass(view, dest, work)
+            finally:
+                warnings.verify(dest, "captured")
             view.close()
             view.deleteLater()
             app.processEvents()
