@@ -280,11 +280,38 @@ class PhotosTests(unittest.TestCase):
             window.setProperty("showTools", False)
             click("photoNext" if index == 0 else "photoPrevious")
             QTest.qWait(50)
-            QTest.keyClick(window, Qt.Key.Key_Escape)
+            dialog = window.findChild(QObject, "photoDiscardDialog")
+            self.assertIsNotNone(dialog)
+            self.assertTrue(dialog.property("visible"))
+            self.assertTrue(dialog.property("confirmationEnabled"))
+            approved_preview = host.previewUrl
+            QTest.keySequence(window, undo)
+            QTest.keySequence(window, QKeySequence.keyBindings(QKeySequence.StandardKey.Open)[0])
+            QTest.keySequence(window, QKeySequence.keyBindings(QKeySequence.StandardKey.SaveAs)[0])
+            QTest.qWait(60)
+            self.assertEqual(host.previewUrl, approved_preview)
+            self.assertTrue(host.dirty)
+            self.assertTrue(dialog.property("visible"))
+            for picker in window.findChildren(QObject):
+                if picker.property("title") in ("사진 열기", "사진 폴더 열기", "복사본 저장"):
+                    self.assertFalse(picker.property("visible"))
+
+            # An external edit invalidates the exact approval even if an
+            # accept signal arrives despite the disabled confirmation button.
+            host.rotate()
+            current_preview = host.previewUrl
+            self.assertNotEqual(current_preview, approved_preview)
+            QTest.qWait(30)
+            self.assertFalse(dialog.property("confirmationEnabled"))
+            self.assertTrue(QMetaObject.invokeMethod(dialog, "accept"))
             QTest.qWait(100)
-            host.discardEdits()
-            self.assertFalse(host.dirty)
-            host.select(1 - index)
+            self.assertEqual(host.index, index)
+            self.assertTrue(host.dirty)
+            self.assertEqual(host.previewUrl, current_preview)
+
+            click("photoNext" if index == 0 else "photoPrevious")
+            self.assertTrue(dialog.property("confirmationEnabled"))
+            self.assertTrue(QMetaObject.invokeMethod(dialog, "accept"))
             settled()
             self.assertEqual(host.index, 1 - index)
             self.assertFalse(host.canUndo)
