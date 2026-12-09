@@ -7,8 +7,9 @@ os.environ.setdefault('QT_QUICK_BACKEND', 'software')
 from pathlib import Path
 import sys
 import tempfile
-import time
 import unittest
+
+from shiboken6 import delete, isValid
 
 from PySide6.QtCore import QPoint, Qt
 from PySide6.QtGui import QGuiApplication
@@ -50,18 +51,23 @@ class RecoveryQmlTests(unittest.TestCase):
                                                 snapshot_runtime=self.runtime)
         self.warnings = []
         self.engine = recovery_ui.make_engine(self.host, lambda errors: self.warnings.extend(e.toString() for e in errors))
+        self.addCleanup(self.close)
         self.assertTrue(self.engine.rootObjects())
         self.window = self.engine.rootObjects()[0]
         self.window.resize(320, 700)
         self.window.show()
         QTest.qWait(60)
-        self.addCleanup(self.close)
 
     def close(self):
-        self.window.close()
-        self.host.close()
-        self.engine.deleteLater()
-        QTest.qWait(20)
+        # Stop the workers before releasing the controller, and destroy the
+        # QML engine (which owns the window) while that controller is alive.
+        # qWait() alone does not guarantee DeferredDelete delivery.
+        if isValid(self.engine):
+            self.host.close()
+            delete(self.engine)
+        if isValid(self.host):
+            delete(self.host)
+        self.app.processEvents()
 
     def item(self, name):
         from PySide6.QtCore import QObject
@@ -187,6 +193,55 @@ class RecoveryQmlTests(unittest.TestCase):
         self.wait_snapshot()
         self.assertIn('복원했습니다', self.host.snapshotMessage)
         self.assertEqual(json.loads(self.settings.read_text()), {'schemaVersion': 5, 'flavour': 'Mint', 'memo': 'private'})
+        self.assertEqual(self.warnings, [])
+
+    def test_controller_metaobject_and_snapshot_catalog_have_independent_lifetimes(self):
+        self.assertIs(type(self.host), recovery_ui.qt_controller())
+        self.assertIs(recovery_ui.qt_controller(), recovery_ui.qt_controller())
+        self.assertGreaterEqual(self.host.metaObject().indexOfSignal("snapshotChanged()"), 0)
+        self.assertGreaterEqual(self.host.metaObject().indexOfSignal("snapshotListChanged()"), 0)
+        catalog = QSignalSpy(self.host.snapshotListChanged)
+        self.host.createSnapshot()
+        self.wait_snapshot()
+        self.host.refreshSnapshots()
+        self.wait_snapshot()
+        chooser = self.item('snapshotChooser')
+        self.assertEqual(chooser.property('count'), 1)
+        self.assertEqual(self.host.snapshotLabels, [self.host.snapshotRows[0]['label']])
+        before = catalog.count()
+        self.host.selectSnapshot(0)
+        self.host.setSnapshotGroup(1, True)
+        self.assertEqual(catalog.count(), before)
+        self.assertEqual(chooser.property('count'), 1)
+        self.assertEqual(self.warnings, [])
+
+    def test_collapsing_snapshot_section_retires_confirmation(self):
+        toggle = self.item('openSnapshots')
+        toggle.forceActiveFocus()
+        QTest.keyClick(self.window, Qt.Key.Key_Space)
+        self.host.createSnapshot()
+        self.wait_snapshot()
+        self.settings.write_text(json.dumps({'schemaVersion': 5, 'flavour': 'Cream'}))
+        self.host.refreshSnapshots()
+        self.wait_snapshot()
+        self.host.selectSnapshot(0)
+        self.host.setSnapshotGroup(1, True)
+        self.host.previewSnapshot()
+        self.wait_snapshot()
+        confirm = self.item('confirmSnapshot')
+        confirm.forceActiveFocus()
+        QTest.keyClick(self.window, Qt.Key.Key_Space)
+        self.assertTrue(confirm.property('checked'))
+        self.assertTrue(self.item('restoreSnapshot').property('enabled'))
+        toggle.forceActiveFocus()
+        QTest.keyClick(self.window, Qt.Key.Key_Space)
+        self.assertFalse(confirm.property('checked'))
+        self.assertFalse(self.item('restoreSnapshot').property('enabled'))
+        QTest.keyClick(self.window, Qt.Key.Key_Space)
+        self.assertTrue(self.host.canApplySnapshot)
+        self.assertFalse(confirm.property('checked'))
+        self.assertFalse(self.item('restoreSnapshot').property('enabled'))
+        self.assertEqual(json.loads(self.settings.read_text())['flavour'], 'Cream')
         self.assertEqual(self.warnings, [])
 
     def test_snapshot_chooser_label_tracks_selection_and_refresh(self):

@@ -5,6 +5,7 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import fcntl
+from functools import lru_cache
 import os
 from pathlib import Path
 import stat
@@ -54,7 +55,10 @@ def optional_update_controller(parent):
     return UpdateRecoveryController(parent, root=root)
 
 
+@lru_cache(maxsize=1)
 def qt_controller():
+    # Keep one Python type and Qt metaobject for the process lifetime. The
+    # recovery model may be created repeatedly by Qt integration tests.
     from PySide6.QtCore import QObject, Property, QProcess, QProcessEnvironment, QTimer, Signal, Slot
     from PySide6.QtGui import QGuiApplication
 
@@ -63,6 +67,7 @@ def qt_controller():
         reportChanged = Signal()
         retryRequested = Signal()
         snapshotChanged = Signal()
+        snapshotListChanged = Signal()
 
         def __init__(self, session, doctor=HERE.parent / 'doctor.py', *, snapshot_config=None, snapshot_runtime=None):
             super().__init__()
@@ -244,9 +249,19 @@ def qt_controller():
         def snapshotBusy(self):
             return self._snapshot_future is not None
 
-        @Property('QVariantList', notify=snapshotChanged)
+        @Property('QVariantList', notify=snapshotListChanged)
         def snapshotRows(self):
             return self._selection.rows
+
+        @Property('QStringList', notify=snapshotListChanged)
+        def snapshotLabels(self):
+            # The chooser needs display strings only; keep the ID/eligibility
+            # and selection inside the Python controller.
+            return [row['label'] for row in self._selection.rows]
+
+        def _publish_snapshot_rows(self, rows):
+            self._selection.set_rows(rows)
+            self.snapshotListChanged.emit()
 
         @Property(str, notify=snapshotChanged)
         def snapshotSelectionLabel(self):
@@ -306,7 +321,7 @@ def qt_controller():
                 return
             self._selection.invalidate()
             if action in ('list', 'create', 'restore'):
-                self._selection.set_rows([])
+                self._publish_snapshot_rows([])
             self._snapshot_notice = '설정 작업을 진행하고 있습니다…'
             self._snapshot_job = (action, args, self._snapshot_epoch)
             self._snapshot_future = self._snapshot_pool.submit(
@@ -351,7 +366,7 @@ def qt_controller():
             try:
                 result = future.result()
                 if action == 'list':
-                    self._selection.set_rows(result)
+                    self._publish_snapshot_rows(result)
                     self._snapshot_notice = ('보관된 설정이 없습니다.' if not result else
                                              f'스냅샷 {len(result)}개 · 복원할 시점을 선택하세요.')
                 elif action == 'create':

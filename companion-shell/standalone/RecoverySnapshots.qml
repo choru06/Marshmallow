@@ -8,10 +8,15 @@ ColumnLayout {
     required property var host
     spacing: 12
     property bool expanded: false
+    onExpandedChanged: if (!expanded) {
+        confirm.checked = false;
+        chooser.popup.close();
+    }
 
     Connections {
         target: panel.host
         function onSnapshotChanged() { confirm.checked = false }
+        function onSnapshotListChanged() { chooser.popup.close() }
     }
 
     Button {
@@ -67,15 +72,16 @@ ColumnLayout {
             objectName: "snapshotChooser"
             Layout.fillWidth: true
             Layout.minimumHeight: 48
-            model: panel.host.snapshotRows
-            textRole: "label"
+            model: panel.host.snapshotLabels
             currentIndex: panel.host.snapshotIndex
             // The controller owns selection. Avoid indexing a QVariantList
             // across the Python/QML boundary while the model is replaced.
             displayText: panel.host.snapshotSelectionLabel || qsTr("복원할 시점 선택")
-            enabled: !panel.host.busy && count > 0
+            enabled: panel.expanded && !panel.host.busy && count > 0
             Accessible.name: qsTr("복원할 스냅샷")
-            onActivated: function(index) { panel.host.selectSnapshot(index) }
+            onActivated: function(index) {
+                if (enabled && index >= 0 && index < count) panel.host.selectSnapshot(index)
+            }
         }
         Label {
             Layout.fillWidth: true
@@ -132,7 +138,7 @@ ColumnLayout {
             Layout.fillWidth: true
             Layout.minimumHeight: 48
             text: qsTr("선택한 설정 복원")
-            enabled: panel.host.canApplySnapshot && confirm.checked
+            enabled: panel.expanded && panel.host.canApplySnapshot && confirm.checked
             onClicked: panel.host.restoreSnapshot(confirm.checked)
         }
     }
