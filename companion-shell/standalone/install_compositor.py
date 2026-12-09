@@ -27,6 +27,7 @@ MIN_RUSTC = (1, 80, 1)  # compositor/Cargo.toml 의 rust-version
 SHARE_NAME = "marshmallow-compositor"
 MANIFEST_NAME = "install-manifest.json"
 DESKTOP_NAME = "marshmallow.desktop"
+PORTALS_NAME = "marshmallow-portals.conf"
 WAYLAND_SESSION_DESKTOP = "/usr/share/wayland-sessions/marshmallow.desktop"
 
 # (표시 이름, pkg-config 모듈)
@@ -49,6 +50,10 @@ RECOMMENDED_COMMANDS = (
     ("gammastep/wlsunset", ("gammastep", "wlsunset")),
     ("fcitx5", ("fcitx5",)),
     ("dbus-update-activation-environment", ("dbus-update-activation-environment",)),
+    ("xdg-desktop-portal-wlr", ("xdg-desktop-portal-wlr",)),
+    ("wpctl", ("wpctl",)),
+    ("brightnessctl", ("brightnessctl",)),
+    ("playerctl", ("playerctl",)),
 )
 
 # 항목 → 배포판별 패키지 이름 (arch, fedora, debian)
@@ -73,6 +78,10 @@ PACKAGES = {
     "gammastep/wlsunset": ("gammastep", "gammastep", "gammastep"),
     "fcitx5": ("fcitx5", "fcitx5", "fcitx5"),
     "dbus-update-activation-environment": ("dbus", "dbus-tools", "dbus-bin"),
+    "xdg-desktop-portal-wlr": ("xdg-desktop-portal-wlr", "xdg-desktop-portal-wlr", "xdg-desktop-portal-wlr"),
+    "wpctl": ("wireplumber", "wireplumber", "wireplumber"),
+    "brightnessctl": ("brightnessctl", "brightnessctl", "brightnessctl"),
+    "playerctl": ("playerctl", "playerctl", "playerctl"),
     "seatd/logind": ("seatd", "seatd", "seatd"),
     "drm": ("mesa", "mesa-dri-drivers", "libgl1-mesa-dri"),
 }
@@ -252,6 +261,11 @@ def cmd_check(args):
 # 설치
 # --------------------------------------------------------------------------
 
+def portal_config_dir():
+    base = os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config")
+    return Path(base) / "xdg-desktop-portal"
+
+
 def config_dir():
     base = os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config")
     return Path(base) / "marshmallow"
@@ -290,9 +304,12 @@ def session_script_text(prefix):
         "# --- install_compositor.py 가 추가한 설정 (이미 지정한 값은 유지) ---\n"
         '[ -n "${MARSHMALLOW_SHELL_DIR:-}" ] || MARSHMALLOW_SHELL_DIR=%s\n'
         '[ -n "${MARSHMALLOW_COMPOSITOR_BIN:-}" ] || MARSHMALLOW_COMPOSITOR_BIN=%s\n'
-        "export MARSHMALLOW_SHELL_DIR MARSHMALLOW_COMPOSITOR_BIN\n"
+        '[ -n "${MARSHMALLOW_DAEMON:-}" ] || MARSHMALLOW_DAEMON=%s\n'
+        "export MARSHMALLOW_SHELL_DIR MARSHMALLOW_COMPOSITOR_BIN MARSHMALLOW_DAEMON\n"
         "# ---------------------------------------------------------------\n"
-    ) % (sh_quote(shell_dir.as_posix()), sh_quote((Path(prefix) / "bin" / "marshmallow-compositor").as_posix()))
+    ) % (sh_quote(shell_dir.as_posix()),
+         sh_quote((Path(prefix) / "bin" / "marshmallow-compositor").as_posix()),
+         sh_quote((Path(prefix) / "bin" / "marshmallow-daemon").as_posix()))
     base_pattern = re.compile(r"^base=\$\(CDPATH=.*\)$", re.MULTILINE)
     new_base = 'base="$MARSHMALLOW_SHELL_DIR/standalone"'
     if "set -eu" in text and base_pattern.search(text):
@@ -325,6 +342,14 @@ def desktop_text(prefix):
     ) % (exe, comp)
 
 
+PORTALS_CONFIG = """\
+# marshmallow 세션용 xdg-desktop-portal 설정 (화면 공유/스크린샷은 wlr 포털 사용)
+[preferred]
+default=gtk
+org.freedesktop.impl.portal.ScreenCast=wlr
+org.freedesktop.impl.portal.Screenshot=wlr
+"""
+
 STARTER_CONFIG = """\
 # marshmallow-compositor 설정 (install_compositor.py 가 처음 한 번만 만든 시작 파일)
 # 이 파일은 설치/삭제 때 절대 덮어쓰거나 지우지 않습니다.
@@ -335,9 +360,69 @@ STARTER_CONFIG = """\
 
 default_bindings = true
 
+[appearance]
+focus_ring_width = 2
+focus_ring_color = "#F4B6C2"
+inactive_border_color = "#4A3B52A6"
+
 [input]
-tap = true            # 터치패드 탭으로 클릭
+tap_to_click = true   # 터치패드 탭으로 클릭
 natural_scroll = true # 자연스러운 스크롤 방향
+
+# --- 일상용 예시 (필요한 것만 주석을 풀어 쓰세요) ---
+
+# Super 키를 단독으로 한 번 누르면 앱 런처 열기
+# super_tap_command = ["qs", "ipc", "call", "marshmallow", "toggleApps"]
+
+# 출력(모니터)별 설정: HiDPI 배율/회전
+# [[output]]
+# name = "eDP-1"
+# scale = 1.5
+# transform = "normal"
+
+# 창 규칙: 계산기·볼륨 조절은 떠 있는 창으로, 특정 앱은 작업 공간에 배치
+# [[window_rule]]
+# app_id = "org.gnome.Calculator"
+# floating = true
+#
+# [[window_rule]]
+# app_id = "pavucontrol"
+# floating = true
+#
+# [[window_rule]]
+# app_id = "firefox"
+# workspace = 2
+
+# 미디어/밝기 키
+# [[binding]]
+# keys = "XF86AudioRaiseVolume"
+# action = "spawn"
+# command = ["wpctl", "set-volume", "-l", "1.0", "@DEFAULT_AUDIO_SINK@", "5%+"]
+#
+# [[binding]]
+# keys = "XF86AudioLowerVolume"
+# action = "spawn"
+# command = ["wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", "5%-"]
+#
+# [[binding]]
+# keys = "XF86AudioMute"
+# action = "spawn"
+# command = ["wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"]
+#
+# [[binding]]
+# keys = "XF86AudioPlay"
+# action = "spawn"
+# command = ["playerctl", "play-pause"]
+#
+# [[binding]]
+# keys = "XF86MonBrightnessUp"
+# action = "spawn"
+# command = ["brightnessctl", "set", "5%+"]
+#
+# [[binding]]
+# keys = "XF86MonBrightnessDown"
+# action = "spawn"
+# command = ["brightnessctl", "set", "5%-"]
 """
 
 
@@ -392,6 +477,8 @@ def cmd_install(args):
         installed.append(bindir / "marshmallow-session")
         atomic_write(sharedir / DESKTOP_NAME, desktop_text(prefix).encode("utf-8"), 0o644)
         installed.append(sharedir / DESKTOP_NAME)
+        atomic_write(sharedir / PORTALS_NAME, PORTALS_CONFIG.encode("utf-8"), 0o644)
+        installed.append(sharedir / PORTALS_NAME)
         manifest = {
             "version": VERSION,
             "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
@@ -415,6 +502,17 @@ def cmd_install(args):
         except OSError as error:
             config_note = "시작 설정을 만들지 못했습니다 (%s): %s" % (config, error)
 
+    # 포털 설정: 사용자 파일이 없을 때만 복사. 제거 때도 건드리지 않음.
+    portal_user = portal_config_dir() / PORTALS_NAME
+    if portal_user.exists():
+        portal_note = "기존 포털 설정 유지: %s" % portal_user
+    else:
+        try:
+            atomic_write(portal_user, PORTALS_CONFIG.encode("utf-8"), 0o644)
+            portal_note = "포털 설정 생성: %s" % portal_user
+        except OSError as error:
+            portal_note = "포털 설정을 만들지 못했습니다 (%s): %s" % (portal_user, error)
+
     session = (prefix / "bin" / "marshmallow-session").as_posix()
     desktop = (sharedir / DESKTOP_NAME).as_posix()
     print("\n설치 완료: %s" % prefix)
@@ -422,6 +520,7 @@ def cmd_install(args):
         print("  " + str(path))
     print("  " + str(sharedir / MANIFEST_NAME))
     print(config_note)
+    print(portal_note)
     if str(bindir) not in os.environ.get("PATH", "").split(os.pathsep):
         print("\n참고: %s 가 PATH 에 없습니다. 전체 경로로 실행하거나 PATH 에 추가하세요." % bindir)
     print("\n다음 단계:")
@@ -495,6 +594,7 @@ def cmd_uninstall(args):
 
     print("\n%d개 파일을 제거했습니다." % removed)
     print("사용자 설정은 그대로 둡니다: %s" % (config_dir() / "compositor.toml"))
+    print("사용자 포털 설정도 그대로 둡니다: %s" % (portal_config_dir() / PORTALS_NAME))
     if os.path.exists(WAYLAND_SESSION_DESKTOP):
         print("참고: %s 는 직접 설치한 파일이라 남아 있습니다. 필요하면 직접 삭제하세요:" % WAYLAND_SESSION_DESKTOP)
         print("       sudo rm %s" % WAYLAND_SESSION_DESKTOP)

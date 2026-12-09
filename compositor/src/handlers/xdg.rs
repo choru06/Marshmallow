@@ -297,6 +297,31 @@ impl State {
                 return;
             };
             if !toplevel.is_initial_configure_sent() {
+                if !self.config.window_rules.is_empty() {
+                    let (title, app_id) = crate::shell::window_title_and_app_id(&window);
+                    let effect = crate::window_rules::evaluate_rules(
+                        &self.config.window_rules,
+                        (!app_id.is_empty()).then_some(app_id.as_str()),
+                        (!title.is_empty()).then_some(title.as_str()),
+                    );
+                    if effect.wants_fullscreen() {
+                        let size = self.output_geometry().size;
+                        toplevel.with_pending_state(|state| {
+                            state.states.set(xdg_toplevel::State::Fullscreen);
+                            state.size = Some(size);
+                        });
+                    } else if effect.wants_maximized() {
+                        let size = self.usable_area().size;
+                        toplevel.with_pending_state(|state| {
+                            state.states.set(xdg_toplevel::State::Maximized);
+                            state.size = Some(size);
+                        });
+                    } else if let Some((w, h)) = effect.size {
+                        toplevel.with_pending_state(|state| {
+                            state.size = Some((w, h).into());
+                        });
+                    }
+                }
                 toplevel.send_configure();
             } else if has_buffer(surface) {
                 self.map_window(window);

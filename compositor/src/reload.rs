@@ -162,11 +162,23 @@ impl State {
             keyboard.change_repeat_info(new_repeat.0, new_repeat.1);
         }
         let membership_changed = self.config.workspace_window_control != config.workspace_window_control;
+        let input_changed = self.config.input != config.input;
+        let outputs_changed = self.config.outputs != config.outputs;
+        let appearance_changed = self.config.appearance != config.appearance;
         self.config = config;
         self.settle_disabled_motion();
         // No spawn call here: reloading autostart data never launches programs.
         if membership_changed {
             self.refresh_membership_subscribers();
+        }
+        if input_changed {
+            self.reapply_input_config();
+        }
+        if outputs_changed {
+            crate::output_config::apply_output_configs(self);
+        }
+        if appearance_changed {
+            self.needs_redraw = true;
         }
         Ok(())
     }
