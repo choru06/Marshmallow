@@ -21,6 +21,7 @@ CASES = {
     'rgba-mixed': (4096,256,6,None),
     'rgb-3x': (3072,192,2,None),
     'rgb-4k-square': (4096,4096,2,None),
+    'rgb-large-stream': (8192,2050,2,None),
 }
 
 
