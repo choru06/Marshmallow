@@ -110,6 +110,59 @@ class OutputSafetyTests(unittest.TestCase):
             with self.subTest(data=data), self.assertRaises(ValueError):
                 out.parse_outputs("niri",json.dumps(data))
 
+    def test_inactive_heads_cannot_hide_duplicate_command_selectors(self):
+        kwin = {"name": "DP-1", "id": 7, "connected": True, "enabled": True,
+                "scale": 1.0, "rotation": 1}
+        for inactive in (
+            dict(kwin, enabled=False),
+            dict(kwin, name="DP-2", enabled=False),
+            dict(kwin, name="DP-2", connected=False, enabled=False),
+            dict(kwin, id=8, connected=False, enabled=False),
+        ):
+            with self.subTest(inactive=inactive), self.assertRaises(ValueError):
+                out.parse_outputs("kwin", json.dumps({"outputs": [kwin, inactive]}))
+        inactive = dict(kwin, name="DP-2", id=8, enabled=False)
+        self.assertEqual(out.parse_outputs("kwin", json.dumps({"outputs": [kwin, inactive]})),
+                         [out.row("DP-1", 1, "normal", id=7)])
+        for value in (None, 1, "false"):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                out.parse_outputs("kwin", json.dumps({"outputs": [kwin, dict(inactive, connected=value)]}))
+
+        hypr = {"name": "DP-1", "width": 1920, "height": 1080, "refreshRate": 60.0,
+                "x": 0, "y": 0, "scale": 1.0, "transform": 0,
+                "availableModes": ["1920x1080@60.00Hz"]}
+        with self.assertRaises(ValueError):
+            out.parse_outputs("hyprland", json.dumps([hypr, {"name": "DP-1", "disabled": True}]))
+        self.assertEqual(len(out.parse_outputs("hyprland", json.dumps([hypr, {"name": "DP-2", "disabled": True}]))), 1)
+        for value in (None, 0, "true"):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                out.parse_outputs("hyprland", json.dumps([dict(hypr, disabled=value)]))
+
+        active = "DP-1\n  Enabled: yes\n  Scale: 1.0\n  Transform: normal\n"
+        for backend in ("wayfire", "labwc"):
+            with self.subTest(backend=backend):
+                for raw in (active + "DP-1\n  Enabled: no\n", "DP-1\n  Enabled: no\n" + active):
+                    with self.assertRaises(ValueError):
+                        out.parse_outputs(backend, raw)
+                self.assertEqual(out.parse_outputs(backend, active + "DP-2\n  Enabled: no\n"),
+                                 [out.row("DP-1", 1, "normal")])
+
+    def test_duplicate_inactive_selector_rejected_before_preview_or_apply(self):
+        active = {"name": "DP-1", "id": 7, "connected": True, "enabled": True,
+                  "scale": 1.0, "rotation": 1}
+        raw = json.dumps({"outputs": [active, dict(active, name="DP-2", enabled=False)]})
+        env = {"MARSHMALLOW_STANDALONE": "1", "MARSHMALLOW_COMPOSITOR": "kwin", "WAYLAND_DISPLAY": "test"}
+        for args in (["--preview"], ["--output", "DP-1", "--rotation", "90", "--apply",
+                                      "--gui-confirm", "--expected-state", "a" * 64]):
+            with self.subTest(args=args), patch.dict(os.environ, env, clear=True), \
+                 patch.object(out, "run", return_value=raw), \
+                 patch.object(out, "managed_socket") as managed, \
+                 patch.object(out, "apply_commands") as apply, \
+                 contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(out.main(args), 1)
+                managed.assert_not_called()
+                apply.assert_not_called()
+
     def test_malformed_preview_fails_without_traceback_or_write(self):
         env = {'MARSHMALLOW_STANDALONE': '1', 'MARSHMALLOW_COMPOSITOR': 'kwin', 'WAYLAND_DISPLAY': 'test'}
         with patch.dict(os.environ, env, clear=True), \
