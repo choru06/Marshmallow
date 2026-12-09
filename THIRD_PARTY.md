@@ -1,5 +1,9 @@
 # 서체와 이미지 출처 · Credits and licenses
 
+## Gregorian 날짜 변환 · Howard Hinnant/date
+
+`companion-shell/CivilDate.js`의 `dayNumber`와 `fromDayNumber`는 [date v3.0.3의 고정 헤더](https://github.com/HowardHinnant/date/blob/5bdb7e6f31fac909c090a46dbd9fea27b6e609a4/include/date/date.h)의 MIT Gregorian 알고리즘을 JavaScript로 옮겼습니다. Copyright (c) 2015–2017 Howard Hinnant 및 해당 헤더의 모든 공동 저자 고지와 MIT 전문은 CivilDate.js에 포함합니다. 2026-12-09 변경: Math.floor, 공개 범위 검증 및 기존 반환 계약 보존. [연구 및 검증](docs/research/MIT-CIVIL-CONVERSION.ko.md).
+
 ## 개발 에이전트 스킬 · Development agent skills
 
 `.agents/skills/`에는 Qt 공식 `TheQtCompanyRnD/agent-skills`의 QML 작성·테스트·UI 설계·프로파일링 스킬 4개(BSD-3-Clause, Copyright 2026 The Qt Company Ltd.), `obra/superpowers`의 디버깅·TDD·완료 검증 스킬 3개(MIT, Copyright 2025 Jesse Vincent), `apollographql/skills`의 Rust 지침 1개(MIT, Copyright 2024 Apollo Graph, Inc.)를 포함합니다. 각 스킬에 원본 라이선스 고지를 동봉했습니다. 프로젝트 경로·도구 호환성을 위한 변경, 고정 커밋, 스킬별 변경일과 원본·설치본 SHA-256은 [스킬 안내](.agents/README.ko.md)와 [잠금 파일](.agents/skills.lock.json)에 기록합니다. `.claude/skills/`와 `.agent/skills/`의 링크는 이 파일들을 공유합니다. [Qt 원본](https://github.com/TheQtCompanyRnD/agent-skills) · [Superpowers 원본](https://github.com/obra/superpowers) · [Apollo 원본](https://github.com/apollographql/skills)
@@ -25,6 +29,10 @@ SHA-256 `12e1fea375d27869a686d7432c1e6a38154d394994f5d82ace24f36a7db68333`
 ## 디자인 검토 · Design credit
 
 **unslop** by **Damir Sokolovsky** (@heydamir) is licensed under Creative Commons Attribution 4.0 International. 마시멜로는 이 지침의 글자·표면·움직임 검토 방식을 한글과 터치 중심의 Plasma 환경에 맞춰 적용했습니다. [작가의 원본 / Original](https://heydamir.design/unslop) · [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)
+
+## Unicode 텍스트 순회 · unicode-segmenter
+
+`companion-shell/TextTools.js`의 UTF-16 cursor는 [unicode-segmenter 고정 소스](https://github.com/cometkim/unicode-segmenter/blob/5d3c7380a85bf518cb9937427926c27a2159313d/src/grapheme.js)의 MIT countGraphemes 순회를 변형했습니다. Copyright (c) 2024 Hyeseong Kim, MIT 전문은 해당 JS에 포함합니다. 2026-12-09 변경: 통계·byte count cursor, 기존 Unicode 16 규칙 유지 및 ECMAScript 공백 판정. [검증 기록](docs/research/MIT-TEXT-CURSOR.ko.md).
 
 ## 그림과 캡처 · Artwork and screenshots
 
@@ -53,6 +61,10 @@ KDE Plasma, KWin, KSvg, Qt와 Quickshell은 시스템이 제공하는 실행·�
 
 활성 창의 최대화·전체화면 상태를 읽는 두 QML 파일은 각 파일의 표시대로 Apache-2.0을 사용합니다. [해당 파일과 라이선스](companion-shell/window-state/LICENSE.txt)
 
+## 세그먼트 contact 교차 · three.js Ray
+
+`companion-shell/SegmentGeometry.js`의 contact-cell 추정은 [three.js Ray.intersectSphere](https://github.com/mrdoob/three.js/blob/0af9729d0c143a86a1d725d6e2c3ad83301f3f34/src/math/Ray.js)의 MIT 투영식을 변형했습니다. Copyright © 2010–2025 three.js authors; MIT 전문은 해당 JS 파일에 포함합니다. 2026-12-09 변경: 비정규화 2D ray, rounded-rectangle branch, 원본 predicate 검증 및 12단계 fallback. [검증 기록](docs/research/MIT-SEGMENT-CONTACT-RAY.ko.md).
+
 ## 독립 세션 Rust 데몬 의존성 (`companion-shell/standalone/rust/`)
 
 MIT 라이선스의 `marshmallow-daemon`은 `companion-shell/standalone/rust/Cargo.toml`과 `Cargo.lock`에 고정된 다음 Rust 크레이트를 직접 의존성으로 사용합니다(세부 전이 의존성·원문 라이선스는 `Cargo.lock` 기준): `serde_json`, `zbus`, `tokio`, `futures-util`, `wayland-client`, `wayland-scanner`, `wayland-backend`, `wayland-protocols`, `wayland-protocols-plasma`, `wayland-protocols-wlr`.
@@ -77,3 +89,11 @@ https://github.com/nothings/stb/blob/5c205738c191bcb0abc65c4febfa9bd25ff35234/st
 ## Fuzzysort 문자 마스크
 
 `companion-shell/LauncherLogic.js`의 `searchLetterMask` 및 문자 존재 검사는 [Fuzzysort v4.0.2](https://github.com/farzher/fuzzysort/blob/ac4d42ec894a2125d78802ec9b5e74e43518d0fc/fuzzysort.js)의 `lowerInfoRemapped` bitflags를 변형합니다. Copyright (c) 2018 Stephen Kamenar, MIT. [원본 LICENSE](https://github.com/farzher/fuzzysort/blob/ac4d42ec894a2125d78802ec9b5e74e43518d0fc/LICENSE) 전문을 LauncherLogic.js 안에 동봉합니다. 기존 정규화 결과의 lowercase ASCII 문자만 사용하며 `TasksLogic.js`에서 공유합니다. 별도 패키지·점수 계산·remap·전역 인덱스를 이식하지 않았습니다. 2026-12-09 변경·측정: [연구 기록](docs/research/MIT-SEARCH-LETTER-MASK.ko.md).
+
+## 포커스 사각형 교차 · three.js Box2
+
+`companion-shell/FocusGeometry.js`의 사각형 클리핑 fast path는 [three.js r180 Box2](https://github.com/mrdoob/three.js/blob/0af9729d0c143a86a1d725d6e2c3ad83301f3f34/src/math/Box2.js)의 min/max 교차 및 containment를 QML 스칼라 좌표에 맞게 변형했습니다. Copyright © 2010-2025 three.js authors, MIT 전문은 해당 JS 파일에 포함합니다. 2026-12-09 변경: 정확한 축 정렬 확인, 양의 면적 계약과 기존 polygon fallback. [연구 및 검증](docs/research/MIT-FOCUS-RECT-CLIP.ko.md).
+
+## 리스트 모델 LIS · Vue core
+
+`companion-shell/ListSync.js`의 tail append 경로는 [Vue v3.5.26 getSequence](https://github.com/vuejs/core/blob/c68bebfa6da687c2f734dac1aa2c5b51126c3ff0/packages/runtime-core/src/renderer.ts)의 MIT 구현을 변형합니다. Copyright (c) 2018-present, Yuxi (Evan) You and Vue contributors. MIT 전문은 ListSync.js에 동봉합니다. 2026-12-09 변경: 숫자 tail position, 기존 lower-bound/row identity 유지. [검증 기록](docs/research/MIT-LIST-LIS.ko.md).

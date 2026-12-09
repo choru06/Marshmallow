@@ -159,7 +159,7 @@ MallowWindow {
                 theme: root.theme
                 Layout.fillWidth: true
                 maximumLength: 256
-                placeholderText: qsTr("내일 오후 3시 치과")
+                placeholderText: qsTr("내일 14:00-15:30 회의")
                 Accessible.name: qsTr("자연어 일정")
                 onTextEdited: { quickDialog.draft = null; quickDialog.previewError = "" }
                 onInputMethodComposingChanged: { quickDialog.draft = null; quickDialog.previewError = "" }
@@ -170,7 +170,7 @@ MallowWindow {
                 Layout.fillWidth: true
                 textFormat: Text.PlainText
                 text: quickDialog.draft ? quickDialog.draft.day + " · " + (quickDialog.draft.allDay ? qsTr("종일") : quickDialog.draft.start + "–" + quickDialog.draft.end) + "\n" + quickDialog.draft.title
-                    : quickDialog.previewError || qsTr("오늘/내일/모레 · 15:30 · 오후 3시. 시간 일정 기본 1시간.")
+                    : quickDialog.previewError || qsTr("오늘/내일/모레 · 15:30 · 오후 3시 · 14:00-15:30. 종료 시각 생략 시 1시간, 자정 넘김은 지원하지 않습니다.")
             }
             RowLayout {
                 Layout.fillWidth: true

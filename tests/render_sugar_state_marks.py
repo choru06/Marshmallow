@@ -31,6 +31,13 @@ Rectangle {
     readonly property string selection: segment.current
     readonly property int habitDraft: habit.count
     readonly property int habitSaved: fixtureTheme.habitCount
+    readonly property int habitSavedGoal: fixtureTheme.habitGoal
+    readonly property int habitDraftGoal: habit.goal
+    readonly property real habitCommittedRatio: habit.confirmedProgress
+    readonly property real habitDraftRatio: habit.progress
+    function draftHabitGoal(goal) {
+        fixtureTheme.pendingOptions = Object.assign({}, fixtureTheme.editingOptions, {habitGoal: goal});
+    }
     readonly property string calendarSelected: calendar.selectedIso
     property int batteryPhase: 0
     color: fixtureTheme.paper
@@ -205,6 +212,38 @@ def visual_pass(view, output, work):
     root.resetHabit()
     QTest.qWait(100)
     capture(view, output / "habit-rollback.png")
+    goal_frames = work / "goal-frames"
+    goal_frames.mkdir()
+    goal_index = 0
+    goal_report = []
+    for goal, label in ((4, "saved"), (1, "goal-reduced"), (8, "goal-raised"), (4, "rollback")):
+        if label == "rollback":
+            root.resetHabit()
+        else:
+            root.draftHabitGoal(goal)
+        QTest.qWait(100)
+        if root.property("habitSavedGoal") != 4 or root.property("habitDraftGoal") != goal:
+            raise RuntimeError("fixture did not preserve committed and draft goal snapshots")
+        track = root.findChild(QQuickItem, "widgetHabitProgress")
+        solid = root.findChild(QQuickItem, "widgetHabitConfirmedFill")
+        pending = root.findChild(QQuickItem, "widgetHabitPendingFill")
+        if not all((track, solid, pending)) or track.width() <= 0:
+            raise RuntimeError("habit paint geometry is unavailable")
+        goal_report.append({"phase": label, "saved_goal": 4, "draft_goal": goal,
+                            "saved_ratio": root.property("habitCommittedRatio"),
+                            "draft_ratio": root.property("habitDraftRatio"),
+                            "solid_fraction": solid.width()/track.width(),
+                            "pending_fraction": pending.width()/track.width() if pending.isVisible() else 0})
+        capture(view, output / f"habit-{label}.png")
+        for _ in range(12):
+            QTest.qWait(40)
+            capture(view, goal_frames / f"{goal_index:05d}.png")
+            goal_index += 1
+    (output / "habit-goal-geometry.json").write_text(json.dumps(goal_report, indent=2) + "\n", encoding="utf-8")
+    subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+                    "-framerate", "25", "-i", str(goal_frames / "%05d.png"),
+                    "-c:v", "libx264", "-pix_fmt", "yuv420p",
+                    str(output / "habit-goal.mp4")], check=True)
     root.selectTomorrow()
     if root.property("calendarSelected") != "2026-12-10":
         raise RuntimeError("calendar selection did not update")

@@ -105,4 +105,64 @@ test("first-card settings height is planned before selection and remains inside 
         assert.equal(JSON.stringify(plan), JSON.stringify(layout.fit(keys, base, limit, columns, 8, first)));
     }
 });
+test("independent geometry tokens preserve bounds and priority in every combination", () => {
+    for (const w of [0,240,320,390,800,1200,1920]) for (const h of [0,250,600,1500])
+        for (const compact of [false,true]) for (const width of ["narrow","standard","wide"])
+            for (const spacing of ["tight","normal","airy"]) for (const cap of [0,1,2,3]) {
+                const g = layout.columnGeometry(w,compact,width,spacing,cap);
+                const result = layout.fit(ids,heights,w > 0 ? h : 0,g.columns,g.gap);
+                assertWhole(result,heights,h);
+                assert.ok(!cap || result.columns <= cap);
+                if (result.shown.length) assert.ok(result.columns*g.width+(result.columns-1)*g.gap <= w);
+                for (const right of [false,true]) for (const bottom of [false,true]) {
+                    const pos = layout.physicalPositions(result,g.width,g.gap,right,bottom);
+                    for (const id of result.shown) {
+                        assert.ok(pos[id].x >= 0 && pos[id].x+g.width <= w);
+                        assert.ok(pos[id].y >= 0 && pos[id].y+heights[id] <= h);
+                        if (id === result.shown[0])
+                            assert.equal(pos[id].x,right ? (result.columns-1)*(g.width+g.gap) : 0);
+                    }
+                }
+            }
+    assert.deepEqual(JSON.parse(JSON.stringify(layout.columnGeometry(1000,false,"standard","normal",0))),
+        {width:368,gap:12,columns:2});
+    assert.deepEqual(JSON.parse(JSON.stringify(layout.columnGeometry(1000,true,"standard","normal",0))),
+        {width:300,gap:12,columns:3});
+});
+test("missing measurements are omitted until positive and finite", () => {
+    const result = layout.fit(["a","b","c","d","e"],{a:0,b:NaN,c:-5,d:Infinity,e:60},100,1,12);
+    assert.deepEqual(Array.from(result.shown),["e"]);
+    assert.deepEqual(Array.from(result.omitted),["a","b","c","d"]);
+});
+test("per-output reports contain actual anchored rectangles and no content", () => {
+    for (const w of [0,320,800,1600,2560]) for (const h of [0,250,600,1000])
+        for (const right of [false,true]) for (const bottom of [false,true]) for (const edge of [false,true]) {
+            const g = layout.columnGeometry(w,false,"wide","airy",3);
+            const result = layout.fit(ids,heights,w > 0 ? h : 0,g.columns,g.gap);
+            const local = layout.physicalPositions(result,g.width,g.gap,right && edge,bottom);
+            const report = layout.screenReport(result,local,g.width,g.gap,w,h,right,bottom,false,false);
+            assert.deepEqual(Array.from(report.cards.map(c=>c.id)),Array.from(result.shown));
+            assert.deepEqual(Array.from(report.omitted),Array.from(result.omitted));
+            assert.deepEqual(Object.keys(report).sort(),["autoCompact","cards","columns","compact","height","omitted","width"]);
+            for(const card of report.cards) {
+                assert.deepEqual(Object.keys(card).sort(),["height","id","width","x","y"]);
+                assert.ok(card.x >= 0 && card.x+card.width <= w);
+                assert.ok(card.y >= 0 && card.y+card.height <= h);
+            }
+            if(report.cards.length) {
+                assert.equal(Math.min(...report.cards.map(c=>c.x)),right ? w-result.columns*g.width-(result.columns-1)*g.gap : 0);
+                assert.equal(Math.min(...report.cards.map(c=>c.y)),bottom ? h-result.height : 0);
+            } else assert.equal(report.columns,0);
+        }
+});
+test("density measurement key ignores order and subpixel noise but detects content geometry",()=>{
+    const keys=["clock","memo"];
+    const first={clock:80,memo:100};
+    const key=layout.measurementKey(keys,{clock:60,memo:90},first);
+    assert.equal(key,layout.measurementKey(keys.slice().reverse(),{memo:90.04,clock:60.02},first));
+    assert.notEqual(key,layout.measurementKey(keys,{clock:60,memo:120},first));
+    assert.notEqual(key,layout.measurementKey(keys,{clock:60,memo:90},{...first,memo:120}));
+    assert.notEqual(key,layout.measurementKey(["clock"],{clock:60,memo:90},first));
+    assert.notEqual(key,layout.measurementKey(keys,{clock:60},first));
+});
 console.log(`${count} widget layout tests passed`);

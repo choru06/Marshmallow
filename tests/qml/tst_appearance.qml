@@ -180,7 +180,7 @@ Item {
                     compare(String(studioPreview.resolvedSecondary).toLowerCase(), String(config.secondary).toLowerCase());
                     compare(studioPreview.resolvedPalette.paper, config.palette.paper);
                     compare(studioPreview.resolvedPalette.card, config.palette.card);
-                    if (mode !== "palette") verify(studioPreview.contrastRatio >= 4.5);
+                    verify(studioPreview.contrastRatio >= 4.5);
                 }
             }
             compare(store.writeCount, 0, "reading draft palettes never persists a preview");

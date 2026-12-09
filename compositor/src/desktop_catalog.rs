@@ -2,7 +2,7 @@
 //! Read-only, paged catalog of running applications, snap groups and spaces.
 use std::{cmp::Ordering,collections::BTreeMap};
 use smithay::desktop::Window;
-use crate::{group_inventory::quoted,group_overview::{group_marker,label,page_range,window_marker},
+use crate::{group_inventory::quoted,group_overview::{QueryGroups,label,page_range},
     group_session,handlers::group_control::{epoch,error},shell::title_and_app_id,state::State,
     window_search::{self,Field,QueryToken,max_score},wm::stack::WORKSPACE_COUNT};
 
@@ -71,12 +71,13 @@ impl<'a> Bucket<'a> {
         self.hidden+=usize::from(hidden as u8);
         self.members.push((window,workspace,z,hidden));
     }
-    fn representative(&self,state:&State,visible_only:bool)->Option<(String,u8,String)> {
-        let active=state.stack.active_workspace();
+    fn representative(&self,active:u8,groups:&QueryGroups<'_,Window>,visible_only:bool)->Option<(String,u8,String)> {
         let ranked=self.members.iter().rev().filter(|(_,_,_,hidden)|!visible_only||!*hidden)
-            .map(|(w,ws,z,hidden)|((!*hidden,*ws==active,*z),(*w,*ws)));
-        best_ranked(ranked,|(w,ws)|Some((window_marker(state,w)?,ws,w)))
-            .map(|(id,ws,w)|(id,ws,label(&title_and_app_id(w).0,80)))
+            .map(|(w,ws,z,hidden)|((!*hidden,*ws==active,*z),(*w,*ws,*hidden)));
+        best_ranked(ranked,|(w,ws,hidden)|{
+            let (title,app)=title_and_app_id(w);
+            Some((groups.window_id(w,ws,hidden,&title,&app)?,ws,title))
+        }).map(|(id,ws,title)|(id,ws,label(&title,80)))
     }
 }
 
@@ -85,6 +86,7 @@ pub fn catalog(state:&State,query:&str,kind:&str,page:u32)->String {
     if !window_search::valid_query(query)||!valid_kind(kind)||page>65535 { return error("invalid-search"); }
     let tokens=window_search::tokens(query);
     let active=state.stack.active_workspace();
+    let observed=if kind=="workspaces" {None} else {Some(QueryGroups::new(state))};
     let mut apps:BTreeMap<String,Bucket<'_>>=BTreeMap::new();
     let mut groups:BTreeMap<String,Bucket<'_>>=BTreeMap::new();
     let mut counts=[(0usize,0usize);WORKSPACE_COUNT as usize];
@@ -96,7 +98,9 @@ pub fn catalog(state:&State,query:&str,kind:&str,page:u32)->String {
             if group_session::valid_id(&app) { apps.entry(app).or_default().push(window,workspace,z,hidden); }
         }
         if matches!(kind,"all"|"groups") {
-            if let Some(id)=group_marker(state,window) { groups.entry(id).or_default().push(window,workspace,z,hidden); }
+            if let Some(group)=observed.as_ref().and_then(|g|g.observation(window)) {
+                groups.entry(group.marker.clone()).or_default().push(window,workspace,z,hidden);
+            }
         }
     }
     let mut rows=Vec::new();
@@ -107,7 +111,7 @@ pub fn catalog(state:&State,query:&str,kind:&str,page:u32)->String {
             let Some(rank)=score(&tokens,&fields) else { continue; };
             rank
         };
-        let Some((target,workspace,detail))=bucket.representative(state,false) else { continue; };
+        let Some((target,workspace,detail))=bucket.representative(active,observed.as_ref().expect("app query has group observation"),false) else { continue; };
         rows.push(Entry{kind:Kind::App,key:app.clone(),title:label(&app,80),detail,
             workspace,count:bucket.members.len(),hidden:bucket.hidden,target,score:rank});
     }
@@ -126,7 +130,7 @@ pub fn catalog(state:&State,query:&str,kind:&str,page:u32)->String {
         }
         let Some(rank)=score(&tokens,&fields) else { continue; };
         let workspace=bucket.members[0].1;
-        let target=bucket.representative(state,true).map_or_else(String::new,|(id,_,_)|id);
+        let target=bucket.representative(active,observed.as_ref().expect("group query has group observation"),true).map_or_else(String::new,|(id,_,_)|id);
         rows.push(Entry{kind:Kind::Group,key:id,title:format!("스냅 그룹 {}",bucket.members.len()),
             detail:names.join(" / "),workspace,count:bucket.members.len(),hidden:bucket.hidden,target,score:rank});
     }

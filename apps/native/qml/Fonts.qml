@@ -35,6 +35,18 @@ MallowWindow {
             list.positionViewAtBeginning()
         }
     }
+    function stepResult(direction) {
+        if (search.inputMethodComposing || (direction !== -1 && direction !== 1)) return false
+        if (delay.running) refresh()
+        if (!rows.length) return false
+        const selected = target === "B" && compare ? familyB : familyA
+        const index = rows.findIndex(row => row.family === selected)
+        const next = index < 0 ? (direction > 0 ? 0 : rows.length - 1)
+            : Math.max(0, Math.min(rows.length - 1, index + direction))
+        selectFamily(rows[next].family)
+        list.positionViewAtIndex(next, ListView.Contain)
+        return true
+    }
     function clearFilters() {
         if (search.inputMethodComposing) return
         search.clear()
@@ -219,7 +231,9 @@ MallowWindow {
                             maximumLength: 120
                             placeholderText: qsTr("글꼴 이름 검색")
                             Accessible.name: placeholderText
-                            Accessible.description: qsTr("Enter로 첫 검색 결과를 선택합니다.")
+                            Accessible.description: qsTr("위·아래 방향키로 결과를 선택하고 Enter로 첫 결과를 선택합니다.")
+                            Keys.onUpPressed: event => { event.accepted = root.stepResult(-1) }
+                            Keys.onDownPressed: event => { event.accepted = root.stepResult(1) }
                             onAccepted: root.selectFirstResult()
                             onTextChanged: if (!inputMethodComposing) delay.restart()
                             onInputMethodComposingChanged: if (!inputMethodComposing) delay.restart()
@@ -277,7 +291,7 @@ MallowWindow {
                         text: root.host.fontStatus || qsTr("글꼴 %1 / %2개").arg(root.rows.length).arg(root.host.fontFamilies.length)
                             + (root.host.fontsLimited ? qsTr(" · 일부만 표시") : "")
                             + (search.text.trim() && root.rows.length && !delay.running
-                                ? qsTr(" · Enter로 첫 결과 선택") : "")
+                                ? qsTr(" · ↑↓ 결과 선택 · Enter 첫 결과") : "")
                     }
                     ColumnLayout {
                         id: emptyState

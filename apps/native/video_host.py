@@ -1,6 +1,7 @@
 """Qt adapter: only explicit local file selections reach the player."""
 from pathlib import Path
 from PySide6.QtCore import Property, Signal, Slot, QUrl
+from PySide6.QtGui import QGuiApplication
 from .host import AppHost
 from .video_core import VideoQueue, load_subtitles, MAX_QUEUE
 
@@ -72,6 +73,15 @@ class VideoHost(AppHost):
             return self._error(error)
         self._subtitles = subtitles
         return {'ok': True, 'value': Path(path).name}
+
+    @Slot(str, result=bool)
+    def copyVideoReviewText(self, text):
+        # The general AppHost.copyText limit is intentionally unchanged.
+        # This is an explicit, bounded plain-text review handoff.
+        if not text or len(text) > 65536 or '\0' in text:
+            return False
+        QGuiApplication.clipboard().setText(text)
+        return True
 
     @Slot()
     def clearSubtitles(self):

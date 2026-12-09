@@ -5,6 +5,7 @@ import Quickshell.Io
 import "design.js" as Design
 import "SettingsSchema.js" as SettingsSchema
 import "ThemeCatalog.js" as ThemeCatalog
+import "ThemeDraft.js" as ThemeDraft
 import "motion.js" as Motion
 
 Scope {
@@ -45,6 +46,13 @@ Scope {
     // Private local paths, excluded from appearance profiles.
     property var favoriteFolders: []
     property bool styleApps: false
+    property string appIconMode: "custom"
+    property string appIconTheme: ""
+    property bool appIconOverlay: false
+    // Runtime catalogue, never serialized or included in shared profiles.
+    property var iconThemeChoices: []
+    property string iconPackState: "idle"
+    signal refreshIconThemes()
     property bool dockAutoHide: true
     property bool touchGesturesEnabled: true
     property string reachHand: "off"
@@ -62,6 +70,10 @@ Scope {
     property var widgetEnabled: ["clock", "timer"]
     property string widgetPosition: "top-left"
     property string widgetSize: "comfortable"
+    property string widgetWidth: "standard"
+    property string widgetSpacing: "normal"
+    property int widgetColumnLimit: 0
+    property string widgetFlow: "reading"
     property string widgetClockFormat: "24h"
     property bool widgetShowMascot: true
     property string calendarWeekStart: "system"
@@ -144,6 +156,10 @@ Scope {
     }
     // Runtime only, never saved: screen name -> desktop widgets that did not fit there.
     property var widgetOverflow: ({})
+    // Per-output measured layout, runtime only. Never a settings/profile key.
+    property var widgetLayouts: ({})
+    property var widgetLayoutOwners: ({})
+    property int nextWidgetLayoutOwner: 0
     readonly property var defaultPinned: ["org.kde.dolphin", "firefox", "org.kde.konsole", "org.kde.kate", "systemsettings"]
     property string fontChoice: "rounded"
     property real textScale: 1.0
@@ -302,9 +318,9 @@ Scope {
     }
     readonly property color card: palette.card
     readonly property color ink: palette.ink
-    readonly property color secondary: !highContrast && colorMode === "palette" && glassInk ? Qt.tint(palette.secondary, Qt.rgba(ink.r, ink.g, ink.b, 0.65)) : palette.secondary
+    readonly property color secondary: palette.secondary
     readonly property color tint: palette.tint
-    readonly property color berry: !highContrast && colorMode === "palette" && glassInk ? Qt.tint(palette.berry, Qt.rgba(ink.r, ink.g, ink.b, 0.57)) : palette.berry
+    readonly property color berry: palette.berry
     readonly property color stroke: highContrast ? berry : Qt.tint(paper, Qt.rgba(berry.r, berry.g, berry.b, 0.24))
     readonly property color hover: Qt.tint(paper, Qt.rgba(berry.r, berry.g, berry.b, 0.08))
     readonly property color pressed: palette.pressed
@@ -387,6 +403,13 @@ Scope {
                 config.memoDraft = attempted.memo;
             config.pendingOptions = null;
             config.queuedOptions = null;
+            // A failed optimistic recipe must not replace the last durable
+            // undo target, including when several edits were queued.
+            config.themeUndoRecord = config.durableThemeUndoRecord;
+            config.pendingThemeUndoRecord = null;
+            config.queuedThemeUndoRecord = null;
+            config.coalescedThemeKey = "";
+            themeEditTimer.stop();
             config.pendingUndoGeneration = 0;
             config.queuedUndoGeneration = 0;
             config.pendingMessage = "";
@@ -395,6 +418,7 @@ Scope {
             config.queuedHistoryAction = "change";
             config.pendingText = "";
             config.warn("설정을 저장하지 못했습니다. 바꾼 내용은 저장되지 않았고 원래 파일은 그대로입니다. 저장 공간과 설정 폴더의 쓰기 권한을 확인하세요.");
+            config.themeComposition = ThemeDraft.settleSession(config.themeComposition,null);
             config.optionsSaveFailed();
             config.settingsSaveFailed();
             Qt.callLater(config.reloadStoreAfterFailure);
@@ -684,18 +708,27 @@ Scope {
     property var redoMotionStack: []
     property string saveStatus: ""
     Timer { id: saveStatusTimer; interval: 2200; onTriggered: config.saveStatus = "" }
-    property string themeUndoLabel: "직전 설정"
+    readonly property string themeUndoLabel: themeUndoRecord ? themeUndoRecord.label : "직전 설정"
     property string coalescedThemeKey: ""
     Timer { id: themeEditTimer; interval: 700; onTriggered: config.coalescedThemeKey = "" }
-    property var themeUndoOptions: null
+    // Keep a history record attached to each write, not just the latest
+    // requested snapshot. Only an acknowledged write advances durable history.
+    // Shared across settings views and outputs, never serialized.
+    property var themeComposition: ThemeDraft.emptySession()
+    property var themeUndoRecord: null
+    property var durableThemeUndoRecord: null
+    property var pendingThemeUndoRecord: null
+    property var queuedThemeUndoRecord: null
+    readonly property var themeUndoOptions: themeUndoRecord ? themeUndoRecord.before : null
     property int themeUndoGeneration: 0
     // A nonzero marker consumes that generation after a successful undo or
     // replacement. Failed writes retain the snapshot and become retryable.
     property int pendingUndoGeneration: 0
     property int queuedUndoGeneration: 0
     readonly property bool optionsSaving: pendingOptions !== null || queuedOptions !== null
-    readonly property bool canUndoTheme: settingsWritable && themeUndoOptions !== null
-        && pendingUndoGeneration !== themeUndoGeneration && queuedUndoGeneration !== themeUndoGeneration
+    readonly property bool canUndoTheme: settingsWritable && themeUndoRecord !== null
+        && pendingUndoGeneration !== themeUndoRecord.generation && queuedUndoGeneration !== themeUndoRecord.generation
+        && Object.keys(ThemeCatalog.themeUndoPatch(themeUndoRecord,editingOptions)).length > 0
     // Controls show the newest requested choices while surfaces keep the last
     // successfully saved appearance. This also lets a quick edit be reversed.
     // A snapshot to read, never to modify: the queued or in-flight request, or
@@ -818,11 +851,13 @@ Scope {
         pendingOptions = queuedOptions;
         pendingMessage = queuedMessage;
         pendingUndoGeneration = queuedUndoGeneration;
+        pendingThemeUndoRecord = queuedThemeUndoRecord;
         pendingHistoryAction = queuedHistoryAction;
         pendingText = text;
         queuedOptions = null;
         queuedMessage = "";
         queuedUndoGeneration = 0;
+        queuedThemeUndoRecord = null;
         queuedHistoryAction = "change";
         // Native FileView emits NO completion signal for text equal to its
         // cache. Outside a failure recovery that cache matches the disk, so
@@ -837,6 +872,8 @@ Scope {
         saveStatus = "applied";
         saveStatusTimer.restart();
         const undoGeneration = pendingUndoGeneration;
+        durableThemeUndoRecord = pendingThemeUndoRecord;
+        pendingThemeUndoRecord = null;
         // A successful write also refreshes FileView's cache from the disk.
         recoveringStore = false;
         failedText = "";
@@ -864,12 +901,13 @@ Scope {
         // An undo or full customization replacement consumes only the
         // history attached to that successful write. Older completions must
         // not clear the history of a newer recipe still in the queue.
-        if (undoGeneration > 0 && undoGeneration === themeUndoGeneration)
-            themeUndoOptions = null;
+        if (themeUndoRecord && undoGeneration > 0 && undoGeneration === themeUndoRecord.generation)
+            themeUndoRecord = null;
         if (memoDraft !== null && saved.memo === memoDraft
                 && (!queuedOptions || queuedOptions.memo === memoDraft)) memoDraft = null;
         showMessage(pendingMessage);
         scheduleBackup();
+        themeComposition = ThemeDraft.settleSession(themeComposition,saved);
         optionsSaved(saved);
         settingsCommitted();
         // Never start another FileView operation inside its completion callback.
@@ -886,7 +924,7 @@ Scope {
         failedText = "";
         if (queuedOptions) Qt.callLater(flushOptions);
     }
-    function setOptions(values, message, undoGeneration, historyAction) {
+    function setOptions(values, message, undoGeneration, historyAction, explicitTheme) {
         if (!settingsWritable) {
             warn(problemMessage(settingsProblem));
             return false;
@@ -913,16 +951,23 @@ Scope {
         // Unrelated appearance writes must not rebuild focused task delegates.
         if (SettingsSchema.sameValue(previous.tasks, requested.tasks)) requested.tasks = previous.tasks;
         if (!savingSettings && SettingsSchema.sameValue(previous, requested)) {
-            if (undoGeneration > 0 && undoGeneration === themeUndoGeneration) themeUndoOptions = null;
+            if (themeUndoRecord && undoGeneration > 0 && undoGeneration === themeUndoRecord.generation) {
+                themeUndoRecord = null;
+                durableThemeUndoRecord = null;
+            }
             showMessage(message || "");
             return true;
         }
-        if (typeof undoGeneration !== "number" && !SettingsSchema.sameValue(ThemeCatalog.appearance(previous), ThemeCatalog.appearance(requested))) {
+        if ((explicitTheme || typeof undoGeneration !== "number")
+                && !SettingsSchema.sameValue(ThemeCatalog.appearance(previous), ThemeCatalog.appearance(requested))) {
             const changed = ThemeCatalog.appearanceKeys.filter(key => !SettingsSchema.sameValue(previous[key], requested[key]));
             const sliders = ["opacityPercent", "surfaceRadius", "surfaceRoundness", "glossStrength", "textureStrength", "decorationStrength", "shadowStrength", "effectStrength"];
-            const sliderKey = changed.every(key => sliders.indexOf(key) >= 0) ? changed.filter(key => key !== "surfaceRadius").join(",") || changed.join(",") : "";
-            if (!sliderKey || sliderKey !== coalescedThemeKey || !themeEditTimer.running)
-                captureThemeUndo(previous);
+            const sliderKey = !explicitTheme && changed.every(key => sliders.indexOf(key) >= 0)
+                ? changed.filter(key => key !== "surfaceRadius").join(",") || changed.join(",") : "";
+            if (!sliderKey || sliderKey !== coalescedThemeKey || !themeEditTimer.running || !themeUndoRecord
+                    || !SettingsSchema.sameValue(themeUndoRecord.after, ThemeCatalog.appearance(previous)))
+                captureThemeUndo(previous,requested);
+            else themeUndoRecord = Object.assign({},themeUndoRecord,{after:ThemeCatalog.appearance(requested)});
             coalescedThemeKey = sliderKey;
             if (sliderKey) themeEditTimer.restart(); else themeEditTimer.stop();
         }
@@ -932,6 +977,7 @@ Scope {
                 ? inheritedAction : "change");
         queuedMessage = message || "";
         queuedUndoGeneration = typeof undoGeneration === "number" ? undoGeneration : inheritedUndo;
+        queuedThemeUndoRecord = themeUndoRecord && queuedUndoGeneration !== themeUndoRecord.generation ? themeUndoRecord : null;
         queuedHistoryAction = action;
         queuedOptions = requested;
         flushOptions();
@@ -960,6 +1006,38 @@ Scope {
         if (partial && settingsWritable && ThemeCatalog.scopeMatches(previous, id, scope, role)) return true;
         return changeTheme(values, partial ? "선택한 요소를 적용했습니다." : "테마를 적용했습니다.");
     }
+    function setComposition(next) {
+        if (!next) return false;
+        if (themeComposition !== next) themeComposition = next;
+        return true;
+    }
+    function beginThemeComposition() {
+        return setComposition(ThemeDraft.beginSession(themeComposition,currentOptions()));
+    }
+    function recordThemeComposition(next) {
+        return setComposition(ThemeDraft.recordSession(themeComposition,next,currentOptions()));
+    }
+    function stepThemeComposition(redo) {
+        return setComposition(ThemeDraft.stepSession(themeComposition,redo));
+    }
+    function resolveThemeComposition(keepStaged) {
+        return setComposition(ThemeDraft.resolveSession(themeComposition,currentOptions(),keepStaged));
+    }
+    function discardThemeComposition() {
+        return setComposition(ThemeDraft.discardSession(themeComposition));
+    }
+    function commitThemeComposition() {
+        if (!settingsWritable || savingSettings) return false;
+        const next = ThemeDraft.prepareSession(themeComposition,currentOptions());
+        if (!next) return false;
+        themeComposition = next;
+        if (!applyThemeDraft(next.draft)) {
+            themeComposition = ThemeDraft.settleSession(themeComposition,null);
+            return false;
+        }
+        if (!savingSettings) themeComposition = ThemeDraft.settleSession(themeComposition,currentOptions());
+        return true;
+    }
     function applyThemeDraft(draft) {
         if (!settingsWritable || savingSettings) return false;
         const plan = ThemeCatalog.draftPlan(draft, currentOptions());
@@ -967,19 +1045,17 @@ Scope {
         // Normalize and publish the entire composition through one settings write.
         return changeTheme(plan.patch, "조합판의 테마를 적용했습니다.");
     }
-    function captureThemeUndo(options) {
-        themeUndoOptions = ThemeCatalog.appearance(options);
-        const id = ThemeCatalog.matchRecipe(options);
+    function captureThemeUndo(before, after) {
+        const id = ThemeCatalog.matchRecipe(before);
         const match = themeRecipes.find(recipe => recipe.id === id);
-        themeUndoLabel = match ? match.name : "직전 설정";
-        themeUndoGeneration += 1;
+        themeUndoRecord = {before:ThemeCatalog.appearance(before),after:ThemeCatalog.appearance(after),
+            label:match ? match.name : "직전 설정",generation:++themeUndoGeneration};
     }
     function changeTheme(values, message) {
         if (!settingsWritable) return setOptions(values, message);
         coalescedThemeKey = "";
         themeEditTimer.stop();
-        captureThemeUndo(currentOptions());
-        return setOptions(values, message, 0);
+        return setOptions(values, message, 0, undefined, true);
     }
     function shuffleTheme(keepColors) {
         const values = ThemeCatalog.surprise(currentOptions(), Math.floor(Math.random() * 4294967296), keepColors === true);
@@ -989,16 +1065,25 @@ Scope {
         if (!canUndoTheme) return false;
         coalescedThemeKey = "";
         themeEditTimer.stop();
-        return setOptions(themeUndoOptions, "이전 테마 조합으로 돌아왔습니다.", themeUndoGeneration);
+        const patch = ThemeCatalog.themeUndoPatch(themeUndoRecord,currentOptions());
+        return Object.keys(patch).length > 0
+            && setOptions(patch, "이전 테마 조합으로 돌아왔습니다.", themeUndoRecord.generation);
     }
     function clearThemeUndo() {
         themeUndoGeneration += 1;
-        themeUndoOptions = null;
+        themeUndoRecord = null;
+        durableThemeUndoRecord = null;
+        pendingThemeUndoRecord = null;
+        queuedThemeUndoRecord = null;
     }
     function replaceCustomization(values, message) {
-        // Keep the previous theme available until this replacement is durable.
-        // If another recipe is chosen meanwhile, its newer generation survives.
-        return setOptions(values, message, themeUndoOptions !== null ? themeUndoGeneration : 0);
+        // A replacement that changes appearance consumes the old undo only
+        // when durable. A scoped icon, motion or layout transfer must not.
+        const previous = currentOptions();
+        const requested = normalized(Object.assign({}, previous, SettingsSchema.normalizePatch(values)));
+        const changed = !SettingsSchema.sameValue(ThemeCatalog.appearance(previous),ThemeCatalog.appearance(requested));
+        return changed ? setOptions(values,message,themeUndoRecord ? themeUndoRecord.generation : 0)
+            : setOptions(values,message);
     }
     function setSurfaceMaterial(role, id) {
         if (SettingsSchema.surfaceRoles.indexOf(role) < 0 || (id !== "inherit" && SettingsSchema.materialIds.indexOf(id) < 0)) return false;
@@ -1066,6 +1151,20 @@ Scope {
     function resetCustomization() {
         return replaceCustomization(SettingsSchema.lookOnly(SettingsSchema.profile(normalized({}))),
             "모양·글꼴·움직임 스타일·위젯·아일랜드를 기본값으로 되돌렸습니다. 움직임 줄이기·애니메이션·제스처·독 자동 숨기기·날씨 단위와 메모·할 일은 그대로입니다.");
+    }
+    function allocateWidgetLayoutOwner() { return ++nextWidgetLayoutOwner; }
+    function reportWidgetLayout(screen, report, owner) {
+        if (typeof screen !== "string" || !screen) return;
+        const token = Number.isInteger(owner) && owner > 0 ? owner : 0;
+        const currentOwner = Object.prototype.hasOwnProperty.call(widgetLayoutOwners,screen) ? widgetLayoutOwners[screen] : -1;
+        // A retiring output instance cannot erase or replace its successor.
+        if (report ? currentOwner > token : currentOwner !== token) return;
+        const next = Object.assign(Object.create(null),widgetLayouts);
+        const owners = Object.assign(Object.create(null),widgetLayoutOwners);
+        if (report) { next[screen] = report; owners[screen] = token; }
+        else { delete next[screen]; delete owners[screen]; }
+        if (!SettingsSchema.sameValue(widgetLayouts,next)) widgetLayouts = next;
+        if (!SettingsSchema.sameValue(widgetLayoutOwners,owners)) widgetLayoutOwners = owners;
     }
     function reportWidgetOverflow(screen, ids) {
         const next = Object.assign({}, widgetOverflow);

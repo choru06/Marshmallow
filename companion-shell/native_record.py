@@ -40,31 +40,47 @@ def valid_path(value):
             and parts[-2] == "Recordings" and VIDEO.fullmatch(parts[-1]) is not None)
 
 
+def request_clock():
+    # A recording observation expires during suspend as well as while awake.
+    return time.clock_gettime(time.CLOCK_BOOTTIME)
+
+
 def proxy(peer, parent_fd, stopped, aborted, emit):
     """Translate a single connection to the existing shell event contract."""
-    deadline = time.monotonic() + 105
+    deadline = request_clock() + 105
     phase = "request"
     sent_stop = False
     buffer = b""
-    if aborted() or select.select([parent_fd], [], [], 0)[0]:
-        raise ValueError("Shell disconnected")
-    peer.sendall(b"R")
-    while time.monotonic() < deadline:
+    def current():
         if aborted() or select.select([parent_fd], [], [], 0)[0]:
             raise ValueError("Shell disconnected")
+        remaining = deadline - request_clock()
+        if remaining <= 0:
+            raise ValueError("Recording timed out")
+        return remaining
+
+    peer.settimeout(min(2, current()))
+    peer.sendall(b"R")
+    while True:
+        current()
         if stopped() and not sent_stop and phase != "request":
+            peer.settimeout(min(2, current()))
             peer.sendall(b"S")
             sent_stop = True
-        readable, _, _ = select.select([parent_fd, peer], [], [], 0.1)
+        readable, _, _ = select.select([parent_fd, peer], [], [], min(0.1, current()))
         if parent_fd in readable or aborted():
             raise ValueError("Shell disconnected")
+        current()
         if peer not in readable:
             continue
+        peer.settimeout(min(2, current()))
         data = peer.recv(MAX_LINE)
+        current()
         if not data:
             raise ValueError("Compositor disconnected")
         buffer += data
         while b"\n" in buffer:
+            current()
             line, buffer = buffer.split(b"\n", 1)
             if len(line) > MAX_LINE:
                 raise ValueError("Oversized event")
@@ -78,21 +94,21 @@ def proxy(peer, parent_fd, stopped, aborted, emit):
             elif event == "stopping" and phase in ("connecting", "recording"):
                 phase = event
             elif event == "cancelled":
+                current()
                 emit("cancelled")
                 return 0
             elif event == "error":
                 raise ValueError("Compositor rejected recording")
             elif event.startswith("saved\t") and phase == "stopping" and valid_path(event[6:]):
-                if aborted() or select.select([parent_fd], [], [], 0)[0]:
-                    raise ValueError("Shell disconnected")
+                current()
                 emit("saved", path=event[6:])
                 return 0
             else:
                 raise ValueError("Unexpected recording event")
+            current()
             emit(phase)
         if len(buffer) > MAX_LINE:
             raise ValueError("Oversized event")
-    raise ValueError("Recording timed out")
 
 
 def main():

@@ -8,6 +8,33 @@ import kimpanel_bridge as panel
 
 
 class KimpanelProtocolTests(unittest.TestCase):
+    def test_command_lines_bound_records_not_read_chunks(self):
+        valid = b'{"action":"select","revision":4,"index":0}'
+        limit = panel.MAX_COMMAND_BYTES
+        for size in (0, 1, limit - 1, limit, limit + 1, limit * 3):
+            raw = b"x" * size + b"\n" + valid + b"\n"
+            expected = ([b"x" * size] if size <= limit else []) + [valid]
+            for chunk_size in (1, 17, 4096, limit, len(raw)):
+                with self.subTest(size=size, chunk_size=chunk_size):
+                    decoder = panel.CommandLines()
+                    actual = []
+                    for i in range(0, len(raw), chunk_size):
+                        actual.extend(decoder.feed(raw[i:i+chunk_size]))
+                        self.assertLessEqual(len(decoder.buffer), limit)
+                    self.assertEqual(actual, expected)
+
+    def test_overlong_suffix_is_never_reinterpreted_as_a_command(self):
+        valid = b'{"action":"select","revision":4,"index":0}'
+        lines = panel.CommandLines()
+        self.assertEqual(list(lines.feed(b"x" * panel.MAX_COMMAND_BYTES)), [])
+        self.assertEqual(list(lines.feed(b"x")), [])
+        self.assertTrue(lines.discarding)
+        self.assertEqual(list(lines.feed(valid + b"\n" + valid[:9])), [])
+        self.assertFalse(lines.discarding)
+        self.assertEqual(list(lines.feed(valid[9:] + b"\n")), [valid])
+        # LF alone frames records; CR within a record is not a delimiter.
+        self.assertEqual(list(lines.feed(b"a\rb\n\n")), [b"a\rb", b""])
+
     def test_bounded_rows_preserve_original_indices(self):
         self.assertEqual(panel.candidate_rows([""], []), [])
         rows = panel.candidate_rows(["", "1"] + ["2"] * 40, ["aux", "한글"] + ["x" * 300] * 40)

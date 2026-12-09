@@ -103,7 +103,10 @@ def _vtt_ms(parts):
 def _vtt_cues(text):
     # A bounded number of metadata/comment blocks as well as cue blocks.
     # A timestamp map describes a different timeline, so do not guess it.
-    blocks = re.split(r'\n[ \t]*\n+', text.rstrip('\n'), maxsplit=MAX_CUES * 2 + 1)
+    # Consume one run of whitespace-only separator lines, but leave the
+    # next block's leading indentation untouched. A flat character class
+    # avoids a repeated-group backtracking stack on long blank runs.
+    blocks = re.split(r'\n[ \t]*\n[ \t\n]*(?<=\n)', text.rstrip('\n'), maxsplit=MAX_CUES * 2 + 1)
     if len(blocks) > MAX_CUES * 2 + 1:
         raise ValueError('subtitle-limit')
     if not re.fullmatch(r'WEBVTT(?:[ \t][^\n]*)?', blocks[0]) or '-->' in blocks[0]:

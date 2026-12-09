@@ -90,6 +90,50 @@ finally:
         with tempfile.TemporaryDirectory(prefix="mm-pidfd-") as runtime:
             subprocess.run([sys.executable, "-B", "-c", code, str(SUPERVISOR), runtime], check=True, timeout=5)
 
+    @unittest.skipUnless(hasattr(os, "pidfd_open"), "pidfd unavailable")
+    def test_blocked_sigchld_recovers_from_pidfd_registration_failure(self):
+        try:
+            os.close(os.pidfd_open(os.getpid()))
+        except OSError:
+            self.skipTest("pidfd syscall unavailable")
+        code = """
+import importlib.util, os, selectors, signal, sys
+from pathlib import Path
+from unittest.mock import patch
+spec = importlib.util.spec_from_file_location('supervisor', sys.argv[1])
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+waits = []
+rejected = []
+class ObservedSelector(selectors.DefaultSelector):
+    def register(self, fileobj, events, data=None):
+        if isinstance(fileobj, int):
+            rejected.append(fileobj)
+            raise OSError('pidfd registration unavailable')
+        return super().register(fileobj, events, data)
+    def select(self, timeout=None):
+        waits.append(timeout)
+        return super().select(timeout)
+old = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGCHLD})
+try:
+    blocked = signal.pthread_sigmask(signal.SIG_BLOCK, [])
+    with patch.object(selectors, 'DefaultSelector', ObservedSelector):
+        assert m.supervise([sys.executable, '-c', 'import time; time.sleep(.3); raise SystemExit(7)'], sys.argv[2]) == 7
+        assert waits and all(timeout is not None and 0 <= timeout <= .2 for timeout in waits), waits
+        assert len(rejected) == 1, rejected
+        try:
+            os.fstat(rejected[0])
+        except OSError:
+            pass
+        else:
+            raise AssertionError('pidfd leaked')
+        assert signal.pthread_sigmask(signal.SIG_BLOCK, []) == blocked
+        assert not list(Path(sys.argv[2]).iterdir())
+finally:
+    signal.pthread_sigmask(signal.SIG_SETMASK, old)
+"""
+        with tempfile.TemporaryDirectory(prefix="mm-pidfd-register-") as runtime:
+            subprocess.run([sys.executable, "-B", "-c", code, str(SUPERVISOR), runtime], check=True, timeout=5)
+
     def test_idle_wait_wakes_for_stop_and_restores_signal_state(self):
         code = """
 import importlib.util, os, selectors, signal, socket, sys, threading, time

@@ -29,7 +29,7 @@ Slider {
         }
     }
     onPositionChanged: syncFill(false)
-    onContactActiveChanged: if (contactActive) { wheelRemainder = 0; syncFill(true); }
+    onContactActiveChanged: if (contactActive) { resetWheel(); syncFill(true); }
     onPaintActiveChanged: if (!paintActive) { cancelGesture(); syncFill(true); }
     onMirroredChanged: { cancelGesture(); syncFill(true); }
     NumberAnimation {
@@ -73,6 +73,9 @@ Slider {
     // Optional identity of the device whose level this control edits.
     property var targetKey: null
     onTargetKeyChanged: resetTarget()
+    onFromChanged: resetTarget()
+    onToChanged: resetTarget()
+    onStepSizeChanged: resetTarget()
     onEnabledChanged: if (!enabled) cancelGesture()
     onVisibleChanged: if (!visible) cancelGesture()
     // An interrupted contact is not a release. Keep writes already sent,
@@ -85,7 +88,7 @@ Slider {
             grab.jumped = false;
             grab.scrolling = true;
             whileDragging.stop();
-            wheelRemainder = 0;
+            resetWheel();
         }
     }
     function resetTarget() {
@@ -97,7 +100,7 @@ Slider {
         whileDragging.stop();
         echoWait.stop();
         unconfirmed = [];
-        wheelRemainder = 0;
+        resetWheel();
         held = false;
         showReported();
     }
@@ -120,6 +123,7 @@ Slider {
     onLevelChanged: {
         const kind = Geometry.observationKind(level, sent, unconfirmed);
         if (kind === "invalid" || kind === "stale") return;
+        if (kind === "observed") resetWheel();
         unconfirmed = [];
         echoWait.stop();
         // Keep the finger's preview, not its obsolete write baseline. This
@@ -150,7 +154,8 @@ Slider {
     // A screen reader's adjust gesture moves one step and applies it, like an arrow key.
     function stepBy(steps) {
         if (contactActive || !enabled || !visible) return;
-        const next = clamped(Math.round(value / stepSize) * stepSize + steps * stepSize);
+        resetWheel();
+        const next = Geometry.steppedValue(value, steps, from, to, stepSize);
         if (next === value) return;
         value = next;
         commit();
@@ -159,22 +164,23 @@ Slider {
     Accessible.onDecreaseAction: stepBy(-1)
     property int sent: -1
     function commit() {
-        if (!enabled || !visible) return;
+        if (!enabled || !visible || Window.visibility === Window.Hidden || Window.visibility === Window.Minimized
+                || !Number.isFinite(value)) return;
         const amount = Math.round(value);
         if (amount !== sent) {
             sent = amount;
-            unconfirmed = unconfirmed.concat([amount]);
+            unconfirmed = Geometry.rememberWrite(unconfirmed, amount);
             echoWait.restart();
             settled(amount);
         }
     }
     // Keyboard steps apply at once.
-    onMoved: if (!contactActive) commit()
+    onMoved: if (!contactActive) { resetWheel(); commit(); }
     function clamped(amount) { return Math.max(from, Math.min(to, amount)); }
     // Home and End reach the ends and Page Up/Down take a tenth of the range,
     // like other sliders on the desktop.
     Keys.onPressed: event => {
-        if (event.modifiers !== Qt.NoModifier) return;
+        if ((event.modifiers & ~Qt.KeypadModifier) !== Qt.NoModifier) return;
         if (contactActive && [Qt.Key_Left, Qt.Key_Right, Qt.Key_Up, Qt.Key_Down,
                 Qt.Key_Home, Qt.Key_End, Qt.Key_PageUp, Qt.Key_PageDown].includes(event.key)) {
             event.accepted = true;
@@ -186,33 +192,54 @@ Slider {
             return;
         }
         if (event.key !== Qt.Key_Home && event.key !== Qt.Key_End) return;
+        resetWheel();
         value = event.key === Qt.Key_Home ? from : to;
         commit();
         event.accepted = true;
     }
-    // A mouse wheel or a two-finger trackpad scroll moves one step per notch.
-    // Trackpads send small fractions of a notch; they add up to whole steps,
-    // so a gentle scroll changes nothing and a long one is not a flood of writes.
-    // Remainder is in integer angleDelta units, not fractional notches.
+    // Precision wheel input is scoped to the current device, axis and
+    // WheelHandler session. An angle notch and pixel motion are not additive.
     property int wheelRemainder: 0
+    property string wheelChannel: ""
+    property var wheelDevice: null
+    function resetWheel() {
+        wheelRemainder = 0;
+        wheelChannel = "";
+        wheelDevice = null;
+    }
+    function handleWheel(event, device) {
+        event.accepted = false;
+        if (!paintActive || (event.modifiers & ~Qt.KeypadModifier) !== Qt.NoModifier || event.buttons !== Qt.NoButton) {
+            resetWheel();
+            return;
+        }
+        if (wheelDevice !== device) resetWheel();
+        wheelDevice = device;
+        const plan = Geometry.wheelStream(wheelRemainder, wheelChannel,
+            event.angleDelta.x, event.angleDelta.y, event.pixelDelta.x, event.pixelDelta.y,
+            event.inverted, contactActive);
+        wheelChannel = plan.channel;
+        wheelRemainder = plan.remainder;
+        event.accepted = true;
+        if (!plan.steps) return;
+        const next = Geometry.steppedValue(value, plan.steps, from, to, stepSize);
+        if (next === value) { resetWheel(); return; }
+        value = next;
+        commit();
+    }
     WheelHandler {
         id: wheel
         objectName: "levelWheel"
         target: null
         acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
-        onWheel: event => {
-            const angle = event.angleDelta;
-            // The same direction as Qt's own sliders, natural scrolling included.
-            const delta = Math.abs(angle.y) >= Math.abs(angle.x) ? (event.inverted ? -angle.y : angle.y) : angle.x;
-            const plan = Geometry.wheelStep(bar.wheelRemainder, delta, bar.contactActive);
-            bar.wheelRemainder = plan.remainder;
-            event.accepted = true;
-            if (plan.steps === 0) return;
-            const steps = plan.steps;
-            const next = bar.clamped(Math.round(bar.value / bar.stepSize) * bar.stepSize + steps * bar.stepSize);
-            if (next === bar.value) { bar.wheelRemainder = 0; return; }
-            bar.value = next;
-            bar.commit();
+        activeTimeout: 0.25
+        onActiveChanged: if (!active) bar.resetWheel()
+        onWheel: event => bar.handleWheel(event, wheel.point.device)
+    }
+    Connections {
+        target: bar.Window.window
+        function onActiveChanged() {
+            if (!bar.Window.window || !bar.Window.window.active) bar.cancelGesture();
         }
     }
     // Holding the bar keeps the sheet around it still.
@@ -276,7 +303,8 @@ Slider {
             dragging = false;
             jumped = false;
             whileDragging.stop();
-            bar.value = Math.round(bar.value / bar.stepSize) * bar.stepSize;
+            if (bar.stepSize > 0)
+                bar.value = bar.clamped(bar.from + Math.round((bar.value - bar.from) / bar.stepSize) * bar.stepSize);
             bar.commit();
             bar.held = false;
             if (!bar.awaitingEcho) bar.showReported();

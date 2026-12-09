@@ -161,6 +161,60 @@ Item {
             tryCompare(preset,"busy",false);
             verify(preset.message.includes("확인"));
         }
+        function test_initial_restore_publication_cannot_reenter_or_dispatch_after_stop() {
+            let nested=null;
+            const cancel=()=>{
+                if (preset.remaining.length===2 && !preset.busy) {
+                    nested=preset.restore();
+                    preset.stop();
+                }
+            };
+            preset.remainingChanged.connect(cancel);
+            try {
+                verify(preset.restore());
+                compare(nested,false);
+                verify(!preset.busy);
+                compare(preset.remaining.length,0);
+                compare(fixture.requests.length,0);
+            } finally { preset.remainingChanged.disconnect(cancel); }
+            verify(preset.restore());
+            compare(fixture.requests.length,1);
+        }
+        function test_stop_during_pending_entry_publication_never_dispatches() {
+            const stopOnPending=()=>{ if (preset.pendingEntry) preset.stop(); };
+            preset.pendingEntryChanged.connect(stopOnPending);
+            try {
+                verify(preset.restore());
+                verify(!preset.busy);
+                compare(preset.pendingEntry,null);
+                compare(preset.pendingOwner,null);
+                compare(fixture.requests.length,0);
+            } finally { preset.pendingEntryChanged.disconnect(stopOnPending); }
+            verify(preset.restore());
+            compare(fixture.requests.length,1);
+        }
+        function test_transient_source_change_during_dequeue_never_dispatches() {
+            let initial=root.snapshot("niri:2","niri:1");
+            initial.workspaces.push({id:"niri:3",output:"DP-3"});
+            fixture.snapshot=initial;
+            const change=()=>{
+                if (preset.busy && preset.remaining.length===1) {
+                    let other=root.snapshot("niri:3","niri:1");
+                    other.workspaces=initial.workspaces;
+                    fixture.snapshot=other;
+                    fixture.snapshot=initial;
+                }
+            };
+            preset.remainingChanged.connect(change);
+            try {
+                verify(preset.restore());
+                verify(!preset.busy);
+                compare(fixture.requests.length,0);
+                compare(preset.pendingOwner,null);
+            } finally { preset.remainingChanged.disconnect(change); }
+            verify(preset.restore());
+            compare(fixture.requests.length,1);
+        }
         function test_cancel_and_late_ack_do_not_send_next_window() {
             verify(preset.restore());
             preset.stop();

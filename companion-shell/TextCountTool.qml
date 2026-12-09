@@ -231,7 +231,8 @@ ToolPage {
             {id:"unique-lines",label:qsTr("같은 줄 중복 제거")},
             {id:"sort-lines",label:qsTr("줄 정렬 (코드 순서)")},
             {id:"lf",label:qsTr("줄바꿈 LF로 통일")},
-            {id:"nfc",label:qsTr("유니코드 NFC 정규화")}
+            {id:"nfc",label:qsTr("유니코드 NFC 정규화")},
+            {id:"sort-natural",label:qsTr("줄 정렬 (숫자 자연순)")}
         ]
     }
     ToolLabel {
@@ -241,8 +242,10 @@ ToolPage {
     }
     ToolLabel {
         theme: tool.theme
-        visible: ["trim-lines","remove-empty","unique-lines","sort-lines"].includes(tool.transformMode)
-        text: qsTr("줄바꿈은 LF로 통일합니다. 중복 제거는 글자가 정확히 같은 줄만 대상으로 합니다.")
+        visible: ["trim-lines","remove-empty","unique-lines","sort-lines","sort-natural"].includes(tool.transformMode)
+        text: tool.transformMode === "sort-natural"
+            ? qsTr("줄바꿈은 LF로 통일합니다. 숫자는 크기순, 나머지는 대소문자 구분 없이 정렬하며 줄의 원문은 유지합니다.")
+            : qsTr("줄바꿈은 LF로 통일합니다. 중복 제거는 글자가 정확히 같은 줄만 대상으로 합니다.")
     }
     TouchButton {
         objectName: "textTransformPreview"

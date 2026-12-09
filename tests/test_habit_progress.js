@@ -47,3 +47,24 @@ test("count layout reserves elastic room and retains full touch targets",()=>{
         assert.ok(G.popScale(scale)>=1 && G.popScale(scale)<=1.12);
     }
 });
+
+test("queued goal changes do not repaint the committed fraction as saved",()=>{
+    const cases=[
+        [4,8,4,4,.5,1, true,false,1],
+        [4,4,4,8,1,.5, true,false,-1],
+        [4,8,6,16,.5,.375, true,true,-1],
+        [4,8,2,4,.5,.5, true,true,0],
+        [4,8,5,8,.5,.625, false,true,1],
+        [4,8,4,8,.5,.5, false,false,0]
+    ];
+    for(const [saved,goal,count,draftGoal,confirmed,proposed,goalChanged,countChanged,direction] of cases){
+        const p=G.reading(saved,goal,count,draftGoal);
+        assert.equal(p.confirmed,confirmed);
+        assert.equal(p.proposed,proposed);
+        assert.equal(p.goalChanged,goalChanged);
+        assert.equal(p.countChanged,countChanged);
+        assert.equal(p.pending,goalChanged||countChanged);
+        assert.equal(G.span(100,p.confirmed,p.proposed,false).direction,direction);
+        assert.equal(p.mark,goalChanged?"goal":countChanged?"count":"none");
+    }
+});
