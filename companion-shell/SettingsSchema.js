@@ -50,6 +50,20 @@ function clone(value) {
     });
     return result;
 }
+// Queued option snapshots already share the immutable task list. Avoid
+// cloning its rows only to discard that clone. All other keys keep clone's
+// own-property and deep-copy semantics, including unusual JSON key names.
+function copyOptions(values) {
+    if (!isObject(values) || !Array.isArray(values.tasks)) return clone(values);
+    const result = {};
+    for (const key of Object.keys(values)) {
+        Object.defineProperty(result, key, {value: key === "tasks" ? values.tasks : clone(values[key]),
+            enumerable: true, writable: true, configurable: true});
+    }
+    if (!own(result, "tasks")) Object.defineProperty(result, "tasks", {value: values.tasks,
+        enumerable: true, writable: true, configurable: true});
+    return result;
+}
 function sameValue(a, b) {
     if (a === b) return true;
     if (a === null || b === null || typeof a !== "object" || typeof b !== "object" || Array.isArray(a) !== Array.isArray(b)) return false;
