@@ -435,7 +435,6 @@ rejects(() => schema.importProfile(JSON.stringify({...backup, settings: {lockPro
 for (const id of ["soft", "focus", "evening", "minimal"]) equal(Object.hasOwn(schema.preset(id) || {}, "lockProvider"), false);
 equal(schema.preset("__proto__"), null);
 equal(schema.preset("unknown"), null);
-console.log(`PASS settings schema: ${assertions} migration, validation, privacy, schedule, and preset assertions`);
 
 // Compare against the original scalar-loop contract, including malformed
 // UTF-16 units and a pair crossing the editor's 160-unit limit.
@@ -463,3 +462,4 @@ console.log(`PASS settings schema: ${assertions} migration, validation, privacy,
     equal(actual[0].text,"valid");
     equal(actual[99].id,"task-96");
 }
+console.log(`PASS settings schema: ${assertions} migration, validation, privacy, schedule, and preset assertions`);
