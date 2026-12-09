@@ -144,7 +144,7 @@ pub(crate) struct StripSettle {
     workspace: u8,
     area: Rectangle<i32, Logical>,
     entries: Vec<(Window, SnapSide, SizeLimits, Option<crate::wm::animation::ViewportSlide>)>,
-    tick: std::time::Instant,
+    clock: crate::wm::animation::AnimationClock,
 }
 
 pub(crate) struct ViewportBoundaryDrag {
@@ -1364,7 +1364,8 @@ impl State {
             (window, side, limits, slide)
         }).collect();
         if entries.iter().all(|(_, _, _, slide)| slide.is_none()) { return; }
-        let settle = StripSettle { workspace: self.stack.active_workspace(), area, entries, tick: std::time::Instant::now() };
+        let settle = StripSettle { workspace: self.stack.active_workspace(), area, entries,
+            clock: crate::wm::animation::AnimationClock::new(std::time::Instant::now()) };
         if self.strip_settle_valid(&settle) {
             self.strip_settle = Some(settle);
             self.needs_redraw = true;
@@ -1406,18 +1407,20 @@ impl State {
     }
 
     pub(crate) fn advance_strip_settle(&mut self) {
+        self.advance_strip_settle_at(std::time::Instant::now());
+    }
+
+    fn advance_strip_settle_at(&mut self, now: std::time::Instant) {
         let Some(mut settle) = self.strip_settle.take() else { return; };
         if !self.strip_settle_valid(&settle) {
             self.needs_redraw = true;
             self.refresh_workspace_pointer();
             return;
         }
-        let now = std::time::Instant::now();
-        let delta = now.saturating_duration_since(settle.tick);
-        settle.tick = now;
         // An implicit client grab needs stable surface-local coordinates.
-        if self.seat.get_pointer().is_some_and(|pointer| pointer.is_grabbed())
-            || self.seat.get_touch().is_some_and(|touch| touch.grab_start_data().is_some()) {
+        let paused = self.viewport_motion_grabbed();
+        let delta = settle.clock.sample(now, paused);
+        if paused {
             self.strip_settle = Some(settle);
             return;
         }
@@ -2142,7 +2145,7 @@ impl State {
         // The same offset becomes the initial settling animation. If the
         // page changes, focus_page_at adds the full old-to-new translation.
         self.viewport_slide = crate::wm::animation::ViewportSlide::new(offset, self.config.viewport_animation_ms);
-        self.viewport_slide_tick = std::time::Instant::now();
+        self.viewport_slide_clock = crate::wm::animation::AnimationClock::new(std::time::Instant::now());
         if valid {
             if swipe.is_strip() {
                 if let Some(displacement) = swipe.strip_release(cancelled, time) {
@@ -2186,7 +2189,7 @@ impl State {
         self.auto_layout_dirty = false;
         self.viewport_slide_requested = false;
         self.viewport_slide = crate::wm::animation::ViewportSlide::new(initial, self.config.viewport_animation_ms);
-        self.viewport_slide_tick = std::time::Instant::now();
+        self.viewport_slide_clock = crate::wm::animation::AnimationClock::new(std::time::Instant::now());
         if changed { self.sync_space(); }
     }
 
@@ -2213,12 +2216,18 @@ impl State {
         if reorder || settle || swipe || slide { self.needs_redraw = true; }
     }
 
+    fn viewport_motion_grabbed(&self) -> bool {
+        self.seat.get_pointer().is_some_and(|pointer| pointer.is_grabbed())
+            || self.seat.get_touch().is_some_and(|touch| touch.grab_start_data().is_some())
+    }
+
     /// Sample once per dispatch and share that offset between render and hit
     /// testing. Freeze while a pointer or touch grab owns local coordinates.
     pub fn advance_viewport_slide(&mut self) {
-        let now = std::time::Instant::now();
-        let delta = now.saturating_duration_since(self.viewport_slide_tick);
-        self.viewport_slide_tick = now;
+        self.advance_viewport_slide_at(std::time::Instant::now());
+    }
+
+    fn advance_viewport_slide_at(&mut self, now: std::time::Instant) {
         if self.viewport_swipe.as_ref().is_some_and(|swipe| !self.can_swipe_viewport() || swipe.is_strip() != self.stack.strip_enabled()) {
             self.cancel_viewport_slide();
             self.refresh_workspace_pointer();
@@ -2236,9 +2245,9 @@ impl State {
             self.refresh_workspace_pointer();
             return;
         }
-        if self.seat.get_pointer().is_some_and(|pointer| pointer.is_grabbed())
-            || self.seat.get_touch().is_some_and(|touch| touch.grab_start_data().is_some())
-        { return; }
+        let paused = self.viewport_motion_grabbed();
+        let delta = self.viewport_slide_clock.sample(now, paused);
+        if paused { return; }
         let old = self.viewport_offset();
         if let Some(slide) = self.viewport_slide.as_mut() {
             slide.advance(delta);
@@ -2315,7 +2324,7 @@ impl State {
         if let Some(delta) = translation {
             let initial = previous_offset.checked_add(delta).unwrap_or(0);
             self.viewport_slide = crate::wm::animation::ViewportSlide::new(initial, self.config.viewport_animation_ms);
-            self.viewport_slide_tick = std::time::Instant::now();
+            self.viewport_slide_clock = crate::wm::animation::AnimationClock::new(std::time::Instant::now());
         } else if previous.as_deref() != Some(sides.as_slice()) || !animate {
             self.cancel_viewport_slide();
         }
@@ -3455,6 +3464,60 @@ mod viewport_integration_tests {
     fn assigned_width(state: &State, window: &Window) -> i32 {
         let side = with_extra(window, |extra| extra.placement.side()).expect("assigned tile");
         snap_rect(state.usable_area(), side, window_size_limits(window)).expect("valid tile").size.w
+    }
+
+    #[test]
+    fn viewport_slide_resumes_without_a_release_frame_jump() {
+        use std::time::{Duration, Instant};
+        let mut server = TestServer::new();
+        let mut client = server.connect();
+        let window = server.window(&mut client, 160, 120);
+        let _other = server.window(&mut client, 160, 120);
+        server.state.toggle_viewport();
+        server.state.refresh_auto_layout();
+        let t = Instant::now();
+        server.state.viewport_slide = crate::wm::animation::ViewportSlide::new(120, 200);
+        server.state.viewport_slide_clock = crate::wm::animation::AnimationClock::new(t);
+        server.state.advance_viewport_slide_at(t + Duration::from_millis(20));
+        let frozen = server.state.viewport_offset();
+        assert!(frozen > 0 && frozen < 120);
+        server.pointer_press(&window.server_surface, 0x110);
+        assert!(server.state.viewport_motion_grabbed());
+        server.state.advance_viewport_slide_at(t + Duration::from_millis(21));
+        server.pointer_release(0x110);
+        assert!(!server.state.viewport_motion_grabbed());
+        server.state.advance_viewport_slide_at(t + Duration::from_millis(271));
+        assert_eq!(server.state.viewport_offset(), frozen);
+        assert!(server.state.viewport_slide.is_some());
+        server.state.advance_viewport_slide_at(t + Duration::from_millis(291));
+        assert!(server.state.viewport_offset() < frozen);
+    }
+
+    #[test]
+    fn strip_settle_resumes_from_the_same_offsets_after_a_grab() {
+        use std::time::{Duration, Instant};
+        let mut server = TestServer::new();
+        let mut client = server.connect();
+        let window = server.window(&mut client, 160, 120);
+        let _other = server.window(&mut client, 160, 120);
+        server.state.toggle_strip();
+        server.state.refresh_auto_layout();
+        let (windows, sides, _) = server.state.viewport_focus_plan().unwrap();
+        let origins = windows.iter().map(|window| server.state.space.element_location(window).unwrap().x + 120).collect();
+        server.state.start_strip_settle(windows, sides, origins);
+        let t = Instant::now();
+        server.state.strip_settle.as_mut().unwrap().clock = crate::wm::animation::AnimationClock::new(t);
+        server.state.advance_strip_settle_at(t + Duration::from_millis(20));
+        let frozen = server.state.strip_settle_render_offsets();
+        assert!(!frozen.is_empty());
+        server.pointer_press(&window.server_surface, 0x110);
+        assert!(server.state.viewport_motion_grabbed());
+        server.state.advance_strip_settle_at(t + Duration::from_millis(21));
+        server.pointer_release(0x110);
+        server.state.advance_strip_settle_at(t + Duration::from_millis(271));
+        assert_eq!(server.state.strip_settle_render_offsets(), frozen);
+        server.state.advance_strip_settle_at(t + Duration::from_millis(291));
+        assert_ne!(server.state.strip_settle_render_offsets(), frozen);
     }
 
     #[test]
