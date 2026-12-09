@@ -30,7 +30,7 @@ REQUIRED = COMPAT_RUNTIME | REQUIRED_QML | frozenset({
     'apps/native/qml/CompatVMControlDialog.qml',
     'apps/native/__init__.py', 'apps/native/__main__.py', 'apps/native/core.py',
     'apps/native/diagnostic.py',
-    'apps/native/host.py', 'apps/native/theme_reload.py', 'apps/native/process_host.py', 'apps/native/native_package.py',
+    'apps/native/host.py', 'apps/native/theme_reload.py', 'apps/native/shared_js.py', 'apps/native/process_host.py', 'apps/native/native_package.py',
     'apps/native/future_delivery.py',
     'apps/native/files_properties.py', 'apps/native/qml/FilesPropertiesDialog.qml',
     'apps/native/files_zip.py', 'apps/native/files_png_box.py', 'apps/native/files_png_preview.py',
