@@ -1,12 +1,17 @@
 name: Runtime recovery and integration
 
-"on": [push, pull_request]
+"on":
+  push:
+    branches: [main]
+    tags: ['**']
+  pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: runtime-recovery-${{ github.event.pull_request.head.ref || github.ref_name }}
+  group: runtime-recovery-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:

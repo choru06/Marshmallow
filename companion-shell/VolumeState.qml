@@ -1,5 +1,6 @@
 import QtQml
 import Quickshell.Services.Pipewire
+import "AudioDeviceLogic.js" as Logic
 
 // Follows the default output so the island can show a change made with the hardware keys.
 QtObject {
@@ -18,8 +19,10 @@ QtObject {
     onSinkSelectionBusyChanged: if (sinkSelectionBusy) sinkEpoch++
     onSourceSelectionBusyChanged: if (sourceSelectionBusy) sourceEpoch++
     readonly property var fallbackSound: snapshot && snapshot.sound ? snapshot.sound : null
-    readonly property bool ready: sinkReady || (fallbackSound !== null && Number.isFinite(fallbackSound.value))
-    readonly property int percent: sinkReady ? Math.round(sink.audio.volume * 100) : ready ? fallbackSound.value : -1
+    // An unknown gain on the live device is not zero, nor a reading from
+    // a different device. Device authority and numeric readiness are separate.
+    readonly property int percent: sinkReady ? Logic.percent(sink) : Logic.percentValue(fallbackSound ? fallbackSound.value : -1)
+    readonly property bool ready: percent >= 0
     readonly property bool muted: sinkReady ? sink.audio.muted === true : ready && fallbackSound.muted === true
     readonly property var outputNodes: {
         const outputs = [];
@@ -136,9 +139,8 @@ QtObject {
     readonly property bool micMuted: sourceReady ? source.audio.muted === true
         : !!(snapshot && snapshot.mic && snapshot.mic.available && snapshot.mic.muted)
     readonly property int micPercent: {
-        const level = sourceReady ? source.audio.volume * 100
-            : snapshot && snapshot.mic && snapshot.mic.available ? snapshot.mic.value : -1;
-        return Number.isFinite(level) && level >= 0 ? Math.round(level) : -1;
+        return sourceReady ? Logic.percent(source)
+            : Logic.percentValue(snapshot && snapshot.mic && snapshot.mic.available ? snapshot.mic.value : -1);
     }
 
     // Native audio writes. Return expected state, not a server acknowledgement.
@@ -156,10 +158,10 @@ QtObject {
         }
         if (!sinkReady || sinkSelectionBusy || selectionGate.sink) return null;
         const node = sink;
-        let level = Math.round(node.audio.volume * 100);
+        let level = Logic.percent(node);
         let mute = node.audio.muted === true;
         const muteOnly = verb === "sound" && argument === "mute";
-        if (verb === "sound" && !muteOnly && (!Number.isFinite(node.audio.volume) || node.audio.volume < 0)) return null;
+        if (verb === "sound" && !muteOnly && level < 0) return null;
         if (verb === "volume" && /^[0-9]{1,3}$/.test(String(argument)) && Number(argument) <= 100)
             level = Number(argument);
         else if (verb === "sound" && argument === "up") level = Math.min(100, level + 5);
@@ -178,11 +180,14 @@ QtObject {
                 value: {mic: {available: true, value: micPercent, muted: micMuted}}};
         }
         if (!sinkReady || sinkSelectionBusy || selectionGate.sink || !expected || sinkEpoch !== expected.epoch || sink !== expected.node || sink.id !== expected.id) return null;
-        const current = {value:Math.round(sink.audio.volume * 100),muted:sink.audio.muted === true};
-        // Confirm only the property the user changed. Another client may
-        // independently change mute or gain while this request is in flight.
-        return {matches:expected.muteOnly === true ? current.muted === expected.muted
-            : current.value === expected.level,value:{sound:current}};
+        const level = Logic.percent(sink);
+        const muted = sink.audio.muted === true;
+        // Confirm only the property the user changed. An unknown gain can
+        // never confirm a level or leak an invalid numeric snapshot. Mute
+        // is independently observable even while gain is temporarily unknown.
+        return {matches:expected.muteOnly === true ? muted === expected.muted
+            : level >= 0 && level === expected.level,
+            value:{sound:level >= 0 ? {value:level,muted:muted} : null}};
     }
 
     property bool sinkSelectionBusy: false

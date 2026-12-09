@@ -17,6 +17,65 @@ use crate::test_support::{TestClient, TestServer};
 
 const BTN_LEFT: u32 = 0x110;
 
+#[test]
+fn initial_window_rule_is_one_configure_map_decision() {
+    use crate::{shell::window_rule_opacity, window_rules::{parse_window_rules, RawWindowRule}};
+    let mut server = TestServer::new();
+    let mut client = server.connect();
+    let rule = |workspace, opacity, size| RawWindowRule {
+        app_id: Some("org.marshmallow.Rule".into()),
+        workspace: Some(workspace),
+        opacity: Some(opacity),
+        size: Some(size),
+        floating: Some(true),
+        ..RawWindowRule::default()
+    };
+    server.state.config.window_rules = parse_window_rules(vec![rule(2, 0.6, [240, 160])]).unwrap();
+    let qh = client.queue.handle();
+    let surface = client.data.compositor.as_ref().unwrap().create_surface(&qh, ());
+    let xdg = client.data.wm_base.as_ref().unwrap().get_xdg_surface(&surface, &qh, ());
+    let toplevel = xdg.get_toplevel(&qh, ());
+    toplevel.set_app_id("org.marshmallow.Rule".into());
+    // A client request before initial configure must not override floating.
+    toplevel.set_maximized();
+    surface.commit();
+    server.roundtrip(&mut client);
+    assert_eq!(client.latest_toplevel_size(&toplevel), Some((240, 160)));
+
+    // A reload and metadata change before the first buffer do not mix
+    // a new workspace/opacity with the size the client acknowledged.
+    server.state.config.window_rules = parse_window_rules(vec![rule(3, 0.9, [300, 200])]).unwrap();
+    toplevel.set_title("updated after configure".into());
+    xdg.ack_configure(client.latest_configure(&xdg));
+    let buffer = server.buffer(&mut client, 240, 160);
+    xdg.set_window_geometry(0, 0, 240, 160);
+    surface.attach(Some(&buffer), 0, 0);
+    surface.commit();
+    server.roundtrip(&mut client);
+    let server_surface = server.surface(&client, &surface);
+    let window = server.state.window_for_surface(&server_surface).unwrap();
+    assert_eq!(server.state.stack.workspace_of(&window), Some(2));
+    assert_eq!(window_rule_opacity(&window), 0.6);
+
+    // A different toplevel owns a fresh snapshot from the new rule.
+    let next = client.data.compositor.as_ref().unwrap().create_surface(&qh, ());
+    let next_xdg = client.data.wm_base.as_ref().unwrap().get_xdg_surface(&next, &qh, ());
+    let next_top = next_xdg.get_toplevel(&qh, ());
+    next_top.set_app_id("org.marshmallow.Rule".into());
+    next.commit();
+    server.roundtrip(&mut client);
+    assert_eq!(client.latest_toplevel_size(&next_top), Some((300, 200)));
+    next_xdg.ack_configure(client.latest_configure(&next_xdg));
+    let next_buffer = server.buffer(&mut client, 300, 200);
+    next_xdg.set_window_geometry(0, 0, 300, 200);
+    next.attach(Some(&next_buffer), 0, 0);
+    next.commit();
+    server.roundtrip(&mut client);
+    let next_window = server.state.window_for_surface(&server.surface(&client, &next)).unwrap();
+    assert_eq!(server.state.stack.workspace_of(&next_window), Some(3));
+    assert_eq!(window_rule_opacity(&next_window), 0.9);
+}
+
 struct Popup {
     surface: WlSurface,
     xdg: XdgSurface,

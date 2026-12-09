@@ -439,6 +439,55 @@ Item {
             compare(config.surfaceMaterials.dock, "glass");
             compare(config.surfaceMaterials.widget, "pearl");
         }
+        function test_save_unapplied_composition_as_profile_and_retry_failure() {
+            config.applyOptions(config.normalized({material:"porcelain", glossStrength:45, motionDessert:"mochi",
+                memo:"개인", animationsEnabled:false,reducedMotion:true,
+                surfaceMaterials:{panel:"inherit",dock:"paper",widget:"knit",control:"honey"}}));
+            verify(studio.beginRecipeDraft());
+            verify(studio.editOption("glossStrength",17));
+            verify(studio.editRole("dock","jelly"));
+            config.setSurfaceMaterial("widget","pearl"); flush();
+            const draft = studio.recipeDraft;
+            const history = studio.draftUndoStack.length;
+            activate("saveThemeCombination");
+            studio.saveLookSource = "draft";
+            const field = control("inlineProfileName");
+            field.text = "조합 보관";
+            const writes = store.writeCount;
+            activate("saveInlineProfile");
+            compare(store.writeCount,writes+1);
+            compare(studio.pendingLookName,"조합 보관");
+            compare(config.glossStrength,45);
+            store.failSave();
+            compare(studio.pendingLookName,"");
+            compare(field.text,"조합 보관");
+            verify(studio.saveOpen);
+            compare(studio.recipeDraft,draft);
+            tryVerify(() => control("saveInlineProfile").enabled);
+            activate("saveInlineProfile"); flush();
+            compare(config.customProfiles.length,1);
+            compare(config.customProfiles[0].settings.glossStrength,17);
+            compare(config.customProfiles[0].settings.surfaceMaterials.dock,"jelly");
+            compare(config.customProfiles[0].settings.surfaceMaterials.widget,"pearl");
+            verify(!Object.prototype.hasOwnProperty.call(config.customProfiles[0].settings,"memo"));
+            compare(config.glossStrength,45);
+            compare(config.surfaceMaterials.dock,"paper");
+            compare(studio.recipeDraft,draft);
+            compare(studio.draftUndoStack.length,history);
+            compare(field.text,"");
+            verify(!studio.saveOpen);
+            config.setOption("glossStrength",22); flush();
+            verify(studio.recipeDraftPlan.conflicts.length > 0);
+            verify(!config.saveProfile("충돌",true));
+            compare(config.customProfiles.length,1);
+            verify(studio.discardRecipeDraft());
+            verify(config.applyProfile("조합 보관")); flush();
+            compare(config.glossStrength,17);
+            compare(config.surfaceMaterials.dock,"jelly");
+            compare(config.memo,"개인");
+            compare(config.motionDessert,"mochi");
+            verify(config.reducedMotion);
+        }
         function test_draft_manual_recipe_history_and_conflict_resolution_share_one_transaction() {
             config.applyOptions(config.normalized({material:"porcelain",customAccent:"#426B80",
                 animationsEnabled:false,reducedMotion:true,memo:"개인"}));
@@ -559,8 +608,8 @@ Item {
             field.forceActiveFocus(Qt.TabFocusReason);
             field.text = "푸딩";
             compare(studio.galleryLimit, 8);
-            compare(studio.filteredRecipes.map(entry => entry.id), ["custard-pudding", "strawberry-pudding"]);
-            compare(control("themeGalleryCount").text, "검색 결과 2개");
+            compare(studio.filteredRecipes.map(entry => entry.id), ["custard-pudding", "strawberry-pudding", "matcha-mousse"]);
+            compare(control("themeGalleryCount").text, "검색 결과 3개");
             field.text = "하트 푸딩";
             compare(studio.filteredRecipes.map(entry => entry.id), ["strawberry-pudding"]);
             compare(config.activeThemeRecipe, "");
@@ -590,7 +639,7 @@ Item {
             compare(config.activeThemeRecipe, "");
         }
         function test_gallery_filters_and_more_keep_the_gallery_bounded() {
-            compare(studio.filteredRecipes.length, 24);
+            compare(studio.filteredRecipes.length, Catalog.recipes.length);
             compare(studio.displayedRecipes.length, 8);
             const more = control("moreThemes");
             more.forceActiveFocus(Qt.TabFocusReason);
@@ -599,12 +648,35 @@ Item {
             compare(studio.displayedRecipes.length, 16);
             studio.recipeFilter = "cozy";
             wait(20);
-            verify(studio.filteredRecipes.length > 0 && studio.filteredRecipes.length < 24);
+            verify(studio.filteredRecipes.length > 0 && studio.filteredRecipes.length < Catalog.recipes.length);
             for (const recipe of studio.filteredRecipes) compare(recipe.category, "cozy");
             compare(studio.galleryLimit, 8);
             studio.recipeFilter = "favorites";
             wait(20);
             compare(studio.displayedRecipes.length, 0);
+        }
+        function test_signature_gallery_is_accessible_and_preserves_personal_settings() {
+            config.applyOptions(config.normalized({appearanceMode:"dark", highContrast:true,
+                reducedMotion:true, animationsEnabled:false, memo:"개인 메모", motionDessert:"mochi"}));
+            activate("recipeFilter_signature");
+            compare(studio.filteredRecipes.length, 4);
+            const preview = control("recipeSpecimen_vanilla-souffle");
+            compare(preview.values.decoration, "none");
+            compare(preview.values.effectLayers.length, 0);
+            compare(preview.values.material, "marshmallow");
+            verify(preview.sampleTheme.highContrast);
+            verify(waitForRendering(preview));
+            activate("favoriteTheme_vanilla-souffle");
+            flush();
+            verify(config.favoriteThemes.includes("vanilla-souffle"));
+            activate("themeRecipe_vanilla-souffle");
+            flush();
+            compare(config.activeThemeRecipe, "vanilla-souffle");
+            compare(config.material, "marshmallow");
+            compare(config.motionDessert, "mochi");
+            compare(config.memo, "개인 메모");
+            verify(config.highContrast);
+            verify(config.reducedMotion);
         }
         function test_shuffle_preserves_private_choices_and_kept_colors() {
             config.applyOptions(config.normalized({flavour: "Mint", customColorsEnabled: true,

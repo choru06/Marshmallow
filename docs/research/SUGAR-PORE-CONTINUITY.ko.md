@@ -9,3 +9,7 @@
 - 기존 Sugar Foam paired workflow의 두 revision에 production MaterialSurface, TouchButton으로 동일한 크기 전환을 실행하는 fixture를 추가했다. Light/dark, balanced/detail에 대해 PNG, resize MP4, dispatch/readback, frameSwapped 간격과 QML 경고를 기록한다. 캡처와 타이밍을 분리한다.
 - 새 렌더 노드, 셰이더, 반복 타이머는 없다. hash/object 비용 및 실제 GPU 프레임 시간은 아직 실측하지 않았다. offscreen software 결과 역시 물리 입력-광자 지연이 아니다.
 - Qt 결과 및 실제 캡처 검토 전 draft를 유지한다.
+
+## 독립 검증 경로 복구
+
+#1751은 병합되었으나 당시 paired CI의 실제 렌더 통과를 아직 확인하지 못했다. Foam의 버튼 시험이 먼저 실패하면 Pore의 실행 자체가 생략되는 의존성을 제거한다. Pore 전용 워크플로 및 독립 CLI로 두 소스 리비전의 MaterialSurface를 검증하고, historical matrix에는 정확한 #1751 base/head를 고정한다. 기존 Foam 검증은 그대로 유지한다. 새 결과는 CI 아티팩트에서 확인한다.

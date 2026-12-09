@@ -1,0 +1,66 @@
+name: Sugar Pore paired evidence
+"on":
+  pull_request:
+    paths:
+      - 'tests/sugar_evidence.py'
+      - 'tests/test_sugar_evidence.py'
+      - 'companion-shell/motion.js'
+      - 'companion-shell/TouchButton.qml'
+      - 'tests/render_sugar_skin.py'
+      - 'tests/render_sugar_pore.py'
+      - 'tests/qml_fixtures.py'
+      - 'companion-shell/EdgeDetail.js'
+      - 'companion-shell/MaterialSurface.qml'
+      - 'companion-shell/MaterialDecoration.qml'
+      - 'companion-shell/MaterialFinishPolicy.js'
+      - '.github/workflows/sugar-pore-evidence.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sugar-pore-evidence-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  paired-shell:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          path: candidate
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: baseline
+          persist-credentials: false
+      - name: Validate fixture templates before installing Qt
+        run: python3 -B candidate/tests/test_sugar_evidence.py
+      - name: Install fixture runtime
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libgl1 libegl1 ffmpeg
+          python3 -m venv "$RUNNER_TEMP/pore-qt"
+          "$RUNNER_TEMP/pore-qt/bin/python" -m pip install --disable-pip-version-check PySide6-Essentials==6.12.1
+      - name: Compare the actual production material resize
+        env:
+          QT_QPA_PLATFORM: offscreen
+          QT_QUICK_BACKEND: software
+        run: |
+          set -euo pipefail
+          export XDG_RUNTIME_DIR="$(mktemp -d "$RUNNER_TEMP/pore-runtime.XXXXXXXX")"
+          trap 'rm -rf -- "$XDG_RUNTIME_DIR"' EXIT
+          for version in baseline candidate; do
+            "$RUNNER_TEMP/pore-qt/bin/python" -B candidate/tests/render_sugar_pore.py \
+              --repo "$version" --output-dir "$RUNNER_TEMP/pore-evidence/$version"
+          done
+      - name: Upload PNG, MP4 and timing JSON
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: sugar-pore-evidence
+          path: ${{ runner.temp }}/pore-evidence
+          if-no-files-found: warn
+          retention-days: 14

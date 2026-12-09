@@ -684,6 +684,58 @@ class QmlTests(unittest.TestCase):
             self.assertEqual(self.item("diskRows").property("count"), 1)
             self.assertFalse(self.warnings, self.warnings)
 
+    def test_disk_row_text_follows_semantic_button_colors(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            (path / "mesh.blend").write_bytes(b"x" * 8192)
+            self.load("disk")
+            self.window.resize(980, 720)
+            self.assertTrue(self.host.scanDisk(QUrl.fromLocalFile(str(path))))
+            self.wait_for_disk()
+            self.click("diskLargest")
+
+            def verify_row(category=False):
+                row = self.item("diskRow0")
+                title = self.item("diskRowTitle").property("color")
+                detail = self.item("diskRowDetail").property("color")
+                face = row.property("background").property("color").name()
+                if category:
+                    self.assertEqual(title.name().lower(), self.host.theme["ink"].lower())
+                    self.assertEqual(detail.name().lower(), self.host.theme["muted"].lower())
+                else:
+                    self.assertEqual(title, row.property("contentInk"))
+                    self.assertEqual(detail, row.property("secondaryContentInk"))
+                self.assertGreaterEqual(contrast(title.name(), face), 4.5)
+                self.assertGreaterEqual(contrast(detail.name(), face), 4.5)
+
+            for flavour in FLAVOURS:
+                for dark in (False, True):
+                    with self.subTest(flavour=flavour, dark=dark):
+                        self.assertTrue(self.host.selectTheme(flavour, dark, 16, True))
+                        QTest.qWait(30)
+                        self.click("diskTypes")
+                        self.assertFalse(self.item("diskRow0").isEnabled())
+                        verify_row(category=True)
+                        self.click("diskLargest")
+                        verify_row()
+                        self.click("diskRow0")
+                        row = self.item("diskRow0")
+                        self.assertTrue(row.property("primary"))
+                        verify_row()
+                        p = row.mapToScene(row.boundingRect().center())
+                        point = QPoint(round(p.x()), round(p.y()))
+                        QTest.mousePress(self.window, Qt.MouseButton.LeftButton,
+                                         Qt.KeyboardModifier.NoModifier, point)
+                        try:
+                            self.assertTrue(row.property("down"))
+                            verify_row()
+                        finally:
+                            QTest.mouseRelease(self.window, Qt.MouseButton.LeftButton,
+                                               Qt.KeyboardModifier.NoModifier, point)
+                        QTest.qWait(30)
+                        self.assertEqual(QGuiApplication.clipboard().text(), str(path / "mesh.blend"))
+            self.assertFalse(self.warnings, self.warnings)
+
     def test_disk_search_is_scoped_to_successful_folder_navigation(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)
@@ -5122,7 +5174,8 @@ class QmlTests(unittest.TestCase):
             self.app.clipboard().setText("keep clipboard")
             QTest.keyClick(self.window, Qt.Key.Key_C,
                            Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier)
-            self.assertEqual(self.app.clipboard().text(), "keep clipboard")
+            # Batch path copy includes only the rows in the active type filter.
+            self.assertEqual(self.app.clipboard().text(), str(shown))
             QTest.keyClick(self.window, Qt.Key.Key_Escape)
             self.assertFalse(self.host.copySelectionMode)
             self.assertTrue(listing.hasActiveFocus())
@@ -7844,6 +7897,89 @@ class QmlTests(unittest.TestCase):
             self.assertEqual(self.host.theme, theme)
             self.assertIs(field, self.item("sampleField"))
         self.assertFalse(self.warnings, self.warnings)
+
+    def test_initial_shell_snapshot_is_reused_only_for_matching_inputs(self):
+        from unittest.mock import patch
+        from apps.native.core import shell_preferences
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "settings.json"
+            initial = dict(schemaVersion=5, flavour="Mint", appearanceMode="light",
+                           fontChoice="system", graphicsQuality="detail", graphicsOnBattery=True)
+            path.write_text(json.dumps(initial), encoding="utf-8")
+            prefs = shell_preferences(path, strict=True)
+            with patch("apps.native.host.on_battery", return_value=False) as battery:
+                host = make_host("gallery", prime_shell_snapshot=True, **prefs)
+                try:
+                    self.assertIsNotNone(host._last_shell_key)
+                    before = host.theme
+                    with patch.object(host, "_snapshot", wraps=host._snapshot) as build:
+                        host.follow_shell(path)
+                        self.assertEqual(build.call_count, 0)
+                        self.assertEqual(host.theme, before)
+                        battery.return_value = True
+                        host.reload_shell()
+                        self.assertEqual(build.call_count, 1)
+                        self.assertEqual(host.theme["effectiveGraphicsQuality"], "simple")
+                        path.write_text(json.dumps({**initial, "appearanceMode": "dark"}), encoding="utf-8")
+                        host.reload_shell()
+                        self.assertEqual(build.call_count, 2)
+                        self.assertTrue(host.theme["dark"])
+                finally:
+                    dispose_native_host(host)
+
+            host = make_host("gallery", prime_shell_snapshot=True, **prefs)
+            try:
+                self.assertTrue(host.selectTheme("Cream", False, 16, False))
+                self.assertIsNone(host._last_shell_key)
+                with patch.object(host, "_snapshot", wraps=host._snapshot) as build:
+                    host.follow_shell(path)
+                    self.assertEqual(build.call_count, 1)
+                    self.assertEqual(host.theme["flavour"], "Mint")
+                    self.assertTrue(host.theme["dark"])
+            finally:
+                dispose_native_host(host)
+
+    def test_startup_theme_primes_only_matching_complete_shell_projection(self):
+        from unittest.mock import patch
+        from apps.native.core import shell_preferences
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "settings.json"
+            initial = dict(schemaVersion=5, flavour="Mint", appearanceMode="light",
+                           reducedMotion=False, fontChoice="system", graphicsQuality="detail",
+                           graphicsOnBattery=True, material="jelly")
+            path.write_text(json.dumps(initial), encoding="utf-8")
+            prefs = shell_preferences(path, strict=True)
+            with patch("apps.native.host.on_battery", return_value=False) as battery:
+                host = make_host("gallery", prime_shell_snapshot=True, **prefs)
+                try:
+                    before = host.theme
+                    self.assertEqual(before["paletteSource"], "shared")
+                    self.assertTrue(before["motionAvailable"])
+                    self.assertIsNotNone(host._last_shell_key)
+                    with patch.object(host, "_snapshot", wraps=host._snapshot) as build:
+                        host.follow_shell(path)
+                        self.assertEqual(build.call_count, 0)
+                        self.assertEqual(host.theme, before)
+                        battery.return_value = True
+                        host.reload_shell()
+                        self.assertEqual(build.call_count, 1)
+                        self.assertEqual(host.theme["effectiveGraphicsQuality"], "simple")
+                        path.write_text(json.dumps({**initial, "appearanceMode": "dark"}), encoding="utf-8")
+                        host.reload_shell()
+                        self.assertEqual(build.call_count, 2)
+                        self.assertTrue(host.theme["dark"])
+                finally:
+                    dispose_native_host(host)
+                battery.return_value = False
+                path.write_text(json.dumps(initial), encoding="utf-8")
+                host = make_host("gallery", prime_shell_snapshot=True, **prefs)
+                try:
+                    self.assertTrue(host.selectTheme("Cream", False, 24, True))
+                    self.assertIsNone(host._last_shell_key)
+                    host.follow_shell(path)
+                    self.assertEqual(host.theme["flavour"], "Mint")
+                finally:
+                    dispose_native_host(host)
 
     def test_shell_theme_projection_skips_private_writes_but_not_external_inputs(self):
         from unittest.mock import patch

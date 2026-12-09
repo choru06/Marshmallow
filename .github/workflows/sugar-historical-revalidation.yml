@@ -8,6 +8,10 @@ name: Sugar historical fixture revalidation
       - 'tests/render_sugar_weather.py'
       - 'tests/render_sugar_state_marks.py'
       - 'tests/render_sugar_reading_seal.py'
+      - 'tests/render_sugar_bloom.py'
+      - 'tests/render_sugar_pore.py'
+      - 'tests/render_sugar_skin.py'
+      - 'tests/qml_fixtures.py'
       - '.github/workflows/sugar-historical-revalidation.yml'
   workflow_dispatch:
 
@@ -21,17 +25,26 @@ concurrency:
 jobs:
   exact-feature-pair:
     runs-on: ubuntu-24.04
-    timeout-minutes: 12
+    timeout-minutes: 18
     strategy:
       fail-fast: false
       matrix:
         include:
           - name: weather
+            baseline: '8c1df618aee53ad01af8330087ff28e29db6db86'
             feature: '7450558753b6afe38c2ebb5b60b830e9623ad0cc'
           - name: state_marks
+            baseline: '8c1df618aee53ad01af8330087ff28e29db6db86'
             feature: 'ea44557ec39f11b9a4a0f692012a7e983418e777'
           - name: reading_seal
+            baseline: '8c1df618aee53ad01af8330087ff28e29db6db86'
             feature: 'a0ef36af4da435121c1290af738f014f3beb305c'
+          - name: bloom
+            baseline: '6e0fc25924f6a6250a04f371ccce7c80951d0bc1'
+            feature: 'f97cb1a1abce9c51ebd4476faf1c2dbd432ec797'
+          - name: pore
+            baseline: '89803b18d0a8aba6cf74be668e802a0a3b59988d'
+            feature: '26892660fc38e5aaffc2ab77e6aebe6531500d4b'
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -39,7 +52,7 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          ref: '8c1df618aee53ad01af8330087ff28e29db6db86'
+          ref: ${{ matrix.baseline }}
           path: baseline
           persist-credentials: false
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6

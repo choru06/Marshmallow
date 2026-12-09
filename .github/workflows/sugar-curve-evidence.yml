@@ -1,0 +1,57 @@
+name: Sugar Curve paired contour evidence
+"on":
+  pull_request:
+    paths:
+      - 'companion-shell/SquircleSurface.qml'
+      - 'tests/test_squircle_geometry.js'
+      - 'tests/qml/tst_squircle.qml'
+      - 'tests/render_sugar_curve.py'
+      - '.github/workflows/sugar-curve-evidence.yml'
+permissions:
+  contents: read
+concurrency:
+  group: sugar-curve-evidence-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  paired:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: candidate
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: baseline
+          persist-credentials: false
+      - name: Validate exact production path math
+        run: node --test candidate/tests/test_squircle_geometry.js
+      - name: Install Qt fixture runtime
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libgl1 libegl1 ffmpeg
+          python3 -m venv "$RUNNER_TEMP/curve-qt"
+          "$RUNNER_TEMP/curve-qt/bin/python" -m pip install --disable-pip-version-check PySide6-Essentials==6.12.1
+      - name: Capture baseline and candidate
+        env:
+          QT_QPA_PLATFORM: offscreen
+          QT_QUICK_BACKEND: software
+        run: |
+          set -euo pipefail
+          export XDG_RUNTIME_DIR="$(mktemp -d "$RUNNER_TEMP/curve-runtime.XXXXXXXX")"
+          trap 'rm -rf -- "$XDG_RUNTIME_DIR"' EXIT
+          for revision in baseline candidate; do
+            "$RUNNER_TEMP/curve-qt/bin/python" -B candidate/tests/render_sugar_curve.py \
+              --repo "$revision" --output-dir "$RUNNER_TEMP/curve-evidence/$revision"
+          done
+      - name: Upload actual contour evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: sugar-curve-evidence
+          path: ${{ runner.temp }}/curve-evidence
+          if-no-files-found: warn
+          retention-days: 14

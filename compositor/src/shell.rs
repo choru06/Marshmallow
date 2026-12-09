@@ -174,14 +174,26 @@ struct WindowExtra {
     minimized_at: Option<Point<i32, Logical>>,
     /// Entry in ext-foreign-toplevel-list while the window is mapped.
     foreign: Option<ForeignToplevelHandle>,
+    /// One initial configure/map transaction. Some(default) also records
+    /// that there was no matching rule when the client was configured.
+    initial_rule: Option<crate::window_rules::RuleEffect>,
     /// Per-window opacity set by `[[window_rule]]`.
     rule_opacity: Option<f32>,
     /// Whether `[[window_rule]]` explicitly pinned this window floating.
     rule_floating: bool,
 }
 
-pub(crate) fn window_title_and_app_id(window: &Window) -> (String, String) {
-    title_and_app_id(window)
+pub(crate) fn capture_initial_window_rule(
+    window: &Window, rules: &[crate::window_rules::WindowRule],
+) -> crate::window_rules::RuleEffect {
+    let (title, app_id) = title_and_app_id(window);
+    let effect = crate::window_rules::evaluate_rules(
+        rules,
+        (!app_id.is_empty()).then_some(app_id.as_str()),
+        (!title.is_empty()).then_some(title.as_str()),
+    );
+    with_extra(window, |extra| extra.initial_rule = Some(effect.clone()));
+    effect
 }
 
 pub(crate) fn window_rule_opacity(window: &Window) -> f32 {
@@ -595,15 +607,15 @@ impl State {
         let parent_workspace = parent_surface.as_ref()
             .map(|_| parent.as_ref().and_then(|parent| self.stack.workspace_of(parent)));
         let active = self.stack.active_workspace();
-        let rule_effect = if self.config.window_rules.is_empty() {
-            crate::window_rules::RuleEffect::default()
-        } else {
-            crate::window_rules::evaluate_rules(
+        // The client acknowledged a configure generated from this exact
+        // rule decision. Do not combine its size/mode with another config or
+        // title that arrived while the first buffer was still in flight.
+        let rule_effect = with_extra(&window, |extra| extra.initial_rule.take())
+            .unwrap_or_else(|| crate::window_rules::evaluate_rules(
                 &self.config.window_rules,
                 (!app_id.is_empty()).then_some(app_id.as_str()),
                 (!title.is_empty()).then_some(title.as_str()),
-            )
-        };
+            ));
         with_extra(&window, |extra| {
             extra.rule_opacity = rule_effect.opacity;
             extra.rule_floating = rule_effect.is_floating();

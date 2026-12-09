@@ -6,6 +6,7 @@ import "design.js" as Design
 import "SettingsSchema.js" as SettingsSchema
 import "ThemeCatalog.js" as ThemeCatalog
 import "ThemeDraft.js" as ThemeDraft
+import "WidgetLayout.js" as WidgetLayout
 import "motion.js" as Motion
 
 Scope {
@@ -154,12 +155,12 @@ Scope {
         taskEditorDrafts = next;
         return true;
     }
-    // Runtime only, never saved: screen name -> desktop widgets that did not fit there.
-    property var widgetOverflow: ({})
-    // Per-output measured layout, runtime only. Never a settings/profile key.
-    property var widgetLayouts: ({})
-    property var widgetLayoutOwners: ({})
-    property int nextWidgetLayoutOwner: 0
+    // One runtime-only snapshot for the geometry and omitted-card notice.
+    // Neither the reports nor their owner watermarks are settings/profile keys.
+    property var widgetReportState: WidgetLayout.emptyReportState()
+    readonly property var widgetOverflow: widgetReportState.overflow
+    readonly property var widgetLayouts: widgetReportState.layouts
+    property double nextWidgetLayoutOwner: 0
     readonly property var defaultPinned: ["org.kde.dolphin", "firefox", "org.kde.konsole", "org.kde.kate", "systemsettings"]
     property string fontChoice: "rounded"
     property real textScale: 1.0
@@ -1101,17 +1102,23 @@ Scope {
         }
         return setOptions({favoriteThemes: exists ? favorites.filter(value => value !== id) : favorites.concat([id])});
     }
-    function saveProfile(name) {
+    function saveProfile(name, fromDraft) {
         name = typeof name === "string" ? name.trim().slice(0, 32) : "";
         if (!name) { showMessage("프리셋 이름을 입력해 주세요."); return false; }
         const options = currentOptions();
+        // Never snapshot an in-flight or conflicting composition. Re-read the
+        // authoritative session here, not a potentially stale view snapshot.
+        if (fromDraft === true && (!settingsWritable || savingSettings)) return false;
+        const settings = fromDraft === true ? ThemeDraft.profileSnapshot(themeComposition,options)
+            : SettingsSchema.profile(options);
+        if (!settings) { showMessage("조합판의 변경과 충돌을 먼저 확인해 주세요."); return false; }
         const profiles = options.customProfiles.slice();
         if (profiles.some(p => p.name.toLocaleLowerCase() === name.toLocaleLowerCase())) {
             showMessage("같은 이름의 프리셋이 있습니다. 다른 이름을 입력해 주세요.");
             return false;
         }
         if (profiles.length >= 8) { showMessage("프리셋은 8개까지 저장할 수 있습니다."); return false; }
-        profiles.push({name: name, settings: SettingsSchema.profile(options)});
+        profiles.push({name: name, settings: settings});
         return setOptions({customProfiles: profiles}, "프리셋을 저장했습니다.");
     }
     function applyProfile(name, scope) {
@@ -1154,23 +1161,12 @@ Scope {
     }
     function allocateWidgetLayoutOwner() { return ++nextWidgetLayoutOwner; }
     function reportWidgetLayout(screen, report, owner) {
-        if (typeof screen !== "string" || !screen) return;
-        const token = Number.isInteger(owner) && owner > 0 ? owner : 0;
-        const currentOwner = Object.prototype.hasOwnProperty.call(widgetLayoutOwners,screen) ? widgetLayoutOwners[screen] : -1;
-        // A retiring output instance cannot erase or replace its successor.
-        if (report ? currentOwner > token : currentOwner !== token) return;
-        const next = Object.assign(Object.create(null),widgetLayouts);
-        const owners = Object.assign(Object.create(null),widgetLayoutOwners);
-        if (report) { next[screen] = report; owners[screen] = token; }
-        else { delete next[screen]; delete owners[screen]; }
-        if (!SettingsSchema.sameValue(widgetLayouts,next)) widgetLayouts = next;
-        if (!SettingsSchema.sameValue(widgetLayoutOwners,owners)) widgetLayoutOwners = owners;
+        const next = WidgetLayout.updateReport(widgetReportState,screen,report,owner);
+        if (!SettingsSchema.sameValue(widgetReportState,next)) widgetReportState = next;
     }
-    function reportWidgetOverflow(screen, ids) {
-        const next = Object.assign({}, widgetOverflow);
-        if (Array.isArray(ids) && ids.length > 0) next[screen] = ids.slice();
-        else delete next[screen];
-        if (JSON.stringify(next) !== JSON.stringify(widgetOverflow)) widgetOverflow = next;
+    function releaseWidgetLayout(screen, owner) {
+        const next = WidgetLayout.updateReport(widgetReportState,screen,null,owner,true);
+        if (!SettingsSchema.sameValue(widgetReportState,next)) widgetReportState = next;
     }
     function widgetName(key) {
         const found = widgetCatalog.find(item => item.key === key);
