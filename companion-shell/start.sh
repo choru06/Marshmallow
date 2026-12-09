@@ -94,7 +94,7 @@ for file in DdayWidget.qml DdayText.js HabitWidget.qml ShortcutsWidget.qml Syste
             AppLab.qml AppLabState.qml AppLabTransport.qml WeatherSettings.qml WeatherWidget.qml \
             weather/WeatherScene.qml weather/WeatherProvider.qml weather/WeatherLogic.js weather/AnimatedWallpaper.qml \
             weather/VideoWallpaper.qml weather/WallpaperMedia.js \
-            AudioMeterLogic.js BatteryIndicator.qml BridgeRequestLogic.js CalendarGrid.js ColorPreview.js ControlTileFinish.js ControlTileMark.qml \
+            AudioMeterLogic.js BatteryIndicator.qml BridgeRequestLogic.js CalendarGrid.js CalendarInteraction.js ColorPreview.js ControlTileFinish.js ControlTileMark.qml \
             DockCandy.js EdgeDetail.js EmptyStateLogic.js FocusGeometry.js GripGeometry.js IslandTimerDial.js LauncherShelf.js LevelGeometry.js \
             MascotExpression.js MediaPickerLogic.js MediaTimeline.js NetworkObservation.js NotificationPresentation.js PaletteSelection.js PolicySaveIntent.js \
             PreviewPolicy.js RowCapsule.js SegmentGeometry.js SettingIntent.js StatusChipLogic.js TextureMath.js TimerProgressDial.qml ToastGeometry.js ToolWell.qml \
