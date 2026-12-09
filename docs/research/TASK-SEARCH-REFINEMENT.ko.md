@@ -102,3 +102,163 @@ git show 6e0fc25924f6a6250a04f371ccce7c80951d0bc1:companion-shell/TasksLogic.js 
 node --test tests/test_task_refinement.js tests/test_tasks_logic.js tests/test_task_search_cost.js
 node tests/benchmark_task_refinement.js /tmp/tasks-baseline.js
 ```
+
+## 후속 개선
+같은 정규화 검색어는 결과 배열만 새로 반환하며 record 재순회를 제거. 이전 결과가 전체의 절반 이하인 경우에만 후보 축소, 두 개의 결과 배열 중복 구축을 없애고 nested closure 제거. 신규 4/4, 기존 후보에서 반복 검색 테스트 RED 확인. 7 paired samples (이전 5 paired와 별도 실행):
+```json
+[
+  {
+    "name": "typing",
+    "calls": 15400,
+    "pairs": [
+      [
+        326,
+        228
+      ],
+      [
+        341,
+        218
+      ],
+      [
+        347,
+        226
+      ],
+      [
+        313,
+        210
+      ],
+      [
+        299,
+        216
+      ],
+      [
+        308,
+        204
+      ],
+      [
+        322,
+        209
+      ]
+    ],
+    "median": [
+      322,
+      216
+    ]
+  },
+  {
+    "name": "unrelated",
+    "calls": 8400,
+    "pairs": [
+      [
+        240,
+        257
+      ],
+      [
+        242,
+        253
+      ],
+      [
+        237,
+        253
+      ],
+      [
+        244,
+        248
+      ],
+      [
+        238,
+        244
+      ],
+      [
+        260,
+        248
+      ],
+      [
+        236,
+        271
+      ]
+    ],
+    "median": [
+      240,
+      253
+    ]
+  },
+  {
+    "name": "repeated",
+    "calls": 4200,
+    "pairs": [
+      [
+        86,
+        48
+      ],
+      [
+        86,
+        36
+      ],
+      [
+        85,
+        39
+      ],
+      [
+        88,
+        58
+      ],
+      [
+        78,
+        41
+      ],
+      [
+        80,
+        41
+      ],
+      [
+        80,
+        37
+      ]
+    ],
+    "median": [
+      85,
+      41
+    ]
+  },
+  {
+    "name": "broad",
+    "calls": 4200,
+    "pairs": [
+      [
+        139,
+        142
+      ],
+      [
+        130,
+        144
+      ],
+      [
+        134,
+        143
+      ],
+      [
+        138,
+        152
+      ],
+      [
+        143,
+        161
+      ],
+      [
+        129,
+        139
+      ],
+      [
+        129,
+        148
+      ]
+    ],
+    "median": [
+      134,
+      144
+    ]
+  }
+]
+```
+비연속 검색 비용과 broad case도 포함했다. 실제 QML/GUI 성능을 의미하지 않는다.

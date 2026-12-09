@@ -16,7 +16,7 @@ for(const [name,queries] of Object.entries(sequences)){
         return {ms:Date.now()-t,sum};
     }
     run(a,100);run(b,100);const pairs=[];
-    for(let k=0;k<5;k++){let x,y;if(k%2){y=run(b);x=run(a);}else{x=run(a);y=run(b);}
+    for(let k=0;k<7;k++){let x,y;if(k%2){y=run(b);x=run(a);}else{x=run(a);y=run(b);}
         assert.equal(x.sum,y.sum);pairs.push([x.ms,y.ms]);}
     console.log(JSON.stringify({name,calls:700*queries.length,pairs}));
 }

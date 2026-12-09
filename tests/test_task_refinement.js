@@ -49,3 +49,16 @@ test("25k seeded sequential search edits preserve direct results and identities"
     }
     for(const qs of Object.values(sequences))for(const q of qs)check(q);
 });
+
+test("repeated normalized terms return a fresh array without revisiting records",()=>{
+    const rows=benchmarkItems(),index=logic.buildTaskSearchIndex(rows);
+    logic.searchIndexedTasks(index,"project");
+    const first=logic.searchIndexedTasks(index,"project");
+    const expected=Array.from(first);
+    first.length=0;
+    for(const record of index.records){
+        Object.defineProperty(record,"text",{get(){throw Error("revisited text");}});
+        Object.defineProperty(record,"mask",{get(){throw Error("revisited mask");}});
+    }
+    assert.deepEqual(Array.from(logic.searchIndexedTasks(index,"ＰＲＯＪＥＣＴ ")),expected);
+});
