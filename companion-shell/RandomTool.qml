@@ -255,7 +255,7 @@ ToolPage {
         theme: tool.theme
         Layout.fillWidth: true
         strong: true
-        enabled: tool.drawAvailable && !tool.drawing
+        enabled: tool.drawAvailable
         text: tool.actionText
         label: tool.actionText + (tool.result ? ", 다시" : "")
         property var pressedIntent: undefined
