@@ -60,6 +60,33 @@ fn frame(server: &mut TestServer) {
 }
 
 #[test]
+fn passive_mouse_focus_does_not_steal_active_touch_contact() {
+    let mut server = TestServer::new();
+    let mut app = server.connect();
+    let first = server.window(&mut app, 240, 180);
+    let second = server.window(&mut app, 240, 180);
+    server.state.space.map_element(first.window.clone(), (60, 80), true);
+    server.state.space.map_element(second.window.clone(), (410, 80), true);
+    server.state.activate_window(&first.window);
+    server.state.config.focus_follows_mouse = true;
+    send(&mut server, InputEvent::TouchDown { event: sample(0, 120.0, 140.0, 1) });
+    frame(&mut server);
+    assert!(server.state.touch_input.has_contacts());
+    server.state.on_pointer_motion((470.0, 140.0).into(), 2);
+    assert_eq!(server.state.focused_window().as_ref(), Some(&first.window));
+    let pointer = server.state.seat.get_pointer().unwrap();
+    assert_eq!(pointer.current_focus().as_ref(), Some(&second.server_surface));
+    send(&mut server, InputEvent::TouchMotion { event: sample(0, 130.0, 150.0, 3) });
+    send(&mut server, InputEvent::TouchUp { event: sample(0, 130.0, 150.0, 4) });
+    frame(&mut server);
+    server.roundtrip(&mut app);
+    assert!(app.data.touch_events.iter().any(|event| matches!(event, wl_touch::Event::Up { .. })));
+    assert!(!app.data.touch_events.iter().any(|event| matches!(event, wl_touch::Event::Cancel)));
+    server.state.on_pointer_motion((471.0, 141.0).into(), 5);
+    assert_eq!(server.state.focused_window().as_ref(), Some(&second.window));
+}
+
+#[test]
 fn overview_minimize_uses_the_full_touch_target_without_leaking_to_the_client() {
     let mut server = TestServer::new();
     let mut app = server.connect();

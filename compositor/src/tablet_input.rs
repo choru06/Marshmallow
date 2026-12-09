@@ -545,6 +545,48 @@ mod tests {
     }
 
     #[test]
+    fn passive_mouse_focus_does_not_steal_active_pen_contact() {
+        use smithay::backend::input::InputEvent;
+        for side_button in [false, true] {
+            let mut server = TestServer::new();
+            let mut client = server.connect();
+            let first = server.window(&mut client, 240, 180);
+            let second = server.window(&mut client, 240, 180);
+            server.state.space.map_element(first.window.clone(), (60, 80), true);
+            server.state.space.map_element(second.window.clone(), (410, 80), true);
+            server.state.activate_window(&first.window);
+            server.state.config.focus_follows_mouse = true;
+            let _subscription = subscribe(&mut server, &mut client);
+            let hover = Sample { device: DeviceId("pen"), time: 1, x: 120.0, y: 140.0,
+                pressure: 0.0, in_range: true, down: false };
+            server.state.process_input_event::<Backend>(InputEvent::TabletToolProximity { event: hover });
+            let press = Sample { time: 2, down: true, ..hover };
+            if side_button {
+                server.state.process_input_event::<Backend>(InputEvent::TabletToolButton { event: press });
+            } else {
+                server.state.process_input_event::<Backend>(InputEvent::TabletToolTip { event: press });
+            }
+            assert!(server.state.tablet_contact_active());
+            server.state.on_pointer_motion((470.0, 140.0).into(), 3);
+            assert_eq!(server.state.focused_window().as_ref(), Some(&first.window));
+            // The mouse still has its own pointer focus; only passive window
+            // activation is suspended, not ordinary hover or pointer motion.
+            let pointer = server.state.seat.get_pointer().unwrap();
+            assert_eq!(pointer.current_focus().as_ref(), Some(&second.server_surface));
+            assert!(server.state.tablet_contact_active());
+            let release = Sample { time: 4, ..hover };
+            if side_button {
+                server.state.process_input_event::<Backend>(InputEvent::TabletToolButton { event: release });
+            } else {
+                server.state.process_input_event::<Backend>(InputEvent::TabletToolTip { event: release });
+            }
+            assert!(!server.state.tablet_contact_active());
+            server.state.on_pointer_motion((471.0, 141.0).into(), 5);
+            assert_eq!(server.state.focused_window().as_ref(), Some(&second.window));
+        }
+    }
+
+    #[test]
     fn first_side_button_uses_current_sample_and_keeps_owner_until_release() {
         use smithay::backend::input::InputEvent;
         let mut server = TestServer::new();
