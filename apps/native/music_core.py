@@ -14,7 +14,7 @@ import uuid
 
 import mutagen
 from PIL import Image
-from .notes_store import private_path, search_key
+from .notes_store import PrivateStorageIdentity, search_key
 
 MAX_TRACKS = 1000
 MAX_BATCH = 32
@@ -269,9 +269,11 @@ _TRACK_METADATA = ','.join((_TRACK_ID, _TRACK_PATH,
 
 class MusicLibrary:
     def __init__(self, path):
-        self.db = sqlite3.connect(private_path(path), timeout=0.2, isolation_level=None)
+        self._storage = PrivateStorageIdentity(path)
+        self.db = sqlite3.connect(self._storage.path, timeout=0.2, isolation_level=None)
         self.db.row_factory = sqlite3.Row
         try:
+            self._storage.check()
             self.db.execute('PRAGMA trusted_schema=OFF')
             # Existing libraries need no writer lock. For creation/migration,
             # release the read snapshot and revalidate under the writer lock.
@@ -300,10 +302,13 @@ class MusicLibrary:
 
     @contextmanager
     def transaction(self, *, write=True):
+        self._storage.check()
         self.db.execute('BEGIN IMMEDIATE' if write else 'BEGIN')
         try:
             yield
+            self._storage.check()
             self.db.execute('COMMIT')
+            self._storage.check()
         except BaseException:
             if self.db.in_transaction:
                 self.db.execute('ROLLBACK')
@@ -340,26 +345,33 @@ class MusicLibrary:
                 _validate_observation(row)
 
     def rows(self):
+        self._storage.check()
         rows = [dict(row) for row in self.db.execute('SELECT ' + _TRACK_METADATA + ',length(art)>0 AS hasArt FROM tracks LIMIT ?', (MAX_TRACKS + 1,))]
         if len(rows) > MAX_TRACKS:
             raise ValueError('library-limit')
         if any(row[field] is None for row in rows
                for field in ('id', 'path', 'title', 'artist', 'album', 'duration')):
             raise ValueError('invalid-track')
-        return sorted(rows, key=lambda row: tuple(search_key(row[k]) for k in ('artist', 'album', 'title', 'path')))
+        result = sorted(rows, key=lambda row: tuple(search_key(row[k]) for k in ('artist', 'album', 'title', 'path')))
+        self._storage.check()
+        return result
 
     def snapshot(self):
         """Read tracks and playlists in one SQLite observation, without a writer lock."""
+        self._storage.check()
         self.db.execute('SAVEPOINT music_snapshot')
         try:
             tracks = self.rows()
-            return tracks, self._playlist_snapshot({row['id'] for row in tracks})[0]
+            result = tracks, self._playlist_snapshot({row['id'] for row in tracks})[0]
         finally:
             # This savepoint is read-only and can nest inside a caller's
             # transaction. Never commit or roll back that outer transaction.
             self.db.execute('RELEASE music_snapshot')
+        self._storage.check()
+        return result
 
     def source(self, track_id):
+        self._storage.check()
         # Artwork is optional; do not materialize an oversized or mistyped
         # stored value in Python, or let a corrupt thumbnail block playback.
         row = self.db.execute("SELECT " + _TRACK_PATH + "," + _TRACK_IDENTITY + ",CASE WHEN typeof(art)='blob' AND length(art)<=65536 "
@@ -374,6 +386,7 @@ class MusicLibrary:
         # without silently upgrading metadata; reimport establishes ctime.
         if row['identity'] not in (observed, observed.rsplit(':', 1)[0]):
             raise ValueError('changed-file')
+        self._storage.check()
         return str(path), row['art']
 
     def remove(self, track_id):
@@ -386,6 +399,7 @@ class MusicLibrary:
         return self._playlist_snapshot()[0]
 
     def _playlist_snapshot(self, existing=None):
+        self._storage.check()
         # Bound each value before SQLite materializes it in Python. A corrupt
         # row must not allocate arbitrarily large strings or BLOBs in a view.
         rows = [dict(row) for row in self.db.execute(
@@ -427,7 +441,9 @@ class MusicLibrary:
                 if i in existing:
                     kept.append(i)
             row['trackIds'] = kept
-        return sorted(rows, key=lambda row: search_key(row['name'])), existing
+        result = sorted(rows, key=lambda row: search_key(row['name'])), existing
+        self._storage.check()
+        return result
 
     def save_playlist(self, name, ids):
         if (type(name) is not str or not 0 < len(name.strip()) <= 80
