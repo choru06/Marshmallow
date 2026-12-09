@@ -24,7 +24,7 @@ Item {
     property var markPreview: null
     property string markKind: "redact"
     property var markDrag: null
-    readonly property bool markContact: markArea && markArea.pressed
+    readonly property bool markContact: markArea ? markArea.pressed : false
     onMarkKindChanged: cancelMarkDrag()
     onEnabledChanged: if (!enabled) cancelMarkDrag()
     readonly property var markValues: markLeft && markTop && markRight && markBottom
