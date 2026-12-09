@@ -53,3 +53,15 @@ test('foam silhouette conserves area during extension and yields slightly under 
     assert.equal(JSON.stringify(face.bodyPose(1,1,1,1,100,false)), '{"x":1,"y":1,"lift":0}');
     assert.equal(JSON.stringify(face.bodyPose(NaN,Infinity,NaN,NaN,NaN,true)), '{"x":1,"y":1,"lift":0}');
 });
+
+test('area loss follows actual compression including a partially inhaled pose', () => {
+    for(let i=-120;i<=120;i++)for(let j=0;j<=10;j++)for(const s of [0,.001,.035,.08,.25]) {
+        const p=face.bodyPose(i/100,j/10,s,.08,12,true);
+        const expected=1-.04*Math.max(0,1-p.y)/.3;
+        assert.ok(Math.abs(p.x*p.y-expected)<1e-12);
+        if(s===0)assert.ok(Math.abs(p.x*p.y-1)<1e-12);
+    }
+    const rest=face.bodyPose(-1,0,0,0,12,true);
+    assert.equal(rest.x,1);
+    assert.equal(rest.y,1);
+});
