@@ -5805,8 +5805,11 @@ class QmlTests(unittest.TestCase):
         self.assertEqual(bars[0].height(), 1)
         self.assertEqual(bars[3].height(), plot.height())
         self.assertNotEqual(bars[0].property("color"), bars[2].property("color"))
+        # Exercise the subpixel slot on the actual production plot before
+        # its parent layout can polish and restore the normal dialog width.
         plot.setWidth(24)
-        QTest.qWait(30)
+        self.assertAlmostEqual(plot.width(), 24)
+        self.assertLess(bars[0].width(), 1)
         for left, right in zip(bars, bars[1:]):
             self.assertLessEqual(left.x() + left.width(), right.x() + 1e-6)
         self.assertLessEqual(bars[-1].x() + bars[-1].width(), plot.width() + 1e-6)
