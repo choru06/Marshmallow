@@ -87,7 +87,7 @@ Scope {
         settleIntent(intent, false);
     }
     function request(kind) {
-        if (dispatchGate.busy || !handles(kind) || !controller || pending === "suspend" || suspendRequest.running)
+        if (dispatchGate.busy || !handles(kind) || !controller || (pendingIntent && pendingIntent.kind === "suspend") || suspendRequest.running)
             return false;
         const intent = {kind:kind,lock:nativeLock,controller:controller,retired:false,failure:""};
         dispatchGate.busy = true;
