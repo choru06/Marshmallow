@@ -3,7 +3,9 @@ import os
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 os.environ.setdefault('QT_QUICK_BACKEND', 'software')
 import tempfile
+import sqlite3
 import unittest
+from unittest.mock import patch
 import wave
 from pathlib import Path
 from PySide6.QtCore import QEventLoop, QObject, QPoint, QTimer, Qt, QUrl
@@ -106,10 +108,33 @@ class MusicQmlTests(unittest.TestCase):
                 self.assertEqual(window.property('repeatMode'), 'off')
                 click('musicOpenPlaylists')
                 item('musicPlaylistName').setProperty('text', '작업 음악')
-                click('musicSavePlaylist')
+                # Simulate a real committed playlist write whose observation fails.
+                with patch.object(host._store, 'snapshot', side_effect=sqlite3.OperationalError('fixture readback failure')):
+                    click('musicSavePlaylist')
+                self.assertTrue(host.musicRefreshRequired)
+                self.assertEqual(host.musicPlaylists, [])
+                self.assertEqual([row['name'] for row in host._store.playlists()], ['작업 음악'])
+                self.assertTrue(item('musicPlaylistRefresh').isVisible())
+                self.assertIn('다시 읽지 못했습니다', item('musicPlaylistStatus').property('text'))
+                self.assertEqual(item('musicPlaylistName').property('text'), '')
+                item('musicPlaylistName').setProperty('text', 'retry would duplicate')
+                self.assertFalse(item('musicSavePlaylist').isEnabled())
+                click('musicPlaylistRefresh')
+                self.assertFalse(host.musicRefreshRequired)
+                self.assertFalse(item('musicPlaylistRefresh').isVisible())
                 self.assertEqual(host.musicPlaylists[0]['name'], '작업 음악')
                 original = host.musicPlaylists[0]
                 click('musicClosePlaylist')
+                with patch.object(host._store, 'snapshot', side_effect=sqlite3.OperationalError('fixture readback failure')):
+                    self.assertFalse(host.refreshMusic())
+                window.setProperty('playbackMessage', 'fixture playback status')
+                QTest.qWait(50)
+                self.assertIn('다시 읽지 못했습니다', item('musicLibraryStatus').property('text'))
+                self.assertTrue(item('musicRefresh').isVisible())
+                click('musicRefresh')
+                self.assertFalse(host.musicRefreshRequired)
+                self.assertFalse(item('musicRefresh').isVisible())
+                window.setProperty('playbackMessage', '')
                 click('musicOpenPlaylists')
                 selector = item('musicPlaylistSelector')
                 self.assertEqual(selector.property('currentValue'), original['id'])
