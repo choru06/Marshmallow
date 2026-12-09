@@ -11,7 +11,7 @@ ComboBox {
     property string label: ""
     property real popupWidth: width
     property real popupMaximumHeight: 280
-    FontMetrics { id: textMetrics; font: choice.contentItem.font }
+    FontMetrics { id: textMetrics; font: choice.contentItem ? choice.contentItem.font : choice.font }
     readonly property real stampSize: Math.max(24, Math.ceil(textMetrics.height) + Design.spacing[0])
     readonly property real stampReserve: stampSize + 2 * Design.spacing[1]
     readonly property real optionHeight: Math.max(Design.touchTarget + Design.spacing[0],
