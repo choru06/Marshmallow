@@ -8,6 +8,7 @@ import stat
 import struct
 import time
 from contextlib import ExitStack
+from functools import lru_cache
 from pathlib import Path
 
 from .process_gpu import pci_key
@@ -134,13 +135,20 @@ def pmu_specs(pmu,driver,engines):
     return result
 
 
+@lru_cache(maxsize=1)
+def _perf_syscall():
+    # Keep the library/function alive; use_errno remains thread-local.
+    libc=ctypes.CDLL(None,use_errno=True)
+    syscall=libc.syscall
+    syscall.restype=ctypes.c_long
+    return syscall
+
+
 def _open_event(event_type,config,cpu,group=-1,paired=False):
     # perf_event_attr VER0, counting only; no sampling or mmap.
     attr=ctypes.create_string_buffer(64)
     struct.pack_into('=IIQQQQQ',attr,0,event_type,64,config,0,0,3|(8 if paired else 0),0)
-    libc=ctypes.CDLL(None,use_errno=True)
-    libc.syscall.restype=ctypes.c_long
-    fd=libc.syscall(ctypes.c_long(SYSCALLS[platform.machine()]),ctypes.byref(attr),
+    fd=_perf_syscall()(ctypes.c_long(SYSCALLS[platform.machine()]),ctypes.byref(attr),
                     ctypes.c_int(-1),ctypes.c_int(cpu),ctypes.c_int(group),ctypes.c_ulong(8))
     if fd<0:
         raise OSError(ctypes.get_errno(),'perf event unavailable')
