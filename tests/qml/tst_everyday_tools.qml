@@ -1361,11 +1361,15 @@ Item {
                 const row = child("worldRow_seoul");
                 const copy = child("worldCopy");
                 Quickshell.clipboardText = "unchanged";
-                mousePress(copy);
+                copy.forceActiveFocus(Qt.TabFocusReason);
+                verify(waitForPolish(copy.Window.window));
+                tryVerify(() => copy.enabled && fullyVisible(copy));
+                mousePress(copy, copy.width / 2, copy.height / 2);
+                verify(copy.pressed);
                 sampleState.clock.date = new Date(Date.UTC(2026,11,6,0,31));
                 compare(child("worldRow_seoul"), row);
                 compare(child("worldTime_seoul").text, "09:31");
-                mouseRelease(copy);
+                mouseRelease(copy, copy.width / 2, copy.height / 2);
                 compare(Quickshell.clipboardText, "unchanged");
                 compare(copy.text, "다시 복사");
                 click(copy);
@@ -1373,11 +1377,20 @@ Item {
                 compare(copy.text, "복사");
                 typeInto("worldTime", "14:30");
                 const typedRow = child("worldRow_seoul");
-                mousePress(copy);
+                copy.forceActiveFocus(Qt.TabFocusReason);
+                verify(waitForPolish(copy.Window.window));
+                tryVerify(() => copy.enabled && fullyVisible(copy));
+                mousePress(copy, copy.width / 2, copy.height / 2);
+                verify(copy.pressed);
                 sampleState.clock.date = new Date(Date.UTC(2026,11,6,0,32));
                 compare(child("worldRow_seoul"), typedRow);
-                mouseRelease(copy);
+                mouseRelease(copy, copy.width / 2, copy.height / 2);
                 verify(Quickshell.clipboardText.includes("14:30"), "unchanged typed conversion remains valid");
+                widget.width = 180;
+                tryVerify(() => typedRow.columns === 1);
+                compare(child("worldTime_seoul").text, "14:30");
+                verify(child("worldTime_seoul").width <= typedRow.width + 1);
+                verify(child("worldTime_seoul").contentWidth <= child("worldTime_seoul").width + 1);
             });
         }
         function test_world_clock_common_time_phrases() {

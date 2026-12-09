@@ -202,6 +202,7 @@ ToolPage {
                     id: row
                     required property string modelData
                     readonly property var reading: tool.rowById[modelData] || null
+                    visible: reading !== null
                     objectName: "worldRow_" + modelData
                     Layout.fillWidth: true
                     Layout.minimumHeight: 48
