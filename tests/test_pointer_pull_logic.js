@@ -42,3 +42,20 @@ test("invalid coordinates, zero budget and over-limit release are safe", () => {
     assert.deepEqual({...pull.followOffset(2,1,Infinity,0,6)},{x:2,y:1});
     assert.ok(Math.abs(norm(pull.boundedOffset(20,-20,6))-6)<1e-9);
 });
+
+test("retired contact cannot acquire a lock until both release observations arrive",()=>{
+    for (const contact of [false,true]) for (const observed of [false,true]){
+        const retired=pull.holdState(false,false,contact,observed);
+        assert.deepEqual({...retired},{retired:contact||observed,intent:"release"});
+        const recovered=pull.holdState(retired.retired,true,contact,observed);
+        assert.equal(recovered.intent,"release");
+        if(retired.retired){
+            assert.equal(pull.holdState(true,true,true,false).intent,"release");
+            assert.equal(pull.holdState(true,true,false,true).intent,"release");
+        }
+    }
+    const released=pull.holdState(true,true,false,false);
+    assert.deepEqual({...released},{retired:false,intent:"release"});
+    assert.deepEqual({...pull.holdState(released.retired,true,true,false)},{retired:false,intent:"acquire"});
+    assert.equal(pull.holdState(false,true,false,true).intent,"keep");
+});
