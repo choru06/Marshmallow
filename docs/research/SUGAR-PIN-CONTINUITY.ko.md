@@ -6,3 +6,6 @@
 - Set으로 중복 핀 확인을 선형화. 실제 핀 순서 및 exact ID resolution은 보존.
 
 검증: 원본은 8개 핀 중 index 4에서 compact로 바뀌면 기존 page 0에 index 4가 존재하지 않는다. 수정 후 page 1. 실제 JS 테스트 본문 10개, 1099185 assertions V8 호환 실행. Qt 회귀는 adaptive reflow/키보드 focus/가려진 입력 경계. Qt/Wayland·실기기 미실행.
+
+## 실제 전후 evidence
+`tests/render_sugar_pin_continuity.py` 및 전용 workflow를 추가했다. 원본/후보의 실제 Qt 입력·state readback, PNG/MP4, first frameSwapped 및 연속 callback 간격을 분리 수집한다. QML import는 단일 URI marker를 치환하고 engine warnings의 binding error를 실패 처리한다. 장면은 synthetic services이며 GPU render time/input-to-photon과 구분한다. 새 CI 결과는 아직 미확인.
