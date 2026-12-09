@@ -68,7 +68,7 @@ ColumnLayout {
         // A keyboard jump is a new gesture, not permission to commit a
         // pointer (or another key) edit that has not been released yet.
         if (!canInteractNow() || editing
-                || seek.pressed || !Number.isFinite(seconds)) return false;
+                || seek.pressed || seek.ownsPointer() || !Number.isFinite(seconds)) return false;
         if (!beginEdit()) return false;
         draftPosition = Math.max(0, Math.min(duration, seconds));
         movedDuringEdit = true;
@@ -219,9 +219,39 @@ ColumnLayout {
             + (enabled ? "왼쪽과 오른쪽 화살표로 " + progress.seekStep + "초, Home과 End로 처음과 끝으로 이동, Escape로 이동 취소"
                        : "이 플레이어는 재생 위치 이동을 지원하지 않습니다")
             + (progress.previewActive ? ", 이동 미리보기. 현재 재생 위치 " + progress.clock(progress.playhead) : "")
-        Keys.onPressed: event => {
+        // QQuickSlider::keyReleaseEvent clears pressed even for unrelated
+        // keys. Keep the native horizontal/RTL stepping, but only the key
+        // that started a keyboard transaction may terminate it.
+        property int keyOwner: 0
+        function ownsPointer() {
+            return (!!physicalContact && physicalContact.active) || (pressed && keyOwner === 0);
+        }
+        function horizontalKey(key) {
+            return key === Qt.Key_Left || key === Qt.Key_Right;
+        }
+        function retireKeyboardForPointer() {
+            if (!keyOwner) return;
+            // Two physical input sources cannot share one pending seek.
+            // Quarantine the mixed contact until its actual release.
+            progress.cancelEdit();
+            keyOwner = 0;
+        }
+        function handleKeyPress(event) {
             if (event.key === Qt.Key_Escape && progress.editing && !event.modifiers) {
                 event.accepted = progress.cancelEdit();
+                return;
+            }
+            if (horizontalKey(event.key)) {
+                const plain = (event.modifiers & ~Qt.KeypadModifier) === Qt.NoModifier;
+                if (ownsPointer() || !plain || !progress.canInteractNow()
+                        || (keyOwner && keyOwner !== event.key)
+                        || (event.isAutoRepeat && keyOwner !== event.key)) {
+                    event.accepted = true;
+                    return;
+                }
+                keyOwner = event.key;
+                // Qt owns the value step and mirroring, not the release.
+                event.accepted = false;
                 return;
             }
             if (event.key !== Qt.Key_Home && event.key !== Qt.Key_End) {
@@ -232,17 +262,35 @@ ColumnLayout {
                 event.accepted = false;
                 return;
             }
-            // Consume the key even while a drag is active; do not let a
-            // held Home/End key send repeated absolute seek requests.
             event.accepted = true;
-            if (!event.isAutoRepeat) progress.jumpTo(event.key === Qt.Key_Home ? 0 : progress.duration);
+            if (!ownsPointer() && !keyOwner && !event.isAutoRepeat)
+                progress.jumpTo(event.key === Qt.Key_Home ? 0 : progress.duration);
         }
-        Keys.onReleased: event => {
-            if ((event.key === Qt.Key_Home || event.key === Qt.Key_End)
+        function handleKeyRelease(event) {
+            if (ownsPointer()) {
+                event.accepted = true;
+                return;
+            }
+            if (keyOwner) {
+                // Repeated key presses preview more steps but do not issue
+                // a series of seeks on synthetic auto-repeat releases.
+                event.accepted = event.key !== keyOwner || event.isAutoRepeat;
+                if (!event.accepted) keyOwner = 0;
+                return;
+            }
+            event.accepted = horizontalKey(event.key)
+                || ((event.key === Qt.Key_Home || event.key === Qt.Key_End)
                     && (event.modifiers & ~Qt.KeypadModifier) === Qt.NoModifier)
-                event.accepted = true;
-            else if (event.key === Qt.Key_Escape && progress.editing && progress.invalidated && !event.modifiers)
-                event.accepted = true;
+                || (event.key === Qt.Key_Escape && progress.editing && progress.invalidated && !event.modifiers);
+        }
+        Keys.onPressed: event => seek.handleKeyPress(event)
+        Keys.onReleased: event => seek.handleKeyRelease(event)
+        // Passive contact observation never takes the Slider's native grab.
+        PointHandler {
+            id: physicalContact
+            target: null
+            acceptedButtons: Qt.LeftButton
+            onActiveChanged: if (active) seek.retireKeyboardForPointer()
         }
         Binding {
             target: seek
@@ -254,7 +302,7 @@ ColumnLayout {
         PointerPull { control: seek; theme: progress.theme; pressed: seek.pressed; follows: false }
         onPressedChanged: {
             if (pressed) progress.beginEdit();
-            else progress.finishEdit();
+            else { keyOwner = 0; progress.finishEdit(); }
             progress.syncPaintedPosition(pressed);
             progress.syncKnob(false);
         }
@@ -269,7 +317,14 @@ ColumnLayout {
             if (activeFocus) {
                 progress.interacted();
                 progress.controlFocused(seek);
-            } else progress.cancelEdit();
+            } else {
+                progress.cancelEdit();
+                if (keyOwner && !ownsPointer()) {
+                    keyOwner = 0;
+                    if (pressed) pressed = false;
+                    else progress.finishEdit();
+                }
+            }
         }
         background: Item {
             Rectangle {
