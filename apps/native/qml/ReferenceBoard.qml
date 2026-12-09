@@ -25,6 +25,7 @@ MallowWindow {
     readonly property var groups: [...new Set(cards.map(c => c.groupName).filter(g => g))]
     readonly property var visibleCards: cards.filter(c => (!group || c.groupName === group)
         && (!query.trim() || (c.name + " " + c.groupName).toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())))
+    readonly property int selectedIndex: visibleCards.findIndex(c => c.id === selectedId)
     readonly property bool editable: host.boardAvailable && !host.boardBusy && !dragging
     readonly property bool wide: width >= 820
 
@@ -82,13 +83,34 @@ MallowWindow {
             x:Math.max(0,Math.min(Math.max(0,4096*scale-width),x)),
             y:Math.max(0,Math.min(Math.max(0,4096*scale-height),y))}
     }
-    function fit() {
-        const geometry = fitGeometry(visibleCards, viewport.width, viewport.height)
-        if (!geometry) return
+    function fitRows(rows) {
+        if (dragging) return false
+        const geometry = fitGeometry(rows, viewport.width, viewport.height)
+        if (!geometry) return false
         viewport.cancelFlick()
         zoom = geometry.zoom
         viewport.contentX = geometry.x
         viewport.contentY = geometry.y
+        return true
+    }
+    function fit() {
+        return fitRows(visibleCards)
+    }
+    function fitSelected() {
+        return selectedIndex >= 0 && fitRows([visibleCards[selectedIndex]])
+    }
+    function adjacentCard(step) {
+        if (step !== -1 && step !== 1) return null
+        const index = selectedIndex < 0
+            ? (step > 0 ? 0 : visibleCards.length - 1) : selectedIndex + step
+        return index >= 0 && index < visibleCards.length ? visibleCards[index] : null
+    }
+    function focusCard(step) {
+        if (!editable) return false
+        const card = adjacentCard(step)
+        if (!card || !fitRows([card])) return false
+        select(card.id)
+        return true
     }
     function edit(row, x, y, size, groupName) {
         if (!editable || !row.id) return
@@ -156,6 +178,14 @@ MallowWindow {
         enabled: root.editable && root.host.canRedoLayout && !searchField.activeFocus && !groupField.activeFocus
                  && !layoutDialog.visible && !renameDialog.visible && !createDialog.visible && !removeDialog.visible
         onActivated: root.host.redoLayout()
+    }
+    Shortcut {
+        sequence: "F"
+        enabled: !root.dragging && root.selectedIndex >= 0
+                 && !searchField.activeFocus && !groupField.activeFocus
+                 && !importDialog.visible && !layoutDialog.visible && !renameDialog.visible
+                 && !createDialog.visible && !removeDialog.visible
+        onActivated: root.fitSelected()
     }
     NativeDialogs.FileDialog {
         id: importDialog
@@ -492,6 +522,34 @@ MallowWindow {
                     text: root.selected.name || qsTr("카드 선택")
                     wrapMode: Text.NoWrap
                     elide: Text.ElideMiddle
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    MallowButton {
+                        theme: root.theme
+                        objectName: "boardPreviousCard"
+                        text: "‹"
+                        Accessible.name: qsTr("이전 카드 맞춤")
+                        enabled: root.editable && !!root.adjacentCard(-1)
+                        onClicked: root.focusCard(-1)
+                    }
+                    MallowButton {
+                        theme: root.theme
+                        objectName: "boardFitSelected"
+                        Layout.fillWidth: true
+                        text: qsTr("선택 맞춤")
+                        Accessible.name: qsTr("선택 카드 화면에 맞춤 (F)")
+                        enabled: !root.dragging && root.selectedIndex >= 0
+                        onClicked: root.fitSelected()
+                    }
+                    MallowButton {
+                        theme: root.theme
+                        objectName: "boardNextCard"
+                        text: "›"
+                        Accessible.name: qsTr("다음 카드 맞춤")
+                        enabled: root.editable && !!root.adjacentCard(1)
+                        onClicked: root.focusCard(1)
+                    }
                 }
                 RowLayout {
                     Layout.fillWidth: true
