@@ -515,6 +515,8 @@ function kineticCurve(initialSlope, rebound, damping, frequency) {
     var decay = 4.3 + 4 * damping;
     var omega = Math.min(19, (5 + 5 * Math.sqrt(rebound)) * frequency);
     var b = (decay - slope) / omega;
+    // The clamped monotone tangent is constant for all segment boundaries.
+    var monotoneSlope = Math.max(0, Math.min(3, slope));
     function sample(t) {
         var c = Math.cos(omega * t), s = Math.sin(omega * t);
         var exponential = Math.exp(-decay * t);
@@ -528,7 +530,6 @@ function kineticCurve(initialSlope, rebound, damping, frequency) {
         // The zero-bounce limit is monotone even for reversed or excessively
         // fast input. Blend its clamped tangent continuously into the true
         // signed spring tangent, rather than jumping at bounce=0.
-        var monotoneSlope = Math.max(0, Math.min(3, slope));
         var monotone = t * t * (3 - 2 * t) + monotoneSlope * t * (1 - t) * (1 - t);
         var monotoneDerivative = 6 * t * (1 - t) + monotoneSlope * (1 - 4 * t + 3 * t * t);
         return [monotone * (1 - weight) + (1 - residual * tail) * weight,
@@ -536,14 +537,18 @@ function kineticCurve(initialSlope, rebound, damping, frequency) {
     }
     var points = [];
     var segments = 24;
+    // Adjacent Hermite segments share both the value and tangent at a knot.
+    // Use the same single-sample traversal as mechanicalCurve below.
+    var left = sample(0);
     for (var i = 0; i < segments; ++i) {
         var a = i / segments, z = (i + 1) / segments;
-        var left = sample(a), right = sample(z);
+        var right = sample(z);
         var h = (z - a) / 3;
         // x is linear in each segment; y control tangents preserve C1.
         points.push(a + h, left[0] + h * left[1], z - h,
                     i === segments - 1 ? 1 : right[0] - h * right[1],
                     z, i === segments - 1 ? 1 : right[0]);
+        left = right;
     }
     return points;
 }

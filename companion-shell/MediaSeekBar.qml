@@ -45,6 +45,8 @@ ColumnLayout {
     property var gestureMedia: null
     property real paintedPosition: 0
     property bool paintReady: false
+    property real foamPressure: 0
+    readonly property var foamPose: Timeline.foamPose(railPose.handleSize, foamPressure, seekMotion.stretch)
     signal interacted()
     signal controlFocused(var control)
     spacing: 0
@@ -139,9 +141,11 @@ ColumnLayout {
     function syncKnob(immediate) {
         if (!paintReady) return;
         knobMotion.stop();
-        const target = inputActive && editing && !invalidated && seekMotion.spatial && seek.pressed ? 1.3 : 1;
-        if (immediate || !inputActive || !seekMotion.spatial || !knobMotion.duration) seek.handle.scale = target;
-        else {
+        const target = inputActive && editing && !invalidated && seekMotion.spatial && seek.pressed ? 1 : 0;
+        if (immediate || !inputActive || invalidated || !seekMotion.spatial || !knobMotion.duration) {
+            foamPressure = target;
+        } else if (foamPressure !== target) {
+            // Retarget from the live pressure, including during a rebound.
             knobMotion.to = target;
             knobMotion.start();
         }
@@ -167,7 +171,7 @@ ColumnLayout {
     }
     NumberAnimation {
         id: knobMotion
-        target: seek.handle; property: "scale"
+        target: progress; property: "foamPressure"
         duration: seekMotion.duration(seek.pressed ? "press" : "release")
         easing.bezierCurve: seekMotion.bezierCurve(seek.pressed ? "press" : "release")
     }
@@ -312,30 +316,55 @@ ColumnLayout {
                 }
             }
         }
-        handle: Rectangle {
+        handle: Item {
+            // Keep Qt's legal handle centers, hit testing and focus geometry
+            // unchanged. Only the inner foam body changes its silhouette.
             x: seek.leftPadding + progress.railPose.handleX
             y: (seek.height - height) / 2
             width: progress.railPose.handleSize
             height: width
-            radius: width / 2
             visible: seek.enabled
-            color: progress.foreground
-            border.width: seek.visualFocus ? 3 : 0
-            border.color: progress.theme.card
-            // A broad diffuse highlight rather than a glass reflection.
             Rectangle {
-                objectName: "mediaSeekSugarHighlight"
-                visible: progress.richFinish && progress.gloss > 0 && parent.width >= 14
-                    && !seek.visualFocus
-                width: parent.width * 0.44
-                height: parent.height * 0.16
-                radius: height / 2
+                objectName: "mediaSeekContactBed"
+                visible: progress.richFinish && progress.gloss > 0
+                    && progress.foamPose.contact > 0 && parent.width >= 14 && !seek.visualFocus
                 anchors.horizontalCenter: parent.horizontalCenter
-                y: parent.height * 0.18
-                color: progress.theme.card
-                opacity: progress.gloss * 0.72
+                width: foamBody.width + 4 * progress.foamPose.contact
+                height: 3 + 2 * progress.foamPose.contact
+                y: parent.height / 2 + foamBody.height * 0.36
+                radius: height / 2
+                color: progress.foreground
+                opacity: 0.22 * progress.gloss * progress.foamPose.contact
                 antialiasing: true
                 Accessible.ignored: true
+            }
+            Rectangle {
+                id: foamBody
+                objectName: "mediaSeekFoamBody"
+                anchors.centerIn: parent
+                width: progress.foamPose.width
+                height: progress.foamPose.height
+                radius: progress.foamPose.radius
+                color: progress.foreground
+                border.width: seek.visualFocus ? Math.min(3, Math.min(width, height) / 2) : 0
+                border.color: progress.theme.card
+                antialiasing: true
+                // Diffuse light spreads as the foam compresses. No glass
+                // reflection or change to the semantic foreground color.
+                Rectangle {
+                    objectName: "mediaSeekSugarHighlight"
+                    visible: progress.richFinish && progress.gloss > 0 && parent.width >= 14
+                        && !seek.visualFocus
+                    width: parent.width * (0.44 + 0.16 * progress.foamPose.contact)
+                    height: parent.height * 0.16
+                    radius: height / 2
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    y: parent.height * (0.18 + 0.04 * progress.foamPose.contact)
+                    color: progress.theme.card
+                    opacity: progress.gloss * 0.72
+                    antialiasing: true
+                    Accessible.ignored: true
+                }
             }
         }
     }

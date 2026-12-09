@@ -85,3 +85,37 @@ test("narrow grip keeps a scaled foam area and the stable hint slot fits large t
     assert.equal(G.hintPose(48,40,8,5,1).fits,false);
     assert.equal(G.gripPose(1,.035,NaN,48).width,0);
 });
+
+test("a released grip retains the measured instruction band until its recovery completes", () => {
+    for (const direction of [-1, 1])
+    for (const [height, hint] of [[48,36],[48,39],[80,70],[24,13],[80,13]]) {
+        const pose = G.gripPose(.8, .035);
+        const held = G.gripLayout(176,height,pose,direction,1,hint,true);
+        const released = G.gripLayout(176,height,pose,direction,1,hint,false);
+        assert.equal(released.hintVisible,false);
+        for (const key of ["width","height","y"]) assert.ok(Math.abs(held[key]-released[key]) < 1e-9);
+        let previous = released;
+        for(let i=99;i>=0;i--) {
+            const p=G.gripLayout(176,height,pose,direction,i/100,hint,false);
+            assert.ok(p.y>=0 && p.y+p.height<=height+1e-9);
+            assert.ok(Math.abs(p.y-previous.y)<3);
+            assert.ok(Math.abs(p.width-previous.width)<64);
+            previous=p;
+        }
+        const rest=G.gripLayout(176,height,pose,direction,0,hint,false);
+        assert.equal(rest.y,G.gripY(height,pose.height,direction,0));
+        assert.equal(rest.width,pose.width);
+        assert.equal(rest.height,pose.height);
+    }
+});
+
+test("release reservation clamps overshoot and disappears on hidden presentation", () => {
+    const pose=G.gripPose(1,.035);
+    const at=(phase,active,presented)=>G.gripLayout(176,48,pose,1,phase,38,active,presented);
+    assert.equal(JSON.stringify(at(1.3,false,true)),JSON.stringify(at(1,false,true)));
+    assert.equal(JSON.stringify(at(-.1,false,true)),JSON.stringify(at(0,false,true)));
+    const hidden=at(1,true,false);
+    assert.equal(hidden.hintVisible,false);
+    assert.equal(hidden.y,G.gripY(48,pose.height,1,0));
+    assert.equal(hidden.width,pose.width);
+});

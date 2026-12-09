@@ -22,9 +22,14 @@ impl PhysicalTouches {
         let seat = if raw_valid && !self.occupied(raw) { raw } else {
             // Among N+1 nonnegative IDs at least one is free for N contacts.
             // Bound the search by live contacts, not an attacker-sized raw ID.
-            let count = self.devices.values().map(HashMap::len).sum::<usize>();
-            let limit = count.min(i32::MAX as usize) as u32;
-            (0..=limit).map(|id| Some(id).into()).find(|slot| !self.occupied(*slot))?
+            // Build the wire-ID set only for collisions or invalid raw IDs.
+            // The usual raw-slot path keeps its allocation-free lookup.
+            // Searching N+1 candidates must not rescan all N contacts each time.
+            let occupied: std::collections::HashSet<i32> = self.devices.values()
+                .flat_map(|slots| slots.values().map(|slot| i32::from(*slot)))
+                .collect();
+            let limit = occupied.len().min(i32::MAX as usize) as u32;
+            (0..=limit).find(|id| !occupied.contains(&(*id as i32))).map(|id| Some(id).into())?
         };
         self.devices.entry(device.to_owned()).or_default().insert(raw, seat);
         (!self.draining).then_some(seat)
@@ -103,6 +108,37 @@ mod tests {
         assert_eq!(s.down("a", slot(0)), Some(slot(0)));
         s.reset();
         assert_eq!(s.up("a", slot(0)), None);
+    }
+    #[test]
+    fn sparse_collisions_reuse_the_lowest_free_signed_wire_id() {
+        let mut s = PhysicalTouches::default();
+        let anon = TouchSlot::default();
+        assert_eq!(s.down("a", anon), Some(anon));
+        assert_eq!(s.down("a", slot(i32::MAX as u32)), Some(slot(i32::MAX as u32)));
+        assert_eq!(s.down("b", slot(i32::MAX as u32)), Some(slot(0)));
+        assert_eq!(s.down("c", slot(0)), Some(slot(1)));
+        assert_eq!(s.down("d", slot(0)), Some(slot(2)));
+        assert_eq!(s.up("c", slot(0)), Some(slot(1)));
+        assert_eq!(s.down("e", slot(u32::MAX)), Some(slot(1)));
+        assert!(s.cancel_device("b"));
+        assert_eq!(s.down("f", slot(0)), None);
+        assert_eq!(s.devices["f"][&slot(0)], slot(0));
+        assert_eq!(s.up("f", slot(0)), None);
+        s.reset();
+        assert_eq!(s.down("z", slot(0)), Some(slot(0)));
+    }
+    #[test]
+    fn dense_wire_collisions_match_linear_reference_after_removals() {
+        let mut s = PhysicalTouches::default();
+        for n in 0..256 {
+            assert_eq!(s.down(&n.to_string(), slot(0)), Some(slot(n)));
+        }
+        for n in (0..256).step_by(3) {
+            assert_eq!(s.up(&n.to_string(), slot(0)), Some(slot(n)));
+        }
+        for n in (0..256).step_by(3) {
+            assert_eq!(s.down(&format!("new-{n}"), slot(0)), Some(slot(n)));
+        }
     }
     #[test]
     fn hundreds_of_device_slots_are_unique_and_reusable() {

@@ -167,6 +167,12 @@ class VideoQmlTests(unittest.TestCase):
                 QTest.qWait(50)
                 self.assertEqual(len(markers()), 1)
                 self.assertEqual(marker.property('text'), '')
+                QGuiApplication.clipboard().setText('previous')
+                click('videoCopyMarkers')
+                self.assertEqual(QGuiApplication.clipboard().text(),
+                    '영상: clip.avi\n검토 마커 1개\n00:00:01.000\t다음 검토 메모')
+                self.assertFalse(host.copyVideoReviewText('x' * 65537))
+                self.assertIn('복사', window.property('statusText'))
                 marker.setProperty('text', '이전 영상 초안')
                 click('videoCloseReview')
                 click('videoPlay1')
@@ -176,6 +182,7 @@ class VideoQmlTests(unittest.TestCase):
                 self.assertEqual(marker.property('text'), '')
                 self.assertEqual(timecode.property('text'), '')
                 self.assertEqual(markers(), [])
+                self.assertFalse(item('videoCopyMarkers').isEnabled())
                 click('videoCloseReview')
                 player.pause()
                 window.resize(320, 700)
@@ -200,6 +207,28 @@ class VideoQmlTests(unittest.TestCase):
                 self.assertEqual(markers(), [])
                 self.assertEqual(len(host.videoQueue), 2)
                 self.assertTrue(host.videoSource(1)['ok'])
+                third = Path(tmp) / 'third.avi'
+                third.write_bytes(path.read_bytes())
+                self.assertTrue(host.addVideoFiles([QUrl.fromLocalFile(str(third))])['ok'])
+                second.unlink()
+                self.assertTrue(window.playIndex(0))
+                self.assertFalse(window.playIndex(1))
+                self.assertEqual(window.property('currentIndex'), 0)
+                self.assertTrue(window.step(1, False))
+                for _ in range(100):
+                    if window.property('currentIndex') == 2:
+                        break
+                    QTest.qWait(20)
+                self.assertEqual(window.property('currentIndex'), 2)
+                self.assertIn('1개', window.property('statusText'))
+                self.assertEqual(len(host.videoQueue), 3)
+                self.assertTrue(window.step(-1, False))
+                for _ in range(100):
+                    if window.property('currentIndex') == 0:
+                        break
+                    QTest.qWait(20)
+                self.assertEqual(window.property('currentIndex'), 0)
+                self.assertEqual(len(host.videoQueue), 3)
                 self.assertFalse(warnings, warnings)
             finally:
                 window.close()

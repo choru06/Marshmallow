@@ -52,21 +52,60 @@ function fromLocalDate(date) {
     return valid(value) ? value : null;
 }
 
+// Gregorian conversion adapted from date v3.0.3, year_month_day::to_days/from_days.
+// https://github.com/HowardHinnant/date/blob/5bdb7e6f31fac909c090a46dbd9fea27b6e609a4/include/date/date.h
+// Changes: JavaScript Math.floor and explicit supported-year bounds.
+// The MIT License (MIT)
+//
+// Copyright (c) 2015, 2016, 2017 Howard Hinnant
+// Copyright (c) 2016 Adrian Colomitchi
+// Copyright (c) 2017 Florian Dang
+// Copyright (c) 2017 Paul Thompson
+// Copyright (c) 2018, 2019 Tomasz Kamiński
+// Copyright (c) 2019 Jiangang Zhuang
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy
+// of this software and associated documentation files (the "Software"), to deal
+// in the Software without restriction, including without limitation the rights
+// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+// copies of the Software, and to permit persons to whom the Software is
+// furnished to do so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in all
+// copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+// SOFTWARE.
+
 function dayNumber(value) {
     if (!valid(value)) return null;
-    // Date.UTC(year, ...) treats years 0..99 as 1900..1999. Set the full year explicitly.
-    var date = new Date(0);
-    date.setUTCFullYear(value.year, value.month - 1, value.day);
-    date.setUTCHours(0, 0, 0, 0);
-    return Math.floor(date.getTime() / dayMilliseconds);
+    // March-based Gregorian eras of exactly 146097 days (400 years).
+    const m = value.month, y = value.year - (m <= 2 ? 1 : 0);
+    const era = Math.floor(y / 400), yoe = y - era * 400;
+    const doy = Math.floor((153 * (m > 2 ? m - 3 : m + 9) + 2) / 5) + value.day - 1;
+    const doe = yoe * 365 + Math.floor(yoe / 4) - Math.floor(yoe / 100) + doy;
+    return era * 146097 + doe - 719468;
 }
 
 function fromDayNumber(number) {
-    if (!Number.isInteger(number)) return null;
-    var date = new Date(number * dayMilliseconds);
-    if (!Number.isFinite(date.getTime())) return null;
-    var value = {year: date.getUTCFullYear(), month: date.getUTCMonth() + 1, day: date.getUTCDate()};
-    return valid(value) ? value : null;
+    // Public range 0001-01-01..9999-12-31; reject huge integers before
+    // arithmetic so intermediate integer values are always exact doubles.
+    if (!Number.isInteger(number) || number < -719162 || number > 2932896) return null;
+    const z = number + 719468;
+    const era = Math.floor(z / 146097), doe = z - era * 146097;
+    const yoe = Math.floor((doe - Math.floor(doe / 1460) + Math.floor(doe / 36524)
+        - Math.floor(doe / 146096)) / 365);
+    const y = yoe + era * 400;
+    const doy = doe - (365 * yoe + Math.floor(yoe / 4) - Math.floor(yoe / 100));
+    const mp = Math.floor((5 * doy + 2) / 153);
+    const day = doy - Math.floor((153 * mp + 2) / 5) + 1;
+    const month = mp < 10 ? mp + 3 : mp - 9;
+    return {year: y + (month <= 2 ? 1 : 0), month, day};
 }
 
 function weekday(value) {

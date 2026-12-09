@@ -106,6 +106,28 @@ Item {
             }
         }
 
+        function test_exited_external_attach_retires_before_temperature_reconcile() {
+            const state = make();
+            answerProbe(state, [true, true, false, false]);
+            enable();
+            const control = proc(state, "nightLightControl");
+            const helper = proc(state, "nightLightHelper");
+            tryCompare(control, "running", true);
+            control.exited(0, 0);
+            control.running = false;
+            // Do not yield to finishControl's deferred callback yet.
+            enable({nightLightTemperature: 3000});
+            state.reconcile();
+            verify(!helper.running);
+            compare(control.purpose, "attach");
+            tryCompare(control, "running", true);
+            compare(control.command, ["hyprctl", "hyprsunset", "temperature", "3000"]);
+            finish(control, 0);
+            compare(state.applied, 3000);
+            verify(state.external);
+            verify(!helper.running);
+        }
+
         function test_own_hyprsunset_starts_adjusts_and_stops() {
             const state = make();
             answerProbe(state, [true, true, false, false]);

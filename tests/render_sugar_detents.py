@@ -13,9 +13,9 @@ import time
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("QT_QUICK_BACKEND", "software")
 
-from PySide6.QtCore import QPoint, QUrl, Qt, qVersion
+from PySide6.QtCore import QPoint, QPointF, QUrl, Qt, qVersion
 from PySide6.QtGui import QGuiApplication
-from PySide6.QtQuick import QQuickView
+from PySide6.QtQuick import QQuickItem, QQuickView
 from PySide6.QtTest import QTest
 from sugar_evidence import EvidenceWarnings, render_scene
 from render_sugar_skin import capture, distribution
@@ -37,6 +37,18 @@ Rectangle {
     readonly property bool dragging: grip.gesture.active
     readonly property int candidate: grip.gesture.releaseCandidate
     readonly property bool timerExpanded: island.expanded
+    readonly property real gripReveal: grip.hintReveal
+    function configureConstrainedGrip(direction) {
+        fixtureTheme.textScale = 2.5;
+        grip.direction = direction;
+        grip.height = grip.implicitHeight - 15;
+    }
+    function resetGrip() {
+        fixtureTheme.textScale = 1;
+        grip.height = 48;
+        grip.direction = 1;
+    }
+    function cancelGrip() { grip.gesture.cancel(); }
     function openTimer() { island.expand(); island.pinned = true; }
     function setProgress(value) {
         fixtureTimer.progress = value;
@@ -64,6 +76,7 @@ Rectangle {
         }
         Shell.SheetHandle {
             id: grip
+            objectName: "evidenceGrip"
             x: 92; y: 58; width: 176; height: 48
             direction: 1; theme: fixtureTheme
             onDismissed: root.dismissals++
@@ -222,6 +235,57 @@ def visual_pass(view, output, work):
     }, indent=2) + "\n", encoding="utf-8")
 
 
+def constrained_recovery(view, output, work):
+    """Actual grip with a measured wrapped hint; sample the cancellation boundary."""
+    root = view.rootObject()
+    handle = root.findChild(QQuickItem, "evidenceGrip")
+    bar = root.findChild(QQuickItem, "sheetGrip")
+    if handle is None or bar is None:
+        raise RuntimeError("missing production grip")
+    def pose():
+        return {"x":bar.x(),"y":bar.y(),"width":bar.width(),"height":bar.height(),
+                "hint_reveal":root.property("gripReveal")}
+    directory = work / "constrained-frames"
+    directory.mkdir()
+    samples = []
+    origin = time.monotonic_ns()
+    def frame():
+        samples.append({"elapsed_ms":(time.monotonic_ns()-origin)/1e6, **pose()})
+        capture(view,directory/f"{len(samples)-1:05d}.png")
+    comparisons = []
+    for direction in (1,-1):
+        root.configureConstrainedGrip(direction)
+        QTest.qWait(150)
+        point = handle.mapToScene(QPointF(handle.width()/2,handle.height()/2)).toPoint()
+        end = QPoint(point.x(),point.y()+direction*60)
+        QTest.mousePress(view,Qt.MouseButton.LeftButton,Qt.KeyboardModifier.NoModifier,point,0)
+        for step in range(1,5):
+            QTest.mouseMove(view,QPoint(point.x(),point.y()+direction*15*step),0)
+            QTest.qWait(20)
+        if not root.property("dragging") or bar.height()>2.01:
+            raise RuntimeError("fixture did not exercise the constrained active band")
+        frame()
+        before = pose()
+        root.cancelGrip()
+        after = pose()
+        comparisons.append({"direction":direction,"held":before,"cancelled":after,
+                            "instant_delta":{key:after[key]-before[key] for key in ("x","y","width","height")}})
+        QTest.mouseRelease(view,Qt.MouseButton.LeftButton,Qt.KeyboardModifier.NoModifier,end,0)
+        frame()
+        capture(view,output/f"constrained-{direction}-cancelled.png")
+        for _ in range(15):
+            QTest.qWait(40)
+            frame()
+    root.resetGrip()
+    subprocess.run(["ffmpeg","-hide_banner","-loglevel","error","-y",
+                    "-framerate","25","-i",str(directory/"%05d.png"),"-c:v","libx264",
+                    "-pix_fmt","yuv420p",str(output/"constrained-recovery.mp4")],check=True)
+    (output/"constrained-geometry.json").write_text(json.dumps({
+        "boundary":comparisons,"capture_samples":samples,
+        "note":"Actual QML geometry; image capture is not performance timing."
+    },indent=2)+"\n",encoding="utf-8")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", type=Path, required=True)
@@ -262,6 +326,7 @@ def main():
             (dest / "timing.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
             try:
                 visual_pass(view, dest, work)
+                constrained_recovery(view, dest, work)
             finally:
                 warnings.verify(dest, "captured")
             view.close()

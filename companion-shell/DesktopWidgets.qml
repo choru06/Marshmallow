@@ -63,6 +63,7 @@ PanelWindow {
             fitWidth: Math.max(0, (desktop.shell.targetScreen ? desktop.shell.targetScreen.width : 0) - desktop.margins.left - desktop.margins.right - 2 * desktop.pad)
             fitHeight: Math.max(0, (desktop.shell.targetScreen ? desktop.shell.targetScreen.height : 0) - desktop.margins.top - desktop.margins.bottom - 2 * desktop.pad)
             alignBottom: desktop.bottomSide
+            alignRight: desktop.rightSide
             // Below application windows: a maximized or fullscreen window hides it.
             presentationActive: desktop.shell.expandedWindow !== true && desktop.shell.fullscreenWindow !== true
             shell: desktop.shell
@@ -134,6 +135,16 @@ PanelWindow {
     }
     // Settings name the cards this screen had to leave out.
     readonly property var omitted: theme.desktopWidget ? board.omittedIds : []
+    readonly property var layoutReport: theme.desktopWidget ? board.layoutReport : null
+    property string layoutScreen: ""
+    property int layoutOwner: 0
+    function publishLayout() {
+        if (!layoutOwner || !theme || typeof theme.reportWidgetLayout !== "function") return;
+        if (layoutScreen && layoutScreen !== screenKey) theme.reportWidgetLayout(layoutScreen,null,layoutOwner);
+        layoutScreen = screenKey;
+        if (layoutScreen) theme.reportWidgetLayout(layoutScreen,layoutReport,layoutOwner);
+    }
+    onLayoutReportChanged: publishLayout()
     readonly property string screenKey: shell.targetScreen ? String(shell.targetScreen.name) : ""
     property string reportedScreen: ""
     function reportOverflow(ids) {
@@ -144,10 +155,16 @@ PanelWindow {
         if (reportedScreen) theme.reportWidgetOverflow(reportedScreen, ids);
     }
     onOmittedChanged: reportOverflow(omitted)
-    onScreenKeyChanged: reportOverflow(omitted)
-    Component.onCompleted: reportOverflow(omitted)
+    onScreenKeyChanged: { reportOverflow(omitted); publishLayout(); }
+    Component.onCompleted: {
+        if (theme && typeof theme.allocateWidgetLayoutOwner === "function") layoutOwner = theme.allocateWidgetLayoutOwner();
+        reportOverflow(omitted);
+        publishLayout();
+    }
     Component.onDestruction: {
         if (reportedScreen && theme && typeof theme.reportWidgetOverflow === "function")
             theme.reportWidgetOverflow(reportedScreen, []);
+        if (layoutScreen && theme && typeof theme.reportWidgetLayout === "function")
+            theme.reportWidgetLayout(layoutScreen,null,layoutOwner);
     }
 }

@@ -246,6 +246,25 @@ class PhotosTests(unittest.TestCase):
                 self.assertAlmostEqual(a, b, delta=1)
             click("photoZoomFit")
             self.assertEqual(window.property("zoom"), 1)
+            # Dispatch a real wheel event in viewport coordinates; an
+            # unmodified wheel must not change the inspection scale.
+            from PySide6.QtCore import QPointF
+            from PySide6.QtGui import QWheelEvent
+            local = QPointF(view.width()*0.25, view.height()*0.75)
+            scene = view.mapToScene(local)
+            global_pos = QPointF(window.mapToGlobal(scene.toPoint()))
+            for modifier, expected in ((Qt.KeyboardModifier.NoModifier, 1),
+                                       (Qt.KeyboardModifier.ControlModifier, 1.25)):
+                event = QWheelEvent(scene, global_pos, QPoint(), QPoint(0,120),
+                                    Qt.MouseButton.NoButton, modifier, Qt.ScrollPhase.NoScrollPhase, False)
+                QGuiApplication.sendEvent(window, event)
+                QTest.qWait(50)
+                self.assertAlmostEqual(window.property("zoom"), expected, delta=0.001)
+            self.assertAlmostEqual((view.property("contentX")+local.x())/1.25,local.x(),delta=1)
+            self.assertAlmostEqual((view.property("contentY")+local.y())/1.25,local.y(),delta=1)
+            QTest.keyClick(window, Qt.Key.Key_0, Qt.KeyboardModifier.ControlModifier)
+            QTest.qWait(50)
+            self.assertEqual(window.property("zoom"), 1)
             self.assertAlmostEqual(view.property("contentX"), 0, delta=1)
             self.assertAlmostEqual(view.property("contentY"), 0, delta=1)
             window.setProperty("showTools", True)

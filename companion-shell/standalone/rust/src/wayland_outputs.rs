@@ -75,24 +75,48 @@ struct Feed {
     seen_v4:bool,
     failed:bool,
 }
+impl Feed {
+    fn tracked_global(&self,name:u32)->bool {
+        self.outputs.contains_key(&name) || self.legacy.contains(&name)
+            || self.idle_managers.contains(&name) || self.idle_notifiers.contains(&name)
+    }
+
+    fn admit_global(&mut self,name:u32)->bool {
+        // A registry name identifies one currently advertised global, not
+        // one global per interface. Never publish a contradictory inventory.
+        if self.tracked_global(name) {
+            self.failed=true;
+            false
+        } else {true}
+    }
+}
+
+// Registry names and bound object identities are different namespaces. An
+// event from a retired proxy must not populate a replacement's done batch.
+fn owned_output_event<T:PartialEq>(entry:Option<&mut (T,OutputState)>,source:&T,event:wl_output::Event) {
+    if let Some((bound,output))=entry {
+        if &*bound==source {output.event(event);}
+    }
+}
+
 impl Dispatch<wl_registry::WlRegistry,()> for Feed {
     fn event(s:&mut Self,r:&wl_registry::WlRegistry,event:wl_registry::Event,_:&(),_:&Connection,q:&QueueHandle<Self>) {
         match event {
             wl_registry::Event::Global{name,interface,version} if interface=="wl_output" && version>=4 => {
-                if s.outputs.len()>=128 || s.outputs.contains_key(&name) {s.failed=true;return;}
+                if s.outputs.len()>=128 || !s.admit_global(name) {s.failed=true;return;}
                 s.seen_v4=true;
                 s.outputs.insert(name,(r.bind::<wl_output::WlOutput,_,_>(name,4,q,name),OutputState::default()));
             }
             wl_registry::Event::Global{name,interface,..} if interface=="wl_output" => {
-                if s.legacy.len()>=128 {s.failed=true;return;}
+                if s.legacy.len()>=128 || !s.admit_global(name) {s.failed=true;return;}
                 s.legacy.insert(name);
             }
             wl_registry::Event::Global{name,interface,version} if interface=="zwp_idle_inhibit_manager_v1" && version>=1 => {
-                if s.idle_managers.len()>=128 {s.failed=true;return;}
+                if s.idle_managers.len()>=128 || !s.admit_global(name) {s.failed=true;return;}
                 s.idle_managers.insert(name);
             }
             wl_registry::Event::Global{name,interface,version} if interface=="ext_idle_notifier_v1" && version>=1 => {
-                if s.idle_notifiers.len()>=128 {s.failed=true;return;}
+                if s.idle_notifiers.len()>=128 || !s.admit_global(name) {s.failed=true;return;}
                 s.idle_notifiers.insert(name);
             }
             wl_registry::Event::GlobalRemove{name} => {
@@ -106,8 +130,8 @@ impl Dispatch<wl_registry::WlRegistry,()> for Feed {
     }
 }
 impl Dispatch<wl_output::WlOutput,u32> for Feed {
-    fn event(s:&mut Self,_:&wl_output::WlOutput,event:wl_output::Event,name:&u32,_:&Connection,_:&QueueHandle<Self>) {
-        if let Some((_,output))=s.outputs.get_mut(name){output.event(event);}
+    fn event(s:&mut Self,proxy:&wl_output::WlOutput,event:wl_output::Event,name:&u32,_:&Connection,_:&QueueHandle<Self>) {
+        owned_output_event(s.outputs.get_mut(name),proxy,event);
     }
 }
 fn display_record<'a>(outputs:impl Iterator<Item=&'a OutputState>,authoritative:bool)->Value {
@@ -214,5 +238,48 @@ mod tests {
         output.event(wl_output::Event::Mode{flags:WEnum::Value(wl_output::Mode::Current),width:0,height:0,refresh:0});
         output.event(wl_output::Event::Done);
         assert!(output.detail().is_none());
+    }
+
+    #[test]
+    fn retired_proxy_cannot_commit_replacement_output() {
+        // Model two distinct bound objects using the same registry name.
+        // The dispatch path uses actual WlOutput proxy equality instead.
+        let mut replacement=(12u64,OutputState::default());
+        owned_output_event(Some(&mut replacement),&11,wl_output::Event::Name{name:"retired".into()});
+        owned_output_event(Some(&mut replacement),&11,wl_output::Event::Scale{factor:4});
+        owned_output_event(Some(&mut replacement),&11,wl_output::Event::Done);
+        assert!(replacement.1.current.is_none());
+        assert!(replacement.1.pending.name.is_empty());
+        owned_output_event(Some(&mut replacement),&12,wl_output::Event::Name{name:"DP-2".into()});
+        owned_output_event(Some(&mut replacement),&12,wl_output::Event::Scale{factor:2});
+        replacement.1.pending.transform=transform(0);
+        owned_output_event(Some(&mut replacement),&12,wl_output::Event::Mode{
+            flags:WEnum::Value(wl_output::Mode::Current),width:2560,height:1440,refresh:120000});
+        owned_output_event(Some(&mut replacement),&11,wl_output::Event::Done);
+        assert!(replacement.1.detail().is_none());
+        owned_output_event(Some(&mut replacement),&12,wl_output::Event::Done);
+        assert_eq!(replacement.1.name(),Some("DP-2"));
+        let committed=replacement.1.detail().unwrap();
+        owned_output_event(Some(&mut replacement),&11,wl_output::Event::Scale{factor:4});
+        owned_output_event(Some(&mut replacement),&12,wl_output::Event::Done);
+        assert_eq!(replacement.1.detail().unwrap(),committed);
+    }
+
+    #[test]
+    fn registry_names_are_shared_across_tracked_interfaces() {
+        for kind in 0..3 {
+            let mut feed=Feed::default();
+            assert!(feed.admit_global(7));
+            match kind {0=>{feed.legacy.insert(7);},1=>{feed.idle_managers.insert(7);},
+                _=>{feed.idle_notifiers.insert(7);}}
+            assert!(!feed.admit_global(7));
+            assert!(feed.failed);
+            assert!(feed.admit_global(8));
+        }
+        let mut feed=Feed::default();
+        feed.legacy.insert(7);
+        feed.legacy.remove(&7);
+        assert!(feed.admit_global(7));
+        assert!(!feed.failed);
     }
 }

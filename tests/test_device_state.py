@@ -176,6 +176,65 @@ Shell.DeviceState {
         self.assertEqual(value(self.reader, "command"), ["python3", "/fixture/bridge.py", "status"])
         self.complete(FULL)
 
+    def test_write_lease_reserves_before_revision_signal(self):
+        self.initialize()
+        nested = []
+        def acquire_again():
+            if not nested:
+                nested.append(call(self.state, "beginScopedMutation", self.owners[1], "audio"))
+        self.state.revisionChanged.connect(acquire_again)
+        try:
+            token = call(self.state, "beginMutation", self.owners[0])
+            self.assertGreater(token, 0)
+            self.assertEqual(nested, [0])
+            self.assertEqual(self.state.property("mutationToken"), token)
+        finally:
+            self.state.revisionChanged.disconnect(acquire_again)
+        call(self.state, "finishMutation", token, {"ok": True, "value": FULL})
+        self.assertFalse(self.state.property("mutationBusy"))
+
+    def test_owner_disappearing_during_registration_cannot_receive_token(self):
+        self.initialize()
+        def retire_owner():
+            call(self.state, "forget", self.owners[0])
+        self.state.revisionChanged.connect(retire_owner)
+        try:
+            token = call(self.state, "beginScopedMutation", self.owners[0], "audio")
+            self.assertEqual(token, 0)
+            self.assertFalse(self.state.property("mutationBusy"))
+            self.assertTrue(self.state.property("pendingFull"))
+        finally:
+            self.state.revisionChanged.disconnect(retire_owner)
+        QTest.qWait(10)
+        self.complete(FULL)
+
+    def test_mutation_registration_rejects_nested_writers_and_owner_loss(self):
+        self.initialize()
+        nested = []
+        def reenter():
+            if not nested:
+                nested.append(call(self.state, "beginScopedMutation", self.owners[1], "audio"))
+        self.state.revisionChanged.connect(reenter)
+        try:
+            token = call(self.state, "beginMutation", self.owners[0])
+        finally:
+            self.state.revisionChanged.disconnect(reenter)
+        self.assertGreater(token, 0)
+        self.assertEqual(nested, [0])
+        call(self.state, "finishMutation", token, {"ok": True, "value": FULL})
+        def remove_owner():
+            if self.state.property("mutationToken"):
+                call(self.state, "forget", self.owners[0])
+        self.state.mutationTokenChanged.connect(remove_owner)
+        try:
+            self.assertEqual(call(self.state, "beginMutation", self.owners[0]), 0)
+        finally:
+            self.state.mutationTokenChanged.disconnect(remove_owner)
+        self.assertEqual(self.state.property("mutationToken"), 0)
+        token = call(self.state, "beginScopedMutation", self.owners[1], "network")
+        self.assertGreater(token, 0)
+        call(self.state, "finishMutation", token, {"ok": True, "value": {"wifi": FULL["wifi"]}})
+
     def test_native_scopes_merge_only_owned_fields_and_preserve_exclusive_lease(self):
         self.initialize()
         audio = call(self.state,"beginScopedMutation",self.owners[0],"audio")

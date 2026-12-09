@@ -31,11 +31,15 @@ MallowWindow {
     property bool recoveryReady: false
     property bool recoveredDraft: false
     property bool bodySearchOpen: false
+    property bool bodyIgnoreCase: false
+    onBodyIgnoreCaseChanged: if (bodySearchOpen) rebuildBodyMatches(true)
     property bool replaceOpen: false
     property var replaceSnapshot: null
     readonly property bool replaceReady: selected && !noteTrashed && !previewOpen && replaceOpen
         && bodySearchReady && !replaceField.inputMethodComposing && bodyMatches.length > 0
-        && replaceField.text !== bodySearchField.text
+        && (bodyIgnoreCase || replaceField.text !== bodySearchField.text)
+    readonly property bool canReplaceCurrent: replaceReady && activeBodyMatch >= 0
+        && editor.text.slice(editor.selectionStart, editor.selectionEnd) !== replaceField.text
     property bool focusMode: false
     property bool focusTools: false
     readonly property bool noteDetailActive: selected && (!pane.compact || pane.detailSelected)
@@ -283,6 +287,7 @@ MallowWindow {
         bodyRevealGeneration += 1
         closeReplace()
         bodySearchOpen = false
+        bodyIgnoreCase = false
         bodyMatchIndex = -1
         bodyMatches = []
         bodySearchField.clear()
@@ -295,7 +300,7 @@ MallowWindow {
         if (!bodySearchOpen) return
         bodyRevealGeneration += 1
         bodyMatchIndex = -1
-        bodyMatches = NoteEditor.matchStarts(editor.text, bodySearchField.text)
+        bodyMatches = NoteEditor.matchStarts(editor.text, bodySearchField.text, bodyIgnoreCase)
         if (selectFirst && bodySearchReady) {
             if (bodyMatches.length) stepBodyMatch(1, true)
             else editor.deselect()
@@ -319,11 +324,11 @@ MallowWindow {
     }
     function queueBodyReveal(start, end) {
         const ticket = ++bodyRevealGeneration;
-        const source = editor.text, id = noteId, rev = revision, query = bodySearchField.text;
+        const source = editor.text, id = noteId, rev = revision, query = bodySearchField.text, mode = bodyIgnoreCase;
         Qt.callLater(() => {
             if (ticket !== bodyRevealGeneration || !selected || !bodySearchOpen || previewOpen
                     || !editorViewport.visible || source !== editor.text || id !== noteId || rev !== revision
-                    || query !== bodySearchField.text || editor.selectionStart !== start || editor.selectionEnd !== end)
+                    || query !== bodySearchField.text || mode !== bodyIgnoreCase || editor.selectionStart !== start || editor.selectionEnd !== end)
                 return;
             // Search/replace can deliberately keep focus while the match
             // is selected in the editor. Respect navigation out of both.
@@ -376,20 +381,20 @@ MallowWindow {
         replaceField.clear()
     }
     function replaceCurrent() {
-        if (!replaceReady || activeBodyMatch < 0 || dialogOpen) return
+        if (!canReplaceCurrent || dialogOpen) return
         applyReplacement(editor.text, bodySearchField.text, replaceField.text,
                          bodyMatches[activeBodyMatch], false)
     }
     function askReplaceAll() {
         if (!replaceReady || dialogOpen) return
         // Validate and count now; construct replacement text only after confirmation.
-        const plan = NoteEditor.replacementPlan(editor.text, bodySearchField.text, replaceField.text, -1, true)
+        const plan = NoteEditor.replacementPlan(editor.text, bodySearchField.text, replaceField.text, -1, true, bodyIgnoreCase)
         if (!plan) {
-            statusText = qsTr("바꿀 내용과 본문 길이 한도를 확인하세요.")
+            statusText = qsTr("변경할 항목 또는 본문 길이 한도를 확인하세요.")
             return
         }
         replaceSnapshot = {id:noteId, revision:revision, source:editor.text,
-            query:bodySearchField.text, replacement:replaceField.text, count:plan.count}
+            query:bodySearchField.text, replacement:replaceField.text, count:plan.count, ignoreCase:bodyIgnoreCase}
         replaceDialog.open()
     }
     function confirmReplaceAll() {
@@ -397,7 +402,7 @@ MallowWindow {
         replaceSnapshot = null
         if (!snapshot || !replaceReady || noteId !== snapshot.id || revision !== snapshot.revision
                 || editor.text !== snapshot.source || bodySearchField.text !== snapshot.query
-                || replaceField.text !== snapshot.replacement) {
+                || replaceField.text !== snapshot.replacement || bodyIgnoreCase !== snapshot.ignoreCase) {
             statusText = qsTr("편집 상태가 변경되었습니다. 다시 확인하세요.")
             return
         }
@@ -406,9 +411,9 @@ MallowWindow {
     function applyReplacement(source, query, replacement, offset, all) {
         if (!replaceReady || editor.text !== source || bodySearchField.text !== query
                 || replaceField.text !== replacement) return
-        const edit = NoteEditor.replacementEdit(source, query, replacement, offset, all)
+        const edit = NoteEditor.replacementEdit(source, query, replacement, offset, all, bodyIgnoreCase)
         if (!edit) {
-            statusText = qsTr("바꿀 내용과 본문 길이 한도를 확인하세요.")
+            statusText = qsTr("변경할 항목 또는 본문 길이 한도를 확인하세요.")
             return
         }
         navigating = true
@@ -1603,7 +1608,7 @@ MallowWindow {
                                 Layout.preferredWidth: 96
                                 maximumLength: 120
                                 placeholderText: qsTr("본문 찾기")
-                                Accessible.name: qsTr("본문 검색어 (대소문자 구분)")
+                                Accessible.name: root.bodyIgnoreCase ? qsTr("본문 검색어 (대소문자 무시)") : qsTr("본문 검색어 (대소문자 구분)")
                                 onTextChanged: {
                                     if (!inputMethodComposing) root.rebuildBodyMatches(true)
                                 }
@@ -1650,6 +1655,17 @@ MallowWindow {
                         }
                         MallowButton {
                             theme: root.theme
+                            objectName: "bodyIgnoreCase"
+                            visible: root.selected && root.bodySearchOpen && !root.previewOpen
+                            Layout.fillWidth: true
+                            text: qsTr("대소문자 무시")
+                            checkable: true
+                            checked: root.bodyIgnoreCase
+                            enabled: root.bodySearchReady && !root.dialogOpen && !replaceField.inputMethodComposing
+                            onClicked: root.bodyIgnoreCase = checked
+                        }
+                        MallowButton {
+                            theme: root.theme
                             objectName: "toggleBodyReplace"
                             visible: root.selected && !root.noteTrashed && root.bodySearchOpen && !root.previewOpen
                             Layout.fillWidth: true
@@ -1691,7 +1707,7 @@ MallowWindow {
                                     text: qsTr("하나 바꾸기")
                                     Layout.fillWidth: true
                                     Layout.minimumWidth: 48
-                                    enabled: root.replaceReady && root.activeBodyMatch >= 0
+                                    enabled: root.canReplaceCurrent
                                     onClicked: root.replaceCurrent()
                                 }
                                 MallowButton {
@@ -1712,7 +1728,7 @@ MallowWindow {
                             visible: root.selected && root.bodySearchOpen && !root.previewOpen
                             Layout.fillWidth: true
                             text: bodySearchField.inputMethodComposing ? qsTr("입력 중…")
-                                  : !bodySearchField.text.length ? qsTr("대소문자를 구분하여 찾습니다.")
+                                  : !bodySearchField.text.length ? (root.bodyIgnoreCase ? qsTr("대소문자를 구분하지 않고 찾습니다.") : qsTr("대소문자를 구분하여 찾습니다."))
                                   : !root.bodyMatches.length ? qsTr("검색 결과가 없습니다.")
                                   : root.activeBodyMatch < 0 ? qsTr("%1개 일치").arg(root.bodyMatches.length)
                                   : qsTr("%1 / %2개").arg(root.activeBodyMatch + 1).arg(root.bodyMatches.length)

@@ -665,6 +665,37 @@ Item {
             compare(first.position, 240);
             compare(first.positionWrites, 1);
         }
+        function test_foam_scrub_fixed_plane_and_motion_policy() {
+            theme.travel = 12;
+            theme.motionEnabled = true;
+            const slider = progress.slider;
+            const handle = slider.handle;
+            const body = findChild(progress, "mediaSeekFoamBody");
+            const bed = findChild(progress, "mediaSeekContactBed");
+            const rail = findChild(progress, "mediaSeekRail");
+            const fill = findChild(progress, "mediaSeekFill");
+            verify(!!body && !!bed);
+            const size = handle.width;
+            mousePress(slider, sliderX(0.125), slider.height / 2);
+            tryVerify(() => body.width > size + 1);
+            compare(handle.width, size);
+            compare(handle.height, size);
+            compare(handle.scale, 1);
+            fuzzyCompare(body.width * body.height - (4 - Math.PI) * body.radius * body.radius,
+                Math.PI * size * size / 4, 0.01);
+            mouseMove(slider, sliderX(0.75), slider.height / 2);
+            fuzzyCompare(rail.x + fill.width, handle.x + size / 2, 0.01);
+            compare(first.positionWrites, 0);
+            theme.highContrast = true;
+            tryCompare(bed, "visible", false);
+            theme.reducedMotion = true;
+            tryCompare(progress, "foamPressure", 0);
+            fuzzyCompare(body.width, size, 0.001);
+            fuzzyCompare(body.height, size, 0.001);
+            verify(progress.previewActive);
+            mouseRelease(slider, sliderX(0.75), slider.height / 2);
+            compare(first.positionWrites, 1);
+        }
         function test_disabled_seek_retires_preview_and_cannot_commit_on_release() {
             theme.travel = 12;
             theme.motionEnabled = true;
@@ -672,11 +703,11 @@ Item {
             mousePress(slider, sliderX(0.125), slider.height / 2);
             mouseMove(slider, sliderX(0.75), slider.height / 2);
             verify(progress.previewActive);
-            tryVerify(() => slider.handle.scale > 1);
+            tryVerify(() => progress.foamPressure > 0.5);
             progress.enabled = false;
             tryCompare(progress, "inputActive", false);
             compare(progress.previewActive, false);
-            compare(slider.handle.scale, 1);
+            compare(progress.foamPressure, 0);
             compare(first.positionWrites, 0);
             fuzzyCompare(progress.paintedPosition, 30 / 240, 0.001);
             verify(!progress.jumpTo(200));
@@ -713,7 +744,7 @@ Item {
                 host.visibility = data.visibility;
                 tryCompare(bar, "inputActive", false);
                 compare(bar.previewActive, false);
-                compare(slider.handle.scale, 1);
+                compare(bar.foamPressure, 0);
                 fuzzyCompare(bar.paintedPosition, 30 / 240, 0.001);
                 compare(findChild(cover, "mediaArtworkImage").source.toString(), "");
                 verify(!bar.beginEdit());

@@ -61,3 +61,34 @@ test('elapsed minutes support long clips without relaxing clock fields', () => {
     assert.equal(context.parseTimecode('60:00',3599999),-1);
     assert.equal(context.parseTimecode('60:00',3600000),3600000);
 });
+
+
+test('marker report preserves exact milliseconds and sorted review labels without a path',()=>{
+    const markers=[{position:0,label:'시작'},{position:62345,label:'렌더 수정'},{position:4500001,label:'끝'}];
+    const source=JSON.stringify(markers);
+    assert.equal(context.markerReport('clip.avi',markers),'영상: clip.avi\n검토 마커 3개\n00:00:00.000\t시작\n00:01:02.345\t렌더 수정\n01:15:00.001\t끝');
+    assert.equal(JSON.stringify(markers),source);
+});
+test('marker report escapes control and bidi delimiters and rejects malformed state',()=>{
+    const marker={position:50,label:'a\nb\tc\\d\u202e'};
+    assert.equal(context.markerReport('a\nb.avi',[marker]),
+        '영상: a\\u000ab.avi\n검토 마커 1개\n00:00:00.050\ta\\u000ab\\u0009c\\\\d\\u202e');
+    for(const name of ['',null,'/tmp/clip.avi','x'.repeat(256)])
+        assert.equal(context.markerReport(name,[marker]),'');
+    for(const markers of [[],null,[{position:-1,label:'a'}],[{position:NaN,label:'a'}],
+        [{position:1,label:''}],[{position:1,label:'x'.repeat(81)}],
+        [{position:2,label:'x'},{position:1,label:'y'}],
+        [{position:1,label:'x'},{position:1,label:'y'}],Array.from({length:129},(_,i)=>({position:i,label:'x'}))])
+        assert.equal(context.markerReport('clip.avi',markers),'');
+    const bounded=Array.from({length:128},(_,i)=>({position:i,label:'\u202e'.repeat(80)}));
+    const report=context.markerReport('\u202e'.repeat(255),bounded);
+    assert.ok(report.length>60000 && report.length<=65536);
+    assert.equal(report.split('\n').length,130);
+});
+test('copy intent rejects changed clip, generation, report or unavailable report',()=>{
+    const expected={generation:5,index:0,text:'report'};
+    assert.equal(context.sameMarkerReport(expected,{...expected}),true);
+    for(const current of [null,{...expected,generation:6},{...expected,index:1},{...expected,text:'changed'},{...expected,text:''}])
+        assert.equal(context.sameMarkerReport(expected,current),false);
+    assert.equal(context.sameMarkerReport(null,expected),false);
+});

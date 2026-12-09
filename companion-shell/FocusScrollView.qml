@@ -10,7 +10,7 @@ ScrollView {
     id: view
     property int focusPadding: 6
     readonly property var flickable: contentItem && typeof contentItem.contentY === "number" ? contentItem : null
-    readonly property bool presentationActive: visible && !!Window.window
+    readonly property bool presentationActive: visible && enabled && !!Window.window
         && Window.visibility !== Window.Hidden && Window.visibility !== Window.Minimized
     readonly property var focusedItem: view.Window.window ? view.Window.window.activeFocusItem : null
     // Track only the focused descendant's path. Ancestor layout/transform
@@ -55,39 +55,32 @@ ScrollView {
     // it until every holder has let go. Pages are covered with buttons and
     // rows, so a drag that starts at once still scrolls: only a slider, or a
     // press that stays put for a moment, takes the hold.
-    property int interactionLocks: 0
+    readonly property int interactionLocks: contactLock.count
     readonly property bool interactionLocked: interactionLocks > 0
-    property bool holdLocked: false
+    readonly property bool holdLocked: contactLock.locked
     property bool revealPending: false
     property bool topPending: false
-    function acquireScrollLock(immediate) {
-        interactionLocks = Math.max(0, interactionLocks) + 1;
-        if (holdLocked) return;
-        if (immediate === true) lockHold();
-        else if (!holdDelay.running && !(flickable && flickable.dragging)) holdDelay.restart();
+    function acquireScrollLock(immediate) { return contactLock.acquire(immediate); }
+    function releaseScrollLock(token) { contactLock.release(token); }
+    ScrollContactLock {
+        id: contactLock
+        presentationActive: view.presentationActive
+        dragging: !!view.flickable && view.flickable.dragging
+        onLockStarted: if (view.flickable) view.flickable.cancelFlick()
     }
-    function releaseScrollLock() {
-        interactionLocks = Math.max(0, interactionLocks - 1);
-        if (interactionLocks > 0) return;
-        holdDelay.stop();
-        holdLocked = false;
-    }
-    function lockHold() {
-        holdDelay.stop();
-        if (!interactionLocked || !presentationActive) return;
-        holdLocked = true;
-        if (flickable) flickable.cancelFlick();
-    }
-    Timer {
-        id: holdDelay
-        interval: 160
-        onTriggered: if (view.interactionLocks > 0 && !(view.flickable && view.flickable.dragging)) view.lockHold()
+    Connections {
+        target: view.Window.window
+        function onActiveChanged() {
+            if (!view.Window.window || !view.Window.window.active) {
+                view.suspendFocusFollowing();
+                contactLock.reset();
+            }
+        }
     }
     Connections {
         target: view.flickable
         function onDraggingChanged() {
             if (view.flickable.dragging) {
-                holdDelay.stop();
                 view.suspendFocusFollowing();
             }
         }
@@ -96,6 +89,11 @@ ScrollView {
     }
     onInteractionLockedChanged: {
         if (interactionLocked) return;
+        if (!presentationActive || !enabled) {
+            topPending = false;
+            revealPending = false;
+            return;
+        }
         if (topPending) {
             topPending = false;
             revealPending = false;
@@ -167,14 +165,19 @@ ScrollView {
         if (presentationActive) { resumeFocusFollowing(); scheduleReveal(); }
         else {
             if (revealTimer) revealTimer.stop();
-            if (holdDelay) holdDelay.stop();
             revealPending = false;
             topPending = false;
             alignTallOnReveal = false;
             revealCaret = false;
         }
     }
-    onContentItemChanged: resumeFocusFollowing()
+    onContentItemChanged: {
+        if (contactLock) {
+            suspendFocusFollowing();
+            contactLock.reset();
+        }
+        resumeFocusFollowing();
+    }
     Component.onCompleted: scheduleReveal()
     onFocusPathChanged: scheduleReveal()
     Instantiator {

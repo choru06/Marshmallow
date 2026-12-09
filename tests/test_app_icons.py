@@ -62,6 +62,45 @@ class OriginalIconTests(unittest.TestCase):
         self.assertIn("fixture", raw)
         self.assertEqual(run("--bridge-reply"), {"ok": True, "value": raw})
 
+    def pack_index(self, root, name, inherits="", hidden=False):
+        path = root / "icons" / name / "index.theme"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("[Icon Theme]\nName=" + name + "\nDirectories=app/64,other\n"
+                        "Inherits=" + inherits + "\nHidden=" + str(hidden) + "\n"
+                        "[app/64]\nSize=64\nType=Fixed\nContext=Applications\n"
+                        "[other]\nSize=64\nType=Fixed\nContext=Actions\n", encoding="utf-8")
+
+    def test_installed_pack_inheritance_priority_and_cycles(self):
+        self.pack_index(self.system, "Dessert", "Parent,hicolor")
+        self.pack_index(self.system, "Parent", "Dessert", hidden=True)
+        first = self.image(self.user / "icons/Dessert/app/64/editor.svg")
+        self.image(self.system / "icons/Dessert/app/64/editor.svg")
+        inherited = self.image(self.system / "icons/Parent/app/64/terminal.svg")
+        self.image(self.system / "icons/Parent/app/64/editor.svg")
+        self.image(self.system / "icons/Dessert/other/not-an-app.svg")
+        self.image(self.system / "icons/hicolor/scalable/apps/base.svg")
+        self.assertEqual(icons.installed_packs(), ["Dessert"])
+        self.assertEqual(icons.named_pack("Dessert"), {"editor": first.as_uri(), "terminal": inherited.as_uri()})
+        self.assertEqual(icons.original_icons()["base"], (self.system / "icons/hicolor/scalable/apps/base.svg").as_uri())
+
+    def test_pack_rejects_paths_and_unavailable_names(self):
+        for name in ("../escape", "/tmp/escape", "file:///tmp/escape", "", ".", "hicolor", "x"*81, None):
+            self.assertIsNone(icons.named_pack(name))
+        self.assertIsNone(icons.named_pack("NotInstalled"))
+        self.pack_index(self.system, "Child", "../../escape,Missing")
+        self.assertEqual(icons.named_pack("Child"), {})
+
+    def test_pack_cli_preserves_raw_bridge_and_identifies_selected_theme(self):
+        self.pack_index(self.user, "Dessert")
+        image = self.image(self.user / "icons/Dessert/app/64/editor.svg")
+        env = {**os.environ, "HOME":str(self.home), "XDG_DATA_HOME":str(self.user), "XDG_DATA_DIRS":str(self.system)}
+        script = ROOT / "companion-shell/app-icons/originals.py"
+        def run(*args):
+            return json.loads(subprocess.check_output([sys.executable,"-B",str(script),*args],env=env,text=True,timeout=10))
+        self.assertIn("Dessert", run("--bridge-catalogue")["themes"])
+        self.assertEqual(run("--bridge-pack","Dessert"), {"ok":True,"theme":"Dessert","value":{"editor":image.as_uri()}})
+        self.assertEqual(run("--bridge-pack","../escape"), {"ok":False,"theme":"../escape","error":"unavailable"})
+
     def test_escaped_space_backslash_and_korean_path(self):
         image = self.image(self.home / "한글 name\\logo.svg")
         escaped = str(self.home) + r"/한글\sname\\logo.svg"

@@ -28,3 +28,17 @@ test("normal size retains its six-pixel inset and invalid or hidden geometry doe
     assert.equal(G.presentation(false,true,64,64),false);
     assert.equal(G.presentation(true,true,64,64),true);
 });
+
+test("compact media slot is stable while a cover loads and fits the reserved status strip",()=>{
+    for (const height of [0,1,8,12,16,24,28,32,48,64,NaN,Infinity,-1]) {
+        const room=Number.isFinite(height)?Math.max(0,height-8):0;
+        for(const kind of ["media","timer","notice","volume","finished",""]) {
+            const slot=G.compactSlot(kind,height);
+            assert.equal(slot,Math.min(kind==="media"?24:18,room));
+            assert.ok(slot>=0&&slot<=room);
+        }
+    }
+    assert.equal(G.compactSlot("media",48),24);
+    assert.equal(G.compactSlot("media",32),24);
+    assert.equal(G.compactSlot("timer",32),18);
+});
