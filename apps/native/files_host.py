@@ -1699,10 +1699,12 @@ class FilesHost(AppHost):
         elif plan.kind == 'batch':
             batch = tuple(BatchItem(entry.path, entry.expected) for entry in plan.items)
             self._future = self._pool.submit(copy_batch, batch, self.currentPath, destination_id,
-                                             self._copy_cancel, self._copy_progress.report)
+                                             self._copy_cancel, self._copy_progress.report,
+                                             source_directory=plan.parent_id)
         else:
             self._future = self._pool.submit(copy_file, item.path, item.expected, self.currentPath,
-                                             destination_id, self._copy_cancel, self._copy_progress.update)
+                                             destination_id, self._copy_cancel, self._copy_progress.update,
+                                             source_directory=plan.parent_id)
         self._set_copy_message('파일을 이동하는 중…' if move else
                                '폴더를 복사하는 중…' if plan.kind == 'folder' else
                                '%s개 파일을 복사하는 중…' % len(plan.items) if plan.kind == 'batch' else
