@@ -7965,6 +7965,28 @@ class QmlTests(unittest.TestCase):
         self.assertFalse(track.property("richTrack"))
         self.assertFalse(self.warnings, self.warnings)
 
+    def test_native_tabs_preserve_natural_labels_and_scroll_overflow(self):
+        self.load("gallery")
+        bar = self.item("galleryTabBar")
+        first, second = self.item("tabControls"), self.item("tabDialogs")
+        first.setProperty("text", "아주 긴 첫 번째 컨트롤 탭 " * 3)
+        second.setProperty("text", "두 번째 긴 대화상자 탭 " * 3)
+        QTest.qWait(50)
+        self.assertGreaterEqual(first.width(), first.property("implicitWidth") - .01)
+        self.assertGreaterEqual(second.width(), second.property("implicitWidth") - .01)
+        self.assertGreater(bar.property("contentWidth"), bar.property("availableWidth"))
+        second.forceActiveFocus()
+        QTest.keyClick(self.window, Qt.Key.Key_Return)
+        self.assertTrue(second.property("checked"))
+        self.assertEqual(bar.property("currentIndex"), 1)
+        first.setProperty("text", "첫째")
+        second.setProperty("text", "둘째")
+        QTest.qWait(50)
+        self.assertAlmostEqual(first.width() + second.width() + bar.property("spacing"),
+                               bar.property("availableWidth"), delta=1)
+        self.assertEqual(bar.property("currentIndex"), 1)
+        self.assertFalse(self.warnings, self.warnings)
+
     def test_tab_selection_seal_tracks_committed_choice_without_reflow(self):
         from PySide6.QtQuick import QQuickItem
         self.load("gallery", reduced_motion=False, motion_settings={"speed": 0.5})
