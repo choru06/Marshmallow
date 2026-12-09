@@ -17,6 +17,7 @@ from apps.native import files_png_preview as current
 CASES = {
     'identity': (1024, 768, 6, 1024),
     '4k': (4096, 4096, 6, 1024),
+    'large-stream': (4608, 4096, 6, 1024),
     'irregular': (3840, 2160, 6, 1024),
     'coprime': (3001, 1800, 6, 1024),
     '8k-wide': (8192, 1024, 6, 1024),
