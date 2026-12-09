@@ -134,9 +134,8 @@ ScrollView {
         if (!presentationActive || !scroll || scroll.height <= 0) return;
         if (interactionLocked) { revealPending = true; return; }
         const bounds = followFocus && !verticalBar.pressed
-            ? (revealCaret
-                ? Geometry.editBounds(focusedItem, scroll.contentItem, scroll.contentX, scroll.contentX + scroll.width)
-                : Geometry.visibleBounds(focusedItem, scroll.contentItem, scroll.contentX, scroll.contentX + scroll.width))
+            ? Geometry.readingBounds(focusedItem, scroll.contentItem, scroll.contentX,
+                scroll.contentX + scroll.width, scroll.height, focusPadding, revealCaret)
             : null;
         const next = Geometry.reveal(scroll.contentY, scroll.originY, scroll.contentHeight,
             scroll.height, bounds ? bounds.top : NaN, bounds ? bounds.bottom : NaN,

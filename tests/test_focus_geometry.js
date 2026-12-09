@@ -107,3 +107,31 @@ test("caret reveal uses transformed local coordinates, clips ancestors and keeps
     assert.equal(G.editBounds(editor,canvas).top,100);
     assert.equal(G.editBounds(editor,canvas).bottom,500);
 });
+
+test("edit reveal preserves the whole short control and uses the caret only for a tall one",()=>{
+    const canvas={visible:true};
+    const editor={visible:true,width:100,height:100,parent:canvas,
+        cursorRectangle:{x:20,y:50,width:2,height:20},
+        mapToItem:(_,x,y)=>({x,y:y+300})};
+    for(const height of [112,120,240,1000]){
+        const bounds=G.readingBounds(editor,canvas,0,100,height,6,true);
+        assert.equal(bounds.top,300);
+        assert.equal(bounds.bottom,400);
+    }
+    for(const height of [40,60,100,111]){
+        const bounds=G.readingBounds(editor,canvas,0,100,height,6,true);
+        assert.equal(bounds.top,350);
+        assert.equal(bounds.bottom,370);
+    }
+    const full=G.readingBounds(editor,canvas,0,100,40,6,false);
+    assert.equal(full.top,300);
+    assert.equal(full.bottom,400);
+    assert.equal(G.readingBounds(editor,canvas,101,200,120,6,true),null);
+    assert.equal(G.readingBounds(editor,canvas,0,100,0,6,true),null);
+    // Padding is clamped just like reveal(), including very small viewports.
+    editor.height=8;
+    editor.cursorRectangle={x:2,y:2,width:2,height:4};
+    const short=G.readingBounds(editor,canvas,0,100,16,100,true);
+    assert.equal(short.top,300);
+    assert.equal(short.bottom,308);
+});

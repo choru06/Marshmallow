@@ -141,3 +141,14 @@ function editBounds(item, canvas, left, right) {
     return cursor ? visibleBounds(item,canvas,left,right,cursor) || visibleBounds(item,canvas,left,right)
                   : visibleBounds(item,canvas,left,right);
 }
+
+// Use the whole painted control when it fits; only a tall editor needs a
+// caret-sized target. Both scroll containers use the same horizontal clip
+// and padding budget as reveal(), including narrow/transient viewports.
+function readingBounds(item, canvas, left, right, height, padding, editing) {
+    if (!Number.isFinite(height) || height <= 0) return null;
+    const full = visibleBounds(item,canvas,left,right);
+    const inset = clamp(Number.isFinite(padding)?padding:0,0,height/4);
+    return editing && full && full.bottom-full.top>height-2*inset
+        ? editBounds(item,canvas,left,right) : full;
+}

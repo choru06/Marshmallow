@@ -95,6 +95,17 @@ Item {
     }
 
     Shell.FocusScrollView {
+        id: shortEditorScroll
+        width: 300; height: 240
+        visible: root.panel === "shortEditor"
+        Column {
+            width: shortEditorScroll.availableWidth
+            Item { width: 1; height: 150 }
+            TextArea { id: shortEditor; width: parent.width; height: 120; text: "첫 줄\n둘째 줄\n셋째 줄\n넷째 줄" }
+            Item { width: 1; height: 400 }
+        }
+    }
+    Shell.FocusScrollView {
         id: transformedScroll
         width: 300
         height: 240
@@ -231,6 +242,20 @@ Item {
             heldScroll.scrollToTop();
             wait(30);
             heldClicks.clear();
+        }
+        function test_tool_page_ignores_focus_outside_horizontal_viewport() {
+            root.panel = "tool";
+            toolAncestor.y = 520;
+            toolTarget.x = toolScroll.width + 20;
+            toolScroll.scroller.contentY = 0;
+            try {
+                toolTarget.forceActiveFocus(Qt.TabFocusReason);
+                tryCompare(toolTarget,"activeFocus",true);
+                wait(80);
+                compare(toolScroll.scroller.contentY,toolScroll.scroller.originY);
+                toolTarget.x=10;
+                tryVerify(() => visibleIn(toolTarget,toolScroll.scroller));
+            } finally { toolTarget.x=0; toolAncestor.y=20; }
         }
         function test_tool_page_reveals_focus_when_ancestor_moves() {
             root.panel = "tool";
@@ -600,6 +625,19 @@ Item {
             transformedAlternate.forceActiveFocus(Qt.TabFocusReason);
             tryVerify(() => visibleIn(transformedAlternate, transformedScroll));
             verify(transformedScroll.followFocus);
+        }
+        function test_editing_short_field_reveals_whole_outline() {
+            root.panel="shortEditor";
+            shortEditor.forceActiveFocus(Qt.TabFocusReason);
+            shortEditor.cursorPosition=shortEditor.length;
+            tryCompare(shortEditor,"activeFocus",true);
+            shortEditorScroll.suspendFocusFollowing();
+            const flick=shortEditorScroll.flickable;
+            flick.contentY=190;
+            verify(!visibleIn(shortEditor,flick));
+            keyClick(Qt.Key_A);
+            tryVerify(() => shortEditorScroll.followFocus);
+            tryVerify(() => visibleIn(shortEditor,flick));
         }
         function test_editing_same_focused_editor_restores_caret_after_manual_scroll() {
             root.panel = "tall";

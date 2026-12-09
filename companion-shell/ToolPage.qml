@@ -67,11 +67,8 @@ Item {
         if (!page.visible || scroll.height <= 0) return;
         if (interactionLocked) { revealPending = true; return; }
         const item = focusedDescendant();
-        const itemBounds = followFocus ? Geometry.visibleBounds(item, scroll.contentItem) : null;
-        // Prefer the whole field when it fits. Revealing only its caret can
-        // leave the field's padding and outline clipped after manual scrolling.
-        const bounds = revealCaret && itemBounds && itemBounds.bottom - itemBounds.top > scroll.height - 12
-            ? Geometry.editBounds(item, scroll.contentItem) : itemBounds;
+        const bounds = followFocus ? Geometry.readingBounds(item, scroll.contentItem,
+            scroll.contentX, scroll.contentX + scroll.width, scroll.height, 6, revealCaret) : null;
         const next = Geometry.reveal(scroll.contentY, scroll.originY, scroll.contentHeight,
             scroll.height, bounds ? bounds.top : NaN, bounds ? bounds.bottom : NaN, 6, alignTallOnReveal);
         alignTallOnReveal = false;
@@ -140,6 +137,7 @@ Item {
             onContentHeightChanged: page.revealAfterLayout()
             onHeightChanged: page.revealAfterLayout()
             onWidthChanged: page.revealAfterLayout()
+            onContentXChanged: page.revealAfterLayout()
             ScrollIndicator.vertical: ScrollIndicator {}
             ColumnLayout {
                 id: contents
