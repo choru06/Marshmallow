@@ -128,9 +128,25 @@ Item {
             host.LayoutMirroring.enabled = false;
             tryCompare(bar, "mirrored", false);
         }
+        function test_high_resolution_wheel_crosses_notch_exactly_once() {
+            const x = Math.round(bar.width * 0.7);
+            const y = bar.height / 2;
+            for (const direction of [1, -1]) {
+                const value = bar.value;
+                writes.clear();
+                for (let i = 0; i < 5; ++i)
+                    mouseWheel(bar, x, y, 0, direction * 20);
+                compare(bar.value, value);
+                compare(writes.count, 0);
+                mouseWheel(bar, x, y, 0, direction * 20);
+                compare(bar.value, value + direction * bar.stepSize);
+                compare(writes.count, 1);
+                compare(bar.wheelRemainder, 0);
+            }
+        }
         function test_contact_owns_keyboard_wheel_and_direct_paint() {
             const fill = findChild(bar, "levelFill");
-            bar.wheelRemainder = 0.5;
+            bar.wheelRemainder = 60;
             mousePress(bar, 280, bar.height / 2);
             verify(bar.held);
             compare(bar.wheelRemainder, 0);
