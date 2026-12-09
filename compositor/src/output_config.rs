@@ -166,7 +166,7 @@ pub fn smithay_scale(scale: f64) -> Scale {
 fn configured_mode(
     preference: ModePreference,
     current: Option<Mode>,
-    native: bool,
+    fixed_target: bool,
 ) -> Option<Mode> {
     let mode = Mode {
         size: (preference.width, preference.height).into(),
@@ -176,8 +176,9 @@ fn configured_mode(
             .refresh_mhz
             .unwrap_or_else(|| current.map_or(60_000, |mode| mode.refresh)),
     };
-    // Smithay logical mode changes do not perform a physical KMS modeset.
-    if native && current != Some(mode) {
+    // A KMS connector or nested host owns the actual framebuffer dimensions.
+    // Merely changing Smithay's metadata cannot perform a hardware/host resize.
+    if fixed_target && current != Some(mode) {
         None
     } else {
         Some(mode)
@@ -192,25 +193,51 @@ pub fn apply_output_configs(state: &mut crate::state::State) -> bool {
     }
     // Detach the small preference set before mutating the space and state.
     // Each secondary output owns its backend, including in mixed sessions.
-    let configured: Vec<_> = std::iter::once((&state.output, state.backend.is_native_output()))
+    let configured: Vec<_> = std::iter::once((None, &state.output))
         .chain(
             state
                 .extra_outputs
                 .iter()
-                .map(|extra| (&extra.output, extra.backend.is_native())),
+                .enumerate()
+                .map(|(index, extra)| (Some(index), &extra.output)),
         )
-        .filter_map(|(output, native)| {
+        .filter_map(|(index, output)| {
             match_output_config(&state.config.outputs, &output.name())
-                .map(|config| (output.clone(), config.clone(), native))
+                .map(|config| (index, output.clone(), config.clone()))
         })
         .collect();
     let mut changed = false;
-    for (output, config, native) in configured {
+    for (index, output, config) in configured {
         let current = output.current_mode();
-        let mode = config
-            .mode
-            .and_then(|preference| configured_mode(preference, current, native))
-            .filter(|mode| Some(*mode) != current);
+        let mode = config.mode.and_then(|preference| {
+            use crate::backend::Backend;
+            let backend = match index {
+                None => match &mut state.backend {
+                    Backend::Headless(backend) => Some(backend),
+                    Backend::Winit(_) => None,
+                },
+                Some(index) => Some(&mut state.extra_outputs[index].backend),
+            };
+            let fixed = backend.as_ref().map_or(true, |backend| backend.is_kms());
+            let Some(mode) = configured_mode(preference, current, fixed) else {
+                tracing::warn!(output = %output.name(), ?preference,
+                    "configured mode requires a real backend modeset; preserving current mode");
+                return None;
+            };
+            if Some(mode) == current {
+                return None;
+            }
+            // Only a pure virtual target can be resized here. Allocate before
+            // publishing; failure preserves the previous mode and buffer.
+            let backend = backend?;
+            match backend.prepare_virtual_mode(current, mode) {
+                Ok(()) => Some(mode),
+                Err(err) => {
+                    tracing::warn!(output = %output.name(), %err, "configured virtual mode rejected");
+                    None
+                }
+            }
+        });
         let transform = config
             .transform
             .filter(|transform| *transform != output.current_transform());
@@ -230,6 +257,16 @@ pub fn apply_output_configs(state: &mut crate::state::State) -> bool {
             continue;
         }
         output.change_current_state(mode, transform, scale, position);
+        // Reset damage history against the actual newly accepted geometry.
+        // A previous partial-damage region must never address an old target.
+        match index {
+            None => {
+                if let crate::backend::Backend::Headless(backend) = &mut state.backend {
+                    backend.reset_damage(&output);
+                }
+            }
+            Some(index) => state.extra_outputs[index].backend.reset_damage(&output),
+        }
         state.space.map_output(&output, output.current_location());
         changed = true;
     }
@@ -687,6 +724,35 @@ mod tests {
         server.state.needs_redraw = false;
         assert!(!apply_output_configs(&mut server.state));
         assert!(!server.state.needs_redraw);
+    }
+
+    #[test]
+    fn virtual_modes_render_and_oversized_requests_preserve_the_previous_mode() {
+        let mut server = crate::test_support::TestServer::new();
+        let before = server.state.output.current_mode().unwrap();
+        server.state.config.outputs = vec![OutputConfig {
+            mode: Some(ModePreference {
+                width: 960, height: 720, refresh_mhz: Some(75_000),
+            }),
+            ..config("*")
+        }];
+        assert!(apply_output_configs(&mut server.state));
+        let accepted = server.state.output.current_mode().unwrap();
+        assert_eq!(accepted.size, (960, 720).into());
+        assert_eq!(accepted.refresh, 75_000);
+        assert_ne!(before, accepted);
+        server.state.render_frame();
+        assert_eq!(server.screenshot_pixels().len(), 960 * 720 * 4);
+
+        // The parser accepts dimensions individually; the actual allocation
+        // gate rejects their product before changing any advertised mode.
+        server.state.config.outputs[0].mode = Some(ModePreference {
+            width: 16384, height: 16384, refresh_mhz: Some(144_000),
+        });
+        assert!(!apply_output_configs(&mut server.state));
+        assert_eq!(server.state.output.current_mode(), Some(accepted));
+        server.state.render_frame();
+        assert_eq!(server.screenshot_pixels().len(), 960 * 720 * 4);
     }
 
     #[test]
