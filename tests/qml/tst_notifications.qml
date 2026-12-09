@@ -169,18 +169,19 @@ Item {
             server.track(value);
             server.notification(value);
             liveCenter.quiet=true;
-            // Use a non-transient old delivery; the next update changes
-            // summary before urgency, then makes the notification transient.
+            // Initial transient has been expired by quiet; replace with a
+            // live, non-transient delivery. The replacement publishes
+            // transient before summary and urgency last. The old immediate
+            // summary handler would expire the still-ordinary intermediate.
             // The final critical delivery must survive quiet mode.
-            // Initial transient has been expired by quiet; replace with a live object.
             server.untrack(value);
             const next=createTemporaryObject(liveNoteComponent,root,{id:82,transient:false});
             server.track(next);
             server.notification(next);
             const revision=liveCenter.arrivalOrder[82];
+            next.transient=true;
             next.summary="new";
             next.body="new body";
-            next.transient=true;
             next.urgency=2;
             compare(next.expired,0);
             tryCompare(liveCenter,"nextArrival",revision+1);
