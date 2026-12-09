@@ -171,7 +171,7 @@ MallowWindow {
                 Rectangle {
                     Layout.fillWidth: true
                     Layout.fillHeight: true
-                    Layout.minimumHeight: 100
+                    Layout.minimumHeight: Math.max(100, emptyState.visible ? emptyState.implicitHeight + 24 : 100)
                     color: root.theme.view
                     radius: root.theme.radius
                     clip: true
@@ -242,13 +242,29 @@ MallowWindow {
                             }
                         }
                     }
-                    MallowLabel {
-                        theme: root.theme
+                    ColumnLayout {
+                        id: emptyState
                         anchors.centerIn: parent
                         width: Math.max(0, parent.width - 24)
-                        horizontalAlignment: Text.AlignHCenter
-                        text: root.host.busy ? qsTr("사진을 여는 중입니다…") : root.host.status
+                        spacing: 8
                         visible: !root.host.ready
+                        MallowLabel {
+                            theme: root.theme
+                            Layout.fillWidth: true
+                            horizontalAlignment: Text.AlignHCenter
+                            text: root.host.busy ? qsTr("사진을 여는 중입니다…") : root.host.status
+                        }
+                        MallowButton {
+                            objectName: "photoRetry"
+                            theme: root.theme
+                            Layout.alignment: Qt.AlignHCenter
+                            Layout.maximumWidth: emptyState.width
+                            text: qsTr("다시 열기")
+                            Accessible.name: qsTr("현재 사진 다시 열기")
+                            visible: root.host.index >= 0
+                            enabled: !root.host.busy
+                            onClicked: root.host.select(root.host.index)
+                        }
                     }
                 }
 
@@ -345,7 +361,7 @@ MallowWindow {
                             }
                         }
                         onClicked: {
-                            if (index !== root.host.index) {
+                            if (index !== root.host.index || !root.host.ready) {
                                 const target = index
                                 root.navigate(function() { root.host.select(target) })
                             }

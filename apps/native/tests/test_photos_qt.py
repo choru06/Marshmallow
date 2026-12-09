@@ -436,3 +436,68 @@ class PhotosTests(unittest.TestCase):
                              (before.height(), before.width()))
         finally:
             host.wait_for_photos()
+
+    def test_failed_photo_can_retry_without_leaving_collection(self):
+        from PySide6.QtCore import QSize
+        bad = self.folder / "bad.png"
+        bad.write_bytes(b"not a photo")
+        host = make_host("photos", reduced_motion=True)
+        engine, url = create_engine("photos", host)
+        warnings = []
+        engine.warnings.connect(lambda errors: warnings.extend(e.toString() for e in errors))
+        engine.load(url)
+        self.assertTrue(engine.rootObjects(), warnings)
+        window = engine.rootObjects()[0]
+
+        def settled():
+            for _ in range(200):
+                if not host.busy:
+                    break
+                QTest.qWait(20)
+            self.assertFalse(host.busy)
+            QTest.qWait(60)
+
+        try:
+            host.openFile(QUrl.fromLocalFile(str(self.path)))
+            settled()
+            before = host.photos
+            index = next(i for i, row in enumerate(before) if row["name"] == bad.name)
+            host.select(index)
+            settled()
+            self.assertFalse(host.ready)
+            retry = window.findChild(QObject, "photoRetry")
+            self.assertIsNotNone(retry)
+            self.assertTrue(retry.isVisible())
+            self.assertGreaterEqual(retry.height(), 48)
+            def click_retry():
+                center = retry.mapToScene(retry.boundingRect().center())
+                QTest.mouseClick(window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
+                                 QPoint(round(center.x()), round(center.y())))
+                settled()
+            click_retry()
+            self.assertFalse(host.ready)
+            self.assertEqual(host.photos, before)
+            self.assertTrue(read_photo(self.path).save(str(bad)))
+            click_retry()
+            self.assertTrue(host.ready)
+            self.assertEqual(host.index, index)
+            self.assertEqual(host.filename, bad.name)
+            self.assertFalse(host.dirty)
+            self.assertFalse(host.canUndo)
+            self.assertFalse(retry.isVisible())
+            self.assertNotEqual(host.photos[index]["thumb"], before[index]["thumb"])
+            self.assertEqual(host.photos[1-index], before[1-index])
+            old = before[index]["thumb"].removeprefix("image://photos/")
+            self.assertEqual(host.images.requestImage(old, None, QSize()).size(), QSize(1, 1))
+            fresh = host.photos[index]["thumb"].removeprefix("image://photos/")
+            self.assertEqual(host.images.requestImage(fresh, None, QSize()).size(), QSize(120, 80))
+            host.rotate()
+            original = host.previewUrl
+            host.select(index)
+            self.assertTrue(host.dirty)
+            self.assertEqual(host.previewUrl, original)
+            host.discardEdits()
+            self.assertFalse(warnings, warnings)
+        finally:
+            window.close()
+            dispose_native_host(host, engine)

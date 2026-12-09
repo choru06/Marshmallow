@@ -64,6 +64,7 @@ class PhotosHost(AppHost):
         self._future = None
         self._callback = None
         self._photos = []
+        self._thumb_overrides = {}
         self._folder = ""
         self._index = -1
         self._full = QImage()
@@ -95,7 +96,7 @@ class PhotosHost(AppHost):
 
     @Property("QVariantList", notify=photosChanged)
     def photos(self):
-        return [{"name": p.name, "thumb": f"image://photos/thumb/{self._generation}/{i}"}
+        return [{"name": p.name, "thumb": "image://photos/" + self._thumb_overrides.get(i, f"thumb/{self._generation}/{i}")}
                 for i, p in enumerate(self._photos)]
 
     @Property(int, notify=selectionChanged)
@@ -233,6 +234,7 @@ class PhotosHost(AppHost):
 
     def _replace_collection(self, folder, paths, index, image):
         self._photos = paths
+        self._thumb_overrides.clear()
         self._folder = str(folder)
         self._generation += 1
         with self.images.lock:
@@ -286,9 +288,10 @@ class PhotosHost(AppHost):
 
     @Slot(int)
     def select(self, index):
-        if self.busy or self.dirty or not 0 <= index < len(self._photos) or index == self._index:
+        if self.busy or self.dirty or not 0 <= index < len(self._photos) or (index == self._index and self.ready):
             return
         path = self._photos[index]
+        retry = index == self._index
         def work():
             try:
                 return read_photo(path)
@@ -296,7 +299,21 @@ class PhotosHost(AppHost):
                 # Select the failed entry so previous/next can move past it.
                 return QImage()
 
-        self._start(work, lambda image: self._set_photo(index, image), "사진을 여는 중입니다.")
+        def done(image):
+            # A failed thumbnail may have been cached by Qt. On recovery,
+            # retire only this URL; other photos retain their cached images.
+            if retry and not image.isNull():
+                old = self._thumb_overrides.get(index, f"thumb/{self._generation}/{index}")
+                fresh = f"thumb/{self._generation}/{index}/retry/{self._selection_revision + 1}"
+                with self.images.lock:
+                    self.images.paths.pop(old, None)
+                    self.images.paths[fresh] = path
+                self._thumb_overrides[index] = fresh
+            self._set_photo(index, image)
+            if retry and not image.isNull():
+                self.photosChanged.emit()
+
+        self._start(work, done, "사진을 여는 중입니다.")
 
     @Slot()
     def discardEdits(self):
