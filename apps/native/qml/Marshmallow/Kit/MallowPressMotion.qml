@@ -3,12 +3,12 @@ import "../../../../../companion-shell/motion.js" as Motion
 import "../../../../../companion-shell/PointerPullLogic.js" as Pull
 import "MallowContact.js" as Contact
 
-// Paint-only shared pressure track. The actual Qt control keeps its fixed
+// Paint-only shared pressure track. The actual Qt hostControl keeps its fixed
 // input rectangle, keyboard semantics and accessibility state.
 QtObject {
     id: motion
     required property var theme
-    required property Item control
+    required property Item hostControl
     objectName: "mallowPressMotion"
     property bool pressed: false
     property bool active: true
@@ -21,27 +21,27 @@ QtObject {
     readonly property real gloss: Contact.strength(theme.glossStrength)
     readonly property real texture: Contact.strength(theme.textureStrength)
     readonly property bool rimAllowed: Contact.allowed(active, spatial, tactile,
-        theme.materialEffectsAllowed === true, control ? control.width : 0,
-        control ? control.height : 0, gloss, texture)
+        theme.materialEffectsAllowed === true, hostControl ? hostControl.width : 0,
+        hostControl ? hostControl.height : 0, gloss, texture)
     property point contactPosition: Qt.point(0.5, 0.5)
     readonly property var rimPose: Pull.contactRimPose(contactPosition.x, contactPosition.y,
         rimPress, rimLift, gloss, texture)
     function resetContact() { contactPosition = Qt.point(0.5, 0.5); }
     function recordContact(x, y) {
-        if (!rimAllowed || !control) return;
-        const p = Contact.position(x, y, control.width, control.height);
+        if (!rimAllowed || !hostControl) return;
+        const p = Contact.position(x, y, hostControl.width, hostControl.height);
         contactPosition = Qt.point(p.x, p.y);
     }
     // PointHandler only observes a passive grab. The real Qt button keeps
     // the exclusive grab, click, Space/Return and accessibility semantics.
     property PointHandler contactHandler: PointHandler {
-        parent: motion.control
+        parent: motion.hostControl
         target: null
         enabled: motion.rimAllowed
         acceptedButtons: Qt.LeftButton
         onGrabChanged: (transition, point) => {
-            if (transition === PointerDevice.GrabPassive && motion.control) {
-                const local = motion.control.mapFromItem(null, point.scenePosition.x, point.scenePosition.y);
+            if (transition === PointerDevice.GrabPassive && motion.hostControl) {
+                const local = motion.hostControl.mapFromItem(null, point.scenePosition.x, point.scenePosition.y);
                 motion.recordContact(local.x, local.y);
             } else if (transition === PointerDevice.CancelGrabPassive) motion.resetContact();
         }

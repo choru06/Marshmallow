@@ -22,7 +22,7 @@ TabButton {
     MallowPressMotion {
         id: pressMotion
         theme: control.theme
-        control: control
+        hostControl: control
         pressed: control.down
         active: control.enabled && control.visible
             && control.Window.visibility !== Window.Hidden && control.Window.visibility !== Window.Minimized
