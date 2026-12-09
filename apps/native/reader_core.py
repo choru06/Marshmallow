@@ -28,6 +28,12 @@ SCHEMAS = {
         unread INTEGER NOT NULL, starred INTEGER NOT NULL, FOREIGN KEY(feed) REFERENCES feeds(id))''',
 }
 
+INDEXES = {
+    'articles_feed_seen': 'CREATE INDEX articles_feed_seen ON articles(feed, seen DESC, id)',
+    'articles_seen': 'CREATE INDEX articles_seen ON articles(seen DESC, id)',
+    'articles_unread_feed': 'CREATE INDEX articles_unread_feed ON articles(feed) WHERE unread=1',
+}
+
 
 def https_url(value):
     if type(value) is not str or not 0 < len(value) <= 2048 or UNSAFE_URL.search(value):
@@ -84,6 +90,47 @@ def content(node, tag):
     return ''.join(child.itertext()) if len(child) else child.text or ''
 
 
+def atom_text(node, tag, limit):
+    child = node.find(tag)
+    if child is None:
+        return ''
+    kind = child.get('type', 'text')
+    if kind == 'xhtml':
+        # Atom XHTML has a real XML subtree, not an escaped HTML string.
+        # Walk iteratively to avoid recursion on deeply nested feed markup.
+        namespace = '{http://www.w3.org/1999/xhtml}'
+        wrapper = child.find(namespace + 'div')
+        if wrapper is None:
+            return ''
+        parser = Plain()
+        stack = [(wrapper, False)]
+        while stack:
+            element, closing = stack.pop()
+            if closing:
+                parser.handle_endtag(element.tag[len(namespace):])
+                parser.handle_data(element.tail or '')
+                continue
+            if not element.tag.startswith(namespace):
+                parser.handle_data(element.tail or '')
+                continue
+            name = element.tag[len(namespace):]
+            if name in ('script', 'style', 'iframe', 'object', 'template'):
+                parser.handle_data(element.tail or '')
+                continue
+            parser.handle_starttag(name, ())
+            parser.handle_data(element.text or '')
+            stack.append((element, True))
+            stack.extend((sub, False) for sub in reversed(element))
+        value = ''.join(parser.parts)
+    elif kind == 'text':
+        # Literal angle brackets in a plain Atom text construct are text.
+        value = ''.join(child.itertext())
+    else:
+        # Keep existing escaped HTML compatibility for other declared types.
+        return plain(''.join(child.itertext()), limit)
+    return '\n'.join(' '.join(line.split()) for line in value.splitlines() if line.strip())[:limit]
+
+
 def parse_feed(raw, url):
     https_url(url)
     if type(raw) is not bytes or not 0 < len(raw) <= MAX_FEED:
@@ -103,23 +150,26 @@ def parse_feed(raw, url):
         entries = node.findall(tag + 'entry')
     else:
         raise ValueError('invalid-feed')
-    title = plain(content(node, tag+'title'), 256) or urlsplit(url).hostname
+    title = (atom_text(node, tag+'title', 256) if tag else plain(content(node, 'title'), 256)) or urlsplit(url).hostname
     items, used = [], set()
     for entry in entries[:MAX_ITEMS]:
-        name = plain(content(entry, tag+'title'), 256) or '(제목 없음)'
+        name = (atom_text(entry, tag+'title', 256) if tag else plain(content(entry, 'title'), 256)) or '(제목 없음)'
         link = content(entry, 'link') if not tag else next((e.get('href', '') for e in entry.findall(tag+'link') if e.get('rel', 'alternate') == 'alternate'), '')
         try:
             link = https_url(urljoin(url, link)) if link else ''
         except ValueError:
             link = ''
         date = content(entry, tag+'published') or content(entry, tag+'updated') if tag else content(entry, 'pubDate')
-        identity = content(entry, tag+'id' if tag else 'guid') or link or name + '\n' + date
+        identity = content(entry, tag+'id' if tag else 'guid') or link or (plain(content(entry, tag+'title'), 256) or '(제목 없음)') + '\n' + date
         key = hashlib.sha256(identity.encode('utf-8')).hexdigest()
         if key in used:
             continue
         used.add(key)
-        body = content(entry, tag+'content') or content(entry, tag+'summary') if tag else content(entry, '{http://purl.org/rss/1.0/modules/content/}encoded') or content(entry, 'description')
-        items.append(dict(key=key, title=name, link=link, body=plain(body, MAX_BODY), published=plain(date, 128)))
+        if tag:
+            body = atom_text(entry, tag+'content', MAX_BODY) or atom_text(entry, tag+'summary', MAX_BODY)
+        else:
+            body = plain(content(entry, '{http://purl.org/rss/1.0/modules/content/}encoded') or content(entry, 'description'), MAX_BODY)
+        items.append(dict(key=key, title=name, link=link, body=body, published=plain(date, 128)))
     return title, items, len(entries) > MAX_ITEMS
 
 
@@ -129,30 +179,78 @@ def data_path():
     return root / 'marshmallow' / 'reader' / 'feeds.sqlite3'
 
 
+def matches_terms(title, body, query):
+    title_key = search_key(title)
+    body_key = None
+    for term in query.split():
+        if term in title_key:
+            continue
+        if body is None:
+            return False
+        if body_key is None:
+            body_key = search_key(body)
+        if term not in body_key:
+            return False
+    return True
+
+
 class ReaderStore:
     def __init__(self, path):
         self.db = sqlite3.connect(private_path(path), timeout=0.2, isolation_level=None)
         self.db.row_factory = sqlite3.Row
         self.db.create_function('search_key', 1, search_key, deterministic=True)
+        self.db.create_function('matches_terms', 3, matches_terms, deterministic=True)
         try:
             self.db.execute('PRAGMA trusted_schema=OFF')
             self.db.execute('PRAGMA foreign_keys=ON')
-            with self.transaction():
-                version = self.db.execute('PRAGMA user_version').fetchone()[0]
-                objects = self.db.execute("SELECT type,name,sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'").fetchall()
-                if version == 0 and not objects:
-                    for schema in SCHEMAS.values():
-                        self.db.execute(schema)
-                    self.db.execute('PRAGMA user_version=1')
-                elif version != 1 or len(objects) != len(SCHEMAS) or any(o['type'] != 'table' or o['name'] not in SCHEMAS or ' '.join(o['sql'].split()) != ' '.join(SCHEMAS[o['name']].split()) for o in objects):
-                    raise ValueError('unsupported-schema')
+            self._initialize()
         except BaseException:
             self.db.close()
             raise
 
+    def _schema_state(self):
+        version = self.db.execute('PRAGMA user_version').fetchone()[0]
+        objects = self.db.execute(
+            "SELECT type,name,sql FROM sqlite_master WHERE name NOT GLOB 'sqlite_*' LIMIT 6").fetchall()
+        return version, objects
+
+    @staticmethod
+    def _matches(objects, indexes):
+        expected = {name: ('table', sql) for name, sql in SCHEMAS.items()}
+        if indexes:
+            expected.update({name: ('index', sql) for name, sql in INDEXES.items()})
+        return (len(objects) == len(expected) and all(
+            row['name'] in expected and row['type'] == expected[row['name']][0]
+            and ' '.join((row['sql'] or '').split()) == ' '.join(expected[row['name']][1].split())
+            for row in objects))
+
+    def _initialize(self):
+        # Verify a current database without reserving the writer. Release the
+        # read snapshot before creating/migrating, then recheck under the lock.
+        with self.transaction(write=False):
+            version, objects = self._schema_state()
+            if version == 2:
+                if not self._matches(objects, True):
+                    raise ValueError('unsupported-schema')
+                return
+            if not ((version == 0 and not objects) or (version == 1 and self._matches(objects, False))):
+                raise ValueError('unsupported-schema')
+        with self.transaction():
+            version, objects = self._schema_state()
+            if version == 2 and self._matches(objects, True):
+                return
+            if version == 0 and not objects:
+                for schema in SCHEMAS.values():
+                    self.db.execute(schema)
+            elif version != 1 or not self._matches(objects, False):
+                raise ValueError('unsupported-schema')
+            for schema in INDEXES.values():
+                self.db.execute(schema)
+            self.db.execute('PRAGMA user_version=2')
+
     @contextmanager
-    def transaction(self):
-        self.db.execute('BEGIN IMMEDIATE')
+    def transaction(self, *, write=True):
+        self.db.execute('BEGIN IMMEDIATE' if write else 'BEGIN')
         try:
             yield
             self.db.execute('COMMIT')
@@ -202,9 +300,17 @@ class ReaderStore:
             where.append('feed=?'); args.append(feed)
         if mode != 'all':
             where.append('unread=1' if mode == 'unread' else 'starred=1')
-        for term in search_key(query).split():
-            where.append('(instr(search_key(title),?)>0 OR instr(search_key(body),?)>0)' if body_search else 'instr(search_key(title),?)>0')
-            args.extend([term, term] if body_search else [term])
+        terms = search_key(query).split()
+        if len(terms) > 1:
+            # Normalize each field at most once per row, keeping the original
+            # per-term title-or-body semantics. Single-term searches retain
+            # SQLite's cheap instr path and lazy body evaluation.
+            where.append('matches_terms(title,body,?)' if body_search else 'matches_terms(title,NULL,?)')
+            args.append(' '.join(terms))
+        else:
+            for term in terms:
+                where.append('(instr(search_key(title),?)>0 OR instr(search_key(body),?)>0)' if body_search else 'instr(search_key(title),?)>0')
+                args.extend([term, term] if body_search else [term])
         return ' AND '.join(where), args, 'ASC' if oldest else 'DESC'
 
     def articles(self, feed='', mode='all', query='', body_search=False, oldest=False):

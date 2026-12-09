@@ -108,15 +108,15 @@ Slider {
     // write is never confirmed, the bar returns to the device's actual level.
     property var unconfirmed: []
     readonly property bool awaitingEcho: unconfirmed.length > 0
-    function near(a, b) { return Math.abs(a - b) <= 1; }
     onLevelChanged: {
-        if (held || !isFinite(level)) return;
-        if (awaitingEcho && !near(level, sent)) {
-            if (unconfirmed.some(amount => near(level, amount))) return;
-        }
+        const kind = Geometry.observationKind(level, sent, unconfirmed);
+        if (kind === "invalid" || kind === "stale") return;
         unconfirmed = [];
         echoWait.stop();
-        showReported();
+        // Keep the finger's preview, not its obsolete write baseline. This
+        // also accepts a synchronous final acknowledgement during commit().
+        if (held) sent = Math.round(level);
+        else showReported();
     }
     Timer {
         id: echoWait
@@ -269,6 +269,7 @@ Slider {
             bar.value = Math.round(bar.value / bar.stepSize) * bar.stepSize;
             bar.commit();
             bar.held = false;
+            if (!bar.awaitingEcho) bar.showReported();
         }
         onReleased: finish()
         onCanceled: bar.cancelGesture()

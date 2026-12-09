@@ -8,6 +8,10 @@ from .files_copy import check_cancel
 from .files_mutations import directory_identity, entry_identity, verify_published_entry
 
 
+class MoveUncertain(ValueError):
+    """Rename committed, but the resulting paths or inode could not be verified."""
+
+
 def _rename_noreplace(source_fd, name, destination_fd):
     libc = ctypes.CDLL(None, use_errno=True)
     rename = getattr(libc, 'renameat2', None)
@@ -68,13 +72,16 @@ def move_file(source, expected, source_directory, destination, destination_id, c
                         os.fsync(fd)
                     except OSError:
                         synced = False
-                if receipt is None or receipt[:-1] != expected[:-1]:
-                    raise ValueError('moved file changed')
-                if entry_identity(os.fstat(pinned)) != receipt:
-                    raise ValueError('moved file changed during sync')
-                verify_published_entry(destination_fd, destination, destination_id, name, receipt)
-                if directory_identity(os.lstat(parent)) != source_directory:
-                    raise ValueError('source directory changed after move')
+                try:
+                    if receipt is None or receipt[:-1] != expected[:-1]:
+                        raise ValueError('moved file changed')
+                    if entry_identity(os.fstat(pinned)) != receipt:
+                        raise ValueError('moved file changed during sync')
+                    verify_published_entry(destination_fd, destination, destination_id, name, receipt)
+                    if directory_identity(os.lstat(parent)) != source_directory:
+                        raise ValueError('source directory changed after move')
+                except (OSError, ValueError) as error:
+                    raise MoveUncertain('move committed; check both directories') from error
                 return synced
             finally:
                 os.close(pinned)

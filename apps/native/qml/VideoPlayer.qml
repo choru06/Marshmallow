@@ -81,8 +81,30 @@ MallowWindow {
         subtitleRevision += 1
         player.activeSubtitleTrack = -1
     }
+    function clearReviewDraft() {
+        markerLabel.clear()
+        timecodeField.clear()
+    }
+    function addReviewMarker() {
+        if (!loaded || !player.seekable || markerLabel.inputMethodComposing || !markerLabel.text.trim()) return
+        const next = Review.insertMarker(markers, player.position, player.duration, markerLabel.text)
+        if (next) {
+            markers = next
+            markerLabel.clear()
+            statusText = ""
+        } else statusText = qsTr("중복 위치 또는 마커 한도(128개)를 확인하세요.")
+    }
+    function seekReviewTimecode() {
+        if (!loaded || !player.seekable || timecodeField.inputMethodComposing) return
+        const ms = Review.parseTimecode(timecodeField.text, player.duration)
+        if (ms >= 0) {
+            seekTo(ms)
+            statusText = ""
+        } else statusText = qsTr("영상 범위 안의 HH:MM:SS.mmm 값을 입력하세요.")
+    }
     function unload() {
         generation += 1
+        clearReviewDraft()
         markers = []
         clearLoop()
         currentIndex = -1
@@ -95,6 +117,7 @@ MallowWindow {
         const result = host.videoSource(index)
         if (!result.ok) { statusText = result.error; return false }
         generation += 1
+        clearReviewDraft()
         markers = []
         clearLoop()
         player.stop()
@@ -111,6 +134,12 @@ MallowWindow {
         const result = host.addVideoFiles(Array.from(urls))
         if (!result.ok) { statusText = result.error; return }
         statusText = ""
+        if (loaded && result.refreshed.includes(currentIndex)) {
+            // Do not silently resume a different version of the playing file.
+            unload()
+            statusText = qsTr("영상이 갱신되었습니다. 목록에서 다시 재생하세요.")
+            return
+        }
         if (!loaded && queue.length) playIndex(0)
     }
     function removeIndex(index) {
@@ -230,8 +259,12 @@ MallowWindow {
             const token = root.generation
             Qt.callLater(() => {
                 if (token !== root.generation || player.mediaStatus !== MediaPlayer.EndOfMedia) return
-                if (root.loopActive) { root.restartLoop(true); return }
-                if (root.autoNext && root.currentIndex + 1 < root.queue.length) root.playIndex(root.currentIndex + 1)
+                const action = Review.endAction(root.loopActive, root.autoNext,
+                    root.currentIndex + 1 < root.queue.length, reviewDialog.visible)
+                if (action === "loop") root.restartLoop(true)
+                else if (action === "next") root.playIndex(root.currentIndex + 1)
+                else if (action === "hold")
+                    root.statusText = qsTr("검토 중인 영상의 재생이 끝났습니다. 검토를 닫고 다음 영상을 선택할 수 있습니다.")
                 else root.statusText = root.autoNext ? qsTr("재생 목록이 끝났습니다.") : qsTr("재생이 끝났습니다.")
             })
         }
@@ -247,7 +280,8 @@ MallowWindow {
         padding: 10
         title: qsTr("재생 검토 도구")
         modal: true
-        closePolicy: Popup.CloseOnEscape
+        readonly property bool composing: markerLabel.inputMethodComposing || timecodeField.inputMethodComposing
+        closePolicy: composing ? Popup.NoAutoClose : Popup.CloseOnEscape
         onClosed: if (root.visible) reviewButton.forceActiveFocus()
         background: Rectangle {
             color: root.theme.window
@@ -360,21 +394,20 @@ MallowWindow {
                     Layout.fillWidth: true
                     MallowField {
                         id: markerLabel
+                        objectName: "videoMarkerLabel"
                         theme: root.theme
                         Layout.fillWidth: true
                         maximumLength: 80
                         placeholderText: qsTr("검토 메모")
                         Accessible.name: placeholderText
+                        onAccepted: root.addReviewMarker()
                     }
                     MallowButton {
                         theme: root.theme
+                        objectName: "videoAddMarker"
                         text: qsTr("마커 추가")
                         enabled: root.loaded && player.seekable && !markerLabel.inputMethodComposing && !!markerLabel.text.trim()
-                        onClicked: {
-                            const next = Review.insertMarker(root.markers, player.position, player.duration, markerLabel.text)
-                            if (next) { root.markers = next; markerLabel.clear() }
-                            else root.statusText = qsTr("중복 위치 또는 마커 한도(128개)를 확인하세요.")
-                        }
+                        onClicked: root.addReviewMarker()
                     }
                 }
                 Repeater {
@@ -401,21 +434,19 @@ MallowWindow {
                     Layout.fillWidth: true
                     MallowField {
                         id: timecodeField
+                        objectName: "videoTimecodeField"
                         theme: root.theme
                         Layout.fillWidth: true
                         maximumLength: 16
                         placeholderText: "00:01:23.500"
                         Accessible.name: qsTr("이동할 타임코드")
+                        onAccepted: root.seekReviewTimecode()
                     }
                     MallowButton {
                         theme: root.theme
                         text: qsTr("이동")
                         enabled: root.loaded && player.seekable && !timecodeField.inputMethodComposing
-                        onClicked: {
-                            const ms = Review.parseTimecode(timecodeField.text, player.duration)
-                            if (ms >= 0) root.seekTo(ms)
-                            else root.statusText = qsTr("영상 범위 안의 HH:MM:SS.mmm 값을 입력하세요.")
-                        }
+                        onClicked: root.seekReviewTimecode()
                     }
                 }
                 MallowButton {
@@ -424,7 +455,20 @@ MallowWindow {
                     text: root.fitMode === 0 ? qsTr("화면: 맞춤") : root.fitMode === 1 ? qsTr("화면: 채우기") : qsTr("화면: 늘이기")
                     onClicked: root.fitMode = (root.fitMode + 1) % 3
                 }
-                MallowSwitch { theme: root.theme; Layout.fillWidth: true; text: qsTr("자동 다음 영상"); checked: root.autoNext; onToggled: root.autoNext = checked }
+                MallowSwitch {
+                    theme: root.theme
+                    Layout.fillWidth: true
+                    text: qsTr("자동 다음 영상")
+                    Accessible.description: qsTr("검토 도구를 열어 둔 동안에는 현재 영상을 유지합니다.")
+                    checked: root.autoNext
+                    onToggled: root.autoNext = checked
+                }
+                MallowLabel {
+                    theme: root.theme
+                    Layout.fillWidth: true
+                    text: qsTr("검토 도구를 열어 둔 동안에는 영상이 끝나도 다음 영상으로 넘어가지 않습니다.")
+                    font.pixelSize: root.theme.caption
+                }
                 RowLayout {
                     Layout.fillWidth: true
                     MallowButton { theme: root.theme; text: "A−"; Accessible.name: qsTr("외부 자막 축소"); enabled: root.subtitleSizeOffset > -12; onClicked: root.subtitleSizeOffset -= 2 }
@@ -489,6 +533,7 @@ MallowWindow {
             theme: root.theme
             text: qsTr("닫기")
             objectName: "videoCloseReview"
+            enabled: !reviewDialog.composing
             onClicked: reviewDialog.close()
         }
     }

@@ -16,6 +16,7 @@ MallowWindow {
     property bool selecting: false
     property var selectedRows: ({})
     readonly property int selectedCount: Object.keys(selectedRows).length
+    readonly property bool allVisibleSelected: selectedCount > 0 && selectedCount === snapshot.rows.filter(row => !row.done).length
     property var completionUndo: null
     property string expandedTask: ""
     property var snapshot: ({rows: [], counts: ({}), projects: []})
@@ -47,9 +48,19 @@ MallowWindow {
         project = ""
         refresh()
     }
+    function creationDate() {
+        return mode === "today" ? host.taskDateOffset(0) : mode === "upcoming" ? host.taskDateOffset(1) : ""
+    }
+    function toggleAllVisible() {
+        const next = ({})
+        if (!allVisibleSelected) {
+            for (const row of snapshot.rows) if (!row.done) next[row.id] = row.revision
+        }
+        selectedRows = next
+    }
     function newTask() {
         if (!host.tasksAvailable || editor.visible) return
-        editor.edit(null, mode === "projects" ? project : "", mode === "today" ? today : "")
+        editor.edit(null, mode === "projects" ? project : "", creationDate())
     }
     function toggleSelection(row) {
         if (row.done) return
@@ -69,9 +80,9 @@ MallowWindow {
         else status = result.error
     }
     function addQuick() {
-        if (!quickTitle.text.trim() || quickTitle.inputMethodComposing) return
+        if (!host.tasksAvailable || mode === "done" || !quickTitle.text.trim() || quickTitle.inputMethodComposing) return
         if (mode === "projects" && !project) return
-        const planned = mode === "today" ? host.taskDateOffset(0) : mode === "upcoming" ? host.taskDateOffset(1) : ""
+        const planned = creationDate()
         const result = host.quickAddTask(quickTitle.text, mode === "projects" ? project : "", planned)
         if (!result.ok) { status = result.error; return }
         quickTitle.clear()
@@ -254,7 +265,7 @@ MallowWindow {
                         Layout.fillWidth: true
                         maximumLength: 160
                         placeholderText: root.mode === "projects" && !root.project ? qsTr("프로젝트 먼저 선택") : qsTr("할 일 바로 추가")
-                        enabled: root.mode !== "projects" || !!root.project
+                        enabled: root.host.tasksAvailable && (root.mode !== "projects" || !!root.project)
                         Accessible.name: placeholderText
                         onAccepted: root.addQuick()
                     }
@@ -272,11 +283,15 @@ MallowWindow {
                     columns: root.wide ? 4 : 2
                     Layout.fillWidth: true
                     visible: root.selecting
-                    MallowButton { theme: root.theme; text: qsTr("전체 %1").arg(root.selectedCount); Layout.fillWidth: true; onClicked: {
-                        const next = ({})
-                        for (const row of root.snapshot.rows) if (!row.done) next[row.id] = row.revision
-                        root.selectedRows = next
-                    } }
+                    MallowButton {
+                        theme: root.theme
+                        objectName: "taskSelectAll"
+                        text: root.allVisibleSelected ? qsTr("전체 해제") : qsTr("전체 선택")
+                        Accessible.name: text + qsTr(" · %1개 선택됨").arg(root.selectedCount)
+                        Layout.fillWidth: true
+                        enabled: root.snapshot.rows.some(row => !row.done)
+                        onClicked: root.toggleAllVisible()
+                    }
                     MallowButton { theme: root.theme; text: qsTr("오늘"); Layout.fillWidth: true; enabled: root.selectedCount > 0; onClicked: root.scheduleSelected(root.host.taskDateOffset(0)) }
                     MallowButton { theme: root.theme; text: qsTr("내일"); Layout.fillWidth: true; enabled: root.selectedCount > 0; onClicked: root.scheduleSelected(root.host.taskDateOffset(1)) }
                     MallowButton { theme: root.theme; text: qsTr("날짜…"); Layout.fillWidth: true; enabled: root.selectedCount > 0; onClicked: { scheduleDialog.savedRows = root.selectionSnapshot(); scheduleDialog.dateText = root.today; scheduleDialog.open() } }
@@ -291,7 +306,7 @@ MallowWindow {
                 MallowLabel {
                     theme: root.theme
                     Layout.fillWidth: true
-                    text: root.status || (root.snapshot.rows.length ? qsTr("%1개 할 일").arg(root.snapshot.rows.length) : qsTr("할 일이 없습니다."))
+                    text: root.selecting ? qsTr("%1개 선택됨").arg(root.selectedCount) + (root.status ? " · " + root.status : "") : root.status || (root.snapshot.rows.length ? qsTr("%1개 할 일").arg(root.snapshot.rows.length) : qsTr("할 일이 없습니다."))
                     textFormat: Text.PlainText
                     objectName: "taskStatus"
                 }
@@ -356,7 +371,7 @@ MallowWindow {
                         MallowButton {
                             theme: root.theme
                             text: root.expandedTask === row.modelData.id ? "▴" : "▾"
-                            Accessible.name: qsTr("체크리스트 펼치기")
+                            Accessible.name: root.expandedTask === row.modelData.id ? qsTr("체크리스트 접기") : qsTr("체크리스트 펼치기")
                             visible: row.modelData.total > 0 && !root.selecting
                             onClicked: root.expandedTask = root.expandedTask === row.modelData.id ? "" : row.modelData.id
                         }
@@ -369,7 +384,7 @@ MallowWindow {
                                 theme: root.theme
                                 Layout.fillWidth: true
                                 text: (modelData.done ? "✓ " : "□ ") + modelData.title
-                                Accessible.name: qsTr("체크리스트: ") + modelData.title
+                                Accessible.name: (modelData.done ? qsTr("체크 해제: ") : qsTr("체크 완료: ")) + modelData.title
                                 onClicked: root.toggleItem(row.modelData, index)
                             }
                         }

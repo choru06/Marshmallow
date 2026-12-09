@@ -46,6 +46,8 @@ def fixture(kind, count=200):
         else:
             link.text = address
         body = ET.SubElement(row, tag+'content' if tag else 'description')
+        if tag:
+            body.set('type', 'html')
         body.text = ('<p>한글 &amp; news <b>bold</b></p><script>hide</script>' * 12
                      if tag else '한글 뉴스 Plain text  ' * 50)
         ET.SubElement(row, tag+'published' if tag else 'pubDate').text = '2026-01-01'

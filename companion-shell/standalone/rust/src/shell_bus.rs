@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
-use std::{ffi::OsString, io, path::{Path, PathBuf}, process::{Command, Stdio}, sync::mpsc, thread, time::{Duration, Instant}};
+use std::{ffi::OsString, io, os::fd::{AsRawFd, FromRawFd, OwnedFd}, path::{Path, PathBuf},
+    process::{Child, Command, ExitStatus, Stdio}, sync::mpsc, thread, time::{Duration, Instant}};
 use tokio::sync::oneshot;
 
 fn ipc_args(path: &Path, method: &str) -> Option<Vec<OsString>> {
@@ -27,31 +28,81 @@ fn timed_out() -> io::Error {
     io::Error::new(io::ErrorKind::TimedOut, "shell IPC deadline exceeded; outcome may be unconfirmed")
 }
 
+// The owned child has not been reaped. Its PID cannot be reused before
+// wait/try_wait. pidfd_open also succeeds for a child that already exited.
+fn open_pidfd(child: &Child) -> Option<OwnedFd> {
+    // SAFETY: scalar PID/flags only. A nonnegative result is a newly
+    // owned close-on-exec descriptor, closed by OwnedFd on every path.
+    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, child.id() as libc::pid_t, 0u32) };
+    if fd < 0 { None } else { Some(unsafe { OwnedFd::from_raw_fd(fd as libc::c_int) }) }
+}
+
+fn wait_polling(child: &mut Child, deadline: Instant) -> io::Result<ExitStatus> {
+    loop {
+        if let Some(status) = child.try_wait()? { return Ok(status); }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() { return Err(timed_out()); }
+        thread::sleep(remaining.min(CHILD_POLL));
+    }
+}
+
+fn wait_pidfd(child: &mut Child, fd: &OwnedFd, deadline: Instant) -> io::Result<ExitStatus> {
+    let mut pollfd = libc::pollfd { fd: fd.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return child.try_wait()?.ok_or_else(timed_out);
+        }
+        // Round up, never turn a positive sub-ms deadline into a busy poll.
+        let ms = remaining.as_millis().saturating_add(1).min(i32::MAX as u128) as i32;
+        pollfd.revents = 0;
+        // SAFETY: one initialized pollfd lives for this synchronous call;
+        // the owned descriptor remains open for its entire duration.
+        let count = unsafe { libc::poll(&mut pollfd, 1, ms) };
+        if count < 0 {
+            let error = io::Error::last_os_error();
+            if error.kind() == io::ErrorKind::Interrupted { continue; }
+            return Err(error);
+        }
+        if count == 0 { continue; }
+        if pollfd.revents & (libc::POLLIN | libc::POLLHUP) != 0 {
+            // A readable pidfd is exit evidence, not the status itself.
+            // Use the same Child reaper and fail closed on unexpected state.
+            return child.try_wait()?.ok_or_else(|| io::Error::other("shell IPC pidfd without exit"));
+        }
+        return Err(io::Error::other("shell IPC pidfd poll failed"));
+    }
+}
+
 // One worker owns every child. In particular, never retry a toggle after an
 // uncertain exit: the shell may already have handled the command.
 fn run_command(command: &mut Command, deadline: Instant) -> io::Result<()> {
+    run_command_with_pidfd(command, deadline, open_pidfd)
+}
+
+fn run_command_with_pidfd(command: &mut Command, deadline: Instant,
+                          open: impl FnOnce(&Child) -> Option<OwnedFd>) -> io::Result<()> {
     if Instant::now() >= deadline {
         return Err(timed_out());
     }
     let mut child = command.stdin(Stdio::null()).spawn()?;
-    let result = loop {
-        match child.try_wait() {
-            Ok(Some(status)) if status.success() => return Ok(()),
-            Ok(Some(status)) => return Err(io::Error::other(format!("shell IPC exited with {status}"))),
-            Ok(None) => {}
-            Err(error) => break error,
-        }
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            break timed_out();
-        }
-        thread::sleep(remaining.min(CHILD_POLL));
+    // Older/blocked kernels or descriptor exhaustion retain the old
+    // bounded polling path. No new command is spawned on fallback.
+    let result = match open(&child) {
+        Some(fd) => wait_pidfd(&mut child, &fd, deadline),
+        None => wait_polling(&mut child, deadline),
     };
-    // Reap even if the process exited between try_wait and kill. Don't start
-    // another command while the previous direct child is still alive.
-    let _ = child.kill();
-    child.wait()?;
-    Err(result)
+    match result {
+        Ok(status) if status.success() => Ok(()),
+        Ok(status) => Err(io::Error::other(format!("shell IPC exited with {status}"))),
+        Err(error) => {
+            // Reap even if the process exited between observation and kill.
+            // Don't start another command while the previous child lives.
+            let _ = child.kill();
+            child.wait()?;
+            Err(error)
+        }
+    }
 }
 
 fn start_worker(
@@ -224,6 +275,75 @@ mod tests {
         assert!(start.elapsed() < Duration::from_secs(5));
         let mut success = Command::new("true");
         assert!(run_command(&mut success, Instant::now() + Duration::from_secs(2)).is_ok());
+    }
+
+    #[test]
+    fn pidfd_and_forced_fallback_keep_exit_timeout_and_reaping_contract() {
+        use std::cell::Cell;
+        for fallback in [true, false] {
+            for (program, arg, expected) in [("true", "", None), ("sh", "-c", Some(io::ErrorKind::Other)),
+                                             ("sleep", "30", Some(io::ErrorKind::TimedOut))] {
+                let mut cmd = Command::new(program);
+                if program == "sh" { cmd.args([arg, "exit 7"]); }
+                else if !arg.is_empty() { cmd.arg(arg); }
+                let pid = Cell::new(0u32);
+                let opened = Cell::new(false);
+                let deadline = Instant::now() + if program=="sleep" {Duration::from_millis(100)} else {Duration::from_secs(2)};
+                let result = run_command_with_pidfd(&mut cmd, deadline, |child| {
+                    pid.set(child.id());
+                    let fd = if fallback {None} else {open_pidfd(child)};
+                    opened.set(fd.is_some());
+                    fd
+                });
+                match expected {
+                    None => assert!(result.is_ok()),
+                    Some(kind) => assert_eq!(result.unwrap_err().kind(),kind),
+                }
+                // waitpid with WNOHANG may only succeed for an unreaped
+                // child of this process. ECHILD proves the direct child was
+                // reaped, without relying on a reused /proc pathname.
+                let result = unsafe { libc::waitpid(pid.get() as libc::pid_t, std::ptr::null_mut(), libc::WNOHANG) };
+                assert_eq!(result, -1);
+                assert_eq!(io::Error::last_os_error().raw_os_error(),Some(libc::ECHILD));
+                if fallback { assert!(!opened.get()); }
+            }
+        }
+    }
+
+    #[test]
+    fn pidfd_reports_already_exited_child_without_sleep() {
+        let mut child = Command::new("true").spawn().unwrap();
+        let Some(fd)=open_pidfd(&child) else {
+            child.wait().unwrap(); eprintln!("pidfd unavailable: fallback covered separately"); return;
+        };
+        // The child may already be a zombie when we start waiting.
+        std::thread::sleep(Duration::from_millis(20));
+        assert!(wait_pidfd(&mut child,&fd,Instant::now()+Duration::from_secs(1)).unwrap().success());
+    }
+
+    #[test]
+    #[ignore = "real child comparison, explicitly run in standalone CI"]
+    fn compare_shell_child_wait() {
+        let mut probe = Command::new("true").spawn().unwrap();
+        let supported = open_pidfd(&probe).is_some();
+        probe.wait().unwrap();
+        if !supported { eprintln!("pidfd unavailable: no comparative result"); return; }
+        for delay in ["0","0.025","0.105"] {
+            let mut samples=[Vec::new(),Vec::new()];
+            for round in 0..21 {
+                for mode in if round%2==0 {[0,1]} else {[1,0]} {
+                    let mut command=Command::new("sleep");command.arg(delay);
+                    let start=Instant::now();
+                    run_command_with_pidfd(&mut command,start+Duration::from_secs(2), |child| {
+                        if mode==0 {None} else {Some(open_pidfd(child).expect("pidfd disappeared during comparison"))}
+                    }).unwrap();
+                    if round>0 {samples[mode].push(start.elapsed().as_secs_f64()*1000.0);}
+                }
+            }
+            let mut sorted=samples.clone();for values in &mut sorted {values.sort_by(f64::total_cmp);}
+            println!("sleep {delay}: polling_ms={:?}, pidfd_ms={:?}, median_ms={:.3}->{:.3}",
+                samples[0],samples[1],(sorted[0][9]+sorted[0][10])/2.0,(sorted[1][9]+sorted[1][10])/2.0);
+        }
     }
 
     #[tokio::test(flavor = "current_thread")]

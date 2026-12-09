@@ -50,6 +50,15 @@ Item {
         Accessible.checked: card.chosen
         Accessible.onPressAction: if (enabled) card.clicked()
         onClicked: card.clicked()
+        Keys.onPressed: event => {
+            if ((event.key !== Qt.Key_Return && event.key !== Qt.Key_Enter)
+                    || (event.modifiers & ~Qt.KeypadModifier) !== Qt.NoModifier) {
+                event.accepted = false;
+                return;
+            }
+            event.accepted = true;
+            if (!event.isAutoRepeat && applyButton.enabled) applyButton.click();
+        }
         PointerPull { id: applyPull; objectName: "recipePointerPull"; control: applyButton; theme: card.theme; pressed: applyButton.pressed || applyButton.down }
         background: Item {
             property alias radius: applyFace.radius
@@ -101,6 +110,19 @@ Item {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 spacing: 0
+                // Shape as well as tint, with a fixed slot to avoid reflow.
+                Item {
+                    Layout.preferredWidth: 16
+                    Layout.minimumWidth: 16
+                    Layout.fillHeight: true
+                    ControlTileMark {
+                        objectName: "recipeSelectionMark"
+                        anchors.verticalCenter: parent.verticalCenter
+                        visible: card.chosen
+                        color: applyButton.strongPress ? card.theme.paper : card.theme.berry
+                        markColor: applyButton.strongPress ? card.theme.pressedStrong : card.theme.paper
+                    }
+                }
                 Text {
                     Layout.fillWidth: true
                     objectName: "recipeTitle"
@@ -141,6 +163,15 @@ Item {
         Accessible.checked: card.favorite
         Accessible.onToggleAction: if (enabled) card.favoriteRequested()
         onClicked: card.favoriteRequested()
+        Keys.onPressed: event => {
+            if ((event.key !== Qt.Key_Return && event.key !== Qt.Key_Enter)
+                    || (event.modifiers & ~Qt.KeypadModifier) !== Qt.NoModifier) {
+                event.accepted = false;
+                return;
+            }
+            event.accepted = true;
+            if (!event.isAutoRepeat && favoriteButton.enabled) favoriteButton.click();
+        }
         ToolTip.visible: hovered
         ToolTip.delay: 700
         ToolTip.text: card.favorite ? "즐겨찾기에서 빼기" : "즐겨찾기에 담기"

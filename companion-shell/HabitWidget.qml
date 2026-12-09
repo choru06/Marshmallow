@@ -2,6 +2,7 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Layouts
+import "HabitProgress.js" as Progress
 
 ColumnLayout {
     id: widget
@@ -17,10 +18,10 @@ ColumnLayout {
     readonly property bool achieved: goal > 0 && count >= goal
     readonly property bool confirmedAchieved: theme.habitGoal > 0 && theme.habitCount >= theme.habitGoal
     readonly property bool writable: theme.settingsWritable !== false
-    readonly property real progress: goal > 0 ? Math.max(0, Math.min(1, count / goal)) : 0
+    readonly property real progress: Progress.fraction(count, goal)
     // Use the same denominator for the visual comparison. The achievement
     // stamp below requires the persisted goal and count, not queued intent.
-    readonly property real confirmedProgress: goal > 0 ? Math.max(0, Math.min(1, theme.habitCount / goal)) : 0
+    readonly property real confirmedProgress: Progress.fraction(theme.habitCount, goal)
     readonly property bool pendingProgress: count !== theme.habitCount || goal !== theme.habitGoal
     readonly property bool achievementConfirmed: achieved && confirmedAchieved && !pendingProgress
     onPaintActiveChanged: if (!paintActive) {
@@ -115,13 +116,17 @@ ColumnLayout {
         id: track
         objectName: "widgetHabitProgress"
         Layout.fillWidth: true
-        implicitHeight: 6
+        implicitHeight: 8
         radius: height / 2
         color: widget.theme.tint
+        border.width: widget.theme.highContrast === true || widget.theme.reduceTransparency === true ? 1 : 0
+        border.color: widget.theme.berry
         Accessible.role: Accessible.ProgressBar
         Accessible.name: "습관 진행률 " + Math.round(widget.progress * 100) + "%"
         Accessible.description: widget.pendingProgress
             ? "저장된 횟수 " + widget.theme.habitCount + ", 저장 중인 횟수 " + widget.count
+                + (widget.count > widget.theme.habitCount ? ", 횟수 증가"
+                    : widget.count < widget.theme.habitCount ? ", 횟수 감소" : "")
             : "저장된 횟수 " + widget.theme.habitCount
         // Paint only one normalized fraction. Resize is exact geometry, not
         // another animation. Pending changes use a separate outlined segment.
@@ -161,11 +166,13 @@ ColumnLayout {
             }
         }
         Rectangle {
+            id: pendingFill
             objectName: "widgetHabitPendingFill"
-            readonly property real start: Math.min(widget.progress, widget.confirmedProgress)
-            readonly property real end: Math.max(widget.progress, widget.confirmedProgress)
-            width: track.width * (end - start)
-            x: habitFill.mirrored ? track.width * (1 - end) : track.width * start
+            readonly property var span: Progress.span(track.width, widget.confirmedProgress,
+                widget.progress, habitFill.mirrored)
+            readonly property int direction: span.direction
+            width: span.width
+            x: span.x
             height: track.height
             radius: Math.min(width, height) / 2
             color: "transparent"
@@ -173,6 +180,28 @@ ColumnLayout {
             border.width: 1
             visible: widget.pendingProgress && width > 0
             Accessible.ignored: true
+            // A plus/minus pressed into the pending outline makes the
+            // two opposite transactions distinguishable without hue or motion.
+            Item {
+                objectName: "widgetHabitPendingMark"
+                anchors.centerIn: parent
+                width: 7
+                height: 6
+                visible: pendingFill.span.markVisible && pendingFill.direction !== 0
+                Accessible.ignored: true
+                Rectangle {
+                    anchors.centerIn: parent
+                    width: 7; height: 1.5; radius: 0.75
+                    color: widget.theme.berry
+                }
+                Rectangle {
+                    objectName: "widgetHabitPendingIncrease"
+                    anchors.centerIn: parent
+                    width: 1.5; height: 6; radius: 0.75
+                    color: widget.theme.berry
+                    visible: pendingFill.direction > 0
+                }
+            }
         }
     }
     RowLayout {

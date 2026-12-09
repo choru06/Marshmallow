@@ -6,6 +6,12 @@ import Marshmallow.Kit 1.0
 MallowCard {
     id: pane
     required property var host
+    property string selectedLeftPath: ""
+    signal transferRequested(string path, bool fromRight, bool moving)
+    readonly property string selectedRightPath: entries.currentItem?.modelData.kind === "file"
+        ? entries.currentItem.modelData.path : ""
+    readonly property bool transferReady: available && !composing && host.currentPath.length > 0
+        && host.splitPath.length > 0 && host.currentPath !== host.splitPath
     readonly property bool composing: folder.inputMethodComposing || splitSearch.inputMethodComposing
     readonly property bool available: !host.busy && !host.previewBusy && !host.copySelectionMode
     function refilter() { host.filterSplit(splitSearch.text, hiddenButton.checked, splitSort.currentValue) }
@@ -207,6 +213,53 @@ MallowCard {
             Layout.fillWidth: true
             visible: pane.available && entries.count === 0
             text: qsTr("표시할 항목이 없습니다.")
+        }
+        RowLayout {
+            Layout.fillWidth: true
+            MallowButton {
+                objectName: "filesCopyToRight"
+                Layout.minimumWidth: 48
+                Layout.preferredWidth: 1
+                theme: pane.theme
+                Layout.fillWidth: true
+                text: qsTr("복사 →")
+                Accessible.name: qsTr("왼쪽 선택 파일을 오른쪽으로 복사")
+                enabled: pane.transferReady && pane.selectedLeftPath.length > 0
+                onClicked: pane.transferRequested(pane.selectedLeftPath, false, false)
+            }
+            MallowButton {
+                objectName: "filesCopyToLeft"
+                Layout.minimumWidth: 48
+                Layout.preferredWidth: 1
+                theme: pane.theme
+                Layout.fillWidth: true
+                text: qsTr("← 복사")
+                Accessible.name: qsTr("오른쪽 선택 파일을 왼쪽으로 복사")
+                enabled: pane.transferReady && pane.selectedRightPath.length > 0
+                onClicked: pane.transferRequested(pane.selectedRightPath, true, false)
+            }
+            MallowButton {
+                objectName: "filesMoveToRight"
+                Layout.minimumWidth: 48
+                Layout.preferredWidth: 1
+                theme: pane.theme
+                Layout.fillWidth: true
+                text: qsTr("이동 →")
+                Accessible.name: qsTr("왼쪽 선택 파일을 오른쪽으로 이동")
+                enabled: pane.transferReady && pane.selectedLeftPath.length > 0
+                onClicked: pane.transferRequested(pane.selectedLeftPath, false, true)
+            }
+            MallowButton {
+                objectName: "filesMoveToLeft"
+                Layout.minimumWidth: 48
+                Layout.preferredWidth: 1
+                theme: pane.theme
+                Layout.fillWidth: true
+                text: qsTr("← 이동")
+                Accessible.name: qsTr("오른쪽 선택 파일을 왼쪽으로 이동")
+                enabled: pane.transferReady && pane.selectedRightPath.length > 0
+                onClicked: pane.transferRequested(pane.selectedRightPath, true, true)
+            }
         }
         MallowLabel {
             theme: pane.theme
