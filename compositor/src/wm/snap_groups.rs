@@ -83,7 +83,9 @@ impl<T: Clone + Eq> Groups<T> {
     }
 
     /// Find the active group only if the stack can relocate all its members.
-    pub fn movable_group(&self, stack: &Stack<T>, anchor: &T, destination: u8) -> Option<&Group<T>> {
+    pub fn movable_group(&self, stack: &Stack<T>, anchor: &T, destination: u8) -> Option<&Group<T>>
+    where T: std::hash::Hash
+    {
         let group = self.group_of(anchor)?;
         (group.workspace == stack.active_workspace()
             && stack.is_visible(anchor)
@@ -98,7 +100,9 @@ impl<T: Clone + Eq> Groups<T> {
         stack: &mut Stack<T>,
         anchor: &T,
         destination: u8,
-    ) -> bool {
+    ) -> bool
+    where T: std::hash::Hash
+    {
         let source = stack.active_workspace();
         if !stack.is_visible(anchor) {
             return false;
