@@ -1,6 +1,7 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import "motion.js" as Motion
+import "ReachLayout.js" as Reach
 import QtQuick.Controls as QQC
 import QtQuick.Layouts
 import Quickshell
@@ -973,7 +974,15 @@ Scope {
     }
     // Finger travel, in pixels, that brings a pulled sheet fully into place.
     readonly property real pullTravel: 120
+    readonly property string reachHand: Reach.hand(theme.reachHand)
+    onReachHandChanged: {
+        cancelShellGestures();
+        settlePull();
+    }
     function beginPull(name, origin) {
+        // Keep the top-chip swipe as an explicit release action; its live
+        // top-edge preview would contradict the bottom-anchored sheet.
+        if (reachHand !== "off") return false;
         if (page !== "" || notificationBusy || (content.item && content.item.operationBusy)) return false;
         finishStartup();
         captureSheetSource(origin);
@@ -1033,8 +1042,8 @@ Scope {
         function onHeightChanged() { scene.cancelShellGestures(); }
     }
     readonly property bool dockShown: !dockAutomatic || (dockRequested && page === "")
-    readonly property bool dockProtected: dock.bubbleMenu || dockKeyboardGrant || edgePress.pressed || edgeSwipe.pressed || dockSwipe.pressed || dockPress.active || dockApps.down || dockHome.down || dockWindows.down || dockOverflow.down
-                                        || (dockKeyboard && (dockApps.visualFocus || dockHome.visualFocus || dockWindows.visualFocus || dockOverflow.visualFocus))
+    readonly property bool dockProtected: dock.bubbleMenu || dockKeyboardGrant || edgePress.pressed || edgeSwipe.pressed || dockSwipe.pressed || dockPress.active || dockApps.down || dockHome.down || dockWindows.down || dockOverflow.down || dockControls.down
+                                        || (dockKeyboard && (dockApps.visualFocus || dockHome.visualFocus || dockWindows.visualFocus || dockOverflow.visualFocus || dockControls.visualFocus))
                                         || (!dockTouch && (edgeHover.hovered || dockHover.hovered))
     function revealDock(keyboard, touch) {
         finishStartup();
@@ -2661,7 +2670,7 @@ Scope {
                 const item = pinnedRepeater.itemAt(i);
                 if (item) stops.push(item);
             }
-            for (const item of [dockOverflow, dockHome, dockWindows]) if (item.visible) stops.push(item);
+            for (const item of [dockOverflow, dockHome, dockWindows, dockControls]) if (item.visible) stops.push(item);
             return stops;
         }
         function moveDockFocus(step) {
@@ -3500,6 +3509,24 @@ Scope {
                     label: "열린 창"
                     plain: true
                     onClicked: scene.openPage("windows", "dock-windows")
+                }
+                TouchButton {
+                    id: dockControls
+                    objectName: "dockReachControls"
+                    theme: scene.theme
+                    // On extremely narrow outputs preserve existing dock targets.
+                    // The top status chip remains a direct button alternative.
+                    visible: scene.reachHand !== "off" && scene.targetScreen.width >= 480
+                    Layout.preferredWidth: dock.buttonSize
+                    Layout.preferredHeight: dock.buttonSize
+                    curve: dock.buttonSize / 2
+                    iconSize: 24
+                    symbol: "preferences-system"
+                    label: "제어 센터"
+                    plain: true
+                    onHoveredChanged: hovered ? dock.showBubble(label, dockControls, null, false) : dock.leaveBubble(dockControls)
+                    onVisualFocusChanged: visualFocus ? dock.showBubble(label, dockControls, null, false) : dock.leaveBubble(dockControls)
+                    onClicked: scene.openPage("controls")
                 }
             }
         }

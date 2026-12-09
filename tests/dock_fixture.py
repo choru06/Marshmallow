@@ -88,6 +88,7 @@ import QtQuick.Controls as QQC
 import QtQuick.Layouts
 import "design.js" as Design
 import "motion.js" as Motion
+import "ReachLayout.js" as Reach
 import "ListSync.js" as ListSync
 import "DockCandy.js" as DockCandy
 import "DockEntries.js" as DockEntries

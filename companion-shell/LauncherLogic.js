@@ -443,6 +443,7 @@ var settingPages = [
     {id:"materials", name:"재질과 장식", keywords:["재질","토핑","광택","질감","효과","material","texture","effect"], page:"appearance", section:"appearance", hint:"모양 · 직접 조합"},
     {id:"font", name:"글꼴", keywords:["서체","글자","나눔스퀘어라운드","suit","font","typography"], page:"appearance", section:"appearance", hint:"모양 · 글꼴", focusTarget:"fontSelector"},
     {id:"accessibility", name:"접근성 설정", keywords:["접근성","accessibility"], page:"appearance", section:"behavior", hint:"모양 · 화면 동작"},
+    {id:"reach-hand", name:"한 손 조작", keywords:["한 손 조작","한손 모드","한 손 모드","one handed mode","reachability"], page:"appearance", section:"behavior", hint:"접근성 · 화면", focusTarget:"reachHandSelector"},
     {id:"contrast", name:"고대비 모드", keywords:["고대비","high contrast","contrast"], page:"appearance", section:"behavior", hint:"접근성 · 화면", focusTarget:"highContrastToggle"},
     {id:"transparency", name:"투명도 줄이기", keywords:["투명도 줄이기","투명도 감소","reduce transparency"], page:"appearance", section:"behavior", hint:"접근성 · 화면", focusTarget:"reduceTransparencyToggle"},
     {id:"text-size", name:"글자 크기", keywords:["글자 크기","글씨 크기","텍스트 크기","text size","font size"], page:"appearance", section:"appearance", hint:"접근성 · 글꼴", focusTarget:"textScaleSelector"},
@@ -495,7 +496,7 @@ var settingIndex = buildIndex(settingPages, false);
 function accessibilityNavigation(text) {
     const query = normalized(text);
     return settingPages.find(entry =>
-        ["accessibility","contrast","transparency","text-size","reduce-motion"].includes(entry.id)
+        ["accessibility","contrast","transparency","text-size","reduce-motion","reach-hand"].includes(entry.id)
         && [entry.name].concat(entry.keywords).some(word => normalized(word) === query)) || null;
 }
 
@@ -595,7 +596,7 @@ function settingSuggestions(text, features, taken) {
 
 // The only controls a settings result may ask the destination page to focus.
 var settingFocusTargets = ["wifiToggle", "networkInfoToggle", "brightnessSlider", "volumeSlider", "bluetoothToggle",
-    "fontSelector", "backupSection", "highContrastToggle", "reduceTransparencyToggle", "textScaleSelector", "reducedMotionToggle", "defaultAppsToggle", "magnifierToggle", "autoPowerModeToggle", "autoLockToggle", "systemTimeToggle", "startupAppsToggle",
+    "fontSelector", "backupSection", "reachHandSelector", "highContrastToggle", "reduceTransparencyToggle", "textScaleSelector", "reducedMotionToggle", "defaultAppsToggle", "magnifierToggle", "autoPowerModeToggle", "autoLockToggle", "systemTimeToggle", "startupAppsToggle",
     "homeStorageRefresh", "externalStorageRefresh", "recentFilesToggle", "deviceInfoToggle", "standaloneDiagnosticsToggle",
     "screenRecordingToggle", "clipboardCurrent", "timerCurrent", "audioOutputPicker", "audioInputPicker", "audioDevicesToggle", "inputCheckToggle", "keepAwakeCurrent", "dndToggle"];
 function settingFocusTarget(entry) {

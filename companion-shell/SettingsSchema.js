@@ -32,7 +32,7 @@ var profileKeys = [
 ];
 // Accessibility and behaviour choices. Presets, saved presets and "기본값으로"
 // change the look; they never switch these, which stay the user's own.
-var behaviourKeys = ["textScale", "highContrast", "reduceTransparency", "animationsEnabled", "reducedMotion", "fades", "touchGesturesEnabled", "dockAutoHide", "weatherUnits", "graphicsQuality", "graphicsOnBattery", "autoLockMinutes", "autoPowerMode"];
+var behaviourKeys = ["textScale", "highContrast", "reduceTransparency", "animationsEnabled", "reducedMotion", "fades", "touchGesturesEnabled", "reachHand", "dockAutoHide", "weatherUnits", "graphicsQuality", "graphicsOnBattery", "autoLockMinutes", "autoPowerMode"];
 
 function isObject(value) {
     return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -343,6 +343,7 @@ function normalize(data, design) {
         styleApps: flag(data.styleApps, false),
         dockAutoHide: flag(data.dockAutoHide, true),
         touchGesturesEnabled: flag(data.touchGesturesEnabled, true),
+        reachHand: choice(data.reachHand, ["off", "left", "right"], "off"),
         shellNotifications: flag(data.shellNotifications, false),
         doNotDisturb: flag(data.doNotDisturb, false),
         desktopWidget: flag(data.desktopWidget, true),
