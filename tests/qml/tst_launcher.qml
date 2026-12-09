@@ -716,9 +716,9 @@ Item {
             scene.exactAppIds = true;
             scene.runningIds = ["test.editor"];
             tryVerify(() => launcher.runningId(upper) === "" && launcher.runningId(lower) === "test.editor");
-            scene.standaloneMonitor = false;
+            scene.exactAppIds = false;
             tryVerify(() => launcher.runningId(upper) === "" && launcher.runningId(lower) === "");
-            scene.standaloneMonitor = true;
+            scene.exactAppIds = true;
             scene.runningIds = ["TEST.EDITOR"];
             tryVerify(() => launcher.runningId(upper) === "" && launcher.runningId(lower) === "");
             testTheme.pinnedApps = [];
@@ -728,6 +728,7 @@ Item {
             launcher.togglePin(upper);
             compare(testTheme.pinnedApps.join(","), "test.editor");
             scene.standaloneMonitor = false;
+            scene.exactAppIds = false;
         }
     }
 }

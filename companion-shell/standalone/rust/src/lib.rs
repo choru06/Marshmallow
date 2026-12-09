@@ -686,6 +686,9 @@ mod tests {
         let distinct = normalize(&json!([client.clone(), lower]), &monitors, &active).unwrap();
         assert_eq!(distinct["windows"][0]["appId"], "Editor");
         assert_eq!(distinct["windows"][1]["appId"], "editor");
+        let authority = identity_authority([hypr_identity(&client),hypr_identity(&json!({"address":"0xdef","mapped":true,"class":"editor.desktop"}))], HYPR_WINDOW_CAPABILITIES).unwrap();
+        assert_eq!(authority["windows"][0]["appId"], "Editor");
+        assert_eq!(authority["windows"][1]["appId"], "editor");
         let mut duplicate = client.clone();
         duplicate["address"] = json!("0xabc");
         assert!(normalize(&json!([client.clone(), duplicate]), &monitors, &active).is_err());

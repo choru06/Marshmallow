@@ -685,6 +685,10 @@ Scope {
             || point.y+source.height>pinnedScroll.height+0.01) return;
         taskMonitor.publishAppAnchor(request.id,outputRect,source);
     }
+    onExactAppIdsChanged: {
+        observeLaunchAnchor();
+        settleLaunch();
+    }
     onRunningCountsChanged: {
         observeLaunchAnchor();
         settleLaunch();

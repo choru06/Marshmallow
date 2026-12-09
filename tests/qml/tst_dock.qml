@@ -62,6 +62,9 @@ Item {
     // Stand-in for Plasma's task model (window-state/ActiveWindowMonitor.qml).
     QtObject {
         id: tasks
+        property bool standalone: false
+        property bool exactAppIds: false
+        property var appIds: []
         property var appCounts: ({})
         property var attentionIds: []
         property var activated: []
@@ -123,6 +126,9 @@ Item {
             mouseMove(root, root.width / 2, 10);
             Artwork.AppIcons.entries = {};
             Artwork.AppIcons.exactEntries = {};
+            tasks.standalone = false;
+            tasks.exactAppIds = false;
+            tasks.appIds = [];
             tasks.appCounts = {};
             tasks.attentionIds = [];
             tasks.activated = [];

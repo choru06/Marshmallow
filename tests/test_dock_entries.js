@@ -104,3 +104,19 @@ test("folded legacy observations never impersonate exact desktop IDs", () => {
     assert.deepEqual(plain(pinnedRows(["Editor","editor"],["editor"],entries,exact,true)),
         plain([{entry:upper,pinned:true,running:""},{entry:lower,pinned:true,running:"editor"}]));
 });
+
+test("provider capability gates exact app identity for active dock state", () => {
+    const upper={id:"Editor"}, lower={id:"editor"};
+    const entries={editor:null},exactEntries={Editor:upper,editor:lower};
+    const fs=require("node:fs"), path=require("node:path");
+    const source=fs.readFileSync(path.join(__dirname,"../companion-shell/ScreenShell.qml"),"utf8");
+    const start=source.indexOf("    function rowIsApp("), end=source.indexOf("\n    }",start);
+    const scene={exactAppIds:false};
+    const matches=new Function("Artwork","DockEntries","scene",source.slice(start,end+6)+";return rowIsApp;")({AppIcons:{entries,exactEntries}},DockEntries,scene);
+    assert.equal(matches({entry:lower},"editor"),false);
+    scene.exactAppIds=true;
+    assert.equal(matches({entry:upper},"Editor"),true);
+    assert.equal(matches({entry:lower},"editor"),true);
+    assert.equal(matches({entry:upper},"editor"),false);
+    assert.equal(matches({entry:lower},"Editor"),false);
+});
