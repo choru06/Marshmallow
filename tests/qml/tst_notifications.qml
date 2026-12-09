@@ -90,6 +90,33 @@ Item {
         Shell.Notifications { x: 30; y: 30; width: 380; height: 380; stateModel: notificationState }
     }
     Component { id: timedCenterComponent; Shell.NotifyCenter {} }
+    Component {
+        id: liveNoteComponent
+        QtObject {
+            property int id: 81
+            property bool tracked: true
+            property string appName: "Mail"
+            property string summary: "old"
+            property string body: "old body"
+            property int urgency: 1
+            property bool resident: false
+            property bool transient: true
+            property int expireTimeout: 5000
+            property string appIcon: ""
+            property string desktopEntry: ""
+            property string image: ""
+            property var actions: []
+            property int expired: 0
+            function expire() { expired++; tracked=false; }
+        }
+    }
+    Component {
+        id: liveActionComponent
+        QtObject {
+            property string identifier: "reply"
+            property string text: "Reply"
+        }
+    }
     SignalSpy { id: swiped; signalName: "swiped" }
     SignalSpy { id: expired; signalName: "expired" }
     SignalSpy { id: closeRequested; signalName: "closeRequested" }
@@ -142,6 +169,48 @@ Item {
             seq.release(0, card, endX, 35).commit();
         }
 
+        function test_replacement_batches_final_urgency_and_action_only_delivery() {
+            const liveCenter=createTemporaryObject(timedCenterComponent,root);
+            const server=findChild(liveCenter,"notificationServer");
+            const value=createTemporaryObject(liveNoteComponent,root);
+            server.track(value);
+            server.notification(value);
+            tryCompare(liveCenter,"nextArrival",1);
+            liveCenter.quiet=true;
+            // Initial transient has been expired by quiet; replace with a
+            // live, non-transient delivery. The replacement publishes
+            // transient before summary and urgency last. The old immediate
+            // summary handler would expire the still-ordinary intermediate.
+            // The final critical delivery must survive quiet mode.
+            server.untrack(value);
+            const next=createTemporaryObject(liveNoteComponent,root,{id:82,transient:false});
+            server.track(next);
+            server.notification(next);
+            tryCompare(liveCenter,"nextArrival",2);
+            const revision=liveCenter.arrivalOrder[82];
+            next.transient=true;
+            next.summary="new";
+            next.body="new body";
+            next.urgency=2;
+            compare(next.expired,0);
+            tryCompare(liveCenter,"nextArrival",revision+1);
+            compare(next.expired,0);
+            verify(liveCenter.popups.includes(next));
+            const after=liveCenter.arrivalOrder[82];
+            const action=createTemporaryObject(liveActionComponent,root);
+            next.actions=[action];
+            tryCompare(liveCenter,"nextArrival",after+1);
+            action.text="Open";
+            tryCompare(liveCenter,"nextArrival",after+2);
+            next.summary="retired";
+            server.untrack(next);
+            const replacement=createTemporaryObject(liveNoteComponent,root,{id:82,urgency:2,transient:false});
+            server.track(replacement);
+            server.notification(replacement);
+            const latest=liveCenter.nextArrival;
+            tryCompare(liveCenter,"nextArrival",latest+1);
+            verify(liveCenter.popups.includes(replacement));
+        }
         function test_history_pruning_only_publishes_changed_maps() {
             const liveCenter = createTemporaryObject(timedCenterComponent, root);
             verify(liveCenter !== null);
