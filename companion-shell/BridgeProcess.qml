@@ -32,9 +32,11 @@ Scope {
         worker.ticket = ++serial;
         worker.command = launch.command;
         worker.environment = launch.environment;
-        worker.running = true;
+        // Arm before requesting the process: a synchronous exit callback
+        // can retire both timers without start rearming them afterward.
         launchCheck.restart();
         deadline.restart();
+        worker.running = true;
         return true;
     }
     function complete(ticket, exitCode, exitStatus) {
@@ -99,8 +101,10 @@ Scope {
     }
     Timer {
         id: launchCheck
+        objectName: "bridgeLaunchCheck"
         interval: 1000
-        onTriggered: if (request.active && !worker.running) request.complete(worker.ticket, -1, 0)
+        // An exited helper may still be waiting for its final stdout.
+        onTriggered: if (request.active && !worker.running && !worker.exitDone) request.complete(worker.ticket, -1, 0)
     }
     Timer {
         id: deadline

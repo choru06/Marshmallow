@@ -268,6 +268,28 @@ Item {
             compare(studio.filteredRecipes.length, 0);
             verify(control("recipeFilter_favorites").activeFocus, "removing the focused card keeps keyboard focus in the gallery");
         }
+        function test_recipe_return_and_keypad_enter_keep_selection_and_favorite_separate() {
+            const chosen = control("themeRecipe_custard-pudding");
+            const mark = findChild(chosen, "recipeSelectionMark");
+            const favorite = control("favoriteTheme_custard-pudding");
+            verify(mark && !mark.visible);
+            favorite.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Return);
+            compare(config.editingOptions.favoriteThemes.join(","), "custard-pudding");
+            compare(config.activeThemeRecipe, "");
+            flush();
+            chosen.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Enter, Qt.KeypadModifier);
+            flush();
+            compare(config.activeThemeRecipe, "custard-pudding");
+            verify(mark.visible);
+            favorite.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Enter, Qt.KeypadModifier);
+            flush();
+            compare(config.favoriteThemes.length, 0);
+            compare(config.activeThemeRecipe, "custard-pudding");
+            verify(mark.visible);
+        }
         function test_unrelated_edits_keep_recipe_cards_in_place() {
             const original = control("themeRecipe_custard-pudding");
             config.setOption("memo", "메모 편집"); flush();

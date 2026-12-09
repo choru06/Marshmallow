@@ -39,3 +39,17 @@ test('the five moods have distinct resting expressions and a blink closes either
     assert.ok(poses[4].mouthWidth > poses[1].mouthWidth);
     assert.equal(JSON.stringify(face.expression('unknown',false)),JSON.stringify(poses[0]));
 });
+
+test('foam silhouette conserves area during extension and yields slightly under compression', () => {
+    for(let i=-150;i<=150;i++) for(let j=0;j<=10;j++)
+        for(const s of [0,0.08,0.25,1,NaN]) {
+            const p=face.bodyPose(i/100,j/10,s,0.08,12,true);
+            assert.ok(p.x>0 && p.y>=0.7 && p.y<=1.35);
+            assert.ok(p.x*p.y>=0.96-1e-12 && p.x*p.y<=1+1e-12);
+            if(i>=0) assert.ok(Math.abs(p.x*p.y-1)<1e-12);
+            if(i<=0) assert.equal(p.lift,0);
+            assert.ok(p.lift>=0 && p.lift<=12);
+        }
+    assert.equal(JSON.stringify(face.bodyPose(1,1,1,1,100,false)), '{"x":1,"y":1,"lift":0}');
+    assert.equal(JSON.stringify(face.bodyPose(NaN,Infinity,NaN,NaN,NaN,true)), '{"x":1,"y":1,"lift":0}');
+});

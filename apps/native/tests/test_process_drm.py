@@ -258,3 +258,37 @@ class DrmObservationClockTests(unittest.TestCase):
         self.assertTrue(limited)
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]['stamp'], 1_000_000_000)
+
+
+class DrmParserFastPathTests(unittest.TestCase):
+    def test_decimal_and_unit_boundaries_keep_unknown_fields(self):
+        maximum = str(drm.MAX_COUNTER)
+        over = str(drm.MAX_COUNTER + 1)
+        raw = fdinfo('amdgpu', extra=(
+            f'drm-engine-max: {maximum} ns\n'
+            f'drm-engine-over: {over} ns\n'
+            'drm-engine-space: 12\u2003ns\n'
+            'drm-engine-unicode: １２ ns\n'
+            'drm-cycles-unicode: ١٢\n'
+            'drm-total-cycles-long: 000000000000000000000\n'
+            'drm-engine-capacity-valid: 256\n'
+            'drm-engine-capacity-over: 257\n'
+            'drm-memory-vram: 1 MiB\n'
+            'drm-resident-vram: 9007199254740992\n'
+            'drm-resident-valid: 9007199254740991\n'))
+        row = parse_fdinfo(raw)
+        self.assertEqual(row['time'], {'max': drm.MAX_COUNTER, 'over': None,
+                                      'space': 12, 'unicode': None})
+        self.assertEqual(row['cycles'], {'unicode': None})
+        self.assertEqual(row['total'], {'long': None})
+        self.assertEqual(row['capacity'], {'valid': 256, 'over': None})
+        self.assertEqual(row['memory'], {'valid': drm.MAX_BYTES})
+        self.assertIsNone(parse_fdinfo(fdinfo(client='１２')))
+        self.assertIsNone(parse_fdinfo(fdinfo(client=over)))
+
+    def test_engine_counters_do_not_repeat_decimal_validation(self):
+        raw = fdinfo(extra=''.join(f'drm-engine-e{i}: {i} ns\n' for i in range(32)))
+        with patch.object(drm, '_uint', wraps=drm._uint) as uint:
+            result = parse_fdinfo(raw)
+        self.assertEqual(result['time'], {f'e{i}':i for i in range(32)})
+        uint.assert_called_once_with('4')

@@ -65,11 +65,17 @@ NextKDE 비교 리포트를 참고한 독립 구현입니다. 루트 권한, 새
 
 제어 센터의 **지금 → 화면 녹화**에서 녹화를 시작·중지할 수 있습니다. Portal이 허용한 화면 하나를 공유하고, 상단 상태 칩에 준비/녹화/종료 상태를 표시합니다. 영상 기록이 시작되면 제어 센터에 대략적인 경과 시간이 표시됩니다. 셸 내 모든 출력은 같은 작업 상태를 공유하고, CLI와 GUI는 사용자별 런타임 잠금을 공유합니다. 셸 연결이 닫히거나 감지 가능한 잠금 상태(secure/pending)로 전환되면 녹화를 중단하고 저장을 시도하지 않습니다. 이미 공개된 영상은 남을 수 있습니다. 정상 저장 후 저장 폴더를 열거나 영상 경로를 복사할 수 있습니다. 새 녹화는 자동으로 시작되지 않습니다.
 
+**최근 녹화**는 현재 셸 세션에서 정상 저장된 영상 최대 8개를 메모리에만 기억합니다. 목록과 결과 작업은 화면 간 공유하고 선택은 패널마다 독립적입니다. 새 녹화나 목록 교체가 누르는 도중 발생해도 다른 파일에 동작을 전달하지 않습니다. 선택한 항목이 목록에서 사라지면 최신 영상 보기 또는 다른 항목 선택이 필요합니다. **영상 재생**은 검증한 파일을 시스템 기본 앱에 열기 요청합니다. 재생 성공 자체를 확인하지는 않습니다. **파일 정보**는 파일 크기와 ffprobe가 읽은 길이를 표시하며, 길이를 읽지 못하면 경과 시간으로 추정하지 않습니다. 파일 정보·재생 요청 중에는 다른 화면에서도 새 녹화와 결과 작업을 시작하지 않습니다. 잠금 이후 도착한 정보 응답은 폐기합니다.
+
+조회와 재생은 허용된 저장 폴더, 파일명, 소유권, 단일 링크 일반 파일, 비공개 권한, 크기와 EBML 헤더를 검증합니다. 조회 도중 파일이나 폴더가 바뀌면 실패합니다. 외부 재생기는 경로를 다시 열기 때문에 검증 이후 파일 교체 가능성까지 제거하지는 못합니다. 전체 디스크 검색, 영구 기록, 자동 재생은 하지 않습니다.
+
 Wayland 세션의 터미널에서 저장소 기준 `python3 -B companion-shell/portal_record.py`를 실행하고 Portal의 화면 선택에서 녹화할 기존 모니터 하나를 허용합니다. 권한을 기억하거나 자동 재요청하지 않습니다. 마이크와 시스템 소리는 녹음하지 않으며, 영상은 VP8/WebM, 30fps 요청으로 인코딩합니다. 터미널의 Ctrl+C로 정상 중지하고 저장합니다. 화면 선택 중 Ctrl+C는 요청을 취소합니다.
 
-실행에는 ScreenCast를 지원하는 실행 중인 XDG Desktop Portal 및 컴포지터 백엔드, PipeWire, PyGObject, GStreamer(`gst-launch-1.0`, `pipewiresrc`, `videoconvert`, `videorate`, `vp8enc`, `webmmux`, `filesink`), FFmpeg의 `ffprobe`가 필요합니다. 아직 자체 컴포지터의 ScreenCast 제공은 구현하지 않았습니다. GUI는 명시적 시작 시 의존성을 확인하므로 미설치 상태에서도 버튼이 표시될 수 있습니다. 외부 잠금 감지와 실제 Portal 공유 표시는 세션 백엔드에 따릅니다. 실제 Portal의 공유 표시와 화면 선택 동작은 백엔드에 따릅니다. 실제 녹화·재생 검증 전에는 실험 기능으로 사용하세요.
+실행에는 ScreenCast를 지원하는 실행 중인 XDG Desktop Portal 및 컴포지터 백엔드, PipeWire, PyGObject, GStreamer(`gst-launch-1.0`, `pipewiresrc`, `videoconvert`, `videorate`, `vp8enc`, `webmmux`, `filesink`), FFmpeg의 `ffprobe`가 필요합니다. 아직 자체 컴포지터의 ScreenCast Portal 제공은 구현하지 않았습니다. 아래 네이티브 경로는 Portal과 별개입니다. GUI는 명시적 시작 시 의존성을 확인하므로 미설치 상태에서도 버튼이 표시될 수 있습니다. 외부 잠금 감지와 실제 Portal 공유 표시는 세션 백엔드에 따릅니다. 실제 Portal의 공유 표시와 화면 선택 동작은 백엔드에 따릅니다. 실제 녹화·재생 검증 전에는 실험 기능으로 사용하세요.
 
 정상 중지 또는 30분/약 2GiB에 가까운 크기 제한 도달 후 인코더 종료와 첫 영상 패킷을 검사합니다. 정상 결과만 XDG Videos의 `Recordings` (기본 `~/Videos/Recordings`) 아래 새 이름의 0600 WebM으로 공개합니다. 최종 파일은 2GiB를 넘으면 폐기합니다(인코더 버퍼링 중 일시 파일은 그보다 클 수 있음). 권한 회수·Portal 연결 변경·인코더 오류 시 현재 결과를 폐기하며 기존 파일은 덮어쓰지 않습니다. 비정상 강제 종료 시 숨김 임시 파일이 남을 수 있습니다. 영상 전체의 재생 가능 여부나 프레임 품질을 검사하지는 않습니다.
+
+**자체 컴포지터(실험적 opt-in):** 녹화 제어를 지원하는 컴포지터를 `--record-control`로 시작하고 셸 실행 전에 `MARSHMALLOW_NATIVE_RECORDING=1`을 지정합니다. 자동 전환이나 재시도는 하지 않습니다. 제어 센터에서 녹화 시작을 누르고 안내가 나타나면 기본 Super+Alt+R을 20초 안에 눌러 승인합니다. 요청만으로는 녹화하지 않으며 실제 키는 사용자 설정에 따릅니다. 연결된 단일 출력, 최대 60초, VP8/WebM, 15fps, 소리 없음, 2,073,600픽셀 이하 짝수 크기로 녹화하며 FFmpeg libvpx가 필요합니다. 승인 대기 취소·녹화 중지·잠금·연결 단절 정책과 저장 경로는 컴포지터가 처리합니다. 기본 저장 위치는 `~/Videos/Recordings`이며 정상 저장된 결과는 같은 최근 녹화 목록에 나타납니다. 같은 UID의 프로세스가 요청할 수 있으므로 화면의 요청을 직접 확인했을 때만 승인하세요. 실제 Portal·네이티브 녹화 및 외부 재생기 연결은 별도 Wayland 세션에서 검증해야 합니다.
 
 구현 참고: [ScreenCast Portal](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.ScreenCast.html), [Session Portal](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.Session.html), [GStreamer gst-launch](https://gstreamer.freedesktop.org/documentation/tools/gst-launch.html).
 

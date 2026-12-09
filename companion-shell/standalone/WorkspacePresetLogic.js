@@ -78,8 +78,27 @@ function restoreStep(entry,s) {
     if (!row || row.appId!==entry.appId || !dest || dest.output!==entry.output) return "stale";
     if (row.workspaceRef===entry.workspaceRef) return "done";
     const source=unique(s.workspaces,row.workspaceRef);
-    return row.workspaceRef===entry.sourceWorkspaceRef && !!source && source.output===entry.sourceOutput
+    return entry.arrived!==true && row.workspaceRef===entry.sourceWorkspaceRef && !!source && source.output===entry.sourceOutput
         ? "move" : "stale";
+}
+// Once a queued or in-flight window has reached its destination, never
+// claim the original source again. A subsequent move belongs to the user.
+function observeRestoreEntry(entry,s) {
+    const step=restoreStep(entry,s);
+    if (step==="stale") return null;
+    return step==="done" && entry.arrived!==true ? Object.assign({},entry,{arrived:true}) : entry;
+}
+function observeRestoreQueue(entries,s) {
+    let next=entries;
+    for (let i=0;i<entries.length;i++) {
+        const entry=observeRestoreEntry(entries[i],s);
+        if (!entry) return null;
+        if (entry!==entries[i]) {
+            if (next===entries) next=entries.slice();
+            next[i]=entry;
+        }
+    }
+    return next;
 }
 function observed(entry,s) {
     if (!entry || !supported(s)) return false;

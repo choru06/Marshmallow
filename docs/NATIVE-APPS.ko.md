@@ -87,3 +87,10 @@ CI/offscreen은 물리 기기 인증이 아니다. 기존 KDE 앱·기본 연결
 ## 후속 구현 (Phase 1 일부 / AI Native Intent)
 [앱 AI 연동 계약](NATIVE-APP-AI.ko.md): #15 최신 CU0/승인 모델에 맞춘 계산기 native intent와 redacted semantic observation. 실제 provider/transport 미연결. 모델 승인·임의 조작 금지.
 메모 MVP는 명시적 저장으로 시작하며 자동 저장과 기존 셸 메모 migration은 별도 검증 후 진행한다. SQLite CAS revision, 다중 문서, 제목 검색, 휴지통/복원, 720px 반응형 탐색. 메모 host에는 AI intent API를 등록하지 않는다. 제목/본문은 앱 안에서만 처리하며 외부 전송 없음. 
+
+
+## Files 이전 스택 통합 상태
+
+닫은 탭은 새 목록을 조회하면서 원래 위치·탐색·검색·유형·보기 상태를 복원한다. 720×720 이상의 분할 창에서는 일반 파일을 확인 후 양방향 복사·이동하고 양쪽 목록을 갱신한다. 파일·폴더 속성은 취소 가능한 제한 집계와 부분 결과를 표시한다. 큰 PNG의 progressive/box 축소는 기존 Blender·RGBA·썸네일 취소와 공존한다.
+
+ZIP 생성·추출·탐색·CRC는 기존 archive 엔진과 Files 어댑터를 공유한다. 카탈로그의 선택 런타임은 현재 구현을 유지하며 구형 누적 스택의 중복 전송·런타임 엔진은 추가하지 않는다. 비교한 고정 커밋, 미검증 경계와 CI 후속 연결은 [Files 통합 기록](FILE-PR-SYNTHESIS.ko.md)을 참조한다.

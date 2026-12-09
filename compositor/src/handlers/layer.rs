@@ -10,7 +10,7 @@
 use smithay::{
     backend::renderer::utils::with_renderer_surface_state,
     delegate_layer_shell,
-    desktop::{layer_map_for_output, LayerSurface, PopupKind, PopupManager},
+    desktop::{layer_map_for_output, LayerSurface, PopupManager},
     output::Output,
     reexports::{
         wayland_protocols_wlr::layer_shell::v1::server::zwlr_layer_surface_v1,
@@ -75,9 +75,9 @@ impl WlrLayerShellHandler for State {
     }
 
     fn new_popup(&mut self, _parent: WlrLayerSurface, popup: PopupSurface) {
-        if let Err(err) = self.popups.track_popup(PopupKind::Xdg(popup)) {
-            warn!(%err, "cannot track layer popup");
-        }
+        // xdg-shell already registered this parentless popup. PopupManager's
+        // commit hook attaches it after this request supplies the layer parent.
+        self.unconstrain_popup(&popup);
     }
 
     fn ack_configure(&mut self, surface: WlSurface, configure: LayerSurfaceConfigure) {

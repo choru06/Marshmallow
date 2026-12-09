@@ -159,6 +159,57 @@ class SettingsRescue(unittest.TestCase):
         self.assertEqual(self.path.read_text(encoding="utf-8"), "damaged")
         self.assertEqual(backup.read_text(encoding="utf-8"), GOOD)
 
+    def test_restore_refuses_observed_live_file_change_during_archival(self):
+        backup = Path(str(self.path) + ".last-good")
+        backup.write_text(GOOD, encoding="utf-8")
+        for change in ("replace", "edit"):
+            with self.subTest(change=change):
+                self.path.unlink(missing_ok=True)
+                self.path.write_text("damaged", encoding="utf-8")
+                helper = {"__name__": "settings_rescue"}
+                exec(HELPER_SOURCE, helper)
+                sync = helper["sync_parent"]
+                changed = []
+
+                def change_after_archive(path):
+                    sync(path)
+                    if not changed:
+                        if change == "replace":
+                            fresh = self.path.with_name("replacement")
+                            fresh.write_text("new work", encoding="utf-8")
+                            fresh.replace(self.path)
+                        else:
+                            self.path.write_text("new work", encoding="utf-8")
+                        changed.append(True)
+
+                with patch.dict(helper, {"sync_parent": change_after_archive}):
+                    with self.assertRaisesRegex(OSError, "Settings changed"):
+                        helper["restore"](str(self.path), 5)
+                self.assertEqual(self.path.read_text(encoding="utf-8"), "new work")
+                self.assertEqual(backup.read_text(encoding="utf-8"), GOOD)
+                self.assertFalse(list(self.path.parent.glob(".marshmallow-rescue-*")))
+
+    def test_restore_missing_path_cannot_overwrite_newly_created_file(self):
+        backup = Path(str(self.path) + ".last-good")
+        backup.write_text(GOOD, encoding="utf-8")
+        helper = {"__name__": "settings_rescue"}
+        exec(HELPER_SOURCE, helper)
+        exists = helper["exists"]
+
+        def appear(path):
+            found = exists(path)
+            if path == str(self.path) and not found:
+                self.path.write_text("new work", encoding="utf-8")
+            return found
+
+        with patch.dict(helper, {"exists": appear}):
+            with self.assertRaises(FileExistsError):
+                helper["restore"](str(self.path), 5)
+        self.assertEqual(self.path.read_text(encoding="utf-8"), "new work")
+        self.assertEqual(backup.read_text(encoding="utf-8"), GOOD)
+        self.assertEqual(self.broken(), [])
+        self.assertFalse(list(self.path.parent.glob(".marshmallow-rescue-*")))
+
     def test_backup_rejects_fifo_and_symlink_without_reading_target(self):
         os.mkfifo(self.path)
         self.assertFalse(self.run_helper("backup")["ok"])
