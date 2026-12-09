@@ -12,9 +12,48 @@ fn marker<T:Hash>(value:&T)->String {
     format!("{:016x}",h.finish())
 }
 
-struct GroupObservation {
-    marker:String,
-    visible:bool,
+pub(crate) struct GroupObservation {
+    pub(crate) marker:String,
+    pub(crate) visible:bool,
+}
+
+// A query borrows a single immutable state. Keep raw membership separate
+// from complete foreign identities: an incomplete group is not ungrouped.
+pub(crate) struct QueryGroups<'a,T> {
+    index:HashMap<&'a T,usize>,
+    observations:Vec<(&'a Group<T>,Option<GroupObservation>)>,
+}
+impl<'a,T:Clone+Eq+Hash> QueryGroups<'a,T> {
+    fn from_groups(groups:&'a Groups<T>,mut identifier:impl FnMut(&T)->Option<String>,
+        mut minimized:impl FnMut(&T)->bool)->Self {
+        let mut result=Self{index:HashMap::new(),observations:Vec::new()};
+        for group in groups.iter() {
+            let index=result.observations.len();
+            let observation=observe_group(group,&mut identifier,&mut minimized);
+            result.observations.push((group,observation));
+            for member in &group.members {
+                result.index.entry(member).or_insert(index);
+            }
+        }
+        result
+    }
+    pub(crate) fn group(&self,member:&T)->Option<&'a Group<T>> {
+        self.index.get(member).map(|&i|self.observations[i].0)
+    }
+    pub(crate) fn observation(&self,member:&T)->Option<&GroupObservation> {
+        self.index.get(member).and_then(|&i|self.observations[i].1.as_ref())
+    }
+}
+impl<'a> QueryGroups<'a,Window> {
+    pub(crate) fn new(state:&'a State)->Self {
+        let hidden:HashMap<_,_>=if state.snap_groups.iter().len()==0 { HashMap::new() }
+            else { state.stack.overview_entries().map(|(w,_,hidden)|(w,hidden)).collect() };
+        Self::from_groups(&state.snap_groups,State::foreign_identifier,|w|hidden.get(w).copied().unwrap_or(false))
+    }
+    pub(crate) fn window_id(&self,window:&Window,workspace:u8,hidden:bool,title:&str,app:&str)->Option<String> {
+        Some(marker(&(State::foreign_identifier(window)?,workspace,hidden,
+            self.observation(window).map(|g|g.marker.as_str()),(title,app))))
+    }
 }
 
 fn observe_group<T>(group:&Group<T>,mut identifier:impl FnMut(&T)->Option<String>,
@@ -202,6 +241,28 @@ pub fn relocate(state:&mut State,operation:&str,active:u32,origin:u32,destinatio
 mod tests {
     use super::*;
     fn r(x:i32,y:i32,w:i32,h:i32)->Rect { Rect::new((x,y).into(),(w,h).into()) }
+    #[test]
+    fn query_group_index_preserves_incomplete_membership_and_observes_once() {
+        let mut groups=Groups::default();
+        for g in 0..32 {
+            assert!(groups.create((g%9+1) as u8,(g*32..(g+1)*32).collect::<Vec<i32>>()));
+        }
+        let mut ids=0;
+        let mut hidden_reads=0;
+        let indexed=QueryGroups::from_groups(&groups,|w|{ids+=1;(*w!=1023).then(||format!("window-{w}"))},
+            |w|{hidden_reads+=1;w%5==0});
+        assert_eq!((ids,hidden_reads),(1024,1023));
+        for w in 0..1026 {
+            assert_eq!(indexed.group(&w).map(|g|g.workspace),groups.group_of(&w).map(|g|g.workspace));
+            let expected=groups.group_of(&w).and_then(|g|observe_group(g,
+                |w|(*w!=1023).then(||format!("window-{w}")),|w|w%5==0));
+            assert_eq!(indexed.observation(&w).map(|g|(&g.marker,g.visible)),expected.as_ref().map(|g|(&g.marker,g.visible)));
+        }
+        assert!(indexed.group(&1023).is_some());
+        assert!(indexed.observation(&1023).is_none());
+        assert!(indexed.group(&1024).is_none());
+    }
+
     #[test]
     fn inventory_group_observations_match_original_markers_once_per_member() {
         let mut groups=Groups::default();
