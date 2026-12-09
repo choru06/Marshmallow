@@ -11,7 +11,11 @@ ComboBox {
     property string label: ""
     property real popupWidth: width
     property real popupMaximumHeight: 280
-    readonly property real optionHeight: Design.touchTarget + Design.spacing[0]
+    FontMetrics { id: textMetrics; font: choice.contentItem ? choice.contentItem.font : choice.font }
+    readonly property real stampSize: Math.max(24, Math.ceil(textMetrics.height) + Design.spacing[0])
+    readonly property real stampReserve: stampSize + 2 * Design.spacing[1]
+    readonly property real optionHeight: Math.max(Design.touchTarget + Design.spacing[0],
+        stampSize + 2 * Design.spacing[1], Math.ceil(textMetrics.height) + 2 * Design.spacing[2])
     readonly property real popupMargin: Design.spacing[0]
     // Size from the control's option count, not the lazy popup delegate
     // model. A closed popup must have the same intrinsic size on open.
@@ -28,7 +32,8 @@ ComboBox {
         return popupExtent(Math.min(rows * row + 2 * pad, cap), viewport, margin);
     }
     Layout.fillWidth: true
-    implicitHeight: Design.touchTarget + Design.spacing[0]
+    implicitHeight: optionHeight
+    Layout.minimumHeight: implicitHeight
     implicitWidth: 160
     leftPadding: mirrored ? Design.spacing[5] + Design.spacing[0] : Design.spacing[2]
     rightPadding: mirrored ? Design.spacing[2] : Design.spacing[5] + Design.spacing[0]
@@ -111,8 +116,8 @@ ComboBox {
             textFormat: Text.PlainText
             color: choice.theme.ink
             elide: choice.mirrored ? Text.ElideLeft : Text.ElideRight
-            leftPadding: choice.mirrored ? Design.spacing[5] : 0
-            rightPadding: choice.mirrored ? 0 : Design.spacing[5]
+            leftPadding: choice.mirrored ? choice.stampReserve : 0
+            rightPadding: choice.mirrored ? 0 : choice.stampReserve
             horizontalAlignment: choice.mirrored ? Text.AlignRight : Text.AlignLeft
             verticalAlignment: Text.AlignVCenter
             font.family: choice.theme.fontFamily
@@ -121,12 +126,12 @@ ComboBox {
         }
         Rectangle {
             objectName: "toolChoiceSelectionStamp"
-            visible: choice.currentIndex === option.index
-            x: choice.mirrored ? Design.spacing[2] : parent.width - width - Design.spacing[2]
+            visible: choice.currentIndex === option.index && width >= choice.stampSize
+            x: choice.mirrored ? Design.spacing[1] : parent.width - width - Design.spacing[1]
             anchors.verticalCenter: parent.verticalCenter
-            width: 24
-            height: 24
-            radius: 12
+            width: Math.min(choice.stampSize, Math.max(0, parent.width - 2 * Design.spacing[1]))
+            height: width
+            radius: width / 2
             color: "transparent"
             border.width: choice.theme.highContrast === true ? 2 : 1
             border.color: choice.theme.berry
