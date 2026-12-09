@@ -23,3 +23,7 @@ python3 -B tests/test_sugar_evidence.py
 QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software python3 -B tests/render_sugar_bloom.py --repo /path/to/baseline --output-dir /tmp/crumb/baseline
 QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software python3 -B tests/render_sugar_bloom.py --repo /path/to/candidate --output-dir /tmp/crumb/candidate
 ```
+
+## 역사적 증거 재검증
+
+#1735의 original Sugar Bloom/Soufflé CI는 공통 template 검사 중 다른 fixture의 URI 오류로 종료되었다. 해당 오류의 복구 #1717은 이후 병합되었다. 역사적 재검증 matrix에 #1735의 정확한 base/head를 등록하여 같은 현재 Bloom fixture로 두 revision의 실제 압축과 복원, 캡처 및 타이밍을 독립 비교한다. 병합 여부는 렌더 성공을 의미하지 않으며 결과를 새 CI에서 확인한다.
