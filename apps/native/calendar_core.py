@@ -149,7 +149,10 @@ def occurs_on(first, last, repeat, target):
     return repeat == 'monthly' and target.day == first.day
 
 
-_QUICK_CLOCK = re.compile(r'(?:(오전|오후)\s+([0-9]{1,2})시(?:\s*([0-9]{1,2})분)?|([0-9]{1,2}):([0-9]{2}))')
+_QUICK_DATE = re.compile(
+    r'(오늘|내일|모레|[0-9]{4}-[0-9]{2}-[0-9]{2}|'
+    r'(?:(이번|다음)\s*주\s*)?([월화수목금토일])요일)\s+(.+)')
+_QUICK_CLOCK = re.compile(r'(?:(오전|오후)\s*([0-9]{1,2})시(?:\s*([0-9]{1,2})분)?|([0-9]{1,2}):([0-9]{2}))')
 _QUICK_RANGE = re.compile(r'\s*[-–~〜～]\s*')
 
 
@@ -168,15 +171,28 @@ def _quick_minutes(clock):
 
 
 def parse_quick_event(value, today):
-    """Explicit date prefix, optional clock or same-day clock range; no writes."""
+    """Resolve a civil date and optional same-day time range; never write.
+
+    Bare weekdays include today; explicit weeks start on Monday, like the grid.
+    """
     base = civil(today)
     value = _text(value, 256, True).strip()
-    match = re.fullmatch(r'(오늘|내일|모레|[0-9]{4}-[0-9]{2}-[0-9]{2})\s+(.+)', value)
+    match = _QUICK_DATE.fullmatch(value)
     if not match:
         raise ValueError('quick-format')
-    day, rest = match.groups()
+    day, week, weekday, rest = match.groups()
     offset = {'오늘': 0, '내일': 1, '모레': 2}
-    day = (base + timedelta(days=offset[day])).isoformat() if day in offset else civil(day).isoformat()
+    if weekday:
+        delta = '월화수목금토일'.index(weekday) - base.weekday()
+        if week == '다음':
+            delta += 7
+        elif week is None:
+            delta %= 7
+        day = (base + timedelta(days=delta)).isoformat()
+    elif day in offset:
+        day = (base + timedelta(days=offset[day])).isoformat()
+    else:
+        day = civil(day).isoformat()
     civil(day)
     clock = _QUICK_CLOCK.match(rest)
     if clock:

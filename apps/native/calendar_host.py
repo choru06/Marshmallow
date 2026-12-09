@@ -45,7 +45,7 @@ class CalendarHost(AppHost):
                         'invalid-repeat': '반복 일정은 하루 일정만 가능하며 반복 종료일을 확인하세요.',
                         'invalid-content': '제목(120자)과 설명(2000자)을 확인하세요.',
                         'event-limit': '일정은 최대 2000개입니다.',
-                        'quick-format': '오늘/내일/모레 또는 YYYY-MM-DD 다음에 제목을 입력하세요. 시간은 오후 3시, 15:30 또는 14:00-15:30 형식입니다.',
+                        'quick-format': '오늘/내일/모레, 요일, 이번 주/다음 주 요일 또는 YYYY-MM-DD 다음에 제목을 입력하세요. 시간은 오후3시, 15:30 또는 14:00-15:30 형식입니다.',
                         'conflict': '다른 창에서 일정이 변경되었습니다. 닫고 새로고침하세요.'}
             return {'ok': False, 'error': messages.get(str(exc), '일정 작업을 완료하지 못했습니다. 입력 및 저장소를 확인하세요.')}
 
