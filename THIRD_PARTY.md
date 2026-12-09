@@ -18,6 +18,10 @@ SHA-256 `12e1fea375d27869a686d7432c1e6a38154d394994f5d82ace24f36a7db68333`
 
 선택형 셸은 배포 폴더의 `companion-shell/icons/`에서 Microsoft Fluent UI System Icons의 24 Filled SVG 16개를 읽습니다. Copyright (c) 2020 Microsoft Corporation. MIT License. 동봉한 출처 목록에 각 원본 파일명, 업스트림 커밋, SHA-256을 기록했습니다. [공식 저장소 / Upstream](https://github.com/microsoft/fluentui-system-icons) · [동봉한 MIT 고지](companion-shell/icons/LICENSE.txt) · [파일별 출처](companion-shell/icons/sources.json)
 
+## fast-deep-equal · JSON 설정 비교
+
+`companion-shell/JsonValueEqual.js`는 [fast-deep-equal의 reverse own-key loop](https://github.com/epoberezkin/fast-deep-equal/blob/a8e7172b6c411ec320d6045fd4afbd2abc1b4bde/src/index.jst)를 마시멜로의 JSON 비교 규칙에 맞게 이식했습니다. Copyright (c) 2017 Evgeny Poberezkin, [MIT](https://github.com/epoberezkin/fast-deep-equal/blob/a8e7172b6c411ec320d6045fd4afbd2abc1b4bde/LICENSE). 원문 고지는 배포 JS 파일에 포함됩니다. 생성자와 사용자 정의 변환 메서드를 호출하지 않으며 npm 의존성은 없습니다. [변경 및 검증 기록](docs/research/FAST-DEEP-EQUAL-SETTINGS.ko.md).
+
 ## 디자인 검토 · Design credit
 
 **unslop** by **Damir Sokolovsky** (@heydamir) is licensed under Creative Commons Attribution 4.0 International. 마시멜로는 이 지침의 글자·표면·움직임 검토 방식을 한글과 터치 중심의 Plasma 환경에 맞춰 적용했습니다. [작가의 원본 / Original](https://heydamir.design/unslop) · [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)
