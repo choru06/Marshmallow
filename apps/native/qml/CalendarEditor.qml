@@ -30,6 +30,14 @@ Dialog {
     height: Math.min(610, parent.height - 16)
     padding: 12
 
+    property string initialDraft: ""
+    readonly property string currentDraft: JSON.stringify([eventId, titleField.text,
+        dayField.text, allDay.checked, startField.text, endField.text, detailsField.text,
+        repeatIndex, endDayField.text, untilField.text])
+    readonly property bool dirty: visible && (currentDraft !== initialDraft
+        || (!eventId && !!titleField.text.trim()))
+    function focusEditor() { titleField.forceActiveFocus() }
+
     function edit(event, day) {
         eventId = event ? event.id : ""
         revision = event ? event.revision : 0
@@ -45,6 +53,7 @@ Dialog {
         editingSeries = !!event && (event.repeat !== "none" || event.endDay !== event.day)
         statusText = ""
         deleteArmed = false
+        initialDraft = currentDraft
         open()
     }
     function createFromDraft(draft) {
@@ -78,6 +87,7 @@ Dialog {
     }
     onOpened: titleField.forceActiveFocus()
     onClosed: {
+        initialDraft = ""
         statusText = ""
         deleteArmed = false
         titleField.text = ""

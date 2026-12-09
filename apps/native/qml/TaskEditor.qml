@@ -21,6 +21,13 @@ Dialog {
     modal: true
     closePolicy: Popup.NoAutoClose
     padding: 10
+    property string initialDraft: ""
+    readonly property string currentDraft: JSON.stringify([taskId, titleField.text,
+        projectField.text, dateField.text, details.text, checklist.text])
+    readonly property bool dirty: visible && (currentDraft !== initialDraft
+        || (!taskId && !!titleField.text.trim()))
+    function focusEditor() { titleField.forceActiveFocus() }
+
     function edit(row, project, planned) {
         taskId = row ? row.id : ""
         revision = row ? row.revision : 0
@@ -31,6 +38,7 @@ Dialog {
         checklist.text = row ? row.checklist : ""
         status = ""
         deleting = false
+        initialDraft = currentDraft
         open()
     }
     function save() {
@@ -54,6 +62,7 @@ Dialog {
     }
     onOpened: titleField.forceActiveFocus()
     onClosed: {
+        initialDraft = ""
         titleField.clear()
         projectField.clear()
         dateField.clear()

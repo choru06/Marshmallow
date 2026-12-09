@@ -124,6 +124,14 @@ MallowWindow {
         repeat: true
         onTriggered: if (root.today !== root.host.taskToday() && !editor.visible && !scheduleDialog.visible) root.refresh()
     }
+    onClosing: event => discardDraft.intercept(event)
+    PlanningDiscardDialog {
+        id: discardDraft
+        parent: Overlay.overlay
+        theme: root.theme
+        ownerWindow: root
+        editor: editor
+    }
     TaskEditor {
         id: editor
         parent: Overlay.overlay

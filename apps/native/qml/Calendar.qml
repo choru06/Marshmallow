@@ -102,6 +102,14 @@ MallowWindow {
         repeat: true
         onTriggered: root.today = root.host.localToday()
     }
+    onClosing: event => discardDraft.intercept(event)
+    PlanningDiscardDialog {
+        id: discardDraft
+        parent: Overlay.overlay
+        theme: root.theme
+        ownerWindow: root
+        editor: editor
+    }
     CalendarEditor {
         id: editor
         parent: Overlay.overlay
