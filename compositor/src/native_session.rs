@@ -332,15 +332,13 @@ impl InputTracker {
                 for key in self.keys.remove(&id) {
                     state.on_key(key, KeyState::Released, time);
                 }
-                for button in self.buttons.remove(&id) {
-                    state.on_pointer_button(button, ButtonState::Released, time);
-                }
+                state.release_removed_buttons(&self.buttons.remove(&id), time);
                 // Fall through to the common dispatcher: it owns touch
                 // lifetime and device-specific viewport swipe cancellation.
             }
             InputEvent::DeviceAdded { device } => {
                 tracing::info!(device = %device.id(), "native input device connected");
-                return;
+                // Forward topology so tablet-v2 clients see the actual device.
             }
             _ => {}
         }
