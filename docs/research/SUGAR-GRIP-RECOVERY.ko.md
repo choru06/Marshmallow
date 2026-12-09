@@ -11,3 +11,6 @@
 ## 검증
 - 실제 원격 JS의 기존/신규 테스트 본문을 V8에서 실행: 신규 RED 2, 전체 GREEN 7 tests / 64442 assertions. Node test runner 및 전체 CI는 미실행.
 - 기존 tst_surface에 실제 터치·cancel 직후 좌표/크기 불변, 양방향 정착 회귀 추가. Qt 실행 및 전후 이미지·프레임 시간 미검증. Draft 유지.
+
+## 실제 전후 증거 수집
+기존 Sugar Detents workflow가 이 PR에서 자동 실행된다. `tests/render_sugar_detents.py`에 실제 large text hint가 paint band를 약 1px로 제한하는 시나리오를 추가했다. 양방향 cancel 직전/직후 geometry delta JSON, PNG 및 별도 MP4를 생성한다. 기존 별도 timing pass의 QTest dispatch와 frameSwapped 간격도 수집하지만 constrained capture의 grab 비용을 frame timing으로 사용하지 않는다. 실행 및 artifact 검토는 아직 필요하다.
