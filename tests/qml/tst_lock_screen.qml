@@ -358,6 +358,30 @@ TestCase {
         compare(control.failures, 0);
     }
 
+    function test_pam_success_cannot_unlock_relocked_generation_during_cleanup() {
+        control.lock();
+        lock.secure = true;
+        typeAndSubmit("fixture");
+        pam.ask("Password: ");
+        control.pamMessage();
+        let replaced = false;
+        function relockDuringRetirement() {
+            if (control.attemptOpen || replaced) return;
+            replaced = true;
+            lock.locked = false;
+            lock.locked = true;
+            lock.secure = true;
+        }
+        control.attemptOpenChanged.connect(relockDuringRetirement);
+        try {
+            control.pamCompleted("success");
+            verify(replaced);
+            verify(lock.locked, "retired PAM success cannot unlock a replacement");
+            verify(lock.secure);
+            verify(!control.attemptOpen);
+        } finally { control.attemptOpenChanged.disconnect(relockDuringRetirement); }
+    }
+
     function test_errors_during_authentication_stay_locked() {
         control.lock();
         lock.secure = true;
