@@ -1031,6 +1031,56 @@ fn ipc_msg_queries_live_state_and_runs_actions() {
 }
 
 #[test]
+fn ipc_subscribe_streams_workspace_and_focus_events() {
+    use std::io::{BufRead as _, BufReader};
+
+    let comp = Compositor::start(&["--size", "640x480"]);
+    let socket_name = comp.socket.file_name().expect("socket filename");
+    let bin = env!("CARGO_BIN_EXE_marshmallow-compositor");
+
+    let mut subscriber = Command::new(bin)
+        .env("XDG_RUNTIME_DIR", &comp.runtime_dir)
+        .env("WAYLAND_DISPLAY", socket_name)
+        .args(["msg", "subscribe"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("spawn msg subscribe");
+    let (tx, rx) = std::sync::mpsc::channel::<String>();
+    let stdout = subscriber.stdout.take().expect("subscriber stdout");
+    thread::spawn(move || {
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            if tx.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    let ack = rx.recv_timeout(Duration::from_secs(5)).expect("subscribe acknowledgement");
+    assert!(ack.contains("\"subscribed\":true"), "ack={ack}");
+
+    let switch = Command::new(bin)
+        .env("XDG_RUNTIME_DIR", &comp.runtime_dir)
+        .env("WAYLAND_DISPLAY", socket_name)
+        .args(["msg", "action", "workspace-3"])
+        .output()
+        .expect("run msg action");
+    assert!(switch.status.success());
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut seen = Vec::new();
+    let found = loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        match rx.recv_timeout(remaining) {
+            Ok(line) if line == "{\"event\":\"workspace\",\"workspace\":3}" => break true,
+            Ok(line) => seen.push(line),
+            Err(_) => break false,
+        }
+    };
+    let _ = subscriber.kill();
+    let _ = subscriber.wait();
+    assert!(found, "workspace event missing; saw {seen:?}");
+}
+
+#[test]
 fn appearance_background_color_renders_custom_backdrop_pixels() {
     let comp = Compositor::start_with_config(
         &["--size", "320x240"],

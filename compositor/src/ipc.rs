@@ -4,6 +4,7 @@
 
 #![forbid(unsafe_code)]
 
+use std::cell::RefCell;
 use std::fs::{self, Permissions};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::Shutdown;
@@ -14,6 +15,8 @@ use std::time::Duration;
 
 pub const MAX_REQUEST_BYTES: usize = 4096;
 pub const MAX_RESPONSE_BYTES: usize = 262_144;
+/// Upper bound on concurrently streaming `subscribe` clients.
+pub const MAX_SUBSCRIBERS: usize = 16;
 
 /// Derive an IPC socket path without allowing display names to escape the directory.
 pub fn socket_path_for(runtime_dir: &Path, wayland_socket: &str) -> Result<PathBuf, String> {
@@ -52,6 +55,7 @@ pub enum IpcRequest {
     Windows,
     Workspaces,
     Reload,
+    Subscribe,
     Action(String),
 }
 
@@ -64,6 +68,7 @@ pub fn parse_request(line: &str) -> Result<IpcRequest, String> {
         "windows" => Ok(IpcRequest::Windows),
         "workspaces" => Ok(IpcRequest::Workspaces),
         "reload" => Ok(IpcRequest::Reload),
+        "subscribe" => Ok(IpcRequest::Subscribe),
         _ => {
             if let Some(name) = line.strip_prefix("action ") {
                 let name = name.trim_matches(|character: char| character.is_ascii_whitespace());
@@ -74,7 +79,7 @@ pub fn parse_request(line: &str) -> Result<IpcRequest, String> {
                 }
                 Ok(IpcRequest::Action(name.to_owned()))
             } else {
-                Err("unknown request: expected status, outputs, windows, workspaces, reload or action <name>".into())
+                Err("unknown request: expected status, outputs, windows, workspaces, reload, subscribe or action <name>".into())
             }
         }
     }
@@ -88,6 +93,7 @@ pub fn format_request(req: &IpcRequest) -> String {
         IpcRequest::Windows => "windows".into(),
         IpcRequest::Workspaces => "workspaces".into(),
         IpcRequest::Reload => "reload".into(),
+        IpcRequest::Subscribe => "subscribe".into(),
         IpcRequest::Action(name) => format!("action {name}"),
     }
 }
@@ -288,9 +294,44 @@ pub fn workspaces_to_json(workspaces: &[WorkspaceSnapshot]) -> String {
     })
 }
 
+/// Live state change pushed to `subscribe` clients as one NDJSON line each.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum IpcEvent {
+    Workspace { workspace: u8 },
+    Focus { app_id: Option<String>, title: Option<String> },
+    Lock { locked: bool },
+    WindowsChanged { count: usize },
+    OutputsChanged { count: usize },
+    ConfigReloaded,
+}
+
+impl IpcEvent {
+    pub fn to_json(&self) -> String {
+        match self {
+            Self::Workspace { workspace } => {
+                format!("{{\"event\":\"workspace\",\"workspace\":{workspace}}}")
+            }
+            Self::Focus { app_id, title } => format!(
+                "{{\"event\":\"focus\",\"app_id\":{},\"title\":{}}}",
+                optional_json_string(app_id),
+                optional_json_string(title),
+            ),
+            Self::Lock { locked } => format!("{{\"event\":\"lock\",\"locked\":{locked}}}"),
+            Self::WindowsChanged { count } => {
+                format!("{{\"event\":\"windows_changed\",\"count\":{count}}}")
+            }
+            Self::OutputsChanged { count } => {
+                format!("{{\"event\":\"outputs_changed\",\"count\":{count}}}")
+            }
+            Self::ConfigReloaded => "{\"event\":\"config_reloaded\"}".into(),
+        }
+    }
+}
+
 pub struct IpcServer {
     listener: UnixListener,
     path: PathBuf,
+    subscribers: RefCell<Vec<UnixStream>>,
 }
 
 impl IpcServer {
@@ -331,7 +372,7 @@ impl IpcServer {
         }
         let listener = UnixListener::bind(&path)?;
         // Own the path before fallible setup so Drop also cleans up setup failures.
-        let server = Self { listener, path };
+        let server = Self { listener, path, subscribers: RefCell::new(Vec::new()) };
         fs::set_permissions(&server.path, Permissions::from_mode(0o600))?;
         server.listener.set_nonblocking(true)?;
         Ok(server)
@@ -359,7 +400,10 @@ impl IpcServer {
                 Ok((mut stream, _)) => {
                     accepted += 1;
                     // A disconnected or timed-out client must not stop the batch.
-                    let _ = serve_client(&mut stream, &mut handle);
+                    let full = self.subscribers.borrow().len() >= MAX_SUBSCRIBERS;
+                    if let Ok(true) = serve_client(&mut stream, &mut handle, full) {
+                        self.subscribers.borrow_mut().push(stream);
+                    }
                 }
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
@@ -367,6 +411,24 @@ impl IpcServer {
             }
         }
         accepted
+    }
+
+    /// Number of live subscriber streams (closed ones are pruned on the next broadcast).
+    #[cfg(test)]
+    pub fn subscriber_count(&self) -> usize {
+        self.subscribers.borrow().len()
+    }
+
+    /// Push one event line to every subscriber without ever blocking the caller.
+    /// Any subscriber whose non-blocking write fails or would block is dropped.
+    pub fn broadcast(&self, event: &IpcEvent) {
+        let mut subscribers = self.subscribers.borrow_mut();
+        if subscribers.is_empty() {
+            return;
+        }
+        let mut line = event.to_json();
+        line.push('\n');
+        subscribers.retain_mut(|stream| stream.write_all(line.as_bytes()).is_ok());
     }
 }
 
@@ -396,11 +458,21 @@ fn read_request(stream: &mut UnixStream) -> Result<IpcRequest, String> {
 fn serve_client(
     stream: &mut UnixStream,
     handle: &mut impl FnMut(IpcRequest) -> String,
-) -> io::Result<()> {
+    subscribers_full: bool,
+) -> io::Result<bool> {
     stream.set_nonblocking(false)?;
     stream.set_read_timeout(Some(Duration::from_millis(150)))?;
     stream.set_write_timeout(Some(Duration::from_millis(150)))?;
-    let mut response = match read_request(stream) {
+    let request = read_request(stream);
+    if matches!(request, Ok(IpcRequest::Subscribe)) && !subscribers_full {
+        stream.write_all(b"{\"ok\":true,\"subscribed\":true}\n")?;
+        stream.flush()?;
+        // Streams must never stall the compositor event loop on a slow reader.
+        stream.set_nonblocking(true)?;
+        return Ok(true);
+    }
+    let mut response = match request {
+        Ok(IpcRequest::Subscribe) => json_error("too many subscribers"),
         Ok(request) => handle(request),
         Err(error) => json_error(&error),
     };
@@ -410,7 +482,48 @@ fn serve_client(
     }
     stream.write_all(response.as_bytes())?;
     stream.write_all(b"\n")?;
-    stream.flush()
+    stream.flush()?;
+    Ok(false)
+}
+
+/// Subscribe and invoke `on_line` for each NDJSON line (acknowledgement first)
+/// until it returns `false` or the server closes the stream.
+pub fn subscribe_stream(path: &Path, mut on_line: impl FnMut(&str) -> bool) -> Result<(), String> {
+    let mut stream = UnixStream::connect(path).map_err(|error| {
+        format!("could not connect to IPC socket {}: {error}", path.display())
+    })?;
+    stream
+        .set_write_timeout(Some(Duration::from_secs(2)))
+        .map_err(|error| format!("could not configure IPC timeouts: {error}"))?;
+    stream
+        .write_all(b"subscribe\n")
+        .and_then(|()| stream.flush())
+        .map_err(|error| format!("could not send IPC request: {error}"))?;
+    // Keep the read side open and untimed: events arrive whenever state changes.
+    let mut reader = BufReader::new(stream);
+    loop {
+        let mut bytes = Vec::new();
+        let read = reader
+            .by_ref()
+            .take(MAX_RESPONSE_BYTES as u64 + 1)
+            .read_until(b'\n', &mut bytes)
+            .map_err(|error| format!("could not read IPC event: {error}"))?;
+        if read == 0 {
+            return Ok(());
+        }
+        if bytes.last() == Some(&b'\n') {
+            bytes.pop();
+        }
+        if bytes.len() >= MAX_RESPONSE_BYTES {
+            return Err("event line too large".into());
+        }
+        let line = std::str::from_utf8(&bytes)
+            .map_err(|_| "IPC event is not valid UTF-8".to_owned())?
+            .trim();
+        if !line.is_empty() && !on_line(line) {
+            return Ok(());
+        }
+    }
 }
 
 /// Send one validated request and read a size-limited UTF-8 response.
@@ -539,6 +652,7 @@ mod tests {
             ("windows", IpcRequest::Windows),
             ("workspaces", IpcRequest::Workspaces),
             ("reload", IpcRequest::Reload),
+            ("subscribe", IpcRequest::Subscribe),
             ("action focus-next", IpcRequest::Action("focus-next".into())),
             ("action 창 전환", IpcRequest::Action("창 전환".into())),
         ] {
@@ -855,6 +969,113 @@ mod tests {
         });
         assert!(send_request(&path, &IpcRequest::Status).is_err());
         peer.join().map_err(|_| "peer panicked")??;
+        Ok(())
+    }
+
+    #[test]
+    fn ipc_event_json_serialization() {
+        assert_eq!(
+            IpcEvent::Workspace { workspace: 3 }.to_json(),
+            r#"{"event":"workspace","workspace":3}"#
+        );
+        assert_eq!(
+            IpcEvent::Focus { app_id: Some("a\"b".into()), title: None }.to_json(),
+            r#"{"event":"focus","app_id":"a\"b","title":null}"#
+        );
+        assert_eq!(
+            IpcEvent::Lock { locked: true }.to_json(),
+            r#"{"event":"lock","locked":true}"#
+        );
+        assert_eq!(
+            IpcEvent::WindowsChanged { count: 2 }.to_json(),
+            r#"{"event":"windows_changed","count":2}"#
+        );
+        assert_eq!(
+            IpcEvent::OutputsChanged { count: 1 }.to_json(),
+            r#"{"event":"outputs_changed","count":1}"#
+        );
+        assert_eq!(IpcEvent::ConfigReloaded.to_json(), r#"{"event":"config_reloaded"}"#);
+    }
+
+    #[test]
+    fn subscribe_receives_broadcast_events_and_prunes_closed_subscribers() -> TestResult {
+        let directory = TestDir::new()?;
+        let server = IpcServer::bind(directory.socket())?;
+        let mut kept = UnixStream::connect(server.path())?;
+        kept.set_read_timeout(Some(Duration::from_secs(2)))?;
+        kept.write_all(b"subscribe\n")?;
+        let dropped = {
+            let mut client = UnixStream::connect(server.path())?;
+            client.write_all(b"subscribe\n")?;
+            client
+        };
+        assert_eq!(
+            server.accept_pending(2, |_| panic!("subscribe must not reach the handler")),
+            2
+        );
+        assert_eq!(server.subscriber_count(), 2);
+        drop(dropped);
+        let mut reader = BufReader::new(kept.try_clone()?);
+        let mut line = String::new();
+        reader.read_line(&mut line)?;
+        assert_eq!(line, "{\"ok\":true,\"subscribed\":true}\n");
+        // The first write to a closed peer may succeed; a later one fails.
+        for _ in 0..4 {
+            server.broadcast(&IpcEvent::Workspace { workspace: 4 });
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(server.subscriber_count(), 1);
+        line.clear();
+        reader.read_line(&mut line)?;
+        assert_eq!(line, "{\"event\":\"workspace\",\"workspace\":4}\n");
+        Ok(())
+    }
+
+    #[test]
+    fn subscribe_is_bounded_and_client_helper_streams_lines() -> TestResult {
+        let directory = TestDir::new()?;
+        let server = IpcServer::bind(directory.socket())?;
+        let path = directory.socket();
+        let client = thread::spawn(move || {
+            let mut lines = Vec::new();
+            subscribe_stream(&path, |line| {
+                lines.push(line.to_owned());
+                lines.len() < 2
+            })
+            .map(|()| lines)
+        });
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while server.subscriber_count() == 0 {
+            server.accept_pending(1, |_| panic!("subscribe must not reach the handler"));
+            assert!(Instant::now() < deadline, "subscriber did not connect");
+            thread::sleep(Duration::from_millis(1));
+        }
+        server.broadcast(&IpcEvent::ConfigReloaded);
+        assert_eq!(
+            client.join().map_err(|_| "client panicked")??,
+            vec![
+                r#"{"ok":true,"subscribed":true}"#.to_owned(),
+                r#"{"event":"config_reloaded"}"#.to_owned()
+            ]
+        );
+        // The helper hung up; fill every slot with live clients afterwards.
+        server.broadcast(&IpcEvent::ConfigReloaded);
+        server.broadcast(&IpcEvent::ConfigReloaded);
+        let mut extra = Vec::new();
+        for _ in 0..MAX_SUBSCRIBERS {
+            let mut client = UnixStream::connect(server.path())?;
+            client.write_all(b"subscribe\n")?;
+            extra.push(client);
+        }
+        server.accept_pending(MAX_SUBSCRIBERS, |_| panic!("unexpected"));
+        assert_eq!(server.subscriber_count(), MAX_SUBSCRIBERS);
+        let mut overflow = UnixStream::connect(server.path())?;
+        overflow.set_read_timeout(Some(Duration::from_secs(2)))?;
+        overflow.write_all(b"subscribe\n")?;
+        server.accept_pending(1, |_| panic!("unexpected"));
+        let mut response = String::new();
+        overflow.read_to_string(&mut response)?;
+        assert!(response.contains("too many subscribers"), "{response}");
         Ok(())
     }
 }

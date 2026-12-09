@@ -135,7 +135,10 @@ impl State {
             Ok(())
         });
         match outcome {
-            Ok(()) => info!("config reloaded; autostart remains startup-only"),
+            Ok(()) => {
+                info!("config reloaded; autostart remains startup-only");
+                self.emit_ipc_event(crate::ipc::IpcEvent::ConfigReloaded);
+            }
             Err(err) => {
                 if let Some(monitor) = &mut self.zone_profile_monitor {
                     monitor.discard_observations();
