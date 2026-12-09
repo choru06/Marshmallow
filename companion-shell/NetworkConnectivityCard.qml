@@ -3,6 +3,7 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Layouts
 import Quickshell
+import "NetworkObservation.js" as Observation
 
 ColumnLayout {
     id: card
@@ -120,11 +121,23 @@ ColumnLayout {
         visible: card.message !== ""
         text: card.message
     }
-    ToolLabel {
-        theme: card.theme
-        objectName: "networkConnectivityStatus"
+    RowLayout {
+        Layout.fillWidth: true
+        spacing: 8
         visible: card.snapshot !== null
-        text: card.snapshot === null ? "" : card.connectivityLabel(card.snapshot.connectivity)
+        NetworkStatusSeal {
+            objectName: "networkConnectivitySeal"
+            theme: card.theme
+            Layout.alignment: Qt.AlignTop
+            kind: Observation.connectivityMark(card.snapshot ? card.snapshot.connectivity : "", false)
+        }
+        ToolLabel {
+            theme: card.theme
+            objectName: "networkConnectivityStatus"
+            Layout.minimumWidth: 0
+            Layout.preferredWidth: 1
+            text: card.snapshot === null ? "" : card.connectivityLabel(card.snapshot.connectivity)
+        }
     }
     ToolLabel {
         theme: card.theme
@@ -132,11 +145,23 @@ ColumnLayout {
         visible: text !== ""
         text: card.snapshot === null ? "" : card.connectivityAdvice(card.snapshot.connectivity)
     }
-    ToolLabel {
-        theme: card.theme
-        objectName: "networkResolutionStatus"
+    RowLayout {
+        Layout.fillWidth: true
+        spacing: 8
         visible: card.snapshot !== null
-        text: card.snapshot === null ? "" : card.resolutionLabel(card.snapshot.resolution)
+        NetworkStatusSeal {
+            objectName: "networkResolutionSeal"
+            theme: card.theme
+            Layout.alignment: Qt.AlignTop
+            kind: Observation.connectivityMark(card.snapshot ? card.snapshot.resolution : "", true)
+        }
+        ToolLabel {
+            theme: card.theme
+            objectName: "networkResolutionStatus"
+            Layout.minimumWidth: 0
+            Layout.preferredWidth: 1
+            text: card.snapshot === null ? "" : card.resolutionLabel(card.snapshot.resolution)
+        }
     }
     ToolLabel {
         theme: card.theme
