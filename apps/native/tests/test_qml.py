@@ -7721,6 +7721,47 @@ class QmlTests(unittest.TestCase):
         self.assertFalse(button.property("down"))
         self.assertFalse(self.warnings, self.warnings)
 
+    def test_native_contact_rim_follows_real_press_without_moving_hit_plane(self):
+        from PySide6.QtCore import QObject, QPointF
+        from PySide6.QtQuick import QQuickItem
+        self.load("gallery", reduced_motion=False, motion_settings={"speed": 0.5},
+                  appearance_settings={"graphicsQuality": "detail", "graphicsOnBattery": False,
+                                       "glossStrength": 60, "textureStrength": 45})
+        self.window.resize(560, 760)
+        QTest.qWait(150)
+        button = self.item("sampleNormalButton")
+        face = button.property("background")
+        side = face.findChild(QQuickItem, "mallowSideContactRim")
+        motion = button.findChild(QObject, "mallowPressMotion")
+        self.assertIsNotNone(side)
+        self.assertIsNotNone(motion)
+        before = (button.x(), button.y(), button.width(), button.height())
+        for fraction in (0.15, 0.85):
+            p = button.mapToScene(QPointF(button.width() * fraction, button.height() / 2))
+            at = QPoint(round(p.x()), round(p.y()))
+            QTest.mousePress(self.window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, at)
+            try:
+                QTest.qWait(self.host.theme["pressMs"] + 50)
+                self.assertTrue(button.property("down"))
+                self.assertTrue(side.isVisible())
+                self.assertAlmostEqual(motion.property("contactPosition").x(), fraction, delta=.04)
+                self.assertEqual((button.x(), button.y(), button.width(), button.height()), before)
+            finally:
+                QTest.mouseRelease(self.window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, at)
+            QTest.qWait(self.host.theme["releaseMs"] + 50)
+        button.forceActiveFocus(Qt.FocusReason.TabFocusReason)
+        QTest.keyPress(self.window, Qt.Key.Key_Space)
+        try:
+            QTest.qWait(self.host.theme["pressMs"] + 50)
+            self.assertAlmostEqual(motion.property("contactPosition").x(), .5)
+            self.assertFalse(side.isVisible())
+        finally:
+            QTest.keyRelease(self.window, Qt.Key.Key_Space)
+        self.assertTrue(self.host.selectTheme("Mint", False, 16, True))
+        self.assertFalse(side.isVisible())
+        self.assertFalse(motion.property("rimAllowed"))
+        self.assertFalse(self.warnings, self.warnings)
+
     def test_page_transition_retains_field_and_settles_on_reduction(self):
         from PySide6.QtCore import QObject
         self.load("gallery", reduced_motion=False, motion_settings={"speed": 0.5})
