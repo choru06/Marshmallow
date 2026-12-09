@@ -386,7 +386,13 @@ def _extract_plan(archive, count, *, cancel=None):
         # Normalize each distinct component once, then reuse its prefix keys.
         normalized = (tuple(components[part] for part in parts) if len(parts) > 1
                       else (unicodedata.normalize('NFC', parts[0]).casefold(),))
-        for i in range(1, len(parts) + 1):
+        # An exact known directory implies that every ancestor was already
+        # checked and remains a directory. Check the leaf only; on a miss
+        # retain root-to-leaf validation and the original error order.
+        start = 1
+        if len(parts) > 2 and paths.get(normalized[:-1]) == (parts[:-1], True):
+            start = len(parts)
+        for i in range(start, len(parts) + 1):
             p = parts[:i]
             key = normalized[:i]
             is_dir = i < len(parts) or directory
