@@ -132,8 +132,8 @@ Rectangle {
             Scale {
                 origin.x: indicator.width / 2
                 origin.y: indicator.height / 2
-                xScale: indicator.pose.scaleX
-                yScale: indicator.pose.scaleY
+                xScale: indicator.contactPose.scaleX
+                yScale: indicator.contactPose.scaleY
             },
             Translate {
                 x: indicator.contactPose.x

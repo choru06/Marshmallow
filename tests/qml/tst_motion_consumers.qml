@@ -556,6 +556,7 @@ Item {
 
         function test_segment_contact_keeps_the_painted_capsule_in_bounds() {
             longRelease();
+            theme.setMotionOption("follow", 2);
             const indicator = part(segmented, "segmentedIndicator");
             for (const rtl of [false, true]) {
                 segmented.LayoutMirroring.childrenInherit = true;
@@ -566,7 +567,8 @@ Item {
                 root.mouseHeld = true;
                 mousePress(segmented, x, 24);
                 mouseMove(segmented, rtl ? segmented.width - 2 : 2, 2, 50);
-                wait(50);
+                tryVerify(() => Math.abs(segmented.chosenItem.pullOffset.x) > 4,
+                    1000, "exercise a real contact beyond the old inset");
                 const top = indicator.mapToItem(segmented, 0, 0);
                 const bottom = indicator.mapToItem(segmented, indicator.width, indicator.height);
                 verify(top.x >= -0.01 && top.y >= -0.01);
