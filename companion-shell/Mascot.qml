@@ -31,6 +31,7 @@ Item {
         mascotMotion.stretch, mascotMotion.ambientAmplitude, mascotMotion.travel, lively && presentationVisible, contactPhase)
     readonly property real bodyScaleX: bodyPose.x
     readonly property real bodyScaleY: bodyPose.y
+    readonly property var contour: Expression.foamContour(bodyScaleY)
     MotionStyle {
         id: mascotMotion
         theme: mascot.theme
@@ -309,10 +310,12 @@ Item {
                 anchors.bottomMargin: 2
                 width: parent.width - 4
                 height: parent.height - 6
-                topLeftRadius: height * 0.62
-                topRightRadius: height * 0.62
-                bottomLeftRadius: 14
-                bottomRightRadius: 14
+                // A flattened crown and wider grounded footprint supplement
+                // the global, area-preserving body transform.
+                topLeftRadius: height * mascot.contour.topRadiusFactor
+                topRightRadius: topLeftRadius
+                bottomLeftRadius: mascot.contour.baseRadius
+                bottomRightRadius: bottomLeftRadius
                 color: "#FFF6EE"
                 border.width: mascot.highContrast ? 2 : 1.5
                 border.color: mascot.highContrast ? mascot.ink : "#EFC3CB"
@@ -340,10 +343,10 @@ Item {
                 // reflection. It flattens under a load with the foam surface.
                 Rectangle {
                     objectName: "mascotCrownSheen"
-                    x: 17; y: 11
-                    width: 27; height: 6
+                    x: 17 - (width - 27) / 2; y: 11 + mascot.contour.faceDrop
+                    width: mascot.contour.sheenWidth; height: mascot.contour.sheenHeight
                     radius: height / 2
-                    rotation: -13
+                    rotation: mascot.contour.sheenRotation
                     color: "#FFFFFF"
                     opacity: mascot.contactPose.crownOpacity
                     visible: mascot.richFinish && opacity > 0
@@ -355,8 +358,8 @@ Item {
                 Item {
                     id: side
                     required property int modelData
-                    x: bodyShape.x + bodyShape.width / 2 + modelData * 13 - 4
-                    y: bodyShape.y + bodyShape.height * 0.52
+                    x: bodyShape.x + bodyShape.width / 2 + modelData * (13 + mascot.contour.faceSpread) - 4
+                    y: bodyShape.y + bodyShape.height * 0.52 + mascot.contour.faceDrop
                     // Eye: a dot when open, a short line when closed.
                     Rectangle {
                         id: eye
@@ -417,11 +420,12 @@ Item {
                         antialiasing: true
                     }
                     Rectangle {
-                        x: side.modelData * 8 - 2
+                        objectName: side.modelData < 0 ? "mascotLeftCheek" : "mascotRightCheek"
+                        x: side.modelData * (8 + mascot.contour.cheekSpread) - 2 - (width - 11) / 2
                         y: 9
-                        width: 11
-                        height: 6
-                        radius: 3
+                        width: mascot.contour.cheekWidth
+                        height: mascot.contour.cheekHeight
+                        radius: height / 2
                         color: mascot.happy || mascot.relieved ? "#F19BAF" : "#F5B8C4"
                         opacity: mascot.highContrast || mascot.opaqueFinish ? 1 : mascot.happy ? 0.95 : mascot.asleep ? 0.55 : 0.8
                     }
@@ -431,7 +435,7 @@ Item {
                 id: mouth
                 objectName: "mascotMouth"
                 anchors.horizontalCenter: bodyShape.horizontalCenter
-                y: bodyShape.y + bodyShape.height * 0.52 + 9
+                y: bodyShape.y + bodyShape.height * 0.52 + 9 + mascot.contour.faceDrop
                 width: mascot.expression.mouthWidth
                 height: mascot.expression.mouthHeight
                 topLeftRadius: mascot.asleep ? 2 : 1.5

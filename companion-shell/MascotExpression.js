@@ -70,3 +70,23 @@ function contactLight(lift, scaleX, gloss, texture) {
 function landingPhase(overshoot) {
     return Number.isFinite(overshoot) && overshoot>0 ? -Math.min(0.4,overshoot*0.28) : 0;
 }
+
+// Differential foam contour in the original artwork coordinates. Global
+// squash preserves projected area; these local offsets communicate yielding
+// crown, broadening ground contact and the face carried by the soft matrix.
+// No independent time source: interrupted motion uses the painted height.
+function foamContour(scaleY) {
+    const d = compressionDensity(scaleY);
+    return {
+        topRadiusFactor: 0.62 - 0.22 * d,
+        baseRadius: 14 - 5 * d,
+        faceSpread: 2 * d,
+        faceDrop: 1.5 * d,
+        cheekSpread: 2.5 * d,
+        cheekWidth: 11 + 1.5 * d,
+        cheekHeight: 6 - d,
+        sheenWidth: 27 + 7 * d,
+        sheenHeight: 6 - 1.5 * d,
+        sheenRotation: -13 + 5 * d
+    };
+}

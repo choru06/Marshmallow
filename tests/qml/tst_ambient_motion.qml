@@ -357,6 +357,58 @@ Item {
             compare(mascot.lift, 0);
             compare(mascot.cheerPhase, 0);
         }
+        function test_mascot_contour_yields_with_real_contact_and_settles() {
+            const mascot = make(mascotComponent, {interactive: true, width: 76, height: 60});
+            const target = findChild(mascot, "mascotTouchTarget");
+            const body = findChild(mascot, "mascotBody");
+            const eye = findChild(mascot, "mascotLeftEye");
+            const cheek = findChild(mascot, "mascotLeftCheek");
+            const mouth = findChild(mascot, "mascotMouth");
+            const sheen = findChild(mascot, "mascotCrownSheen");
+            verify(target && body && eye && cheek && mouth && sheen);
+            const top = body.topLeftRadius;
+            const base = body.bottomLeftRadius;
+            const eyeX = eye.parent.x;
+            const mouthY = mouth.y;
+            const cheekWidth = cheek.width;
+            const sheenWidth = sheen.width;
+            const ground = target.mapToItem(root, 0, 0);
+            mousePress(target, 38, 30, Qt.LeftButton);
+            try {
+                tryVerify(() => mascot.contactPhase > 0.95);
+                verify(body.topLeftRadius < top && body.bottomLeftRadius < base);
+                compare(body.topRightRadius, body.topLeftRadius);
+                compare(body.bottomRightRadius, body.bottomLeftRadius);
+                verify(eye.parent.x < eyeX && mouth.y > mouthY);
+                verify(cheek.width > cheekWidth && sheen.width > sheenWidth);
+                compare(target.mapToItem(root, 0, 0), ground);
+                compare(mascot.mood, "calm");
+            } finally {
+                mouseRelease(target, 38, 30, Qt.LeftButton);
+            }
+            tryVerify(() => !mascot.touching);
+            fuzzyCompare(body.topLeftRadius, top, 0.001);
+            fuzzyCompare(body.bottomLeftRadius, base, 0.001);
+            fuzzyCompare(eye.parent.x, eyeX, 0.001);
+            fuzzyCompare(mouth.y, mouthY, 0.001);
+            fuzzyCompare(cheek.width, cheekWidth, 0.001);
+            fuzzyCompare(sheen.width, sheenWidth, 0.001);
+            mascot.cheerPhase = -1;
+            verify(body.topLeftRadius < top);
+            mascot.cheerPhase = 1;
+            fuzzyCompare(body.topLeftRadius, top, 0.001);
+            mascot.cheerPhase = -1;
+            ambientTheme.highContrast = true;
+            verify(!sheen.visible);
+            ambientTheme.reducedMotion = true;
+            compare(mascot.bodyScaleY, 1);
+            fuzzyCompare(body.topLeftRadius, top, 0.001);
+            fuzzyCompare(eye.parent.x, eyeX, 0.001);
+            ambientTheme.reducedMotion = false;
+            mascot.cheerPhase = -1;
+            mascot.presentationActive = false;
+            fuzzyCompare(body.topLeftRadius, top, 0.001);
+        }
         function test_mascot_density_follows_painted_compression_not_time() {
             const mascot=make(mascotComponent);
             const stop=findChild(mascot,"mascotDensityStop");
