@@ -31,6 +31,9 @@ Scope {
     property bool probedOnce: false
     // ShellRoot defers the optional discovery to RemotePanel's first open.
     property bool preloadProbe: true
+    // Busy properties notify synchronously. Keep the previous probe's
+    // supersession evidence private until its publication is complete.
+    readonly property var probeGate: ({launching:false, finishing:false})
 
     signal hideRequested()
     signal notified(string message)
@@ -48,12 +51,15 @@ Scope {
     }
 
     function refresh() {
-        if (loading || probeProcess.running) return false;
-        loading = true;
-        probeProcess.superseded = false;
-        if (probeProcess.start(["python3", "-B", helper, "probe"])) return true;
-        finishProbe({ok: false});
-        return false;
+        if (loading || probeProcess.running || probeGate.launching || probeGate.finishing) return false;
+        probeGate.launching = true;
+        try {
+            probeProcess.superseded = false;
+            loading = true;
+            if (probeProcess.start(["python3", "-B", helper, "probe"])) return true;
+            finishProbe({ok: false});
+            return false;
+        } finally { probeGate.launching = false; }
     }
 
     function startManagement(action, args, environment, message) {
@@ -245,13 +251,22 @@ Scope {
     Component.onCompleted: if (preloadProbe) refresh()
 
     function finishProbe(result) {
-        loading = false;
-        if (probeProcess.superseded) return;
-        if (result.ok === true && result.value && typeof result.value.available === "boolean")
-            applyProbe(result.value);
-        else {
-            probeError = "원격 데스크톱 상태를 확인하지 못했습니다. 다시 시도하세요.";
-            probedOnce = true;
+        if (!loading || probeGate.finishing) return;
+        probeGate.finishing = true;
+        try {
+            if (probeProcess.superseded) return;
+            if (result.ok === true && result.value && typeof result.value.available === "boolean")
+                applyProbe(result.value);
+            else {
+                probeError = "원격 데스크톱 상태를 확인하지 못했습니다. 다시 시도하세요.";
+                probedOnce = true;
+            }
+        } finally {
+            // Release loading last, after all profile/availability/error
+            // updates. A reentrant refresh must not reset superseded during
+            // the previous completion or launch from a partial snapshot.
+            loading = false;
+            probeGate.finishing = false;
         }
     }
     function finishManagement(result) {
