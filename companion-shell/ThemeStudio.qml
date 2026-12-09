@@ -16,7 +16,9 @@ ColumnLayout {
     property string mode: "recipes"
     property string recipeFilter: "all"
     property string recipeScope: "all"
-    readonly property string recipePreviewKey: JSON.stringify(ThemeCatalog.previewContext(options))
+    property string recipeMaterialTarget: "global"
+    readonly property string recipeTarget: recipeScope === "material" ? recipeMaterialTarget : "global"
+    readonly property string recipePreviewKey: JSON.stringify(ThemeCatalog.previewContext(options, recipeScope, recipeTarget))
     readonly property var recipePreviewBase: JSON.parse(recipePreviewKey)
     readonly property var currentScope: ThemeCatalog.recipeScopes.find(scope => scope.id === recipeScope)
         || ThemeCatalog.recipeScopes[0]
@@ -548,7 +550,7 @@ ColumnLayout {
         GridLayout {
             objectName: "recipeScopeSelector"
             Layout.fillWidth: true
-            columns: width >= 480 ? 6 : width >= 270 ? 3 : 2
+            columns: width >= 660 ? 6 : width >= 330 ? 3 : 2
             columnSpacing: 6
             rowSpacing: 6
             Repeater {
@@ -563,7 +565,7 @@ ColumnLayout {
                     Layout.preferredWidth: 1
                     baseHeight: 48
                     curve: studio.corner(14)
-                    text: modelData.name
+                    text: (selected ? "✓ " : "") + modelData.name
                     label: modelData.name + " 가져오기"
                     accent: selected
                     Accessible.role: Accessible.RadioButton
@@ -574,9 +576,46 @@ ColumnLayout {
                 }
             }
         }
+        GridLayout {
+            objectName: "recipeMaterialTargets"
+            visible: studio.recipeScope === "material"
+            enabled: visible
+            Layout.fillWidth: true
+            columns: width >= 600 ? 5 : width >= 330 ? 3 : 2
+            columnSpacing: 6
+            rowSpacing: 6
+            Repeater {
+                model: ThemeCatalog.recipeMaterialTargets
+                TouchButton {
+                    required property var modelData
+                    readonly property bool selected: studio.recipeTarget === modelData.id
+                    objectName: "recipeMaterialTarget_" + modelData.id
+                    theme: studio.theme
+                    Layout.fillWidth: true
+                    Layout.preferredWidth: 1
+                    baseHeight: 48
+                    curve: studio.corner(14)
+                    text: (selected ? "✓ " : "") + modelData.name
+                    label: modelData.name + " 재질 가져오기"
+                    accent: selected
+                    Accessible.role: Accessible.RadioButton
+                    Accessible.checkable: true
+                    Accessible.checked: selected
+                    onClicked: studio.recipeMaterialTarget = modelData.id
+                }
+            }
+        }
         Caption {
             objectName: "recipeScopeDescription"
-            text: studio.currentScope.note + " 카드에서 적용할 모습을 미리 볼 수 있습니다."
+            text: (studio.recipeScope === "material" && studio.recipeTarget !== "global"
+                ? "고른 부위의 재질만 바꿉니다. 다른 부위와 강도는 유지합니다."
+                : studio.currentScope.note) + " 카드에서 적용할 모습을 미리 볼 수 있습니다."
+        }
+        Caption {
+            visible: studio.recipeScope === "material" && studio.recipeTarget === "global"
+                && ThemeCatalog.surfaceRoles.every(role => (studio.options.surfaceMaterials || {})[role]
+                    && studio.options.surfaceMaterials[role] !== "inherit")
+            text: "모든 부위가 별도 재질을 사용 중입니다. 전체 기본 재질을 바꿔도 표면의 재질은 유지됩니다."
         }
         RowLayout {
             Layout.fillWidth: true
@@ -678,13 +717,14 @@ ColumnLayout {
                     theme: studio.theme
                     recipe: modelData
                     scope: studio.recipeScope
+                    targetRole: studio.recipeTarget
                     previewBase: studio.recipePreviewBase
                     chosen: scope === "all" ? studio.theme.activeThemeRecipe === modelData.id
-                        : ThemeCatalog.scopeMatches(studio.recipePreviewBase, modelData.id, scope)
+                        : ThemeCatalog.scopeMatches(studio.options, modelData.id, scope, targetRole)
                     favorite: (studio.options.favoriteThemes || []).indexOf(modelData.id) >= 0
                     Layout.fillWidth: true
                     Layout.preferredWidth: 1
-                    onClicked: if (studio.theme.applyThemeRecipe(modelData.id, scope)) studio.syncColorFields(true)
+                    onClicked: if (studio.theme.applyThemeRecipe(modelData.id, scope, targetRole)) studio.syncColorFields(true)
                     onFavoriteRequested: {
                         const removingVisible = studio.recipeFilter === "favorites" && favorite;
                         studio.theme.toggleFavoriteTheme(modelData.id);

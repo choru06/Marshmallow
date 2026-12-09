@@ -167,25 +167,47 @@ var scopeKeys = {
     finish: ["decoration", "decorationStrength", "effectLayers", "effectStrength", "shadowStrength"],
     press: ["pressColorMode", "customPressColor"]
 };
-function recipePatch(id, scope) {
+var recipeMaterialTargets = [
+    {id: "global", name: "전체 기본"}, {id: "panel", name: "패널"},
+    {id: "dock", name: "독"}, {id: "widget", name: "위젯"}, {id: "control", name: "버튼"}
+];
+function recipePatch(id, scope, options, role) {
     var values = recipe(id);
     if (!values) return null;
+    if (role !== undefined && role !== "global") {
+        if (scope !== "material" || surfaceRoles.indexOf(role) < 0) return null;
+        var overrides = inheritedMaterials();
+        var current = options && options.surfaceMaterials;
+        surfaceRoles.forEach(function (key) {
+            if (current && materials.some(function (entry) { return entry.id === current[key]; }))
+                overrides[key] = current[key];
+        });
+        overrides[role] = values.material;
+        return {surfaceMaterials: overrides};
+    }
     if (scope === undefined || scope === "all") return values;
-    if (!Object.prototype.hasOwnProperty.call(scopeKeys, scope)) return null;
+    if (typeof scope !== "string" || !Object.prototype.hasOwnProperty.call(scopeKeys, scope)) return null;
     var result = {};
     scopeKeys[scope].forEach(function (key) { result[key] = values[key]; });
     return result;
 }
-function scopeMatches(options, id, scope) {
-    var patch = recipePatch(id, scope);
+function scopeMatches(options, id, scope, role) {
+    var patch = recipePatch(id, scope, options, role);
     return !!patch && !!options && Object.keys(patch).every(function (key) {
         return sameValue(options[key], patch[key]);
     });
 }
 // Only renderer-relevant public settings enter gallery previews. A memo,
 // favourite, or pending -> saved transition must not invalidate their model.
-function previewContext(options) {
+function previewContext(options, scope, role) {
     var result = appearance(options);
+    // Do not invalidate a gallery when a value already supplied by every
+    // recipe changes. For a single role, keep the other three overrides.
+    if (scope === "all") appearanceKeys.forEach(function (key) { delete result[key]; });
+    else if (scope === "material" && surfaceRoles.indexOf(role) >= 0) {
+        if (result.surfaceMaterials) delete result.surfaceMaterials[role];
+    } else if (typeof scope === "string" && Object.prototype.hasOwnProperty.call(scopeKeys, scope))
+        scopeKeys[scope].forEach(function (key) { delete result[key]; });
     ["appearanceMode", "highContrast", "reduceTransparency", "graphicsQuality",
         "graphicsOnBattery", "pressResponse"].forEach(function (key) {
         if (options && Object.prototype.hasOwnProperty.call(options, key)) result[key] = copy(options[key]);

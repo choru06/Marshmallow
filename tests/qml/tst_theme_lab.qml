@@ -294,7 +294,7 @@ Item {
             config.applyOptions(config.normalized({appearanceMode: "dark", reducedMotion: true,
                 animationsEnabled: false, material: "porcelain", colorMode: "custom",
                 customAccent: "#426B80", customTint: "#D7D4EA", customPressColor: "#123456",
-                pressColorMode: "custom", surfaceMaterials: {panel: "glass", dock: "paper", widget: "knit", control: "honey"},
+                pressColorMode: "custom", surfaceMaterials: {panel: "inherit", dock: "paper", widget: "knit", control: "honey"},
                 motionDessert: "mochi", memo: "개인 메모", graphicsQuality: "simple"}));
             const before = config.editingOptions;
             const original = control("themeRecipe_custard-pudding");
@@ -307,12 +307,12 @@ Item {
             compare(control("themeRecipe_custard-pudding"), original);
             const preview = control("recipeSpecimen_custard-pudding");
             compare(preview.sampleTheme.material, "pudding");
-            compare(preview.sampleTheme.materialForRole("panel"), "glass");
+            compare(preview.sampleTheme.materialForRole("panel"), "pudding");
             compare(preview.sampleTheme.graphicsQuality, "simple");
             compare(preview.values.customAccent, before.customAccent);
             activate("themeRecipe_custard-pudding");
             compare(config.editingOptions.material, "pudding");
-            compare(config.editingOptions.surfaceMaterials.panel, "glass");
+            compare(config.editingOptions.surfaceMaterials.panel, "inherit");
             compare(config.editingOptions.customPressColor, "#123456");
             compare(config.editingOptions.motionDessert, "mochi");
             flush();
@@ -330,6 +330,25 @@ Item {
             compare(config.customAccent, before.customAccent);
             compare(config.memo, "개인 메모");
             compare(config.surfaceMaterials.control, "honey");
+            // A target role changes just that role, never the material recipe's
+            // global gloss, opacity, texture, or other roles.
+            activate("recipeMaterialTarget_dock");
+            compare(studio.recipeTarget, "dock");
+            const beforeRole = config.editingOptions;
+            const rolePreview = control("recipeSpecimen_grape-jelly");
+            compare(rolePreview.sampleTheme.materialForRole("dock"), "jelly");
+            compare(rolePreview.sampleTheme.materialForRole("panel"), "porcelain");
+            activate("themeRecipe_grape-jelly");
+            flush();
+            compare(config.surfaceMaterials.dock, "jelly");
+            compare(config.surfaceMaterials.panel, "inherit");
+            compare(config.material, beforeRole.material);
+            compare(config.glossStrength, beforeRole.glossStrength);
+            compare(config.opacityPercent, beforeRole.opacityPercent);
+            compare(config.textureStrength, beforeRole.textureStrength);
+            verify(config.undoThemeChange());
+            flush();
+            compare(config.surfaceMaterials.dock, "paper");
         }
         function test_unrelated_edits_keep_recipe_cards_in_place() {
             const original = control("themeRecipe_custard-pudding");

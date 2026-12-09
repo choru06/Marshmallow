@@ -12,8 +12,9 @@ Item {
     property bool chosen: false
     property bool favorite: false
     property string scope: "all"
-    property var previewBase: Catalog.previewContext(theme.editingOptions)
-    readonly property var previewValues: Object.assign({}, previewBase, Catalog.recipePatch(recipe.id, scope) || {})
+    property string targetRole: "global"
+    property var previewBase: Catalog.previewContext(theme.editingOptions, scope, targetRole)
+    readonly property var previewValues: Object.assign({}, previewBase, Catalog.recipePatch(recipe.id, scope, previewBase, targetRole) || {})
     signal clicked()
     signal favoriteRequested()
     z: (applyButton.pressed || applyButton.down || applyPull.activeMotion

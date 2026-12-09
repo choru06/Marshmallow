@@ -950,12 +950,13 @@ Scope {
         const values = SettingsSchema.preset(id);
         return values ? replaceCustomization(values, "프리셋을 적용했습니다.") : false;
     }
-    function applyThemeRecipe(id, scope) {
-        const values = ThemeCatalog.recipePatch(id, scope);
+    function applyThemeRecipe(id, scope, role) {
+        const previous = currentOptions();
+        const values = ThemeCatalog.recipePatch(id, scope, previous, role);
         if (!values) return false;
         const partial = scope !== undefined && scope !== "all";
         // A matching ingredient must not replace the previous undo target.
-        if (partial && settingsWritable && ThemeCatalog.scopeMatches(currentOptions(), id, scope)) return true;
+        if (partial && settingsWritable && ThemeCatalog.scopeMatches(previous, id, scope, role)) return true;
         return changeTheme(values, partial ? "선택한 요소를 적용했습니다." : "테마를 적용했습니다.");
     }
     function captureThemeUndo(options) {

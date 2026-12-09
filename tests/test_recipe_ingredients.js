@@ -18,7 +18,7 @@ test("scope keys are disjoint and cover all appearance except explicit role over
         .flatMap(s => Object.keys(catalog.recipePatch(catalog.recipes[0].id, s.id)));
     assert.equal(new Set(keys).size, keys.length);
     assert.deepEqual(keys.slice().sort(), plain(catalog.appearanceKeys).filter(k => k !== "surfaceMaterials").sort());
-    for (const invalid of ["unknown", "__proto__", "constructor", null, []]) {
+    for (const invalid of ["unknown", "__proto__", "constructor", null, [], ["color"]]) {
         assert.equal(catalog.recipePatch(catalog.recipes[0].id, invalid), null);
     }
     assert.equal(catalog.recipePatch("missing", "color"), null);
@@ -56,4 +56,33 @@ test("ingredient edits commute, clone nested arrays, and survive profile export"
     const exported = JSON.parse(schema.exportProfile(saved));
     assert.deepEqual(plain(schema.importProfile(JSON.stringify(exported))), exported.settings);
     assert.ok(!Object.hasOwn(catalog.previewContext(saved), "memo"));
+});
+
+test("each material can be borrowed for one role without changing other axes", () => {
+    for (const entry of catalog.recipes) for (const role of catalog.surfaceRoles) {
+        const patch = catalog.recipePatch(entry.id, "material", options, role);
+        assert.deepEqual(Object.keys(patch), ["surfaceMaterials"]);
+        assert.deepEqual(plain(patch.surfaceMaterials), {...plain(options.surfaceMaterials), [role]: entry.settings.material});
+        const merged = schema.normalize({...options, ...patch});
+        assert.deepEqual(plain(merged), {...plain(options), ...plain(patch)});
+        assert.equal(catalog.scopeMatches(merged, entry.id, "material", role), true);
+        const base = catalog.previewContext(options, "material", role);
+        assert.ok(!Object.hasOwn(base.surfaceMaterials, role));
+        const preview = {...base, ...catalog.recipePatch(entry.id, "material", base, role)};
+        assert.deepEqual(plain(preview), plain(catalog.previewContext(merged)));
+    }
+    assert.equal(catalog.recipePatch("grape-jelly", "material", options, "__proto__"), null);
+    assert.equal(catalog.recipePatch("grape-jelly", "color", options, "dock"), null);
+});
+test("preview keys exclude overwritten settings while preserving relevant policies", () => {
+    for (const scope of catalog.recipeScopes) {
+        const id = "grape-jelly";
+        const base = catalog.previewContext(options, scope.id);
+        const patch = catalog.recipePatch(id, scope.id);
+        const merged = schema.normalize({...options, ...patch});
+        assert.deepEqual(plain(base), plain(catalog.previewContext(merged, scope.id)));
+        assert.deepEqual(plain({...base, ...patch}), plain(catalog.previewContext(merged)));
+        assert.notEqual(JSON.stringify(base), JSON.stringify(catalog.previewContext({...options, highContrast: false}, scope.id)));
+        assert.equal(JSON.stringify(base), JSON.stringify(catalog.previewContext({...options, memo:"new memo"}, scope.id)));
+    }
 });
