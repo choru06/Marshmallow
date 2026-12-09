@@ -182,6 +182,37 @@ def search_pages(documents, pages, query, *, cache=None):
     return sorted(hits)
 
 
+class _CheckedPdfTarget:
+    """Carry write failures across PDFium's ctypes callback boundary."""
+    def __init__(self, target):
+        self.target = target
+        self.error = None
+
+    def write(self, data):
+        if self.error is not None:
+            return 0
+        try:
+            written = self.target.write(data)
+            if written != len(data):
+                raise OSError('short PDF write')
+            return written
+        except BaseException as error:
+            # A Python exception escaping a ctypes callback may be ignored.
+            # Keep the first failure, and do not write any subsequent chunks.
+            self.error = error
+            return 0
+
+
+def export_pdf_checked(documents, pages, target):
+    """Finish the export only if every write to the supplied stream succeeded."""
+    checked = _CheckedPdfTarget(target)
+    try:
+        export_pdf(documents, pages, checked)
+    finally:
+        if checked.error is not None:
+            raise checked.error
+
+
 def page_indices(spec, count):
     """1-based comma/range notation; retain requested order, reject duplicates."""
     if not isinstance(spec, str) or not 1 <= count <= MAX_PAGES or not 1 <= len(spec) <= 1024:
