@@ -100,6 +100,10 @@ pub enum Action {
     SnapGroupLaunchProfile(String),
     RestoreFloating,
     ToggleFloating,
+    /// Sticky always-on-top pin for the focused window.
+    TogglePin,
+    MoveToScratchpad,
+    ToggleScratchpad,
     PlaceFloating(FloatingAnchor),
     NudgeFloating { direction: Nudge, fine: bool },
     PresetFloating(SizePreset),
@@ -247,6 +251,9 @@ impl Action {
             Action::Snap(SnapSide::Grid(cell)) => return cell.action_name(),
             Action::RestoreFloating => "restore-floating",
             Action::ToggleFloating => "toggle-floating",
+            Action::TogglePin => "toggle-pin",
+            Action::MoveToScratchpad => "move-to-scratchpad",
+            Action::ToggleScratchpad => "toggle-scratchpad",
             Action::Spawn(_) => "spawn",
             Action::SwitchWorkspace(number) => return format!("workspace-{number}"),
             Action::MoveToWorkspace(number) => return format!("move-to-workspace-{number}"),
@@ -992,6 +999,9 @@ pub fn parse_action_name(name: &str, zones: &BTreeMap<String, SnapZone>) -> Resu
         "snap-fill" => Action::Snap(SnapSide::Fill),
         "restore-floating" => Action::RestoreFloating,
         "toggle-floating" => Action::ToggleFloating,
+        "toggle-pin" => Action::TogglePin,
+        "move-to-scratchpad" => Action::MoveToScratchpad,
+        "toggle-scratchpad" => Action::ToggleScratchpad,
         "snap-assist-next" => Action::SnapAssistNext,
         "snap-assist-accept" => Action::SnapAssistAccept,
         "snap-assist-cancel" => Action::SnapAssistCancel,
@@ -1250,6 +1260,9 @@ fn default_bindings() -> Vec<Binding> {
         ("Super+Ctrl+Alt+Shift+3", Action::SetViewportWidth(ViewportWidth::Wide)),
         ("Super+Down", Action::RestoreFloating),
         ("Super+V", Action::ToggleFloating),
+        ("Super+P", Action::TogglePin),
+        ("Super+Shift+minus", Action::MoveToScratchpad),
+        ("Super+minus", Action::ToggleScratchpad),
         ("Super+Alt+A", Action::SnapAssistNext),
         ("Super+Alt+Return", Action::SnapAssistAccept),
         ("Super+Alt+Escape", Action::SnapAssistCancel),
@@ -1330,6 +1343,26 @@ mod tests {
             assert!(parse_zone_profile(bad).is_err(), "accepted {bad:?}");
         }
         assert!(parse_zone_profile("version = 1\n[snap_zones]\n").unwrap().is_empty());
+    }
+
+    #[test]
+    fn pin_and_scratchpad_actions_have_default_bindings_and_names() {
+        let config = parse("").expect("default config");
+        assert_eq!(action_for(&config, "Super+P"), Some(Action::TogglePin));
+        assert_eq!(action_for(&config, "Super+minus"), Some(Action::ToggleScratchpad));
+        assert_eq!(action_for(&config, "Super+Shift+minus"), Some(Action::MoveToScratchpad));
+        for (name, action) in [
+            ("toggle-pin", Action::TogglePin),
+            ("move-to-scratchpad", Action::MoveToScratchpad),
+            ("toggle-scratchpad", Action::ToggleScratchpad),
+        ] {
+            assert_eq!(action.name(), name);
+            let custom = parse(&format!(
+                "default_bindings = false\n[[binding]]\nkeys = \"Alt+F3\"\naction = \"{name}\""
+            ))
+            .expect("action name must parse");
+            assert_eq!(action_for(&custom, "Alt+F3"), Some(action));
+        }
     }
 
     #[test]

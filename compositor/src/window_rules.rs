@@ -26,12 +26,15 @@ pub struct RuleEffect {
     pub center: Option<bool>,
     pub size: Option<(i32, i32)>,
     pub opacity: Option<f32>,
+    /// Sticky always-on-top; `Some(true)` also implies floating.
+    pub pin: Option<bool>,
 }
 
 impl PartialEq for RuleEffect {
     fn eq(&self, other: &Self) -> bool {
         self.workspace == other.workspace
             && self.floating == other.floating
+            && self.pin == other.pin
             && self.maximized == other.maximized
             && self.fullscreen == other.fullscreen
             && self.center == other.center
@@ -69,9 +72,14 @@ impl RuleEffect {
         }
     }
 
-    /// Explicit floating takes priority over both fullscreen and maximized.
+    /// Explicit floating (or a pin) takes priority over both fullscreen and maximized.
     pub fn is_floating(&self) -> bool {
-        self.floating == Some(true)
+        self.floating == Some(true) || self.is_pinned()
+    }
+
+    /// A pinned window starts floating and stays above unpinned windows.
+    pub fn is_pinned(&self) -> bool {
+        self.pin == Some(true)
     }
 
     /// Fullscreen takes priority over maximized, unless floating is requested.
@@ -107,6 +115,7 @@ pub struct RawWindowRule {
     pub center: Option<bool>,
     pub size: Option<[i32; 2]>,
     pub opacity: Option<f32>,
+    pub pin: Option<bool>,
 }
 
 /// Validate rules atomically, reporting the one-based entry and invalid field.
@@ -147,6 +156,7 @@ pub fn parse_window_rules(raw: Vec<RawWindowRule>) -> Result<Vec<WindowRule>, St
                 && raw.center.is_none()
                 && raw.size.is_none()
                 && raw.opacity.is_none()
+                && raw.pin.is_none()
             {
                 return Err(error("at least one effect field is required"));
             }
@@ -171,6 +181,12 @@ pub fn parse_window_rules(raw: Vec<RawWindowRule>) -> Result<Vec<WindowRule>, St
             if raw.floating == Some(true) && raw.maximized == Some(true) {
                 return Err(error("floating = true conflicts with maximized = true"));
             }
+            if raw.pin == Some(true) && raw.maximized == Some(true) {
+                return Err(error("pin = true conflicts with maximized = true"));
+            }
+            if raw.pin == Some(true) && raw.floating == Some(false) {
+                return Err(error("pin = true conflicts with floating = false"));
+            }
             Ok(WindowRule {
                 matcher: WindowMatch {
                     app_id: raw.app_id,
@@ -186,6 +202,7 @@ pub fn parse_window_rules(raw: Vec<RawWindowRule>) -> Result<Vec<WindowRule>, St
                     center: raw.center,
                     size: raw.size.map(|[width, height]| (width, height)),
                     opacity: raw.opacity,
+                    pin: raw.pin,
                 },
             })
         })
@@ -221,6 +238,7 @@ pub fn evaluate_rules(
             effect.center = rule.effect.center.or(effect.center);
             effect.size = rule.effect.size.or(effect.size);
             effect.opacity = rule.effect.opacity.or(effect.opacity);
+            effect.pin = rule.effect.pin.or(effect.pin);
         }
     }
     effect
@@ -628,6 +646,7 @@ mod tests {
                 center: Some(false),
                 size: Some((640, 480)),
                 opacity: Some(0.6),
+                pin: None,
             }
         );
     }
@@ -714,6 +733,46 @@ mod tests {
                 expected
             );
         }
+    }
+
+    #[test]
+    fn pin_rule_implies_floating_and_pinned() {
+        let result = effect(
+            RawWindowRule { pin: Some(true), ..valid_raw() },
+            Some("org.example.Editor"),
+            None,
+        );
+        assert!(result.is_pinned());
+        assert!(result.is_floating());
+        let fullscreen = effect(
+            RawWindowRule { pin: Some(true), fullscreen: Some(true), ..valid_raw() },
+            Some("org.example.Editor"),
+            None,
+        );
+        assert!(!fullscreen.wants_fullscreen());
+        // `pin` alone is a valid effect.
+        assert!(parse_window_rules(vec![RawWindowRule {
+            app_id: Some("x".into()),
+            pin: Some(true),
+            ..RawWindowRule::default()
+        }])
+        .is_ok());
+    }
+
+    #[test]
+    fn pin_rule_rejects_conflicting_modes() {
+        for raw in [
+            RawWindowRule { pin: Some(true), maximized: Some(true), ..valid_raw() },
+            RawWindowRule { pin: Some(true), floating: Some(false), ..valid_raw() },
+        ] {
+            assert!(parse_window_rules(vec![raw]).is_err());
+        }
+        assert!(!effect(
+            RawWindowRule { pin: Some(false), ..valid_raw() },
+            Some("org.example.Editor"),
+            None,
+        )
+        .is_pinned());
     }
 
     #[test]

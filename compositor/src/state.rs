@@ -895,6 +895,8 @@ impl State {
                             minimized: self.stack.is_minimized(window),
                             maximized: crate::shell::window_is_maximized(window),
                             fullscreen: crate::shell::window_is_fullscreen(window),
+                            pinned: crate::shell::is_window_pinned(window),
+                            scratchpad: crate::shell::is_window_scratchpad(window),
                             x: geom.loc.x,
                             y: geom.loc.y,
                             width: geom.size.w,
