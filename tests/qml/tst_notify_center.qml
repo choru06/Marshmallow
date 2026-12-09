@@ -21,8 +21,9 @@ Item {
             property var server: null
             property bool tracked: false
             property bool resident: false
-            // What the server and the centre hold: this object, or deliver()'s
-            // view of it that also answers `transient`.
+            property bool transientFlag: false
+            // The stable adapter exposes the external notification's
+            // reserved property and its real change signal for all notes.
             property var face: note
             property int urgency: 1
             property string appName: "메신저"
@@ -55,20 +56,41 @@ Item {
             const values = Object.assign({id: root.nextId++, server: server}, properties || {});
             // `transient` is a reserved word in QML source, so the double cannot
             // declare the property Quickshell's notification has. Answer it here.
-            const transient = values.transient === true;
+            values.transientFlag = values.transient === true;
             delete values.transient;
             const made = createTemporaryObject(noteComponent, root, values);
-            const note = !transient ? made : new Proxy(made, {
+            const note = new Proxy(made, {
                 get: (target, key) => {
-                    if (key === "transient") return true;
+                    if (key === "transient") return target.transientFlag;
+                    if (key === "transientChanged") return target.transientFlagChanged;
                     const value = target[key];
                     return typeof value === "function" && !value.connect ? value.bind(target) : value;
                 },
-                set: (target, key, value) => { target[key] = value; return true; }
+                set: (target, key, value) => {
+                    target[key === "transient" ? "transientFlag" : key] = value;
+                    return true;
+                }
             });
             made.face = note;
             server.notification(note);
             return note;
+        }
+        function test_transient_adapter_observes_the_same_live_flag_and_signal() {
+            for (const initial of [false,true]) {
+                const note=deliver({transient:initial,urgency:2});
+                compare(note.transient,initial);
+                verify(center.popups.includes(note));
+                let changes=0;
+                const changed=()=>changes++;
+                note.transientChanged.connect(changed);
+                try {
+                    note.transient=!initial;
+                    compare(note.transient,!initial);
+                    compare(changes,1);
+                    note.transient=initial;
+                    compare(changes,2);
+                } finally { note.transientChanged.disconnect(changed); }
+            }
         }
         function test_temporary_quiet_expiry_preserves_history_critical_and_manual_mode() {
             const ordinary = deliver();
