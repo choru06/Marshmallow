@@ -45,6 +45,8 @@ pub(crate) fn decode(bytes: &[u8]) -> Option<Event> {
     })
 }
 
+pub(crate) fn is_lost(event: Event) -> bool { event.kind == EV_SYN && event.code == SYN_DROPPED }
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ResultFrame { Pending, Action(Command), Lost, Idle }
 
@@ -62,6 +64,7 @@ pub(crate) struct Navigation {
     // On mode change, wait for neutral if a direction was already held.
     needs_neutral: bool,
     lost: bool,
+    frame_open: bool,
 }
 
 fn normalize(value: i32, min: i32, max: i32) -> f64 {
@@ -133,6 +136,7 @@ impl Navigation {
 
     pub(crate) fn event(&mut self, event: Event, now: u64) -> ResultFrame {
         if self.lost { return ResultFrame::Lost; }
+        self.frame_open = true;
         match (event.kind, event.code) {
             (EV_SYN, SYN_DROPPED) => {
                 // Without EVIOCGKEY/EVIOCGABS resynchronization, a neutral
@@ -141,7 +145,10 @@ impl Navigation {
                 self.set_active(false);
                 return ResultFrame::Lost;
             }
-            (EV_SYN, SYN_REPORT) => return self.report(now),
+            (EV_SYN, SYN_REPORT) => {
+                self.frame_open = false;
+                return self.report(now);
+            }
             (EV_KEY, code @ (BTN_MODE | BTN_SOUTH | BTN_EAST | BTN_TL | BTN_TR
                 | DPAD_UP | DPAD_DOWN | DPAD_LEFT | DPAD_RIGHT)) => {
                 match event.value {
@@ -193,7 +200,7 @@ impl Navigation {
     }
 
     pub(crate) fn tick(&mut self, now: u64) -> Option<Command> {
-        if self.lost || !self.active || self.needs_neutral { return None; }
+        if self.lost || self.frame_open || !self.active || self.needs_neutral { return None; }
         let (Some(dir), Some(at)) = (self.current, self.repeat_at) else { return None; };
         if now < at { return None; }
         // Never replay a burst after rendering, sleep or a blocked event loop.
@@ -218,6 +225,8 @@ mod tests {
         bytes[EVENT_SIZE-6..EVENT_SIZE-4].copy_from_slice(&ABS_X.to_ne_bytes());
         bytes[EVENT_SIZE-4..].copy_from_slice(&(-32768_i32).to_ne_bytes());
         assert_eq!(decode(&bytes), Some(abs(ABS_X, -32768)));
+        assert!(!is_lost(abs(ABS_X, -32768)));
+        assert!(is_lost(Event { kind: EV_SYN, code: SYN_DROPPED, value: 0 }));
         for length in 0..EVENT_SIZE { assert_eq!(decode(&bytes[..length]), None); }
     }
     #[test]
@@ -290,6 +299,18 @@ mod tests {
         report(&mut n, 2);
         assert_eq!(n.tick(10000), None);
     }
+    #[test]
+    fn partial_frame_suppresses_repeat_until_release_is_committed() {
+        let mut n = Navigation::new(None);
+        n.set_active(true);
+        n.event(key(DPAD_RIGHT, 1), 0);
+        assert_eq!(report(&mut n, 0), ResultFrame::Action(Command::Move(Direction::Right)));
+        n.event(key(DPAD_RIGHT, 0), 349);
+        assert_eq!(n.tick(350), None);
+        assert_eq!(report(&mut n, 351), ResultFrame::Idle);
+        assert_eq!(n.tick(500), None);
+    }
+
     #[test]
     fn mixed_frame_prioritizes_cancel_over_confirm_and_blocks_held_direction() {
         let mut n = Navigation::new(None);

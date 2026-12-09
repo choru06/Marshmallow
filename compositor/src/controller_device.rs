@@ -4,6 +4,7 @@
 use std::{fs::{self, File}, io::{self, Read}, os::{fd::{AsFd, OwnedFd}, unix::fs::{FileTypeExt, MetadataExt}},
     path::{Path, PathBuf}, time::{Duration, Instant}};
 use smithay::{backend::session::{libseat::LibSeatSession, Session},
+    wayland::keyboard_shortcuts_inhibit::KeyboardShortcutsInhibitorSeat,
     reexports::{calloop::{LoopHandle, RegistrationToken, timer::{Timer, TimeoutAction}}, rustix::fs::OFlags}};
 use crate::{backend::Backend, controller::{self, Command, Navigation, ResultFrame, EVENT_SIZE}, state::State};
 
@@ -121,7 +122,7 @@ impl Reader {
     fn poll(&mut self, state: &mut State) -> Result<(), String> {
         self.sync(state);
         let now = self.started.elapsed().as_millis().min(u128::from(u64::MAX)) as u64;
-        let mut buffer = [0u8; EVENT_SIZE * 64];
+        let mut buffer = [0u8; EVENT_SIZE * 256];
         let read = match self.file.read(&mut buffer) {
             Ok(0) => return Err("controller disconnected".into()),
             Ok(n) => n,
@@ -132,6 +133,12 @@ impl Reader {
         // A full batch may hide a pending SYN_DROPPED or a stale activation
         // behind the read boundary. Prefer explicit restart over replay.
         if read == buffer.len() { return Err("controller event backlog exceeded safe bound".into()); }
+        // Fail closed before dispatching any action in a read containing
+        // SYN_DROPPED, including good-looking frames before the marker.
+        if buffer[..read].chunks_exact(EVENT_SIZE).any(|record|
+            controller::decode(record).is_some_and(controller::is_lost)) {
+            return Err("controller event synchronization lost; restart to re-arm".into());
+        }
         let mut acted = false;
         for record in buffer[..read].chunks_exact(EVENT_SIZE) {
             let event = controller::decode(record).ok_or("malformed controller record")?;

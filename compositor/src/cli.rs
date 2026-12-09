@@ -303,7 +303,11 @@ where
             "--controller-device" => {
                 if options.controller_device.is_some() { return Err("duplicate controller device".into()); }
                 let path = PathBuf::from(value(&arg)?);
-                if !path.is_absolute() { return Err("--controller-device requires an absolute path".into()); }
+                if !matches!(path.parent(), Some(parent) if parent == std::path::Path::new("/dev/input/by-id")
+                    || parent == std::path::Path::new("/dev/input/by-path"))
+                    || !path.file_name().and_then(|name| name.to_str()).is_some_and(|name| name.ends_with("-event-joystick")) {
+                    return Err("--controller-device requires /dev/input/by-id or by-path/*-event-joystick".into());
+                }
                 options.controller_device = Some(path);
             }
             "--controller-stick-range" => {
@@ -702,6 +706,9 @@ mod tests {
         }
         let mut args = base.to_vec();
         args.extend(["--controller-device", "event1"]);
+        assert!(run(&args).is_err());
+        let mut args = base.to_vec();
+        args.extend(["--controller-device", "/dev/input/event1"]);
         assert!(run(&args).is_err());
     }
 

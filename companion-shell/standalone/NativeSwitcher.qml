@@ -234,8 +234,12 @@ Scope {
                     case Qt.Key_Left: switcher.step(strip.effectiveLayoutDirection === Qt.RightToLeft ? 1 : -1); break;
                     case Qt.Key_Home: switcher.select(0); break;
                     case Qt.Key_End: switcher.select(switcher.rows.length - 1); break;
-                    case Qt.Key_Return: case Qt.Key_Enter: case Qt.Key_Space: switcher.commit(); break;
-                    case Qt.Key_Escape: switcher.cancel(); break;
+                    case Qt.Key_Return: case Qt.Key_Enter: case Qt.Key_Select: case Qt.Key_Space:
+                        if (!event.isAutoRepeat) switcher.commit();
+                        break;
+                    case Qt.Key_Escape:
+                        if (!event.isAutoRepeat) switcher.cancel();
+                        break;
                     default: return;
                     }
                     event.accepted = true;
