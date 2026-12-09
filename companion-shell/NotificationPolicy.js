@@ -317,3 +317,71 @@ function unreadActionTargets(entries, app, searchOpen, query, order, readOrder) 
     if (searchOpen && !terms.length) return [];
     return clearTargets(filterHistory(entries, app, terms, true, order, readOrder), "", order);
 }
+
+// Keep the non-search history path free of cache records and body parsing.
+function uncachedHistory(notes, searchOpen) {
+    const byKey = Object.create(null), apps = Object.create(null), entries = [];
+    for (const note of notes) {
+        const key = noteKey(note);
+        if (!key || byKey[key]) continue;
+        const app = (note.appName || "").replace(/\s+/g, " ").trim()
+            || cleanText(note.summary).replace(/\s+/g, " ").trim() || "이름 없는 앱";
+        byKey[key] = note;
+        apps[app] = (apps[app] || 0) + 1;
+        entries.push({key: key, app: app, note: note,
+            searchText: searchOpen ? searchIndex(app, note) : ""});
+    }
+    return {byKey, apps, entries};
+}
+
+// Per-page search cache: keep only current notification identities and exact
+// raw input strings. Read all live text even on hits so QML keeps observing
+// in-place edits. Never share private text between outputs or providers.
+function createHistoryBuilder() {
+    const maxEntries = 128, maxUnits = 512 * 1024;
+    let previous = null, previousOwner = null;
+    function textValue(value) {
+        return typeof value === "string" || value === undefined || value === null;
+    }
+    return function build(notes, searchOpen, owner, visible) {
+        if (!searchOpen || !visible) {
+            previous = null;
+            previousOwner = null;
+            return uncachedHistory(notes, searchOpen);
+        }
+        const prior = previousOwner === owner ? previous : null;
+        const next = new Map();
+        previous = next;
+        previousOwner = owner;
+        let units = 0;
+        const byKey = Object.create(null), apps = Object.create(null), entries = [];
+        for (const note of notes) {
+            const key = noteKey(note);
+            if (!key || byKey[key]) continue;
+            const rawApp = note.appName || "", summary = note.summary, body = note.body;
+            let app, index, record = prior && prior.get(key);
+            if (!record || record.note !== note || record.rawApp !== rawApp
+                    || record.summary !== summary || record.body !== body) {
+                const plainSummary = cleanText(summary);
+                app = rawApp.replace(/\s+/g, " ").trim()
+                    || plainSummary.replace(/\s+/g, " ").trim() || "이름 없는 앱";
+                index = searchNormalized([app, plainSummary, cleanText(body)].join(" "));
+                record = typeof rawApp === "string" && textValue(summary) && textValue(body)
+                    ? {note, rawApp, summary, body, app, index, units:key.length + rawApp.length
+                        + (summary || "").length + (body || "").length + app.length + index.length} : null;
+            } else {
+                app = record.app;
+                index = record.index;
+            }
+            if (record && next.size < maxEntries && units + record.units <= maxUnits) {
+                next.set(key, record);
+                units += record.units;
+            }
+            byKey[key] = note;
+            apps[app] = (apps[app] || 0) + 1;
+            entries.push({key, app, note, searchText:index});
+        }
+        return {byKey, apps, entries};
+    };
+}
+

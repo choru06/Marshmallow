@@ -112,7 +112,7 @@ test("removed, capture and disconnected nodes reject all writes; a live playback
 });
 test("quick output choice can retry after a failed preference write", () => {
     const qml = fs.readFileSync(path.join(__dirname, "../companion-shell/VolumeState.qml"), "utf8");
-    const names = ["requestSound", "finishSinkSelection", "observeSinkSelection", "selectOutputNode"];
+    const names = ["requestSound", "sinkSelectionLive", "finishSinkSelection", "observeSinkSelection", "selectOutputNode"];
     const functions = names.map(name => {
         const start = qml.indexOf("    function " + name + "(");
         const end = qml.indexOf("\n    }", start);
@@ -127,7 +127,8 @@ test("quick output choice can retry after a failed preference write", () => {
     });
     const timer = {running: false, restart() { this.running = true; }, stop() { this.running = false; }};
     const state = {Pipewire, sink: speaker, sinkReady: true, outputSelectionAvailable: true,
-        outputNodes: [speaker, headset], sinkSelectionBusy: false, pendingSink: null,
+        outputNodes: [speaker, headset], selectionGate: {source: null, sink: null},
+        sinkSelectionBusy: false, pendingSink: null,
         sinkSelectionMessage: "", sinkSelectionDeadline: timer};
     Object.assign(state, new Function("state", "with (state) {\n" + functions.join("\n")
         + "\nreturn {" + names.join(",") + "}; }")(state));

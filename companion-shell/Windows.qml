@@ -102,9 +102,8 @@ Item {
     readonly property bool canMoveWorkspace: stateModel.standaloneMode === true && layoutCapabilities.includes("window-move-workspace")
     readonly property bool canMoveWorkspaceRef: stateModel.standaloneMode === true
         && layoutCapabilities.includes("window-move-workspace-ref") && workspaceRows.length > 0
-    readonly property var workspaceDestinations: workspaceRows.filter(row=>Standalone.canMoveToWorkspace(
-        selectedWindow,workspaceRows,row.id,layoutCapabilities)).map(row=>({id:row.id,
-            label:(row.name || String(row.index)) + (row.output ? " · " + row.output : "")}))
+    readonly property var workspaceDestinations: Standalone.workspaceDestinationRows(
+        selectedWindow,workspaceRows,layoutCapabilities)
     readonly property int outputMoveEpoch: Number(stateModel.standaloneWindowSessionEpoch || 0)
     readonly property var outputMoveChoices: stateModel.standaloneMode === true
         ? Standalone.outputMoveChoices(selectedWindow,workspaceRows,stateModel.standaloneScreens || [],layoutCapabilities,outputMoveEpoch) : []
@@ -375,13 +374,16 @@ Item {
         const keyboardControl = selectedCard ? selectedCard.keyboardControl : null;
         const keys = [];
         const values = Object.create(null);
+        // One snapshot-local index for a large batch, no retained topology.
+        const labels = rows.length >= 4 && workspaceRows.length >= 16
+            ? Standalone.workspaceLabels(workspaceRows) : null;
         for (const item of rows) {
             const id = String(item.id);
             if (Object.prototype.hasOwnProperty.call(values, id)) continue;
             keys.push(id);
             values[id] = {caption: String(item.title || ""),
                 iconName: String(item.icon || ""), appId: String(item.appId || ""),
-                minimized: item.minimized === true, workspaceName: Standalone.workspaceLabel(item,workspaceRows),
+                minimized: item.minimized === true, workspaceName: labels ? Standalone.indexedWorkspaceLabel(item,labels) : Standalone.workspaceLabel(item,workspaceRows),
                 outputName: Standalone.windowOutputName(item,outputNames)};
         }
         let lostFocusAt = -1;

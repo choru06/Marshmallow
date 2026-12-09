@@ -25,7 +25,8 @@ def _validate(store, row):
 
 def export_notes(store, path):
     """Publish a complete private file, never replace an existing destination."""
-    with publish_new_file(path) as target:
+    store._check_storage()
+    with publish_new_file(path, before_publish=store._check_storage) as target:
         size = 0
 
         def write(chunk):
@@ -152,7 +153,9 @@ def _read(store, path):
 
 def import_notes(store, path):
     """Insert absent IDs only; reject the entire import if any write fails."""
+    store._check_storage()
     rows = _read(store, path)
+    store._check_storage()
     db = store.db
     db.execute("BEGIN IMMEDIATE")
     try:
@@ -162,6 +165,7 @@ def import_notes(store, path):
             raise NotesError("limit")
         db.executemany("INSERT INTO notes (id,title,body,revision,updated,trashed,pinned,tags) VALUES (?,?,?,?,?,?,?,?)",
                        (tuple(row[key] for key in FIELDS) for row in missing))
+        store._check_storage()
         db.execute("COMMIT")
         return {"added": len(missing), "skipped": len(rows) - len(missing)}
     except BaseException:

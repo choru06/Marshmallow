@@ -1,4 +1,5 @@
 """Qt host for an in-memory PDF page arrangement. Original documents are read-only."""
+from bisect import bisect_left, bisect_right
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
@@ -12,7 +13,7 @@ from .host import AppHost
 from .future_delivery import FutureDelivery
 from .notes_files import read_regular_file, publish_new_file
 from .notes_store import NotesError
-from .pdf_core import MAX_BYTES, load_document, append_document, search_pages, export_pdf, page_indices, PdfTextCache
+from .pdf_core import MAX_BYTES, load_document, append_document, search_pages, export_pdf, page_indices, SearchCache
 from .pdf_render_cache import PageRenderCache
 from .photo_history import EditHistory
 
@@ -62,7 +63,7 @@ class PdfHost(AppHost):
         self._dirty = False
         self._saved_layout = ((), ())
         self._history = EditHistory(((), (), -1), limit=32)
-        self._search_cache = PdfTextCache()
+        self._search_cache = SearchCache()
         self._matches = []
         self._match_cursor = -1
         self._status = 'PDF를 열어 문서를 읽어 보세요.'
@@ -212,7 +213,13 @@ class PdfHost(AppHost):
     def select(self, index):
         if not self.busy and 0 <= index < len(self._pages):
             self._index = index
+            cursor = bisect_left(self._matches, index)
+            cursor = cursor if cursor < len(self._matches) and self._matches[cursor] == index else -1
+            changed = cursor != self._match_cursor
+            self._match_cursor = cursor
             self.selectedChanged.emit()
+            if changed:
+                self.searchChanged.emit()
 
     @Slot(int)
     def move(self, offset):
@@ -252,8 +259,15 @@ class PdfHost(AppHost):
     def search(self, query):
         if self.busy or not self._pages:
             return
+        empty = not query.strip()
+        if empty:
+            self._search_cache.clear()
         self._clear_search()
-        if not query.strip():
+        # searchChanged can synchronously start another worker. Its cache
+        # belongs to that worker until completion on the owner thread.
+        if self.busy:
+            return
+        if empty:
             self._status = '검색을 지웠습니다.'
             self.changed.emit()
             return
@@ -272,17 +286,27 @@ class PdfHost(AppHost):
     @Slot(int)
     def nextMatch(self, offset):
         if not self.busy and self._matches and offset in (-1, 1):
-            self._match_cursor = (self._match_cursor + offset) % len(self._matches)
-            self.select(self._matches[self._match_cursor])
-            self.searchChanged.emit()
+            # Navigation is relative to the page being read, not the last
+            # search hit. Manual page jumps can leave the hit list entirely.
+            cursor = (bisect_right(self._matches, self._index) if offset == 1
+                      else bisect_left(self._matches, self._index) - 1)
+            self.select(self._matches[cursor % len(self._matches)])
+
+    @Slot(str, result=int)
+    def rangePageCount(self, spec):
+        """Validate a draft range without mutating status or the document."""
+        if self.busy:
+            return 0
+        try:
+            return len(page_indices(spec, len(self._pages)))
+        except ValueError:
+            return 0
 
     @Slot(str, result=bool)
     def validateRange(self, spec):
         if self.busy:
             return False
-        try:
-            page_indices(spec, len(self._pages))
-        except ValueError:
+        if not self.rangePageCount(spec):
             self._status = '페이지 범위를 확인하세요 (예: 1-3, 5). 중복 페이지는 허용하지 않습니다.'
             self.changed.emit()
             return False

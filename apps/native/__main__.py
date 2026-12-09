@@ -20,6 +20,19 @@ def main(argv=None, *, diagnostic=False):
 
 
 def _main_locked(argv, root, *, diagnostic=False):
+    # Desktop entries use exactly one catalog id. Validate only its payload
+    # and avoid constructing/parsing a full CLI for this common path. All
+    # other invocations (including missing payloads) retain argparse errors.
+    argv = sys.argv[1:] if argv is None else list(argv)
+    if len(argv) == 1:
+        selected = CATALOG.get(argv[0])
+        if selected is not None and selected.is_available(root):
+            return _run(argparse.Namespace(
+                app=selected.id, list_apps=False, flavour=None, dark=False,
+                light=False, radius=None, reduced_motion=False, ai_demo=False,
+                check_runtime=False, app_id=None, photo_path=None,
+            ))
+
     from .core import FLAVOURS
 
     parser = argparse.ArgumentParser(description=__doc__)

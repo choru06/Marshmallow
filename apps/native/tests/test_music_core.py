@@ -135,6 +135,48 @@ class MusicTests(unittest.TestCase):
             self.library.update_playlist(row['id'], row['name'], row['trackIds'], '다른 이름')
         self.assertTrue(a.exists() and b.exists())
 
+    def test_snapshot_keeps_tracks_and_playlists_in_one_read_observation(self):
+        self.library.db.execute('PRAGMA journal_mode=WAL')
+        self.library.add([inspect_track(self.audio('old.wav'))])
+        old = self.library.rows()[0]['id']
+        self.library.save_playlist('Old', [old])
+        other = MusicLibrary(self.path)
+        self.addCleanup(other.close)
+        original = self.library.rows
+
+        def interleaved():
+            rows = original()
+            other.add([inspect_track(self.audio('new.wav'))])
+            ids = [r['id'] for r in other.rows()]
+            previous = other.playlists()[0]
+            other.update_playlist(previous['id'], previous['name'], previous['trackIds'], 'New', ids)
+            return rows
+
+        with patch.object(self.library, 'rows', side_effect=interleaved):
+            tracks, playlists = self.library.snapshot()
+        self.assertEqual([r['id'] for r in tracks], [old])
+        self.assertEqual((playlists[0]['name'], playlists[0]['trackIds']), ('Old', [old]))
+        self.assertFalse(self.library.db.in_transaction)
+        tracks, playlists = self.library.snapshot()
+        self.assertEqual(len(tracks), 2)
+        self.assertEqual(playlists[0]['name'], 'New')
+        self.assertEqual(playlists[0]['trackIds'], [r['id'] for r in tracks])
+
+    def test_snapshot_releases_on_error_without_ending_outer_transaction(self):
+        self.library.db.execute('INSERT INTO playlists VALUES (?,?,?)', ('bad', 'Invalid', 'not json'))
+        with self.assertRaises(ValueError):
+            self.library.snapshot()
+        self.assertFalse(self.library.db.in_transaction)
+        self.library.db.execute('BEGIN')
+        try:
+            with self.assertRaises(ValueError):
+                self.library.snapshot()
+            self.assertTrue(self.library.db.in_transaction)
+        finally:
+            self.library.db.execute('ROLLBACK')
+        self.library.db.execute('DELETE FROM playlists')
+        self.assertEqual(self.library.snapshot(), ([], []))
+
     def test_current_library_opens_during_reserved_writer_lock(self):
         self.library.add([inspect_track(self.audio())])
         with self.library.transaction():
