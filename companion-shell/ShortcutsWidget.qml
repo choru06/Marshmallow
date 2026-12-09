@@ -22,26 +22,36 @@ ColumnLayout {
 
     required property var theme
     property bool compact: false
+    property bool presentationActive: true
+    readonly property bool inputActive: presentationActive && visible && enabled
+        && Window.visibility !== Window.Hidden && Window.visibility !== Window.Minimized
     objectName: "widgetShortcuts"
     signal launchRequested(var entry, Item source)
     signal appsRequested()
 
     readonly property var allEntries: {
-        const apps = [];
+        const result = [], seen = new Set();
         for (const id of theme.pinnedApps || []) {
             if (typeof id !== "string") continue;
             const entry = Artwork.AppIcons.exactEntries[id] || Artwork.AppIcons.entries[id.toLowerCase()];
-            if (entry && !apps.some(app => app.id === entry.id)) apps.push(entry);
+            if (entry && !seen.has(entry.id)) {
+                seen.add(entry.id);
+                result.push(entry);
+            }
         }
-        return apps;
+        return result;
     }
     readonly property int capacity: compact ? 4 : 6
-    readonly property int pageSize: allEntries.length > capacity ? capacity - 1 : capacity
-    readonly property int pageCount: Math.max(1, Math.ceil(allEntries.length / pageSize))
+    // Publish the page and its rows together. A capacity/count change must
+    // not temporarily expose an empty page or destroy the focused delegate.
+    property var pageSnapshot: ({size: 6, pages: 1, page: 0, entries: []})
+    readonly property int pageSize: pageSnapshot.size
+    readonly property int pageCount: pageSnapshot.pages
     property int requestedPage: 0
-    readonly property int page: Math.max(0, Math.min(requestedPage, pageCount - 1))
-    readonly property var entries: allEntries.slice(page * pageSize, (page + 1) * pageSize)
+    readonly property int page: pageSnapshot.page
+    readonly property var entries: pageSnapshot.entries
     property bool rowsReady: false
+    property bool reconciling: false
     property var rowRecords: []
     property int nextRowKey: 0
     ListModel { id: appModel }
@@ -50,31 +60,76 @@ ColumnLayout {
         return record ? record.entry : null;
     }
     function launchEntry(entry, source) {
-        if (!visible || !enabled || !entry || !entries.includes(entry)) return false;
+        if (!inputActive || !entry || !entries.includes(entry) || !allEntries.includes(entry)) return false;
         if (source && (!source.visible || !source.enabled || source.modelData !== entry)) return false;
         launchRequested(entry, source);
         return true;
     }
-    function syncEntries() {
-        const next = entries.map(entry => rowRecords.find(value => value.entry === entry)
-            || {key: String(++nextRowKey), entry: entry});
-        const keys = next.map(value => value.key);
-        let removedFocus = false;
+    function focusedPin() {
         for (let i = 0; i < apps.count; i++) {
             const button = apps.itemAt(i);
-            if (button && button.activeFocus && !keys.includes(button.entryKey)) removedFocus = true;
+            if (button && button.activeFocus) return button;
         }
-        rowRecords = next;
-        ListSync.syncKeyed(appModel, "entryKey", keys);
-        if (removedFocus) {
-            if (pager.visible) pager.forceActiveFocus(Qt.TabFocusReason);
-            else if (apps.count && apps.itemAt(0)) apps.itemAt(0).forceActiveFocus(Qt.TabFocusReason);
-            else if (openApps.visible) openApps.forceActiveFocus(Qt.TabFocusReason);
+        return null;
+    }
+    function focusPin(id) {
+        if (!inputActive) return false;
+        for (let i = 0; i < apps.count; i++) {
+            const button = apps.itemAt(i);
+            if (button && button.modelData && button.modelData.id === id && button.visible && button.enabled) {
+                button.forceActiveFocus(Qt.TabFocusReason);
+                return true;
+            }
         }
+        return false;
+    }
+    function reconcile(explicit, destinationId) {
+        if (!rowsReady || reconciling) return;
+        reconciling = true;
+        try {
+            const focused = focusedPin();
+            const focusedId = focused && focused.modelData ? focused.modelData.id : "";
+            const pagerFocused = pager.activeFocus;
+            const emptyFocused = openApps.activeFocus;
+            const anchor = !explicit ? (focusedId || (entries.length ? entries[0].id : "")) : "";
+            const model = allEntries;
+            const anchorIndex = anchor ? model.findIndex(entry => entry.id === anchor) : -1;
+            const layout = ShortcutsNavigation.pageLayout(model.length, compact ? 4 : 6, requestedPage, anchorIndex);
+            const pageEntries = model.slice(layout.start, layout.end);
+            const next = pageEntries.map(entry => rowRecords.find(value => value.entry === entry)
+                || {key: String(++nextRowKey), entry: entry});
+            const keys = next.map(value => value.key);
+            pageSnapshot = {size: layout.size, pages: layout.pages, page: layout.page, entries: pageEntries};
+            requestedPage = layout.page;
+            rowRecords = next;
+            ListSync.syncKeyed(appModel, "entryKey", keys);
+            // Deliberate keyboard navigation wins; otherwise restore only
+            // focus already owned by this widget. Never steal external focus.
+            if (destinationId && focusPin(destinationId)) return;
+            if (!inputActive) return;
+            if (focusedId && focusPin(focusedId)) return;
+            if (focusedId || (pagerFocused && !pager.visible) || (emptyFocused && !openApps.visible)) {
+                if (pager.visible && focusedId) pager.forceActiveFocus(Qt.TabFocusReason);
+                else if (pageEntries.length) focusPin(pageEntries[0].id);
+                else if (openApps.visible) openApps.forceActiveFocus(Qt.TabFocusReason);
+            }
+        } finally {
+            reconciling = false;
+        }
+    }
+    function goToPage(value, destinationId) {
+        if (!inputActive) return false;
+        // Suppress the property handler until the explicit destination has
+        // been supplied to the same reconciliation transaction.
+        reconciling = true;
+        requestedPage = value;
+        reconciling = false;
+        reconcile(true, destinationId || "");
+        return true;
     }
     // Arrow keys, Home and End move between pins, turning the page at its edges.
     function handleNavigationKey(event, entry) {
-        if (!visible || !enabled || (event.modifiers !== Qt.NoModifier && event.modifiers !== Qt.KeypadModifier)) return;
+        if (!inputActive || (event.modifiers !== Qt.NoModifier && event.modifiers !== Qt.KeypadModifier)) return;
         const move = ({[Qt.Key_Left]: "left", [Qt.Key_Right]: "right", [Qt.Key_Up]: "up",
             [Qt.Key_Down]: "down", [Qt.Key_Home]: "home", [Qt.Key_End]: "end"})[event.key];
         if (!move) return;
@@ -82,17 +137,14 @@ ColumnLayout {
             pageSize, shortcutGrid.columns, mirroredGrid);
         if (next < 0) return;
         event.accepted = true;
-        requestedPage = Math.floor(next / pageSize);
-        for (let i = 0; i < apps.count; i++) {
-            const button = apps.itemAt(i);
-            if (button && button.modelData === allEntries[next]) button.forceActiveFocus(Qt.TabFocusReason);
-        }
+        goToPage(Math.floor(next / pageSize), allEntries[next].id);
     }
-    onEntriesChanged: if (rowsReady) syncEntries()
-    onPageCountChanged: requestedPage = Math.max(0, Math.min(requestedPage, pageCount - 1))
+    onAllEntriesChanged: reconcile(false, "")
+    onCompactChanged: reconcile(false, "")
+    onRequestedPageChanged: reconcile(true, "")
     Component.onCompleted: {
         rowsReady = true;
-        syncEntries();
+        reconcile(false, "");
     }
 
     GridLayout {
@@ -123,7 +175,29 @@ ColumnLayout {
                 baseHeight: 48
                 label: modelData ? modelData.name : ""
                 enabled: !!modelData
-                onClicked: widget.launchEntry(modelData, app)
+                property var pressedEntry: null
+                property bool pressHeld: false
+                property bool pressInvalidated: false
+                onPressed: {
+                    pressHeld = true;
+                    pressedEntry = modelData;
+                    pressInvalidated = !widget.inputActive || !pressedEntry;
+                }
+                onModelDataChanged: if (pressHeld && modelData !== pressedEntry) pressInvalidated = true
+                Connections {
+                    target: widget
+                    function onInputActiveChanged() {
+                        if (!widget.inputActive && app.pressHeld) app.pressInvalidated = true;
+                    }
+                }
+                function clearPress() { pressHeld = false; pressedEntry = null; pressInvalidated = false; }
+                onCanceled: clearPress()
+                onClicked: {
+                    const expected = pressHeld ? pressedEntry : modelData;
+                    const accepted = !pressInvalidated && expected === modelData;
+                    clearPress();
+                    if (accepted) widget.launchEntry(expected, app);
+                }
                 function settleGlyph() { if (glyph) glyph.settle(); }
                 Keys.onPressed: event => widget.handleNavigationKey(event, app.modelData)
                 contentItem: Item {
@@ -138,7 +212,7 @@ ColumnLayout {
                         source: Artwork.AppIcons.source(app.modelData, "", "application-x-executable")
                         // Hover lifts only the glyph; the 48 px input cell stays put.
                         objectName: "shortcutPinGlyph"
-                        readonly property real targetScale: visible && widget.visible && motion.spatial
+                        readonly property real targetScale: visible && widget.inputActive && motion.spatial
                             && app.enabled && (app.hovered || app.visualFocus) && !app.down ? 1.08 : 1
                         property bool ready: false
                         function settle() {
@@ -147,7 +221,7 @@ ColumnLayout {
                         }
                         onTargetScaleChanged: if (ready) {
                             lift.stop();
-                            if (!visible || !widget.visible || !motion.spatial || !motion.duration("settle")) settle();
+                            if (!visible || !widget.inputActive || !motion.spatial || !motion.duration("settle")) settle();
                             else { lift.to = targetScale; lift.start(); }
                         }
                         onVisibleChanged: if (ready && !visible) settle()
@@ -161,7 +235,7 @@ ColumnLayout {
                     }
                 }
                 ToolTip {
-                    visible: app.hovered || app.visualFocus
+                    visible: widget.inputActive && (app.hovered || app.visualFocus)
                     delay: 450
                     text: app.label
                     font.family: widget.theme.fontFamily
@@ -199,8 +273,8 @@ ColumnLayout {
             plain: true
             text: (widget.page + 1) + "/" + widget.pageCount
             label: "다음 고정 앱 페이지, 현재 " + (widget.page + 1) + "/" + widget.pageCount
-            onClicked: widget.requestedPage = (widget.page + 1) % widget.pageCount
-            ToolTip.visible: hovered || visualFocus
+            onClicked: widget.goToPage((widget.page + 1) % widget.pageCount, "")
+            ToolTip.visible: widget.inputActive && (hovered || visualFocus)
             ToolTip.text: label
             ToolTip.delay: 450
         }
@@ -230,6 +304,6 @@ ColumnLayout {
         plain: true
         text: "앱을 고정해 보세요"
         Accessible.description: emptyHint.text
-        onClicked: widget.appsRequested()
+        onClicked: if (widget.inputActive) widget.appsRequested()
     }
 }
