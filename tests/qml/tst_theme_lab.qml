@@ -447,6 +447,7 @@ Item {
             activate("themeRecipe_grape-jelly");
             studio.mode = "mix";
             verify(control("themeDraftBoard").visible);
+            tryVerify(() => control("material_pudding").width >= 48, 1000);
             activate("material_pudding");
             activate("effect_prism");
             verify(studio.editOption("surfaceRadius",34));

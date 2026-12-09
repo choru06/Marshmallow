@@ -127,6 +127,6 @@ test("pores are finite, separated and stay in the straight-edge gutter", () => {
     }
     for(const args of [[NaN,0,5,0],[100,Infinity,5,0],[100,-1,5,0],[100,0,3,0],
         [100,0,11,0],[100,0,5,-1],[100,0,5,4],[100,0,5,1.5],[100,0,NaN,0]])
-        assert.deepEqual(edge.porePlan(...args,true),[]);
+        assert.deepEqual(Array.from(edge.porePlan(...args,true)),[]);
     assert.ok(JSON.stringify(edge.porePlan(420,12,10,0,true))!==JSON.stringify(edge.porePlan(420,12,10,1,true)));
 });
