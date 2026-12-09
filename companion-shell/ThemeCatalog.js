@@ -166,8 +166,45 @@ var scopeKeys = {
     material: ["material", "opacityPercent", "glossStrength", "textureStrength"],
     shape: ["surfaceRoundness", "surfaceRadius"],
     finish: ["decoration", "decorationStrength", "effectLayers", "effectStrength", "shadowStrength"],
-    press: ["pressColorMode", "customPressColor"]
+    press: ["pressColorMode", "customPressColor"],
+    body: ["material"],
+    opacity: ["opacityPercent"],
+    gloss: ["glossStrength"],
+    texture: ["textureStrength"],
+    ornament: ["decoration", "decorationStrength"],
+    effects: ["effectLayers", "effectStrength"],
+    shadow: ["shadowStrength"]
 };
+// The primary scopes stay disjoint and backwards compatible. These child
+// scopes refine a parent without adding another row of primary choices.
+var recipeSubscopes = {
+    material: [
+        {id: "body", name: "바탕", note: "전체 기본 재질만 가져옵니다. 강도와 부위별 재질은 유지합니다."},
+        {id: "opacity", name: "투명도", note: "불투명도만 가져옵니다. 접근성 정책은 유지합니다."},
+        {id: "gloss", name: "광택", note: "광택 강도만 가져옵니다."},
+        {id: "texture", name: "질감", note: "질감 강도만 가져옵니다."}
+    ],
+    finish: [
+        {id: "ornament", name: "장식", note: "장식과 장식 농도만 가져옵니다."},
+        {id: "effects", name: "효과", note: "효과와 효과 농도만 가져옵니다."},
+        {id: "shadow", name: "그림자", note: "그림자 강도만 가져옵니다."}
+    ]
+};
+function recipeParentScope(scope) {
+    return Object.keys(recipeSubscopes).find(function (parent) {
+        return recipeSubscopes[parent].some(function (entry) { return entry.id === scope; });
+    }) || scope;
+}
+function recipeScopeOptions(scope) {
+    var parent = recipeParentScope(scope);
+    if (!Object.prototype.hasOwnProperty.call(recipeSubscopes, parent)) return [];
+    var primary = recipeScopes.find(function (entry) { return entry.id === parent; });
+    return [{id: parent, name: "묶음", note: primary.note}].concat(recipeSubscopes[parent]);
+}
+function recipeScopeInfo(scope) {
+    return recipeScopeOptions(scope).find(function (entry) { return entry.id === scope; })
+        || recipeScopes.find(function (entry) { return entry.id === scope; }) || recipeScopes[0];
+}
 var recipeMaterialTargets = [
     {id: "global", name: "전체 기본"}, {id: "panel", name: "패널"},
     {id: "dock", name: "독"}, {id: "widget", name: "위젯"}, {id: "control", name: "버튼"}

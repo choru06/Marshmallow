@@ -40,8 +40,9 @@ ColumnLayout {
     readonly property string matchedRecipe: ThemeCatalog.matchRecipe(recipeOptions)
     readonly property string recipePreviewKey: JSON.stringify(ThemeCatalog.previewContext(recipeOptions, recipeScope, recipeTarget))
     readonly property var recipePreviewBase: JSON.parse(recipePreviewKey)
-    readonly property var currentScope: ThemeCatalog.recipeScopes.find(scope => scope.id === recipeScope)
-        || ThemeCatalog.recipeScopes[0]
+    readonly property string recipeParentScope: ThemeCatalog.recipeParentScope(recipeScope)
+    readonly property var recipeSubscopeOptions: ThemeCatalog.recipeScopeOptions(recipeParentScope)
+    readonly property var currentScope: ThemeCatalog.recipeScopeInfo(recipeScope)
     readonly property string recipeQuery: recipeSearch ? recipeSearch.text : ""
     property int galleryLimit: 8
     readonly property var galleryCategories: [{id: "all", name: "모두"}]
@@ -852,8 +853,38 @@ ColumnLayout {
                 TouchButton {
                     id: scopeButton
                     required property var modelData
-                    readonly property bool selected: studio.recipeScope === modelData.id
+                    readonly property bool selected: studio.recipeParentScope === modelData.id
                     objectName: "recipeScope_" + modelData.id
+                    theme: studio.theme
+                    Layout.fillWidth: true
+                    Layout.preferredWidth: 1
+                    baseHeight: 48
+                    curve: studio.corner(14)
+                    text: (selected ? "✓ " : "") + modelData.name
+                    label: modelData.name + " 가져오기"
+                    accent: selected
+                    Accessible.role: Accessible.RadioButton
+                    Accessible.checkable: true
+                    Accessible.checked: selected
+                    Accessible.description: modelData.note
+                    onClicked: studio.recipeScope = modelData.id
+                }
+            }
+        }
+        GridLayout {
+            objectName: "recipeSubscopeSelector"
+            visible: studio.recipeSubscopeOptions.length > 0
+            enabled: visible
+            Layout.fillWidth: true
+            columns: width >= 560 ? Math.max(1, studio.recipeSubscopeOptions.length) : width >= 330 ? 3 : 2
+            columnSpacing: 6
+            rowSpacing: 6
+            Repeater {
+                model: studio.recipeSubscopeOptions
+                TouchButton {
+                    required property var modelData
+                    readonly property bool selected: studio.recipeScope === modelData.id
+                    objectName: "recipeSubscope_" + modelData.id
                     theme: studio.theme
                     Layout.fillWidth: true
                     Layout.preferredWidth: 1
@@ -906,7 +937,7 @@ ColumnLayout {
                 : studio.currentScope.note) + " 카드에서 적용할 모습을 미리 볼 수 있습니다."
         }
         Caption {
-            visible: studio.recipeScope === "material" && studio.recipeTarget === "global"
+            visible: (studio.recipeScope === "material" || studio.recipeScope === "body") && studio.recipeTarget === "global"
                 && ThemeCatalog.surfaceRoles.every(role => (studio.recipeOptions.surfaceMaterials || {})[role]
                     && studio.recipeOptions.surfaceMaterials[role] !== "inherit")
             text: "모든 부위가 별도 재질을 사용 중입니다. 전체 기본 재질을 바꿔도 표면의 재질은 유지됩니다."

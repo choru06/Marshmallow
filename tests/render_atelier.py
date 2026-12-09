@@ -37,6 +37,9 @@ Rectangle {
     readonly property string dockMaterial: config.editingOptions.surfaceMaterials.dock
     readonly property int editingGloss: config.editingOptions.glossStrength
     readonly property int savedGloss: config.glossStrength
+    readonly property int savedTexture: config.textureStrength
+    readonly property int savedOpacity: config.opacityPercent
+    readonly property bool hasSubscopes: studio["recipeSubscopeOptions"] !== undefined
     readonly property bool saving: config.optionsSaving
     readonly property int composedGloss: studio["detailOptions"] !== undefined
         ? studio["detailOptions"].glossStrength : editingGloss
@@ -79,6 +82,17 @@ Rectangle {
             studio["applyRecipeDraft"]();
         } else if (phase === 4 && candidate) {
             studio["readabilityOpen"] = true;
+        } else if (phase === 5) {
+            studio.mode = "recipes";
+            studio["recipeMaterialTarget"] = "global";
+            studio["recipeScope"] = hasSubscopes ? "gloss" : "material";
+            studio["beginRecipeDraft"]();
+            if (hasSubscopes) studio["pickRecipe"]("custard-pudding", "gloss", "global");
+            else studio["editOption"]("glossStrength", 64);
+            if (viewport.contentItem && viewport.contentItem.contentY !== undefined)
+                viewport.contentItem.contentY = 0;
+        } else if (phase === 6) {
+            studio["applyRecipeDraft"]();
         }
     }
     onGlossProbeChanged: config.setOption("glossStrength", glossProbe)
@@ -216,6 +230,30 @@ def main():
                 capture(view, dest / "readability.png")
                 if store.property("writeCount") - initial_writes != total_writes:
                     raise RuntimeError("Readability report must not persist settings")
+            # Same optical result on both revisions: baseline uses manual
+            # editing, candidate borrows only the recipe gloss. No other axis
+            # or role may change, and the staged edit must not write.
+            preserved = (root.property("liveMaterial"), root.property("dockMaterial"),
+                         root.property("savedTexture"), root.property("savedOpacity"))
+            root.setProperty("phase", 5)
+            QTest.qWait(250)
+            if root.property("composedGloss") != 64 or root.property("savedGloss") != 65:
+                raise RuntimeError("Gloss-only ingredient did not stage")
+            if store.property("writeCount") - initial_writes != total_writes:
+                raise RuntimeError("Gloss-only stage unexpectedly persisted")
+            capture(view, dest / "gloss-ingredient-staged.png")
+            root.setProperty("phase", 6)
+            finish_save(root)
+            QTest.qWait(250)
+            if root.property("savedGloss") != 64 or preserved != (
+                    root.property("liveMaterial"), root.property("dockMaterial"),
+                    root.property("savedTexture"), root.property("savedOpacity")):
+                raise RuntimeError("Gloss-only application altered other material axes")
+            if store.property("writeCount") - initial_writes != total_writes + 1:
+                raise RuntimeError("Gloss-only commit must write exactly once")
+            capture(view, dest / "gloss-ingredient-applied.png")
+            report.update({"gloss_ingredient": {"subscope_available": root.property("hasSubscopes"),
+                           "gloss": root.property("savedGloss"), "preserved": list(preserved), "writes": 1}})
             report.update({"source_commit": commit, "qt": qVersion(), "scenario": name,
                            "dimensions": [width, height], "candidate": args.candidate,
                            "global_material": actual[0], "dock_override": actual[1],
