@@ -29,20 +29,24 @@ def main():
         results = {name: [] for name in variants}
         for index in range(count):
             for name in (('baseline', 'candidate') if index % 2 == 0 else ('candidate', 'baseline')):
+                value = None
                 tracemalloc.start()
                 start = time.perf_counter()
                 try:
                     value = variants[name].output(['head', '-c', str(size), '/dev/zero'])
-                    if len(value) != size or value.count('\0') != size:
-                        raise RuntimeError('incomplete successful output')
                     status = 'success'
-                    del value
                 except subprocess.SubprocessError as error:
                     status = type(error).__name__
                 finally:
                     elapsed = (time.perf_counter()-start)*1000
                     peak = tracemalloc.get_traced_memory()[1]/(1024*1024)
                     tracemalloc.stop()
+                # Validate outside the timed region; the 32 MiB rejection
+                # must be distinguished from a timeout or incomplete success.
+                expected = 'SubprocessError' if name == 'candidate' and size > 8*1024*1024 else 'success'
+                if status != expected or (value is not None and (len(value) != size or value.count('\0') != size)):
+                    raise RuntimeError(f'unexpected {name} outcome at {size}: {status}')
+                del value
                 results[name].append((elapsed, peak, status))
         report[str(size)] = {name: {'median_ms': statistics.median(x[0] for x in rows),
                                     'median_peak_mib': statistics.median(x[1] for x in rows),
