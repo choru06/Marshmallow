@@ -1,5 +1,11 @@
 """Intel PMU groups are acquired atomically and unknown engines remain visible."""
+import ctypes
+import errno
 import os
+import struct
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
 from pathlib import Path
 import tempfile
 import unittest
@@ -92,3 +98,62 @@ class IntelGroupTests(unittest.TestCase):
         with patch.object(intel, '_open_event', side_effect=fail), self.assertRaisesRegex(RuntimeError, 'unexpected'):
             self.sample()
         self.assert_closed()
+
+
+class PerfBindingTests(unittest.TestCase):
+    def setUp(self):
+        intel._perf_syscall.cache_clear()
+        self.addCleanup(intel._perf_syscall.cache_clear)
+
+    def test_one_binding_and_exact_abi(self):
+        calls = []
+        def syscall(number, attr, pid, cpu, group, flags):
+            calls.append((number.value, ctypes.string_at(attr, 64), pid.value,
+                          cpu.value, group.value, flags.value))
+            return os.open('/dev/null', os.O_RDONLY | os.O_CLOEXEC)
+        with patch.object(intel.ctypes, 'CDLL', return_value=SimpleNamespace(syscall=syscall)) as load, \
+             patch.object(intel.platform, 'machine', return_value='x86_64'):
+            for index in range(64):
+                fd = intel._open_event(9, index, 2, 17 if index%2 else -1, paired=bool(index%2))
+                os.close(fd)
+            load.assert_called_once_with(None, use_errno=True)
+        self.assertIs(syscall.restype, ctypes.c_long)
+        self.assertEqual(len(calls), 64)
+        for index, (number, attr, pid, cpu, group, flags) in enumerate(calls):
+            self.assertEqual((number, pid, cpu, group, flags), (298,-1,2,17 if index%2 else -1,8))
+            self.assertEqual(attr, struct.pack('=IIQQQQQ',9,64,index,0,0,3|(8 if index%2 else 0),0)+bytes(16))
+
+    def test_failed_binding_can_retry(self):
+        def syscall(*args):
+            ctypes.set_errno(errno.EACCES)
+            return -1
+        with patch.object(intel.ctypes, 'CDLL', side_effect=[OSError('load failed'),SimpleNamespace(syscall=syscall)]) as load, \
+             patch.object(intel.platform, 'machine', return_value='aarch64'):
+            with self.assertRaisesRegex(OSError, 'load failed'):
+                intel._open_event(9,1,0)
+            for _ in range(2):
+                with self.assertRaises(OSError) as raised:
+                    intel._open_event(9,1,0)
+                self.assertEqual(raised.exception.errno, errno.EACCES)
+            self.assertEqual(load.call_count, 2)
+
+    def test_shared_binding_retains_thread_local_errno(self):
+        barrier = threading.Barrier(4)
+        expected = (errno.EPERM, errno.EINVAL, errno.ENODEV, errno.EACCES)
+        def syscall(number, attr, *args):
+            code = struct.unpack_from('=Q',ctypes.string_at(attr,64),8)[0]
+            ctypes.set_errno(code)
+            barrier.wait(timeout=2)
+            return -1
+        def observe(code):
+            try:
+                intel._open_event(9,code,0)
+            except OSError as ex:
+                return ex.errno
+            raise AssertionError('unexpected descriptor')
+        with patch.object(intel.ctypes, 'CDLL', return_value=SimpleNamespace(syscall=syscall)) as load, \
+             patch.object(intel.platform, 'machine', return_value='x86_64'):
+            intel._perf_syscall()
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                self.assertEqual(tuple(pool.map(observe,expected)),expected)
+            load.assert_called_once_with(None,use_errno=True)
