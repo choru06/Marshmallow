@@ -1286,3 +1286,39 @@ test("workspace undo remains bound to both observed output memberships", () => {
     const localMoved={...local,windows:[{...local.windows[0],workspaceRef:"marshmallow:2"}]};
     assert.equal(context.workspaceUndoReady(context.workspaceUndoAck(context.workspaceUndoObserve(localRecord,localMoved),true),localMoved),true);
 });
+
+test("workspace moves bind source identity, destination, topology and session at press",()=>{
+    const make=(kind,row,target,spaces=moveSpaces,screens=moveScreens,caps=moveCaps,epoch=7)=>
+        context.workspaceMoveIntent(kind,row,target,spaces,screens,caps,epoch);
+    const ref=moveSpaces[1].id;
+    const original=make("move-workspace-ref",moveRow,ref);
+    assert.ok(original);
+    assert.equal(context.sameWorkspaceMove(original,make("move-workspace-ref",{...moveRow},ref)),true);
+    assert.deepEqual(movePlain(original.argument),{id:moveRow.id,workspaceRef:ref});
+    for(const next of [
+        make("move-workspace-ref",{...moveRow,appId:"replacement"},ref),
+        make("move-workspace-ref",{...moveRow,id:"niri:51"},ref),
+        make("move-workspace-ref",{...moveRow,workspaceRef:"niri:3",output:"HDMI-A-1"},ref),
+        make("move-workspace-ref",moveRow,"niri:3"),
+        make("move-workspace-ref",moveRow,ref,moveSpaces.map(ws=>ws.id===ref?{...ws,output:"DP-3"}:ws)),
+        make("move-workspace-ref",moveRow,ref,moveSpaces,moveScreens,moveCaps,8),
+        make("move-workspace-ref",moveRow,ref,moveSpaces,moveScreens,[],7)
+    ]) assert.equal(context.sameWorkspaceMove(original,next),false);
+    const choice=context.outputMoveChoices(moveRow,moveSpaces,moveScreens,moveCaps,7)[0];
+    const output=make("move-output",moveRow,choice);
+    assert.ok(output);
+    assert.equal(context.sameWorkspaceMove(output,make("move-output",moveRow,{...choice})),true);
+    assert.equal(context.sameWorkspaceMove(output,make("move-output",moveRow,choice,moveSpaces,moveScreens.slice(0,1))),false);
+    const changed=moveSpaces.map(ws=>ws.output==="HDMI-A-1"?{...ws,active:!ws.active}:ws);
+    assert.equal(make("move-output",moveRow,choice,changed),null);
+    const numberRow={id:"0xabc",appId:"blender",workspace:1,output:"DP-1"};
+    const numCaps=["window-move-workspace"];
+    const num=make("move-workspace",numberRow,2,[],[],numCaps,7);
+    assert.ok(num);
+    assert.equal(context.sameWorkspaceMove(num,make("move-workspace",numberRow,3,[],[],numCaps,7)),false);
+    assert.equal(context.sameWorkspaceMove(num,make("move-workspace",{...numberRow,workspace:3},2,[],[],numCaps,7)),false);
+    assert.equal(make("move-workspace",numberRow,1,[],[],numCaps,7),null);
+    const local={id:"ext-toplevel:1",appId:"editor",workspaceRef:"marshmallow:1"};
+    const localSpaces=[{id:"marshmallow:1",output:null},{id:"marshmallow:2",output:null}];
+    assert.ok(make("move-workspace-ref",local,"marshmallow:2",localSpaces,[],moveCaps,7));
+});
