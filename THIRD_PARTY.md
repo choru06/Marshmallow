@@ -60,3 +60,7 @@ MIT 라이선스의 `marshmallow-daemon`은 `companion-shell/standalone/rust/Car
 ## CAM16/HCT color science
 
 `companion-shell/cam16_hct.py` adapts the CAM16 equations, default viewing conditions and sRGB matrices from [Material Color Utilities](https://github.com/material-foundation/material-color-utilities) (Copyright 2021 Google LLC, Apache-2.0). The Python gamut solver uses bounded Newton/chroma searches rather than the upstream boundary solver. [Bundled Apache-2.0 license](companion-shell/colorize/LICENSE.txt).
+
+## Bézier 역산 · BezierEasing
+
+`companion-shell/motion.js`의 `splineSlope`는 [gre/bezier-easing v2.1.0](https://github.com/gre/bezier-easing/blob/b9f7a8b623c00ecdbf304c2d542adfa9e5c63872/src/index.js)의 cubic Horner polynomial 및 Newton-Raphson 역산을 변형합니다. Copyright (c) 2014 Gaëtan Renaudeau, MIT ([원본 LICENSE](https://github.com/gre/bezier-easing/blob/b9f7a8b623c00ecdbf304c2d542adfa9e5c63872/LICENSE)). MIT 전문은 실제 배포되는 motion.js 안에 동봉합니다. 구간 정규화·조건 제한·6회 이하 시도·원래 32회 bisection 셀 검증 및 fallback을 추가했고 sample table과 모듈 의존성은 도입하지 않았습니다. 2026-12-09 변경 및 비교: [연구 기록](docs/research/MIT-BEZIER-INVERSION.ko.md).
