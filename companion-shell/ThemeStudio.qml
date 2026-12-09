@@ -6,6 +6,7 @@ import "AppearanceColors.js" as AppearanceColors
 import "ThemeCatalog.js" as ThemeCatalog
 import "SettingsSchema.js" as SettingsSchema
 import "ThemeDraft.js" as ThemeDraft
+import "PreviewPolicy.js" as PreviewPolicy
 import "motion.js" as Motion
 
 ColumnLayout {
@@ -64,7 +65,10 @@ ColumnLayout {
         .some(material => material === "glass" || material === "translucent")
     property bool pairingOpen: false
     property string pairingPreview: "recommended"
-    readonly property var motionPair: ThemeCatalog.motionPair(options)
+    readonly property var motionPair: ThemeCatalog.motionPair(recipeOptions)
+    readonly property string draftMotionKey: composing && pairingOpen
+        ? JSON.stringify(PreviewPolicy.motionSpecimenOptions(recipeOptions,options)) : ""
+    readonly property var pairingSample: editingPreview.sampleTheme
     readonly property string specimenDessert: pairingPreview === "current" ? theme.motionDessert : motionPair.dessert
     readonly property bool pairPending: options.motionDessert !== theme.motionDessert
     function dessertLabel(id) {
@@ -74,7 +78,8 @@ ColumnLayout {
     function applyMotionPair() {
         // Only the dessert modifier changes; user timing, custom curves,
         // reduced motion, sound preferences and the appearance remain intact.
-        if (!pairingOpen || !theme.settingsWritable || options.motionDessert === motionPair.dessert) return false;
+        if (!pairingOpen || composing || !theme.settingsWritable || theme.savingSettings
+                || options.motionDessert === motionPair.dessert) return false;
         return theme.applyDessert(motionPair.dessert);
     }
     property bool saveOpen: false
@@ -417,8 +422,8 @@ ColumnLayout {
                 objectName: "liveThemePreview"
                 theme: studio.theme
                 values: studio.options
-                motionSpecimen: studio.pairingOpen && studio.visible
-                specimenDessert: studio.specimenDessert
+                motionSpecimen: studio.pairingOpen && studio.visible && !studio.composing
+                specimenDessert: studio.composing ? "" : studio.specimenDessert
                 Layout.fillWidth: true
                 Layout.preferredWidth: 260
                 Layout.preferredHeight: 172
@@ -574,7 +579,8 @@ ColumnLayout {
             sourceComponent: ColumnLayout {
                 spacing: 10
                 Caption {
-                    text: studio.motionPair.note + ". 실제 컨트롤 재질을 기준으로 골랐어요."
+                    text: studio.motionPair.note + (studio.composing
+                        ? ". 조합판의 버튼 재질을 기준으로 골랐어요." : ". 현재 버튼 재질을 기준으로 골랐어요.")
                 }
                 Segmented {
                     objectName: "themeMotionPairComparison"
@@ -588,23 +594,24 @@ ColumnLayout {
                 Caption {
                     objectName: "themeMotionPairSpecimenLabel"
                     text: studio.dessertLabel(studio.specimenDessert)
-                        + (livePreview.sampleTheme.reducedMotion || !livePreview.sampleTheme.motionEnabled
+                        + (studio.pairingSample.reducedMotion || !studio.pairingSample.motionEnabled
                             ? " · 움직임 제한 적용 중" : "")
                 }
                 TouchButton {
                     objectName: "themeMotionPairSpecimen"
-                    theme: livePreview.sampleTheme
+                    theme: studio.pairingSample
                     Layout.fillWidth: true
                     Layout.minimumHeight: 48
                     baseHeight: 56
-                    curve: livePreview.sampleTheme.surfaceRoundness
+                    curve: studio.pairingSample.surfaceRoundness
                     text: "직접 눌러 보기"
                     Accessible.description: "선택한 움직임과 재질 견본. 설정을 바꾸지 않습니다."
                     // Deliberately no clicked action, sound, or automatic replay.
                 }
                 Caption {
                     objectName: "themeMotionPairStatus"
-                    text: studio.pairPending ? "움직임 저장 중 · " + studio.dessertLabel(studio.options.motionDessert)
+                    text: studio.composing ? "조합판에서 비교만 합니다. 조합을 적용한 뒤 움직임을 선택하세요."
+                        : studio.pairPending ? "움직임 저장 중 · " + studio.dessertLabel(studio.options.motionDessert)
                         : studio.options.motionDessert === studio.motionPair.dessert ? "추천 움직임이 적용되어 있어요."
                         : "현재 " + studio.dessertLabel(studio.options.motionDessert) + " · 추천 "
                             + studio.dessertLabel(studio.motionPair.dessert)
@@ -615,7 +622,7 @@ ColumnLayout {
                     Layout.fillWidth: true
                     text: "추천 움직임 적용"
                     label: studio.dessertLabel(studio.motionPair.dessert) + " 움직임 적용"
-                    enabled: studio.theme.settingsWritable === true
+                    enabled: studio.theme.settingsWritable === true && !studio.composing && !studio.theme.savingSettings
                         && studio.options.motionDessert !== studio.motionPair.dessert
                     onClicked: studio.applyMotionPair()
                 }
@@ -700,7 +707,9 @@ ColumnLayout {
                 sourceComponent: ThemePreview {
                     objectName: "themeDraftPreview"
                     theme: studio.theme
-                    values: studio.recipeOptions
+                    values: studio.draftMotionKey ? JSON.parse(studio.draftMotionKey) : studio.recipeOptions
+                    motionSpecimen: studio.pairingOpen && studio.visible
+                    specimenDessert: studio.specimenDessert
                 }
             }
             Caption {

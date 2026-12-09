@@ -28,3 +28,25 @@ test("glass adjustment is restricted to normal palette ink and respects role ove
     assert.equal(P.mode({accentMode:"custom"}),"accent");
     assert.equal(P.mode({}),"palette");
 });
+
+test("staged motion specimen preserves independent timing and policy without private values", () => {
+    const C=load("ThemeCatalog.js"), S=load("SettingsSchema.js");
+    const plain=v=>JSON.parse(JSON.stringify(v));
+    const current=S.normalize({material:"porcelain",motionBase:"fluent",motionDessert:"mochi",
+        motionOverrides:{stretch:1.5},speed:0.7,motionStrength:0,motionDistance:8,
+        highContrast:true,reduceTransparency:true,reducedMotion:true,animationsEnabled:false,
+        fades:false,pressResponse:"tilt",memo:"private",favoriteThemes:["grape-jelly"]});
+    for(const recipe of C.recipes) for(const role of C.surfaceRoles) {
+        const appearance={...C.previewContext(current),...C.recipePatch(recipe.id,"material",current,role)};
+        const values=P.motionSpecimenOptions(appearance,current);
+        assert.equal(C.effectiveMaterial(values,role),recipe.settings.material);
+        for(const key of ["motionBase","motionDessert","motionOverrides","speed","motionStrength","motionDistance",
+            "highContrast","reduceTransparency","reducedMotion","animationsEnabled","fades","pressResponse"])
+            assert.deepEqual(plain(values[key]),plain(current[key]),key);
+        assert.equal(Object.hasOwn(values,"memo"),false);
+        assert.equal(Object.hasOwn(values,"favoriteThemes"),false);
+        assert.deepEqual(plain(values),plain(P.motionSpecimenOptions(appearance,{...current,memo:"changed"})));
+        values.motionOverrides.stretch=9;
+        assert.equal(current.motionOverrides.stretch,1.5);
+    }
+});
