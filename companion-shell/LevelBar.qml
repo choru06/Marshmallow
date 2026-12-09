@@ -33,13 +33,17 @@ Slider {
     }
     onPositionChanged: syncFill(false)
     onContactActiveChanged: if (contactActive) { wheelRemainder = 0; syncFill(true); }
-    onPaintActiveChanged: if (!paintActive) { cancelGesture(); syncFill(true); }
+    onPaintActiveChanged: {
+        if (!paintActive) { cancelGesture(); syncFill(true); }
+        syncGrip(true);
+    }
     onMirroredChanged: { cancelGesture(); syncFill(true); }
     // A contact belongs to the geometry in which it began. An output
     // resize or readout reflow must not reinterpret the old drag distance.
     function retireGeometry() {
         if (grab && (held || grab.pressed)) cancelGesture();
         syncFill(true);
+        syncGrip(true);
     }
     onWidthChanged: retireGeometry()
     onHeaderHeightChanged: retireGeometry()
@@ -52,6 +56,29 @@ Slider {
         duration: motion.duration("settle")
         easing.bezierCurve: motion.bezierCurve("fade")
     }
+    // A single explicit writer makes hidden/replaced surfaces settle even
+    // when their target height was already the release destination.
+    function syncGrip(immediate) {
+        if (!gripBar || !gripSizeMotion) return;
+        const target = gripBar.targetHeight;
+        if (immediate || !paintActive || !motion.spatial || !gripSizeMotion.duration) {
+            gripSizeMotion.stop();
+            gripBar.paintedHeight = target;
+            return;
+        }
+        if (gripSizeMotion.running && gripSizeMotion.to === target) return;
+        gripSizeMotion.stop();
+        if (gripBar.paintedHeight !== target) {
+            gripSizeMotion.to = target;
+            gripSizeMotion.start();
+        }
+    }
+    NumberAnimation {
+        id: gripSizeMotion
+        target: gripBar; property: "paintedHeight"
+        duration: motion.duration(bar.held ? "press" : "release")
+        easing.bezierCurve: motion.bezierCurve(bar.held ? "press" : "release")
+    }
     MotionStyle {
         id: motion
         theme: bar.theme
@@ -61,7 +88,7 @@ Slider {
             bar.snappingMotion = true;
             bar.syncFill(true);
             fill.color = Qt.binding(() => fill.targetColor);
-            gripBar.paintedHeight = Qt.binding(() => gripBar.targetHeight);
+            bar.syncGrip(true);
             bar.snappingMotion = false;
         }
     }
@@ -101,6 +128,7 @@ Slider {
             whileDragging.stop();
             wheelRemainder = 0;
         }
+        syncGrip(true);
     }
     function resetTarget() {
         if (!grab || !whileDragging || !echoWait) return;
@@ -114,6 +142,7 @@ Slider {
         wheelRemainder = 0;
         held = false;
         showReported();
+        syncGrip(true);
     }
     // A missing or malformed reading (NaN) would be clamped to the far end;
     // keep showing the last known level instead.
@@ -149,7 +178,7 @@ Slider {
             if (!bar.held) bar.showReported();
         }
     }
-    Component.onCompleted: { showReported(); paintReady = true; syncFill(true); }
+    Component.onCompleted: { showReported(); paintReady = true; syncFill(true); syncGrip(true); }
 
     implicitHeight: 48 + headerHeight
     from: 0
@@ -373,20 +402,13 @@ Slider {
             // required by the accessibility test, without animated stretch.
             readonly property real targetHeight: !bar.held || !bar.paintActive ? 20
                 : !motion.spatial ? 26 : 20 + 6 * Math.min(1, motion.stretch / 0.035)
-            property real paintedHeight: targetHeight
+            property real paintedHeight: 20
+            onTargetHeightChanged: bar.syncGrip(false)
             height: Math.max(20, Math.min(26, paintedHeight))
             radius: width / 2
             color: bar.theme.berry
             antialiasing: true
-            Behavior on paintedHeight {
-                enabled: motion.spatial && bar.paintActive && !bar.snappingMotion
-                NumberAnimation {
-                    id: gripSizeMotion
-                    duration: motion.duration(bar.held ? "press" : "release")
-                    easing.type: motion.easing(bar.held ? "press" : "release")
-                    easing.bezierCurve: motion.bezierCurve(bar.held ? "press" : "release")
-                }
-            }
+            readonly property bool settling: gripSizeMotion.running
         }
         ShellGlyph {
             id: glyph
