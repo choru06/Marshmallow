@@ -1288,6 +1288,39 @@ esac"""
         session.assert_called_once_with()
         pairing.assert_called_once_with()
 
+    def test_kwin_locker_and_power_permission_reads_overlap(self):
+        import threading
+        spec = importlib.util.spec_from_file_location("bridge_parallel_locker", BRIDGE)
+        bridge = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(bridge)
+        context = (":1.42", "/org/freedesktop/login1/session/_32")
+        barrier = threading.Barrier(2)
+
+        def locker(*, session_probe):
+            self.assertEqual(session_probe(), context)
+            barrier.wait(timeout=2)
+            return ("kwin", ":1.77")
+
+        def permissions(observed, *, include_suspend):
+            self.assertEqual(observed, context)
+            self.assertTrue(include_suspend)
+            barrier.wait(timeout=2)
+            return ["suspend", "poweroff"]
+
+        env = {"MARSHMALLOW_STANDALONE": "1", "MARSHMALLOW_COMPOSITOR": "kwin"}
+        with (
+            patch.dict(os.environ, env, clear=True),
+            patch.object(bridge, "local_session", return_value=context) as session,
+            patch.object(bridge, "managed_session_request", return_value=True),
+            patch.object(bridge, "standalone_locker", side_effect=locker),
+            patch.object(bridge, "capability_power_actions", side_effect=permissions),
+            patch.object(bridge, "pairing_available", return_value=False),
+            patch.object(bridge, "capture_available", return_value=False),
+        ):
+            result = bridge.capabilities()
+        self.assertEqual(result["session"], ["lock", "logout", "suspend", "poweroff"])
+        session.assert_called_once_with()
+
     def test_standalone_power_checks_session_and_noninteractive_authorization(self):
         def bus(remote, allowed):
             return f"""case "$*" in

@@ -40,6 +40,23 @@ function sameClearTargets(a, b) {
     return a.every(target => sameClearTarget(target, byKey[target.key]));
 }
 
+// Press-time consent belongs to the visible delivery and, where applicable,
+// the exact action object and label. A replacement can retain the note ID
+// and object, or change only its actions without changing its summary.
+function deliveryActionTarget(note, revision, action = null) {
+    if (!note || !noteKey(note) || !Number.isFinite(revision)) return null;
+    if (action !== null && (!Array.from(note.actions || []).includes(action)
+            || typeof action.invoke !== "function")) return null;
+    return {key: noteKey(note), app: note.appName || "", note, revision,
+        summary: note.summary, body: note.body, urgency: note.urgency,
+        action, identifier: action ? action.identifier : "", label: action ? action.text : ""};
+}
+
+function sameDeliveryActionTarget(expected, current) {
+    return sameClearTarget(expected, current) && expected.action === current.action
+        && expected.identifier === current.identifier && expected.label === current.label;
+}
+
 // App names are display groups supplied by the notification sender, not
 // authenticated application identities. Never use a summary as a mute key.
 var mutedAppLimit = 32;
@@ -57,6 +74,12 @@ function changeMutedApps(apps, app, muted) {
 // A temporary quiet period is session-only, with a small set of explicit
 // choices. A clock change beyond the originally selected duration ends it.
 var temporaryQuietDurations = [15, 30, 60, 120];
+// A held action belongs to the same quiet period and service. Remaining
+// minute ticks do not change that identity.
+function sameQuietIntent(a, b) {
+    return !!a && !!b && a.center === b.center && a.until === b.until
+        && a.active === b.active && a.allowed === b.allowed;
+}
 function temporaryQuietMinutes(until, now, duration = 60) {
     if (!temporaryQuietDurations.includes(duration) || !Number.isSafeInteger(until)
             || !Number.isSafeInteger(now) || until <= 0) return 0;

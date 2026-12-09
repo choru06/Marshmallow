@@ -206,10 +206,10 @@ QtObject {
     }
     function pause() {
         if (!running) return;
-        tick();
+        const at = Date.now();
+        tick(at);
         if (!running) return;
-        const left = endsAt - Date.now();
-        if (left <= 0) { tick(); return; }
+        const left = endsAt - at;
         pausedMilliseconds = left;
         remaining = Math.ceil(left / 1000);
         paused = true;

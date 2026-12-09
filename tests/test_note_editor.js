@@ -2,7 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('node:path');
 const load = require('./qml_js_loader.js');
-const { characterCount, matchStarts, stepMatch, resetText, formatEdit, replacementEdit, replacementPlan } = load(path.join(__dirname, '../apps/native/qml/NoteEditor.js'));
+const { characterCount, matchStarts, stepMatch, stepFromSelection, resetText, formatEdit, replacementEdit, replacementPlan } = load(path.join(__dirname, '../apps/native/qml/NoteEditor.js'));
 const starts = (text, query) => Array.from(matchStarts(text, query));
 
 test('counts Unicode code points like Python rather than UTF-16 units', () => {
@@ -32,6 +32,35 @@ test('navigation wraps both ways and handles absent or stale selections', () => 
     assert.equal(stepMatch(3, 1, 1), 2);
     assert.equal(stepMatch(3, 1, -1), 0);
     assert.equal(stepMatch(3, 7, 1), 0);
+});
+
+test('navigation resumes from a UTF-16 caret or selection and wraps only at boundaries', () => {
+    const positions = starts('😀한글\n😀한글\nx\n한글\n한글', '한글');
+    assert.deepEqual(positions, [2, 7, 12, 15]);
+    assert.equal(stepFromSelection(positions, 2, 10, 10, 1), 2);
+    assert.equal(stepFromSelection(positions, 2, 10, 10, -1), 1);
+    assert.equal(stepFromSelection(positions, 2, 13, 13, 1), 2);
+    assert.equal(stepFromSelection(positions, 2, 13, 13, -1), 2);
+    assert.equal(stepFromSelection(positions, 2, 12, 14, 1), 3);
+    assert.equal(stepFromSelection(positions, 2, 12, 14, -1), 1);
+    assert.equal(stepFromSelection(positions, 2, 17, 17, 1), 0);
+    assert.equal(stepFromSelection(positions, 2, 0, 0, -1), 3);
+    assert.equal(stepFromSelection([], 2, 0, 0, 1), -1);
+});
+
+test('binary navigation agrees with linear reference for every selection in a bounded fixture', () => {
+    for (const source of ['aaaaaa','😀한글😀한글 x 한글','a b a a b a','']) {
+        for (const query of ['a','aa','😀','한글','x']) {
+            const positions = starts(source,query);
+            for(let start=0;start<=source.length;start++) for(let end=start;end<=source.length;end++) {
+                const caret = start===end;
+                const forward=positions.findIndex(at=>caret ? at+query.length>end : at>=end);
+                const previous=positions.reduce((last,at,i)=>(caret ? at<start : at+query.length<=start) ? i:last,-1);
+                assert.equal(stepFromSelection(positions,query.length,start,end,1),positions.length ? (forward<0?0:forward) : -1);
+                assert.equal(stepFromSelection(positions,query.length,start,end,-1),positions.length ? (previous<0?positions.length-1:previous) : -1);
+            }
+        }
+    }
 });
 
 test('reset forces a replacement when native undo history exists for identical text', () => {

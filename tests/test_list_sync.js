@@ -216,3 +216,32 @@ test('a long insertion run needs only one anchor lookup', () => {
     assert.ok(steps.every(step => step.op === 'insert' && step.index === 1));
     assert.equal(measured.searches, 1);
 });
+
+test('dense reorders preserve first delegates and avoid repeated array position searches', () => {
+    const measured = vm.createContext({});
+    vm.runInContext(code.replace(/^\.pragma library\s*/, ''), measured);
+    vm.runInContext(`var searches=0;
+        const originalIndexOf=Array.prototype.indexOf;
+        Array.prototype.indexOf=function(...args){searches++;return originalIndexOf.apply(this,args);};`, measured);
+    const keys=Array.from({length:5000},(_,i)=>String(i));
+    const current=keys.slice();
+    current.splice(300,0,'100');
+    const next=keys.filter((_,i)=>i%13!==0).reverse();
+    next.splice(100,0,'new-a','new-b');
+    next.push(next[0]);
+    const original=current.map(key=>({key}));
+    const rows=original.slice();
+    let moves=0;
+    for(const step of measured.keyedPatch(current,next)){
+        if(step.op==='remove')rows.splice(step.index,1);
+        else if(step.op==='move'){moves++;rows.splice(step.to,0,rows.splice(step.from,1)[0]);}
+        else rows.splice(step.index,0,{key:step.key});
+    }
+    const wanted=Array.from(new Set(next));
+    assert.deepEqual(rows.map(r=>r.key),wanted);
+    const first=new Map();
+    for(const r of original)if(!first.has(r.key))first.set(r.key,r);
+    for(const r of rows)if(first.has(r.key))assert.equal(r,first.get(r.key));
+    assert.equal(moves,keys.filter((_,i)=>i%13!==0).length-1);
+    assert.equal(measured.searches,0);
+});

@@ -1,9 +1,11 @@
 import tempfile
+import time
 import unittest
 from io import BytesIO
 from pathlib import Path
 from unittest.mock import patch
 from PIL import Image
+from apps.native import files_preview
 from apps.native.board_core import BoardStore, inspect_batch, preview_file, layout_positions, WORLD
 
 
@@ -86,6 +88,55 @@ class BoardTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 preview_file(source)
 
+    def test_import_rejects_replaced_ancestor_path(self):
+        import os
+        folder = self.root / 'chosen'
+        folder.mkdir()
+        path = folder / 'item.png'
+        raw = self.image().read_bytes()
+        path.write_bytes(raw)
+        real_verify = files_preview.verify_path_identity
+
+        def replace(value, expected):
+            folder.rename(self.root / 'retired')
+            folder.mkdir()
+            path.write_bytes(raw)
+            return real_verify(value, expected)
+
+        with patch.object(files_preview, 'verify_path_identity', side_effect=replace):
+            with self.assertRaisesRegex(ValueError, 'changed-file'):
+                preview_file(path)
+
+    def test_import_rejects_same_size_edit_with_restored_mtime(self):
+        import os
+        path = self.image()
+        original = path.stat()
+        real_fstat = os.fstat
+        calls = 0
+
+        def edit(fd):
+            nonlocal calls
+            calls += 1
+            if calls == 3:
+                time.sleep(.02)  # Linux ctime is coarse-grained.
+                path.write_bytes(path.read_bytes())
+                os.utime(path, ns=(original.st_atime_ns, original.st_mtime_ns))
+            return real_fstat(fd)
+
+        with patch('apps.native.board_core.os.fstat', side_effect=edit):
+            with self.assertRaisesRegex(ValueError, 'changed-file'):
+                preview_file(path)
+
+    def test_import_rejects_empty_and_fifo_without_opening_contents(self):
+        import os
+        empty = self.root / 'empty.png'
+        empty.touch()
+        fifo = self.root / 'pipe.png'
+        os.mkfifo(fifo)
+        for path in (empty, fifo):
+            with self.subTest(path=path), self.assertRaisesRegex(ValueError, 'invalid-file'):
+                preview_file(path)
+
     def test_arrange_undo_redo_preserves_geometry_and_preview(self):
         board = self.store.create('작업')
         self.store.add(board, [preview_file(self.image('a.png')), preview_file(self.image('b.png'))])
@@ -136,3 +187,56 @@ class BoardTests(unittest.TestCase):
         rows = [dict(id=str(i), x=0, y=0, size=720) for i in range(64)]
         with self.assertRaisesRegex(ValueError, 'layout-too-large'):
             layout_positions(rows, 'grid')
+
+    def test_add_reads_only_existing_geometry_and_blob_lengths(self):
+        board = self.store.create('A')
+        preview = b'x' * (128 * 1024)
+        self.store.add(board, [('old', preview), ('second', preview)])
+        before = self.store.cards(board)
+        self.store.edit(board, before[0]['id'], 1, 100, 100, 240, '')
+        with patch.object(self.store, 'cards', side_effect=AssertionError('full preview read')):
+            self.store.add(board, [('new', b'new'), ('another', b'new')])
+        after = self.store.cards(board)
+        self.assertEqual([(r['x'], r['y']) for r in after], [(100,100),(296,32),(32,32),(560,32)])
+        self.assertEqual([r['preview'] for r in after[:2]], [preview, preview])
+
+    def test_add_keeps_preview_limits_and_legacy_dynamic_types(self):
+        from apps.native.board_core import MAX_PREVIEW
+        board = self.store.create('A')
+        self.store.add(board, [('old', b'x')])
+        card = self.store.cards(board)[0]['id']
+        for invalid in (b'x' * (MAX_PREVIEW+1), 'x\0' + 'y'*MAX_PREVIEW):
+            self.store.db.execute('UPDATE cards SET preview=? WHERE id=?', (invalid,card))
+            with self.assertRaisesRegex(ValueError, 'card-limit'):
+                self.store.add(board, [('new', b'new')])
+            self.assertEqual(self.store.db.execute('SELECT count(*) FROM cards').fetchone()[0], 1)
+        self.store.db.execute('UPDATE cards SET preview=? WHERE id=?', ('legacy\0text',card))
+        self.store.add(board, [('new', b'new')])
+        self.assertEqual(self.store.cards(board)[0]['preview'], 'legacy\0text')
+        before = self.store.cards(board)
+        with self.assertRaisesRegex(ValueError, 'image-limit'):
+            self.store.add(board, [('valid', b'yes'), ('invalid', b'')])
+        self.assertEqual(self.store.cards(board), before)
+
+    def test_mixed_sizes_fallback_preserves_order_gap_and_margin(self):
+        rows = [dict(id=f'{i:03}', x=0, y=0, size=720 if i == 0 else 120)
+                for i in range(64)]
+        for mode, selected in [('grid', rows), ('horizontal', rows[:20]), ('vertical', rows[:20])]:
+            with self.subTest(mode=mode):
+                positions = layout_positions(selected, mode)
+                self.assertEqual(positions, layout_positions(selected, mode))
+                self.assertEqual(positions, sorted(positions, key=lambda point: (point[1], point[0])))
+                for i, ((x, y), row) in enumerate(zip(positions, selected)):
+                    size = row['size']
+                    self.assertTrue(32 <= x <= 4096-32-size)
+                    self.assertTrue(32 <= y <= 4096-32-size)
+                    for (other_x, other_y), other in zip(positions[:i], selected[:i]):
+                        other_size = other['size']
+                        self.assertTrue(x+size+24 <= other_x or other_x+other_size+24 <= x
+                                        or y+size+24 <= other_y or other_y+other_size+24 <= y)
+
+    def test_uniform_layout_unchanged_and_oversize_still_rejected(self):
+        rows = [dict(id=f'{i:03}', x=0, y=0, size=120) for i in range(4)]
+        self.assertEqual(layout_positions(rows, 'grid'), [(32,32), (176,32), (32,176), (176,176)])
+        with self.assertRaisesRegex(ValueError, 'layout-too-large'):
+            layout_positions([dict(id=str(i), x=0, y=0, size=720) for i in range(64)], 'grid')
