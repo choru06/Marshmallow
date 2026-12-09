@@ -389,6 +389,7 @@ ColumnLayout {
             .arg(card.touchObservation.seen.includes("motion") ? qsTr("확인") : qsTr("미확인"))
             .arg(card.touchObservation.seen.includes("release") ? qsTr("확인") : qsTr("미확인"))
             .arg(card.touchObservation.seen.includes("multi") ? qsTr("확인") : qsTr("미확인"))
+            + qsTr(" · 최대 %1개").arg(card.touchObservation.peak)
     }
     // Separate local stylus pad. Never persist paths, IDs or pressure
     // history and never count synthetic mouse events as pen input.
