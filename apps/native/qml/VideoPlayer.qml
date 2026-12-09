@@ -522,7 +522,15 @@ MallowWindow {
                         Layout.fillWidth: true
                         text: qsTr("이전 마커")
                         enabled: !!root.adjacentReviewMarker(-1)
-                        onClicked: root.stepReviewMarker(-1)
+                        property var heldMarker: undefined
+                        onPressed: heldMarker = root.markerActionIntent(root.adjacentReviewMarker(-1), "seek")
+                        onCanceled: heldMarker = undefined
+                        onClicked: {
+                            const marker = root.adjacentReviewMarker(-1)
+                            const expected = heldMarker === undefined ? root.markerActionIntent(marker, "seek") : heldMarker
+                            heldMarker = undefined
+                            root.applyMarkerAction(expected, marker, "seek")
+                        }
                     }
                     MallowButton {
                         theme: root.theme
@@ -530,7 +538,15 @@ MallowWindow {
                         Layout.fillWidth: true
                         text: qsTr("다음 마커")
                         enabled: !!root.adjacentReviewMarker(1)
-                        onClicked: root.stepReviewMarker(1)
+                        property var heldMarker: undefined
+                        onPressed: heldMarker = root.markerActionIntent(root.adjacentReviewMarker(1), "seek")
+                        onCanceled: heldMarker = undefined
+                        onClicked: {
+                            const marker = root.adjacentReviewMarker(1)
+                            const expected = heldMarker === undefined ? root.markerActionIntent(marker, "seek") : heldMarker
+                            heldMarker = undefined
+                            root.applyMarkerAction(expected, marker, "seek")
+                        }
                     }
                 }
                 Repeater {
