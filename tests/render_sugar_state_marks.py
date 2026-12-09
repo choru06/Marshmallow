@@ -20,7 +20,7 @@ from render_sugar_skin import capture, distribution
 
 SCENE = '''
 import QtQuick
-import "%s" as Shell
+import "__SHELL_URI__" as Shell
 
 Rectangle {
     id: root
@@ -29,28 +29,28 @@ Rectangle {
     property int chosenCalls: 0
     readonly property string selection: segment.current
     readonly property int habitDraft: habit.count
-    readonly property int habitSaved: theme.habitCount
+    readonly property int habitSaved: fixtureTheme.habitCount
     readonly property string calendarSelected: calendar.selectedIso
     property int batteryPhase: 0
-    color: theme.paper
+    color: fixtureTheme.paper
     function resetHabit() {
-        theme.pendingOptions = null;
-        theme.queuedOptions = null;
-        theme.applyOptions({habitCount: 1, habitGoal: 4});
+        fixtureTheme.pendingOptions = null;
+        fixtureTheme.queuedOptions = null;
+        fixtureTheme.applyOptions({habitCount: 1, habitGoal: 4});
     }
     function setup() {
-        theme.settingsLoaded = true;
-        theme.settingsWritable = true;
+        fixtureTheme.settingsLoaded = true;
+        fixtureTheme.settingsWritable = true;
         resetHabit();
-        theme.applyOptions({ddayDate: "2026-12-09", ddayTitle: "목표일"});
+        fixtureTheme.applyOptions({ddayDate: "2026-12-09", ddayTitle: "목표일"});
     }
     function setAccessibility(contrast, reduced) {
-        theme.highContrast = contrast;
-        theme.reduceTransparency = reduced;
+        fixtureTheme.highContrast = contrast;
+        fixtureTheme.reduceTransparency = reduced;
     }
     function selectTomorrow() { calendar.select(calendar.dateAtNoon(2026, 11, 10), false); }
     Shell.Config {
-        id: theme
+        id: fixtureTheme
         Component.onCompleted: applyOptions(normalized({
             appearanceMode: root.night ? "dark" : "light",
             material: "milk", animationsEnabled: true, reducedMotion: false,
@@ -62,16 +62,16 @@ Rectangle {
     Text {
         x: 32; y: 22
         text: "SELECTION / HABITS / CALENDAR / BATTERY"
-        color: theme.berry; font.pixelSize: 15
+        color: fixtureTheme.berry; font.pixelSize: 15
     }
     Rectangle {
         x: 32; y: 65; width: 420; height: 110
-        radius: 24; color: theme.card
-        Text { x: 16; y: 12; text: "화면 모드"; font.pixelSize: 15; color: theme.ink }
+        radius: 24; color: fixtureTheme.card
+        Text { x: 16; y: 12; text: "화면 모드"; font.pixelSize: 15; color: fixtureTheme.ink }
         Shell.Segmented {
             id: segment
             x: 16; y: 43; width: 388; height: 48
-            theme: theme
+            theme: fixtureTheme
             options: [["light","낮"],["dark","밤"],["system","시스템"]]
             current: "light"
             onChosen: value => { current = value; root.chosenCalls++; }
@@ -79,20 +79,20 @@ Rectangle {
     }
     Rectangle {
         x: 32; y: 190; width: 420; height: 190
-        radius: 24; color: theme.card
+        radius: 24; color: fixtureTheme.card
         Shell.HabitWidget {
             id: habit
             x: 18; y: 18; width: 384
-            theme: theme
+            theme: fixtureTheme
         }
     }
     Rectangle {
         x: 32; y: 395; width: 420; height: 118
-        radius: 24; color: theme.card
-        Text { x: 18; y: 15; text: "배터리 상태"; font.pixelSize: 15; color: theme.ink }
+        radius: 24; color: fixtureTheme.card
+        Text { x: 18; y: 15; text: "배터리 상태"; font.pixelSize: 15; color: fixtureTheme.ink }
         Shell.BatteryIndicator {
             x: 18; y: 50; width: 78; height: 54
-            theme: theme
+            theme: fixtureTheme
             reading: root.batteryPhase === 0
                 ? ({present:true,plugged:false,percent:80,state:"discharging",remainingSeconds:600})
                 : root.batteryPhase === 1
@@ -102,16 +102,16 @@ Rectangle {
         Text {
             x: 112; y: 62
             text: ["주의 · 80%", "위급 · 50%", "전원 연결 · 50%"][root.batteryPhase]
-            color: theme.ink; font.pixelSize: 17
+            color: fixtureTheme.ink; font.pixelSize: 17
         }
     }
     Rectangle {
         x: 472; y: 65; width: 456; height: 580
-        radius: 24; color: theme.card
+        radius: 24; color: fixtureTheme.card
         Shell.CalendarWidget {
             id: calendar
             x: 16; y: 14; width: 424
-            theme: theme
+            theme: fixtureTheme
             today: new Date(2026, 11, 9, 12)
         }
     }
@@ -243,7 +243,7 @@ def main():
             work = Path(directory)
             imports = prepare_imports(work / "imports")
             source = work / "StateStudy.qml"
-            source.write_text(SCENE % (repo / "companion-shell").as_uri(), encoding="utf-8")
+            source.write_text(SCENE.replace("__SHELL_URI__", (repo / "companion-shell").as_uri()), encoding="utf-8")
             view = QQuickView()
             view.engine().addImportPath(str(imports))
             view.setInitialProperties({"night": mode == "dark"})

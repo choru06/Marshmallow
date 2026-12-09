@@ -16,3 +16,6 @@
 
 ## 자체 리뷰 및 증거 수집
 초기 contentItem 생성 전 접근을 방어하고, 매우 큰 안전 정수의 modulo에서 불필요한 덧셈 오버플로를 제거했다. 신규 `tests/render_sugar_state_marks.py`는 실제 생산 QML의 선택·습관 요청/미확정·달력·배터리·고대비 장면을 기준/후보 양쪽에서 기록한다. 실제 클릭 후 선택/저장 의도 값 확인, 전환 MP4와 frameSwapped/입력 dispatch readback P50/P95/P99를 별도 pass로 기록한다. 이 증거는 합성 설정/배터리를 이용한 software offscreen 테스트이며 실행 전 결과를 단정하지 않는다.
+
+## CI 실제 실패 및 복구 (2026-12-09)
+기존 paired CI의 `SCENE % uri`에서 QML 백분율 레이블 `%`가 Python 포맷 지시자로 해석되어 baseline부터 실패했다. 정확한 URI 자리표시자만 replace하여 QML 본문을 보존하며 required property와 동일한 ID의 자기 참조도 제거한다. 재실행 전 결과 미확인.
