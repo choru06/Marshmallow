@@ -174,7 +174,7 @@ Item {
     Component { id: widgetSettings; Shell.WidgetSettings { width: 350; z: 1 } }
     Component {
         id: systemFixture
-        Shell.SystemWidget { theme: theme; width: 330; metrics: {cpuPercent: 100,memPercent: 90}; battery: null }
+        Shell.SystemWidget { theme: theme; width: 330; metrics: ({cpuPercent: 100,memPercent: 90}); battery: null }
     }
 
     TestCase {
