@@ -491,6 +491,56 @@ class QmlTests(unittest.TestCase):
         self.assertEqual(clipboard.written, [])
         self.assertFalse(self.warnings, self.warnings)
 
+    def test_clipboard_keep_pins_clears_filtered_items_and_preserves_deadline(self):
+        from PySide6.QtCore import QMimeData
+
+        class FixtureClipboard:
+            def __init__(self):
+                self.mime = QMimeData()
+                self.mime.setText("한글 고정")
+            def mimeData(self):
+                return self.mime
+
+        clipboard = FixtureClipboard()
+        now = [0]
+        self.load("clipboard", clipboard=clipboard, clipboard_clock=lambda: now[0])
+        self.window.resize(960, 740)
+        QTest.qWait(60)
+        self.click("clipCapture")
+        self.click("confirmButton")
+        pinned = self.window.property("selectedId")
+        self.click("clipPin")
+        self.assertFalse(self.item("clipKeepPinned").isEnabled())
+        clipboard.mime.setText("private temporary")
+        self.click("clipCapture")
+        self.click("confirmButton")
+        temporary = self.window.property("selectedId")
+        self.item("clipSearch").setProperty("text", "private")
+        QTest.qWait(160)
+        self.window.resize(320, 700)
+        QTest.qWait(60)
+        self.click("clipKeepPinned")
+        self.click("cancelButton")
+        self.assertEqual(self.host.clipboardDetail(temporary)["text"], "private temporary")
+        self.click("clipKeepPinned")
+        self.click("confirmButton")
+        self.assertEqual(self.host.clipboardDetail(temporary), {})
+        self.assertEqual(self.host.clipboardDetail(pinned)["text"], "한글 고정")
+        self.assertEqual(self.item("clipRows").property("count"), 0)
+        self.assertEqual(self.window.property("selectedId"), "")
+        self.assertEqual(self.item("clipTextPreview").property("text"), "")
+        self.assertEqual(self.item("clipSearch").property("text"), "private")
+        self.assertFalse(self.item("clipKeepPinned").isEnabled())
+        self.assertEqual(self.host.clipboardSeconds, 900)
+        self.assertEqual(clipboard.mime.text(), "private temporary")
+        self.item("clipSearch").setProperty("text", "")
+        QTest.qWait(160)
+        self.assertEqual(self.item("clipRows").property("count"), 1)
+        now[0] = 900
+        QTest.qWait(600)
+        self.assertEqual(self.host.clipboardDetail(pinned), {})
+        self.assertFalse(self.warnings, self.warnings)
+
     def test_clipboard_session_end_resets_search_filters(self):
         from PySide6.QtCore import QMimeData
 

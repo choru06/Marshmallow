@@ -73,6 +73,7 @@ MallowWindow {
             root.refresh()
         }
         function onHistoryCleared() {
+            if (clearUnpinnedDialog.visible) clearUnpinnedDialog.reject()
             root.selectedId = ""
             root.detail = ({})
             root.rows = []
@@ -88,7 +89,7 @@ MallowWindow {
     Timer { id: debounce; interval: 120; onTriggered: root.refresh() }
     Shortcut {
         sequences: [StandardKey.Find]
-        enabled: !root.concealed && !captureDialog.visible && !clearDialog.visible && !transformDialog.visible
+        enabled: !root.concealed && !captureDialog.visible && !clearDialog.visible && !clearUnpinnedDialog.visible && !transformDialog.visible
         onActivated: search.forceActiveFocus()
     }
     MallowConfirmDialog {
@@ -110,6 +111,19 @@ MallowWindow {
         message: qsTr("고정 항목을 포함한 보관 기록을 모두 제거합니다. 시스템 클립보드와 다른 앱의 기록은 변경하지 않습니다.")
         confirmationText: qsTr("모두 지우기")
         onAccepted: root.host.clearClipboardHistory()
+    }
+    MallowConfirmDialog {
+        id: clearUnpinnedDialog
+        parent: Overlay.overlay
+        theme: root.theme
+        width: Math.min(440, parent.width-24)
+        property int generation: -1
+        title: qsTr("고정 항목만 남기기")
+        message: qsTr("검색 및 필터에 관계없이 고정하지 않은 모든 항목을 지웁니다. 고정 항목은 원래의 만료 시간까지만 보관하며 시스템 클립보드는 변경하지 않습니다.")
+        confirmationText: qsTr("고정만 남기기")
+        confirmationEnabled: root.host.clipboardCanKeepPinned && root.host.clipboardSeconds > 0
+            && generation === root.host.clipboardGeneration
+        onAccepted: root.host.clearUnpinnedClipboard(generation)
     }
     Dialog {
         id: transformDialog
@@ -227,23 +241,38 @@ MallowWindow {
                 : qsTr("자동 수집 꺼짐 · 가져오기만 지원")
             objectName: "clipExpiry"
         }
-        MallowButton {
-            theme: root.theme
-            objectName: "clipConceal"
-            text: root.concealed ? qsTr("내용 표시") : qsTr("내용 숨기기")
+        RowLayout {
             Layout.fillWidth: true
-            onClicked: {
-                root.concealed = !root.concealed
-                if (root.concealed) {
-                    // Replace the content-bearing list before clearing the
-                    // search (which may still be composing an IME string).
-                    root.rows = []
-                    root.detail = ({})
-                    transformDialog.revoke()
-                    search.clear()
-                    root.committedQuery = ""
+            MallowButton {
+                theme: root.theme
+                objectName: "clipConceal"
+                text: root.concealed ? qsTr("내용 표시") : qsTr("내용 숨기기")
+                Layout.fillWidth: true
+                onClicked: {
+                    root.concealed = !root.concealed
+                    if (root.concealed) {
+                        // Replace the content-bearing list before clearing the
+                        // search (which may still be composing an IME string).
+                        root.rows = []
+                        root.detail = ({})
+                        transformDialog.revoke()
+                        search.clear()
+                        root.committedQuery = ""
+                    }
+                    root.refresh()
                 }
-                root.refresh()
+            }
+            MallowButton {
+                theme: root.theme
+                objectName: "clipKeepPinned"
+                text: qsTr("고정만 남기기")
+                Accessible.name: qsTr("고정 항목만 남기고 나머지 지우기")
+                Layout.fillWidth: true
+                enabled: root.host.clipboardCanKeepPinned && root.host.clipboardSeconds > 0
+                onClicked: {
+                    clearUnpinnedDialog.generation = root.host.clipboardGeneration
+                    clearUnpinnedDialog.open()
+                }
             }
         }
         MallowField {
