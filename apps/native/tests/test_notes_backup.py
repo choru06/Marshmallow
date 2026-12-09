@@ -132,8 +132,8 @@ class NotesImportSnapshotTests(unittest.TestCase):
         fdopen = os.fdopen
 
         @contextmanager
-        def open_source(fd, mode):
-            with fdopen(fd, mode, buffering=0) as source:
+        def open_source(fd, mode, **kwargs):
+            with fdopen(fd, mode, buffering=0, **kwargs) as source:
                 def read(size):
                     first = source.read(size if split is None else split)
                     before = path.stat()
@@ -232,8 +232,8 @@ class NotesFileReadAllocationTests(unittest.TestCase):
         requests = []
 
         @contextmanager
-        def observe(fd, mode):
-            with fdopen(fd, mode) as source:
+        def observe(fd, mode, **kwargs):
+            with fdopen(fd, mode, **kwargs) as source:
                 with patch.object(source, "read", wraps=source.read) as read:
                     yield source
                     requests.extend(call.args[0] for call in read.call_args_list)
@@ -251,15 +251,16 @@ class NotesFileReadAllocationTests(unittest.TestCase):
         # Some regular files (e.g. procfs) advertise zero size but return data.
         # Simulate that metadata using a real readable file and descriptor.
         actual_fstat = os.fstat
+        actual_lstat = os.lstat
 
-        def underreported(fd):
-            info = actual_fstat(fd)
+        def underreported(info):
             return SimpleNamespace(st_mode=info.st_mode, st_dev=info.st_dev,
                                    st_ino=info.st_ino, st_size=0,
                                    st_mtime_ns=info.st_mtime_ns, st_ctime_ns=info.st_ctime_ns)
 
         self.path.write_bytes(b"abcdef")
-        with patch("apps.native.notes_files.os.fstat", side_effect=underreported):
+        with patch("apps.native.notes_files.os.fstat", side_effect=lambda fd: underreported(actual_fstat(fd))), \
+                patch("apps.native.notes_files.os.lstat", side_effect=lambda path: underreported(actual_lstat(path))):
             self.assertEqual(self.read(6), b"abcdef")
             with self.assertRaisesRegex(NotesError, "backup-limit"):
                 self.read(5)
@@ -276,8 +277,8 @@ class NotesFileReadAllocationTests(unittest.TestCase):
                 changed = False
 
                 @contextmanager
-                def mutate(fd, mode):
-                    with fdopen(fd, mode, buffering=0) as source:
+                def mutate(fd, mode, **kwargs):
+                    with fdopen(fd, mode, buffering=0, **kwargs) as source:
                         original = source.read
 
                         def read(size):

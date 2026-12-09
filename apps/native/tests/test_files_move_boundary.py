@@ -133,3 +133,33 @@ class MoveBoundaryTests(unittest.TestCase):
         self.assertEqual(sync.call_count, 2)
         self.assertEqual((self.dst / self.file.name).read_bytes(), b'approved')
         self.assertFalse(self.file.exists())
+
+    def test_post_commit_missing_destination_is_distinct_from_precommit_failure(self):
+        sync = os.fsync
+        target = self.dst / self.file.name
+        def remove_published(fd):
+            sync(fd)
+            if os.fstat(fd).st_ino == self.dst_id[1]:
+                target.unlink()
+        with patch.object(move.os, 'fsync', side_effect=remove_published):
+            with self.assertRaises(ValueError) as caught:
+                self.run_move()
+        self.assertIsInstance(caught.exception, move.MoveUncertain)
+        self.assertFalse(self.file.exists())
+        self.assertFalse(target.exists())
+
+    def test_post_commit_replacement_is_distinct_and_preserved(self):
+        sync = os.fsync
+        target = self.dst / self.file.name
+        retired = self.dst / 'retired'
+        def replace_published(fd):
+            sync(fd)
+            if os.fstat(fd).st_ino == self.dst_id[1]:
+                target.rename(retired)
+                target.write_bytes(b'foreign')
+        with patch.object(move.os, 'fsync', side_effect=replace_published):
+            with self.assertRaises(ValueError) as caught:
+                self.run_move()
+        self.assertIsInstance(caught.exception, move.MoveUncertain)
+        self.assertEqual(target.read_bytes(), b'foreign')
+        self.assertEqual(retired.read_bytes(), b'approved')

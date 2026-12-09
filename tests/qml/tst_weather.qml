@@ -271,6 +271,42 @@ Item {
             compare(glyph.text, "");
             verify(!retry.visible, "a new location does not inherit a retry button");
         }
+        function test_sugar_weather_art_is_observed_and_respects_graphics_preferences() {
+            selectSaved();
+            const glyph = findChild(settings, "weatherObservationGlyph");
+            const loader = findChild(glyph, "weatherArtLoader");
+            const fallback = findChild(glyph, "weatherGlyphFallback");
+            verify(glyph && loader && fallback);
+            compare(glyph.art, null);
+            compare(loader.active, false);
+            network.respond(0, forecast(0, 12));
+            tryVerify(() => loader.item !== null);
+            compare(glyph.art.kind, "sun");
+            verify(loader.item.glazed);
+            config.glossStrength = 0;
+            verify(!loader.item.glazed);
+            config.glossStrength = 60;
+            config.reduceTransparency = true;
+            verify(!loader.item.glazed);
+            config.reduceTransparency = false;
+            config.highContrast = true;
+            verify(!loader.item.glazed);
+            compare(loader.item.outline, config.ink);
+            config.highContrast = false;
+            config.graphicsQuality = "simple";
+            tryVerify(() => fallback.visible && loader.item === null);
+            compare(glyph.text, "☀");
+            config.graphicsQuality = "balanced";
+            tryVerify(() => loader.item !== null);
+            verify(weather.refresh());
+            network.respond(1, forecast(73, 4));
+            compare(glyph.art.kind, "snow");
+            compare(glyph.text, "❄");
+            config.applyOptions(config.normalized({weatherEnabled: true, weatherLocationName: "부산",
+                weatherLatitude: 35.18, weatherLongitude: 129.07, animationsEnabled: false}));
+            compare(glyph.art, null);
+            compare(loader.active, false);
+        }
         function test_failed_refresh_keeps_old_data_and_marks_it_stale() {
             selectSaved();
             network.respond(0, forecast(0, 12));

@@ -2,7 +2,7 @@ import io
 from contextlib import closing
 import unittest
 from pypdfium2 import PdfDocument
-from apps.native.pdf_core import load_document, append_document, render_page, export_pdf, search_pages, Page, page_indices
+from apps.native.pdf_core import load_document, append_document, render_page, export_pdf, search_pages, Page, page_indices, PdfTextCache
 
 
 def fixture(*sizes):
@@ -64,6 +64,18 @@ class PdfTests(unittest.TestCase):
         self.assertEqual(search_pages(docs, pages, 'mallow'), [0])
         self.assertEqual(search_pages(docs, pages, 'MARSHMALLOW'), [0])
         self.assertEqual(search_pages(docs, pages, 'missing'), [])
+        from unittest.mock import patch
+        cache = PdfTextCache()
+        docs, pages = append_document(docs, pages, load_document('blank.pdf', fixture((100, 100))))
+        self.assertEqual(search_pages(docs, pages, 'mallow', cache=cache), [0])
+        with patch('apps.native.pdf_core.pdfium.PdfDocument', side_effect=AssertionError('warm search reopened PDF')):
+            self.assertEqual(search_pages(docs, (pages[1], Page(0, 0, 1)), 'MARSHMALLOW', cache=cache), [1])
+            self.assertEqual(search_pages(docs, pages, 'missing', cache=cache), [])
+        replacement, replacement_pages = append_document((), (), load_document('text.pdf', fixture((100, 100))))
+        self.assertEqual(search_pages(replacement, replacement_pages, 'mallow', cache=cache), [])
+        cache.clear()
+        self.assertIsNone(cache._documents)
+        self.assertEqual(cache._bytes, 0)
 
     def test_range_order_validation_and_export(self):
         document = load_document('range.pdf', fixture((100, 200), (200, 300), (300, 400), (400, 500)))
@@ -96,3 +108,23 @@ class PdfTests(unittest.TestCase):
                 with closing(doc[index]) as page:
                     sizes.append(page.get_size())
             self.assertEqual(sizes, [(200, 300), (200, 100), (400, 500), (100, 200)])
+
+    def test_text_cache_budget_and_lru(self):
+        from sys import getsizeof
+        size = getsizeof('x' * 20)
+        cache = PdfTextCache(max_bytes=size * 2)
+        cache.put((0, 0), 'x' * 20)
+        cache.put((0, 1), 'y' * 20)
+        self.assertEqual(cache.get((0, 0)), 'x' * 20)
+        cache.put((0, 2), 'z' * 20)
+        self.assertIsNone(cache.get((0, 1)))
+        self.assertEqual(cache.get((0, 0)), 'x' * 20)
+        cache.put((0, 3), 'w' * 1000)
+        self.assertIsNone(cache.get((0, 3)))
+        self.assertLessEqual(cache._bytes, size * 2)
+        from apps.native.pdf_core import MAX_PAGES
+        bounded = PdfTextCache()
+        for i in range(MAX_PAGES + 1):
+            bounded.put((0, i), '')
+        self.assertEqual(len(bounded._items), MAX_PAGES)
+        self.assertIsNone(bounded.get((0, 0)))

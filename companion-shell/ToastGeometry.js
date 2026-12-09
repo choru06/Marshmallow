@@ -18,3 +18,11 @@ function anchoredPosition(anchor, rows, position, origin, contentHeight,height) 
     const row=anchor ? rows.find(r=>r.key===anchor.key) : null;
     return bounded(row ? row.y-anchor.offset : position,origin,contentHeight,height);
 }
+
+// Keep decorative shadow space subordinate to the readable card and output.
+// Preserve the established 22px margin on normal screens.
+function shadowPadding(width,height) {
+    const w=Number.isFinite(width)?Math.max(1,width):1;
+    const h=Number.isFinite(height)?Math.max(1,height):1;
+    return Math.max(0,Math.min(22,Math.floor((w-276)/2),Math.floor((h-96)/2)));
+}

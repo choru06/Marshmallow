@@ -2501,18 +2501,23 @@ def settings_modules():
 def capabilities():
     if os.environ.get("MARSHMALLOW_STANDALONE") == "1":
         kwin = os.environ.get("MARSHMALLOW_COMPOSITOR") == "kwin"
-        # Independent read-only probes can overlap. Keep the portal's Gio
-        # connection on the caller thread, and retain the session dependency
-        # chain (one context, managed permission before suspend checks).
-        with ThreadPoolExecutor(max_workers=3) as pool:
+        # Keep Gio on the caller and pin one session context. KWin's
+        # locker queries and power permissions are independent read-only
+        # probes: neither needs to wait for the other's D-Bus round trips.
+        # Reserve one extra worker for the locker while the three startup
+        # probes may still be active. Actual actions revalidate as before.
+        with ThreadPoolExecutor(max_workers=4 if kwin else 3) as pool:
             managed_read = pool.submit(managed_session_request, "probe")
 
             def read_session():
                 context = local_session()
+                if kwin:
+                    locker_read = pool.submit(standalone_locker, session_probe=lambda: context)
+                else:
+                    locker = standalone_locker(session_probe=lambda: context)
                 managed = managed_read.result()
-                locker = standalone_locker(session_probe=lambda: context)
                 allowed = capability_power_actions(context, include_suspend=managed)
-                return managed, locker, allowed
+                return managed, locker_read.result() if kwin else locker, allowed
 
             session_read = pool.submit(read_session)
             pairing_read = pool.submit(pairing_available) if kwin else None
