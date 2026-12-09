@@ -1075,3 +1075,68 @@ fn appearance_background_color_renders_custom_backdrop_pixels() {
         "expected backdrop #224466 (BGR=[102,68,34]), got {bg:?}"
     );
 }
+
+#[test]
+fn wallpaper_png_renders_real_pixels_and_hides_on_lock() {
+    let png_path = std::env::temp_dir().join(format!("mm-wallpaper-{}-{}.png", std::process::id(), NEXT_ID.fetch_add(1, Ordering::Relaxed)));
+    let mut encoder = png::Encoder::new(File::create(&png_path).unwrap(), 32, 32);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    encoder.write_header().unwrap().write_image_data(&[0x10, 0xb9, 0x81, 0xff].repeat(32 * 32)).unwrap();
+    let comp = Compositor::start_with_config(
+        &["--size", "320x240"],
+        &format!("[appearance]\nwallpaper = {0:?}\nbackground_color = \"#224466\"\n", png_path.to_str().unwrap()),
+    );
+    let (mut queue, mut state) = comp.connect();
+    let qh = queue.handle();
+
+    let frame = state
+        .screencopy_manager
+        .as_ref()
+        .unwrap()
+        .capture_output(0, state.output.as_ref().unwrap(), &qh, ());
+    queue.roundtrip(&mut state).unwrap();
+    let (fmt, w, h, stride) = state.screencopy.buffer_info.expect("buffer info");
+    let (mut cap_file, cap_buf) = create_shm_buffer(
+        &comp.runtime_dir,
+        "bg_cap.shm",
+        state.shm.as_ref().unwrap(),
+        &qh,
+        w as i32,
+        h as i32,
+        fmt,
+        [0, 0, 0, 0],
+    );
+    frame.copy(&cap_buf);
+    let deadline = Instant::now() + TIMEOUT;
+    while !state.screencopy.ready && !state.screencopy.failed && Instant::now() < deadline {
+        queue.roundtrip(&mut state).unwrap();
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert!(state.screencopy.ready, "screencopy frame ready");
+
+    let mut data = vec![0u8; (stride * h) as usize];
+    cap_file.seek(SeekFrom::Start(0)).unwrap();
+    cap_file.read_exact(&mut data).unwrap();
+    for y in 0..h as usize {
+        let row = &data[y * stride as usize..y * stride as usize + w as usize * 4];
+        assert!(row.chunks_exact(4).all(|pixel| pixel == [0x81, 0xb9, 0x10, 0xff]),
+            "every captured pixel must match the emerald PNG, row {y}");
+    }
+    frame.destroy();
+    let lock = state.lock_manager.as_ref().unwrap().lock(&qh, ());
+    let deadline = Instant::now() + TIMEOUT;
+    while !state.locked && Instant::now() < deadline {
+        queue.roundtrip(&mut state).unwrap();
+    }
+    assert!(state.locked);
+    state.screencopy = ScreencopyResult::default();
+    let locked_frame = state.screencopy_manager.as_ref().unwrap()
+        .capture_output(0, state.output.as_ref().unwrap(), &qh, ());
+    queue.roundtrip(&mut state).unwrap();
+    assert!(state.screencopy.failed);
+    assert!(!state.screencopy.ready);
+    locked_frame.destroy();
+    lock.unlock_and_destroy();
+    fs::remove_file(png_path).unwrap();
+}

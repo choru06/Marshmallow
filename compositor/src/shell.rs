@@ -1723,6 +1723,13 @@ impl State {
         self.needs_redraw = true;
     }
 
+    fn tiling_rect(&self, side: SnapSide, limits: SizeLimits) -> Option<Rectangle<i32, Logical>> {
+        crate::wm::geometry::snap_rect_with_gaps(self.usable_area(), side, limits,
+            self.config.appearance.inner_gap, self.config.appearance.outer_gap)
+    }
+
+    pub(crate) fn refit_tiling_gaps(&mut self) { self.refit_windows(); }
+
     /// Re-applies maximized/fullscreen geometry and keeps floating windows reachable.
     fn refit_windows(&mut self) {
         self.cancel_viewport_slide();
@@ -1739,7 +1746,7 @@ impl State {
                     self.unsnap_window(&window);
                     continue;
                 }
-                if let Some(rect) = snap_rect(usable, side, window_size_limits(&window)) {
+                if let Some(rect) = self.tiling_rect(side, window_size_limits(&window)) {
                     toplevel.with_pending_state(|state| state.size = Some(rect.size));
                     toplevel.send_pending_configure();
                     self.space.map_element(window.clone(), rect.loc, false);
@@ -1804,7 +1811,7 @@ impl State {
         let Some(side) = with_extra(window, |extra| extra.placement.side()) else {
             return;
         };
-        if snap_rect(self.usable_area(), side, window_size_limits(window)).is_some() {
+        if self.tiling_rect(side, window_size_limits(window)).is_some() {
             return;
         }
         self.clear_snap_assist_for(window);
@@ -2339,11 +2346,17 @@ impl State {
             if self.stack.viewport_enabled() { self.disable_auto_layout(); self.refresh_workspace_pointer(); }
             return;
         }
-        let limits: Vec<_> = windows.iter().map(|window| {
+        let mut limits: Vec<_> = windows.iter().map(|window| {
             let limits = window_size_limits(window);
             with_extra(window, |extra| extra.auto_layout_limits = Some(limits));
             limits
         }).collect();
+        if self.config.appearance.inner_gap > 0 || self.config.appearance.outer_gap > 0 {
+            for limits in &mut limits {
+                limits.min.w = limits.min.w.max(64);
+                limits.min.h = limits.min.h.max(64);
+            }
+        }
         let plan = if self.stack.viewport_enabled() {
             let focus = self.focused_window().and_then(|focused| windows.iter().position(|window| window == &focused)).unwrap_or(0);
             let weights: Vec<_> = windows.iter().map(|window| with_extra(window, |extra| extra.viewport_weight.unwrap_or(DEFAULT_VIEWPORT_WEIGHT))).collect();
@@ -2491,7 +2504,13 @@ impl State {
             return false;
         }
         let previous = with_extra(window, |extra| extra.placement.side());
-        if previous == Some(side) {
+        let target = self.tiling_rect(side, window_size_limits(window));
+        let same_geometry = target.is_some_and(|rect| {
+            self.space.element_location(window) == Some(rect.loc)
+                && window.toplevel().is_some_and(|toplevel| toplevel.with_pending_state(|state| state.size == Some(rect.size)))
+        });
+        if previous == Some(side) && (toggle_same || same_geometry
+            || (self.config.appearance.inner_gap == 0 && self.config.appearance.outer_gap == 0)) {
             if toggle_same {
                 self.unsnap_window(window);
             } else {
@@ -2500,7 +2519,7 @@ impl State {
             }
             return toggle_same;
         }
-        let Some(rect) = snap_rect(self.usable_area(), side, window_size_limits(window)) else {
+        let Some(rect) = target else {
             return false;
         };
         let Some(toplevel) = window.toplevel() else {
@@ -2963,7 +2982,7 @@ impl State {
     /// Geometry in logical output coordinates, including inactive windows.
     pub(crate) fn overview_geometry(&self, window: &Window) -> Option<Rectangle<i32, Logical>> {
         if let Some(side) = with_extra(window, |extra| extra.placement.side()) {
-            return snap_rect(self.usable_area(), side, window_size_limits(window));
+            return self.tiling_rect(side, window_size_limits(window));
         }
         overview_window_geometry(&self.space, window)
     }
@@ -3448,10 +3467,9 @@ impl State {
         let members = group.members.clone();
         // Refuse to move a group whose remembered snap no longer fits;
         // otherwise the active-space refit could detach members immediately.
-        let usable = self.usable_area();
         if members.iter().any(|w| {
             with_extra(w, |extra| extra.placement.side())
-                .and_then(|side| snap_rect(usable, side, window_size_limits(w)))
+                .and_then(|side| self.tiling_rect(side, window_size_limits(w)))
                 .is_none()
         }) {
             return false;
@@ -3557,6 +3575,33 @@ mod multi_output_tests {
 mod viewport_integration_tests {
     use super::*;
     use crate::test_support::TestServer;
+
+    #[test]
+    fn tiling_gaps_inset_auto_layout_and_zero_is_a_noop() {
+        let mut server = TestServer::new();
+        let mut client = server.connect();
+        let first = server.window(&mut client, 160, 120);
+        let second = server.window(&mut client, 160, 120);
+        server.state.toggle_auto_layout();
+        server.state.refresh_auto_layout();
+        let original = server.state.space.element_location(&first.window).unwrap();
+        assert_eq!(original, (0, 0).into());
+        server.state.config.appearance.inner_gap = 12;
+        server.state.config.appearance.outer_gap = 20;
+        server.state.auto_layout_dirty = true;
+        server.state.refresh_auto_layout();
+        let a = server.state.space.element_location(&first.window).unwrap();
+        let b = server.state.space.element_location(&second.window).unwrap();
+        assert_eq!(a, (20, 20).into());
+        assert_eq!(b, (406, 20).into());
+        server.state.config.appearance.inner_gap = 0;
+        server.state.config.appearance.outer_gap = 0;
+        server.state.refit_tiling_gaps();
+        server.state.auto_layout_dirty = true;
+        server.state.refresh_auto_layout();
+        assert_eq!(server.state.space.element_location(&first.window).unwrap(), original);
+        assert_eq!(server.state.space.element_location(&second.window).unwrap(), (400, 0).into());
+    }
 
     fn assigned_width(state: &State, window: &Window) -> i32 {
         let side = with_extra(window, |extra| extra.placement.side()).expect("assigned tile");

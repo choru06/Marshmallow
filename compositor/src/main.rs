@@ -14,6 +14,7 @@ mod controller_device;
 mod drm_lease;
 mod drm_probe;
 mod focus_ring;
+mod wallpaper;
 #[cfg(feature = "native-session")]
 mod gbm_scanout;
 mod grabs;
