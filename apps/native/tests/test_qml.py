@@ -684,6 +684,58 @@ class QmlTests(unittest.TestCase):
             self.assertEqual(self.item("diskRows").property("count"), 1)
             self.assertFalse(self.warnings, self.warnings)
 
+    def test_disk_row_text_follows_semantic_button_colors(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            (path / "mesh.blend").write_bytes(b"x" * 8192)
+            self.load("disk")
+            self.window.resize(980, 720)
+            self.assertTrue(self.host.scanDisk(QUrl.fromLocalFile(str(path))))
+            self.wait_for_disk()
+            self.click("diskLargest")
+
+            def verify_row(category=False):
+                row = self.item("diskRow0")
+                title = self.item("diskRowTitle").property("color")
+                detail = self.item("diskRowDetail").property("color")
+                face = row.property("background").property("color").name()
+                if category:
+                    self.assertEqual(title.name().lower(), self.host.theme["ink"].lower())
+                    self.assertEqual(detail.name().lower(), self.host.theme["muted"].lower())
+                else:
+                    self.assertEqual(title, row.property("contentInk"))
+                    self.assertEqual(detail, row.property("secondaryContentInk"))
+                self.assertGreaterEqual(contrast(title.name(), face), 4.5)
+                self.assertGreaterEqual(contrast(detail.name(), face), 4.5)
+
+            for flavour in FLAVOURS:
+                for dark in (False, True):
+                    with self.subTest(flavour=flavour, dark=dark):
+                        self.assertTrue(self.host.selectTheme(flavour, dark, 16, True))
+                        QTest.qWait(30)
+                        self.click("diskTypes")
+                        self.assertFalse(self.item("diskRow0").isEnabled())
+                        verify_row(category=True)
+                        self.click("diskLargest")
+                        verify_row()
+                        self.click("diskRow0")
+                        row = self.item("diskRow0")
+                        self.assertTrue(row.property("primary"))
+                        verify_row()
+                        p = row.mapToScene(row.boundingRect().center())
+                        point = QPoint(round(p.x()), round(p.y()))
+                        QTest.mousePress(self.window, Qt.MouseButton.LeftButton,
+                                         Qt.KeyboardModifier.NoModifier, point)
+                        try:
+                            self.assertTrue(row.property("down"))
+                            verify_row()
+                        finally:
+                            QTest.mouseRelease(self.window, Qt.MouseButton.LeftButton,
+                                               Qt.KeyboardModifier.NoModifier, point)
+                        QTest.qWait(30)
+                        self.assertEqual(QGuiApplication.clipboard().text(), str(path / "mesh.blend"))
+            self.assertFalse(self.warnings, self.warnings)
+
     def test_disk_search_is_scoped_to_successful_folder_navigation(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)
