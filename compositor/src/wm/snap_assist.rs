@@ -140,6 +140,7 @@ impl<K: Copy + Eq,T> Default for Pick<K,T> {
 }
 impl<K: Copy + Eq,T> Pick<K,T> {
     pub fn active(&self)->bool { !self.held.is_empty() }
+    pub fn owns(&self,key:K)->bool { self.held.contains(&key) }
     pub fn begin(&mut self,key:K,card:Card<T>,point:smithay::utils::Point<f64,Logical>) {
         self.held.push(key);
         self.card=Some(card);
