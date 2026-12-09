@@ -1857,6 +1857,29 @@ Item {
             click(child("randomDraw"));
             verify(result.error.indexOf("항목을") === 0);
         }
+        function test_random_oversized_roster_is_never_partially_drawn() {
+            let calls=0;
+            openRandom(() => { calls++; return 0; });
+            chooseByKeyboard("randomMode",1);
+            const items=child("randomItems");
+            items.text="a,b";
+            child("randomCount").text="1";
+            click(child("randomDraw"));
+            const result=child("randomResult");
+            verify(result.valid);
+            const before=calls;
+            items.text=Array.from({length:501},(_,i)=>"p"+i).join(",");
+            tryVerify(()=>!result.visible);
+            verify(child("randomItemCount").text.includes("초과"));
+            for (let action=0; action<3; ++action) {
+                if (action) chooseByKeyboard("randomItemAction",action);
+                child("randomCount").text="2";
+                click(child("randomDraw"));
+                verify(!result.valid);
+                verify(result.error.includes("전체 명단"));
+            }
+            compare(calls,before);
+        }
         function test_random_groups_are_balanced_and_duplicate_policy_is_explicit() {
             openRandom(() => 0);
             chooseByKeyboard("randomMode",1);
