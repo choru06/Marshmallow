@@ -1,4 +1,5 @@
 """Local reference boards with bounded, independent image previews."""
+from bisect import bisect_left, bisect_right
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, nullcontext
 from threading import Condition
@@ -274,6 +275,22 @@ def layout_positions(rows, mode, dx=0, dy=0):
     return positions
 
 
+def _blocked_positions(xs, ys, occupied, size, gap):
+    """One bit per candidate x, for each candidate y; exact open intervals."""
+    blocked = [0] * len(ys)
+    for ox, oy, side in occupied:
+        left = bisect_right(xs, ox - size - gap)
+        right = bisect_left(xs, ox + side + gap)
+        if left >= right:
+            continue
+        mask = ((1 << (right - left)) - 1) << left
+        top = bisect_right(ys, oy - size - gap)
+        bottom = bisect_left(ys, oy + side + gap)
+        for i in range(top, bottom):
+            blocked[i] |= mask
+    return blocked
+
+
 def insertion_positions(existing, count):
     """Find nonoverlapping import positions without moving existing cards."""
     size, gap, margin = 240, 24, 32
@@ -284,26 +301,36 @@ def insertion_positions(existing, count):
         geometry(x, y, side)
         occupied.append((x, y, side))
 
-    def available(x, y):
-        return all(x + size + gap <= ox or ox + side + gap <= x
-                   or y + size + gap <= oy or oy + side + gap <= y
-                   for ox, oy, side in occupied)
-
     # Preserve the established row-major rhythm whenever a grid slot fits.
-    grid = ((x, y) for y in range(margin, limit + 1, size + gap)
-            for x in range(margin, limit + 1, size + gap))
+    # On this grid a new size-240 card blocks exactly its own slot.
+    grid = range(margin, limit + 1, size + gap)
+    blocked = _blocked_positions(grid, grid, occupied, size, gap)
+    full = (1 << len(grid)) - 1
     positions = []
+    grid_y = 0
     for _ in range(count):
-        position = next((point for point in grid if available(*point)), None)
+        position = None
+        while grid_y < len(grid):
+            free = full & ~blocked[grid_y]
+            if free:
+                bit = free & -free
+                position = (grid[bit.bit_length() - 1], grid[grid_y])
+                blocked[grid_y] |= bit
+                break
+            grid_y += 1
         if position is None:
-            # A free rectangle can be shifted left/up until it meets the
-            # margin or an occupied edge. Search these exact coordinates
-            # before declaring a crowded canvas full.
+            # Grid exhausted. Search the same edge coordinates and same
+            # row-major order, but mark all forbidden intervals in advance.
             xs = sorted({margin, *(x + side + gap for x, _, side in occupied
                                     if margin <= x + side + gap <= limit)})
             ys = sorted({margin, *(y + side + gap for _, y, side in occupied
                                     if margin <= y + side + gap <= limit)})
-            position = next(((x, y) for y in ys for x in xs if available(x, y)), None)
+            mask = (1 << len(xs)) - 1
+            for y, used in zip(ys, _blocked_positions(xs, ys, occupied, size, gap)):
+                free = mask & ~used
+                if free:
+                    position = (xs[(free & -free).bit_length() - 1], y)
+                    break
         if position is None:
             raise ValueError('board-space')
         positions.append(position)
