@@ -93,15 +93,23 @@ def encode_opml(rows):
     return data
 
 
-def save_opml(path, data):
+def save_opml(path, data, *, before_publish=None):
     path = Path(path)
     if not path.is_absolute() or path.suffix.lower() != '.opml' or len(data) > MAX_OPML:
         raise ValueError('invalid-path')
     try:
-        with publish_new_file(path, nofollow_parent=True, prefix='.mallow-opml-') as stream:
+        with publish_new_file(path, nofollow_parent=True, prefix='.mallow-opml-',
+                              before_publish=before_publish) as stream:
             stream.write(data)
     except NotesError as exc:
         if exc.code == 'export-sync-failed':
             return False
         raise
     return True
+
+
+def export_subscriptions(store, path):
+    rows = store.feeds()
+    if not rows:
+        raise ValueError('empty-opml')
+    return save_opml(path, encode_opml(rows), before_publish=store._storage.check)

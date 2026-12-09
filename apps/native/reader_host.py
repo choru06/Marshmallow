@@ -7,7 +7,7 @@ from .host import AppHost
 from .future_delivery import FutureDelivery
 from .reader_core import ReaderStore, data_path, https_url, PAGE_SIZE
 from .reader_network import fetch_feed
-from .reader_opml import load_opml, import_subscriptions, encode_opml, save_opml
+from .reader_opml import load_opml, import_subscriptions, export_subscriptions
 import xml.etree.ElementTree as ET
 
 
@@ -230,10 +230,7 @@ class ReaderHost(AppHost):
         if self._store is None or self.readerBusy:
             return False
         try:
-            rows = self._store.feeds()
-            if not rows:
-                raise ValueError('empty-opml')
-            durable = save_opml(self._local_opml(url), encode_opml(rows))
+            durable = export_subscriptions(self._store, self._local_opml(url))
             self._message('OPML을 저장했습니다.' if durable else 'OPML은 공개됐지만 동기화 또는 정리를 확인하지 못했습니다.')
             return True
         except FileExistsError:
