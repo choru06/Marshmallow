@@ -7,3 +7,5 @@ non-notifying launch gate를 최초 예약과 실제 dispatch에 각각 부여. 
 V8 기존+신규 production 함수 23 tests/171 assertions 통과, Qt 실제 signal regression 추가(미실행). 실제 Wayland/portal 및 Qt 전체 suite는 미검증.
 
 추가 검토: retry 제거보다 먼저 screen snapshot 확보, 지연 countdown→settling 전환도 같은 gate로 보호, waiting/settling 중 backend loss 즉시 폐기. V8 누적 26개/198 assertions 통과.
+
+두 번째 리뷰: lastClockAt 갱신 이전부터 exact request를 reserve하고 prelaunch output/operation loss의 정리를 gate 소유자에게 위임. V8 누적 28개/210 assertions 통과.

@@ -301,3 +301,27 @@ test("pending backend loss is irrevocable even if the backend returns",()=>{
         assert.equal(s.preparationDeadline.running,false);
     }
 });
+
+test("clock publication at dispatch cannot adopt a nested replacement request",()=>{
+    const f=fixture(),s=f.state;f.start("full",0,false);
+    let value=s.lastClockAt,armed=true,nested=null;
+    Object.defineProperty(s,"lastClockAt",{get:()=>value,set:v=>{
+        value=v;if(armed){armed=false;s.cancel();nested=s.startForOutput("full",0,false,"DP-1");}
+    }});
+    s.beginCapture();
+    assert.equal(nested,false);
+    assert.equal(s.phase,"idle");assert.equal(f.worker.running,false);
+    assert.equal(s.remainingSeconds,0);
+    assert.equal(s.failedRequest,null);
+});
+test("output retirement during waiting publication settles once and clears the countdown",()=>{
+    const f=fixture(),s=f.state;let value=s.phase,armed=true,completed=0;
+    s.completed=()=>{completed++;};
+    Object.defineProperty(s,"phase",{get:()=>value,set:v=>{
+        value=v;if(v==="waiting"&&armed){armed=false;s.outputScreens=[{name:"DP-1"}];s.checkOutputIdentity();}
+    }});
+    assert.equal(s.startForOutput("current",3,false,"DP-1"),false);
+    assert.equal(s.phase,"idle");assert.equal(s.remainingSeconds,0);
+    assert.equal(completed,1);assert.equal(s.countdown.running,false);
+    assert.equal(f.worker.running,false);
+});

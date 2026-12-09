@@ -117,6 +117,10 @@ Scope {
             retireLaunch("busy");
         if (phase !== "settling") return;
         if (operationBlocked()) {
+            if (launchGate.attempt && !launchGate.attempt.dispatched) {
+                retireLaunch("busy");
+                return;
+            }
             settle.stop();
             preparationDeadline.stop();
             presentResult({ok: false, error: "busy", message: busyMessage});
@@ -148,6 +152,10 @@ Scope {
             // must not revive the old output's retry offer.
             activeScreen = null;
             if (phase === "waiting" || phase === "settling") {
+                if (attempt && !attempt.dispatched && attempt.request === activeRequest) {
+                    retireLaunch("output-changed");
+                    return false;
+                }
                 rejectPendingCapture("output-changed", "캡처할 화면 연결이 바뀌었습니다. 화면을 다시 선택하세요.");
                 return false;
             }
@@ -365,17 +373,23 @@ Scope {
     }
 
     function beginCapture() {
-        if (launchGate.attempt || phase !== "settling" || !checkPendingCapture(Date.now(), 10000) || !surfacesReady()) return;
-        const request = activeRequest;
-        if (!request || request.standalone !== standaloneMode || request.portal !== portalMode || !available) {
-            presentResult({ok: false, error: "backend-changed", message: "캡처 환경이 바뀌었습니다. 다시 선택하세요."});
-            return;
-        }
-        const attempt = {stage:"dispatch",request:request,screen:activeScreen,retired:null,dispatched:false};
+        if (launchGate.attempt || phase !== "settling" || !activeRequest) return;
+        const attempt = {stage:"dispatch",request:activeRequest,screen:activeScreen,retired:null,dispatched:false};
         launchGate.attempt = attempt;
-        try { dispatchCapture(attempt); }
-        finally {
-            if (!attempt.dispatched) abortLaunch(attempt);
+        let publishing = false;
+        try {
+            // checkPendingCapture updates a notifying clock property. Reserve
+            // the request first so a stale timer cannot adopt a new capture.
+            if (!checkPendingCapture(Date.now(), 10000)) return;
+            if (!launchCurrent(attempt,"settling") || activeRequest !== attempt.request) {
+                retireLaunch("backend-changed"); return;
+            }
+            if (operationBlocked()) { retireLaunch("busy"); return; }
+            if (!surfacesReady()) return;
+            publishing = true;
+            dispatchCapture(attempt);
+        } finally {
+            if (!attempt.dispatched && (publishing || attempt.retired)) abortLaunch(attempt);
             launchGate.attempt = null;
         }
     }
