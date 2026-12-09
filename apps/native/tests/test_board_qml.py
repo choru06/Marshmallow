@@ -3,6 +3,8 @@ import os
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 os.environ.setdefault('QT_QUICK_BACKEND', 'software')
 import tempfile
+from contextlib import closing
+import sqlite3
 import unittest
 from pathlib import Path
 from PIL import Image
@@ -68,6 +70,8 @@ class BoardQmlTests(unittest.TestCase):
                 QTest.qWait(100)
                 self.assertEqual(len(host.boardCards), 1)
                 old = host.boardCards[0]
+                from shiboken6 import isValid
+                first_card = item('referenceCard0')
                 start = point('referenceCard0')
                 end = start + QPoint(48, 32)
                 QTest.mousePress(window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, start)
@@ -75,13 +79,29 @@ class BoardQmlTests(unittest.TestCase):
                 QTest.mouseRelease(window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, end)
                 QTest.qWait(100)
                 moved = host.boardCards[0]
+                # A local metadata edit must not re-fetch immutable previews.
+                trace = []
+                host._store.db.set_trace_callback(trace.append)
+                try:
+                    host.refreshBoard()
+                finally:
+                    host._store.db.set_trace_callback(None)
+                self.assertFalse(any('SELECT id,preview FROM' in sql for sql in trace))
+                cached = Path(host.boardCards[0]['source'].toLocalFile())
+                raw = cached.read_bytes()
+                cached.unlink()
+                host.refreshBoard()
+                self.assertEqual(cached.read_bytes(), raw)
                 self.assertGreater(moved['x'], old['x'])
                 self.assertGreater(moved['y'], old['y'])
+                self.assertTrue(isValid(first_card))
+                self.assertIs(item('referenceCard0'), first_card)
                 item('boardGroup').setProperty('text', '캐릭터')
                 click('boardApplyGroup')
                 self.assertEqual(host.boardCards[0]['groupName'], '캐릭터')
                 click('boardGrow')
                 self.assertEqual(host.boardCards[0]['size'], 280)
+                self.assertIs(item('referenceCard0'), first_card)
                 second = root / 'other.png'
                 Image.new('RGB', (240, 320), 'blue').save(second)
                 self.assertTrue(host.importBoardImages(board, [QUrl.fromLocalFile(str(second))]))
@@ -91,12 +111,16 @@ class BoardQmlTests(unittest.TestCase):
                     QTest.qWait(50)
                 self.assertFalse(host.boardBusy)
                 self.assertEqual(len(host.boardCards), 2)
+                self.assertIs(item('referenceCard0'), first_card)
+                second_card = item('referenceCard1')
                 before = [(r['x'], r['y']) for r in host.boardCards]
                 click('boardLayout')
                 click('confirmButton')
                 arranged = [(r['x'], r['y']) for r in host.boardCards]
                 self.assertNotEqual(arranged, before)
                 self.assertEqual(arranged[0][1], arranged[1][1])
+                self.assertIs(item('referenceCard0'), first_card)
+                self.assertIs(item('referenceCard1'), second_card)
                 self.assertTrue(host.canUndoLayout)
                 QTest.keyClick(window, Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)
                 QTest.qWait(60)
@@ -106,6 +130,8 @@ class BoardQmlTests(unittest.TestCase):
                                Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier)
                 QTest.qWait(60)
                 self.assertEqual([(r['x'], r['y']) for r in host.boardCards], arranged)
+                self.assertIs(item('referenceCard0'), first_card)
+                self.assertIs(item('referenceCard1'), second_card)
                 self.assertTrue(host.renameBoard(board, '작업 보드', '레퍼런스 작업'))
                 self.assertEqual(host.boardList[0]['name'], '레퍼런스 작업')
                 source.unlink()
@@ -115,6 +141,18 @@ class BoardQmlTests(unittest.TestCase):
                 window.resize(320, 700)
                 QTest.qWait(100)
                 self.assertEqual(host.boardCards[0]['groupName'], '캐릭터')
+                # An external same-ID payload replacement must change the URL.
+                from apps.native.board_core import preview_file
+                old_url = Path(host.boardCards[0]['source'].toLocalFile())
+                replacement = preview_file(second)[1]
+                with closing(sqlite3.connect(root / 'private/boards.sqlite3', isolation_level=None)) as other:
+                    other.execute('UPDATE cards SET preview=? WHERE id=?',
+                                  (replacement, host.boardCards[0]['id']))
+                host.refreshBoard()
+                new_url = Path(host.boardCards[0]['source'].toLocalFile())
+                self.assertNotEqual(new_url, old_url)
+                self.assertEqual(new_url.read_bytes(), replacement)
+                self.assertIs(item('referenceCard0'), first_card)
                 self.assertFalse(warnings, warnings)
             finally:
                 window.close()

@@ -31,3 +31,15 @@ test("nested clipping and transformed corners define the painted bounds",()=>{
     const foreign={visible:true,parent:{},mapToItem:()=>{throw Error("foreign mapping");}};
     assert.equal(G.visibleBounds(foreign,canvas),null);
 });
+
+test("horizontal clipping and zero-size targets cannot move the reading viewport",()=>{
+    const canvas={visible:true};
+    const clip={visible:true,clip:true,width:100,height:200,parent:canvas,mapToItem:(_,x,y)=>({x,y:y+100})};
+    for(let offset=-150;offset<=150;offset++) {
+        const child={visible:true,width:20,height:40,parent:clip,mapToItem:(_,x,y)=>({x:x+offset,y:y+150})};
+        const b=G.visibleBounds(child,canvas);
+        if(offset+20<=0||offset>=100) assert.equal(b,null);
+        else {assert.equal(b.top,150);assert.equal(b.bottom,190);}
+        child.width=0;assert.equal(G.visibleBounds(child,canvas),null);
+    }
+});

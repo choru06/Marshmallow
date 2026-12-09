@@ -258,7 +258,7 @@ class OutputTests(unittest.TestCase):
             verify.assert_called_once()
 
     def test_confirmation_rollback_preserves_external_settings_on_all_backends(self):
-        for backend in out.BACKENDS:
+        for backend in (name for name in out.BACKENDS if name != "niri"):
             extra = {"id": 1} if backend == "kwin" else (
                 {"mode": "1920x1080@60", "position": "0x0"} if backend == "hyprland" else {})
             original = out.row("DP-1",1.0,"normal",**extra)
@@ -295,19 +295,83 @@ class OutputTests(unittest.TestCase):
 
     def test_niri_partial_write_can_restore_but_unrelated_change_cannot(self):
         original=out.row("DP-1",1.0,"normal")
-        partial=dict(original,scale=1.5)
-        with patch.object(out,"single_output",side_effect=[partial,original]), \
-             patch.object(out,"apply_commands",side_effect=[ValueError("failed"),None]) as apply:
-            with self.assertRaisesRegex(ValueError,"failed"):
+        for external in (False, True):
+            state=dict(original)
+            commands=[]
+            def apply(batch):
+                command=batch[0]
+                field={"scale":"scale","transform":"rotation"}[command[-2]]
+                value=float(command[-1]) if field=="scale" else command[-1]
+                commands.append((field,value))
+                if len(commands)==1:
+                    state[field]=2.0 if external else value
+                    raise ValueError("failed")
+                state[field]=value
+            with self.subTest(external=external), \
+                 patch.object(out,"single_output",side_effect=lambda *_:dict(state)), \
+                 patch.object(out,"apply_commands",side_effect=apply), \
+                 self.assertRaisesRegex(ValueError,"automatic rollback skipped" if external else "failed"):
                 out.transact("niri",original,1.5,"90","",lambda:False)
-            self.assertEqual(apply.call_count,2)
-            self.assertEqual(apply.call_args_list[-1].args[0],out.plan("niri",original,1.0,"normal"))
-        external=dict(original,scale=2.0)
-        with patch.object(out,"single_output",return_value=external), \
-             patch.object(out,"apply_commands",side_effect=ValueError("failed")) as apply:
-            with self.assertRaisesRegex(ValueError,"automatic rollback skipped"):
-                out.transact("niri",original,1.5,"90","",lambda:False)
-            self.assertEqual(apply.call_count,1)
+            self.assertEqual(commands,[("scale",1.5)] if external else [("scale",1.5),("scale",1.0)])
+            self.assertEqual(state,dict(original,scale=2.0) if external else original)
+
+    def test_niri_split_transaction_preserves_external_changes_and_skips_noops(self):
+        original=out.row("DP-1",1.0,"normal")
+        for scenario in ("keep","revert","scale-only","rotate-only","external-between",
+                         "external-during-rollback","unattempted-suffix","external-confirmation","external-return"):
+            state=dict(original)
+            commands=[]
+            reads=0
+            def observe(*_):
+                nonlocal reads
+                reads+=1
+                if scenario in ("external-between","external-return") and reads==3:
+                    state["rotation"]="180"
+                    observed=dict(state)
+                    if scenario=="external-return":
+                        state["rotation"]="normal"
+                    return observed
+                if scenario=="external-during-rollback" and commands==[("scale",1.5),("rotation","90"),("rotation","normal")] and reads==8:
+                    state["scale"]=2.0
+                return dict(state)
+            def apply(batch):
+                self.assertEqual(len(batch),1)
+                command=batch[0]
+                field={"scale":"scale","transform":"rotation"}[command[-2]]
+                value=float(command[-1]) if field=="scale" else command[-1]
+                commands.append((field,value))
+                state[field]=value
+                if scenario=="unattempted-suffix" and len(commands)==1:
+                    state["rotation"]="90"
+                    raise ValueError("interrupted")
+            def confirm():
+                if scenario=="external-confirmation":
+                    state["scale"]=1.51
+                return scenario=="keep"
+            scale=1.0 if scenario=="rotate-only" else 1.5
+            rotation="normal" if scenario=="scale-only" else "90"
+            with self.subTest(scenario=scenario), \
+                 patch.object(out,"single_output",side_effect=observe), \
+                 patch.object(out,"apply_commands",side_effect=apply):
+                if scenario.startswith("external") or scenario=="unattempted-suffix":
+                    with self.assertRaisesRegex(ValueError,"changed|rollback"):
+                        out.transact("niri",original,scale,rotation,"",confirm)
+                else:
+                    self.assertEqual(out.transact("niri",original,scale,rotation,"",confirm),scenario=="keep")
+            expected={
+                "keep":[("scale",1.5),("rotation","90")],
+                "revert":[("scale",1.5),("rotation","90"),("rotation","normal"),("scale",1.0)],
+                "scale-only":[("scale",1.5),("scale",1.0)],
+                "rotate-only":[("rotation","90"),("rotation","normal")],
+                "external-between":[("scale",1.5)],
+                "external-return":[("scale",1.5)],
+                "external-during-rollback":[("scale",1.5),("rotation","90"),("rotation","normal")],
+                "unattempted-suffix":[("scale",1.5)],
+                "external-confirmation":[("scale",1.5),("rotation","90")],
+            }
+            self.assertEqual(commands,expected[scenario])
+            if scenario in ("revert","scale-only","rotate-only"):
+                self.assertEqual(state,original)
 
     def test_keep_rejects_external_change_even_within_scale_tolerance(self):
         original=out.row("DP-1",1.0,"normal",id=1)

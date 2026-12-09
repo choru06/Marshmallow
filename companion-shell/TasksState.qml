@@ -101,9 +101,12 @@ QtObject {
         }
         return save(reordered);
     }
-    function toggle(id) {
+    function toggle(id, expected) {
         const values = currentItems();
-        if (!values.some(item => item.id === id)) return false;
+        if (!Logic.taskActionItem(values, id, expected, "toggle")) {
+            message = "할 일이 바뀌었습니다. 다시 확인하세요.";
+            return false;
+        }
         return save(values.map(item => item.id === id ? {id: item.id, text: item.text, done: !item.done} : item));
     }
     // Undo a deletion: put the same task back where it was, unless it already
@@ -147,9 +150,12 @@ QtObject {
         const ids = new Set(snapshot.map(item => item.id));
         return save(currentItems().filter(item => !ids.has(item.id)));
     }
-    function remove(id) {
+    function remove(id, expected) {
         const values = currentItems();
-        if (!values.some(item => item.id === id)) return false;
+        if (!Logic.taskActionItem(values, id, expected, "remove")) {
+            message = "할 일이 바뀌었습니다. 다시 확인하세요.";
+            return false;
+        }
         return save(values.filter(item => item.id !== id));
     }
 }

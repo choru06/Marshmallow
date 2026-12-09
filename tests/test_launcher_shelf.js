@@ -26,15 +26,14 @@ test('shelf and icon fit the content area without entering the menu hit target',
     assert.equal(shelf.geometry(NaN).iconSize, 0);
 });
 
-test('indexed running identity preserves first direct or alias match', () => {
+test('indexed running identity preserves first unambiguous catalogue match', () => {
     const a = {id:'A'}, b = {id:'B'}, clone = {id:'A'};
     const known = Object.assign(Object.create(null), {a, b, alias:a, aliasb:b, constructor:b});
     const original = (entry, ids) => {
         if (!entry) return '';
-        const own = String(entry.id).toLowerCase();
         return Array.from(ids || []).find(open => {
-            const live = String(open).toLowerCase();
-            return live === own || (!!known[live] && (known[live] === entry || known[live] === known[own]));
+            const resolved = known[String(open).toLowerCase()];
+            return resolved && resolved.id === entry.id;
         }) || '';
     };
     let seed = 42;
@@ -46,4 +45,20 @@ test('indexed running identity preserves first direct or alias match', () => {
         for (const entry of [a, b, clone, {id:'unknown'}, {id:'constructor'}, null])
             assert.equal(shelf.runningId(entry, known, indexed), original(entry, ids));
     }
+});
+
+test('ambiguous folded desktop IDs never select a different app through a direct or alias shortcut', () => {
+    const upper = {id:'Editor'}, lower = {id:'editor'};
+    const known = Object.assign(Object.create(null), {editor:null, upper, lower});
+    const index = shelf.runningIndex(['EDITOR','LOWER','UPPER'],known);
+    assert.equal(shelf.runningId(upper,known,index),'UPPER');
+    assert.equal(shelf.runningId(lower,known,index),'LOWER');
+    assert.equal(shelf.runningId({id:'Editor'},known,index),'UPPER');
+    assert.equal(shelf.runningId({id:'EDITOR'},known,index),'');
+    const ambiguous = shelf.runningIndex(['EDITOR'],known);
+    assert.equal(shelf.runningId(upper,known,ambiguous),'');
+    assert.equal(shelf.runningId(lower,known,ambiguous),'');
+    const unique = Object.assign(Object.create(null),{editor:lower,alias:lower});
+    assert.equal(shelf.runningId(upper,unique,shelf.runningIndex(['ALIAS'],unique)),'');
+    assert.equal(shelf.runningId(lower,unique,shelf.runningIndex(['ALIAS'],unique)),'ALIAS');
 });

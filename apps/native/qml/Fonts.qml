@@ -18,12 +18,22 @@ MallowWindow {
     property string script: "all"
     property bool pairing: false
     property var rows: []
+    readonly property bool filtersActive: search.text.trim().length > 0 || onlyFavorites || script !== "all"
     property int previewSize: 36
     readonly property string defaultSample: qsTr("다람쥐 헌 쳇바퀴에 타고파\nThe quick brown fox jumps over the lazy dog.\n0123456789")
     property string sample: defaultSample
     function refresh() {
         delay.stop()
         rows = host.filterFontsByScript(search.text, onlyFavorites, script)
+    }
+    function clearFilters() {
+        if (search.inputMethodComposing) return
+        search.clear()
+        onlyFavorites = false
+        script = "all"
+        scriptFilter.currentIndex = 0
+        refresh()
+        search.forceActiveFocus()
     }
     function reconcile() {
         const names = host.fontFamilies
@@ -198,7 +208,7 @@ MallowWindow {
                             objectName: "fontSearch"
                             Layout.fillWidth: true
                             maximumLength: 120
-                            placeholderText: qsTr("패밀리 검색")
+                            placeholderText: qsTr("글꼴 이름 검색")
                             Accessible.name: placeholderText
                             onTextChanged: if (!inputMethodComposing) delay.restart()
                             onInputMethodComposingChanged: if (!inputMethodComposing) delay.restart()
@@ -213,6 +223,7 @@ MallowWindow {
                         }
                     }
                     ComboBox {
+                        id: scriptFilter
                         objectName: "fontScript"
                         Layout.fillWidth: true
                         Layout.minimumHeight: root.theme.target
@@ -228,11 +239,35 @@ MallowWindow {
                         theme: root.theme
                         Layout.fillWidth: true
                         Layout.minimumHeight: implicitHeight
-                        text: root.host.fontStatus || qsTr("%1 / %2 패밀리").arg(root.rows.length).arg(root.host.fontFamilies.length)
+                        text: root.host.fontStatus || qsTr("글꼴 %1 / %2개").arg(root.rows.length).arg(root.host.fontFamilies.length)
                             + (root.host.fontsLimited ? qsTr(" · 일부만 표시") : "")
+                    }
+                    ColumnLayout {
+                        id: emptyState
+                        visible: root.rows.length === 0 && !delay.running
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        spacing: 8
+                        MallowLabel {
+                            theme: root.theme
+                            Layout.fillWidth: true
+                            heading: true
+                            text: root.filtersActive ? qsTr("일치하는 글꼴이 없습니다") : qsTr("표시할 글꼴이 없습니다")
+                        }
+                        MallowButton {
+                            theme: root.theme
+                            objectName: "fontClearFilters"
+                            visible: root.filtersActive
+                            enabled: !search.inputMethodComposing
+                            Layout.fillWidth: true
+                            text: qsTr("필터 초기화")
+                            onClicked: root.clearFilters()
+                        }
+                        Item { Layout.fillHeight: true }
                     }
                     ListView {
                         id: list
+                        visible: !emptyState.visible
                         objectName: "fontFamilyList"
                         Layout.fillWidth: true
                         Layout.fillHeight: true

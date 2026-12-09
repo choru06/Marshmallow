@@ -3,6 +3,7 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import QtQuick.Dialogs as NativeDialogs
 import Marshmallow.Kit 1.0
+import "../../../companion-shell/ListSync.js" as ListSync
 
 MallowWindow {
     id: root
@@ -26,6 +27,22 @@ MallowWindow {
         && (!query.trim() || (c.name + " " + c.groupName).toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())))
     readonly property bool editable: host.boardAvailable && !host.boardBusy && !dragging
     readonly property bool wide: width >= 820
+
+    ListModel { id: cardModel }
+
+    function syncCards(model, rows) {
+        const keys = []
+        const values = Object.create(null)
+        for (const card of rows) {
+            keys.push(card.id)
+            // Primitive roles compare by value, including the QUrl string.
+            // A position-only edit must not assign the image source again.
+            values[card.id] = {cardRevision:card.revision, cardName:card.name,
+                cardGroup:card.groupName, cardX:card.x, cardY:card.y,
+                cardSize:card.size, cardSource:String(card.source)}
+        }
+        ListSync.syncKeyed(model, "cardKey", keys, values)
+    }
 
     function select(id) {
         selectedId = id
@@ -83,8 +100,14 @@ MallowWindow {
         layoutMode.currentIndex = 0
         layoutDialog.open()
     }
-    onVisibleCardsChanged: if (selectedId && !visibleCards.some(c => c.id === selectedId)) select("")
-    Component.onCompleted: host.refreshBoard()
+    onVisibleCardsChanged: {
+        if (cardModel) syncCards(cardModel, visibleCards)
+        if (selectedId && !visibleCards.some(c => c.id === selectedId)) select("")
+    }
+    Component.onCompleted: {
+        syncCards(cardModel, visibleCards)
+        host.refreshBoard()
+    }
     onActiveChanged: if (active && !dragging && !groupField.activeFocus && !importDialog.visible && !createDialog.visible && !removeDialog.visible && !renameDialog.visible && !layoutDialog.visible && !searchField.activeFocus) host.refreshBoard()
     Connections {
         target: root.host
@@ -393,22 +416,34 @@ MallowWindow {
                         width: viewport.contentWidth
                         height: viewport.contentHeight
                         Repeater {
-                            model: root.visibleCards
+                            model: cardModel
                             ReferenceCard {
-                                required property var modelData
+                                required property string cardKey
+                                required property real cardRevision
+                                required property string cardName
+                                required property string cardGroup
+                                required property int cardX
+                                required property int cardY
+                                required property int cardSize
+                                required property string cardSource
                                 required property int index
                                 objectName: "referenceCard" + index
                                 theme: root.theme
-                                row: modelData
+                                row: ({id:cardKey, revision:cardRevision, name:cardName,
+                                    groupName:cardGroup, x:cardX, y:cardY, size:cardSize, source:cardSource})
                                 canvas: boardCanvas
                                 zoom: root.zoom
-                                selected: root.selectedId === modelData.id
+                                selected: root.selectedId === cardKey
                                 editable: root.host.boardAvailable && !root.host.boardBusy
-                                onPicked: root.select(modelData.id)
+                                onPicked: root.select(cardKey)
                                 onDragChanged: active => root.dragging = active
                                 onMoved: (x,y) => {
-                                    const row = modelData
-                                    Qt.callLater(() => root.edit(row,x,y,row.size,row.groupName))
+                                    const snapshot = row
+                                    const board = root.host.activeBoard
+                                    Qt.callLater(() => {
+                                        if (board === root.host.activeBoard)
+                                            root.edit(snapshot,x,y,snapshot.size,snapshot.groupName)
+                                    })
                                 }
                             }
                         }
