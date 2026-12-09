@@ -77,3 +77,7 @@ https://github.com/nothings/stb/blob/5c205738c191bcb0abc65c4febfa9bd25ff35234/st
 ## Fuzzysort 문자 마스크
 
 `companion-shell/LauncherLogic.js`의 `searchLetterMask` 및 문자 존재 검사는 [Fuzzysort v4.0.2](https://github.com/farzher/fuzzysort/blob/ac4d42ec894a2125d78802ec9b5e74e43518d0fc/fuzzysort.js)의 `lowerInfoRemapped` bitflags를 변형합니다. Copyright (c) 2018 Stephen Kamenar, MIT. [원본 LICENSE](https://github.com/farzher/fuzzysort/blob/ac4d42ec894a2125d78802ec9b5e74e43518d0fc/LICENSE) 전문을 LauncherLogic.js 안에 동봉합니다. 기존 정규화 결과의 lowercase ASCII 문자만 사용하며 `TasksLogic.js`에서 공유합니다. 별도 패키지·점수 계산·remap·전역 인덱스를 이식하지 않았습니다. 2026-12-09 변경·측정: [연구 기록](docs/research/MIT-SEARCH-LETTER-MASK.ko.md).
+
+## 리스트 모델 LIS · Vue core
+
+`companion-shell/ListSync.js`의 tail append 경로는 [Vue v3.5.26 getSequence](https://github.com/vuejs/core/blob/c68bebfa6da687c2f734dac1aa2c5b51126c3ff0/packages/runtime-core/src/renderer.ts)의 MIT 구현을 변형합니다. Copyright (c) 2018-present, Yuxi (Evan) You and Vue contributors. MIT 전문은 ListSync.js에 동봉합니다. 2026-12-09 변경: 숫자 tail position, 기존 lower-bound/row identity 유지. [검증 기록](docs/research/MIT-LIST-LIS.ko.md).
