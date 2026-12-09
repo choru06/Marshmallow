@@ -225,9 +225,9 @@ Scope {
         pump();
     }
     function pump() {
-        if (!pending || mutationBusy || activeRead !== 0 || reader.running || readGate.launching) return;
+        if (!queuedRead || mutationBusy || activeRead !== 0 || reader.running || readGate.launching) return;
         readGate.launching = true;
-        const full = pendingFull, generation = revision, radios = liveRadios.slice();
+        const full = queuedRead === 2, generation = revision, radios = liveRadios.slice();
         let ticket = 0, launched = false, rejected = false;
         try {
             // Consume this observation once. Reentrant refreshes publish a
@@ -318,8 +318,9 @@ Scope {
         if (activeRead) {
             queueRead(reader.full);
         }
-        ++revision;
-        mutationRevision = revision;
+        const generation = revision + 1;
+        revision = generation;
+        mutationRevision = generation;
         mutationOwner = owner;
         mutationToken = ++serial;
         return mutationToken;
