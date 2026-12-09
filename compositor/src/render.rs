@@ -1355,15 +1355,21 @@ pub fn send_frames(scene: &Scene<'_>, time: Duration) {
     let output = scene.output;
     // Surfaces that are not primarily on this output get at most one callback a second.
     let throttle = Some(Duration::from_secs(1));
-    send_occluded_frames(scene, time);
+    // A rendered frame services both categories in one traversal. The
+    // immutable scene's visibility (including viewport geometry) need not
+    // be evaluated twice. Keep hidden surfaces on the non-primary path.
     for window in &scene.windows {
         if window_visible_in_scene(scene, window) {
             window.send_frame(output, time, throttle, surface_primary_scanout_output);
+        } else {
+            window.send_frame(output, time, throttle, |_, _| None);
         }
     }
     for layer in layer_map_for_output(output).layers() {
         if layer_visible_in_scene(scene, layer.layer()) {
             layer.send_frame(output, time, throttle, surface_primary_scanout_output);
+        } else {
+            layer.send_frame(output, time, throttle, |_, _| None);
         }
     }
     if let Some(Some(lock_surface)) = scene.lock {

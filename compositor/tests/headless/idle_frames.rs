@@ -117,8 +117,16 @@ fn parked_viewport_and_strip_clients_keep_throttled_callbacks_after_idle() {
         first.surface.frame(&ah, 1u32);
         first.surface.commit();
         let one = wait_for_frame(&mut aq, &mut ac, 1);
+        // Request both categories before waiting: the current tile must
+        // keep progressing while the parked tile remains throttled.
         first.surface.frame(&ah, 2u32);
         first.surface.commit();
+        aq.flush().expect("flush parked callback");
+        for tag in 10..=11u32 {
+            second.surface.frame(&bh, tag);
+            second.surface.commit();
+            wait_for_frame(&mut bq, &mut bc, tag);
+        }
         let two = wait_for_frame(&mut aq, &mut ac, 2);
         assert!(two.wrapping_sub(one) >= 1000, "{layout}: parked client bypassed throttle");
         assert!(ac.keyboard_focus.is_none());
