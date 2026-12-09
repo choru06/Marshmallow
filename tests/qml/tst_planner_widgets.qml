@@ -527,13 +527,32 @@ Item {
                 const today = findChild(calendar, "calendarToday");
                 const copy = findChild(calendar, "calendarCopyDate");
                 tryVerify(() => row.visible && row.columns === 3);
-                config.textScale = 1.5;
-                calendarScroll.width = 180;
-                tryVerify(() => row.columns < 3);
-                verify(today.width >= 48 && copy.width >= 48);
-                verify(today.mapToItem(row, today.width, 0).x <= row.width + 1);
-                verify(copy.mapToItem(row, copy.width, 0).x <= row.width + 1);
+                copy.forceActiveFocus(Qt.TabFocusReason);
+                for (const scale of [1.3,1.5,2.0]) {
+                    config.textScale=scale;
+                    for (const width of [180,240,330,180]) {
+                        calendarScroll.width=width;
+                        tryVerify(()=>Math.abs(calendar.width-calendarScroll.availableWidth)<1
+                            && Math.abs(row.width-calendar.width)<1
+                            && Math.abs(row.height-row.implicitHeight)<1);
+                        // Wait for the outer parent to grant the new dimensions;
+                        // the inner action slots must already fit those dimensions.
+                        for (const mirrored of [false,true]) {
+                            calendar.LayoutMirroring.enabled=mirrored;
+                            calendar.LayoutMirroring.childrenInherit=mirrored;
+                            for (const button of [today,copy]) {
+                                verify(button.width>=48 && button.height>=48);
+                                const p=button.mapToItem(row,0,0);
+                                verify(p.x>=-1 && p.x+button.width<=row.width+1);
+                                verify(p.y>=-1 && p.y+button.height<=row.height+1);
+                            }
+                            verify(copy.activeFocus);
+                        }
+                    }
+                }
             } finally {
+                calendar.LayoutMirroring.enabled=false;
+                calendar.LayoutMirroring.childrenInherit=false;
                 config.textScale = oldScale;
                 calendarScroll.width = oldWidth;
             }

@@ -42,3 +42,31 @@ test("date actions reflow before losing their reading space or touch widths", ()
         assert.equal(n,safe(w)>=actions+reading+8?3:safe(w)>=actions?2:1);
     }
 });
+
+test("date action slots are bounded without a layout polish or recreated controls",()=>{
+    for(const w of [0,1,47,48,80,103,104,120,180,240,330,600])
+    for(const a of [48,80,104,160,NaN])
+    for(const b of [48,65,120,200,NaN])
+    for(const font of [15,24,36])
+    for(const rtl of [false,true]){
+        const p=G.actionSlots(w,a,b,font,8,rtl);
+        assert.equal(p.columns,G.actionColumns(w,a,b,font,8));
+        for(const prefix of ["reading","today","copy"]){
+            assert.ok(p[prefix+"Width"]>=0);
+            assert.ok(p[prefix+"X"]>=-1e-9);
+            assert.ok(p[prefix+"X"]+p[prefix+"Width"]<=w+1e-9);
+            if(prefix!=="reading"&&w>=48)assert.ok(p[prefix+"Width"]>=48-1e-9);
+        }
+        if(p.columns>=2)assert.ok(rtl?p.copyX+p.copyWidth<=p.todayX+1e-9:p.todayX+p.todayWidth<=p.copyX+1e-9);
+        const mirror=G.actionSlots(w,a,b,font,8,!rtl);
+        assert.ok(Math.abs(mirror.copyX+p.copyX+p.copyWidth-w)<1e-9);
+        for(const rh of [0,40,240]){
+            const v=G.actionRows(p.columns,rh,48,64,4);
+            assert.ok(v.readingY>=0&&v.readingY+rh<=v.height);
+            assert.ok(v.todayY>=0&&v.todayY+48<=v.height);
+            assert.ok(v.copyY>=0&&v.copyY+64<=v.height);
+            if(p.columns<3)assert.ok(v.todayY>=rh);
+            if(p.columns===1)assert.ok(v.copyY>=v.todayY+48);
+        }
+    }
+});
