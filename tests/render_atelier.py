@@ -37,6 +37,10 @@ Rectangle {
     readonly property string dockMaterial: config.editingOptions.surfaceMaterials.dock
     readonly property int editingGloss: config.editingOptions.glossStrength
     readonly property int savedGloss: config.glossStrength
+    readonly property bool hasSignature: studio.galleryCategories.some(category => category.id === "signature")
+    readonly property string activeRecipe: config.activeThemeRecipe
+    readonly property int decorationStrength: config.decorationStrength
+    readonly property int effectCount: config.effectLayers.length
     readonly property bool saving: config.optionsSaving
     readonly property int composedGloss: studio["detailOptions"] !== undefined
         ? studio["detailOptions"].glossStrength : editingGloss
@@ -66,7 +70,15 @@ Rectangle {
         }
     }
     onPhaseChanged: {
-        if (phase === 1) {
+        if (phase === 7) {
+            studio.mode = "recipes";
+            studio.recipeScope = "all";
+            studio.recipeFilter = hasSignature ? "signature" : "cozy";
+            if (viewport.contentItem && viewport.contentItem.contentY !== undefined)
+                viewport.contentItem.contentY = 0;
+        } else if (phase === 8) {
+            studio["pickRecipe"](hasSignature ? "vanilla-souffle" : "cloud-marshmallow", "all", "global");
+        } else if (phase === 1) {
             studio["recipeScope"] = "material";
             studio["recipeMaterialTarget"] = "dock";
             studio["beginRecipeDraft"]();
@@ -221,6 +233,25 @@ def main():
                            "global_material": actual[0], "dock_override": actual[1],
                            "gloss_strength": actual[2], "writes_before_apply": before_apply,
                            "total_writes": total_writes})
+            # Compare the same gallery location and material family. The
+            # original decorative cloud and the signature variant are distinct
+            # recipes; this is a curated visual comparison, not a pixel oracle.
+            root.setProperty("phase", 7)
+            QTest.qWait(250)
+            capture(view, dest / "signature-gallery.png")
+            root.setProperty("phase", 8)
+            finish_save(root)
+            QTest.qWait(250)
+            expected_recipe = "vanilla-souffle" if root.property("hasSignature") else "cloud-marshmallow"
+            if root.property("activeRecipe") != expected_recipe:
+                raise RuntimeError("Expected recipe was not applied")
+            if root.property("hasSignature") and (root.property("decorationStrength") != 0 or
+                                                  root.property("effectCount") != 0):
+                raise RuntimeError("Signature recipe contains an unexpected decorative layer")
+            capture(view, dest / "signature-applied.png")
+            report["signature_comparison"] = {"recipe": expected_recipe,
+                "decoration_strength": root.property("decorationStrength"),
+                "effect_layers": root.property("effectCount")}
             (dest / "timing.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
             warnings.verify(dest, "captured")
             view.close()

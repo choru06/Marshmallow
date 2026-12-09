@@ -14,8 +14,8 @@ function check(value, message) { assert.ok(value, message); assertions++; }
 equal(catalog.materials.length, 14);
 equal(catalog.decorations.length, 10);
 equal(catalog.effects.length, 6);
-equal(catalog.categories.length, 4);
-equal(catalog.recipes.length, 24, "twenty-four complete recipes");
+equal(catalog.categories.length, 5);
+equal(catalog.recipes.length, 28, "twenty-eight complete recipes");
 const search = (query, entries = catalog.recipes) => catalog.searchRecipes(entries, query);
 check(search("  ") === catalog.recipes, "blank search keeps the original model");
 equal(search("푸딩").map(entry => entry.id), ["custard-pudding", "strawberry-pudding"]);
@@ -42,7 +42,7 @@ for (const effect of catalog.effects) {
     check(effect.name && effect.note, "effects explain their visual layer");
     equal(schema.normalize({effectLayers: [effect.id]}).effectLayers, [effect.id]);
 }
-equal(new Set(catalog.categories.map(entry => entry.id)).size, 4);
+equal(new Set(catalog.categories.map(entry => entry.id)).size, 5);
 equal(catalog.recipe("__proto__"), null);
 equal(catalog.recipe("missing"), null);
 equal(catalog.matchRecipe(null), "");
