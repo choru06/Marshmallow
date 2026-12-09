@@ -27,6 +27,25 @@ Item {
             label: "값"
         }
     }
+    Shell.ScrollContactLock {
+        id: reentryLock
+        presentationActive: true
+        dragging: false
+        property bool replaceOnAcquire: false
+        property bool replaceOnBegin: false
+        property var replacement: 0
+        onCountChanged: if (replaceOnAcquire && count===1) {
+            replaceOnAcquire=false;
+            reset();
+            replacement=acquire(false);
+        }
+        onLockedChanged: if (replaceOnBegin && locked) {
+            replaceOnBegin=false;
+            reset();
+            replacement=acquire(true);
+        }
+    }
+    SignalSpy { id: lockStarts; target: reentryLock; signalName: "lockStarted" }
     SignalSpy { id: clicks; target: button; signalName: "clicked" }
     TestCase {
         name: "ToolContact"
@@ -39,6 +58,24 @@ Item {
             page.scroller.contentY = page.scroller.originY;
             clicks.clear();
             wait(20);
+        }
+        function test_reentrant_lock_publication_preserves_new_contact() {
+            reentryLock.reset();
+            lockStarts.clear();
+            reentryLock.replaceOnAcquire=true;
+            compare(reentryLock.acquire(true),0);
+            verify(reentryLock.replacement>0);
+            compare(reentryLock.count,1);
+            verify(!reentryLock.locked);
+            compare(lockStarts.count,0);
+            reentryLock.release(reentryLock.replacement);
+            reentryLock.replaceOnBegin=true;
+            compare(reentryLock.acquire(true),0);
+            compare(reentryLock.count,1);
+            verify(reentryLock.locked);
+            compare(lockStarts.count,1);
+            reentryLock.release(reentryLock.replacement);
+            compare(reentryLock.count,0);
         }
         function test_real_press_uses_existing_pointer_pull_lock() {
             mousePress(button, 20, 20);
