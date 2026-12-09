@@ -69,12 +69,12 @@ class CpuTests(unittest.TestCase):
             (root / '42').mkdir()
             path = root / '42' / 'stat'
             path.write_text(stat(42, ticks=100))
-            with patch('apps.native.processes.time.clock_gettime_ns', side_effect=[1_000_000_000, 61_000_000_000]) as clock:
+            with patch('apps.native.processes.time.clock_gettime_ns', side_effect=[1_000_000_000, 1_000_000_000, 61_000_000_000, 61_000_000_000]) as clock:
                 before = _read_snapshot(root, include_cpu=True)['rows'][0]
                 path.write_text(stat(42, ticks=200))
                 after = _read_snapshot(root, include_cpu=True)['rows'][0]
             self.assertIsNone(cpu_percent(before, after, 100))
-            self.assertEqual([call.args for call in clock.call_args_list], [(time.CLOCK_BOOTTIME,)] * 2)
+            self.assertEqual([call.args for call in clock.call_args_list], [(time.CLOCK_BOOTTIME,)] * 4)
 
     def test_sample_joins_identity_and_drops_raw_counters(self):
         before = {'rows': [row(7, 100, 1_000_000_000), row(8, 5, 1_000_000_000)], 'skipped': 0, 'limited': False}

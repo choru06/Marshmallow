@@ -121,6 +121,8 @@ Scope {
     function finishSession(ok, message, announce) {
         if (!active || sessionProcess.finishedReported) return;
         sessionProcess.finishedReported = true;
+        // Also covers FailedToStart, which never emits started.
+        sessionProcess.environment = {};
         sessionLaunchCheck.stop();
         sessionDrain.stop();
         activeBrightness = -1;
@@ -227,6 +229,9 @@ Scope {
         }
         stderr: StdioCollector {}
         onStarted: {
+            // The child has inherited its launch environment. Do not retain
+            // the password in the shared shell object for the session lifetime.
+            sessionProcess.environment = {};
             // A cancel can be requested while executable startup is pending.
             if (remote.phase === "disconnecting") sessionProcess.signal(15);
         }

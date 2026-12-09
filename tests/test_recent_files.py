@@ -367,6 +367,38 @@ class RecentFilesTests(unittest.TestCase):
         with self.assertRaises(recent.RecentError):
             recent.preview(self.db, key)
 
+    def test_preview_discards_content_when_provider_changes_during_render(self):
+        from unittest.mock import patch
+        target = self.file('private-transition.txt')
+        target.write_text('preview fixture')
+        public = self.bookmark(target.as_uri())
+        private = self.bookmark(target.as_uri(), extra='<private/>')
+        self.write(public)
+        key = recent.list_recent(self.db)[0]['id']
+        original = recent.text_preview
+        for change in ('rewrite', 'replace', 'remove'):
+            with self.subTest(change=change):
+                self.write(public)
+
+                def render(stream):
+                    value = original(stream)
+                    if change == 'rewrite':
+                        self.write(private)
+                    elif change == 'replace':
+                        replacement = self.db.with_suffix('.replacement')
+                        replacement.write_text('<xbel>' + private + '</xbel>', encoding='utf-8')
+                        replacement.replace(self.db)
+                    else:
+                        self.db.unlink()
+                    return value
+
+                with patch.object(recent, 'text_preview', side_effect=render):
+                    with self.assertRaisesRegex(recent.RecentError, '최근 파일 기록이 변경'):
+                        recent.preview(self.db, key)
+                self.assertEqual(recent.list_recent(self.db), [])
+        self.write(public)
+        self.assertEqual(recent.preview(self.db, key)['text'], 'preview fixture')
+
     def test_preview_rejects_unsupported_and_invalid_keys(self):
         target = self.file('document.blend')
         self.write(self.bookmark(target.as_uri()))

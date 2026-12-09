@@ -717,3 +717,64 @@ python3 -B tests/shell_components.py --require-runtime --suite themes --suite ma
 CPU 판독이 실패하면 GPU 작업과 합류한 뒤 기준값을 폐기합니다. 선택적 GPU
 오류에서는 GPU만 미확인으로 표시하고 완성된 CPU·메모리 결과와 기준값을
 유지합니다. GPU와 CPU 수치는 각각의 관측 시점에서 얻은 값입니다.
+
+## #478 / #517 / #753 성능 변경 감사 (2026-12-09)
+
+비교 기준 HEAD `3d6fad2e74096b6ea214a21e4365a862c1d33214`, 브랜치 끝은
+#478 `3085e033`, #517 `f85bcb7c`, #753 `962fb6d8`이다. 공유 작업 공간의
+다른 변경과 부모 소유 Launcher/Shelf/Catalog 변경을 보존했다.
+
+| 변경 | 최종 처리 |
+| --- | --- |
+| #478 최초 가시 사용 시 Canvas 생성 | 채택. `MaterialSurface`는 현재 `FinishPolicy.raster()`를 통과한 최초 가시 사용 시에만 Canvas를 생성하고 이후 숨김·품질·강도 변경에서도 재사용한다. 명시적인 surface 목표 치수와 크기를 강제하지 않는 Loader로 기존 throttle/hold를 유지한다. |
+| #478 과거 직접 재질 조건식 | 최신 #738/#749/#1208 MaterialFinishPolicy로 대체된 조건이므로 적용하지 않았다. 고대비·배터리 simple·의미 색상·투명도 정책과 강도 편집 시 Canvas 수명은 유지한다. |
+| 공유 런처 index/ranking | 이미 통합. 기존 `test_catalog_is_shared_and_invalidates_when_applications_change`가 재열기 동일성과 카탈로그 교체 시 무효화를 검증하므로 재도입하지 않았다. |
+| #517 entries 투영·최근 ID lookup 및 #753 탐색 캐시 | 별도의 미통합 개선이지만 소유 범위 밖이다. `LauncherLogic.createCatalogAccess`와 singleton access가 먼저 필요하므로 존재하지 않는 access를 참조하는 Launcher 단독 패치는 적용하지 않았다. |
+| #753 AppearanceColors 변환 재사용 | 구현은 소유 범위 밖. 현행 WCAG 수식·invalid 색·빈 배열 Infinity·sparse 배열 NaN을 지키는 호환성 검사 3개만 추가했다. |
+| 기타 목록·로딩·백엔드 | 소유 범위 밖. #1234 이벤트 기반 전달·병렬 capability probe와 #1253 밀집 목록 재정렬 개선을 보존하며 과거 파일로 교체하지 않았다. 모든 개별 후보가 이미 통합됐다는 뜻은 아니다. |
+
+`finishRaster`는 최초 생성 전 null이다. 부모/recording 작업자가 소유한
+`ScreenShell` 계측에는 onPainted의 `finishRaster && finishRaster.visible`와
+sampleFinish의 `!raster || !raster.visible || !raster.available` 검사가 필요하며
+recording 작업자가 두 검사를 적용한 것을 확인했다. 이 감사는 ScreenShell을 직접 수정하지 않았다.
+
+런처의 후속 작업은 공유 index/ranking을 유지한 채 세대별 lazy ID lookup과
+최대 16개 entries 투영 LRU를 추가하는 것으로 제한할 수 있다. 카탈로그 교체 시
+access도 교체해야 한다. #517 전용 `benchmark_launcher_reopen.js`는 HEAD에
+없으며 미실행이다. 기준도 index/ranking을 재사용해야 하며 측정 대상은 추가
+배열/lookup 준비 비용이다. 이를 실제 Qt/Wayland 재열기 시간으로 해석하지 않는다.
+
+새 QML 회귀는 장식 없는 표면, 최초 숨김 및 숨긴 부모, 고대비, simple,
+배터리, 의미 색상, 투명 fill에서 생성하지 않음과 해제 후 최신 치수 생성,
+최초 Canvas 재사용, 강도 0 레시피 수명 보존을 검사한다. 기존 구현에서
+예상된 null 비교 7건이 실패한 뒤 구현했다. 기존 소형 표면 테스트의
+호스트 페인트 시간 가정(WSL에서 6ms > 4ms)은 테스트에만 Infinity 임계값을
+지정해 비스로틀 경로를 선택하도록 안정화했으며 제품 임계값은 변경하지 않았다.
+
+WSL Marshmallow의 `/home/dev/.venvs/marshmallow/bin/python`과 Node로 실행한다.
+시스템 python3에는 Qt가 없으며 실제 테스트는 기존 Qt 6.12.1 venv를 사용한다.
+
+```sh
+/home/dev/.venvs/marshmallow/bin/python -B tests/shell_components.py --require-runtime --suite material_paint --suite theme_lab --suite themes --suite island
+node --test tests/test_appearance_colors.js tests/test_launcher_logic.js tests/test_list_sync.js tests/test_edge_detail.js tests/test_material_finish_policy.js
+```
+
+Qt 6.12.1 offscreen/software 검사에서 material_paint 24/24, island 47/47,
+theme_lab 22/22, themes 74/74로 총 167개 및 suite 4/4가 통과했다.
+최종 결합 검사도 controls 137개, launcher 32개, material_paint 24개,
+recording_results 6개, recording_state 16개로 총 215 통과/0 실패,
+suite 5/5 통과이며 QML 경고가 없었다. 관련 JavaScript는 83/83 통과했다.
+앞선 실제 전체 Node 실행은 933 통과/14 실패(총 947)였다. 부모가 보고한
+임시 CRLF 읽기 정규화 실험에서는 관련 6개 파일 65 통과/1 실패로 동일 HEAD
+archive 기준과 같았다. 이는 실제 전체 Node 결과를 대체하지 않는다.
+실제 Wayland 세션, 물리 GPU·RSS·첫 표시 지연은 미측정이며 속도 배율을 주장하지 않는다.
+
+전체 Node 실패 파일은 `test_app_lab_transport.js` 8개,
+`test_profile_launch_queue.js` 2개, `test_favorite_launcher_route.js`와
+`test_pairing_recovery.js` 각 1개, `test_shortcut_catalog.js` 1개,
+`test_hig_motion.js`의 `audited shell consumers cannot silently restore old HIG bypasses`
+1개다. 앞의 13개는 CRLF 읽기 정규화 실험에서 해소됐으며 마지막 실패는 HEAD에서도 재현됐다.
+추가 `launcher_search` 검사는 72 통과/1 실패다.
+소유 범위 밖 `tests/qml/tst_launcher_search.qml`의
+`test_scoped_search_requires_enter_and_routes_selected_root`는 새 문서 열기 검색
+명령을 반영해 기대값 `search-all`을 `search-all-open`으로 바꾸어야 한다.

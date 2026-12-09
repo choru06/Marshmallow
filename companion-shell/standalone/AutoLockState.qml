@@ -18,6 +18,8 @@ Scope {
     property bool attempted: false
     property bool gracePassed: false
     property int epoch: 0
+    property int probeRetries: 0
+    readonly property var probeBackoff: [2000, 5000, 15000]
     property string message: ""
     readonly property bool validDuration: [5,10,15,30].includes(minutes)
     readonly property bool localActive: !!lifecycle && lifecycle.active === true
@@ -28,14 +30,43 @@ Scope {
     readonly property bool watching: started && available && validDuration && !inhibited
     readonly property bool idle: monitor.item !== null && monitor.item.isIdle === true
 
+    function resetProbeRetry() {
+        probeRetry.stop();
+        probeRetries = 0;
+    }
+    function scheduleProbeRetry() {
+        // Only rediscover the helper, never replay a lock request. Recovery
+        // starts a fresh grace interval through the watching binding.
+        if (!started || !canProbe || !validDuration || verified || probeRetries >= probeBackoff.length) return;
+        probeRetry.interval = probeBackoff[probeRetries++];
+        probeRetry.restart();
+    }
     function refresh() {
         if (!started || !canProbe || probe.running || locking.running) return false;
+        resetProbeRetry();
+        return probeOnce();
+    }
+    function probeOnce() {
+        if (!started || !canProbe || probe.running || locking.running) return false;
+        probeRetry.stop();
         verified = false;
         message = qsTr("잠금 도구 확인 중…");
         probe.epoch = epoch;
         if (probe.start(["python3", "-B", Quickshell.shellPath("bridge.py"), "auto-lock-check"])) return true;
         message = qsTr("잠금 도구를 확인하지 못했습니다.");
+        scheduleProbeRetry();
         return false;
+    }
+    function finishProbe(result, generation) {
+        if (!started) return;
+        if (generation !== epoch) {
+            if (canProbe) Qt.callLater(policy.refresh);
+            return;
+        }
+        verified = canProbe && result.ok && !!result.value && result.value.available === true;
+        message = verified ? "" : result.message || qsTr("자동 잠금을 사용할 수 없습니다. 잠금 도구를 확인하세요.");
+        if (verified) resetProbeRetry();
+        else scheduleProbeRetry();
     }
     function resetInterval() {
         if (!started || !grace) return;
@@ -57,9 +88,16 @@ Scope {
     }
     onCanProbeChanged: {
         epoch++;
+        if (started) resetProbeRetry();
         verified = false;
         message = "";
         if (started && canProbe) Qt.callLater(policy.refresh);
+    }
+    onValidDurationChanged: {
+        if (started) {
+            resetProbeRetry();
+            if (validDuration && canProbe && !verified) Qt.callLater(policy.refresh);
+        }
     }
     onWatchingChanged: resetInterval()
     onMinutesChanged: resetInterval()
@@ -100,20 +138,17 @@ Scope {
             policy.considerLock();
         }
     }
+    Timer {
+        id: probeRetry
+        objectName: "autoLockProbeRetry"
+        onTriggered: if (policy.validDuration && !policy.verified) policy.probeOnce()
+    }
     BridgeProcess {
         id: probe
         objectName: "autoLockProbe"
         timeoutMs: 35000
         property int epoch: -1
-        onFinished: result => {
-            if (!policy.started) return;
-            if (epoch !== policy.epoch) {
-                if (policy.canProbe) Qt.callLater(policy.refresh);
-                return;
-            }
-            policy.verified = policy.canProbe && result.ok && !!result.value && result.value.available === true;
-            policy.message = policy.verified ? "" : result.message || qsTr("자동 잠금을 사용할 수 없습니다. 잠금 도구를 확인하세요.");
-        }
+        onFinished: result => policy.finishProbe(result, epoch)
     }
     BridgeProcess {
         id: locking

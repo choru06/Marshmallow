@@ -41,6 +41,8 @@ class AbstractTasksModel(QObject):
         ScreenGeometry = 262
         Caption = 263
         IsDemandingAttention = 264
+        WinIdList = 265
+        IsExcludedFromCapture = 266
 
     QEnum(Roles)
 
@@ -107,7 +109,8 @@ class TasksModel(QAbstractListModel):
         self.beginResetModel()
         self.rows = [{ROLE.AppId: app_id, ROLE.IsActive: i == active,
                       ROLE.IsFullScreen: False, ROLE.IsMaximized: False,
-                      ROLE.IsMinimized: False, ROLE.ScreenGeometry: QRectF(0, 0, 1280, 800)}
+                      ROLE.IsMinimized: False, ROLE.ScreenGeometry: QRectF(0, 0, 1280, 800),
+                      ROLE.WinIdList: [str(i + 1)], ROLE.IsExcludedFromCapture: False}
                      for i, app_id in enumerate(rows)]
         self.active_row = active
         self.endResetModel()
@@ -136,7 +139,8 @@ class WindowStateTests(unittest.TestCase):
         work = Path(cls.folder.name)
         module = work / "state"
         module.mkdir()
-        shutil.copy2(ROOT / "companion-shell/window-state/ActiveWindowMonitor.qml", module)
+        for name in ("ActiveWindowMonitor.qml", "WindowStateLogic.js"):
+            shutil.copy2(ROOT / "companion-shell/window-state" / name, module)
         (module / "qmldir").write_text("singleton ActiveWindowMonitor 1.0 ActiveWindowMonitor.qml\n", encoding="utf-8")
         cls.engine = QQmlEngine()
         cls.warnings = []
@@ -191,6 +195,22 @@ class WindowStateTests(unittest.TestCase):
         delegate.setProperty("visible", True)
         self.assertFalse(self.monitor.publishAppAnchor("org.kde.kate", QRectF(), delegate))
         self.assertEqual(len(self.tasks.anchors), 1)
+
+    def test_window_key_follows_the_real_model_role(self):
+        self.tasks.reset_rows(["org.kde.kate", "org.kde.kate"], active=0)
+        self.assertEqual(self.monitor.property("activeKey"), "1")
+        self.assertEqual(self.monitor.windowKey(1), "2")
+        revision = self.monitor.property("windowRevision")
+        self.tasks.change(0, {ROLE.WinIdList: ["42"]})
+        self.assertEqual(self.monitor.property("activeKey"), "42")
+        self.assertGreater(self.monitor.property("windowRevision"), revision)
+        self.tasks.change(0, {ROLE.WinIdList: ["0xabc"]})
+        self.assertEqual(self.monitor.property("activeKey"), "0xabc")
+        # A grouped or malformed identity must not select one window by guess.
+        self.tasks.change(0, {ROLE.WinIdList: ["0xabc", "0xdef"]})
+        self.assertEqual(self.monitor.property("activeKey"), "")
+        self.tasks.change(0, {ROLE.WinIdList: ["invalid"]})
+        self.assertEqual(self.monitor.property("activeKey"), "")
 
     def test_active_window_identity_updates_without_focus_change(self):
         self.tasks.reset_rows([""], active=0)

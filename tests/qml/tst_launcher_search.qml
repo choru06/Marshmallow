@@ -8,6 +8,9 @@ Item {
     id: fixture
     width: 900
     height: 760
+    EverydayTheme { id: toolsTheme }
+    EverydayState { id: toolsState; theme: toolsTheme }
+    Component { id: toolsComponent; Shell.ToolsPanel { stateModel: toolsState; width: 400; height: 620 } }
     // Stands in for the sheet around the launcher: an unhandled Esc closes it.
     Keys.onEscapePressed: model.page = ""
 
@@ -605,6 +608,59 @@ Item {
             compare(Quickshell.clipboardText,"unchanged after query");
             compare(launcher.scopedActionRow,null);
         }
+        function loadedTool(tools, tab) {
+            const pane = findChild(tools, "toolsPane_" + tab);
+            verify(pane !== null);
+            const loader = pane.children.find(item => item.item !== undefined);
+            verify(!!loader && !!loader.item);
+            return loader.item;
+        }
+        function test_tools_routes_validate_and_deliver_repeated_entry_intents() {
+            toolsState.toolTab = "units";
+            const tools = createTemporaryObject(toolsComponent, fixture);
+            verify(tools !== null);
+            tools.openRoute({kind:"tool",tab:"exec"});
+            tools.openRoute({kind:"workspace",workspace:10});
+            compare(toolsState.toolTab,"units");
+            tools.openRoute({kind:"tool",tab:"world"});
+            compare(toolsState.toolTab,"world");
+            tools.openRoute({kind:"workspace",workspace:3});
+            compare(toolsState.toolTab,"overview");
+            compare(tools.overviewIntent.workspace,3);
+            tools.openRoute({kind:"profile",name:"creative"});
+            compare(toolsState.toolTab,"profiles");
+            compare(tools.profileIntent.name,"creative");
+            tools.openRoute({kind:"search",query:"blender"});
+            compare(toolsState.toolTab,"window-search");
+            compare(tools.searchIntent.query,"blender");
+            const serial = tools.searchIntent.serial;
+            tools.openRoute({kind:"search",query:"blender"});
+            verify(tools.searchIntent.serial > serial);
+            tools.openRoute({kind:"search",query:"a b c d e f g h i"});
+            compare(tools.searchIntent.query,"blender");
+            const search = loadedTool(tools,"window-search");
+            compare(search.entryIntent.serial,tools.searchIntent.serial);
+            compare(loadedTool(tools,"profiles").entryIntent.name,"creative");
+            compare(loadedTool(tools,"overview").entryIntent.workspace,3);
+        }
+        function test_navigator_and_palette_signals_route_to_tools() {
+            toolsState.toolTab = "navigator";
+            const tools = createTemporaryObject(toolsComponent, fixture);
+            verify(tools !== null);
+            const navigator = loadedTool(tools,"navigator");
+            navigator.profileRequested("creative");
+            compare(toolsState.toolTab,"profiles");
+            compare(tools.profileIntent.name,"creative");
+            navigator.windowSearchRequested("blender");
+            compare(toolsState.toolTab,"window-search");
+            compare(tools.searchIntent.query,"blender");
+            navigator.toolRequested("overview");
+            compare(toolsState.toolTab,"overview");
+            const palette = loadedTool(tools,"palette");
+            palette.routeRequested({kind:"workspace",workspace:2});
+            compare(tools.overviewIntent.workspace,2);
+            compare(toolsState.toolTab,"overview");
+        }
         function test_scoped_search_requires_enter_and_routes_selected_root() {
             const a="/home/user/A", b="/home/user/B";
             colors.favoriteFolders=[a,b];
@@ -621,7 +677,7 @@ Item {
             search.forceActiveFocus(Qt.TabFocusReason);
             keyClick(Qt.Key_Return);
             verify(request.running);
-            compare(worker.command.slice(-4),["search-all","model ext:blend",a,b]);
+            compare(worker.command.slice(-4),["search-all-open","model ext:blend",a,b]);
             const row={root:b,path:b+"/Assets/model.blend",kind:"file"};
             finishScoped({ok:true,value:{rows:[row],limited:true,skipped:0,failedRoots:1}});
             compare(launcher.actions[0].label,"model.blend");

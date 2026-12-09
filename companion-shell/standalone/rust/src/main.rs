@@ -6,8 +6,9 @@ mod session_lifecycle;
 mod native_sleep_guard;
 mod shell_bus;
 mod audio_spectrum;
+mod window_actions;
 
-use marshmallow_daemon::{session_action_reply, detect_backend, error_record, hyprland_path, stream, HyprlandBackend, WindowBackend, niri::NiriBackend, wayfire::WayfireBackend, kwin::KwinBackend, labwc::LabwcBackend, ext_toplevel::ExtToplevelBackend};
+use marshmallow_daemon::{detect_backend, error_record, hyprland_path, stream, HyprlandBackend, WindowBackend, niri::NiriBackend, wayfire::WayfireBackend, kwin::KwinBackend, labwc::LabwcBackend, ext_toplevel::ExtToplevelBackend};
 use serde_json::Value;
 use std::{env, io::{self, BufRead, Read, Write}, path::{Path, PathBuf}, process::ExitCode, sync::{Arc, atomic::{AtomicU32, Ordering}}, thread, time::{Duration, Instant}};
 
@@ -110,8 +111,9 @@ fn run() -> io::Result<u8> {
     let (pairing_client,pairing_receiver)=tokio::sync::mpsc::channel(8);
     let active_epoch = Arc::new(AtomicU32::new(0));
     if env::args().any(|arg| arg == "--interactive") {
-        let backend = Arc::clone(&backend);
-        let action_epoch = Arc::clone(&active_epoch);
+        // Never let a compositor roundtrip block the only stdin reader.
+        let window_actions = window_actions::WindowActions::start(
+            Arc::clone(&backend), Arc::clone(&active_epoch), emit)?;
         thread::spawn(move || {
             let mut input = io::stdin().lock();
             loop {
@@ -149,7 +151,10 @@ fn run() -> io::Result<u8> {
                             None=>services::invalid_radio(&request)
                         }
                     }
-                    Ok(request) => session_action_reply(backend.as_ref(), &request, || action_epoch.load(Ordering::SeqCst)),
+                    Ok(request) => match window_actions.submit(request) {
+                        Ok(()) => continue,
+                        Err(reply) => reply,
+                    },
                     Err(_) => serde_json::json!({"version":1,"backend":name,"kind":"action","ok":false,"requestId":null,"error":"invalid-action","completed":0}),
                 };
                 if emit(&reply).is_err() { std::process::exit(0); }

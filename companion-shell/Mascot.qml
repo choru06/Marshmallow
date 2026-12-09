@@ -16,8 +16,10 @@ Item {
     property bool motionReady: false
     property real cheerPhase: 0
     property real breathPhase: 0
-    readonly property real bodyScaleX: lively ? (1 - cheerPhase * mascotMotion.stretch * 0.6) / (1 + breathPhase * mascotMotion.ambientAmplitude) : 1
-    readonly property real bodyScaleY: lively ? 1 + cheerPhase * mascotMotion.stretch + breathPhase * mascotMotion.ambientAmplitude : 1
+    readonly property var bodyPose: Expression.bodyPose(cheerPhase, breathPhase,
+        mascotMotion.stretch, mascotMotion.ambientAmplitude, mascotMotion.travel, lively && presentationVisible)
+    readonly property real bodyScaleX: bodyPose.x
+    readonly property real bodyScaleY: bodyPose.y
     MotionStyle {
         id: mascotMotion
         theme: mascot.theme
@@ -33,7 +35,8 @@ Item {
     // Keep the character's own recognizable toasted-milk palette in every
     // theme; the surrounding shell still uses the user's semantic colors.
     readonly property bool highContrast: theme.highContrast === true
-    readonly property bool richFinish: !highContrast
+    readonly property bool opaqueFinish: theme.reduceTransparency === true
+    readonly property bool richFinish: !highContrast && !opaqueFinish
         && (theme.effectiveGraphicsQuality || theme.graphicsQuality) !== "simple"
     readonly property real gloss: finishStrength(theme.glossStrength, 0.6)
     readonly property real texture: finishStrength(theme.textureStrength, 0.45)
@@ -41,8 +44,7 @@ Item {
         return typeof value === "number" && Number.isFinite(value)
             ? Math.max(0, Math.min(100, value)) / 100 : fallback;
     }
-    readonly property real lift: lively && presentationVisible
-        ? Math.max(0, cheerPhase) * Math.min(10, mascotMotion.travel * 0.6) : 0
+    readonly property real lift: bodyPose.lift
     // A stationary contact shadow gets wider and softer as the body rises.
     function shadowPose(lift, scaleX) {
         const altitude = Math.max(0, Math.min(1, lift / 12));
@@ -156,7 +158,7 @@ Item {
             radius: 2.5
             color: "#E7A0AD"
             opacity: mascot.contactPose.opacity
-            visible: !mascot.highContrast
+            visible: !mascot.highContrast && !mascot.opaqueFinish
         }
         Item {
             id: figure
@@ -269,7 +271,7 @@ Item {
                         height: 6
                         radius: 3
                         color: mascot.happy || mascot.relieved ? "#F19BAF" : "#F5B8C4"
-                        opacity: mascot.highContrast ? 1 : mascot.happy ? 0.95 : mascot.asleep ? 0.55 : 0.8
+                        opacity: mascot.highContrast || mascot.opaqueFinish ? 1 : mascot.happy ? 0.95 : mascot.asleep ? 0.55 : 0.8
                     }
                 }
             }
@@ -309,7 +311,7 @@ Item {
             font.family: mascot.theme.fontFamily
             font.pixelSize: 14
             font.weight: Font.Bold
-            opacity: mascot.decorative && mascotMotion.fade ? 1 - mascot.breathPhase * 0.65 : 1
+            opacity: mascot.decorative && mascotMotion.fade && !mascot.opaqueFinish ? 1 - mascot.breathPhase * 0.65 : 1
             Accessible.ignored: true
         }
     }

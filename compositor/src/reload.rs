@@ -6,6 +6,7 @@ use std::{
     sync::mpsc::{self, Receiver, TryRecvError},
 };
 
+use smithay::reexports::calloop::LoopSignal;
 use tracing::{debug, info, warn};
 
 use crate::{
@@ -25,9 +26,14 @@ struct ReloadedConfig {
 pub struct ReloadTask {
     receiver: Option<Receiver<Result<ReloadedConfig, ConfigError>>>,
     queued: Option<(PathBuf, Option<PathBuf>)>,
+    wakeup: Option<LoopSignal>,
 }
 
 impl ReloadTask {
+    pub fn with_wakeup(wakeup: LoopSignal) -> Self {
+        Self { wakeup: Some(wakeup), ..Self::default() }
+    }
+
     pub fn is_pending(&self) -> bool {
         self.receiver.is_some()
     }
@@ -40,6 +46,7 @@ impl ReloadTask {
             return Ok(false);
         }
         let (sender, receiver) = mpsc::sync_channel(1);
+        let wakeup = self.wakeup.clone();
         let _worker = std::thread::Builder::new().name("mm-config-read".into()).spawn(move || {
             let result = config::load_existing(&path).and_then(|mut config| {
                 let source = Source::for_config(profile.as_deref(), &config);
@@ -49,7 +56,13 @@ impl ReloadTask {
                 let zone_source = source.filter(|_| config.drag_snap);
                 Ok(ReloadedConfig { config, zone_source })
             });
-            let _ = sender.send(result);
+            if sender.send(result).is_ok() {
+                if let Some(wakeup) = wakeup {
+                    // Publish first: the next dispatch can consume the result
+                    // immediately, without waiting for housekeeping or input.
+                    wakeup.wakeup();
+                }
+            }
         })?;
         self.receiver = Some(receiver);
         Ok(true)
@@ -115,7 +128,9 @@ impl State {
             self.apply_config(reloaded.config)?;
             // Retire the old mailbox before any sample can replace the new settings.
             self.zone_profile_monitor = None;
-            self.zone_profile_monitor = reloaded.zone_source.and_then(|source| Monitor::start(source, None));
+            self.zone_profile_monitor = reloaded.zone_source.and_then(|source| {
+                Monitor::start(source, None, Some(self.loop_signal.clone()))
+            });
             Ok(())
         });
         match outcome {
@@ -186,6 +201,28 @@ mod tests {
             server.pump();
             assert!(Instant::now() < deadline, "reload did not complete");
         }
+    }
+
+    #[test]
+    fn completed_read_wakes_the_event_loop_without_periodic_polling() {
+        use smithay::reexports::calloop::{timer::{TimeoutAction, Timer}, EventLoop};
+
+        let file = ConfigFile::new("drag_snap = false");
+        let mut event_loop = EventLoop::<bool>::try_new().unwrap();
+        let mut task = ReloadTask::with_wakeup(event_loop.get_signal());
+        task.request(file.path.clone(), None).unwrap();
+        // Wait for real I/O before starting the fallback timer, so this check
+        // measures notification delivery rather than file-system performance.
+        let result = task.receiver.as_ref().unwrap().recv_timeout(Duration::from_secs(5))
+            .unwrap().unwrap();
+        assert!(!result.config.drag_snap);
+        event_loop.handle().insert_source(Timer::from_duration(Duration::from_millis(250)), |_, _, expired| {
+            *expired = true;
+            TimeoutAction::Drop
+        }).unwrap();
+        let mut expired = false;
+        event_loop.dispatch(None, &mut expired).unwrap();
+        assert!(!expired, "reload completion did not wake the sleeping compositor");
     }
 
     #[test]
