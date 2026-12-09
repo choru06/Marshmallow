@@ -6723,6 +6723,36 @@ class QmlTests(unittest.TestCase):
         self.assertTrue(self.item("openCalculationHistory").hasActiveFocus())
         self.assertFalse(self.warnings, self.warnings)
 
+    def test_calculator_history_clear_approval_cannot_delete_new_records(self):
+        from PySide6.QtCore import QObject, QMetaObject
+        self.load("calculator")
+        field = self.item("expression")
+        field.setProperty("text", "7*6")
+        self.host.evaluateCalculator()
+        self.click("openCalculationHistory")
+        self.click("clearCalculationHistory")
+        confirm = self.window.findChild(QObject, "historyClearConfirmation")
+        self.assertIsNotNone(confirm)
+        self.assertTrue(confirm.property("confirmationEnabled"))
+        self.assertIn("1개", confirm.property("message"))
+        field.setProperty("text", "3+8")
+        self.host.evaluateCalculator()
+        QTest.qWait(30)
+        self.assertEqual(len(self.host.calculationHistory), 2)
+        self.assertFalse(confirm.property("confirmationEnabled"))
+        self.assertIn("기록이 바뀌었습니다", confirm.property("message"))
+        # Even a direct native accept must not bypass the final guard.
+        self.assertTrue(QMetaObject.invokeMethod(confirm, "accept"))
+        QTest.qWait(150)
+        self.assertEqual(len(self.host.calculationHistory), 2)
+        self.assertIn("기록이 바뀌었습니다", self.item("historyClearFeedback").property("text"))
+        self.click("clearCalculationHistory")
+        self.assertTrue(confirm.property("confirmationEnabled"))
+        self.assertIn("2개", confirm.property("message"))
+        self.click("confirmButton")
+        self.assertEqual(self.host.calculationHistory, [])
+        self.assertFalse(self.warnings, self.warnings)
+
     def test_calculator_history_search_and_keyboard_result_copy(self):
         self.load("calculator")
         self.window.resize(600, 700)
