@@ -3,6 +3,7 @@ import errno
 import fcntl
 import json
 import os
+import re
 import stat
 import uuid
 from contextlib import contextmanager
@@ -34,6 +35,37 @@ def _unique_object(pairs):
             raise ValueError('duplicate favorites key')
         result[key] = value
     return result
+
+
+_STRUCTURE = re.compile(r'["{}\[\],:]')
+
+
+def _check_structure(text):
+    # A valid file contains one object with two fields and one flat array.
+    # Count only syntax outside strings before json.loads allocates containers.
+    budget = 2 * MAX_FAVORITES + 8
+    stack = []
+    position = 0
+    decoder = json.JSONDecoder()
+    while match := _STRUCTURE.search(text, position):
+        token = match.group()
+        position = match.end()
+        budget -= 1
+        if budget < 0:
+            raise ValueError('favorites structure limit')
+        if token == '"':
+            value, position = decoder.raw_decode(text, match.start())
+            if len(value) > 4096:
+                raise ValueError('invalid favorite path')
+        elif token in ('{', '['):
+            if len(stack) >= 2 or token != ('{', '[')[len(stack)]:
+                raise ValueError('unsupported favorites')
+            stack.append(token)
+        elif token in ('}', ']'):
+            if not stack or stack.pop() != ('{' if token == '}' else '['):
+                raise ValueError('unsupported favorites')
+    if stack:
+        raise ValueError('unsupported favorites')
 
 
 def _stamp(info):
@@ -110,7 +142,10 @@ class PlacesStore:
             os.close(pinned)
         if len(data) > MAX_BYTES:
             raise ValueError('favorites limit')
-        value = json.loads(data.decode('utf-8'), object_pairs_hook=_unique_object)
+        text = data.decode('utf-8')
+        del data
+        _check_structure(text)
+        value = json.loads(text, object_pairs_hook=_unique_object)
         if (type(value) is not dict or set(value) != {'version', 'paths'}
                 or type(value['version']) is not int or value['version'] != 1
                 or type(value['paths']) is not list or len(value['paths']) > MAX_FAVORITES):
