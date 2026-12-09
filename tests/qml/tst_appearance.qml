@@ -135,6 +135,45 @@ Item {
             verify(nightPreview.colors.adjusted);
             verify(nightPreview.contrastRatio >= 4.5);
         }
+        function test_accent_preview_large_type_and_conservative_contrast_label() {
+            const oldWidth = studioPreview.width;
+            const oldOptions = studioPreview.themeOptions;
+            const oldVisible = studioPreview.visible;
+            try {
+                studioPreview.visible = true;
+                studioPreview.width = 180;
+                studioPreview.themeOptions = config.normalized({textScale:1.0,colorMode:"accent",customAccent:"#934358"});
+                const sample = findChild(studioPreview,"accentPreviewSpecimen");
+                const selected = findChild(studioPreview,"accentPreviewSelectionInk");
+                const action = findChild(studioPreview,"accentPreviewActionInk");
+                const audit = findChild(studioPreview,"accentPreviewAudit");
+                const oldSize = sample.font.pixelSize;
+                const oldHeight = studioPreview.implicitHeight;
+                const oldRatio = studioPreview.contrastRatio;
+                studioPreview.themeOptions = config.normalized({textScale:1.3,colorMode:"accent",customAccent:"#934358"});
+                tryVerify(() => sample.font.pixelSize > oldSize);
+                tryVerify(() => studioPreview.implicitHeight > oldHeight);
+                compare(studioPreview.contrastRatio,oldRatio);
+                compare(studioPreview.contrastText(4.49),"4.4:1");
+                compare(studioPreview.contrastText(4.5),"4.5:1");
+                compare(studioPreview.contrastText(6.99),"6.9:1");
+                compare(studioPreview.contrastText(NaN),"확인 불가");
+                studioPreview.width = 100;
+                tryVerify(() => sample.contentWidth <= sample.width + 1);
+                for (const item of [sample, selected, action, audit]) {
+                    verify(item.contentWidth <= item.width + 1);
+                    verify(!item.truncated);
+                    verify(item.mapToItem(studioPreview, 0, item.height).y <= studioPreview.implicitHeight + 1);
+                }
+                verify(audit.text.startsWith("강조색 최소 대비 "));
+                verify(studioPreview.Accessible.name.includes(audit.text));
+                compare(store.writeCount,0);
+            } finally {
+                studioPreview.width = oldWidth;
+                studioPreview.themeOptions = oldOptions;
+                studioPreview.visible = oldVisible;
+            }
+        }
         function test_complete_studio_draft_matches_live_palette_without_overwriting_its_accent() {
             for (const dark of [false, true]) {
                 for (const mode of ["palette", "accent", "custom"]) {

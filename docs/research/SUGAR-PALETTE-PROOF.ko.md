@@ -1,0 +1,2 @@
+# Sugar Palette Proof — 실제 읽기 크기와 대비의 증거
+기준 a71d92b0f9588771014f91f1316386182dcb86b1. 색 비교 AccentPreview는 일부 고정 글꼴, elide, 44px 고정 선택 표면 및 360px 고정 비교 그리드를 사용하여 큰 글씨에서 견본을 정확하게 보여주지 못합니다. 편집 중 textScale을 SettingsSchema의 0.9~1.3 범위로 적용하고, 글자 intrinsic 높이로 표면을 확대. 실제 견본/대비 문구 TextMetrics에 따라 밝음·어두움 비교를 2→1열 전환. 숫자 대비가 4.49→4.5 또는 6.99→7.0으로 반올림되지 않도록 보수적 하한을 표시하고, 강조색 최소 대비로 명시(전체 테마의 접근성 인증 아님). 기존 ThemeCatalog 색 해석 및 대비 원값, draft 저장 계약 그대로. 신규 clock/Canvas 없음. V8 20071 대비·scale 조합, Node 및 Qt 회귀 추가. 실제 Qt/CI/화면 검증 전 Draft.

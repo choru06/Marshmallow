@@ -923,10 +923,14 @@ ColumnLayout {
                 expanded: studio.colorComparisonOpen
                 GridLayout {
                     Layout.fillWidth: true
-                    columns: width >= 360 && studio.theme.darkPalettes ? 2 : 1
+                    objectName: "themeColorComparisonGrid"
+                    columns: studio.theme.darkPalettes && width >= 2 * Math.max(
+                        lightColorPreview.comparisonWidth, darkColorPreview.comparisonWidth) + columnSpacing ? 2 : 1
                     columnSpacing: 10
                     rowSpacing: 10
                     AccentPreview {
+                        id: lightColorPreview
+                        Layout.minimumWidth: 0
                         objectName: "themeLightColorPreview"
                         Layout.fillWidth: true
                         Layout.fillHeight: true
@@ -941,6 +945,8 @@ ColumnLayout {
                         cornerRadius: studio.options.surfaceRoundness
                     }
                     AccentPreview {
+                        id: darkColorPreview
+                        Layout.minimumWidth: 0
                         objectName: "themeDarkColorPreview"
                         visible: studio.theme.darkPalettes !== null
                         Layout.fillWidth: true
