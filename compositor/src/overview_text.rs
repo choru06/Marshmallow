@@ -62,6 +62,31 @@ impl Glyphs {
     }
 }
 
+// Clip once per glyph, then traverse contiguous source/destination rows.
+// The target is initially zero and every write maintains white premultiplied
+// RGBA, so a sample that cannot increase alpha cannot change any channel.
+fn blend_coverage(pixels: &mut [u8], (w, h): (i32, i32), (left, top): (i32, i32),
+                  (bw, bh): (usize, usize), bitmap: &[u8]) {
+    let x0 = (-i64::from(left)).max(0) as usize;
+    let x1 = bw.min((i64::from(w) - i64::from(left)).max(0) as usize);
+    let y0 = (-i64::from(top)).max(0) as usize;
+    let y1 = bh.min((i64::from(h) - i64::from(top)).max(0) as usize);
+    if x0 >= x1 || y0 >= y1 { return; }
+    let dx = (i64::from(left) + x0 as i64) as usize;
+    let count = x1 - x0;
+    for y in y0..y1 {
+        let dy = (i64::from(top) + y as i64) as usize;
+        let src = y * bw + x0;
+        let dst = (dy * w as usize + dx) * 4;
+        let row = &mut pixels[dst..dst + count * 4];
+        for (&alpha, rgba) in bitmap[src..src + count].iter().zip(row.chunks_exact_mut(4)) {
+            if alpha > rgba[3] {
+                rgba.fill(alpha);
+            }
+        }
+    }
+}
+
 fn raster_cached(text: &str, width: i32, scale: i32, cache: &mut Glyphs) -> Option<Vec<u8>> {
     let font = font()?;
     let (w, h) = (width * scale, HEIGHT * scale);
@@ -89,17 +114,8 @@ fn raster_cached(text: &str, width: i32, scale: i32, cache: &mut Glyphs) -> Opti
         cache.with_glyph(font, ch, scale, |metrics, bitmap| {
             let left = x.round() as i32 + metrics.xmin;
             let top = baseline - metrics.ymin - metrics.height as i32;
-            for y in 0..metrics.height {
-                for x in 0..metrics.width {
-                    let (dx, dy) = (left + x as i32, top + y as i32);
-                    if dx < 0 || dy < 0 || dx >= w || dy >= h { continue; }
-                    let a = bitmap[y * metrics.width + x];
-                    let i = ((dy * w + dx) * 4) as usize;
-                    // Premultiplied white RGBA; union overlapping glyph coverage.
-                    let a = pixels[i + 3].max(a);
-                    pixels[i..i + 4].fill(a);
-                }
-            }
+            blend_coverage(&mut pixels, (w, h), (left, top),
+                (metrics.width, metrics.height), bitmap);
         });
     }
     Some(pixels)
@@ -281,5 +297,79 @@ mod tests {
         assert!(labels.with_buffer(11, "A", 160, 1, |_| ()).is_none());
         assert!(labels.with_buffer(0, "B", 160, 1, |_| ()).is_some());
         assert!(labels.with_buffer(0, "B", 8, 1, |_| ()).is_none());
+    }
+
+    fn reference_coverage(pixels: &mut [u8], (w,h):(i32,i32), (left,top):(i32,i32),
+                          (bw,bh):(usize,usize), bitmap:&[u8]) {
+        for y in 0..bh {
+            for x in 0..bw {
+                let (dx,dy)=(i64::from(left)+x as i64,i64::from(top)+y as i64);
+                if dx<0 || dy<0 || dx>=i64::from(w) || dy>=i64::from(h) {continue;}
+                let i=(dy as usize*w as usize+dx as usize)*4;
+                let a=pixels[i+3].max(bitmap[y*bw+x]);
+                pixels[i..i+4].fill(a);
+            }
+        }
+    }
+
+    #[test]
+    fn clipped_glyph_rows_preserve_union_coverage_at_every_boundary() {
+        let mut seed=278192u32;
+        let mut next=||{seed=seed.wrapping_mul(1664525).wrapping_add(1013904223);seed};
+        for _ in 0..1200 {
+            let w=1+(next()%160) as i32;
+            let h=1+(next()%88) as i32;
+            let mut expected=vec![0;(w*h*4) as usize];
+            let mut actual=expected.clone();
+            for _ in 0..8 {
+                let bw=(next()%65) as usize;
+                let bh=(next()%65) as usize;
+                let left=(next()%(w as u32+97)) as i32-64;
+                let top=(next()%(h as u32+97)) as i32-64;
+                let bitmap=(0..bw*bh).map(|_| {
+                    let value=next();
+                    if value%5<2 {0} else {(value>>16) as u8}
+                }).collect::<Vec<_>>();
+                reference_coverage(&mut expected,(w,h),(left,top),(bw,bh),&bitmap);
+                blend_coverage(&mut actual,(w,h),(left,top),(bw,bh),&bitmap);
+                assert_eq!(actual,expected);
+            }
+            for origin in [(i32::MIN,0),(i32::MAX,0),(0,i32::MIN),(0,i32::MAX)] {
+                blend_coverage(&mut actual,(w,h),origin,(2,2),&[255;4]);
+                assert_eq!(actual,expected);
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "manual release-mode glyph blending benchmark"]
+    fn benchmark_clipped_glyph_rows() {
+        use std::{hint::black_box,time::Instant};
+        let bitmap:Vec<u8>=(0..60*72).map(|i|if i%5<2 {0} else {(i*17) as u8}).collect();
+        let run=|reference:bool| {
+            let begin=Instant::now();
+            let mut pixels=vec![0;320*4*22*4*4];
+            for _ in 0..30 {
+                pixels.fill(0);
+                for index in 0..32 {
+                    let origin=(index*40-12,8);
+                    if reference {
+                        reference_coverage(&mut pixels,(1280,88),origin,(60,72),&bitmap);
+                    } else {
+                        blend_coverage(&mut pixels,(1280,88),origin,(60,72),&bitmap);
+                    }
+                }
+                black_box(&pixels);
+            }
+            begin.elapsed()
+        };
+        for _ in 0..3 {black_box(run(true));black_box(run(false));}
+        let mut old=Vec::new();let mut new=Vec::new();
+        for i in 0..15 {
+            if i%2==0 {old.push(run(true));new.push(run(false));}
+            else {new.push(run(false));old.push(run(true));}
+        }
+        old.sort_unstable();new.sort_unstable();
+        eprintln!("960 glyph blends/sample: old p50={:?} p95={:?}, new p50={:?} p95={:?}",old[7],old[14],new[7],new[14]);
     }
 }
