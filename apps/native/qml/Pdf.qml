@@ -46,8 +46,19 @@ MallowWindow {
         return [sourceWidth * scale, sourceHeight * scale]
     }
 
+    Connections {
+        target: root.host
+        function onSelectedChanged() {
+            if (root.approvedPage && root.approvedPage !== root.host.pageUrl)
+                root.approvedPage = ""
+        }
+        function onChanged() {
+            if (root.host.busy) root.approvedPage = ""
+        }
+    }
     function openDocument(append) {
         if (!shortcutReady) return
+        approvedPage = ""
         appendDocument = append
         if (!append && host.dirty) {
             pendingAction = "open"
