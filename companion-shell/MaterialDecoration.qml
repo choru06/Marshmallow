@@ -318,22 +318,22 @@ Canvas {
             }
             // Tiny paired marks resemble aerated dough dusted with starch rather
             // than glitter. Keep them on the straight edge gutters, off the text.
-            // A fixed sequence and per-side cap keep repaint cost bounded.
+            // Nested stable material coordinates and the existing per-side
+            // cap prevent whole-field jumps when density thresholds change.
             if (!small && grain > 0 && band >= 4) {
                 for (let side = 0; side < 4; ++side) {
                     const horizontal = side < 2;
-                    const plan = Edge.edgePlan(horizontal ? w : h, r + 3, 9, 18, detailed);
-                    for (let i = 0; i < plan.count; ++i) {
-                        const jitter = ((i * 13 + side * 5) % 7 - 3) / 14;
-                        const along = plan.start + plan.step * (i + jitter);
-                        const depth = band * (0.25 + ((i * 5 + side * 3) % 7) * 0.075);
-                        const x = horizontal ? along : side === 2 ? depth : w - depth;
-                        const y = horizontal ? side === 0 ? depth : h - depth : along;
-                        const size = 0.65 + ((i * 11 + side * 3) % 5) * 0.20;
-                        ellipse(x - size / 2, y - size / 2, size, size,
-                            alpha(shade, (dark ? 0.28 : 0.18) * grain));
-                        ellipse(x - size / 2 - 0.35, y - size / 2 - 0.45, size * 0.7, size * 0.7,
-                            alpha(white, (dark ? 0.24 : 0.38) * grain));
+                    const pores = Edge.porePlan(horizontal ? w : h, r, band, side, detailed);
+                    for (const pore of pores) {
+                        const x = horizontal ? pore.along : side === 2 ? pore.depth : w - pore.depth;
+                        const y = horizontal ? side === 0 ? pore.depth : h - pore.depth : pore.along;
+                        // A recess is shaded on its upper-left wall and lit
+                        // on the opposite wall, rather than a raised glitter dot.
+                        ellipse(x - pore.width / 2 - 0.10, y - pore.height / 2 - 0.10,
+                            pore.width, pore.height, alpha(shade, (dark ? 0.28 : 0.18) * grain * pore.softness));
+                        ellipse(x - pore.width * 0.35 + 0.20, y - pore.height * 0.35 + 0.24,
+                            pore.width * 0.7, pore.height * 0.7,
+                            alpha(white, (dark ? 0.24 : 0.38) * grain * pore.softness));
                     }
                 }
             }

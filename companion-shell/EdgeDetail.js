@@ -69,3 +69,33 @@ function perimeterPlan(width,height,radius,pitch,budget,extent,inset) {
     }
     return result;
 }
+
+// A nested deterministic pore field: existing pores keep their material
+// coordinates when density or quality changes, rather than redistributing.
+function porePlan(length, radius, band, side, detailed) {
+    if (![length,radius,band,side].every(Number.isFinite) || length <= 0
+        || radius < 0 || band < 4 || band > 10 || !Number.isInteger(side)
+        || side < 0 || side > 3) return [];
+    const margin = Math.max(radius + 3, band + 3);
+    const plan = edgePlan(length, margin, 9, 18, detailed);
+    const span = length - 2 * margin;
+    const pores = [];
+    for (let i = 0; i < plan.count; ++i) {
+        // Reversed binary digits give nested midpoint subdivisions.
+        let n = i + 1, u = 0, bit = 0.5;
+        while (n > 0) { u += (n & 1) * bit; n >>= 1; bit *= 0.5; }
+        // Stable side/index seed; never hash the changing dimensions.
+        let seed = Math.imul(i + 1 + (side + 1) * 41, 0x9e3779b1) >>> 0;
+        seed = Math.imul(seed ^ (seed >>> 16), 0x85ebca6b) >>> 0;
+        seed = (seed ^ (seed >>> 13)) >>> 0;
+        const size = (seed & 255) / 255;
+        const depth = ((seed >>> 8) & 255) / 255;
+        const shape = ((seed >>> 16) & 255) / 255;
+        const jitter = ((seed >>> 24) & 255) / 255;
+        u += (jitter - 0.5) * 0.006;
+        const width = 0.72 + 0.9 * size;
+        pores.push({u: u, along: margin + span * u, depth: band * (0.29 + 0.43 * depth),
+            width: width, height: width * (0.70 + 0.28 * shape), softness: 0.75 + 0.25 * shape});
+    }
+    return pores;
+}
