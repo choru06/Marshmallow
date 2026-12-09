@@ -324,6 +324,7 @@ pub(crate) struct TestClientState {
     pub layer_shell: Option<ZwlrLayerShellV1>,
     pub layer_configures: Vec<(ZwlrLayerSurfaceV1, u32, u32, u32)>,
     pub output: Option<WlOutput>,
+    pub outputs: Vec<WlOutput>,
     pub lock_manager: Option<ExtSessionLockManagerV1>,
     pub locked: bool,
     pub lock_configures: Vec<(ExtSessionLockSurfaceV1, u32, u32, u32)>,
@@ -363,7 +364,11 @@ impl Dispatch<WlRegistry, ()> for TestClientState {
                 "xdg_wm_base" => state.wm_base = Some(registry.bind(name, version.min(5), qh, ())),
                 "xdg_activation_v1" => state.activation = Some(registry.bind(name, 1, qh, ())),
                 "zwlr_layer_shell_v1" => state.layer_shell = Some(registry.bind(name, version.min(4), qh, ())),
-                "wl_output" => state.output = Some(registry.bind(name, version.min(4), qh, ())),
+                "wl_output" => {
+                    let output: WlOutput = registry.bind(name, version.min(4), qh, ());
+                    state.output = Some(output.clone());
+                    state.outputs.push(output);
+                }
                 "ext_session_lock_manager_v1" => state.lock_manager = Some(registry.bind(name, 1, qh, ())),
                 "marshmallow_window_workspace_manager_v1" => {
                     state.membership_global = Some((registry.clone(), name));
