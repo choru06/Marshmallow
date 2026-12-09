@@ -545,3 +545,33 @@ function transferPlan(sizeText, sizeUnit, speedText, speedUnit, efficiencyText, 
     }
     return failure("계산 방식을 선택하세요.");
 }
+
+// One common pixel scale for the source, result and (when present) fit box.
+// Never enlarge an extreme thin rectangle to a misleading minimum thickness.
+// The caller may show exact numeric labels instead of subpixel geometry.
+function ratioPreviewGeometry(viewWidth, viewHeight, sourceWidth, sourceHeight, result, bounds) {
+    const dim = n => Number.isSafeInteger(n) && n >= 1 && n <= 10000000;
+    if (!Number.isFinite(viewWidth) || !Number.isFinite(viewHeight)
+            || viewWidth <= 0 || viewHeight <= 0 || !result || result.ok !== true
+            || ![sourceWidth, sourceHeight, result.width, result.height].every(dim)) return null;
+    const crop = result.sourceWidth !== undefined || result.sourceHeight !== undefined;
+    if (crop && (result.sourceWidth !== sourceWidth || result.sourceHeight !== sourceHeight
+            || ![result.left,result.top,result.right,result.bottom].every(n => Number.isSafeInteger(n) && n >= 0)
+            || result.left + result.width + result.right !== sourceWidth
+            || result.top + result.height + result.bottom !== sourceHeight)) return null;
+    if (bounds && (crop || ![bounds.width,bounds.height].every(dim)
+            || result.width > bounds.width || result.height > bounds.height)) return null;
+    const gap = Math.min(12, viewWidth / 4);
+    const slot = crop ? viewWidth : (viewWidth - gap) / 2;
+    const scale = Math.min(slot / Math.max(sourceWidth,result.width,bounds ? bounds.width : 0),
+        viewHeight / Math.max(sourceHeight,result.height,bounds ? bounds.height : 0));
+    const centered = (w,h,cx) => ({x:cx-w*scale/2,y:(viewHeight-h*scale)/2,width:w*scale,height:h*scale});
+    const source = centered(sourceWidth,sourceHeight,crop ? viewWidth/2 : slot/2);
+    const output = crop ? {x:source.x+result.left*scale,y:source.y+result.top*scale,
+        width:result.width*scale,height:result.height*scale}
+        : centered(result.width,result.height,slot+gap+slot/2);
+    const limit = bounds ? centered(bounds.width,bounds.height,slot+gap+slot/2) : null;
+    const legible = [source,output].concat(limit ? [limit] : [])
+        .every(rect => rect.width >= 3 && rect.height >= 3);
+    return {source:source,output:output,limit:limit,scale:scale,legible:legible};
+}

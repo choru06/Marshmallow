@@ -727,6 +727,44 @@ Item {
             keyClick(Qt.Key_Space);
             compare(Quickshell.clipboardText,"x=658, y=4, w=603, h=1072");
         }
+        function test_ratio_preview_common_scale_and_coordinate_press_intent() {
+            create(toolsComponent,{width:600,height:820});
+            click(child("toolTab_ratio"));
+            const source = child("ratioPreviewSource");
+            const output = child("ratioPreviewOutput");
+            verify(source && output);
+            tryVerify(() => source.width > 0 && output.width > 0);
+            fuzzyCompare(output.width/source.width,1280/1920,0.001);
+            const mode = child("ratioAxis");
+            mode.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Down); keyClick(Qt.Key_Down);
+            tryCompare(mode,"currentValue","fit");
+            const bounds = child("ratioFitBounds");
+            verify(bounds.visible && output.width <= bounds.width+0.001 && output.height <= bounds.height+0.001);
+            mode.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Down); keyClick(Qt.Key_Down);
+            tryCompare(mode,"currentValue","crop");
+            const copy = child("ratioCopyCropCoordinates");
+            copy.forceActiveFocus(Qt.TabFocusReason);
+            tryVerify(() => fullyVisible(copy));
+            Quickshell.clipboardText = "previous";
+            mousePress(copy,copy.width/2,copy.height/2);
+            child("ratioCropWidth").text = "4";
+            child("ratioCropHeight").text = "3";
+            child("ratioCropWidth").text = "1";
+            child("ratioCropHeight").text = "1";
+            mouseRelease(copy,copy.width/2,copy.height/2);
+            compare(Quickshell.clipboardText,"previous");
+            click(copy);
+            compare(Quickshell.clipboardText,"x=420, y=0, w=1080, h=1080");
+            child("ratioWidth").text="10000000";
+            child("ratioHeight").text="1";
+            child("ratioCropWidth").text="10000000";
+            child("ratioCropHeight").text="1";
+            verify(child("ratioResult").valid);
+            verify(!child("ratioCropArea").visible);
+            verify(child("ratioCropPreview").Accessible.name.includes("10000000 × 1"));
+        }
         function test_copied_css_color_codes_round_trip_in_both_fields() {
             create(toolsComponent);
             click(child("toolTab_color"));
