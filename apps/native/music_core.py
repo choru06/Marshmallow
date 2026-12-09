@@ -288,7 +288,8 @@ class MusicLibrary:
         """Read tracks and playlists in one SQLite observation, without a writer lock."""
         self.db.execute('SAVEPOINT music_snapshot')
         try:
-            return self.rows(), self.playlists()
+            tracks = self.rows()
+            return tracks, self._playlist_snapshot({row['id'] for row in tracks})[0]
         finally:
             # This savepoint is read-only and can nest inside a caller's
             # transaction. Never commit or roll back that outer transaction.
@@ -318,11 +319,14 @@ class MusicLibrary:
     def playlists(self):
         return self._playlist_snapshot()[0]
 
-    def _playlist_snapshot(self):
+    def _playlist_snapshot(self, existing=None):
         rows = [dict(row) for row in self.db.execute('SELECT * FROM playlists LIMIT ?', (MAX_PLAYLISTS + 1,))]
         if len(rows) > MAX_PLAYLISTS:
             raise ValueError('playlist-limit')
-        existing = {row['id'] for row in self.db.execute('SELECT id FROM tracks LIMIT ?', (MAX_TRACKS + 1,))}
+        if existing is None:
+            existing = {row['id'] for row in self.db.execute('SELECT id FROM tracks LIMIT ?', (MAX_TRACKS + 1,))}
+        if len(existing) > MAX_TRACKS:
+            raise ValueError('library-limit')
         # Only validated IDs from this snapshot, capped at the library size.
         validated = set()
         valid_id = re.compile(r'[0-9a-f]{32}').fullmatch
