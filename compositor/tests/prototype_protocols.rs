@@ -830,104 +830,40 @@ fn wlr_output_management_applies_scale_and_transform() {
 }
 
 #[test]
-fn wlr_output_power_toggles_dpms_and_broadcasts() {
+fn wlr_output_power_fails_honestly_on_unsupported_headless_backend() {
     let comp = Compositor::start(&["--size", "640x480"]);
     let (mut q1, mut s1) = comp.connect();
-    let (mut q2, mut s2) = comp.connect();
     let qh1 = q1.handle();
-    let qh2 = q2.handle();
 
-    let p1 = s1
+    let _p1 = s1
         .output_power_manager
         .as_ref()
         .expect("output_power_manager")
         .get_output_power(s1.output.as_ref().unwrap(), &qh1, ());
-    let p2 = s2
-        .output_power_manager
-        .as_ref()
-        .expect("output_power_manager")
-        .get_output_power(s2.output.as_ref().unwrap(), &qh2, ());
     q1.roundtrip(&mut s1).unwrap();
-    q2.roundtrip(&mut s2).unwrap();
-    assert_eq!(s1.power_modes.last().copied(), Some(op::Mode::On));
-    assert_eq!(s2.power_modes.last().copied(), Some(op::Mode::On));
-
-    p1.set_mode(op::Mode::Off);
-    q1.roundtrip(&mut s1).unwrap();
-    q2.roundtrip(&mut s2).unwrap();
-    assert_eq!(s1.power_modes.last().copied(), Some(op::Mode::Off));
-    assert_eq!(s2.power_modes.last().copied(), Some(op::Mode::Off));
-
-    p2.set_mode(op::Mode::On);
-    q2.roundtrip(&mut s2).unwrap();
-    q1.roundtrip(&mut s1).unwrap();
-    assert_eq!(s1.power_modes.last().copied(), Some(op::Mode::On));
-    assert_eq!(s2.power_modes.last().copied(), Some(op::Mode::On));
+    assert!(
+        s1.power_failed,
+        "headless backend without hardware DPMS must fail honestly instead of faking Off"
+    );
 }
 
 #[test]
-fn wlr_gamma_control_enforces_exclusivity_and_resets_on_disconnect() {
+fn wlr_gamma_control_fails_honestly_on_unsupported_headless_backend() {
     let comp = Compositor::start(&["--size", "640x480"]);
     let (mut q1, mut s1) = comp.connect();
-    let (mut q2, mut s2) = comp.connect();
     let qh1 = q1.handle();
-    let qh2 = q2.handle();
 
-    let g1 = s1
+    let _g1 = s1
         .gamma_manager
         .as_ref()
         .expect("gamma_manager")
         .get_gamma_control(s1.output.as_ref().unwrap(), &qh1, ());
     q1.roundtrip(&mut s1).unwrap();
-    let size = s1.gamma_size.expect("gamma_size advertised") as usize;
-    assert_eq!(size, 256);
-    assert!(!s1.gamma_failed);
-
-    // Second client must fail while first holds exclusive ownership.
-    let _g2 = s2
-        .gamma_manager
-        .as_ref()
-        .unwrap()
-        .get_gamma_control(s2.output.as_ref().unwrap(), &qh2, ());
-    q2.roundtrip(&mut s2).unwrap();
-    assert!(s2.gamma_failed, "second gamma client must be rejected while first owns output");
-
-    // First client sets a valid warm ramp (R=1.0, G=0.8, B=0.6).
-    let ramp_path = comp.runtime_dir.join("warm.gamma");
-    let mut ramp_file = File::options()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .open(&ramp_path)
-        .unwrap();
-    let mut bytes = Vec::with_capacity(size * 3 * 2);
-    for scale in [1.0f32, 0.8, 0.6] {
-        for i in 0..size {
-            let v = ((i as f32 / (size - 1) as f32) * scale * 65535.0).round() as u16;
-            bytes.extend_from_slice(&v.to_ne_bytes());
-        }
-    }
-    ramp_file.write_all(&bytes).unwrap();
-    ramp_file.seek(SeekFrom::Start(0)).unwrap();
-    g1.set_gamma(ramp_file.as_fd());
-    q1.roundtrip(&mut s1).unwrap();
-    assert!(!s1.gamma_failed);
-
-    // Destroying first controller releases exclusivity so a new client can acquire it.
-    g1.destroy();
-    q1.roundtrip(&mut s1).unwrap();
-
-    s2.gamma_failed = false;
-    s2.gamma_size = None;
-    let _g3 = s2
-        .gamma_manager
-        .as_ref()
-        .unwrap()
-        .get_gamma_control(s2.output.as_ref().unwrap(), &qh2, ());
-    q2.roundtrip(&mut s2).unwrap();
-    assert!(!s2.gamma_failed);
-    assert_eq!(s2.gamma_size, Some(size as u32));
+    assert!(
+        s1.gamma_failed,
+        "headless backend without DRM CRTC gamma must fail honestly"
+    );
+    assert_eq!(s1.gamma_size, None);
 }
 
 #[test]

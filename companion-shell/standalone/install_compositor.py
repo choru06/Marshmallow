@@ -323,7 +323,7 @@ def copy_executable(src, dst):
 
 
 def session_script_text(prefix):
-    """설치용 marshmallow-session: 어디서 실행해도 저장소의 셸(start.sh)을 찾도록 고정."""
+    """설치용 세션의 셸·compositor·daemon 경로를 고정하고 사용자 override는 유지."""
     source = REPO / "companion-shell" / "standalone" / "marshmallow-session.sh"
     text = source.read_text(encoding="utf-8")
     shell_dir = REPO / "companion-shell"
@@ -603,6 +603,7 @@ def uninstall_targets(prefix, manifest):
     allowed = {Path("bin") / name for name in
                ("marshmallow-compositor", "marshmallow-daemon", "marshmallow-session")}
     allowed.add(Path("share") / SHARE_NAME / DESKTOP_NAME)
+    allowed.add(Path("share") / SHARE_NAME / PORTALS_NAME)
     if not isinstance(manifest, dict) or manifest.get("prefix") != str(prefix):
         raise ValueError("설치 prefix 불일치")
     entries = manifest.get("files")

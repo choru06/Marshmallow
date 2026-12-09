@@ -41,6 +41,10 @@ Item {
             theme.glossStrength = 60;
             theme.textureStrength = 45;
             theme.reduceTransparency = false;
+            theme.motionEnabled = false;
+            theme.reducedMotion = true;
+            theme.travel = 0;
+            theme.fades = false;
             host.LayoutMirroring.enabled = false;
             bar.label = "음량";
             bar.adaptiveLabel = false;
@@ -225,6 +229,38 @@ Item {
             bar.cancelGesture();
             mouseRelease(bar, 280, bar.height / 2);
             compare(writes.count, 0);
+        }
+        function test_hidden_control_retires_grip_animation_even_during_release() {
+            theme.reducedMotion = false;
+            theme.motionEnabled = true;
+            theme.travel = 12;
+            theme.fades = true;
+            const grip = findChild(bar, "grip");
+            mousePress(bar, 280, bar.height / 2);
+            tryVerify(() => grip.height > 20.1);
+            mouseRelease(bar, 280, bar.height / 2);
+            host.visible = false;
+            tryCompare(grip, "settling", false);
+            compare(grip.paintedHeight, 20);
+            compare(grip.height, 20);
+            host.visible = true;
+            wait(80);
+            compare(grip.height, 20);
+            compare(grip.settling, false);
+        }
+        function test_resize_retires_drag_even_if_readout_mode_does_not_change() {
+            mousePress(bar, 280, bar.height / 2);
+            verify(bar.held);
+            bar.width = 390;
+            tryCompare(bar, "held", false);
+            compare(bar.value, bar.level);
+            mouseMove(bar, 360, bar.height / 2);
+            mouseRelease(bar, 360, bar.height / 2);
+            wait(180);
+            compare(writes.count, 0);
+            mouseClick(bar, 273, bar.height / 2);
+            compare(writes.count, 1);
+            compare(writes.signalArguments[0][0], 70);
         }
         function test_external_reading_during_contact_updates_write_baseline_not_preview() {
             // A track click at the already displayed value is still an

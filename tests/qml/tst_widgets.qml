@@ -58,11 +58,12 @@ Item {
         property int habitCount: 0
         property int habitGoal: 8
         property int queuedHabitCount: -1
+        property int queuedHabitGoal: -1
         property bool holdHabitWrites: false
         property bool settingsWritable: true
         property var queuedDdayDate: null
         property bool holdDdayWrites: false
-        readonly property bool optionsSaving: queuedHabitCount >= 0 || queuedDdayDate !== null
+        readonly property bool optionsSaving: queuedHabitCount >= 0 || queuedHabitGoal >= 0 || queuedDdayDate !== null
         function finishDdayWrite(ok) {
             const value = queuedDdayDate;
             if (ok) ddayDate = value;
@@ -89,7 +90,7 @@ Item {
             widgetWidth: widgetWidth, widgetSpacing: widgetSpacing, widgetColumnLimit: widgetColumnLimit, widgetFlow: widgetFlow,
             widgetShowMascot: widgetShowMascot, calendarWeekStart: "system", tasksShowCompleted: false,
             focusMinutes: focusMinutes, breakMinutes: breakMinutes,
-            ddayTitle: ddayTitle, ddayDate: queuedDdayDate === null ? ddayDate : queuedDdayDate, habitTitle: habitTitle, habitGoal: habitGoal,
+            ddayTitle: ddayTitle, ddayDate: queuedDdayDate === null ? ddayDate : queuedDdayDate, habitTitle: habitTitle, habitGoal: queuedHabitGoal >= 0 ? queuedHabitGoal : habitGoal,
             habitCount: queuedHabitCount >= 0 ? queuedHabitCount : habitCount
         })
         function fontAxes(weight) { return {}; }
@@ -323,6 +324,7 @@ Item {
             theme.habitCount = 0;
             theme.habitGoal = 2;
             theme.queuedHabitCount = -1;
+            theme.queuedHabitGoal = -1;
             theme.holdHabitWrites = false;
             theme.settingsWritable = true;
             theme.refuseHabitWrite = false;

@@ -1270,27 +1270,36 @@ fn append_native_scene<R>(
                 && !scene.strip_preview.as_ref().is_some_and(|(preview, _, _)| &preview.dragged == *window) {
                 elements.extend(scene_window_elements(renderer, scene, window, scale, opacity));
                 if show_rings {
-                    if let Some((paint, appearance, ref focused)) = scene.focus_ring {
-                        if let (Some(offset), Some(mut location)) = (scene_window_offset(scene, window), scene.space.element_location(window)) {
-                            if crate::shell::viewport_clip(window, scene.usable, offset) != crate::wm::geometry::ViewportClip::Hidden {
-                                if let Some(x) = location.x.checked_add(crate::shell::viewport_render_offset(window, offset)) {
-                                    location.x = x;
-                                    let rect = Rectangle::new(location, window.geometry().size);
-                                    let active = focused.as_ref() == Some(*window);
-                                    let slot = if active { 0 } else {
-                                        let current = inactive_slot;
-                                        inactive_slot = inactive_slot.saturating_add(1);
-                                        current
-                                    };
-                                    let ring_alpha = opacity * scene.window_fades.entering.iter()
-                                        .find(|(candidate, _)| candidate == *window).map_or(1.0, |(_, a)| *a);
-                                    elements.extend(
-                                        crate::focus_ring::build_ring_elements(
-                                            paint, rect, scale, ring_alpha, appearance, active, slot,
-                                        )
-                                        .into_iter()
-                                        .map(SceneElement::Preview),
-                                    );
+                    let is_flush_tiled = window.toplevel().is_some_and(|toplevel| {
+                        let states = toplevel.current_state().states;
+                        states.contains(smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::State::TiledLeft)
+                            || states.contains(smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::State::TiledRight)
+                            || states.contains(smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::State::TiledTop)
+                            || states.contains(smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::State::TiledBottom)
+                    });
+                    if !is_flush_tiled {
+                        if let Some((paint, appearance, ref focused)) = scene.focus_ring {
+                            if let (Some(offset), Some(mut location)) = (scene_window_offset(scene, window), scene.space.element_location(window)) {
+                                if matches!(crate::shell::viewport_clip(window, scene.usable, offset), crate::wm::geometry::ViewportClip::Full) {
+                                    if let Some(x) = location.x.checked_add(crate::shell::viewport_render_offset(window, offset)) {
+                                        location.x = x;
+                                        let rect = Rectangle::new(location, window.geometry().size);
+                                        let active = focused.as_ref() == Some(*window);
+                                        let slot = if active { 0 } else {
+                                            let current = inactive_slot;
+                                            inactive_slot = inactive_slot.saturating_add(1);
+                                            current
+                                        };
+                                        let ring_alpha = opacity * scene.window_fades.entering.iter()
+                                            .find(|(candidate, _)| candidate == *window).map_or(1.0, |(_, a)| *a);
+                                        elements.extend(
+                                            crate::focus_ring::build_ring_elements(
+                                                paint, rect, scale, ring_alpha, appearance, active, slot,
+                                            )
+                                            .into_iter()
+                                            .map(SceneElement::Preview),
+                                        );
+                                    }
                                 }
                             }
                         }

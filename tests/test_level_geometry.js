@@ -126,3 +126,25 @@ test("wheel endpoints discard outward debt but preserve inward fractions", () =>
         assert.equal(G.wheelStep(0,sign*240,false,min,max).steps,0);
     }
 });
+test("elastic grip conserves its rounded area and stays inside the fill", () => {
+    const corner = 1 - Math.PI / 4;
+    for (let i = 0; i <= 600; ++i) {
+        const h = 20 + i / 100;
+        const w = G.gripWidth(h, true);
+        assert.ok(w >= 2.9 && w <= 4);
+        assert.ok(Math.abs(w * h - corner * w * w - (80 - corner * 16)) < 1e-9);
+        assert.equal(G.gripWidth(h, false), 4);
+        for (const rtl of [true, false]) {
+            const x = G.gripStart(240, 48, w, 9, rtl);
+            const start = G.fillStart(240, 48, rtl);
+            assert.ok(x >= start && x + w <= start + 48);
+        }
+    }
+    for (const h of [NaN, Infinity, -1, 0, 20]) assert.equal(G.gripWidth(h, true), 4);
+    assert.equal(G.gripWidth(100, true), G.gripWidth(26, true));
+});
+test("only a presented usable control may accept writes", () => {
+    for (let flags = 0; flags < 8; ++flags)
+        assert.equal(G.canInteract(...[0,1,2].map(i => !!(flags & (1 << i)))), flags === 7);
+    assert.equal(G.canInteract(true, true, undefined), false);
+});

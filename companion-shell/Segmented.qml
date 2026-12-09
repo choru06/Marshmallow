@@ -3,6 +3,7 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import "design.js" as Design
 import "SegmentGeometry.js" as Geometry
+import "SemanticKeys.js" as SemanticKeys
 
 // One choice out of a few, drawn as a single track instead of separate buttons.
 Rectangle {
@@ -234,16 +235,17 @@ Rectangle {
                     track.chooseIndex(index + -1);
                 }
                 Keys.onPressed: event => {
-                    if ((event.modifiers & ~Qt.KeypadModifier) !== Qt.NoModifier) { event.accepted = false; return; }
+                    if ((event.modifiers & ~Qt.KeypadModifier) !== Qt.NoModifier) {
+                        event.accepted = SemanticKeys.buttonGuard(event); return;
+                    }
                     if (event.key === Qt.Key_Home || event.key === Qt.Key_End) {
                         track.chooseIndex(event.key === Qt.Key_Home ? 0 : track.options.length - 1);
                         event.accepted = true;
-                    } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
-                        event.accepted = true;
-                        if (!event.isAutoRepeat && !choiceArmed)
-                            track.acceptChoice(option, track.captureChoice(option));
-                    } else event.accepted = false;
+                    } else if (!SemanticKeys.buttonPress(event, option.enabled, () => {
+                        if (!choiceArmed) track.acceptChoice(option, track.captureChoice(option));
+                    })) event.accepted = false;
                 }
+                Keys.onReleased: event => SemanticKeys.buttonRelease(event)
                 background: Item {
                     Rectangle {
                         id: face

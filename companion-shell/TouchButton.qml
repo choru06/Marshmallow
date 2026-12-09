@@ -74,10 +74,10 @@ Button {
     // Return and keypad Enter activate the focused button, like Space. A held
     // key repeats nothing; a page's own Keys.onReturnPressed still wins.
     function handleActivationKey(event) {
-        return SemanticKeys.press(event, control.enabled, () => control.click());
+        return SemanticKeys.buttonPress(event, control.enabled, () => control.click());
     }
     Keys.onPressed: event => control.handleActivationKey(event)
-    Keys.onReleased: event => SemanticKeys.release(event)
+    Keys.onReleased: event => SemanticKeys.buttonRelease(event)
 
     background: PressSurface {
         id: buttonSurface

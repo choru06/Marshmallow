@@ -275,7 +275,7 @@ impl HeadlessBackend {
     pub fn set_gamma(&self, red: &[u16], green: &[u16], blue: &[u16]) -> Result<(), String> {
         match &self.vkms {
             Some(output) => output.set_gamma(red, green, blue).map_err(|err| err.to_string()),
-            None => Ok(()),
+            None => Err("backend has no gamma-capable scanout".into()),
         }
     }
 

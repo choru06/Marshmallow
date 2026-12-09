@@ -6,6 +6,7 @@ import importlib.util
 import io
 import json
 import os
+import subprocess
 from pathlib import Path
 import tempfile
 import unittest
@@ -172,6 +173,31 @@ class InstallTest(InstallBase):
         user.write_text("# mine\n", encoding="utf-8")
         self.assertEqual(self.install()[0], 0)
         self.assertEqual(user.read_text(encoding="utf-8"), "# mine\n")
+
+    @unittest.skipUnless(os.name == "posix", "requires a POSIX shell launcher")
+    def test_session_exec_inherits_the_installed_daemon_outside_path(self):
+        # A display manager may not include a custom prefix in PATH.
+        self.prefix = self.root / "prefix ' with spaces"
+        self.comp.write_text("#!/bin/sh\nprintf '%s\\n' \"$MARSHMALLOW_DAEMON\"\n", encoding="utf-8")
+        self.assertEqual(self.install()[0], 0)
+        launcher = self.prefix / "bin" / "marshmallow-session"
+        expected = self.prefix / "bin" / "marshmallow-daemon"
+        env = dict(os.environ)
+        for name in ("MARSHMALLOW_DAEMON", "MARSHMALLOW_COMPOSITOR_BIN", "MARSHMALLOW_SHELL_DIR"):
+            env.pop(name, None)
+        env["PATH"] = "/usr/bin:/bin"
+        for supplied in (None, "", str(self.root / "explicit daemon")):
+            with self.subTest(supplied=supplied):
+                if supplied is not None:
+                    env["MARSHMALLOW_DAEMON"] = supplied
+                process = subprocess.run([str(launcher), "--nested", "--no-xwayland"],
+                                         env=env, capture_output=True, text=True, timeout=5)
+                self.assertEqual(process.returncode, 0, process.stderr)
+                self.assertEqual(process.stdout.strip(), supplied or str(expected))
+        env.pop("MARSHMALLOW_DAEMON", None)
+        checked = subprocess.run([str(launcher), "--check"], env=env,
+                                 capture_output=True, text=True, timeout=5)
+        self.assertIn("required: marshmallow-daemon: " + str(expected), checked.stdout)
 
     def test_starter_config_created(self):
         self.install()
