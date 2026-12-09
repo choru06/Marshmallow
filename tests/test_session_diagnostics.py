@@ -22,6 +22,19 @@ spec.loader.exec_module(diagnostics)
 
 
 class SessionDiagnosticsTests(unittest.TestCase):
+    def test_native_compositor_profile_backend_is_not_unknown(self):
+        # The generated native login exports this backend, not ext-toplevel
+        # (which is a window-list adapter, not the compositor identity).
+        for backend, expected in (("marshmallow", "marshmallow"),
+                                  ("ext-toplevel", "ext-toplevel"),
+                                  ("/private/path", "unknown"), ("", "unknown")):
+            with self.subTest(backend=backend), \
+                    patch.dict(os.environ, {"MARSHMALLOW_COMPOSITOR": backend}, clear=True), \
+                    patch.object(diagnostics, "get_owner", return_value=False), \
+                    patch.object(diagnostics, "managed_state", return_value="unmanaged"):
+                self.assertEqual(diagnostics.collect()["backend"], expected)
+
+
     def test_diagnostic_budget_caps_later_bus_calls(self):
         token=diagnostics.QUERY_DEADLINE.set(100)
         try:
