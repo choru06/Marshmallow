@@ -2173,6 +2173,31 @@ Item {
             compare(card.keyGroup,"basic");
         }
 
+        function test_identify_publication_retires_transient_topology_loss() {
+            const a={name:"DP-1",x:0,y:0,width:1280,height:720};
+            const b={name:"HDMI-A-1",x:1280,y:0,width:1280,height:720};
+            scene.standaloneMode=true;
+            scene.standaloneScreens=[a,b];
+            let nested=null;
+            const revoke=()=>{
+                if (identifyFixture.request) {
+                    nested=identifyFixture.begin(b.name,b);
+                    scene.standaloneScreens=[Object.assign({},a),b];
+                    scene.standaloneScreens=[a,b];
+                }
+            };
+            identifyFixture.requestChanged.connect(revoke);
+            try {
+                verify(!identifyFixture.begin(a.name,a));
+                compare(nested,false);
+                verify(!identifyFixture.active);
+                compare(identifyFixture.request,null);
+                verify(!identifyFixture.expiry.running);
+            } finally { identifyFixture.requestChanged.disconnect(revoke); }
+            verify(identifyFixture.begin(b.name,b));
+            verify(identifyFixture.active);
+            identifyFixture.cancel();
+        }
         function test_display_identify_is_explicit_shared_and_stops_on_topology_change() {
             scene.standaloneMode=true;
             const a={name:"DP-1",x:0,y:0,width:1280,height:720};
