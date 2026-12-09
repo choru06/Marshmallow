@@ -16,10 +16,14 @@ QtObject {
         const next=Logic.acquire(state);
         if (!next.token) return 0;
         state=next.state;
-        if (locked) return next.token;
-        if (immediate === true) beginHold();
-        else if (!delay.running && !dragging) delay.restart();
-        return next.token;
+        // countChanged can synchronously hide/reopen the owner or replace
+        // the contact. Never apply this acquisition to someone else's lease.
+        if (!presentationActive || !state.leases.includes(next.token)) return 0;
+        if (!state.locked) {
+            if (immediate === true) beginHold();
+            else if (!delay.running && !dragging) delay.restart();
+        }
+        return presentationActive && state.leases.includes(next.token) ? next.token : 0;
     }
     function beginHold() {
         delay.stop();
@@ -27,7 +31,7 @@ QtObject {
         const next=Logic.begin(state);
         if (next===state) return;
         state=next;
-        if (locked && presentationActive) lockStarted();
+        if (state.locked && presentationActive && state.episode===next.episode) lockStarted();
     }
     function release(token) {
         const next=Logic.release(state,token);
