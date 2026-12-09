@@ -122,6 +122,7 @@ Item {
         function cleanup() {
             mouseMove(root, root.width / 2, 10);
             Artwork.AppIcons.entries = {};
+            Artwork.AppIcons.exactEntries = {};
             tasks.appCounts = {};
             tasks.attentionIds = [];
             tasks.activated = [];
@@ -1361,6 +1362,29 @@ Item {
             compare(scene.subjectParticle("카카오톡"), "이");
             compare(scene.subjectParticle("메모"), "가");
             scene.taskMonitor = null;
+        }
+        function test_launch_feedback_does_not_accept_case_collisions_or_wrong_retry() {
+            scene.taskMonitor = tasks;
+            const upper = {id:"Editor", name:"대문자 앱"}, lower = {id:"editor", name:"소문자 앱"};
+            Artwork.AppIcons.entries = {editor:null, upper:upper, lower:lower};
+            Artwork.AppIcons.exactEntries = {Editor:upper, editor:lower};
+            tasks.appCounts = {editor:1};
+            verify(scene.trackLaunch("Editor",upper.name));
+            compare(scene.pendingLaunch.id,"Editor");
+            tasks.appCounts = {LOWER:1};
+            verify(scene.pendingLaunch !== null);
+            tasks.appCounts = {UPPER:1};
+            compare(scene.pendingLaunch,null);
+            tasks.appCounts = {};
+            // A retry must use the exact installed entry, not a folded alias.
+            scene.retryLaunch({id:"Editor",desktopId:"Editor",name:upper.name});
+            compare(scene.pendingLaunch.desktopId,"Editor");
+            compare(scene.launches,1);
+            scene.cancelLaunchFeedback();
+            Artwork.AppIcons.exactEntries = {};
+            Artwork.AppIcons.entries = {editor:lower};
+            scene.retryLaunch({id:"Editor",desktopId:"Editor",name:upper.name});
+            compare(scene.launches,1);
         }
         function test_profile_preparation_defers_retry_until_handoff() {
             scene.taskMonitor = tasks;

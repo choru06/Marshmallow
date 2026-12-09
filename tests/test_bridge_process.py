@@ -216,6 +216,19 @@ QtObject {
         self.finish('{"ok":true}')
         self.assertTrue(self.results[-1]["ok"])
 
+    def test_queued_launch_check_cannot_discard_stdout_after_exit(self):
+        self.start()
+        launch = self.request.findChild(QObject, "bridgeLaunchCheck")
+        self.assertIsNotNone(launch)
+        call(self.worker, "finish", 0, 0)
+        # Simulate an already-delivered startup watchdog callback after exit.
+        launch.triggered.emit()
+        self.assertEqual(self.results, [])
+        self.assertTrue(self.request.property("running"))
+        call(self.worker, "output", '{"ok":true,"value":"committed"}')
+        QTest.qWait(10)
+        self.assertEqual(self.results, [{"ok": True, "value": "committed"}])
+
     def test_exit_before_execution_deadline_keeps_late_stdout(self):
         self.request.setProperty("timeoutMs", 40)
         self.start()

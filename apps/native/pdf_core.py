@@ -1,5 +1,7 @@
 """Local PDF page operations. PDFium calls are serialized across threads."""
 from dataclasses import dataclass
+from collections import OrderedDict
+from sys import getsizeof
 from io import BytesIO
 from contextlib import closing
 from itertools import groupby
@@ -13,6 +15,7 @@ import pypdfium2 as pdfium
 MAX_BYTES = 64 * 1024 * 1024
 MAX_TOTAL_BYTES = 96 * 1024 * 1024
 MAX_PAGES = 200
+MAX_SEARCH_CACHE_BYTES = 8 * 1024 * 1024
 MAX_DOCUMENTS = 8
 _LOCK = RLock()
 
@@ -63,26 +66,71 @@ def render_page(documents, page, longest=1600):
                 return out.getvalue()
 
 
-def search_pages(documents, pages, query):
+class PdfTextCache:
+    """Window-local normalized page text; no PDFium handles or disk writes."""
+    def __init__(self, max_bytes=MAX_SEARCH_CACHE_BYTES):
+        self._max_bytes = max(0, max_bytes)
+        self.clear()
+
+    def clear(self):
+        self._documents = None
+        self._items = OrderedDict()
+        self._bytes = 0
+
+    def bind(self, documents):
+        if documents is not self._documents:
+            self.clear()
+            self._documents = documents
+
+    def get(self, key):
+        if key not in self._items:
+            return None
+        self._items.move_to_end(key)
+        return self._items[key]
+
+    def put(self, key, value):
+        cost = getsizeof(value)
+        if cost > self._max_bytes:
+            return
+        if key in self._items:
+            self._bytes -= getsizeof(self._items.pop(key))
+        while self._items and (len(self._items) >= MAX_PAGES or self._bytes + cost > self._max_bytes):
+            _, old = self._items.popitem(last=False)
+            self._bytes -= getsizeof(old)
+        self._items[key] = value
+        self._bytes += cost
+
+
+def search_pages(documents, pages, query, *, cache=None):
     needle = unicodedata.normalize('NFC', query.strip()).casefold()
     if not needle or len(needle) > 128:
         return []
+    if cache is not None:
+        cache.bind(documents)
     hits = []
-    # Search each source once even when pages from multiple PDFs are interleaved.
+    # Cached page identity is independent of its current position/rotation.
+    # Group only misses so warm searches do not enter the PDFium lock.
     groups = {}
     for index, page in enumerate(pages):
-        groups.setdefault(page.source, []).append((index, page.number))
-    with _LOCK:
-        for source_index, entries in groups.items():
-            with pdfium.PdfDocument(documents[source_index].data) as doc:
-                for index, number in entries:
-                    with closing(doc[number]) as source, closing(source.get_textpage()) as text:
-                        count = text.count_chars()
-                        if count > 200_000:
-                            raise ValueError('text-limit')
-                        haystack = unicodedata.normalize('NFC', text.get_text_range()).casefold()
-                        if needle in haystack:
-                            hits.append(index)
+        haystack = cache.get((page.source, page.number)) if cache is not None else None
+        if haystack is None:
+            groups.setdefault(page.source, []).append((index, page.number))
+        elif needle in haystack:
+            hits.append(index)
+    if groups:
+        with _LOCK:
+            for source_index, entries in groups.items():
+                with pdfium.PdfDocument(documents[source_index].data) as doc:
+                    for index, number in entries:
+                        with closing(doc[number]) as source, closing(source.get_textpage()) as text:
+                            count = text.count_chars()
+                            if count > 200_000:
+                                raise ValueError('text-limit')
+                            haystack = unicodedata.normalize('NFC', text.get_text_range()).casefold()
+                            if cache is not None:
+                                cache.put((source_index, number), haystack)
+                            if needle in haystack:
+                                hits.append(index)
     return sorted(hits)
 
 

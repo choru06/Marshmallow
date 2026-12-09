@@ -101,7 +101,8 @@ Scope {
     property var remoteTool: null
     property string toolTab: "units"
     function openTools(tab) {
-        if (["units", "ratio", "color", "date", "text", "split", "zones", "random"].includes(tab)) toolTab = tab;
+        if (["units", "ratio", "color", "date", "text", "world", "split", "zones",
+             "profiles", "overview", "window-search", "navigator", "palette", "random"].includes(tab)) toolTab = tab;
         openPage("tools");
     }
     // Capture is shared by every output (CaptureState in shell.qml). Each
@@ -700,20 +701,22 @@ Scope {
     readonly property var dockPinOrder: (theme.editingOptions && Array.isArray(theme.editingOptions.pinnedApps)
         ? theme.editingOptions.pinnedApps : theme.pinnedApps) || []
     function appIsRunning(appId) {
-        const own = String(appId || "");
-        if (!own) return false;
+        const id = String(appId || "");
+        if (!id) return false;
         const entries = Artwork.AppIcons.entries || {};
         const exact = Artwork.AppIcons.exactEntries;
-        const entry = DockEntries.resolveEntry(own,entries,exact);
-        // A folded task count is not evidence for one of two case-distinct
-        // apps. Use the original live IDs (or exact count key) instead.
-        const ambiguous = entries[own.toLowerCase()] === null;
-        if (!ambiguous && Number(runningCounts[own.toLowerCase()]) > 0) return true;
-        if (ambiguous && scene.standaloneMonitor && Number(runningCounts[own]) > 0) return true;
-        return (scene.runningIds || []).some(open => {
-            const live=DockEntries.resolveEntry(open,entries,exact);
-            return entry ? live === entry : open === own;
-        });
+        const matches = (open, allowExact) => {
+            const raw = String(open);
+            const key = raw.toLowerCase();
+            if (!allowExact && entries[key] === null) return false;
+            const entry = DockEntries.resolveEntry(raw, entries, allowExact ? exact : null);
+            if (entry) return entry.id === id;
+            if (Object.prototype.hasOwnProperty.call(entries, key)) return false;
+            return raw === id;
+        };
+        return (scene.runningIds || []).some(open => matches(open, true))
+            || Object.keys(runningCounts).some(open => Number(runningCounts[open]) > 0
+                && matches(open, scene.standaloneMonitor));
     }
     function quotedAppName(name) { return "‘" + name + "’"; }
     // 이 after a final consonant, 가 after a vowel; 이(가) when it is not Hangul.
@@ -723,8 +726,8 @@ Scope {
         return (last - 0xAC00) % 28 === 0 ? "가" : "이";
     }
     function trackLaunch(appId, name, retry) {
-        const id = String(appId || "").toLowerCase();
-        if (!id || appIsRunning(String(appId))) return false;
+        const id = String(appId || "");
+        if (!id || appIsRunning(id)) return false;
         if (pinnedLauncher.hasPendingProfile(appId)) {
             // A second output may ask for the same launch; do not create a
             // second window observation, retry action or animation anchor.
@@ -751,6 +754,7 @@ Scope {
     function handleLaunchFailure(appId, appName, message) {
         const desktopId = String(appId || "");
         if (!desktopId) return;
+        const id = desktopId;
         if (pendingLaunchAnchor && pendingLaunchAnchor.desktopId === desktopId) clearLaunchAnchor();
         const request = pendingLaunch && pendingLaunch.desktopId === desktopId ? pendingLaunch : null;
         if (request) cancelLaunchFeedback();
@@ -758,7 +762,7 @@ Scope {
         const detail = quotedAppName(label) + ": " + String(message || qsTr("앱을 열지 못했습니다."));
         // Preserve another app's pending timer and retry. The error identifies
         // its own app even when the island is showing a more recent launch.
-        if (request && !appIsRunning(desktopId))
+        if (request && !appIsRunning(id))
             showNotice(detail, {kind: "launch", label: "다시 시도", name: "launchRetry", run: () => scene.retryLaunch(request)});
         else
             showNotice(detail);
@@ -773,16 +777,19 @@ Scope {
             showNotice(quotedAppName(appName || desktopId) + ": 실행 여부를 확인하지 못했습니다. 열린 창을 확인해 주세요.");
     }
     function settleLaunch() {
-        if (pendingLaunch && appIsRunning(pendingLaunch.desktopId || pendingLaunch.id)) cancelLaunchFeedback();
+        if (pendingLaunch && appIsRunning(pendingLaunch.id)) cancelLaunchFeedback();
     }
     function retryLaunch(request) {
-        if (!request || appIsRunning(request.desktopId || request.id) || pinnedLauncher.hasPendingProfile(request.desktopId || request.id)) return;
+        if (!request || appIsRunning(request.id) || pinnedLauncher.hasPendingProfile(request.desktopId || request.id)) return;
         if (typeof request.retry === "function") {
             request.retry();
             return;
         }
-        const entry = request.retry && request.retry.id ? request.retry : DockEntries.resolveEntry(request.desktopId || request.id,Artwork.AppIcons.entries,Artwork.AppIcons.exactEntries);
-        if (!entry) return;
+        const id = request.desktopId || request.id;
+        const exact = Artwork.AppIcons.exactEntries || {};
+        const folded = (Artwork.AppIcons.entries || {})[String(id).toLowerCase()];
+        const entry = request.retry && request.retry.id ? request.retry : exact[id] || folded;
+        if (!entry || String(entry.id) !== id) return;
         dismissDock();
         trackLaunch(entry.id, request.name, request.retry);
         pinnedLauncher.launch(entry, scene.theme.styleApps, scene.theme.flavour);
@@ -2182,13 +2189,14 @@ Scope {
                 target: island.body ? island.body.finishRaster : null
                 enabled: islandProbe.armed
                 function onPainted() {
-                    if (island.morphing && island.body.finishRaster.visible)
+                    const raster = island.body ? island.body.finishRaster : null;
+                    if (island.morphing && raster && raster.visible)
                         ++islandProbe.finishPainted;
                 }
             }
             function sampleFinish() {
-                const raster = island.body.finishRaster;
-                if (!raster.visible || !raster.available) {
+                const raster = island.body ? island.body.finishRaster : null;
+                if (!raster || !raster.visible || !raster.available) {
                     previousHeldRaster = "";
                     return;
                 }

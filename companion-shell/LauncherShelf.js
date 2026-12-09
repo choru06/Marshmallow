@@ -13,19 +13,20 @@ function geometry(width) {
     return {iconSize, iconX, shelfWidth, shelfX, showShelf: iconSize >= 32};
 }
 
-// Index once per observed running-app snapshot, rather than scanning it
-// independently in every visible tile. Preserve the original first-match rule.
+// Resolve each compositor ID through the same unambiguous catalogue as
+// the dock. Index the resolved desktop ID, not its folded spelling or the
+// wrapper object's identity (QML may expose a different wrapper).
 function runningIndex(ids, known, exact) {
-    const ordered = Array.from(ids || []);
     const first = new Map();
-    for (let i = 0; i < ordered.length; ++i) {
-        const entry = Dock.resolveEntry(ordered[i], known, exact);
-        if (entry && !first.has(entry.id)) first.set(entry.id,i);
+    for (const raw of ids || []) {
+        if (typeof raw !== "string" || !raw) continue;
+        const entry = Dock.resolveEntry(raw, known, exact);
+        if (!entry || typeof entry.id !== "string" || !entry.id || first.has(entry.id)) continue;
+        first.set(entry.id, raw);
     }
-    return {ordered, first};
+    return first;
 }
+
 function runningId(entry, known, index) {
-    if (!entry) return "";
-    const first=index.first.get(entry.id);
-    return first === undefined ? "" : index.ordered[first] || "";
+    return entry && typeof entry.id === "string" ? index.get(entry.id) || "" : "";
 }

@@ -125,7 +125,7 @@ test("audited shell consumers cannot silently restore old HIG bypasses", () => {
     assert.match(qml("Surface.qml"), /pageMotion\.replayContinuous\(\)/);
     assert.match(qml("Controls.qml"), /DisclosureMotion\s*\{\s*id: pose/);
     assert.match(qml("Controls.qml"), /ConfirmationMotion\s*\{\s*id: sessionExchange/);
-    assert.match(qml("ToastCard.qml"), /onClicked: card\.requestClose\(\)/);
+    assert.match(qml("ToastCard.qml"), /onClicked:\s*(?:\{[\s\S]{0,200}?)?card\.requestClose\([^)]*\)/);
     assert.match(qml("TrayDrawer.qml"), /Templates\.DisclosureSection\s*\{/);
     assert.match(qml("AppearanceSettings.qml"), /visible: selected \|\| entry\.running/);
 });

@@ -148,7 +148,7 @@ test('local illustrative twilight is continuous and yields to observed daylight'
     for (const value of [NaN, Infinity, -1, 1440, undefined, "360"]) assert.equal(W.daylightForMinute(value), 0);
 });
 
-const O = vm.runInNewContext(source.replace(/^\.pragma library\s*$/m, '') + '\n({observationGlyph, observationSummary})');
+const O = vm.runInNewContext(source.replace(/^\.pragma library\s*$/m, '') + '\n({observationGlyph, observationSummary, observationArt})');
 test("condition glyph uses only a real observation", () => {
     for(const r of [null,undefined,{}, {code:-1}, {code:"0"}, {code:0}])
         assert.equal(O.observationGlyph(r), "");
@@ -158,4 +158,25 @@ test("condition glyph uses only a real observation", () => {
     assert.equal(O.observationSummary("서울",reading,"celsius",true),"이전 날씨, 서울, 맑음, 3도, 체감 1도");
     assert.equal(O.observationSummary("서울",reading,"celsius",false),"서울, 맑음, 3도, 체감 1도");
     assert.equal(O.observationSummary("서울",null,"celsius",true),"날씨 정보 없음");
+});
+
+test("weather sugar artwork distinguishes observations and never invents a sky", () => {
+    for (const r of [null, undefined, {}, {code: -1}, {code: "0"}, {code: 0}, {code: 999}])
+        assert.equal(O.observationArt(r), null);
+    const cases = [[0,true,"sun"], [0,false,"moon"], [3,false,"cloud"],
+        [61,true,"rain"], [73,true,"snow"], [95,true,"storm"], [45,true,"fog"]];
+    const drawings = new Set();
+    for (const [code, isDay, kind] of cases) {
+        const p = O.observationArt({code,isDay});
+        assert.equal(p.kind, kind);
+        assert.ok(p.body || p.marks);
+        for (const path of [p.body,p.marks,p.highlight]) {
+            assert.equal(typeof path, "string");
+            assert.ok(path === "" || /^M [0-9]/.test(path));
+            assert.ok((path.match(/\d+(?:\.\d+)?/g) || []).every(n => Number(n) <= 48));
+        }
+        drawings.add(p.body + "|" + p.marks);
+    }
+    assert.equal(drawings.size, cases.length);
+    assert.equal(O.observationArt({code:61,isDay:false}).kind, "rain");
 });

@@ -231,15 +231,18 @@ ColumnLayout {
         return entry.text.slice(0, at) + entry.preeditText + entry.text.slice(at);
     }
     // Reuse the existing field without discarding a half-written new task.
-    function beginEdit(id) {
+    function beginEdit(id, expected) {
         if (submitting || editId || !tasks.writable) return;
         if (entry.inputMethodComposing && entry.activeFocus) Qt.inputMethod.commit();
         if (entry.inputMethodComposing) {
             submissionMessage = "입력 중인 글자를 먼저 확정하세요.";
             return;
         }
-        const item = tasks.items.find(value => value.id === id);
-        if (!item) return;
+        const item = Logic.taskActionItem(tasks.currentItems(), id, expected, "edit");
+        if (!item) {
+            submissionMessage = "할 일이 바뀌었습니다. 다시 확인하세요.";
+            return;
+        }
         addDraft = entry.text;
         editOriginal = item.text;
         editId = id;
@@ -398,30 +401,38 @@ ColumnLayout {
         event.accepted = true;
         const row = rows.itemAt(index);
         if (!row) return;
-        if (action === "edit") { row.requestEdit(); return; }
-        if (action === "remove") { row.requestRemove(); return; }
+        if (action === "edit") { if (!event.isAutoRepeat) row.requestEdit(); return; }
+        if (action === "remove") { if (!event.isAutoRepeat) row.requestRemove(); return; }
         const target = rows.itemAt(Logic.focusIndex(action, index, rows.count));
         if (target) target.focusAction();
     }
-    function changeTask(id, remove) {
+    function changeTask(id, remove, expected) {
         const visible = shownItems;
         const at = visible.findIndex(item => item.id === id);
+        if (at < 0) return;
         const next = visible[at + 1] || visible[at - 1];
-        const all = tasks.items;
-        const removed = remove ? all.find(item => item.id === id) : null;
-        const removedIndex = remove ? all.findIndex(item => item.id === id) : -1;
+        const all = tasks.currentItems();
+        const item = Logic.taskActionItem(all, id, expected, remove ? "remove" : "toggle");
+        if (!item) {
+            submissionMessage = "할 일이 바뀌었습니다. 다시 확인하세요.";
+            return;
+        }
+        const removed = remove ? item : null;
+        const removedIndex = remove ? all.indexOf(item) : -1;
         // Capture neighbours from the full list before the mutation, not
         // from the current filtered rows or the post-save settings snapshot.
         const record = removed ? {item: removed, index: removedIndex,
             beforeId: removedIndex > 0 ? all[removedIndex - 1].id : "",
             afterId: removedIndex + 1 < all.length ? all[removedIndex + 1].id : ""} : null;
-        const accepted = remove ? tasks.remove(id) : tasks.toggle(id);
+        const accepted = remove ? tasks.remove(id, expected) : tasks.toggle(id, expected);
         if (accepted && record) {
             undoStack = undoStack.concat([record]).slice(-5);
             undoWindow.restart();
             Qt.callLater(widget.resolveUndo);
         }
-        if (accepted) Qt.callLater(() => widget.focusTask(!remove && tasks.showCompleted ? id : next ? next.id : ""));
+        if (accepted) Qt.callLater(() => {
+            if (widget.visible) widget.focusTask(!remove && tasks.showCompleted ? id : next ? next.id : "");
+        });
     }
     Connections {
         target: widget.theme
@@ -704,8 +715,9 @@ ColumnLayout {
                 editButton.forceActiveFocus(Qt.TabFocusReason);
                 return true;
             }
-            function requestEdit() { if (editButton.visible && editButton.enabled) widget.beginEdit(taskId); }
-            function requestRemove() { if (removeButton.visible && removeButton.enabled) widget.changeTask(taskId, true); }
+            function actionTarget() { return Logic.taskActionTarget(taskId, taskLabel, taskDone); }
+            function requestEdit() { if (editButton.visible && editButton.enabled) widget.beginEdit(taskId, actionTarget()); }
+            function requestRemove() { if (removeButton.visible && removeButton.enabled) widget.changeTask(taskId, true, actionTarget()); }
             function neighborId(direction) {
                 const neighbor = widget.shownItems[index + direction];
                 return neighbor ? neighbor.id : "";
@@ -732,7 +744,14 @@ ColumnLayout {
                                        : ". Space 완료 전환, Enter 또는 F2 수정, Delete 삭제")
                 Accessible.onToggleAction: complete.click()
                 Keys.onPressed: event => widget.rowKey(taskRow.index, event)
-                onClicked: widget.changeTask(taskRow.taskId, false)
+                property var pressedTarget: undefined
+                onPressed: pressedTarget = taskRow.actionTarget()
+                onCanceled: pressedTarget = undefined
+                onClicked: {
+                    const target = pressedTarget === undefined ? taskRow.actionTarget() : pressedTarget;
+                    pressedTarget = undefined;
+                    widget.changeTask(taskRow.taskId, false, target);
+                }
                 background: PressSurface {
                     theme: widget.theme
                     pressed: complete.down
@@ -810,7 +829,14 @@ ColumnLayout {
                 enabled: tasks.writable && !widget.submitting && widget.editId === ""
                 symbol: "edit"
                 label: taskRow.taskLabel + " 수정"
-                onClicked: widget.beginEdit(taskRow.taskId)
+                property var pressedTarget: undefined
+                onPressed: pressedTarget = taskRow.actionTarget()
+                onCanceled: pressedTarget = undefined
+                onClicked: {
+                    const target = pressedTarget === undefined ? taskRow.actionTarget() : pressedTarget;
+                    pressedTarget = undefined;
+                    widget.beginEdit(taskRow.taskId, target);
+                }
             }
             TouchButton {
                 id: removeButton
@@ -824,7 +850,14 @@ ColumnLayout {
                 enabled: tasks.writable && widget.editId !== taskRow.taskId
                 symbol: "window-close"
                 label: taskRow.taskLabel + " 삭제"
-                onClicked: widget.changeTask(taskRow.taskId, true)
+                property var pressedTarget: undefined
+                onPressed: pressedTarget = taskRow.actionTarget()
+                onCanceled: pressedTarget = undefined
+                onClicked: {
+                    const target = pressedTarget === undefined ? taskRow.actionTarget() : pressedTarget;
+                    pressedTarget = undefined;
+                    widget.changeTask(taskRow.taskId, true, target);
+                }
             }
             TouchButton {
                 objectName: "taskMoveUp_" + taskRow.taskId

@@ -28,6 +28,5 @@ QtObject {
         }
         return lookup;
     }
-
     function source(entry, fallback, generic) { return ""; }
 }

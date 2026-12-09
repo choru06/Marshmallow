@@ -21,26 +21,41 @@ test('shelf and icon fit the content area without entering the menu hit target',
     assert.equal(shelf.geometry(NaN).iconSize, 0);
 });
 
-test('indexed running identity preserves first direct or alias match', () => {
+test('indexed running identity preserves first unambiguous catalogue match', () => {
     const a = {id:'A'}, b = {id:'B'}, clone = {id:'A'};
     const known = Object.assign(Object.create(null), {a, b, alias:a, aliasb:b, constructor:b});
-    const exact = {A:a,B:b};
     const original = (entry, ids) => {
-        if (!entry) return "";
-        return ids.find(id=>{
-            const live=Object.prototype.hasOwnProperty.call(exact,id) ? exact[id] : known[id.toLowerCase()];
-            return live && live.id===entry.id;
-        }) || "";
+        if (!entry) return '';
+        return Array.from(ids || []).find(open => {
+            const resolved = known[String(open).toLowerCase()];
+            return resolved && resolved.id === entry.id;
+        }) || '';
     };
     let seed = 42;
     const random = n => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) % n);
     const pool = ['a','A','b','B','alias','ALIAS','aliasb','constructor','__proto__','unknown',''];
     for (let i = 0; i < 500; i++) {
         const ids = Array.from({length:random(20)}, () => pool[random(pool.length)]);
-        const indexed = shelf.runningIndex(ids, known, exact);
+        const indexed = shelf.runningIndex(ids, known);
         for (const entry of [a, b, clone, {id:'unknown'}, {id:'constructor'}, null])
             assert.equal(shelf.runningId(entry, known, indexed), original(entry, ids));
     }
+});
+
+test('ambiguous folded desktop IDs never select a different app through a direct or alias shortcut', () => {
+    const upper = {id:'Editor'}, lower = {id:'editor'};
+    const known = Object.assign(Object.create(null), {editor:null, upper, lower});
+    const index = shelf.runningIndex(['EDITOR','LOWER','UPPER'],known);
+    assert.equal(shelf.runningId(upper,known,index),'UPPER');
+    assert.equal(shelf.runningId(lower,known,index),'LOWER');
+    assert.equal(shelf.runningId({id:'Editor'},known,index),'UPPER');
+    assert.equal(shelf.runningId({id:'EDITOR'},known,index),'');
+    const ambiguous = shelf.runningIndex(['EDITOR'],known);
+    assert.equal(shelf.runningId(upper,known,ambiguous),'');
+    assert.equal(shelf.runningId(lower,known,ambiguous),'');
+    const unique = Object.assign(Object.create(null),{editor:lower,alias:lower});
+    assert.equal(shelf.runningId(upper,unique,shelf.runningIndex(['ALIAS'],unique)),'');
+    assert.equal(shelf.runningId(lower,unique,shelf.runningIndex(['ALIAS'],unique)),'ALIAS');
 });
 
 test("launcher never activates the other case-distinct app or an ambiguous alias", () => {

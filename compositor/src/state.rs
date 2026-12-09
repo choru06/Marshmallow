@@ -16,7 +16,7 @@ use smithay::{
         wayland_server::{
             backend::{ClientData, ClientId, DisconnectReason},
             protocol::wl_surface::WlSurface,
-            Client, Display, DisplayHandle,
+            Client, Display, DisplayHandle, Resource,
         },
     },
     utils::{Clock, Logical, Monotonic, Rectangle},
@@ -26,6 +26,7 @@ use smithay::{
         content_type::ContentTypeState,
         cursor_shape::CursorShapeManagerState,
         relative_pointer::RelativePointerManagerState,
+        pointer_constraints::PointerConstraintsState,
         dmabuf::{DmabufGlobal, DmabufState},
         foreign_toplevel_list::ForeignToplevelListState,
         fractional_scale::FractionalScaleManagerState,
@@ -121,8 +122,21 @@ pub struct State {
 
     // Window model
     pub output: Output,
+    pub extra_outputs: Vec<crate::backend::headless::VirtualOutput>,
+    pub primary_lock_epoch: Option<u64>,
     pub space: Space<Window>,
     pub stack: Stack<Window>,
+    /// Coalesce membership/geometry changes until event-loop refresh.
+    pub auto_layout_dirty: bool,
+    pub viewport_slide_requested: bool,
+    pub(crate) strip_reorder_drag: Option<crate::shell::StripReorderDrag>,
+    pub(crate) strip_settle: Option<crate::shell::StripSettle>,
+    pub(crate) window_fades: Vec<crate::shell::WindowFade>,
+    pub(crate) prepared_close: Option<crate::shell::PreparedClose>,
+    pub(crate) closed_animations: Vec<crate::shell::ClosedAnimation>,
+    pub viewport_swipe: Option<crate::wm::gesture::ViewportSwipe>,
+    pub viewport_slide: Option<crate::wm::animation::ViewportSlide>,
+    pub viewport_slide_tick: std::time::Instant,
     pub workspace_subscribers: Vec<crate::handlers::workspace::Subscription>,
     pub membership_subscribers: Vec<crate::handlers::window_workspace::Manager>,
     pub(crate) membership_publication: Option<crate::handlers::window_workspace::Publication>,
@@ -135,6 +149,9 @@ pub struct State {
     pub popup_grab: Option<PopupGrab<Self>>,
     /// Last decision of the focus policy; focus is only re-applied when it changes.
     pub focus: Option<FocusTarget<WlSurface>>,
+    /// Explicit focus within the foreground transient family. A parent can
+    /// receive keyboard input while its nonmodal dialogs remain stacked above.
+    pub(crate) requested_window_focus: Option<Window>,
     /// `on_demand` layer surface the user interacted with.
     pub requested_layer: Option<WlSurface>,
     /// Usable area at the last layout pass, to detect exclusive-zone changes.
@@ -142,11 +159,13 @@ pub struct State {
 
     // Session lock
     pub lock: LockState,
+    pub lock_epoch: u64,
     pub lock_surface: Option<LockSurface>,
 
     // Input
     pub seat: Seat<State>,
     pub cursor_status: CursorImageStatus,
+    pub(crate) constraint_cursor_paint: crate::render::CursorPaint,
     pub dnd_icon: Option<WlSurface>,
     /// Key codes whose press was consumed by a compositor binding; their
     /// release must not reach clients either.
@@ -157,12 +176,18 @@ pub struct State {
     pub discarded_overview_touches: Vec<smithay::backend::input::TouchSlot>,
     pub idle_inhibitors: HashMap<WlSurface, usize>,
     pub(crate) touch_input: crate::touch::TouchInputState,
+    pub(crate) pointer_constraint_state: crate::pointer_constraints::ConstraintState,
     pub activation_ledger: crate::activation::ActivationLedger<
         ClientId, WlSurface, smithay::wayland::xdg_activation::XdgActivationToken,
     >,
 
     // Rendering
     pub needs_redraw: bool,
+    pub primary_dirty: bool,
+    pub screenshot_job: Option<std::thread::JoinHandle<()>>,
+    pub recording: Option<crate::recording::Recording>,
+    pub recording_capture: crate::backend::RecordingCapture,
+    pub recording_control: Option<crate::recording_control::Control>,
     pub drag_snap: Option<crate::grabs::DragSnap>,
     pub snap_preview_paint: crate::render::PreviewPaint,
     pub overview: Option<crate::overview::Overview<Window>>,
@@ -177,10 +202,16 @@ pub struct State {
     pub overview_touch_press: Option<(smithay::backend::input::TouchSlot, crate::overview::Press)>,
     pub snap_assist: Option<crate::shell::snap_assist::SnapAssist>,
     pub(crate) snap_groups: crate::wm::snap_groups::Groups<Window>,
+    pub group_session_path: Option<std::path::PathBuf>,
+    pub last_group_control: Option<std::time::Instant>,
+    pub auto_restore: Option<crate::group_auto_restore::Job>,
+    pub group_launch_throttle: crate::group_session::LaunchThrottle,
     pub assist_candidate_paint: crate::render::PreviewPaint,
     pub assist_thumbnail_paint: crate::render::ThumbnailPaint,
     pub assist_pointer: crate::wm::snap_assist::Pick<u32, Window>,
     pub assist_touch: crate::wm::snap_assist::Pick<smithay::backend::input::TouchSlot, Window>,
+    pub strip_ghost_paint: crate::render::PreviewPaint,
+    pub strip_marker_paint: crate::render::PreviewPaint,
 
     // Smithay protocol states that handler traits need access to
     pub compositor_state: CompositorState,
@@ -234,25 +265,13 @@ pub struct InitParams {
 
 impl State {
     pub fn new(params: InitParams) -> Result<Self, InitError> {
-        let InitParams {
-            display,
-            loop_handle,
-            loop_signal,
-            backend,
-            output,
-            config,
-            socket,
-        } = params;
-        let dh = display.handle();
-        let clock = Clock::new();
-
-        let socket_source = match &socket {
+        let socket_source = match &params.socket {
             Some(name) => ListeningSocketSource::with_name(name),
             None => ListeningSocketSource::new_auto(),
         }
         .map_err(|err| InitError::Socket(err.to_string()))?;
         let socket_name = socket_source.socket_name().to_os_string();
-        loop_handle
+        params.loop_handle
             .insert_source(socket_source, |stream, _, state| {
                 if let Err(err) = state
                     .display_handle
@@ -262,6 +281,27 @@ impl State {
                 }
             })
             .map_err(|err| InitError::EventLoop(err.to_string()))?;
+        let state = Self::initialize(params, socket_name)?;
+        info!(socket = ?state.socket_name, "listening");
+        Ok(state)
+    }
+
+    /// Initialize the compositor and dispatch real Wayland clients independently
+    /// of how their connections are accepted. The standalone constructor adds
+    /// its listening socket; embedded callers can insert connected streams.
+    pub(crate) fn initialize(params: InitParams, socket_name: OsString) -> Result<Self, InitError> {
+        let InitParams {
+            display,
+            loop_handle,
+            loop_signal,
+            backend,
+            output,
+            config,
+            socket: _,
+        } = params;
+        let dh = display.handle();
+        let clock = Clock::new();
+
         loop_handle
             .insert_source(
                 Generic::new(display, Interest::READ, Mode::Level),
@@ -303,6 +343,7 @@ impl State {
         SinglePixelBufferState::new::<Self>(&dh);
         CursorShapeManagerState::new::<Self>(&dh);
         RelativePointerManagerState::new::<Self>(&dh);
+        PointerConstraintsState::new::<Self>(&dh);
         TextInputManagerState::new::<Self>(&dh);
         InputMethodManagerState::new::<Self, _>(&dh, is_trusted);
         VirtualKeyboardManagerState::new::<Self, _>(&dh, is_trusted);
@@ -340,6 +381,8 @@ impl State {
         space.map_output(&output, (0, 0));
         let usable_area = layer_map_for_output(&output).non_exclusive_zone();
 
+        let config_reload = crate::reload::ReloadTask::with_wakeup(loop_signal.clone());
+        let stack = Stack::with_auto_layout(config.auto_layout_workspaces, config.viewport_workspaces, config.strip_workspaces, config.viewport_columns);
         info!(socket = ?socket_name, "listening");
 
         Ok(Self {
@@ -353,10 +396,22 @@ impl State {
             config_path: None,
             zone_profile_path: None,
             zone_profile_monitor: None,
-            config_reload: crate::reload::ReloadTask::default(),
+            config_reload,
             output,
+            extra_outputs: Vec::new(),
+            primary_lock_epoch: None,
             space,
-            stack: Stack::default(),
+            stack,
+            auto_layout_dirty: false,
+            viewport_slide_requested: false,
+            strip_reorder_drag: None,
+            strip_settle: None,
+            window_fades: Vec::new(),
+            prepared_close: None,
+            closed_animations: Vec::new(),
+            viewport_swipe: None,
+            viewport_slide: None,
+            viewport_slide_tick: std::time::Instant::now(),
             workspace_subscribers: Vec::new(),
             membership_subscribers: Vec::new(),
             membership_publication: None,
@@ -365,20 +420,29 @@ impl State {
             popups: PopupManager::default(),
             popup_grab: None,
             focus: None,
+            requested_window_focus: None,
             requested_layer: None,
             usable_area,
             lock: LockState::Unlocked,
+            lock_epoch: 0,
             lock_surface: None,
             seat,
             cursor_status: CursorImageStatus::default_named(),
+            constraint_cursor_paint: Default::default(),
             dnd_icon: None,
             suppressed_keys: Vec::new(),
             discarded_overview_buttons: Vec::new(),
             discarded_overview_touches: Vec::new(),
             idle_inhibitors: HashMap::new(),
             touch_input: crate::touch::TouchInputState::default(),
+            pointer_constraint_state: Default::default(),
             activation_ledger: crate::activation::ActivationLedger::default(),
             needs_redraw: true,
+            primary_dirty: false,
+            screenshot_job: None,
+            recording: None,
+            recording_capture: Default::default(),
+            recording_control: None,
             drag_snap: None,
             snap_preview_paint: crate::render::PreviewPaint::default(),
             overview: None,
@@ -392,10 +456,16 @@ impl State {
             overview_touch_press: None,
             snap_assist: None,
             snap_groups: Default::default(),
+            group_session_path: None,
+            last_group_control: None,
+            auto_restore: None,
+            group_launch_throttle: Default::default(),
             assist_candidate_paint: crate::render::PreviewPaint::candidate(),
             assist_thumbnail_paint: crate::render::ThumbnailPaint::default(),
             assist_pointer: Default::default(),
             assist_touch: Default::default(),
+            strip_ghost_paint: crate::render::PreviewPaint::default(),
+            strip_marker_paint: crate::render::PreviewPaint::default(),
             compositor_state,
             xdg_shell_state,
             layer_shell_state,
@@ -429,17 +499,64 @@ impl State {
         }
     }
 
+    pub fn outputs(&self) -> impl Iterator<Item = &Output> {
+        std::iter::once(&self.output).chain(self.extra_outputs.iter().map(|extra| &extra.output))
+    }
+
+    /// Publish additional outputs after initialization and before dispatching clients.
+    pub fn add_extra_outputs(&mut self, outputs: Vec<crate::backend::headless::VirtualOutput>) {
+        for extra in &outputs {
+            let _global = extra.output.create_global::<Self>(&self.display_handle);
+            self.space.map_output(&extra.output, extra.output.current_location());
+        }
+        self.extra_outputs.extend(outputs);
+        self.needs_redraw = true;
+    }
+
+    pub fn fanout_redraw(&mut self) {
+        if std::mem::take(&mut self.needs_redraw) {
+            self.primary_dirty = true;
+            for extra in &mut self.extra_outputs {
+                extra.dirty = true;
+            }
+        }
+    }
+
     /// Work done after every event-loop dispatch.
     pub fn refresh(&mut self) {
         self.space.refresh();
         self.validate_overview();
         self.validate_snap_assist();
         self.popups.cleanup();
-        if self.popup_grab.as_ref().is_some_and(PopupGrab::has_ended) {
-            self.popup_grab = None;
+        let mut lock_surface_removed = false;
+        if self.lock_surface.as_ref().is_some_and(|surface| !surface.wl_surface().is_alive()) {
+            self.lock_surface = None;
+            lock_surface_removed = true;
+        }
+        for extra in &mut self.extra_outputs {
+            if extra.lock_surface.as_ref().is_some_and(|surface| !surface.wl_surface().is_alive()) {
+                extra.lock_surface = None;
+                extra.dirty = true;
+                lock_surface_removed = true;
+            }
+        }
+        if lock_surface_removed {
+            self.cancel_lost_lock_input();
+            self.needs_redraw = true;
+            self.update_focus();
+            self.refresh_workspace_pointer();
+        }
+        for output in self.outputs() {
+            layer_map_for_output(output).cleanup();
         }
         self.refresh_layer_surfaces();
+        if self.refresh_popup_grab() {
+            self.update_focus();
+            self.refresh_workspace_pointer();
+        }
+        self.refresh_popup_constraints();
         self.refresh_interactive_grabs();
+        self.refresh_pointer_constraints();
         self.refresh_activation_tokens();
         if self.config_reload.is_pending() {
             self.poll_config_reload();
@@ -448,6 +565,12 @@ impl State {
         }
         self.foreign_toplevel_state.cleanup_closed_handles();
         self.refresh_idle_inhibition();
+        self.refresh_auto_layout();
+        self.advance_strip_reorder();
+        self.advance_strip_settle();
+        self.advance_viewport_slide();
+        self.advance_window_fades();
+        self.advance_closed_animations();
         self.refresh_workspace_subscribers();
         self.prune_membership_subscribers();
         if let Err(err) = self.display_handle.flush_clients() {

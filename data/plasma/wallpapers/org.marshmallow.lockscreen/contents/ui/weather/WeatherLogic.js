@@ -220,3 +220,42 @@ function observationSummary(place, reading, units, stale) {
     var summary = spokenSummary(place, reading, units);
     return summary ? (stale ? "이전 날씨, " : "") + summary : "날씨 정보 없음";
 }
+
+// Font-independent silhouettes reuse the validated observation glyph. These
+// constant 48x48 vector paths are not constructed from network metadata.
+function observationArt(reading) {
+    const glyph = observationGlyph(reading);
+    if (!glyph) return null;
+    const cloud = "M 12 29 C 6 29 4 25 6 20 C 7 16 11 14 15 15 C 16 9 21 6 26 8 C 31 8 34 12 34 16 C 40 15 44 19 43 24 C 42 28 39 29 35 29 Z";
+    const cloudLight = "M 9 21 Q 10 17 16 18 M 19 13 Q 23 9 28 12";
+    switch (glyph) {
+    case "☀":
+        return {kind: "sun",
+            body: "M 24 13 A 11 11 0 1 1 24 35 A 11 11 0 1 1 24 13 Z",
+            marks: "M 24 4 L 24 8 M 24 40 L 24 44 M 4 24 L 8 24 M 40 24 L 44 24 M 10 10 L 13 13 M 35 35 L 38 38 M 10 38 L 13 35 M 35 13 L 38 10",
+            highlight: "M 17 23 Q 18 17 24 16"};
+    case "☾":
+        return {kind: "moon",
+            body: "M 31 7 C 17 4 8 16 11 29 C 14 41 30 43 39 31 C 25 34 18 18 31 7 Z",
+            marks: "", highlight: "M 19 13 Q 12 19 15 27"};
+    case "☁":
+        return {kind: "cloud", body: cloud, marks: "", highlight: cloudLight};
+    case "☂":
+        return {kind: "rain", body: cloud,
+            marks: "M 15 34 L 12 40 M 25 34 L 22 40 M 35 34 L 32 40",
+            highlight: cloudLight};
+    case "❄":
+        return {kind: "snow", body: cloud,
+            marks: "M 24 32 L 24 44 M 19 35 L 29 41 M 29 35 L 19 41",
+            highlight: cloudLight};
+    case "ϟ":
+        return {kind: "storm", body: cloud,
+            marks: "M 26 31 L 20 37 L 27 37 L 23 44",
+            highlight: cloudLight};
+    case "≋":
+        return {kind: "fog", body: "",
+            marks: "M 7 15 Q 15 11 23 15 T 41 15 M 7 24 Q 15 20 23 24 T 41 24 M 7 33 Q 15 29 23 33 T 41 33",
+            highlight: ""};
+    default: return null;
+    }
+}

@@ -24,8 +24,8 @@ class ImportPathTests(unittest.TestCase):
         fdopen = os.fdopen
 
         @contextmanager
-        def open_source(fd, mode):
-            with fdopen(fd, mode) as source:
+        def open_source(fd, mode, **kwargs):
+            with fdopen(fd, mode, **kwargs) as source:
                 def read(size):
                     data = source.read(size)
                     before = os.fstat(fd)
