@@ -187,12 +187,14 @@ def copy_folder(source, expected, destination, destination_id, cancel, progress=
                 actual[path] = (is_directory, identity)
             if actual != recorded:
                 raise ValueError('staging contents changed')
+            # Cancellation may yield to another actor. Recheck selected
+            # path identities after this final cooperative boundary.
+            check_cancel(cancel)
             if (entry_identity(os.lstat(source)) != expected
                     or directory_identity(os.lstat(destination)) != destination_id
                     or directory_identity(os.stat(stage_name, dir_fd=dest, follow_symlinks=False)) != stage_id
                     or entry_identity(os.stat(name, dir_fd=stage, follow_symlinks=False)) != staged[0][2]):
                 raise ValueError('source or destination changed')
-            check_cancel(cancel)
             _rename_noreplace(stage, name, dest)
             published = True
             try:
