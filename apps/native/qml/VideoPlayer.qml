@@ -35,6 +35,8 @@ MallowWindow {
     property bool loopPending: false
     property int subtitleDelay: 0
     property var markers: []
+    property double markerRevision: 0
+    onMarkersChanged: markerRevision += 1
     property int fitMode: 0
     property bool autoNext: true
     property int subtitleSizeOffset: 0
@@ -99,6 +101,27 @@ MallowWindow {
             markerLabel.clear()
             statusText = ""
         } else statusText = qsTr("중복 위치 또는 마커 한도(128개)를 확인하세요.")
+    }
+    function markerActionIntent(marker, action) {
+        if (!loaded || !reviewDialog.visible || reviewDialog.composing
+                || (action === "seek" && (!player.seekable || !marker
+                    || !Review.validPosition(marker.position, player.duration)))) return null
+        return Review.markerIntent(markers, marker, generation, markerRevision, action)
+    }
+    function applyMarkerAction(expected, marker, action) {
+        const current = markerActionIntent(marker, action)
+        if (!Review.sameMarkerIntent(expected, current)) return false
+        if (action === "seek") seekTo(current.position)
+        else markers = markers.filter(m => m.position !== current.position || m.label !== current.label)
+        return true
+    }
+    function adjacentReviewMarker(direction) {
+        return loaded && player.seekable && reviewDialog.visible && !reviewDialog.composing
+            ? Review.adjacentMarker(markers, player.position, player.duration, direction) : null
+    }
+    function stepReviewMarker(direction) {
+        const marker = adjacentReviewMarker(direction)
+        return applyMarkerAction(markerActionIntent(marker, "seek"), marker, "seek")
     }
     function markerCopyIntent() {
         return loaded && reviewDialog.visible && !reviewDialog.composing
@@ -491,6 +514,25 @@ MallowWindow {
                         root.copyReviewMarkers(expected)
                     }
                 }
+                RowLayout {
+                    Layout.fillWidth: true
+                    MallowButton {
+                        theme: root.theme
+                        objectName: "videoPreviousMarker"
+                        Layout.fillWidth: true
+                        text: qsTr("이전 마커")
+                        enabled: !!root.adjacentReviewMarker(-1)
+                        onClicked: root.stepReviewMarker(-1)
+                    }
+                    MallowButton {
+                        theme: root.theme
+                        objectName: "videoNextMarker"
+                        Layout.fillWidth: true
+                        text: qsTr("다음 마커")
+                        enabled: !!root.adjacentReviewMarker(1)
+                        onClicked: root.stepReviewMarker(1)
+                    }
+                }
                 Repeater {
                     model: root.markers
                     delegate: RowLayout {
@@ -501,13 +543,29 @@ MallowWindow {
                             theme: root.theme
                             Layout.fillWidth: true
                             text: root.timeText(modelData.position, true) + " · " + modelData.label
-                            onClicked: root.seekTo(modelData.position)
+                            enabled: !!root.markerActionIntent(modelData, "seek")
+                            property var heldMarker: undefined
+                            onPressed: heldMarker = root.markerActionIntent(modelData, "seek")
+                            onCanceled: heldMarker = undefined
+                            onClicked: {
+                                const expected = heldMarker === undefined ? root.markerActionIntent(modelData, "seek") : heldMarker
+                                heldMarker = undefined
+                                root.applyMarkerAction(expected, modelData, "seek")
+                            }
                         }
                         MallowButton {
                             theme: root.theme
                             text: "×"
                             Accessible.name: qsTr("마커 삭제")
-                            onClicked: root.markers = root.markers.filter((m,i) => i !== index)
+                            enabled: !!root.markerActionIntent(modelData, "remove")
+                            property var heldMarker: undefined
+                            onPressed: heldMarker = root.markerActionIntent(modelData, "remove")
+                            onCanceled: heldMarker = undefined
+                            onClicked: {
+                                const expected = heldMarker === undefined ? root.markerActionIntent(modelData, "remove") : heldMarker
+                                heldMarker = undefined
+                                root.applyMarkerAction(expected, modelData, "remove")
+                            }
                         }
                     }
                 }

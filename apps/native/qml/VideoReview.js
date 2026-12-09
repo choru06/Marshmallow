@@ -88,3 +88,30 @@ function sameMarkerReport(pressed, current) {
     return !!pressed && !!current && !!current.text && pressed.generation === current.generation
         && pressed.index === current.index && pressed.text === current.text;
 }
+
+// A marker is identified by its position and label, not its delegate index.
+function markerIntent(markers, marker, generation, revision, action) {
+    if (!Array.isArray(markers) || !marker || !Number.isSafeInteger(generation)
+            || !Number.isSafeInteger(revision) || !["seek","remove"].includes(action)) return null;
+    const matches = markers.filter(m => m && m.position === marker.position && m.label === marker.label);
+    if (matches.length !== 1 || !Number.isSafeInteger(marker.position) || marker.position < 0
+            || typeof marker.label !== "string" || !marker.label.trim() || marker.label.length > 80) return null;
+    return {generation, revision, position:marker.position, label:marker.label, action};
+}
+function sameMarkerIntent(a,b) {
+    return !!a && !!b && a.generation === b.generation && a.revision === b.revision
+        && a.position === b.position && a.label === b.label && a.action === b.action;
+}
+
+// Strict neighbours: no wrap, skip markers outside the current duration.
+// A position exactly on a marker goes to its next/previous neighbour.
+function adjacentMarker(markers, position, duration, direction) {
+    if (!Array.isArray(markers) || !validPosition(position,duration)
+            || (direction !== -1 && direction !== 1)) return null;
+    let result = null;
+    for (const m of markers) {
+        if (!m || !validPosition(m.position,duration) || (m.position-position)*direction <= 0) continue;
+        if (!result || (m.position-result.position)*direction < 0) result = m;
+    }
+    return result;
+}
