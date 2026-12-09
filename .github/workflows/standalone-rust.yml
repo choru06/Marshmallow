@@ -1,6 +1,8 @@
 name: Standalone Rust protocol checks
 on:
   push:
+    branches: [main]
+    tags: ['**']
     paths:
       - 'protocols/marshmallow-window-workspace-v1.xml'
       - 'companion-shell/standalone/**'
@@ -12,6 +14,7 @@ on:
       - 'companion-shell/standalone/**'
       - 'tests/test_standalone_logic.js'
       - '.github/workflows/standalone-rust.yml'
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:

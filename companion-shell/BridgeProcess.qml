@@ -95,6 +95,7 @@ Scope {
                 if (worker.exitDone) request.finishWhenReady();
             }
         }
+        onRunningChanged: request.workerStateChanged(worker.ticket)
         onExited: (exitCode, exitStatus) => {
             if (!request.active || worker.exitDone) return;
             worker.resultCode = exitCode;
@@ -117,9 +118,36 @@ Scope {
         interval: 500
         onTriggered: request.finishWhenReady()
     }
-    function checkLaunch() {
-        if (active && !worker.running && !worker.exitDone)
-            complete(worker.ticket, -1, 0);
+    function checkLaunch(ticket = worker.ticket) {
+        if (active && ticket === worker.ticket && !worker.running && !worker.exitDone)
+            complete(ticket, -1, 0);
+    }
+    function workerStateChanged(ticket) {
+        if (!active || ticket !== worker.ticket || worker.exitDone) return;
+        // FailedToStart only emits runningChanged. It may occur after the
+        // one-shot launch watchdog. Defer so a normal exit can publish its
+        // result first; the captured ticket cannot retire another request.
+        if (!worker.running) Qt.callLater(() => request.checkLaunch(ticket));
+        // Quickshell also emits runningChanged when the actual PID arrives.
+        else if (timedOut) terminateTimedOut(ticket);
+    }
+    function terminateTimedOut(ticket) {
+        if (!active || ticket !== worker.ticket || worker.exitDone || !timedOut) return;
+        if (!worker.running) {
+            complete(ticket, -1, 0);
+            return;
+        }
+        // running can describe a QProcess before it has a PID. Never pass
+        // zero/invalid PID through signal(), which forwards to Unix kill().
+        const pid = worker.processId;
+        if (Number.isSafeInteger(pid) && pid > 0) worker.signal(9);
+        else worker.running = false;
+    }
+    function expire(ticket) {
+        // Ignore an already observed exit and reentrant timeout publication.
+        if (!active || ticket !== worker.ticket || worker.exitDone || timedOut) return;
+        timedOut = true;
+        terminateTimedOut(ticket);
     }
     Timer {
         id: launchCheck
@@ -130,12 +158,6 @@ Scope {
     Timer {
         id: deadline
         interval: request.timeoutMs
-        onTriggered: {
-            // Ignore a deadline already queued when exit was observed.
-            if (!request.active || worker.exitDone) return;
-            request.timedOut = true;
-            if (worker.running) worker.signal(9);
-            else request.complete(worker.ticket, -1, 0);
-        }
+        onTriggered: request.expire(worker.ticket)
     }
 }

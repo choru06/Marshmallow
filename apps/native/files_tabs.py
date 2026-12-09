@@ -30,6 +30,7 @@ class BrowserTab:
     _cache_rows: list | None = field(default=None, init=False, repr=False, compare=False)
     _ordered_rows: dict = field(default_factory=dict, init=False, repr=False, compare=False)
     _name_keys: dict | None = field(default=None, init=False, repr=False, compare=False)
+    _initial_keys: dict | None = field(default=None, init=False, repr=False, compare=False)
     _last_view: tuple | None = field(default=None, init=False, repr=False, compare=False)
     _last_matches: tuple = field(default=(), init=False, repr=False, compare=False)
 
@@ -44,6 +45,7 @@ class BrowserTab:
         if rows is not self._cache_rows:
             self._ordered_rows.clear()
             self._name_keys = None
+            self._initial_keys = None
             self._last_view = None
             self._last_matches = ()
             self._cache_rows = rows
@@ -58,17 +60,23 @@ class BrowserTab:
         terms = files.search_terms(self.query)
         if terms and self._name_keys is None:
             self._name_keys = index_names(self.snapshot['rows'])
-        view = (order, self.hidden, self.category, terms)
+        has_initials = bool(files.initial_terms(self.query, terms))
+        if has_initials and self._initial_keys is None:
+            self._initial_keys = files.index_initials(self._name_keys)
+        # Entering/leaving initial mode can widen results without changing
+        # the normalized terms (e.g. removing quotes around ㄱㅅ).
+        view = (order, self.hidden, self.category, terms, has_initials)
         previous = self._last_view
         if previous == view:
             return list(self._last_matches)
         if (terms and previous is not None and previous[:3] == view[:3]
+                and previous[4] == has_initials
                 and files.search_refines(previous[3], terms)):
             result = filter_rows(self._last_matches, self.query, True, 'name',
-                                 name_keys=self._name_keys, _terms=terms)
+                                 name_keys=self._name_keys, _terms=terms, initial_keys=self._initial_keys)
         else:
             result = filter_rows(rows, self.query, self.hidden, 'name', name_keys=self._name_keys,
-                                 category=self.category, _terms=terms)
+                                 category=self.category, _terms=terms, initial_keys=self._initial_keys)
         # One view per tab, including ordinary browsing without a query.
         # Never cache write/approval identities;
         # return a separate list so callers cannot mutate our candidate set.
@@ -101,6 +109,7 @@ class BrowserTab:
             self._cache_rows = None
             self._ordered_rows.clear()
             self._name_keys = None
+            self._initial_keys = None
             self._last_view = None
             self._last_matches = ()
         self.error = ''

@@ -663,6 +663,62 @@ Item {
             keyClick(Qt.Key_Left);
             compare(first.position, 100);
         }
+        function test_key_release_cannot_commit_physical_scrub_data() {
+            return [{tag:"mouse",touch:false},{tag:"touch",touch:true}];
+        }
+        function test_key_release_cannot_commit_physical_scrub(data) {
+            const slider=progress.slider;
+            slider.forceActiveFocus(Qt.TabFocusReason);
+            const y=slider.height/2, start=sliderX(0.125), target=sliderX(0.75);
+            const finger=data.touch?touchEvent(slider):null;
+            if (finger) finger.press(0,slider,start,y).commit();
+            else mousePress(slider,start,y);
+            try {
+                if (finger) finger.move(0,slider,target,y).commit();
+                else mouseMove(slider,target,y);
+                tryVerify(()=>progress.previewActive && slider.pressed);
+                fuzzyCompare(progress.previewPosition,180,1);
+                for (const key of [Qt.Key_A,Qt.Key_PageUp,Qt.Key_Left,Qt.Key_Right,Qt.Key_Home,Qt.Key_End]) {
+                    for (const modifiers of [Qt.NoModifier,Qt.ControlModifier,Qt.ShiftModifier]) {
+                        keyClick(key,modifiers);
+                        verify(slider.pressed && progress.editing);
+                        fuzzyCompare(progress.previewPosition,180,1);
+                        compare(first.positionWrites,0);
+                    }
+                }
+            } finally {
+                if (finger) finger.release(0,slider,target,y).commit();
+                else mouseRelease(slider,target,y);
+            }
+            tryCompare(first,"positionWrites",1);
+            fuzzyCompare(first.position,180,1);
+            compare(progress.editing,false);
+        }
+        function test_native_keyboard_owner_survives_unrelated_release() {
+            const slider=progress.slider;
+            first.position=100;
+            first.positionWrites=0;
+            theme.mediaSeekStep=15;
+            slider.forceActiveFocus(Qt.TabFocusReason);
+            keyPress(Qt.Key_Right);
+            try {
+                compare(slider.pressed,true);
+                compare(progress.previewPosition,115);
+                for (const key of [Qt.Key_A,Qt.Key_PageUp,Qt.Key_Left,Qt.Key_End]) {
+                    keyClick(key);
+                    compare(slider.pressed,true);
+                    compare(progress.previewPosition,115);
+                    compare(first.positionWrites,0);
+                }
+            } finally { keyRelease(Qt.Key_Right); }
+            compare(first.positionWrites,1);
+            compare(first.position,115);
+            keyClick(Qt.Key_Right,Qt.ControlModifier);
+            compare(first.positionWrites,1);
+            keyClick(Qt.Key_Left);
+            compare(first.positionWrites,2);
+            compare(first.position,100);
+        }
         function test_seek_drag_escape_restores_live_position_without_write() {
             const slider = progress.slider;
             slider.forceActiveFocus(Qt.TabFocusReason);

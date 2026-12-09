@@ -112,6 +112,40 @@ Item {
             compare(extras.history.length,0);
             stop(watcher);
         }
+        function test_clipboard_revocation_during_command_publication() {
+            const watcher = process("clipboardWatcher");
+            extras.recordingMinutes = 15;
+            function revoke() {
+                extras.recordingAllowed = false;
+                extras.recordingAllowed = true;
+            }
+            watcher.commandChanged.connect(revoke);
+            verify(!extras.setRecording(true));
+            watcher.commandChanged.disconnect(revoke);
+            verify(!watcher.running);
+            verify(!extras.recording && !extras.recordingReady && !extras.recordingStopping);
+            compare(extras.recordingDeadline, 0);
+            compare(extras.history.length, 0);
+            verify(extras.clipboardMessage.includes("세션"));
+            verify(extras.setRecording(true));
+            send(watcher, {ready:true});
+            send(watcher, {text:"fresh"});
+            compare(extras.history, ["fresh"]);
+            extras.setRecording(false);
+            stop(watcher);
+        }
+        function test_clipboard_start_failure_without_exit_is_recoverable() {
+            const watcher = process("clipboardWatcher");
+            verify(extras.setRecording(true));
+            watcher.running = false;
+            tryCompare(extras, "recording", false);
+            verify(!extras.recordingReady && !extras.recordingStopping);
+            compare(extras.recordingDeadline, 0);
+            verify(extras.setRecording(true));
+            send(watcher, {ready:true});
+            extras.setRecording(false);
+            stop(watcher);
+        }
         function test_clipboard_restart_waits_for_previous_exit() {
             card = cardComponent.createObject(root, {extras: extras});
             verify(card !== null);

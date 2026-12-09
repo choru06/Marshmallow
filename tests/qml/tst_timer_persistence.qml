@@ -85,6 +85,35 @@ TestCase {
             }
         } finally { countdown.completed.disconnect(replace); }
     }
+    function test_property_reentry_cannot_replace_a_timer_before_completion_commits() {
+        config.applyOptions(config.normalized({shellNotifications:true,timerCompletionSound:true}));
+        verify(countdown.startFocus(5));
+        finishBothWrites();
+        let attempted=false;
+        let accepted=true;
+        const replace=()=>{
+            if (!attempted && countdown.remaining===0) {
+                attempted=true;
+                accepted=countdown.startBreak(3);
+            }
+        };
+        countdown.remainingChanged.connect(replace);
+        try {
+            countdown.tick(countdown.endsAt);
+            verify(attempted);
+            verify(!accepted);
+            verify(countdown.finished && !countdown.active);
+            compare(countdown.total,300);
+            compare(earcons.count,1);
+            compare(earcons.signalArguments[0][0],"focus");
+            finishBothWrites();
+            compare(config.timerSession,null);
+            verify(!config.doNotDisturb);
+            verify(countdown.startBreak(3));
+            compare(countdown.total,180);
+            finishBothWrites();
+        } finally { countdown.remainingChanged.disconnect(replace); }
+    }
     function test_completion_sound_respects_quiet_late_and_restored_expiry() {
         config.applyOptions(config.normalized({shellNotifications:true,timerCompletionSound:true,doNotDisturb:true}));
         verify(countdown.startSeconds(1));

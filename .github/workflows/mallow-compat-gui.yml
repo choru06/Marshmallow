@@ -1,6 +1,8 @@
 name: Mallow Compat GUI
 "on":
   push:
+    branches: [main]
+    tags: ['**']
     paths:
       - 'apps/compat/**'
       - 'apps/native/host.py'
@@ -14,6 +16,7 @@ name: Mallow Compat GUI
       - 'apps/native/core.py'
       - 'apps/native/qml/Marshmallow/Kit/**'
       - '.github/workflows/mallow-compat-gui.yml'
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:

@@ -1,4 +1,8 @@
+import random
 import unittest
+from unittest.mock import patch
+
+from apps.native import calculation_notebook as core
 from apps.native.calculation_notebook import evaluate_notebook, validate_notebook_source, notebook_report, NotebookEvaluator
 
 
@@ -96,3 +100,45 @@ class NotebookTests(unittest.TestCase):
         self.assertEqual(actual, evaluate_notebook(changed))
         self.assertEqual(evaluator.evaluate(changed.replace('２', '３')),
                          evaluate_notebook(changed.replace('２', '３')))
+
+
+class MovedExpressionsTests(unittest.TestCase):
+    def test_insert_and_reorder_independent_rows_without_recalculation(self):
+        evaluator = core.NotebookEvaluator()
+        evaluator.evaluate('a=2+3\nb=7*9\nc=1/0\nd=17/2')
+        with patch.object(core, 'calculate', wraps=core.calculate) as calculate:
+            actual = evaluator.evaluate('# header\nd=17/2\na=2+3\nc=1/0\nb=7*9')
+        self.assertEqual([r['result'] for r in actual['rows']], ['', '8.5', '5', '', '63'])
+        self.assertEqual(actual['rows'][3]['error'], '0으로 나눌 수 없습니다.')
+        self.assertEqual(calculate.call_count, 0)
+
+    def test_duplicate_expansions_share_work_but_references_are_revalidated(self):
+        evaluator = core.NotebookEvaluator()
+        source = 'a=2+3\nb=2+3\n$a*2\n$b*2\na=1/0\n$a\n$ans\n1/0'
+        with patch.object(core, 'calculate', wraps=core.calculate) as calculate:
+            actual = evaluator.evaluate(source)
+        self.assertEqual([r['kind'] for r in actual['rows']], ['result']*4 + ['error']*4)
+        self.assertEqual([r['result'] for r in actual['rows']], ['5','5','10','10','','','',''])
+        self.assertEqual(calculate.call_count, 3)
+        self.assertEqual(actual, core.evaluate_notebook(source))
+
+    def test_random_structural_edits_and_snapshot_retirement(self):
+        rng = random.Random(1907)
+        evaluator = core.NotebookEvaluator()
+        pool = ['a=3', 'a=4', '$a*3', '$1+1', '$ans/3', '7/3', '1/0', 'ans=4', '# note', '', 'b=2', '$b']
+        rows = pool[:]
+        for _ in range(2000):
+            at = rng.randrange(len(rows)+1)
+            if at == len(rows) or (len(rows)<100 and rng.random()<0.3):
+                rows.insert(at,rng.choice(pool))
+            elif rng.random()<0.4:
+                rows.pop(at)
+            else:
+                rows[at] = rng.choice(pool)
+            source = '\n'.join(rows)
+            self.assertEqual(evaluator.evaluate(source), core.evaluate_notebook(source))
+        evaluator.evaluate('123456789+987654321\n2+3')
+        evaluator.evaluate('2+3')
+        with patch.object(core, 'calculate', wraps=core.calculate) as calculate:
+            evaluator.evaluate('123456789+987654321')
+        self.assertEqual(calculate.call_count, 1)

@@ -1,0 +1,11 @@
+# Native initial snapshot reuse
+
+Base 91080aca64e8e56641834fd1c80b22386376eee2. The actual CLI path calls shell_preferences, constructs AppHost (resolves palette/motion/material/font), then follow_shell -> reload_shell, which previously rebuilt the same theme before engine.load. #1534 introduced the reload projection key only after the first reload. Seed it from the constructor only on CLI launch and only when a complete resolution has stable design/palette resource stamps and system font before/after. Initial battery value is the one actually passed to the resolver; reload still observes live battery, system mode and strict settings, installs file/directory watchers and timers. Defaults are canonicalized on both sides. Failed reads, fallback/partial resolution, changes during build, CLI overrides, explicit local theme changes and later preference changes preserve the existing rebuild/retry semantics. No deferred work or shared cross-process cache.
+
+## Local evidence
+
+Exact helper module FNV-1a 99d79725, CPython 3.13.5. Three pure helper regressions passed using real temporary files, including changed design/font during resolution, missing resource and incomplete fallback. Real Qt integration regression added (initial build reuse, battery and settings invalidation, explicit local theme change); not executed here. A CPU-only fixture executes the actual baseline accessible_palette + three material_opacity operations per build (extracted production functions, source FNV-1a validated), plus actual snapshot key metadata checks. It models two builds versus one, sets synthetic completion flags, uses synthetic colors and temporary resource files; does not execute Qt, JS, settings I/O or application startup. 101 alternating warm-cache pairs after four warmups, p50/p95/p99 ms:
+- ordinary 0.32153 / 0.90402 / 2.00305 -> 0.21178 / 0.35736 / 0.54470
+- custom high contrast 3.03632 / 4.16771 / 5.08133 -> 1.55941 / 2.28701 / 4.09193
+
+These measurements show isolated CPU work reduction, not actual startup latency; p95/p99 are noisy. One full initial resolution is removed when the key matches, but no GUI/cold/warm end-to-end speedup is claimed. Draft pending CI and revision-matched Qt benchmark.
