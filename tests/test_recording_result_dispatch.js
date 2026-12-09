@@ -52,3 +52,12 @@ test("completion owns publication and cleanup; nested playback is rejected",()=>
     assert.equal(calls.length,1);assert.equal(s.resultGate.attempt,null);
     assert.equal(s.runResult("play",file),true);assert.equal(calls.length,2);
 });
+
+test("retired metadata is cleared on history removal during and after publication",()=>{
+    const {s,file,target,replace,done}=fixture();assert.equal(s.runResult("inspect",file),true);
+    let armed=true;
+    intercept(s,"resultInfo",v=>{if(v&&armed){armed=false;replace([]);replace([target]);}});
+    done();assert.equal(s.resultInfo,null);
+    assert.equal(s.runResult("inspect",file),true);done();assert.equal(s.resultInfo.target,target);
+    replace([]);replace([target]);assert.equal(s.resultInfo,null);
+});
