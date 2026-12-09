@@ -111,9 +111,8 @@ pub fn search(state:&State,query:&str,workspace:u32,filter:&str,page:u32)->Strin
     let active=state.stack.active_workspace();
     let mut hits=Vec::new();
     let mut peer_cache:HashMap<String,Vec<Fields>>=HashMap::new();
-    for (z,(window,number)) in state.stack.all_with_workspace().enumerate() {
+    for (z,(window,number,hidden)) in state.stack.overview_entries().enumerate() {
         if workspace!=0&&u32::from(number)!=workspace { continue; }
-        let hidden=state.stack.is_minimized(window);
         let group=state.snap_groups.group_of(window);
         if !eligible(filter,hidden,group.is_some()) { continue; }
         // An incomplete foreign identity must not produce an actionable
@@ -173,7 +172,7 @@ mod tests {
             for requested in 0..=(size.div_ceil(8)+2) as u32 {
                 let (_,start,end)=page_range(size,requested);
                 let mut actual=rows.clone();
-                assert_eq!(sorted_page(&mut actual,start,end,compare),&expected[start..end]);
+                assert_eq!(&*sorted_page(&mut actual,start,end,compare),&expected[start..end]);
             }
         }
     }
