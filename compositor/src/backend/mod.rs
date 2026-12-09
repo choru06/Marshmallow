@@ -142,6 +142,7 @@ macro_rules! scene {
             overview: $state.overview.as_ref().map(|view| (view, &$state.overview_paint)),
             overview_exit: $state.overview_exit.as_ref().map(|exit| (exit, &$state.overview_paint)),
             strip_preview: $state.strip_reorder_preview().map(|preview| (preview, &$state.strip_ghost_paint, &$state.strip_marker_paint)),
+            focus_ring: Some((&$state.focus_ring_paint, &$state.config.appearance, $state.focused_window())),
         }
     }};
 }
@@ -408,6 +409,7 @@ impl State {
         let strip_settle_offsets = self.strip_settle_render_offsets();
         let window_fades = self.window_fade_scene();
         let close_frames = self.close_animation_frames();
+        let focused_window = self.focused_window();
         let Some(extra) = self.extra_outputs.get_mut(index) else { return };
         if extra.backend.busy() || extra.backend.failed() || extra.backend.is_suspended()
             || (!extra.dirty && !(pending && extra.lock_epoch != Some(epoch))) { return; }
@@ -429,6 +431,7 @@ impl State {
             thumbnail_paint: &self.assist_thumbnail_paint,
             overview: self.overview.as_ref().map(|view| (view, &self.overview_paint)),
             overview_exit: self.overview_exit.as_ref().map(|exit| (exit, &self.overview_paint)),
+            focus_ring: Some((&self.focus_ring_paint, &self.config.appearance, focused_window)),
         };
         match extra.backend.render(&scene, pending && extra.lock_epoch != Some(epoch)) {
             Ok(Some(states)) => {
@@ -480,6 +483,7 @@ impl State {
         let strip_settle_offsets = self.strip_settle_render_offsets();
         let window_fades = self.window_fade_scene();
         let close_frames = self.close_animation_frames();
+        let focused_window = self.focused_window();
         let Some(extra) = self.extra_outputs.get_mut(index) else { return };
         let scene = Scene {
             usable, viewport_offset, strip_settle_offsets, window_fades, close_frames,
@@ -492,6 +496,7 @@ impl State {
             assist_cards: Vec::new(), thumbnail_paint: &self.assist_thumbnail_paint,
             overview: self.overview.as_ref().map(|view| (view, &self.overview_paint)),
             overview_exit: self.overview_exit.as_ref().map(|exit| (exit, &self.overview_paint)),
+            focus_ring: Some((&self.focus_ring_paint, &self.config.appearance, focused_window)),
         };
         match extra.backend.capture(&scene, path) {
             Ok(size) => info!(path = %path.display(), width = size.w, height = size.h, "virtual screenshot written"),
@@ -531,6 +536,7 @@ impl State {
         let strip_settle_offsets = self.strip_settle_render_offsets();
         let window_fades = self.window_fade_scene();
         let close_frames = self.close_animation_frames();
+        let focused_window = self.focused_window();
         let Some(extra) = self.extra_outputs.get_mut(output_index - 1) else {
             return Err("unknown screencopy output index".into());
         };
@@ -555,6 +561,7 @@ impl State {
             thumbnail_paint: &self.assist_thumbnail_paint,
             overview: self.overview.as_ref().map(|view| (view, &self.overview_paint)),
             overview_exit: self.overview_exit.as_ref().map(|exit| (exit, &self.overview_paint)),
+            focus_ring: Some((&self.focus_ring_paint, &self.config.appearance, focused_window)),
         };
         extra.backend.capture_rgba(&scene).map_err(|err| err.to_string())
     }
