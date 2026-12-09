@@ -30,6 +30,10 @@ Item {
         }
     }
     Component {
+        id: additionalStudio
+        Shell.ThemeStudio { width: 760; visible: false }
+    }
+    Component {
         id: surfaceComponent
         Shell.MaterialSurface { x: 20; y: 20; z: 100; width: 260; height: 150; color: "#F5D8E3"; radius: 28 }
     }
@@ -402,6 +406,100 @@ Item {
             compare(config.surfaceMaterials.dock, "glass");
             compare(config.surfaceMaterials.widget, "pearl");
         }
+        function test_draft_manual_recipe_history_and_conflict_resolution_share_one_transaction() {
+            config.applyOptions(config.normalized({material:"porcelain",customAccent:"#426B80",
+                animationsEnabled:false,reducedMotion:true,memo:"개인"}));
+            activate("themeDraftStart");
+            activate("recipeScope_material");
+            activate("themeRecipe_grape-jelly");
+            studio.mode = "mix";
+            verify(control("themeDraftBoard").visible);
+            activate("material_pudding");
+            activate("effect_prism");
+            verify(studio.editOption("surfaceRadius",34));
+            verify(studio.editRole("dock","paper"));
+            verify(studio.editAppearance({colorMode:"accent",customAccent:"#AABBCC"}));
+            compare(store.writeCount,0);
+            compare(config.material,"porcelain");
+            compare(control("themeDraftPreview").sampleTheme.material,"pudding");
+            compare(control("themeDraftPreview").sampleTheme.materialForRole("dock"),"paper");
+            compare(studio.detailOptions.effectLayers.includes("prism"),true);
+            activate("themeDraftUndo");
+            compare(studio.detailOptions.customAccent,"#426B80");
+            activate("themeDraftRedo");
+            compare(studio.detailOptions.customAccent,"#AABBCC");
+            config.setSurfaceMaterial("dock","glass"); flush();
+            verify(studio.recipeDraftPlan.conflicts.includes("surface:dock"));
+            activate("themeDraftKeepCurrent");
+            compare(studio.recipeDraftPlan.conflicts.length,0);
+            compare(studio.detailOptions.surfaceMaterials.dock,"glass");
+            compare(studio.detailOptions.material,"pudding");
+            compare(studio.draftUndoStack.length,0);
+            const writes = store.writeCount;
+            activate("themeDraftApply"); flush();
+            compare(store.writeCount,writes+1);
+            compare(config.material,"pudding");
+            compare(config.surfaceMaterials.dock,"glass");
+            compare(config.surfaceRoundness,34);
+            compare(config.customAccent,"#AABBCC");
+            compare(config.memo,"개인");
+            compare(studio.recipeDraft,null);
+        }
+        function test_shared_draft_survives_an_editor_and_commits_after_it_is_destroyed() {
+            const first = specimen(additionalStudio,{theme:config});
+            verify(first.beginRecipeDraft());
+            verify(first.editOption("glossStrength",15));
+            verify(first.editRole("dock","jelly"));
+            compare(studio.recipeDraft,first.recipeDraft);
+            compare(studio.draftUndoStack.length,2);
+            compare(store.writeCount,0);
+            first.destroy();
+            specimens = specimens.filter(item => item !== first);
+            wait(0);
+            const reopened = specimen(additionalStudio,{theme:config});
+            compare(reopened.detailOptions.glossStrength,15);
+            compare(reopened.detailOptions.surfaceMaterials.dock,"jelly");
+            verify(reopened.stepDraft(false));
+            compare(studio.detailOptions.surfaceMaterials.dock,"inherit");
+            verify(reopened.stepDraft(true));
+            verify(reopened.applyRecipeDraft());
+            compare(store.writeCount,1);
+            verify(studio.draftApplying !== null);
+            reopened.destroy();
+            specimens = specimens.filter(item => item !== reopened);
+            wait(0);
+            store.failSave();
+            verify(studio.recipeDraft !== null);
+            compare(studio.draftApplying,null);
+            compare(studio.detailOptions.glossStrength,15);
+            tryVerify(() => !config.savingSettings);
+            verify(studio.applyRecipeDraft());
+            flush();
+            compare(studio.recipeDraft,null);
+            compare(config.glossStrength,15);
+            compare(config.surfaceMaterials.dock,"jelly");
+            verify(!Object.prototype.hasOwnProperty.call(config.editingOptions,"themeComposition"));
+        }
+        function test_review_can_remove_one_group_without_losing_other_changes() {
+            activate("themeDraftStart");
+            verify(studio.editOption("glossStrength",15));
+            verify(studio.editRole("dock","jelly"));
+            verify(studio.editOption("surfaceRadius",34));
+            activate("themeDraftReviewToggle");
+            compare(studio.draftReview.length,3);
+            activate("themeDraftReset_surface:dock");
+            compare(studio.draftReview.length,2);
+            compare(studio.detailOptions.surfaceMaterials.dock,"inherit");
+            compare(studio.detailOptions.glossStrength,15);
+            compare(studio.detailOptions.surfaceRoundness,34);
+            compare(store.writeCount,0);
+            activate("themeDraftUndo");
+            compare(studio.detailOptions.surfaceMaterials.dock,"jelly");
+            activate("themeDraftApply");
+            flush();
+            compare(config.surfaceMaterials.dock,"jelly");
+            compare(config.glossStrength,15);
+        }
         function test_recipe_draft_cancel_never_writes() {
             activate("themeDraftStart");
             activate("themeRecipe_custard-pudding");
@@ -503,6 +601,37 @@ Item {
             compare(config.pressResponse, "tilt");
             compare(config.reducedMotion, true);
             compare(config.animationsEnabled, false);
+        }
+        function test_failed_new_recipe_keeps_last_durable_undo() {
+            config.applyThemeRecipe("custard-pudding"); flush();
+            config.applyThemeRecipe("moon-pearl"); flush();
+            const durable = config.themeUndoRecord;
+            config.applyThemeRecipe("grape-jelly");
+            config.applyThemeRecipe("honey-toast");
+            store.failSave();
+            compare(config.material,"pearl");
+            compare(config.themeUndoRecord.generation,durable.generation);
+            verify(config.canUndoTheme);
+            verify(config.undoThemeChange()); flush();
+            compare(config.material,"pudding");
+            compare(config.canUndoTheme,false);
+        }
+        function test_scoped_nonappearance_transfer_keeps_theme_history_and_role_undo() {
+            config.applyOptions(config.normalized({surfaceMaterials:{panel:"inherit",dock:"paper",widget:"knit",control:"honey"}}));
+            config.applyThemeRecipe("grape-jelly","material","dock"); flush();
+            const generation = config.themeUndoRecord.generation;
+            verify(config.importCustomization(JSON.stringify({format:"marshmallow-customization",version:1,
+                settings:{appIconMode:"original",appIconTheme:"",appIconOverlay:false}}),"","icons")); flush();
+            compare(config.themeUndoRecord.generation,generation);
+            // Model an independent externally published update; don't invoke
+            // setOption, which itself creates a new deliberate undo step.
+            config.applyOptions(config.normalized(Object.assign({},config.editingOptions,
+                {surfaceMaterials:{panel:"inherit",dock:"jelly",widget:"pearl",control:"honey"},memo:"보존"})));
+            verify(config.undoThemeChange()); flush();
+            compare(config.surfaceMaterials.dock,"paper");
+            compare(config.surfaceMaterials.widget,"pearl");
+            compare(config.appIconMode,"original");
+            compare(config.memo,"보존");
         }
         function test_theme_undo_can_retry_after_a_failed_write() {
             config.applyThemeRecipe("custard-pudding"); flush();

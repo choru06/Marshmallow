@@ -36,6 +36,10 @@ Rectangle {
     readonly property string liveMaterial: config.editingOptions.material
     readonly property string dockMaterial: config.editingOptions.surfaceMaterials.dock
     readonly property int editingGloss: config.editingOptions.glossStrength
+    readonly property int savedGloss: config.glossStrength
+    readonly property bool saving: config.optionsSaving
+    readonly property int composedGloss: studio["detailOptions"] !== undefined
+        ? studio["detailOptions"].glossStrength : editingGloss
     color: config.paper
 
     Shell.Config {
@@ -62,14 +66,19 @@ Rectangle {
         }
     }
     onPhaseChanged: {
-        if (phase === 1 && candidate) {
+        if (phase === 1) {
             studio["recipeScope"] = "material";
             studio["recipeMaterialTarget"] = "dock";
             studio["beginRecipeDraft"]();
             studio["pickRecipe"]("grape-jelly", "material", "dock");
         } else if (phase === 2) {
-            if (candidate) studio["applyRecipeDraft"]();
-            else config.applyThemeRecipe("grape-jelly");
+            studio.mode = "mix";
+            if (candidate) studio["editOption"]("glossStrength", 65);
+            else config.setOption("glossStrength", 65);
+        } else if (phase === 3) {
+            studio["applyRecipeDraft"]();
+        } else if (phase === 4 && candidate) {
+            studio["readabilityOpen"] = true;
         }
     }
     onGlossProbeChanged: config.setOption("glossStrength", glossProbe)
@@ -90,9 +99,15 @@ def distribution(values):
                for p in (50, 95, 99)}}
 
 
-def finish_save(root):
+def settings_store(root):
     store = root.findChild(QObject, "settingsStore")
-    if store is None or not QMetaObject.invokeMethod(store, "finishSave"):
+    if store is None:
+        raise RuntimeError("Settings fixture not found")
+    return store
+
+
+def finish_save(root):
+    if root.property("saving") and not QMetaObject.invokeMethod(settings_store(root), "finishSave"):
         raise RuntimeError("Settings fixture did not acknowledge save")
 
 
@@ -165,20 +180,47 @@ def main():
             root.setProperty("glossProbe", 45)
             finish_save(root)
             QTest.qWait(200)
+            store = settings_store(root)
+            initial_writes = store.property("writeCount")
             root.setProperty("phase", 1)
             QTest.qWait(250)
+            if store.property("writeCount") != initial_writes:
+                raise RuntimeError("Recipe staging must not write on either revision")
             capture(view, dest / "scope.png")
             root.setProperty("phase", 2)
+            QTest.qWait(200)
+            before_apply = store.property("writeCount") - initial_writes
+            expected_writes = 0 if args.candidate else 1
+            if before_apply != expected_writes:
+                raise RuntimeError(f"Unexpected pre-apply writes: {before_apply} != {expected_writes}")
+            if args.candidate and (root.property("savedGloss") != 45 or
+                                   root.property("composedGloss") != 65):
+                raise RuntimeError("Manual edit must remain staged, not persisted")
             finish_save(root)
             QTest.qWait(250)
-            expected = ("porcelain", "jelly") if args.candidate else ("jelly", "inherit")
-            actual = (root.property("liveMaterial"), root.property("dockMaterial"))
+            capture(view, dest / "manual.png")
+            root.setProperty("phase", 3)
+            finish_save(root)
+            QTest.qWait(250)
+            expected = ("porcelain", "jelly", 65)
+            actual = (root.property("liveMaterial"), root.property("dockMaterial"), root.property("savedGloss"))
             if actual != expected:
                 raise RuntimeError(f"Unexpected composition: {actual} != {expected}")
+            total_writes = store.property("writeCount") - initial_writes
+            if total_writes != expected_writes + 1:
+                raise RuntimeError(f"Unexpected total writes: {total_writes}")
             capture(view, dest / "after.png")
+            if args.candidate:
+                root.setProperty("phase", 4)
+                QTest.qWait(250)
+                capture(view, dest / "readability.png")
+                if store.property("writeCount") - initial_writes != total_writes:
+                    raise RuntimeError("Readability report must not persist settings")
             report.update({"source_commit": commit, "qt": qVersion(), "scenario": name,
                            "dimensions": [width, height], "candidate": args.candidate,
-                           "global_material": actual[0], "dock_override": actual[1]})
+                           "global_material": actual[0], "dock_override": actual[1],
+                           "gloss_strength": actual[2], "writes_before_apply": before_apply,
+                           "total_writes": total_writes})
             (dest / "timing.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
             warnings.verify(dest, "captured")
             view.close()

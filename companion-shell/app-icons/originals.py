@@ -43,8 +43,7 @@ def read_regular_text(path, limit):
     return content.decode("utf-8")
 
 
-def declared_dirs(theme):
-    """Read hicolor's directory layout; directory names need not encode a size."""
+def theme_index(theme):
     index = configparser.RawConfigParser(interpolation=None, strict=False)
     try:
         content = read_regular_text(theme / "index.theme", ICON_INDEX_LIMIT)
@@ -53,10 +52,19 @@ def declared_dirs(theme):
         index.read_string(content)
         if not index.has_option("Icon Theme", "Directories"):
             return None
-        names = (index.get("Icon Theme", "Directories", fallback="") + ","
-                 + index.get("Icon Theme", "ScaledDirectories", fallback="")).split(",")
     except (OSError, UnicodeError, configparser.Error):
         return None
+    return index
+
+
+def declared_dirs(theme, index=None):
+    """Read an icon theme's declared application artwork directories."""
+    if index is None:
+        index = theme_index(theme)
+    if index is None:
+        return None
+    names = (index.get("Icon Theme", "Directories", fallback="") + ","
+             + index.get("Icon Theme", "ScaledDirectories", fallback="")).split(",")
     ranked = []
     for name in dict.fromkeys(name.strip() for name in names if name.strip()):
         relative = Path(name)
@@ -124,7 +132,9 @@ def is_icon_file(entry):
     return entry.is_file(follow_symlinks=True)
 
 
-def collect(folder, icons):
+def collect(folder, icons, limit=None):
+    if limit is not None and len(icons) >= limit:
+        return
     # DirEntry can reuse the file type returned by directory enumeration.
     # Symlinks and filesystems without d_type still perform a target lookup.
     try:
@@ -142,6 +152,8 @@ def collect(folder, icons):
                 # running interpreter's Path semantics for that rare case.
                 if not stem.strip('.') and not Path(entry.name).suffix:
                     continue
+                if limit is not None and len(candidates) >= 20000:
+                    raise ValueError("icon pack directory exceeds scan budget")
                 candidates.append((rank, entry.name, stem, entry))
         candidates.sort(key=lambda item: (item[0], item[1]))
     except OSError:
@@ -156,6 +168,8 @@ def collect(folder, icons):
         except (OSError, ValueError):
             continue
         icons[key] = url
+        if limit is not None and len(icons) >= limit:
+            return
 
 
 def read_desktop_entry(desktop):
@@ -222,9 +236,120 @@ def original_icons(environment=None):
     return icons
 
 
+# A shared profile may name an installed local pack, never a path, URI,
+# command, or remote asset. The scanner only traverses XDG icon roots.
+PACK_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,79}\Z")
+MAX_PACKS = 128
+MAX_PACK_ANCESTORS = 16
+MAX_PACK_DIRECTORIES = 256
+MAX_PACK_ICONS = 4096
+MAX_PACK_REPLY = 2 * 1024 * 1024
+
+
+def pack_roots(environment=None):
+    home = Path.home() if environment is None else Path(environment.get("HOME") or Path.home())
+    data = data_dirs() if environment is None else data_dirs(environment)
+    return list(dict.fromkeys(root for root in [home / ".icons", *(path / "icons" for path in data)]
+                              if root.is_absolute()))
+
+
+def first_theme_index(roots, name):
+    for root in roots:
+        index = theme_index(root / name)
+        if index is not None:
+            return index
+    return None
+
+
+def installed_packs(environment=None):
+    roots = pack_roots(environment)
+    candidates = set()
+    for root in roots:
+        try:
+            with os.scandir(root) as entries:
+                for entry in entries:
+                    if len(candidates) >= 4096:
+                        break
+                    if PACK_NAME.fullmatch(entry.name) and entry.name != "hicolor":
+                        try:
+                            if entry.is_dir():
+                                candidates.add(entry.name)
+                        except OSError:
+                            continue
+        except OSError:
+            continue
+    result = []
+    for name in sorted(candidates, key=lambda value: (value.casefold(), value)):
+        index = first_theme_index(roots, name)
+        if index is None:
+            continue
+        try:
+            if index.getboolean("Icon Theme", "Hidden", fallback=False):
+                continue
+        except ValueError:
+            continue
+        result.append(name)
+        if len(result) == MAX_PACKS:
+            break
+    return result
+
+
+def named_pack(name, environment=None):
+    """A bounded application-artwork subset of freedesktop icon lookup.
+
+    Parent themes are traversed in their declared order, with cycle guards.
+    hicolor/absolute artwork and the system theme are handled by the caller's
+    existing fallback chain. User XDG roots retain precedence within a theme.
+    """
+    if not isinstance(name, str) or not PACK_NAME.fullmatch(name) or name == "hicolor":
+        return None
+    roots = pack_roots(environment)
+    initial = first_theme_index(roots, name)
+    if initial is None:
+        return None
+    seen, result = set(), {}
+
+    def visit(current, index):
+        if current in seen or current == "hicolor" or len(seen) >= MAX_PACK_ANCESTORS:
+            return
+        seen.add(current)
+        if index is None:
+            return
+        directories = declared_dirs(None, index) or []
+        if len(directories) > MAX_PACK_DIRECTORIES:
+            raise ValueError("icon pack exceeds directory budget")
+        for root in roots:
+            for _, relative in directories:
+                collect(root / current / relative, result, MAX_PACK_ICONS)
+                if len(result) >= MAX_PACK_ICONS:
+                    return
+        parents = index.get("Icon Theme", "Inherits", fallback="").split(",")
+        for parent in parents:
+            parent = parent.strip()
+            if len(seen) >= MAX_PACK_ANCESTORS or len(result) >= MAX_PACK_ICONS:
+                break
+            if PACK_NAME.fullmatch(parent) and parent not in seen and parent != "hicolor":
+                visit(parent, first_theme_index(roots, parent))
+
+    visit(name, initial)
+    if len(json.dumps(result, ensure_ascii=True, separators=(",", ":"))) > MAX_PACK_REPLY:
+        raise ValueError("icon pack exceeds reply budget")
+    return result
+
+
 if __name__ == "__main__":
-    value = original_icons()
-    # The existing raw-map CLI stays compatible with other callers.
-    if sys.argv[1:] == ["--bridge-reply"]:
-        value = {"ok": True, "value": value}
+    args = sys.argv[1:]
+    if len(args) == 2 and args[0] == "--bridge-pack":
+        try:
+            pack = named_pack(args[1])
+            value = {"ok": True, "theme": args[1], "value": pack} if pack is not None else {
+                "ok": False, "theme": args[1], "error": "unavailable"}
+        except (OSError, ValueError, configparser.Error):
+            value = {"ok": False, "theme": args[1], "error": "pack-scan"}
+    else:
+        value = original_icons()
+        if args == ["--bridge-catalogue"]:
+            value = {"ok": True, "value": value, "themes": installed_packs()}
+        elif args == ["--bridge-reply"]:
+            value = {"ok": True, "value": value}
     print(json.dumps(value, ensure_ascii=True, separators=(",", ":")))
