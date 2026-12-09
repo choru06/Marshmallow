@@ -928,11 +928,28 @@ class AutoLockTests(unittest.TestCase):
             with self.assertRaises(bridge.BridgeError) as error:
                 bridge.auto_lock_request(True)
             self.assertEqual(error.exception.code, "auto-lock-changed")
-        with patch.object(bridge.time, "monotonic", side_effect=[0, 6]):
+        with patch.object(bridge, "_command_clock", side_effect=[0, 6]):
             with self.assertRaises(bridge.BridgeError) as error:
                 bridge.auto_lock_request(True)
             self.assertEqual(error.exception.code, "auto-lock-expired")
         self.assertEqual(self.calls, [])
+
+    def test_auto_lock_deadline_includes_suspend_and_has_exact_boundary(self):
+        for end in (104.999, 105.0, 135.0):
+            self.calls.clear()
+            with self.subTest(end=end), \
+                 patch.object(bridge.time, "monotonic", return_value=100.0), \
+                 patch.object(bridge.time, "clock_gettime", side_effect=[100.0, end]) as clock:
+                if end < 105.0:
+                    self.assertEqual(bridge.auto_lock_request(True), {"requested": True, "alreadyLocked": False})
+                    self.assertEqual(len(self.calls), 1)
+                else:
+                    with self.assertRaises(bridge.BridgeError) as error:
+                        bridge.auto_lock_request(True)
+                    self.assertEqual(error.exception.code, "auto-lock-expired")
+                    self.assertEqual(self.calls, [])
+                self.assertEqual([call.args for call in clock.call_args_list],
+                                 [(time.CLOCK_BOOTTIME,), (time.CLOCK_BOOTTIME,)])
 
     def test_lock_contention_and_symlink_fail_closed(self):
         import fcntl

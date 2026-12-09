@@ -3033,6 +3033,35 @@ Item {
             retry.triggered();
             verify(!probe.running && !lock.running);
         }
+        function test_auto_lock_reentrant_idle_revocation_prevents_dispatch() {
+            const policy = createTemporaryObject(autoLockFixture, root);
+            policy.minutes = 5;
+            policy.lifecycle = {active:true,preparingForSleep:false,lockedHint:false};
+            policy.protocolAvailable = true;
+            const probe = findChild(policy,"autoLockProbe");
+            const request = findChild(policy,"autoLockRequest");
+            const grace = findChild(policy,"autoLockGrace");
+            tryVerify(() => probe.running);
+            finishRequest(probe,{available:true});
+            tryVerify(() => policy.watching && grace.running);
+            const monitor = findChild(policy,"autoLockMonitorFixture");
+            monitor.isIdle = true;
+            const revoke = () => {
+                if (policy.message === "화면 잠금 요청 중…") {
+                    monitor.isIdle = false;
+                    monitor.isIdle = true;
+                }
+            };
+            policy.messageChanged.connect(revoke);
+            try {
+                grace.triggered();
+                verify(!request.running);
+            } finally { policy.messageChanged.disconnect(revoke); }
+            monitor.isIdle = false;
+            monitor.isIdle = true;
+            tryVerify(() => request.running);
+            finishRequest(request,{requested:true,alreadyLocked:false});
+        }
         function test_auto_lock_only_attempts_once_per_fresh_idle_period() {
             const policy = createTemporaryObject(autoLockFixture, root);
             verify(policy !== null);
