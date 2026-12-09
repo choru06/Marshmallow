@@ -141,6 +141,14 @@ Scope {
         refresh();
     }
 
+    function observeSessionStopped() {
+        if (!active || sessionProcess.running || sessionProcess.finishedReported) return;
+        if (sessionProcess.exitObserved) {
+            // The drain may have fired while running was still true.
+            // Start a bounded drain only when it is no longer running.
+            if (!finishObservedSession() && !sessionDrain.running) sessionDrain.restart();
+        } else sessionLaunchCheck.restart();
+    }
     function finishObservedSession() {
         const terminal = sessionProcess.terminal;
         if (!active || sessionProcess.finishedReported || !sessionProcess.exitObserved
@@ -260,16 +268,13 @@ Scope {
             if (remote.phase === "disconnecting") sessionProcess.signal(15);
         }
         onRunningChanged: {
-            if (!running && remote.active && !finishedReported) {
-                if (exitObserved) remote.finishObservedSession();
-                else sessionLaunchCheck.restart();
-            }
+            if (!running) remote.observeSessionStopped();
         }
         onExited: (code, status) => {
             if (!remote.active || finishedReported || exitObserved) return;
-            exitObserved = true;
             exitCode = code;
             exitStatus = status;
+            exitObserved = true;
             sessionLaunchCheck.stop();
             // SplitParser can still deliver the terminal line after exited.
             // Keep the session unavailable until the line or bounded fallback.
@@ -286,6 +291,7 @@ Scope {
     }
     Timer {
         id: sessionDrain
+        objectName: "remoteSessionDrain"
         interval: 500
         onTriggered: {
             if (!remote.active || !sessionProcess.exitObserved || sessionProcess.running) return;

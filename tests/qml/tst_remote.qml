@@ -471,6 +471,22 @@ Item {
             verify(state.errorMessage.includes("확인"));
             compare(notices.length,2);
         }
+        function test_drain_expiry_before_running_false_remains_bounded() {
+            const state=createRemote();
+            finish(findChild(state,"remoteProbeProcess"),{ok:true,value:probeResult(mockRemote.profiles)});
+            const worker=findChild(state,"remoteSessionProcess");
+            const drain=findChild(state,"remoteSessionDrain");
+            verify(state.connect(mockRemote.profiles[0],"",false));
+            worker.exited(0,0);
+            verify(drain.running);
+            drain.stop();
+            drain.triggered();
+            verify(state.active);
+            worker.running=false;
+            verify(drain.running);
+            tryCompare(state,"phase","idle",2000);
+            verify(state.errorMessage.includes("확인"));
+        }
         function test_session_failed_start_recovers_and_can_retry() {
             const state = createRemote();
             finish(findChild(state, "remoteProbeProcess"), {ok: true, value: probeResult(mockRemote.profiles)});

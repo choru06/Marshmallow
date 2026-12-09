@@ -5,9 +5,9 @@ function fixture(){
     const notices=[];
     const s={phase:"connecting",statusText:"connecting",errorMessage:"",activeBrightness:-1,
         sessionProcess:{running:true,finishedReported:false,exitObserved:false,terminal:null,exitCode:-1,exitStatus:-1,environment:{}},
-        sessionLaunchCheck:{stop(){}},sessionDrain:{stop(){}},notified:m=>notices.push(m),refresh(){}};
+        sessionLaunchCheck:{stop(){},restart(){}},sessionDrain:{running:false,stop(){this.running=false},restart(){this.running=true}},notified:m=>notices.push(m),refresh(){}};
     Object.defineProperty(s,"active",{get:()=>s.phase!=="idle"});
-    const names=["finishSession","finishObservedSession","handleSessionLine"].filter(n=>source.includes("    function "+n+"("));
+    const names=["finishSession","observeSessionStopped","finishObservedSession","handleSessionLine"].filter(n=>source.includes("    function "+n+"("));
     const functions=names.map(n=>{const i=source.indexOf("    function "+n+"(");return source.slice(i,source.indexOf("\n    }",i)+6)}).join("\n");
     Object.assign(s,new Function("s","with(s){"+functions+";return {"+names.join(",")+"};}")(s));
     const terminal=(ok,message)=>s.handleSessionLine(JSON.stringify({event:"finished",ok,message}));
@@ -34,4 +34,14 @@ test("normal success and specific normal failure survive both delivery orders",(
         assert.equal(s.phase,"idle");assert.deepEqual(notices,["fixture-result"]);
         assert.equal(ok?s.statusText:s.errorMessage,"fixture-result");
     }
+});
+
+test("running false after an expired drain establishes a fresh bounded drain",()=>{
+    const {s}=fixture();
+    s.sessionProcess.exitObserved=true;
+    s.sessionProcess.exitCode=0;s.sessionProcess.exitStatus=0;
+    s.sessionProcess.running=false;
+    if(s.observeSessionStopped)s.observeSessionStopped();else s.finishObservedSession();
+    assert.equal(s.sessionDrain.running,true);
+    assert.equal(s.phase,"connecting");
 });
