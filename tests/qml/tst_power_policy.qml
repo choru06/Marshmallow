@@ -65,9 +65,11 @@ Item {
                 property bool mutationBusy: false
                 property int token: 0
                 property var completions: []
+                property var duringAcquire: null
                 function beginMutation(owner) {
                     if (mutationBusy) return 0;
                     mutationBusy = true;
+                    if (duringAcquire) duringAcquire();
                     return ++token;
                 }
                 function finishMutation(lease,result) {
@@ -138,6 +140,24 @@ Item {
             verify(config.autoPowerMode);
             power.visible=false;
             verify(!power.toggle());
+        }
+        function test_power_edge_reversal_during_lease_acquisition() {
+            const f = createTemporaryObject(fixture,root);
+            const p = f.policy, m = f.monitor, d = f.devices;
+            tryVerify(() => p.baseline !== null);
+            d.duringAcquire = () => {
+                m.power(true,"balanced");
+                m.power(false,"balanced");
+            };
+            m.power(false,"balanced");
+            tryCompare(d,"token",1);
+            tryCompare(d,"mutationBusy",false);
+            compare(m.requests.length,0);
+            compare(d.completions.length,1);
+            compare(d.completions[0],null);
+            compare(p.busy,false);
+            wait(0);
+            compare(m.requests.length,0);
         }
         function test_transition_and_confirmation() {
             const f = createTemporaryObject(fixture,root);
