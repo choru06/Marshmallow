@@ -263,6 +263,16 @@ Item {
             compare(center.list.length, 7);
             compare(urgent.expireCalls, 0);
         }
+        function test_pending_transient_replacement_survives_provisional_overflow() {
+            const old=deliver({transient:true});
+            deliver(); deliver(); deliver();
+            deliver({},true);
+            old.summary="replacement";
+            center.flushNoteUpdates();
+            compare(old.expireCalls,0);
+            verify(center.popups.includes(old));
+            compare(center.popups.length,4);
+        }
         function test_full_critical_stack_keeps_ordinary_history_and_expires_transient() {
             const urgent = [];
             for (let i = 0; i < 4; ++i) urgent.push(deliver({urgency: 2}));

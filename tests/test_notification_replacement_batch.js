@@ -8,7 +8,7 @@ function fixture(){
     const first={id:1,tracked:true,urgency:1,transient:true},second={id:2,tracked:true};
     const observed=[],queue=new Set();
     const s={server:{trackedNotifications:{values:[first,second]}},updateBatch:{pending:new Set()},
-        present(note){observed.push({note,urgency:note.urgency})},
+        present(note){observed.push({note,urgency:note.urgency})},flushPopupExpirations(){},
         Qt:{callLater(fn){queue.add(fn)}}};
     s.center=s;
     const names=["noteUpdated","enqueueNote","flushNoteUpdates","watchActionLabels"];
@@ -75,7 +75,7 @@ function historyFixture(){
     const queue=new Set(),expired=[];
     const s={Policy,NotificationUrgency:{Critical:2},historyLimit:2,popups:[],arrived:{1:10,2:20},
         arrivalOrder:{1:1,2:2},readOrder:{},updateBatch:{pending:new Set(),flushing:false},
-        server:{trackedNotifications:{values:[]}},Qt:{callLater(fn){queue.add(fn)}}};
+        server:{trackedNotifications:{values:[]}},Qt:{callLater(fn){queue.add(fn)}},flushPopupExpirations(){}};
     const note=id=>({id,tracked:true,urgency:1,expire(){expired.push(id);this.tracked=false;s.server.trackedNotifications.values=s.server.trackedNotifications.values.filter(n=>n!==this);}});
     const first=note(1),second=note(2),newest=note(3);
     s.server.trackedNotifications.values=[first,second,newest];
@@ -116,4 +116,76 @@ test("retired pending object cannot block later cleanup",()=>{
     const batch=[...queue];queue.clear();for(const fn of batch)fn();
     assert.deepEqual(expired,[]);assert.equal(queue.size,0);
     assert.deepEqual(s.list.map(n=>n.id),[2,1]);
+});
+
+function expiryFixture(sourceText=source){
+    const policySource=fs.readFileSync(path.join(__dirname,"../companion-shell/NotificationPolicy.js"),"utf8");
+    const Policy=new Function(policySource.replace(/^\.pragma library\s*$/m,"")+";return {popupPlan,suppressedPopups};")();
+    const queue=new Set(),expired=[];
+    const s={Policy,NotificationUrgency:{Critical:2},effectiveQuiet:false,mutedApps:[],popups:[],
+        arrived:{},arrivalOrder:{},nextArrival:0,updateBatch:{pending:new Set(),flushing:false,expiry:new Set(),expiring:false},
+        server:{trackedNotifications:{values:[]}},Qt:{callLater(fn){queue.add(fn)}},
+        refreshTemporaryQuiet(){},pruneHistory(){}};
+    s.center=s;
+    const names=["present","noteUpdated","enqueueNote","flushNoteUpdates","suppressOrdinaryPopups","queuePopupExpirations","flushPopupExpirations"];
+    const available=names.filter(n=>sourceText.includes("    function "+n+"("));
+    const funcs=available.map(n=>{const i=sourceText.indexOf("    function "+n+"(");return sourceText.slice(i,sourceText.indexOf("\n    }",i)+6)}).join("\n");
+    Object.assign(s,new Function("s","with(s){"+funcs+";return {"+available.join(",")+"};}")(s));
+    const note=(id,transient=false,urgency=1)=>{
+        const n={id,tracked:true,transient,urgency,appName:"App",expire(){
+            expired.push(id);this.tracked=false;s.server.trackedNotifications.values=s.server.trackedNotifications.values.filter(v=>v!==this);
+        }};
+        s.server.trackedNotifications.values.push(n);return n;
+    };
+    const deliver=(id,transient=false,urgency=1)=>{const n=note(id,transient,urgency);s.enqueueNote(n);s.flushNoteUpdates();return n;};
+    return {s,note,deliver,expired,queue};
+}
+test("a transient replacement survives provisional overflow in the same batch",()=>{
+    const {s,note,deliver,expired}=expiryFixture();
+    const old=deliver(1,true);
+    deliver(2);deliver(3);deliver(4);
+    const incoming=note(5);
+    s.enqueueNote(incoming);
+    s.noteUpdated(old);
+    s.flushNoteUpdates();
+    assert.equal(old.tracked,true);
+    assert.equal(s.popups.includes(old),true);
+    assert.deepEqual(expired,[]);
+    assert.equal(s.popups.length,4);
+});
+test("only final unshown transient deliveries expire, once, after the batch",()=>{
+    const {s,note,deliver,expired}=expiryFixture();
+    const old=deliver(1,true);
+    deliver(2);deliver(3);deliver(4);
+    s.enqueueNote(note(5));s.noteUpdated(old);
+    s.enqueueNote(note(6));s.enqueueNote(note(7));s.enqueueNote(note(8));s.enqueueNote(note(9));
+    s.flushNoteUpdates();
+    assert.deepEqual(expired,[1]);
+    assert.equal(s.popups.includes(old),false);
+    s.flushNoteUpdates();
+    assert.deepEqual(expired,[1]);
+});
+test("quiet suppression waits for a pending replacement to settle",()=>{
+    const {s,deliver,expired}=expiryFixture();
+    const old=deliver(1,true);
+    s.noteUpdated(old);
+    s.effectiveQuiet=true;s.suppressOrdinaryPopups();
+    assert.equal(old.tracked,true);
+    old.urgency=2;s.noteUpdated(old);s.flushNoteUpdates();
+    assert.deepEqual(expired,[]);
+    assert.equal(s.popups.includes(old),true);
+});
+test("expiry callbacks cannot close another note whose new delivery is pending",()=>{
+    const {s,note,deliver,expired}=expiryFixture();
+    const a=deliver(1,true),b=deliver(2,true);
+    deliver(3);deliver(4);
+    const expire=a.expire;
+    a.expire=function(){expire.call(a);b.urgency=2;s.noteUpdated(b);};
+    s.enqueueNote(note(5));s.enqueueNote(note(6));
+    s.flushNoteUpdates();
+    assert.deepEqual(expired,[1]);
+    assert.equal(b.tracked,true);
+    s.flushNoteUpdates();
+    assert.equal(s.popups.includes(b),true);
+    assert.deepEqual(expired,[1]);
 });

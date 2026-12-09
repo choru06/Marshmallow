@@ -220,12 +220,15 @@ function streamIconKeys(node) {
 // Nonnegative percent (including amplification), -1 for unknown volume.
 // Do not coerce null, booleans or strings into a real level. The result
 // must also fit the QML int properties that consume it.
+function percentValue(value) {
+    if (!Number.isFinite(value) || value < 0) return -1;
+    const level = Math.round(value);
+    return Number.isSafeInteger(level) && level <= 2147483647 ? level : -1;
+}
 function percent(node) {
     if (!node || node.ready !== true || !node.audio) return -1;
     const volume = node.audio.volume;
-    if (!Number.isFinite(volume) || volume < 0) return -1;
-    const level = Math.round(volume * 100);
-    return Number.isSafeInteger(level) && level <= 2147483647 ? level : -1;
+    return Number.isFinite(volume) && volume >= 0 ? percentValue(volume * 100) : -1;
 }
 
 // A numeric PipeWire id can be reused after hot-unplug. Keep the actual object.

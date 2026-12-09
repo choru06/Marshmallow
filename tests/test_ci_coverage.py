@@ -37,6 +37,30 @@ class CoverageTests(unittest.TestCase):
         for name in LOCAL_ONLY:
             self.assertTrue((ROOT / name).is_file(), name)
 
+    def test_primary_ci_uses_pr_lane_and_preserves_main_tag_manual_checks(self):
+        # The checked-in event block is intentionally simple YAML; no new
+        # dependency is needed to check its explicit event/path contract.
+        primary = ("check.yml", "everyday-tools.yml", "runtime-recovery.yml", "native-apps.yml", "mallow-ai-foundation.yml", "mallow-compat.yml", "compositor.yml", "mallow-compat-gui.yml", "standalone-rust.yml")
+        for name in primary:
+            with self.subTest(workflow=name):
+                source = (WORKFLOWS / name).read_text(encoding="utf-8")
+                match = re.search(r'^(?:"on"|on):\n([\s\S]*?)(?=^(?:permissions|concurrency|env|jobs):)',
+                                  source, re.MULTILINE)
+                self.assertIsNotNone(match)
+                triggers = match.group(1)
+                self.assertEqual(re.findall(r"^  (\w+):\s*$", triggers, re.MULTILINE),
+                                 ["push", "pull_request", "workflow_dispatch"])
+                push, pr = re.search(r"^  push:\n([\s\S]*?)^  pull_request:\n([\s\S]*?)^  workflow_dispatch:",
+                                     triggers, re.MULTILINE).groups()
+                self.assertRegex(push, r"(?m)^    branches: \[main\]$")
+                self.assertRegex(push, r"(?m)^    tags: \['\*\*'\]$")
+                self.assertEqual(re.findall(r"^      - (.*)$", push, re.MULTILINE),
+                                 re.findall(r"^      - (.*)$", pr, re.MULTILINE))
+                self.assertNotRegex(pr, r"(?m)^    branches:")
+        check = (WORKFLOWS / "check.yml").read_text(encoding="utf-8")
+        self.assertIn("if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main')", check)
+        self.assertIn("format('main-{0}', github.run_id)", check)
+
     def test_helpers_parse_with_the_python_39_grammar(self):
         sources = sorted({path for pattern in HELPERS for path in ROOT.glob(pattern)
                           if "__pycache__" not in path.parts})

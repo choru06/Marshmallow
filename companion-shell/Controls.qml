@@ -42,8 +42,10 @@ Item {
     // PipeWire's default output, read live so hardware keys and a new output show
     // at once. The polled snapshot is the fallback where PipeWire is unavailable.
     readonly property var liveVolume: stateModel.liveVolume || null
-    readonly property var sound: liveVolume ? {value: liveVolume.percent, muted: liveVolume.muted === true}
-                                            : (device && device.sound) || null
+    readonly property var sound: liveVolume
+        ? (Number.isFinite(liveVolume.percent) && liveVolume.percent >= 0
+            ? {value: liveVolume.percent, muted: liveVolume.muted === true} : null)
+        : (device && device.sound) || null
     readonly property var mic: (device && device.mic) || null
     // A microphone can be present even when there is no default speaker.
     readonly property var microphoneState: stateModel.audioState || liveVolume

@@ -68,6 +68,12 @@ function prepareSession(session,current) {
     return plan.valid && plan.count && !plan.conflicts.length
         ? Object.assign({},session,{applying:plan.patch}) : null;
 }
+// Capture a profile from the same conflict-checked plan as Apply, without
+// advancing the draft, changing the desktop or retaining private settings.
+function profileSnapshot(session,current) {
+    const prepared = prepareSession(session,current);
+    return prepared ? Schema.profile(Object.assign({},current,prepared.applying)) : null;
+}
 function settleSession(session,snapshot) {
     if (!session.applying) return session;
     const match = snapshot && Object.keys(session.applying).every(key => Schema.sameValue(session.applying[key],snapshot[key]));
