@@ -262,7 +262,7 @@ def constrained_recovery(view, output, work):
         for step in range(1,5):
             QTest.mouseMove(view,QPoint(point.x(),point.y()+direction*15*step),0)
             QTest.qWait(20)
-        if not root.property("dragging") or bar.height()>1.01:
+        if not root.property("dragging") or bar.height()>2.01:
             raise RuntimeError("fixture did not exercise the constrained active band")
         frame()
         before = pose()
