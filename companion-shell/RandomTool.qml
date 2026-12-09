@@ -40,22 +40,51 @@ ToolPage {
     function invalidateTeams() {
         if (mode === "items" && itemAction === "groups") result = null;
     }
-    function draw() {
-        if (!visible || !enabled || composing) return false;
-        const next = mode === "numbers"
-            ? RandomPick.pickNumbers(minField.text, maxField.text, countField.text, allowRepeats, rng)
-            : mode === "items"
-                ? (itemAction === "order" ? RandomPick.shuffleItems(itemsField.text, rng, deduplicateItems)
-                    : itemAction === "groups" ? RandomPick.groupItems(itemsField.text, countField.text, rng, deduplicateItems)
-                    : RandomPick.pickItems(itemsField.text, countField.text, rng, deduplicateItems))
-                : chance === "coin" ? RandomPick.flipCoins(countField.text, rng)
-                    : RandomPick.rollDice(countField.text, sides, rng);
-        result = next;
-        draws++;
-        if (next.ok) resultEntry.replay();
-        // Announce every draw, including a repeat of the same value.
-        Accessible.announce(announcement);
-        return true;
+    readonly property bool drawAvailable: visible && enabled && !composing
+        && Window.visibility !== Window.Hidden && Window.visibility !== Window.Minimized
+    // Only fields used by the active recipe belong to the draw. The same
+    // value returning after a change must not resurrect an old contact.
+    readonly property var drawInputs: drawAvailable ? {
+        mode: mode,
+        itemAction: mode === "items" ? itemAction : "",
+        chance: mode === "chance" ? chance : "",
+        min: mode === "numbers" ? minField.text : "",
+        max: mode === "numbers" ? maxField.text : "",
+        count: counting ? countField.text : "",
+        items: mode === "items" ? itemsField.text : "",
+        repeats: mode === "numbers" && allowRepeats,
+        deduplicate: mode === "items" && deduplicateItems,
+        sides: mode === "chance" && chance === "dice" ? sides : 0,
+        rng: rng
+    } : null
+    property double drawGeneration: 0
+    property bool drawing: false
+    onDrawInputsChanged: drawGeneration += 1
+    function drawIntent() { return drawGeneration; }
+    function draw(expected) {
+        if (drawing || !drawInputs || (expected !== undefined && expected !== drawGeneration)) return false;
+        const observed = drawGeneration;
+        const input = drawInputs;
+        drawing = true;
+        try {
+            const next = input.mode === "numbers"
+                ? RandomPick.pickNumbers(input.min, input.max, input.count, input.repeats, input.rng)
+                : input.mode === "items"
+                    ? (input.itemAction === "order" ? RandomPick.shuffleItems(input.items, input.rng, input.deduplicate)
+                        : input.itemAction === "groups" ? RandomPick.groupItems(input.items, input.count, input.rng, input.deduplicate)
+                        : RandomPick.pickItems(input.items, input.count, input.rng, input.deduplicate))
+                    : input.chance === "coin" ? RandomPick.flipCoins(input.count, input.rng)
+                        : RandomPick.rollDice(input.count, input.sides, input.rng);
+            if (observed !== drawGeneration || !drawInputs) return false;
+            result = next;
+            draws++;
+            if (next.ok) resultEntry.replay();
+            // Announce every accepted draw, including the same number.
+            Accessible.announce(announcement);
+            return true;
+        } finally {
+            drawing = false;
+        }
     }
 
     MotionStyle { id: resultMotion; theme: tool.theme; channel: "controls" }
@@ -226,10 +255,17 @@ ToolPage {
         theme: tool.theme
         Layout.fillWidth: true
         strong: true
-        enabled: !tool.composing
+        enabled: tool.drawAvailable && !tool.drawing
         text: tool.actionText
         label: tool.actionText + (tool.result ? ", 다시" : "")
-        onClicked: tool.draw()
+        property var pressedIntent: undefined
+        onPressed: pressedIntent = tool.drawIntent()
+        onCanceled: pressedIntent = undefined
+        onClicked: {
+            const expected = pressedIntent === undefined ? tool.drawIntent() : pressedIntent;
+            pressedIntent = undefined;
+            tool.draw(expected);
+        }
     }
 
     ToolResult {
