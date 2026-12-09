@@ -184,7 +184,8 @@ Slider {
     // A mouse wheel or a two-finger trackpad scroll moves one step per notch.
     // Trackpads send small fractions of a notch; they add up to whole steps,
     // so a gentle scroll changes nothing and a long one is not a flood of writes.
-    property real wheelRemainder: 0
+    // Remainder is in integer angleDelta units, not fractional notches.
+    property int wheelRemainder: 0
     WheelHandler {
         id: wheel
         objectName: "levelWheel"
