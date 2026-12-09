@@ -27,17 +27,19 @@ Item {
     function keyTarget(key, modifiers, current) {
         const shift = (modifiers & Qt.ShiftModifier) !== 0;
         const others = modifiers & ~(Qt.ShiftModifier | Qt.KeypadModifier);
-        if (others !== Qt.NoModifier) return NaN;
+        if (others !== Qt.NoModifier || !validRange) return NaN;
         const forward = slider.mirrored ? Qt.Key_Left : Qt.Key_Right;
         const back = slider.mirrored ? Qt.Key_Right : Qt.Key_Left;
         let target = NaN;
-        if (key === Qt.Key_Home && !shift) target = minimum;
-        else if (key === Qt.Key_End && !shift) target = maximum;
+        if (key === Qt.Key_Home && !shift) return minimum;
+        else if (key === Qt.Key_End && !shift) return maximum;
         else if (key === Qt.Key_PageUp) target = current + largeStep;
         else if (key === Qt.Key_PageDown) target = current - largeStep;
         else if (shift && (key === forward || key === Qt.Key_Up)) target = current + largeStep;
         else if (shift && (key === back || key === Qt.Key_Down)) target = current - largeStep;
-        if (isNaN(target)) return NaN;
+        else if (!shift && key === forward) target = current + increment;
+        else if (!shift && key === back) target = current - increment;
+        if (!Number.isFinite(target)) return NaN;
         target = minimum + Math.round((target - minimum) / increment) * increment;
         return Math.max(minimum, Math.min(maximum, target));
     }
@@ -63,15 +65,31 @@ Item {
     property bool syncingValue: false
     onValueChanged: reconcile()
     Component.onCompleted: reconcile()
-    readonly property bool presentationActive: visible && enabled
+    readonly property bool validRange: Number.isFinite(minimum) && Number.isFinite(maximum)
+        && Number.isFinite(increment) && maximum >= minimum && increment > 0
+    readonly property bool presentationActive: visible && enabled && validRange
         && Window.visibility !== Window.Hidden && Window.visibility !== Window.Minimized
+    readonly property string editContract: slider ? JSON.stringify([keyName, minimum, maximum, increment,
+        slider.mirrored, slider.availableWidth, slider.handle ? slider.handle.width : 0]) : ""
+    onEditContractChanged: if (slider) slider.cancelPointer()
     onPresentationActiveChanged: {
         if (!slider) return;
         if (!presentationActive) slider.cancelPointer();
-        else Qt.callLater(row.reconcile);
+        else if (reconcileTimer) reconcileTimer.restart();
+    }
+    Timer {
+        id: reconcileTimer
+        interval: 0
+        onTriggered: row.reconcile()
+    }
+    Connections {
+        target: row.Window.window
+        function onActiveChanged() {
+            if ((!row.Window.window || !row.Window.window.active) && slider) slider.cancelPointer();
+        }
     }
     function reconcile() {
-        if (slider.pressed || slider.releasePending) return;
+        if (!slider || slider.pressed || slider.releasePending || !validRange || !Number.isFinite(value)) return;
         syncingValue = true;
         slider.value = value;
         syncingValue = false;
@@ -124,9 +142,10 @@ Item {
             Layout.fillWidth: true
             Layout.minimumHeight: 48
             implicitHeight: 48
-            from: row.minimum
-            to: row.maximum
-            stepSize: row.increment
+            enabled: row.validRange
+            from: row.validRange ? row.minimum : 0
+            to: row.validRange ? row.maximum : 0
+            stepSize: row.validRange ? row.increment : 1
             snapMode: Slider.SnapAlways
             padding: 0 // One coordinate space for the input, rail and thumb.
             leftInset: 0; rightInset: 0; topInset: 0; bottomInset: 0
@@ -152,51 +171,87 @@ Item {
             // reconciliation while Qt still reports pressed cannot restore
             // the preview; the actual release must schedule another one.
             property bool pointerInvalidated: false
+            property string pointerContract: ""
+            property double contactEpoch: 0
+            property double releaseEpoch: -1
+            Timer {
+                id: terminalTimer
+                interval: 0
+                onTriggered: {
+                    if (slider.pointerInvalidated) slider.finishCancelled();
+                    else slider.finishRelease();
+                }
+            }
             function cancelPointer() {
                 if (!pointerArmed && !releasePending && !pressed && !pointerInvalidated) return;
                 pointerInvalidated = true;
                 pointerArmed = false;
                 releasePending = false;
-                if (!pressed) Qt.callLater(finishCancelled);
+                releaseEpoch = -1;
+                terminalTimer.stop();
+                if (!pressed) terminalTimer.restart();
             }
             function finishCancelled() {
                 if (pressed || !pointerInvalidated) return;
-                // Keep the latch through any synchronously published value
-                // changes while reconciling the actual setting.
+                // Keep the latch through synchronously published changes.
                 row.reconcile();
                 pointerInvalidated = false;
+                pointerContract = "";
             }
             function finishRelease() {
-                if (!releasePending) return;
+                if (!releasePending || releaseEpoch !== contactEpoch) return;
                 releasePending = false;
-                if (!pressed && !pointerArmed && !pointerInvalidated) commit();
+                releaseEpoch = -1;
+                const valid = pointerContract === row.editContract;
+                pointerContract = "";
+                if (!pressed && !pointerArmed && !pointerInvalidated) {
+                    if (valid) commit();
+                    else row.reconcile();
+                }
             }
             function commit() {
-                if (row.syncingValue || pointerInvalidated) return;
-                if (!row.presentationActive) {
-                    Qt.callLater(row.reconcile);
+                if (row.syncingValue || pointerInvalidated || !Number.isFinite(row.value)) return;
+                if (!row.presentationActive || !Number.isFinite(value)) {
+                    reconcileTimer.restart();
                     return;
                 }
                 if (Math.abs(value - row.value) <= 0.0001) return;
                 row.settled(value);
                 // An accepted change has already moved row.value (the pending
                 // value). A refused one has not: put the thumb back on what is in effect.
-                Qt.callLater(row.reconcile);
+                reconcileTimer.restart();
             }
             onPressedChanged: {
                 if (pressed) {
+                    terminalTimer.stop();
+                    reconcileTimer.stop();
+                    contactEpoch += 1;
+                    pointerContract = row.editContract;
                     pointerInvalidated = !row.presentationActive;
                     pointerArmed = !pointerInvalidated;
                     releasePending = false;
+                    releaseEpoch = -1;
                 } else if (pointerInvalidated) {
-                    Qt.callLater(finishCancelled);
+                    terminalTimer.restart();
                 } else if (pointerArmed) {
                     pointerArmed = false;
                     releasePending = true;
-                    Qt.callLater(finishRelease);
+                    releaseEpoch = contactEpoch;
+                    terminalTimer.restart();
                 }
             }
+            onActiveFocusChanged: if (!activeFocus) cancelPointer()
             onMoved: if (!pressed && !pointerArmed && !releasePending && !pointerInvalidated) commit()
+            // Passive observation distinguishes a canceled Qt grab from a
+            // normal release. It cannot steal the slider's own grab.
+            PointHandler {
+                target: null
+                acceptedButtons: Qt.LeftButton
+                onGrabChanged: (transition, point) => {
+                    if (transition === PointerDevice.CancelGrabPassive) slider.cancelPointer();
+                }
+                onCanceled: slider.cancelPointer()
+            }
             PointerPull { control: slider; theme: row.theme; pressed: slider.pressed; follows: false }
             background: Item {
                 Rectangle {

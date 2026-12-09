@@ -129,7 +129,7 @@ MallowWindow {
         theme: root.theme
         width: Math.min(root.width - 24, 460)
         title: qsTr("페이지 범위 추출")
-        message: qsTr("현재 문서의 페이지 번호를 쉼표로 구분해 입력하세요.")
+        message: qsTr("현재 편집 문서의 페이지 번호 또는 홀수·짝수를 쉼표로 구분해 입력하세요.")
         confirmationText: qsTr("계속")
         readonly property int pageCount: root.host.busy || root.host.count === 0 || rangeField.inputMethodComposing
             ? 0 : root.host.rangePageCount(rangeField.text)
@@ -138,7 +138,7 @@ MallowWindow {
             MallowLabel {
                 theme: root.theme
                 Layout.fillWidth: true
-                text: rangeDialog.message + "\n" + qsTr("예: 1-3, 5 · 입력 순서대로 저장")
+                text: rangeDialog.message + "\n" + qsTr("예: 1-3, 마지막 / 홀수 / 마지막-1 (역순) · 입력 순서대로 저장")
             }
             MallowField {
                 id: rangeField
@@ -146,7 +146,7 @@ MallowWindow {
                 theme: root.theme
                 Layout.fillWidth: true
                 maximumLength: 1024
-                placeholderText: "1-3, 5"
+                placeholderText: qsTr("1-3, 마지막")
                 Accessible.name: qsTr("추출할 페이지 범위")
             }
             MallowLabel {
@@ -156,7 +156,7 @@ MallowWindow {
                 textFormat: Text.PlainText
                 text: rangeField.inputMethodComposing ? qsTr("입력을 완료해 주세요.")
                     : rangeDialog.pageCount > 0 ? qsTr("%1개 페이지를 추출합니다.").arg(rangeDialog.pageCount)
-                    : qsTr("1–%1 범위에서 중복 없이 입력하세요.").arg(root.host.count)
+                    : qsTr("1–%1 범위 또는 홀수·짝수·마지막을 중복 없이 입력하세요.").arg(root.host.count)
             }
         }
         onAccepted: {

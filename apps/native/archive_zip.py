@@ -404,6 +404,72 @@ def _extract_plan(archive, count, *, cancel=None):
     return entries, sorted(p for p, directory in paths.values() if directory), total
 
 
+def _member_chunks(archive, stream, info, cancel, *, chunk_size=CHUNK):
+    """Yield bounded member data and verify the complete compression stream."""
+    # Keep ZipFile's local-header, filename, encryption and overlap checks.
+    with archive.open(info) as member:
+        if info.compress_type == zipfile.ZIP_STORED:
+            size = 0
+            while True:
+                check_cancel(cancel)
+                data = member.read(chunk_size)
+                if not data:
+                    break
+                size += len(data)
+                if size > info.file_size:
+                    raise ValueError('ZIP size mismatch')
+                yield data
+            if size != info.file_size:
+                raise ValueError('ZIP size mismatch')
+            check_cancel(cancel)
+            return
+    # ZipExtFile stops at the declared output length, potentially before
+    # Deflate's end marker. Read the already-validated compressed span
+    # directly, using public ZipInfo offsets and the local header lengths.
+    stream.seek(info.header_offset)
+    header = stream.read(30)
+    if len(header) != 30 or header[:4] != b'PK\x03\x04':
+        raise ValueError('invalid ZIP local header')
+    flags, method = struct.unpack_from('<HH', header, 6)
+    if method != info.compress_type or flags & 1:
+        raise ValueError('invalid ZIP local header')
+    name_length, extra_length = struct.unpack_from('<HH', header, 26)
+    stream.seek(name_length + extra_length, os.SEEK_CUR)
+    decoder = zlib.decompressobj(-zlib.MAX_WBITS)
+    remaining, size, crc = info.compress_size, 0, 0
+    pending = b''
+    while not decoder.eof:
+        check_cancel(cancel)
+        if not pending and remaining:
+            count = min(chunk_size, remaining)
+            pending = stream.read(count)
+            if len(pending) != count:
+                raise ValueError('truncated ZIP compressed data')
+            remaining -= count
+        # A single extra byte is enough to reject a forged smaller size.
+        try:
+            data = decoder.decompress(pending, min(chunk_size, info.file_size - size + 1))
+        except zlib.error as error:
+            raise ValueError('invalid ZIP deflate stream') from error
+        tail = decoder.unconsumed_tail
+        if not data and len(tail) == len(pending) and not decoder.eof:
+            raise ValueError('truncated ZIP deflate stream')
+        pending = tail
+        size += len(data)
+        if size > info.file_size:
+            raise ValueError('ZIP size mismatch')
+        if data:
+            crc = zlib.crc32(data, crc)
+            yield data
+    if remaining or pending or decoder.unused_data:
+        raise ValueError('extra ZIP compressed data')
+    if size != info.file_size:
+        raise ValueError('ZIP size mismatch')
+    if crc != info.CRC:
+        raise zipfile.BadZipFile('Bad CRC-32 for ZIP member')
+    check_cancel(cancel)
+
+
 def extract_zip(source, expected, destination, destination_id, name, cancel, progress=None):
     """Extract into one new folder, never merge into an existing directory."""
     if not os.path.isabs(source):
@@ -430,19 +496,22 @@ def extract_zip(source, expected, destination, destination_id, name, cancel, pro
                     if info.is_dir():
                         # Directory entries are zero-length but still have a
                         # local header and CRC that must match their catalog.
-                        with archive.open(info) as member:
-                            if member.read(1):
+                        for chunk in _member_chunks(archive, stream, info, cancel):
+                            if chunk:
                                 raise ValueError('nonempty ZIP directory')
                         directory_times[parts] = _zip_mtime(info)
                         continue
-                    with archive.open(info) as src, open(os.path.join(target, *parts), 'xb') as dst:
+                    with open(os.path.join(target, *parts), 'xb') as dst:
                         os.fchmod(dst.fileno(), 0o600)
-                        _transfer(src, dst, info.file_size, cancel,
-                                  lambda n: progress(done + n, total) if progress else None)
+                        for chunk in _member_chunks(archive, stream, info, cancel):
+                            if dst.write(chunk) != len(chunk):
+                                raise OSError('short write')
+                            done += len(chunk)
+                            if progress:
+                                progress(done, total)
                         dst.flush()
                         _restore_mtime(dst.fileno(), _zip_mtime(info))
                         os.fsync(dst.fileno())
-                    done += info.file_size
                 for parts in reversed([()] + directories):
                     check_cancel(cancel)
                     fd = os.open(os.path.join(target, *parts), FLAGS)

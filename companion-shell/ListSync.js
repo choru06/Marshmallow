@@ -1,5 +1,33 @@
 .pragma library
 
+/* LIS append fast path adapted from Vue core v3.5.26 getSequence.
+ * https://github.com/vuejs/core/blob/c68bebfa6da687c2f734dac1aa2c5b51126c3ff0/packages/runtime-core/src/renderer.ts
+ * Changes: preserve exact lower-bound tie semantics and stationary row
+ * indices, store numeric old positions separately, omit Vue VNode handling.
+ *
+ * The MIT License (MIT)
+ *
+ * Copyright (c) 2018-present, Yuxi (Evan) You and Vue contributors
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this software and associated documentation files (the "Software"), to deal
+ * in the Software without restriction, including without limitation the rights
+ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ * copies of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in
+ * all copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+ * THE SOFTWARE.
+ */
+
 // Keeps a ListModel in step with a list of keys by inserting, removing and
 // moving only the rows that changed. Views then keep every other delegate,
 // with its scroll position, gesture, animation and timers.
@@ -55,20 +83,27 @@ function keyedPatch(current, next) {
     // is a longest common subsequence of the surviving rows. Leave those
     // rows in place: each other survivor needs at most one single-row move.
     const positions = new Map(rows.map((key, index) => [key, index]));
-    const tails = [];
+    const tails = [], tailPositions = [];
     const previous = [];
     for (let index = 0; index < wanted.length; ++index) {
-        if (!positions.has(wanted[index])) continue;
         const position = positions.get(wanted[index]);
-        let low = 0;
-        let high = tails.length;
-        while (low < high) {
-            const mid = Math.floor((low + high) / 2);
-            if (positions.get(wanted[tails[mid]]) < position) low = mid + 1;
-            else high = mid;
+        if (position === undefined) continue;
+        // Vue's getSequence append path: increasing positions need no search.
+        // Keep numeric tails alongside their target indices so binary search
+        // does not repeatedly look up keys in the position map.
+        let low = tails.length;
+        if (low > 0 && tailPositions[low - 1] >= position) {
+            let high = low - 1;
+            low = 0;
+            while (low < high) {
+                const mid = Math.floor((low + high) / 2);
+                if (tailPositions[mid] < position) low = mid + 1;
+                else high = mid;
+            }
         }
         previous[index] = low > 0 ? tails[low - 1] : -1;
         tails[low] = index;
+        tailPositions[low] = position;
     }
     const stationary = new Set();
     for (let at = tails.length ? tails[tails.length - 1] : -1; at >= 0; at = previous[at])

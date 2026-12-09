@@ -13,7 +13,7 @@ from urllib.parse import quote, unquote
 from .files_mutations import directory_identity, entry_identity, open_directory, verify_published_entry
 from .files_trash import (
     DIR_FLAGS, MAX_ITEMS, open_root, pin_entry, private_directory,
-    rename_noreplace, single_owned_file, sync_all, trash_path, valid_path, verify_moved,
+    rename_noreplace, single_owned_file, sync_all, trash_path, valid_path, verify_moved, move_receipt,
     read_metadata, check_storage_directory,
 )
 
@@ -230,10 +230,11 @@ class StandardTrashStore:
                     self._remove_info(info, key, meta_id)
                 raise
 
+            receipt = move_receipt(pinned, expected)
             synced = sync_all(src, files, info, root)
             try:
                 self._check_storage(root, files, info)
-                verify_moved(pinned, expected, files, str(self.path / 'files'), key)
+                verify_moved(pinned, receipt, files, str(self.path / 'files'), key)
                 verify_published_entry(info, str(self.path / 'info'), directory_identity(os.fstat(info)),
                                        key + INFO_SUFFIX, meta_id)
                 if directory_identity(os.lstat(parent)) != expected_parent:
@@ -266,10 +267,11 @@ class StandardTrashStore:
                 verify_published_entry(files, str(self.path / 'files'), directory_identity(os.fstat(files)),
                                        key, expected)
                 rename_noreplace(files, key, dst, target.name)
+                receipt = move_receipt(pinned, expected)
                 synced = sync_all(dst, files, info, root)
                 try:
                     self._check_storage(root, files, info)
-                    verify_moved(pinned, expected, dst, parent, target.name)
+                    verify_moved(pinned, receipt, dst, parent, target.name)
                     if _exists(files, key):
                         raise ValueError('trash name reused')
                 except (OSError, ValueError):

@@ -7,3 +7,5 @@
 V8 실제 production 함수 회귀 3개/9 assertions 통과. Qt fixture 최종 urgency, action-only, id 재사용 regression 추가(미실행). 실제 D-Bus/Quickshell 테스트 및 런타임 알림 스택 검증 필요.
 
 자체 리뷰 보강: 실제 0.3.2의 action textChanged, model 삽입 순서 및 property update group 확인. 신규/기존 V8 생산 함수 회귀 5개/15 assertions 통과. Qt/DBus 미실행. Upstream crash 자체의 해결을 보장하지 않습니다.
+
+추가 검토: QML 예약 식별자 id를 fixture의 일반 property로 선언하지 않도록 notificationId와 stable JS interface를 사용합니다. 실제 Qt parser/runner는 여전히 미실행입니다.

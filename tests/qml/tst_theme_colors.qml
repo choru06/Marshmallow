@@ -2,6 +2,7 @@
 import QtQuick
 import QtTest
 import "../../companion-shell" as Shell
+import "../../companion-shell/ThemeCatalog.js" as Catalog
 
 Item {
     id: root
@@ -37,6 +38,8 @@ Item {
             store.persistedText = "";
             studio.mode = "mix";
             studio.colorComparisonOpen = false;
+            studio.readabilityOpen = false;
+            if (config.themeComposition.draft) config.discardThemeComposition();
             studio.hexOpen = false;
             studio.syncColorFields(true);
             studioViewport.width = 780;
@@ -109,7 +112,34 @@ Item {
             flush();
             compare(config.accentMode, "palette");
             compare(config.customColorsEnabled, false);
-            compare(String(config.berry).toLowerCase(), config.lightPalettes.Mint.berry.toLowerCase());
+            compare(String(config.paper).toLowerCase(), config.lightPalettes.Mint.paper.toLowerCase());
+            compare(String(config.berry).toLowerCase(), config.palette.berry.toLowerCase());
+            verify(Catalog.contrast(config.palette.berry,config.palette.tint) >= 4.5);
+        }
+        function test_readability_report_matches_palette_and_staged_material() {
+            config.applyOptions(config.normalized({appearanceMode:"light",animationsEnabled:false,
+                material:"milk",colorMode:"palette",flavour:"Mint"}));
+            verify(studio.beginRecipeDraft());
+            verify(studio.editRole("dock","glass"));
+            studio.readabilityOpen = true;
+            const loader = findChild(studio,"themeReadabilityLoader");
+            tryVerify(() => loader.item !== null);
+            const light = findChild(loader.item,"themeReadability_light");
+            const dark = findChild(loader.item,"themeReadability_dark");
+            verify(light && dark);
+            compare(light.report.target,4.5);
+            verify(light.report.pass && dark.report.pass);
+            compare(loader.item.ratioText(4.49),"4.4:1");
+            compare(config.surfaceMaterials.dock,"inherit");
+            compare(store.writeCount,0);
+            const specimen = findChild(studio,"themeDraftPreview");
+            compare(specimen.sampleTheme.berry,Qt.color(specimen.samplePalette.berry));
+            verify(studio.applyRecipeDraft()); flush();
+            compare(config.surfaceMaterials.dock,"glass");
+            compare(config.berry,Qt.color(config.palette.berry));
+            compare(config.secondary,Qt.color(config.palette.secondary));
+            studio.readabilityOpen = false;
+            tryCompare(loader,"item",null);
         }
         function test_studio_full_hex_validation_and_unsaved_day_night_previews() {
             config.applyOptions(config.normalized({appearanceMode: "light", animationsEnabled: false}));

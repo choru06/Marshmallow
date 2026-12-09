@@ -20,16 +20,16 @@ Item {
         property int acquired: 0
         property int released: 0
         property var modes: []
-        function acquireScrollLock(waitForHold) { acquired++; modes = modes.concat([waitForHold]); }
-        function releaseScrollLock() { released++; }
+        function acquireScrollLock(waitForHold) { acquired++; modes = modes.concat([waitForHold]); return acquired; }
+        function releaseScrollLock(token) { if (token > 0) released++; }
         Item {
             id: innerView
             width: 480
             height: 480
             property int acquired: 0
             property int released: 0
-            function acquireScrollLock(waitForHold) { acquired++; }
-            function releaseScrollLock() { released++; }
+            function acquireScrollLock(waitForHold) { acquired++; return acquired; }
+            function releaseScrollLock(token) { if (token > 0) released++; }
             Item {
                 id: host
                 width: 480
@@ -183,6 +183,23 @@ Item {
             button = null;
         }
 
+        function test_reparent_during_hold_releases_original_ancestors() {
+            mousePress(button);
+            compare(outerView.acquired,1);
+            compare(innerView.acquired,1);
+            button.parent=outerView;
+            tryCompare(outerView,"released",1);
+            tryCompare(innerView,"released",1);
+            verify(!button.pull.holding);
+            mouseRelease(button);
+            compare(outerView.released,1);
+            compare(innerView.released,1);
+            mousePress(button);
+            tryCompare(outerView,"acquired",2);
+            compare(innerView.acquired,1);
+            mouseRelease(button);
+            compare(outerView.released,2);
+        }
         function test_slider_mode_takes_the_finger_at_once() {
             button.pull.follows = false;
             mousePress(button);

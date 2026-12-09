@@ -40,6 +40,8 @@ ToolPage {
     function invalidateTeams() {
         if (mode === "items" && itemAction === "groups") result = null;
     }
+    // Never retain a copyable result when the active roster is known incomplete.
+    onPreparedItemsChanged: if (mode === "items" && preparedItems.truncated) result = null;
     readonly property bool drawAvailable: visible && enabled && !composing
         && Window.visibility !== Window.Hidden && Window.visibility !== Window.Minimized
     // Only fields used by the active recipe belong to the draw. The same
@@ -173,8 +175,9 @@ ToolPage {
         ToolLabel {
             objectName: "randomItemCount"
             theme: tool.theme
-            text: "항목 " + tool.itemCount + "개"
-                + (tool.preparedItems.truncated ? " · 최대 " + RandomPick.MAX_ITEMS + "개까지 사용" : "")
+            text: tool.preparedItems.truncated
+                ? qsTr("최대 %1개 초과 · 전체 명단을 줄여야 추첨할 수 있습니다.").arg(RandomPick.MAX_ITEMS)
+                : "항목 " + tool.itemCount + "개"
         }
         TouchButton {
             objectName: "randomDeduplicate"

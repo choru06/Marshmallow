@@ -163,6 +163,50 @@ Item {
                 compare(bar.wheelRemainder, 0);
             }
         }
+        function test_wheel_remainder_is_retired_on_session_end_and_device_switch() {
+            const x=Math.round(bar.width*0.7),y=bar.height/2;
+            mouseWheel(bar,x,y,0,60);
+            compare(bar.wheelRemainder,60);
+            tryCompare(bar,"wheelRemainder",0,1000);
+            mouseWheel(bar,x,y,0,60);
+            compare(writes.count,0);
+            const a={},b={};
+            const sample={angleDelta:Qt.point(0,0),pixelDelta:Qt.point(0,20),
+                modifiers:Qt.NoModifier,buttons:Qt.NoButton,inverted:false,accepted:false};
+            bar.handleWheel(sample,a);
+            compare(bar.wheelRemainder,20);
+            bar.handleWheel(sample,b);
+            compare(bar.wheelRemainder,20);
+            compare(writes.count,0);
+            bar.handleWheel(sample,b);
+            compare(writes.count,1);
+        }
+        function test_wheel_endpoints_retire_outward_debt() {
+            const device={};
+            for (const direction of [-1,1]) for (const pixel of [false,true]) {
+                const endpoint=direction>0?100:0, notch=pixel?40:120;
+                bar.level=endpoint;
+                bar.resetTarget();
+                writes.clear();
+                const send=delta=>bar.handleWheel({angleDelta:Qt.point(0,pixel?0:delta),
+                    pixelDelta:Qt.point(0,pixel?delta:0),modifiers:Qt.NoModifier,
+                    buttons:Qt.NoButton,inverted:false,accepted:false},device);
+                send(direction*(notch-1));
+                compare(bar.wheelRemainder,0);
+                compare(writes.count,0);
+                send(-direction*notch/2);
+                compare(bar.value,endpoint);
+                send(-direction*notch/2);
+                compare(bar.value,endpoint-direction*bar.stepSize);
+                compare(writes.count,1);
+                send(direction*(notch+notch/4));
+                compare(bar.value,endpoint);
+                compare(bar.wheelRemainder,0);
+                send(-direction*notch);
+                compare(bar.value,endpoint-direction*bar.stepSize);
+                compare(writes.count,3);
+            }
+        }
         function test_contact_owns_keyboard_wheel_and_direct_paint() {
             const fill = findChild(bar, "levelFill");
             bar.wheelRemainder = 60;

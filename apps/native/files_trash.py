@@ -112,13 +112,22 @@ def pin_entry(directory, name, expected):
         os.close(fd)
 
 
-def verify_moved(pinned, expected, dst, path, name):
-    info = os.fstat(pinned)
+def move_receipt(pinned, expected):
+    # Rename changes ctime. Capture the full post-rename identity before
+    # potentially slow directory syncs; a failure is an uncertain commit.
+    try:
+        info = os.fstat(pinned)
+    except OSError:
+        return None
     actual = entry_identity(info)
-    # Rename updates ctime. Compare the remaining identity and the actual new name.
-    if not single_owned_file(info) or actual[:-1] != expected[:-1]:
+    return actual if single_owned_file(info) and actual[:-1] == expected[:-1] else None
+
+
+def verify_moved(pinned, receipt, dst, path, name):
+    info = os.fstat(pinned)
+    if receipt is None or not single_owned_file(info) or entry_identity(info) != receipt:
         raise ValueError('moved file changed')
-    verify_published_entry(dst, path, directory_identity(os.fstat(dst)), name, actual)
+    verify_published_entry(dst, path, directory_identity(os.fstat(dst)), name, receipt)
 
 
 def read_metadata(directory, name, limit):
@@ -293,9 +302,10 @@ class TrashStore:
                     if meta_id is not None:
                         self._remove_empty(root, item, key, meta_id)
                     raise
+                receipt = move_receipt(pinned, expected)
                 synced = sync_all(item, root, source)
                 try:
-                    verify_moved(pinned, expected, item, item_path, 'payload')
+                    verify_moved(pinned, receipt, item, item_path, 'payload')
                     if directory_identity(os.lstat(parent)) != expected_parent:
                         raise ValueError('original directory moved')
                 except (OSError, ValueError):
@@ -318,9 +328,10 @@ class TrashStore:
                     raise ValueError('original directory changed')
                 verify_published_entry(item, item_path, current['item'], 'payload', expected)
                 rename_noreplace(item, 'payload', dst, name)
+                receipt = move_receipt(pinned, expected)
                 synced = sync_all(dst, item, root)
                 try:
-                    verify_moved(pinned, expected, dst, parent, name)
+                    verify_moved(pinned, receipt, dst, parent, name)
                     if directory_identity(os.lstat(item_path)) != current['item']:
                         raise ValueError('trash directory moved')
                 except (OSError, ValueError):

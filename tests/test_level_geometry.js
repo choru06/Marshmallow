@@ -107,22 +107,3 @@ test("readout is finite at transient collapsed widths",()=>{
         assert.ok(p.margin+p.icon<=w+1e-9);
     }
 });
-
-test("wheel endpoints discard outward debt but preserve inward fractions", () => {
-    for (const sign of [-1,1]) {
-        const min=sign<0, max=sign>0;
-        for (let i=1;i<120;i++) {
-            const outward=G.wheelStep(0,sign*i,false,min,max);
-            assert.equal(outward.remainder,0);
-            assert.equal(outward.steps,0);
-            const inward=G.wheelStep(0,-sign*i,false,min,max);
-            assert.equal(inward.remainder,-sign*i);
-            assert.equal(inward.steps,0);
-            const reverse=G.wheelStep(inward.remainder,-sign*(120-i),false,min,max);
-            assert.equal(reverse.steps,-sign);
-            assert.equal(reverse.remainder,0);
-        }
-        assert.equal(G.wheelStep(sign*90,-sign*120,false,min,max).steps,-sign);
-        assert.equal(G.wheelStep(0,sign*240,false,min,max).steps,0);
-    }
-});

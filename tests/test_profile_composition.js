@@ -80,3 +80,16 @@ test("delta/undo own nested values and only profile keys enter history",()=>{
     assert.notEqual(delta.before.surfaceMaterials.panel,"invalid");
     assert.ok(!delta.before.widgetEnabled.includes("invalid"));
 });
+
+test("profile undo preserves later role edits and restores each still-matching role",()=>{
+    const before=schema.profile(receiver),after=schema.profile(donor);
+    const delta=schema.profileDelta(before,after);
+    const current=schema.normalize({...after,surfaceMaterials:{...after.surfaceMaterials,dock:"pearl"}});
+    const patch=schema.profileUndoPatch(delta.before,delta.after,current);
+    assert.equal(patch.surfaceMaterials.dock,"pearl");
+    assert.equal(patch.surfaceMaterials.panel,before.surfaceMaterials.panel);
+    assert.equal(patch.surfaceMaterials.widget,before.surfaceMaterials.widget);
+    assert.equal(patch.surfaceMaterials.control,before.surfaceMaterials.control);
+    const restored=schema.normalize({...current,...patch});
+    assert.deepEqual(plain(schema.profileUndoPatch(delta.before,delta.after,restored)),{});
+});

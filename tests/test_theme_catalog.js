@@ -191,7 +191,10 @@ const night = {name: "딸기우유", wallpaper: n.window, paper: n.view, card: n
 for (const dark of [false, true]) {
     const base = dark ? night : day;
     const native = catalog.resolvePalette(base, {customColorsEnabled: false, customAccent: "#000000"}, dark);
-    for (const key of Object.keys(base)) equal(native[key], base[key]);
+    // The hue seeds stay intact; actual semantic ink must be readable.
+    for (const key of ["name","paper","card","tint","wallpaper"]) equal(native[key], base[key]);
+    for (const bg of catalog.textBackgrounds(native,{}))
+        for (const fg of ["ink","secondary","berry"]) check(catalog.contrast(native[fg],bg) >= 4.5);
     for (const highContrast of [false, true]) {
         for (const colorMode of ["palette", "accent", "custom"]) {
             for (const customPressColor of ["#000000", "#FFFFFF", "#FA2078", "#106AFF"]) {

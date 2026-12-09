@@ -91,9 +91,47 @@ class PdfTests(unittest.TestCase):
                 with closing(result[index]) as page:
                     sizes.append(page.get_size())
             self.assertEqual(sizes, [(400, 500), (100, 200), (200, 300)])
-        for spec in ('', '0', '2-1', '1,1', '1-3,2', '5', '1,', '1e2', '1--2', '1' * 1025):
+        for spec in ('', '0', '1,1', '1-3,2', '5', '1,', '1e2', '1--2', '1' * 1025):
             with self.subTest(spec=spec), self.assertRaises(ValueError):
                 page_indices(spec, 4)
+
+
+    def test_named_and_reversed_page_ranges(self):
+        for spec, expected in [('홀수',(0,2,4)),('짝수',(1,3)),('EVEN, odd',(1,3,0,2,4)),
+                               ('last-1',(4,3,2,1,0)),('3–마지막',(2,3,4)),('마지막, 1-2',(4,0,1)),
+                               ('5-3, 1',(4,3,2,0)),('last-last',(4,))]:
+            self.assertEqual(page_indices(spec,5),expected,spec)
+
+    def test_named_range_duplicates_and_invalid_counts(self):
+        for spec,count in [('odd,1',5),('even,2',5),('last,5',5),('1-3,3-1',5),
+                           ('even',1),('odd,even,last',5),('0-last',5),('last-6',5),
+                           ('odd-last',5),('last--1',5),('1,',5),('',5),('1'*1025,5),
+                           ('1',True),('1',2.5)]:
+            with self.subTest(spec=spec,count=count),self.assertRaises(ValueError):
+                page_indices(spec,count)
+
+    def test_named_ranges_cover_all_supported_document_lengths(self):
+        for n in range(1,201):
+            self.assertEqual(page_indices('last-1',n),tuple(reversed(range(n))))
+            self.assertEqual(page_indices('홀수',n),tuple(range(0,n,2)))
+            if n>1:
+                self.assertEqual(page_indices('짝수',n),tuple(range(1,n,2)))
+            for start,end in [(1,n),(n,1),(n,n),(max(1,n//2),n),(n,max(1,n//2))]:
+                step=1 if end>=start else -1
+                self.assertEqual(page_indices(f'{start}-{end}',n),tuple(i-1 for i in range(start,end+step,step)))
+
+    def test_named_ranges_export_actual_page_order(self):
+        document=load_document('range.pdf',fixture(*((100+i,200+i) for i in range(1,7))))
+        docs,pages=append_document((),(),document)
+        for spec,expected in [('짝수,홀수',[2,4,6,1,3,5]),('last-3,1',[6,5,4,3,1]),('1-2,마지막',[1,2,6])]:
+            out=io.BytesIO()
+            export_pdf(docs,tuple(pages[i] for i in page_indices(spec,len(pages))),out)
+            with PdfDocument(out.getvalue()) as result:
+                sizes=[]
+                for i in range(len(result)):
+                    with closing(result[i]) as page:
+                        sizes.append(page.get_size())
+                self.assertEqual(sizes,[(100+i,200+i) for i in expected])
 
     def test_interleaved_export_keeps_order_and_rotation(self):
         docs, pages = append_document((), (), load_document('a.pdf', fixture((100, 200), (200, 300))))

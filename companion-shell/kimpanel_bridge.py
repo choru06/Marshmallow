@@ -23,6 +23,39 @@ INPUT = "org.kde.kimpanel.inputmethod"
 INPUT_PATH = "/kimpanel"
 FCITX = "org.fcitx.Fcitx5"
 MAX_CANDIDATES = 32
+MAX_COMMAND_BYTES = 8192
+
+
+class CommandLines:
+    """Bound one logical line, not a read chunk or its trailing fragment."""
+
+    def __init__(self):
+        self.buffer = bytearray()
+        self.discarding = False
+
+    def feed(self, chunk):
+        # Once a line overflows, no suffix can become a new command.
+        # Resume only after its delimiter, even across separate reads.
+        start = 0
+        while start < len(chunk):
+            end = chunk.find(b"\n", start)
+            complete = end != -1
+            if not complete:
+                end = len(chunk)
+            part = chunk[start:end]
+            if not self.discarding:
+                if len(self.buffer) + len(part) > MAX_COMMAND_BYTES:
+                    self.buffer.clear()
+                    self.discarding = True
+                else:
+                    self.buffer.extend(part)
+            if complete:
+                if not self.discarding:
+                    yield bytes(self.buffer)
+                self.buffer.clear()
+                self.discarding = False
+            start = end + 1
+
 
 
 def continues_cluster(char):
@@ -361,7 +394,7 @@ def run():
     # revision-checked and mapped to exactly three allowed signals.
     fd = sys.stdin.fileno()
     os.set_blocking(fd, False)
-    buffer = bytearray()
+    lines = CommandLines()
 
     def read_input(_source, condition):
         if condition & (GLib.IO_HUP | GLib.IO_ERR):
@@ -374,16 +407,10 @@ def run():
         if not chunk:
             loop.quit()
             return False
-        buffer.extend(chunk)
-        if len(buffer) > 8192:
-            buffer.clear()
-            return True
-        while b"\n" in buffer:
-            line, _, remainder = buffer.partition(b"\n")
-            buffer[:] = remainder
+        for line in lines.feed(chunk):
             try:
                 payload = json.loads(line)
-            except (ValueError, UnicodeError):
+            except (ValueError, UnicodeError, RecursionError):
                 continue
             # A restarted input method must never receive an old selection.
             if (not from_input(owners.input_owner)
