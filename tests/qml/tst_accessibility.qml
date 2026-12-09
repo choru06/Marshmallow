@@ -128,6 +128,8 @@ Item {
             powerChoices.current = "balanced";
             toggleRow.current = false;
             toggleRow.enabled = true;
+            strongButton.enabled = true;
+            strongButton.animateAvailability = true;
             level.level = 20;
             root.forceActiveFocus(Qt.OtherFocusReason);
             mouseMove(root, root.width - 2, root.height - 2);
@@ -314,6 +316,41 @@ Item {
             compare(body.Accessible.name, "설명");
         }
 
+        function test_high_contrast_disabled_action_remains_readable_and_settles() {
+            theme.motionEnabled = true;
+            theme.travel = 12;
+            strongButton.enabled = false;
+            tryCompare(strongButton,"opacity",0.48);
+            theme.highContrast = true;
+            compare(strongButton.opacity,1);
+            compare(strongButton.background.strong,false);
+            compare(strongButton.background.border.width,1);
+            for (const dark of [false,true]) {
+                const palettes=dark?Palettes.dark:Palettes.light;
+                for(const name of Object.keys(palettes)) {
+                    setPalette(palettes[name],dark);
+                    tryCompare(strongButton.background,"color",theme.card);
+                    verifyLabelContrast();
+                }
+            }
+            strongButton.enabled=true;
+            compare(strongButton.opacity,1);
+            compare(strongButton.background.strong,true);
+            compare(strongButton.background.border.width,2);
+            theme.highContrast=false;
+            strongButton.enabled=false;
+            tryVerify(()=>strongButton.availabilityAmount<0.99);
+            theme.highContrast=true;
+            compare(strongButton.opacity,1);
+            wait(300);
+            compare(strongButton.availabilityAmount,1);
+            compare(strongButton.opacity,1);
+            theme.highContrast=false;
+            tryCompare(strongButton,"opacity",0.48);
+            strongButton.animateAvailability=false;
+            strongButton.enabled=true;
+            compare(strongButton.opacity,1);
+        }
         function test_disabled_button_says_why() {
             const button = createTemporaryObject(reasonButton, root, {theme: theme});
             compare(button.Accessible.description, "", "an available action needs no reason");

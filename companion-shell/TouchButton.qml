@@ -33,16 +33,41 @@ Button {
     focusPolicy: Qt.StrongFocus
     Accessible.name: label
     Accessible.description: enabled ? "" : disabledReason
-    opacity: enabled ? 1 : 0.48
-    // Disabling eases the dim instead of snapping; an effect, so no overshoot.
-    Behavior on opacity {
-        enabled: control.animateAvailability && dimMotion.enabled
-        NumberAnimation { duration: dimMotion.duration("fade"); easing.type: Easing.OutCubic }
+    // High contrast is a presentation boundary, not an animated dim.
+    // Keep opacity a binding so callers may still supply their own opacity.
+    readonly property bool contrastMode: theme.highContrast === true
+    readonly property bool contrastUnavailable: contrastMode && !enabled
+    readonly property real availabilityTarget: enabled || contrastMode ? 1 : 0.48
+    readonly property bool availabilityFade: visible && animateAvailability && dimMotion.enabled && !contrastMode
+        && Window.visibility !== Window.Hidden && Window.visibility !== Window.Minimized
+    property real availabilityAmount: availabilityTarget
+    property bool availabilityReady: false
+    opacity: contrastMode ? 1 : availabilityAmount
+    function syncAvailability(immediate) {
+        if (!availabilityReady) return;
+        availabilityMotion.stop();
+        if (immediate || !availabilityFade || !availabilityMotion.duration
+                || Math.abs(availabilityAmount - availabilityTarget) < 0.000001) {
+            availabilityAmount = availabilityTarget;
+        } else {
+            availabilityMotion.to = availabilityTarget;
+            availabilityMotion.start();
+        }
+    }
+    onAvailabilityTargetChanged: syncAvailability(false)
+    onAvailabilityFadeChanged: syncAvailability(true)
+    Component.onCompleted: { availabilityReady = true; syncAvailability(true); }
+    NumberAnimation {
+        id: availabilityMotion
+        target: control; property: "availabilityAmount"
+        duration: dimMotion.duration("fade")
+        easing.type: Easing.OutCubic
     }
     MotionStyle {
         id: dimMotion
         theme: control.theme
         channel: "controls"
+        onSignatureChanged: control.syncAvailability(true)
     }
     z: (pressed || down || buttonSurface.pullActive) ? 20 : 0
 
@@ -57,15 +82,19 @@ Button {
     background: PressSurface {
         id: buttonSurface
         theme: control.theme
-        pressed: control.pressed || control.down
-        hovered: control.hovered
+        pressed: control.enabled && (control.pressed || control.down)
+        hovered: control.enabled && control.hovered
         selected: control.accent
-        strong: control.strong
+        strong: control.strong && !control.contrastUnavailable
         keyboardFocus: control.visualFocus
         filled: control.filled
-        raised: control.raised
-        baseColor: control.strong ? control.theme.berry : control.plain ? "transparent"
+        raised: control.raised && !control.contrastUnavailable
+        baseColor: control.contrastUnavailable ? control.theme.card
+                 : control.strong ? control.theme.berry : control.plain ? "transparent"
                  : control.filled ? control.theme.card : control.theme.paper
+        // A thinner outline and no raised/accent-action face distinguish an
+        // unavailable action without dimming its label. Selection stays intact.
+        border.width: control.contrastUnavailable ? 1 : control.contrastMode ? 2 : 0
         curve: control.curve
     }
     contentItem: Item {
@@ -94,7 +123,7 @@ Button {
                 font.pixelSize: control.theme.typeScale.control
                 font.weight: Font.DemiBold
                 elide: Text.ElideRight
-                color: !control.strong && control.plain && !control.accent && !control.pressed && !control.down && !control.visualFocus ? control.theme.secondary
+                color: !control.contrastUnavailable && !control.strong && control.plain && !control.accent && !control.pressed && !control.down && !control.visualFocus ? control.theme.secondary
                      : buttonSurface.foreground
             }
         }
