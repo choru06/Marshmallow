@@ -63,3 +63,17 @@ function readout(width, captionWidth, valueWidth, adaptive) {
         captionWidth: Math.max(0, separate ? w - leading - trailing : available - valueWidth),
         valueWidth: Math.min(valueWidth, Math.max(0, w - 2 * trailing))};
 }
+
+// A sugar grip stretches along the vertical axis while retaining its
+// rounded-capsule area. Reduced-motion state marks keep the ordinary width.
+function gripWidth(height, elastic) {
+    if (!Number.isFinite(height) || height <= 0) return 4;
+    if (!elastic || height <= 20) return 4;
+    const corner = 1 - Math.PI / 4;
+    const area = 4 * 20 - corner * 16;
+    const h = Math.min(26, height);
+    return 2 * area / (h + Math.sqrt(h * h - 4 * corner * area));
+}
+function canInteract(visible, enabled, windowPresented) {
+    return visible === true && enabled === true && windowPresented === true;
+}

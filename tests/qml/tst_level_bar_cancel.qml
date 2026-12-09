@@ -182,6 +182,20 @@ Item {
             mouseRelease(bar, 280, bar.height / 2);
             compare(writes.count, 0);
         }
+        function test_resize_retires_drag_even_if_readout_mode_does_not_change() {
+            mousePress(bar, 280, bar.height / 2);
+            verify(bar.held);
+            bar.width = 390;
+            tryCompare(bar, "held", false);
+            compare(bar.value, bar.level);
+            mouseMove(bar, 360, bar.height / 2);
+            mouseRelease(bar, 360, bar.height / 2);
+            wait(180);
+            compare(writes.count, 0);
+            mouseClick(bar, 273, bar.height / 2);
+            compare(writes.count, 1);
+            compare(writes.signalArguments[0][0], 70);
+        }
         function test_external_reading_during_contact_updates_write_baseline_not_preview() {
             // A track click at the already displayed value is still an
             // explicit choice if the device changes before release.

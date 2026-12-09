@@ -11,8 +11,11 @@ Slider {
     property bool snappingMotion: false
     property bool paintReady: false
     property real paintFraction: 0
-    readonly property bool paintActive: visible && enabled
-        && Window.visibility !== Window.Hidden && Window.visibility !== Window.Minimized
+    readonly property bool paintActive: canInteractNow()
+    function canInteractNow() {
+        return Geometry.canInteract(visible, enabled, !Window.window
+            || (Window.visibility !== Window.Hidden && Window.visibility !== Window.Minimized));
+    }
     readonly property bool contactActive: held || (grab && grab.pressed)
     // Only the logical fraction animates. Resizing and mirroring are exact
     // geometry operations; a direct drag cancels the old writer immediately.
@@ -32,6 +35,17 @@ Slider {
     onContactActiveChanged: if (contactActive) { wheelRemainder = 0; syncFill(true); }
     onPaintActiveChanged: if (!paintActive) { cancelGesture(); syncFill(true); }
     onMirroredChanged: { cancelGesture(); syncFill(true); }
+    // A contact belongs to the geometry in which it began. An output
+    // resize or readout reflow must not reinterpret the old drag distance.
+    function retireGeometry() {
+        if (grab && (held || grab.pressed)) cancelGesture();
+        syncFill(true);
+    }
+    onWidthChanged: retireGeometry()
+    onHeaderHeightChanged: retireGeometry()
+    onFromChanged: retireGeometry()
+    onToChanged: retireGeometry()
+    onStepSizeChanged: retireGeometry()
     NumberAnimation {
         id: fillSizeMotion
         target: bar; property: "paintFraction"
@@ -149,7 +163,7 @@ Slider {
     Accessible.description: levelText
     // A screen reader's adjust gesture moves one step and applies it, like an arrow key.
     function stepBy(steps) {
-        if (contactActive || !enabled || !visible) return;
+        if (contactActive || !canInteractNow()) return;
         const next = clamped(Math.round(value / stepSize) * stepSize + steps * stepSize);
         if (next === value) return;
         value = next;
@@ -159,7 +173,7 @@ Slider {
     Accessible.onDecreaseAction: stepBy(-1)
     property int sent: -1
     function commit() {
-        if (!enabled || !visible) return;
+        if (!canInteractNow()) return;
         const amount = Math.round(value);
         if (amount !== sent) {
             sent = amount;
@@ -174,7 +188,7 @@ Slider {
     // Home and End reach the ends and Page Up/Down take a tenth of the range,
     // like other sliders on the desktop.
     Keys.onPressed: event => {
-        if (event.modifiers !== Qt.NoModifier) return;
+        if (event.modifiers !== Qt.NoModifier || !canInteractNow()) return;
         if (contactActive && [Qt.Key_Left, Qt.Key_Right, Qt.Key_Up, Qt.Key_Down,
                 Qt.Key_Home, Qt.Key_End, Qt.Key_PageUp, Qt.Key_PageDown].includes(event.key)) {
             event.accepted = true;
@@ -201,6 +215,7 @@ Slider {
         target: null
         acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
         onWheel: event => {
+            if (!bar.canInteractNow()) { bar.wheelRemainder = 0; return; }
             const angle = event.angleDelta;
             // The same direction as Qt's own sliders, natural scrolling included.
             const delta = Math.abs(angle.y) >= Math.abs(angle.x) ? (event.inverted ? -angle.y : angle.y) : angle.x;
@@ -244,6 +259,7 @@ Slider {
             return bar.clamped(bar.from + Geometry.fraction(x, width, bar.mirrored) * (bar.to - bar.from));
         }
         onPressed: mouse => {
+            if (!bar.canInteractNow()) { mouse.accepted = false; return; }
             startX = mouse.x;
             startY = mouse.y;
             dragging = false;
@@ -257,7 +273,7 @@ Slider {
             bar.forceActiveFocus(Qt.MouseFocusReason);
         }
         onPositionChanged: mouse => {
-            if (!pressed || !bar.enabled || !bar.visible) return;
+            if (!pressed || !bar.canInteractNow()) return;
             const moved = mouse.x - startX;
             if (!dragging) {
                 if (scrolling) return;
@@ -272,7 +288,7 @@ Slider {
         }
         function finish() {
             if (!dragging && !jumped) return;
-            if (!bar.enabled || !bar.visible) { bar.cancelGesture(); return; }
+            if (!bar.canInteractNow()) { bar.cancelGesture(); return; }
             dragging = false;
             jumped = false;
             whileDragging.stop();
@@ -352,14 +368,15 @@ Slider {
                   && (x + width + 6 <= valueLabel.x || x >= valueLabel.x + valueLabel.width + 6)
             x: Geometry.gripStart(parent.width, fill.width, width, 9, bar.mirrored)
             anchors.verticalCenter: fill.verticalCenter
-            width: 4
+            width: Geometry.gripWidth(height, motion.spatial)
             // Reduced motion preserves the immediate held-state marker
             // required by the accessibility test, without animated stretch.
             readonly property real targetHeight: !bar.held || !bar.paintActive ? 20
                 : !motion.spatial ? 26 : 20 + 6 * Math.min(1, motion.stretch / 0.035)
             height: targetHeight
-            radius: 2
+            radius: width / 2
             color: bar.theme.berry
+            antialiasing: true
             Behavior on height {
                 enabled: motion.spatial && bar.paintActive && !bar.snappingMotion
                 NumberAnimation { id: gripSizeMotion; duration: motion.duration("press"); easing.type: motion.easing("press"); easing.bezierCurve: motion.bezierCurve("press") }
