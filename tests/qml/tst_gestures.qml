@@ -157,6 +157,43 @@ Item {
             compare(committed.count, 1);
             compare(canceled.count, 1);
         }
+        function test_terminal_velocity_notification_cannot_end_twice_data() {
+            return [{tag:"release-visual"}, {tag:"release-raw"}, {tag:"cancel-visual"}];
+        }
+        function test_terminal_velocity_notification_cannot_end_twice(data) {
+            dragTo(230);
+            verify(swipe.active);
+            // Fix the terminal sample to exercise expiration deterministically.
+            // The real handler/grab/release and QML signal ordering still run.
+            swipe.lastMoveTime = Date.now() - 1000;
+            swipe.speed = 700;
+            swipe.visualSpeed = 500;
+            let reentered = false;
+            const signal = data.tag === "release-raw" ? swipe.speedChanged : swipe.visualSpeedChanged;
+            const change = () => {
+                if (reentered) return;
+                reentered = true;
+                swipe.direction = -1;
+                swipe.direction = 0;
+            };
+            signal.connect(change);
+            try {
+                if (data.tag === "cancel-visual") swipe.cancel();
+                mouseRelease(area, 230, 80);
+            } finally {
+                signal.disconnect(change);
+            }
+            verify(reentered);
+            compare(committed.count, 0);
+            compare(canceled.count, 1);
+            compare(root.terminal.visualVelocity, 0);
+            compare(swipe.translation, 0);
+            verify(!swipe.terminalPreparing && !swipe.finishing && !swipe.tracking);
+            dragTo(230);
+            mouseRelease(area, 230, 80);
+            compare(committed.count, 1);
+            compare(canceled.count, 1);
+        }
         function test_short_held_drag_cancels_and_stale_velocity_does_not_fling() {
             dragTo(140);
             verify(swipe.active);
