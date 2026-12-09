@@ -121,6 +121,40 @@ def verify_moved(pinned, expected, dst, path, name):
     verify_published_entry(dst, path, directory_identity(os.fstat(dst)), name, actual)
 
 
+def read_metadata(directory, name, limit):
+    """Read the pinned private regular record, with explicit FD ownership."""
+    pinned = os.open(name, PIN_FLAGS, dir_fd=directory)
+    try:
+        info = os.fstat(pinned)
+        expected = entry_identity(info)
+        if not single_owned_file(info) or info.st_mode & 0o077 or not 0 <= info.st_size <= limit:
+            raise ValueError('unsafe trash metadata')
+        fd = os.open(f'/proc/self/fd/{pinned}', os.O_RDONLY | os.O_CLOEXEC | os.O_NONBLOCK)
+        try:
+            if entry_identity(os.fstat(fd)) != expected:
+                raise ValueError('trash metadata changed')
+            with os.fdopen(fd, 'rb', closefd=False) as stream:
+                data = stream.read(info.st_size + 1)
+            if (len(data) != info.st_size or entry_identity(os.fstat(fd)) != expected
+                    or entry_identity(os.stat(name, dir_fd=directory, follow_symlinks=False)) != expected):
+                raise ValueError('trash metadata changed')
+            return data, expected
+        finally:
+            os.close(fd)
+    finally:
+        os.close(pinned)
+
+
+def check_storage_directory(fd, path):
+    """A missing observed directory is a change, not an empty store."""
+    try:
+        private_directory(fd)
+        if os.path.realpath(path) != str(path) or directory_identity(os.lstat(path)) != directory_identity(os.fstat(fd)):
+            raise ValueError('trash directory changed')
+    except FileNotFoundError as error:
+        raise ValueError('trash directory changed') from error
+
+
 class TrashStore:
     def __init__(self, path):
         self.path = Path(path)
@@ -164,20 +198,7 @@ class TrashStore:
         return parent, name
 
     def _record(self, item, key):
-        pinned = os.open('meta.json', PIN_FLAGS, dir_fd=item)
-        try:
-            info = os.fstat(pinned)
-            meta_id = entry_identity(info)
-            if not single_owned_file(info) or info.st_mode & 0o077 or info.st_size > MAX_META:
-                raise ValueError('unsafe trash metadata')
-            fd = os.open(f'/proc/self/fd/{pinned}', os.O_RDONLY | os.O_CLOEXEC | os.O_NONBLOCK)
-            with os.fdopen(fd, 'rb') as stream:
-                data = stream.read(MAX_META + 1)
-                if (len(data) > MAX_META or entry_identity(os.fstat(fd)) != meta_id
-                        or entry_identity(os.stat('meta.json', dir_fd=item, follow_symlinks=False)) != meta_id):
-                    raise ValueError('trash metadata changed')
-        finally:
-            os.close(pinned)
+        data, meta_id = read_metadata(item, 'meta.json', MAX_META)
         meta = json.loads(data, object_pairs_hook=unique_keys)
         if (type(meta) is not dict or set(meta) != {'v', 'path', 'parent', 'identity', 'time'}
                 or type(meta['v']) is not int or meta['v'] != 1 or not valid_path(meta['path'])
@@ -202,12 +223,18 @@ class TrashStore:
         rows, skipped = [], 0
         try:
             with self._root() as root:
+                check_storage_directory(root, self.path)
                 for key in self._names(root):
                     try:
                         with self._item(root, key) as item:
-                            rows.append(self._record(item, key))
+                            row = self._record(item, key)
+                            private_directory(item)
+                            if directory_identity(os.stat(key, dir_fd=root, follow_symlinks=False)) != row['item']:
+                                raise ValueError('trash item changed')
+                            rows.append(row)
                     except (OSError, ValueError, RecursionError):
                         skipped += 1
+                check_storage_directory(root, self.path)
         except FileNotFoundError:
             return [], 0
         rows.sort(key=lambda row: (-row['time'], row['id']))

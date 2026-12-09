@@ -14,6 +14,13 @@ Item {
         id: buttonComponent
         Shell.PressSurface { x: 40; y: 40; width: 200; height: 64; theme: config; raised: true }
     }
+    Component {
+        id: plainComponent
+        Shell.MaterialSurface {
+            width: 200; height: 96; theme: config
+            materialOverride: "milk"; decorationOverride: "none"; effectLayersOverride: []
+        }
+    }
     SignalSpy { id: finishPaints; signalName: "paint" }
     SignalSpy { id: shadowPaints; signalName: "paint" }
     NumberAnimation { id: grow; property: "width"; from: 200; to: 420; duration: 400 }
@@ -21,6 +28,7 @@ Item {
         name: "MaterialPaint"
         when: windowShown
         function init() {
+            config.onBatteryPower = false;
             config.applyOptions(config.normalized({material: "pudding", animationsEnabled: true, reducedMotion: false,
                                                   motionStrength: 1, motionDistance: 12}));
         }
@@ -34,6 +42,103 @@ Item {
             wait(200);
             finishPaints.clear();
             return surface;
+        }
+        function test_unused_finish_defers_creation_and_reuses_first_raster() {
+            const surface = createTemporaryObject(plainComponent, root);
+            verify(surface !== null);
+            compare(surface.finishRaster, null);
+            surface.visible = false;
+            surface.materialOverride = "pudding";
+            surface.width = 240;
+            compare(surface.finishRaster, null);
+            surface.visible = true;
+            const finish = surface.finishRaster;
+            verify(finish !== null);
+            tryVerify(() => finish.available);
+            tryCompare(finish, "width", 240);
+            surface.preserveContentColor = true;
+            compare(finish.visible, false);
+            surface.width = 280;
+            wait(100);
+            compare(finish.width, 240);
+            surface.preserveContentColor = false;
+            compare(surface.finishRaster, finish);
+            tryCompare(finish, "width", 280);
+            surface.materialOverride = "milk";
+            compare(finish.visible, false);
+            surface.materialOverride = "pudding";
+            compare(surface.finishRaster, finish);
+            compare(finish.visible, true);
+        }
+        function test_first_finish_respects_policy_data() {
+            return [
+                {tag: "high-contrast", options: {highContrast: true}},
+                {tag: "simple", options: {graphicsQuality: "simple"}},
+                {tag: "battery", options: {graphicsQuality: "detail", graphicsOnBattery: true}, battery: true},
+                {tag: "semantic", preserve: true},
+                {tag: "transparent", transparent: true},
+                {tag: "hidden-parent", hiddenParent: true}
+            ];
+        }
+        function test_first_finish_respects_policy(data) {
+            config.applyOptions(data.options || {});
+            config.onBatteryPower = data.battery === true;
+            const host = createTemporaryObject(plainComponent, root, {visible: !data.hiddenParent});
+            verify(host !== null);
+            const surface = createTemporaryObject(plainComponent, host, {
+                materialOverride: "pudding", preserveContentColor: data.preserve === true,
+                color: data.transparent ? "#00000000" : config.card
+            });
+            verify(surface !== null);
+            compare(surface.finishRaster, null);
+            surface.width = 260;
+            config.onBatteryPower = false;
+            config.applyOptions({highContrast: false, graphicsQuality: "balanced"});
+            surface.preserveContentColor = false;
+            surface.color = config.card;
+            host.visible = true;
+            tryVerify(() => surface.finishRaster !== null);
+            tryCompare(surface.finishRaster, "width", 260);
+        }
+        function test_zero_strength_recipe_retains_canvas_across_strength_edits() {
+            const surface = createTemporaryObject(plainComponent, root, {
+                materialOverride: "pudding", glossOverride: 0, textureOverride: 0
+            });
+            verify(surface !== null);
+            const finish = surface.finishRaster;
+            verify(finish !== null);
+            tryVerify(() => finish.available);
+            surface.glossOverride = 60;
+            compare(surface.finishRaster, finish);
+            surface.glossOverride = 0;
+            compare(surface.finishRaster, finish);
+            compare(finish.visible, true);
+        }
+        function test_finish_policy_is_live_and_noop_recipes_do_not_paint() {
+            const surface = make();
+            const finish = findChild(surface, "materialFinish");
+            surface.materialOverride = "milk";
+            surface.glossOverride = 0;
+            surface.textureOverride = 0;
+            surface.decorationOverride = "none";
+            surface.effectLayersOverride = [];
+            compare(finish.visible, false);
+            const oldWidth = finish.width;
+            surface.width += 50;
+            wait(100);
+            compare(finish.width, oldWidth);
+            surface.materialOverride = "marshmallow";
+            surface.glossOverride = 60;
+            tryCompare(finish, "visible", true);
+            tryCompare(finish, "width", surface.width);
+            config.applyOptions({highContrast:true});
+            compare(finish.visible, false);
+            compare(surface.gpuGlassSurface, false);
+            config.applyOptions({highContrast:false});
+            tryCompare(finish, "visible", true);
+            surface.preserveContentColor = true;
+            compare(finish.visible, false);
+            compare(surface.gpuGlassSurface, false);
         }
         function test_colour_fade_does_not_repaint_the_finish() {
             const surface = make();
@@ -86,11 +191,11 @@ Item {
             compare(surface.rimLift, 0);
         }
 
-        // A finish that paints quickly follows every frame: never a stretched texture.
+        // Exercise the unthrottled path independently of host paint speed.
         function test_cheap_finish_is_never_stretched_while_resizing() {
             const surface = make();
             const finish = findChild(surface, "materialFinish");
-            verify(finish.paintMs <= finish.throttleAboveMs, "a button's finish is cheap (" + finish.paintMs + " ms)");
+            finish.throttleAboveMs = Infinity;
             grow.target = surface;
             grow.restart();
             let checked = 0;

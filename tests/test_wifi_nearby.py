@@ -37,6 +37,42 @@ def profiles(*items):
 
 
 class NearbyWifiTests(unittest.TestCase):
+    def test_chunk_parser_matches_character_reference(self):
+        from itertools import product
+
+        def reference(line):
+            result, part, escaped = [], [], False
+            for char in line:
+                if escaped:
+                    if char not in '\\:':
+                        return None
+                    part.append(char)
+                    escaped = False
+                elif char == '\\':
+                    escaped = True
+                elif char == ':':
+                    result.append(''.join(part))
+                    part = []
+                else:
+                    part.append(char)
+            return None if escaped else result + [''.join(part)]
+
+        for length in range(7):
+            for chars in product('a:\\\n한', repeat=length):
+                line = ''.join(chars)
+                self.assertEqual(wifi.fields(line), reference(line), repr(line))
+
+    def test_name_control_policy_and_bounds(self):
+        for code in (*range(160), *range(0x2028, 0x2030), *range(0x2065, 0x206b),
+                     0xd800, 0x1f600):
+            char = chr(code)
+            rejected = code < 32 or 127 <= code <= 159 or 0x202a <= code <= 0x202e or 0x2066 <= code <= 0x2069
+            self.assertEqual(wifi.valid_name('a' + char), not rejected, hex(code))
+        self.assertFalse(wifi.valid_name(''))
+        self.assertTrue(wifi.valid_name('한' * 256))
+        self.assertFalse(wifi.valid_name('한' * 257))
+        self.assertFalse(wifi.valid_name(None))
+
     def test_decodes_names_and_addresses_and_orders_connected_first(self):
         raw = "\n".join((row(A, "집:5G\\mesh", 89, "WPA2"), row(B, "Cafe", 10, active=True),
                          row(C, "Guest", 80, "OWE")))
