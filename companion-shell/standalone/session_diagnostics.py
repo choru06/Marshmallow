@@ -318,7 +318,7 @@ def observe_service(name, bus_name):
 
 def collect():
     backend = os.environ.get("MARSHMALLOW_COMPOSITOR", "")
-    if backend not in ("kwin", "wayfire", "labwc", "hyprland", "niri", "ext-toplevel"):
+    if backend not in ("kwin", "wayfire", "labwc", "hyprland", "niri", "ext-toplevel", "marshmallow"):
         backend = "unknown"
     runtime = Path(os.environ.get("XDG_RUNTIME_DIR") or "")
     display = os.environ.get("WAYLAND_DISPLAY") or ""
