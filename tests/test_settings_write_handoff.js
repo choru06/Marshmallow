@@ -32,6 +32,7 @@ function fixture() {
         optionsSaveFailed:()=>{if(handlers.failed) handlers.failed();},settingsCommitted(){},settingsSaveFailed(){}
     };
     s.config=s;
+    Object.defineProperty(s,"savingSettings",{get:()=>!!(s.pendingOptions||s.queuedOptions||s.recoveringStore)});
     for (const key of ["pendingOptions","queuedOptions","pendingMessage","saveStatus"]) {
         let value=s[key];
         Object.defineProperty(s,key,{get:()=>value,set:next=>{if(next===value)return;value=next;if(handlers[key])handlers[key](next);},enumerable:true});
