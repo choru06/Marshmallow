@@ -8336,6 +8336,44 @@ class QmlTests(unittest.TestCase):
         self.assertAlmostEqual(flick.property("contentY"), flick.property("originY"), delta=1)
         self.assertFalse(self.warnings, self.warnings)
 
+    def test_confirmation_entrance_does_not_steal_explicit_focus_and_wraps_paths(self):
+        from PySide6.QtCore import QObject, QMetaObject
+        self.load("gallery", reduced_motion=False, motion_settings={"speed": 0.5})
+        self.window.resize(340, 520)
+        self.click("tabDialogs")
+        QTest.qWait(1500)
+        dialog = self.window.findChild(QObject, "galleryConfirmDialog")
+        path = "/" + "unbroken_filename_" * 48 + ".blend"
+        dialog.setProperty("message", path)
+        self.assertTrue(QMetaObject.invokeMethod(dialog, "open"))
+        QTest.qWait(20)
+        self.assertTrue(dialog.property("presentationRunning"))
+        view = self.item("mallowDialogMessageView")
+        label = self.item("mallowDialogMessage")
+        confirm = self.item("confirmButton")
+        self.assertEqual(label.property("text"), path)
+        self.assertGreater(label.property("lineCount"), 1)
+        self.assertLessEqual(label.property("contentWidth"), label.width() + 1)
+        self.assertGreater(view.property("contentHeight"), view.height())
+        confirm.forceActiveFocus(Qt.FocusReason.TabFocusReason)
+        self.assertTrue(confirm.hasActiveFocus())
+        for _ in range(200):
+            QTest.qWait(10)
+            if dialog.property("opened"):
+                break
+        self.assertTrue(dialog.property("opened"))
+        self.assertTrue(confirm.hasActiveFocus(), "paint completion must not override navigation")
+        QTest.keyClick(self.window, Qt.Key.Key_Escape)
+        for _ in range(200):
+            QTest.qWait(10)
+            if not dialog.property("visible"):
+                break
+        self.assertFalse(dialog.property("visible"))
+        self.assertTrue(QMetaObject.invokeMethod(dialog, "open"))
+        QTest.qWait(1500)
+        self.assertTrue(self.item("cancelButton").hasActiveFocus(), "new session restores safe default")
+        self.assertFalse(self.warnings, self.warnings)
+
     def test_confirmation_actions_reflow_without_losing_focus(self):
         from PySide6.QtCore import QObject
         self.load("gallery", appearance_settings={"textScale": 1.3})
