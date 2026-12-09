@@ -54,7 +54,9 @@ Item {
         reveal = Qt.binding(() => chip.active ? 1 : 0);
         snappingMotion = false;
     }
+    readonly property bool restEligible: Logic.shouldRest(kind, rested, presentationActive, restMs)
     onPresentationActiveChanged: if (!presentationActive) settlePresentation()
+    onRestMsChanged: if (ready && restEligible) rest.restart()
     function refresh() {
         if (!ready) return;
         const changed = kind !== "" && paintedKind !== "" && kind !== paintedKind;
@@ -63,8 +65,7 @@ Item {
             paintedLabel = label;
         }
         rested = false;
-        if (kind === "applied" && restMs > 0) rest.restart();
-        else rest.stop();
+        // The owned timer follows restEligible; hidden receipts never expire.
         // A failure is an immediate semantic alert, not a decorative arrival.
         if (kind === "failed" || !presentationActive) { settlePresentation(); return; }
         if (kind === "") { nudgeMotion.stop(); nudge = 1; return; }
@@ -80,7 +81,8 @@ Item {
     Timer {
         id: rest
         interval: Math.max(1, chip.restMs)
-        onTriggered: if (chip.kind === "applied" && chip.restMs > 0) chip.rested = true
+        running: chip.ready && chip.restEligible
+        onTriggered: if (chip.restEligible) chip.rested = true
     }
 
     visible: reveal > 0

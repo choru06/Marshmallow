@@ -1,7 +1,7 @@
 .pragma library
 
 function returnKey(event) {
-    return (event.key === Qt.Key_Return || event.key === Qt.Key_Enter)
+    return (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Select)
         && (event.modifiers & ~Qt.KeypadModifier) === Qt.NoModifier;
 }
 

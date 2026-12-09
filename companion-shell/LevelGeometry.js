@@ -22,9 +22,15 @@ function gripStart(width, fillWidth, gripWidth, inset, mirrored) {
 }
 function wheelStep(remainder, delta, contact) {
     if (contact) return {steps: 0, remainder: 0};
-    const total = remainder + delta / 120;
-    const steps = total > 0 ? Math.floor(total) : Math.ceil(total);
-    return {steps: steps || 0, remainder: total - steps || 0};
+    // Qt angleDelta is an integer in eighths of a degree. Keep that
+    // unit until extracting whole 120-unit notches; fractional notches
+    // accumulate rounding error (e.g. six 20-unit events).
+    if (!Number.isSafeInteger(remainder) || Math.abs(remainder) >= 120
+        || !Number.isSafeInteger(delta) || !Number.isSafeInteger(remainder + delta))
+        return {steps: 0, remainder: 0};
+    const total = remainder + delta;
+    const steps = Math.trunc(total / 120);
+    return {steps: steps || 0, remainder: total - steps * 120 || 0};
 }
 
 // The painted preview and the device observation have different owners.

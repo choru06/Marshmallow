@@ -5,10 +5,10 @@ import stat
 import unicodedata
 from pathlib import Path
 
-from .files_preview import file_identity, preview_kind
+from .files_preview import file_identity, document_suffix, _preview_kind_from_suffix
 from .files_properties import property_identity
-from .files_open import open_candidate
-from .files_compat import compat_candidate
+from .files_open import _safe_candidate_path, _open_suffix_allowed
+from .files_compat import _compat_suffix_allowed
 from .files_mutations import directory_identity, entry_identity, open_directory
 
 MAX_ENTRIES = 5000
@@ -84,6 +84,19 @@ def scan_directory(path, *, limit=MAX_ENTRIES):
     raise ValueError('directory changed during scan')
 
 
+def _scan_hints(path, mode):
+    """Share metadata-only classification; never an execution approval."""
+    if not stat.S_ISREG(mode):
+        return '', False, False
+    suffix = document_suffix(path)
+    preview = _preview_kind_from_suffix(suffix)
+    can_open = _open_suffix_allowed(suffix, mode)
+    can_compat = len(path) <= 4096 and _compat_suffix_allowed(suffix, mode)
+    if (can_open or can_compat) and not _safe_candidate_path(path):
+        can_open = can_compat = False
+    return preview, can_open, can_compat
+
+
 def _scan_once(directory, directory_id, limit):
     rows, skipped, limited = [], 0, False
     identities = {}
@@ -111,9 +124,7 @@ def _scan_once(directory, directory_id, limit):
                     else 'link' if stat.S_ISLNK(mode) else 'other')
             entry_path = os.path.join(directory, entry.name)
             selection_identities[entry_path] = (info.st_dev, info.st_ino, stat.S_IFMT(mode), info.st_ctime_ns)
-            preview = preview_kind(entry_path) if kind == 'file' else ''
-            can_open = open_candidate(entry_path, mode)
-            can_compat = compat_candidate(entry_path, mode)
+            preview, can_open, can_compat = _scan_hints(entry_path, mode)
             if kind == 'file':
                 identities[entry_path] = file_identity(info)
             if kind in ('file', 'directory'):
@@ -143,17 +154,40 @@ def index_names(rows):
     return {row['name']: _key(row['name']) for row in rows}
 
 
+def search_terms(query):
+    """Canonical AND terms; enclosing double quotes request one literal phrase."""
+    needle = _key(query)
+    if len(needle) > 2 and needle.startswith('"') and needle.endswith('"'):
+        return (needle[1:-1],)
+    return tuple(sorted(set(needle.split()), key=lambda term: (-len(term), term)))
+
+
+def search_refines(previous, current):
+    # Each old term must follow from at least one new term. A raw prefix or
+    # concatenated query is insufficient when a phrase is split into words.
+    return all(any(old in new for new in current) for old in previous)
+
+
 def filter_rows(rows, query, show_hidden, order='name', *,
-                name_keys=None, name_ordered=False, category='all', _needle=None):
+                name_keys=None, name_ordered=False, category='all', _terms=None):
     if order not in SORT_ORDERS:
         raise ValueError('invalid sort order')
     if category not in FILTER_CATEGORIES:
         raise ValueError('invalid filter category')
-    needle = _key(query) if _needle is None else _needle
+    terms = search_terms(query) if _terms is None else _terms
     name_key = _key if name_keys is None else name_keys.__getitem__
-    visible = [row for row in rows if (show_hidden or not row['hidden'])
-               and (not needle or needle in name_key(row['name']))
-               and (category == 'all' or _category_match(row, category))]
+    needle = terms[0] if terms else ''
+    if len(terms) <= 1:
+        # Preserve the inexpensive single-term and empty-query paths.
+        visible = [row for row in rows if (show_hidden or not row['hidden'])
+                   and (not needle or needle in name_key(row['name']))
+                   and (category == 'all' or _category_match(row, category))]
+    else:
+        remaining = terms[1:]
+        visible = [row for row in rows if (show_hidden or not row['hidden'])
+                   and needle in (key := name_key(row['name']))
+                   and all(term in key for term in remaining)
+                   and (category == 'all' or _category_match(row, category))]
     if order == 'name':
         # The scan already returns folder-first name order.
         return visible

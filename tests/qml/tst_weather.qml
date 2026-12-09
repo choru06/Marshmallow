@@ -36,6 +36,7 @@ Item {
         Shell.WeatherSettings { id: settings; width: scroll.availableWidth; theme: config; weather: weather }
     }
     Component { id: settingsFactory; Shell.WeatherSettings { width: 400 } }
+    Component { id: widgetFactory; Shell.WeatherWidget { width: 180 } }
     QtObject {
         id: memoryCache
         property var saved: ({})
@@ -270,6 +271,35 @@ Item {
                 weatherLatitude: 35.18, weatherLongitude: 129.07, animationsEnabled: false}));
             compare(glyph.text, "");
             verify(!retry.visible, "a new location does not inherit a retry button");
+        }
+        function test_weather_readout_reflows_before_hiding_digits() {
+            selectSaved();
+            network.respond(0, forecast(71, -35));
+            const widget = createTemporaryObject(widgetFactory, root, {theme:config, weather:weather});
+            verify(widget !== null);
+            const row = findChild(widget, "weatherReadingRow");
+            const readout = findChild(widget, "weatherTemperature");
+            const refresh = findChild(widget, "weatherRefresh");
+            const glyph = findChild(widget, "weatherObservationGlyph");
+            compare(readout.text, "-35°C");
+            const originalSize = readout.font.pixelSize;
+            config.textScale = 1.5;
+            tryVerify(() => readout.font.pixelSize > originalSize);
+            tryCompare(row, "columns", 2);
+            verify(readout.contentWidth <= readout.width + 1);
+            verify(!readout.truncated);
+            verify(refresh.width >= 48 && refresh.height >= 48);
+            const refreshIdentity = refresh;
+            widget.width = 500;
+            tryCompare(row, "columns", 3);
+            compare(findChild(widget, "weatherRefresh"), refreshIdentity);
+            compare(findChild(widget, "weatherObservationGlyph"), glyph);
+            widget.width = 100;
+            tryCompare(row, "columns", 1);
+            verify(!readout.truncated);
+            verify(readout.contentWidth <= readout.width + 1);
+            verify(refresh.mapToItem(row, refresh.width, 0).x <= row.width + 1);
+            verify(readout.Accessible.name.includes("35"));
         }
         function test_sugar_weather_art_is_observed_and_respects_graphics_preferences() {
             selectSaved();
@@ -516,6 +546,37 @@ Item {
             verify(weather.searchError.includes("늦습니다"));
             network.respond(2, {results: [location("늦은 검색")]});
             compare(weather.results.length, 0);
+        }
+        function test_wall_deadlines_and_duplicate_callbacks_cannot_publish() {
+            selectSaved();
+            network.respond(0,forecast(0,12));
+            network.respond(0,forecast(0,30));
+            compare(weather.data.temperature,12);
+            verify(weather.refresh());
+            weather.forecastStartedAt=Date.now()-16000;
+            network.respond(1,forecast(0,35));
+            compare(weather.data.temperature,12);
+            verify(weather.stale && !weather.loading && network.requests[1].aborted);
+            verify(weather.refresh());
+            weather.forecastStartedAt=Date.now()+3600000;
+            verify(!weather.refreshIfDue());
+            verify(network.requests[2].aborted);
+            network.respond(2,forecast(0,40));
+            compare(weather.data.temperature,12);
+            verify(weather.refresh());
+            network.respond(3,forecast(0,8));
+            compare(weather.data.temperature,8);
+            verify(!weather.stale);
+            verify(weather.search("서울"));
+            network.respond(4,{results:[location("서울")]});
+            network.respond(4,{results:[location("중복")]});
+            compare(weather.results[0].name,"서울");
+            verify(weather.search("부산"));
+            weather.searchStartedAt=Date.now()-16000;
+            network.respond(5,{results:[location("늦은 검색")]});
+            compare(weather.results.length,0);
+            verify(!weather.searching && weather.searchError.includes("늦습니다"));
+            verify(network.requests[5].aborted);
         }
         function test_weather_timeout_and_invalid_temperature_do_not_become_zero() {
             selectSaved();

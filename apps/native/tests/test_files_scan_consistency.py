@@ -20,7 +20,7 @@ class ScanConsistencyTests(unittest.TestCase):
         self.source.write_bytes(b'old')
 
     def test_scan_retries_after_entry_replacement(self):
-        candidate = files.open_candidate
+        candidate = files._scan_hints
         before = file_identity(self.source.stat())
         # The scan detects a parent directory change, even if the clock has not ticked.
         os.utime(self.folder, (1, 1))
@@ -37,7 +37,7 @@ class ScanConsistencyTests(unittest.TestCase):
                 changes.append(True)
             return candidate(path, mode)
 
-        with patch.object(files, 'open_candidate', side_effect=replace), \
+        with patch.object(files, '_scan_hints', side_effect=replace), \
                 patch.object(files.os, 'scandir', wraps=os.scandir) as scans:
             snapshot = files.scan_directory(str(self.folder))
         self.assertEqual(scans.call_count, 2)
@@ -47,7 +47,7 @@ class ScanConsistencyTests(unittest.TestCase):
         self.assertEqual(fresh, file_identity(self.source.stat()))
 
     def test_continuous_changes_stop_after_two_bounded_scans(self):
-        candidate = files.open_candidate
+        candidate = files._scan_hints
         sequence = []
 
         def change(path, mode):
@@ -58,7 +58,7 @@ class ScanConsistencyTests(unittest.TestCase):
                 sequence.append(stamp)
             return candidate(path, mode)
 
-        with patch.object(files, 'open_candidate', side_effect=change), \
+        with patch.object(files, '_scan_hints', side_effect=change), \
                 patch.object(files.os, 'scandir', wraps=os.scandir) as scans:
             with self.assertRaisesRegex(ValueError, 'directory changed during scan'):
                 files.scan_directory(str(self.folder), limit=1)
@@ -66,7 +66,7 @@ class ScanConsistencyTests(unittest.TestCase):
         self.assertEqual(len(sequence), 2)
 
     def test_replaced_directory_is_not_retried_as_a_new_target(self):
-        candidate = files.open_candidate
+        candidate = files._scan_hints
         retired = self.root / 'retired'
 
         def replace(path, mode):
@@ -76,7 +76,7 @@ class ScanConsistencyTests(unittest.TestCase):
                 (self.folder / 'different.txt').touch()
             return candidate(path, mode)
 
-        with patch.object(files, 'open_candidate', side_effect=replace), \
+        with patch.object(files, '_scan_hints', side_effect=replace), \
                 patch.object(files.os, 'scandir', wraps=os.scandir) as scans:
             with self.assertRaises(ValueError):
                 files.scan_directory(str(self.folder))

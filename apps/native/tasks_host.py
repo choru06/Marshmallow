@@ -4,7 +4,7 @@ import sqlite3
 from PySide6.QtCore import QObject, Property, Slot
 from .planning_backup_host import PlanningBackupHost
 from .host import AppHost
-from .task_store import TaskStore, data_path
+from .task_store import TaskStore, data_path, valid_task_date
 
 
 class TasksHost(AppHost):
@@ -47,6 +47,10 @@ class TasksHost(AppHost):
     @Slot(result=str)
     def taskToday(self):
         return date.today().isoformat()
+
+    @Slot(str, result=bool)
+    def validTaskDate(self, value):
+        return valid_task_date(value)
 
     @Slot(str, str, str, result='QVariantMap')
     def taskView(self, mode, project, query):

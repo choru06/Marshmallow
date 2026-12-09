@@ -32,6 +32,11 @@ impl<T> Default for Groups<T> {
     }
 }
 impl<T: Clone + Eq> Groups<T> {
+    /// Borrow the stable group inventory without repeated member searches.
+    pub(crate) fn iter(&self) -> impl ExactSizeIterator<Item = &Group<T>> {
+        self.groups.iter()
+    }
+
     pub fn group_of(&self, item: &T) -> Option<&Group<T>> {
         self.groups.iter().find(|g| g.members.contains(item))
     }

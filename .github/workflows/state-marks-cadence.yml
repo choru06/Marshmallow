@@ -1,0 +1,77 @@
+name: Sugar State Marks cadence diagnosis
+
+"on":
+  pull_request:
+    paths:
+      - 'tests/compare_frame_cadence.py'
+      - 'tests/test_compare_frame_cadence.py'
+      - 'tests/render_state_marks_cadence.py'
+      - '.github/workflows/state-marks-cadence.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+concurrency:
+  group: state-marks-cadence-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  diagnosis:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          path: runner
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: '8c1df618aee53ad01af8330087ff28e29db6db86'
+          path: baseline
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: 'ea44557ec39f11b9a4a0f692012a7e983418e777'
+          path: feature
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: '3bf397832861b30bd24f720e27b6be47cb0ee04f'
+          path: fixed-fixture
+          persist-credentials: false
+      - name: Verify report analyzer
+        run: python3 -B runner/tests/test_compare_frame_cadence.py
+      - name: Install exact historical Qt runtime
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libgl1 libegl1
+          python3 -m venv "$RUNNER_TEMP/state-marks-cadence-qt"
+          "$RUNNER_TEMP/state-marks-cadence-qt/bin/python" -m pip install --disable-pip-version-check PySide6-Essentials==6.12.1
+      - name: Repeat both event-pump methods and both revisions
+        env:
+          QT_QPA_PLATFORM: offscreen
+          QT_QUICK_BACKEND: software
+        run: |
+          set -euo pipefail
+          export XDG_RUNTIME_DIR="$(mktemp -d "$RUNNER_TEMP/state-marks-cadence.XXXXXXXX")"
+          trap 'rm -rf -- "$XDG_RUNTIME_DIR"' EXIT
+          for version in baseline feature; do
+            "$RUNNER_TEMP/state-marks-cadence-qt/bin/python" -B runner/tests/render_state_marks_cadence.py \
+              --repo "$version" --fixture fixed-fixture --output-dir "$RUNNER_TEMP/cadence/$version"
+          done
+          for mode in light dark; do
+            for block in 0-qwait 1-event-loop 2-event-loop 3-qwait; do
+              python3 -B runner/tests/compare_frame_cadence.py \
+                "$RUNNER_TEMP/cadence/baseline/$mode/$block.json" \
+                "$RUNNER_TEMP/cadence/feature/$mode/$block.json" \
+                --output "$RUNNER_TEMP/cadence/$mode-$block-comparison.json"
+            done
+          done
+      - name: Upload raw frame and pose traces
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: state-marks-cadence
+          path: ${{ runner.temp }}/cadence
+          if-no-files-found: warn
+          retention-days: 14

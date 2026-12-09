@@ -109,6 +109,22 @@ class PdfQtTests(unittest.TestCase):
                 host.select(0)
 
                 click('pdfOrganize')
+                # Modal commands must not change the approved page behind the dialog.
+                click('pdfRemove')
+                QTest.keyClick(window, Qt.Key.Key_PageDown)
+                QTest.qWait(50)
+                self.assertEqual(host.index, 0)
+                self.assertTrue(item_named('confirmButton', True).isEnabled())
+                host.select(1)
+                QTest.qWait(50)
+                self.assertFalse(item_named('confirmButton', True).isEnabled())
+                host.select(0)
+                QTest.qWait(50)
+                # Returning to the same page must not revive an old approval.
+                self.assertFalse(item_named('confirmButton', True).isEnabled())
+                click('confirmButton', True)
+                self.assertEqual(host.count, 2)
+                click('cancelButton', True)
                 click('pdfRotate')
                 self.assertTrue(host.dirty)
                 standard_key(QKeySequence.StandardKey.Find)

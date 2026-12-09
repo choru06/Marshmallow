@@ -1322,3 +1322,18 @@ test("workspace moves bind source identity, destination, topology and session at
     const localSpaces=[{id:"marshmallow:1",output:null},{id:"marshmallow:2",output:null}];
     assert.ok(make("move-workspace-ref",local,"marshmallow:2",localSpaces,[],moveCaps,7));
 });
+
+test("exact app identity is explicit and survives the full shell snapshot", () => {
+    const windows=[{...row,appId:"Editor"},{...row,id:"0xdef",appId:"editor",active:false}];
+    const exact=decode({...base,appIdExact:true,windows});
+    assert.equal(exact.appIdExact,true);
+    assert.deepEqual(exact.appIds,["Editor","editor"]);
+    assert.deepEqual(exact.appCounts,{Editor:1,editor:1});
+    assert.equal(exact.activeAppId,"Editor");
+    assert.equal(context.chooseWindow(exact.windows,"Editor","DP-1").id,"0xabc");
+    assert.equal(context.chooseWindow(exact.windows,"editor","DP-1").id,"0xdef");
+    for(const value of [undefined,false,"true",1]) {
+        const legacy=decode({...base,appIdExact:value,windows});
+        assert.equal(legacy.appIdExact,undefined);
+    }
+});

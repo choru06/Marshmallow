@@ -236,6 +236,18 @@ Item {
             tryVerify(() => stack.inputRegion.y + stack.inputRegion.height <= stack.height);
             assertInputBounds();
         }
+        function test_open_island_yields_shadow_before_reading_space() {
+            output.width = 640;
+            output.height = 240;
+            scene.islandBottom = 170;
+            make(2, {urgency: 2});
+            compare(stack.pad, 0);
+            verify(stack.height >= 48);
+            assertInputBounds();
+            scene.islandBottom = 0;
+            tryCompare(stack, "pad", 22);
+            compare(root.popupCalls, 0);
+        }
         function test_four_popups_fit_a_short_landscape_output() {
             output.width = 640;
             output.height = 240;

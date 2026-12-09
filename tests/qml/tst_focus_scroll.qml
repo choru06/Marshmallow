@@ -40,6 +40,22 @@ Item {
         function previous() {}
         function next() {}
     }
+    Shell.ToolPage {
+        id: toolScroll
+        width: 300
+        height: 240
+        visible: root.panel === "tool"
+        Item {
+            width: 280
+            implicitHeight: 700
+            Item {
+                id: toolAncestor
+                width: 280; height: 80
+                y: 20
+                Button { id: toolTarget; width: 120; height: 48; text: "Tool target" }
+            }
+        }
+    }
     Shell.FocusScrollView {
         id: widgetsScroll
         width: 300
@@ -214,6 +230,21 @@ Item {
             heldScroll.scrollToTop();
             wait(30);
             heldClicks.clear();
+        }
+        function test_tool_page_reveals_focus_when_ancestor_moves() {
+            root.panel = "tool";
+            toolAncestor.y = 20;
+            toolScroll.scroller.contentY = 0;
+            toolTarget.forceActiveFocus(Qt.TabFocusReason);
+            tryCompare(toolTarget, "activeFocus", true);
+            toolAncestor.y = 520;
+            tryVerify(() => toolScroll.scroller.contentY > 250);
+            verify(visibleIn(toolTarget, toolScroll.scroller));
+            toolScroll.followFocus = false;
+            toolScroll.scroller.contentY = 0;
+            toolAncestor.y = 580;
+            wait(30);
+            compare(toolScroll.scroller.contentY, 0);
         }
         function test_horizontally_clipped_focus_does_not_pull_viewport() {
             root.panel = "transformed";
@@ -504,6 +535,70 @@ Item {
             tryVerify(() => visibleIn(transformedButton, transformedScroll));
             transformedParent.y = 250;
             tryVerify(() => visibleIn(transformedButton, transformedScroll));
+        }
+        function test_explicit_top_reset_waits_for_the_last_contact() {
+            openHeld();
+            const scroll = heldScroll.flickable;
+            scroll.contentY = scroll.originY + 100;
+            const before = scroll.contentY;
+            verify(before > scroll.originY);
+            heldScroll.acquireScrollLock(true);
+            heldScroll.acquireScrollLock(true);
+            heldScroll.scrollToTop();
+            compare(heldScroll.topPending, true);
+            compare(scroll.contentY, before);
+            heldScroll.scheduleReveal();
+            compare(heldScroll.revealPending, true);
+            heldScroll.releaseScrollLock();
+            compare(scroll.contentY, before);
+            heldScroll.releaseScrollLock();
+            compare(heldScroll.topPending, false);
+            compare(heldScroll.revealPending, false);
+            compare(scroll.contentY, scroll.originY);
+            compare(scroll.interactive, true);
+        }
+        function test_manual_scroll_withdraws_a_pending_top_reset() {
+            openHeld();
+            const scroll = heldScroll.flickable;
+            scroll.contentY = scroll.originY + 100;
+            const before = scroll.contentY;
+            heldScroll.acquireScrollLock(false);
+            heldScroll.scrollToTop();
+            heldScroll.suspendFocusFollowing();
+            compare(heldScroll.topPending, false);
+            heldScroll.releaseScrollLock();
+            wait(200);
+            compare(scroll.contentY, before);
+            compare(scroll.interactive, true);
+        }
+        function test_horizontally_unreachable_focus_does_not_move_page() {
+            root.panel = "transformed";
+            transformedButton.scale = 1;
+            transformedButton.x = transformedScroll.width + 20;
+            transformedParent.y = 250;
+            transformedAlternate.forceActiveFocus(Qt.TabFocusReason);
+            transformedScroll.scrollToTop();
+            transformedButton.forceActiveFocus(Qt.TabFocusReason);
+            wait(80);
+            compare(transformedScroll.flickable.contentY, transformedScroll.flickable.originY);
+            transformedButton.x = 10;
+            tryVerify(() => visibleIn(transformedButton, transformedScroll));
+        }
+        function test_foreign_focus_cannot_restore_manual_scroll_following() {
+            root.panel = "transformed";
+            transformedButton.scale = 1;
+            transformedButton.forceActiveFocus(Qt.TabFocusReason);
+            tryVerify(() => visibleIn(transformedButton, transformedScroll));
+            transformedScroll.suspendFocusFollowing();
+            const flick = transformedScroll.flickable;
+            flick.contentY = 360;
+            root.forceActiveFocus(Qt.OtherFocusReason);
+            wait(30);
+            verify(!transformedScroll.followFocus);
+            fuzzyCompare(flick.contentY, 360, 1);
+            transformedAlternate.forceActiveFocus(Qt.TabFocusReason);
+            tryVerify(() => visibleIn(transformedAlternate, transformedScroll));
+            verify(transformedScroll.followFocus);
         }
         function test_ancestor_changes_defer_reveal_while_held() {
             root.panel = "transformed";

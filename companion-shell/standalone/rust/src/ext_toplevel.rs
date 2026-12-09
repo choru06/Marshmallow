@@ -41,12 +41,12 @@ fn snapshot(entries: &BTreeMap<u32, Entry>) -> io::Result<Value> {
     for entry in entries.values() {
         let Some(data) = &entry.current else { continue; };
         if !identifiers.insert(data.identifier.as_deref().ok_or_else(invalid)?) { return Err(invalid()); }
-        let app = data.app.strip_suffix(".desktop").unwrap_or(&data.app).to_lowercase();
+        let app = data.app.strip_suffix(".desktop").unwrap_or(&data.app).to_owned();
         // The protocol has no focus, output, workspace or window actions.
         rows.insert(entry.serial, json!({"id":format!("ext-toplevel:{}",entry.serial),
             "appId":app,"title":data.title,"active":false,"output":null,"workspace":null}));
     }
-    Ok(json!({"version":1,"backend":"ext-toplevel","ok":true,
+    Ok(json!({"version":1,"backend":"ext-toplevel","ok":true,"appIdExact":true,
         "windows":rows.into_values().collect::<Vec<_>>(),"outputs":[],"capabilities":["window-list"]}))
 }
 
@@ -64,6 +64,43 @@ struct State {
     membership_manager: Option<(u32, MembershipManager)>,
     membership_feed: window_workspace::Feed,
 }
+impl State {
+    fn new(serial: Arc<AtomicU64>) -> Self {
+        Self { manager: None, entries: BTreeMap::new(), serial, failed: false,
+            workspace_manager: None, workspace_group: None, workspace_rows: BTreeMap::new(),
+            workspace_members: BTreeSet::new(), workspace_published: None, workspace_failed: false,
+            membership_manager: None, membership_feed: window_workspace::Feed::default() }
+    }
+
+    fn retire_membership(&mut self) {
+        self.membership_feed = window_workspace::Feed::default();
+        if let Some((_, manager)) = self.membership_manager.take() {
+            // Global removal does not destroy previously bound objects.
+            // Release the server subscription before accepting a replacement.
+            if manager.is_alive() { manager.destroy(); }
+        }
+    }
+
+    fn retire_workspace(&mut self, request_stop: bool) {
+        self.workspace_failed = true;
+        self.workspace_published = None;
+        self.workspace_members.clear();
+        if let Some(group) = self.workspace_group.take() {
+            if group.is_alive() { group.destroy(); }
+        }
+        for row in std::mem::take(&mut self.workspace_rows).into_values() {
+            if let Some(handle) = row.proxy {
+                if handle.is_alive() { handle.destroy(); }
+            }
+        }
+        if let Some((_, manager)) = self.workspace_manager.take() {
+            // finished itself is a destructor; only request stop while the
+            // manager remains live. Child handles have separate lifetimes.
+            if request_stop && manager.is_alive() { manager.stop(); }
+        }
+    }
+}
+
 impl Dispatch<wl_registry::WlRegistry, ()> for State {
     fn event(s: &mut Self, registry: &wl_registry::WlRegistry, e: wl_registry::Event, _: &(), _: &Connection, q: &QueueHandle<Self>) {
         match e {
@@ -80,10 +117,10 @@ impl Dispatch<wl_registry::WlRegistry, ()> for State {
                     s.membership_manager = Some((name, registry.bind::<MembershipManager, _, _>(name, 1, q, ())));
                 }
             wl_registry::Event::GlobalRemove { name } if s.membership_manager.as_ref().is_some_and(|(id,_)| *id == name) => {
-                s.membership_manager = None; s.membership_feed = window_workspace::Feed::default();
+                s.retire_membership();
             }
             wl_registry::Event::GlobalRemove { name } if s.workspace_manager.as_ref().is_some_and(|(id,_)| *id == name) => {
-                s.workspace_manager = None; s.workspace_published = None; s.workspace_failed = true;
+                s.retire_workspace(true);
             }
             wl_registry::Event::GlobalRemove { name } if s.manager.as_ref().is_some_and(|(id,_)| *id == name) => {
                 s.manager = None; s.entries.clear(); s.failed = true;
@@ -136,23 +173,42 @@ impl Dispatch<handle::ExtForeignToplevelHandleV1, ()> for State {
 
 impl Dispatch<Manager, ()> for State {
     fn event(s: &mut Self, proxy: &Manager, e: wm::Event, _: &(), conn: &Connection, _: &QueueHandle<Self>) {
+        if !s.workspace_manager.as_ref().is_some_and(|(_, manager)| manager == proxy) {
+            // stop is asynchronous. The retired manager can announce more
+            // children before finished; destroy them without adopting them.
+            match e {
+                wm::Event::WorkspaceGroup { workspace_group } => {
+                    if workspace_group.is_alive() { workspace_group.destroy(); }
+                }
+                wm::Event::Workspace { workspace } => {
+                    if workspace.is_alive() { workspace.destroy(); }
+                }
+                _ => ()
+            }
+            return;
+        }
         match e {
             wm::Event::WorkspaceGroup { workspace_group } => {
-                if s.workspace_group.is_some() { s.workspace_failed = true; }
-                else { s.workspace_group = Some(workspace_group); }
+                if s.workspace_group.is_some() {
+                    s.workspace_failed = true;
+                    workspace_group.destroy();
+                } else { s.workspace_group = Some(workspace_group); }
             }
             wm::Event::Workspace { workspace } => {
-                if s.workspace_rows.len() >= 9 { s.workspace_failed = true; workspace.destroy(); }
-                else { s.workspace_rows.insert(workspace.id().protocol_id(), Row {proxy:Some(workspace),..Row::default()}); }
+                let id = workspace.id().protocol_id();
+                if s.workspace_rows.len() >= 9 || s.workspace_rows.contains_key(&id) {
+                    s.workspace_failed = true;
+                    workspace.destroy();
+                } else { s.workspace_rows.insert(id, Row {proxy:Some(workspace),..Row::default()}); }
             }
             wm::Event::Done => {
                 s.workspace_published = if s.workspace_failed || s.workspace_group.is_none() { None }
                     else { ext_workspace::publish(proxy,&s.workspace_rows,&s.workspace_members,conn) };
             }
-            wm::Event::Finished => { s.workspace_manager = None; s.workspace_published = None; s.workspace_failed = true; }
+            wm::Event::Finished => { s.retire_workspace(false); return; }
             _ => ()
         }
-        if s.workspace_failed { s.workspace_published = None; }
+        if s.workspace_failed { s.retire_workspace(true); }
     }
     wayland_client::event_created_child!(State,Manager,[0=>(Group,()),1=>(Handle,())]);
 }
@@ -170,6 +226,11 @@ impl Dispatch<Group, ()> for State {
 impl Dispatch<Handle, ()> for State {
     fn event(s: &mut Self, proxy: &Handle, e: wh::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
         let key = proxy.id().protocol_id();
+        // A numeric object ID is not a proxy lifetime. Ignore queued events
+        // from a retired handle rather than mutating a replacement row.
+        if !s.workspace_rows.get(&key).and_then(|row| row.proxy.as_ref()).is_some_and(|handle| handle == proxy) {
+            return;
+        }
         if matches!(e, wh::Event::Removed) {
             s.workspace_rows.remove(&key);
             s.workspace_members.remove(&key);
@@ -190,7 +251,7 @@ impl Dispatch<Handle, ()> for State {
             wh::Event::State { .. } | wh::Event::Capabilities { .. } => { s.workspace_failed = true; }
             _ => ()
         }
-        if s.workspace_failed { s.workspace_published = None; }
+        if s.workspace_failed { s.retire_workspace(true); }
     }
 }
 
@@ -301,10 +362,7 @@ impl WindowBackend for ExtToplevelBackend {
         let connection = Connection::connect_to_env().map_err(transport)?;
         let mut queue = connection.new_event_queue::<State>();
         let registry = connection.display().get_registry(&queue.handle(), ());
-        let mut state = State { manager: None, entries: BTreeMap::new(), serial: self.serial.clone(), failed: false,
-            workspace_manager:None, workspace_group:None, workspace_rows:BTreeMap::new(),
-            workspace_members:BTreeSet::new(), workspace_published:None, workspace_failed:false,
-            membership_manager:None, membership_feed:window_workspace::Feed::default() };
+        let mut state = State::new(self.serial.clone());
         queue.roundtrip(&mut state).map_err(transport)?;
         if state.manager.is_none() { return Err(unavailable()); }
         queue.roundtrip(&mut state).map_err(transport)?;
@@ -318,6 +376,82 @@ impl WindowBackend for ExtToplevelBackend {
 mod tests {
     use super::*;
     #[test]
+    fn membership_global_removal_releases_proxy_and_rejects_retired_events() {
+        use std::os::unix::net::UnixStream;
+        // A private socket pair: no compositor, real Wayland client proxies.
+        let (client, _peer) = UnixStream::pair().unwrap();
+        let conn = Connection::from_socket(client).unwrap();
+        let queue = conn.new_event_queue::<State>();
+        let q = queue.handle();
+        let registry = conn.display().get_registry(&q, ());
+        let mut state = State::new(Arc::new(AtomicU64::new(1)));
+        let registry_event = |state: &mut State, event| {
+            <State as Dispatch<wl_registry::WlRegistry, ()>>::event(state, &registry, event, &(), &conn, &q);
+        };
+        for name in 1..=40 {
+            registry_event(&mut state, wl_registry::Event::Global {
+                name, interface: "marshmallow_window_workspace_manager_v1".into(), version: 1,
+            });
+            let manager = state.membership_manager.as_ref().unwrap().1.clone();
+            state.membership_feed.begin(1, 1);
+            state.membership_feed.member("first".into(), 1);
+            state.membership_feed.done();
+            assert!(state.membership_feed.current.is_some());
+            state.membership_feed.begin(1, 1);
+            registry_event(&mut state, wl_registry::Event::GlobalRemove { name });
+            assert!(!manager.is_alive(), "removed global still owns a live manager");
+            assert!(state.membership_manager.is_none());
+            assert!(state.membership_feed.current.is_none());
+            // Late done cannot publish the old pending snapshot.
+            <State as Dispatch<MembershipManager, ()>>::event(&mut state, &manager,
+                window_workspace::Event::Done, &(), &conn, &q);
+            assert!(state.membership_feed.current.is_none());
+        }
+        conn.flush().unwrap();
+    }
+
+    #[test]
+    fn retired_workspace_manager_cannot_adopt_late_children() {
+        use std::os::unix::net::UnixStream;
+        let (client, _peer) = UnixStream::pair().unwrap();
+        let conn = Connection::from_socket(client).unwrap();
+        let queue = conn.new_event_queue::<State>();
+        let q = queue.handle();
+        let registry = conn.display().get_registry(&q, ());
+        let mut state = State::new(Arc::new(AtomicU64::new(1)));
+        let manager = registry.bind::<Manager, _, _>(1, 1, &q, ());
+        state.workspace_manager = Some((1, manager.clone()));
+        // Stand-in proxies on the isolated connection; real protocol
+        // children are normally announced by the server, not registry-bound.
+        let group = registry.bind::<Group, _, _>(2, 1, &q, ());
+        let handle = registry.bind::<Handle, _, _>(3, 1, &q, ());
+        let id = handle.id().protocol_id();
+        state.workspace_group = Some(group.clone());
+        state.workspace_rows.insert(id, Row { proxy: Some(handle.clone()), ..Row::default() });
+        state.workspace_members.insert(id);
+        <State as Dispatch<wl_registry::WlRegistry, ()>>::event(&mut state, &registry,
+            wl_registry::Event::GlobalRemove { name: 1 }, &(), &conn, &q);
+        assert!(state.workspace_failed);
+        assert!(state.workspace_manager.is_none());
+        assert!(state.workspace_group.is_none());
+        assert!(state.workspace_rows.is_empty());
+        assert!(state.workspace_members.is_empty());
+        assert!(state.workspace_published.is_none());
+        assert!(!group.is_alive());
+        assert!(!handle.is_alive());
+
+        let late = registry.bind::<Handle, _, _>(4, 1, &q, ());
+        <State as Dispatch<Manager, ()>>::event(&mut state, &manager, wm::Event::Workspace {
+            workspace: late.clone(),
+        }, &(), &conn, &q);
+        assert!(!late.is_alive());
+        <State as Dispatch<Manager, ()>>::event(&mut state, &manager, wm::Event::Done, &(), &conn, &q);
+        assert!(state.workspace_published.is_none());
+        assert!(state.workspace_rows.is_empty());
+        conn.flush().unwrap();
+    }
+
+    #[test]
     fn publishes_only_committed_properties_and_never_invents_capabilities() {
         let mut entry = Entry::new(42);
         entry.pending.identifier = Some("opaque-id".into());
@@ -328,7 +462,7 @@ mod tests {
         entries.get_mut(&1).unwrap().pending.title = "new".into();
         let v = snapshot(&entries).unwrap();
         assert_eq!(v["capabilities"], json!(["window-list"]));
-        assert_eq!(v["windows"], json!([{"id":"ext-toplevel:42","appId":"firefox","title":"","active":false,"output":null,"workspace":null}]));
+        assert_eq!(v["windows"], json!([{"id":"ext-toplevel:42","appId":"Firefox","title":"","active":false,"output":null,"workspace":null}]));
         entries.get_mut(&1).unwrap().done().unwrap();
         assert_eq!(snapshot(&entries).unwrap()["windows"][0]["title"], "new");
         entries.clear();

@@ -56,7 +56,10 @@ def document_suffix(path):
 
 
 def preview_kind(path):
-    suffix = document_suffix(path)
+    return _preview_kind_from_suffix(document_suffix(path))
+
+
+def _preview_kind_from_suffix(suffix):
     if suffix in TEXT_SUFFIXES or suffix == '.glb':
         return 'text'
     if suffix in IMAGE_SUFFIXES:

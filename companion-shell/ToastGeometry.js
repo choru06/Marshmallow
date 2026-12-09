@@ -26,3 +26,14 @@ function shadowPadding(width,height) {
     const h=Number.isFinite(height)?Math.max(1,height):1;
     return Math.max(0,Math.min(22,Math.floor((w-276)/2),Math.floor((h-96)/2)));
 }
+
+// Reserve readable space below the island before allocating decorative shadow.
+// The clearance itself is independent of padding, avoiding a binding cycle.
+function windowBudget(width,height,islandBottom,edge) {
+    const h=Math.max(1,Number.isFinite(height)?height:1);
+    const e=Math.max(0,Number.isFinite(edge)?edge:0);
+    const bottom=Math.max(56,Number.isFinite(islandBottom)?Math.ceil(islandBottom):0);
+    const pad=shadowPadding(width,Math.max(0,h-e-bottom));
+    const top=Math.min(Math.max(56,bottom-pad),Math.max(e,h-48-2*pad-e));
+    return {pad:pad,top:top,height:Math.max(1,h-top-e)};
+}

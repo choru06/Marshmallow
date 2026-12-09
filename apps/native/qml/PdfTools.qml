@@ -54,6 +54,7 @@ GridLayout {
     }
     MallowButton {
         theme: tools.theme
+        objectName: "pdfRemove"
         text: qsTr("제외")
         Layout.fillWidth: true
         enabled: !tools.host.busy && tools.host.count > 1

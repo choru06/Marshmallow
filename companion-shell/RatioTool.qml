@@ -220,17 +220,31 @@ ToolPage {
         visible: tool.textureOpen
         Layout.fillWidth: true
         spacing: 8
+        readonly property string formatId: textureFormat.currentValue || "raw"
+        readonly property bool raw: formatId === "raw"
+        readonly property var block: raw ? null : TextureMath.blockFormat(formatId)
         readonly property var estimate: visible && tool.result.ok
-            ? TextureMath.estimate(tool.result.width, tool.result.height,
+            ? (raw ? TextureMath.estimate(tool.result.width, tool.result.height,
                 Number(textureChannels.currentValue), Number(textureBits.currentValue),
-                tool.textureMipmaps, MathTools.number(textureCount.text)) : null
-        ToolLabel { theme: tool.theme; heading: true; text: "비압축 2D 텍스처" }
+                tool.textureMipmaps, MathTools.number(textureCount.text))
+                : TextureMath.estimateBlock(tool.result.width,tool.result.height,formatId,
+                    tool.textureMipmaps,MathTools.number(textureCount.text))) : null
+        ToolLabel { theme: tool.theme; heading: true; text: "2D 텍스처 데이터 용량" }
         ToolLabel {
             theme: tool.theme
             text: tool.result.ok ? "계산된 크기: " + tool.result.text + " px" : "먼저 올바른 크기를 계산하세요."
         }
         ToolChoice {
+            id: textureFormat
+            objectName: "textureFormat"
+            theme: tool.theme
+            label: "텍스처 저장 형식"
+            model: [{id:"raw",label:"비압축"}].concat(TextureMath.blockFormats)
+            currentIndex: 0
+        }
+        ToolChoice {
             id: textureChannels
+            visible: texturePanel.raw
             objectName: "textureChannels"
             theme: tool.theme
             label: "채널 수"
@@ -240,6 +254,7 @@ ToolPage {
         }
         ToolChoice {
             id: textureBits
+            visible: texturePanel.raw
             objectName: "textureBits"
             theme: tool.theme
             label: "채널당 비트"
@@ -280,7 +295,9 @@ ToolPage {
         }
         ToolLabel {
             theme: tool.theme
-            text: "압축·행 정렬·GPU 패딩·드라이버 오버헤드를 제외한 픽셀 데이터 크기입니다. 실제 VRAM 또는 파일 용량과 다를 수 있습니다."
+            text: texturePanel.raw ? "행 정렬·GPU 패딩·드라이버 오버헤드를 제외한 비압축 픽셀 데이터입니다. 실제 VRAM 또는 파일 용량과 다를 수 있습니다."
+                : texturePanel.block ? texturePanel.block.w+"×"+texturePanel.block.h+" 텍셀당 "+texturePanel.block.bytes
+                    +"바이트. 각 밉 레벨의 불완전한 블록도 전체 블록으로 계산합니다. GPU 형식 지원, API 크기 제한, 행 정렬 및 드라이버 오버헤드는 별도입니다." : ""
         }
     }
     ToolLabel { theme: tool.theme; heading: true; text: "백분율"; Layout.topMargin: 8 }

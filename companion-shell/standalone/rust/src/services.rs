@@ -692,12 +692,67 @@ async fn wifi_connect(conn:&Connection,req:&RadioRequest,owner:&str,target:&str)
     let any=OwnedObjectPath::try_from("/").map_err(|_|"unavailable")?;
     if req.expires<=Instant::now(){return Err("expired");}
     let active:OwnedObjectPath=nm.call("ActivateConnection",&(&path,&any,&any)).await.map_err(|_|"rejected")?;
-    let p=Proxy::new(conn,owner,active.as_str(),"org.freedesktop.NetworkManager.Connection.Active").await.map_err(|_|"unconfirmed")?;
-    loop{
-        let state:u32=p.get_property("State").await.map_err(|_|"unconfirmed")?;
-        if state==2{return if profile_active(conn,owner,&path).await?{Ok(())}else{Err("unconfirmed")};}
-        if state>=3||req.expires<=Instant::now(){return Err("unconfirmed");}
-        tokio::time::sleep(Duration::from_millis(250)).await;
+    // Subscribe to the returned object on the original unique owner, then
+    // read its state. Activation may have finished before subscription.
+    let changes = saved_activation_changes(conn, owner, &active).await;
+    wait_saved_activation(conn, owner, &path, &active, changes, req.expires).await
+}
+
+const ACTIVE_CONNECTION: &str = "org.freedesktop.NetworkManager.Connection.Active";
+const SAVED_ACTIVATION_POLL: Duration = Duration::from_millis(250);
+
+async fn saved_activation_changes(conn: &Connection, owner: &str, active: &OwnedObjectPath) -> Option<MessageStream> {
+    let rule = MatchRule::builder().msg_type(Type::Signal).sender(owner).ok()?
+        .path(active.as_str()).ok()?.interface(ACTIVE_CONNECTION).ok()?
+        .member("StateChanged").ok()?.build();
+    // A signal is an optional latency hint. Unsupported or slow registration
+    // must not consume the entire activation deadline.
+    tokio::time::timeout(Duration::from_millis(100),
+        MessageStream::for_match_rule(rule, conn, Some(16))).await.ok()?.ok()
+}
+
+async fn wait_saved_activation(conn: &Connection, owner: &str, path: &OwnedObjectPath,
+                               active: &OwnedObjectPath, mut changes: Option<MessageStream>,
+                               deadline: Instant) -> Result<(), &'static str> {
+    let properties = Proxy::new(conn, owner, active.as_str(), "org.freedesktop.DBus.Properties")
+        .await.map_err(|_| "unconfirmed")?;
+    loop {
+        if deadline <= Instant::now() { return Err("unconfirmed"); }
+        // StateChanged is not authority and may not be accompanied by
+        // PropertiesChanged. Explicit Get never reads a stale proxy cache.
+        let state: OwnedValue = properties.call("Get", &(ACTIVE_CONNECTION, "State"))
+            .await.map_err(|_| "unconfirmed")?;
+        let state = u32::try_from(state).map_err(|_| "unconfirmed")?;
+        if state == 2 {
+            return if profile_active(conn, owner, path).await? { Ok(()) } else { Err("unconfirmed") };
+        }
+        if state >= 3 || deadline <= Instant::now() { return Err("unconfirmed"); }
+        let pause = SAVED_ACTIVATION_POLL.min(deadline.saturating_duration_since(Instant::now()));
+        let next_poll = Instant::now() + pause;
+        if let Some(stream) = changes.as_mut() {
+            // At most one early read for a terminal hint over the lifetime
+            // of this activation. Ignore malformed and nonterminal events.
+            // A spoofed/stale hint never turns into success or a read storm.
+            let hint = tokio::time::timeout(pause, async {
+                for _ in 0..16 {
+                    match stream.next().await {
+                        Some(Ok(message)) => {
+                            if let Ok((state, _reason)) = message.body().deserialize::<(u32, u32)>() {
+                                if state >= 2 { return true; }
+                            }
+                        }
+                        _ => return false,
+                    }
+                }
+                false
+            }).await;
+            if let Ok(terminal) = hint {
+                changes = None;
+                if !terminal { tokio::time::sleep(next_poll.saturating_duration_since(Instant::now())).await; }
+            }
+        } else {
+            tokio::time::sleep(pause).await;
+        }
     }
 }
 
@@ -1165,6 +1220,7 @@ mod wifi_join_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use futures_util::FutureExt;
 
     #[test]
     fn ingress_accepts_one_request_per_service_without_worker_poll_and_is_bounded() {
@@ -1884,6 +1940,87 @@ mod tests {
         assert_eq!(value.unwrap()["wifi"]["name"],"Saved WiFi");
         assert_eq!(radio_action(&client,&request("wifi-connect","Saved WiFi")).await.1,"");
         assert_eq!(writes.load(Ordering::SeqCst),1);
+    }
+
+    struct DelayedSavedActive {
+        ready: Arc<AtomicBool>,
+        observed: Arc<tokio::sync::Notify>,
+        reads: Arc<AtomicUsize>,
+    }
+    #[zbus::interface(name="org.freedesktop.NetworkManager.Connection.Active")]
+    impl DelayedSavedActive {
+        #[zbus(property)] fn connection(&self) -> OwnedObjectPath { path(FAKE_PROFILE) }
+        #[zbus(property)] fn state(&self) -> u32 {
+            let state = if self.ready.load(Ordering::SeqCst) { 2 } else { 1 };
+            self.reads.fetch_add(1, Ordering::SeqCst);
+            self.observed.notify_one();
+            state
+        }
+    }
+
+    #[tokio::test(flavor="current_thread")]
+    #[ignore = "requires private dbus-daemon"]
+    async fn private_bus_saved_wifi_activation_signal_and_poll_fallback() {
+        let bus = PrivateBus::start();
+        let ready = Arc::new(AtomicBool::new(false));
+        let reads = Arc::new(AtomicUsize::new(0));
+        let observed = Arc::new(tokio::sync::Notify::new());
+        let server = zbus::connection::Builder::address(bus.address.as_str()).unwrap().name(NM).unwrap()
+            .serve_at(NM_PATH, FakeActivation { active: ready.clone(), writes: Arc::new(AtomicUsize::new(0)) }).unwrap()
+            .serve_at(FAKE_ACTIVE, DelayedSavedActive { ready: ready.clone(), reads: reads.clone(), observed: observed.clone() }).unwrap()
+            .build().await.unwrap();
+        let client = bus.client().await;
+        let owner = unique_owner(&client, NM).await.unwrap().unwrap();
+        let profile = path(FAKE_PROFILE);
+        let active = path(FAKE_ACTIVE);
+        let mut samples = [Vec::new(), Vec::new()];
+        for round in 0..5 {
+            for mode in if round % 2 == 0 { [0,1] } else { [1,0] } {
+                ready.store(false, Ordering::SeqCst);
+                reads.store(0, Ordering::SeqCst);
+                // Drain any notification from the preceding verification.
+                while observed.notified().now_or_never().is_some() {}
+                let changes = if mode == 1 {
+                    Some(saved_activation_changes(&client, &owner, &active).await.expect("match"))
+                } else { None };
+                let started = Instant::now();
+                let controller = async {
+                    observed.notified().await;
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                    ready.store(true, Ordering::SeqCst);
+                    if mode == 1 {
+                        server.emit_signal(None::<zbus::names::BusName<'_>>, FAKE_ACTIVE,
+                            ACTIVE_CONNECTION, "StateChanged", &(2u32,0u32)).await.unwrap();
+                    }
+                };
+                let (result, _) = tokio::time::timeout(Duration::from_secs(2),
+                    async { tokio::join!(wait_saved_activation(&client,&owner,&profile,&active,changes,
+                        started+Duration::from_secs(2)), controller) }).await.unwrap();
+                assert_eq!(result,Ok(()));
+                let ms=started.elapsed().as_secs_f64()*1000.0;
+                if round>0 { samples[mode].push(ms); }
+                assert!(reads.load(Ordering::SeqCst)>=2);
+            }
+        }
+        println!("saved activation poll_ms={:?}, signal_ms={:?}",samples[0],samples[1]);
+
+        // A signal claiming success cannot authorize a still-inactive object.
+        ready.store(false,Ordering::SeqCst);
+        let changes=saved_activation_changes(&client,&owner,&active).await.unwrap();
+        server.emit_signal(None::<zbus::names::BusName<'_>>,FAKE_ACTIVE,
+            ACTIVE_CONNECTION,"StateChanged",&(2u32,0u32)).await.unwrap();
+        assert_eq!(wait_saved_activation(&client,&owner,&profile,&active,Some(changes),
+            Instant::now()+Duration::from_millis(60)).await,Err("unconfirmed"));
+
+        // A missing signal still converges through the ordinary poll.
+        let changes=saved_activation_changes(&client,&owner,&active).await.unwrap();
+        let controller=async {
+            tokio::time::sleep(Duration::from_millis(30)).await;
+            ready.store(true,Ordering::SeqCst);
+        };
+        let (result,_) = tokio::join!(wait_saved_activation(&client,&owner,&profile,&active,
+            Some(changes),Instant::now()+Duration::from_secs(2)),controller);
+        assert_eq!(result,Ok(()));
     }
 
     // Separate D-Bus objects share a barrier: a serial GetSettings loop

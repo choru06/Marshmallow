@@ -21,6 +21,21 @@ Item {
             materialOverride: "milk"; decorationOverride: "none"; effectLayersOverride: []
         }
     }
+    Component {
+        id: nativeHostComponent
+        Window {
+            id: host
+            width: 420; height: 240
+            visible: false
+            property alias face: face
+            Shell.PressSurface {
+                id: face
+                x: 40; y: 40; width: 200; height: 64
+                theme: config
+                raised: true
+            }
+        }
+    }
     SignalSpy { id: finishPaints; signalName: "paint" }
     SignalSpy { id: shadowPaints; signalName: "paint" }
     NumberAnimation { id: grow; property: "width"; from: 200; to: 420; duration: 400 }
@@ -35,8 +50,9 @@ Item {
         function make() {
             const surface = createTemporaryObject(buttonComponent, root);
             verify(surface !== null);
-            const finish = findChild(surface, "materialFinish");
-            verify(finish !== null && finish.visible, "the textured finish is drawn");
+            tryVerify(() => surface.finishRaster !== null);
+            const finish = surface.finishRaster;
+            verify(finish.visible, "the textured finish is drawn");
             finishPaints.target = finish;
             tryVerify(() => finish.available);
             wait(200);
@@ -52,8 +68,8 @@ Item {
             surface.width = 240;
             compare(surface.finishRaster, null);
             surface.visible = true;
+            tryVerify(() => surface.finishRaster !== null);
             const finish = surface.finishRaster;
-            verify(finish !== null);
             tryVerify(() => finish.available);
             tryCompare(finish, "width", 240);
             surface.preserveContentColor = true;
@@ -69,6 +85,36 @@ Item {
             surface.materialOverride = "pudding";
             compare(surface.finishRaster, finish);
             compare(finish.visible, true);
+        }
+        function test_first_finish_is_cancelled_before_creation_and_reuses_latest_state() {
+            const surface = createTemporaryObject(plainComponent, root);
+            verify(surface !== null);
+            compare(surface.finishRaster, null);
+            surface.effectLayersOverride = ["sugar"];
+            verify(surface.finishRequested);
+            compare(surface.finishRaster, null, "do not instantiate inside a binding notification");
+            surface.effectLayersOverride = [];
+            wait(50);
+            compare(surface.finishRaster, null, "withdrawn finish must not allocate a raster");
+            surface.effectLayersOverride = ["aurora"];
+            surface.width = 0;
+            wait(50);
+            compare(surface.finishRaster, null, "zero-size surface must not allocate");
+            surface.width = 240;
+            surface.effectLayersOverride = ["prism", "sugar"];
+            tryVerify(() => surface.finishRaster !== null);
+            const finish = surface.finishRaster;
+            compare(finish.effectLayers, ["prism", "sugar"]);
+            tryCompare(finish, "width", 240);
+            surface.visible = false;
+            surface.effectLayersOverride = ["foil"];
+            wait(50);
+            compare(surface.finishRaster, finish);
+            compare(finish.visible, false);
+            surface.visible = true;
+            tryCompare(finish, "visible", true);
+            compare(surface.finishRaster, finish);
+            compare(finish.effectLayers, ["foil"]);
         }
         function test_first_finish_respects_policy_data() {
             return [
@@ -105,8 +151,8 @@ Item {
                 materialOverride: "pudding", glossOverride: 0, textureOverride: 0
             });
             verify(surface !== null);
+            tryVerify(() => surface.finishRaster !== null);
             const finish = surface.finishRaster;
-            verify(finish !== null);
             tryVerify(() => finish.available);
             surface.glossOverride = 60;
             compare(surface.finishRaster, finish);
@@ -311,6 +357,52 @@ Item {
             compare(finish.visible, true);
         }
 
+        function test_native_hidden_window_defers_both_cached_surfaces() {
+            const host = createTemporaryObject(nativeHostComponent, root);
+            verify(host !== null);
+            const surface = host.face;
+            compare(surface.paintPresented, false);
+            compare(surface.finishRaster, null);
+            const raster = findChild(surface, "shadowRaster");
+            verify(raster !== null);
+            compare(raster.width, 0);
+            host.show();
+            tryVerify(() => surface.paintPresented && surface.finishRaster !== null);
+            const finish = surface.finishRaster;
+            tryCompare(finish, "width", 200);
+            tryVerify(() => raster.width > 200);
+            host.hide();
+            tryCompare(surface, "paintPresented", false);
+            const oldShadowWidth = raster.width;
+            surface.width = 310;
+            config.applyOptions({shadowStrength: 80, glossStrength: 30});
+            wait(100);
+            compare(finish.width, 200);
+            compare(raster.width, oldShadowWidth);
+            host.show();
+            tryCompare(finish, "width", 310);
+            tryVerify(() => raster.width > 310);
+            compare(surface.finishRaster, finish);
+            host.hide();
+        }
+        function test_zero_shadow_strength_retains_cache_but_stops_paint() {
+            const surface = make();
+            const raster = findChild(surface, "shadowRaster");
+            shadowPaints.target = raster;
+            config.applyOptions({shadowStrength: 0});
+            tryCompare(raster, "visible", false);
+            wait(60);
+            shadowPaints.clear();
+            const width = raster.width;
+            surface.width += 70;
+            wait(100);
+            compare(raster.width, width);
+            compare(shadowPaints.count, 0);
+            config.applyOptions({shadowStrength: 80});
+            tryCompare(raster, "visible", true);
+            tryVerify(() => raster.width > width);
+            tryVerify(() => shadowPaints.count > 0);
+        }
         function test_hidden_shadow_defers_changes_and_repaints_on_reveal() {
             const surface = make();
             const raster = findChild(surface, "shadowRaster");

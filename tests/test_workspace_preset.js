@@ -200,3 +200,54 @@ test("observed arrival retires the source for queued and pending moves",()=>{
     assert.equal(pending.arrived,true);
     assert.equal(logic.observeRestoreEntry(pending,swapped),null);
 });
+
+test("restore observation scans each identity once for pending plus queued windows",()=>{
+    const workspaces=Array.from({length:128},(_,i)=>ws("niri:"+i,"DP-"+(i%3)));
+    const windows=Array.from({length:16},(_,i)=>({id:"w"+i,appId:"app",workspaceRef:workspaces[i].id}));
+    const saved={...first,workspaces,windows};
+    const current={...saved,windows:windows.map((row,i)=>({...row,workspaceRef:workspaces[i+32].id}))};
+    const entries=logic.restoreQueue(logic.capture(saved),current);
+    let windowReads=0,workspaceReads=0;
+    const measured={...current,windows:current.windows.map(row=>({...row,get id(){windowReads++;return row.id;}})),
+        workspaces:workspaces.map(row=>({...row,get id(){workspaceReads++;return row.id;}}))};
+    const remaining=entries.slice(1);
+    const result=logic.observeRestoreTransaction(remaining,entries[0],measured);
+    assert.equal(result.remaining,remaining);
+    assert.equal(result.pending,entries[0]);
+    assert.equal(windowReads,16);
+    assert.equal(workspaceReads,128);
+});
+test("indexed restore transaction matches sequential observation including ambiguous and retired targets",()=>{
+    let seed=0x34933;
+    const rand=n=>((seed=(Math.imul(seed,1664525)+1013904223)>>>0)>>>8)%n;
+    const spaces=Array.from({length:20},(_,i)=>ws("niri:"+i,"DP-"+(i%3)));
+    const windows=Array.from({length:16},(_,i)=>({id:"w"+i,appId:"app"+(i%2),workspaceRef:spaces[i].id}));
+    const saved={...first,workspaces:spaces,windows};
+    const moved={...saved,windows:windows.map(row=>({...row,workspaceRef:spaces[19].id}))};
+    const queue=logic.restoreQueue(logic.capture(saved),moved);
+    for(let trial=0;trial<2000;trial++){
+        const n=1+rand(16);
+        const entries=queue.slice(0,n).map(entry=>rand(5)===0?{...entry,arrived:true}:entry);
+        const current={...moved,workspaces:spaces.slice(),windows:moved.windows.map((row,i)=>rand(3)===0?windows[i]:row)};
+        const chosen=rand(16);
+        switch(rand(7)){
+        case 1:current.windows.push(current.windows[chosen]);break;
+        case 2:current.windows.splice(chosen,1);break;
+        case 3:current.windows[chosen]={...current.windows[chosen],appId:"replaced"};break;
+        case 4:current.workspaces.push(current.workspaces[chosen]);break;
+        case 5:current.workspaces[chosen]={...current.workspaces[chosen],output:"unplugged"};break;
+        case 6:current.windows[chosen]={...current.windows[chosen],workspaceRef:spaces[18].id};break;
+        }
+        const pending=rand(2)?entries[0]:null;
+        const remaining=pending?entries.slice(1):entries;
+        const expected=remaining.map(entry=>logic.observeRestoreEntry(entry,current));
+        const pendingExpected=pending?logic.observeRestoreEntry(pending,current):null;
+        const next=logic.observeRestoreTransaction(remaining,pending,current);
+        if(expected.includes(null)||(pending&&!pendingExpected)) assert.equal(next,null);
+        else {
+            assert.deepEqual(plain(next),plain({remaining:expected,pending:pendingExpected}));
+            if(expected.every((entry,i)=>entry===remaining[i])) assert.equal(next.remaining,remaining);
+            if(pendingExpected===pending) assert.equal(next.pending,pending);
+        }
+    }
+});

@@ -27,11 +27,18 @@ OPEN_SUFFIXES = TEXT_SUFFIXES | ZIP_SUFFIXES | SIGNATURES.keys() | {'.webp', '.w
 UNSAFE_PATH = re.compile(r'[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]')
 
 
-def open_candidate(path, mode):
+def _safe_candidate_path(path):
     return (isinstance(path, str) and os.path.isabs(path)
-            and UNSAFE_PATH.search(path) is None
-            and stat.S_ISREG(mode) and not mode & 0o111
-            and document_suffix(path) in OPEN_SUFFIXES)
+            and UNSAFE_PATH.search(path) is None)
+
+
+def _open_suffix_allowed(suffix, mode):
+    return not mode & 0o111 and suffix in OPEN_SUFFIXES
+
+
+def open_candidate(path, mode):
+    return (_safe_candidate_path(path) and stat.S_ISREG(mode)
+            and not mode & 0o111 and _open_suffix_allowed(document_suffix(path), mode))
 
 
 def supported_prefix(suffix, data, truncated):

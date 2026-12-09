@@ -169,3 +169,25 @@ test('recent identities do not survive observed ID reuse, and focus stays first'
     assert.deepEqual(Array.from(replaced, row => row.id), ["b"]);
     assert.equal(logic.updateRecent(replaced,[b]), replaced);
 });
+
+test('held switcher tap owns its original membership, delegate and presentation', () => {
+    const a={id:"a",appId:"editor",revision:1}, b={id:"b",appId:"browser",revision:1};
+    const rows=[a,b], intent=logic.cardPressIntent(a,rows,1);
+    assert.ok(intent);
+    assert.equal(logic.cardPressMatches(intent,a,rows,1),true);
+    assert.equal(logic.cardPressMatches(intent,b,rows,1),false);
+    assert.equal(logic.cardPressMatches(intent,a,[a],1),false);
+    assert.equal(logic.cardPressMatches(intent,a,[a,b],1),false);
+    // QML may expose modelData through a value wrapper, not the same JS object.
+    assert.equal(logic.cardPressMatches(intent,{...a},rows,1),true);
+    assert.equal(logic.cardPressMatches(intent,{...a,appId:"replacement"},rows,1),false);
+    assert.equal(logic.cardPressMatches(intent,a,rows,2),false);
+    assert.equal(logic.cardPressMatches(null,a,rows,1),false);
+    assert.equal(logic.cardPressIntent(a,[b],1),null);
+    assert.equal(logic.cardPressIntent(a,rows,2),null);
+});
+test('compact title precedes optional workspace context before elision', () => {
+    assert.equal(logic.cardTitle('Blender',false,false,'작업 공간 렌더링 · HDMI-A-1'),
+        'Blender · 작업 공간 렌더링 · HDMI-A-1');
+    assert.equal(logic.cardTitle('Blender',true,false,'DP-1'),'지금 · Blender · DP-1');
+});

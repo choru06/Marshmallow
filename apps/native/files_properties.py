@@ -41,6 +41,10 @@ def _pin_path(path, check_cancel):
             os.close(fd)
 
 
+def _elapsed_clock():
+    return time.clock_gettime(time.CLOCK_BOOTTIME)
+
+
 def inspect_entry(path, expected, cancel, *, limit=MAX_ENTRIES, max_depth=MAX_DEPTH):
     """Return metadata and a bounded best-effort directory aggregate.
 
@@ -56,7 +60,7 @@ def inspect_entry(path, expected, cancel, *, limit=MAX_ENTRIES, max_depth=MAX_DE
 
     Cancellation raises RuntimeError, stale/replaced roots raise ValueError,
     and root access failures raise OSError. Unreadable/changed descendants yield
-    partial totals. The two-second traversal budget and cancellation are
+    partial totals. The two-second elapsed traversal/publication budget and cancellation are
     cooperative between filesystem calls; a blocked kernel call is not timed
     out. Results are best-effort observations, not an atomic tree snapshot.
     """
@@ -98,11 +102,11 @@ def inspect_entry(path, expected, cancel, *, limit=MAX_ENTRIES, max_depth=MAX_DE
         else:
             seen = {(info.st_dev, info.st_ino)}
             visited = 0
-            deadline = time.monotonic() + MAX_SECONDS
+            deadline = _elapsed_clock() + MAX_SECONDS
 
             def in_time():
                 check_cancel()
-                if time.monotonic() >= deadline:
+                if _elapsed_clock() >= deadline:
                     result['limited'] = True
                     return False
                 return True
@@ -191,6 +195,9 @@ def inspect_entry(path, expected, cancel, *, limit=MAX_ENTRIES, max_depth=MAX_DE
                 raise ValueError('entry replaced')
             if property_identity(after) != expected:
                 result['changed'] = True
+            # Final identity validation may itself span the deadline. A
+            # replacement is still rejected, even after the budget expires.
+            in_time()
             result['partial'] = bool(result['skipped'] or result['limited'] or result['changed'])
         elif (property_identity(after) != expected
               or property_identity(os.fstat(pinned)) != expected):
