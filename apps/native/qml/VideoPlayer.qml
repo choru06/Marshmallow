@@ -431,12 +431,12 @@ MallowWindow {
                     text: qsTr("검토 마커 %1개 복사").arg(root.markers.length)
                     Accessible.description: qsTr("현재 영상 이름과 타임코드, 메모를 클립보드에 복사합니다.")
                     enabled: root.loaded && root.markers.length > 0 && !reviewDialog.composing
-                    property var heldReport: null
+                    property var heldReport: undefined
                     onPressed: heldReport = root.markerCopyIntent()
-                    onCanceled: heldReport = null
+                    onCanceled: heldReport = undefined
                     onClicked: {
-                        const expected = heldReport || root.markerCopyIntent()
-                        heldReport = null
+                        const expected = heldReport === undefined ? root.markerCopyIntent() : heldReport
+                        heldReport = undefined
                         root.copyReviewMarkers(expected)
                     }
                 }
