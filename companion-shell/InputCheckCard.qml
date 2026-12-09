@@ -18,9 +18,16 @@ ColumnLayout {
         {id:"functions", label:qsTr("기능 키 F1–F12")}
     ]
     readonly property var keyRows: Logic.keyTargets(keyGroup).map(id => ({id:id,label:card.keyLabel(id)}))
-    property var observation: Logic.fresh()
+    // A held physical source and its displayed observation are one state.
+    // A synchronous observer may reset the session during publication.
+    property var keyState: ({observation: Logic.fresh(), sources: []})
+    readonly property var observation: keyState.observation
     // Only accepted held test keys, never text or key history.
-    property var heldKeySources: []
+    readonly property var heldKeySources: keyState.sources
+    function publishKeyState(nextObservation, nextSources) {
+        if (keyState.observation !== nextObservation || keyState.sources !== nextSources)
+            keyState = {observation: nextObservation, sources: nextSources};
+    }
     property var touchObservation: Logic.freshTouch()
     property var penObservation: []
     property int sessionGeneration: 0
@@ -32,8 +39,10 @@ ColumnLayout {
         touchObservation = Logic.clearTouch(touchObservation);
     }
     function releaseHeldKeys() {
-        heldKeySources = [];
-        observation = Logic.releaseKeys(observation);
+        const current = keyState;
+        const next = Logic.releaseKeys(current.observation);
+        if (current.sources.length || next !== current.observation)
+            publishKeyState(next, []);
     }
     onWindowActiveChanged: if (!windowActive && testing) retireContacts()
     function recordTouch(phase, points) {
@@ -46,7 +55,7 @@ ColumnLayout {
     readonly property var coverage: Logic.coverage(observation, keyGroup)
     function newSession() {
         retireContacts();
-        observation = Logic.fresh();
+        publishKeyState(Logic.fresh(), []);
         touchObservation = Logic.freshTouch();
         penObservation = [];
     }
@@ -169,40 +178,42 @@ ColumnLayout {
         if (!testing || !windowActive || !testPad.activeFocus) return;
         const source = Logic.keySource(event.nativeScanCode,event.key,
             (event.modifiers & Qt.KeypadModifier) !== 0);
-        const id = keyId(event.key,event.modifiers);
-        if (down) {
-            if (!id) return;
+        let id = keyId(event.key,event.modifiers);
+        if (down && id) {
             // Keep shortcuts and navigation outside the fixed test keys intact.
             const mods = event.modifiers & ~Qt.KeypadModifier;
             const permitted = id === "shift" ? Qt.ShiftModifier
                 : id === "ctrl" ? Qt.ControlModifier : id === "alt" ? Qt.AltModifier : Qt.NoModifier;
-            if ((mods & ~permitted) !== 0) return;
+            if ((mods & ~permitted) !== 0) id = "";
         }
-        // Release by the original press identity, even if modifiers or
-        // the logical key changed while held. Two Enter/Shift keys can
-        // share one displayed target without prematurely clearing it.
-        const next = Logic.keyContact(observation,heldKeySources,source,id,down,event.isAutoRepeat,keyGroup);
-        heldKeySources = next.sources;
-        observation = next.observation;
+        // The original accepted physical press owns its repeats/release,
+        // even if modifiers or the logical key change. New shortcuts are
+        // still rejected as test targets and left to the normal UI.
+        const current = keyState;
+        const next = Logic.keyContact(current.observation,current.sources,source,id,down,event.isAutoRepeat,keyGroup);
         event.accepted = next.accepted;
+        publishKeyState(next.observation, next.sources);
     }
     function recordClick(button) {
         if (!testing || !windowActive) return;
         const id = button === Qt.LeftButton ? "left-click" : button === Qt.RightButton ? "right-click"
             : button === Qt.MiddleButton ? "middle-click" : button === Qt.BackButton ? "back-click"
             : button === Qt.ForwardButton ? "forward-click" : "";
-        observation = Logic.observePointer(observation,id);
+        const current = keyState;
+        publishKeyState(Logic.observePointer(current.observation,id), current.sources);
     }
     function recordDoubleClick(button) {
         if (!testing || !windowActive || button !== Qt.LeftButton) return;
-        observation = Logic.observePointer(Logic.observePointer(observation,"left-click"),"double-click");
+        const current = keyState;
+        publishKeyState(Logic.observePointer(Logic.observePointer(current.observation,"left-click"),"double-click"), current.sources);
     }
     function recordWheel(event) {
         event.accepted = false;
         if (!testing || !windowActive) return;
         const directions = Logic.wheelDirections(event.angleDelta.x,event.angleDelta.y,event.pixelDelta.x,event.pixelDelta.y);
         if (!directions.length) return;
-        observation = Logic.observePointers(observation, directions);
+        const current = keyState;
+        publishKeyState(Logic.observePointers(current.observation, directions), current.sources);
         event.accepted = true;
     }
 

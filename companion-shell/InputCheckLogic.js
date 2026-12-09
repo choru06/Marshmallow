@@ -149,8 +149,9 @@ function keyContact(observation, sources, source, id, down, repeat, group) {
     if (!source) return {observation,sources,accepted:false};
     const held=sources.find(entry=>entry.source===source);
     if (down) {
+        if (held) return {observation,sources,accepted:true};
         if (!keyTargets(group).includes(id)) return {observation,sources,accepted:false};
-        if (repeat || held) return {observation,sources,accepted:true};
+        if (repeat) return {observation,sources,accepted:true};
         if (sources.length>=128) return {observation,sources,accepted:true};
         return {observation:keyDown(observation,id,false,group),
             sources:sources.concat([{source,id}]),accepted:true};
