@@ -285,6 +285,30 @@ class CaptureTests(unittest.TestCase):
         self.assertEqual(replacement[0].read_bytes(), b"foreign")
         self.assertEqual(list(moved.iterdir()), [])
 
+    def test_same_inode_change_before_chmod_is_rejected(self):
+        self.install_process()
+        validate = capture.validate_image
+        def changed(fd):
+            info = validate(fd)
+            target = Path(self.commands[-1][0][-1])
+            target.write_bytes(PNG + b"modified")
+            return info
+        self.patch(capture, "validate_image", side_effect=changed)
+        with self.assertRaises(capture.CaptureError):
+            capture.capture("full", "false")
+        self.assertEqual(list(self.folder.iterdir()), [])
+
+    def test_region_cancellation_after_selector_never_launches_capture(self):
+        process = self.install_process()
+        def select(_):
+            capture.CANCEL_REQUESTED = True
+            return "0,0 10x10"
+        self.patch(capture, "select_region", side_effect=select)
+        with self.assertRaises(capture.CaptureCancelled):
+            capture.capture("region", "false", standalone=True)
+        process.assert_not_called()
+        self.assertEqual(list(self.folder.iterdir()), [])
+
     def make_result(self):
         self.folder.mkdir(parents=True, exist_ok=True)
         target = self.folder / "marshmallow-20261202-123456-Ab_123.png"

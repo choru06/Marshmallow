@@ -151,7 +151,8 @@ def capture(mode, pointer, *, standalone=False, output_name=""):
         try:
             info = validate_image(image_fd)
             current = os.stat("capture.png", dir_fd=stage, follow_symlinks=False)
-            if not os.path.samestat(info, current) or current.st_nlink != 1:
+            if (capture_signature(info) != capture_signature(current)
+                    or capture_signature(info) != capture_signature(os.fstat(image_fd))):
                 raise CaptureError("invalid-image", "저장된 이미지가 변경되었습니다.")
             os.fchmod(image_fd, 0o600)
             written = capture_signature(os.fstat(image_fd))
@@ -251,6 +252,8 @@ def capture_to_stage(mode, pointer, standalone, output_name, executable, selecto
             if pointer == "true":
                 command.append("--pointer")
             command.extend(["--output", str(target)])
+        if CANCEL_REQUESTED:
+            raise CaptureCancelled()
         process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                    stderr=subprocess.DEVNULL, start_new_session=True)
         expires = time.monotonic() + CAPTURE_TIMEOUT
