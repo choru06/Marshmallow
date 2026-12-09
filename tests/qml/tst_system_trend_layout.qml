@@ -44,6 +44,18 @@ Item {
             compare(cpu.width, width);
             compare(memory.x, x);
         }
+        function test_live_font_scale_remeasures_the_reserved_slot() {
+            const cpu = findChild(widget, "systemMetric_cpu");
+            const before = cpu.reservedLabelWidth;
+            const original = theme.typeScale;
+            try {
+                theme.typeScale = Object.assign({}, original, {control: original.control + 8});
+                tryVerify(() => cpu.reservedLabelWidth > before);
+            } finally {
+                theme.typeScale = original;
+                tryCompare(cpu, "reservedLabelWidth", before);
+            }
+        }
         function test_narrow_widget_prioritizes_the_number() {
             const cpu = findChild(widget, "systemMetric_cpu");
             const spark = findChild(widget, "systemSparkline_cpu");

@@ -92,10 +92,14 @@ TouchButton {
                 // not on each reading. This also works with non-tabular fonts.
                 FontMetrics { id: readoutMetrics; font: readout.font }
                 readonly property real reservedLabelWidth: {
+                    // Register the font itself as a binding dependency; a
+                    // method call alone need not track a live font change.
+                    const currentFont = readoutMetrics.font;
+                    if (currentFont.pixelSize <= 0 && currentFont.pointSize <= 0) return 0;
                     let maximum = 0;
                     for (let value = 0; value <= 100; ++value)
                         maximum = Math.max(maximum, readoutMetrics.advanceWidth(prefix + value + "%"));
-                    return Math.ceil(maximum);
+                    return Math.ceil(maximum) + 2;
                 }
                 readonly property var slot: Metrics.metricLayout(widget.availableWidth,
                     reservedLabelWidth, 40, 4, widget.mirrored)
