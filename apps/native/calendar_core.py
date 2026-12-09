@@ -256,20 +256,35 @@ class CalendarStore:
 
     def search(self, query):
         query = _text(query, 120, True)
-        normalize = lambda value: unicodedata.normalize('NFC', value).casefold()
+        def normalize(value):
+            return value.casefold() if value.isascii() else unicodedata.normalize('NFC', value).casefold()
         terms = normalize(query).split()
         if not terms:
             return []
-        rows = [dict(row) for row in self.db.execute(
-            'SELECT * FROM events ORDER BY day,start,title,id LIMIT ?', (MAX_EVENTS + 1,))]
-        if len(rows) > MAX_EVENTS:
-            raise ValueError('event-limit')
         result = []
-        for row in rows:
-            haystack = normalize(row['title'] + ' ' + row['details'] + ' ' + row['day'])
-            if all(term in haystack for term in terms):
-                row['allDay'] = bool(row['allDay'])
-                result.append(row)
+        for count, row in enumerate(self.db.execute(
+                'SELECT * FROM events ORDER BY day,start,title,id LIMIT ?', (MAX_EVENTS + 1,)), 1):
+            if count > MAX_EVENTS:
+                raise ValueError('event-limit')
+            # Terms contain no whitespace, so they cannot cross the spaces
+            # between fields. Preserve the original NFC + casefold semantics.
+            title_day = normalize(row['title'] + ' ' + row['day'])
+            details = row['details']
+            if not isinstance(details, str):
+                raise TypeError('invalid event details')
+            if len(terms) == 1:
+                term = terms[0]
+                if term not in title_day and term not in normalize(details):
+                    continue
+            else:
+                missing = [term for term in terms if term not in title_day]
+                if missing:
+                    body = normalize(details)
+                    if not all(term in body for term in missing):
+                        continue
+            row = dict(row)
+            row['allDay'] = bool(row['allDay'])
+            result.append(row)
         return result
 
     def view(self, value, weekly):
