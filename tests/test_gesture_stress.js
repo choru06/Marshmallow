@@ -156,3 +156,32 @@ test("triple tracking orders contacts once and preserves release-only action",()
     assert.equal(state.action,0);
     assert.equal(G.tripleUpdate(state,[],1).action,1);
 });
+
+
+test("local gesture sensitivity is leased until release and applies afresh next contact",()=>{
+    for(const kind of ["pair","three","corner"]){
+        const distance=kind==="pair"?24:kind==="three"?40:28;
+        const base=kind==="pair"?[{id:0,x:20,y:40},{id:1,x:80,y:40}]
+            :kind==="three"?[0,1,2].map(i=>({id:i,x:30+i*30,y:40})):[{id:0,x:12,y:84}];
+        const next=base.map((p,i)=>({...p,x:p.x+(kind==="pair"?(i===0?-distance/2:distance/2):distance),
+            y:p.y-(kind==="corner"?distance:0)}));
+        const update=(s,p,f)=>kind==="pair"?G.pairUpdate(s,p,f)
+            :kind==="three"?G.tripleUpdate(s,p,f):G.cornerUpdate(s,p,1,96,96,f);
+        for(const first of [0.75,1.5]){
+            const changed=first===0.75?1.5:0.75,expected=first===0.75?0:1;
+            let state=update(G.pairIdle(),base,first);
+            state=update(state,next,first);
+            const progress=state.progress;
+            assert.equal(state.candidate,expected,kind+" initial");
+            state=update(state,next,changed);
+            assert.equal(state.candidate,expected,kind+" changed preference");
+            assert.equal(state.progress,progress,kind+" unchanged coordinates");
+            if(kind!=="corner")state=update(state,next.slice(0,-1),changed);
+            state=update(state,[],changed);
+            assert.equal(state.action,expected,kind+" release");
+            state=update(state,base,changed);
+            state=update(state,next,changed);
+            assert.equal(update(state,[],changed).action,1-expected,kind+" fresh session");
+        }
+    }
+});
