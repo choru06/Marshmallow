@@ -522,10 +522,14 @@ def open_result(value, path, token):
         raise FolderError('파일 형식 또는 상태를 확인하지 못했습니다. 다시 검색하세요.') from error
 
 
-def preview_result(value, path):
+def preview_result(value, path, token=None):
     # Only a single explicitly selected scoped file is decoded. Reuse the
     # existing recent-file decoders, not the recent-history membership check.
     import recent_files as recent
+    policy = document_open_policy() if token is not None else None
+    if token is not None and (policy is None or not isinstance(token, str)
+                              or not re.fullmatch(r'[0-9a-f]{64}', token)):
+        raise FolderError('파일을 다시 검색하세요.')
     target = checked_path(path)
     if str(target) != path:
         raise FolderError('검색 결과를 다시 선택하세요.')
@@ -557,6 +561,8 @@ def preview_result(value, path):
                 if (not stat.S_ISREG(before.st_mode) or before.st_dev != device
                         or before.st_mode & 0o111):
                     raise FolderError('이 파일은 미리 볼 수 없습니다.')
+                if token is not None and open_token(policy, root, root_info, chain, target, before) != token:
+                    raise FolderError('파일 상태가 바뀌었습니다. 다시 검색하세요.')
                 if (image or pdf) and before.st_size > 16 * 1024 * 1024:
                     raise FolderError('파일이 너무 큽니다. 포함 폴더에서 확인하세요.')
                 # Match the recent-file preview's non-I/O pinning policy.
@@ -587,7 +593,7 @@ def preview_result(value, path):
                                 if (recent.preview_signature(current_file) != signature
                                         or recent.preview_signature(os.fstat(stream.fileno())) != signature):
                                     raise FolderError('파일 상태가 바뀌었습니다. 다시 검색하세요.')
-                        return {'path': path, **preview}
+                        return {'path': path, **preview, **({'openToken': token} if token is not None else {})}
                 finally:
                     os.close(pinned)
             finally:
@@ -599,7 +605,6 @@ def preview_result(value, path):
     except (OSError, ValueError, UnicodeError) as error:
         raise FolderError('파일을 미리 볼 수 없습니다. 다시 검색하세요.') from error
 
-
 def main(args):
     if len(args) == 4 and args[0] == 'open-result':
         return open_result(args[1], args[2], args[3])
@@ -607,6 +612,8 @@ def main(args):
         return search_all(args[2:], args[1], include_open=True)
     if len(args) == 4 and args[0] == 'copy-result':
         return copy_result(args[1], args[2], args[3])
+    if len(args) == 4 and args[0] == 'preview-result':
+        return preview_result(args[1], args[2], args[3])
     if len(args) == 3 and args[0] == 'preview-result':
         return preview_result(args[1], args[2])
     if len(args) >= 3 and args[0] == 'search-all':
