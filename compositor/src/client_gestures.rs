@@ -43,7 +43,7 @@ impl State {
         if pointer.is_grabbed() || self.pointer_locked() { return; }
         // The existing system policy alone decides whether it owns a swipe.
         // Once reserved, no part of it is delivered to the application.
-        if kind == Kind::Swipe {
+        if kind == Kind::Swipe && !self.tablet_contact_active() {
             self.begin_viewport_swipe(device.clone(), fingers, time);
             if self.viewport_swipe.is_some() { return; }
         }

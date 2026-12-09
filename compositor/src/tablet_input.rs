@@ -116,6 +116,11 @@ impl State {
         if self.tablet_input.devices.is_empty() { seat.clear_tools(); }
     }
 
+    pub(crate) fn tablet_contact_active(&self) -> bool {
+        self.tablet_input.active.values().any(|contact| !contact.blocked_until_out
+            && (contact.down || !contact.buttons.is_empty()))
+    }
+
     fn tablet_allowed(&self) -> bool {
         !self.lock.is_locked() && self.overview.is_none() && self.snap_assist.is_none()
             && !self.assist_pointer.active() && !self.assist_touch.active()
@@ -294,6 +299,145 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use smithay::backend::input::{
+        DeviceCapability, TabletToolAxisEvent, TabletToolType, UnusedEvent,
+    };
+    use std::path::PathBuf;
+    use crate::test_support::{TestClient, TestServer};
+    use wayland_protocols::wp::tablet::zv2::client::{zwp_tablet_seat_v2::ZwpTabletSeatV2,
+        zwp_tablet_tool_v2 as protocol};
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    struct DeviceId(&'static str);
+    impl Device for DeviceId {
+        fn id(&self) -> String { self.0.into() }
+        fn name(&self) -> String { self.0.into() }
+        fn has_capability(&self, cap: DeviceCapability) -> bool { cap == DeviceCapability::TabletTool }
+        fn usb_id(&self) -> Option<(u32, u32)> { None }
+        fn syspath(&self) -> Option<PathBuf> { None }
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    struct Sample { device: DeviceId, time: u32, x: f64, y: f64, pressure: f64, in_range: bool, down: bool }
+    impl Event<Backend> for Sample {
+        fn time(&self) -> u64 { u64::from(self.time) * 1000 }
+        fn device(&self) -> DeviceId { self.device }
+    }
+    impl AbsolutePositionEvent<Backend> for Sample {
+        fn x(&self) -> f64 { self.x }
+        fn y(&self) -> f64 { self.y }
+        fn x_transformed(&self, width: i32) -> f64 { self.x * f64::from(width) / 800.0 }
+        fn y_transformed(&self, height: i32) -> f64 { self.y * f64::from(height) / 600.0 }
+    }
+    impl TabletToolEvent<Backend> for Sample {
+        fn tool(&self) -> TabletToolDescriptor {
+            TabletToolDescriptor { tool_type: TabletToolType::Pen, hardware_serial: 42,
+                hardware_id_wacom: 0, capabilities: Caps::PRESSURE | Caps::TILT | Caps::DISTANCE }
+        }
+        fn delta_x(&self) -> f64 { 0.0 }
+        fn delta_y(&self) -> f64 { 0.0 }
+        fn pressure(&self) -> f64 { self.pressure }
+        fn pressure_has_changed(&self) -> bool { true }
+        fn distance(&self) -> f64 { 0.25 }
+        fn distance_has_changed(&self) -> bool { true }
+        fn tilt_x(&self) -> f64 { -25.0 }
+        fn tilt_y(&self) -> f64 { 30.0 }
+        fn tilt_x_has_changed(&self) -> bool { true }
+        fn tilt_y_has_changed(&self) -> bool { true }
+        fn slider_position(&self) -> f64 { 0.0 }
+        fn slider_has_changed(&self) -> bool { false }
+        fn rotation(&self) -> f64 { 0.0 }
+        fn rotation_has_changed(&self) -> bool { false }
+        fn wheel_delta(&self) -> f64 { 0.0 }
+        fn wheel_delta_discrete(&self) -> i32 { 0 }
+        fn wheel_has_changed(&self) -> bool { false }
+    }
+    impl TabletToolAxisEvent<Backend> for Sample {}
+    impl TabletToolProximityEvent<Backend> for Sample {
+        fn state(&self) -> ProximityState { if self.in_range { ProximityState::In } else { ProximityState::Out } }
+    }
+    impl TabletToolTipEvent<Backend> for Sample {
+        fn tip_state(&self) -> TabletToolTipState { if self.down { TabletToolTipState::Down } else { TabletToolTipState::Up } }
+    }
+    impl TabletToolButtonEvent<Backend> for Sample {
+        fn button(&self) -> u32 { 0x14b }
+        fn seat_button_count(&self) -> u32 { u32::from(self.down) }
+        fn button_state(&self) -> ButtonState { if self.down { ButtonState::Pressed } else { ButtonState::Released } }
+    }
+    struct Backend;
+    impl InputBackend for Backend {
+        type Device = DeviceId;
+        type KeyboardKeyEvent = UnusedEvent;
+        type PointerAxisEvent = UnusedEvent;
+        type PointerButtonEvent = UnusedEvent;
+        type PointerMotionEvent = UnusedEvent;
+        type PointerMotionAbsoluteEvent = UnusedEvent;
+        type GestureSwipeBeginEvent = UnusedEvent;
+        type GestureSwipeUpdateEvent = UnusedEvent;
+        type GestureSwipeEndEvent = UnusedEvent;
+        type GesturePinchBeginEvent = UnusedEvent;
+        type GesturePinchUpdateEvent = UnusedEvent;
+        type GesturePinchEndEvent = UnusedEvent;
+        type GestureHoldBeginEvent = UnusedEvent;
+        type GestureHoldEndEvent = UnusedEvent;
+        type TouchDownEvent = UnusedEvent;
+        type TouchUpEvent = UnusedEvent;
+        type TouchMotionEvent = UnusedEvent;
+        type TouchCancelEvent = UnusedEvent;
+        type TouchFrameEvent = UnusedEvent;
+        type TabletToolAxisEvent = Sample;
+        type TabletToolProximityEvent = Sample;
+        type TabletToolTipEvent = Sample;
+        type TabletToolButtonEvent = Sample;
+        type SwitchToggleEvent = UnusedEvent;
+        type SpecialEvent = UnusedEvent;
+    }
+
+    fn subscribe(server: &mut TestServer, client: &mut TestClient) -> ZwpTabletSeatV2 {
+        let manager = client.data.tablet_manager.as_ref().expect("tablet manager global");
+        let seat = manager.get_tablet_seat(client.data.seat.as_ref().unwrap(), &client.queue.handle(), ());
+        server.roundtrip(client);
+        seat
+    }
+
+    #[test]
+    fn native_tool_pressure_hover_tip_buttons_and_unplug_are_independent_of_mouse() {
+        use smithay::backend::input::InputEvent;
+        let mut server = TestServer::new();
+        let mut client = server.connect();
+        let window = server.window(&mut client, 300, 200);
+        let _subscription = subscribe(&mut server, &mut client);
+        let point = server.state.space.element_location(&window.window).unwrap();
+        let sample = Sample { device: DeviceId("pen"), time: 1, x: f64::from(point.x + 60),
+            y: f64::from(point.y + 60), pressure: 0.5, in_range: true, down: false };
+        let pointer = server.state.seat.get_pointer().unwrap();
+        let initial_pointer = pointer.current_location();
+        client.data.pointer_buttons.clear();
+        server.state.process_input_event::<Backend>(InputEvent::DeviceAdded { device: sample.device });
+        server.state.process_input_event::<Backend>(InputEvent::TabletToolProximity { event: sample });
+        server.roundtrip(&mut client);
+        assert!(client.data.tablet_events.iter().any(|e| matches!(e, protocol::Event::ProximityIn { surface, .. } if surface == &window.surface)));
+        assert!(client.data.tablet_events.iter().any(|e| matches!(e, protocol::Event::Pressure { pressure: 32768 })));
+        assert!(client.data.tablet_events.iter().any(|e| matches!(e, protocol::Event::Tilt { tilt_x, tilt_y } if (*tilt_x, *tilt_y) == (-25.0, 30.0))));
+        assert!(!client.data.tablet_events.iter().any(|e| matches!(e, protocol::Event::Down { .. })));
+        client.data.tablet_events.clear();
+        let down = Sample { down: true, time: 2, ..sample };
+        server.state.process_input_event::<Backend>(InputEvent::TabletToolTip { event: down });
+        server.state.process_input_event::<Backend>(InputEvent::TabletToolTip { event: down });
+        server.state.process_input_event::<Backend>(InputEvent::TabletToolButton { event: down });
+        server.state.process_input_event::<Backend>(InputEvent::TabletToolAxis { event: Sample { device: DeviceId("other"), pressure: 1.0, ..down } });
+        server.state.process_input_event::<Backend>(InputEvent::DeviceRemoved { device: sample.device });
+        server.state.process_input_event::<Backend>(InputEvent::TabletToolTip { event: Sample { down: false, ..sample } });
+        server.roundtrip(&mut client);
+        assert_eq!(client.data.tablet_events.iter().filter(|e| matches!(e, protocol::Event::Down { .. })).count(), 1);
+        assert_eq!(client.data.tablet_events.iter().filter(|e| matches!(e, protocol::Event::Up)).count(), 1);
+        assert_eq!(client.data.tablet_events.iter().filter(|e| matches!(e, protocol::Event::Button { .. })).count(), 2);
+        assert!(client.data.tablet_events.iter().any(|e| matches!(e, protocol::Event::ProximityOut)));
+        assert!(!client.data.tablet_events.iter().any(|e| matches!(e, protocol::Event::Pressure { pressure: 65535 })));
+        assert_eq!(pointer.current_location(), initial_pointer);
+        assert!(client.data.pointer_buttons.is_empty());
+    }
+
     #[test]
     fn axis_contract_and_half_open_output_bounds() {
         for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
