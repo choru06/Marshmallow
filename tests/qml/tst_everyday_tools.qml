@@ -1673,6 +1673,37 @@ Item {
             tool.rng = rng;
             return tool;
         }
+        function test_random_draw_uses_only_the_observed_recipe() {
+            let calls = 0;
+            const tool = openRandom(() => { calls++; return 0; });
+            const draw = child("randomDraw");
+            const min = child("randomMin");
+            const original = min.text;
+            draw.forceActiveFocus(Qt.TabFocusReason);
+            tryVerify(() => fullyVisible(draw));
+            mousePress(draw);
+            min.text = "5";
+            min.text = original;
+            mouseRelease(draw);
+            compare(tool.draws, 0);
+            compare(calls, 0, "rejected contact does not consume random numbers");
+            click(draw);
+            compare(tool.draws, 1);
+            verify(calls > 0);
+            const prior = tool.drawIntent();
+            const used = calls;
+            chooseByKeyboard("randomMode", 2);
+            verify(!tool.draw(prior));
+            compare(tool.draws, 1);
+            compare(calls, used);
+            click(draw);
+            compare(tool.draws, 2);
+            const hidden = tool.drawIntent();
+            click(child("toolTab_units"));
+            click(child("toolTab_random"));
+            verify(!tool.draw(hidden));
+            compare(tool.draws, 2);
+        }
         function test_random_numbers_draw_copy_repeats_and_errors() {
             const tool = openRandom(() => 0);
             const result = child("randomResult");
