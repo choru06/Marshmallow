@@ -42,31 +42,30 @@ def civil(value):
     return result
 
 
-def step_date(value, amount, weekly):
+def step_date(value, amount, weekly, preferred_day=None):
     day = civil(value)
     if type(amount) is not int or amount not in (-1, 1) or type(weekly) is not bool:
+        raise ValueError('invalid-step')
+    if preferred_day is not None and (type(preferred_day) is not int or not 1 <= preferred_day <= 31):
         raise ValueError('invalid-step')
     if weekly:
         target = day + timedelta(days=7 * amount)
     else:
         month = day.year * 12 + day.month - 1 + amount
         year, zero_month = divmod(month, 12)
-        target = date(year, zero_month + 1, min(day.day, calendar.monthrange(year, zero_month + 1)[1]))
+        # Anchored month navigation cannot select a different day within the
+        # same month when the requested adjacent month is unsupported.
+        if preferred_day is not None and not MIN_DATE.year <= year <= MAX_DATE.year:
+            return value
+        target = date(year, zero_month + 1, min(preferred_day or day.day, calendar.monthrange(year, zero_month + 1)[1]))
     return min(MAX_DATE, max(MIN_DATE, target)).isoformat()
 
 
-def step_month(value, amount, preferred_day):
-    """Navigate months while retaining the explicitly selected day of month."""
+def shift_day(value, amount):
     day = civil(value)
-    if (type(amount) is not int or amount not in (-1, 1)
-            or type(preferred_day) is not int or not 1 <= preferred_day <= 31):
+    if type(amount) is not int or amount not in (-7, -1, 1, 7):
         raise ValueError('invalid-step')
-    month = day.year * 12 + day.month - 1 + amount
-    year, zero_month = divmod(month, 12)
-    if not MIN_DATE.year <= year <= MAX_DATE.year:
-        return value
-    target_month = zero_month + 1
-    return date(year, target_month, min(preferred_day, calendar.monthrange(year, target_month)[1])).isoformat()
+    return min(MAX_DATE, max(MIN_DATE, day + timedelta(days=amount))).isoformat()
 
 
 def view_days(value, weekly):
@@ -270,11 +269,23 @@ class CalendarStore:
         agenda = []
         limited = False
         schedules = []
+        # A view is one database observation. Reuse only successfully parsed
+        # civil dates within it; never cache across edits or snapshots.
+        parsed_dates = {}
+
+        def parsed(value):
+            if type(value) is not str:
+                return civil(value)
+            result = parsed_dates.get(value)
+            if result is None:
+                result = parsed_dates[value] = civil(value)
+            return result
+
         for row in rows:
             row['allDay'] = bool(row['allDay'])
             repeat = row['repeat']
-            schedules.append((row, civil(row['day']),
-                              civil(row['endDay'] if repeat == 'none' else row['repeatUntil']), repeat))
+            schedules.append((row, parsed(row['day']),
+                              parsed(row['endDay'] if repeat == 'none' else row['repeatUntil']), repeat))
         if not weekly:
             # Month counts need not test every event against every day. Use
             # range increments for continuous events and step weekly events.
@@ -305,19 +316,52 @@ class CalendarStore:
                 day['count'] = count if day['allowed'] else 0
             # At most one occurrence per original event on the selected day.
             return {'days': days, 'events': agenda, 'limited': False, 'label': value[:7]}
-        for day in days:
-            target = date.fromisoformat(day['iso'])
-            day['count'] = 0
-            if not day['allowed']:
-                continue
-            for row, start, end, repeat in schedules:
-                if not occurs_on(start, end, repeat, target):
+        # A week contains at most one occurrence of a weekly or monthly
+        # event. Convert each schedule into one inclusive day-index range.
+        # Count all occurrences, but materialize only the bounded agenda.
+        grid_start = date.fromisoformat(first)
+        day_indices = {day['number']: i for i, day in enumerate(days)}
+        deltas = [0] * 8
+        ranges = []
+        for row, start, end, repeat in schedules:
+            offset = (start - grid_start).days
+            lo = max(0, offset)
+            hi = min(6, (end - grid_start).days)
+            if repeat == 'weekly':
+                at = offset % 7
+                if not lo <= at <= hi:
                     continue
-                day['count'] += 1
-                if weekly or day['iso'] == value:
-                    if len(agenda) < MAX_EVENTS:
-                        agenda.append(dict(row, occurrenceDay=day['iso']))
-                    else:
-                        limited = True
+                lo = hi = at
+            elif repeat == 'monthly':
+                at = day_indices.get(start.day, -1)
+                if not lo <= at <= hi:
+                    continue
+                lo = hi = at
+            elif repeat not in ('none', 'daily'):
+                continue
+            if lo > hi:
+                continue
+            deltas[lo] += 1
+            deltas[hi + 1] -= 1
+            ranges.append((row, lo, hi))
+        count = 0
+        for i, day in enumerate(days):
+            count += deltas[i]
+            day['count'] = count if day['allowed'] else 0
+            if not day['count']:
+                continue
+            remaining = MAX_EVENTS - len(agenda)
+            if day['count'] > remaining:
+                limited = True
+            if remaining <= 0:
+                continue
+            # SQL order within each date and chronological order across
+            # dates remain unchanged, including where the agenda is cut.
+            for row, lo, hi in ranges:
+                if lo <= i <= hi:
+                    agenda.append(dict(row, occurrenceDay=day['iso']))
+                    remaining -= 1
+                    if not remaining:
+                        break
         return {'days': days, 'events': agenda, 'limited': limited,
                 'label': first + ' ~ ' + last if weekly else value[:7]}

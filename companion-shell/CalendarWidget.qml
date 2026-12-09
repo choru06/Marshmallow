@@ -37,7 +37,10 @@ FocusScope {
     readonly property alias gridViewport: dates
     readonly property var selectedCivil: CivilDate.fromLocalDate(selectedDate)
     readonly property string selectedIso: CivilDate.formatIso(selectedCivil)
-    readonly property string relativeDay: CivilDate.relativeDayLabel(CivilDate.fromLocalDate(today), selectedCivil)
+    // One civil-day conversion per clock tick, not one in each of 42 cells.
+    readonly property var todayCivil: CivilDate.fromLocalDate(today)
+    readonly property string todayIso: CivilDate.formatIso(todayCivil)
+    readonly property string relativeDay: CivilDate.relativeDayLabel(todayCivil, selectedCivil)
     property string copyMessage: ""
     readonly property bool browsing: !followingToday
     readonly property bool ddayAvailable: theme.settingsLoaded === true && typeof theme.setOption === "function"
@@ -424,7 +427,7 @@ FocusScope {
                         readonly property var value: calendar.cellDate(index)
                         readonly property string iso: CivilDate.formatIso(civil)
                         readonly property bool selected: iso !== "" && iso === calendar.selectedIso
-                        readonly property bool currentDay: iso !== "" && iso === CivilDate.formatIso(CivilDate.fromLocalDate(calendar.today))
+                        readonly property bool currentDay: iso !== "" && iso === calendar.todayIso
                         readonly property bool goalDay: iso !== "" && iso === calendar.savedDday
                         readonly property bool inMonth: civil !== null && civil.month === calendar.month + 1
                         objectName: "calendarDay_" + index
@@ -486,9 +489,12 @@ FocusScope {
                             anchors.right: parent.right
                             anchors.top: parent.top
                             anchors.margins: 5
-                            width: 7
-                            height: 7
-                            radius: width / 2
+                            // A small sugar crystal, distinct from today's
+                            // underline and the selection/focus surfaces.
+                            width: 6
+                            height: 6
+                            radius: 1
+                            rotation: 45
                             color: day.selected ? calendar.theme.paper : calendar.theme.berry
                             Accessible.ignored: true
                         }

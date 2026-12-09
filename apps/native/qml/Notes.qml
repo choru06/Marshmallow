@@ -295,13 +295,16 @@ MallowWindow {
         bodyMatchIndex = -1
         bodyMatches = NoteEditor.matchStarts(editor.text, bodySearchField.text)
         if (selectFirst && bodySearchReady) {
-            if (bodyMatches.length) stepBodyMatch(1)
+            if (bodyMatches.length) stepBodyMatch(1, true)
             else editor.deselect()
         }
     }
-    function stepBodyMatch(direction) {
+    function stepBodyMatch(direction, fromStart) {
         if (!bodySearchReady) return
-        const next = NoteEditor.stepMatch(bodyMatches.length, activeBodyMatch, direction)
+        const next = fromStart === true || activeBodyMatch >= 0
+            ? NoteEditor.stepMatch(bodyMatches.length, fromStart === true ? -1 : activeBodyMatch, direction)
+            : NoteEditor.stepFromSelection(bodyMatches, bodySearchField.text.length,
+                                           editor.selectionStart, editor.selectionEnd, direction)
         if (next < 0) return
         bodyMatchIndex = next
         const start = bodyMatches[next]

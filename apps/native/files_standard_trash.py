@@ -12,8 +12,9 @@ from urllib.parse import quote, unquote
 
 from .files_mutations import directory_identity, entry_identity, open_directory, verify_published_entry
 from .files_trash import (
-    DIR_FLAGS, PIN_FLAGS, MAX_ITEMS, open_root, pin_entry, private_directory,
+    DIR_FLAGS, MAX_ITEMS, open_root, pin_entry, private_directory,
     rename_noreplace, single_owned_file, sync_all, trash_path, valid_path, verify_moved,
+    read_metadata, check_storage_directory,
 )
 
 MAX_SCAN = 5000
@@ -110,12 +111,8 @@ class StandardTrashStore:
             yield root, files, info
 
     def _check_storage(self, root, files, info):
-        if os.path.realpath(self.path) != str(self.path):
-            raise ValueError('trash path changed')
         for fd, path in ((root, self.path), (files, self.path / 'files'), (info, self.path / 'info')):
-            private_directory(fd)
-            if directory_identity(os.lstat(path)) != directory_identity(os.fstat(fd)):
-                raise ValueError('trash directory changed')
+            check_storage_directory(fd, path)
 
     @staticmethod
     def _names(info):
@@ -132,20 +129,7 @@ class StandardTrashStore:
 
     def _record(self, files, info, key):
         name = key + INFO_SUFFIX
-        pinned = os.open(name, PIN_FLAGS, dir_fd=info)
-        try:
-            meta = os.fstat(pinned)
-            meta_id = entry_identity(meta)
-            if not single_owned_file(meta) or meta.st_mode & 0o077 or meta.st_size > MAX_INFO:
-                raise ValueError('unsafe trash information')
-            fd = os.open(f'/proc/self/fd/{pinned}', os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
-            with os.fdopen(fd, 'rb') as stream:
-                data = stream.read(MAX_INFO + 1)
-                if (len(data) > MAX_INFO or entry_identity(os.fstat(fd)) != meta_id
-                        or entry_identity(os.stat(name, dir_fd=info, follow_symlinks=False)) != meta_id):
-                    raise ValueError('trash information changed')
-        finally:
-            os.close(pinned)
+        data, meta_id = read_metadata(info, name, MAX_INFO)
 
         fields = _info_fields(data)
         path = unquote(fields['Path'], errors='strict')

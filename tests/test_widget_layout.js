@@ -89,4 +89,20 @@ test("overflowing board reads each height once and keeps the same fitting prefix
     assert.equal(reads,keys.length);
 });
 
+test("first-card settings height is planned before selection and remains inside the area", () => {
+    for (let limit = 1; limit <= 180; limit++) for (let columns = 1; columns <= 3; columns++) {
+        const keys = ["a", "b", "c", "d"];
+        const base = {a: 60, b: 40, c: 70, d: 20};
+        const first = {a: 90, b: 70, c: 100, d: 50};
+        const plan = layout.fit(keys, base, limit, columns, 8, first);
+        const owner = keys.find(id => first[id] <= limit);
+        assert.equal(plan.shown[0], owner);
+        const sizes = Object.assign({}, base, owner ? {[owner]: first[owner]} : {});
+        assertWhole(plan, sizes, limit);
+        for (const id of plan.shown) assert.equal(plan.heights[id], sizes[id]);
+        assert.equal(plan.height, Math.max(0, ...plan.shown.map(id => plan.positions[id].y + sizes[id])));
+        // Repeating the plan cannot change the owner based on its last visibility.
+        assert.equal(JSON.stringify(plan), JSON.stringify(layout.fit(keys, base, limit, columns, 8, first)));
+    }
+});
 console.log(`${count} widget layout tests passed`);

@@ -30,9 +30,10 @@ def tree_rows(rows, identities, query, order, limit=MAX_ROWS, *, collapsed=()):
     sparse = searching and len(matched) + limit <= len(unique) // 2
     collapsed = set(collapsed) if not searching else set()
     # In large trees, collapsed subtrees and branches beyond the visible
-    # budget do not need sort keys. Keep the full sort for ordinary browsing
-    # and search; all parent identities are still checked below.
-    lazy = bool(collapsed) and len(unique) > max(128, limit)
+    # budget do not need sort keys, even with every branch expanded.
+    # Keep the full sort for search (hit priority needs a global rank);
+    # all parent identities are still checked below.
+    lazy = not searching and len(unique) > max(128, limit)
     if sparse:
         matching = select_processes(matched, '', order, limit)
     elif lazy:

@@ -203,6 +203,36 @@ Item {
                 notificationState.notify = notificationCenter;
             }
         }
+        function test_held_quiet_toggle_does_not_reverse_another_outputs_choice() {
+            const liveCenter = createTemporaryObject(timedCenterComponent, root);
+            verify(liveCenter !== null);
+            notificationState.notify = liveCenter;
+            try {
+                notificationTheme.reducedMotion = true;
+                const history = createTemporaryObject(historyComponent, root, {width:260, height:480});
+                verify(history !== null);
+                const toggle = findChild(history, "notificationTimedQuiet");
+                tryVerify(()=>toggle.visible && toggle.enabled);
+                toggle.forceActiveFocus(Qt.TabFocusReason);
+                keyPress(Qt.Key_Space);
+                verify(toggle.pressed);
+                verify(liveCenter.startTemporaryQuiet(15));
+                keyRelease(Qt.Key_Space);
+                compare(liveCenter.temporaryQuietRemaining,15);
+                toggle.forceActiveFocus(Qt.TabFocusReason);
+                keyPress(Qt.Key_Space);
+                verify(liveCenter.stopTemporaryQuiet());
+                verify(liveCenter.startTemporaryQuiet(30));
+                keyRelease(Qt.Key_Space);
+                compare(liveCenter.temporaryQuietRemaining,30);
+                keyClick(Qt.Key_Space);
+                tryCompare(liveCenter,"temporaryQuietRemaining",0);
+                keyClick(Qt.Key_Return);
+                tryCompare(liveCenter,"temporaryQuietRemaining",60);
+            } finally {
+                notificationState.notify = notificationCenter;
+            }
+        }
         function test_temporary_quiet_duration_presets_and_independent_manual_mode() {
             const liveCenter = createTemporaryObject(timedCenterComponent, root);
             verify(liveCenter !== null);
@@ -603,6 +633,62 @@ Item {
             compare(root.dismissCalls,0);
             compare(root.defaultCalls,0);
         }
+        function test_held_notification_actions_do_not_cross_delivery_revision() {
+            notificationTheme.motionEnabled = false;
+            const value=root.note(94);
+            notificationCenter.list=[value];
+            notificationCenter.arrivalOrder=({94:1});
+            const row=makeCard({historyCopyEnabled:true});
+            // Assign the fixture in QML to preserve the delivered object's identity.
+            row.note=value;
+            waitForRendering(row);
+            const copy=findChild(row,"notificationCopyText");
+            const close=findChild(row,"notificationClose");
+            const action=findChild(row,"notificationAction");
+            mousePress(copy);
+            notificationCenter.arrivalOrder=({94:2});
+            mouseRelease(copy);
+            compare(Quickshell.clipboardText,"");
+            mousePress(action);
+            notificationCenter.arrivalOrder=({94:3});
+            mouseRelease(action);
+            compare(root.actionCalls,0);
+            mousePress(close);
+            notificationCenter.arrivalOrder=({94:4});
+            mouseRelease(close);
+            compare(closeRequested.count,0);
+            mousePress(row,100,34);
+            notificationCenter.arrivalOrder=({94:5});
+            mouseRelease(row,100,34);
+            compare(root.defaultCalls,0);
+            mouseClick(copy);
+            verify(Quickshell.clipboardText.length>0);
+            mouseClick(action);
+            compare(root.actionCalls,1);
+            mouseClick(close);
+            tryCompare(closeRequested,"count",1);
+        }
+
+        function test_uncommitted_swipe_cannot_dismiss_replacement() {
+            notificationTheme.motionEnabled = false;
+            const value=root.note(95);
+            notificationCenter.arrivalOrder=({95:1});
+            const row=makeCard({note:value});
+            const seq=touchEvent(row);
+            seq.press(0,row,50,34).commit();
+            seq.move(0,row,180,34).commit();
+            wait(35);
+            notificationCenter.arrivalOrder=({95:2});
+            seq.move(0,row,330,34).commit();
+            wait(35);
+            seq.release(0,row,330,34).commit();
+            compare(swiped.count,0);
+            compare(root.defaultCalls,0);
+            tryCompare(row,"restingOffset",0);
+            horizontalDrag(row,50,330);
+            tryCompare(swiped,"count",1);
+        }
+
         function test_copy_feedback_resets_for_same_content_redelivery_and_hide() {
             const value = root.note(94);
             notificationCenter.list = [value];
@@ -891,6 +977,39 @@ Item {
             tryCompare(expired, "count", 1, 1000);
         }
 
+        function test_reading_seal_and_expiry_gate_follow_visibility_and_user_pause() {
+            const value = root.note(77);
+            value.expireTimeout = 10000;
+            const card = makeCard({floating:true,note:value});
+            card.finishEntrance();
+            const seal = findChild(card, "notificationReadingSeal");
+            const timer = findChild(card, "notificationExpiry");
+            const surface = findChild(card, "notificationSurface");
+            verify(seal && timer && surface);
+            tryCompare(card, "popupReadingState", "reading");
+            verify(timer.running && !seal.visible);
+            card.expiryPaused = true;
+            compare(card.popupReadingState,"held");
+            verify(seal.visible && seal.held && !timer.running);
+            verify(surface.Accessible.description.includes("일시 정지"));
+            verify(!card.requestAutomaticExpiry());
+            compare(expired.count,0);
+            card.expiryPaused = false;
+            tryCompare(timer,"running",true);
+            card.visible = false;
+            compare(card.popupReadingState,"inactive");
+            verify(!timer.running && !card.requestAutomaticExpiry());
+            card.visible = true;
+            tryCompare(timer,"running",true);
+            timer.interval = 0;
+            compare(card.popupReadingState,"manual");
+            verify(seal.visible && seal.manual && !timer.running);
+            verify(surface.Accessible.description.includes("자동으로 닫히지"));
+            verify(!card.requestAutomaticExpiry());
+            card.floating = false;
+            compare(card.popupReadingState,"inactive");
+            verify(!seal.visible && !card.requestAutomaticExpiry());
+        }
         function test_replacement_interrupts_only_automatic_departure() {
             notificationTheme.fades = true;
             notificationTheme.motionOverrides = ({exitStyle: "shrink"});
@@ -1680,12 +1799,30 @@ Item {
             surface.forceActiveFocus();
             verify(surface.activeFocus);
             verify(surface.Accessible.description.indexOf("Delete") >= 0);
+            keyClick(Qt.Key_Delete, Qt.ControlModifier);
+            compare(closeRequested.count, 0);
+            verify(!card.dismissing);
             keyClick(Qt.Key_Delete);
-            compare(closeRequested.count, 1);
+            verify(card.dismissing && card.dismissalReason === "close");
+            tryCompare(closeRequested, "count", 1);
             compare(root.defaultCalls, 0);
-            card.dismissing = true;
             keyClick(Qt.Key_Delete);
             compare(closeRequested.count, 1);
+        }
+        function test_popup_keyboard_activation_rejects_modified_and_hidden_surface() {
+            const card = makeCard({floating:true});
+            card.finishEntrance();
+            const surface = findChild(card,"notificationSurface");
+            surface.forceActiveFocus();
+            keyClick(Qt.Key_Return, Qt.ControlModifier);
+            compare(root.defaultCalls,0);
+            keyClick(Qt.Key_Return);
+            compare(root.defaultCalls,1);
+            card.visible = false;
+            card.activate();
+            card.requestClose();
+            compare(root.defaultCalls,1);
+            compare(closeRequested.count,0);
         }
         function test_transient_popup_swipe_says_close() {
             const kept = makeCard({floating: true});

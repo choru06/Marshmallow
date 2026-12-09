@@ -87,6 +87,14 @@ impl WayfireBackend {
         Ok(BufReader::new(socket))
     }
 }
+fn view_identity(view: &Value) -> io::Result<Option<(u64, String)>> {
+    if !view.is_object(){return Err(invalid());}
+    if view["role"].as_str()!=Some("toplevel") || view["mapped"].as_bool()!=Some(true){return Ok(None);}
+    let id=view["id"].as_u64().filter(|n|*n<=u32::MAX as u64).ok_or_else(invalid)?;
+    let app=view["app-id"].as_str().unwrap_or("");
+    Ok(Some((id,app.strip_suffix(".desktop").unwrap_or(app).to_lowercase())))
+}
+
 fn normalize(views:&Value,outputs:&Value,focused:&Value,methods:&Value)->io::Result<Value>{
     let mut names=BTreeMap::new();
     for output in outputs.as_array().ok_or_else(invalid)?{
@@ -99,11 +107,7 @@ fn normalize(views:&Value,outputs:&Value,focused:&Value,methods:&Value)->io::Res
     let active_id=active["id"].as_u64();
     let mut rows=BTreeMap::new();
     for view in views.as_array().ok_or_else(invalid)?{
-        if !view.is_object(){return Err(invalid());}
-        if view["role"].as_str()!=Some("toplevel") || view["mapped"].as_bool()!=Some(true){continue;}
-        let id=view["id"].as_u64().filter(|n|*n<=u32::MAX as u64).ok_or_else(invalid)?;
-        let app=view["app-id"].as_str().unwrap_or("");
-        let app=app.strip_suffix(".desktop").unwrap_or(app).to_lowercase();
+        let Some((id,app))=view_identity(view)? else {continue;};
         let title=view["title"].as_str().unwrap_or("").chars().filter(|c|!c.is_control()).take(512).collect::<String>();
         let output=view["output-id"].as_u64().and_then(|id|names.get(&id));
         let mut row=json!({"id":format!("wayfire:{id}"),"appId":app,"title":title,"output":output,"workspace":null,"active":active_id==Some(id)});
@@ -112,6 +116,11 @@ fn normalize(views:&Value,outputs:&Value,focused:&Value,methods:&Value)->io::Res
         if let Some(edges)=view["tiled-edges"].as_u64().filter(|n|*n<=15){row["maximized"]=json!(edges==15);}
         if rows.insert(id,row).is_some(){return Err(invalid());}
     }
+    let caps=capabilities(methods)?;
+    let outputs:BTreeSet<_>=names.values().copied().collect();
+    Ok(json!({"version":1,"backend":"wayfire","ok":true,"windows":rows.into_values().collect::<Vec<_>>(),"outputs":outputs,"capabilities":caps}))
+}
+fn capabilities(methods: &Value) -> io::Result<Vec<&'static str>> {
     let mut caps=vec!["window-list","active-window","output-list"];
     // Upstream list-methods wraps the array in a methods object.
     let methods=methods["methods"].as_array().ok_or_else(invalid)?;
@@ -119,8 +128,7 @@ fn normalize(views:&Value,outputs:&Value,focused:&Value,methods:&Value)->io::Res
         if methods.iter().any(|m|m.as_str()==Some(method)){caps.push(cap);}
     }
     if ["grid/slot_c","grid/restore"].iter().all(|method|methods.iter().any(|m|m.as_str()==Some(*method))){caps.push("window-maximize");}
-    let outputs:BTreeSet<_>=names.values().copied().collect();
-    Ok(json!({"version":1,"backend":"wayfire","ok":true,"windows":rows.into_values().collect::<Vec<_>>(),"outputs":outputs,"capabilities":caps}))
+    Ok(caps)
 }
 fn action(verb:&str,id:&str,workspace:Option<i64>)->io::Result<(&'static str,Value)>{
     let id=id.strip_prefix("wayfire:").filter(|s|!s.is_empty()&&s.bytes().all(|b|b.is_ascii_digit()))
@@ -133,6 +141,14 @@ fn action(verb:&str,id:&str,workspace:Option<i64>)->io::Result<(&'static str,Val
 fn success(reply:&Value)->bool{reply["result"]=="ok"}
 impl WindowBackend for WayfireBackend {
     fn name(&self)->&'static str{"wayfire"}
+    fn window_authority(&self)->io::Result<Value>{
+        let mut socket=crate::unix_connect::connect(&self.path)?;
+        let methods=request_on(&mut socket,"list-methods",json!({}))?;
+        let views=request_on(&mut socket,"window-rules/list-views",json!({}))?;
+        crate::identity_authority(views.as_array().ok_or_else(invalid)?.iter().map(|view| {
+            Ok(view_identity(view)?.map(|(id, app)| (format!("wayfire:{id}"), app)))
+        }), &capabilities(&methods)?)
+    }
     fn snapshot(&self)->io::Result<Value>{
         let mut socket=crate::unix_connect::connect(&self.path)?;
         let methods=request_on(&mut socket,"list-methods",json!({}))?;

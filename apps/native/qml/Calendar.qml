@@ -12,11 +12,10 @@ MallowWindow {
     property string today: host.localToday()
     property string selectedDay: today
     property bool weekly: false
-    property int preferredDay: Number(selectedDay.slice(-2))
+    // A clipped short month must not erase the user's intended day.
+    property int preferredMonthDay: Number(today.slice(8, 10))
     property bool steppingMonth: false
-    readonly property string previousDay: stepTarget(-1)
-    readonly property string nextDay: stepTarget(1)
-    onSelectedDayChanged: if (!steppingMonth) preferredDay = Number(selectedDay.slice(-2))
+    onSelectedDayChanged: if (!steppingMonth) preferredMonthDay = Number(selectedDay.slice(8, 10))
     property var snapshot: ({days: [], events: [], label: ""})
     property var gridDays: []
     property string statusText: ""
@@ -36,27 +35,62 @@ MallowWindow {
         statusText = result.ok ? "" : result.error
     }
     function select(day) {
-        preferredDay = Number(day.slice(-2))
+        if (!steppingMonth) preferredMonthDay = Number(day.slice(8, 10))
         selectedDay = day
         refresh()
     }
-    function stepTarget(amount) {
+    function periodTarget(amount) {
         return weekly ? host.stepCalendar(selectedDay, amount, true)
-                      : host.stepCalendarMonth(selectedDay, amount, preferredDay)
+                      : host.stepCalendarMonth(selectedDay, amount, preferredMonthDay)
     }
-    function navigate(day) {
-        if (day === selectedDay) return
-        if (weekly) { select(day); return }
+    function stepPeriod(amount) {
+        const next = periodTarget(amount)
+        if (next === selectedDay) return
+        if (weekly) {
+            select(next)
+            return
+        }
         steppingMonth = true
         try {
-            selectedDay = day
+            select(next)
         } finally {
             steppingMonth = false
         }
-        refresh()
+    }
+    function focusDay(day) {
+        if (selectedDay !== day) return
+        const index = gridDays.findIndex(entry => entry.iso === day)
+        const button = index >= 0 ? dateRepeater.itemAt(index) : null
+        if (!button || !button.enabled) return
+        button.forceActiveFocus(Qt.TabFocusReason)
+        // In a narrow window some dates are outside the horizontal viewport.
+        const view = calendarScroll.contentItem
+        const point = button.mapToItem(view.contentItem, 0, 0)
+        const left = view.originX, top = view.originY
+        view.cancelFlick()
+        view.contentX = Math.max(left, Math.min(left + Math.max(0, view.contentWidth - view.width),
+            point.x < view.contentX ? point.x : point.x + button.width > view.contentX + view.width
+                ? point.x + button.width - view.width : view.contentX))
+        view.contentY = Math.max(top, Math.min(top + Math.max(0, view.contentHeight - view.height),
+            point.y < view.contentY ? point.y : point.y + button.height > view.contentY + view.height
+                ? point.y + button.height - view.height : view.contentY))
+    }
+    function navigateDay(day, event) {
+        if ((event.modifiers & ~Qt.KeypadModifier) !== Qt.NoModifier) {
+            event.accepted = false
+            return
+        }
+        const amount = event.key === Qt.Key_Left ? -1 : event.key === Qt.Key_Right ? 1
+            : event.key === Qt.Key_Up ? -7 : event.key === Qt.Key_Down ? 7 : 0
+        if (!amount) return
+        event.accepted = true
+        const next = host.shiftCalendarDay(day, amount)
+        if (next === day) return
+        select(next)
+        Qt.callLater(() => focusDay(next))
     }
     function changeView(value) {
-        if (weekly !== value) preferredDay = Number(selectedDay.slice(-2))
+        if (weekly !== value) preferredMonthDay = Number(selectedDay.slice(8, 10))
         weekly = value
         refresh()
     }
@@ -277,8 +311,8 @@ MallowWindow {
                 objectName: "calendarPrevious"
                 text: "‹"
                 Accessible.name: root.weekly ? qsTr("이전 주") : qsTr("이전 달")
-                enabled: root.previousDay !== root.selectedDay
-                onClicked: root.navigate(root.previousDay)
+                enabled: root.periodTarget(-1) !== root.selectedDay
+                onClicked: root.stepPeriod(-1)
             }
             MallowButton {
                 theme: root.theme
@@ -296,8 +330,8 @@ MallowWindow {
                 objectName: "calendarNext"
                 text: "›"
                 Accessible.name: root.weekly ? qsTr("다음 주") : qsTr("다음 달")
-                enabled: root.nextDay !== root.selectedDay
-                onClicked: root.navigate(root.nextDay)
+                enabled: root.periodTarget(1) !== root.selectedDay
+                onClicked: root.stepPeriod(1)
             }
         }
         RowLayout {
@@ -366,6 +400,7 @@ MallowWindow {
                         }
                     }
                     Repeater {
+                        id: dateRepeater
                         model: root.gridDays
                         MallowButton {
                             id: dayButton
@@ -406,6 +441,11 @@ MallowWindow {
                                     elide: Text.ElideRight
                                 }
                             }
+                            Accessible.description: qsTr("방향키로 하루 또는 일주일 이동")
+                            Keys.onLeftPressed: event => root.navigateDay(modelData.iso, event)
+                            Keys.onRightPressed: event => root.navigateDay(modelData.iso, event)
+                            Keys.onUpPressed: event => root.navigateDay(modelData.iso, event)
+                            Keys.onDownPressed: event => root.navigateDay(modelData.iso, event)
                             onClicked: root.select(modelData.iso)
                         }
                     }

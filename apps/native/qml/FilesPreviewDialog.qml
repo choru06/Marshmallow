@@ -12,6 +12,7 @@ MallowConfirmDialog {
     // Window-local viewing preference; never changes the file or its pixels.
     property int imageBackgroundMode: 0
     property bool pixelated: false
+    readonly property bool refinedSelected: host.preview.qualityMode !== "fast"
     // 0 = automatic, 1 = expanded, 2 = collapsed (per opening).
     property int detailsPreference: 0
     readonly property bool detailsExpanded: detailsPreference === 1
@@ -178,10 +179,13 @@ MallowConfirmDialog {
                         Layout.preferredWidth: appearanceControls.channelWidth
                         visible: previewDialog.host.preview.kind === "image" && !previewDialog.host.preview.blendVersion
                         enabled: previewImage.previewReady && !previewDialog.host.previewBusy
+                            && (!previewDialog.refinedSelected || !previewDialog.host.preview.refinedSource
+                                || refinedImage.status === Image.Ready)
                         readonly property var modes: ["rgba", "r", "g", "b", "a"]
                         readonly property var names: [qsTr("컬러 (RGBA)"), "R", "G", "B", qsTr("알파 (A)")]
                         readonly property int modeIndex: Math.max(0, modes.indexOf(previewDialog.host.preview.channelMode || "rgba"))
-                        text: previewDialog.host.previewBusy ? qsTr("채널 준비 중…") : qsTr("채널: %1").arg(names[modeIndex])
+                        text: previewDialog.host.previewBusy && !previewDialog.host.preview.refining
+                            ? qsTr("채널 준비 중…") : qsTr("채널: %1").arg(names[modeIndex])
                         Accessible.description: qsTr("컬러와 개별 R, G, B, 알파 채널을 순서대로 표시합니다. 이미지 영역에서 C, R, G, B, A 키로 직접 선택할 수 있습니다.")
                         onClicked: previewDialog.host.requestPreviewChannel(modes[(modeIndex + 1) % modes.length])
                     }
@@ -199,6 +203,36 @@ MallowConfirmDialog {
                         Accessible.description: qsTr("이미지 뒤의 배경을 체크무늬, 밝은색, 어두운색 순서로 바꿉니다.")
                         onClicked: previewDialog.imageBackgroundMode = (previewDialog.imageBackgroundMode + 1) % 3
                     }
+                }
+                MallowButton {
+                    objectName: "filesPreviewQualityMode"
+                    theme: previewDialog.theme
+                    Layout.fillWidth: true
+                    visible: previewDialog.host.preview.kind === "image"
+                        && !!previewDialog.host.preview.imageInfo && !!previewDialog.host.preview.imageInfo.sampling
+                    enabled: !previewDialog.host.previewBusy && !!previewDialog.host.preview.refinedSource
+                        && refinedImage.status === Image.Ready
+                    text: previewDialog.refinedSelected ? qsTr("품질: 선명하게") : qsTr("품질: 빠르게")
+                    Accessible.description: qsTr("빠른 미리보기와 영역 평균 미리보기를 전환합니다. 확대 배율과 위치는 유지합니다.")
+                    onClicked: previewDialog.host.requestPreviewQuality(previewDialog.refinedSelected ? "fast" : "refined")
+                }
+                MallowLabel {
+                    objectName: "filesPreviewSampling"
+                    theme: previewDialog.theme
+                    Layout.fillWidth: true
+                    visible: previewDialog.host.preview.kind === "image"
+                        && !!previewDialog.host.preview.imageInfo && !!previewDialog.host.preview.imageInfo.sampling
+                    wrapMode: Text.NoWrap
+                    elide: Text.ElideRight
+                    text: previewDialog.host.preview.refining
+                        || (previewDialog.refinedSelected && refinedImage.status === Image.Loading)
+                        ? qsTr("최근접 · 품질 개선 중…")
+                        : previewDialog.host.preview.refinementFailed ? qsTr("최근접 · 품질 개선 실패")
+                        : previewDialog.refinedSelected && refinedImage.status === Image.Error
+                            ? qsTr("최근접 · 고품질 표시 실패")
+                        : previewDialog.refinedSelected && previewDialog.host.preview.imageInfo
+                            && previewDialog.host.preview.imageInfo.sampling === "box"
+                            ? qsTr("영역 평균") : qsTr("최근접 샘플링")
                 }
                 MallowLabel {
                     theme: previewDialog.theme
@@ -555,8 +589,20 @@ MallowConfirmDialog {
                     smooth: !previewDialog.pixelated
                     cache: false
                     // A ready channel is opaque. Keep geometry/source, but skip hidden layers.
-                    visible: !channelImage.visible
+                    visible: !refinedImage.visible && !channelImage.visible
                     Accessible.name: qsTr("이미지 미리보기")
+                }
+                Image {
+                    id: refinedImage
+                    objectName: "filesPreviewRefinedImage"
+                    anchors.fill: parent
+                    fillMode: Image.PreserveAspectFit
+                    source: previewDialog.host.preview.refinedSource || ""
+                    smooth: !previewDialog.pixelated
+                    cache: false
+                    visible: previewDialog.refinedSelected && status === Image.Ready
+                        && source.toString().length > 0 && !channelImage.visible
+                    Accessible.name: qsTr("고품질 이미지 미리보기")
                 }
                 Image {
                     id: channelImage

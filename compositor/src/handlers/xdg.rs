@@ -8,8 +8,7 @@ use smithay::{
     backend::renderer::utils::with_renderer_surface_state,
     delegate_xdg_decoration, delegate_xdg_shell,
     desktop::{
-        find_popup_root_surface, get_popup_toplevel_coords, PopupKeyboardGrab, PopupKind,
-        PopupPointerGrab, PopupUngrabStrategy, Window,
+        find_popup_root_surface, PopupKeyboardGrab, PopupKind, PopupManager, PopupPointerGrab, Window,
     },
     input::{pointer::Focus, Seat},
     reexports::{
@@ -52,7 +51,14 @@ impl XdgShellHandler for State {
         }
     }
 
+    fn parent_changed(&mut self, surface: ToplevelSurface) {
+        if let Some(window) = self.window_for_surface(surface.wl_surface()) {
+            self.toplevel_parent_changed(&window);
+        }
+    }
+
     fn new_popup(&mut self, surface: PopupSurface, _positioner: PositionerState) {
+        self.initialize_popup_lifecycle(&surface);
         self.unconstrain_popup(&surface);
         if let Err(err) = self.popups.track_popup(PopupKind::Xdg(surface)) {
             warn!(%err, "cannot track popup");
@@ -69,43 +75,38 @@ impl XdgShellHandler for State {
     }
 
     fn grab(&mut self, surface: PopupSurface, seat: wl_seat::WlSeat, serial: Serial) {
-        if self.lock.is_locked() {
-            surface.send_popup_done();
-            return;
-        }
         let Some(seat) = Seat::<State>::from_resource(&seat) else {
+            self.deny_popup_grab(&surface);
             return;
         };
-        let kind = PopupKind::Xdg(surface);
-        let Ok(root) = find_popup_root_surface(&kind) else {
-            return;
-        };
-        if self.surface_geometry(&root).is_none() {
+        self.refresh_popup_grab();
+        if !self.popup_grab_allowed(&surface, &seat, serial) {
+            self.deny_popup_grab(&surface);
             return;
         }
-        let Ok(mut grab) = self.popups.grab_popup(root, kind, &seat, serial) else {
+        let kind = PopupKind::Xdg(surface.clone());
+        let Ok(root) = find_popup_root_surface(&kind) else {
+            self.deny_popup_grab(&surface);
             return;
         };
-        if let Some(keyboard) = seat.get_keyboard() {
-            if keyboard.is_grabbed()
-                && !(keyboard.has_grab(serial)
-                    || keyboard.has_grab(grab.previous_serial().unwrap_or(serial)))
-            {
-                grab.ungrab(PopupUngrabStrategy::All);
-                return;
-            }
-            keyboard.set_focus(self, grab.current_grab(), serial);
-            keyboard.set_grab(self, PopupKeyboardGrab::new(&grab), serial);
+        // Validation above ran before PopupManager mutates the shared nested
+        // grab stack. Being mapped (or merely knowing a serial) is not authority.
+        let Ok(grab) = self.popups.grab_popup(root, kind, &seat, serial) else {
+            return;
+        };
+        let keyboard = seat.get_keyboard();
+        // Replacing PopupPointerGrab invokes its unset hook, which can revoke
+        // a matching keyboard grab. Retire the old keyboard grab first and
+        // install the new one last, including when nested menus reuse a serial.
+        if let Some(keyboard) = &keyboard {
+            if keyboard.is_grabbed() { keyboard.unset_grab(self); }
         }
         if let Some(pointer) = seat.get_pointer() {
-            if pointer.is_grabbed()
-                && !(pointer.has_grab(serial)
-                    || pointer.has_grab(grab.previous_serial().unwrap_or_else(|| grab.serial())))
-            {
-                grab.ungrab(PopupUngrabStrategy::All);
-                return;
-            }
             pointer.set_grab(self, PopupPointerGrab::new(&grab), serial, Focus::Keep);
+        }
+        if let Some(keyboard) = keyboard {
+            keyboard.set_focus(self, grab.current_grab(), serial);
+            keyboard.set_grab(self, PopupKeyboardGrab::new(&grab), serial);
         }
         self.popup_grab = Some(grab);
     }
@@ -125,6 +126,8 @@ impl XdgShellHandler for State {
         }
         if let Some(start) = grabs::client_grab_start(&seat, surface.wl_surface(), serial) {
             self.start_move(&seat, window, start, serial);
+        } else if let Some(start) = grabs::client_touch_grab_start(self, &seat, surface.wl_surface(), serial) {
+            self.start_touch_move(&seat, window, start, serial);
         }
     }
 
@@ -152,6 +155,8 @@ impl XdgShellHandler for State {
         };
         if let Some(start) = grabs::client_grab_start(&seat, surface.wl_surface(), serial) {
             self.start_resize(&seat, ResizeStart { window, edges, start }, serial);
+        } else if let Some(start) = grabs::client_touch_grab_start(self, &seat, surface.wl_surface(), serial) {
+            self.start_touch_resize(&seat, window, edges, start, serial);
         }
     }
 
@@ -260,6 +265,26 @@ fn edges_from_xdg(edges: xdg_toplevel::ResizeEdge) -> Option<Edges> {
 }
 
 impl State {
+    /// A hidden, removed or unfocused parent must not keep an invisible popup
+    /// in charge of input. Release the grab (keyboard before draining pointer
+    /// buttons, so Smithay's pointer unset hook cannot restore focus to the
+    /// disappearing parent), then remove the root's remaining popup tree.
+    pub(crate) fn dismiss_root_popups(&mut self, root: &WlSurface) {
+        let owns_popup = self.popup_grab.as_ref().is_some_and(|grab| {
+            grab.keyboard_grab_start_data().focus.as_ref() == Some(root)
+        });
+        if owns_popup {
+            self.dismiss_popup_grab();
+        }
+        let popups: Vec<_> = PopupManager::popups_for_surface(root).collect();
+        if !popups.is_empty() {
+            self.needs_redraw = true;
+        }
+        for (popup, _) in popups {
+            let _ = PopupManager::dismiss_popup(root, &popup);
+        }
+    }
+
     /// Initial configure, mapping and unmapping of toplevels; popup configure.
     pub fn handle_xdg_commit(&mut self, surface: &WlSurface) {
         let unmapped = self
@@ -289,12 +314,20 @@ impl State {
                 self.unmap_window(&window);
             } else {
                 self.reconcile_committed_snap_limits(&window);
+                self.auto_layout_hints_changed(&window);
             }
             return;
         }
 
         if let Some(PopupKind::Xdg(popup)) = self.popups.find_popup(surface) {
+            // A layer popup can still be in PopupManager's parentless queue
+            // when a grab is denied. Its later commit must not revive it.
+            if self.popup_grab_was_denied(&popup) { return; }
+            if self.dismiss_unmapped_popup(&popup) { return; }
             if !popup.is_initial_configure_sent() {
+                // Layer-shell parents are assigned after get_popup, so their
+                // first usable constraint rectangle exists only at commit.
+                self.unconstrain_popup(&popup);
                 if let Err(err) = popup.send_configure() {
                     warn!(%err, "initial popup configure failed");
                 }
@@ -302,22 +335,6 @@ impl State {
         }
     }
 
-    fn unconstrain_popup(&self, popup: &PopupSurface) {
-        let kind = PopupKind::Xdg(popup.clone());
-        let Ok(root) = find_popup_root_surface(&kind) else {
-            return;
-        };
-        let Some(parent_geometry) = self.surface_geometry(&root) else {
-            return;
-        };
-        // The positioner works relative to the parent; keep popups on the output.
-        let mut target = self.output_geometry();
-        target.loc -= get_popup_toplevel_coords(&kind);
-        target.loc -= parent_geometry.loc;
-        popup.with_pending_state(|state| {
-            state.geometry = state.positioner.get_unconstrained_geometry(target);
-        });
-    }
 }
 
 fn has_buffer(surface: &WlSurface) -> bool {
@@ -343,3 +360,11 @@ impl XdgDecorationHandler for State {
     }
 }
 delegate_xdg_decoration!(State);
+
+#[cfg(test)]
+#[path = "xdg_tests.rs"]
+mod tests;
+
+#[cfg(test)]
+#[path = "xdg/popup_tests.rs"]
+mod popup_tests;
