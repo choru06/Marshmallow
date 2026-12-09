@@ -192,7 +192,7 @@ class PhotosHost(AppHost):
     def _refresh(self):
         key = (self._turns, self._ratio)
         if key != self._geometry_key:
-            self._geometry_preview = edit_geometry(self._preview, *key)
+            self._geometry_preview = edit_geometry(self._full, *key, preview=self._preview)
             self._geometry_key = key
         edited = edit_brightness(self._geometry_preview, self._brightness)
         self._revision += 1
