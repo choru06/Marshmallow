@@ -190,15 +190,17 @@ Rectangle {
                     track.chooseIndex(index + -1);
                 }
                 Keys.onPressed: event => {
-                    if ((event.modifiers & ~Qt.KeypadModifier) !== Qt.NoModifier) { event.accepted = false; return; }
+                    if ((event.modifiers & ~Qt.KeypadModifier) !== Qt.NoModifier) {
+                        event.accepted = SemanticKeys.buttonGuard(event); return;
+                    }
                     if (event.key === Qt.Key_Home || event.key === Qt.Key_End) {
                         track.chooseIndex(event.key === Qt.Key_Home ? 0 : track.options.length - 1);
                         event.accepted = true;
-                    } else if (!SemanticKeys.press(event, option.enabled, () => {
+                    } else if (!SemanticKeys.buttonPress(event, option.enabled, () => {
                         if (!option.on) track.chosen(option.modelData[0]);
                     })) event.accepted = false;
                 }
-                Keys.onReleased: event => SemanticKeys.release(event)
+                Keys.onReleased: event => SemanticKeys.buttonRelease(event)
                 background: Item {
                     Rectangle {
                         id: face

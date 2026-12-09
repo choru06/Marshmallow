@@ -62,10 +62,10 @@ Button {
     // Share the same keyboard/controller contract as TouchButton.
     // Space retains the native Button path; directional keys are not consumed.
     function handleActivationKey(event) {
-        return SemanticKeys.press(event, row.enabled, () => row.click());
+        return SemanticKeys.buttonPress(event, row.enabled, () => row.click());
     }
     Keys.onPressed: event => row.handleActivationKey(event)
-    Keys.onReleased: event => SemanticKeys.release(event)
+    Keys.onReleased: event => SemanticKeys.buttonRelease(event)
     PointerPull { id: pull; objectName: "listRowPointerPull"; control: row; theme: row.theme; pressed: row.pressed || row.down }
 
     background: Item {

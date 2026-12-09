@@ -23,6 +23,13 @@ Item {
         current: "a"
         onChosen: value => current=value
     }
+    Shell.TouchButton {
+        id: action
+        y: 180; width: 200
+        theme: fixtureTheme
+        text: "적용"
+    }
+    SignalSpy { id: actions; target: action; signalName: "clicked" }
     SignalSpy { id: clicks; target: row; signalName: "clicked" }
     SignalSpy { id: changes; target: choices; signalName: "chosen" }
     TestCase {
@@ -33,7 +40,7 @@ Item {
             fixtureTheme.applyOptions(fixtureTheme.normalized({animationsEnabled:false}));
             row.enabled=true; row.current=false;
             choices.current="a";
-            clicks.clear(); changes.clear();
+            clicks.clear(); changes.clear(); actions.clear();
             root.forceActiveFocus(Qt.OtherFocusReason);
         }
         function option(name) {
@@ -61,10 +68,26 @@ Item {
             row.Accessible.toggleAction();
             compare(clicks.count,3);
         }
+        function test_modified_semantic_keys_do_not_fall_through_to_native_button() {
+            action.forceActiveFocus(Qt.TabFocusReason);
+            for(const key of [Qt.Key_Select,Qt.Key_Return,Qt.Key_Enter]){
+                const count=actions.count;
+                for(const modifier of [Qt.ControlModifier,Qt.ShiftModifier,Qt.AltModifier])
+                    keyClick(key,modifier);
+                compare(actions.count,count);
+                keyClick(key);
+                compare(actions.count,count+1);
+            }
+            // Registered Qt shortcuts are still resolved before our handler.
+            compare(actions.count,3);
+        }
         function test_radio_select_changes_only_unselected_option() {
             const target=option("나");
             target.forceActiveFocus(Qt.OtherFocusReason);
             tryCompare(target,"activeFocus",true);
+            keyClick(Qt.Key_Select,Qt.ControlModifier);
+            compare(choices.current,"a");
+            compare(changes.count,0);
             keyClick(Qt.Key_Select);
             compare(choices.current,"b");
             compare(changes.count,1);
