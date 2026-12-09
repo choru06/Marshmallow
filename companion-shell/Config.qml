@@ -6,6 +6,7 @@ import "design.js" as Design
 import "SettingsSchema.js" as SettingsSchema
 import "ThemeCatalog.js" as ThemeCatalog
 import "ThemeDraft.js" as ThemeDraft
+import "WidgetLayout.js" as WidgetLayout
 import "motion.js" as Motion
 
 Scope {
@@ -154,12 +155,12 @@ Scope {
         taskEditorDrafts = next;
         return true;
     }
-    // Runtime only, never saved: screen name -> desktop widgets that did not fit there.
-    property var widgetOverflow: ({})
-    // Per-output measured layout, runtime only. Never a settings/profile key.
-    property var widgetLayouts: ({})
-    property var widgetLayoutOwners: ({})
-    property int nextWidgetLayoutOwner: 0
+    // One runtime-only snapshot for the geometry and omitted-card notice.
+    // Neither the reports nor their owner watermarks are settings/profile keys.
+    property var widgetReportState: WidgetLayout.emptyReportState()
+    readonly property var widgetOverflow: widgetReportState.overflow
+    readonly property var widgetLayouts: widgetReportState.layouts
+    property double nextWidgetLayoutOwner: 0
     readonly property var defaultPinned: ["org.kde.dolphin", "firefox", "org.kde.konsole", "org.kde.kate", "systemsettings"]
     property string fontChoice: "rounded"
     property real textScale: 1.0
@@ -1154,23 +1155,12 @@ Scope {
     }
     function allocateWidgetLayoutOwner() { return ++nextWidgetLayoutOwner; }
     function reportWidgetLayout(screen, report, owner) {
-        if (typeof screen !== "string" || !screen) return;
-        const token = Number.isInteger(owner) && owner > 0 ? owner : 0;
-        const currentOwner = Object.prototype.hasOwnProperty.call(widgetLayoutOwners,screen) ? widgetLayoutOwners[screen] : -1;
-        // A retiring output instance cannot erase or replace its successor.
-        if (report ? currentOwner > token : currentOwner !== token) return;
-        const next = Object.assign(Object.create(null),widgetLayouts);
-        const owners = Object.assign(Object.create(null),widgetLayoutOwners);
-        if (report) { next[screen] = report; owners[screen] = token; }
-        else { delete next[screen]; delete owners[screen]; }
-        if (!SettingsSchema.sameValue(widgetLayouts,next)) widgetLayouts = next;
-        if (!SettingsSchema.sameValue(widgetLayoutOwners,owners)) widgetLayoutOwners = owners;
+        const next = WidgetLayout.updateReport(widgetReportState,screen,report,owner);
+        if (!SettingsSchema.sameValue(widgetReportState,next)) widgetReportState = next;
     }
-    function reportWidgetOverflow(screen, ids) {
-        const next = Object.assign({}, widgetOverflow);
-        if (Array.isArray(ids) && ids.length > 0) next[screen] = ids.slice();
-        else delete next[screen];
-        if (JSON.stringify(next) !== JSON.stringify(widgetOverflow)) widgetOverflow = next;
+    function releaseWidgetLayout(screen, owner) {
+        const next = WidgetLayout.updateReport(widgetReportState,screen,null,owner,true);
+        if (!SettingsSchema.sameValue(widgetReportState,next)) widgetReportState = next;
     }
     function widgetName(key) {
         const found = widgetCatalog.find(item => item.key === key);
