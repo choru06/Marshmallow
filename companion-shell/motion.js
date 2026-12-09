@@ -1158,16 +1158,20 @@ function kineticPlan(resolved, from, to, velocity, milliseconds, role) {
 // settlement uses this model; exit paths and normal gesture decisions remain
 // unchanged. 96 Hermite segments are built once from 768 integration steps.
 function boundedKineticPlan(resolved, from, to, velocity, milliseconds, role, lower, upper) {
-    var base = kineticPlan(resolved, from, to, velocity, milliseconds, role);
+    // Collision plans replace the ordinary curve completely. Only compute
+    // the shared duration until the collision eligibility is known.
+    var duration = from === to ? 0 : Math.round(bounded(milliseconds, 0, 0, 1600));
+    var span = Number.isFinite(lower) && Number.isFinite(upper) ? upper - lower : NaN;
     var restitution = bounded(resolved.gestureCollision, 0, 0, 0.8);
-    if (restitution <= 0 || role !== "settle" || base.duration === 0
+    if (restitution <= 0 || role !== "settle" || duration === 0
             || resolved.gestureSpring <= 0 || resolved.curveChoice === "smooth" || resolved.curveChoice === "snappy"
-            || !Number.isFinite(lower) || !Number.isFinite(upper) || upper - lower < 0.001
-            || from < lower || from > upper || to < lower || to > upper) return base;
-    var span = upper - lower;
+            || !Number.isFinite(from) || !Number.isFinite(to)
+            || !Number.isFinite(span) || span < 0.001
+            || from < lower || from > upper || to < lower || to > upper)
+        return kineticPlan(resolved, from, to, velocity, milliseconds, role);
     var lo = (lower - to) / span, hi = (upper - to) / span;
     var x = (from - to) / span;
-    var v = bounded(velocity * resolved.gestureMomentum * base.duration / (1000 * span), 0, -6, 6);
+    var v = bounded(velocity * resolved.gestureMomentum * duration / (1000 * span), 0, -6, 6);
     var omega = bounded(10 * resolved.springFrequency * Math.sqrt(resolved.gestureStiffness / resolved.gestureMass), 10, 2.5, 28);
     var zeta = resolved.gestureSpringModel === "mechanical" ? resolved.gestureDampingRatio : 0.25 + resolved.damping * 0.9;
     zeta = bounded(zeta / Math.sqrt(Math.max(0.25, resolved.gestureSpring)), 0.65, 0.1, 2);
@@ -1209,7 +1213,7 @@ function boundedKineticPlan(resolved, from, to, velocity, milliseconds, role, lo
             (i + 2 / 3) / segments, q - tangents[i + 1] / (3 * delta),
             (i + 1) / segments, i === segments - 1 ? 1 : q);
     }
-    return {from: from, to: to, duration: base.duration, curve: points, collisions: collisions};
+    return {from: from, to: to, duration: duration, curve: points, collisions: collisions};
 }
 
 function samplePlan(plan, milliseconds) {
