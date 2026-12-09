@@ -19,24 +19,50 @@ def resolve(host):
     rows = socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM, proto=socket.IPPROTO_TCP)
     if not rows or len(rows) > 32 or any(not public_address(row[4][0]) for row in rows):
         raise ValueError('non-public-address')
-    return rows[0]
+    # Validate the complete answer before selecting any candidate. Preserve
+    # resolver order and remove duplicate socket addresses.
+    return tuple(dict.fromkeys(rows))
 
 
 class PinnedHTTPS(http.client.HTTPSConnection):
-    def __init__(self, host, row):
+    def __init__(self, host, rows):
         super().__init__(host, 443, timeout=8, context=ssl.create_default_context())
-        self.row = row
+        self.rows = rows
 
     def connect(self):
-        family, kind, proto, _, address = self.row
-        sock = socket.socket(family, kind, proto)
-        try:
-            sock.settimeout(8)
-            sock.connect(address)
-            self.sock = self._context.wrap_socket(sock, server_hostname=self.host)
-        except BaseException:
-            sock.close()
-            raise
+        deadline = time.monotonic() + self.timeout
+        last_error = None
+        for index, (family, kind, proto, _, address) in enumerate(self.rows):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            # Share the TCP budget, so an unreachable first address cannot
+            # consume the entire deadline. TLS failures are never retried.
+            sock = None
+            try:
+                sock = socket.socket(family, kind, proto)
+                sock.settimeout(remaining / (len(self.rows) - index))
+                sock.connect(address)
+            except OSError as error:
+                if sock is not None:
+                    sock.close()
+                last_error = error
+                continue
+            try:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError('feed-connect-time-limit')
+                sock.settimeout(remaining)
+                self.sock = self._context.wrap_socket(sock, server_hostname=self.host)
+                self.sock.settimeout(self.timeout)
+                return
+            except BaseException:
+                sock.close()
+                if self.sock is not None:
+                    self.sock.close()
+                    self.sock = None
+                raise
+        raise TimeoutError('feed-connect-time-limit') from last_error
 
 
 def fetch_feed(url):
@@ -59,6 +85,8 @@ def fetch_feed(url):
                 if time.monotonic()-start > 20:
                     raise TimeoutError('feed-time-limit')
                 chunk = response.read1(min(65536, MAX_FEED+1-len(data)))
+                if time.monotonic()-start > 20:
+                    raise TimeoutError('feed-time-limit')
                 if not chunk:
                     break
                 data.extend(chunk)
