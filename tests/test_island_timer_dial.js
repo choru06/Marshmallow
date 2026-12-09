@@ -46,3 +46,33 @@ test("progress paint stays finite, bounded and rounded even at tiny fills", () =
         }
     }
 });
+
+test("rounded timer paint has the exact angular interval through bead, arc and seam",()=>{
+    const cap=Math.asin(1/7)*180/Math.PI;
+    const oldOverhang=2*cap;
+    assert.ok(oldOverhang>16);
+    for(let i=0;i<=36000;i++){
+        const angle=i/100,p=dial.ringPose(angle);
+        if(angle===0){assert.equal(p.kind,"empty");continue}
+        if(angle===360){assert.equal(p.kind,"full");continue}
+        if(p.kind==="bead"){
+            assert.ok(p.diameter>0&&p.diameter<=2+1e-10);
+            assert.ok(Math.abs(Math.hypot(p.dotX-9,p.dotY-9)-7)<1e-10);
+            const center=Math.atan2(p.dotX-9,9-p.dotY)*180/Math.PI;
+            const half=Math.asin(p.diameter/14)*180/Math.PI;
+            assert.ok(Math.abs(center-half)<1e-10);
+            assert.ok(Math.abs(center+half-angle)<1e-10);
+        }else{
+            assert.equal(p.kind,"arc");
+            assert.ok(p.sweep>0);
+            assert.ok(Math.abs(p.start-cap+90)<1e-10);
+            assert.ok(Math.abs(p.start+p.sweep+cap+90-angle)<1e-10);
+        }
+    }
+    const boundary=dial.ringPose(2*cap);
+    assert.equal(boundary.kind,"bead");
+    assert.ok(Math.abs(boundary.diameter-2)<1e-10);
+    assert.ok(dial.ringPose(2*cap+1e-6).sweep<2e-6);
+    for(const invalid of [NaN,Infinity,-1,undefined,null,"30"])assert.equal(dial.ringPose(invalid).kind,"empty");
+    assert.equal(dial.ringPose(359.99).kind,"arc");
+});
