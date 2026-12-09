@@ -153,6 +153,8 @@ jobs:
           "$RUNNER_TEMP/mallowkit-qt/bin/python" -B -m unittest discover -s apps/native/tests -p test_future_delivery_qt.py -v
           "$RUNNER_TEMP/mallowkit-qt/bin/python" -B -m apps.native.tests.benchmark_future_delivery --samples 100
           "$RUNNER_TEMP/mallowkit-qt/bin/python" -B -m unittest discover -s apps/native/tests -p test_qml.py -v
+          python3 -B tests/test_native_startup_latency.py
+          "$RUNNER_TEMP/mallowkit-qt/bin/python" -B tests/benchmark_native_startup.py --smoke
           "$RUNNER_TEMP/mallowkit-qt/bin/python" -B -m unittest discover -s apps/native/tests -p 'test_reader*.py' -v
 
           "$RUNNER_TEMP/mallowkit-qt/bin/python" -B -m unittest discover -s apps/native/tests -p test_photos_qt.py -v
