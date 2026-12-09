@@ -62,6 +62,32 @@ impl Glyphs {
     }
 }
 
+// Clip a glyph once, then blend only intersecting row slices. The destination
+// is initially transparent and every prior write has equal RGBA components.
+// A coverage that does not exceed the existing alpha cannot change any byte.
+fn blend_glyph(pixels: &mut [u8], w: i32, h: i32, left: i32, top: i32,
+               glyph_width: usize, glyph_height: usize, bitmap: &[u8]) {
+    // Fontdue metrics describe the bounded bitmap of our bundled font.
+    // Widen coordinate arithmetic so offscreen bearings cannot wrap.
+    let (left, top) = (i64::from(left), i64::from(top));
+    let (gw, gh) = (glyph_width as i64, glyph_height as i64);
+    let x0 = 0.max(-left);
+    let y0 = 0.max(-top);
+    let x1 = gw.min(i64::from(w) - left);
+    let y1 = gh.min(i64::from(h) - top);
+    if x0 >= x1 || y0 >= y1 { return; }
+    let count = (x1 - x0) as usize;
+    for y in y0..y1 {
+        let source = y as usize * glyph_width + x0 as usize;
+        let destination = ((top + y) as usize * w as usize + (left + x0) as usize) * 4;
+        let coverage = &bitmap[source..source + count];
+        let row = &mut pixels[destination..destination + count * 4];
+        for (pixel, &alpha) in row.chunks_exact_mut(4).zip(coverage) {
+            if alpha > pixel[3] { pixel.fill(alpha); }
+        }
+    }
+}
+
 fn raster_cached(text: &str, width: i32, scale: i32, cache: &mut Glyphs) -> Option<Vec<u8>> {
     let font = font()?;
     let (w, h) = (width * scale, HEIGHT * scale);
@@ -89,17 +115,7 @@ fn raster_cached(text: &str, width: i32, scale: i32, cache: &mut Glyphs) -> Opti
         cache.with_glyph(font, ch, scale, |metrics, bitmap| {
             let left = x.round() as i32 + metrics.xmin;
             let top = baseline - metrics.ymin - metrics.height as i32;
-            for y in 0..metrics.height {
-                for x in 0..metrics.width {
-                    let (dx, dy) = (left + x as i32, top + y as i32);
-                    if dx < 0 || dy < 0 || dx >= w || dy >= h { continue; }
-                    let a = bitmap[y * metrics.width + x];
-                    let i = ((dy * w + dx) * 4) as usize;
-                    // Premultiplied white RGBA; union overlapping glyph coverage.
-                    let a = pixels[i + 3].max(a);
-                    pixels[i..i + 4].fill(a);
-                }
-            }
+            blend_glyph(&mut pixels, w, h, left, top, metrics.width, metrics.height, bitmap);
         });
     }
     Some(pixels)
@@ -281,5 +297,34 @@ mod tests {
         assert!(labels.with_buffer(11, "A", 160, 1, |_| ()).is_none());
         assert!(labels.with_buffer(0, "B", 160, 1, |_| ()).is_some());
         assert!(labels.with_buffer(0, "B", 8, 1, |_| ()).is_none());
+    }
+
+    #[test]
+    fn clipped_row_blend_matches_reference_for_overlapping_and_offscreen_glyphs() {
+        let mut seed=0x6d2b79f5u32;
+        let mut next=|| {seed=seed.wrapping_mul(1664525).wrapping_add(1013904223);seed};
+        for (w,h) in [(1,1),(7,5),(32,22),(64,88)] {
+            let mut old=vec![0u8;(w*h*4) as usize];
+            let mut new=old.clone();
+            for _ in 0..2048 {
+                let gw=(next()%35) as usize;let gh=(next()%31) as usize;
+                let left=(next()%100) as i32-40;let top=(next()%130) as i32-40;
+                let bitmap:Vec<_>=(0..gw*gh).map(|_|(next()>>24) as u8).collect();
+                for y in 0..gh {
+                    for x in 0..gw {
+                        let (dx,dy)=(left+x as i32,top+y as i32);
+                        if dx<0||dy<0||dx>=w||dy>=h {continue;}
+                        let i=((dy*w+dx)*4) as usize;
+                        let a=old[i+3].max(bitmap[y*gw+x]);
+                        old[i..i+4].fill(a);
+                    }
+                }
+                blend_glyph(&mut new,w,h,left,top,gw,gh,&bitmap);
+                assert_eq!(old,new,"{w}x{h} glyph {gw}x{gh} at {left},{top}");
+            }
+        }
+        let mut pixel=[0;4];
+        blend_glyph(&mut pixel,1,1,i32::MIN,i32::MAX,1,1,&[255]);
+        assert_eq!(pixel,[0;4]);
     }
 }
