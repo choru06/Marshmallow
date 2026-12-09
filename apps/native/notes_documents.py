@@ -32,7 +32,7 @@ def export_document(store, path, note_id, revision):
     if title and path.suffix.lower() != ".txt":
         title = "# " + title.translate(MARKDOWN_ESCAPE)
     data = (title + "\n\n" if title else "") + body
-    with publish_new_file(path) as target:
+    with publish_new_file(path, before_publish=store._check_storage) as target:
         target.write(data.encode("utf-8"))
     return True
 

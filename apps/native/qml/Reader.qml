@@ -1,5 +1,5 @@
 import QtQuick
-import QtQuick.Controls
+import QtQuick.Controls.Basic
 import QtQuick.Layouts
 import QtQuick.Dialogs as NativeDialogs
 import Marshmallow.Kit 1.0
@@ -376,6 +376,7 @@ MallowWindow {
         RowLayout {
             Layout.fillWidth: true
             ComboBox {
+                id: feedSelector
                 objectName: "readerFeedSelector"
                 Layout.fillWidth: true
                 Layout.minimumWidth: 48
@@ -383,6 +384,39 @@ MallowWindow {
                 model: [{id:"",title:qsTr("모든 구독") + " · " + root.unreadTotal}].concat(root.feeds.map(f => ({id:f.id,title:f.title + " · " + f.unread})))
                 textRole: "title"
                 valueRole: "id"
+                // OPML titles are literal, untrusted text. Keep both the
+                // closed selector and its popup out of rich-text parsing.
+                contentItem: Text {
+                    objectName: "readerFeedLabel"
+                    text: feedSelector.displayText
+                    textFormat: Text.PlainText
+                    font: feedSelector.font
+                    color: feedSelector.palette.buttonText
+                    verticalAlignment: Text.AlignVCenter
+                    maximumLineCount: 1
+                    elide: Text.ElideRight
+                }
+                delegate: ItemDelegate {
+                    id: feedOption
+                    required property int index
+                    required property var modelData
+                    width: feedSelector.width
+                    height: Math.max(root.theme.target, implicitHeight)
+                    text: modelData.title
+                    font: feedSelector.font
+                    highlighted: feedSelector.highlightedIndex === index
+                    Accessible.name: text
+                    contentItem: Text {
+                        objectName: "readerFeedOptionLabel" + feedOption.index
+                        text: feedOption.text
+                        textFormat: Text.PlainText
+                        font: feedOption.font
+                        color: feedOption.highlighted ? feedOption.palette.highlightedText : feedOption.palette.text
+                        verticalAlignment: Text.AlignVCenter
+                        maximumLineCount: 1
+                        elide: Text.ElideRight
+                    }
+                }
                 currentIndex: Math.max(0, root.feeds.findIndex(f => f.id === root.feed) + 1)
                 Accessible.name: qsTr("구독 선택")
                 enabled: !root.host.readerBusy

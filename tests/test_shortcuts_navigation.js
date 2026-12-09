@@ -29,7 +29,7 @@ test("up and down keep the column and continue on the next page", () => {
     assert.equal(nav.target("down", 3, 8, 5, 3), 5);
     assert.equal(nav.target("up", 4, 8, 5, 3), 1);
     assert.equal(nav.target("up", 6, 8, 5, 3), 4, "the top row continues on the previous page's bottom row");
-    assert.equal(nav.target("up", 7, 8, 5, 3), 2, "an empty cell above steps up one more row");
+    assert.equal(nav.target("up", 7, 8, 5, 3), 4, "an empty cell above clamps within the adjacent row");
     assert.equal(nav.target("up", 0, 8, 5, 3), -1);
     assert.equal(nav.target("down", 7, 8, 5, 3), -1);
 });
@@ -78,4 +78,29 @@ test("nonintegral and nonfinite model bounds cannot produce a focus index", () =
         assert.equal(nav.target("right",0,n,5,3),-1);
         assert.equal(nav.target("right",0,8,n,3),-1);
     }
+});
+
+test("vertical movement visits the nearest actual row across every page boundary", () => {
+    // Independent oracle builds each page's visual rows, not arithmetic on
+    // global indices. Empty cells (including the pager) are not app targets.
+    let checks=0;
+    for (let count=1;count<=48;++count)
+        for(let pageSize=1;pageSize<=6;++pageSize)
+            for(let columns=1;columns<=9;++columns) {
+                const rows=[];
+                for(let page=0;page<count;page+=pageSize)
+                    for(let i=page;i<Math.min(page+pageSize,count);i+=columns)
+                        rows.push(Array.from({length:Math.min(columns,page+pageSize-i,count-i)},(_,j)=>i+j));
+                for(let i=0;i<rows.length;++i)
+                    for(let col=0;col<rows[i].length;++col)
+                        for(const [move,d] of [["up",-1],["down",1]]) {
+                            const target=rows[i+d];
+                            const expected=target?target[Math.min(col,target.length-1)]:-1;
+                            for(const mirrored of [false,true]) {
+                                assert.equal(nav.target(move,rows[i][col],count,pageSize,columns,mirrored),expected);
+                                ++checks;
+                            }
+                        }
+            }
+    assert.equal(checks,254016);
 });

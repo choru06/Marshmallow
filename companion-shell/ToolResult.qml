@@ -14,6 +14,61 @@ Rectangle {
     property string copyValue: value
     property string copyLabel: "계산 결과 복사"
     signal copyRequested(string text)
+    readonly property bool canCopy: valid && copyValue !== "" && visible && enabled
+        && Window.visibility !== Window.Hidden && Window.visibility !== Window.Minimized
+    // Bind the payload to the result the user actually saw. The visible
+    // number, detail and units/label are part of the meaning, not just text
+    // destined for the clipboard.
+    readonly property var copySnapshot: canCopy
+        ? {value: value, detail: detail, label: copyLabel, payload: copyValue} : null
+    property bool copyHeld: false
+    property bool copyInvalidated: false
+    property bool copyDispatching: false
+    property bool copyNeedsRetry: false
+    property double copyRevision: 0
+    property var heldCopy: null
+    function sameCopy(a, b) {
+        return !!a && !!b && a.value === b.value && a.detail === b.detail
+            && a.label === b.label && a.payload === b.payload;
+    }
+    onCopySnapshotChanged: {
+        copyRevision += 1;
+        if (copyHeld && !sameCopy(heldCopy, copySnapshot)) copyInvalidated = true;
+        if (!copySnapshot) copyNeedsRetry = false;
+    }
+    function beginCopy() {
+        if (copyDispatching) return;
+        copyNeedsRetry = false;
+        heldCopy = copySnapshot;
+        copyInvalidated = !heldCopy;
+        copyHeld = true;
+    }
+    function cancelCopy() {
+        copyHeld = false;
+        heldCopy = null;
+        copyInvalidated = false;
+    }
+    function finishCopy() {
+        if (copyDispatching) return false;
+        const expected = copyHeld ? heldCopy : copySnapshot;
+        const observed = copyRevision;
+        const accepted = !copyInvalidated && sameCopy(expected, copySnapshot);
+        // Clear transient state before calling the owner; guard against
+        // reentrant clicks or a result change during property publication.
+        copyDispatching = true;
+        try {
+            cancelCopy();
+            copyNeedsRetry = false;
+            if (!accepted || observed !== copyRevision || !sameCopy(expected, copySnapshot)) {
+                copyNeedsRetry = !!copySnapshot;
+                return false;
+            }
+            copyRequested(expected.payload);
+            return true;
+        } finally {
+            copyDispatching = false;
+        }
+    }
     Layout.fillWidth: true
     implicitHeight: content.implicitHeight + 2 * Design.spacing[3]
     color: theme.card
@@ -38,6 +93,8 @@ Rectangle {
             font.family: result.theme.fontFamily
             font.variableAxes: result.theme.fontAxes(result.valid ? Font.Bold : Font.Normal)
             font.weight: result.valid ? Font.Bold : Font.Normal
+            // Digits keep a steady typographic rhythm as calculations update.
+            font.features: result.valid ? ({"tnum": 1}) : ({})
             font.pixelSize: result.valid ? Math.round((result.theme.typeScale.section ?? Design.typeScale.section) * 7 / 6) : result.theme.typeScale.control
             Accessible.name: result.valid ? "결과 " + text : text
         }
@@ -46,11 +103,15 @@ Rectangle {
             objectName: "copyResult"
             theme: result.theme
             visible: result.valid
-            enabled: result.valid && result.copyValue !== ""
+            enabled: result.canCopy
             Layout.fillWidth: true
-            text: "복사"
-            label: result.copyLabel
-            onClicked: result.copyRequested(result.copyValue)
+            text: result.copyNeedsRetry ? qsTr("다시 복사") : qsTr("복사")
+            label: result.copyNeedsRetry
+                ? result.copyLabel + qsTr(", 결과가 바뀌었습니다. 다시 복사하세요.")
+                : result.copyLabel
+            onPressed: result.beginCopy()
+            onCanceled: result.cancelCopy()
+            onClicked: result.finishCopy()
         }
     }
 }

@@ -52,7 +52,11 @@ impl State {
             }
             if active != sub.active {
                 for (number, handle) in &sub.handles {
-                    handle.state(flags(*number, active));
+                    // Only the old and new active workspaces change state.
+                    // Keep the existing single done boundary across both.
+                    if *number == sub.active || *number == active {
+                        handle.state(flags(*number, active));
+                    }
                 }
                 sub.active = active;
                 changed = true;
@@ -140,8 +144,11 @@ impl Dispatch<ExtWorkspaceHandleV1, WorkspaceData> for State {
                 workspace::Request::Activate if sub.handles.iter().any(|(_, handle)| handle == resource) => {
                     sub.pending = Some(data.number);
                 }
-                workspace::Request::Destroy if sub.pending == Some(data.number) => {
-                    sub.pending = None;
+                workspace::Request::Destroy => {
+                    // Destroy retires the client's proxy, not the numbered
+                    // workspace. Keep the already received activation queued
+                    // on its manager until commit (or manager stop).
+                    sub.handles.retain(|(_, handle)| handle != resource);
                 }
                 _ => {}
             }

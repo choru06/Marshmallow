@@ -108,15 +108,40 @@ class NotesStore:
         self._search_cache_version = None
         self._last_search = None
         self.path = private_path(path)
+        self._directory_info = self.path.parent.lstat()
+        self._file_info = self.path.lstat()
+        self._invalid = False
+        self._check_storage()
         self.db = sqlite3.connect(self.path, timeout=0.2, isolation_level=None)
         try:
+            self._check_storage()
             self.db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, MAX_NOTE_ROW_BYTES)
             self.db.row_factory = sqlite3.Row
             self.db.execute("PRAGMA trusted_schema=OFF")
             self._initialize()
+            self._check_storage()
         except BaseException:
             self.db.close()
             raise
+
+    def _check_storage(self):
+        if self._invalid:
+            raise NotesError("unsafe-storage")
+        try:
+            directory = self.path.parent.lstat()
+            info = self.path.lstat()
+            if (not os.path.samestat(directory, self._directory_info)
+                    or not stat.S_ISDIR(directory.st_mode) or directory.st_uid != os.getuid()
+                    or directory.st_mode & 0o077
+                    or not os.path.samestat(info, self._file_info)
+                    or not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                    or info.st_mode & 0o077 or info.st_nlink != 1):
+                raise NotesError("unsafe-storage")
+        except (OSError, NotesError) as exc:
+            # An observed retired store is never reactivated by restoring its name.
+            self._invalid = True
+            self._clear_search_cache()
+            raise NotesError("unsafe-storage") from exc
 
     def _initialize(self):
         # Opening an up-to-date database only needs a consistent read snapshot.
@@ -128,6 +153,7 @@ class NotesStore:
                 self._verify_current_schema()
             elif version not in (0, 1, 2):
                 raise NotesError("unsupported-schema")
+            self._check_storage()
             self.db.execute("COMMIT")
         except BaseException:
             self.db.execute("ROLLBACK")
@@ -136,6 +162,7 @@ class NotesStore:
             return
         # Never upgrade a held read lock. Another window may migrate between
         # the two transactions, so re-read the version under the writer lock.
+        self._check_storage()
         self.db.execute("BEGIN IMMEDIATE")
         try:
             version = self.db.execute("PRAGMA user_version").fetchone()[0]
@@ -155,6 +182,7 @@ class NotesStore:
             self._verify_current_schema()
             if version != 3:
                 self.db.execute("PRAGMA user_version=3")
+            self._check_storage()
             self.db.execute("COMMIT")
         except BaseException:
             self.db.execute("ROLLBACK")
@@ -262,6 +290,7 @@ class NotesStore:
             tag_keys[tags] = frozenset(labels)
 
     def list(self, query="", trashed=False, sort="recent", tag=""):
+        self._check_storage()
         if (type(query) is not str or len(query) > MAX_TITLE or type(trashed) is not bool
                 or type(sort) is not str or sort not in SORT_MODES):
             raise NotesError("invalid-query")
@@ -362,9 +391,11 @@ class NotesStore:
             # body text. Publish only after the successful read snapshot.
             self._last_search = (terms, trashed, tag_key,
                                  frozenset(note["id"] for note in found))
+        self._check_storage()
         return found
 
     def get(self, note_id):
+        self._check_storage()
         self._id(note_id)
         try:
             row = self.db.execute(
@@ -375,6 +406,7 @@ class NotesStore:
             raise NotesError("not-found")
         self._validate_metadata(row, {})
         self._content("", row["body"])
+        self._check_storage()
         return dict(row)
 
     def save(self, note_id, revision, title, body):
@@ -385,6 +417,7 @@ class NotesStore:
             return self._insert(title, body)
         self._id(note_id)
         self._revision(revision)
+        self._check_storage()
         self.db.execute("BEGIN IMMEDIATE")
         try:
             result = self.db.execute(
@@ -393,6 +426,7 @@ class NotesStore:
             if result.rowcount != 1:
                 raise NotesError("stale-revision")
             snapshot = self.get(note_id)
+            self._check_storage()
             self.db.execute("COMMIT")
             return snapshot
         except BaseException:
@@ -400,6 +434,7 @@ class NotesStore:
             raise
 
     def _insert(self, title, body):
+        self._check_storage()
         self.db.execute("BEGIN IMMEDIATE")
         try:
             if self.db.execute("SELECT count(*) FROM notes").fetchone()[0] >= MAX_NOTES:
@@ -409,6 +444,7 @@ class NotesStore:
                 "INSERT INTO notes (id,title,body,revision,updated,trashed) VALUES (?,?,?,?,?,0)",
                 (note_id, title, body, 1, time.time_ns()))
             snapshot = self.get(note_id)
+            self._check_storage()
             self.db.execute("COMMIT")
             return snapshot
         except BaseException:
@@ -420,6 +456,7 @@ class NotesStore:
         self._revision(revision)
         if type(trashed) is not bool:
             raise NotesError("invalid-value")
+        self._check_storage()
         self.db.execute("BEGIN IMMEDIATE")
         try:
             result = self.db.execute(
@@ -428,6 +465,7 @@ class NotesStore:
             if result.rowcount != 1:
                 raise NotesError("stale-revision")
             snapshot = self.get(note_id)
+            self._check_storage()
             self.db.execute("COMMIT")
             return snapshot
         except BaseException:
@@ -439,6 +477,7 @@ class NotesStore:
         self._revision(revision)
         if type(pinned) is not bool:
             raise NotesError("invalid-value")
+        self._check_storage()
         self.db.execute("BEGIN IMMEDIATE")
         try:
             # Pinning changes metadata, not the content's last modified time.
@@ -448,6 +487,7 @@ class NotesStore:
             if result.rowcount != 1:
                 raise NotesError("stale-revision")
             snapshot = self.get(note_id)
+            self._check_storage()
             self.db.execute("COMMIT")
             return snapshot
         except BaseException:
@@ -458,6 +498,7 @@ class NotesStore:
         self._id(note_id)
         self._revision(revision)
         tags = normalize_tags(tags)
+        self._check_storage()
         self.db.execute("BEGIN IMMEDIATE")
         try:
             snapshot = self.get(note_id)
@@ -467,6 +508,7 @@ class NotesStore:
             if snapshot["tags"] != tags:
                 self.db.execute("UPDATE notes SET tags=?,revision=revision+1 WHERE id=?", (tags, note_id))
                 snapshot = self.get(note_id)
+            self._check_storage()
             self.db.execute("COMMIT")
             return snapshot
         except BaseException:

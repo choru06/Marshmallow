@@ -32,6 +32,21 @@ TabButton {
     readonly property real paintedScaleY: pressMotion.scaleY
     readonly property real paintedRotation: pressMotion.rotation
     readonly property real paintedY: pressMotion.y
+    // A committed choice has a shape as well as an accent colour. The
+    // shallow seal follows the existing pressure clock; it never delays
+    // checked state or moves the tab's input rectangle.
+    function sealPose(width, height, padding, pressure, spatial) {
+        const w = Number.isFinite(width) ? Math.max(0, width) : 0;
+        const h = Number.isFinite(height) ? Math.max(0, height) : 0;
+        const p = Number.isFinite(padding) ? Math.max(0, padding) : 0;
+        const depth = spatial && Number.isFinite(pressure) ? Math.max(0, Math.min(1, pressure)) : 0;
+        const thickness = Math.min(3, Math.max(0, p - 4), h / 4);
+        const span = Math.min(Math.max(0, w - 16), 24 + 6 * depth);
+        return {width: span, height: thickness, x: (w - span) / 2,
+                y: Math.max(0, h - 4 - thickness)};
+    }
+    readonly property var selectionSeal: sealPose(width, height, bottomPadding,
+        pressMotion.progress, pressMotion.spatial && enabled && !theme.highContrast)
     contentItem: Text {
         textFormat: Text.PlainText
         text: control.text
@@ -62,6 +77,20 @@ TabButton {
             theme: control.theme
             motion: pressMotion
             corner: parent.radius
+        }
+        Rectangle {
+            objectName: "mallowTabSeal"
+            x: control.selectionSeal.x
+            y: control.selectionSeal.y
+            width: control.selectionSeal.width
+            height: control.selectionSeal.height
+            radius: height / 2
+            // Same contrast-checked foreground as the label. A disabled
+            // selected tab remains distinguishable from other disabled tabs.
+            color: control.contentInk
+            visible: control.checked && width >= 4 && height >= 2
+            enabled: false
+            Accessible.ignored: true
         }
     }
 }

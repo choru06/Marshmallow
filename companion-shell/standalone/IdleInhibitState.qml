@@ -13,12 +13,14 @@ Scope {
     property int minutes: 0
     property bool screenAvailable: false
     property bool sessionAllowed: true
+    readonly property var launchGate: ({attempt:null})
     onSessionAllowedChanged: if (!sessionAllowed) revoke()
     function revoke() {
+        if (launchGate.attempt) launchGate.attempt.retired=true;
         if (!busy) return false;
         if (mode==="screen") return releaseScreen("세션 상태가 변경되어 화면 유휴 억제를 해제했습니다.");
         if (phase==="stopping") return false;
-        return stop(true);
+        return stopSystem("세션 상태가 변경되어 시스템 유휴 억제를 해제합니다.");
     }
     property string mode: ""
     property double screenDeadline: 0
@@ -31,25 +33,58 @@ Scope {
         : mode === "screen" ? Math.max(0, Math.ceil((screenDeadline-lastScreenTick)/60000))
         : mode === "system" ? Math.max(0, Math.ceil((systemDeadline-lastSystemTick)/60000)) : 0
     readonly property bool screenRequested: mode === "screen" && phase === "active" && screenAvailable && sessionAllowed
-    onScreenAvailableChanged: if (!screenAvailable && mode === "screen") releaseScreen("화면 유휴 억제 프로토콜 연결이 종료되었습니다.")
+    onScreenAvailableChanged: if (!screenAvailable) {
+        const attempt=launchGate.attempt;
+        if (attempt && attempt.kind==="screen") attempt.retired=true;
+        if (mode==="screen") releaseScreen("화면 유휴 억제 프로토콜 연결이 종료되었습니다.");
+        else if (attempt && attempt.kind==="screen" && phase==="starting")
+            stopSystem("화면 유휴 억제 프로토콜 연결이 종료되었습니다.");
+    }
+    function stillStarting(generation, kind) {
+        return generation===ticket && phase==="starting" && mode===kind && sessionAllowed
+            && (!launchGate.attempt || !launchGate.attempt.retired)
+            && (kind!=="screen" || screenAvailable);
+    }
     function startScreen(duration) {
-        if (busy || !sessionAllowed || !screenAvailable || ![15,30,60].includes(duration)) return false;
-        mode="screen";
-        minutes=duration;
-        lastScreenTick=Date.now();
-        screenDeadline=lastScreenTick+duration*60000;
-        phase="active";
-        message=duration+"분 동안 화면 유휴 억제 요청 중 (컴포지터 정책에 따름)";
-        return true;
+        if (busy || launchGate.attempt || !sessionAllowed || !screenAvailable || ![15,30,60].includes(duration)) return false;
+        const attempt={retired:false,kind:"screen"};
+        launchGate.attempt=attempt;
+        try {
+            const generation=++ticket;
+            if (attempt.retired || !sessionAllowed || !screenAvailable) return false;
+            phase="starting";
+            if (generation!==ticket || phase!=="starting") return false;
+            if (!sessionAllowed || !screenAvailable) {
+                stopSystem("화면 유휴 억제 연결이 변경되었습니다.");
+                return false;
+            }
+            mode="screen";
+            if (!stillStarting(generation,"screen")) return false;
+            minutes=duration;
+            if (!stillStarting(generation,"screen")) return false;
+            lastScreenTick=Date.now();
+            if (!stillStarting(generation,"screen")) return false;
+            screenDeadline=lastScreenTick+duration*60000;
+            if (!stillStarting(generation,"screen")) return false;
+            message=duration+"분 동안 화면 유휴 억제 요청 중 (컴포지터 정책에 따름)";
+            if (!stillStarting(generation,"screen")) return false;
+            phase="active";
+            return !attempt.retired && generation===ticket && screenRequested;
+        } finally {
+            launchGate.attempt=null;
+        }
     }
     function releaseScreen(notice) {
-        if (mode!=="screen") return false;
-        phase="idle";
+        if (mode!=="screen" || phase==="stopping") return false;
+        // Invalidate the visible screen request before clearing its fields.
+        // Keep the phase busy until all state from the retired lease is gone.
+        phase="stopping";
         mode="";
         minutes=0;
         screenDeadline=0;
         lastScreenTick=0;
         message=notice;
+        phase="idle";
         return true;
     }
     function tickScreen(now) {
@@ -78,24 +113,41 @@ Scope {
     property int ticket: 0
     readonly property bool busy: phase !== "idle" || worker.running
     function start(duration) {
-        if (busy || !sessionAllowed || ![15,30,60].includes(duration)) return false;
-        ++ticket;
-        mode="system";
-        minutes=duration;
-        phase="starting";
-        message="유휴 절전 억제를 요청하는 중입니다.";
-        worker.command=[executable,"--idle-inhibit",String(duration)];
-        startup.restart();
-        worker.running=true;
-        return true;
+        if (busy || launchGate.attempt || !sessionAllowed || ![15,30,60].includes(duration)) return false;
+        const attempt={retired:false,kind:"system"};
+        launchGate.attempt=attempt;
+        try {
+            const generation=++ticket;
+            if (attempt.retired || !sessionAllowed) return false;
+            phase="starting";
+            if (generation!==ticket || phase!=="starting") return false;
+            mode="system";
+            if (!stillStarting(generation,"system")) return false;
+            minutes=duration;
+            if (!stillStarting(generation,"system")) return false;
+            message="유휴 절전 억제를 요청하는 중입니다.";
+            if (!stillStarting(generation,"system")) return false;
+            worker.command=[executable,"--idle-inhibit",String(duration)];
+            // Arm before dispatch so synchronous exit cannot rearm the timer.
+            if (!stillStarting(generation,"system")) return false;
+            startup.restart();
+            if (!stillStarting(generation,"system")) { startup.stop(); return false; }
+            worker.running=true;
+            return !attempt.retired && generation===ticket && (phase==="starting" || phase==="active");
+        } finally {
+            launchGate.attempt=null;
+        }
     }
     function stop(revoked) {
         if (mode==="screen") return releaseScreen("화면 유휴 억제 요청을 해제했습니다.");
+        return stopSystem(revoked === true ? "세션 상태가 변경되어 시스템 유휴 억제를 해제합니다."
+            : "유휴 절전 억제를 해제하는 중입니다.");
+    }
+    function stopSystem(notice) {
         if (phase==="idle" || phase==="stopping") return false;
         phase="stopping";
         startup.stop();
-        message=revoked === true ? "세션 상태가 변경되어 시스템 유휴 억제를 해제합니다."
-            : "유휴 절전 억제를 해제하는 중입니다.";
+        message=notice;
         if (worker.running) { shutdown.restart(); worker.signal(15); }
         else finish(ticket);
         return true;
@@ -103,7 +155,11 @@ Scope {
     function startedWorker() {
         // A stop/revocation can be requested before the executable starts.
         // Reassert termination once there is a real process to signal.
-        if (mode!=="system" || phase!=="stopping") return;
+        if (sessionAllowed && mode==="system" && ["starting","active"].includes(phase)) return;
+        if (phase==="idle") {
+            phase="stopping";
+            message="늦게 시작된 유휴 절전 억제 요청을 종료합니다.";
+        }
         if (!shutdown.running) shutdown.restart();
         worker.signal(15);
     }
@@ -113,11 +169,15 @@ Scope {
         try {value=JSON.parse(line);} catch (_) {return;}
         if (!value || value.version!==1 || value.kind!=="idle-inhibit") return;
         if (value.state==="active" && phase==="starting" && value.minutes===minutes) {
+            const generation=ticket;
             startup.stop();
             lastSystemTick=Date.now();
+            if (!stillStarting(generation,"system")) return;
             systemDeadline=lastSystemTick+minutes*60000;
-            phase="active";
+            if (!stillStarting(generation,"system")) return;
             message=minutes+"분 동안 시스템 유휴 절전 억제 중";
+            if (!stillStarting(generation,"system")) return;
+            phase="active";
         } else if (["expired","unavailable","cancelled"].includes(value.state)) {
             startup.stop();
             phase="stopping";
@@ -134,11 +194,11 @@ Scope {
         else if (message==="유휴 절전 억제를 해제하는 중입니다.") message="유휴 절전 억제를 해제했습니다.";
         else if (message==="세션 상태가 변경되어 시스템 유휴 억제를 해제합니다.")
             message="세션 상태가 변경되어 시스템 유휴 억제를 해제했습니다.";
-        phase="idle";
         mode="";
         minutes=0;
         systemDeadline=0;
         lastSystemTick=0;
+        phase="idle";
     }
     Process {
         id: worker

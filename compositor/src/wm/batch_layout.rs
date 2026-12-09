@@ -161,16 +161,21 @@ fn match_zones(
     limits: &[SizeLimits],
     main: bool,
 ) -> Option<Vec<SnapSide>> {
+    // Compute each strict snap rectangle once per region, not once per
+    // window-region pair. Incompatible clients cannot change the region.
+    let regions: Vec<_> = zones.iter()
+        .map(|&side| snap_rect(usable, side, SizeLimits::default()).map(|rect| rect.size))
+        .collect();
     let allowed: Vec<usize> = limits
         .iter()
         .enumerate()
         .map(|(window, limit)| {
-            zones
+            regions
                 .iter()
                 .enumerate()
-                .fold(0usize, |mask, (region, &side)| {
+                .fold(0usize, |mask, (region, size)| {
                     if (!main || (window == 0) == (region == 0))
-                        && snap_rect(usable, side, *limit).is_some()
+                        && size.is_some_and(|size| limit.clamp(size.w, size.h) == size)
                     {
                         mask | (1 << region)
                     } else {
@@ -292,6 +297,47 @@ mod assignment_tests {
         SizeLimits {
             min: (w, 0).into(),
             ..SizeLimits::default()
+        }
+    }
+
+    #[test]
+    fn cached_region_matching_preserves_first_compatible_permutation() {
+        fn reference(zones: &[SnapSide], usable: Rectangle<i32, Logical>,
+            limits: &[SizeLimits], main: bool, result: &mut Vec<usize>) -> bool {
+            let window = result.len();
+            if window == limits.len() { return true; }
+            for (region, &side) in zones.iter().enumerate() {
+                if result.contains(&region) || (main && (window == 0) != (region == 0))
+                    || snap_rect(usable, side, limits[window]).is_none() { continue; }
+                result.push(region);
+                if reference(zones, usable, limits, main, result) { return true; }
+                result.pop();
+            }
+            false
+        }
+        let mut seed = 0x7f41_42b1u32;
+        let mut random = |n: u32| {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            (seed % n) as i32
+        };
+        for case in 0..1000 {
+            let usable = Rectangle::new((-50, 40).into(), (1+random(1600), 1+random(1200)).into());
+            let count = 2 + random(7) as usize;
+            let limits: Vec<_> = (0..count).map(|_| SizeLimits {
+                min: (random(1000), random(800)).into(),
+                max: (random(1600), random(1200)).into(),
+            }).collect();
+            for layout in [BatchLayout::Grid, BatchLayout::MainLeft, BatchLayout::MainRight,
+                BatchLayout::Columns, BatchLayout::Rows] {
+                let Some(zones) = layout_zones(layout, count, usable) else { continue; };
+                let main = matches!(layout, BatchLayout::MainLeft | BatchLayout::MainRight);
+                let mut indices = Vec::new();
+                let expected = reference(&zones, usable, &limits, main, &mut indices)
+                    .then(|| indices.into_iter().map(|i| zones[i]).collect::<Vec<_>>());
+                assert_eq!(match_zones(&zones, usable, &limits, main), expected, "case {case}");
+            }
         }
     }
 

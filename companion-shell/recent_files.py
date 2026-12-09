@@ -52,11 +52,11 @@ def local_path(uri):
         return None
 
 
-def read_bookmarks(path):
+def _read_bookmark_snapshot(path):
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
     except FileNotFoundError:
-        return []
+        return [], None
     except OSError as error:
         raise RecentError('최근 파일 기록을 읽지 못했습니다.') from error
     try:
@@ -82,9 +82,24 @@ def read_bookmarks(path):
         # In particular, never publish a pre-replacement privacy decision.
         if preview_signature(info) != preview_signature(path.lstat()):
             raise RecentError('최근 파일 기록이 변경되었습니다. 다시 시도하세요.')
-        return root.findall('bookmark')
+        return root.findall('bookmark'), preview_signature(info)
     except (OSError, UnicodeError, ET.ParseError) as error:
         raise RecentError('최근 파일 기록을 읽지 못했습니다.') from error
+
+
+def read_bookmarks(path):
+    return _read_bookmark_snapshot(path)[0]
+
+
+def _verify_bookmark_snapshot(path, expected):
+    try:
+        current = preview_signature(path.lstat())
+    except FileNotFoundError:
+        current = None
+    except OSError as error:
+        raise RecentError('최근 파일 기록을 확인하지 못했습니다.') from error
+    if current != expected:
+        raise RecentError('최근 파일 기록이 변경되었습니다. 다시 시도하세요.')
 
 
 def date_of(bookmark):
@@ -189,14 +204,15 @@ def prepare_search_rank(terms, phrase, *, allow_initials=True):
     return rank
 
 
-def _iter_entries(path, query=None, *, properties_key=None, include_properties=False):
+def _iter_entries(path, query=None, *, properties_key=None, include_properties=False, selected_key=None):
     terms = search_terms(query) if query is not None else []
     phrase = ' '.join(terms)
     rank_target = prepare_search_rank(terms, phrase,
                                       allow_initials=any(initial_query(term) for term in terms)) if terms else None
     records = {}
     private = set()
-    for item in read_bookmarks(path):
+    bookmarks, provider = _read_bookmark_snapshot(path)
+    for item in bookmarks:
         target = local_path(item.get('href'))
         if target is None or target in private:
             continue
@@ -239,10 +255,16 @@ def _iter_entries(path, query=None, *, properties_key=None, include_properties=F
                 row['modifiedMs'] = info.st_mtime_ns // 1_000_000
         except (OSError, UnicodeError, ValueError):
             continue
+        # Selected actions may stop the iterator at this row. Check the
+        # exact provider observation that authorized it after target I/O.
+        if key == selected_key:
+            _verify_bookmark_snapshot(path, provider)
         yield row, target
         count += 1
         if count == LIMIT:
             break
+    # Bulk callers publish only after collecting the entire bounded result.
+    _verify_bookmark_snapshot(path, provider)
 
 
 def entries(path, query=None, *, properties_key=None, include_properties=False):
@@ -263,7 +285,7 @@ def search_recent(path, query):
 def resolve(path, key, kind, query=None):
     if not isinstance(key, str) or not re.fullmatch(r'[0-9a-f]{64}', key) or kind not in ('file', 'folder'):
         raise RecentError('최근 파일을 다시 선택하세요.')
-    for row, target in _iter_entries(path, query):
+    for row, target in _iter_entries(path, query, selected_key=key):
         if row['id'] == key:
             if kind == 'file' and not row['canOpen']:
                 raise RecentError('이 파일은 파일 관리자에서 확인하세요.')
@@ -274,7 +296,7 @@ def resolve(path, key, kind, query=None):
 def properties(path, key):
     if not isinstance(key, str) or not re.fullmatch(r'[0-9a-f]{64}', key):
         raise RecentError('최근 파일을 다시 선택하세요.')
-    for row, _ in _iter_entries(path, properties_key=key):
+    for row, _ in _iter_entries(path, properties_key=key, selected_key=key):
         if row['id'] == key:
             return {field: row[field] for field in ('id', 'sizeBytes', 'modifiedMs')}
     raise RecentError('파일이나 기록이 바뀌었습니다. 목록을 새로 고치세요.')
@@ -401,7 +423,7 @@ def preview(path, key):
     if not isinstance(key, str) or not re.fullmatch(r'[0-9a-f]{64}', key):
         raise RecentError('최근 파일을 다시 선택하세요.')
     provider = provider_signature(path)
-    for row, target in _iter_entries(path):
+    for row, target in _iter_entries(path, selected_key=key):
         if row['id'] != key:
             continue
         # The authorization comes from the provider, not just the file inode.
@@ -458,7 +480,7 @@ def reveal(path, key):
     """Ask the session file manager to select a recent item, never open it."""
     if not isinstance(key, str) or not re.fullmatch(r'[0-9a-f]{64}', key):
         raise RecentError('최근 파일을 다시 선택하세요.')
-    for row, target in _iter_entries(path):
+    for row, target in _iter_entries(path, selected_key=key):
         if row['id'] != key:
             continue
         # ShowItems selects the URI in its parent folder, including executables;

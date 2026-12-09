@@ -80,7 +80,8 @@ class BoardHost(AppHost):
                     'board-not-empty': '카드를 모두 제거한 빈 보드만 삭제할 수 있습니다.',
                     'card-limit': '보드에는 최대 64개 카드를 저장할 수 있습니다.',
                     'layout-too-large': '현재 카드 크기로는 캔버스에 배치할 수 없습니다. 크기를 줄이거나 일부만 선택하세요.',
-                    'layout-empty': '배치할 카드를 선택하세요.'}
+                    'layout-empty': '배치할 카드를 선택하세요.',
+                    'board-space': '새 카드를 놓을 여유 공간이 없습니다. 기존 카드의 크기를 줄이거나 위치를 옮긴 후 다시 가져오세요.'}
         self._message(messages.get(str(error), '작업을 완료하지 못했습니다. 입력 및 저장소를 확인하세요.'))
         return False
 

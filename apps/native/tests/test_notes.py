@@ -30,6 +30,63 @@ class NotesTests(unittest.TestCase):
             other.close()
         self.assertEqual(self.path.stat().st_mode & 0o777, 0o600)
 
+    def test_retired_database_never_exposes_old_notes_or_accepts_writes(self):
+        note = self.store.save("", 0, "old", "private body")
+        self.store.list("private")
+        retired = self.path.with_name("retired.sqlite3")
+        self.path.rename(retired)
+        with closing(NotesStore(self.path)) as new:
+            current = new.save("", 0, "new", "current")
+            for operation in (
+                lambda: self.store.get(note["id"]),
+                lambda: self.store.list("private"),
+                lambda: self.store.save("", 0, "stale", "write"),
+                lambda: self.store.set_pinned(note["id"], 1, True),
+            ):
+                with self.assertRaisesRegex(NotesError, "unsafe-storage"):
+                    operation()
+            self.assertEqual(self.store._search_cache, {})
+            self.assertFalse(self.store.db.in_transaction)
+            self.assertEqual(new.get(current["id"]), current)
+        self.path.unlink()
+        retired.rename(self.path)
+        with self.assertRaisesRegex(NotesError, "unsafe-storage"):
+            self.store.get(note["id"])
+        with closing(NotesStore(self.path)) as reopened:
+            self.assertEqual(reopened.get(note["id"]), note)
+
+    def test_permissions_and_directory_change_retire_connection(self):
+        for change in ("permissions", "directory"):
+            with self.subTest(change=change), tempfile.TemporaryDirectory() as tmp:
+                folder = Path(tmp) / "notes"
+                path = folder / "notes.sqlite3"
+                with closing(NotesStore(path)) as store:
+                    note = store.save("", 0, "old", "private")
+                    if change == "permissions":
+                        path.chmod(0o644)
+                    else:
+                        folder.rename(Path(tmp) / "retired")
+                        folder.mkdir(mode=0o700)
+                    with self.assertRaisesRegex(NotesError, "unsafe-storage"):
+                        store.get(note["id"])
+                    if change == "permissions":
+                        path.chmod(0o600)
+                    with self.assertRaisesRegex(NotesError, "unsafe-storage"):
+                        store.list()
+
+    def test_replacement_during_read_is_not_published(self):
+        from unittest.mock import patch
+        note = self.store.save("", 0, "old", "private")
+        validate = self.store._validate_metadata
+
+        def replace(row, keys):
+            validate(row, keys)
+            self.path.rename(self.path.with_name("retired.sqlite3"))
+
+        with patch.object(self.store, "_validate_metadata", side_effect=replace):
+            with self.assertRaisesRegex(NotesError, "unsafe-storage"):
+                self.store.get(note["id"])
+
     def test_search_matches_body_without_returning_it(self):
         body_hit = self.store.save("", 0, "장보기", "Straße 근처\n우유")
         title_hit = self.store.save("", 0, "우유 기록", "")

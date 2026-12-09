@@ -3,9 +3,9 @@
 //! by Marshmallow; its license is beside the original font in data/kwin/tabbox.
 //! Simple codepoint layout: no IME, bidi shaping or complex-script shaping.
 
-use std::{cell::RefCell, sync::OnceLock};
+use std::{cell::RefCell, collections::{HashMap, VecDeque}, sync::OnceLock};
 
-use fontdue::{Font, FontSettings};
+use fontdue::{Font, FontSettings, Metrics};
 use smithay::{
     backend::{allocator::Fourcc, renderer::element::memory::MemoryRenderBuffer},
     utils::Transform,
@@ -21,7 +21,48 @@ fn font() -> Option<&'static Font> {
     FONT_CACHE.get_or_init(|| Font::from_bytes(FONT, FontSettings::default()).ok()).as_ref()
 }
 
-fn raster(text: &str, width: i32, scale: i32) -> Option<Vec<u8>> {
+// One fixed bundled font: glyph coverage depends only on the character and
+// integer raster scale, not the label, position or renderer. Keep a bounded
+// FIFO rather than an unbounded title-dependent cache.
+const MAX_GLYPHS: usize = 512;
+const MAX_GLYPH_BYTES: usize = 2 * 1024 * 1024;
+
+#[derive(Default)]
+struct Glyphs {
+    entries: HashMap<(char, i32), (Metrics, Vec<u8>)>,
+    order: VecDeque<(char, i32)>,
+    bytes: usize,
+    #[cfg(test)]
+    misses: usize,
+}
+
+impl Glyphs {
+    fn with_glyph<T>(&mut self, font: &Font, ch: char, scale: i32,
+                     f: impl FnOnce(&Metrics, &[u8]) -> T) -> T {
+        let key = (ch, scale);
+        if let Some((metrics, bitmap)) = self.entries.get(&key) {
+            return f(metrics, bitmap);
+        }
+        #[cfg(test)]
+        { self.misses += 1; }
+        let (metrics, bitmap) = font.rasterize(ch, 15.0 * scale as f32);
+        if bitmap.len() > MAX_GLYPH_BYTES {
+            return f(&metrics, &bitmap);
+        }
+        while self.entries.len() >= MAX_GLYPHS || self.bytes + bitmap.len() > MAX_GLYPH_BYTES {
+            let oldest = self.order.pop_front().expect("nonempty glyph cache");
+            let (_, removed) = self.entries.remove(&oldest).expect("queued glyph");
+            self.bytes -= removed.len();
+        }
+        let result = f(&metrics, &bitmap);
+        self.bytes += bitmap.len();
+        self.entries.insert(key, (metrics, bitmap));
+        self.order.push_back(key);
+        result
+    }
+}
+
+fn raster_cached(text: &str, width: i32, scale: i32, cache: &mut Glyphs) -> Option<Vec<u8>> {
     let font = font()?;
     let (w, h) = (width * scale, HEIGHT * scale);
     let mut pixels = vec![0u8; (w * h * 4) as usize];
@@ -45,20 +86,21 @@ fn raster(text: &str, width: i32, scale: i32) -> Option<Vec<u8>> {
     }
     if truncate && pen + dots_width <= end { glyphs.push((dots, pen)); }
     for (ch, x) in glyphs {
-        let (metrics, bitmap) = font.rasterize(ch, px);
-        let left = x.round() as i32 + metrics.xmin;
-        let top = baseline - metrics.ymin - metrics.height as i32;
-        for y in 0..metrics.height {
-            for x in 0..metrics.width {
-                let (dx, dy) = (left + x as i32, top + y as i32);
-                if dx < 0 || dy < 0 || dx >= w || dy >= h { continue; }
-                let a = bitmap[y * metrics.width + x];
-                let i = ((dy * w + dx) * 4) as usize;
-                // Premultiplied white RGBA; union overlapping glyph coverage.
-                let a = pixels[i + 3].max(a);
-                pixels[i..i + 4].fill(a);
+        cache.with_glyph(font, ch, scale, |metrics, bitmap| {
+            let left = x.round() as i32 + metrics.xmin;
+            let top = baseline - metrics.ymin - metrics.height as i32;
+            for y in 0..metrics.height {
+                for x in 0..metrics.width {
+                    let (dx, dy) = (left + x as i32, top + y as i32);
+                    if dx < 0 || dy < 0 || dx >= w || dy >= h { continue; }
+                    let a = bitmap[y * metrics.width + x];
+                    let i = ((dy * w + dx) * 4) as usize;
+                    // Premultiplied white RGBA; union overlapping glyph coverage.
+                    let a = pixels[i + 3].max(a);
+                    pixels[i..i + 4].fill(a);
+                }
             }
-        }
+        });
     }
     Some(pixels)
 }
@@ -74,6 +116,7 @@ struct Label {
 #[derive(Default)]
 pub struct Labels {
     slots: RefCell<[Option<Label>; 11]>,
+    glyphs: RefCell<Glyphs>,
 }
 
 impl Labels {
@@ -85,7 +128,7 @@ impl Labels {
         let mut slots = self.slots.borrow_mut();
         let entry = slots.get_mut(slot)?;
         if !entry.as_ref().is_some_and(|label| label.text == text && label.width == width && label.scale == scale) {
-            let pixels = raster(text, width, scale)?;
+            let pixels = raster_cached(text, width, scale, &mut self.glyphs.borrow_mut())?;
             let buffer = MemoryRenderBuffer::from_slice(&pixels, Fourcc::Abgr8888,
                 (width * scale, HEIGHT * scale), scale, Transform::Normal, None);
             *entry = Some(Label { text: text.to_owned(), width, scale, buffer });
@@ -98,13 +141,131 @@ impl Labels {
 mod tests {
     use super::*;
 
+    // Pre-change implementation, retained as an independent pixel reference.
+    fn raster(text: &str, width: i32, scale: i32) -> Option<Vec<u8>> {
+        let font = font()?;
+        let (w, h) = (width * scale, HEIGHT * scale);
+        let mut pixels = vec![0u8; (w * h * 4) as usize];
+        let px = 15.0 * scale as f32;
+        let baseline = 16 * scale;
+        let mut pen = 3.0 * scale as f32;
+        let end = (w - 3 * scale) as f32;
+        // Measure advances once, reserving room for an ellipsis on overflow.
+        let chars: Vec<_> = text.chars().take(192).map(|ch| {
+            let ch = if font.lookup_glyph_index(ch) == 0 { '?' } else { ch };
+            (ch, font.metrics(ch, px).advance_width)
+        }).collect();
+        let dots = if font.lookup_glyph_index('…') != 0 { '…' } else { '.' };
+        let dots_width = font.metrics(dots, px).advance_width;
+        let truncate = pen + chars.iter().map(|(_, width)| *width).sum::<f32>() > end;
+        let mut glyphs = Vec::new();
+        for (ch, advance) in chars {
+            if pen + advance > end - if truncate { dots_width } else { 0.0 } { break; }
+            glyphs.push((ch, pen));
+            pen += advance;
+        }
+        if truncate && pen + dots_width <= end { glyphs.push((dots, pen)); }
+        for (ch, x) in glyphs {
+            let (metrics, bitmap) = font.rasterize(ch, px);
+            let left = x.round() as i32 + metrics.xmin;
+            let top = baseline - metrics.ymin - metrics.height as i32;
+            for y in 0..metrics.height {
+                for x in 0..metrics.width {
+                    let (dx, dy) = (left + x as i32, top + y as i32);
+                    if dx < 0 || dy < 0 || dx >= w || dy >= h { continue; }
+                    let a = bitmap[y * metrics.width + x];
+                    let i = ((dy * w + dx) * 4) as usize;
+                    // Premultiplied white RGBA; union overlapping glyph coverage.
+                    let a = pixels[i + 3].max(a);
+                    pixels[i..i + 4].fill(a);
+                }
+            }
+        }
+        Some(pixels)
+    }
+
+    #[test]
+    fn shared_glyph_cache_is_pixel_exact_across_titles_widths_and_scales() {
+        let mut cache = Glyphs::default();
+        let titles = ["Blender 캐릭터", "Blender 배경", "Blender 캐릭터 002",
+                      "A\u{301}AA 가각간", "제목 없는 창", "😀 missing glyph", "",
+                      "검색", "검색어", "검색어가 길어질 때"];
+        for scale in 1..=4 {
+            for width in [16, 32, 160, 960] {
+                for title in titles {
+                    assert_eq!(raster_cached(title,width,scale,&mut cache),raster(title,width,scale),
+                               "{title} {width} {scale}");
+                }
+            }
+        }
+        let mut cache=Glyphs::default();
+        let labels=Labels::default();
+        let title="Blender 캐릭터";
+        let _=raster_cached(title,320,2,&mut cache).unwrap();
+        let misses=cache.misses;
+        assert!(misses>0);
+        assert_eq!(raster_cached(title,640,2,&mut cache),raster(title,640,2));
+        assert_eq!(cache.misses,misses,"width changes must not rerasterize glyphs");
+        labels.with_buffer(0,title,320,2,|_|()).unwrap();
+        let before=labels.glyphs.borrow().misses;
+        labels.with_buffer(1,title,320,2,|_|()).unwrap();
+        assert_eq!(labels.glyphs.borrow().misses,before,"slots share glyphs");
+        labels.with_buffer(1,title,320,3,|_|()).unwrap();
+        assert!(labels.glyphs.borrow().misses>before,"different scale must be distinct");
+    }
+
+    #[test]
+    fn glyph_eviction_is_bounded_and_preserves_raster() {
+        let font=font().unwrap();
+        let mut cache=Glyphs::default();
+        // Force churn across supported and unsupported characters, at all
+        // scales. Cache bytes count actual coverage buffers, not label pixels.
+        for scale in 1..=4 {
+            for n in 0xac00..0xaf00 {
+                let ch=char::from_u32(n).unwrap();
+                cache.with_glyph(font,ch,scale,|metrics,bitmap| {
+                    assert_eq!(metrics.width*metrics.height,bitmap.len());
+                });
+                assert!(cache.bytes<=MAX_GLYPH_BYTES && cache.entries.len()<=MAX_GLYPHS);
+                assert_eq!(cache.entries.len(),cache.order.len());
+            }
+        }
+        assert!(cache.misses>MAX_GLYPHS);
+        assert_eq!(cache.bytes,cache.entries.values().map(|(_,b)|b.len()).sum::<usize>());
+        assert_eq!(raster_cached("Blender 한글",160,4,&mut cache),raster("Blender 한글",160,4));
+    }
+
+    #[test]
+    #[ignore = "comparative CPU timing; cargo test --release compare_overview_glyph_cost -- --ignored --nocapture"]
+    fn compare_overview_glyph_cost() {
+        use std::{hint::black_box,time::Instant};
+        let titles:Vec<_>=(0..120).map(|i|format!("Blender 캐릭터 장면 {i:03}")).collect();
+        let mut times=[Vec::new(),Vec::new()];
+        for round in 0..8 {
+            for index in if round%2==0 {[0,1]} else {[1,0]} {
+                let mut cache=Glyphs::default();
+                let start=Instant::now();
+                for title in &titles {
+                    black_box(if index==0 {raster(title,320,2)}
+                        else {raster_cached(title,320,2,&mut cache)});
+                }
+                if round>0 {times[index].push(start.elapsed().as_secs_f64()*1000.0);}
+                if index==1 {println!("candidate distinct rasterizations={}",cache.misses);}
+            }
+        }
+        let mut sorted=times.clone();
+        for sample in &mut sorted {sample.sort_by(f64::total_cmp);}
+        println!("120 changed labels: baseline_ms={:?}, candidate_ms={:?}, median_ms={:.3}->{:.3}",
+                 times[0],times[1],sorted[0][3],sorted[1][3]);
+    }
+
     #[test]
     fn bundled_font_rasterizes_hangul_and_latin_at_hidpi() {
         let font = font().unwrap();
         assert_ne!(font.lookup_glyph_index('가'), 0);
         assert_ne!(font.lookup_glyph_index('A'), 0);
         for scale in [1, 2, 4] {
-            let pixels = raster("Blender 캐릭터", 160, scale).unwrap();
+            let pixels = raster_cached("Blender 캐릭터", 160, scale, &mut Glyphs::default()).unwrap();
             assert_eq!(pixels.len(), (160 * HEIGHT * scale * scale * 4) as usize);
             assert!(pixels.chunks_exact(4).any(|p| p[3] > 0));
             assert!(pixels.chunks_exact(4).all(|p| p[0] == p[3] && p[1] == p[3] && p[2] == p[3]));
@@ -113,7 +274,7 @@ mod tests {
 
     #[test]
     fn long_title_clips_to_buffer_and_cache_is_bounded() {
-        let pixels = raster(&"가A".repeat(160), 16, 4).unwrap();
+        let pixels = raster_cached(&"가A".repeat(160), 16, 4, &mut Glyphs::default()).unwrap();
         assert_eq!(pixels.len(), (16 * HEIGHT * 16 * 4) as usize);
         let labels = Labels::default();
         assert!(labels.with_buffer(0, "A", 160, 1, |_| ()).is_some());

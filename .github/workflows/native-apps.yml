@@ -11,6 +11,7 @@ name: Native apps / MallowKit
       - 'tests/test_note_outline.js'
       - 'tests/test_file_viewport.js'
       - 'tests/test_calculator_format.js'
+      - 'tests/test_mallow_tab_seal.js'
       - 'tests/qml_js_loader.js'
       - 'source/design.json'
       - 'companion-shell/motion.js'
@@ -35,6 +36,7 @@ name: Native apps / MallowKit
       - 'tests/test_note_outline.js'
       - 'tests/test_file_viewport.js'
       - 'tests/test_calculator_format.js'
+      - 'tests/test_mallow_tab_seal.js'
       - 'tests/qml_js_loader.js'
       - 'source/design.json'
       - 'companion-shell/motion.js'
@@ -126,7 +128,7 @@ jobs:
           python3 -B -m unittest discover -s apps/native/tests -p test_video_overlap.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_video_reselect.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_video_subtitle_budget.py -v
-          node --test tests/test_note_editor.js tests/test_note_outline.js tests/test_file_viewport.js tests/test_calculator_format.js apps/native/tests/test_video_review.js
+          node --test tests/test_note_editor.js tests/test_note_outline.js tests/test_file_viewport.js tests/test_calculator_format.js tests/test_mallow_tab_seal.js apps/native/tests/test_video_review.js
       - name: Prepare required Qt runtime
         run: |
           sudo apt-get update -qq
@@ -149,8 +151,10 @@ jobs:
           "$RUNNER_TEMP/mallowkit-qt/bin/python" -B -m unittest discover -s apps/native/tests -p test_future_delivery_qt.py -v
           "$RUNNER_TEMP/mallowkit-qt/bin/python" -B -m apps.native.tests.benchmark_future_delivery --samples 100
           "$RUNNER_TEMP/mallowkit-qt/bin/python" -B -m unittest discover -s apps/native/tests -p test_qml.py -v
+          "$RUNNER_TEMP/mallowkit-qt/bin/python" -B -m unittest discover -s apps/native/tests -p 'test_reader*.py' -v
 
           "$RUNNER_TEMP/mallowkit-qt/bin/python" -B -m unittest discover -s apps/native/tests -p test_photos_qt.py -v
+          "$RUNNER_TEMP/mallowkit-qt/bin/python" -B -m unittest discover -s apps/native/tests -p test_planning_backup_host.py -v
 
   native-pdf:
     runs-on: ubuntu-24.04

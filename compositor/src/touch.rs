@@ -173,6 +173,11 @@ impl State {
 
     pub(crate) fn on_touch_motion(&mut self, slot: TouchSlot, location: Point<f64, Logical>, time: u32) {
         if self.assist_touch.active() {
+            // Motion without a matching down does not belong to the chooser.
+            // In particular, it must not replace the held contact's last point.
+            if !self.assist_touch.owns(slot) {
+                return;
+            }
             self.assist_touch.motion(location);
             if self.assist_card_at(location).is_none() {
                 self.assist_touch.cancel();
