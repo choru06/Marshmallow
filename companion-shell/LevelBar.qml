@@ -61,7 +61,7 @@ Slider {
             bar.snappingMotion = true;
             bar.syncFill(true);
             fill.color = Qt.binding(() => fill.targetColor);
-            gripBar.height = Qt.binding(() => gripBar.targetHeight);
+            gripBar.paintedHeight = Qt.binding(() => gripBar.targetHeight);
             bar.snappingMotion = false;
         }
     }
@@ -373,13 +373,19 @@ Slider {
             // required by the accessibility test, without animated stretch.
             readonly property real targetHeight: !bar.held || !bar.paintActive ? 20
                 : !motion.spatial ? 26 : 20 + 6 * Math.min(1, motion.stretch / 0.035)
-            height: targetHeight
+            property real paintedHeight: targetHeight
+            height: Math.max(20, Math.min(26, paintedHeight))
             radius: width / 2
             color: bar.theme.berry
             antialiasing: true
-            Behavior on height {
+            Behavior on paintedHeight {
                 enabled: motion.spatial && bar.paintActive && !bar.snappingMotion
-                NumberAnimation { id: gripSizeMotion; duration: motion.duration("press"); easing.type: motion.easing("press"); easing.bezierCurve: motion.bezierCurve("press") }
+                NumberAnimation {
+                    id: gripSizeMotion
+                    duration: motion.duration(bar.held ? "press" : "release")
+                    easing.type: motion.easing(bar.held ? "press" : "release")
+                    easing.bezierCurve: motion.bezierCurve(bar.held ? "press" : "release")
+                }
             }
         }
         ShellGlyph {

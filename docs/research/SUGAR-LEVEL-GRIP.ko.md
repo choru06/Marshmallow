@@ -5,3 +5,7 @@
 기존 drag는 press 좌표와 startValue를 유지하지만 폭/범위 변경 후 새 폭으로 delta를 해석해 값이 점프할 수 있었다. 폭·헤더·범위·스텝 변경 시 기존 입력을 취소하고, 이전 release는 커밋하지 않는다. 장치에서 이미 관측된 값은 그대로 유지하며 새 접촉부터 새 geometry를 사용한다. 숨김·최소화·비활성화 상태를 쓰기 경계에서도 재검사한다. 기존 장치 명령 계약 변경 없음.
 
 검증: 실제 원격 생산 JS와 테스트 본문 V8 RED 2 실패, GREEN 9 tests/433696 assertions. Qt resize 회귀 추가. 전체 Node/Qt CI, 실제 화면 및 GPU 측정 미실행(로컬 DNS 및 PySide6 제한). 시각 자료/실측 없이 성능 개선을 단정하지 않는다.
+
+## 증거 자동화
+
+동일한 production LevelBar를 50%에서 65%와 75%로 각각 눌러 단일 write와 실제 값을 확인한다. 라이트/다크의 rest/held/settled 영상과 별도 타이밍 패스의 frameSwapped p50/p95/p99 및 QTest held readback을 수집한다. 기존 fixture helper의 바인딩 경고 검사 및 source_commit 기록을 재사용한다. `.github/workflows/sugar-level-grip-evidence.yml`은 PR 기준/후보를 같은 offscreen 환경에서 실행한다. 후보만의 resize 취소는 Qt 회귀에서 검사한다. 아직 실행 결과 없음. 사용자 모션 곡선의 overshoot가 있어도 실제 높이는 20~26px에 제한한다.
