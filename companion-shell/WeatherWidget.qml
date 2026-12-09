@@ -296,15 +296,26 @@ ColumnLayout {
         font.pixelSize: widget.theme.typeScale.caption
         Accessible.role: widget.weather && widget.weather.error ? Accessible.AlertMessage : Accessible.StaticText
     }
-    RowLayout {
+    GridLayout {
+        id: actionRow
+        objectName: "weatherActionRow"
         Layout.fillWidth: true
-        spacing: 8
+        Layout.minimumWidth: 0
+        columnSpacing: 8
+        rowSpacing: 6
+        readonly property real requiredWidth: Math.ceil(attributionMetrics.advanceWidth) + columnSpacing
+            + configureButton.implicitWidth + (retryButton.visible ? retryButton.implicitWidth + columnSpacing : 0)
+        columns: width >= requiredWidth ? (retryButton.visible ? 3 : 2) : 1
+        TextMetrics { id: attributionMetrics; text: attribution.text; font: attribution.font }
         Text {
+            id: attribution
             objectName: "weatherAttribution"
+            Layout.row: 0
+            Layout.column: 0
             Layout.fillWidth: true
             Layout.minimumWidth: 0
             text: widget.reading ? "Open-Meteo" : ""
-            elide: Text.ElideRight
+            wrapMode: Text.WrapAnywhere
             color: widget.theme.secondary
             font.family: widget.theme.fontFamily
             font.pixelSize: widget.theme.typeScale.caption
@@ -313,6 +324,9 @@ ColumnLayout {
             id: retryButton
             objectName: "weatherRetry"
             theme: widget.theme
+            Layout.row: actionRow.columns === 1 ? 1 : 0
+            Layout.column: actionRow.columns === 1 ? 0 : 1
+            Layout.fillWidth: actionRow.columns === 1
             baseHeight: 48
             // Its own retry is running: it stays (and stays enabled) so
             // keyboard focus is not dropped while the request is out.
@@ -363,8 +377,12 @@ ColumnLayout {
             onTriggered: retryButton.settle()
         }
         TouchButton {
+            id: configureButton
             objectName: "weatherConfigure"
             theme: widget.theme
+            Layout.row: actionRow.columns === 1 ? (retryButton.visible ? 2 : 1) : 0
+            Layout.column: actionRow.columns - 1
+            Layout.fillWidth: actionRow.columns === 1
             baseHeight: 48
             text: widget.view === "unset" ? "지역 고르기" : widget.view === "off" ? "설정 열기" : "지역"
             label: widget.view === "off" ? "날씨 사용 설정 열기" : "날씨 지역 설정"

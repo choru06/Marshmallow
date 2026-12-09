@@ -300,6 +300,15 @@ Item {
             verify(readout.contentWidth <= readout.width + 1);
             verify(refresh.mapToItem(row, refresh.width, 0).x <= row.width + 1);
             verify(readout.Accessible.name.includes("35"));
+            weather.error = "관측 갱신 실패";
+            const actions = findChild(widget, "weatherActionRow");
+            const retry = findChild(widget, "weatherRetry");
+            const configure = findChild(widget, "weatherConfigure");
+            tryCompare(actions, "columns", 1);
+            tryVerify(() => retry.visible && retry.height >= 48 && configure.height >= 48);
+            verify(retry.mapToItem(actions, retry.width, 0).x <= actions.width + 1);
+            verify(configure.mapToItem(actions, configure.width, 0).x <= actions.width + 1);
+            verify(configure.y >= retry.y + retry.height);
         }
         function test_sugar_weather_art_is_observed_and_respects_graphics_preferences() {
             selectSaved();
