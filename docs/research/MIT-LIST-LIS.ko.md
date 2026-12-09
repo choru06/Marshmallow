@@ -4,7 +4,7 @@
 
 ## 검증
 
-V8 production baseline/candidate 15,000 small + 20 dense exact edit plan 비교, nonstring/identity keys 4개 비교. 신규 RED 1 fail → GREEN 3/3. 대표 8k 인접 교환의 모든 Map.get 호출 103822→16000. 5 paired AB/BA, 1 warmup, Date.now ms, checksums exact.
+V8 production baseline/candidate 15,000 small + 20 dense exact edit plan 비교, nonstring/identity keys 4개 비교. 신규 RED 1 fail → GREEN 3/3. 기존 ListSync 및 ordered test 본문 15/15, 120956개 단언 통과 (V8 Node API 대역). 대표 8k 인접 교환의 모든 Map.get 호출 103822→16000. 5 paired AB/BA, 1 warmup, Date.now ms, checksums exact.
 
 |작업|반복/표본|baseline p50|candidate p50|
 |---|---:|---:|---:|
@@ -13,7 +13,7 @@ V8 production baseline/candidate 15,000 small + 20 dense exact edit plan 비교,
 |512 shuffle|500|480|435|
 |8k unchanged|100|48|48|
 
-raw: near (1036,370),(933,362),(1004,406),(1015,381),(925,353); dense (578,497),(557,532),(551,474),(565,499),(724,588); small (500,463),(479,444),(469,424),(580,435),(480,413); unchanged (48,48),(50,48),(50,49),(48,49),(47,47). benchmark script uses a fresh seed for shuffle, so exact shuffle differs but workload type and size match. 합성 JS planner 수치이며 실제 Qt ListModel/QML 프레임 측정이 아님. 전체 checkout 및 Qt CI 미실행.
+raw: near (1036,370),(933,362),(1004,406),(1015,381),(925,353); dense (578,497),(557,532),(551,474),(565,499),(724,588); small (500,463),(479,444),(469,424),(580,435),(480,413); unchanged (48,48),(50,48),(50,49),(48,49),(47,47). benchmark script advances the same deterministic stream through the 15,020 comparison cases before shuffling. 합성 JS planner 수치이며 실제 Qt ListModel/QML 프레임 측정이 아님. 전체 checkout 및 Qt CI 미실행.
 
 ```sh
 git show da4bce187ead90236a5bd12cf4e152bbd63aafb8:companion-shell/ListSync.js >/tmp/list-old.js

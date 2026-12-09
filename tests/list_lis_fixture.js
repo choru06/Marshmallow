@@ -7,8 +7,8 @@ function random(seed=4138){
     function shuffle(values){const a=values.slice();for(let i=a.length-1;i>0;i--){const j=Math.floor(rnd()*(i+1));[a[i],a[j]]=[a[j],a[i]];}return a;}
     return {rnd,shuffle};
 }
-function* cases(){
-    const {rnd,shuffle}=random();
+function* cases(stream=random()){
+    const {rnd,shuffle}=stream;
     for(let k=0;k<15000;k++){
         const ids=Array.from({length:k%40},(_,i)=>"k"+i);
         const a=shuffle(ids).filter(()=>rnd()>.2),b=shuffle(ids.concat("new"+k)).filter(()=>rnd()>.2);

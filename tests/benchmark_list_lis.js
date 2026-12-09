@@ -2,11 +2,13 @@
 // git show da4bce187ead90236a5bd12cf4e152bbd63aafb8:companion-shell/ListSync.js >/tmp/list-old.js
 // node tests/benchmark_list_lis.js /tmp/list-old.js
 const assert=require("node:assert/strict"),fs=require("node:fs"),path=require("node:path");
-const {load,random}=require("./list_lis_fixture");
+const {load,random,cases}=require("./list_lis_fixture");
 const a=load(fs.readFileSync(process.argv[2],"utf8")),b=load(fs.readFileSync(path.join(__dirname,"../companion-shell/ListSync.js"),"utf8"));
 const rows=Array.from({length:8000},(_,i)=>"k"+i),near=rows.slice(),mid=rows.slice(0,512);
 [near[3999],near[4000]]=[near[4000],near[3999]];
-const {shuffle}=random();
+const stream=random();
+for(const _ of cases(stream)) {} // Advance to the original benchmark shuffle seed.
+const {shuffle}=stream;
 const groups=[["near",rows,near,65],["dense",rows,shuffle(rows),22],["small",mid,shuffle(mid),500],["unchanged",rows,rows,100]];
 for(const [name,x,y,reps] of groups){
     assert.deepEqual(a.keyedPatch(x,y),b.keyedPatch(x,y));
