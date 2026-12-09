@@ -109,6 +109,36 @@ fn bridge_pointer_gap(
     })
 }
 
+/// Ordinary motion within a mapped output needs neither a topology Vec nor
+/// distance ranking. A zero-distance clamped point is the exact old winner,
+/// including overlaps. Only a relative gap needs the full topology snapshot.
+fn route_pointer<I>(
+    current: Point<f64, Logical>,
+    wanted: Point<f64, Logical>,
+    relative: bool,
+    outputs: impl Fn() -> I,
+) -> Option<Point<f64, Logical>>
+where
+    I: Iterator<Item = Rectangle<i32, Logical>>,
+{
+    if let Some(exact) = outputs().filter_map(|output| clamp_pointer(wanted, output))
+        .find(|point| *point == wanted)
+    {
+        return Some(exact);
+    }
+    let nearest = |a: &Point<f64, Logical>, b: &Point<f64, Logical>| {
+        (wanted.x - a.x).hypot(wanted.y - a.y)
+            .total_cmp(&(wanted.x - b.x).hypot(wanted.y - b.y))
+    };
+    if relative {
+        let topology: Vec<_> = outputs().collect();
+        bridge_pointer_gap(current, wanted, &topology)
+            .or_else(|| topology.into_iter().filter_map(|output| clamp_pointer(wanted, output)).min_by(nearest))
+    } else {
+        outputs().filter_map(|output| clamp_pointer(wanted, output)).min_by(nearest)
+    }
+}
+
 const BTN_LEFT: u32 = 0x110;
 const BTN_RIGHT: u32 = 0x111;
 
@@ -789,12 +819,8 @@ impl State {
         let constrained = self.constrain_pointer_motion(location);
         let Some(mut location) = constrained.as_ref().map(|(position, _, _)| *position)
             .or_else(|| {
-                let outputs: Vec<_> = self.space.outputs().filter_map(|output| self.space.output_geometry(output)).collect();
-                relative.as_ref().and_then(|_| bridge_pointer_gap(pointer.current_location(), location, &outputs))
-                    .or_else(|| outputs.into_iter().filter_map(|output| clamp_pointer(location, output)).min_by(|a, b| {
-                    (location.x - a.x).hypot(location.y - a.y)
-                        .total_cmp(&(location.x - b.x).hypot(location.y - b.y))
-                }))
+                route_pointer(previous, location, relative.is_some(),
+                    || self.space.outputs().filter_map(|output| self.space.output_geometry(output)))
             }) else { return; };
         if let Some((position, surface, origin)) = &constrained {
             location = *position;
@@ -1289,6 +1315,51 @@ mod activation_tests {
 
         assert!(state.drag_snap.is_some());
         assert!(state.config.snap_zones.contains_key("after"));
+    }
+
+    #[test]
+    fn pointer_routing_fast_path_preserves_exact_gap_and_overlap_semantics() {
+        use std::cell::Cell;
+        let layouts = [
+            vec![Rectangle::new((0, 0).into(), (800, 600).into())],
+            vec![Rectangle::new((0, 0).into(), (800, 600).into()),
+                Rectangle::new((1000, 100).into(), (400, 300).into()),
+                Rectangle::new((-400, -300).into(), (400, 300).into())],
+            vec![Rectangle::new((0, 0).into(), (800, 600).into()),
+                Rectangle::new((500, 100).into(), (400, 300).into())],
+            vec![Rectangle::new((0, 0).into(), (0, 600).into())],
+            vec![],
+        ];
+        let edge = 1.0 / 1024.0;
+        let xs = [-500.0, -400.0, -edge, 0.0, 499.0, 500.0, 799.0, 800.0-edge,
+            800.0-edge/2.0, 800.0, 850.0, 999.0, 1000.0, 1399.99, 1400.0];
+        let ys = [-300.0, -edge, 0.0, 99.0, 100.0, 399.0, 400.0, 600.0-edge/2.0, 600.0];
+        for outputs in &layouts {
+            for x in xs {
+                for y in ys {
+                    let wanted = Point::from((x,y));
+                    for current in [Point::from((0.0,150.0)), Point::from((800.0-edge,150.0)),
+                        Point::from((1000.0,150.0)), Point::from((-edge,-150.0))] {
+                        for relative in [false,true] {
+                            let expected = if relative { bridge_pointer_gap(current,wanted,outputs) } else { None }
+                                .or_else(|| outputs.iter().filter_map(|&output| clamp_pointer(wanted,output))
+                                    .min_by(|a,b| (wanted.x-a.x).hypot(wanted.y-a.y)
+                                        .total_cmp(&(wanted.x-b.x).hypot(wanted.y-b.y))));
+                            assert_eq!(route_pointer(current,wanted,relative,|| outputs.iter().copied()), expected);
+                        }
+                    }
+                }
+            }
+        }
+        let visits=Cell::new(0);
+        let scans=Cell::new(0);
+        let wanted=Point::from((300.5,200.5));
+        assert_eq!(route_pointer(wanted,wanted,true,|| {
+            scans.set(scans.get()+1);
+            layouts[1].iter().copied().inspect(|_| visits.set(visits.get()+1))
+        }), Some(wanted));
+        assert_eq!(scans.get(),1);
+        assert_eq!(visits.get(),1);
     }
 
     #[test]
