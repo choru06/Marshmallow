@@ -59,5 +59,5 @@ test("collapsed output geometry sacrifices edges before the reading viewport",()
     }
     assert.equal(G.outputEdge(320,2,true),2);
     assert.equal(G.windowBudget(316,480,0,2).top,56);
-    assert.deepEqual(G.windowBudget(1,1,1000,2),{pad:0,top:0,height:1,bottomEdge:0});
+    assert.deepEqual({...G.windowBudget(1,1,1000,2)},{pad:0,top:0,height:1,bottomEdge:0});
 });
