@@ -538,6 +538,7 @@ FocusScope {
                 }
                 Mascot {
                     objectName: "boardMascot"
+                    interactive: true
                     visible: board.theme.widgetShowMascot
                     presentationActive: board.presentationActive
                     theme: board.theme

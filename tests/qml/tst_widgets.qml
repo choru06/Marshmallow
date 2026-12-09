@@ -1203,7 +1203,11 @@ Item {
             const mascot = findChild(board, "boardMascot");
             verify(mascot !== null);
             compare(mascot.presentationActive, true);
+            compare(mascot.interactive, true);
+            const target = findChild(mascot, "mascotTouchTarget");
+            verify(target !== null && target.enabled);
             board.presentationActive = false;
+            compare(target.enabled, false);
             compare(mascot.presentationVisible, false, "no breathing or blinking behind a maximized window");
             compare(findChild(mascot, "mascotBreathing").running, false);
             board.presentationActive = true;
