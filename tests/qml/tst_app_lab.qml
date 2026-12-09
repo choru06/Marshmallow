@@ -97,6 +97,23 @@ Item {
             helper.reply(detail());
             wait(30);
         }
+        function test_completion_does_not_release_selection_before_commit() {
+            choose();
+            verify(lab.saveProfile());
+            let nested = null;
+            const reenter = () => { if (!lab.busy) nested = lab.selectApp("example.files"); };
+            lab.busyChanged.connect(reenter);
+            helper.reply(detail(profile(), false));
+            lab.busyChanged.disconnect(reenter);
+            compare(nested, false);
+            compare(lab.selectedId, "example.paint");
+            compare(lab.savedProfile.engine, "qt");
+            verify(!lab.busy);
+            verify(lab.selectApp("example.files"));
+            compare(helper.request.appId, "example.files");
+            helper.reply(detail());
+        }
+
         function test_first_page_requests_deferred_catalog() {
             const state = createTemporaryObject(deferredLab, root);
             verify(state !== null);
