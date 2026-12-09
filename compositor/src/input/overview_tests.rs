@@ -57,6 +57,33 @@ fn overview_cancels_snap_assist_pointer_pick_and_drains_its_release() {
 }
 
 #[test]
+fn unplugged_pointer_cannot_commit_an_armed_overview_or_assist_action() {
+    let mut server = TestServer::new();
+    let mut client = server.connect();
+    let candidate = server.window(&mut client, 240, 160);
+    let anchor = server.window(&mut client, 240, 160);
+    server.state.snap_window(&anchor.window, crate::wm::geometry::SnapSide::Left);
+    server.state.next_snap_assist();
+    server.state.on_pointer_motion((600.0, 300.0).into(), 1);
+    server.state.on_pointer_button(BTN_LEFT, ButtonState::Pressed, 2);
+    assert!(server.state.assist_pointer.active());
+    server.state.release_removed_buttons(&[BTN_LEFT], 3);
+    assert!(!server.state.assist_pointer.active());
+    assert!(!server.state.is_snapped(&candidate.window));
+
+    server.state.toggle_overview();
+    let layout = server.state.overview.as_ref().unwrap().layout(server.state.output_geometry()).unwrap();
+    let card = layout.cards[0].1;
+    let point = card.loc.to_f64() + Point::<f64, Logical>::from((20.0, 20.0));
+    server.state.on_pointer_motion(point, 4);
+    server.state.on_pointer_button(BTN_LEFT, ButtonState::Pressed, 5);
+    assert!(server.state.overview_pointer_press.is_some());
+    server.state.release_removed_buttons(&[BTN_LEFT], 6);
+    assert!(server.state.overview.is_some());
+    assert!(server.state.overview_buttons.is_empty());
+}
+
+#[test]
 fn snap_assist_pointer_release_creates_a_group() {
     use crate::config::SnapGroupAction;
 

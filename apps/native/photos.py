@@ -110,12 +110,30 @@ def rotate_crop(ratio, width, height):
     return bounds[0] / height, bounds[1] / width, h / height, w / width
 
 
-def edit_geometry(source, turns, ratio):
+def edit_geometry(source, turns, ratio, *, preview=None):
     """Rotate and crop once; the result remains an immutable brightness base."""
     if turns not in range(4):
         raise ValueError("invalid-edit")
     if source.isNull():
         raise ValueError("empty-photo")
+    if preview is not None and preview.size() != source.size():
+        # Resolve crop pixels on the full image, not on a downsampled grid.
+        width, height = source.width(), source.height()
+        rw, rh = (height, width) if turns % 2 else (width, height)
+        x, y, w, h = crop_bounds(rw, rh, ratio)
+        if (x, y, w, h) == (0, 0, rw, rh):
+            return edit_geometry(preview, turns, "original")
+        # Invert the quarter-turn so only the selected source rectangle is
+        # copied and scaled. Never rotate the entire full-size image for UI.
+        bounds = ((x, y, w, h), (y, height - x - w, h, w),
+                  (width - x - w, height - y - h, w, h),
+                  (width - y - h, x, h, w))[turns]
+        image = source.copy(*bounds)
+        limit = max(preview.width(), preview.height())
+        if max(image.width(), image.height()) > limit:
+            image = image.scaled(limit, limit, Qt.AspectRatioMode.KeepAspectRatio,
+                                 Qt.TransformationMode.SmoothTransformation)
+        return edit_geometry(image, turns, "original")
     image = source.transformed(QTransform().rotate(turns * 90)) if turns else QImage(source)
     bounds = crop_bounds(image.width(), image.height(), ratio)
     if bounds != (0, 0, image.width(), image.height()):

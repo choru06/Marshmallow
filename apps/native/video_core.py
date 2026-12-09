@@ -1,4 +1,4 @@
-"""Bounded local video queue and plain-text SubRip parsing, without Qt."""
+"""Bounded local video queue and plain-text SubRip and WebVTT parsing, without Qt."""
 from bisect import bisect_right
 from itertools import groupby
 from pathlib import Path
@@ -89,32 +89,92 @@ def _ms(parts):
     return ((h * 60 + m) * 60 + s) * 1000 + ms
 
 
+VTT_TIME = r'(?:([0-9]{2}):)?([0-5][0-9]):([0-5][0-9])\.([0-9]{3})'
+VTT_TIMING = re.compile(VTT_TIME + r'[ \t]+-->[ \t]+' + VTT_TIME + r'(?:[ \t]+[^\n]*)?')
+VTT_ENTITY = re.compile(r'&(amp|lt|gt|lrm|rlm|nbsp);')
+VTT_ENTITIES = {'amp': '&', 'lt': '<', 'gt': '>', 'lrm': '\u200e', 'rlm': '\u200f', 'nbsp': '\u00a0'}
+VTT_TAG = re.compile(r'<(?:v[ \t]+([^<>\n]+)|/?(?:b|i|u|ruby|rt|c(?:\.[\w-]+)*|lang(?:[ \t]+[^<>\n]+)?|v))>')
+
+
+def _vtt_ms(parts):
+    return _ms((parts[0] or '0', *parts[1:]))
+
+
+def _vtt_cues(text):
+    # A bounded number of metadata/comment blocks as well as cue blocks.
+    # A timestamp map describes a different timeline, so do not guess it.
+    blocks = re.split(r'\n[ \t]*\n+', text.rstrip('\n'), maxsplit=MAX_CUES * 2 + 1)
+    if len(blocks) > MAX_CUES * 2 + 1:
+        raise ValueError('subtitle-limit')
+    if not re.fullmatch(r'WEBVTT(?:[ \t][^\n]*)?', blocks[0]) or '-->' in blocks[0]:
+        raise ValueError('subtitle-format')
+    cues = []
+    for block in blocks[1:]:
+        lines = block.split('\n', 2)
+        first = lines[0]
+        if first == 'NOTE' or first.startswith(('NOTE ', 'NOTE\t')):
+            continue
+        if first in ('STYLE', 'REGION') and not any('-->' in line for line in lines):
+            continue
+        if '-->' in first:
+            timing = first
+            body = '\n'.join(lines[1:])
+        elif len(lines) == 3:
+            timing, body = lines[1:]
+        else:
+            raise ValueError('subtitle-format')
+        match = VTT_TIMING.fullmatch(timing.strip(' \t'))
+        if not match or timing.count('-->') != 1 or len(body) > 1000:
+            raise ValueError('subtitle-format')
+        start, end = _vtt_ms(match.groups()[:4]), _vtt_ms(match.groups()[4:])
+        # Inline timestamps need a separate karaoke timeline. Reject instead
+        # of showing text at the wrong moment. Render all supported tags as
+        # plain text, preserving the speaker label and decoding once.
+        if re.search(r'<[0-9][^<>\n]*>', body):
+            raise ValueError('subtitle-format')
+        body = VTT_TAG.sub(lambda tag: tag[1] + ': ' if tag[1] else '', body)
+        body = VTT_ENTITY.sub(lambda entity: VTT_ENTITIES[entity[1]], body)
+        if end <= start or not body.strip():
+            raise ValueError('subtitle-format')
+        if len(cues) >= MAX_CUES:
+            raise ValueError('subtitle-limit')
+        cues.append((start, end, body))
+    if not cues:
+        raise ValueError('subtitle-format')
+    return cues
+
+
 class Subtitles:
-    def __init__(self, raw):
+    def __init__(self, raw, *, webvtt=False):
         if len(raw) > MAX_SUBTITLE_BYTES:
             raise ValueError('subtitle-limit')
-        text = raw.decode('utf-8-sig').replace('\r\n', '\n').replace('\r', '\n').strip()
+        text = raw.decode('utf-8-sig').replace('\r\n', '\n').replace('\r', '\n')
+        if not webvtt:
+            text = text.strip()
         if not text or '\0' in text:
             raise ValueError('subtitle-format')
-        # Reject an over-limit cue count without materializing all blocks.
-        # Consume all blank lines, including whitespace-only lines, with a
-        # flat character class to avoid a per-line regex backtracking stack.
-        blocks = re.split(r'\n[ \t]*\n[ \t\n]*', text, maxsplit=MAX_CUES)
-        if len(blocks) > MAX_CUES:
-            raise ValueError('subtitle-limit')
-        self.cues = []
-        for block in blocks:
-            lines = block.split('\n', 2)
-            if len(lines) < 3 or not re.fullmatch(r'[0-9]{1,9}', lines[0].strip()):
-                raise ValueError('subtitle-format')
-            timing = TIMING.fullmatch(lines[1].strip())
-            if not timing:
-                raise ValueError('subtitle-format')
-            start, end = _ms(timing.groups()[:4]), _ms(timing.groups()[4:])
-            body = lines[2]
-            if end <= start or len(body) > 1000 or not body.strip():
-                raise ValueError('subtitle-format')
-            self.cues.append((start, end, body))
+        if webvtt:
+            self.cues = _vtt_cues(text)
+        else:
+            # Reject an over-limit cue count without materializing all blocks.
+            # Consume all blank lines, including whitespace-only lines, with a
+            # flat character class to avoid a per-line regex backtracking stack.
+            blocks = re.split(r'\n[ \t]*\n[ \t\n]*', text, maxsplit=MAX_CUES)
+            if len(blocks) > MAX_CUES:
+                raise ValueError('subtitle-limit')
+            self.cues = []
+            for block in blocks:
+                lines = block.split('\n', 2)
+                if len(lines) < 3 or not re.fullmatch(r'[0-9]{1,9}', lines[0].strip()):
+                    raise ValueError('subtitle-format')
+                timing = TIMING.fullmatch(lines[1].strip())
+                if not timing:
+                    raise ValueError('subtitle-format')
+                start, end = _ms(timing.groups()[:4]), _ms(timing.groups()[4:])
+                body = lines[2]
+                if end <= start or len(body) > 1000 or not body.strip():
+                    raise ValueError('subtitle-format')
+                self.cues.append((start, end, body))
         # Build a bounded interval index once. End boundaries are exclusive;
         # simultaneous starts retain the original file order.
         self.cues.sort(key=lambda cue: cue[0])
@@ -149,7 +209,7 @@ class Subtitles:
 
 
 def load_subtitles(value):
-    path, expected = regular(value, {'.srt'})
+    path, expected = regular(value, {'.srt', '.vtt'})
     if expected[2] > MAX_SUBTITLE_BYTES:
         raise ValueError('subtitle-limit')
     pinned = os.open(path, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC)
@@ -170,4 +230,4 @@ def load_subtitles(value):
             os.close(fd)
     finally:
         os.close(pinned)
-    return Subtitles(raw)
+    return Subtitles(raw, webvtt=path.suffix.lower() == '.vtt')

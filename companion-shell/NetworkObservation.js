@@ -25,3 +25,20 @@ function validIp(value, family, allowZone) {
     return groups.every(group=>/^[0-9a-f]{1,4}$/i.test(group))
         && (sides.length===2?groups.length<8:groups.length===8);
 }
+
+// An identical address in a new observation is not the same user intent.
+function sameCopy(a,b) {
+    return !!a && !!b && a.observation===b.observation && a.payload===b.payload
+        && a.payload!=="" && a.allowed===true && b.allowed===true;
+}
+function connectivityMark(state, resolution) {
+    if (resolution===true) {
+        if (state==="resolved") return "check";
+        if (state==="unresolved") return "cross";
+    } else {
+        if (state==="full") return "check";
+        if (state==="limited" || state==="portal") return "attention";
+        if (state==="none") return "cross";
+    }
+    return "unknown";
+}

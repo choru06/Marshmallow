@@ -35,10 +35,17 @@ function reveal(position, origin, contentHeight, height, top, bottom, padding, a
 // Map the same painted target for both shell scroll containers. Clipping
 // ancestors bound the target; never scroll the parent to a nested editor's
 // invisible content. The canvas itself is not a clip in content coordinates.
-function mappedQuad(item, canvas) {
+function mappedQuad(item, canvas, localRect) {
     if (!(item.width>0 && item.height>0)) return null;
-    const quad=[item.mapToItem(canvas,0,0),item.mapToItem(canvas,item.width,0),
-                item.mapToItem(canvas,item.width,item.height),item.mapToItem(canvas,0,item.height)];
+    let left=0, top=0, right=item.width, bottom=item.height;
+    if (localRect) {
+        if (![localRect.x,localRect.y,localRect.width,localRect.height].every(Number.isFinite)) return null;
+        left=Math.max(left,localRect.x); top=Math.max(top,localRect.y);
+        right=Math.min(right,localRect.x+localRect.width); bottom=Math.min(bottom,localRect.y+localRect.height);
+        if (!(right>left && bottom>top)) return null;
+    }
+    const quad=[item.mapToItem(canvas,left,top),item.mapToItem(canvas,right,top),
+                item.mapToItem(canvas,right,bottom),item.mapToItem(canvas,left,bottom)];
     return quad.every(p=>Number.isFinite(p.x)&&Number.isFinite(p.y)) ? quad : null;
 }
 function cross(a,b,p) {
@@ -54,24 +61,8 @@ function signedArea(points) {
 // Clipping may leave a polygon with more than four vertices. Mirrored
 // transforms reverse the winding, so determine the interior per clip.
 function clipPolygon(points, quad) {
-    const area=signedArea(quad), winding=Math.sign(area);
+    const winding=Math.sign(signedArea(quad));
     if (!winding) return [];
-    // Most focused controls are already inside an axis-aligned clip. Prove
-    // containment using the actual mapped corners, never their approximate
-    // bounding box for a rotated/sheared quadrilateral.
-    const a=quad[0], b=quad[1], c=quad[2], d=quad[3];
-    if (Number.isFinite(area) && ((a.y===b.y && b.x===c.x && c.y===d.y && d.x===a.x)
-            || (a.x===b.x && b.y===c.y && c.x===d.x && d.y===a.y))) {
-        const left=Math.min(a.x,c.x), right=Math.max(a.x,c.x);
-        const top=Math.min(a.y,c.y), bottom=Math.max(a.y,c.y);
-        let inside=true;
-        for (const point of points) {
-            if (!(point.x>=left && point.x<=right && point.y>=top && point.y<=bottom)) {
-                inside=false; break;
-            }
-        }
-        if (inside) return points;
-    }
     for(let i=0;i<quad.length && points.length;i++) {
         const a=quad[i], b=quad[(i+1)%quad.length], next=[];
         let previous=points[points.length-1], before=winding*cross(a,b,previous);
@@ -107,13 +98,18 @@ function clipX(points, edge, sign) {
     }
     return next;
 }
-function visibleBounds(item, canvas, left, right) {
+function visibleBounds(item, canvas, left, right, localRect) {
+    if (left && typeof left === "object") {
+        localRect = left;
+        left = undefined;
+        right = undefined;
+    }
     if (!item || !item.visible || item===canvas) return null;
     // Reject foreign focus before mapping any points.
     let ancestor=item.parent;
     while (ancestor && ancestor!==canvas) ancestor=ancestor.parent;
     if (ancestor!==canvas) return null;
-    let points=mappedQuad(item,canvas);
+    let points=mappedQuad(item,canvas,localRect);
     if (!points || !signedArea(points)) return null;
     ancestor=item.parent;
     while(ancestor && ancestor!==canvas) {
@@ -128,11 +124,11 @@ function visibleBounds(item, canvas, left, right) {
     }
     if (left !== undefined || right !== undefined) {
         if (!Number.isFinite(left) || !Number.isFinite(right) || right<=left) return null;
-        // The vertical reveal does not need new vertices when every mapped
-        // point is already in the horizontal viewport.
+        // A contained polygon is unchanged by either horizontal plane.
+        // Keep the ancestor polygon algorithm independent of this fast path.
         let inside=true;
-        for (const point of points) {
-            if (!(point.x>=left && point.x<=right)) { inside=false; break; }
+        for (const p of points) {
+            if (!(p.x>=left && p.x<=right)) { inside=false; break; }
         }
         if (!inside) {
             points=clipX(clipX(points,left,1),right,-1);
@@ -140,10 +136,18 @@ function visibleBounds(item, canvas, left, right) {
         }
     }
     let top=Infinity, bottom=-Infinity;
-    for (const point of points) {
-        top=Math.min(top,point.y);
-        bottom=Math.max(bottom,point.y);
+    for (const p of points) {
+        top=Math.min(top,p.y); bottom=Math.max(bottom,p.y);
     }
     return ancestor===canvas && Number.isFinite(top) && Number.isFinite(bottom)
         && bottom>top ? {top,bottom} : null;
+}
+
+// Explicit editing may reveal the insertion caret inside a tall editor.
+// Use the real painted caret, never change editor scroll position or text.
+function editBounds(item, canvas, left, right) {
+    if (!item) return null;
+    const cursor=item.cursorRectangle;
+    return cursor ? visibleBounds(item,canvas,left,right,cursor) || visibleBounds(item,canvas,left,right)
+                  : visibleBounds(item,canvas,left,right);
 }

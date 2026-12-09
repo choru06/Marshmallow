@@ -28,6 +28,8 @@ function workloads(){
         for(let j=0;j<1+i%4;j++)parent=item(parent,-20,-50,500,2000,0,true);
         contained.push([item(parent,10+i%80,100+i%600,48,48,0,false),canvas,0,400]);
     }
-    return {mixed,contained};
+    const direct=contained.map(([child,canvas,left,right])=>[{...child,parent:canvas},canvas,left,right]);
+    const caret=mixed.slice(0,5000).map(([child,canvas,left,right],i)=>[{...child,cursorRectangle:{x:i%20-5,y:i%30-5,width:2,height:12}},canvas,left,right]);
+    return {mixed,contained,direct,caret};
 }
 module.exports=workloads;

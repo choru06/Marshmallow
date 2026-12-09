@@ -97,6 +97,47 @@ class ScopedOpenTests(unittest.TestCase):
         with self.assertRaises(folders.FolderError):
             folders.open_result(str(self.root), str(self.root.parent / 'outside.blend'), token)
 
+    def test_preview_requires_scan_token_before_reading_and_preserves_legacy_shape(self):
+        import recent_files
+        path = self.parent / 'model.txt'
+        path.write_text('original')
+        token = self.token(path)
+        args = ['preview-result', str(self.root), str(path)]
+        self.assertEqual(folders.main(args + [token]),
+                         {'path':str(path),'kind':'text','text':'original','truncated':False,'openToken':token})
+        self.assertEqual(folders.main(args),
+                         {'path':str(path),'kind':'text','text':'original','truncated':False})
+        for replace in (False,True):
+            token = self.token(path)
+            if replace:
+                path.rename(self.parent / 'retired.txt')
+            path.write_text('replacement' if replace else 'changed')
+            with patch.object(recent_files,'text_preview',side_effect=AssertionError('stale decode')):
+                with self.assertRaises(folders.FolderError):
+                    folders.main(args + [token])
+        for bad in ('', 'a'*63, 'z'*64):
+            with self.assertRaises(folders.FolderError):
+                folders.main(args + [bad])
+
+    def test_preview_rejects_replaced_parent_and_change_during_decode(self):
+        import recent_files
+        path = self.parent / 'model.txt'
+        path.write_text('original')
+        token = self.token(path)
+        self.parent.rename(self.root / 'Moved')
+        self.parent.mkdir()
+        path.write_text('original')
+        with self.assertRaises(folders.FolderError):
+            folders.preview_result(str(self.root),str(path),token)
+        token = self.token(path)
+        decode = recent_files.text_preview
+        def changed(stream):
+            result = decode(stream)
+            path.write_text('modified')
+            return result
+        with patch.object(recent_files,'text_preview',side_effect=changed), self.assertRaises(folders.FolderError):
+            folders.preview_result(str(self.root),str(path),token)
+
 
 if __name__ == '__main__':
     unittest.main()

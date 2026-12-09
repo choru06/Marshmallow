@@ -110,20 +110,31 @@ def _stamp(info):
 
 
 def _read(folder, name, *, private=False):
-    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=folder)
-    with os.fdopen(fd, 'rb') as stream:
-        info = os.fstat(stream.fileno())
+    # Inspect the inode without opening an unexpected device or FIFO.
+    pinned = os.open(name, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=folder)
+    try:
+        info = os.fstat(pinned)
         if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_size > LIMIT
                 or info.st_mode & (0o077 if private else 0o022)):
             raise ValueError('unsafe settings file')
-        # The observed size is a hint, not a replacement for the byte limit.
-        raw = stream.read(min(info.st_size, LIMIT) + 1)
-        if len(raw) > info.st_size and len(raw) <= LIMIT:
-            raw += stream.read(LIMIT + 1 - len(raw))
-        if (len(raw) > LIMIT or _stamp(info) != _stamp(os.fstat(stream.fileno()))
-                or _stamp(info) != _stamp(os.stat(name, dir_fd=folder, follow_symlinks=False))):
-            raise ValueError('settings changed during read')
-    return raw, _stamp(info)
+        stamp = _stamp(info)
+        fd = os.open(f'/proc/self/fd/{pinned}', os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+        try:
+            with os.fdopen(fd, 'rb', closefd=False) as stream:
+                if _stamp(os.fstat(fd)) != stamp:
+                    raise ValueError('settings changed during read')
+                # The observed size is a hint, not a replacement for the byte limit.
+                raw = stream.read(min(info.st_size, LIMIT) + 1)
+                if len(raw) > info.st_size and len(raw) <= LIMIT:
+                    raw += stream.read(LIMIT + 1 - len(raw))
+                if (len(raw) > LIMIT or stamp != _stamp(os.fstat(fd))
+                        or stamp != _stamp(os.stat(name, dir_fd=folder, follow_symlinks=False))):
+                    raise ValueError('settings changed during read')
+        finally:
+            os.close(fd)
+        return raw, stamp
+    finally:
+        os.close(pinned)
 
 
 def _verify_stage(folder, name, fd, written):

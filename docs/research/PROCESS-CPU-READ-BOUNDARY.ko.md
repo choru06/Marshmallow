@@ -1,0 +1,4 @@
+# CPU aggregate observation elapsed boundary
+기준 a71d92b0f9588771014f91f1316386182dcb86b1. aggregate/per-core CPU는 두 /proc/stat read 시작 시점만 비교해 마지막 read가 suspend/stall을 포함하면 정상 수치로 게시할 수 있고, clock regression이 warm baseline에 남을 수 있었다. 각 read 완료 BOOTTIME 확인 및 first start~last end 5초 예산 적용. 무효 CPU baseline은 empty로 저장하고, 코어 이름, fresh process identities, memory/GPU 및 기존 process baseline reuse를 유지한다. 추가 clock read만 발생, /proc read 수 또는 sleep 증가 없음. 커널 I/O 자체를 중단하거나 physical suspend를 검증한 것은 아니다.
+
+CPython 3.13.5: 원본/후보 ProcessResourceSampler 전체 클래스 FNV bee05186/4ddcec19. 모의 elapsed clock 5/5 비교 테스트 통과. 마지막 6초 stall, 두 읽기 합계 5초 초과, 첫/마지막 clock regression에서 원본 50% 표시→후보 unknown. 마지막 regression 이후 warm CPU 1회 더 unknown, 다음 정상 표본 50% 복구, process warm scan count 유지. 정상 cold/warm 출력 동등. process combiner 및 GPU/memory provider fixture 사용. CI 기존 test_process_resources.py에 실제 observation fixture를 사용하는 신규 5 tests 추가, 전체 checkout/실제 절전 미검증.

@@ -6,7 +6,7 @@ from pathlib import Path
 import re
 import sqlite3
 import uuid
-from .notes_store import private_path, search_key
+from .notes_store import PrivateStorageIdentity, search_key
 
 MAX_TASKS = 2000
 MAX_REVISION = 2**53 - 1
@@ -76,9 +76,12 @@ def identity(task_id, revision, *, advance=True):
 
 class TaskStore:
     def __init__(self, path):
-        self.db = sqlite3.connect(private_path(path), timeout=0.2, isolation_level=None)
+        self._storage = PrivateStorageIdentity(path)
+        self.path = self._storage.path
+        self.db = sqlite3.connect(self.path, timeout=0.2, isolation_level=None)
         self.db.row_factory = sqlite3.Row
         try:
+            self._storage.check()
             self.db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, MAX_TASK_ROW_BYTES)
             self.db.execute('PRAGMA trusted_schema=OFF')
             # A current database needs only a consistent read snapshot. Do
@@ -103,10 +106,13 @@ class TaskStore:
 
     @contextmanager
     def transaction(self, *, write=True):
+        self._storage.check()
         self.db.execute('BEGIN IMMEDIATE' if write else 'BEGIN')
         try:
             yield
+            self._storage.check()
             self.db.execute('COMMIT')
+            self._storage.check()
         except BaseException:
             if self.db.in_transaction:
                 self.db.execute('ROLLBACK')
@@ -132,7 +138,14 @@ class TaskStore:
                 self.db.execute('INSERT INTO tasks VALUES (?,1,?,?,?,?,?,0)', (task_id, *content))
             else:
                 identity(task_id, revision)
-                if self.db.execute('UPDATE tasks SET revision=revision+1,title=?,project=?,planned=?,details=?,checklist=? WHERE id=? AND revision=?', (*content, task_id, revision)).rowcount != 1:
+                changed = self.db.execute(
+                    'UPDATE tasks SET revision=revision+1,title=?,project=?,planned=?,details=?,checklist=? '
+                    'WHERE id=? AND revision=? AND (title,project,planned,details,checklist) IS NOT (?,?,?,?,?)',
+                    (*content, task_id, revision, *content)).rowcount
+                # A zero-row UPDATE can be a no-op or a stale/deleted row.
+                # Distinguish them under the same writer transaction.
+                if not changed and self.db.execute(
+                        'SELECT 1 FROM tasks WHERE id=? AND revision=?', (task_id, revision)).fetchone() is None:
                     raise ValueError('conflict')
         return task_id
 
@@ -201,6 +214,7 @@ class TaskStore:
         return True
 
     def view(self, today, mode, project='', query=''):
+        self._storage.check()
         today = civil(today)
         if mode not in ('inbox', 'today', 'upcoming', 'projects', 'done', 'all'):
             raise ValueError('invalid-view')
@@ -263,4 +277,5 @@ class TaskStore:
             row['checked'] = sum(item['done'] for item in items)
             row['total'] = len(items)
             visible.append(row)
+        self._storage.check()
         return {'rows': visible, 'counts': counts, 'projects': [{'name': name, 'count': count} for name, count in sorted(projects.items(), key=lambda pair: search_key(pair[0]))]}

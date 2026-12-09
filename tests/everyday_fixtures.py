@@ -12,7 +12,9 @@ def prepare(work: Path):
     imports = work / "imports"
     shutil.copytree(ROOT / "tests/qml/stubs", imports)
     singleton = imports / "Quickshell/Quickshell.qml"
-    singleton.write_text(singleton.read_text().replace("QtObject {", 'QtObject {\n    property string clipboardText: ""'))
+    text = singleton.read_text()
+    if "clipboardText" not in text:
+        singleton.write_text(text.replace("QtObject {", 'QtObject {\n    property string clipboardText: ""'))
     # Surface.qml compiles each page's component. These existing pages and external
     # services are outside this suite; the Surface, Controls and all new UI are real.
     for name in ("Launcher", "Windows", "Notifications", "Memo", "Tips"):

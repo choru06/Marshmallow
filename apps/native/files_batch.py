@@ -5,13 +5,31 @@ from typing import Optional
 from .files_batch_copy import MAX_BATCH
 
 
-def trash_candidates(snapshot, rows, supported, selected=None):
+def _trash_candidate_rows(snapshot, rows, supported, selected=None):
     if not snapshot.get('directoryIdentity'):
-        return {}
+        return
     identities = snapshot.get('mutationIdentities', {})
-    return {row['path']: identities[row['path']] for row in rows
-            if (selected is None or row['path'] in selected)
-            and row.get('canTrash') is True and row['path'] in identities and supported(row['path'])}
+    for row in rows:
+        path = row['path']
+        if ((selected is None or path in selected) and row.get('canTrash') is True
+                and path in identities and supported(path)):
+            yield path, identities[path]
+
+
+def trash_candidates(snapshot, rows, supported, selected=None):
+    return dict(_trash_candidate_rows(snapshot, rows, supported, selected))
+
+
+def select_all_trash_files(snapshot, rows, selection, supported):
+    # Only paths in the current selection's file domain count toward the
+    # limit. Stop once failure is certain, without mutating the selection.
+    selected = {path for path, kind in selection.allowed.items() if kind == 'file'}
+    candidates = {}
+    for path, identity in _trash_candidate_rows(snapshot, rows, supported, selected):
+        candidates[path] = identity
+        if len(candidates) > MAX_BATCH:
+            return False
+    return selection.select_all_files(candidates)
 
 
 def make_trash_batch(snapshot, rows, paths, supported):

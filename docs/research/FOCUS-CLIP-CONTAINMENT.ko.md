@@ -1,10 +1,12 @@
-# Focus clipping: exact containment fast path
+# 포커스 수평 clipping 최적화 (Wave 7 재통합)
 
-기준 16a4d8c568bd56edc8df0052e80f53591b2b710f. FocusScrollView 및 ToolPage가 공유하는 mapped focus clipping에서 사각형 안에 완전히 포함된 quad는 Sutherland–Hodgman 네 단계의 배열 생성/교차 연산이 필요 없다. 실제 네 corner가 정확한 축 정렬/90도/반사 사각형인지 확인하고 모든 점이 내부일 때 원래 polygon을 반환한다. 회전·shear·부분 교차에는 기존 알고리즘. 수평 viewport 안에 완전히 포함된 경우도 clipX 2회 생략. 마지막 Y extent의 임시 배열 제거. geometry/threshold/scroll 정책/시각적 결과 유지.
+기준: `da4bce187ead90236a5bd12cf4e152bbd63aafb8`. #1619와 중복되는 ancestor 사각형 최적화는 제외하고, 마지막 수평 viewport clipping에서 완전 포함된 다각형의 두 임시 배열 및 교차 계산을 생략합니다. Y 범위는 순회로 산출합니다. Wave 7의 localRect/caret 처리와 ancestor clipping은 유지합니다.
 
-검증: 실제 production JS V8 실행, 기존 focus geometry 6개 테스트 + original clipping differential (25,000 mixed + 1,000 contained) 전부 통과, 82384 assertions. 앞선 25,000 random mixed에서 6,641개 유효 결과 포함, byte-identical JSON. 50,000 calls/sample, 3 warmups + 15 alternating pairs, V8 Date.now model: contained P50 746→352ms/P95 832→403ms; mixed P50 342→349ms/P95 384→380ms. 일반 축 정렬 경로 개선, mixed 중앙값 약 2% 비용 증가를 공개하며 Qt event/render latency 주장 없음. 실제 benchmark 스크립트는 performance.now 사용. 기존 Node 테스트 파일은 CI glob에 포함됨. Qt runtime 미실행, Draft.
+실제 production JS V8 실행: 8 tests / 98391 assertions, 독립 baseline 비교 42000개 일치. 50,000 calls/sample, warmup 3회, AB/BA 15쌍, Date.now ms. P50/P95:
 
-```sh
-node --test tests/test_focus_geometry.js
-node tests/benchmark_focus_geometry.js
-```
+- direct: 132→88 / 141→105
+- contained: 717→660 / 743→688
+- mixed: 325→321 / 361→328
+- caret: 497→494 / 537→530
+
+재현: `node tests/test_focus_geometry.js`, `node tests/benchmark_focus_geometry.js da4bce187ead90236a5bd12cf4e152bbd63aafb8`. 실제 Qt/GPU/FPS 측정은 아님. 최신 main을 merge parent로 포함하여 충돌 해소. 기존 PR의 ancestor 실험 결과는 이전 커밋 기록에 보존.

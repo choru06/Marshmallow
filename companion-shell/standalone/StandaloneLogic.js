@@ -383,12 +383,14 @@ function windowOutputTopology(screens) {
         if (!screen) continue;
         const name=screen.name, x=screen.x, y=screen.y, width=screen.width, height=screen.height;
         if (typeof name !== "string" || !name || name.length>128
-                || /[\x00-\x1f\x7f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/.test(name)
-                || ![x,y,width,height].every(Number.isFinite) || width<=0 || height<=0) continue;
-        const right=x+width, bottom=y+height;
-        if (![right,bottom].every(Number.isFinite)) continue;
+                || /[\x00-\x1f\x7f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/.test(name)) continue;
+        // Geometry may be temporarily unavailable during hotplug. It cannot
+        // make another live object with the same identity unambiguous.
         if (names.has(name)) return null;
         names.add(name);
+        if (![x,y,width,height].every(Number.isFinite) || width<=0 || height<=0) continue;
+        const right=x+width, bottom=y+height;
+        if (![right,bottom].every(Number.isFinite)) continue;
         rows.push({name:name,left:x,top:y,right:right,bottom:bottom});
     }
     return rows;
@@ -1023,6 +1025,33 @@ function validOutputMove(row,choice,workspaces,screens,caps,epoch) {
     const fields=["id","appId","from","fromOutput","output","workspaceRef","sessionEpoch"];
     return outputMoveChoices(row,workspaces,screens,caps,epoch)
         .some(candidate=>fields.every(key=>candidate[key]===choice[key]));
+}
+
+// Freeze the semantic move, not a live selection/index. The output move
+// retains its existing stricter destination-active contract. Ordinary
+// workspace moves also support the ext-toplevel backend's null output.
+function workspaceMoveIntent(kind,row,target,workspaces,screens,caps,epoch) {
+    if (!row || typeof row.id!=="string" || !row.id || typeof row.appId!=="string"
+            || !Number.isInteger(epoch) || epoch<0) return null;
+    const base=[kind,epoch,row.id,row.appId,row.workspaceRef??null,row.workspace??null,row.output??null];
+    if (kind==="move-output") {
+        if (!validOutputMove(row,target,workspaces,screens,caps,epoch)) return null;
+        return {key:JSON.stringify([...base,target.from,target.fromOutput,target.output,target.workspaceRef]),
+            verb:kind,argument:target};
+    }
+    if (kind==="move-workspace-ref") {
+        if (!canMoveToWorkspace(row,workspaces,target,caps)) return null;
+        const from=workspaces.find(ws=>ws.id===row.workspaceRef);
+        const to=workspaces.find(ws=>ws.id===target);
+        return {key:JSON.stringify([...base,target,from.output??null,to.output??null]),
+            verb:kind,argument:{id:row.id,workspaceRef:target}};
+    }
+    if (kind==="move-workspace" && canMoveWorkspace(row,target,caps))
+        return {key:JSON.stringify([...base,target]),verb:kind,argument:{id:row.id,workspace:target}};
+    return null;
+}
+function sameWorkspaceMove(a,b) {
+    return !!a && !!b && a.key===b.key;
 }
 
 // Bluetooth discovery and pairing (daemon bt_pairing.rs). The daemon owns all

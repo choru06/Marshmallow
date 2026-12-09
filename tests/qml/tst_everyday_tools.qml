@@ -502,6 +502,41 @@ Item {
             compare(input.text,"🇰 🇷\nᄒ ᅡ ᆫ");
         }
 
+        function test_text_actions_reject_replaced_and_restored_input() {
+            create(toolsComponent, {width: 350, height: 600});
+            click(child("toolTab_text"));
+            const input = child("textCountInput");
+            const clear = child("textCountClear");
+            const tool = toolPage(input);
+            input.text = "first";
+            clear.forceActiveFocus(Qt.TabFocusReason);
+            tryVerify(() => fullyVisible(clear));
+            mousePress(clear);
+            input.text = "second";
+            input.text = "first";
+            mouseRelease(clear);
+            compare(input.text, "first");
+            verify(!child("textCountRestore").visible);
+            click(clear);
+            compare(input.text, "");
+            click(child("textCountRestore"));
+            compare(input.text, "first");
+            const preview = child("textTransformPreview");
+            click(preview);
+            const old = tool.actionIntent();
+            input.text = "second";
+            verify(tool.previewTransform(tool.actionIntent()));
+            Quickshell.clipboardText = "기존";
+            verify(!tool.copyTransform(old));
+            compare(Quickshell.clipboardText, "기존");
+            verify(tool.copyTransform(tool.actionIntent()));
+            compare(Quickshell.clipboardText, "SECOND");
+            const pending = tool.actionIntent();
+            tool.visible = false;
+            tool.visible = true;
+            verify(!tool.clearInput(pending));
+            compare(input.text, "second");
+        }
         function test_text_count_clear_undo_and_new_input_invalidates_restore() {
             create(toolsComponent, {width: 300, height: 500});
             click(child("toolTab_text"));
@@ -719,6 +754,39 @@ Item {
             verify(child("textureChannels").visible && child("textureBits").visible);
             compare(result.copyValue,"336");
         }
+        function test_ratio_cube_and_volume_texture_payload() {
+            create(toolsComponent,{width:600,height:820});
+            click(child("toolTab_ratio"));
+            typeInto("ratioWidth","4"); typeInto("ratioHeight","4"); typeInto("ratioTarget","4");
+            click(child("ratioTextureToggle"));
+            const kind=child("textureKind"), result=child("textureResult");
+            compare(result.copyValue,"64");
+            kind.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Down);
+            tryCompare(kind,"currentValue","cube");
+            compare(result.copyValue,"384");
+            click(child("textureMipmaps"));
+            compare(result.copyValue,"504");
+            typeInto("textureCount","2");
+            compare(result.copyValue,"1008");
+            typeInto("ratioHeight","5");
+            verify(!result.valid);
+            typeInto("ratioHeight","4");
+            kind.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Down);
+            tryCompare(kind,"currentValue","volume");
+            verify(!child("textureFormat").visible);
+            typeInto("textureDepth","4");
+            compare(result.copyValue,"584");
+            typeInto("textureDepth","0");
+            verify(!result.valid);
+            typeInto("textureDepth","4");
+            kind.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Up);
+            keyClick(Qt.Key_Up);
+            tryCompare(kind,"currentValue","2d");
+            compare(result.copyValue,"168");
+        }
         function test_ratio_center_crop_exact_bounds_preview_and_copy() {
             create(toolsComponent,{width:600,height:820});
             click(child("toolTab_ratio"));
@@ -754,6 +822,44 @@ Item {
             verify(copy.width>=48 && copy.height>=48);
             keyClick(Qt.Key_Space);
             compare(Quickshell.clipboardText,"x=658, y=4, w=603, h=1072");
+        }
+        function test_ratio_preview_common_scale_and_coordinate_press_intent() {
+            create(toolsComponent,{width:600,height:820});
+            click(child("toolTab_ratio"));
+            const source = child("ratioPreviewSource");
+            const output = child("ratioPreviewOutput");
+            verify(source && output);
+            tryVerify(() => source.width > 0 && output.width > 0);
+            fuzzyCompare(output.width/source.width,1280/1920,0.001);
+            const mode = child("ratioAxis");
+            mode.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Down); keyClick(Qt.Key_Down);
+            tryCompare(mode,"currentValue","fit");
+            const bounds = child("ratioFitBounds");
+            verify(bounds.visible && output.width <= bounds.width+0.001 && output.height <= bounds.height+0.001);
+            mode.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Down); keyClick(Qt.Key_Down);
+            tryCompare(mode,"currentValue","crop");
+            const copy = child("ratioCopyCropCoordinates");
+            copy.forceActiveFocus(Qt.TabFocusReason);
+            tryVerify(() => fullyVisible(copy));
+            Quickshell.clipboardText = "previous";
+            mousePress(copy,copy.width/2,copy.height/2);
+            child("ratioCropWidth").text = "4";
+            child("ratioCropHeight").text = "3";
+            child("ratioCropWidth").text = "1";
+            child("ratioCropHeight").text = "1";
+            mouseRelease(copy,copy.width/2,copy.height/2);
+            compare(Quickshell.clipboardText,"previous");
+            click(copy);
+            compare(Quickshell.clipboardText,"x=420, y=0, w=1080, h=1080");
+            child("ratioWidth").text="10000000";
+            child("ratioHeight").text="1";
+            child("ratioCropWidth").text="10000000";
+            child("ratioCropHeight").text="1";
+            verify(child("ratioResult").valid);
+            verify(!child("ratioCropArea").visible);
+            verify(child("ratioCropPreview").Accessible.name.includes("10000000 × 1"));
         }
         function test_copied_css_color_codes_round_trip_in_both_fields() {
             create(toolsComponent);
@@ -1340,6 +1446,43 @@ Item {
             typeInto("discountSale", "40000");
             compare(resultText("discountResult").text, "판매가가 정가보다 큽니다.");
         }
+        function test_tool_tabs_keep_large_names_and_physical_rtl_navigation() {
+            const original = sampleTheme.typeScale;
+            try {
+                create(toolsComponent, {width: 310, height: 620});
+                const strip = child("toolTabStrip");
+                const search = child("toolTab_window-search");
+                const oldWidth = search.width;
+                sampleTheme.typeScale = Object.assign({}, original, {control: 36});
+                tryVerify(() => search.width > oldWidth);
+                verify(search.width >= search.implicitWidth - 1);
+                verify(search.height >= 48);
+                widget.LayoutMirroring.enabled = true;
+                widget.LayoutMirroring.childrenInherit = true;
+                sampleState.toolTab = "color";
+                const color = child("toolTab_color");
+                color.forceActiveFocus(Qt.TabFocusReason);
+                tryVerify(() => strip.mirroredTabs && fullyVisible(color));
+                const before = color.x;
+                keyClick(Qt.Key_Left);
+                compare(widget.currentTool, "date");
+                const date = child("toolTab_date");
+                tryVerify(() => date.activeFocus && fullyVisible(date));
+                verify(date.x < before);
+                keyClick(Qt.Key_Right);
+                compare(widget.currentTool, "color");
+                keyClick(Qt.Key_Home);
+                compare(widget.currentTool, "units");
+                tryVerify(() => fullyVisible(child("toolTab_units")));
+                keyClick(Qt.Key_End);
+                compare(widget.currentTool, "random");
+                tryVerify(() => fullyVisible(child("toolTab_random")));
+            } finally {
+                widget.LayoutMirroring.enabled = false;
+                widget.LayoutMirroring.childrenInherit = false;
+                sampleTheme.typeScale = original;
+            }
+        }
         function test_tool_tabs_scroll_sideways_to_the_chosen_tab() {
             create(toolsComponent, {width: 240, height: 500});
             const strip = child("toolTabStrip");
@@ -1599,6 +1742,37 @@ Item {
             const tool = child("randomTool");
             tool.rng = rng;
             return tool;
+        }
+        function test_random_draw_uses_only_the_observed_recipe() {
+            let calls = 0;
+            const tool = openRandom(() => { calls++; return 0; });
+            const draw = child("randomDraw");
+            const min = child("randomMin");
+            const original = min.text;
+            draw.forceActiveFocus(Qt.TabFocusReason);
+            tryVerify(() => fullyVisible(draw));
+            mousePress(draw);
+            min.text = "5";
+            min.text = original;
+            mouseRelease(draw);
+            compare(tool.draws, 0);
+            compare(calls, 0, "rejected contact does not consume random numbers");
+            click(draw);
+            compare(tool.draws, 1);
+            verify(calls > 0);
+            const prior = tool.drawIntent();
+            const used = calls;
+            chooseByKeyboard("randomMode", 2);
+            verify(!tool.draw(prior));
+            compare(tool.draws, 1);
+            compare(calls, used);
+            click(draw);
+            compare(tool.draws, 2);
+            const hidden = tool.drawIntent();
+            click(child("toolTab_units"));
+            click(child("toolTab_random"));
+            verify(!tool.draw(hidden));
+            compare(tool.draws, 2);
         }
         function test_random_numbers_draw_copy_repeats_and_errors() {
             const tool = openRandom(() => 0);

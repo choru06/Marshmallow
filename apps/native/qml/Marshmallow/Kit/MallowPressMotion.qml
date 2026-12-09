@@ -15,6 +15,12 @@ QtObject {
     property bool tactile: false
     property bool hovered: false
     readonly property bool spatial: theme.motionSpatial === true
+    // A release already targets zero. Merely observing target changes
+    // therefore cannot retire its writer when reduced motion is enabled.
+    // Observe the actual motion settings, including in-place theme edits.
+    readonly property string policySignature: JSON.stringify([
+        spatial, theme.pressResponse, theme.pressedScale, theme.pressDepth,
+        theme.pressMs, theme.releaseMs, theme.pressCurve, theme.releaseCurve])
     readonly property real target: pressed && active && spatial ? 1 : 0
     property real progress: 0
     property bool initialized: false
@@ -41,17 +47,17 @@ QtObject {
     readonly property real rimPress: rimAllowed ? Math.max(0, Math.min(1, progress)) : 0
     readonly property real rimLift: rimAllowed ? Math.max(Math.max(0, Math.min(1, hoverProgress)), Math.max(0, Math.min(1, -progress * 2))) * (1 - rimPress) : 0
     readonly property var response: Motion.pressResponsePose(theme.pressResponse,
-        spatial ? 1 - theme.pressedScale : 0, spatial ? progress : 0, 0)
+        spatial && active ? 1 - theme.pressedScale : 0, spatial && active ? progress : 0, 0)
     readonly property real scaleX: response.scaleX
     readonly property real scaleY: response.scaleY
     readonly property real rotation: response.rotation
-    readonly property real y: spatial ? Math.max(-6, Math.min(6, theme.pressDepth * progress + response.lift)) : 0
+    readonly property real y: spatial && active ? Math.max(-6, Math.min(6, theme.pressDepth * progress + response.lift)) : 0
 
     function retarget(immediate) {
         if (!initialized) return;
         clock.stop();
         const time = pressed ? theme.pressMs : theme.releaseMs;
-        if (immediate || !active || !spatial || !time || Math.abs(progress-target) < 0.0001) {
+        if (immediate || !active || !spatial || !Number.isFinite(time) || time <= 0 || Math.abs(progress-target) < 0.0001) {
             progress = target;
             return;
         }
@@ -65,7 +71,7 @@ QtObject {
         if (!initialized) return;
         hoverClock.stop();
         const time = hoverTarget > 0 ? theme.pressMs : theme.releaseMs;
-        if (immediate || !rimAllowed || !time || Math.abs(hoverProgress - hoverTarget) < 0.0001) {
+        if (immediate || !rimAllowed || !Number.isFinite(time) || time <= 0 || Math.abs(hoverProgress - hoverTarget) < 0.0001) {
             hoverProgress = hoverTarget;
             return;
         }
@@ -78,8 +84,12 @@ QtObject {
     onTargetChanged: retarget(false)
     onHoverTargetChanged: retargetHover(false)
     onRimAllowedChanged: if (!rimAllowed) { resetContact(); retargetHover(true); }
-    onActiveChanged: if (!active) { resetContact(); settle(); }
-    onThemeChanged: settle()
+    onActiveChanged: if (initialized) { resetContact(); settle(); }
+    onPolicySignatureChanged: if (initialized) settle()
+    // A colour-only update does not interrupt the current physical pose.
+    // The signature and rimAllowed cover changes to all animation inputs.
+    readonly property bool clockRunning: clock.running
+    readonly property bool hoverClockRunning: hoverClock.running
     property NumberAnimation hoverClock: NumberAnimation {
         target: motion; property: "hoverProgress"
         // Light is an effects track: it must not overshoot or flash.

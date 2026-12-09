@@ -147,7 +147,9 @@ ColumnLayout {
                             + (routeRow.modelData.gateway === null ? qsTr("직접 연결 (게이트웨이 없음)") : routeRow.modelData.gateway)
                             + (routeRow.modelData.metric === null ? "" : "\n" + qsTr("메트릭 %1").arg(routeRow.modelData.metric))
                     }
-                    TouchButton {
+                    NetworkCopyButton {
+                        observation: card.snapshot
+                        payload: routeRow.modelData.gateway || ""
                         objectName: "networkGatewayCopy_" + familyRow.modelData.key + "_" + routeRow.index
                         theme: card.theme
                         plain: true
@@ -155,7 +157,7 @@ ColumnLayout {
                         enabled: card.presentationActive && !card.busy
                         text: qsTr("복사")
                         label: qsTr("%1의 게이트웨이 %2 복사").arg(routeRow.modelData.device).arg(routeRow.modelData.gateway || "")
-                        onClicked: card.copyValue(familyRow.modelData.key, routeRow.modelData.gateway, routeRow.modelData.device)
+                        onObservedCopy: value => card.copyValue(familyRow.modelData.key, value, routeRow.modelData.device)
                     }
                 }
             }
@@ -192,14 +194,16 @@ ColumnLayout {
                 wrapMode: Text.WrapAnywhere
                 text: dnsRow.modelData
             }
-            TouchButton {
+            NetworkCopyButton {
+                observation: card.snapshot
+                payload: dnsRow.modelData
                 objectName: "networkDnsCopy_" + dnsRow.index
                 theme: card.theme
                 plain: true
                 enabled: card.presentationActive && !card.busy
                 text: qsTr("복사")
                 label: qsTr("DNS 주소 %1 복사").arg(dnsRow.modelData)
-                onClicked: card.copyValue("dns", dnsRow.modelData, "")
+                onObservedCopy: value => card.copyValue("dns", value, "")
             }
         }
     }

@@ -53,6 +53,20 @@ fn confirms_lock(submitted: Option<u64>, current: u64) -> bool {
     submitted == Some(current)
 }
 
+/// Use the same interval as the demand clock on every presentation path.
+/// Invalid or absent modes must not cause division by zero at flip completion.
+fn output_refresh(output: &smithay::output::Output) -> Refresh {
+    refresh_for_rate(output.current_mode().map(|mode| mode.refresh))
+}
+
+fn refresh_for_rate(rate: Option<i32>) -> Refresh {
+    rate.and_then(frame_clock::FrameClock::interval_for)
+        // Smithay 0.7 casts Duration::as_nanos() to u32 at the wire
+        // boundary. An unrepresentable period must be unknown, not wrap.
+        .filter(|period| period.as_nanos() <= u128::from(u32::MAX))
+        .map(Refresh::fixed).unwrap_or(Refresh::Unknown)
+}
+
 pub enum Backend {
     Winit(winit::WinitBackend),
     Headless(headless::HeadlessBackend),
@@ -249,7 +263,11 @@ impl State {
     /// outstanding frame request. Service only those clients without
     /// repainting or changing the active output's animation clock.
     pub fn service_occluded_frames(&self) {
-        if self.overview.is_none() && self.overview_exit.is_none() && !self.lock.is_locked() {
+        // Parked viewport/strip tiles use the same hidden-surface throttle
+        // as filtered Overview windows. A callback-only commit may render
+        // once before that throttle is due, then leave the output idle.
+        if self.overview.is_none() && self.overview_exit.is_none() && !self.lock.is_locked()
+            && !self.stack.viewport_enabled() {
             return;
         }
         let time = Duration::from(self.clock.now());
@@ -263,11 +281,7 @@ impl State {
     }
 
     fn presentation_refresh(&self) -> Refresh {
-        self.output.current_mode()
-            .and_then(|mode| u64::try_from(mode.refresh).ok())
-            .filter(|millihertz| *millihertz > 0)
-            .map(|millihertz| Refresh::fixed(Duration::from_nanos(1_000_000_000_000 / millihertz)))
-            .unwrap_or(Refresh::Unknown)
+        output_refresh(&self.output)
     }
 
     fn confirm_lock(&mut self, epoch: Option<u64>) {
@@ -351,7 +365,7 @@ impl State {
                     let time = completion.monotonic_time.unwrap_or_else(|| Duration::from(self.clock.now()));
                     let refresh = if primary { self.presentation_refresh() } else {
                         let Some(extra) = self.extra_outputs.iter().find(|extra| extra.backend.matches_crtc(&event)) else { continue };
-                        extra.output.current_mode().map(|mode| Refresh::fixed(Duration::from_nanos(1_000_000_000_000 / mode.refresh as u64))).unwrap_or(Refresh::Unknown)
+                        output_refresh(&extra.output)
                     };
                     pending.feedback.presented::<_, Monotonic>(time, refresh, completion.sequence, wp_presentation_feedback::Kind::Vsync);
                     if primary {
@@ -390,7 +404,7 @@ impl State {
         let window_fades = self.window_fade_scene();
         let close_frames = self.close_animation_frames();
         let Some(extra) = self.extra_outputs.get_mut(index) else { return };
-        if extra.backend.busy() || extra.backend.failed()
+        if extra.backend.busy() || extra.backend.failed() || extra.backend.is_suspended()
             || (!extra.dirty && !(pending && extra.lock_epoch != Some(epoch))) { return; }
         extra.dirty = false;
         let scene = Scene {
@@ -418,9 +432,7 @@ impl State {
                 if extra.backend.is_kms() {
                     extra.backend.pending_presentation = Some(PendingPresentation { feedback, lock_epoch: pending.then_some(epoch) });
                 } else {
-                    let refresh = extra.output.current_mode()
-                        .and_then(|mode| frame_clock::FrameClock::interval_for(mode.refresh))
-                        .map(Refresh::fixed).unwrap_or(Refresh::Unknown);
+                    let refresh = output_refresh(&extra.output);
                     feedback.presented::<_, Monotonic>(time, refresh, 0, wp_presentation_feedback::Kind::empty());
                     if pending { extra.lock_epoch = Some(epoch); }
                 }
@@ -429,7 +441,16 @@ impl State {
                 if pending && extra.lock_epoch != Some(epoch) { extra.dirty = true; }
             }
             Err(err) => {
-                self.fail_kms(&err);
+                if extra.backend.is_kms() {
+                    self.fail_kms(&err);
+                    return;
+                }
+                // A transient virtual pixman/GLES failure is local to this
+                // output. Invalidate damage history and retry on its clock,
+                // never terminate an otherwise healthy desktop or confirm lock.
+                warn!(%err, "virtual output rendering failed");
+                extra.backend.reset_damage(&extra.output);
+                extra.dirty = true;
                 return;
             }
         }
@@ -471,6 +492,66 @@ impl State {
             Ok(size) => info!(path = %path.display(), width = size.w, height = size.h, "virtual screenshot written"),
             Err(err) => warn!(%err, "virtual screenshot failed"),
         }
+    }
+
+    /// Capture RGBA pixels for a trusted wlr-screencopy request.
+    pub(crate) fn capture_screencopy_rgba(
+        &mut self,
+        output_index: usize,
+        overlay_cursor: bool,
+    ) -> Result<render::CapturedFrame, String> {
+        if self.lock.is_locked() {
+            return Err("screencopy is disabled while locking or locked".into());
+        }
+        if output_index == 0 {
+            return self.capture_frame(overlay_cursor).map_err(|err| err.to_string());
+        }
+        let cursor = if overlay_cursor { self.cursor_surface() } else { None };
+        let named_cursor = if overlay_cursor
+            && (self.pointer_constrained() || self.backend.is_native_output())
+            && !self.pointer_locked()
+        {
+            match &self.cursor_status {
+                CursorImageStatus::Named(icon) => self
+                    .seat
+                    .get_pointer()
+                    .map(|pointer| (*icon, pointer.current_location())),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        let usable = self.usable_area();
+        let viewport_offset = self.viewport_offset();
+        let strip_settle_offsets = self.strip_settle_render_offsets();
+        let window_fades = self.window_fade_scene();
+        let close_frames = self.close_animation_frames();
+        let Some(extra) = self.extra_outputs.get_mut(output_index - 1) else {
+            return Err("unknown screencopy output index".into());
+        };
+        let scene = Scene {
+            usable,
+            viewport_offset,
+            strip_settle_offsets,
+            window_fades,
+            close_frames,
+            strip_preview: None,
+            output: &extra.output,
+            space: &self.space,
+            windows: self.stack.visible_bottom_to_top().collect(),
+            fullscreen: Vec::new(),
+            lock: None,
+            cursor: cursor.as_ref().map(|(surface, pos)| (surface, *pos)),
+            named_cursor,
+            cursor_paint: &self.constraint_cursor_paint,
+            dnd_icon: None,
+            previews: [None, None],
+            assist_cards: Vec::new(),
+            thumbnail_paint: &self.assist_thumbnail_paint,
+            overview: self.overview.as_ref().map(|view| (view, &self.overview_paint)),
+            overview_exit: self.overview_exit.as_ref().map(|exit| (exit, &self.overview_paint)),
+        };
+        extra.backend.capture_rgba(&scene).map_err(|err| err.to_string())
     }
 
     /// Read one bounded frame without performing file I/O or compression.
@@ -679,6 +760,45 @@ mod tests {
         server.state.service_occluded_frames();
         server.roundtrip(&mut client);
         assert!(client.data.overlay_frames.contains(&99));
+    }
+
+    #[test]
+    fn presentation_refresh_is_bounded_by_protocol_field() {
+        for rate in [None, Some(-1), Some(0), Some(1), Some(232)] {
+            assert_eq!(refresh_for_rate(rate), Refresh::Unknown);
+        }
+        for rate in [233, 59_940, 60_000, 144_000, 240_000, i32::MAX] {
+            let interval = frame_clock::FrameClock::interval_for(rate).unwrap();
+            assert!(interval.as_nanos() <= u128::from(u32::MAX));
+            assert_eq!(refresh_for_rate(Some(rate)), Refresh::fixed(interval));
+        }
+    }
+
+    #[test]
+    fn secondary_virtual_failure_retries_without_stopping_or_confirming_lock() {
+        let mut server = TestServer::new();
+        let outputs = headless::virtual_outputs(&server.state.output, &[((640, 480), 144_000)]).unwrap();
+        server.state.add_extra_outputs(outputs);
+        let mut locker = server.connect();
+        let _lock = locker.data.lock_manager.as_ref().unwrap().lock(&locker.queue.handle(), ());
+        server.roundtrip(&mut locker);
+        let output = server.state.extra_outputs[0].output.clone();
+        let mode = output.current_mode().unwrap();
+
+        output.delete_mode(mode);
+        server.state.render_virtual(0);
+        assert!(server.state.extra_outputs[0].dirty);
+        assert!(!server.state.extra_outputs[0].backend.failed());
+        assert!(matches!(&server.state.backend, Backend::Headless(backend) if !backend.failed()));
+        server.state.render_frame();
+        server.roundtrip(&mut locker);
+        assert!(!locker.data.locked, "primary alone cannot confirm a failed secondary");
+
+        output.change_current_state(Some(mode), None, None, None);
+        server.state.render_virtual(0);
+        server.roundtrip(&mut locker);
+        assert!(locker.data.locked, "both outputs must submit protected content");
+        assert!(!server.state.extra_outputs[0].dirty);
     }
 
     #[test]

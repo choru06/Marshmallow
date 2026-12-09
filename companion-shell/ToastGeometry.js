@@ -29,11 +29,18 @@ function shadowPadding(width,height) {
 
 // Reserve readable space below the island before allocating decorative shadow.
 // The clearance itself is independent of padding, avoiding a binding cycle.
+// Keep at least one physical logical pixel for transient output geometry,
+// and give up decorative margins before the nominal 48px interaction span.
+function outputEdge(extent,edge,bothSides) {
+    const size=Math.max(1,Number.isFinite(extent)?Math.floor(extent):1);
+    const requested=Math.max(0,Number.isFinite(edge)?Math.floor(edge):0);
+    return Math.min(requested,Math.floor(Math.max(0,size-48)/(bothSides?2:1)));
+}
 function windowBudget(width,height,islandBottom,edge) {
-    const h=Math.max(1,Number.isFinite(height)?height:1);
-    const e=Math.max(0,Number.isFinite(edge)?edge:0);
+    const h=Math.max(1,Number.isFinite(height)?Math.floor(height):1);
+    const e=outputEdge(h,edge,false);
     const bottom=Math.max(56,Number.isFinite(islandBottom)?Math.ceil(islandBottom):0);
     const pad=shadowPadding(width,Math.max(0,h-e-bottom));
-    const top=Math.min(Math.max(56,bottom-pad),Math.max(e,h-48-2*pad-e));
-    return {pad:pad,top:top,height:Math.max(1,h-top-e)};
+    const top=Math.min(Math.max(56,bottom-pad),Math.max(0,h-48-2*pad-e));
+    return {pad:pad,top:top,height:h-top-e,bottomEdge:e};
 }

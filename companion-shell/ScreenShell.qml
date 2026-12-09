@@ -1,6 +1,7 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import "motion.js" as Motion
+import "ReachLayout.js" as Reach
 import QtQuick.Controls as QQC
 import QtQuick.Layouts
 import Quickshell
@@ -620,6 +621,9 @@ Scope {
     readonly property bool startupAppsAvailable: standaloneMode && Quickshell.env("MARSHMALLOW_STARTUP_APPS") === "1"
         && Quickshell.env("MARSHMALLOW_SESSION_CONTROL") !== ""
     readonly property bool profileShortcuts: standaloneMode && Quickshell.env("MARSHMALLOW_PROFILE_SHORTCUTS") === "2"
+    readonly property string profileBackend: standaloneMode ? Quickshell.env("MARSHMALLOW_COMPOSITOR") : ""
+    readonly property bool taskManagerShortcut: profileShortcuts
+        && Quickshell.env("MARSHMALLOW_TASK_MANAGER_SHORTCUT") === "1"
     readonly property bool magnifierAvailable: standaloneMode && Quickshell.env("MARSHMALLOW_COMPOSITOR") === "hyprland"
         && Quickshell.env("MARSHMALLOW_MAGNIFIER_RESET") === "1"
     readonly property var profileKeymap: profileShortcuts
@@ -970,7 +974,15 @@ Scope {
     }
     // Finger travel, in pixels, that brings a pulled sheet fully into place.
     readonly property real pullTravel: 120
+    readonly property string reachHand: Reach.hand(theme.reachHand)
+    onReachHandChanged: {
+        cancelShellGestures();
+        settlePull();
+    }
     function beginPull(name, origin) {
+        // Keep the top-chip swipe as an explicit release action; its live
+        // top-edge preview would contradict the bottom-anchored sheet.
+        if (reachHand !== "off") return false;
         if (page !== "" || notificationBusy || (content.item && content.item.operationBusy)) return false;
         finishStartup();
         captureSheetSource(origin);
@@ -1030,8 +1042,8 @@ Scope {
         function onHeightChanged() { scene.cancelShellGestures(); }
     }
     readonly property bool dockShown: !dockAutomatic || (dockRequested && page === "")
-    readonly property bool dockProtected: dock.bubbleMenu || dockKeyboardGrant || edgePress.pressed || edgeSwipe.pressed || dockSwipe.pressed || dockPress.active || dockApps.down || dockHome.down || dockWindows.down || dockOverflow.down
-                                        || (dockKeyboard && (dockApps.visualFocus || dockHome.visualFocus || dockWindows.visualFocus || dockOverflow.visualFocus))
+    readonly property bool dockProtected: dock.bubbleMenu || dockKeyboardGrant || edgePress.pressed || edgeSwipe.pressed || dockSwipe.pressed || dockPress.active || dockApps.down || dockHome.down || dockWindows.down || dockOverflow.down || dockControls.down
+                                        || (dockKeyboard && (dockApps.visualFocus || dockHome.visualFocus || dockWindows.visualFocus || dockOverflow.visualFocus || dockControls.visualFocus))
                                         || (!dockTouch && (edgeHover.hovered || dockHover.hovered))
     function revealDock(keyboard, touch) {
         finishStartup();
@@ -2658,7 +2670,7 @@ Scope {
                 const item = pinnedRepeater.itemAt(i);
                 if (item) stops.push(item);
             }
-            for (const item of [dockOverflow, dockHome, dockWindows]) if (item.visible) stops.push(item);
+            for (const item of [dockOverflow, dockHome, dockWindows, dockControls]) if (item.visible) stops.push(item);
             return stops;
         }
         function moveDockFocus(step) {
@@ -3498,6 +3510,24 @@ Scope {
                     plain: true
                     onClicked: scene.openPage("windows", "dock-windows")
                 }
+                TouchButton {
+                    id: dockControls
+                    objectName: "dockReachControls"
+                    theme: scene.theme
+                    // On extremely narrow outputs preserve existing dock targets.
+                    // The top status chip remains a direct button alternative.
+                    visible: scene.reachHand !== "off" && scene.targetScreen.width >= 480
+                    Layout.preferredWidth: dock.buttonSize
+                    Layout.preferredHeight: dock.buttonSize
+                    curve: dock.buttonSize / 2
+                    iconSize: 24
+                    symbol: "preferences-system"
+                    label: "제어 센터"
+                    plain: true
+                    onHoveredChanged: hovered ? dock.showBubble(label, dockControls, null, false) : dock.leaveBubble(dockControls)
+                    onVisualFocusChanged: visualFocus ? dock.showBubble(label, dockControls, null, false) : dock.leaveBubble(dockControls)
+                    onClicked: scene.openPage("controls")
+                }
             }
         }
         MaterialSurface {
@@ -3634,12 +3664,14 @@ Scope {
                                         Layout.preferredHeight: visible ? 74 : 0
                                         visible: !!scene.sessionExtras && scene.sessionExtras.liveThumbnails
                                         asynchronous: true
-                                        active: visible && dock.bubbleShown && windowCard.captureAllowed && !windowCard.minimized
-                                            && /^\{?[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\}?$/i.test(windowCard.windowKey)
-                                            && windowCard.x >= previewStrip.contentX - 2
-                                            && windowCard.x < previewStrip.contentX + previewStrip.width
+                                        objectName: "dockLivePreview-" + windowCard.windowKey
+                                        active: DockCandy.previewAllowed(dock.bubbleShown && dock.bubbleMenu && previewStrip.visible,
+                                            visible, windowCard.captureAllowed, windowCard.minimized, windowCard.windowKey,
+                                            windowCard.x, windowCard.width, previewStrip.contentX, previewStrip.width)
                                         source: active ? Qt.resolvedUrl("DockLiveThumbnail.qml") : ""
-                                        onLoaded: if (item) item.windowId = windowCard.windowKey
+                                        // A retained delegate can receive a new model key. Keep the
+                                        // capture target bound, rather than retaining onLoaded's snapshot.
+                                        onLoaded: if (item) item.windowId = Qt.binding(() => windowCard.windowKey)
                                     }
                                     RowLayout {
                                         id: previewHeader

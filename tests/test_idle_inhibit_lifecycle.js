@@ -8,6 +8,7 @@ function fixture() {
     const timer=()=>({running:false,restart(){this.running=true},stop(){this.running=false}});
     const s={launchGate:{attempt:null},ticket:0,phase:"idle",mode:"",minutes:0,sessionAllowed:true,screenAvailable:true,
         screenDeadline:0,lastScreenTick:0,systemDeadline:0,lastSystemTick:0,message:"",executable:"daemon",
+        elapsedClock:{sample:0,restart(){this.sample=0},elapsedMs(){return this.sample}},
         startup:timer(),shutdown:timer(),worker:{running:false,kills:[],signal(n){this.kills.push(n)}}};
     Object.defineProperties(s,{busy:{get:()=>s.phase!=="idle"||s.worker.running},
         screenRequested:{get:()=>s.mode==="screen"&&s.phase==="active"&&s.sessionAllowed&&s.screenAvailable}});
@@ -88,4 +89,38 @@ test("late start after failed launch reacquires a bounded stopping lease",()=>{
     assert.equal(s.phase,"stopping");assert.equal(s.shutdown.running,true);
     assert.deepEqual(s.worker.kills,[15]);assert.equal(s.start(30),false);
     s.worker.running=false;s.finish(s.ticket);assert.equal(s.phase,"idle");
+});
+
+test("screen elapsed budget ignores retired or backward samples and expires exactly once",()=>{
+    const s=fixture();
+    for(const minutes of [15,30,60]){
+        s.elapsedClock.sample=123456;
+        assert.equal(s.startScreen(minutes),true);
+        assert.equal(s.lastScreenTick,0);
+        assert.equal(s.screenDeadline,minutes*60000);
+        s.tickScreen(minutes*60000-1);
+        assert.equal(s.screenRequested,true);
+        const deadline=s.screenDeadline;
+        for(const bad of [NaN,Infinity,-1,0,minutes*60000-2]){
+            s.tickScreen(bad);
+            assert.equal(s.screenDeadline,deadline);
+            assert.equal(s.lastScreenTick,deadline-1);
+        }
+        s.tickScreen(deadline);
+        assert.equal(s.screenRequested,false);
+        assert.equal(s.phase,"idle");
+        s.tickScreen(deadline+1);
+        assert.equal(s.phase,"idle");
+    }
+});
+test("system elapsed readout cannot synthesize a helper release",()=>{
+    const s=fixture();assert.equal(s.start(15),true);
+    s.elapsedClock.sample=987654;
+    s.accept(JSON.stringify({version:1,kind:"idle-inhibit",state:"active",minutes:15}));
+    assert.equal(s.lastSystemTick,0);assert.equal(s.systemDeadline,900000);
+    s.tickSystem(900001);
+    assert.equal(s.phase,"active");assert.equal(s.worker.running,true);
+    s.tickSystem(5);assert.equal(s.lastSystemTick,900001);
+    s.accept(JSON.stringify({version:1,kind:"idle-inhibit",state:"expired"}));
+    assert.equal(s.phase,"stopping");
 });

@@ -1,9 +1,9 @@
 """Local PDF page operations. PDFium calls are serialized across threads."""
 from dataclasses import dataclass
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from sys import getsizeof
 from io import BytesIO
-from contextlib import closing
+from contextlib import ExitStack, closing
 from itertools import groupby
 from threading import RLock
 import math
@@ -113,11 +113,16 @@ class SearchCache:
         self.bytes = 0
 
     def prepare(self, documents):
-        # A layout edit preserves the exact immutable document tuple. A new
-        # open/append/undo to different documents must not inherit its text.
-        if self.documents is not documents:
-            self.clear()
-            self.documents = documents
+        if self.documents is documents:
+            return
+        # Same immutable document at the same source index: preserve text.
+        # Do not compare PDF bytes or retain retired documents.
+        unchanged = {i for i, (old, new) in enumerate(zip(self.documents or (), documents))
+                     if old is new}
+        for key in tuple(self.texts):
+            if key[0] not in unchanged:
+                self.bytes -= getsizeof(self.texts.pop(key)) + getsizeof(key) + 128
+        self.documents = documents
 
     def get(self, key):
         return self.texts.get(key)
@@ -182,6 +187,37 @@ def search_pages(documents, pages, query, *, cache=None):
     return sorted(hits)
 
 
+class _CheckedPdfTarget:
+    """Carry write failures across PDFium's ctypes callback boundary."""
+    def __init__(self, target):
+        self.target = target
+        self.error = None
+
+    def write(self, data):
+        if self.error is not None:
+            return 0
+        try:
+            written = self.target.write(data)
+            if written != len(data):
+                raise OSError('short PDF write')
+            return written
+        except BaseException as error:
+            # A Python exception escaping a ctypes callback may be ignored.
+            # Keep the first failure, and do not write any subsequent chunks.
+            self.error = error
+            return 0
+
+
+def export_pdf_checked(documents, pages, target):
+    """Finish the export only if every write to the supplied stream succeeded."""
+    checked = _CheckedPdfTarget(target)
+    try:
+        export_pdf(documents, pages, checked)
+    finally:
+        if checked.error is not None:
+            raise checked.error
+
+
 def page_indices(spec, count):
     """1-based comma/range notation; retain requested order, reject duplicates."""
     if not isinstance(spec, str) or not 1 <= count <= MAX_PAGES or not 1 <= len(spec) <= 1024:
@@ -206,16 +242,50 @@ def page_indices(spec, count):
 def export_pdf(documents, pages, target):
     if not pages or len(pages) > MAX_PAGES:
         raise ValueError('page-limit')
+    # Only two-source interleaving is eligible. The usual grouped and
+    # single-page exports retain the existing one-handle path. Three runs
+    # are sufficient to prove that one of two sources will be revisited.
+    reuse = False
+    if len(documents) == 2 and len(pages) > 2:
+        runs = groupby(pages, key=lambda page: page.source)
+        reuse = all(next(runs, None) is not None for _ in range(3))
+    if not reuse:
+        with _LOCK, pdfium.PdfDocument.new() as output:
+            index = 0
+            for source_index, group in groupby(pages, key=lambda page: page.source):
+                run = tuple(group)
+                with pdfium.PdfDocument(documents[source_index].data) as source:
+                    output.import_pages(source, [page.number for page in run])
+                for page in run:
+                    with closing(output[index]) as imported:
+                        imported.set_rotation((imported.get_rotation() + page.turns * 90) % 360)
+                    index += 1
+            output.save(target)
+        return
+    remaining = Counter(page.source for page in pages)
     with _LOCK, pdfium.PdfDocument.new() as output:
-        # Batch consecutive pages from the same source. No document handles
-        # are retained between groups, and output order is not sorted.
         index = 0
-        for source_index, group in groupby(pages, key=lambda page: page.source):
-            run = tuple(group)
-            with pdfium.PdfDocument(documents[source_index].data) as source:
+        sources = OrderedDict()
+        try:
+            for source_index, group in groupby(pages, key=lambda page: page.source):
+                run = tuple(group)
+                source = sources.get(source_index)
+                if source is None:
+                    if len(sources) == 2:
+                        _, expired = sources.popitem(last=False)
+                        expired.close()
+                    source = pdfium.PdfDocument(documents[source_index].data)
+                    sources[source_index] = source
                 output.import_pages(source, [page.number for page in run])
-            for page in run:
-                with closing(output[index]) as imported:
-                    imported.set_rotation((imported.get_rotation() + page.turns * 90) % 360)
-                index += 1
-        output.save(target)
+                remaining[source_index] -= len(run)
+                if not remaining[source_index]:
+                    sources.pop(source_index).close()
+                for page in run:
+                    with closing(output[index]) as imported:
+                        imported.set_rotation((imported.get_rotation() + page.turns * 90) % 360)
+                    index += 1
+            output.save(target)
+        finally:
+            with ExitStack() as cleanup:
+                for source in sources.values():
+                    cleanup.callback(source.close)

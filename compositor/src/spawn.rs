@@ -11,18 +11,22 @@ use std::{
 
 use tracing::{info, warn};
 
-/// Builds the command for `argv` with this compositor's Wayland socket.
+/// Builds the command for `argv` with this compositor's Wayland socket and
+/// optional XWayland `DISPLAY`.
 ///
-/// `DISPLAY` is removed so X11-capable toolkits do not open windows on the
-/// host's X server; XWayland arrives in stage 3.
-pub fn command(argv: &[String], socket_name: &OsStr) -> Option<Command> {
+/// When `xwayland_display` is `None`, `DISPLAY` is removed so X11-capable
+/// toolkits do not open windows on the host's X server.
+pub fn command_with_display(
+    argv: &[String],
+    socket_name: &OsStr,
+    xwayland_display: Option<&str>,
+) -> Option<Command> {
     let (program, args) = argv.split_first()?;
     let mut command = Command::new(program);
     command
         .args(args)
         .env("WAYLAND_DISPLAY", socket_name)
         .env("XDG_SESSION_TYPE", "wayland")
-        .env_remove("DISPLAY")
         // libwayland prefers WAYLAND_SOCKET (an inherited connected fd) over
         // WAYLAND_DISPLAY. Never let host-provided fds redirect child clients.
         .env_remove("WAYLAND_SOCKET")
@@ -31,7 +35,14 @@ pub fn command(argv: &[String], socket_name: &OsStr) -> Option<Command> {
         .env_remove("XDG_ACTIVATION_TOKEN")
         .env_remove("DESKTOP_STARTUP_ID")
         .stdin(Stdio::null());
+    crate::xwayland::configure_child_display(&mut command, xwayland_display);
     Some(command)
+}
+
+/// Builds the command for `argv` with this compositor's Wayland socket and no X11 display.
+#[cfg(test)]
+pub fn command(argv: &[String], socket_name: &OsStr) -> Option<Command> {
+    command_with_display(argv, socket_name, None)
 }
 
 // The worker owns the command before any child exists. If creating the
@@ -67,7 +78,12 @@ fn spawn_reaped(
 
 /// Spawns `argv` with an owner already available to wait for it.
 pub fn spawn(argv: &[String], socket_name: &OsStr) {
-    let Some(mut command) = command(argv, socket_name) else {
+    spawn_with_display(argv, socket_name, None);
+}
+
+/// Spawns `argv` with optional XWayland `DISPLAY`.
+pub fn spawn_with_display(argv: &[String], socket_name: &OsStr, xwayland_display: Option<&str>) {
+    let Some(mut command) = command_with_display(argv, socket_name, xwayland_display) else {
         return;
     };
     if let Err(err) = spawn_reaped(move || command.spawn(), |job| {

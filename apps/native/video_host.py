@@ -33,7 +33,7 @@ class VideoHost(AppHost):
                     'changed-file': '파일이 변경되었습니다. 파일을 다시 선택한 뒤 재생하세요.',
                     'subtitle-limit': '자막은 2 MiB, 5000개 구간까지 지원합니다.',
                     'subtitle-overlap-limit': '동시에 표시할 외부 자막은 최대 4개입니다.',
-                    'subtitle-format': 'UTF-8 SRT 자막 형식을 확인하세요.'}
+                    'subtitle-format': 'UTF-8 SRT 또는 평문 WebVTT 자막 형식을 확인하세요.'}
         return {'ok': False, 'error': messages.get(str(error), '파일을 읽지 못했습니다. 경로와 형식을 확인하세요.')}
 
     @Slot('QVariantList', result='QVariantMap')

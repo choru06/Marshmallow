@@ -95,6 +95,38 @@ Item {
             compare(reveal.dock, 1);
             compare(reveal.widgets, 1);
         }
+        function test_paste_gate_retires_privacy_during_arm() {
+            const paste = createTemporaryObject(gate, root);
+            verify(paste !== null);
+            paste.allowed = true;
+            paste.shellFocused = true;
+            paste.eligibleValues = ["fixture"];
+            Quickshell.clipboardText = "fixture";
+            let once = false;
+            const retire = () => {
+                if (once) return;
+                once = true;
+                paste.allowed = false;
+                paste.allowed = true;
+            };
+            paste.expectedChanged.connect(retire);
+            try {
+                verify(!paste.arm("123","fixture"));
+                verify(!paste.pending);
+                compare(paste.expected,"");
+                compare(paste.target,"");
+                compare(paste.armedAt,0);
+                paste.shellFocused = false;
+                paste.activeKey = "123";
+                verify(!paste.worker.running);
+            } finally { paste.expectedChanged.disconnect(retire); }
+            paste.activeKey = "";
+            paste.shellFocused = true;
+            verify(paste.arm("123","fixture"));
+            paste.shellFocused = false;
+            paste.activeKey = "123";
+            verify(paste.worker.running);
+        }
         function test_paste_gate_waits_and_fires_only_once() {
             const paste = createTemporaryObject(gate, root);
             verify(paste !== null);

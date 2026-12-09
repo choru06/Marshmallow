@@ -18,6 +18,25 @@ Item {
             worker().running=false;
             tryCompare(lease,"phase","idle");
         }
+        function test_elapsed_clock_is_reset_per_request_and_expiry_is_exact() {
+            const clock=findChild(lease,"idleInhibitElapsedClock");
+            verify(clock!==null);
+            clock.sample=123456;
+            verify(lease.startScreen(15));
+            compare(clock.sample,0);
+            compare(lease.screenDeadline,900000);
+            lease.tickScreen(899999);
+            compare(lease.remainingMinutes,1);
+            lease.tickScreen(1);
+            compare(lease.lastScreenTick,899999);
+            compare(lease.screenDeadline,900000);
+            lease.tickScreen(900000);
+            compare(lease.phase,"idle");
+            clock.sample=999999;
+            verify(lease.startScreen(30));
+            compare(clock.sample,0);
+            compare(lease.remainingMinutes,30);
+        }
         function test_command_change_revocation_does_not_launch() {
             const revoke = () => {
                 lease.sessionAllowed=false;

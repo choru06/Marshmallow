@@ -3,6 +3,8 @@
 """Boot/suspend-sensitive startup guard regression tests (real private files)."""
 import importlib.util
 import json
+import os
+import stat
 from pathlib import Path
 import sys
 import tempfile
@@ -45,7 +47,7 @@ class BootClockTests(unittest.TestCase):
     def test_boottime_expiry_after_suspend_without_monotonic_progress(self):
         # Three recent shell crashes block startup, even when the wall clock changes.
         with guard.session_directory(self.root, KEY, create=True) as directory:
-            guard._save(directory, [100.0, 101.0, 102.0])
+            guard._save(directory, [100.0, 101.0, 102.0], None)
         with patch.object(guard, '_now', return_value=103.0):
             self.assertEqual(guard.status(self.root, KEY), ('blocked', 3))
         # CLOCK_MONOTONIC would still be 103 after suspend; BOOTTIME is 500.
@@ -54,7 +56,7 @@ class BootClockTests(unittest.TestCase):
 
     def test_record_is_bound_to_boot_and_invalid_payload_still_rejected(self):
         with guard.session_directory(self.root, KEY, create=True) as directory:
-            guard._save(directory, [100.0, 101.0, 102.0])
+            guard._save(directory, [100.0, 101.0, 102.0], None)
         payload = self.read_state()
         self.assertEqual(payload, {'version': 2, 'boot': BOOT_A, 'failures': [100.0, 101.0, 102.0]})
         with patch.object(guard, '_now', return_value=103.0):
@@ -104,6 +106,113 @@ class BootClockTests(unittest.TestCase):
         with patch.object(guard.time, 'monotonic', return_value=5.0):
             with patch.object(guard, '_now', return_value=10.0):
                 self.assertEqual(guard.status(self.root, KEY), ('ready', 0))
+
+
+class StatePublicationTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.fd = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY)
+        self.addCleanup(os.close, self.fd)
+        self.state = self.root / 'state.json'
+
+    def save(self, failures, expected=None):
+        guard._save(self.fd, failures, expected)
+
+    def test_initial_update_and_reboot(self):
+        self.save([10])
+        first, stamp = guard._load_record(self.fd, 11)
+        self.assertEqual(first, [10])
+        self.save([10, 11], stamp)
+        self.assertEqual(guard._load(self.fd, 12), [10, 11])
+        self.assertEqual(self.state.stat().st_nlink, 1)
+        self.assertEqual(stat.S_IMODE(self.state.stat().st_mode), 0o600)
+        with patch.object(guard, 'boot_id', return_value=BOOT_B):
+            self.assertEqual(guard._load(self.fd, 12), [])
+
+    def test_replaced_stage_preserved(self):
+        self.save([10])
+        old = self.state.read_bytes()
+        _, expected = guard._load_record(self.fd, 11)
+        real = os.fsync
+        swapped = []
+        def sync(fd):
+            real(fd)
+            if not swapped and stat.S_ISREG(os.fstat(fd).st_mode):
+                stage = next(self.root.glob('.state-*'))
+                stage.rename(self.root / 'retired')
+                stage.write_bytes(b'foreign')
+                swapped.append(stage)
+        with patch.object(guard.os, 'fsync', side_effect=sync), \
+             self.assertRaisesRegex(ValueError, 'staging'):
+            self.save([11], expected)
+        self.assertEqual(self.state.read_bytes(), old)
+        self.assertEqual(swapped[0].read_bytes(), b'foreign')
+
+    def test_record_replaced_or_appearing_before_save(self):
+        for initial in (True, False):
+            with self.subTest(initial=initial):
+                if not initial:
+                    self.save([10], guard._current_stamp(self.fd))
+                _, stamp = guard._load_record(self.fd, 11)
+                replacement = self.root / 'replacement'
+                replacement.write_bytes(b'foreign')
+                replacement.replace(self.state)
+                with self.assertRaisesRegex(ValueError, 'record changed'):
+                    self.save([11], stamp)
+                self.assertEqual(self.state.read_bytes(), b'foreign')
+                self.assertFalse(list(self.root.glob('.state-*')))
+                self.state.unlink()
+
+    def test_hardlink_fifo_symlink_no_content_open(self):
+        target = self.root / 'target'
+        target.write_bytes(b'foreign')
+        target.chmod(0o600)
+        for kind in ('hardlink', 'fifo', 'symlink'):
+            with self.subTest(kind=kind):
+                if kind == 'hardlink':
+                    os.link(target, self.state)
+                elif kind == 'fifo':
+                    os.mkfifo(self.state, 0o600)
+                else:
+                    self.state.symlink_to(target)
+                original = os.open
+                def open_(name, flags, *args, **kwargs):
+                    if not flags & os.O_PATH:
+                        raise AssertionError('opened contents')
+                    return original(name, flags, *args, **kwargs)
+                with patch.object(guard.os, 'open', side_effect=open_), \
+                     self.assertRaises((ValueError, OSError)):
+                    guard._load_record(self.fd, 11)
+                self.state.unlink()
+
+    def test_changed_during_decode_and_fd_cleanup(self):
+        self.save([10])
+        before = set(os.listdir('/proc/self/fd'))
+        original = guard._decode_record
+        def decode(raw, now):
+            value = original(raw, now)
+            replacement = self.root / 'replacement'
+            replacement.write_text('{}')
+            replacement.chmod(0o600)
+            replacement.replace(self.state)
+            return value
+        with patch.object(guard, '_decode_record', side_effect=decode), \
+             self.assertRaisesRegex(ValueError, 'record changed'):
+            guard._load_record(self.fd, 11)
+        self.assertEqual(set(os.listdir('/proc/self/fd')), before)
+        self.assertEqual(self.state.read_text(), '{}')
+
+    def test_initial_race_after_final_check(self):
+        real = os.link
+        def link(*args, **kwargs):
+            self.state.write_text('foreign')
+            return real(*args, **kwargs)
+        with patch.object(guard.os, 'link', side_effect=link), self.assertRaises(FileExistsError):
+            self.save([10])
+        self.assertEqual(self.state.read_text(), 'foreign')
+        self.assertFalse(list(self.root.glob('.state-*')))
 
 
 if __name__ == '__main__':
