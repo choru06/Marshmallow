@@ -474,6 +474,29 @@ Item {
             verify(report.includes("IPv6 기본 경로: 확인 불가"));
             verify(report.includes("시스템 DNS: 1개"));
             verify(report.includes("연결 검사: 미실행"));
+            verify(card.summaryCopied);
+            const receipt = findChild(card, "networkSummaryReceipt");
+            verify(receipt.visible);
+            const previous = card.rows;
+            verify(fresh.focusControl(button.objectName));
+            keyPress(Qt.Key_Space);
+            verify(button.pressed);
+            card.rows = previous.concat([{name:"extra-private-device",linkState:"pending",addresses:[]}]);
+            verify(!card.summaryCopied);
+            keyRelease(Qt.Key_Space);
+            compare(Quickshell.clipboardText, report, "held copy cannot publish the new report");
+            verify(card.summaryRetry && receipt.visible);
+            verify(receipt.text.includes("다시 복사"));
+            keyClick(Qt.Key_Space);
+            verify(card.summaryCopied && !card.summaryRetry);
+            verify(Quickshell.clipboardText.includes("활성 네트워크 장치: 3개"));
+            verify(!Quickshell.clipboardText.includes("extra-private-device"));
+            const obsolete = card.summaryIntent();
+            card.rows = previous;
+            verify(!card.summaryCopied && !receipt.visible);
+            verify(!card.copySummary(obsolete));
+            verify(card.copySummary());
+            compare(Quickshell.clipboardText, report);
             for (const secret of ["private-device", "other-device", "192.0.2.8",
                     "2001:db8::8", "192.0.2.1", "127.0.0.53"])
                 verify(!report.includes(secret), secret);
