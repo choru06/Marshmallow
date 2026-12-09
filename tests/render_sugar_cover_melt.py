@@ -13,7 +13,7 @@ import time
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("QT_QUICK_BACKEND", "software")
 
-from PySide6.QtCore import QUrl, Qt, qVersion
+from PySide6.QtCore import QPointF, QUrl, Qt, qVersion
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtQuick import QQuickView
 from PySide6.QtTest import QTest
@@ -106,7 +106,9 @@ def reset(root):
 def sample(root, origin):
     image = item(root, "mediaArtworkImage")
     placeholder = item(root, "mediaArtworkPlaceholder")
+    center = image.mapToItem(image.parentItem(), QPointF(image.width() / 2, image.height() / 2))
     return {"elapsed_ms": round((time.monotonic_ns() - origin) / 1e6, 3),
+            "painted_shift_y": center.y() - image.parentItem().height() / 2,
             "ready": root.property("ready"),
             "image_opacity": image.opacity() if image.isVisible() else 0,
             "placeholder_opacity": placeholder.opacity() if placeholder.isVisible() else 0}

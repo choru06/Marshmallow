@@ -133,7 +133,9 @@ Rectangle {
         opacity: artwork.arrivalPose.cover
         Accessible.ignored: true
         scale: Geometry.scale(artwork.arrivalScale)
-        transform: Translate { y: Geometry.shift(artwork.arrivalShift, artwork.coverFrame.shift) }
+        transform: Translate {
+            y: Geometry.arrivalOffset(artwork.arrivalShift, artwork.coverFrame.shift, coverMotion.travel)
+        }
     }
     MotionStyle {
         id: coverMotion
