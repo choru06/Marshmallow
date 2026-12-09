@@ -8249,6 +8249,28 @@ class QmlTests(unittest.TestCase):
 
 
 
+    def test_calendar_month_navigation_retains_explicit_day(self):
+        self.load("calendar")
+        self.window.resize(1020, 760)
+        self.window.setProperty("selectedDay", "2024-01-31")
+        QTest.keyClick(self.window, Qt.Key.Key_F5)
+        QTest.qWait(100)
+        self.click("calendarNext")
+        self.assertEqual(self.window.property("selectedDay"), "2024-02-29")
+        self.click("calendarNext")
+        self.assertEqual(self.window.property("selectedDay"), "2024-03-31")
+        self.click("calendarPrevious")
+        self.assertEqual(self.window.property("selectedDay"), "2024-02-29")
+        self.click("calendarDay2024-02-29")
+        self.click("calendarNext")
+        self.assertEqual(self.window.property("selectedDay"), "2024-03-29")
+        self.window.setProperty("selectedDay", "2100-12-01")
+        QTest.keyClick(self.window, Qt.Key.Key_F5)
+        QTest.qWait(50)
+        self.assertFalse(self.item("calendarNext").isEnabled())
+        self.assertTrue(self.item("calendarPrevious").isEnabled())
+        self.assertFalse(self.warnings, self.warnings)
+
     def test_calendar_jump_validity_and_initial_focus(self):
         self.load("calendar")
         self.window.resize(1020, 760)

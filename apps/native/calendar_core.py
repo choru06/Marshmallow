@@ -55,6 +55,20 @@ def step_date(value, amount, weekly):
     return min(MAX_DATE, max(MIN_DATE, target)).isoformat()
 
 
+def step_month(value, amount, preferred_day):
+    """Navigate months while retaining the explicitly selected day of month."""
+    day = civil(value)
+    if (type(amount) is not int or amount not in (-1, 1)
+            or type(preferred_day) is not int or not 1 <= preferred_day <= 31):
+        raise ValueError('invalid-step')
+    month = day.year * 12 + day.month - 1 + amount
+    year, zero_month = divmod(month, 12)
+    if not MIN_DATE.year <= year <= MAX_DATE.year:
+        return value
+    target_month = zero_month + 1
+    return date(year, target_month, min(preferred_day, calendar.monthrange(year, target_month)[1])).isoformat()
+
+
 def view_days(value, weekly):
     selected = civil(value)
     if type(weekly) is not bool:

@@ -12,6 +12,11 @@ MallowWindow {
     property string today: host.localToday()
     property string selectedDay: today
     property bool weekly: false
+    property int preferredDay: Number(selectedDay.slice(-2))
+    property bool steppingMonth: false
+    readonly property string previousDay: stepTarget(-1)
+    readonly property string nextDay: stepTarget(1)
+    onSelectedDayChanged: if (!steppingMonth) preferredDay = Number(selectedDay.slice(-2))
     property var snapshot: ({days: [], events: [], label: ""})
     property var gridDays: []
     property string statusText: ""
@@ -31,10 +36,27 @@ MallowWindow {
         statusText = result.ok ? "" : result.error
     }
     function select(day) {
+        preferredDay = Number(day.slice(-2))
         selectedDay = day
         refresh()
     }
+    function stepTarget(amount) {
+        return weekly ? host.stepCalendar(selectedDay, amount, true)
+                      : host.stepCalendarMonth(selectedDay, amount, preferredDay)
+    }
+    function navigate(day) {
+        if (day === selectedDay) return
+        if (weekly) { select(day); return }
+        steppingMonth = true
+        try {
+            selectedDay = day
+        } finally {
+            steppingMonth = false
+        }
+        refresh()
+    }
     function changeView(value) {
+        if (weekly !== value) preferredDay = Number(selectedDay.slice(-2))
         weekly = value
         refresh()
     }
@@ -255,7 +277,8 @@ MallowWindow {
                 objectName: "calendarPrevious"
                 text: "‹"
                 Accessible.name: root.weekly ? qsTr("이전 주") : qsTr("이전 달")
-                onClicked: root.select(root.host.stepCalendar(root.selectedDay, -1, root.weekly))
+                enabled: root.previousDay !== root.selectedDay
+                onClicked: root.navigate(root.previousDay)
             }
             MallowButton {
                 theme: root.theme
@@ -273,7 +296,8 @@ MallowWindow {
                 objectName: "calendarNext"
                 text: "›"
                 Accessible.name: root.weekly ? qsTr("다음 주") : qsTr("다음 달")
-                onClicked: root.select(root.host.stepCalendar(root.selectedDay, 1, root.weekly))
+                enabled: root.nextDay !== root.selectedDay
+                onClicked: root.navigate(root.nextDay)
             }
         }
         RowLayout {
