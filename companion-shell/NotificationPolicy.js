@@ -62,6 +62,9 @@ function sameDeliveryActionTarget(expected, current) {
 var mutedAppLimit = 32;
 function muteKey(value) {
     if (typeof value !== "string") return "";
+    // Reject control characters before whitespace folding; otherwise a newline
+    // or tab can alias an unrelated display group and mute its notifications.
+    if (/[\x00-\x1f\x7f-\x9f]/.test(value)) return "";
     const name = value.replace(/\s+/g, " ").trim();
     return name && name.length <= 128 && !/[\x00-\x1f\x7f-\x9f]/.test(name) ? name : "";
 }
