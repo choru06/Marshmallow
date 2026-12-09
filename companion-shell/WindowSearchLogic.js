@@ -60,6 +60,27 @@ function actionCommand(r,s,index,operation,destination) {
     }
     return null;
 }
+// The displayed row and exact argv belong to a particular selection and
+// interaction stage. A move chooser has not selected its destination yet;
+// validate against a legal placeholder, never dispatch that placeholder.
+function actionIntent(r,s,index,operation,destination,generation,confirming) {
+    if (!Number.isSafeInteger(generation)||!validReply(r,s)||!integer(index,0,r.windows.length-1)) return "";
+    const row=r.windows[index];
+    const moving=operation==="move-window"||operation==="move-group";
+    const target=moving&&!confirming?(row.workspace===1?2:1):destination;
+    const args=actionCommand(r,s,index,operation,target);
+    if (!args) return "";
+    return JSON.stringify([generation,confirming===true,index,s.query,s.scope,s.filter,r.page,
+        row.id,row.workspace,row.title,row.app,row.hidden,row.group,row.groupVisible,row.groupSize,args]);
+}
+function beginAction(intent) { return {intent,invalidated:!intent}; }
+function observeAction(held,intent) {
+    if (!held||held.invalidated||held.intent===intent) return held;
+    return {intent:held.intent,invalidated:true};
+}
+function acceptsAction(held,intent) {
+    return !!intent&&(!held||(!held.invalidated&&held.intent===intent));
+}
 function matchesAction(r,action) {
     return !!r&&r.ok===true&&!!action&&r.operation===action.operation
         &&r.workspace===action.workspace&&(action.destination===0||r.destination===action.destination);

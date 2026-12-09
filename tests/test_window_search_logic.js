@@ -52,3 +52,33 @@ test("navigation and relocation use each result's actual workspace",()=>{
     assert.equal(logic.matchesAction({ok:true,operation:"group",workspace:1,destination:2},{operation:"group",workspace:1,destination:2}),true);
     assert.equal(logic.matchesAction({ok:true,operation:"group",workspace:2,destination:2},{operation:"group",workspace:1,destination:2}),false);
 });
+
+test("held window actions bind the displayed identity, command, stage and destination",()=>{
+    const r=sample(),s=spec();
+    const intent=(operation,destination,confirming=true,index=0,generation=7,reply=r)=>
+        logic.actionIntent(reply,s,index,operation,destination,generation,confirming);
+    const first=intent("move-window",2);
+    assert.ok(first);
+    assert.equal(intent("move-window",0),"");
+    assert.ok(intent("move-window",0,false));
+    for(const other of [intent("move-window",4),intent("move-group",2),
+        intent("move-window",2,true,1),intent("move-window",2,true,0,8),
+        intent("move-window",0,false),intent("window",0),
+        intent("move-window",2,true,0,7,{...r,epoch:"1111111111111111"}),
+        intent("move-window",2,true,0,7,{...r,windows:[{...r.windows[0],title:"New title"},r.windows[1]]})]){
+        assert.ok(other);
+        assert.notEqual(first,other);
+        const held=logic.beginAction(first);
+        assert.equal(logic.acceptsAction(held,other),false);
+        const retired=logic.observeAction(held,other);
+        assert.equal(logic.acceptsAction(logic.observeAction(retired,first),first),false);
+    }
+    const held=logic.beginAction(first);
+    assert.equal(logic.observeAction(held,first),held);
+    assert.equal(logic.acceptsAction(held,first),true);
+    assert.equal(logic.acceptsAction(null,first),true);
+    assert.equal(logic.acceptsAction(null,""),false);
+    assert.equal(logic.acceptsAction(logic.beginAction(""),first),false);
+    assert.equal(logic.acceptsAction(logic.observeAction(held,""),first),false);
+    assert.equal(logic.actionIntent(r,s,0,"unknown",2,7,false),"");
+});
