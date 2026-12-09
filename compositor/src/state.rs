@@ -149,6 +149,7 @@ pub struct State {
     pub gamma_control: crate::handlers::gamma_control::GammaControlState,
     pub vt_switcher: Option<Box<dyn FnMut(i32) -> Result<(), String>>>,
     pub input_reloader: Option<Box<dyn FnMut(&crate::input_config::InputDeviceConfig)>>,
+    pub ipc_server: Option<crate::ipc::IpcServer>,
     pub xwayland: Option<crate::xwayland::XWaylandSupervisor>,
     /// Toplevels that exist but have not committed a buffer yet (or unmapped).
     pub unmapped: Vec<Window>,
@@ -456,6 +457,7 @@ impl State {
             gamma_control,
             vt_switcher: None,
             input_reloader: None,
+            ipc_server: None,
             xwayland: None,
             unmapped: Vec::new(),
             layer_surfaces: Vec::new(),
@@ -727,6 +729,223 @@ impl State {
                 warn!(output = %name, %err, "failed to apply DRM gamma ramp");
                 if ramp.is_some() {
                     self.gamma_control.fail_output(&name);
+                }
+            }
+        }
+    }
+
+    pub(crate) fn set_hardware_dpms(
+        &mut self,
+        output_name: &str,
+        mode: crate::handlers::output_power::PowerMode,
+    ) -> Result<(), String> {
+        let mut matches = self.outputs().filter(|output| output.name() == output_name);
+        let output = matches.next().ok_or_else(|| "DPMS output disappeared".to_owned())?;
+        if matches.next().is_some() {
+            return Err("ambiguous DPMS output".to_owned());
+        }
+        let backend = self
+            .gamma_backend(output)
+            .ok_or_else(|| "DPMS backend unavailable".to_owned())?;
+        backend.set_dpms(mode == crate::handlers::output_power::PowerMode::On)
+    }
+
+    pub(crate) fn wake_outputs_on_input(&mut self) {
+        if !self.output_power.has_any_off() {
+            return;
+        }
+        let mut power = std::mem::take(&mut self.output_power);
+        let woken = power.wake_all_with(|name, mode| self.set_hardware_dpms(name, mode));
+        self.output_power = power;
+        if !woken.is_empty() {
+            self.needs_redraw = true;
+        }
+    }
+
+    pub fn start_ipc(&mut self) {
+        let Some(socket_str) = self.socket_name.to_str() else {
+            return;
+        };
+        let path = match crate::ipc::default_socket_path(Some(socket_str)) {
+            Ok(path) => path,
+            Err(err) => {
+                tracing::debug!(%err, "skipping compositor IPC socket");
+                return;
+            }
+        };
+        let server = match crate::ipc::IpcServer::bind(path) {
+            Ok(server) => server,
+            Err(err) => {
+                warn!(%err, "cannot bind compositor IPC socket");
+                return;
+            }
+        };
+        match server.listener().try_clone() {
+            Ok(cloned) => {
+                if let Err(err) = self.loop_handle.insert_source(
+                    Generic::new(cloned, Interest::READ, Mode::Level),
+                    |_, _, state| {
+                        state.poll_ipc();
+                        Ok(PostAction::Continue)
+                    },
+                ) {
+                    warn!(%err, "cannot register compositor IPC event source");
+                    return;
+                }
+            }
+            Err(err) => {
+                warn!(%err, "cannot clone compositor IPC listener");
+                return;
+            }
+        }
+        info!(path = %server.path().display(), "compositor IPC listening");
+        self.ipc_server = Some(server);
+    }
+
+    pub(crate) fn poll_ipc(&mut self) {
+        let Some(server) = self.ipc_server.take() else {
+            return;
+        };
+        let _ = server.accept_pending(16, |request| self.handle_ipc_request(request));
+        self.ipc_server = Some(server);
+    }
+
+    pub(crate) fn handle_ipc_request(&mut self, request: crate::ipc::IpcRequest) -> String {
+        use crate::ipc::{
+            json_error, json_ok_message, outputs_to_json, windows_to_json, workspaces_to_json,
+            IpcRequest, OutputSnapshot, StatusSnapshot, WindowSnapshot, WorkspaceSnapshot,
+        };
+        match request {
+            IpcRequest::Status => {
+                let focused = self.focused_window();
+                let (focused_title, focused_app_id) = focused
+                    .as_ref()
+                    .map(|window| {
+                        let (title, app_id) = crate::shell::window_title_and_app_id(window);
+                        (
+                            (!title.is_empty()).then_some(title),
+                            (!app_id.is_empty()).then_some(app_id),
+                        )
+                    })
+                    .unwrap_or((None, None));
+                let snap = StatusSnapshot {
+                    version: env!("CARGO_PKG_VERSION").to_owned(),
+                    socket: self.socket_name.to_string_lossy().into_owned(),
+                    backend: self.backend.seat_name().to_owned(),
+                    locked: self.lock.is_locked(),
+                    workspace: self.stack.active_workspace(),
+                    focused_app_id,
+                    focused_title,
+                    window_count: self.stack.all().count(),
+                    output_count: self.outputs().count(),
+                };
+                snap.to_json()
+            }
+            IpcRequest::Outputs => {
+                let outputs: Vec<OutputSnapshot> = self
+                    .outputs()
+                    .enumerate()
+                    .map(|(index, output)| {
+                        let loc = output.current_location();
+                        let mode = output.current_mode();
+                        let props = output.physical_properties();
+                        OutputSnapshot {
+                            name: output.name(),
+                            make: props.make,
+                            model: props.model,
+                            x: loc.x,
+                            y: loc.y,
+                            width: mode.map_or(0, |m| m.size.w),
+                            height: mode.map_or(0, |m| m.size.h),
+                            refresh_mhz: mode.map_or(0, |m| m.refresh),
+                            scale: output.current_scale().fractional_scale(),
+                            transform: format!("{:?}", output.current_transform()),
+                            primary: index == 0,
+                        }
+                    })
+                    .collect();
+                outputs_to_json(&outputs)
+            }
+            IpcRequest::Windows => {
+                let focused = self.focused_window();
+                let windows: Vec<WindowSnapshot> = self
+                    .stack
+                    .all()
+                    .enumerate()
+                    .map(|(idx, window)| {
+                        let (title, app_id) = crate::shell::window_title_and_app_id(window);
+                        let workspace = self
+                            .stack
+                            .workspace_of(window)
+                            .unwrap_or(self.stack.active_workspace());
+                        let geom = self
+                            .space
+                            .element_geometry(window)
+                            .or_else(|| self.overview_geometry(window))
+                            .unwrap_or_default();
+                        WindowSnapshot {
+                            id: (idx + 1) as u64,
+                            app_id,
+                            title,
+                            workspace,
+                            floating: self.is_window_floating(window),
+                            focused: focused.as_ref() == Some(window),
+                            minimized: self.stack.is_minimized(window),
+                            maximized: crate::shell::window_is_maximized(window),
+                            fullscreen: crate::shell::window_is_fullscreen(window),
+                            x: geom.loc.x,
+                            y: geom.loc.y,
+                            width: geom.size.w,
+                            height: geom.size.h,
+                        }
+                    })
+                    .collect();
+                windows_to_json(&windows)
+            }
+            IpcRequest::Workspaces => {
+                let active_ws = self.stack.active_workspace();
+                let workspaces: Vec<WorkspaceSnapshot> = (1..=crate::wm::stack::WORKSPACE_COUNT)
+                    .map(|number| {
+                        let ws_windows: Vec<&Window> = self
+                            .stack
+                            .all()
+                            .filter(|w| self.stack.workspace_of(w) == Some(number))
+                            .collect();
+                        let focused_app_id = if number == active_ws {
+                            self.focused_window().and_then(|w| {
+                                let (_, app_id) = crate::shell::window_title_and_app_id(&w);
+                                (!app_id.is_empty()).then_some(app_id)
+                            })
+                        } else {
+                            ws_windows.last().and_then(|w| {
+                                let (_, app_id) = crate::shell::window_title_and_app_id(w);
+                                (!app_id.is_empty()).then_some(app_id)
+                            })
+                        };
+                        WorkspaceSnapshot {
+                            number,
+                            active: number == active_ws,
+                            window_count: ws_windows.len(),
+                            focused_app_id,
+                        }
+                    })
+                    .collect();
+                workspaces_to_json(&workspaces)
+            }
+            IpcRequest::Reload => {
+                self.request_config_reload();
+                json_ok_message("reload requested")
+            }
+            IpcRequest::Action(name) => {
+                if self.lock.is_locked() {
+                    return json_error("compositor is locked");
+                }
+                match crate::config::parse_action_name(&name, &self.config.snap_zones) {
+                    Ok(action) => {
+                        self.run_action(action);
+                        json_ok_message(&name)
+                    }
+                    Err(err) => json_error(&err),
                 }
             }
         }

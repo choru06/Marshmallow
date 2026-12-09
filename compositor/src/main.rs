@@ -6,6 +6,7 @@ mod activation;
 mod backend;
 mod cli;
 mod config;
+mod cursor_config;
 #[cfg(any(feature = "native-session", test))]
 mod controller;
 #[cfg(feature = "native-session")]
@@ -19,6 +20,7 @@ mod grabs;
 mod handlers;
 mod input;
 mod input_config;
+mod ipc;
 #[cfg(feature = "native-session")]
 mod native_session;
 mod output_config;
@@ -81,6 +83,20 @@ fn main() -> ExitCode {
         Ok(Command::GroupControl(request)) => {
             println!("{}", group_control_client::run(request));
             return ExitCode::SUCCESS;
+        }
+        Ok(Command::Msg { socket, request }) => {
+            return match ipc::default_socket_path(socket.as_deref())
+                .and_then(|path| ipc::send_request(&path, &request))
+            {
+                Ok(reply) => {
+                    println!("{reply}");
+                    ExitCode::SUCCESS
+                }
+                Err(err) => {
+                    eprintln!("marshmallow-compositor msg: {err}");
+                    ExitCode::FAILURE
+                }
+            };
         }
         Ok(Command::GroupProfiles) => {
             println!("{}", group_inventory::default_inventory());
@@ -348,13 +364,20 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
+    state.start_ipc();
+
     let mut commands: Vec<Vec<String>> = Vec::new();
     if options.autostart {
         commands.extend(state.config.autostart.iter().cloned());
     }
     commands.extend(options.spawn.iter().map(|command| spawn::shell_argv(command)));
     for argv in &commands {
-        spawn::spawn_with_display(argv, &state.socket_name, state.xwayland_display());
+        spawn::spawn_with_env(
+            argv,
+            &state.socket_name,
+            state.xwayland_display(),
+            Some(&state.config.cursor),
+        );
     }
 
     info!(

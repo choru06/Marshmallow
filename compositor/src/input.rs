@@ -225,6 +225,9 @@ impl State {
     fn process_input_event_with_touch_location<B: InputBackend>(
         &mut self, event: InputEvent<B>, touch_location: Option<Point<f64, Logical>>,
     ) {
+        if !matches!(&event, InputEvent::DeviceAdded { .. } | InputEvent::DeviceRemoved { .. }) {
+            self.wake_outputs_on_input();
+        }
         self.validate_overview();
         let axis_motion = matches!(&event, InputEvent::PointerAxis { event }
             if axis_event_has_motion::<B>(event));
@@ -766,7 +769,7 @@ impl State {
             }
         }
         if let Some(argv) = super_tap_spawn {
-            spawn::spawn_with_display(&argv, &self.socket_name, self.xwayland_display());
+            spawn::spawn_with_env(&argv, &self.socket_name, self.xwayland_display(), Some(&self.config.cursor));
         }
         if let Some(Some(action)) = action {
             self.overview_scroll.reset();
@@ -787,7 +790,7 @@ impl State {
                 info!("quit requested");
                 self.loop_signal.stop();
             }
-            Action::Spawn(argv) => spawn::spawn_with_display(&argv, &self.socket_name, self.xwayland_display()),
+            Action::Spawn(argv) => spawn::spawn_with_env(&argv, &self.socket_name, self.xwayland_display(), Some(&self.config.cursor)),
             Action::Screenshot => self.take_user_screenshot(),
             Action::ConfirmRecording => {
                 if !self.lock.is_locked()
@@ -898,6 +901,7 @@ impl State {
                     }
                 }
             }
+            Action::ToggleFloating => self.toggle_floating_focused(),
             Action::ToggleFullscreen => {
                 if let Some(window) = self.focused_window() {
                     let fullscreen = self.top_fullscreen_window().as_ref() == Some(&window);
@@ -977,12 +981,36 @@ impl State {
             self.set_overview_drag(Some(press));
         }
         if self.assist_pointer.active() { self.assist_pointer.motion(location); }
+        let mut hovered_window = None;
         let under = if let Some((_, surface, origin)) = constrained {
             Some((surface, origin))
         } else if self.overview.is_some() || self.assist_pointer.active()
             || (!pointer.is_grabbed() && self.assist_card_at(location).is_some()) {
             None
-        } else { self.hit_test(location).map(|(_, surface, loc)| (surface, loc)) };
+        } else {
+            self.hit_test(location).map(|(hit, surface, loc)| {
+                if let Hit::Window(window) = hit {
+                    hovered_window = Some(window);
+                }
+                (surface, loc)
+            })
+        };
+        if self.config.focus_follows_mouse
+            && !self.lock.is_locked()
+            && self.overview.is_none()
+            && self.popup_grab.is_none()
+            && !pointer.is_grabbed()
+            && !self.assist_pointer.active()
+            && !self.assist_touch.active()
+        {
+            if let Some(window) = hovered_window {
+                if self.stack.workspace_of(&window) == Some(self.stack.active_workspace())
+                    && self.focused_window().as_ref() != Some(&window)
+                {
+                    self.activate_window(&window);
+                }
+            }
+        }
         // End before sending leave/enter. A different surface must never
         // inherit a partially completed gesture (even in the same client).
         if self.client_gesture.as_ref().is_some_and(|gesture|

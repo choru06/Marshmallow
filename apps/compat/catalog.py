@@ -11,7 +11,7 @@ import stat
 import uuid
 
 from .core import (CompatError, FILE_ENGINES, SCOPED_ENGINES, QEMU_ELF, make_plan,
-                   scoped_target, validate_plan_identity)
+                   scoped_target, strict_object, validate_plan_identity)
 from .identity import optional_fingerprint
 from .recipes import WineRecipe, apply_recipe
 from .experience import History, plan_digest
@@ -35,15 +35,6 @@ def name_value(name):
     if not isinstance(name, str) or not 0 < len(name.strip()) <= 120 or any(ord(c) < 32 or ord(c) == 127 for c in name):
         raise CompatError("앱 이름을 확인해 주세요.")
     return name.strip()
-
-
-def strict_object(pairs):
-    result = {}
-    for key, value in pairs:
-        if key in result:
-            raise CompatError("저장된 앱 정보에 중복 항목이 있습니다.")
-        result[key] = value
-    return result
 
 
 def revision_of(record):

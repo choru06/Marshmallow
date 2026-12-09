@@ -57,6 +57,8 @@ usage: marshmallow-compositor [options]
                              cross-workspace window search (protocol v4; 0 = all)
   --group-control catalog QUERY all|apps|groups|workspaces PAGE
                              live desktop catalog (protocol v5)
+  msg [--socket NAME] status|outputs|windows|workspaces|reload|action NAME
+                             query or control a running compositor over its IPC socket
   -h, --help                 show this help
   -V, --version              show the version
 ";
@@ -158,6 +160,7 @@ pub enum Command {
     VerifyVkms(PathBuf, String),
     GroupProfiles,
     GroupControl(crate::group_control_client::Request),
+    Msg { socket: Option<String>, request: crate::ipc::IpcRequest },
     Inspect { config: Option<PathBuf>, mode: InspectMode },
     Help,
     Version,
@@ -212,6 +215,28 @@ where
     let args: Vec<_> = args.into_iter().collect();
     if args.first().is_some_and(|arg| arg == "--group-control") {
         return crate::group_control_client::parse(&args[1..]).map(Command::GroupControl);
+    }
+    if args.first().is_some_and(|arg| arg == "msg") {
+        let mut iter = args[1..].iter();
+        let mut socket = None;
+        let mut rest = Vec::new();
+        while let Some(arg) = iter.next() {
+            let s = arg
+                .to_str()
+                .ok_or_else(|| format!("argument is not UTF-8: {arg:?}"))?;
+            if s == "--socket" && rest.is_empty() && socket.is_none() {
+                let name = iter
+                    .next()
+                    .and_then(|v| v.to_str())
+                    .ok_or_else(|| "--socket needs a value".to_owned())?;
+                socket = Some(socket_name(name)?);
+            } else {
+                rest.push(s.to_owned());
+            }
+        }
+        let line = rest.join(" ");
+        let request = crate::ipc::parse_request(&line)?;
+        return Ok(Command::Msg { socket, request });
     }
     if args.len() == 1 && args[0] == "--group-profiles" { return Ok(Command::GroupProfiles); }
     if args.iter().any(|arg| arg == "--group-profiles") {

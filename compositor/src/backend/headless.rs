@@ -321,6 +321,17 @@ impl HeadlessBackend {
         }
     }
 
+    pub fn dpms_supported(&self) -> bool {
+        self.vkms.as_ref().is_some_and(|output| output.dpms_supported())
+    }
+
+    pub fn set_dpms(&self, on: bool) -> Result<(), String> {
+        match &self.vkms {
+            Some(output) => output.set_dpms(on).map_err(|err| err.to_string()),
+            None => Err("backend has no DPMS-capable scanout".into()),
+        }
+    }
+
     pub fn render(&mut self, scene: &render::Scene<'_>, force_redraw: bool) -> Result<Option<RenderElementStates>, String> {
         match &mut self.target {
             RenderTarget::Pixman { renderer, image } =>
