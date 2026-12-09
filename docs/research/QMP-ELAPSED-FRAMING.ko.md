@@ -11,3 +11,5 @@ python3 -B -m unittest apps.compat.tests.test_qmp_transport_boundary
 git show a71d92b0f9588771014f91f1316386182dcb86b1:apps/compat/qmp.py >/tmp/mm-qmp-base.py
 python3 -B apps/compat/tests/benchmark_qmp_framing.py --baseline /tmp/mm-qmp-base.py --candidate apps/compat/qmp.py
 ```
+
+추가 회귀 검증: 기존 deadline 5 및 response contract 5 테스트를 실제 소켓 fixture에서 실행. 첫 실행에서 만료 응답을 읽지 않고 닫을 때 정상적으로 발생 가능한 peer ECONNRESET을 기존 fixture가 실패로 간주하는 2건 발견. 의도적으로 만료시킨 응답에서만 BrokenPipe/ConnectionReset 허용, 명령 목록 및 폐기/재시도 금지 검증 그대로 유지. 조정 후 10/10 통과. 실제 AF_UNIX socket send queue 8128 bytes 포화 상태에서 5회 50.36–51.47ms 내 종료, 상대가 받은 데이터는 기존 filler뿐(추가 command byte 0). 이 상황을 신규 다섯 번째 테스트로 추가, 신규 5/5 통과. 총 15 tests (추출 모듈/로컬 fixture), 전체 CI는 대기.

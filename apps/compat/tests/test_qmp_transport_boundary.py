@@ -140,5 +140,34 @@ class TransportTests(unittest.TestCase):
             self.assertTrue(c.closed)
 
 
+    def test_real_full_send_queue_expires_without_command_bytes(self):
+        a, b = socket.socketpair()
+        with a, b:
+            a.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4096)
+            c = m.QMPClient(a, timeout=.05)
+            c.ready = True
+            count = 0
+            a.setblocking(False)
+            while True:
+                try:
+                    count += a.send(b'x'*4096)
+                except BlockingIOError:
+                    break
+            self.assertGreater(count, 0)
+            start = time.monotonic()
+            with self.assertRaises(m.QMPError):
+                c.action('reset')
+            self.assertLess(time.monotonic()-start, 1.0)
+            self.assertTrue(c.closed)
+            b.settimeout(1)
+            data = bytearray()
+            while True:
+                chunk = b.recv(8192)
+                if not chunk:
+                    break
+                data.extend(chunk)
+            self.assertEqual(data, b'x'*count)
+
+
 if __name__ == '__main__':
     unittest.main()
