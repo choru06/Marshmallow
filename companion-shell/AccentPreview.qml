@@ -37,13 +37,26 @@ Rectangle {
         contrast: AppearanceColors.minimumContrast(String(resolvedAccent), ThemeCatalog.textBackgrounds(resolvedPalette, previewOptions)),
         adjusted: AppearanceColors.normalizeHex(String(resolvedAccent)) !== AppearanceColors.normalizeHex(requestedSeed)})
     readonly property real contrastRatio: colors.contrast
+    // A measured contrast below a threshold must never round up to it.
+    function contrastText(ratio) {
+        if (!Number.isFinite(ratio) || ratio < 1 || ratio > 21) return "—";
+        return (Math.floor(ratio * 10) / 10).toFixed(1);
+    }
+    readonly property string contrastReadout: contrastText(contrastRatio)
+    readonly property real minimumReadWidth: 28 + Math.max(132,
+        headlineMetrics.advanceWidth, actionMetrics.advanceWidth + 20,
+        selectionMetrics.advanceWidth + 20, contrastMetrics.advanceWidth)
+    TextMetrics { id: headlineMetrics; font: headline.font; text: headline.text }
+    TextMetrics { id: actionMetrics; font: actionLabel.font; text: actionLabel.text }
+    TextMetrics { id: selectionMetrics; font: selectionLabel.font; text: selectionLabel.text }
+    TextMetrics { id: contrastMetrics; font: contrastLabel.font; text: contrastLabel.text }
     // The numeric audit and sample must change together; interpolating ink
     // and background independently can depict an unreported intermediate pair.
     implicitHeight: contents.implicitHeight + 28
     radius: Math.min(cornerRadius, width / 2, height / 2)
     color: resolvedPalette.paper
     Accessible.role: Accessible.Grouping
-    Accessible.name: title + " 강조색 미리보기, 최소 대비 " + contrastRatio.toFixed(1) + " 대 1"
+    Accessible.name: title + " 강조색 미리보기, 최소 대비 " + contrastReadout + " 대 1"
 
     ColumnLayout {
         id: contents
@@ -58,25 +71,29 @@ Rectangle {
             color: preview.resolvedSecondary
             font.family: preview.theme.fontFamily
             font.pixelSize: preview.theme.typeScale.caption
-            elide: Text.ElideRight
+            wrapMode: Text.WrapAtWordBoundaryOrAnywhere
         }
         Text {
+            id: headline
+            objectName: "accentPreviewHeadline"
             Layout.fillWidth: true
+            Layout.minimumWidth: 0
             text: "마시멜로 Aa"
             color: preview.resolvedInk
             font.family: preview.theme.fontFamily
             font.variableAxes: preview.theme.fontAxes(Font.Bold)
             font.weight: Font.Bold
-            font.pixelSize: 17
-            elide: Text.ElideRight
+            font.pixelSize: preview.theme.typeScale.body
+            wrapMode: Text.WrapAtWordBoundaryOrAnywhere
         }
         Rectangle {
             objectName: "accentPreviewSelection"
             Layout.fillWidth: true
-            implicitHeight: 44
+            implicitHeight: Math.max(48, selectionLabel.contentHeight + 20)
             radius: Math.min(preview.cornerRadius, height / 2)
             color: preview.colors.tint
             Text {
+                id: selectionLabel
                 anchors.fill: parent
                 anchors.leftMargin: 10
                 anchors.rightMargin: 10
@@ -86,33 +103,43 @@ Rectangle {
                 text: "선택한 항목"
                 color: preview.colors.accent
                 font.family: preview.theme.fontFamily
-                font.pixelSize: 14
-                elide: Text.ElideRight
+                font.pixelSize: preview.theme.typeScale.control
+                wrapMode: Text.WrapAtWordBoundaryOrAnywhere
             }
         }
         Rectangle {
             objectName: "accentPreviewAction"
             Layout.fillWidth: true
-            implicitHeight: 48
+            implicitHeight: Math.max(48, actionLabel.contentHeight + 20)
             radius: Math.min(preview.cornerRadius, height / 2)
             color: preview.colors.accent
             Text {
-                anchors.centerIn: parent
+                id: actionLabel
+                objectName: "accentPreviewActionInk"
+                anchors.fill: parent
+                anchors.leftMargin: 10
+                anchors.rightMargin: 10
+                horizontalAlignment: Text.AlignHCenter
+                verticalAlignment: Text.AlignVCenter
+                wrapMode: Text.WrapAtWordBoundaryOrAnywhere
                 text: "확인"
                 color: preview.resolvedPalette.paper
                 font.family: preview.theme.fontFamily
                 font.variableAxes: preview.theme.fontAxes(Font.Bold)
                 font.weight: Font.Bold
-                font.pixelSize: 15
+                font.pixelSize: preview.theme.typeScale.control
             }
         }
         Text {
+            id: contrastLabel
+            objectName: "accentPreviewContrast"
             Layout.fillWidth: true
-            text: "최소 대비 " + preview.contrastRatio.toFixed(1) + ":1"
+            Layout.minimumWidth: 0
+            text: "최소 대비 " + preview.contrastReadout + ":1"
             color: preview.resolvedSecondary
             font.family: preview.theme.fontFamily
-            font.pixelSize: 12
-            wrapMode: Text.Wrap
+            font.pixelSize: preview.theme.typeScale.caption
+            wrapMode: Text.WrapAtWordBoundaryOrAnywhere
         }
         Text {
             Layout.fillWidth: true
@@ -120,8 +147,8 @@ Rectangle {
             text: "읽기 좋게 밝기를 조정했어요"
             color: preview.resolvedSecondary
             font.family: preview.theme.fontFamily
-            font.pixelSize: 12
-            wrapMode: Text.Wrap
+            font.pixelSize: preview.theme.typeScale.caption
+            wrapMode: Text.WrapAtWordBoundaryOrAnywhere
         }
     }
 }

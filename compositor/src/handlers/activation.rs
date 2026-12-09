@@ -37,11 +37,15 @@ impl State {
                 return window.wl_surface().map(|root| root.into_owned());
             }
         }
-        let map = layer_map_for_output(&self.output);
-        let layer = map.layer_for_surface(surface, WindowSurfaceType::ALL)?;
-        with_renderer_surface_state(layer.wl_surface(), |state| state.buffer().is_some())
-            .unwrap_or(false)
-            .then(|| layer.wl_surface().clone())
+        // Input hit testing and layer focus already follow the surface's
+        // output. Authority must use the same complete output topology.
+        self.outputs().find_map(|output| {
+            let map = layer_map_for_output(output);
+            let layer = map.layer_for_surface(surface, WindowSurfaceType::ALL)?;
+            with_renderer_surface_state(layer.wl_surface(), |state| state.buffer().is_some())
+                .unwrap_or(false)
+                .then(|| layer.wl_surface().clone())
+        })
     }
 
     /// Called only after the normal input path delivered a press. Compositor

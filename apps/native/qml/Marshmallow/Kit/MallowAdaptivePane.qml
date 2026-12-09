@@ -24,18 +24,48 @@ Item {
     property alias navigation: navigationSlot.data
     property alias detail: detailSlot.data
 
+    // Logical page changes can carry velocity. A change of coordinate
+    // system (compact/wide, mirror, focus mode) cannot: an old translation
+    // would be reinterpreted on the other side of a new pane.
+    property bool structureReady: false
+    property bool structureSettling: false
+    function settleStructure() {
+        if (!structureReady) return;
+        structureSettling = true;
+        navMotion.settle();
+        detailMotion.settle();
+        structureTurn.restart();
+    }
+    function finishStructure() {
+        if (!structureSettling) return;
+        // Read the final shown bindings after this turn's layout changes.
+        navMotion.settle();
+        detailMotion.settle();
+        structureSettling = false;
+    }
+    onCompactChanged: settleStructure()
+    onMirroredLayoutChanged: settleStructure()
+    onDetailOnlyChanged: settleStructure()
+    onPresentationActiveChanged: if (!presentationActive) settleStructure()
+    Component.onCompleted: { structureReady = true; }
+    Timer {
+        id: structureTurn
+        interval: 0
+        onTriggered: pane.finishStructure()
+    }
+
     MallowPageMotion {
         id: navMotion
         objectName: "adaptiveNavigationMotion"
         theme: pane.theme
-        animate: pane.compact && pane.presentationActive
+        animate: pane.compact && pane.presentationActive && !pane.structureSettling
         active: pane.navigationShown
     }
     MallowPageMotion {
         id: detailMotion
         objectName: "adaptiveDetailMotion"
         theme: pane.theme
-        animate: pane.compact && pane.presentationActive
+        animate: pane.compact && pane.presentationActive && !pane.structureSettling
         active: pane.detailShown
     }
 

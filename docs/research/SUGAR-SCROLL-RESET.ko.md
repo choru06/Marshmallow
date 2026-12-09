@@ -1,0 +1,2 @@
+# Sugar Scroll Reset — 직접 탐색과 손끝 소유권
+기준 a71d92b0f9588771014f91f1316386182dcb86b1. FocusScrollView는 손끝 hold 동안 ensureFocusVisible을 지연하지만 명시적 scrollToTop(설정 섹션 전환 등)과 resumeFocusFollowing의 flick 취소는 즉시 수행합니다. 따라서 같은 view의 다른 상태 전환이 잡고 있는 입력 평면을 움직일 수 있습니다. 명시적 reset을 마지막 holder까지 보류, focus reveal보다 우선. 실제 사용자 scroll은 예약을 철회. scrollbar도 hold 동안 비활성. 지연된 hold timer는 숨김 및 오래된 release 이후 실행하지 않음. 기존 160ms gesture 계약, 빠른 드래그/keyboard reveal, 입력 영역 유지. 새 timer 없음. Node 회귀 및 실제 Qt fixture 추가. Qt/CI 미실행 Draft.

@@ -28,6 +28,18 @@ class SubtitleBudgetTests(unittest.TestCase):
         raw = cue('abc\n' * 400000 + 'end').encode()
         self.assertLess(self.peak_failure(raw, 'subtitle-format'), 6 * 1024 * 1024)
 
+    def test_long_whitespace_separator_stays_bounded(self):
+        raw = (cue('한글 😀') + '\n' + ' \n' * 500000
+               + '2\n00:00:02,000 --> 00:00:03,000\nnext').encode()
+        tracemalloc.start()
+        try:
+            subs = video.Subtitles(raw)
+            self.assertLess(tracemalloc.get_traced_memory()[1], 6 * 1024 * 1024)
+        finally:
+            tracemalloc.stop()
+        self.assertEqual(subs.at(1000), '한글 😀')
+        self.assertEqual(subs.at(2000), 'next')
+
     def test_cue_limit_exact_and_multiline_text(self):
         first = cue('한글\n  들여쓰기\n마지막')
         second = '2\n00:00:02,000 --> 00:00:03,000\n다음'

@@ -15,11 +15,27 @@ Button {
     MallowPressMotion {
         id: pressMotion
         theme: control.theme
+        hostControl: control
+        contactHandler: contactObserver
         pressed: control.down
         active: control.enabled && control.visible
             && control.Window.visibility !== Window.Hidden && control.Window.visibility !== Window.Minimized
         tactile: !control.primary && !control.checked && !control.visualFocus
         hovered: control.hovered
+    }
+    // Observe only a passive grab; Qt retains click and keyboard ownership.
+    PointHandler {
+        id: contactObserver
+        target: null
+        enabled: pressMotion.rimAllowed
+        acceptedButtons: Qt.LeftButton
+        onGrabChanged: (transition, point) => {
+            if (transition === PointerDevice.GrabPassive) {
+                const local = control.mapFromItem(null, point.scenePosition.x, point.scenePosition.y)
+                pressMotion.recordContact(local.x, local.y)
+            } else if (transition === PointerDevice.CancelGrabPassive) pressMotion.resetContact()
+        }
+        onCanceled: pressMotion.resetContact()
     }
     readonly property bool motionSpatial: pressMotion.spatial
     readonly property real paintedScaleX: pressMotion.scaleX

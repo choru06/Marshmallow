@@ -554,6 +554,32 @@ Item {
             tryCompare(row, "mirrored", false);
         }
 
+        function test_segment_contact_keeps_the_painted_capsule_in_bounds() {
+            longRelease();
+            theme.setMotionOption("follow", 2);
+            const indicator = part(segmented, "segmentedIndicator");
+            for (const rtl of [false, true]) {
+                segmented.LayoutMirroring.childrenInherit = true;
+                segmented.LayoutMirroring.enabled = rtl;
+                segmented.current = "a";
+                tryCompare(segmented, "paintedIndex", 0, 3000);
+                const x = rtl ? segmented.width - 80 : 80;
+                root.mouseHeld = true;
+                mousePress(segmented, x, 24);
+                mouseMove(segmented, rtl ? segmented.width - 2 : 2, 2, 50);
+                tryVerify(() => Math.abs(segmented.chosenItem.pullOffset.x) > 4,
+                    1000, "exercise a real contact beyond the old inset");
+                const top = indicator.mapToItem(segmented, 0, 0);
+                const bottom = indicator.mapToItem(segmented, indicator.width, indicator.height);
+                verify(top.x >= -0.01 && top.y >= -0.01);
+                verify(bottom.x <= segmented.width + 0.01 && bottom.y <= segmented.height + 0.01);
+                mouseRelease(segmented, rtl ? segmented.width - 2 : 2, 2);
+                root.mouseHeld = false;
+                compare(segmented.current, "a");
+            }
+            segmented.LayoutMirroring.enabled = false;
+        }
+
         function test_segment_pose_resizes_and_reverses_without_second_clock() {
             longRelease();
             const indicator = part(segmented, "segmentedIndicator");
@@ -653,6 +679,36 @@ Item {
             compare(segmented.current, "b");
             mouseClick(button);
             compare(clicks.count, 2);
+        }
+
+        function test_foam_press_preserves_area_and_input_plane() {
+            for (const response of ["classic", "squish"]) {
+                theme.setOption("pressResponse", response);
+                settleSettings();
+                const face = button.background;
+                const bounds = button.mapToItem(root, 0, 0);
+                const width = button.width;
+                const height = button.height;
+                pressButton();
+                tryVerify(() => face.responseScaleY < 0.999);
+                verify(face.responseScaleX > 1);
+                verify(face.responseScaleX * face.responseScaleY >= 0.9616 - 0.00001);
+                compare(button.width, width);
+                compare(button.height, height);
+                compare(button.mapToItem(root, 0, 0), bounds);
+                releaseButton();
+                mouseMove(root, root.width - 1, root.height - 1);
+                tryVerify(() => Math.abs(face.responseScaleY - 1) < 0.0001
+                    && Math.abs(face.responseScaleX - 1) < 0.0001, motion.duration("release") + 500);
+            }
+            compare(clicks.count, 2);
+            theme.setOption("reducedMotion", true);
+            settleSettings();
+            pressButton();
+            compare(button.background.responseScaleX, 1);
+            compare(button.background.responseScaleY, 1);
+            releaseButton();
+            compare(clicks.count, 3);
         }
 
         function test_recipe_changes_preserve_materials_and_the_chosen_press_response() {

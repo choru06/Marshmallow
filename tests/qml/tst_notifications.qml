@@ -669,6 +669,56 @@ Item {
             tryCompare(closeRequested,"count",1);
         }
 
+        function test_body_reading_is_owned_by_current_delivery() {
+            notificationTheme.motionEnabled = false;
+            const value = root.note(96);
+            value.body = "긴 알림 본문입니다. ".repeat(70);
+            value.expireTimeout = 30000;
+            notificationCenter.arrivalOrder = ({96:1});
+            const card = makeCard({floating:true, note:value});
+            const expand = findChild(card, "notificationExpandBody");
+            tryVerify(() => expand.visible);
+            mouseClick(expand);
+            verify(card.bodyExpanded);
+            compare(card.popupReadingState, "held");
+            const old = card.bodyIntent();
+            notificationCenter.arrivalOrder = ({96:2});
+            compare(card.bodyExpanded, false);
+            compare(card.collapsedBodyHeight, 0);
+            verify(!card.toggleBody(old));
+            const fresh = card.bodyIntent();
+            verify(card.toggleBody(fresh));
+            verify(!card.toggleBody(fresh), "one observed action cannot flip twice");
+            verify(card.bodyExpanded);
+            const held = card.bodyIntent();
+            card.visible = false;
+            card.visible = true;
+            verify(!card.toggleBody(held), "hidden interval invalidates a held action");
+            verify(card.toggleBody(card.bodyIntent()));
+            verify(!card.bodyExpanded);
+            verify(!card.expandingBody);
+            compare(root.defaultCalls, 0);
+        }
+
+        function test_expand_press_cannot_act_on_replaced_delivery() {
+            notificationTheme.motionEnabled = false;
+            const value = root.note(97);
+            value.body = "unbroken_".repeat(160);
+            value.expireTimeout = 30000;
+            notificationCenter.arrivalOrder = ({97:1});
+            const card = makeCard({floating:true,note:value});
+            const expand = findChild(card, "notificationExpandBody");
+            tryVerify(() => expand.visible);
+            mousePress(expand);
+            notificationCenter.arrivalOrder = ({97:2});
+            mouseRelease(expand);
+            compare(card.bodyExpanded, false);
+            mouseClick(expand);
+            compare(card.bodyExpanded, true);
+            const body = findChild(card, "notificationBody");
+            verify(body.contentWidth <= body.width + 1);
+        }
+
         function test_uncommitted_swipe_cannot_dismiss_replacement() {
             notificationTheme.motionEnabled = false;
             const value=root.note(95);

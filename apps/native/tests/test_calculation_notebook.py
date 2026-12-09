@@ -82,3 +82,17 @@ class NotebookTests(unittest.TestCase):
             with self.subTest(source=source[:40]):
                 self.assertEqual(evaluator.evaluate(source), evaluate_notebook(source))
         self.assertEqual(other.evaluate('$x'), evaluate_notebook('$x'))
+
+    def test_comment_and_width_edits_reuse_semantically_identical_prefix(self):
+        from unittest.mock import patch
+        from apps.native.calculation_notebook import calculate
+        evaluator = NotebookEvaluator()
+        source = 'x=2 # old\n$x*3\n$ans+1\n1/0\n$ans'
+        evaluator.evaluate(source)
+        changed = 'x＝２ # new\n$x*3\n$ans+1\n1/0\n$ans'
+        with patch('apps.native.calculation_notebook.calculate', wraps=calculate) as compute:
+            actual = evaluator.evaluate(changed)
+            self.assertEqual(compute.call_count, 0)
+        self.assertEqual(actual, evaluate_notebook(changed))
+        self.assertEqual(evaluator.evaluate(changed.replace('２', '３')),
+                         evaluate_notebook(changed.replace('２', '３')))

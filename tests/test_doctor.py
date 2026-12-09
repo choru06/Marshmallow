@@ -291,6 +291,23 @@ class DoctorTests(unittest.TestCase):
         self.assertFalse(report["ok"])
         self.assertEqual(self.item(report, "files-shell")["status"], "fail")
 
+    def test_new_tool_files_are_required_in_both_sessions_and_grouped(self):
+        names = ["DesktopNavigatorLogic.js","DesktopNavigatorTool.qml","DesktopPaletteLogic.js","DesktopPaletteTool.qml","GroupProfileLogic.js","GroupProfileTool.qml","WindowSearchLogic.js","WindowSearchTool.qml","WorkspaceOverviewLogic.js","WorkspaceOverviewTool.qml"]
+        for standalone in (False, True):
+            listed = doctor.required_files(self.shell, standalone=standalone)
+            groups = doctor.grouped_files(listed)
+            with self.subTest(standalone=standalone):
+                self.assertTrue(set(names) <= set(groups["tools"]))
+                self.assertIn("HabitProgress.js", groups["shell"])
+        # A broken installation cannot silently offer a partially loaded page.
+        (self.shell / "WorkspaceOverviewTool.qml").unlink()
+        (self.shell / "HabitProgress.js").unlink()
+        report = self.report()
+        self.assertEqual(self.item(report, "files-tools")["status"], "fail")
+        self.assertIn("WorkspaceOverviewTool.qml", self.item(report, "files-tools")["message"])
+        self.assertEqual(self.item(report, "files-shell")["status"], "fail")
+        self.assertIn("HabitProgress.js", self.item(report, "files-shell")["message"])
+
     def test_start_check_lists_every_runtime_file_in_the_shell(self):
         listed = set(doctor.required_files(ROOT / "companion-shell"))
         shell = ROOT / "companion-shell"

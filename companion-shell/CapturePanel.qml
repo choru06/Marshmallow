@@ -23,10 +23,15 @@ Item {
     property var markOwner: null
     property var markPreview: null
     property string markKind: "redact"
+    property var markDrag: null
+    readonly property bool markContact: markArea ? markArea.pressed : false
+    onMarkKindChanged: cancelMarkDrag()
+    onEnabledChanged: if (!enabled) cancelMarkDrag()
     readonly property var markValues: markLeft && markTop && markRight && markBottom
         ? [markLeft.text, markTop.text, markRight.text, markBottom.text] : []
     readonly property var markedRect: History.markRect(markValues, markPreview)
     function clearMark() {
+        markDrag = null;
         markOwner = null;
         markPreview = null;
         markKind = "redact";
@@ -46,9 +51,49 @@ Item {
     }
     function saveMark() {
         const target = resultTarget();
-        return !!markOwner && !!markPreview && !!markedRect && !!target
+        return !markDrag && !markContact && !!markOwner && !!markPreview && !!markedRect && !!target
             && markImage.status === Image.Ready
             && captureState.saveMark(target.path, markKind, markValues, markPreview, markOwner);
+    }
+    function markPlane() {
+        const a=markImage.mapToItem(null,0,0);
+        const b=markImage.mapToItem(null,markImage.width,0);
+        const c=markImage.mapToItem(null,0,markImage.height);
+        return [markImage.width,markImage.height,a.x,a.y,b.x,b.y,c.x,c.y];
+    }
+    function clearMarkCoordinates() {
+        if (!markLeft || !markTop || !markRight || !markBottom) return;
+        markLeft.text=""; markTop.text=""; markRight.text=""; markBottom.text="";
+    }
+    function cancelMarkDrag() {
+        const prior=markDrag;
+        markDrag=null;
+        if (prior && prior.owner === markOwner && prior.preview === markPreview)
+            clearMarkCoordinates();
+    }
+    function beginMarkDrag(x,y) {
+        if (!visible || !enabled || !markOwner || !markPreview || !resultTarget()
+                || markImage.status !== Image.Ready || markImage.width <= 0 || markImage.height <= 0
+                || !Number.isFinite(x) || !Number.isFinite(y)) return false;
+        markDrag={owner:markOwner,preview:markPreview,kind:markKind,plane:markPlane(),x:x,y:y};
+        clearMarkCoordinates();
+        return true;
+    }
+    function moveMarkDrag(x,y) {
+        const prior=markDrag;
+        if (!prior) return false;
+        if (!visible || !enabled || !resultTarget() || markImage.status !== Image.Ready
+                || !History.sameMarkDrag(prior,markOwner,markPreview,markKind,markPlane())) {
+            cancelMarkDrag();
+            return false;
+        }
+        updateMark(prior.x,prior.y,x,y);
+        return !!markedRect;
+    }
+    function endMarkDrag(x,y) {
+        const valid=moveMarkDrag(x,y);
+        markDrag=null;
+        return valid;
     }
     function updateMark(x1,y1,x2,y2) {
         const coords = History.dragMark(x1,y1,x2,y2,markImage.width,markImage.height,markPreview);
@@ -769,6 +814,9 @@ Item {
                             Image {
                                 id: markImage
                                 objectName: "captureMarkImage"
+                                onWidthChanged: panel.cancelMarkDrag()
+                                onHeightChanged: panel.cancelMarkDrag()
+                                onStatusChanged: if (status !== Image.Ready) panel.cancelMarkDrag()
                                 anchors.fill: parent
                                 source: panel.markPreview ? "data:image/png;base64," + panel.markPreview.png : ""
                                 cache: false
@@ -789,24 +837,16 @@ Item {
                                 Accessible.ignored: true
                             }
                             MouseArea {
+                                id: markArea
+                                objectName: "captureMarkDrag"
                                 anchors.fill: parent
                                 enabled: markImage.status === Image.Ready
                                 preventStealing: true
-                                property real startX: 0
-                                property real startY: 0
-                                onPressed: mouse => {
-                                    startX=mouse.x; startY=mouse.y;
-                                    markLeft.text=""; markTop.text="";
-                                    markRight.text=""; markBottom.text="";
-                                }
-                                onPositionChanged: mouse => {
-                                    if (pressed) panel.updateMark(startX,startY,mouse.x,mouse.y);
-                                }
-                                onReleased: mouse => panel.updateMark(startX,startY,mouse.x,mouse.y)
-                                onCanceled: {
-                                    markLeft.text=""; markTop.text="";
-                                    markRight.text=""; markBottom.text="";
-                                }
+                                onPressed: mouse => { if (!panel.beginMarkDrag(mouse.x,mouse.y)) mouse.accepted=false; }
+                                onPositionChanged: mouse => { if (pressed) panel.moveMarkDrag(mouse.x,mouse.y); }
+                                onReleased: mouse => panel.endMarkDrag(mouse.x,mouse.y)
+                                onCanceled: panel.cancelMarkDrag()
+
                             }
                         }
                         ToolLabel {
@@ -869,7 +909,7 @@ Item {
                             objectName: "captureMarkSave"
                             theme: panel.theme
                             Layout.fillWidth: true
-                            enabled: !!panel.markedRect && markImage.status === Image.Ready
+                            enabled: !panel.markDrag && !panel.markContact && !!panel.markedRect && markImage.status === Image.Ready
                             text: "편집본 저장"
                             property var pressedOwner
                             property string pressedSelection: ""

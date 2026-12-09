@@ -55,26 +55,24 @@ class BrowserTab:
                     rows, '', True, order, name_ordered=self.snapshot.get('nameOrdered', False))
             rows = self._ordered_rows[order]
         # Build only on the first nonempty search, not on ordinary navigation.
-        if self.query and self._name_keys is None:
+        terms = files.search_terms(self.query)
+        if terms and self._name_keys is None:
             self._name_keys = index_names(self.snapshot['rows'])
-        needle = files._key(self.query)
-        view = (order, self.hidden, self.category, needle)
+        view = (order, self.hidden, self.category, terms)
         previous = self._last_view
-        if needle and previous is not None and previous[:3] == view[:3] and previous[3] in needle:
-            # Literal normalized substring matching is monotonic only when
-            # the previous normalized needle is contained in the new one.
-            # Raw prefixes are unsafe across Unicode composition/casefold.
+        if (terms and previous is not None and previous[:3] == view[:3]
+                and (previous == view or files.search_refines(previous[3], terms))):
             if previous == view:
                 return list(self._last_matches)
             result = filter_rows(self._last_matches, self.query, True, 'name',
-                                 name_keys=self._name_keys, _needle=needle)
+                                 name_keys=self._name_keys, _terms=terms)
         else:
             result = filter_rows(rows, self.query, self.hidden, 'name', name_keys=self._name_keys,
-                                 category=self.category, _needle=needle)
+                                 category=self.category, _terms=terms)
         # One nonempty search per tab. Never cache write/approval identities;
         # return a separate list so callers cannot mutate our candidate set.
-        self._last_view = view if needle else None
-        self._last_matches = tuple(result) if needle else ()
+        self._last_view = view if terms else None
+        self._last_matches = tuple(result) if terms else ()
         return result
 
     def commit(self, snapshot, action):

@@ -35,3 +35,15 @@ test("the pending interval is bounded, reversible, and mirrored without changing
                 assert.equal(reverse.x,a.x);
             }
 });
+
+test("count layout reserves elastic room and retains full touch targets",()=>{
+    for (let width=0;width<=400;width++) for (let number=0;number<=200;number+=5) {
+        const columns=G.countColumns(width,number);
+        assert.equal(columns,width<104?1:width>=Math.ceil(number*1.12)+112?3:2);
+        if(columns===3) assert.ok(width-112>=number*1.12);
+        if(columns===2) assert.ok(width>=104);
+    }
+    for (const scale of [-10,0,1,1.06,1.12,1.2,100,NaN,Infinity]) {
+        assert.ok(G.popScale(scale)>=1 && G.popScale(scale)<=1.12);
+    }
+});

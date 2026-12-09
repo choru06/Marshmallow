@@ -179,3 +179,32 @@ test("task row actions bind the viewed content and completion, not just an ID", 
     assert.equal(logic.taskActionTarget("a","렌더","false"),null);
     assert.equal(logic.taskActionItem([a],"a",undefined,"toggle"),a);
 });
+
+test("indexed task search matches direct search, retains original objects and drops replaced snapshots", () => {
+    const items = [{id:"a", text:"한글 렌더링"}, {id:"b", text:"캐릭터 모델링"},
+        {id:"c", text:"ㄱㄹ literal"}, {id:"d", text:"ＦＵＬＬ Cafe\u0301"}, null, {text:7}];
+    const index = logic.buildTaskSearchIndex(items);
+    assert.equal(index.items, items);
+    for (const query of ["", " ", "ㅎㄱ", "ㅋㄹㅌ ㅁㄷㄹ", "렌더링 ㅎㄱ", "ㄱ", "ㄱㄹ", "full café", "missing"]) {
+        const direct = logic.searchTasks(items, query);
+        const indexed = logic.searchIndexedTasks(index, query);
+        assert.equal(indexed.length, direct.length);
+        for (let i=0; i<direct.length; i++) assert.equal(indexed[i], direct[i]);
+    }
+    const replacement = [{id:"a", text:"다른 항목"}];
+    assert.equal(logic.searchIndexedTasks(logic.buildTaskSearchIndex(replacement), "ㅎㄱ").length, 0);
+    assert.equal(logic.searchIndexedTasks(null, "ㅎㄱ").length, 0);
+});
+
+test("task search index stays lazy on first query and builds only for repeated use", () => {
+    const items = [{id:"a", text:"한글 모델링"}, {id:"b", text:"영문"}];
+    const index = logic.buildTaskSearchIndex(items);
+    assert.equal(logic.searchIndexedTasks(index, ""), items);
+    assert.equal(index.queried, false);
+    assert.equal(index.records, null);
+    assert.equal(logic.searchIndexedTasks(index, "한글")[0], items[0]);
+    assert.equal(index.records, null);
+    assert.equal(logic.searchIndexedTasks(index, "ㅎㄱ")[0], items[0]);
+    assert.equal(index.records.length, 2);
+    assert.equal(logic.searchIndexedTasks(index, ""), items);
+});

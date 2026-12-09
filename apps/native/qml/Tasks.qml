@@ -124,6 +124,14 @@ MallowWindow {
         repeat: true
         onTriggered: if (root.today !== root.host.taskToday() && !editor.visible && !scheduleDialog.visible) root.refresh()
     }
+    onClosing: event => discardDraft.intercept(event)
+    PlanningDiscardDialog {
+        id: discardDraft
+        parent: Overlay.overlay
+        theme: root.theme
+        ownerWindow: root
+        editor: editor
+    }
     TaskEditor {
         id: editor
         parent: Overlay.overlay
@@ -139,10 +147,12 @@ MallowWindow {
         width: Math.min(420, parent.width - 24)
         title: qsTr("선택한 할 일 날짜 변경")
         confirmationText: qsTr("변경")
-        message: qsTr("날짜 YYYY-MM-DD · 비우면 날짜 없음")
+        message: !root.host.validTaskDate(dateText.trim())
+            ? qsTr("유효한 날짜를 YYYY-MM-DD 형식으로 입력하세요. 비우면 날짜 없음.")
+            : qsTr("%1개 할 일 · 날짜 YYYY-MM-DD · 비우면 날짜 없음").arg(savedRows.length)
         fieldName: "taskBatchDate"
         fieldLabel: qsTr("선택한 할 일 예정일")
-        dateAccepted: savedRows.length > 0
+        dateAccepted: savedRows.length > 0 && root.host.validTaskDate(dateText.trim())
         onAccepted: root.scheduleSelected(dateText.trim(), savedRows)
     }
     PlanningBackupDialog {
@@ -294,7 +304,7 @@ MallowWindow {
                     }
                     MallowButton { theme: root.theme; text: qsTr("오늘"); Layout.fillWidth: true; enabled: root.selectedCount > 0; onClicked: root.scheduleSelected(root.host.taskDateOffset(0)) }
                     MallowButton { theme: root.theme; text: qsTr("내일"); Layout.fillWidth: true; enabled: root.selectedCount > 0; onClicked: root.scheduleSelected(root.host.taskDateOffset(1)) }
-                    MallowButton { theme: root.theme; text: qsTr("날짜…"); Layout.fillWidth: true; enabled: root.selectedCount > 0; onClicked: { scheduleDialog.savedRows = root.selectionSnapshot(); scheduleDialog.dateText = root.today; scheduleDialog.open() } }
+                    MallowButton { theme: root.theme; objectName: "taskBatchSchedule"; text: qsTr("날짜…"); Layout.fillWidth: true; enabled: root.selectedCount > 0; onClicked: { scheduleDialog.savedRows = root.selectionSnapshot(); scheduleDialog.dateText = root.today; scheduleDialog.open() } }
                 }
                 MallowButton {
                     theme: root.theme

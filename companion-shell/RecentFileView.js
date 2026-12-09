@@ -11,6 +11,27 @@ function lexical(a, b) {
 
 // Match the file browser's numeric segment ordering without Number coercion.
 // Compare all numeric values before using leading zero lengths as tie-breaks.
+function textKey(value) {
+    const parts = normalized(value).split(/([0-9]+)/);
+    return parts.map((part, index) => index % 2
+        ? {digits: part.replace(/^0+/, "") || "0", width: part.length}
+        : part);
+}
+
+function compareKeys(left, right) {
+    let padding = 0;
+    for (let i = 0; i < Math.min(left.length, right.length); i++) {
+        let order;
+        if (i % 2) {
+            const l = left[i], r = right[i];
+            order = l.digits.length - r.digits.length || lexical(l.digits, r.digits);
+            if (!padding) padding = l.width - r.width;
+        } else order = lexical(left[i], right[i]);
+        if (order) return order;
+    }
+    return left.length - right.length || padding;
+}
+
 function compareText(a, b) {
     const left = normalized(a).split(/([0-9]+)/), right = normalized(b).split(/([0-9]+)/);
     let padding = 0;
@@ -31,6 +52,17 @@ function comparePath(a, b) {
     return compareText(a, b) || (a < b ? -1 : a > b ? 1 : 0);
 }
 
+// A sort owns its keys: no stale metadata or private path survives a refresh.
+// Lazily prepare each distinct string only if a comparison actually needs it.
+function naturalComparator(pathOrder) {
+    const keys = new Map();
+    function get(value) {
+        if (!keys.has(value)) keys.set(value, textKey(value));
+        return keys.get(value);
+    }
+    return (a, b) => a === b ? 0 : compareKeys(get(a), get(b)) || (pathOrder ? lexical(a, b) : 0);
+}
+
 // The last literal dot after a non-dot character defines the suffix.
 // Leading-dot names and trailing dots alone do not define an extension.
 function extensionOf(name) {
@@ -42,7 +74,8 @@ function extensionOf(name) {
 function extensionChoices(rows, selected) {
     const extensions = Array.from(new Set(rows.map(row => extensionOf(row.name))));
     if (selected && !extensions.includes(selected)) extensions.push(selected);
-    extensions.sort((a, b) => a === "none" ? 1 : b === "none" ? -1 : comparePath(a, b));
+    const compare = naturalComparator(true);
+    extensions.sort((a, b) => a === "none" ? 1 : b === "none" ? -1 : compare(a, b));
     return [{id: "", label: "모든 확장자"}].concat(extensions.map(id => ({id, label: id === "none" ? "확장자 없음" : id})));
 }
 
@@ -51,12 +84,18 @@ function visibleRows(rows, query, folder, sort, extension) {
     const result = rows.filter(row => {
         if (folder && row.folder !== folder) return false;
         if (extension && extensionOf(row.name) !== extension) return false;
+        if (!words.length) return true;
         const searchable = normalized(row.name + " " + row.folder);
         return words.every(word => searchable.includes(word));
     });
     // Stable sort preserves the provider's recency order for equal keys.
-    if (sort === "name") result.sort((a, b) => compareText(a.name, b.name));
-    else if (sort === "folder") result.sort((a, b) => comparePath(a.folder, b.folder) || compareText(a.name, b.name));
+    if (sort === "name") {
+        const compare = naturalComparator(false);
+        result.sort((a, b) => compare(a.name, b.name));
+    } else if (sort === "folder") {
+        const folders = naturalComparator(true), names = naturalComparator(false);
+        result.sort((a, b) => folders(a.folder, b.folder) || names(a.name, b.name));
+    }
     else if (metadataSort(sort) && validMetadataRows(result)) {
         const direction = sort.endsWith("-desc") ? -1 : 1;
         result.sort((a, b) => direction * (sort.startsWith("size-")
@@ -71,7 +110,7 @@ function folderChoices(rows, selected) {
     // Keep a missing selection explicit instead of silently broadening a filter
     // when the provider is being refreshed or a folder leaves the recent list.
     if (selected && !paths.includes(selected)) paths.push(selected);
-    paths.sort(comparePath);
+    paths.sort(naturalComparator(true));
     return [{id: "", label: "모든 폴더"}].concat(paths.map(path => ({id: path, label: path})));
 }
 

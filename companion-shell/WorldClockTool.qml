@@ -37,6 +37,49 @@ ToolPage {
     readonly property real instant: conversion ? conversion.utcMs : now.getTime()
     readonly property var shownIds: [baseId].concat(selected.filter(id => id !== baseId))
     readonly property var rows: valid ? WorldClock.rows(shownIds, baseId, instant, dateTyped) : []
+    // The minute clock updates the readings, not the identity of the
+    // displayed rows. A changed city selection alone rebuilds delegates.
+    readonly property var rowById: {
+        const result = Object.create(null);
+        for (const reading of rows) result[reading.id] = reading;
+        return result;
+    }
+    readonly property string copyPayload: valid && rows.length && visible && enabled
+        && Window.visibility !== Window.Hidden && Window.visibility !== Window.Minimized
+        ? (repeatedTime ? "기준 시각: " + WorldClock.formatOffset(WorldClock.offsetAt(baseId, instant)) + "\n" : "")
+            + WorldClock.summary(rows) : ""
+    property double copyGeneration: 0
+    property bool copyRetry: false
+    property bool copyDispatching: false
+    onCopyPayloadChanged: {
+        copyGeneration += 1;
+        if (!copyPayload) copyRetry = false;
+    }
+    function copyIntent() {
+        return {generation:copyGeneration, payload:copyPayload};
+    }
+    function copyReading(expected) {
+        if (copyDispatching) return false;
+        const current = copyIntent();
+        copyDispatching = true;
+        try {
+            copyRetry = false;
+            if (!expected || !current.payload || expected.generation !== current.generation
+                    || expected.payload !== current.payload || current.generation !== copyGeneration
+                    || current.payload !== copyPayload) {
+                copyRetry = !!copyPayload;
+                return false;
+            }
+            copyRequested(current.payload);
+            return true;
+        } finally {
+            copyDispatching = false;
+        }
+    }
+    function rowColumns(width, readingWidth, fontSize, gap) {
+        const safe = n => Number.isFinite(n) ? Math.max(0,n) : 0;
+        return safe(width) >= Math.ceil(safe(readingWidth)) + 2 + Math.max(80, 5 * safe(fontSize)) + safe(gap) ? 2 : 1;
+    }
 
     function toggle(id) {
         const next = selected.filter(other => other !== id);
@@ -154,34 +197,47 @@ ToolPage {
                 Accessible.role: Accessible.Heading
             }
             Repeater {
-                model: tool.rows
-                RowLayout {
+                model: tool.valid ? tool.shownIds : []
+                GridLayout {
                     id: row
-                    required property var modelData
-                    objectName: "worldRow_" + modelData.id
+                    required property string modelData
+                    readonly property var reading: tool.rowById[modelData] || null
+                    visible: reading !== null
+                    objectName: "worldRow_" + modelData
                     Layout.fillWidth: true
                     Layout.minimumHeight: 48
-                    spacing: 8
+                    Layout.minimumWidth: 0
+                    columns: tool.rowColumns(width, timeMetrics.advanceWidth, tool.theme.typeScale.control, columnSpacing)
+                    columnSpacing: 8
+                    rowSpacing: 3
+                    TextMetrics { id: timeMetrics; text: timeReadout.text; font: timeReadout.font }
                     Accessible.role: Accessible.StaticText
-                    Accessible.name: modelData.name + " " + modelData.date + " " + modelData.time + ", " + modelData.difference
-                        + (modelData.day !== "같은 날" ? ", " + modelData.day : "") + ", " + modelData.offset
-                        + (modelData.summer ? ", 서머타임" : "")
+                    Accessible.name: !reading ? "" : reading.name + " " + reading.date + " " + reading.time + ", " + reading.difference
+                        + (reading.day !== "같은 날" ? ", " + reading.day : "") + ", " + reading.offset
+                        + (reading.summer ? ", 서머타임" : "")
                     ColumnLayout {
                         Layout.fillWidth: true
+                        Layout.minimumWidth: 0
                         spacing: 0
-                        ToolLabel { theme: tool.theme; heading: true; text: row.modelData.name; Accessible.ignored: true }
+                        ToolLabel { theme: tool.theme; heading: true; text: row.reading ? row.reading.name : ""; wrapMode: Text.WrapAtWordBoundaryOrAnywhere; Accessible.ignored: true }
                         ToolLabel {
                             theme: tool.theme
                             font.pixelSize: tool.theme.typeScale.caption
-                            text: row.modelData.date + " · " + row.modelData.difference
-                                + (row.modelData.day !== "같은 날" ? " · " + row.modelData.day : "")
-                                + " · " + row.modelData.offset + (row.modelData.summer ? " · 서머타임" : "")
+                            text: !row.reading ? "" : row.reading.date + " · " + row.reading.difference
+                                + (row.reading.day !== "같은 날" ? " · " + row.reading.day : "")
+                                + " · " + row.reading.offset + (row.reading.summer ? " · 서머타임" : "")
+                            wrapMode: Text.WrapAtWordBoundaryOrAnywhere
                             Accessible.ignored: true
                         }
                     }
                     Text {
-                        objectName: "worldTime_" + row.modelData.id
-                        text: row.modelData.time
+                        id: timeReadout
+                        objectName: "worldTime_" + row.modelData
+                        Layout.minimumWidth: 0
+                        Layout.fillWidth: row.columns === 1
+                        Layout.preferredWidth: Math.min(row.width, Math.ceil(timeMetrics.advanceWidth) + 2)
+                        wrapMode: Text.WrapAnywhere
+                        text: row.reading ? row.reading.time : ""
                         textFormat: Text.PlainText
                         color: tool.theme.ink
                         font.family: tool.theme.fontFamily
@@ -198,14 +254,16 @@ ToolPage {
                 theme: tool.theme
                 Layout.fillWidth: true
                 Layout.topMargin: 8
-                text: "복사"
-                label: "도시별 시각 복사"
-                enabled: tool.rows.length > 0
+                text: tool.copyRetry ? "다시 복사" : "복사"
+                label: tool.copyRetry ? "도시별 시각이 바뀌었습니다. 다시 복사하세요." : "도시별 시각 복사"
+                enabled: tool.copyPayload !== ""
+                property var heldIntent: undefined
+                onPressed: heldIntent = tool.copyIntent()
+                onCanceled: heldIntent = undefined
                 onClicked: {
-                    const summary = WorldClock.summary(tool.rows);
-                    tool.copyRequested(tool.repeatedTime
-                        ? "기준 시각: " + WorldClock.formatOffset(WorldClock.offsetAt(tool.baseId, tool.instant)) + "\n" + summary
-                        : summary);
+                    const expected = heldIntent === undefined ? tool.copyIntent() : heldIntent;
+                    heldIntent = undefined;
+                    tool.copyReading(expected);
                 }
             }
         }

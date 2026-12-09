@@ -847,15 +847,20 @@ class BridgeProtocolTests(unittest.TestCase):
     def test_bridge_errors_reach_the_shell_as_json(self):
         reply = json.dumps({"type": "s", "data": [self.dropped(0, 2)]})
         script = (f"import runpy, sys; sys.argv = [{str(ROOT / 'companion-shell/bridge.py')!r}, 'notifier', 'shell'];"
-                  "import subprocess; real = subprocess.run\n"
+                  "import subprocess; real = subprocess.Popen\n"
                   "def fake(args, **kw):\n"
-                  f"    class R: stdout = 'Comm=plasmashell\\n' if 'status' in args else {reply!r}\n"
-                  "    return R()\n"
-                  "subprocess.run = fake\n"
+                  "    assert args[0] == 'busctl', args\n"
+                  f"    payload = 'Comm=plasmashell\\n' if 'status' in args else {reply!r}\n"
+                  "    return real([sys.executable, '-B', '-c', 'import sys; sys.stdout.write(' + repr(payload) + ')'], **kw)\n"
+                  "subprocess.Popen = fake\n"
                   "runpy.run_path(sys.argv[0], run_name='__main__')")
         import sys as _sys
-        result = subprocess.run([_sys.executable, "-B", "-c", script], capture_output=True, text=True)
+        env = {key: value for key, value in os.environ.items()
+               if key not in ("MARSHMALLOW_STANDALONE", "MARSHMALLOW_SESSION_CONTROL")}
+        result = subprocess.run([_sys.executable, "-B", "-c", script], capture_output=True,
+                                text=True, env=env, timeout=10)
         self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(result.stderr, "")
         reply = json.loads(result.stdout)
         self.assertEqual(reply["error"], "plasma-panel")
         self.assertFalse(reply["ok"])

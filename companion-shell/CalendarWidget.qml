@@ -5,6 +5,7 @@ import QtQuick.Layouts
 import Quickshell
 import "CivilDate.js" as CivilDate
 import "CalendarGrid.js" as CalendarGrid
+import "CalendarInteraction.js" as Interaction
 import "templates" as Templates
 
 // A local month calendar. Only the selected date joins the Tab order; arrow
@@ -35,6 +36,7 @@ FocusScope {
     readonly property date firstCell: dateAtNoon(year, month, 1 - leadingDays)
     readonly property int selectedIndex: CalendarGrid.selectionIndex(civilGrid, selectedCivil)
     readonly property alias gridViewport: dates
+    readonly property bool mirroredDays: grid.effectiveLayoutDirection === Qt.RightToLeft
     readonly property var selectedCivil: CivilDate.fromLocalDate(selectedDate)
     readonly property string selectedIso: CivilDate.formatIso(selectedCivil)
     // One civil-day conversion per clock tick, not one in each of 42 cells.
@@ -132,11 +134,16 @@ FocusScope {
         if (!visible || !enabled || !dayCells || !dates || selectedIndex < 0) return;
         const day = dayCells.itemAt(selectedIndex);
         if (!day) return;
-        const left = day.x;
-        let next = dates.contentX;
-        if (left < next) next = left;
-        else if (left + day.width > next + dates.width) next = left + day.width - dates.width;
-        dates.contentX = Math.max(0, Math.min(Math.max(0, dates.contentWidth - dates.width), next));
+        // Positioners update in polish, including after a live mirror or
+        // width change. Read the actual painted slot in content coordinates.
+        grid.forceLayout();
+        const left = day.mapToItem(dates.contentItem, 0, 0).x;
+        const next = Interaction.reveal(dates.contentX, dates.originX,
+            dates.contentWidth, dates.width, left, day.width);
+        if (Math.abs(next - dates.contentX) > 0.001) {
+            dates.cancelFlick();
+            dates.contentX = next;
+        }
         if (focusDate && day.enabled) day.forceActiveFocus(Qt.TabFocusReason);
     }
     function select(value, focusDate, anchorDay) {
@@ -248,8 +255,8 @@ FocusScope {
             return;
         }
         if (modifiers !== Qt.NoModifier) return;
-        if (event.key === Qt.Key_Left) moveDay(-1);
-        else if (event.key === Qt.Key_Right) moveDay(1);
+        if (event.key === Qt.Key_Left) moveDay(Interaction.horizontalDelta(-1, mirroredDays));
+        else if (event.key === Qt.Key_Right) moveDay(Interaction.horizontalDelta(1, mirroredDays));
         else if (event.key === Qt.Key_Up) moveDay(-7);
         else if (event.key === Qt.Key_Down) moveDay(7);
         else if (event.key === Qt.Key_Home) moveDay(-((selectedDate.getDay() - firstWeekday + 7) % 7));
@@ -415,6 +422,8 @@ FocusScope {
             Grid {
                 id: grid
                 y: 24
+                width: dates.contentWidth
+                onEffectiveLayoutDirectionChanged: Qt.callLater(() => calendar.revealSelected(false))
                 columns: 7
                 spacing: 0
                 Repeater {
@@ -505,8 +514,11 @@ FocusScope {
         GridLayout {
             id: selectionRow
             objectName: "calendarSelectionRow"
-            readonly property bool narrow: calendar.width < 240
-            columns: narrow ? 2 : 3
+            // Intrinsic button widths follow the live font, not a fixed
+            // magic breakpoint. Preserve touch targets and date context.
+            columns: Interaction.actionColumns(calendar.width, todayButton.implicitWidth,
+                copyButton.implicitWidth, calendar.theme.typeScale.control, columnSpacing)
+            readonly property bool narrow: columns < 3
             // Keep the default calendar compact; explicitly selecting any
             // date (including today) opens the useful selection actions.
             visible: calendar.browsing
@@ -516,7 +528,7 @@ FocusScope {
             ColumnLayout {
                 Layout.row: 0
                 Layout.column: 0
-                Layout.columnSpan: selectionRow.narrow ? 2 : 1
+                Layout.columnSpan: selectionRow.narrow ? selectionRow.columns : 1
                 Layout.fillWidth: true
                 Layout.minimumWidth: 0
                 spacing: 2
@@ -579,9 +591,10 @@ FocusScope {
                 onClicked: calendar.showToday()
             }
             TouchButton {
+                id: copyButton
                 objectName: "calendarCopyDate"
-                Layout.row: selectionRow.narrow ? 1 : 0
-                Layout.column: selectionRow.narrow ? 1 : 2
+                Layout.row: selectionRow.columns === 1 ? 2 : selectionRow.narrow ? 1 : 0
+                Layout.column: selectionRow.columns === 1 ? 0 : selectionRow.narrow ? 1 : 2
                 Layout.fillWidth: selectionRow.narrow
                 theme: calendar.theme
                 baseHeight: 48

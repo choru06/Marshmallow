@@ -65,6 +65,8 @@ TouchButton {
     onClicked: controlsRequested()
 
     contentItem: Flow {
+        id: readingsFlow
+        objectName: "systemReadingsFlow"
         spacing: 8
         transform: Translate { x: widget.background.contentOffsetX; y: widget.background.contentOffset }
         // Keep each graph attached to its own reading, including when a
@@ -72,6 +74,8 @@ TouchButton {
         Text {
             visible: widget.charge !== ""
             text: visible ? "배터리 " + widget.charge : ""
+            width: Math.min(implicitWidth, Math.max(0, readingsFlow.width))
+            wrapMode: Text.WrapAnywhere
             color: widget.theme.ink
             font.family: widget.theme.fontFamily
             font.pixelSize: widget.theme.typeScale.control
@@ -98,7 +102,9 @@ TouchButton {
                     return Math.ceil(maximum);
                 }
                 readonly property var slot: Metrics.metricLayout(widget.availableWidth,
-                    reservedLabelWidth, 40, 4, widget.mirrored)
+                    reservedLabelWidth, Metrics.sparklineWidth(readingsFlow.width, reservedLabelWidth, 4,
+                        (widget.theme.effectiveGraphicsQuality || widget.theme.graphicsQuality) !== "simple"), 4, widget.mirrored)
+                readonly property real graphWidth: slot.graphWidth
                 objectName: "systemMetric_" + modelData
                 visible: readingText !== ""
                 width: slot.width
@@ -173,18 +179,22 @@ TouchButton {
         Text {
             visible: text !== ""
             text: widget.usageMessage
+            width: Math.min(implicitWidth, Math.max(0, readingsFlow.width))
+            wrapMode: Text.WrapAnywhere
             color: widget.theme.secondary
             font.family: widget.theme.fontFamily
             font.pixelSize: widget.theme.typeScale.control
         }
         Rectangle {
             visible: widget.profile !== ""
-            width: badge.implicitWidth + 14
-            height: badge.implicitHeight + 4
+            width: Math.min(badge.implicitWidth + 14, Math.max(0, readingsFlow.width))
+            height: badge.height + 4
             radius: height / 2
             color: widget.theme.tint
             Text {
                 id: badge
+                width: Math.min(implicitWidth, Math.max(0, parent.width - 14))
+                wrapMode: Text.WrapAnywhere
                 anchors.centerIn: parent
                 text: widget.profile
                 color: widget.theme.ink
