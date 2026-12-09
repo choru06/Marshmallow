@@ -33,7 +33,7 @@ MaterialSurface {
     property int spacing: Design.spacing[2]
     property bool bodyOwnedFocus: false
     readonly property bool stackedHeader: HeaderGeometry.stack(width, padding, headerTitle.implicitWidth,
-        headerSummary.visible ? headerSummary.implicitWidth : 0, headerIcon.visible ? 20 : 0, 20, Design.spacing[1])
+        disclosure.summary !== "" ? headerSummary.implicitWidth : 0, disclosure.symbol !== "" ? 20 : 0, 20, Design.spacing[1])
     default property alias content: body.data
     readonly property alias header: headerButton
     readonly property bool withinCopyBudget: title.trim() === "" || title.trim().split(/\s+/).length <= 3
@@ -79,7 +79,7 @@ MaterialSurface {
     Connections {
         target: disclosure.Window.window
         function onActiveFocusItemChanged() {
-            if (disclosure.expanded && bodyClip.enabled)
+            if (disclosure.expanded && bodyClip && bodyClip.enabled)
                 disclosure.bodyOwnedFocus = bodyClip.containsFocus();
         }
     }
@@ -130,7 +130,7 @@ MaterialSurface {
         anchors.top: parent.top
         implicitHeight: Math.max(Design.touchTarget, headerRow.implicitHeight + 2 * Design.spacing[2])
         implicitWidth: HeaderGeometry.naturalWidth(disclosure.padding, headerTitle.implicitWidth,
-            headerSummary.visible ? headerSummary.implicitWidth : 0, headerIcon.visible ? 20 : 0, 20, Design.spacing[1])
+            disclosure.summary !== "" ? headerSummary.implicitWidth : 0, disclosure.symbol !== "" ? 20 : 0, 20, Design.spacing[1])
         height: implicitHeight
         padding: 0
         focusPolicy: Qt.StrongFocus

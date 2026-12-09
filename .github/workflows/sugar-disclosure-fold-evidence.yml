@@ -1,0 +1,58 @@
+name: Sugar Disclosure Fold paired QML evidence
+
+"on":
+  pull_request:
+    paths:
+      - 'companion-shell/templates/DisclosureSection.qml'
+      - 'companion-shell/DisclosureHeaderGeometry.js'
+      - 'tests/render_sugar_skin.py'
+      - 'tests/render_sugar_disclosure_fold.py'
+      - '.github/workflows/sugar-disclosure-fold-evidence.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sugar-disclosure-fold-evidence-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  paired-fixture:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          path: candidate
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: baseline
+          persist-credentials: false
+      - name: Install fixture runtime
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libgl1 libegl1 ffmpeg
+          python3 -m venv "$RUNNER_TEMP/sugar-disclosure-fold-qt"
+          "$RUNNER_TEMP/sugar-disclosure-fold-qt/bin/python" -m pip install --disable-pip-version-check PySide6-Essentials==6.12.1
+      - name: Render and measure the same scenario before and after
+        env:
+          QT_QPA_PLATFORM: offscreen
+          QT_QUICK_BACKEND: software
+        run: |
+          set -euo pipefail
+          export XDG_RUNTIME_DIR="$(mktemp -d "$RUNNER_TEMP/sugar-disclosure-fold-runtime.XXXXXXXX")"
+          trap 'rm -rf -- "$XDG_RUNTIME_DIR"' EXIT
+          for version in baseline candidate; do
+            "$RUNNER_TEMP/sugar-disclosure-fold-qt/bin/python" -B candidate/tests/render_sugar_disclosure_fold.py \
+              --repo "$version" --output-dir "$RUNNER_TEMP/sugar-disclosure-fold-evidence/$version"
+          done
+      - name: Upload actual fixture PNG, MP4 and JSON timing reports
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: sugar-disclosure-fold-evidence
+          path: ${{ runner.temp }}/sugar-disclosure-fold-evidence
+          if-no-files-found: warn
+          retention-days: 14
