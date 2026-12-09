@@ -22,3 +22,28 @@ test("selection belongs to the exact observed device and default request",()=>{
         assert.equal(G.sameDeviceIntent(a,{...a,[k]:v}),false);
     assert.equal(G.sameDeviceIntent(a,null),false);
 });
+
+test("held selection is invalid even if the observed device state returns",()=>{
+    const fs=require("node:fs"),path=require("node:path"),vm=require("node:vm");
+    const qml=fs.readFileSync(path.join(__dirname,"../companion-shell/AudioDevicePanel.qml"),"utf8");
+    const node={id:41}, current={id:40};
+    const initial={node,sink:true,current,pending:null,label:"HDMI",kind:"display"};
+    const s={selectionIntent:initial,intentGeneration:0,heldIntent:null,heldGeneration:-1,
+        holdingIntent:false,Logic:G,audio:{calls:[],select(sink,node){this.calls.push([sink,node]);return true}}};
+    const ctx=vm.createContext(s);
+    for(const n of ["beginIntent","clearIntent","finishIntent"]){
+        const m=qml.match(new RegExp("^( +)function "+n+"\\([^]*?\\n\\1}","m"));
+        assert.ok(m,n);vm.runInContext(m[0],ctx);
+    }
+    s.beginIntent();
+    s.selectionIntent={...initial,current:{id:42}};s.intentGeneration++;
+    s.selectionIntent=initial;s.intentGeneration++;
+    assert.equal(s.finishIntent(),false);
+    assert.equal(s.audio.calls.length,0);
+    s.beginIntent();s.selectionIntent=null;s.intentGeneration++;
+    assert.equal(s.finishIntent(),false);
+    s.selectionIntent=initial;s.intentGeneration++;
+    assert.equal(s.finishIntent(),true);
+    assert.equal(s.audio.calls.length,1);
+    assert.equal(s.audio.calls[0][1],node);
+});
