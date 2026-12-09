@@ -1133,7 +1133,7 @@ FocusScope {
                                     RoundButton {
                                         id: resetPaused
                                         objectName: "islandTimerResetPaused"
-                                        visible: !!island.timer && island.timer.paused && !island.timer.finished
+                                        visible: !!island.timer && island.timer.paused === true && !island.timer.finished
                                             && typeof island.timer.resetPaused === "function"
                                         enabled: visible && island.timer.canResetPaused === true
                                         Layout.fillWidth: true
