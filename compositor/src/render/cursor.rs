@@ -177,11 +177,13 @@ impl CursorPaint {
         let mut cached = self.cached.borrow_mut();
         if let Some(index) = cached.iter().position(|entry| entry.shape == shape && entry.scale == raster_scale) {
             // Keep the buffer and its renderer-specific texture/commit IDs.
-            let entry = cached.remove(index).expect("observed cache index");
-            cached.push_front(entry);
+            if index != 0 {
+                let entry = cached.remove(index).expect("observed cache index");
+                cached.push_front(entry);
+            }
         } else {
             if cached.len() == CACHE_ENTRIES {
-                cached.pop_back();
+                let _ = cached.pop_back();
             }
             cached.push_front(CachedCursor::new(shape, raster_scale));
         }
