@@ -162,6 +162,32 @@ def search_terms(query):
     return tuple(sorted(set(needle.split()), key=lambda term: (-len(term), term)))
 
 
+_INITIALS = 'ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ'
+_INITIAL_TERM = re.compile(f'[{_INITIALS}ᄀ-ᄒ]+')
+_INITIAL_CHAR = re.compile('[가-힣ᄀ-ᄒ]')
+_LEADING_TO_COMPAT = str.maketrans({chr(0x1100 + i): ch for i, ch in enumerate(_INITIALS)})
+
+
+def initial_terms(query, terms):
+    # Whole quoted phrases and mixed syllable/Latin terms remain literal.
+    if len(query) > 2 and query.startswith('"') and query.endswith('"'):
+        return {}
+    return {term: term.translate(_LEADING_TO_COMPAT) for term in terms
+            if _INITIAL_TERM.fullmatch(term)}
+
+
+def initial_key(key):
+    """Project an NFC search key without joining across separators."""
+    def replace(match):
+        code = ord(match[0])
+        return _INITIALS[(code - 0xAC00) // 588 if code >= 0xAC00 else code - 0x1100]
+    return _INITIAL_CHAR.sub(replace, key)
+
+
+def index_initials(name_keys):
+    return {name: initial_key(key) for name, key in name_keys.items()}
+
+
 def search_refines(previous, current):
     # Each old term must follow from at least one new term. A raw prefix or
     # concatenated query is insufficient when a phrase is split into words.
@@ -169,7 +195,8 @@ def search_refines(previous, current):
 
 
 def filter_rows(rows, query, show_hidden, order='name', *,
-                name_keys=None, name_ordered=False, category='all', _terms=None):
+                name_keys=None, name_ordered=False, category='all', _terms=None,
+                initial_keys=None):
     if order not in SORT_ORDERS:
         raise ValueError('invalid sort order')
     if category not in FILTER_CATEGORIES:
@@ -177,7 +204,27 @@ def filter_rows(rows, query, show_hidden, order='name', *,
     terms = search_terms(query) if _terms is None else _terms
     name_key = _key if name_keys is None else name_keys.__getitem__
     needle = terms[0] if terms else ''
-    if len(terms) <= 1:
+    initials = initial_terms(query, terms)
+    if initials:
+        def matches(row):
+            name = row['name']
+            key = name_key(name)
+            projected = None
+            for term in terms:
+                if term in key:
+                    continue
+                initial = initials.get(term)
+                if initial is None:
+                    return False
+                if projected is None:
+                    projected = initial_key(key) if initial_keys is None else initial_keys[name]
+                if initial not in projected:
+                    return False
+            return True
+        visible = [row for row in rows if (show_hidden or not row['hidden'])
+                   and (category == 'all' or _category_match(row, category))
+                   and matches(row)]
+    elif len(terms) <= 1:
         # Preserve the inexpensive single-term and empty-query paths.
         visible = [row for row in rows if (show_hidden or not row['hidden'])
                    and (not needle or needle in name_key(row['name']))
