@@ -128,8 +128,9 @@ jobs:
           python3 -B -m unittest discover -s apps/native/tests -p test_video_overlap.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_video_reselect.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_video_subtitle_budget.py -v
-          node --test tests/test_note_editor.js tests/test_note_outline.js tests/test_file_viewport.js tests/test_calculator_format.js tests/test_mallow_tab_seal.js apps/native/tests/test_video_review.js
+          node --test tests/test_note_editor.js tests/test_note_outline.js tests/test_file_viewport.js tests/test_calculator_format.js tests/test_mallow_tab_seal.js apps/native/tests/test_*.js
       - name: Prepare required Qt runtime
+        id: qt_runtime
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends libgl1 libegl1
@@ -141,18 +142,52 @@ jobs:
           QT_QUICK_BACKEND: software
         run: |
           "$RUNNER_TEMP/mallowkit-qt/bin/python" -B tests/test_native_installed.py
-      - name: Real Qt Quick inputs and theme
+      - name: Real Qt Quick inputs and theme — prerequisites
+        if: ${{ !cancelled() && steps.qt_runtime.outcome == 'success' }}
         env:
           QT_QPA_PLATFORM: offscreen
           QT_QUICK_BACKEND: software
+          PYTHONFAULTHANDLER: "1"
         run: |
           "$RUNNER_TEMP/mallowkit-qt/bin/python" -B -m unittest discover -s apps/native/tests -p test_qt_files_blend_thumbnail_fast.py -v
           "$RUNNER_TEMP/mallowkit-qt/bin/python" -B -m unittest discover -s apps/native/tests -p 'test_files*.py' -v
           "$RUNNER_TEMP/mallowkit-qt/bin/python" -B -m unittest discover -s apps/native/tests -p test_future_delivery_qt.py -v
           "$RUNNER_TEMP/mallowkit-qt/bin/python" -B -m apps.native.tests.benchmark_future_delivery --samples 100
+      - name: Real Qt Quick inputs and theme
+        id: qml_suite
+        if: ${{ !cancelled() && steps.qt_runtime.outcome == 'success' }}
+        env:
+          QT_QPA_PLATFORM: offscreen
+          QT_QUICK_BACKEND: software
+          PYTHONFAULTHANDLER: "1"
+        run: |
           "$RUNNER_TEMP/mallowkit-qt/bin/python" -B -m unittest discover -s apps/native/tests -p test_qml.py -v
+      # Preserve the full-suite failure, but distinguish a single-test failure
+      # from a teardown/order-dependent crash in the original shared process.
+      - name: Diagnose Qt thumbnail crash in fresh process
+        if: ${{ !cancelled() && steps.qml_suite.outcome == 'failure' }}
+        env:
+          QT_QPA_PLATFORM: offscreen
+          QT_QUICK_BACKEND: software
+          PYTHONFAULTHANDLER: "1"
+        run: |
+          "$RUNNER_TEMP/mallowkit-qt/bin/python" -B -m unittest discover -s apps/native/tests -p test_qml.py -k test_files_auto_refresh_retains_unchanged_thumbnails -v
+          "$RUNNER_TEMP/mallowkit-qt/bin/python" -B -m unittest discover -s apps/native/tests -p test_qml.py -k test_disk_search_is_scoped_to_successful_folder_navigation -k test_files_auto_refresh_retains_unchanged_thumbnails -v
+      - name: Reader contracts with Qt runtime
+        if: ${{ !cancelled() && steps.qt_runtime.outcome == 'success' }}
+        env:
+          QT_QPA_PLATFORM: offscreen
+          QT_QUICK_BACKEND: software
+          PYTHONFAULTHANDLER: "1"
+        run: |
           "$RUNNER_TEMP/mallowkit-qt/bin/python" -B -m unittest discover -s apps/native/tests -p 'test_reader*.py' -v
-
+      - name: Photos and planning backup with Qt runtime
+        if: ${{ !cancelled() && steps.qt_runtime.outcome == 'success' }}
+        env:
+          QT_QPA_PLATFORM: offscreen
+          QT_QUICK_BACKEND: software
+          PYTHONFAULTHANDLER: "1"
+        run: |
           "$RUNNER_TEMP/mallowkit-qt/bin/python" -B -m unittest discover -s apps/native/tests -p test_photos_qt.py -v
           "$RUNNER_TEMP/mallowkit-qt/bin/python" -B -m unittest discover -s apps/native/tests -p test_planning_backup_host.py -v
 
