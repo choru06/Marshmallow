@@ -439,6 +439,27 @@ Item {
             compare(root.popupCalls, 0);
             compare(root.dismissCalls, 0);
         }
+        function test_burst_removes_first_anchor_without_moving_surviving_reader() {
+            output.height = 700;
+            popupTheme.motionEnabled = false;
+            make(8, {urgency: 2});
+            const viewport = part("notificationPopupViewport");
+            const column = part("notificationPopupColumn");
+            const first = card(2), survivor = card(3);
+            viewport.contentY = first.y + stack.pad + 12;
+            const before = survivor.mapToItem(viewport, 0, 0).y;
+            verify(before >= 0 && before < viewport.height);
+            const arrival = createTemporaryObject(noteComponent, root, {urgency: 2});
+            center.popups = [arrival].concat(center.popups);
+            // Force an intermediate layout without letting the owned timer run.
+            column.forceLayout();
+            center.forgetPopup(first.note);
+            column.forceLayout();
+            tryVerify(() => Math.abs(survivor.mapToItem(viewport, 0, 0).y - before) < 1);
+            compare(card(3),survivor);
+            compare(root.popupCalls,0);
+            compare(root.dismissCalls,0);
+        }
         function test_new_popup_keeps_existing_card_and_reading_time() {
             output.height = 700;
             make(1);

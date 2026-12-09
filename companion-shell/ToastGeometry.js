@@ -2,14 +2,20 @@
 .pragma library
 // Preserve a surviving visible card's offset only when the reader has
 // deliberately left the top. At the top new notifications stay prominent.
-function anchor(rows, liveKeys, position, height, origin, moving) {
-    if (moving || position<=origin+0.5 || height<=0) return null;
+function anchorCandidates(rows, position, height, origin, moving) {
+    if (moving || position<=origin+0.5 || height<=0) return [];
+    const candidates = [];
     for (const row of rows) {
-        if (liveKeys.has(row.key) && row.height>0 && row.y+row.height>position
-            && row.y<position+height)
-            return {key:row.key,offset:row.y-position};
+        if (row.height>0 && row.y+row.height>position && row.y<position+height)
+            candidates.push({key:row.key,offset:row.y-position});
     }
-    return null;
+    return candidates;
+}
+function survivingAnchor(candidates, liveKeys) {
+    return candidates.find(row => liveKeys.has(row.key)) || null;
+}
+function anchor(rows, liveKeys, position, height, origin, moving) {
+    return survivingAnchor(anchorCandidates(rows,position,height,origin,moving),liveKeys);
 }
 function bounded(position,origin,contentHeight,height) {
     return Math.max(origin,Math.min(origin+Math.max(0,contentHeight-height),position));
