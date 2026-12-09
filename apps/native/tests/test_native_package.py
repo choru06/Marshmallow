@@ -1,3 +1,5 @@
+import subprocess
+import sys
 import tempfile
 import unittest
 from contextlib import contextmanager
@@ -161,7 +163,7 @@ class NativePackageTests(unittest.TestCase):
             bundle.mkdir()
             yield
 
-        with patch('apps.native.native_package.bundle_lock', replaced):
+        with patch('apps.native.bundle_guard.bundle_lock', replaced):
             with self.assertRaises(BlockingIOError), installed_bundle_guard(bundle):
                 self.fail('replacement must not enter runtime')
 
@@ -170,3 +172,36 @@ class NativePackageTests(unittest.TestCase):
         base.mkdir()
         with self.assertRaises(FileNotFoundError), installed_bundle_guard(base / '0.1.0'):
             self.fail('missing bundle must not enter runtime')
+
+    def test_missing_runtime_guard_rejected(self):
+        relative = 'apps/native/bundle_guard.py'
+        (self.root / relative).unlink()
+        with self.assertRaisesRegex(ValueError, relative):
+            native_sources(self.root)
+
+    def test_guard_exports_remain_compatible(self):
+        from apps.native import bundle_guard
+        self.assertIs(bundle_lock, bundle_guard.bundle_lock)
+        self.assertIs(installed_bundle_guard, bundle_guard.installed_bundle_guard)
+
+    def test_entrypoint_does_not_import_installation_tools(self):
+        code = (
+            "import apps.native.__main__, sys\n"
+            "assert 'apps.native.bundle_guard' in sys.modules\n"
+            "assert 'apps.native.native_package' not in sys.modules\n"
+            "assert 'apps.native.task_launcher' not in sys.modules\n"
+        )
+        subprocess.run(
+            [sys.executable, '-E', '-s', '-B', '-c', code],
+            cwd=Path(__file__).resolve().parents[3], check=True,
+        )
+
+    def test_symlink_installed_bundle_rejected(self):
+        base = self.root / 'marshmallow-standalone'
+        base.mkdir()
+        real = base / 'real'
+        real.mkdir()
+        alias = base / 'alias'
+        alias.symlink_to(real, target_is_directory=True)
+        with self.assertRaises(ValueError), installed_bundle_guard(alias):
+            self.fail('symlink must not enter runtime')
