@@ -129,7 +129,7 @@ class FilesTests(unittest.TestCase):
             self.assertEqual(snapshot['rows'][0]['path'], str(path / ' a ' / '한글'))
             self.assertEqual(scan_directory('/', limit=1)['parent'], '/')
 
-    def test_asset_categories_compose_with_literal_search_and_hidden(self):
+    def test_asset_categories_compose_with_word_and_phrase_search_and_hidden(self):
         from apps.native.files import FILTER_CATEGORIES, filter_rows, index_names
         def row(name, kind='file', preview=''):
             return {'name': name, 'kind': kind, 'hidden': name.startswith('.'),
@@ -162,7 +162,8 @@ class FilesTests(unittest.TestCase):
                          ['Cafe\u0301_Albedo.PNG'])
         self.assertEqual([r['name'] for r in filter_rows(rows, '', True, category='image')],
                          ['Cafe\u0301_Albedo.PNG', 'scene.exr', '.hidden.png'])
-        self.assertEqual(filter_rows(rows, 'scene FBX', False, category='3d'), [])
+        self.assertEqual(filter_rows(rows, 'scene FBX', False, category='3d'), rows[2:3])
+        self.assertEqual(filter_rows(rows, '"scene FBX"', False, category='3d'), [])
         self.assertEqual(filter_rows(rows, '', False, category='archive'), rows[9:10])
         with self.assertRaises(ValueError):
             filter_rows(rows, '', False, category='invalid')
