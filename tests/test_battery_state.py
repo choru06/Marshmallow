@@ -179,13 +179,22 @@ QtObject {
         self.assertEqual(self.state.property("percent"), 0)
         self.assertTrue(self.state.property("low"))
 
-    def test_fraction_and_legacy_percentage_readings_remain_supported(self):
-        for reading, expected in ((0.01, 1), (0.195, 20), (0.5, 50), (1, 100),
-                                  (5, 5), (50, 50), (100, 100), (150, 100), (-0.5, 0)):
+    def test_documented_fraction_readings_remain_supported(self):
+        for reading, expected in ((0, 0), (0.01, 1), (0.05, 5), (0.195, 20),
+                                  (0.5, 50), (0.99, 99), (1, 100)):
             with self.subTest(reading=reading):
                 self.source.setProperty("percentage", reading)
                 self.assertTrue(self.state.property("present"))
                 self.assertEqual(self.state.property("percent"), expected)
+
+    def test_out_of_range_fraction_is_unknown_and_recovers(self):
+        for reading in (-1, -0.001, 1.0001, 1.01, 1.5, 5, 50, 100, 150):
+            with self.subTest(reading=reading):
+                self.source.setProperty("percentage", reading)
+                self.assert_unavailable()
+                self.source.setProperty("percentage", 0.5)
+                self.assertTrue(self.state.property("present"))
+                self.assertEqual(self.state.property("percent"), 50)
 
     def test_power_state_is_known_only_with_a_valid_battery(self):
         self.assertTrue(self.state.property("onBatteryPower"))
