@@ -275,10 +275,11 @@ class PdfHost(AppHost):
 
         def done(result):
             self._matches = result
-            self._match_cursor = 0 if result else -1
+            # Search from the reading position, wrapping only at the end.
+            self._match_cursor = bisect_left(result, self._index) % len(result) if result else -1
             self._status = f'검색 결과 {len(result)}페이지' if result else '검색 결과가 없습니다.'
-            if result:
-                self.select(result[0])
+            if result and result[self._match_cursor] != self._index:
+                self.select(result[self._match_cursor])
             self.searchChanged.emit()
 
         self._start(lambda: search_pages(docs, pages, query, cache=self._search_cache), done, '문서를 검색하는 중입니다.')
