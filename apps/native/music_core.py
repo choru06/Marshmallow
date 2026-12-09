@@ -356,7 +356,13 @@ class MusicLibrary:
         return self._playlist_snapshot()[0]
 
     def _playlist_snapshot(self, existing=None):
-        rows = [dict(row) for row in self.db.execute('SELECT * FROM playlists LIMIT ?', (MAX_PLAYLISTS + 1,))]
+        # Bound each value before SQLite materializes it in Python. A corrupt
+        # row must not allocate arbitrarily large strings or BLOBs in a view.
+        rows = [dict(row) for row in self.db.execute(
+            "SELECT CASE WHEN typeof(id)='text' AND length(CAST(id AS BLOB))<=32 THEN id END AS id, "
+            "CASE WHEN typeof(name)='text' AND length(CAST(name AS BLOB))<=320 THEN name END AS name, "
+            "CASE WHEN typeof(trackIds)='text' AND length(CAST(trackIds AS BLOB))<=? THEN trackIds END AS trackIds "
+            "FROM playlists LIMIT ?", (MAX_TRACKS * 36 + 2, MAX_PLAYLISTS + 1))]
         if len(rows) > MAX_PLAYLISTS:
             raise ValueError('playlist-limit')
         if existing is None:
@@ -367,9 +373,13 @@ class MusicLibrary:
         validated = set()
         valid_id = re.compile(r'[0-9a-f]{32}').fullmatch
         for row in rows:
-            if len(row['trackIds']) > MAX_TRACKS * 36 + 2:
+            if (any(row[key] is None for key in ('id', 'name', 'trackIds'))
+                    or len(row['name']) > 80):
                 raise ValueError('invalid-playlist')
-            ids = json.loads(row['trackIds'])
+            try:
+                ids = json.loads(row['trackIds'])
+            except (ValueError, RecursionError) as error:
+                raise ValueError('invalid-playlist') from error
             if type(ids) is not list or len(ids) > MAX_TRACKS:
                 raise ValueError('invalid-playlist')
             seen, kept = set(), []
