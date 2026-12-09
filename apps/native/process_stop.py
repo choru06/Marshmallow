@@ -39,8 +39,11 @@ def eligible(row, uid, ancestors):
 def _bounded_read(directory, name, limit):
     fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK,
                  dir_fd=directory)
-    with os.fdopen(fd, 'rb') as source:
-        raw = source.read(limit + 1)
+    try:
+        with os.fdopen(fd, 'rb', closefd=False) as source:
+            raw = source.read(limit + 1)
+    finally:
+        os.close(fd)
     if len(raw) > limit:
         raise ValueError('oversized proc data')
     return raw.decode('utf-8', errors='replace')

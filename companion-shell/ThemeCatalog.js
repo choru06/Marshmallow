@@ -630,6 +630,8 @@ function contrastReport(palette,options) {
         {id:"berry",label:"강조·선택",ratio:Math.min.apply(null,grounds.map(function(bg){return contrast(palette.berry,bg);}))},
         {id:"pressed",label:"눌린 상태",ratio:Math.min(contrast(palette.ink,palette.pressed),
             contrast(palette.secondary,palette.pressed),contrast(palette.berry,palette.pressed))},
+        {id:"strong",label:"강한 버튼",ratio:Math.min(contrast(palette.paper,palette.berry),
+            contrast(palette.paper,palette.pressedStrong))},
         {id:"ripple",label:"눌림 표시",ratio:contrast(palette.pressRippleColor,palette.pressed)}
     ];
     var minimum = Math.min.apply(null,rows.map(function(row){return row.ratio;}));

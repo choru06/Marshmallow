@@ -18,24 +18,51 @@ from PySide6.QtCore import Qt, QUrl, qVersion, qInstallMessageHandler, QtMsgType
 from PySide6.QtGui import QFontDatabase, QGuiApplication
 from PySide6.QtQuick import QQuickView
 from PySide6.QtTest import QTest
+from sugar_evidence import render_scene
 
 SCENE = '''
 import QtQuick
 import QtQuick.Layouts
-import "%s" as Shell
+import "__SHELL_URI__" as Shell
 
 Rectangle {
     id: root
     width: 640; height: 540
-    color: theme.paper
+    color: fixtureTheme.paper
     property bool night: false
     property bool mirror: false
     property real typeFactor: 1
     property string specimenFont: "sans"
-    property alias field: field
-    property alias choice: choice
+    // Export only primitive values. PySide cannot convert generated
+    // ToolField_QMLTYPE_* or ToolChoice_QMLTYPE_* pointer aliases.
+    readonly property bool popupOpened: choice.popup.opened
+    readonly property bool popupVisible: choice.popup.visible
+    function geometryJson() {
+        function findVisible(item, name) {
+            if (!item || !item.visible) return null;
+            if (item.objectName === name) return item;
+            for (let child of item.children) {
+                const found = findVisible(child, name);
+                if (found) return found;
+            }
+            return null;
+        }
+        const stamp = findVisible(choice.popup.contentItem, "toolChoiceSelectionStamp");
+        return JSON.stringify({
+            fieldHeight: field.height,
+            fieldContentHeight: field.contentHeight,
+            fieldPadding: field.topPadding + field.bottomPadding,
+            choiceHeight: choice.height,
+            choiceTextHeight: choice.contentItem.implicitHeight,
+            optionHeight: choice.optionHeight,
+            popupWidth: choice.popup.width, popupHeight: choice.popup.height,
+            stampWidth: stamp ? stamp.width : null,
+            stampHeight: stamp ? stamp.height : null,
+            currentIndex: choice.currentIndex
+        });
+    }
     EverydayTheme {
-        id: theme
+        id: fixtureTheme
         isDark: root.night
         fontFamily: root.specimenFont
         typeScale: ({caption: Math.round(13*root.typeFactor),
@@ -49,12 +76,12 @@ Rectangle {
     }
     Text {
         x: 32; y: 22
-        color: theme.berry; font.pixelSize: 16; font.family: theme.fontFamily
+        color: fixtureTheme.berry; font.pixelSize: 16; font.family: fixtureTheme.fontFamily
         text: "SUGAR TYPE FIT / READING STUDY"
     }
     Text {
         x: 32; y: 52
-        color: theme.ink; font.pixelSize: 23; font.family: theme.fontFamily
+        color: fixtureTheme.ink; font.pixelSize: 23; font.family: fixtureTheme.fontFamily
         text: "글꼴과 조작 공간 · " + root.typeFactor.toFixed(1) + "× · " + (root.mirror ? "RTL" : "LTR")
     }
     ColumnLayout {
@@ -65,14 +92,14 @@ Rectangle {
         Shell.ToolField {
             id: field
             objectName: "fixtureField"
-            theme: theme
+            theme: fixtureTheme
             label: "거리"
             text: "128.5"
         }
         Shell.ToolChoice {
             id: choice
             objectName: "fixtureChoice"
-            theme: theme
+            theme: fixtureTheme
             label: "길이 단위"
             model: [{id:"mm",label:"밀리미터"},{id:"cm",label:"센티미터"},{id:"m",label:"미터"}]
             currentIndex: 1
@@ -98,39 +125,27 @@ def descendant(root, name):
     return None
 
 
-def opened(view, popup):
+def opened(root):
     for _ in range(100):
-        if popup.property("opened"):
+        if root.property("popupOpened"):
             return
         QTest.qWait(10)
     raise RuntimeError("The real popup did not open")
 
 
-def closed(popup):
+def closed(root):
     for _ in range(100):
-        if not popup.property("visible"):
+        if not root.property("popupVisible"):
             return
         QTest.qWait(10)
     raise RuntimeError("The real popup did not close")
 
 
-def geometry(field, choice, popup):
-    content = choice.property("contentItem")
-    list_item = popup.property("contentItem")
-    stamp = descendant(list_item, "toolChoiceSelectionStamp")
-    return {"fieldHeight": field.height(), "fieldContentHeight": field.property("contentHeight"),
-            "fieldPadding": field.property("topPadding") + field.property("bottomPadding"),
-            "choiceHeight": choice.height(), "choiceTextHeight": content.property("implicitHeight"),
-            "optionHeight": choice.property("optionHeight"),
-            "popupWidth": popup.property("width"), "popupHeight": popup.property("height"),
-            "stampWidth": stamp.width() if stamp else None,
-            "stampHeight": stamp.height() if stamp else None,
-            "currentIndex": choice.property("currentIndex")}
-
-
 def run(view, root, dest, scratch):
-    field, choice = root.property("field"), root.property("choice")
-    popup = choice.property("popup")
+    field = descendant(root, "fixtureField")
+    choice = descendant(root, "fixtureChoice")
+    if field is None or choice is None:
+        raise RuntimeError("Production field/choice is missing from the visual tree")
     # Three controlled settings: supported default, supported 1.3 maximum,
     # and an explicit out-of-range font stress (not a new product setting).
     cases = [("normal", 1.0, False), ("max-scale", 1.3, False),
@@ -156,14 +171,14 @@ def run(view, root, dest, scratch):
         choice.forceActiveFocus()
         frame(name + "-closed")
         QTest.keyClick(view, Qt.Key.Key_Space)
-        opened(view, popup)
+        opened(root)
         QTest.qWait(120)
-        record = geometry(field, choice, popup)
+        record = json.loads(root.geometryJson())
         record.update({"case": name, "scale": scale, "rtl": mirror})
         rows.append(record)
         frame(name + "-opened", 8)
         QTest.keyClick(view, Qt.Key.Key_Escape)
-        closed(popup)
+        closed(root)
         if choice.property("currentIndex") != 1:
             raise RuntimeError("Escape changed the committed selection")
         frame(name + "-cancel")
@@ -173,11 +188,11 @@ def run(view, root, dest, scratch):
             start = monotonic_ns()
             QTest.keyClick(view, Qt.Key.Key_Space)
             open_return = (monotonic_ns() - start) / 1e6
-            opened(view, popup)
+            opened(root)
             start = monotonic_ns()
             QTest.keyClick(view, Qt.Key.Key_Escape)
             close_return = (monotonic_ns() - start) / 1e6
-            closed(popup)
+            closed(root)
             if choice.property("currentIndex") != 1:
                 raise RuntimeError("Repeated keyboard cancel changed selection")
             timing.append({"case": name, "trial": trial, "openDispatchMs": open_return,
@@ -212,7 +227,7 @@ def main():
             imports = prepare_imports(work / "imports")
             shutil.copy2(repo / "tests/qml/EverydayTheme.qml", work / "EverydayTheme.qml")
             source = work / "TypeFit.qml"
-            source.write_text(SCENE.replace("%s", (repo / "companion-shell").as_uri(), 1), encoding="utf-8")
+            source.write_text(render_scene(SCENE, repo / "companion-shell"), encoding="utf-8")
             warnings = []
             def message(kind, context, text):
                 if kind in (QtMsgType.QtWarningMsg, QtMsgType.QtCriticalMsg, QtMsgType.QtFatalMsg):

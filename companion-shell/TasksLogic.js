@@ -105,7 +105,17 @@ function searchTasks(items, query) {
 // A one-off query uses the original direct path; a repeated query on the
 // same snapshot amortizes an index. Empty queries perform no indexing.
 function buildTaskSearchIndex(items) {
-    return {items: Array.isArray(items) ? items : [], records: null, queried: false};
+    return {items: Array.isArray(items) ? items : [], records: null, queried: false, last: null};
+}
+
+function searchClassRefines(before, after) {
+    if (before.length && !after.length) return false;
+    for (const old of before) {
+        let found = false;
+        for (const term of after) if (term.includes(old)) { found = true; break; }
+        if (!found) return false;
+    }
+    return true;
 }
 
 function searchIndexedTasks(index, query) {
@@ -126,10 +136,24 @@ function searchIndexedTasks(index, query) {
     const literal = [], fuzzy = [];
     for (const term of terms)
         (term.length >= 2 && Launcher.isInitialsQuery(term) ? fuzzy : literal).push(term);
+    // A term of the same matching class can imply a previous term.
+    // A lone literal consonant can become fuzzy on the next keystroke;
+    // narrowing from it would drop valid Hangul matches.
+    const prior = index.last;
+    // Repeating the normalized terms needs no record scan. Return a new
+    // array, since a caller can mutate the previously returned view.
+    if (prior && literal.length === prior.literal.length && fuzzy.length === prior.fuzzy.length
+            && literal.every((term, i) => term === prior.literal[i])
+            && fuzzy.every((term, i) => term === prior.fuzzy[i]))
+        return prior.matches.map(record => record.item);
+    // A broad previous result cannot save enough work to justify refinement.
+    const candidates = prior && prior.matches.length * 2 <= index.records.length
+        && searchClassRefines(prior.literal, literal) && searchClassRefines(prior.fuzzy, fuzzy)
+        ? prior.matches : index.records;
     // Initials are an alternative match: require letters only from literal terms.
-    const mask = index.records.length >= 64 ? Launcher.searchLetterMask(literal.join('')) : 0;
-    const result = [];
-    for (const record of index.records) {
+    const mask = candidates.length >= 64 ? Launcher.searchLetterMask(literal.join('')) : 0;
+    const matchesRecords = [];
+    for (const record of candidates) {
         if (mask) {
             if (record.mask === undefined) record.mask = Launcher.searchLetterMask(record.text);
             if ((record.mask & mask) !== mask) continue;
@@ -141,9 +165,10 @@ function searchIndexedTasks(index, query) {
             if (record.leading === undefined) record.leading = Launcher.initials(record.text);
             if (!record.leading.includes(term)) { matches = false; break; }
         }
-        if (matches) result.push(record.item);
+        if (matches) matchesRecords.push(record);
     }
-    return result;
+    index.last = {literal, fuzzy, matches: matchesRecords};
+    return matchesRecords.map(record => record.item);
 }
 
 // A row gesture owns the identity and text it displayed. Completion is

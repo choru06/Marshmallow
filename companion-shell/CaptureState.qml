@@ -10,6 +10,12 @@ import "Format.js" as Format
 Scope {
     id: capture
     property bool available: false
+    // A non-notifying reservation covers launch publication, including the
+    // interval before the worker is running. A retired intent cannot revive.
+    readonly property var launchGate: ({attempt:null})
+    onAvailableChanged: if (!available) captureBackendChanged()
+    onStandaloneModeChanged: captureBackendChanged()
+    onPortalModeChanged: captureBackendChanged()
     // The shared shell supplies the existing session lifecycle policy.
     property bool sessionAllowed: true
     onSessionAllowedChanged: if (!sessionAllowed) revokeCapture()
@@ -106,8 +112,15 @@ Scope {
     }
 
     function refreshSurfaces() {
+        if (launchGate.attempt && !launchGate.attempt.dispatched
+                && launchGate.attempt.stage === "dispatch" && (operationBlocked() || !surfacesReady()))
+            retireLaunch("busy");
         if (phase !== "settling") return;
         if (operationBlocked()) {
+            if (launchGate.attempt && !launchGate.attempt.dispatched) {
+                retireLaunch("busy");
+                return;
+            }
             settle.stop();
             preparationDeadline.stop();
             presentResult({ok: false, error: "busy", message: busyMessage});
@@ -127,6 +140,10 @@ Scope {
             || (!!screen && currentScreen(request.output) === screen);
     }
     function checkOutputIdentity() {
+        const attempt = launchGate.attempt;
+        if (attempt && !attempt.dispatched && attempt.request
+                && !requestScreenCurrent(attempt.request, attempt.screen))
+            retireLaunch("output-changed");
         if (failedRequest && !requestScreenCurrent(failedRequest, failedScreen))
             failedScreen = null;
         if (activeRequest && !requestScreenCurrent(activeRequest, activeScreen)) {
@@ -135,6 +152,10 @@ Scope {
             // must not revive the old output's retry offer.
             activeScreen = null;
             if (phase === "waiting" || phase === "settling") {
+                if (attempt && !attempt.dispatched && attempt.request === activeRequest) {
+                    retireLaunch("output-changed");
+                    return false;
+                }
                 rejectPendingCapture("output-changed", "캡처할 화면 연결이 바뀌었습니다. 화면을 다시 선택하세요.");
                 return false;
             }
@@ -158,46 +179,102 @@ Scope {
         const failed = failedRequest;
         return startForOutput(failed.mode, failed.delay, failed.pointer, failed.output);
     }
+    function retireLaunch(reason) {
+        const attempt = launchGate.attempt;
+        if (attempt && !attempt.dispatched && !attempt.retired) attempt.retired = reason;
+    }
+    function captureBackendChanged() {
+        if (launchGate.attempt && !launchGate.attempt.dispatched) {
+            retireLaunch("backend-changed");
+            return;
+        }
+        if (phase === "waiting" || phase === "settling")
+            rejectPendingCapture("backend-changed", "캡처 환경이 바뀌었습니다. 다시 선택하세요.");
+    }
+    function launchCurrent(attempt, expectedPhase) {
+        return launchGate.attempt === attempt && !attempt.retired && sessionAllowed && available
+            && attempt.request && attempt.request.standalone === standaloneMode
+            && attempt.request.portal === portalMode
+            && requestScreenCurrent(attempt.request, attempt.screen)
+            && (expectedPhase === undefined || phase === expectedPhase);
+    }
+    function abortLaunch(attempt) {
+        // Retire only this publication. A result already presented by an
+        // existing lifecycle handler must never be presented a second time.
+        if (attempt.request && activeRequest === attempt.request && !attempt.dispatched) {
+            countdown.stop(); settle.stop(); preparationDeadline.stop();
+            launchCheck.stop(); deadline.stop(); cancellation.stop();
+            const reason = attempt.retired || "backend-changed";
+            if (reason === "cancelled") presentResult({ok:false,cancelled:true});
+            else {
+                const messages = {"session-changed":"세션 상태가 바뀌어 캡처를 중단했습니다. 다시 시작하세요.",
+                    "output-changed":"캡처할 화면 연결이 바뀌었습니다. 화면을 다시 선택하세요.",
+                    "busy":busyMessage, "backend-changed":"캡처 환경이 바뀌었습니다. 다시 선택하세요."};
+                if (reason === "output-changed") activeScreen = null;
+                presentResult({ok:false,error:reason,message:messages[reason] || messages["backend-changed"]});
+            }
+        }
+    }
     function startForOutput(selectedMode, seconds, pointer, selectedOutput) {
-        if (busy || opening || opener.running || worker.running) return false;
+        if (busy || opening || opener.running || worker.running || launchGate.attempt) return false;
+        const attempt = {stage:"start",request:null,screen:null,retired:null,dispatched:false};
+        launchGate.attempt = attempt;
+        try { return startOwned(attempt, selectedMode, seconds, pointer, selectedOutput); }
+        finally {
+            if (attempt.retired) abortLaunch(attempt);
+            launchGate.attempt = null;
+        }
+    }
+    function startOwned(attempt, selectedMode, seconds, pointer, selectedOutput) {
         if (!sessionAllowed) {
             errorMessage = "활성 상태이며 잠금 해제된 세션에서 다시 캡처하세요.";
             return false;
         }
-        failedRequest = null;
         if (!available) {
+            failedRequest = null;
             errorMessage = portalMode ? "실행 중인 Screenshot Portal과 PyGObject를 확인하세요."
                 : standaloneMode ? "grim과 slurp를 설치한 뒤 다시 시도하세요." : "Spectacle을 설치한 뒤 다시 시도하세요.";
             return false;
         }
         if (!supportedModes.includes(selectedMode)
                 || !Format.validCaptureDelay(seconds) || typeof pointer !== "boolean" || (portalMode && pointer)) {
+            failedRequest = null;
             errorMessage = "캡처 설정을 다시 선택하세요.";
             return false;
         }
         if (standaloneMode && selectedMode === "current" && (typeof selectedOutput !== "string" || !selectedOutput || selectedOutput.length > 128 || /[\x00-\x1f\x7f]/.test(selectedOutput))) {
+            failedRequest = null;
             errorMessage = "캡처할 화면을 확인할 수 없습니다.";
             return false;
         }
         const screen = standaloneMode && selectedMode === "current" ? currentScreen(selectedOutput) : null;
         if (standaloneMode && selectedMode === "current" && !screen) {
+            failedRequest = null;
             errorMessage = "캡처할 화면 연결을 확인할 수 없습니다.";
             return false;
         }
         // Another output's window arrangement or notification hand-off must not
         // be interrupted by hiding its page. Refuse before touching any screen.
         if (operationBlocked()) {
+            failedRequest = null;
             errorMessage = busyMessage;
             return false;
         }
+        attempt.screen = screen;
+        attempt.request = {mode:selectedMode,delay:seconds,pointer:pointer,
+            output:standaloneMode && selectedMode === "current" ? selectedOutput : "",
+            standalone:standaloneMode,portal:portalMode};
+        // Snapshot the exact screen before clearing the previous retry offer:
+        // its change signal may itself replace a same-name output.
+        failedRequest = null;
+        if (!launchCurrent(attempt,"idle")) return false;
         mode = selectedMode;
         // Freeze the panel output at the user gesture, not the current pointer or focus.
-        captureOutput = standaloneMode && selectedMode === "current" ? selectedOutput : "";
+        captureOutput = attempt.request.output;
         delaySeconds = seconds;
         includePointer = pointer;
         activeScreen = screen;
-        activeRequest = {mode: selectedMode, delay: seconds, pointer: pointer, output: captureOutput,
-            standalone: standaloneMode, portal: portalMode};
+        activeRequest = attempt.request;
         errorMessage = "";
         cancelRequested = false;
         timedOut = false;
@@ -207,7 +284,10 @@ Scope {
         lastClockAt = Date.now();
         scheduledAt = lastClockAt + seconds * 1000;
         remainingSeconds = seconds;
+        if (!launchCurrent(attempt,"waiting")) { retireLaunch("backend-changed"); return false; }
+        if (operationBlocked()) { retireLaunch("busy"); return false; }
         hideRequested();
+        if (!launchCurrent(attempt,"waiting")) { retireLaunch("backend-changed"); return true; }
         if (seconds === 0) prepareCapture(false);
         else {
             countdown.interval = seconds * 1000;
@@ -226,6 +306,10 @@ Scope {
         presentResult({ok: false, error: error, message: message});
     }
     function revokeCapture() {
+        if (launchGate.attempt && !launchGate.attempt.dispatched) {
+            retireLaunch("session-changed");
+            return;
+        }
         if (phase === "waiting" || phase === "settling")
             rejectPendingCapture("session-changed", "세션 상태가 바뀌어 예약 캡처를 중단했습니다. 다시 시작하세요.");
         else if (phase === "capturing")
@@ -252,31 +336,67 @@ Scope {
     }
 
     function prepareCapture(hideAgain) {
-        if (phase !== "waiting" || !checkPendingCapture(Date.now(), 2000)) return;
-        if (operationBlocked()) {
-            countdown.stop();
-            presentResult({ok: false, error: "busy", message: busyMessage});
+        if (phase !== "waiting" || !activeRequest) return;
+        const prior = launchGate.attempt;
+        if (prior) {
+            if (prior.stage === "start" && prior.request === activeRequest)
+                prepareOwned(prior, hideAgain);
             return;
         }
+        const attempt = {stage:"prepare",request:activeRequest,screen:activeScreen,retired:null,dispatched:false};
+        launchGate.attempt = attempt;
+        try { prepareOwned(attempt, hideAgain); }
+        finally {
+            if (attempt.retired) abortLaunch(attempt);
+            launchGate.attempt = null;
+        }
+    }
+    function prepareOwned(attempt, hideAgain) {
+        if (!checkPendingCapture(Date.now(), 2000)) return;
+        if (activeRequest !== attempt.request || !launchCurrent(attempt,"waiting")) {
+            retireLaunch("backend-changed"); return;
+        }
+        if (operationBlocked()) { retireLaunch("busy"); return; }
         phase = "settling";
+        if (!launchCurrent(attempt,"settling")) { retireLaunch("backend-changed"); return; }
         remainingSeconds = 0;
         statusText = "캡처를 준비하고 있습니다.";
+        if (!launchCurrent(attempt,"settling")) { retireLaunch("backend-changed"); return; }
         // The user may reopen a panel during the countdown to cancel it. Hide
         // surfaces again before the final settle, without racing their animation.
+        if (operationBlocked()) { retireLaunch("busy"); return; }
         if (hideAgain) hideRequested();
-        if (phase !== "settling") return;
+        if (!launchCurrent(attempt,"settling")) { retireLaunch("backend-changed"); return; }
         preparationDeadline.restart();
+        if (!launchCurrent(attempt,"settling")) { retireLaunch("backend-changed"); return; }
         refreshSurfaces();
     }
 
     function beginCapture() {
-        if (phase !== "settling" || !checkPendingCapture(Date.now(), 10000) || !surfacesReady()) return;
-        preparationDeadline.stop();
-        const request = activeRequest;
-        if (!request || request.standalone !== standaloneMode || request.portal !== portalMode || !available) {
-            presentResult({ok: false, error: "backend-changed", message: "캡처 환경이 바뀌었습니다. 다시 선택하세요."});
-            return;
+        if (launchGate.attempt || phase !== "settling" || !activeRequest) return;
+        const attempt = {stage:"dispatch",request:activeRequest,screen:activeScreen,retired:null,dispatched:false};
+        launchGate.attempt = attempt;
+        let publishing = false;
+        try {
+            // checkPendingCapture updates a notifying clock property. Reserve
+            // the request first so a stale timer cannot adopt a new capture.
+            if (!checkPendingCapture(Date.now(), 10000)) return;
+            if (!launchCurrent(attempt,"settling") || activeRequest !== attempt.request) {
+                retireLaunch("backend-changed"); return;
+            }
+            if (operationBlocked()) { retireLaunch("busy"); return; }
+            if (!surfacesReady()) return;
+            publishing = true;
+            dispatchCapture(attempt);
+        } finally {
+            if (!attempt.dispatched && (publishing || attempt.retired)) abortLaunch(attempt);
+            launchGate.attempt = null;
         }
+    }
+    function dispatchCapture(attempt) {
+        const request = attempt.request;
+        preparationDeadline.stop();
+        if (!launchCurrent(attempt,"settling") || activeRequest !== request) return;
         phase = "capturing";
         remainingSeconds = 0;
         statusText = request.mode === "portal" ? "시스템 캡처 창에서 범위를 선택하세요."
@@ -291,19 +411,34 @@ Scope {
         // Phase/command property changes can deliver synchronous signals.
         // Recheck the exact request and output immediately before starting
         // the process, not only when entering beginCapture().
-        if (activeRequest !== request || phase !== "capturing") return;
-        if (!requestScreenCurrent(request, activeScreen)) {
-            activeScreen = null;
-            rejectPendingCapture("output-changed", "캡처할 화면 연결이 바뀌었습니다. 화면을 다시 선택하세요.");
-            return;
-        }
+        if (!dispatchCurrent(attempt)) return;
         // Arm the watchdogs first: a synchronous exit must be able to stop them.
         launchCheck.restart();
+        if (!dispatchCurrent(attempt)) return;
         deadline.restart();
+        if (!dispatchCurrent(attempt)) return;
+        attempt.dispatched = true;
         worker.running = true;
+    }
+    function dispatchCurrent(attempt) {
+        if (activeRequest !== attempt.request || !launchCurrent(attempt,"capturing")) return false;
+        if (!requestScreenCurrent(attempt.request, activeScreen)) {
+            retireLaunch("output-changed");
+            return false;
+        }
+        if (operationBlocked() || !surfacesReady()) {
+            retireLaunch("busy");
+            return false;
+        }
+        return true;
     }
 
     function cancel() {
+        if (launchGate.attempt && !launchGate.attempt.dispatched) {
+            if (launchGate.attempt.retired) return false;
+            retireLaunch("cancelled");
+            return true;
+        }
         if (!busy || phase === "cancelling") return false;
         if (phase === "waiting" || phase === "settling") {
             countdown.stop();
@@ -417,7 +552,7 @@ Scope {
         return true;
     }
     function runResultAction(args, markOwner) {
-        if (busy || opening || opener.running) return false;
+        if (busy || opening || opener.running || launchGate.attempt) return false;
         failedRequest = null;
         errorMessage = "";
         opener.copyImage = args[0] === "copy-image";

@@ -107,3 +107,44 @@ test("readout is finite at transient collapsed widths",()=>{
         assert.ok(p.margin+p.icon<=w+1e-9);
     }
 });
+
+test("wheel endpoints discard outward debt but preserve inward fractions", () => {
+    for (const sign of [-1,1]) {
+        const min=sign<0, max=sign>0;
+        for (let i=1;i<120;i++) {
+            const outward=G.wheelStep(0,sign*i,false,min,max);
+            assert.equal(outward.remainder,0);
+            assert.equal(outward.steps,0);
+            const inward=G.wheelStep(0,-sign*i,false,min,max);
+            assert.equal(inward.remainder,-sign*i);
+            assert.equal(inward.steps,0);
+            const reverse=G.wheelStep(inward.remainder,-sign*(120-i),false,min,max);
+            assert.equal(reverse.steps,-sign);
+            assert.equal(reverse.remainder,0);
+        }
+        assert.equal(G.wheelStep(sign*90,-sign*120,false,min,max).steps,-sign);
+        assert.equal(G.wheelStep(0,sign*240,false,min,max).steps,0);
+    }
+});
+test("elastic grip conserves its rounded area and stays inside the fill", () => {
+    const corner = 1 - Math.PI / 4;
+    for (let i = 0; i <= 600; ++i) {
+        const h = 20 + i / 100;
+        const w = G.gripWidth(h, true);
+        assert.ok(w >= 2.9 && w <= 4);
+        assert.ok(Math.abs(w * h - corner * w * w - (80 - corner * 16)) < 1e-9);
+        assert.equal(G.gripWidth(h, false), 4);
+        for (const rtl of [true, false]) {
+            const x = G.gripStart(240, 48, w, 9, rtl);
+            const start = G.fillStart(240, 48, rtl);
+            assert.ok(x >= start && x + w <= start + 48);
+        }
+    }
+    for (const h of [NaN, Infinity, -1, 0, 20]) assert.equal(G.gripWidth(h, true), 4);
+    assert.equal(G.gripWidth(100, true), G.gripWidth(26, true));
+});
+test("only a presented usable control may accept writes", () => {
+    for (let flags = 0; flags < 8; ++flags)
+        assert.equal(G.canInteract(...[0,1,2].map(i => !!(flags & (1 << i)))), flags === 7);
+    assert.equal(G.canInteract(true, true, undefined), false);
+});

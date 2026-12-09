@@ -1,3 +1,4 @@
+import errno
 import json
 import os
 from pathlib import Path
@@ -544,10 +545,13 @@ class SnapshotReadAllocationTests(unittest.TestCase):
             try:
                 fdopen = os.fdopen
                 requests = []
+                observed_fds = []
 
                 @contextmanager
-                def observe(number, mode):
-                    with fdopen(number, mode) as stream:
+                def observe(number, mode, *, closefd=True):
+                    self.assertFalse(closefd, "the production reader owns the descriptor")
+                    observed_fds.append(number)
+                    with fdopen(number, mode, closefd=closefd) as stream:
                         with patch.object(stream, 'read', wraps=stream.read) as read:
                             yield stream
                             requests.extend(call.args[0] for call in read.call_args_list)
@@ -555,6 +559,10 @@ class SnapshotReadAllocationTests(unittest.TestCase):
                 with patch.object(snapshots.os, 'fdopen', side_effect=observe):
                     self.assertEqual(snapshots._read(fd, path.name, private=True)[0], data)
                 self.assertEqual(requests, [len(data) + 1])
+                self.assertEqual(len(observed_fds), 1)
+                with self.assertRaises(OSError) as closed:
+                    os.fstat(observed_fds[0])
+                self.assertEqual(closed.exception.errno, errno.EBADF)
                 fstat = os.fstat
                 stat = os.stat
 
@@ -577,8 +585,10 @@ class SnapshotReadAllocationTests(unittest.TestCase):
                         snapshots._read(fd, path.name)
 
                 @contextmanager
-                def mutate(number, mode):
-                    with fdopen(number, mode) as stream:
+                def mutate(number, mode, *, closefd=True):
+                    self.assertFalse(closefd)
+                    observed_fds.append(number)
+                    with fdopen(number, mode, closefd=closefd) as stream:
                         read = stream.read
                         def change(size):
                             result = read(size)
@@ -590,6 +600,10 @@ class SnapshotReadAllocationTests(unittest.TestCase):
                 with patch.object(snapshots.os, 'fdopen', side_effect=mutate):
                     with self.assertRaisesRegex(ValueError, 'settings changed during read'):
                         snapshots._read(fd, path.name)
+                self.assertEqual(len(observed_fds), 2)
+                with self.assertRaises(OSError) as closed:
+                    os.fstat(observed_fds[-1])
+                self.assertEqual(closed.exception.errno, errno.EBADF)
             finally:
                 os.close(fd)
 

@@ -32,3 +32,19 @@ function searchPress(event, composing, execute) {
     if (event.key !== Qt.Key_Select) return false;
     return press(event, true, execute);
 }
+
+// AbstractButton's native platform ButtonPressKeys ignore modifiers. Once
+// Qt shortcut routing has delivered an event to this button, prevent an
+// ineligible semantic key from falling through to native activation.
+// TextInput and generic non-button callers retain press/release unchanged.
+function buttonGuard(event) {
+    if (event.key !== Qt.Key_Return && event.key !== Qt.Key_Enter && event.key !== Qt.Key_Select) return false;
+    event.accepted = true;
+    return true;
+}
+function buttonPress(event, enabled, execute) {
+    return press(event,enabled,execute) || buttonGuard(event);
+}
+function buttonRelease(event) {
+    return release(event) || buttonGuard(event);
+}

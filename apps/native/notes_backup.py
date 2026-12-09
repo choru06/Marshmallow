@@ -163,16 +163,15 @@ def import_notes(store, path):
         missing = [row for row in rows if row["id"] not in existing]
         if len(existing) + len(missing) > MAX_NOTES:
             raise NotesError("limit")
-        # Distinguish an identical backup from divergent data without loading
-        # every existing body into memory. Compare inside the same transaction.
+        # Compare all canonical fields under the same writer lock without
+        # decoding existing bodies in Python. No content is overwritten.
+        same_sql = ("SELECT 1 FROM notes WHERE id=? AND "
+                    + " AND ".join(field + " IS ?" for field in FIELDS[1:]))
         conflicts = 0
         for row in rows:
-            if row["id"] in existing:
-                current = db.execute(
-                    "SELECT id,title,body,revision,updated,trashed,pinned,tags FROM notes WHERE id=?",
-                    (row["id"],)).fetchone()
-                if tuple(current) != tuple(row[key] for key in FIELDS):
-                    conflicts += 1
+            if row["id"] in existing and db.execute(
+                    same_sql, tuple(row[key] for key in FIELDS)).fetchone() is None:
+                conflicts += 1
         db.executemany("INSERT INTO notes (id,title,body,revision,updated,trashed,pinned,tags) VALUES (?,?,?,?,?,?,?,?)",
                        (tuple(row[key] for key in FIELDS) for row in missing))
         store._check_storage()

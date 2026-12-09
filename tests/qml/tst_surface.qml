@@ -605,6 +605,41 @@ Item {
             compare(spy.count, 1);
             verify(!mark.visible);
         }
+        function test_grip_hold_grains_and_diffuse_finish_follow_real_state() {
+            const handle = createTemporaryObject(standaloneHandle, root,
+                {theme: theme, y: 200, direction: 1});
+            const spy = createTemporaryObject(handleSpy, root, {target: handle});
+            const mark = findChild(handle, "sheetGripDetent");
+            const grain = findChild(handle, "sheetGripLeftGrain");
+            const light = findChild(handle, "sheetGripDiffuseLight");
+            verify(mark && grain && light);
+            waitForRendering(handle);
+            verify(light.visible);
+            theme.glossStrength = 0;
+            compare(light.visible, false);
+            theme.glossStrength = 60;
+            theme.reduceTransparency = true;
+            compare(light.visible, false);
+            theme.reduceTransparency = false;
+            theme.graphicsQuality = "simple";
+            compare(light.visible, false);
+            theme.graphicsQuality = "balanced";
+            theme.reducedMotion = true;
+            theme.highContrast = true;
+            compare(light.visible, false);
+            handle.gesture.holdDuration = 350;
+            let touch = begin(handle, 0, 120);
+            verify(handle.gesture.awaitingHold);
+            verify(mark.visible && !mark.ready);
+            compare(grain.border.width, 1);
+            compare(spy.count, 0);
+            tryVerify(() => mark.ready, 1000);
+            compare(grain.border.width, 0);
+            compare(spy.count, 0);
+            release(touch);
+            compare(spy.count, 1);
+            verify(!mark.visible);
+        }
         function test_grip_large_caption_and_constrained_target_do_not_overlap() {
             const handle=createTemporaryObject(standaloneHandle,root,{theme:theme,width:48,height:48,y:200});
             const bar=findChild(handle,"sheetGrip"), hint=findChild(handle,"sheetGestureHint");

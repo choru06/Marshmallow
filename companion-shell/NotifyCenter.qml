@@ -96,6 +96,13 @@ Scope {
         Qt.callLater(pruneHistory);
     }
     function pruneHistory() {
+        // A tracked model change may queue pruning before onNotification's
+        // delivery batch. Its new rows do not have arrival revisions yet.
+        // Let the complete batch commit before deciding which note is oldest.
+        if (updateBatch.pending.size !== 0 || updateBatch.flushing) {
+            Qt.callLater(pruneHistory);
+            return;
+        }
         const live = server.trackedNotifications.values.slice();
         const retainedPopups = popups.filter(note => live.includes(note));
         if (retainedPopups.length !== popups.length) popups = retainedPopups;
@@ -141,7 +148,7 @@ Scope {
     // Notify(replaces_id) changes multiple properties on the same QObject.
     // Defer all popup/expiry decisions until its final observed properties
     // are available. One batch has at most one delivery per live object.
-    readonly property var updateBatch: ({pending:new Set()})
+    readonly property var updateBatch: ({pending:new Set(),flushing:false})
     function noteUpdated(note) {
         if (!note || !note.tracked || !server.trackedNotifications.values.includes(note)) return;
         enqueueNote(note);
@@ -155,11 +162,17 @@ Scope {
         Qt.callLater(center.flushNoteUpdates);
     }
     function flushNoteUpdates() {
+        if (updateBatch.flushing) return;
         const pending = updateBatch.pending;
         updateBatch.pending = new Set();
-        for (const note of pending) {
-            if (note && note.tracked && server.trackedNotifications.values.includes(note))
-                present(note);
+        updateBatch.flushing = true;
+        try {
+            for (const note of pending) {
+                if (note && note.tracked && server.trackedNotifications.values.includes(note))
+                    present(note);
+            }
+        } finally {
+            updateBatch.flushing = false;
         }
     }
     function watchActionLabels(note, observed) {

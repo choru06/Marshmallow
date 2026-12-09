@@ -73,6 +73,14 @@ pub enum Backend {
 }
 
 impl Backend {
+    /// None of the current backends implements a confirmed DPMS transition.
+    /// A dirty-bit/render pause is not a display power operation.
+    pub fn supports_output_power(&self) -> bool {
+        match self {
+            Self::Winit(_) | Self::Headless(_) => false,
+        }
+    }
+
     pub fn is_native_output(&self) -> bool {
         matches!(self, Self::Headless(backend) if backend.is_native())
     }
@@ -172,11 +180,6 @@ impl State {
     /// Renders one frame (if anything is damaged) and delivers frame callbacks.
     pub fn render_frame(&mut self) {
         if matches!(&self.backend, Backend::Headless(backend) if backend.busy() || backend.failed() || backend.is_suspended()) {
-            return;
-        }
-        let pending_lock_early = matches!(self.lock, LockState::Pending(_)) && self.primary_lock_epoch != Some(self.lock_epoch);
-        if self.output_power.is_off(&self.output.name()) && !pending_lock_early {
-            self.primary_dirty = false;
             return;
         }
         self.validate_overview();
@@ -739,6 +742,31 @@ impl State {
 mod tests {
     use super::*;
     use crate::test_support::TestServer;
+
+    #[test]
+    fn unsupported_dpms_is_not_advertised_and_cannot_pause_rendering() {
+        let mut server = TestServer::new();
+        let mut client = server.connect();
+        assert!(!server.state.backend.supports_output_power());
+        assert!(!client.data.registry_interfaces.iter().any(|name|
+            name == "zwlr_output_power_manager_v1"));
+        // Prove the trusted client actually sees another privileged global.
+        assert!(client.data.registry_interfaces.iter().any(|name|
+            name == "zwlr_output_manager_v1"));
+        // A stale internal flag must never stop physical rendering.
+        let window = server.window(&mut client, 160, 120);
+        let name = server.state.output.name();
+        server.state.output_power.set_mode(&name, crate::handlers::output_power::PowerMode::Off);
+        window.surface.frame(&client.queue.handle(), 101);
+        window.surface.commit();
+        server.roundtrip(&mut client);
+        assert!(!client.data.overlay_frames.contains(&101));
+        server.state.needs_redraw = true;
+        server.state.render_frame();
+        server.roundtrip(&mut client);
+        assert!(client.data.overlay_frames.contains(&101), "stale flag must not strand a visible client");
+        assert!(!server.state.primary_dirty);
+    }
 
     #[test]
     fn maintenance_services_hidden_secondary_layer_without_a_render() {

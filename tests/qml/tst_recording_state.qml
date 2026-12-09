@@ -76,6 +76,41 @@ Item {
             finishResult({ok:true,value:{path:savedPath(1),requested:true}});
             verify(recording.message.includes("확인하세요"));
         }
+        function test_result_launch_revoked_before_helper_dispatch() {
+            save(savedPath(1));
+            const target=recording.recentRecordings[0];
+            const process=resultProcess();
+            let nested=null;
+            const revoke=()=>{
+                if (!recording.resultTarget) return;
+                nested=recording.start();
+                recording.allowed=false;
+                recording.allowed=true;
+            };
+            recording.resultTargetChanged.connect(revoke);
+            try {
+                verify(!recording.runResult("play",target.path));
+                compare(nested,false);
+                verify(!process.running);
+                compare(recording.resultTarget,null);
+            } finally { recording.resultTargetChanged.disconnect(revoke); }
+            verify(recording.runResult("inspect",target.path));
+            finishResult({ok:true,value:{path:target.path,bytes:1024,duration:1}});
+            compare(recording.resultInfo.target,target);
+        }
+        function test_transient_history_removal_retires_result() {
+            save(savedPath(1));
+            const rows=recording.recentRecordings;
+            const target=rows[0];
+            verify(recording.runResult("inspect",target.path));
+            recording.recentRecordings=[];
+            recording.recentRecordings=rows;
+            finishResult({ok:true,value:{path:target.path,bytes:1024,duration:1}});
+            compare(recording.resultInfo,null);
+            verify(recording.runResult("inspect",target.path));
+            finishResult({ok:true,value:{path:target.path,bytes:1024,duration:1}});
+            compare(recording.resultInfo.target,target);
+        }
         function test_late_metadata_after_lock_is_discarded() {
             save(savedPath(1));
             verify(recording.runResult("inspect",savedPath(1)));

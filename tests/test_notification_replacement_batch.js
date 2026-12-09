@@ -68,3 +68,52 @@ test("reused action text signals are observed once and retired labels cannot red
     action.textChanged.emit();flush();assert.equal(observed.length,1);
     next.textChanged.emit();flush();assert.equal(observed.length,2);
 });
+
+function historyFixture(){
+    const policySource=fs.readFileSync(path.join(__dirname,"../companion-shell/NotificationPolicy.js"),"utf8");
+    const Policy=new Function(policySource.replace(/^\.pragma library\s*$/m,"")+";return {expiredHistory,historyNewestFirst,retainedTimes};")();
+    const queue=new Set(),expired=[];
+    const s={Policy,NotificationUrgency:{Critical:2},historyLimit:2,popups:[],arrived:{1:10,2:20},
+        arrivalOrder:{1:1,2:2},readOrder:{},updateBatch:{pending:new Set(),flushing:false},
+        server:{trackedNotifications:{values:[]}},Qt:{callLater(fn){queue.add(fn)}}};
+    const note=id=>({id,tracked:true,urgency:1,expire(){expired.push(id);this.tracked=false;s.server.trackedNotifications.values=s.server.trackedNotifications.values.filter(n=>n!==this);}});
+    const first=note(1),second=note(2),newest=note(3);
+    s.server.trackedNotifications.values=[first,second,newest];
+    Object.defineProperty(s,"list",{get:()=>Policy.historyNewestFirst(s.server.trackedNotifications.values,s.arrivalOrder)});
+    s.present=n=>{s.arrivalOrder={...s.arrivalOrder,[n.id]:Math.max(...Object.values(s.arrivalOrder))+1};};
+    s.center=s;
+    const names=["pruneHistory","noteUpdated","enqueueNote","flushNoteUpdates"];
+    const funcs=names.map(n=>{const i=source.indexOf("    function "+n+"(");return source.slice(i,source.indexOf("\n    }",i)+6)}).join("\n");
+    Object.assign(s,new Function("s","with(s){"+funcs+";return {"+names.join(",")+"};}")(s));
+    return {s,first,second,newest,expired,queue};
+}
+test("prune cannot expire an uncommitted arrival or replacement",()=>{
+    const {s,first,newest,expired,queue}=historyFixture();
+    // Same scheduling order as model notification preceding the delivery batch.
+    s.Qt.callLater(s.pruneHistory);
+    s.enqueueNote(newest);s.noteUpdated(first);
+    const batch=[...queue];queue.clear();
+    for(const fn of batch)fn();
+    assert.deepEqual(expired,[]);
+    s.pruneHistory();
+    assert.deepEqual(expired,[2]);
+    assert.deepEqual(s.list.map(n=>n.id),[1,3]);
+});
+test("a synchronous prune during a partially committed batch is deferred",()=>{
+    const {s,first,newest,expired}=historyFixture();
+    const present=s.present;
+    s.present=note=>{present(note);if(note===first)s.pruneHistory();};
+    s.noteUpdated(first);s.enqueueNote(newest);s.flushNoteUpdates();
+    assert.deepEqual(expired,[]);
+    s.pruneHistory();
+    assert.deepEqual(expired,[2]);
+});
+test("retired pending object cannot block later cleanup",()=>{
+    const {s,newest,expired,queue}=historyFixture();
+    s.enqueueNote(newest);newest.tracked=false;
+    s.server.trackedNotifications.values=s.server.trackedNotifications.values.filter(n=>n!==newest);
+    s.pruneHistory();s.flushNoteUpdates();
+    const batch=[...queue];queue.clear();for(const fn of batch)fn();
+    assert.deepEqual(expired,[]);assert.equal(queue.size,0);
+    assert.deepEqual(s.list.map(n=>n.id),[2,1]);
+});

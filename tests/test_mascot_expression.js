@@ -169,3 +169,54 @@ test('density follows contact and landing compression while inhalation can remov
     const still = face.bodyPose(-1,0,.035,.03,12,false,1);
     assert.equal(face.compressionDensity(still.y),0);
 });
+
+test('foam contour retains the original rest and extension, with bounded monotone local deformation', () => {
+    const neutral = face.foamContour(1);
+    assert.equal(JSON.stringify(neutral), JSON.stringify({
+        topRadiusFactor:.62, baseRadius:14, faceSpread:0, faceDrop:0,
+        cheekSpread:0, cheekWidth:11, cheekHeight:6,
+        sheenWidth:27, sheenHeight:6, sheenRotation:-13
+    }));
+    for (const y of [1,1.001,1.35,2,NaN,Infinity,-Infinity,undefined,null,'0.8'])
+        assert.equal(JSON.stringify(face.foamContour(y)), JSON.stringify(neutral));
+    let previous=neutral;
+    for (let i=1000;i>=0;i--) {
+        const p=face.foamContour(i/1000);
+        assert.ok(Object.values(p).every(Number.isFinite));
+        assert.ok(p.topRadiusFactor <= previous.topRadiusFactor && p.topRadiusFactor >= .4-1e-12);
+        assert.ok(p.baseRadius <= previous.baseRadius && p.baseRadius >= 9);
+        assert.ok(p.faceSpread >= previous.faceSpread && p.faceSpread <= 2);
+        assert.ok(p.faceDrop >= previous.faceDrop && p.faceDrop <= 1.5);
+        assert.ok(p.cheekSpread >= previous.cheekSpread && p.cheekSpread <= 2.5);
+        assert.ok(p.cheekWidth >= previous.cheekWidth && p.cheekWidth <= 12.5);
+        assert.ok(p.cheekHeight <= previous.cheekHeight && p.cheekHeight >= 5);
+        assert.ok(p.sheenWidth >= previous.sheenWidth && p.sheenWidth <= 34);
+        assert.ok(p.sheenHeight <= previous.sheenHeight && p.sheenHeight >= 4.5);
+        assert.ok(p.sheenRotation >= previous.sheenRotation && p.sheenRotation <= -8);
+        // Local top/bottom radii fit the 72×54 body; face stays inside its
+        // center band, including the wider cheeks and tallest happy mouth.
+        assert.ok(2*54*p.topRadiusFactor <= 72);
+        assert.ok(54*p.topRadiusFactor+p.baseRadius <= 54);
+        const leftCheek = 21-p.faceSpread-8-p.cheekSpread-2-(p.cheekWidth-11)/2;
+        assert.ok(leftCheek >= 5 && leftCheek+p.cheekWidth < 38);
+        assert.ok(4+54*.52+p.faceDrop+9+8 < 54);
+        previous=p;
+    }
+});
+test('contact, landing and interrupted breathing feed the same contour; motion off stays neutral', () => {
+    const neutral=face.foamContour(1);
+    const held=face.bodyPose(0,0,.035,.03,12,true,1);
+    const landed=face.bodyPose(face.landingPhase(.65),0,.035,.03,12,true);
+    const inhale=face.bodyPose(-1,1,.035,.08,12,true);
+    const rebound=face.bodyPose(0,0,.035,.03,12,true,-.25);
+    const off=face.bodyPose(-1,0,.25,.08,12,false,1);
+    assert.ok(face.foamContour(held.y).topRadiusFactor < face.foamContour(landed.y).topRadiusFactor);
+    assert.ok(face.foamContour(landed.y).faceSpread > 0);
+    for (const p of [inhale,rebound,off])
+        assert.equal(JSON.stringify(face.foamContour(p.y)),JSON.stringify(neutral));
+    for (let i=0;i<=100;i++) {
+        const p=face.bodyPose(-.3,.4,.035,.03,12,true,i/100);
+        const d=face.compressionDensity(p.y);
+        assert.ok(Math.abs(face.foamContour(p.y).faceSpread-2*d)<1e-12);
+    }
+});

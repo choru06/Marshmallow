@@ -709,6 +709,10 @@ test("shareable diagnostics excludes user supplied IDs and unrecognized fields",
     const report=context.diagnosticReport(value);
     assert.ok(report.startsWith("마시멜로 연결 상태 점검\n"));
     assert.ok(report.includes("컴포지터: niri"));
+    const native={...value,backend:"marshmallow"};
+    assert.ok(context.diagnosticReport(native).includes("컴포지터: marshmallow"));
+    assert.equal(context.diagnosticRows(native)[0].value,"marshmallow");
+    assert.ok(!context.diagnosticReport(native).includes("private-engine"));
     assert.ok(report.includes("PipeWire 소켓: 없음"));
     assert.ok(report.includes("시스템 트레이: 확인할 수 없음"));
     assert.ok(report.includes("입력 후보창: 외부 서비스 사용 중"));

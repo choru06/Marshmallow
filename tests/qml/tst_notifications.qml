@@ -120,7 +120,7 @@ Item {
                 get body() { return liveNote.body; },
                 get urgency() { return liveNote.urgency; },
                 get resident() { return liveNote.resident; },
-                get transient() { return liveNote.transientFlag; },
+                get ["transient"]() { return liveNote.transientFlag; },
                 get expireTimeout() { return liveNote.expireTimeout; },
                 get appIcon() { return liveNote.appIcon; },
                 get desktopEntry() { return liveNote.desktopEntry; },

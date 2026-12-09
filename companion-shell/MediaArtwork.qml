@@ -3,6 +3,7 @@ import QtQuick
 import "icons/Fluent.js" as Fluent
 import "NotificationPolicy.js" as Policy
 import "ArtworkGeometry.js" as Geometry
+import "ArtworkArrival.js" as Arrival
 
 Rectangle {
     id: artwork
@@ -23,6 +24,10 @@ Rectangle {
         && Window.visibility !== Window.Hidden && Window.visibility !== Window.Minimized
     property real arrivalScale: 1
     property real arrivalShift: 0
+    property real arrivalPhase: 1
+    readonly property bool fadeAllowed: coverMotion.fade && coverMotion.duration("fade") > 0
+        && theme.highContrast !== true && theme.reduceTransparency !== true
+    readonly property var arrivalPose: Arrival.pose(showingArtwork, arrivalPhase, fadeAllowed)
     readonly property string allowedSource: permittedSource(artworkUrl, mode)
     readonly property bool showingArtwork: cover.status === Image.Ready && cover.source.toString() !== ""
 
@@ -56,9 +61,13 @@ Rectangle {
         anchors.centerIn: parent
         width: Math.min(44, Math.max(0, Math.min(artwork.width, artwork.height) - 12))
         height: width
-        visible: !artwork.showingArtwork
+        // Keep the record behind a newly ready cover until its reveal has
+        // enough visual mass. Both layers share one effects track.
+        opacity: artwork.arrivalPose.placeholder
+        visible: opacity > 0
         Accessible.ignored: true
         readonly property bool rich: width >= 32 && artwork.theme.highContrast !== true
+            && artwork.theme.reduceTransparency !== true
             && (artwork.theme.effectiveGraphicsQuality || artwork.theme.graphicsQuality) !== "simple"
         readonly property real gloss: Number.isFinite(artwork.theme.glossStrength)
             ? Math.max(0, Math.min(100, artwork.theme.glossStrength)) / 100 : 0.6
@@ -121,6 +130,7 @@ Rectangle {
         fillMode: Image.PreserveAspectCrop
         clip: true
         visible: artwork.showingArtwork
+        opacity: artwork.arrivalPose.cover
         Accessible.ignored: true
         scale: Geometry.scale(artwork.arrivalScale)
         transform: Translate { y: Geometry.shift(artwork.arrivalShift, artwork.coverFrame.shift) }
@@ -134,14 +144,18 @@ Rectangle {
     function settleCover() {
         coverArrival.stop();
         arrivalScale = 1;
-        cover.opacity = 1;
+        arrivalPhase = 1;
         arrivalShift = 0;
     }
     onPresentationActiveChanged: if (!presentationActive && coverArrival) settleCover()
+    onFadeAllowedChanged: if (!fadeAllowed && coverArrival) settleCover()
     onShowingArtworkChanged: {
         if (!coverArrival) return;
         settleCover();
-        if (showingArtwork && presentationActive && (coverMotion.spatial || coverMotion.fade)) coverArrival.start();
+        if (showingArtwork && presentationActive && (coverMotion.spatial || fadeAllowed)) {
+            arrivalPhase = fadeAllowed ? 0 : 1;
+            coverArrival.start();
+        }
     }
     ParallelAnimation {
         id: coverArrival
@@ -160,9 +174,9 @@ Rectangle {
             easing.bezierCurve: coverMotion.bezierCurve("enter")
         }
         NumberAnimation {
-            target: cover; property: "opacity"
-            from: coverMotion.fade ? 0 : 1; to: 1
-            duration: coverMotion.duration("fade")
+            target: artwork; property: "arrivalPhase"
+            from: artwork.fadeAllowed ? 0 : 1; to: 1
+            duration: artwork.fadeAllowed ? coverMotion.duration("fade") : 0
             easing.type: Easing.BezierSpline
             easing.bezierCurve: coverMotion.bezierCurve("fade")
         }

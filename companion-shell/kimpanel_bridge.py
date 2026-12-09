@@ -58,17 +58,51 @@ class CommandLines:
 
 
 
-def continues_cluster(char):
-    """True for code points that only make sense attached to the previous one."""
+def hangul_type(char):
     code = ord(char)
-    return (unicodedata.combining(char) != 0 or code == 0x200D
-            or 0xFE00 <= code <= 0xFE0F or 0x1F3FB <= code <= 0x1F3FF
-            or 0x1160 <= code <= 0x11FF or 0xD7B0 <= code <= 0xD7FF)
+    if 0x1100 <= code <= 0x115F or 0xA960 <= code <= 0xA97C:
+        return "L"
+    if 0x1160 <= code <= 0x11A7 or 0xD7B0 <= code <= 0xD7C6:
+        return "V"
+    if 0x11A8 <= code <= 0x11FF or 0xD7CB <= code <= 0xD7FB:
+        return "T"
+    if 0xAC00 <= code <= 0xD7A3:
+        return "LV" if (code - 0xAC00) % 28 == 0 else "LVT"
+    return ""
+
+
+def regional_indicator(char):
+    return 0x1F1E6 <= ord(char) <= 0x1F1FF
+
+
+def continues_cluster(value, cut):
+    """Conservative boundary protection, not a complete UAX #29 segmenter."""
+    before, after = value[cut - 1], value[cut]
+    code = ord(after)
+    # Marks include zero combining-class spacing/enclosing marks and the
+    # supplementary variation selectors. Preserve emoji tag sequences too.
+    if (unicodedata.category(after).startswith("M") or code in (0x200C, 0x200D, 0xFF9E, 0xFF9F)
+            or 0x1F3FB <= code <= 0x1F3FF or 0xE0020 <= code <= 0xE007F
+            or before == "\u200d" or (before == "\r" and after == "\n")):
+        return True
+    left, right = hangul_type(before), hangul_type(after)
+    if ((left == "L" and right in ("L", "V", "LV", "LVT"))
+            or (left in ("LV", "V") and right in ("V", "T"))
+            or (left in ("LVT", "T") and right == "T")):
+        return True
+    if regional_indicator(before) and regional_indicator(after):
+        # Regional indicators pair from the beginning of their contiguous
+        # run: keep complete flags, rather than joining an entire flag list.
+        start = cut - 1
+        while start > 0 and regional_indicator(value[start - 1]):
+            start -= 1
+        return (cut - start) % 2 == 1
+    return False
 
 
 def bounded(value, maximum=256):
     # QML String.length counts UTF-16 code units, not Python code points.
-    # Keep the existing cluster-boundary checks after finding the cutoff.
+    # Back up from the UTF-16 cutoff to a protected text boundary.
     value = str(value).replace("\x00", "")
     units = 0
     for cut, char in enumerate(value):
@@ -77,7 +111,7 @@ def bounded(value, maximum=256):
             break
     else:
         return value
-    while cut > 0 and (continues_cluster(value[cut]) or value[cut - 1] == "\u200d"):
+    while cut > 0 and continues_cluster(value, cut):
         cut -= 1
     return value[:cut]
 
@@ -93,7 +127,9 @@ def method_label(value):
     value = str(value)
     if not value.startswith("/Fcitx/im:"):
         return ""
-    match = re.search(r"(?:^|,)label=([^,:]{1,24})", value.split(":")[-1])
+    # Let bounded() see the continuation beyond its cutoff; a regex prefix
+    # would already have split a mark or a composed emoji before validation.
+    match = re.search(r"(?:^|,)label=([^,:]+)", value.rsplit(":", 1)[-1])
     return bounded(match[1] if match else value.split(":")[1], 24)
 
 

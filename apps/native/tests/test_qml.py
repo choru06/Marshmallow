@@ -302,7 +302,7 @@ class QmlTests(unittest.TestCase):
                 return self.mime
 
             def image(self):
-                return self.mime.imageData()
+                raise AssertionError('image must come from the checked MIME object')
 
             def setText(self, text):
                 self.written = text
@@ -319,7 +319,7 @@ class QmlTests(unittest.TestCase):
         self.click("clipCapture")
         self.assertEqual(clipboard.reads, 0)
         self.click("confirmButton")
-        self.assertEqual(clipboard.reads, 1)
+        self.assertEqual(clipboard.reads, 2)
         self.assertEqual(self.item("clipRows").property("count"), 1)
         self.assertEqual(self.item("clipTextPreview").property("text"), "<b>한글 ABC</b>")
         self.click("clipPin")
@@ -1430,6 +1430,12 @@ class QmlTests(unittest.TestCase):
             settled()
             self.click("filesSelectCopy")
             self.click("filesSelectionAll")
+            self.assertEqual(self.host.copySelectionPaths, [str(root / "a.txt"), str(root / "b.txt")])
+            prior_buffer = self.host.copiedName
+            self.click("filesCopyPath")
+            self.assertEqual(self.app.clipboard().text(), str(root / "a.txt") + "\n" + str(root / "b.txt"))
+            self.assertTrue(self.host.copySelectionMode)
+            self.assertEqual(self.host.copiedName, prior_buffer)
             self.assertEqual(self.host.copySelectionPaths, [str(root / "a.txt"), str(root / "b.txt")])
             self.click("filesSelectionCopy")
             self.assertFalse(self.host.copySelectionMode)
@@ -4486,7 +4492,21 @@ class QmlTests(unittest.TestCase):
             self.click("fileEntry1")
             self.click("filesActionTools")
             self.click("filesRename")
+            QTest.qWait(350)
+            field = self.item("filesNameField")
+            self.assertEqual(field.property("selectedText"), "a")
+            enter_name("한" * 86)
+            self.assertFalse(self.item("confirmButton").isEnabled())
+            self.assertIn("258 / 255", self.item("filesNameFeedback").property("text"))
+            enter_name("a/b")
+            self.assertFalse(self.item("confirmButton").isEnabled())
+            enter_name("a.txt")
+            self.assertFalse(self.item("confirmButton").isEnabled())
+            enter_name("a.blend")
+            self.assertTrue(self.item("filesSuffixWarning").isVisible())
+            self.assertTrue(self.item("confirmButton").isEnabled())
             enter_name("renamed.txt")
+            self.assertFalse(self.item("filesSuffixWarning").isVisible())
             self.click("confirmButton")
             settled()
             self.assertEqual((path / "renamed.txt").read_text(), "original")
@@ -7811,6 +7831,8 @@ class QmlTests(unittest.TestCase):
             self.assertEqual(theme["flavour"], "Cream")
             self.assertEqual(theme["radius"], 28)
             self.assertTrue(theme["reducedMotion"])
+            self.assertIsNotNone(self.host._palette_resolver, "QML imports must be resolved in QJSEngine")
+            self.assertEqual(theme["paletteSource"], "shared")
             self.assertEqual(theme["panelMaterial"], "glass")
             self.assertEqual(theme["cardMaterial"], "jelly")
             self.assertNotEqual(theme["accent"], "#86522C")
@@ -7853,6 +7875,7 @@ class QmlTests(unittest.TestCase):
                     self.host.reload_shell()
                     self.assertEqual(build.call_count, 2)
                     self.assertTrue(self.host.theme["dark"])
+                    self.assertEqual(self.host.theme["paletteSource"], "shared")
                     self.assertEqual(self.host.theme["panelMaterial"], "porcelain")
                     self.assertEqual(self.host.theme["cardMaterial"], "knit")
                     self.assertEqual(self.host.theme["controlMaterial"], "honey")
@@ -8554,6 +8577,33 @@ class QmlTests(unittest.TestCase):
         QTest.qWait(1200)
         self.assertFalse(self.warnings, self.warnings)
 
+    def test_page_motion_hidden_changes_settle_without_replaying_on_restore(self):
+        from PySide6.QtCore import QObject
+        self.load("gallery", reduced_motion=False, motion_settings={"speed": 0.5})
+        self.click("tabDialogs")
+        motion = self.window.findChild(QObject, "galleryDialogsMotion")
+        self.assertTrue(motion.property("running"))
+        self.window.hide()
+        self.assertFalse(motion.property("presentationActive"))
+        self.assertFalse(motion.property("running"))
+        self.assertEqual(motion.property("scale"), 1)
+        self.assertEqual(motion.property("y"), 0)
+        self.assertEqual(motion.property("opacity"), 1)
+        # Logical navigation can continue while the native window is hidden.
+        motion.setProperty("active", False)
+        self.assertFalse(motion.property("running"))
+        motion.setProperty("active", True)
+        self.assertFalse(motion.property("running"))
+        self.assertEqual(motion.property("scale"), 1)
+        self.window.show()
+        QTest.qWait(30)
+        self.assertTrue(motion.property("presentationActive"))
+        self.assertFalse(motion.property("running"))
+        self.assertEqual(motion.property("scale"), 1)
+        motion.setProperty("active", False)
+        self.assertTrue(motion.property("running"), "a fresh visible change still animates")
+        self.assertFalse(self.warnings, self.warnings)
+
     def test_page_reversal_keeps_pose_and_dialog_exit_is_modal(self):
         from PySide6.QtCore import QObject, QMetaObject
         self.load("gallery", reduced_motion=False, motion_settings={"speed": 0.5})
@@ -9068,6 +9118,42 @@ class QmlTests(unittest.TestCase):
         self.assertFalse(well.property("finishAllowed"))
         self.assertEqual(well.property("lipDepth"), 0)
         self.assertEqual((field.x(), field.y(), field.width(), field.height()), bounds)
+        self.assertFalse(self.warnings, self.warnings)
+
+    def test_input_well_side_depth_and_policy_recovery(self):
+        self.load("gallery", reduced_motion=False, motion_settings={"speed": 0.5},
+                  appearance_settings={"graphicsQuality": "detail", "graphicsOnBattery": False,
+                                       "glossStrength": 60, "textureStrength": 45})
+        field = self.item("sampleField")
+        other = self.item("sampleNormalButton")
+        well = field.property("background")
+        from PySide6.QtQuick import QQuickItem
+        side = well.findChild(QQuickItem, "inputWellSideLip")
+        self.assertIsNotNone(side)
+        other.forceActiveFocus()
+        QTest.qWait(self.host.theme["releaseMs"] + 80)
+        self.assertTrue(side.isVisible())
+        field.forceActiveFocus()
+        self.assertTrue(well.property("finishRunning"))
+        self.assertEqual(well.property("outlineWidth"), 2)
+        QTest.qWait(self.host.theme["pressMs"] + 80)
+        self.assertFalse(side.isVisible())
+        other.forceActiveFocus()
+        self.assertTrue(well.property("finishRunning"))
+        # A live duration edit settles the old writer without changing input.
+        field.setProperty("text", "보존할 입력")
+        self.host._motion_settings.update(speed=2)
+        self.assertTrue(self.host.selectTheme("Mint", False, 16, False))
+        self.assertFalse(well.property("finishRunning"))
+        self.assertEqual(well.property("lipDepth"), 1)
+        self.assertTrue(side.isVisible())
+        self.assertEqual(field.property("text"), "보존할 입력")
+        field.setProperty("readOnly", True)
+        self.assertFalse(side.isVisible())
+        self.assertEqual(well.property("lipDepth"), 0)
+        field.setProperty("readOnly", False)
+        self.assertTrue(side.isVisible())
+        self.assertFalse(well.property("finishRunning"))
         self.assertFalse(self.warnings, self.warnings)
 
     def test_field_selection_visible_across_live_themes(self):

@@ -24,11 +24,14 @@ test("built-in ink is readable for every material, role, opacity and accessibili
                         assert.ok(C.contrast(p[fg],p.pressed)>=target,detail+"/pressed/"+fg);
                     }
                     assert.ok(C.contrast(p.pressRippleColor,p.pressed)>=target,detail+"/ripple");
+                    assert.ok(C.contrast(p.paper,p.pressedStrong)>=target,detail+"/strong");
                     if(!highContrast) for(const key of ["paper","card","tint","wallpaper"]) assert.equal(p[key],original[key]);
                     const audit=C.contrastReport(p,options);
                     assert.equal(audit.target,target);
                     assert.equal(audit.pass,true,detail);
                     assert.equal(audit.minimum,Math.min(...audit.rows.map(x=>x.ratio)));
+                    assert.equal(audit.rows.find(row=>row.id==="strong").ratio,
+                        Math.min(C.contrast(p.paper,p.berry),C.contrast(p.paper,p.pressedStrong)));
                     assert.equal(C.resolvePalette(original,options,dark),p);
                 }
         assert.equal(JSON.stringify(original),before);

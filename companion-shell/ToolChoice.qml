@@ -14,6 +14,26 @@ ComboBox {
     FontMetrics { id: textMetrics; font: committedText.font }
     readonly property real stampSize: Math.max(24, Math.ceil(textMetrics.height) + Design.spacing[0])
     readonly property real stampReserve: stampSize + 2 * Design.spacing[1]
+    // Reserve a measured slot for every option, not only the selected one.
+    // With large type or a tiny popup, move the seal below the reading band.
+    function rowInset(width, fontSize, preferred) {
+        const w = Number.isFinite(width) ? Math.max(0, width) : 0;
+        const glyph = Number.isFinite(fontSize) ? Math.max(24, Math.ceil(fontSize)) : 24;
+        const pad = Number.isFinite(preferred) ? Math.max(0, preferred) : 0;
+        return Math.min(pad, Math.max(0, (w - glyph) / 2));
+    }
+    function stampLayout(available, nominal, fontSize, gap) {
+        const w = Number.isFinite(available) ? Math.max(0, available) : 0;
+        const size = Number.isFinite(nominal) ? Math.max(0, nominal) : 0;
+        const text = Number.isFinite(fontSize) ? Math.max(24, Math.ceil(fontSize * 2)) : 24;
+        const spacing = Number.isFinite(gap) ? Math.max(0, gap) : 0;
+        if (size >= 16 && w >= size + 2 * spacing + text)
+            return {mode: "inline", size: size, inlineReserve: size + 2 * spacing, bottomReserve: 0};
+        const fitted = Math.min(size, w);
+        if (fitted >= 16)
+            return {mode: "stacked", size: fitted, inlineReserve: 0, bottomReserve: fitted + spacing};
+        return {mode: "none", size: 0, inlineReserve: 0, bottomReserve: 0};
+    }
     readonly property real optionHeight: Math.max(Design.touchTarget + Design.spacing[0],
         stampSize + 2 * Design.spacing[1], Math.ceil(textMetrics.height) + 2 * Design.spacing[2])
     readonly property bool presentationActive: visible && enabled
@@ -48,7 +68,10 @@ ComboBox {
     // A popup is a view of one model, not permission to select the same row
     // number from a replacement. Retire it on replacement or loss of presentation.
     onModelChanged: if (motionReady && popup.visible) popup.close()
-    onPresentationActiveChanged: if (motionReady && !presentationActive && popup.visible) popup.close()
+    onPresentationActiveChanged: if (motionReady && !presentationActive) {
+        if (popup.visible) popup.close();
+        syncDisclosure(true);
+    }
     // The chevron follows the real popup state. Keep a single retargetable
     // animation, and settle it immediately when the accessibility policy changes.
     property bool motionReady: false
@@ -58,7 +81,7 @@ ComboBox {
         if (!motionReady) return;
         disclosureClock.stop();
         const duration = motion.times.press;
-        if (immediate || !motion.spatial || !visible || !enabled || !duration) {
+        if (immediate || !motion.spatial || !presentationActive || !duration) {
             disclosureAngle = targetAngle;
         } else if (disclosureAngle !== targetAngle) {
             disclosureClock.duration = duration;
@@ -120,8 +143,12 @@ ComboBox {
         required property int index
         width: ListView.view ? ListView.view.width : choice.width
         height: Math.max(choice.optionHeight, Math.ceil(optionText.contentHeight) + topPadding + bottomPadding)
+        leftPadding: choice.rowInset(width, choice.theme.typeScale.control, Design.spacing[2])
+        rightPadding: leftPadding
         topPadding: Design.spacing[2]
-        bottomPadding: Design.spacing[2]
+        bottomPadding: Design.spacing[2] + sealPlan.bottomReserve
+        readonly property var sealPlan: choice.stampLayout(availableWidth, choice.stampSize,
+            choice.theme.typeScale.control, Design.spacing[1])
         highlighted: choice.highlightedIndex === index
         text: modelData.label
         Accessible.name: text
@@ -134,10 +161,10 @@ ComboBox {
             color: choice.theme.ink
             wrapMode: Text.Wrap
             elide: Text.ElideNone
-            // Reserve the selection stamp's slot without shrinking the text to
-            // zero at pathological widths. The accessible value stays complete.
-            leftPadding: choice.mirrored && option.width >= 80 ? choice.stampReserve : 0
-            rightPadding: !choice.mirrored && option.width >= 80 ? choice.stampReserve : 0
+            // Layout is identical for checked and unchecked rows. Changing
+            // the committed selection cannot change the measured reading area.
+            leftPadding: choice.mirrored ? option.sealPlan.inlineReserve : 0
+            rightPadding: !choice.mirrored ? option.sealPlan.inlineReserve : 0
             horizontalAlignment: choice.mirrored ? Text.AlignRight : Text.AlignLeft
             verticalAlignment: Text.AlignVCenter
             font.family: choice.theme.fontFamily
@@ -146,10 +173,12 @@ ComboBox {
         }
         Rectangle {
             objectName: "toolChoiceSelectionStamp"
-            visible: choice.currentIndex === option.index && width >= choice.stampSize
-            x: choice.mirrored ? Design.spacing[1] : parent.width - width - Design.spacing[1]
-            anchors.verticalCenter: parent.verticalCenter
-            width: Math.min(choice.stampSize, Math.max(0, parent.width - 2 * Design.spacing[1]))
+            visible: choice.currentIndex === option.index && option.sealPlan.mode !== "none"
+            x: option.sealPlan.mode === "stacked" ? (option.width - width) / 2
+                : choice.mirrored ? option.leftPadding : option.width - option.rightPadding - width
+            y: option.sealPlan.mode === "stacked" ? option.height - Design.spacing[2] - height
+                : (option.height - height) / 2
+            width: option.sealPlan.size
             height: width
             radius: width / 2
             color: "transparent"
@@ -182,7 +211,15 @@ ComboBox {
         width: choice.popupExtent(choice.popupWidth,
             choice.Window.window ? choice.Window.window.width : NaN, margins)
         padding: Design.spacing[0]
-        implicitHeight: choice.popupHeight(choice.count, Math.max(choice.optionHeight, choice.implicitHeight), padding,
+        // Estimate the same seal reservation before lazy delegates exist.
+        // Wrapped text can still scroll, but a short stacked row should not
+        // be needlessly clipped by the old horizontal-only height estimate.
+        readonly property real rowWidth: Math.max(0, width - 2 * padding)
+        readonly property real rowPadding: choice.rowInset(rowWidth, choice.theme.typeScale.control, Design.spacing[2])
+        readonly property var initialSeal: choice.stampLayout(Math.max(0, rowWidth - 2 * rowPadding),
+            choice.stampSize, choice.theme.typeScale.control, Design.spacing[1])
+        implicitHeight: choice.popupHeight(choice.count,
+            Math.max(choice.optionHeight, choice.implicitHeight) + initialSeal.bottomReserve, padding,
             choice.popupMaximumHeight, choice.Window.window ? choice.Window.window.height : NaN, margins)
         onOpened: {
             // Lazy delegates do not exist while closed. Reveal the actual

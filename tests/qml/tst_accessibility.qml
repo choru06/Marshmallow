@@ -128,6 +128,8 @@ Item {
             powerChoices.current = "balanced";
             toggleRow.current = false;
             toggleRow.enabled = true;
+            strongButton.enabled = true;
+            strongButton.animateAvailability = true;
             level.level = 20;
             root.forceActiveFocus(Qt.OtherFocusReason);
             mouseMove(root, root.width - 2, root.height - 2);
@@ -217,6 +219,30 @@ Item {
             tryCompare(toggleRow, "activeFocus", true, 1000);
             keyClick(Qt.Key_Space);
             compare(toggleRow.current, true, "Tab leaves the group in one step");
+        }
+
+        function test_segment_choice_rejects_retired_model_and_presentation() {
+            failOnWarning(/.?/);
+            const original = choices.options;
+            choices.current = "light";
+            const middle = findChild(choices, "segmentOption_1");
+            verify(middle);
+            const intent = choices.captureChoice(middle);
+            verify(intent !== null);
+            choices.options = [["light", "낮"], ["new", "새 항목"], ["system", "시스템"]];
+            verify(!choices.acceptChoice(findChild(choices, "segmentOption_1"), intent));
+            compare(choices.current, "light");
+            choices.options = original;
+            const fresh = findChild(choices, "segmentOption_1");
+            const observed = choices.captureChoice(fresh);
+            verify(observed !== null);
+            choices.visible = false;
+            choices.visible = true;
+            verify(!choices.acceptChoice(fresh, observed));
+            compare(choices.current, "light");
+            verify(choices.acceptChoice(fresh, choices.captureChoice(fresh)));
+            compare(choices.current, "dark");
+            choices.current = "light";
         }
 
         function test_selection_mark_tracks_actual_choice_without_waiting_for_the_pill() {
@@ -314,6 +340,41 @@ Item {
             compare(body.Accessible.name, "설명");
         }
 
+        function test_high_contrast_disabled_action_remains_readable_and_settles() {
+            theme.motionEnabled = true;
+            theme.travel = 12;
+            strongButton.enabled = false;
+            tryCompare(strongButton,"opacity",0.48);
+            theme.highContrast = true;
+            compare(strongButton.opacity,1);
+            compare(strongButton.background.strong,false);
+            compare(strongButton.background.border.width,1);
+            for (const dark of [false,true]) {
+                const palettes=dark?Palettes.dark:Palettes.light;
+                for(const name of Object.keys(palettes)) {
+                    setPalette(palettes[name],dark);
+                    tryCompare(strongButton.background,"color",theme.card);
+                    verifyLabelContrast();
+                }
+            }
+            strongButton.enabled=true;
+            compare(strongButton.opacity,1);
+            compare(strongButton.background.strong,true);
+            compare(strongButton.background.border.width,2);
+            theme.highContrast=false;
+            strongButton.enabled=false;
+            tryVerify(()=>strongButton.availabilityAmount<0.99);
+            theme.highContrast=true;
+            compare(strongButton.opacity,1);
+            wait(300);
+            compare(strongButton.availabilityAmount,1);
+            compare(strongButton.opacity,1);
+            theme.highContrast=false;
+            tryCompare(strongButton,"opacity",0.48);
+            strongButton.animateAvailability=false;
+            strongButton.enabled=true;
+            compare(strongButton.opacity,1);
+        }
         function test_disabled_button_says_why() {
             const button = createTemporaryObject(reasonButton, root, {theme: theme});
             compare(button.Accessible.description, "", "an available action needs no reason");

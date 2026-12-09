@@ -456,7 +456,20 @@ var transformLimit = 100000;
 // never Number, and use padding only after all semantic segments tie.
 // NFC/lowercase are comparison keys only; preserve the exact original lines.
 function naturalLineSort(lines) {
-    const records = lines.map(line => {
+    // Identical lines have identical keys and the final original-text tie.
+    // For duplicate-heavy input, sort a representative once and expand it.
+    // Sample a bounded number first so normal unique asset names stay on
+    // the original path without a full extra Map pass.
+    let counts = null;
+    if (lines.length >= 128) {
+        const sample = new Set();
+        for (let i = 0; i < 64; i++) sample.add(lines[Math.floor(i * (lines.length - 1) / 63)]);
+        if (sample.size <= 48) {
+            counts = new Map();
+            for (const line of lines) counts.set(line, (counts.get(line) || 0) + 1);
+        }
+    }
+    const records = (counts ? Array.from(counts.keys()) : lines).map(line => {
         const parts = line.normalize("NFC").toLowerCase().split(/([0-9]+)/);
         const padding = [];
         for (let i = 1; i < parts.length; i += 2) {
@@ -482,7 +495,14 @@ function naturalLineSort(lines) {
         }
         return compare(a.line,b.line);
     });
-    return records.map(record=>record.line);
+    if (!counts) return records.map(record=>record.line);
+    const result = new Array(lines.length);
+    let at = 0;
+    for (const record of records) {
+        const count = counts.get(record.line);
+        for (let i = 0; i < count; i++) result[at++] = record.line;
+    }
+    return result;
 }
 function transform(text, operation) {
     if (typeof text !== "string" || text.length > transformLimit) return null;
@@ -517,9 +537,12 @@ function transform(text, operation) {
 function previewText(text) {
     // Bound vertical extent as well as text length, including CRLF and CR.
     let end = Math.min(text.length, 2000);
+    // Search only the visible prefix, with one unit of lookahead for CRLF.
+    // A regex search on the whole string could walk the entire hidden tail.
+    const prefix = text.length > end + 1 ? text.slice(0, end + 1) : text;
     const breaks = /\r\n|\r|\n/g;
     let match, count = 0;
-    while ((match = breaks.exec(text)) !== null && match.index < end) {
+    while ((match = breaks.exec(prefix)) !== null && match.index < end) {
         if (++count === 20) { end = Math.min(end, breaks.lastIndex); break; }
     }
     // Do not cut between surrogate code units or in the middle of CRLF.
