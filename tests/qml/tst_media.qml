@@ -582,6 +582,33 @@ Item {
             first.position = 190;
             tryCompare(slider, "value", 190);
         }
+        function test_track_and_duration_changes_never_glide_between_coordinate_planes() {
+            const slider=progress.slider;
+            theme.travel=12;
+            theme.motionEnabled=true;
+            first.position=180;
+            tryVerify(()=>progress.paintedPosition>0.125 && progress.paintedPosition<0.75);
+            first.uniqueId+=1;
+            first.length=300;
+            first.position=15;
+            fuzzyCompare(progress.paintedPosition,0.05,0.001);
+            tryCompare(progress,"coordinatePending",false);
+            fuzzyCompare(progress.paintedPosition,0.05,0.001);
+            first.length=60;
+            fuzzyCompare(progress.paintedPosition,0.25,0.001);
+            tryCompare(progress,"coordinatePending",false);
+            first.position=30;
+            verify(progress.paintedPosition<0.5,"a same-plane external seek still glides");
+            tryCompare(progress,"paintedPosition",0.5);
+            first.positionWrites=0;
+            first.uniqueId+=1;
+            first.position=3;
+            // A new press need not wait for the coalescer to acquire ownership.
+            mouseClick(slider,sliderX(0.75),slider.height/2);
+            compare(first.positionWrites,2,"one external update and one new seek");
+            fuzzyCompare(first.position,45,1);
+            compare(progress.coordinatePending,false);
+        }
         function test_external_seek_glides_and_pointer_takes_over_immediately() {
             const slider = progress.slider;
             const handle = slider.handle;
