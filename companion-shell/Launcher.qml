@@ -930,7 +930,7 @@ ColumnLayout {
     // when the observed running IDs or the icon identity catalog changes.
     readonly property var runningCatalog: Artwork.AppIcons.entries || {}
     readonly property var runningSnapshot: Shelf.runningIndex(stateModel.runningIds || [], runningCatalog,
-        stateModel.standaloneMonitor ? Artwork.AppIcons.exactEntries : null)
+        stateModel.exactAppIds === true ? Artwork.AppIcons.exactEntries : null)
     function runningId(entry) {
         return Shelf.runningId(entry, runningCatalog, runningSnapshot);
     }

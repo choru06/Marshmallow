@@ -92,7 +92,7 @@ fn view_identity(view: &Value) -> io::Result<Option<(u64, String)>> {
     if view["role"].as_str()!=Some("toplevel") || view["mapped"].as_bool()!=Some(true){return Ok(None);}
     let id=view["id"].as_u64().filter(|n|*n<=u32::MAX as u64).ok_or_else(invalid)?;
     let app=view["app-id"].as_str().unwrap_or("");
-    Ok(Some((id,app.strip_suffix(".desktop").unwrap_or(app).to_lowercase())))
+    Ok(Some((id,app.strip_suffix(".desktop").unwrap_or(app).to_owned())))
 }
 
 fn normalize(views:&Value,outputs:&Value,focused:&Value,methods:&Value)->io::Result<Value>{
@@ -118,7 +118,7 @@ fn normalize(views:&Value,outputs:&Value,focused:&Value,methods:&Value)->io::Res
     }
     let caps=capabilities(methods)?;
     let outputs:BTreeSet<_>=names.values().copied().collect();
-    Ok(json!({"version":1,"backend":"wayfire","ok":true,"windows":rows.into_values().collect::<Vec<_>>(),"outputs":outputs,"capabilities":caps}))
+    Ok(json!({"version":1,"backend":"wayfire","ok":true,"appIdExact":true,"windows":rows.into_values().collect::<Vec<_>>(),"outputs":outputs,"capabilities":caps}))
 }
 fn capabilities(methods: &Value) -> io::Result<Vec<&'static str>> {
     let mut caps=vec!["window-list","active-window","output-list"];
@@ -240,7 +240,7 @@ mod tests{
             {"id":10,"role":"desktop-environment","mapped":true},{"id":11,"role":"toplevel","mapped":false}]);
         let outputs=json!([{"id":1,"name":"DP-1"}]);
         let v=normalize(&views,&outputs,&json!({"info":{"id":9}}),&json!({"methods":["window-rules/focus-view"]})).unwrap();
-        assert_eq!(v["windows"],json!([{"id":"wayfire:9","appId":"firefox","title":"Browser","output":"DP-1","workspace":null,"active":true}]));
+        assert_eq!(v["windows"],json!([{"id":"wayfire:9","appId":"Firefox","title":"Browser","output":"DP-1","workspace":null,"active":true}]));
         assert_eq!(v["capabilities"],json!(["window-list","active-window","output-list","window-focus"]));
         assert!(normalize(&json!([views[0],views[0]]),&outputs,&json!({"info":null}),&json!({"methods":[]})).is_err());
         assert!(normalize(&views,&outputs,&json!({"info":null}),&json!([])).is_err());

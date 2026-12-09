@@ -28,6 +28,7 @@ QtObject {
     property var appIdRows: []
     property var appCountMap: ({})
     property var attentionIdRows: []
+    readonly property bool exactAppIds: ready && snapshot.appIdExact === true
     readonly property var appIds: appIdRows
     readonly property var appCounts: appCountMap
     // Apps with a window asking for attention, for the app bar.

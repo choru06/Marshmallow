@@ -41,12 +41,12 @@ fn snapshot(entries: &BTreeMap<u32, Entry>) -> io::Result<Value> {
     for entry in entries.values() {
         let Some(data) = &entry.current else { continue; };
         if !identifiers.insert(data.identifier.as_deref().ok_or_else(invalid)?) { return Err(invalid()); }
-        let app = data.app.strip_suffix(".desktop").unwrap_or(&data.app).to_lowercase();
+        let app = data.app.strip_suffix(".desktop").unwrap_or(&data.app).to_owned();
         // The protocol has no focus, output, workspace or window actions.
         rows.insert(entry.serial, json!({"id":format!("ext-toplevel:{}",entry.serial),
             "appId":app,"title":data.title,"active":false,"output":null,"workspace":null}));
     }
-    Ok(json!({"version":1,"backend":"ext-toplevel","ok":true,
+    Ok(json!({"version":1,"backend":"ext-toplevel","ok":true,"appIdExact":true,
         "windows":rows.into_values().collect::<Vec<_>>(),"outputs":[],"capabilities":["window-list"]}))
 }
 
@@ -328,7 +328,7 @@ mod tests {
         entries.get_mut(&1).unwrap().pending.title = "new".into();
         let v = snapshot(&entries).unwrap();
         assert_eq!(v["capabilities"], json!(["window-list"]));
-        assert_eq!(v["windows"], json!([{"id":"ext-toplevel:42","appId":"firefox","title":"","active":false,"output":null,"workspace":null}]));
+        assert_eq!(v["windows"], json!([{"id":"ext-toplevel:42","appId":"Firefox","title":"","active":false,"output":null,"workspace":null}]));
         entries.get_mut(&1).unwrap().done().unwrap();
         assert_eq!(snapshot(&entries).unwrap()["windows"][0]["title"], "new");
         entries.clear();

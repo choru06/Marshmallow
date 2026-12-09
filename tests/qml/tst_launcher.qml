@@ -53,6 +53,7 @@ Item {
         property string initialQuery: ""
         property var runningIds: []
         property bool standaloneMonitor: false
+        property bool exactAppIds: false
         property string actionMessage: ""
         property var notify: null
         property bool captureReady: false
@@ -92,6 +93,7 @@ Item {
             testTheme.highContrast = false;
             testTheme.graphicsQuality = "balanced";
             scene.standaloneMonitor = false;
+            scene.exactAppIds = false;
             scene.runningIds = [];
             testTheme.recentApps = [];
             testTheme.motionEnabled = false;
@@ -711,6 +713,7 @@ Item {
             const lower = launcher.entries.find(e => e.id === "test.editor");
             verify(!!upper && !!lower);
             scene.standaloneMonitor = true;
+            scene.exactAppIds = true;
             scene.runningIds = ["test.editor"];
             tryVerify(() => launcher.runningId(upper) === "" && launcher.runningId(lower) === "test.editor");
             scene.standaloneMonitor = false;

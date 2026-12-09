@@ -347,7 +347,8 @@ Scope {
     property bool expandedWindow: false
     property bool fullscreenWindow: false
     property string activeAppId: ""
-    readonly property var activeEntry: activeAppId ? (Artwork.AppIcons.entries[activeAppId] || null) : null
+    readonly property var activeEntry: DockEntries.resolveEntry(activeAppId, Artwork.AppIcons.entries,
+        exactAppIds ? Artwork.AppIcons.exactEntries : null)
     readonly property bool shellFocused: page !== "" || overlay.visible || island.keyboardFocused
                                         || islandPress.pressed || reachPress.pressed || island.morphing || pullActive
                                         || status.pressed || statusSwipe.pressed || leadButton.pressed || leadSwipe.pressed
@@ -529,7 +530,7 @@ Scope {
     // Pinned apps first, then other apps that have a window open. The dock
     // shows ten icons and counts the rest on its "+N" button.
     readonly property var pinnedEntries: DockEntries.pinnedRows(theme.pinnedApps, runningIds, Artwork.AppIcons.entries,
-        Artwork.AppIcons.exactEntries, standaloneMonitor)
+        Artwork.AppIcons.exactEntries, exactAppIds)
     // One feedback endpoint for this output and its library. The root owns
     // the execution queue, so neither closing a sheet nor removing an output
     // interrupts an already accepted request. Isolated scenes use a local queue.
@@ -610,7 +611,7 @@ Scope {
     function rowIsApp(row, appId) {
         if (!row || !row.entry) return false;
         const entry = DockEntries.resolveEntry(appId, Artwork.AppIcons.entries,
-            scene.standaloneMonitor ? Artwork.AppIcons.exactEntries : null);
+            scene.exactAppIds ? Artwork.AppIcons.exactEntries : null);
         return !!entry && entry.id === row.entry.id;
     }
     // Plasma's task model (window-state/ActiveWindowMonitor.qml), shared by
@@ -625,6 +626,7 @@ Scope {
         ? StandaloneLogic.profileShortcutMap(Quickshell.env("MARSHMALLOW_PROFILE_KEYMAP")) : ({})
     property var taskMonitor: null
     readonly property bool standaloneMonitor: !!taskMonitor && taskMonitor.standalone === true
+    readonly property bool exactAppIds: standaloneMonitor && taskMonitor.exactAppIds === true
     // New Bluetooth devices: discovery and pairing exist only where the
     // standalone daemon reports pairingControl. Plasma keeps kcm_bluetooth.
     readonly property bool btPairingAvailable: standaloneMonitor && taskMonitor.canBtPairing === true
@@ -645,6 +647,12 @@ Scope {
         pendingLaunchAnchor=null;
         if (launchAnchorExpiry) launchAnchorExpiry.stop();
     }
+    function anchorCounts(desktopId,wireId) {
+        // The wire hint stays folded; the observation uses the exact app.
+        const counts = Object.create(null);
+        counts[wireId] = appIsRunning(desktopId) ? 1 : 0;
+        return counts;
+    }
     function trackFirstLaunch(row,source) {
         clearLaunchAnchor();
         const id=Motion.launchAnchorId(row && row.entry && row.entry.id);
@@ -652,7 +660,7 @@ Scope {
         // distinguish case-colliding desktop entries, so omit only that hint.
         if (id && Artwork.AppIcons.entries[id] === null) return;
         if(!launchAnchorAvailable || !source || !source.visible || !id || row.running
-            || Motion.launchAnchorDecision({id:id,until:Date.now()+5000},runningCounts,Date.now(),true)!=="wait")
+            || Motion.launchAnchorDecision({id:id,until:Date.now()+5000},anchorCounts(row.entry.id,id),Date.now(),true)!=="wait")
             return;
         pendingLaunchAnchor={id:id,desktopId:String(row.entry.id),until:Date.now()+5000,source:source,monitor:taskMonitor,
             output:[outputRect.x,outputRect.y,outputRect.width,outputRect.height]};
@@ -661,7 +669,7 @@ Scope {
     function observeLaunchAnchor() {
         const request=pendingLaunchAnchor;
         if(!request) return;
-        const decision=Motion.launchAnchorDecision(request,runningCounts,Date.now(),launchAnchorAvailable
+        const decision=Motion.launchAnchorDecision(request,anchorCounts(request.desktopId,request.id),Date.now(),launchAnchorAvailable
             && request.monitor===taskMonitor && JSON.stringify(request.output)===JSON.stringify(
                 [outputRect.x,outputRect.y,outputRect.width,outputRect.height]));
         if(decision==="wait") return;
@@ -717,9 +725,9 @@ Scope {
             if (Object.prototype.hasOwnProperty.call(entries, key)) return false;
             return raw === id;
         };
-        return (scene.runningIds || []).some(open => matches(open, scene.standaloneMonitor))
+        return (scene.runningIds || []).some(open => matches(open, scene.exactAppIds))
             || Object.keys(runningCounts).some(open => Number(runningCounts[open]) > 0
-                && matches(open, scene.standaloneMonitor));
+                && matches(open, scene.exactAppIds));
     }
     function quotedAppName(name) { return "‘" + name + "’"; }
     // 이 after a final consonant, 가 after a vowel; 이(가) when it is not Hangul.
