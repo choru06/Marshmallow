@@ -33,9 +33,11 @@ function target(move, index, count, pageSize, columns, mirrored) {
         if (local >= cols) next = index - cols;
         else if (page > 0) {
             // Only the last page is short, so the previous page is full.
-            let slot = Math.floor((pageSize - 1) / cols) * cols + column;
-            if (slot > pageSize - 1) slot -= cols;
-            next = start - pageSize + slot;
+            // The nearest row is the previous page's last row, even
+            // if its trailing cells are empty. Clamp within that row,
+            // just as Down clamps into a short row on the next page.
+            const rowStart = Math.floor((pageSize - 1) / cols) * cols;
+            next = start - pageSize + Math.min(rowStart + column, pageSize - 1);
         }
     }
     return next >= 0 && next < count && next !== index ? next : -1;

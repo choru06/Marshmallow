@@ -43,3 +43,33 @@ test("horizontal clipping and zero-size targets cannot move the reading viewport
         child.width=0;assert.equal(G.visibleBounds(child,canvas),null);
     }
 });
+
+test("horizontal and transformed clipping never reveal unpainted focus",()=>{
+    const canvas={visible:true};
+    const box=(parent,w,h,map,clip=false)=>({visible:true,width:w,height:h,parent,clip,mapToItem:(_,x,y)=>map(x,y)});
+    const c=box(canvas,100,100,(x,y)=>({x,y}),true);
+    assert.equal(G.visibleBounds(box(c,20,30,(x,y)=>({x:x+110,y:y+30})),canvas),null);
+    assert.equal(G.visibleBounds(box(c,20,30,(x,y)=>({x:x+100,y:y+30})),canvas),null);
+    const partial=box(c,20,60,(x,y)=>({x:x+90,y:y+80-x}));
+    assert.equal(G.visibleBounds(partial,canvas).top,70);
+    assert.equal(G.visibleBounds(partial,canvas).bottom,100);
+    const diamond=box(canvas,100,100,(x,y)=>({x:x-y,y:x+y}),true);
+    assert.equal(G.visibleBounds(box(diamond,5,5,(x,y)=>({x:x+90,y:y+5})),canvas),null);
+    const mirrored=box(canvas,100,100,(x,y)=>({x:100-x,y}),true);
+    const mirroredBounds=G.visibleBounds(box(mirrored,20,30,(x,y)=>({x:x+10,y:y+10})),canvas);
+    assert.equal(mirroredBounds.top,10);
+    assert.equal(mirroredBounds.bottom,40);
+    assert.equal(G.visibleBounds(box(c,20,30,(x,y)=>({x:10,y:y+30})),canvas),null);
+});
+test("axis aligned clips match independent positive-area intersections",()=>{
+    const canvas={visible:true};
+    for(let x=-120;x<=120;x+=7)for(let y=-120;y<=120;y+=7)for(const w of [1,20,90])for(const h of [1,20,90]){
+        const clip={visible:true,clip:true,width:100,height:100,parent:canvas,mapToItem:(_,a,b)=>({x:a,y:b})};
+        const child={visible:true,width:w,height:h,parent:clip,mapToItem:(_,a,b)=>({x:x+a,y:y+b})};
+        const top=Math.max(0,y),bottom=Math.min(100,y+h);
+        const expected=Math.max(0,x)<Math.min(100,x+w)&&top<bottom?{top,bottom}:null;
+        const actual=G.visibleBounds(child,canvas);
+        if(!expected)assert.equal(actual,null);
+        else {assert.ok(Math.abs(actual.top-top)<1e-9);assert.ok(Math.abs(actual.bottom-bottom)<1e-9);}
+    }
+});

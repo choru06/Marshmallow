@@ -210,8 +210,8 @@ class PlacesTests(unittest.TestCase):
         fdopen = os.fdopen
 
         @contextmanager
-        def changing(fd, mode):
-            with fdopen(fd, mode) as source:
+        def changing(fd, mode, **kwargs):
+            with fdopen(fd, mode, **kwargs) as source:
                 def read(size):
                     data = source.read(size)
                     self.path.write_bytes(external)
@@ -299,8 +299,8 @@ class PlacesPathTests(unittest.TestCase):
         real = os.fdopen
         sizes = []
         @contextmanager
-        def observe(fd, mode):
-            with real(fd, mode) as source:
+        def observe(fd, mode, **kwargs):
+            with real(fd, mode, **kwargs) as source:
                 wrapper = Mock(wraps=source)
                 def read(size):
                     sizes.append(size)
@@ -310,3 +310,63 @@ class PlacesPathTests(unittest.TestCase):
         with patch.object(os, 'fdopen', side_effect=observe):
             self.assertEqual(self.store.list(), ['/one'])
         self.assertEqual(sizes, [expected + 1])
+
+    def test_unsafe_entries_are_never_opened_for_content(self):
+        self.parent.mkdir(mode=0o700)
+        real = os.open
+        for kind in ('fifo', 'directory', 'symlink', 'hardlink', 'public'):
+            with self.subTest(kind=kind):
+                if kind == 'fifo':
+                    os.mkfifo(self.path, 0o600)
+                elif kind == 'directory':
+                    self.path.mkdir(mode=0o700)
+                elif kind == 'symlink':
+                    self.path.symlink_to('/dev/null')
+                elif kind == 'hardlink':
+                    target = self.parent / 'target'
+                    target.write_bytes(b'keep')
+                    target.chmod(0o600)
+                    os.link(target, self.path)
+                else:
+                    self.path.write_bytes(b'keep')
+                    self.path.chmod(0o644)
+                calls = []
+
+                def observe(path, flags, *args, **kwargs):
+                    calls.append((str(path), flags))
+                    return real(path, flags, *args, **kwargs)
+
+                try:
+                    with patch.object(os, 'open', side_effect=observe), self.assertRaises((OSError, ValueError)):
+                        self.store.list()
+                    self.assertTrue(any(name == self.path.name and flags & os.O_PATH for name, flags in calls))
+                    self.assertFalse(any(name.startswith('/proc/self/fd/') for name, _ in calls))
+                finally:
+                    self.path.rmdir() if kind == 'directory' else self.path.unlink()
+
+    def test_replacement_after_pin_is_not_read(self):
+        self.store.set('/one', True)
+        real = os.open
+        retired = self.parent / 'retired'
+
+        def swap(path, flags, *args, **kwargs):
+            fd = real(path, flags, *args, **kwargs)
+            if path == self.path.name and flags & os.O_PATH:
+                self.path.rename(retired)
+                self.path.write_bytes(b'{"version":1,"paths":["/replacement"]}')
+                self.path.chmod(0o600)
+            return fd
+
+        with patch.object(os, 'open', side_effect=swap), self.assertRaisesRegex(ValueError, 'favorites changed'):
+            self.store.list()
+        self.assertEqual(self.store.list(), ['/replacement'])
+        self.assertEqual(json.loads(retired.read_bytes())['paths'], ['/one'])
+
+    def test_fdopen_failure_releases_both_descriptors(self):
+        self.store.set('/one', True)
+        before = len(os.listdir('/proc/self/fd'))
+        for _ in range(10):
+            with patch.object(os, 'fdopen', side_effect=OSError('fixture')), self.assertRaises(OSError):
+                self.store.list()
+        self.assertEqual(len(os.listdir('/proc/self/fd')), before)
+        self.assertEqual(self.store.list(), ['/one'])

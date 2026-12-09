@@ -369,7 +369,7 @@ TestCase {
             control.pamCompleted(result);
             verify(lock.locked, "result " + result);
             compare(surface.field.text, "");
-            control.retrySeconds = 0;
+            control.clearRetry();
         }
         for (const error of ["startFailed", "tryAuthFailed", "internal"]) {
             typeAndSubmit("secret");
@@ -412,6 +412,50 @@ TestCase {
         const starts = pam.starts;
         keyClick(Qt.Key_Return);
         compare(pam.starts, starts);
+    }
+
+    function test_retry_budget_advances_only_on_timer_and_retires_on_unlock() {
+        control.lock();
+        lock.secure = true;
+        control.failures = 2;
+        typeAndSubmit("guess");
+        pam.ask("Password: ");
+        control.pamMessage();
+        pam.finish();
+        control.pamCompleted("failed");
+        compare(control.retryTicksRemaining, 8);
+        compare(control.retrySeconds, 2);
+        // Deterministic timer ticks, with no dependency on Date.now.
+        for (let tick = 1; tick < 8; ++tick) {
+            control.advanceRetry();
+            compare(control.retryTicksRemaining, 8 - tick);
+            verify(control.waiting);
+            verify(!control.canSubmit);
+            compare(control.retrySeconds, Math.ceil((8 - tick) / 4));
+        }
+        control.advanceRetry();
+        compare(control.retrySeconds, 0);
+        verify(!control.waiting);
+        verify(control.canSubmit);
+        verify(!control.retryTick.running);
+        compare(control.message, "");
+        control.advanceRetry(); // stale timer callback cannot underflow
+        compare(control.retryTicksRemaining, 0);
+
+        typeAndSubmit("guess2");
+        pam.ask("Password: ");
+        control.pamMessage();
+        pam.finish();
+        control.pamCompleted("failed");
+        compare(control.retryTicksRemaining, 16);
+        verify(control.sessionUnlockRequested());
+        compare(control.retryTicksRemaining, 0);
+        verify(!control.retryTick.running);
+        control.lock();
+        lock.secure = true;
+        control.advanceRetry();
+        verify(control.canSubmit);
+        compare(control.retrySeconds, 0);
     }
 
     function test_secondary_prompt_is_shown_and_answered() {

@@ -407,6 +407,14 @@ function luminance(rgb) {
     return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2];
 }
 
+// Share the exact source-over arithmetic and ratio across display and search.
+function compositeChannels(rgb, background, alpha) {
+    return rgb.map(function(channel, index) { return channel * alpha + background[index] * (1 - alpha); });
+}
+function luminanceRatio(l1, l2) {
+    return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+}
+
 function contrast(front, back, opacityText) {
     // Omitting opacity keeps the existing opaque-color calculation contract.
     var a = rgba(front, opacityText === undefined ? 100 : opacityText), b = color(back);
@@ -414,9 +422,9 @@ function contrast(front, back, opacityText) {
     if (!b) return failure("배경 색은 #RGB 또는 #RRGGBB 형식으로 입력하세요.");
     // Source-over composition on an opaque sRGB backdrop. Preserve fractional
     // channels for luminance; round only the separately displayed HEX swatch.
-    var composite = a.rgb.map(function(channel, index) { return channel * a.alpha + b.rgb[index] * (1 - a.alpha); });
+    var composite = compositeChannels(a.rgb, b.rgb, a.alpha);
     var l1 = luminance(composite), l2 = luminance(b.rgb);
-    var ratio = (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+    var ratio = luminanceRatio(l1, l2);
     var displayed = Number(ratio.toFixed(2));
     var roundedBoundary = [3, 4.5, 7].find(function(threshold) { return ratio < threshold && displayed >= threshold; }) || 0;
     // Classification uses the full value, never the rounded display value.
@@ -433,14 +441,22 @@ function suggestContrast(front, back, opacityText) {
     var original = color(front), current = contrast(front, back, opacityText);
     if (!current.ok) return current;
     if (current.aa) return {ok: true, changed: false, hex: original.hex, text: current.text, value: current.value};
+    // The public contrast call above already validated these inputs.
+    // During binary search, do not generate HEX/HSL/display strings for
+    // each intermediate shade or reparse the unchanged background.
+    var background = color(back).rgb;
+    var alpha = number(opacityText === undefined ? 100 : opacityText) / 100;
+    var backgroundLuminance = luminance(background);
     var best = null;
     for (var endpoint of [0, 255]) {
         var at = function(step) {
-            return rgbColor.apply(null, original.rgb.map(function(channel) {
+            return original.rgb.map(function(channel) {
                 return Math.round(channel + (endpoint - channel) * step / 255);
-            }));
+            });
         };
-        var passing = function(shade) { return contrast(shade.hex, back, opacityText).aa; };
+        var passing = function(rgb) {
+            return luminanceRatio(luminance(compositeChannels(rgb, background, alpha)), backgroundLuminance) >= 4.5;
+        };
         if (!passing(at(255))) continue;
         var low = 0, high = 255;
         while (high - low > 1) {
@@ -448,7 +464,7 @@ function suggestContrast(front, back, opacityText) {
             if (passing(at(middle))) high = middle;
             else low = middle;
         }
-        var shade = at(high);
+        var shade = rgbColor.apply(null, at(high));
         var distance = shade.rgb.reduce(function(sum, channel, i) {
             return sum + Math.pow(channel - original.rgb[i], 2);
         }, 0);

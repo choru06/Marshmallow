@@ -95,6 +95,7 @@ Scope {
         activeBrightness = -1;
         sessionProcess.finishedReported = false;
         sessionProcess.exitObserved = false;
+        sessionProcess.terminal = null;
         sessionDrain.stop();
         sessionProcess.command = ["python3", "-B", helper, "connect"];
         sessionProcess.environment = ({
@@ -119,7 +120,7 @@ Scope {
     }
 
     function finishSession(ok, message, announce) {
-        if (!active || sessionProcess.finishedReported) return;
+        if (!active || sessionProcess.finishedReported || sessionProcess.running) return;
         sessionProcess.finishedReported = true;
         // Also covers FailedToStart, which never emits started.
         sessionProcess.environment = {};
@@ -133,16 +134,40 @@ Scope {
             statusText = "";
             errorMessage = message || "원격 연결에 실패했습니다. 다시 시도하세요.";
         }
+        const notice = ok ? statusText : errorMessage;
+        sessionProcess.terminal = null;
         phase = "idle";
-        if (announce) notified(ok ? statusText : errorMessage);
+        if (announce) notified(notice);
         refresh();
+    }
+
+    function observeSessionStopped() {
+        if (!active || sessionProcess.running || sessionProcess.finishedReported) return;
+        if (sessionProcess.exitObserved) {
+            // The drain may have fired while running was still true.
+            // Start a bounded drain only when it is no longer running.
+            if (!finishObservedSession() && !sessionDrain.running) sessionDrain.restart();
+        } else sessionLaunchCheck.restart();
+    }
+    function finishObservedSession() {
+        const terminal = sessionProcess.terminal;
+        if (!active || sessionProcess.finishedReported || !sessionProcess.exitObserved
+                || sessionProcess.running || !terminal) return false;
+        const normal = sessionProcess.exitStatus === 0;
+        if (normal && !terminal.ok)
+            finishSession(false, terminal.message, true);
+        else if (normal && sessionProcess.exitCode === 0 && terminal.ok)
+            finishSession(true, terminal.message, true);
+        else
+            finishSession(false, "원격 도구 종료를 확인하지 못했습니다. 화면 밝기와 열린 원격 창을 확인하세요.", true);
+        return true;
     }
 
     function handleSessionLine(line) {
         if (!line || !line.trim()) return;
         let msg = null;
         try { msg = JSON.parse(line); } catch (_) { return; }
-        if (!msg || typeof msg !== "object" || !active || sessionProcess.finishedReported) return;
+        if (!msg || typeof msg !== "object" || !active || sessionProcess.finishedReported || sessionProcess.terminal) return;
         // SIGTERM and buffered stdout can cross. Once cancellation starts,
         // only a terminal event may leave that state; never announce success.
         if (phase === "disconnecting" && msg.event !== "finished") return;
@@ -167,7 +192,13 @@ Scope {
             activeBrightness = typeof msg.brightnessApplied === "number" ? msg.brightnessApplied : activeBrightness;
             statusText = "원격 클라이언트 실행 중 · 연결 상태는 원격 창에서 확인하세요.";
         } else if (msg.event === "finished" && typeof msg.ok === "boolean") {
-            finishSession(msg.ok, typeof msg.message === "string" ? msg.message : "", true);
+            // A terminal line is evidence, not process exit. Keep the lease
+            // until the first exit observation agrees with that result.
+            sessionProcess.terminal = {ok:msg.ok, message:typeof msg.message === "string" ? msg.message : ""};
+            if (!finishObservedSession()) {
+                phase = "disconnecting";
+                statusText = "원격 도구 종료를 확인하고 있습니다…";
+            }
         }
     }
 
@@ -222,6 +253,7 @@ Scope {
         objectName: "remoteSessionProcess"
         property bool finishedReported: false
         property bool exitObserved: false
+        property var terminal: null
         property int exitCode: -1
         property int exitStatus: -1
         stdout: SplitParser {
@@ -236,18 +268,17 @@ Scope {
             if (remote.phase === "disconnecting") sessionProcess.signal(15);
         }
         onRunningChanged: {
-            if (!running && remote.active && !finishedReported && !exitObserved)
-                sessionLaunchCheck.restart();
+            if (!running) remote.observeSessionStopped();
         }
         onExited: (code, status) => {
-            if (!remote.active || finishedReported) return;
-            exitObserved = true;
+            if (!remote.active || finishedReported || exitObserved) return;
             exitCode = code;
             exitStatus = status;
+            exitObserved = true;
             sessionLaunchCheck.stop();
             // SplitParser can still deliver the terminal line after exited.
             // Keep the session unavailable until the line or bounded fallback.
-            sessionDrain.restart();
+            if (!remote.finishObservedSession()) sessionDrain.restart();
         }
     }
     Timer {
@@ -260,14 +291,16 @@ Scope {
     }
     Timer {
         id: sessionDrain
+        objectName: "remoteSessionDrain"
         interval: 500
         onTriggered: {
-            const ok = sessionProcess.exitCode === 0 && sessionProcess.exitStatus === 0;
-            const message = ok ? "원격 연결을 마쳤습니다."
-                : remote.phase === "disconnecting"
-                    ? "연결 종료를 확인하지 못했습니다. 열린 원격 창을 확인하세요."
-                    : "원격 도구가 종료되었습니다. 다시 연결하세요.";
-            remote.finishSession(ok, message, true);
+            if (!remote.active || !sessionProcess.exitObserved || sessionProcess.running) return;
+            if (remote.finishObservedSession()) return;
+            // Exit without the terminal record cannot confirm cleanup or
+            // brightness restoration, even if the executable returned zero.
+            remote.finishSession(false, remote.phase === "disconnecting"
+                ? "연결 종료를 확인하지 못했습니다. 열린 원격 창을 확인하세요."
+                : "원격 도구의 결과를 확인하지 못했습니다. 다시 연결하세요.", true);
         }
     }
 }

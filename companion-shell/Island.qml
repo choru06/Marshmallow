@@ -55,7 +55,11 @@ FocusScope {
     // One optional action for the notice, such as "열기" after a capture.
     property string noticeAction: ""
     property string noticeActionName: ""
+    // The owner supplies the exact action object, even for identical labels.
+    property var noticeActionToken: null
     signal noticeActionTriggered()
+    readonly property var noticeIntent: hasNoticeAction && active && presentationVisible
+        ? ({token:noticeActionToken, text:notice, label:noticeAction, name:noticeActionName}) : null
     property int level: -1
     property bool levelMuted: false
     property real availableWidth: 480
@@ -580,9 +584,48 @@ FocusScope {
         font.pixelSize: 14
         font.weight: Font.DemiBold
     }
-    function runNoticeAction() {
-        if (!hasNoticeAction) return;
+    function sameNoticeIntent(expected, current) {
+        return !!expected && !!current && expected.token === current.token
+            && expected.text === current.text && expected.label === current.label
+            && expected.name === current.name;
+    }
+    function runNoticeAction(expected) {
+        if (!sameNoticeIntent(expected, noticeIntent)) return;
         noticeActionTriggered();
+    }
+    // The compact and expanded affordances share one press/release contract.
+    // A transient replacement or hiding invalidates the held intent forever,
+    // even if the original notice becomes visible again before release.
+    component NoticeButton: Button {
+        readonly property var liveIntent: visible && enabled ? island.noticeIntent : null
+        property var heldIntent: null
+        property bool holdingNotice: false
+        property bool invalidated: false
+        onLiveIntentChanged: {
+            if (holdingNotice && !island.sameNoticeIntent(heldIntent, liveIntent))
+                invalidated = true;
+        }
+        function beginNoticePress() {
+            heldIntent = liveIntent;
+            invalidated = !heldIntent;
+            holdingNotice = true;
+        }
+        function resetNoticePress() {
+            holdingNotice = false;
+            invalidated = false;
+            heldIntent = null;
+        }
+        function finishNoticePress() {
+            // Direct keyboard/accessibility clicks may not have pressed().
+            const expected = holdingNotice ? heldIntent : liveIntent;
+            const valid = !invalidated && island.sameNoticeIntent(expected, liveIntent);
+            resetNoticePress();
+            if (valid && island.sameNoticeIntent(expected, liveIntent))
+                island.runNoticeAction(expected);
+        }
+        onPressed: { beginNoticePress(); island.restartRest(); }
+        onCanceled: resetNoticePress()
+        onClicked: finishNoticePress()
     }
     TextMetrics {
         id: compactMetrics
@@ -1053,7 +1096,7 @@ FocusScope {
                                 maximumLineCount: 4
                                 Accessible.role: Accessible.StaticText
                             }
-                            Button {
+                            NoticeButton {
                                 id: noticeActionButton
                                 objectName: "islandNoticeAction"
                                 visible: island.hasNoticeAction
@@ -1062,9 +1105,7 @@ FocusScope {
                                 implicitWidth: Math.max(76, actionMetrics.width + 40)
                                 focusPolicy: Qt.StrongFocus
                                 Accessible.name: island.noticeActionName || island.noticeAction
-                                onPressed: island.restartRest()
                                 onActiveFocusChanged: if (activeFocus) { island.restartRest(); island.revealControl(noticeActionButton); }
-                                onClicked: island.runNoticeAction()
                                 background: ActionSurface { id: noticeActionSurface; control: noticeActionButton; solid: true }
                                 contentItem: Label {
                                     transform: Translate { x: noticeActionSurface.contentOffsetX; y: noticeActionSurface.contentOffset }
@@ -1513,7 +1554,7 @@ FocusScope {
 
     // The notice's single action sits at the end of the folded pill, so
     // one tap does it without opening the island first.
-    Button {
+    NoticeButton {
         id: noticeCompactButton
         objectName: "islandNoticeActionCompact"
         // The flat bar's input region extends below the pill between its rounded ends.
@@ -1531,7 +1572,6 @@ FocusScope {
         bottomPadding: bottomInset
         focusPolicy: Qt.StrongFocus
         Accessible.name: island.noticeActionName || island.noticeAction
-        onClicked: island.runNoticeAction()
         background: ActionSurface { id: compactActionSurface; control: noticeCompactButton; solid: true }
         contentItem: Label {
             transform: Translate { x: compactActionSurface.contentOffsetX; y: compactActionSurface.contentOffset }

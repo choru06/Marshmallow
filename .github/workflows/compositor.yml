@@ -41,6 +41,8 @@ jobs:
       - run: cargo build --locked --features native-session --manifest-path compositor/Cargo.toml
       # Unit tests plus the headless protocol tests (pixman rendering, no GPU or session).
       - run: cargo test --locked --manifest-path compositor/Cargo.toml
+      - name: Compare overview glyph raster work (debug)
+        run: cargo test --locked --manifest-path compositor/Cargo.toml compare_overview_glyph_cost -- --ignored --nocapture
       - name: Verify Mesa software GLES rendering
         run: |
           LIBGL_ALWAYS_SOFTWARE=1 EGL_PLATFORM=surfaceless \

@@ -7,19 +7,15 @@ mod native_sleep_guard;
 mod shell_bus;
 mod audio_spectrum;
 mod window_actions;
+mod record_output;
 
 use marshmallow_daemon::{detect_backend, error_record, hyprland_path, stream, HyprlandBackend, WindowBackend, niri::NiriBackend, wayfire::WayfireBackend, kwin::KwinBackend, labwc::LabwcBackend, ext_toplevel::ExtToplevelBackend};
 use serde_json::Value;
 use std::{env, io::{self, BufRead, Read, Write}, path::{Path, PathBuf}, process::ExitCode, sync::{Arc, atomic::{AtomicU32, Ordering}}, thread, time::{Duration, Instant}};
 
-const MAX_RECORD_BYTES: usize = 8 * 1024 * 1024;
-fn encode_record(value: &Value) -> io::Result<Vec<u8>> {
-    let bytes = serde_json::to_vec(value).map_err(io::Error::other)?;
-    if bytes.len() > MAX_RECORD_BYTES {
-        return Err(io::Error::new(io::ErrorKind::InvalidData,"daemon record too large"));
-    }
-    Ok(bytes)
-}
+use record_output::{encode_record, RecordBuffer};
+#[cfg(test)]
+use record_output::MAX_RECORD_BYTES;
 fn emit_encoded(bytes: &[u8]) -> io::Result<()> {
     let mut output = io::stdout().lock();
     output.write_all(bytes)?;
@@ -196,12 +192,12 @@ fn run() -> io::Result<u8> {
             .ok_or_else(|| io::Error::other("session epoch exhausted"))?;
         let mut first_publish = None;
         let mut output_failed = false;
+        let mut buffer = RecordBuffer::new();
         let result = stream(backend.as_ref(), |value| {
-            let mut record = value.clone();
-            record["sessionEpoch"] = serde_json::json!(epoch);
-            let bytes = encode_record(&record)?;
+            let bytes = buffer.encode_window(value, epoch)?;
             active_epoch.store(epoch, Ordering::SeqCst);
-            let result = emit_encoded(&bytes);
+            let result = emit_encoded(bytes);
+            buffer.release_large();
             output_failed = result.is_err();
             if result.is_ok() && first_publish.is_none() { first_publish = Some(Instant::now()); }
             result

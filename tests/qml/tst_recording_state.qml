@@ -182,6 +182,81 @@ Item {
             tryCompare(recording,"phase","idle");
             compare(recording.lastPath,path);
         }
+        function test_revocation_during_start_prevents_portal_launch() {
+            const w = worker();
+            for (const boundary of ["generation","phase","command"]) {
+                const revoke = () => {
+                    if (boundary === "phase" && recording.phase !== "selecting") return;
+                    recording.allowed=false;
+                    recording.allowed=true;
+                };
+                const signal = boundary === "generation" ? recording.generationChanged
+                    : boundary === "phase" ? recording.phaseChanged : w.commandChanged;
+                signal.connect(revoke);
+                try {
+                    // Force a distinct command so the command signal is emitted.
+                    if (boundary === "command") {
+                        signal.disconnect(revoke);
+                        w.command=["fixture"];
+                        signal.connect(revoke);
+                    }
+                    verify(!recording.start());
+                    compare(recording.phase,"idle");
+                    verify(!w.running);
+                    verify(!findChild(recording,"recordingPreparation").running);
+                } finally { signal.disconnect(revoke); }
+            }
+            verify(recording.start());
+            finish(1,0);
+        }
+        function test_backend_changes_during_start_prevent_dispatch() {
+            const w=worker();
+            for (const boundary of ["generation","phase","command"]) {
+                const change=()=>{
+                    if (boundary==="phase" && recording.phase!=="selecting") return;
+                    recording.nativeMode=!recording.nativeMode;
+                };
+                const signal=boundary==="generation" ? recording.generationChanged
+                    : boundary==="phase" ? recording.phaseChanged : w.commandChanged;
+                w.command=["fixture"];
+                signal.connect(change);
+                try {
+                    verify(!recording.start());
+                    compare(recording.phase,"idle");
+                    verify(!w.running);
+                } finally { signal.disconnect(change); }
+            }
+        }
+        function test_late_started_after_revocation_is_terminated() {
+            verify(recording.start());
+            recording.allowed=false;
+            recording.allowed=true;
+            const count=worker().sentSignals.length;
+            worker().started();
+            compare(worker().sentSignals.length,count+1);
+            compare(worker().sentSignals.slice(-1)[0],15);
+            finish(1,0);
+        }
+        function test_late_start_after_failed_start_is_drained() {
+            verify(recording.start());
+            const w = worker();
+            w.running=false;
+            recording.finish(recording.generation);
+            compare(recording.phase,"idle");
+            w.running=true;
+            w.started();
+            compare(recording.phase,"stopping");
+            verify(recording.aborting);
+            const shutdown=findChild(recording,"recordingShutdown");
+            verify(shutdown.running);
+            compare(w.sentSignals.slice(-1)[0],15);
+            verify(!recording.start());
+            shutdown.triggered();
+            compare(w.sentSignals.slice(-1)[0],9);
+            finish(1,0);
+            verify(recording.start());
+            finish(1,0);
+        }
         function test_progress_stop_and_exit_before_success() {
             verify(recording.start());
             verify(!recording.start());

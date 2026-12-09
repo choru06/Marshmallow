@@ -109,7 +109,7 @@ Item {
             keyClick(Qt.Key_Space);
             tryCompare(choice.popup, "opened", true);
             const list = choice.popup.contentItem;
-            tryVerify(() => list.count === 3);
+            tryCompare(list, "count", 3);
             const names = ["밀리미터", "센티미터", "미터"];
             for (let index = 0; index < list.count; index++) {
                 tryVerify(() => list.itemAtIndex(index) !== null, 1000, "option " + index + " is created");
@@ -139,6 +139,39 @@ Item {
             verify(choice.activeFocus);
         }
 
+        function test_choice_long_popup_reveals_selection_and_preserves_cancel() {
+            // ComboBox exposes a live sequence wrapper; keep a detached copy.
+            const oldModel = Array.from(choice.model);
+            try {
+                choice.model = Array.from({length: 30}, (_, i) => ({id: String(i), label: "항목 " + i}));
+                choice.popupWidth = root.Window.window.width * 2;
+                choice.currentIndex = 24;
+                compare(choice.popup.implicitHeight, 280, "closed delegates do not determine the height");
+                choice.forceActiveFocus(Qt.TabFocusReason);
+                keyClick(Qt.Key_Space);
+                tryCompare(choice.popup, "opened", true);
+                const list = choice.popup.contentItem;
+                verify(choice.popup.width <= root.Window.window.width - 2 * choice.popupMargin);
+                compare(choice.popup.implicitHeight, 280);
+                tryVerify(() => {
+                    const item = list.itemAtIndex(24);
+                    if (!item) return false;
+                    const y = item.mapToItem(list, 0, 0).y;
+                    return y >= -0.5 && y + item.height <= list.height + 0.5;
+                });
+                keyClick(Qt.Key_Down);
+                compare(choice.currentIndex, 24, "highlight is not the committed selection");
+                keyClick(Qt.Key_Escape);
+                tryCompare(choice.popup, "visible", false);
+                compare(choice.currentIndex, 24);
+                compare(activated.count, 0);
+            } finally {
+                choice.popup.close();
+                choice.popupWidth = Qt.binding(() => choice.width);
+                choice.model = oldModel;
+                choice.currentIndex = 0;
+            }
+        }
         function test_choice_popup_stays_inside_a_short_window() {
             verify(choice.popup.implicitHeight <= Math.max(choice.implicitHeight, root.Window.window.height));
             verify(choice.popup.implicitHeight <= 280);

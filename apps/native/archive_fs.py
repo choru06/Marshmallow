@@ -45,12 +45,15 @@ MAX_DEPTH = 32
 FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 
 
-def _plan(root, expected, destination_id, cancel):
+def _plan(root, expected, destination_id, cancel, *, max_entries=None, max_depth=None):
+    max_entries = MAX_ENTRIES if max_entries is None else max_entries
+    max_depth = MAX_DEPTH if max_depth is None else max_depth
     rows, seen = [], set()
 
     def visit(fd, relative, identity, depth):
-        check_cancel(cancel)
-        if depth > MAX_DEPTH or len(rows) >= MAX_ENTRIES:
+        if cancel is not None:
+            check_cancel(cancel)
+        if depth > max_depth or len(rows) >= max_entries:
             raise ValueError('folder copy limit exceeded')
         info = os.fstat(fd)
         key = directory_identity(info)
@@ -61,8 +64,9 @@ def _plan(root, expected, destination_id, cancel):
         rows.append((relative, True, identity))
         with os.scandir(fd) as entries:
             for item in entries:
-                check_cancel(cancel)
-                if len(rows) >= MAX_ENTRIES:
+                if cancel is not None:
+                    check_cancel(cancel)
+                if len(rows) >= max_entries:
                     raise ValueError('folder copy limit exceeded')
                 item.name.encode('utf-8')
                 child = item.stat(follow_symlinks=False)

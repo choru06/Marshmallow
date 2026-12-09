@@ -103,6 +103,13 @@ ScrollView {
         }
         MallowLabel {
             theme: tools.theme
+            text: qsTr("자유 비율 · 회전해도 자른 영역은 유지됩니다.")
+            Layout.fillWidth: true
+            visible: tools.host.ready && tools.host.ratio === "custom"
+            wrapMode: Text.Wrap
+        }
+        MallowLabel {
+            theme: tools.theme
             text: qsTr("밝기") + "  " + tools.host.brightness
             Layout.fillWidth: true
         }

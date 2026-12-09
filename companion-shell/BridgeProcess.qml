@@ -13,6 +13,8 @@ Scope {
     property bool active: false
     property bool timedOut: false
     property int serial: 0
+    // Non-notifying gate: reject reentry while retiring the old result.
+    readonly property var completionGate: ({busy:false,launching:false})
     readonly property bool running: active || worker.running
     signal finished(var result)
 
@@ -20,16 +22,26 @@ Scope {
     // Some helpers take private payloads through their environment, not argv.
     // Reset it for every accepted request and release it before completion.
     function startWithEnvironment(command, environment) {
-        if (running) return false;
+        if (running || completionGate.busy || completionGate.launching) return false;
         let launch;
-        try { launch = Logic.copyLaunch(command, environment); } catch (_) { return false; }
-        if (!launch) return false;
-        active = true;
+        completionGate.launching = true;
+        // Accessors on caller-owned JS containers can reenter before active
+        // has been published. Reserve the start during validation as well.
+        try {
+            launch = Logic.copyLaunch(command, environment);
+            if (!launch) return false;
+            active = true;
+        } catch (_) {
+            return false;
+        } finally {
+            completionGate.launching = false;
+        }
         timedOut = false;
         worker.reply = "";
         worker.outputDone = false;
         worker.exitDone = false;
-        worker.ticket = ++serial;
+        const ticket = ++serial;
+        worker.ticket = ticket;
         worker.command = launch.command;
         worker.environment = launch.environment;
         // Arm before requesting the process: a synchronous exit callback
@@ -40,7 +52,12 @@ Scope {
         return true;
     }
     function complete(ticket, exitCode, exitStatus) {
-        if (!active || ticket !== worker.ticket) return;
+        if (!active || ticket !== worker.ticket || completionGate.busy || completionGate.launching || worker.running) return;
+        completionGate.busy = true;
+        if (worker.exitDone) {
+            exitCode = worker.resultCode;
+            exitStatus = worker.resultStatus;
+        }
         launchCheck.stop();
         deadline.stop();
         drain.stop();
@@ -57,6 +74,7 @@ Scope {
         } else if (!valid) result = {ok: false, error: "invalid-response"};
         worker.environment = {};
         active = false;
+        completionGate.busy = false;
         finished(result);
     }
 
@@ -99,12 +117,15 @@ Scope {
         interval: 500
         onTriggered: request.finishWhenReady()
     }
+    function checkLaunch() {
+        if (active && !worker.running && !worker.exitDone)
+            complete(worker.ticket, -1, 0);
+    }
     Timer {
         id: launchCheck
         objectName: "bridgeLaunchCheck"
         interval: 1000
-        // An exited helper may still be waiting for its final stdout.
-        onTriggered: if (request.active && !worker.running && !worker.exitDone) request.complete(worker.ticket, -1, 0)
+        onTriggered: request.checkLaunch()
     }
     Timer {
         id: deadline

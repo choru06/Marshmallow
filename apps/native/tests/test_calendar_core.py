@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
-from apps.native.calendar_core import CalendarStore, civil, view_days, step_date, shift_day
+from apps.native.calendar_core import CalendarStore, civil, view_days, step_date, shift_day, step_month
 
 
 class CalendarTests(unittest.TestCase):
@@ -25,6 +25,22 @@ class CalendarTests(unittest.TestCase):
         for value in ('2025-02-29', '2026-2-01', '1899-12-31', '20261207'):
             with self.assertRaises(ValueError):
                 civil(value)
+
+    def test_month_navigation_retains_preferred_day(self):
+        for year, february in ((2024, '29'), (2025, '28')):
+            day = f'{year}-01-31'
+            feb = step_month(day, 1, 31)
+            self.assertEqual(feb, f'{year}-02-{february}')
+            self.assertEqual(step_month(feb, 1, 31), f'{year}-03-31')
+            self.assertEqual(step_month(feb, -1, 31), day)
+            self.assertEqual(step_month(feb, 1, int(february)), f'{year}-03-{february}')
+        self.assertEqual(step_month('1900-01-31', -1, 31), '1900-01-31')
+        self.assertEqual(step_month('2100-12-01', 1, 1), '2100-12-01')
+        for args in (('2024-02-29', 0, 31), ('2024-02-29', 1, 0),
+                     ('2024-02-29', 1, 32), ('2024-02-29', 1, True),
+                     ('2024-02-30', 1, 31)):
+            with self.assertRaises(ValueError):
+                step_month(*args)
 
     def test_preferred_month_day_and_civil_keyboard_navigation(self):
         for year, february in ((2024, 29), (2025, 28), (2100, 28)):
@@ -90,6 +106,28 @@ class CalendarTests(unittest.TestCase):
                 self.store.remove(event, invalid)
         self.store.remove(event, MAX_REVISION)
         self.assertEqual(self.store.view('2026-12-07', False)['events'], [])
+
+    def test_row_byte_limit_preserves_maximal_unicode_and_rejects_corruption(self):
+        from apps.native.calendar_core import MAX_EVENT_ROW_BYTES
+        event = self.store.save('', 0, '2026-12-07', '😀' * 120, False,
+                                '09:00', '10:00', '😀' * 2000,
+                                '2026-12-07', 'monthly', '2027-12-07')
+        self.assertEqual(self.store.db.getlimit(sqlite3.SQLITE_LIMIT_LENGTH), MAX_EVENT_ROW_BYTES)
+        self.assertEqual(self.store.view('2026-12-07', False)['events'][0]['details'], '😀' * 2000)
+        self.assertEqual(len(self.store.search('😀')), 1)
+        with sqlite3.connect(self.path) as external:
+            external.execute('PRAGMA ignore_check_constraints=ON')
+            external.execute('UPDATE events SET details=CAST(zeroblob(?) AS TEXT) WHERE id=?',
+                             (8 * 1024 * 1024, event))
+        with self.assertRaises(sqlite3.DataError):
+            self.store.view('2026-12-07', False)
+        with self.assertRaises(sqlite3.DataError):
+            self.store.search('😀')
+        with sqlite3.connect(self.path) as external:
+            self.assertEqual(external.execute('SELECT length(CAST(details AS BLOB)) FROM events').fetchone()[0],
+                             8 * 1024 * 1024)
+            external.execute("UPDATE events SET details='repaired'")
+        self.assertEqual(self.store.view('2026-12-07', False)['events'][0]['details'], 'repaired')
 
     def test_validation_and_limit(self):
         for args in [('2026-12-07', '', True, '', ''), ('2026-12-07', 'x', False, '24:00', '24:01'),

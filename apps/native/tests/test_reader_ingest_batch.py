@@ -64,6 +64,26 @@ class ReaderIngestBatchTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 core.parse_feed(xml, 'https://example.test/feed')
 
+    def test_atom_base_and_legacy_id_survive_duplicate_body_skip(self):
+        import hashlib
+        xml = b'''<feed xmlns="http://www.w3.org/2005/Atom" xml:base="https://cdn.example.test/root/">
+          <title type="text">Literal &lt;title&gt;</title>
+          <entry xml:base="child/"><title type="text">A &lt;b&gt;</title><link href="article"/>
+            <content type="xhtml"><div xmlns="http://www.w3.org/1999/xhtml">visible<script>hidden</script></div></content>
+          </entry>
+          <entry xml:base="other/"><title>duplicate</title><link href="article"/>
+            <content type="html">&lt;p&gt;duplicate&lt;/p&gt;</content>
+          </entry>
+        </feed>'''
+        title, items, limited = core.parse_feed(xml, 'https://example.test/feed')
+        self.assertEqual(title, 'Literal <title>')
+        self.assertFalse(limited)
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]['key'], hashlib.sha256(b'https://example.test/article').hexdigest())
+        self.assertEqual(items[0]['link'], 'https://cdn.example.test/root/child/article')
+        self.assertEqual(items[0]['title'], 'A <b>')
+        self.assertEqual(items[0]['body'], 'visible')
+
     def test_batch_preserves_unread_flags_and_rolls_back(self):
         with tempfile.TemporaryDirectory() as tmp:
             store = core.ReaderStore(Path(tmp) / 'private/store.sqlite3')

@@ -44,17 +44,17 @@ class PdfQtTests(unittest.TestCase):
                 host.openPdf(QUrl.fromLocalFile(str(path)), False)
                 settle()
                 self.assertEqual(host.count, 2)
-                def item_named(name):
+                def item_named(name, visible_only=False):
                     pending = [window.contentItem()]
                     while pending:
                         item = pending.pop()
-                        if item.objectName() == name:
+                        if item.objectName() == name and (not visible_only or item.isVisible()):
                             return item
                         pending.extend(item.childItems())
                     self.fail("Missing visual item: " + name)
 
-                def click(name):
-                    item = item_named(name)
+                def click(name, visible_only=False):
+                    item = item_named(name, visible_only)
                     self.assertGreaterEqual(item.width(), 48)
                     self.assertGreaterEqual(item.height(), 48)
                     point = item.mapToScene(item.boundingRect().center())
@@ -143,6 +143,29 @@ class PdfQtTests(unittest.TestCase):
                 host.redo()
                 self.assertEqual(host.index, 1)
                 self.assertTrue(host.dirty)
+                # Draft validation must not change the document status.
+                status = host.status
+                self.assertEqual(host.rangePageCount('2,1'), 2)
+                self.assertEqual(host.rangePageCount('2,2'), 0)
+                self.assertEqual(host.status, status)
+                click('pdfRangeExtract')
+                field = item_named('pdfRange', True)
+                confirm = item_named('confirmButton', True)
+                self.assertTrue(confirm.isEnabled())
+                field.setProperty('text', '2,2')
+                QTest.qWait(50)
+                self.assertFalse(confirm.isEnabled())
+                self.assertIn('중복', item_named('pdfRangeFeedback', True).property('text'))
+                click('confirmButton', True)
+                self.assertTrue(field.isVisible())
+                self.assertEqual(field.property('text'), '2,2')
+                self.assertEqual(host.status, status)
+                field.setProperty('text', '2, 1')
+                QTest.qWait(50)
+                self.assertTrue(confirm.isEnabled())
+                self.assertIn('2개', item_named('pdfRangeFeedback', True).property('text'))
+                click('cancelButton', True)
+                self.assertFalse(field.isVisible())
                 self.assertTrue(host.validateRange('2,1'))
                 self.assertFalse(host.validateRange('2,2'))
                 extract = Path(directory) / 'extract.pdf'
@@ -177,6 +200,64 @@ class PdfQtTests(unittest.TestCase):
                 host.removePage()
                 self.assertEqual(total.property('text'), '/ 1')
                 self.assertEqual(page_jump.property('text'), '1')
+                self.assertFalse(warnings, warnings)
+            finally:
+                window.close()
+                dispose_native_host(host, engine)
+
+    def test_search_clear_does_not_erase_a_reentrant_worker_cache(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from apps.native.pdf_core import SearchCache
+        from apps.native.pdf_host import PdfHost
+
+        cache = SearchCache()
+        host = SimpleNamespace(busy=False, _pages=(object(),), _search_cache=cache,
+                               changed=Mock())
+        def start_other_search():
+            host.busy = True
+            cache.remember((0, 0), 'worker observation')
+        host._clear_search = start_other_search
+        PdfHost.search(host, '')
+        self.assertEqual(cache.get((0, 0)), 'worker observation')
+
+    def test_search_navigation_uses_manually_selected_page(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'search.pdf'
+            path.write_bytes(fixture(*[(100, 200)]*7))
+            host = make_host('pdf', reduced_motion=True)
+            engine, url = create_engine('pdf', host)
+            warnings = []
+            engine.warnings.connect(lambda errors: warnings.extend(e.toString() for e in errors))
+            engine.load(url)
+            self.assertTrue(engine.rootObjects(), warnings)
+            window = engine.rootObjects()[0]
+            try:
+                def settle():
+                    for _ in range(250):
+                        if not host.busy:
+                            break
+                        QTest.qWait(20)
+                    self.assertFalse(host.busy)
+                    QTest.qWait(80)
+
+                host.openPdf(QUrl.fromLocalFile(str(path)), False)
+                settle()
+                with patch('apps.native.pdf_host.search_pages', return_value=[1, 3, 5]):
+                    host.search('fixture')
+                    settle()
+                self.assertEqual((host.index, host.matchPosition, host.matchCount), (1, 1, 3))
+                for index, position, direction, expected, ordinal in (
+                        (4, 0, 1, 5, 3), (4, 0, -1, 3, 2),
+                        (3, 2, 1, 5, 3), (3, 2, -1, 1, 1),
+                        (6, 0, 1, 1, 1), (0, 0, -1, 5, 3)):
+                    host.select(index)
+                    self.assertEqual(host.matchPosition, position)
+                    host.nextMatch(direction)
+                    self.assertEqual((host.index, host.matchPosition), (expected, ordinal))
+                host.rotate()
+                self.assertEqual((host.matchCount, host.matchPosition), (0, 0))
                 self.assertFalse(warnings, warnings)
             finally:
                 window.close()

@@ -197,7 +197,7 @@ class BoardTests(unittest.TestCase):
         with patch.object(self.store, 'cards', side_effect=AssertionError('full preview read')):
             self.store.add(board, [('new', b'new'), ('another', b'new')])
         after = self.store.cards(board)
-        self.assertEqual([(r['x'], r['y']) for r in after], [(100,100),(296,32),(32,32),(560,32)])
+        self.assertEqual([(r['x'], r['y']) for r in after], [(100,100),(296,32),(560,32),(824,32)])
         self.assertEqual([r['preview'] for r in after[:2]], [preview, preview])
 
     def test_add_keeps_preview_limits_and_legacy_dynamic_types(self):

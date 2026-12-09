@@ -635,4 +635,50 @@ test("transfer planning rejects invalid active fields and does not depend on ina
     assert.equal(math.transferPlan("1","GB","100","Mbps","100","time","bad","bad").ok,true);
     assert.equal(math.transferPlan("1e12","TiB","1e-300","bps","1","time","1","s").ok,false);
 });
+test("AA shade search does not generate display colors for intermediate probes", () => {
+    const original = math.color;
+    let calls = 0;
+    math.color = (...args) => { calls++; return original(...args); };
+    try {
+        const result = math.suggestContrast("#888", "#999", 100);
+        assert.equal(result.hex, "#323232");
+        assert.equal(result.distance, 22188);
+        assert.equal(result.value, 4.500178632541663);
+        assert.ok(calls <= 9, String(calls));
+    } finally {
+        math.color = original;
+    }
+});
+test("AA shade search keeps the same minimum path step with fractional alpha", () => {
+    for (const foreground of ["#888", "#a682bf", "#000", "#fff", "#efaa11"])
+        for (const background of ["#999", "#abc", "#112233", "#fff", "#000"])
+            for (const opacity of [0, 10.5, 49.99, 75, 100, undefined]) {
+                const current = math.contrast(foreground, background, opacity);
+                const actual = math.suggestContrast(foreground, background, opacity);
+                const source = math.color(foreground);
+                if (current.aa) {
+                    assert.equal(actual.changed, false);
+                    assert.equal(actual.hex, source.hex);
+                    assert.equal(actual.value, current.value);
+                    continue;
+                }
+                let best = null;
+                for (const endpoint of [0, 255]) {
+                    for (let step=1; step<=255; step++) {
+                        const shade = math.rgbColor(...source.rgb.map(c => Math.round(c+(endpoint-c)*step/255)));
+                        const result = math.contrast(shade.hex, background, opacity);
+                        if (!result.aa) continue;
+                        const distance = shade.rgb.reduce((sum,c,i)=>sum+Math.pow(c-source.rgb[i],2),0);
+                        if (!best || distance < best.distance) best = {hex:shade.hex, value:result.value, distance};
+                        break;
+                    }
+                }
+                assert.equal(actual.ok, !!best);
+                if (best) {
+                    assert.equal(actual.hex, best.hex);
+                    assert.equal(actual.distance, best.distance);
+                    assert.equal(actual.value, best.value);
+                }
+            }
+});
 console.log(`${count} calculation cases passed`);
