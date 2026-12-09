@@ -46,8 +46,17 @@ def row(name, scale, rotation, **extra):
     return {"name":name,"scale":float(scale),"rotation":rotation,**extra}
 
 
+def observe_output_name(name, seen):
+    # Disabled heads still own their names. Validate before filtering the
+    # active subset: a duplicated name cannot identify a unique command.
+    if not isinstance(name, str) or not name or name in seen:
+        raise ValueError("ambiguous output name")
+    seen.add(name)
+
+
 def parse_wlr(text):
     result = []
+    names = set()
     current = None
     def field(key, value):
         if key in current:
@@ -63,7 +72,9 @@ def parse_wlr(text):
     for line in text.splitlines():
         if line and not line[0].isspace():
             append()
-            current = {"name":line.split(" ",1)[0]}
+            name = line.split(None, 1)[0]
+            observe_output_name(name, names)
+            current = {"name": name}
         elif current is not None:
             value = line.strip()
             if value.startswith("Enabled: "):
@@ -102,6 +113,16 @@ def output_records(backend, data):
         raise ValueError("invalid output response shape")
     if not all(isinstance(item, dict) for item in records):
         raise ValueError("invalid output record")
+    names, ids = set(), set()
+    for item in records:
+        observe_output_name(item.get("name"), names)
+        if backend == "kwin":
+            # kscreen-doctor writes by numeric ID, not connector name.
+            # An inactive record can alias the enabled output's selector.
+            ident = item.get("id")
+            if type(ident) is not int or not 0 <= ident <= 2**31-1 or ident in ids:
+                raise ValueError("ambiguous or invalid KWin output ID")
+            ids.add(ident)
     return records
 
 
@@ -114,13 +135,12 @@ def parse_outputs(backend, raw):
         rows = []
         if backend == "kwin":
             for item in records:
-                if item.get("connected") is False or item.get("enabled") is False:
-                    continue
-                if item.get("connected") is not True or item.get("enabled") is not True:
+                connected, enabled = item.get("connected"), item.get("enabled")
+                if type(connected) is not bool or (connected and type(enabled) is not bool):
                     raise ValueError("cannot establish KWin output state")
+                if not connected or not enabled:
+                    continue
                 ident = item["id"]
-                if type(ident) is not int or ident < 0 or ident > 2**31-1:
-                    raise ValueError("invalid KWin output ID")
                 if type(item["rotation"]) is not int:
                     raise ValueError("invalid KWin rotation")
                 rows.append(row(item["name"],item["scale"],KWIN_ROT.get(item["rotation"]),id=ident))
@@ -137,7 +157,10 @@ def parse_outputs(backend, raw):
                 rows.append(row(item["name"],logical["scale"],rotation))
         elif backend == "hyprland":
             for item in records:
-                if item.get("disabled") is True:
+                disabled = item.get("disabled", False)
+                if type(disabled) is not bool:
+                    raise ValueError("cannot establish Hyprland output state")
+                if disabled:
                     continue
                 # Never rewrite a mirror or unknown mode. Monitor rules can
                 # carry additional properties: only generated profiles may apply.
