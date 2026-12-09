@@ -37,6 +37,15 @@ class ClipboardHost(AppHost):
         deadline = self._history.deadline
         return max(0, math.ceil(deadline-self._history.clock())) if deadline is not None else 0
 
+    @Property(bool, notify=historyChanged)
+    def clipboardCanKeepPinned(self):
+        items = self._history.items
+        return any(entry.pinned for entry in items) and any(not entry.pinned for entry in items)
+
+    @Property(int, notify=historyChanged)
+    def clipboardGeneration(self):
+        return self._history.generation
+
     def _message(self, status):
         self._status = status
         self.clipboardStateChanged.emit()
@@ -247,6 +256,19 @@ class ClipboardHost(AppHost):
             return False
         self._message('변환된 텍스트를 복사했습니다. 보관 원문은 유지됩니다.')
         return True
+
+    @Slot(int, result=int)
+    def clearUnpinnedClipboard(self, generation):
+        self._expire()
+        if generation != self._history.generation:
+            return 0
+        removed = self._history.clear_unpinned()
+        self._expire()
+        if not removed or self._history.generation != generation + 1:
+            return 0
+        self._message(f'고정하지 않은 {removed}개 항목을 지웠습니다. 고정 항목의 만료 시간은 그대로입니다.')
+        self.historyChanged.emit()
+        return removed
 
     @Slot()
     def clearClipboardHistory(self):

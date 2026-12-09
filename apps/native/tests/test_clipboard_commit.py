@@ -136,3 +136,38 @@ class HostCommitTests(unittest.TestCase):
         self.assertIsNone(self.host._history.deadline)
         self.host._timer.start.assert_not_called()
         self.host.historyChanged.emit.assert_called_once_with()
+
+    def test_keep_pinned_publishes_once_and_rejects_stale_approval(self):
+        self.assertTrue(self.host.pinClipboard(self.old, True))
+        self.mime.text.return_value = 'private temporary'
+        temporary = self.host.captureClipboard()
+        self.assertTrue(temporary)
+        self.assertTrue(self.host.clipboardCanKeepPinned)
+        generation = self.host.clipboardGeneration
+        self.host.historyChanged.reset_mock()
+        self.host.historyCleared.reset_mock()
+        self.host._timer.reset_mock()
+        self.assertEqual(self.host.clearUnpinnedClipboard(generation), 1)
+        self.assertEqual(self.host.clipboardDetail(temporary), {})
+        self.assertEqual(self.host.clipboardDetail(self.old)['text'], 'old private text')
+        self.assertFalse(self.host.clipboardCanKeepPinned)
+        self.assertEqual(self.host.clipboardSeconds, 900)
+        self.host.historyChanged.emit.assert_called_once_with()
+        self.host.historyCleared.emit.assert_not_called()
+        self.host._timer.stop.assert_not_called()
+        self.clipboard.setText.assert_not_called()
+        self.clipboard.setImage.assert_not_called()
+        self.mime.text.return_value = 'new temporary'
+        fresh = self.host.captureClipboard()
+        self.assertEqual(self.host.clearUnpinnedClipboard(generation), 0)
+        self.assertEqual(self.host.clipboardDetail(fresh)['text'], 'new temporary')
+
+    def test_keep_pinned_expiry_retires_approval(self):
+        self.assertTrue(self.host.pinClipboard(self.old, True))
+        self.mime.text.return_value = 'temporary'
+        self.host.captureClipboard()
+        generation = self.host.clipboardGeneration
+        self.now = 900
+        self.assertEqual(self.host.clearUnpinnedClipboard(generation), 0)
+        self.assertEqual(self.host.clipboardRows('', 'all', False, False), [])
+        self.host.historyCleared.emit.assert_called_once_with()
