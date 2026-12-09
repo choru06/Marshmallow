@@ -281,11 +281,11 @@ class MusicTests(unittest.TestCase):
         self.library.db.set_trace_callback(trace.append)
         try:
             self.library.save_playlist('작업', [track])
-            self.assertEqual(sum('SELECT id FROM tracks' in q for q in trace), 1)
+            self.assertEqual(sum('END AS id FROM tracks LIMIT' in q for q in trace), 1)
             row = self.library.playlists()[0]
             trace.clear()
             self.library.update_playlist(row['id'], row['name'], row['trackIds'], '수정', [track])
-            self.assertEqual(sum('SELECT id FROM tracks' in q for q in trace), 1)
+            self.assertEqual(sum('END AS id FROM tracks LIMIT' in q for q in trace), 1)
             with self.assertRaisesRegex(ValueError, 'conflict'):
                 self.library.update_playlist(row['id'], row['name'], row['trackIds'], 'stale')
             with self.assertRaisesRegex(ValueError, 'missing-track'):
@@ -325,7 +325,7 @@ class MusicTests(unittest.TestCase):
         try:
             tracks, playlists = self.library.snapshot()
             self.assertEqual(playlists[0]['trackIds'], [tracks[0]['id']])
-            self.assertFalse(any('SELECT id FROM tracks' in q for q in trace))
+            self.assertFalse(any('END AS id FROM tracks LIMIT' in q for q in trace))
         finally:
             self.library.db.set_trace_callback(None)
         with patch.object(core, 'MAX_TRACKS', 0):

@@ -250,6 +250,20 @@ def inspect_folder(value, *, cache=None):
         os.close(fd)
 
 
+def _bounded_text(column, byte_limit):
+    # Only fixed internal column names and limits reach this SQL builder.
+    return (f"CASE WHEN typeof({column})='text' AND length(CAST({column} AS BLOB))"
+            f"<={byte_limit} THEN {column} END AS {column}")
+
+
+_TRACK_ID = _bounded_text('id', 32)
+_TRACK_PATH = _bounded_text('path', 4096)
+_TRACK_IDENTITY = _bounded_text('identity', 256)
+_TRACK_METADATA = ','.join((_TRACK_ID, _TRACK_PATH,
+    *(_bounded_text(field, 4 * 256) for field in ('title', 'artist', 'album')),
+    "CASE WHEN typeof(duration)='integer' THEN duration END AS duration"))
+
+
 class MusicLibrary:
     def __init__(self, path):
         self.db = sqlite3.connect(private_path(path), timeout=0.2, isolation_level=None)
@@ -315,9 +329,12 @@ class MusicLibrary:
                 _validate_observation(row)
 
     def rows(self):
-        rows = [dict(row) for row in self.db.execute('SELECT id,path,title,artist,album,duration,length(art)>0 AS hasArt FROM tracks LIMIT ?', (MAX_TRACKS + 1,))]
+        rows = [dict(row) for row in self.db.execute('SELECT ' + _TRACK_METADATA + ',length(art)>0 AS hasArt FROM tracks LIMIT ?', (MAX_TRACKS + 1,))]
         if len(rows) > MAX_TRACKS:
             raise ValueError('library-limit')
+        if any(row[field] is None for row in rows
+               for field in ('id', 'path', 'title', 'artist', 'album', 'duration')):
+            raise ValueError('invalid-track')
         return sorted(rows, key=lambda row: tuple(search_key(row[k]) for k in ('artist', 'album', 'title', 'path')))
 
     def snapshot(self):
@@ -334,10 +351,12 @@ class MusicLibrary:
     def source(self, track_id):
         # Artwork is optional; do not materialize an oversized or mistyped
         # stored value in Python, or let a corrupt thumbnail block playback.
-        row = self.db.execute("SELECT path,identity,CASE WHEN typeof(art)='blob' AND length(art)<=65536 "
+        row = self.db.execute("SELECT " + _TRACK_PATH + "," + _TRACK_IDENTITY + ",CASE WHEN typeof(art)='blob' AND length(art)<=65536 "
                               "THEN art ELSE X'' END AS art FROM tracks WHERE id=?", (track_id,)).fetchone()
         if row is None:
             raise ValueError('missing-track')
+        if row['path'] is None or row['identity'] is None:
+            raise ValueError('invalid-track')
         path = Path(row['path'])
         observed = fingerprint(path.lstat())
         # Older databases stored four fields. Preserve playback compatibility
@@ -366,9 +385,11 @@ class MusicLibrary:
         if len(rows) > MAX_PLAYLISTS:
             raise ValueError('playlist-limit')
         if existing is None:
-            existing = {row['id'] for row in self.db.execute('SELECT id FROM tracks LIMIT ?', (MAX_TRACKS + 1,))}
+            existing = {row['id'] for row in self.db.execute('SELECT ' + _TRACK_ID + ' FROM tracks LIMIT ?', (MAX_TRACKS + 1,))}
         if len(existing) > MAX_TRACKS:
             raise ValueError('library-limit')
+        if None in existing:
+            raise ValueError('invalid-track')
         # Only validated IDs from this snapshot, capped at the library size.
         validated = set()
         valid_id = re.compile(r'[0-9a-f]{32}').fullmatch
