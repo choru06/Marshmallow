@@ -43,7 +43,7 @@ class PlanningBackupHostTests(unittest.TestCase):
         exported = self.finished('export', 1, True)
         exported._finish()
         self.assertIn('저장했습니다', exported.status)
-        restored = self.finished('restore', {'added': 1, 'skipped': 0}, True)
+        restored = self.finished('restore', {'added': 1, 'skipped': 0, 'conflicts': 0}, True)
         signals = []
         restored.restored.connect(lambda: signals.append(True))
         restored._finish()
@@ -57,3 +57,10 @@ class PlanningBackupHostTests(unittest.TestCase):
             with self.assertRaises(PlanningCancelled):
                 host._work('tasks', Path('/fixture/store'), 'restore',
                            Path('/fixture/backup.jsonl'), None, cancel)
+
+    def test_restore_reports_conflicts_separately(self):
+        adapter = self.finished('restore', {'added': 1, 'skipped': 3, 'conflicts': 2}, False)
+        adapter._finish()
+        self.assertIn('1개 추가', adapter.status)
+        self.assertIn('동일 1개', adapter.status)
+        self.assertIn('충돌 2개 (기존 항목 유지)', adapter.status)

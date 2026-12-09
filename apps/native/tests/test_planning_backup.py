@@ -43,12 +43,12 @@ class PlanningBackupTests(unittest.TestCase):
         self.assertEqual(self.path.stat().st_mode & 0o777, 0o600)
         self.assertEqual(backup.scan_backup('calendar', self.path), 2)
         target = self.store('calendar', 'target')
-        self.assertEqual(backup.restore_backup('calendar', target, self.path), dict(added=2, skipped=0))
+        self.assertEqual(backup.restore_backup('calendar', target, self.path), dict(added=2, skipped=0, conflicts=0))
         self.assertEqual(self.records('calendar', target), self.records('calendar', source))
         self.assertEqual(target.view('2027-01-01', True), source.view('2027-01-01', True))
         target.save(series, 2, '2026-12-08', '최신 편집', False, '09:00', '11:00', '')
         before = self.records('calendar', target)
-        self.assertEqual(backup.restore_backup('calendar', target, self.path), dict(added=0, skipped=2))
+        self.assertEqual(backup.restore_backup('calendar', target, self.path), dict(added=0, skipped=2, conflicts=1))
         self.assertEqual(self.records('calendar', target), before)
 
     def test_tasks_round_trip_completion_checklist_and_no_overwrite(self):
@@ -64,11 +64,11 @@ class PlanningBackupTests(unittest.TestCase):
         self.assertEqual(self.path.read_bytes(), raw)
         target = self.store('tasks', 'target')
         target.quick_add('기존 항목')
-        self.assertEqual(backup.restore_backup('tasks', target, self.path), dict(added=2, skipped=0))
+        self.assertEqual(backup.restore_backup('tasks', target, self.path), dict(added=2, skipped=0, conflicts=0))
         restored = target.view('2026-12-08', 'done')['rows'][0]
         self.assertEqual((restored['id'], restored['revision'], restored['checked'], restored['total']),
                          (task, 2, 1, 2))
-        self.assertEqual(backup.restore_backup('tasks', target, self.path), dict(added=0, skipped=2))
+        self.assertEqual(backup.restore_backup('tasks', target, self.path), dict(added=0, skipped=2, conflicts=0))
 
     def test_late_checksum_failure_leaves_destination_unchanged(self):
         source = self.store('tasks', 'source')
@@ -186,7 +186,7 @@ class PlanningBackupTests(unittest.TestCase):
                     return values
                 with patch.object(backup, '_validate', side_effect=interleave):
                     result = backup.restore_backup(kind, target, path)
-                self.assertEqual(result, dict(added=0, skipped=1))
+                self.assertEqual(result, dict(added=0, skipped=1, conflicts=0))
                 self.assertEqual(self.records(kind, target), self.records(kind, source))
 
     def test_preview_mismatch_does_not_start_write_transaction(self):
@@ -229,7 +229,7 @@ class PlanningBackupTests(unittest.TestCase):
                 self.assertEqual(len(inserts), 1)
                 self.assertEqual(self.records(kind, target), before)
                 self.assertFalse(target.db.in_transaction)
-                self.assertEqual(backup.restore_backup(kind, target, path), dict(added=3, skipped=0))
+                self.assertEqual(backup.restore_backup(kind, target, path), dict(added=3, skipped=0, conflicts=0))
                 self.assertEqual(self.records(kind, target), self.records(kind, source))
 
     def test_source_changed_during_insert_still_rolls_back(self):
@@ -290,7 +290,7 @@ class PlanningBackupTests(unittest.TestCase):
         self.assertFalse(target.db.in_transaction)
         current = backup.inspect_backup('tasks', self.path)
         self.assertEqual(backup.restore_backup('tasks', target, self.path, expected=current),
-                         dict(added=1, skipped=0))
+                         dict(added=1, skipped=0, conflicts=0))
 
     def test_migrated_calendar_v1_rows_can_be_backed_up(self):
         from apps.native import calendar_core
@@ -308,7 +308,7 @@ class PlanningBackupTests(unittest.TestCase):
         self.assertEqual(backup.export_backup('calendar', migrated, self.path), 1)
         target = self.store('calendar', 'target')
         self.assertEqual(backup.restore_backup('calendar', target, self.path),
-                         dict(added=1, skipped=0))
+                         dict(added=1, skipped=0, conflicts=0))
         self.assertEqual(self.records('calendar', target), self.records('calendar', migrated))
         row = self.records('calendar', target)[0]
         self.assertEqual((row['revision'], row['endDay'], row['repeat']),
@@ -365,7 +365,42 @@ class PlanningBackupTests(unittest.TestCase):
                 self.assertFalse((target_data / 'marshmallow' / kind).exists())
                 result = cli('restore', '--merge')
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(json.loads(result.stdout), dict(app=kind, added=1, skipped=0))
+                self.assertEqual(json.loads(result.stdout), dict(app=kind, added=1, skipped=0, conflicts=0))
                 with patch.dict(os.environ, {'XDG_DATA_HOME': str(target_data)}):
                     with closing(factory(backup.DATA_PATHS[kind]())) as target:
                         self.assertEqual(self.records(kind, target), rows)
+
+    def test_restore_distinguishes_same_revision_content_and_revision_conflicts(self):
+        for kind in ('calendar', 'tasks'):
+            with self.subTest(kind=kind):
+                source = self.store(kind, kind + '-collision-source')
+                target = self.store(kind, kind + '-collision-target')
+                path = self.root / (kind + '-collision.jsonl')
+                for title in ('same', 'revision', 'content', 'new'):
+                    if kind == 'calendar':
+                        source.save('', 0, '2026-12-08', title, True, '', '', '')
+                    else:
+                        source.quick_add(title)
+                backup.export_backup(kind, source, path)
+                rows = self.records(kind, source)
+                for row in rows:
+                    if row['title'] == 'new':
+                        continue
+                    current = dict(row)
+                    if row['title'] == 'revision':
+                        current['revision'] += 1
+                    if row['title'] == 'content':
+                        current['title'] = 'local edit'
+                    fields = backup.FIELDS[kind]
+                    target.db.execute('INSERT INTO ' + backup.TABLES[kind]
+                                      + ' (' + ','.join(fields) + ') VALUES ('
+                                      + ','.join('?' for _ in fields) + ')',
+                                      tuple(current[field] for field in fields))
+                before = {r['id']: r for r in self.records(kind, target)}
+                self.assertEqual(backup.restore_backup(kind, target, path),
+                                 dict(added=1, skipped=3, conflicts=2))
+                after = {r['id']: r for r in self.records(kind, target)}
+                self.assertTrue(all(after[key] == row for key, row in before.items()))
+                self.assertEqual(len(after), 4)
+                self.assertEqual(backup.restore_backup(kind, target, path),
+                                 dict(added=0, skipped=4, conflicts=2))
