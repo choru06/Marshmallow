@@ -148,6 +148,7 @@ struct ToplevelRecord {
     minimized: bool,
     activated: bool,
     fullscreen: bool,
+    outputs: Vec<WlOutput>,
     done: bool,
     closed: bool,
 }
@@ -537,6 +538,14 @@ impl Dispatch<ZwlrForeignToplevelHandleV1, ()> for ClientState {
                     }
                 }
             }
+            ft_handle::Event::OutputEnter { output } => {
+                assert!(!entry.outputs.contains(&output), "duplicate output_enter");
+                entry.outputs.push(output);
+            }
+            ft_handle::Event::OutputLeave { output } => {
+                assert!(entry.outputs.contains(&output), "output_leave without enter");
+                entry.outputs.retain(|previous| previous != &output);
+            }
             ft_handle::Event::Done => entry.done = true,
             ft_handle::Event::Closed => entry.closed = true,
             _ => {}
@@ -694,6 +703,7 @@ fn wlr_foreign_toplevel_reports_and_controls_windows() {
     assert!(rec.done);
     assert!(rec.activated);
     assert!(!rec.minimized);
+    assert_eq!(rec.outputs.as_slice(), &[state.output.clone().unwrap()]);
     let handle = rec.handle.clone().unwrap();
 
     // Maximize via wlr-foreign-toplevel.
@@ -706,12 +716,16 @@ fn wlr_foreign_toplevel_reports_and_controls_windows() {
     handle.set_minimized();
     queue.roundtrip(&mut state).unwrap();
     queue.roundtrip(&mut state).unwrap();
-    assert!(state.toplevels.iter().find(|t| t.title == "ControlTarget").unwrap().minimized);
+    let rec = state.toplevels.iter().find(|t| t.title == "ControlTarget").unwrap();
+    assert!(rec.minimized);
+    assert!(rec.outputs.is_empty());
 
     handle.unset_minimized();
     queue.roundtrip(&mut state).unwrap();
     queue.roundtrip(&mut state).unwrap();
-    assert!(!state.toplevels.iter().find(|t| t.title == "ControlTarget").unwrap().minimized);
+    let rec = state.toplevels.iter().find(|t| t.title == "ControlTarget").unwrap();
+    assert!(!rec.minimized);
+    assert_eq!(rec.outputs.as_slice(), &[state.output.clone().unwrap()]);
 
     // Close via wlr-foreign-toplevel.
     handle.close();
