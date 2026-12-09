@@ -439,6 +439,58 @@ mod tests {
     }
 
     #[test]
+    fn physical_pen_grab_protects_desktop_topology_until_tip_or_button_release() {
+        use smithay::backend::input::InputEvent;
+        for side_button in [false, true] {
+            let mut server = TestServer::new();
+            let mut client = server.connect();
+            let window = server.window(&mut client, 300, 200);
+            let _subscription = subscribe(&mut server, &mut client);
+            let origin = server.state.space.element_location(&window.window).unwrap();
+            let hover = Sample { device: DeviceId("pen"), time: 1,
+                x: f64::from(origin.x+60), y: f64::from(origin.y+60),
+                pressure: 0.0, in_range: true, down: false };
+            server.state.process_input_event::<Backend>(InputEvent::TabletToolProximity { event: hover });
+            assert!(!server.state.tablet_contact_active());
+            assert!(server.state.can_toggle_desktop());
+            assert!(server.state.can_open_overview(), "hover alone must not block navigation");
+
+            let press = Sample { time: 2, down: true, ..hover };
+            if side_button {
+                server.state.process_input_event::<Backend>(InputEvent::TabletToolButton { event: press });
+            } else {
+                server.state.process_input_event::<Backend>(InputEvent::TabletToolTip { event: press });
+            }
+            assert!(server.state.tablet_contact_active());
+            assert!(!server.state.can_toggle_desktop());
+            assert!(!server.state.can_open_overview());
+            server.state.toggle_overview();
+            assert!(server.state.overview.is_none());
+            server.state.toggle_desktop();
+            assert_eq!(server.state.space.element_location(&window.window), Some(origin));
+            assert!(!server.state.switch_workspace(2));
+            assert!(server.state.tablet_contact_active(), "navigation may not cancel a stroke");
+
+            let release = Sample { time: 3, ..hover };
+            if side_button {
+                server.state.process_input_event::<Backend>(InputEvent::TabletToolButton { event: release });
+            } else {
+                server.state.process_input_event::<Backend>(InputEvent::TabletToolTip { event: release });
+            }
+            assert!(!server.state.tablet_contact_active());
+            assert!(server.state.can_toggle_desktop());
+            assert!(server.state.can_open_overview());
+            server.state.toggle_overview();
+            assert!(server.state.overview.is_some());
+            server.roundtrip(&mut client);
+            assert!(client.data.tablet_events.iter().any(|event| {
+                if side_button { matches!(event, protocol::Event::Button { .. }) }
+                else { matches!(event, protocol::Event::Down { .. }) }
+            }));
+        }
+    }
+
+    #[test]
     fn native_tool_pressure_hover_tip_buttons_and_unplug_are_independent_of_mouse() {
         use smithay::backend::input::InputEvent;
         let mut server = TestServer::new();

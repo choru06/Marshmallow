@@ -2665,9 +2665,11 @@ impl State {
         if self.stack.is_visible(window) { self.request_auto_layout(); }
     }
 
-    /// Do not interrupt a move, resize, or popup grab.
+    /// Do not interrupt a move, resize, popup or physical pen grab.
+    /// Pen hover is not a grab; only a held tip/side button pins topology.
     pub fn can_toggle_desktop(&self) -> bool {
         !self.lock.is_locked()
+            && !self.tablet_contact_active()
             && !self.seat.get_pointer().is_some_and(|pointer| pointer.is_grabbed())
             && !self.seat.get_keyboard().is_some_and(|keyboard| keyboard.is_grabbed())
             && !self.touch_window_grab_active()
