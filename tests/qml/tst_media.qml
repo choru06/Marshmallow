@@ -587,7 +587,37 @@ Item {
             tryCompare(artwork, "showingArtwork", false);
             verify(placeholder.visible);
         }
+        function test_artwork_arrival_stays_in_rounded_tile_and_hidden_cover_is_released() {
+            artwork.artworkUrl = Qt.resolvedUrl("shell/icons/play.svg").toString();
+            artwork.active = true;
+            const cover = findChild(artwork,"mediaArtworkImage");
+            tryCompare(artwork,"showingArtwork",true,2000);
+            for (const dimensions of [[64,64,14],[48,48,24],[32,20,16],[8,8,4]]) {
+                artwork.width=dimensions[0]; artwork.height=dimensions[1]; artwork.radius=dimensions[2];
+                const r=Math.min(artwork.radius,artwork.width/2,artwork.height/2);
+                for (const shift of [0,3,12,-3]) {
+                    artwork.arrivalShift=shift;
+                    artwork.arrivalScale=1.2;
+                    for (const x of [0,cover.width]) for (const y of [0,cover.height]) {
+                        const p=cover.mapToItem(artwork,x,y);
+                        const dx=Math.max(0,r-p.x,p.x-(artwork.width-r));
+                        const dy=Math.max(0,r-p.y,p.y-(artwork.height-r));
+                        verify(p.x>=-0.001 && p.y>=-0.001 && p.x<=artwork.width+0.001 && p.y<=artwork.height+0.001);
+                        verify(Math.hypot(dx,dy)<=r+0.001,"cover corner remains inside rounded silhouette");
+                    }
+                }
+            }
+            artwork.visible=false;
+            compare(cover.source.toString(),"");
+            artwork.width=64; artwork.height=64; artwork.radius=14;
+            artwork.visible=true;
+            tryCompare(artwork,"showingArtwork",true,2000);
+            artwork.active=false;
+            compare(cover.source.toString(),"");
+        }
         function test_artwork_policy_and_empty_fallback() {
+            for (const policy of ["", "unknown", "off"])
+                compare(artwork.permittedSource("file:///tmp/cover.png", policy),"");
             compare(artwork.permittedSource("https://example.test/cover.png", "local"), "");
             compare(artwork.permittedSource("file://remote-host/cover.png", "local"), "");
             compare(artwork.permittedSource("file:///tmp/cover.png", "local"), "file:///tmp/cover.png");
