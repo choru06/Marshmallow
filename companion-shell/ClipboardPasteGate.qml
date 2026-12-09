@@ -20,6 +20,9 @@ QtObject {
     // Keep the dispatch snapshot only during the synchronous hand-off.
     // Its retirement is monotonic even if focus/privacy changes back.
     property var handoff: null
+    // Reserve before publishing any field; observed retirement is monotonic.
+    property var arming: null
+    property bool cancelling: false
     // Absolute request time is carried through the helper launch. A delayed
     // event-loop callback must not beat the timer after resume.
     property double armedAt: 0
@@ -28,28 +31,56 @@ QtObject {
     readonly property bool busy: pending || worker.running
 
     function arm(key, value) {
-        if (!allowed || busy || handoff || !key || typeof value !== "string" || !value || !eligible(value) || !shellFocused || activeKey !== "") return false;
-        target = key;
-        expected = value;
-        observedLoss = true;
-        armedAt = Date.now();
-        pending = true;
-        message = "";
-        deadline.restart();
-        return true;
+        if (!allowed || busy || handoff || arming || cancelling || !key || typeof value !== "string" || !value || !eligible(value) || !shellFocused || activeKey !== "") return false;
+        const intent = {value:value, retired:false};
+        arming = intent;
+        try {
+            target = key;
+            expected = value;
+            observedLoss = true;
+            armedAt = Date.now();
+            message = "";
+            pending = true;
+            if (!armCurrent(intent)) return false;
+            deadline.restart();
+            return armCurrent(intent);
+        } finally {
+            if (!armCurrent(intent)) {
+                pending = false;
+                armedAt = 0;
+                target = "";
+                expected = "";
+                observedLoss = false;
+                deadline.stop();
+            }
+            arming = null;
+        }
+    }
+    function armCurrent(intent) {
+        return !intent.retired && allowed && eligible(intent.value) && shellFocused && activeKey === "";
     }
     function cancel(reason) {
         if (handoff) handoff.retired = true;
-        if (!pending) return;
-        pending = false;
-        armedAt = 0;
-        target = "";
-        expected = "";
-        observedLoss = false;
-        deadline.stop();
-        message = reason || "자동 붙여넣기를 취소했습니다. 직접 붙여넣으세요.";
+        if (arming) { arming.retired = true; return; }
+        if (!pending || cancelling) return;
+        cancelling = true;
+        try {
+            pending = false;
+            armedAt = 0;
+            target = "";
+            expected = "";
+            observedLoss = false;
+            deadline.stop();
+            message = reason || "자동 붙여넣기를 취소했습니다. 직접 붙여넣으세요.";
+        } finally {
+            cancelling = false;
+        }
     }
     function clipboardChanged(value) {
+        if (arming) {
+            if (value !== arming.value) arming.retired = true;
+            return;
+        }
         if (handoff) {
             if (value !== handoff.value) handoff.retired = true;
             return;
@@ -62,7 +93,7 @@ QtObject {
     }
     readonly property Connections clipboardConnection: Connections {
         target: Quickshell
-        enabled: gate.pending || gate.handoff !== null
+        enabled: gate.pending || gate.handoff !== null || gate.arming !== null
         function onClipboardTextChanged() { gate.clipboardChanged(Quickshell.clipboardText); }
     }
     function currentHandoff(intent) {
@@ -73,6 +104,11 @@ QtObject {
             && Quickshell.clipboardText === intent.value;
     }
     function check() {
+        if (cancelling) return;
+        if (arming) {
+            if (!armCurrent(arming)) arming.retired = true;
+            return;
+        }
         if (handoff) {
             if (!currentHandoff(handoff)) handoff.retired = true;
             return;
@@ -110,10 +146,13 @@ QtObject {
         }
     }
     onAllowedChanged: if (!allowed) cancel("기록이 중지되어 붙여넣기를 취소했습니다.")
-    onEligibleValuesChanged: {
-        if (handoff && !eligible(handoff.value)) handoff.retired = true;
+    function historyChanged() {
+        if (arming) {
+            if (!eligible(arming.value)) arming.retired = true;
+        } else if (handoff && !eligible(handoff.value)) handoff.retired = true;
         else if (pending && !eligible(expected)) cancel("기록이 삭제되어 붙여넣기를 취소했습니다.");
     }
+    onEligibleValuesChanged: historyChanged()
     onActiveKeyChanged: check()
     onShellFocusedChanged: check()
     readonly property Timer deadline: Timer {
