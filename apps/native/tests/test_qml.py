@@ -7783,6 +7783,7 @@ class QmlTests(unittest.TestCase):
         self.assertEqual(editor.property("cursorPosition"), 2)
 
     def test_adaptive_pane_settles_old_motion_on_coordinate_system_change(self):
+        from PySide6.QtCore import QObject
         self.load("notes", reduced_motion=False, motion_settings={"speed": 0.5})
         self.window.resize(500, 700)
         QTest.qWait(150)
@@ -7792,8 +7793,10 @@ class QmlTests(unittest.TestCase):
         editor = self.item("noteBody")
         editor.setProperty("text", "초안과 커서 보존")
         editor.setProperty("cursorPosition", 3)
-        nav_motion = self.item("adaptiveNavigationMotion")
-        detail_motion = self.item("adaptiveDetailMotion")
+        nav_motion = self.window.findChild(QObject, "adaptiveNavigationMotion")
+        detail_motion = self.window.findChild(QObject, "adaptiveDetailMotion")
+        self.assertIsNotNone(nav_motion)
+        self.assertIsNotNone(detail_motion)
         # Start a genuine compact page transition independently of the
         # editor's editing and draft state.
         pane.setProperty("detailSelected", False)
