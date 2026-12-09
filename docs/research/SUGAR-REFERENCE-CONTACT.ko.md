@@ -6,3 +6,5 @@
 - 이동은 기존 canvas plane을 그대로 사용, world x/y clamp 및 한 번의 moved signal. 마우스 위치 갱신의 실제 release point도 반영. keyboard/accessibility 의미 및 원본 이미지·색 유지.
 - 잡고 움직일수록 3px 장착면의 얕은 확산광 범위를 넓힘. theme의 materialEffectsAllowed, gloss/texture 및 high contrast 적용, 별도 clock/Canvas/shader/texture capture 없음. 이미지 내부에 필터나 scale 왜곡 없음.
 - V8 실제 QML 함수와 신규 테스트 RED 3 실패→GREEN 3 tests/5887 assertions. 실제 native Qt contact regression 추가. 실제 Qt/실기기/전후 영상 및 frame time 미확인. #1721의 ReferenceBoard 필터 수정과 파일이 겹치지 않는다.
+
+후속 자체 리뷰: contactGeneration을 모든 coordinate/presentation 변경에 증가시켜 transient revoke를 복원해도 이전 release가 발행되지 않도록 강화. 중복 begin도 거부. V8 4 tests / 5912 assertions. 전후 실제 ReferenceBoard native app의 paired workflow를 추가하며 동일 이미지·드래그·보드 commit·frameSwapped·dispatch readback 시나리오 사용. 아직 CI/실측 미확인.
