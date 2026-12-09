@@ -3,6 +3,7 @@ import QtQuick
 import QtQuick.Layouts
 import Quickshell
 import Quickshell.Wayland
+import "WidgetLayout.js" as WidgetLayout
 
 // Widgets live below application windows. Only their visible rectangle accepts
 // input, so the surrounding desktop remains usable in every corner placement.
@@ -36,7 +37,49 @@ PanelWindow {
     implicitWidth: Math.max(1, viewport.width + 2 * pad)
     implicitHeight: Math.max(1, viewport.height + 2 * pad)
     color: "transparent"
-    mask: Region { item: viewport }
+    // The bounding viewport also contains gutters and unused column tails.
+    // Only the actual card rectangles participate in the Wayland input mask.
+    mask: Region {
+        CardInputRegion { key: "clock" }
+        CardInputRegion { key: "timer" }
+        CardInputRegion { key: "memo" }
+        CardInputRegion { key: "media" }
+        CardInputRegion { key: "calendar" }
+        CardInputRegion { key: "tasks" }
+        CardInputRegion { key: "weather" }
+        CardInputRegion { key: "system" }
+        CardInputRegion { key: "shortcuts" }
+        CardInputRegion { key: "dday" }
+        CardInputRegion { key: "habit" }
+        CardInputRegion { key: "" }
+    }
+    component CardInputRegion: Region {
+        required property string key
+        readonly property var bounds: desktop.inputRect(key)
+        x: bounds.x
+        y: bounds.y
+        width: bounds.width
+        height: bounds.height
+    }
+    function inputRect(key) {
+        const empty = WidgetLayout.pixelInputRect(null,0,0);
+        if (!desktop.visible || !board.presentationActive || !viewport.visible
+                || viewport.opacity <= 0) return empty;
+        const item = key === "" ? (showEmpty && emptyCard.item ? emptyCard : null) : board.inputItem(key);
+        if (!item || !item.visible || item.opacity <= 0) return empty;
+        // mapToItem is not reactive: read the real geometry and transform
+        // properties so the binding tracks both startup and card motion.
+        const tracked = [item.x,item.y,item.width,item.height,item.scale,
+            viewport.x,viewport.y,viewport.width,viewport.height,viewport.scale,
+            viewport.transformOrigin,startupTranslation.y,
+            board.x,board.y,board.width,board.height,
+            key === "" ? 0 : item.inputTranslationX,
+            key === "" ? 0 : item.inputTranslationY];
+        if (!tracked.every(Number.isFinite) || item.scale <= 0 || viewport.scale <= 0)
+            return empty;
+        const rect = item.mapToItem(desktop.contentItem,0,0,item.width,item.height);
+        return WidgetLayout.pixelInputRect(rect,desktop.width,desktop.height);
+    }
     exclusionMode: ExclusionMode.Ignore
     // Desktop content: KWin keeps a "desktop" surface while Show Desktop hides the windows.
     WlrLayershell.namespace: "desktop"
@@ -48,7 +91,10 @@ PanelWindow {
         opacity: desktop.shell.startupReveal ? desktop.shell.startupReveal.widgets : 1
         scale: desktop.shell.startupReveal ? desktop.shell.startupReveal.widgetsScale : 1
         transformOrigin: desktop.bottomSide ? Item.Bottom : Item.Top
-        transform: Translate { y: desktop.shell.startupReveal ? desktop.shell.startupReveal.widgetsY : 0 }
+        transform: Translate {
+            id: startupTranslation
+            y: desktop.shell.startupReveal ? desktop.shell.startupReveal.widgetsY : 0
+        }
         x: desktop.pad
         y: desktop.pad
         width: desktop.showEmpty ? emptyCard.width : board.implicitWidth

@@ -130,3 +130,18 @@ function measurementKey(ids, heights, firstHeights) {
         return [id,value(heights[id]),value(firstHeights[id])];
     }));
 }
+
+// QRegion accepts integer logical pixels. Round outwards, clip to the actual
+// surface, and reject empty/non-finite geometry rather than stealing input.
+function pixelInputRect(rect, surfaceWidth, surfaceHeight) {
+    const empty = {x:0,y:0,width:0,height:0};
+    if (!rect || ![rect.x,rect.y,rect.width,rect.height,surfaceWidth,surfaceHeight].every(Number.isFinite)
+            || rect.width <= 0 || rect.height <= 0 || surfaceWidth <= 0 || surfaceHeight <= 0)
+        return empty;
+    const right = rect.x + rect.width, bottom = rect.y + rect.height;
+    if (!Number.isFinite(right) || !Number.isFinite(bottom)) return empty;
+    const x = Math.max(0,Math.floor(rect.x)), y = Math.max(0,Math.floor(rect.y));
+    const r = Math.min(Math.floor(surfaceWidth),Math.ceil(right));
+    const b = Math.min(Math.floor(surfaceHeight),Math.ceil(bottom));
+    return r > x && b > y ? {x:x,y:y,width:r-x,height:b-y} : empty;
+}
