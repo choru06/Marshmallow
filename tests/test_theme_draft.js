@@ -113,3 +113,24 @@ test("history records effective changes only, retains immutable snapshots, and c
     assert.equal(draft.values.glossStrength,29);
     assert.equal(C.draftPlan(history[19],baseline).patch.glossStrength,28);
 });
+
+test("theme undo restores only the durable action's still-matching groups",()=>{
+    const next=S.normalize({...baseline,...C.recipePatch("grape-jelly","material",baseline,"dock")});
+    const record={before:C.appearance(baseline),after:C.appearance(next)};
+    const unrelated=S.normalize({...next,glossStrength:11,surfaceMaterials:{...next.surfaceMaterials,widget:"pearl"}});
+    const patch=C.themeUndoPatch(record,unrelated);
+    assert.deepEqual(plain(patch),{surfaceMaterials:{panel:"inherit",dock:"paper",widget:"pearl",control:"honey"}});
+    assert.equal(C.themeUndoPatch(record,S.normalize({...unrelated,...patch})).surfaceMaterials,undefined);
+    assert.deepEqual(plain(C.themeUndoPatch(record,S.normalize({...next,surfaceMaterials:{...next.surfaceMaterials,dock:"glass"}}))),{});
+    assert.deepEqual(plain(C.themeUndoPatch(null,next)),{});
+    const full=S.normalize({...baseline,...C.recipePatch("custard-pudding","all",baseline)});
+    const fullRecord={before:C.appearance(baseline),after:C.appearance(full)};
+    const modified=S.normalize({...full,colorMode:"accent",customAccent:"#112233",
+        surfaceMaterials:{...full.surfaceMaterials,dock:"glass"}});
+    const restored=S.normalize({...modified,...C.themeUndoPatch(fullRecord,modified)});
+    assert.equal(restored.colorMode,"accent");
+    assert.equal(restored.customAccent,"#112233");
+    assert.equal(restored.material,baseline.material);
+    assert.equal(restored.surfaceMaterials.dock,"glass");
+    assert.equal(restored.surfaceMaterials.widget,"knit");
+});

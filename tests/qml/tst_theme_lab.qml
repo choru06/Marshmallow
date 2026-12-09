@@ -541,6 +541,37 @@ Item {
             compare(config.reducedMotion, true);
             compare(config.animationsEnabled, false);
         }
+        function test_failed_new_recipe_keeps_last_durable_undo() {
+            config.applyThemeRecipe("custard-pudding"); flush();
+            config.applyThemeRecipe("moon-pearl"); flush();
+            const durable = config.themeUndoRecord;
+            config.applyThemeRecipe("grape-jelly");
+            config.applyThemeRecipe("honey-toast");
+            store.failSave();
+            compare(config.material,"pearl");
+            compare(config.themeUndoRecord.generation,durable.generation);
+            verify(config.canUndoTheme);
+            verify(config.undoThemeChange()); flush();
+            compare(config.material,"pudding");
+            compare(config.canUndoTheme,false);
+        }
+        function test_scoped_nonappearance_transfer_keeps_theme_history_and_role_undo() {
+            config.applyOptions(config.normalized({surfaceMaterials:{panel:"inherit",dock:"paper",widget:"knit",control:"honey"}}));
+            config.applyThemeRecipe("grape-jelly","material","dock"); flush();
+            const generation = config.themeUndoRecord.generation;
+            verify(config.importCustomization(JSON.stringify({format:"marshmallow-customization",version:1,
+                settings:{appIconMode:"original",appIconTheme:"",appIconOverlay:false}}),"","icons")); flush();
+            compare(config.themeUndoRecord.generation,generation);
+            // Model an independent externally published update; don't invoke
+            // setOption, which itself creates a new deliberate undo step.
+            config.applyOptions(config.normalized(Object.assign({},config.editingOptions,
+                {surfaceMaterials:{panel:"inherit",dock:"jelly",widget:"pearl",control:"honey"},memo:"보존"})));
+            verify(config.undoThemeChange()); flush();
+            compare(config.surfaceMaterials.dock,"paper");
+            compare(config.surfaceMaterials.widget,"pearl");
+            compare(config.appIconMode,"original");
+            compare(config.memo,"보존");
+        }
         function test_theme_undo_can_retry_after_a_failed_write() {
             config.applyThemeRecipe("custard-pudding"); flush();
             config.applyThemeRecipe("moon-pearl"); flush();

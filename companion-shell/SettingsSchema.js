@@ -523,6 +523,22 @@ function profileUndoPatch(before, applied, current) {
     var result = {};
     if (!isObject(before) || !isObject(applied) || !isObject(current)) return result;
     profileGroups().forEach(function (group) {
+        if (group[0] === "surfaceMaterials") {
+            // Each role is independently reversible. Start with the newest
+            // map so a subsequent role edit is never lost to a profile undo.
+            if (!isObject(before.surfaceMaterials) || !isObject(applied.surfaceMaterials) || !isObject(current.surfaceMaterials)) return;
+            var next = clone(current.surfaceMaterials), changed = false;
+            surfaceRoles.forEach(function (role) {
+                if (own(before.surfaceMaterials,role) && own(applied.surfaceMaterials,role) && own(current.surfaceMaterials,role)
+                    && !sameValue(before.surfaceMaterials[role],applied.surfaceMaterials[role])
+                    && sameValue(current.surfaceMaterials[role],applied.surfaceMaterials[role])) {
+                    next[role] = clone(before.surfaceMaterials[role]);
+                    changed = true;
+                }
+            });
+            if (changed) result.surfaceMaterials = next;
+            return;
+        }
         if (!group.every(function (key) {
             return own(before,key) && own(applied,key) && own(current,key) && sameValue(current[key],applied[key]);
         }) || group.every(function (key) { return sameValue(before[key],applied[key]); })) return;

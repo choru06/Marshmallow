@@ -128,7 +128,7 @@ ColumnLayout {
         draftUndoStack = ThemeDraft.pushHistory(draftUndoStack,recipeDraft);
         draftRedoStack = [];
         recipeDraft = next;
-        syncColorFields(true);
+        syncColorFields(false);
         return true;
     }
     function stepDraft(redo) {

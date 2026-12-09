@@ -308,6 +308,27 @@ function rebaseDraft(draft,current) {
     Object.keys(plan.patch).forEach(function (key) { next.values[key] = copy(plan.patch[key]); });
     return next;
 }
+// Drop only conflicts, preserving other groups and the latest unrelated roles.
+function keepCurrentOnConflicts(draft, current) {
+    var plan = draftPlan(draft,current);
+    if (!plan.valid) return null;
+    var next = startDraft(current);
+    draftChanges(draft, function (group) {
+        if (plan.conflicts.indexOf(group[0]) < 0)
+            group.forEach(function (key) { next.values[key] = copy(draft.values[key]); });
+    }, function (role) {
+        if (plan.conflicts.indexOf("surface:" + role) < 0)
+            next.values.surfaceMaterials[role] = draft.values.surfaceMaterials[role];
+    });
+    return next;
+}
+// Undo is the inverse of a draft, with the applied snapshot as the baseline.
+// If another editor changed a group, do not revert it.
+function themeUndoPatch(record, current) {
+    if (!record) return {};
+    var safe = keepCurrentOnConflicts({base:record.after,values:record.before},current);
+    return safe ? draftPlan(safe,current).patch : {};
+}
 function matchRecipe(options) {
     if (!options || typeof options !== "object") return "";
     for (var i = 0; i < recipes.length; ++i) {

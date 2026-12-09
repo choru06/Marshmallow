@@ -20,17 +20,7 @@ function stage(draft, current, input) {
 // Only the conflicting scalar groups / surface roles are abandoned. All
 // independent staged edits stay in the workspace, never on disk.
 function keepCurrentOnConflicts(draft, current) {
-    const plan = Catalog.draftPlan(draft, current);
-    if (!plan.valid) return null;
-    const next = Catalog.startDraft(current);
-    Catalog.draftChanges(draft, group => {
-        if (!plan.conflicts.includes(group[0]))
-            group.forEach(key => { next.values[key] = Catalog.copy(draft.values[key]); });
-    }, role => {
-        if (!plan.conflicts.includes("surface:" + role))
-            next.values.surfaceMaterials[role] = draft.values.surfaceMaterials[role];
-    });
-    return next;
+    return Catalog.keepCurrentOnConflicts(draft,current);
 }
 // History is deliberately small, immutable and appearance-only; a rebase
 // starts a new history so old conflict baselines cannot be revived silently.
