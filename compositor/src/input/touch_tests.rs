@@ -432,6 +432,25 @@ fn device_cancel_cancels_completed_frame_and_allows_immediate_new_sequence() {
 }
 
 #[test]
+fn device_removal_cancels_completed_frame_and_allows_immediate_new_sequence() {
+    let mut server = TestServer::new();
+    let mut client = server.connect();
+    let target = layer(&mut server, &mut client, Layer::Overlay);
+    completed_contacts(&mut server, &mut client, &target.surface);
+    send(&mut server, InputEvent::DeviceRemoved { device: TouchDevice });
+    server.roundtrip(&mut client);
+    assert_last_samples_then_cancel(&client);
+    client.data.touch_events.clear();
+    // Device removal ends all physical contacts: there need not be Up
+    // events before the device reuses the same slot for its next gesture.
+    send(&mut server, InputEvent::TouchDown { event: sample(0, 150.0, 15.0, 30) });
+    frame(&mut server);
+    server.roundtrip(&mut client);
+    assert!(client.data.touch_events.iter().any(|event| matches!(event,
+        wl_touch::Event::Down { surface, id: 0, .. } if surface == &target.surface)));
+}
+
+#[test]
 fn pending_up_is_framed_before_cancel_and_never_leaks_afterwards() {
     let mut server = TestServer::new();
     let mut client = server.connect();

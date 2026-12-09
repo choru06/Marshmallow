@@ -3,6 +3,11 @@ import QtQml
 import Quickshell
 
 QtObject {
+    readonly property var exactEntries: {
+        const lookup = Object.create(null);
+        for (const entry of DesktopEntries.applications.values) lookup[entry.id] = entry;
+        return lookup;
+    }
     readonly property var entries: {
         const lookup = Object.create(null);
         const identifiers = Object.create(null);

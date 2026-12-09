@@ -34,3 +34,15 @@ test("shadow yields to narrow or short outputs without consuming readable space"
     }
     assert.equal(G.shadowPadding(NaN,Infinity),0);
 });
+
+test("island clearance consumes shadow before readable space",()=> {
+    for(const w of [280,320,640])for(let h=64;h<=1000;h+=4)for(let b=0;b<=h+100;b+=10){
+        const p=G.windowBudget(w,h,b,2);
+        assert.ok(p.pad>=0&&p.pad<=22);
+        assert.ok(p.top+p.height+2<=h);
+        assert.ok(p.height-2*p.pad>=48);
+        if(h-2-Math.max(56,b)>=96)assert.ok(p.height-2*p.pad>=96);
+        if(h-2-Math.max(56,b)<96)assert.equal(p.pad,0);
+    }
+    assert.equal(G.windowBudget(640,240,200,2).pad,0);
+});

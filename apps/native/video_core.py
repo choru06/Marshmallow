@@ -81,7 +81,7 @@ class VideoQueue:
 
 
 TIME = r'([0-9]{2}):([0-5][0-9]):([0-5][0-9]),([0-9]{3})'
-TIMING = re.compile(TIME + r' --> ' + TIME)
+TIMING = re.compile(TIME + r'[ \t]*-->[ \t]*' + TIME)
 
 
 def _ms(parts):
@@ -97,7 +97,9 @@ class Subtitles:
         if not text or '\0' in text:
             raise ValueError('subtitle-format')
         # Reject an over-limit cue count without materializing all blocks.
-        blocks = re.split(r'\n[ \t]*\n+', text, maxsplit=MAX_CUES)
+        # Consume all blank lines, including whitespace-only lines, with a
+        # flat character class to avoid a per-line regex backtracking stack.
+        blocks = re.split(r'\n[ \t]*\n[ \t\n]*', text, maxsplit=MAX_CUES)
         if len(blocks) > MAX_CUES:
             raise ValueError('subtitle-limit')
         self.cues = []

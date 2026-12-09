@@ -78,3 +78,19 @@ test("cancelled or completed requests never accept a response", () => {
     assert.equal(logic.canSubmit({...flow, isCancelled: true}, "fixture", false), false);
     assert.equal(logic.canSubmit({...flow, isCompleted: true}, "fixture", false), false);
 });
+
+test("held authentication actions cannot be transferred to another prompt generation",()=>{
+    const revision=logic.actionRevision(true,true,true,7);
+    assert.equal(revision,7);
+    const held=logic.beginAction(revision);
+    assert.equal(logic.acceptsAction(held,revision),true);
+    assert.equal(logic.acceptsAction(null,revision),true);
+    for(const next of [8,null,9]){
+        assert.equal(logic.acceptsAction(held,next),false);
+        const retired=logic.observeAction(held,next);
+        assert.equal(logic.acceptsAction(logic.observeAction(retired,revision),revision),false);
+    }
+    assert.equal(logic.acceptsAction(logic.beginAction(null),revision),false);
+    for(const inputs of [[false,true,true,7],[true,false,true,7],[true,true,false,7],[true,true,true,NaN]])
+        assert.equal(logic.actionRevision(...inputs),null);
+});

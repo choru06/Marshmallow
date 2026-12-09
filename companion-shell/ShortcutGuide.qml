@@ -20,6 +20,19 @@ Item {
     readonly property int resultCount: shownGroups.reduce((count, group) => count + group.entries.length, 0)
     implicitHeight: Math.min(560, searchBar.implicitHeight + 8 + column.implicitHeight)
 
+    // A shortcut is an instruction, not decoration: no modifier or key
+    // name may be replaced by an ellipsis. Keep the + with its next key.
+    function capGeometry(available, natural, plusWidth, gap) {
+        const safe = n => Number.isFinite(n) ? Math.max(0, n) : 0;
+        const limit = safe(available), face = safe(natural), sign = safe(plusWidth);
+        const spacing = sign > 0 ? safe(gap) : 0;
+        const stacked = sign > 0 && limit < sign + spacing + Math.min(face, 24);
+        const width = Math.min(limit, face + sign + spacing);
+        const prefix = Math.min(width, sign);
+        return {width: width, stacked: stacked, plusWidth: prefix,
+            faceWidth: stacked ? width : Math.max(0, width - prefix - spacing),
+            faceX: stacked ? 0 : prefix + spacing};
+    }
     function clearSearch() {
         if (search.inputMethodComposing) Qt.inputMethod.reset();
         search.forceActiveFocus(Qt.TabFocusReason);
@@ -232,7 +245,7 @@ Item {
                                     y: row.stacked ? 10 : (row.height - height) / 2
                                     width: row.stacked ? row.inner : Math.max(0, row.inner - keys.width - 16)
                                     text: row.modelData.label
-                                    wrapMode: Text.Wrap
+                                    wrapMode: Text.WrapAtWordBoundaryOrAnywhere
                                     color: guide.theme.ink
                                     font.family: guide.theme.fontFamily
                                     font.variableAxes: guide.theme.fontAxes(Font.Normal)
@@ -270,6 +283,8 @@ Item {
                                                 id: alternative
                                                 visible: chord.index > 0
                                                 text: "또는"
+                                                width: Math.min(implicitWidth, chord.width)
+                                                wrapMode: Text.WrapAnywhere
                                                 color: guide.theme.secondary
                                                 font.family: guide.theme.fontFamily
                                                 font.variableAxes: guide.theme.fontAxes(Font.Normal)
@@ -278,16 +293,28 @@ Item {
                                             Repeater {
                                                 id: caps
                                                 model: chord.modelData
-                                                Row {
+                                                Item {
                                                     id: cap
                                                     required property string modelData
                                                     required property int index
-                                                    spacing: 4
-                                                    readonly property real naturalWidth: Math.max(keyFace.height, capText.implicitWidth + 16) + (plus.visible ? plus.implicitWidth + spacing : 0)
+                                                    readonly property real spacing: 4
+                                                    TextMetrics { id: keyMetrics; text: cap.modelData; font: capText.font }
+                                                    FontMetrics { id: keyFont; font: capText.font }
+                                                    readonly property real faceNatural: Math.max(keyFont.height + 10, Math.ceil(keyMetrics.advanceWidth) + 16)
+                                                    readonly property real signNatural: cap.index > 0 ? plus.implicitWidth : 0
+                                                    readonly property real naturalWidth: faceNatural + (cap.index > 0 ? signNatural + spacing : 0)
+                                                    readonly property var pose: guide.capGeometry(chord.width, faceNatural, signNatural, spacing)
+                                                    width: pose.width
+                                                    implicitHeight: pose.stacked ? plus.height + spacing + keyFace.height
+                                                        : Math.max(keyFace.height, plus.visible ? plus.height : 0)
                                                     Text {
                                                         id: plus
                                                         visible: cap.index > 0
-                                                        anchors.verticalCenter: parent.verticalCenter
+                                                        width: cap.pose.plusWidth
+                                                        x: cap.pose.stacked ? (cap.width - width) / 2 : 0
+                                                        y: cap.pose.stacked ? 0 : (cap.height - height) / 2
+                                                        wrapMode: Text.WrapAnywhere
+                                                        horizontalAlignment: Text.AlignHCenter
                                                         text: "+"
                                                         color: guide.theme.secondary
                                                         font.family: guide.theme.fontFamily
@@ -297,8 +324,10 @@ Item {
                                                     Rectangle {
                                                         id: keyFace
                                                         objectName: "shortcutKeyCap"
-                                                        width: Math.max(0, Math.min(Math.max(height, capText.implicitWidth + 16), chord.width - (plus.visible ? plus.implicitWidth + cap.spacing : 0)))
-                                                        height: capText.implicitHeight + 10
+                                                        x: cap.pose.faceX
+                                                        y: cap.pose.stacked ? plus.height + cap.spacing : (cap.height - height) / 2
+                                                        width: cap.pose.faceWidth
+                                                        height: capText.contentHeight + 10
                                                         radius: Math.min(8, width / 2, height / 2)
                                                         color: guide.theme.stroke
                                                         Rectangle {
@@ -317,10 +346,11 @@ Item {
                                                             id: capText
                                                             anchors.centerIn: parent
                                                             anchors.verticalCenterOffset: -1
+                                                            objectName: "shortcutKeyText"
                                                             text: cap.modelData
-                                                            width: Math.max(0, keyFace.width - 8)
+                                                            width: Math.max(0, keyFace.width - Math.min(8, keyFace.width / 4))
                                                             horizontalAlignment: Text.AlignHCenter
-                                                            elide: Text.ElideRight
+                                                            wrapMode: Text.WrapAnywhere
                                                             color: guide.theme.ink
                                                             font.family: guide.theme.fontFamily
                                                             font.variableAxes: guide.theme.fontAxes(Font.Bold)

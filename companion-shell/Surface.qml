@@ -877,7 +877,7 @@ FocusScope {
                 visible: !view.fromTop && view.theme.touchGesturesEnabled !== false
                 enabled: view.gesturesEnabled
                 Layout.alignment: Qt.AlignHCenter
-                Layout.preferredHeight: 48
+                Layout.preferredHeight: implicitHeight
                 Layout.topMargin: -8
                 Layout.bottomMargin: -12
                 onDismissed: view.dismissFromGrip()
@@ -1198,7 +1198,7 @@ FocusScope {
                 visible: view.fromTop && view.theme.touchGesturesEnabled !== false
                 enabled: view.gesturesEnabled
                 Layout.alignment: Qt.AlignHCenter
-                Layout.preferredHeight: 48
+                Layout.preferredHeight: implicitHeight
                 Layout.topMargin: -12
                 Layout.bottomMargin: -8
                 onDismissed: view.dismissFromGrip()

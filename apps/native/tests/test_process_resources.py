@@ -649,7 +649,7 @@ class MixedVendorResourceTests(unittest.TestCase):
         self.assertIsNone(rows[0]['vramUsedBytes'])
         self.assertEqual(rows[2]['busyPercent'], 52)
 
-    def test_failure_joins_other_vendor_before_propagation(self):
+    def test_failure_joins_other_vendor_and_preserves_inventory(self):
         self.mixed()
         for failing in ('nvidia', 'intel'):
             with self.subTest(failing=failing):
@@ -664,9 +664,11 @@ class MixedVendorResourceTests(unittest.TestCase):
                     return result
                 with patch.object(resources, 'query_nvidia', side_effect=lambda: sample('nvidia', {})), \
                         patch.object(resources, 'query_intel', side_effect=lambda *args: sample('intel', self.intel_result())):
-                    with self.assertRaisesRegex(OSError, 'fixture failure'):
-                        resources.read_gpus(self.root, nvidia=True, intel=True)
+                    result = resources.read_gpus(self.root, nvidia=True, intel=True)
                 self.assertTrue(completed.is_set())
+                self.assertEqual(result['status'], 'ok')
+                self.assertEqual(len(result['devices']), 3)
+                self.assertEqual(result['devices'][1].get('intelSampled', False), failing != 'intel')
 
     def test_rebound_card_does_not_receive_nvidia_observation(self):
         device = self.card(0, '0x10de', 'nvidia', '0000:01:00.0')

@@ -21,8 +21,13 @@ class PageRenderCache:
     def publish(self, documents, pages, revision):
         with self._lock:
             if documents is not self._documents:
-                self._items.clear()
-                self._bytes = 0
+                # Append/undo can preserve immutable documents at the same
+                # source index. Retire only entries whose source changed.
+                unchanged = {i for i, (old, new) in enumerate(zip(self._documents, documents))
+                             if old is new}
+                for key in tuple(self._items):
+                    if key[0] not in unchanged:
+                        self._bytes -= len(self._items.pop(key))
             self._documents, self._pages, self._revision = documents, pages, revision
 
     def render(self, revision, index, longest):

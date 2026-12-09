@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Ranked search of the current window stack. No disk access or mutations.
-use std::collections::HashMap;
+use std::{cmp::Ordering,collections::HashMap};
 use smithay::desktop::Window;
 use crate::{group_inventory::quoted,group_overview::{group_marker,label,page_range,window_marker},
     handlers::group_control::{epoch,error},shell::title_and_app_id,state::State,wm::stack::WORKSPACE_COUNT};
@@ -88,6 +88,20 @@ fn rank(query:&[String],direct:&Fields,peers:&[Fields])->Option<u32> {
     Some(total)
 }
 
+// The comparator includes unique stack position; no arbitrary tie can cross
+// the requested page boundary. Partition around the two boundaries, then
+// sort only the selected page rather than every matching window.
+fn sorted_page<T>(hits:&mut [T], start:usize, end:usize, mut compare:impl FnMut(&T,&T)->Ordering)->&mut [T] {
+    if start==end { return &mut hits[start..end]; }
+    if start>0 { hits.select_nth_unstable_by(start-1,&mut compare); }
+    let remaining=&mut hits[start..];
+    let len=end-start;
+    if len<remaining.len() { remaining.select_nth_unstable_by(len,&mut compare); }
+    let page=&mut remaining[..len];
+    page.sort_unstable_by(compare);
+    page
+}
+
 pub fn search(state:&State,query:&str,workspace:u32,filter:&str,page:u32)->String {
     if !state.group_control_safe() { return error("busy"); }
     if !valid_query(query)||!valid_filter(filter)||workspace>u32::from(WORKSPACE_COUNT)||page>65535 {
@@ -97,31 +111,37 @@ pub fn search(state:&State,query:&str,workspace:u32,filter:&str,page:u32)->Strin
     let active=state.stack.active_workspace();
     let mut hits=Vec::new();
     let mut peer_cache:HashMap<String,Vec<Fields>>=HashMap::new();
-    for (z,(window,number)) in state.stack.all_with_workspace().enumerate() {
+    for (z,(window,number,hidden)) in state.stack.overview_entries().enumerate() {
         if workspace!=0&&u32::from(number)!=workspace { continue; }
-        let hidden=state.stack.is_minimized(window);
         let group=state.snap_groups.group_of(window);
         if !eligible(filter,hidden,group.is_some()) { continue; }
         // An incomplete foreign identity must not produce an actionable
         // grouped row with a missing group marker.
         if filter=="grouped"&&group_marker(state,window).is_none() { continue; }
-        let (title,app)=title_and_app_id(window);
-        let fields=Fields::new(&title,&app);
-        let peers=if query_tokens.is_empty() { &[][..] } else if let (Some(group),Some(key))=(group,group_marker(state,window)) {
-            peer_cache.entry(key).or_insert_with(|| group.members.iter().map(|member| {
-                let (title,app)=title_and_app_id(member);
-                Fields::new(&title,&app)
-            }).collect()).as_slice()
-        } else { &[][..] };
-        let Some(score)=rank(&query_tokens,&fields,peers) else { continue; };
+        let score=if query_tokens.is_empty() {
+            // Browsing an unfiltered query needs no title normalization or
+            // peer index. Only serialize titles for the final page.
+            0
+        } else {
+            let (title,app)=title_and_app_id(window);
+            let fields=Fields::new(&title,&app);
+            let peers=if let (Some(group),Some(key))=(group,group_marker(state,window)) {
+                peer_cache.entry(key).or_insert_with(|| group.members.iter().map(|member| {
+                    let (title,app)=title_and_app_id(member);
+                    Fields::new(&title,&app)
+                }).collect()).as_slice()
+            } else { &[][..] };
+            let Some(score)=rank(&query_tokens,&fields,peers) else { continue; };
+            score
+        };
         hits.push((score,number==active,!hidden,z,window,number));
     }
     // Score first, then active workspace, non-minimized, topmost. z is
     // unique within a snapshot, so repeated queries have deterministic order.
-    hits.sort_unstable_by(|a,b| (b.0,b.1,b.2,b.3).cmp(&(a.0,a.1,a.2,a.3)));
     let total=hits.len();
     let (page,start,end)=page_range(total,page);
-    let rows:Vec<_>=hits[start..end].iter().map(|(_,_,_,_,window,number)|row(state,window,*number)).collect();
+    let rows:Vec<_>=sorted_page(&mut hits,start,end,|a,b| (b.0,b.1,b.2,b.3).cmp(&(a.0,a.1,a.2,a.3)))
+        .iter().map(|(_,_,_,_,window,number)|row(state,window,*number)).collect();
     format!("{{\"ok\":true,\"epoch\":{},\"active\":{active},\"query\":{},\"scope\":{workspace},\"filter\":{},\"page\":{page},\"total\":{total},\"windows\":[{}]}}",
         quoted(epoch()),quoted(query),quoted(filter),rows.join(","))
 }
@@ -138,6 +158,34 @@ fn row(state:&State,window:&Window,workspace:u8)->String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn partitioned_pages_match_full_rank_order_across_all_boundaries() {
+        let mut seed=0x3918_2734_u32;
+        for size in 0..=257 {
+            let rows:Vec<_>=(0..size).map(|z| {
+                seed=seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (seed%13,seed&16!=0,seed&32!=0,z)
+            }).collect();
+            let compare=|a:&(u32,bool,bool,usize),b:&(u32,bool,bool,usize)|b.cmp(a);
+            let mut expected=rows.clone();
+            expected.sort_unstable_by(compare);
+            for requested in 0..=(size.div_ceil(8)+2) as u32 {
+                let (_,start,end)=page_range(size,requested);
+                let mut actual=rows.clone();
+                assert_eq!(&*sorted_page(&mut actual,start,end,compare),&expected[start..end]);
+            }
+        }
+    }
+
+    #[test]
+    fn empty_query_has_the_same_zero_score_without_fields() {
+        for (title,app) in [("",""),("Blender 프로젝트","org.blender.Blender"),("Éditeur","org.kde.krita")] {
+            let fields=Fields::new(title,app);
+            assert_eq!(rank(&tokens(""),&fields,&[]),Some(0));
+            assert_eq!(rank(&tokens("  "),&fields,&[Fields::new("Paint","krita")]),Some(0));
+        }
+    }
+
     #[test]
     fn exact_prefix_compact_and_abbreviation_rank() {
         let f=Field::new("Blender");

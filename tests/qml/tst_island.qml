@@ -616,6 +616,32 @@ Item {
             tryVerify(() => loader.item === null && glyph.visible);
             island.compactHeight = 48;
         }
+        function test_compact_timer_ring_preserves_small_readings_and_final_gap() {
+            countdown.progress = 0;
+            countdown.running = true;
+            const loader = findChild(island, "islandCompactTimerDial");
+            tryVerify(() => loader.item !== null);
+            const dial = loader.item;
+            const bead = findChild(dial, "timerDialBead");
+            const arc = findChild(dial, "timerDialArc");
+            const full = findChild(dial, "timerDialFull");
+            verify(bead && arc && full);
+            verify(!bead.visible && !arc.visible && !full.visible);
+            countdown.progress = 0.01;
+            tryVerify(() => bead.visible && !arc.visible);
+            verify(bead.width > 0 && bead.width < 2);
+            countdown.progress = 0.5;
+            tryVerify(() => arc.visible && !bead.visible);
+            verify(dial.arcPose.sweep < 180);
+            countdown.progress = 0.999;
+            verify(arc.visible && !full.visible);
+            countdown.progress = 1;
+            tryVerify(() => full.visible && !arc.visible);
+            compare(dial.width, 18);
+            compare(dial.height, 18);
+            theme.reducedMotion = true;
+            compare(dial.arcPose.kind, "full");
+        }
         function test_compact_timer_dial_defers_to_other_feedback_and_keeps_exit_reading() {
             countdown.progress = 0.4;
             countdown.running = true;
@@ -840,6 +866,11 @@ Item {
             first.trackArtUrl = Qt.resolvedUrl("shell/icons/play.svg").toString();
             tryCompare(artwork, "showingArtwork", true);
             compare(glyph.visible, false);
+            island.presentationActive = false;
+            compare(findChild(artwork,"mediaArtworkImage").source.toString(),"");
+            island.presentationActive = true;
+            tryCompare(artwork,"showingArtwork",true);
+            tryCompare(process,"running",true);
             const bars = [];
             for (let i = 0; i < 6; ++i) bars.push(findChild(island, "islandMediaBar-" + i));
             const frame = [1, 0.8, 0.6, 0.4, 0.2, 0];

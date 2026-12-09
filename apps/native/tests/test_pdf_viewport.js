@@ -2,8 +2,12 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const assert = require('node:assert/strict');
-const qml = fs.readFileSync(path.join(__dirname, '../qml/Pdf.qml'), 'utf8');
-const source = qml.slice(qml.indexOf('    function pageAxis'), qml.indexOf('    function openDocument'));
+const qml = fs.readFileSync(path.join(__dirname, '../qml/Pdf.qml'), 'utf8').replace(/\r\n/g, '\n');
+const start = qml.indexOf('    function pageAxis');
+const sizeStart = qml.indexOf('    function pageSize', start);
+const end = qml.indexOf('\n    }', sizeStart);
+assert.ok(start >= 0 && sizeStart > start && end > sizeStart);
+const source = qml.slice(start, end + 6);
 const {pageAxis,pageSize} = new Function(source + ';return {pageAxis,pageSize}')();
 const close = (a,b) => Math.abs(a-b)<1e-8;
 for(const ow of [240,480,900]) for(const nw of [230,480,1000])

@@ -223,6 +223,34 @@ TestCase {
         compare(config.flavour, "Mint");
         compare(config.islandWidth, 420);
     }
+    function test_option_copy_shares_task_snapshot_only() {
+        const items = Array.from({length:100}, (_, i) => ({id:"task-"+i,text:"작업 "+i,done:false}));
+        config.applyOptions(config.normalized({tasks:items,pinnedApps:["firefox"]}));
+        const saved = config.editingOptions.tasks;
+        const copy = config.currentOptions();
+        verify(copy.tasks === saved);
+        copy.pinnedApps.push("kate");
+        compare(config.pinnedApps.join(","), "firefox");
+        verify(config.setOption("memo", "새 메모"));
+        verify(config.editingOptions.tasks === saved);
+        const newer = saved.map((item,i) => i === 0
+            ? {id:item.id,text:"변경된 할 일",done:item.done} : item);
+        verify(config.setOption("tasks", newer));
+        const queued = config.editingOptions.tasks;
+        verify(queued !== saved);
+        verify(config.setOption("flavour", "Mint"));
+        verify(config.editingOptions.tasks === queued);
+        compare(saved[0].text, "작업 0");
+        store.finishSave();
+        tryCompare(store, "writeCount", 2);
+        store.finishSave();
+        verify(config.editingOptions.tasks === queued);
+        compare(config.tasks.length, 100);
+        compare(config.tasks[0].text, "변경된 할 일");
+        compare(JSON.parse(store.persistedText).tasks[0].text, "변경된 할 일");
+        compare(config.memo, "새 메모");
+        compare(config.flavour, "Mint");
+    }
     function test_saved_snapshot_does_not_roll_the_optimistic_task_list_back() {
         const values = [{id: "first", text: "저장할 할 일", done: false}];
         config.setOption("tasks", values);

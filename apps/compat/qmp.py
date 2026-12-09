@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MIT
 """Private single-owner QMP control, without arbitrary commands or reconnect."""
 import json
+import select
 import socket
 import tempfile
 import time
@@ -10,6 +11,7 @@ from .core import CompatError
 
 MAX_MESSAGE = 65536
 MAX_EVENTS = 128
+WAIT_SLICE_MS = 250
 ACTIONS = {"status": "query-status", "pause": "stop", "resume": "cont",
            "shutdown": "system_powerdown", "reset": "system_reset"}
 
@@ -87,6 +89,7 @@ class QMPClient:
     """
     def __init__(self, channel, timeout=3.0, startup_timeout=None):
         self.channel = channel
+        self.channel.setblocking(False)
         self.timeout = timeout
         self.startup_timeout = timeout if startup_timeout is None else startup_timeout
         self.closed = False
@@ -111,26 +114,55 @@ class QMPClient:
             raise QMPError("QMP 응답 시간이 초과되었습니다.")
         return remaining
 
-    def remaining(self, deadline):
-        self.channel.settimeout(self.seconds_left(deadline))
+    def wait_ready(self, event, deadline):
+        poller = select.poll()
+        poller.register(self.channel, event)
+        while True:
+            # Relative waits may pause during suspend. Recheck the elapsed
+            # deadline before attempting another nonblocking syscall.
+            ready = poller.poll(min(WAIT_SLICE_MS, int(self.seconds_left(deadline) * 1000) + 1))
+            self.seconds_left(deadline)
+            if ready:
+                return
+
+    def send_frame(self, frame, deadline):
+        view = memoryview(frame)
+        while view:
+            self.seconds_left(deadline)
+            try:
+                count = self.channel.send(view)
+            except BlockingIOError:
+                self.wait_ready(select.POLLOUT, deadline)
+                continue
+            if not count:
+                raise QMPError("QMP 연결이 종료되었습니다.")
+            view = view[count:]
+        self.seconds_left(deadline)
 
     def message(self, deadline):
+        searched = 0
         while True:
-            self.remaining(deadline)
-            index = self.buffer.find(b"\n")
+            self.seconds_left(deadline)
+            index = self.buffer.find(b"\n", searched)
             if index >= 0:
                 if index > MAX_MESSAGE:
                     raise QMPError("QMP 응답 크기가 한도를 초과했습니다.")
-                data = bytes(self.buffer[:index])
+                data = self.buffer[:index]
                 del self.buffer[:index + 1]
                 obj = json.loads(data.decode("utf-8"), object_pairs_hook=unique_object, parse_constant=reject_constant)
                 if not isinstance(obj, dict):
                     raise QMPError("QMP 응답 형식이 올바르지 않습니다.")
                 self.seconds_left(deadline)
                 return obj
-            if len(self.buffer) > MAX_MESSAGE:
+            searched = len(self.buffer)
+            if searched > MAX_MESSAGE:
                 raise QMPError("QMP 응답 크기가 한도를 초과했습니다.")
-            data = self.channel.recv(min(4096, MAX_MESSAGE + 1 - len(self.buffer)))
+            try:
+                data = self.channel.recv(min(4096, MAX_MESSAGE + 1 - searched))
+            except BlockingIOError:
+                self.wait_ready(select.POLLIN, deadline)
+                continue
+            self.seconds_left(deadline)
             if not data:
                 raise QMPError("QMP 연결이 종료되었습니다.")
             self.buffer.extend(data)
@@ -138,9 +170,8 @@ class QMPClient:
     def request(self, command, deadline):
         self.sequence += 1
         identity = self.sequence
-        self.remaining(deadline)
-        self.channel.sendall(json.dumps({"execute": command, "id": identity},
-                                        separators=(",", ":")).encode("ascii") + b"\r\n")
+        self.send_frame(json.dumps({"execute": command, "id": identity},
+                                   separators=(",", ":")).encode("ascii") + b"\r\n", deadline)
         for _ in range(MAX_EVENTS + 1):
             response = self.message(deadline)
             if "event" in response:

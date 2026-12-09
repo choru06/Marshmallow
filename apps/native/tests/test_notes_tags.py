@@ -112,9 +112,9 @@ class NotesTagTests(unittest.TestCase):
         data = json.loads(path.read_text())
         self.assertEqual(data["version"], 2)
         with closing(NotesStore(self.root / "other.sqlite3")) as other:
-            self.assertEqual(import_notes(other, path), {"added": 1, "skipped": 0})
+            self.assertEqual(import_notes(other, path), {"added": 1, "skipped": 0, "conflicts": 0})
             self.assertEqual(other.get(note["id"]), tagged)
-            self.assertEqual(import_notes(other, path), {"added": 0, "skipped": 1})
+            self.assertEqual(import_notes(other, path), {"added": 0, "skipped": 1, "conflicts": 0})
         old = dict(tagged, id="b" * 32)
         del old["tags"]
         path.write_text(json.dumps(dict(data, version=1, notes=[old])))

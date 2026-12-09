@@ -28,6 +28,14 @@ function validReply(r) {
     return r.profiles.every(n=>typeof n==="string"&&(n===""||/^[a-z0-9_-]{1,32}$/.test(n)))
         &&new Set(r.profiles).size===r.profiles.length;
 }
+// Bind the inventory to the exact requested page. Workspace zero means
+// the compositor's observed active workspace, not an arbitrary selection.
+// Shrinking inventories may legitimately clamp an out-of-range page.
+function matchesInventory(r,workspace,page) {
+    return integer(workspace,0,9)&&integer(page,0,65535)&&validReply(r)
+        &&r.selected===(workspace===0?r.active:workspace)
+        &&r.page===Math.min(page,Math.max(0,Math.ceil(r.total/8)-1));
+}
 function command(r,operation,target) {
     if (!validReply(r)) return null;
     if (operation==="workspace") {

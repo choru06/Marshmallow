@@ -1,11 +1,15 @@
 import QtQuick
 import "../../../../../companion-shell/motion.js" as Motion
+import "../../../../../companion-shell/PointerPullLogic.js" as Pull
+import "MallowContact.js" as Contact
 
-// Paint-only shared pressure track. The actual Qt control keeps its fixed
+// Paint-only shared pressure track. The actual Qt hostControl keeps its fixed
 // input rectangle, keyboard semantics and accessibility state.
 QtObject {
     id: motion
     required property var theme
+    required property Item hostControl
+    objectName: "mallowPressMotion"
     property bool pressed: false
     property bool active: true
     property bool tactile: false
@@ -14,7 +18,24 @@ QtObject {
     readonly property real target: pressed && active && spatial ? 1 : 0
     property real progress: 0
     property bool initialized: false
-    readonly property bool rimAllowed: active && spatial && tactile && theme.materialEffectsAllowed === true
+    readonly property real gloss: Contact.strength(theme.glossStrength)
+    readonly property real texture: Contact.strength(theme.textureStrength)
+    readonly property bool rimAllowed: Contact.allowed(active, spatial, tactile,
+        theme.materialEffectsAllowed === true, hostControl ? hostControl.width : 0,
+        hostControl ? hostControl.height : 0, gloss, texture)
+    property point contactPosition: Qt.point(0.5, 0.5)
+    readonly property var rimPose: Pull.contactRimPose(contactPosition.x, contactPosition.y,
+        rimPress, rimLift, gloss, texture)
+    function resetContact() { contactPosition = Qt.point(0.5, 0.5); }
+    function recordContact(x, y) {
+        if (!rimAllowed || !hostControl) return;
+        const p = Contact.position(x, y, hostControl.width, hostControl.height);
+        contactPosition = Qt.point(p.x, p.y);
+    }
+    // The host owns the passive observer. Reparenting a handler from a
+    // QtObject during construction crashes Qt 6.12 before the control exists.
+    required property PointHandler contactHandler
+    onPressedChanged: if (pressed && !contactHandler.active) resetContact()
     readonly property real hoverTarget: rimAllowed && hovered && !pressed ? 1 : 0
     property real hoverProgress: 0
     readonly property real rimPress: rimAllowed ? Math.max(0, Math.min(1, progress)) : 0
@@ -56,8 +77,8 @@ QtObject {
     Component.onCompleted: { initialized = true; settle(); }
     onTargetChanged: retarget(false)
     onHoverTargetChanged: retargetHover(false)
-    onRimAllowedChanged: if (!rimAllowed) retargetHover(true)
-    onActiveChanged: if (!active) settle()
+    onRimAllowedChanged: if (!rimAllowed) { resetContact(); retargetHover(true); }
+    onActiveChanged: if (!active) { resetContact(); settle(); }
     onThemeChanged: settle()
     property NumberAnimation hoverClock: NumberAnimation {
         target: motion; property: "hoverProgress"

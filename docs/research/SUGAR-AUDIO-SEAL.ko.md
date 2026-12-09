@@ -1,0 +1,2 @@
+# Sugar Audio Seal — 장치 관측과 고정 읽기 공간
+기준 a71d92b0f9588771014f91f1316386182dcb86b1. AudioDevicePanel의 status Text는 현재/대기 상태일 때만 레이아웃에 참여해 장치 이름 폭을 변경합니다. 동일 고정 슬롯에서 확인된 장치는 채운 체크 각인, 대기는 빈 원/말줄임, 일반 장치는 빈 공간으로 표시. 실제 폰트 폭 기반으로 좁은 화면에서는 상태 문구를 숨기고 접근성 설명과 형상을 유지합니다. 고대비에서도 색만으로 구별하지 않으며 별도 애니메이션 없음. 실제 관측과 pending을 포함하는 generation snapshot으로 누르는 도중 교체/철회/복구된 장치 선택 차단; 기존 AudioDeviceState의 live-node 검증 유지. Node helper 6600 geometry 조합 V8 검증, Node 회귀 및 Qt Quick 실제 fixture 추가. Qt/실기/CI 전 Draft.

@@ -6,7 +6,7 @@ import subprocess
 import sys
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 spec = importlib.util.spec_from_file_location('bridge', Path(__file__).resolve().parents[1] / 'companion-shell/bridge.py')
 bridge = importlib.util.module_from_spec(spec)
@@ -63,6 +63,59 @@ class BoundedOutputTests(unittest.TestCase):
                     bridge.output(self.command('import os,time; os.write(1,b"x"*8192); time.sleep(3)'), timeout=1)
         self.assertTrue(all(child.poll() is not None for child in children))
         self.assertEqual(len(os.listdir('/proc/self/fd')), before)
+
+
+class DeadlineTests(unittest.TestCase):
+    def test_suspend_while_pipes_ready_rejects_reply(self):
+        # Advance only the elapsed boot clock, not monotonic (simulated suspend).
+        now = [0.0]
+        original = bridge.selectors.PollSelector.select
+        def select(selector, timeout=None):
+            result = original(selector, timeout)
+            now[0] += 10
+            return result
+        with patch.object(bridge, '_command_clock', side_effect=lambda: now[0], create=True), \
+             patch.object(bridge.selectors.PollSelector, 'select', select):
+            with self.assertRaises(subprocess.TimeoutExpired):
+                bridge.output([sys.executable, '-c', 'print("ready")'], timeout=2)
+
+    def test_suspend_after_eof_rejects_success(self):
+        now = [0.0]
+        original = subprocess.Popen.wait
+        def wait(child, timeout=None):
+            code = original(child, timeout=timeout)
+            now[0] += 10
+            return code
+        with patch.object(bridge, '_command_clock', side_effect=lambda: now[0], create=True), \
+             patch.object(subprocess.Popen, 'wait', wait):
+            with self.assertRaises(subprocess.TimeoutExpired):
+                bridge.output([sys.executable, '-c', 'print("ready")'], timeout=2)
+
+    def test_stalled_reap_never_uses_context_wait(self):
+        child = Mock()
+        child.poll.return_value = None
+        child.wait.side_effect = subprocess.TimeoutExpired('child', .2)
+        child.__enter__ = Mock(return_value=child)
+        child.__exit__ = Mock(side_effect=AssertionError('unbounded context wait'))
+        with patch.object(bridge.subprocess, 'Popen', return_value=child), \
+             patch.object(bridge, '_command_clock', side_effect=[0., 10., 10.], create=True):
+            # Fail registration deliberately; this exercises cleanup without
+            # pretending to put a real process into uninterruptible sleep.
+            with patch.object(bridge.selectors.PollSelector, 'register', side_effect=OSError('fixture')):
+                with self.assertRaisesRegex(OSError, 'fixture'):
+                    bridge.output(['fixture'], timeout=1)
+        child.kill.assert_called_once_with()
+        child.wait.assert_called_once_with(timeout=.2)
+        child.stdout.close.assert_called_once_with()
+        child.stderr.close.assert_called_once_with()
+
+    def test_real_timeout_and_normal_result(self):
+        start = time.monotonic()
+        with self.assertRaises(subprocess.TimeoutExpired):
+            bridge.output([sys.executable, '-c', 'import time; time.sleep(3)'], timeout=.1)
+        self.assertLess(time.monotonic()-start, 1.0)
+        self.assertEqual(bridge.output([sys.executable, '-c', 'print("한글")']), '한글\n')
+
 
 if __name__ == '__main__':
     unittest.main()

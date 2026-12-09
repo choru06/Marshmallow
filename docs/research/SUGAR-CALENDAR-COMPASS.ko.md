@@ -1,0 +1,4 @@
+# Sugar Calendar Compass — 달력의 물리적 방향과 읽기 공간
+기준 a71d92b0f9588771014f91f1316386182dcb86b1. 기존 Left/Right는 Grid의 effectiveLayoutDirection과 무관하게 -1/+1일이므로 RTL에서 시각적으로 반대쪽으로 이동합니다. 날짜를 드러낼 때는 실제 content 좌표와 origin을 사용하고 positioner polish 후 기하를 읽습니다. 월/주 이동은 기존 civil semantics 유지. 고정 240px breakpoint 대신 실제 버튼 intrinsic widths 및 폰트 크기로 3/2/1열을 결정합니다. 기존 선택/오늘/디데이 각인 및 입력 영역 유지, 새 animation/Canvas 없음.
+
+통합 검증(2026-12-09): 관련 Node 39개 통과(그중 reveal 2646조합, action-layout 1980조합). Qt 6.12.1 offscreen·서비스 대역으로 planner 71개와 recent-files 20개가 경고 없이 통과했습니다. RTL 화살표·선택 셀 전체 노출·큰 글자 재배치와 기존 civil-date·디데이·포커스 회귀를 함께 확인했습니다. 실제 Wayland 세션·실기기·시각 검수는 실행하지 않았습니다. 새 Node 검사는 기존 `tests/test_*.js` CI 패턴에 포함되며, 시작 파일 목록의 `CalendarInteraction.js` 등록은 상위 통합 작업이 담당합니다. Qt effective direction 계약: https://doc.qt.io/qt-6/qml-qtquick-grid.html ; https://doc.qt.io/qt-6/qtquick-positioning-righttoleft.html

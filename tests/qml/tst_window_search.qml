@@ -82,6 +82,55 @@ Item {
             compare(widget.result,null);
             compare(widget.pendingOperation,"");
         }
+        function test_held_confirmation_cannot_be_redirected_to_another_workspace() {
+            create(windowSearchComponent,{active:true});
+            const bridge=child("windowSearchBridge");
+            tryCompare(bridge,"running",true);
+            const worker=findChild(bridge,"bridgeWorker");
+            worker.stdout.text=JSON.stringify({ok:true,epoch:"0123456789abcdef",active:1,query:"",scope:0,filter:"all",page:0,total:1,
+                windows:[{id:"1111111111111111",workspace:3,title:"Blender",app:"blender",hidden:false,group:"",groupSize:0,groupVisible:false}]});
+            worker.stdout.streamFinished(); worker.running=false; worker.exited(0,0);
+            tryCompare(bridge,"running",false);
+            widget.choose("move-window");
+            tryCompare(child("windowSearchDestination"),"activeFocus",true);
+            widget.destination=2;
+            const confirm=child("windowSearchConfirm");
+            tryCompare(confirm,"enabled",true);
+            confirm.forceActiveFocus();
+            tryVerify(()=>confirm.activeFocus);
+            const serial=bridge.serial;
+            // Space exercises the actual Button pressed/released path
+            // without depending on scrolling or a particular viewport.
+            keyPress(Qt.Key_Space);
+            tryCompare(confirm,"pressed",true);
+            widget.destination=4;
+            widget.destination=2;
+            keyRelease(Qt.Key_Space);
+            compare(bridge.serial,serial);
+            compare(widget.pendingOperation,"move-window");
+            confirm.forceActiveFocus();
+            keyClick(Qt.Key_Space);
+            tryCompare(bridge,"serial",serial+1);
+            compare(worker.command[6],"2");
+        }
+        function test_unicode_query_reaches_request_unchanged_data() {
+            return [{tag:"feff",query:" \ufeff "}, {tag:"astral-limit",query:"😀".repeat(128)}];
+        }
+        function test_unicode_query_reaches_request_unchanged(row) {
+            create(windowSearchComponent);
+            const field=child("windowSearchField");
+            field.insert(0,row.query);
+            compare(field.text,row.query);
+            // insert() exercises TextInput's UTF-16 editing limit and textEdited.
+            compare(widget.query,row.query);
+            widget.active=true;
+            const bridge=child("windowSearchBridge");
+            tryCompare(bridge,"running",true);
+            const worker=findChild(bridge,"bridgeWorker");
+            verify(!!worker);
+            compare(worker.command[3],row.query);
+            compare(widget.requestSpec.query,row.query);
+        }
         function test_theme_and_orientation_data() {
             return [{tag:"portrait",width:300,height:620}, {tag:"landscape",width:620,height:300}];
         }

@@ -435,4 +435,27 @@ rejects(() => schema.importProfile(JSON.stringify({...backup, settings: {lockPro
 for (const id of ["soft", "focus", "evening", "minimal"]) equal(Object.hasOwn(schema.preset(id) || {}, "lockProvider"), false);
 equal(schema.preset("__proto__"), null);
 equal(schema.preset("unknown"), null);
+// Config's snapshot copy shares exactly the task array. Every other
+// mutable option remains private, including special JSON property names.
+{
+    const rows = [{id:"task-a",text:"작업",done:false}];
+    const source = JSON.parse('{"__proto__":{"owned":true},"motionOverrides":{"x":2},"list":[{"a":3}]}');
+    source.tasks = rows;
+    const copy = schema.copyOptions(source);
+    equal(copy, plain(source));
+    assert.equal(copy.tasks, rows);
+    assert.notEqual(copy.motionOverrides, source.motionOverrides);
+    assert.notEqual(copy.list, source.list);
+    assert.notEqual(copy.list[0], source.list[0]);
+    equal(Object.hasOwn(copy,"__proto__"),true);
+    equal(Object.getPrototypeOf(copy) === Object.getPrototypeOf(schema.clone(source)),true);
+    copy.motionOverrides.x=8;
+    copy.list[0].a=9;
+    equal(source.motionOverrides.x,2);
+    equal(source.list[0].a,3);
+    const next=schema.copyOptions(copy);
+    next.tasks=[{id:"task-b",text:"next",done:true}];
+    equal(copy.tasks[0].id,"task-a");
+    equal(schema.copyOptions({tasks:null}),{tasks:null});
+}
 console.log(`PASS settings schema: ${assertions} migration, validation, privacy, schedule, and preset assertions`);

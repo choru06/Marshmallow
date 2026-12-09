@@ -33,3 +33,39 @@ sync(model,edited.filter(r=>r.id!=='card31'));
 assert.ok(operations.every(x=>x[0]==='move'||x[0]==='remove'));
 assert.deepEqual(data.map(r=>r.cardKey),edited.filter(r=>r.id!=='card31').map(r=>r.id));
 console.log('64-card identity, no-op, two-role edit, reorder and removal checks passed');
+
+// Check actual QML fit geometry without requiring a scene graph.
+const fitSource = qml.slice(qml.indexOf('    function fitGeometry('), qml.indexOf('    function fit()'));
+const fitGeometry = new Function(fitSource + ';return fitGeometry')();
+{
+    const check = (rows, width, height) => {
+        const view = fitGeometry(rows, width, height);
+        assert.ok(view.zoom >= .01 && view.zoom <= 2);
+        assert.ok(view.x >= 0 && view.y >= 0);
+        assert.ok(view.x <= Math.max(0,4096*view.zoom-width)+1e-8);
+        assert.ok(view.y <= Math.max(0,4096*view.zoom-height)+1e-8);
+        for (const row of rows) {
+            assert.ok(row.x*view.zoom-view.x >= -1e-8);
+            assert.ok(row.y*view.zoom-view.y >= -1e-8);
+            assert.ok((row.x+row.size)*view.zoom-view.x <= width+1e-8);
+            assert.ok((row.y+row.size)*view.zoom-view.y <= height+1e-8);
+        }
+        return view;
+    };
+    const corners = [{x:0,y:0,size:240},{x:3856,y:3856,size:240}];
+    assert.ok(check(corners, 280, 120).zoom < .15);
+    assert.equal(fitGeometry([], 280, 120), null);
+    assert.equal(fitGeometry(corners, 0, 120), null);
+    const centered = check([{x:1000,y:1000,size:240}], 800, 600);
+    assert.equal(centered.x, 1120*centered.zoom-400);
+    assert.equal(centered.y, 1120*centered.zoom-300);
+    let seed = 79;
+    const rand = n => ((seed = (Math.imul(seed,1664525)+1013904223)>>>0) % n);
+    for(let i=0;i<2000;i++) {
+        const rows = Array.from({length:1+rand(64)},()=>{
+            const size=120+rand(601);
+            return {size,x:rand(4097-size),y:rand(4097-size)};
+        });
+        check(rows,120+rand(1600),120+rand(1000));
+    }
+}

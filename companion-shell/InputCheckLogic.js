@@ -49,8 +49,9 @@ function observePointer(state,id) {
 }
 function wheelDirections(angleX,angleY,pixelX,pixelY) {
     if (![angleX,angleY,pixelX,pixelY].every(Number.isFinite)) return [];
-    // Some touchpads provide only pixels; do not count the same axis twice.
-    const x = angleX || pixelX, y = angleY || pixelY;
+    // Pixel motion is the more precise Qt scrolling channel. Angle deltas
+    // may be synthesized or quantized; fall back independently per axis.
+    const x = pixelX || angleX, y = pixelY || angleY;
     return [y>0?"wheel-up":y<0?"wheel-down":"", x>0?"wheel-left":x<0?"wheel-right":""].filter(Boolean);
 }
 
@@ -69,6 +70,11 @@ function coverage(state, group="basic") {
     return {keys:targets.length ? seen / targets.length : 0,
         pointer:pointer.filter(id => state.pointer.includes(id)).length / pointer.length,
         keySeen:seen,keyTotal:targets.length};
+}
+// Only live numeric pressure is displayed; zero does not establish
+// hardware capability, and invalid values are not fabricated.
+function penPressure(value) {
+    return Number.isFinite(value) && value >= 0 && value <= 1 ? Math.round(value * 100) : null;
 }
 function contactValid(start, current, testing, sameButton) {
     return testing === true && sameButton === true && Number.isSafeInteger(start)

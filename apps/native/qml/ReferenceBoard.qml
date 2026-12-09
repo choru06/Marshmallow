@@ -62,19 +62,33 @@ MallowWindow {
     function setZoom(value) {
         const cx = (viewport.contentX + viewport.width/2)/zoom
         const cy = (viewport.contentY + viewport.height/2)/zoom
-        zoom = Math.max(0.15, Math.min(2, value))
+        zoom = Math.max(0.01, Math.min(2, value))
         viewport.contentX = Math.max(0, Math.min(viewport.contentWidth-viewport.width, cx*zoom-viewport.width/2))
         viewport.contentY = Math.max(0, Math.min(viewport.contentHeight-viewport.height, cy*zoom-viewport.height/2))
     }
+    function fitGeometry(rows, width, height) {
+        if (!rows.length || width <= 0 || height <= 0) return null
+        const left = Math.min(...rows.map(c => c.x))
+        const top = Math.min(...rows.map(c => c.y))
+        const right = Math.max(...rows.map(c => c.x+c.size))
+        const bottom = Math.max(...rows.map(c => c.y+c.size))
+        const padding = Math.min(12, width/4, height/4)
+        const scale = Math.max(0.01, Math.min(2,
+            (width-2*padding)/Math.max(1,right-left),
+            (height-2*padding)/Math.max(1,bottom-top)))
+        const x = (left+right)*scale/2-width/2
+        const y = (top+bottom)*scale/2-height/2
+        return {zoom:scale,
+            x:Math.max(0,Math.min(Math.max(0,4096*scale-width),x)),
+            y:Math.max(0,Math.min(Math.max(0,4096*scale-height),y))}
+    }
     function fit() {
-        if (!visibleCards.length) return
-        const left = Math.min(...visibleCards.map(c => c.x))
-        const top = Math.min(...visibleCards.map(c => c.y))
-        const right = Math.max(...visibleCards.map(c => c.x+c.size))
-        const bottom = Math.max(...visibleCards.map(c => c.y+c.size))
-        zoom = Math.max(0.15, Math.min(2, (viewport.width-24)/Math.max(1,right-left), (viewport.height-24)/Math.max(1,bottom-top)))
-        viewport.contentX = Math.max(0, Math.min(viewport.contentWidth-viewport.width, left*zoom-12))
-        viewport.contentY = Math.max(0, Math.min(viewport.contentHeight-viewport.height, top*zoom-12))
+        const geometry = fitGeometry(visibleCards, viewport.width, viewport.height)
+        if (!geometry) return
+        viewport.cancelFlick()
+        zoom = geometry.zoom
+        viewport.contentX = geometry.x
+        viewport.contentY = geometry.y
     }
     function edit(row, x, y, size, groupName) {
         if (!editable || !row.id) return
@@ -324,7 +338,7 @@ MallowWindow {
                 Layout.fillWidth: true
                 Layout.minimumWidth: 48
                 Layout.minimumHeight: root.theme.target
-                from: 0.15
+                from: 0.01
                 to: 2
                 value: root.zoom
                 enabled: !root.dragging

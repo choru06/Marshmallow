@@ -22,9 +22,15 @@ function gripStart(width, fillWidth, gripWidth, inset, mirrored) {
 }
 function wheelStep(remainder, delta, contact) {
     if (contact) return {steps: 0, remainder: 0};
-    const total = remainder + delta / 120;
-    const steps = total > 0 ? Math.floor(total) : Math.ceil(total);
-    return {steps: steps || 0, remainder: total - steps || 0};
+    // Qt angleDelta is an integer in eighths of a degree. Keep that
+    // unit until extracting whole 120-unit notches; fractional notches
+    // accumulate rounding error (e.g. six 20-unit events).
+    if (!Number.isSafeInteger(remainder) || Math.abs(remainder) >= 120
+        || !Number.isSafeInteger(delta) || !Number.isSafeInteger(remainder + delta))
+        return {steps: 0, remainder: 0};
+    const total = remainder + delta;
+    const steps = Math.trunc(total / 120);
+    return {steps: steps || 0, remainder: total - steps * 120 || 0};
 }
 
 // The painted preview and the device observation have different owners.
@@ -41,10 +47,12 @@ function observationKind(level, sent, pending) {
 // Reserve the full endpoint string, not just the current number, to avoid
 // switching layouts while a finger is changing the level.
 function readout(width, captionWidth, valueWidth, adaptive) {
-    const w = Math.max(0, width);
+    const w = Number.isFinite(width) ? Math.max(0, width) : 0;
+    captionWidth = Number.isFinite(captionWidth) ? Math.max(0, captionWidth) : 0;
+    valueWidth = Number.isFinite(valueWidth) ? Math.max(0, valueWidth) : 0;
     const margin = Math.min(14, w / 8);
-    const icon = Math.min(22, Math.max(0, w - 2 * margin));
-    const leading = margin + icon + Math.min(10, w / 8);
+    const icon = Math.min(22, Math.max(0, w - margin - 3 * Math.min(8, w / 8)));
+    const leading = Math.min(w - Math.min(18, w / 8), margin + icon + Math.min(10, w / 8));
     const trailing = Math.min(18, w / 8);
     const gap = Math.min(8, w / 8);
     const available = Math.max(0, w - leading - trailing - gap);

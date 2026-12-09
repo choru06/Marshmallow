@@ -12,8 +12,14 @@ Item {
     property bool animateOnCompleted: true
     // Hidden hosts may update their logical destination without animating.
     property bool presentationActive: true
-    onPresentationActiveChanged: if (initialized && !presentationActive) settle()
+    onPresentationActiveChanged: if (initialized && !presentationActive) {
+        trackingSuppressed = tracking;
+        settle();
+    }
     property bool tracking: false
+    // Retire the old contact without writing the owner's tracking binding.
+    property bool trackingSuppressed: false
+    readonly property bool trackingActive: tracking && !trackingSuppressed && presentationActive
     property real trackProgress: 0
     // Progress velocity is in reveal units per second, not pixels.
     property real trackVelocity: 0
@@ -53,8 +59,8 @@ Item {
     property var ordinaryCurve: []
     property var ordinaryCurves: []
     property bool measurePaintVelocity: false
-    readonly property var paintVelocity: !measurePaintVelocity || !style.spatial ? [0,0]
-        : tracking ? [-anchorX*trackVelocity,-anchorY*trackVelocity]
+    readonly property var paintVelocity: !presentationActive || trackingSuppressed || !measurePaintVelocity || !style.spatial ? [0,0]
+        : trackingActive ? [-anchorX*trackVelocity,-anchorY*trackVelocity]
         : kineticMovement.running ? [kineticMovement.velocities[1] || 0,kineticMovement.velocities[2] || 0]
         : movement.running && ordinaryDuration>0 ? [ordinaryAxisVelocity(1),ordinaryAxisVelocity(2)] : [0,0]
     function ordinaryAxisVelocity(i) {
@@ -102,7 +108,7 @@ Item {
         releaseTurn.stop();
         releasePending = false;
         releaseVelocity = 0;
-        if (tracking) {
+        if (trackingActive && presentationActive && !trackingSuppressed) {
             captureAnchor(true);
             follow();
             return;
@@ -117,7 +123,8 @@ Item {
     }
     function moveToTarget(restartEntry) {
         if (!initialized) return;
-        if (tracking) { follow(); return; }
+        if (!presentationActive || trackingSuppressed) { settle(); return; }
+        if (trackingActive) { follow(); return; }
         let inherited = !restartEntry && !releasePending && kineticMovement.running
             ? kineticMovement.currentVelocities() : null;
         if (inherited === null && !restartEntry && !releasePending && movement.running
@@ -188,7 +195,13 @@ Item {
     function replayContinuous() { if (shown) moveToTarget(!running); }
     onShownChanged: if (!releasePending) moveToTarget(false)
     onTrackingChanged: if (initialized) {
-        if (tracking) {
+        if (tracking && !presentationActive) {
+            trackingSuppressed = true;
+            settle();
+        } else if (!tracking && trackingSuppressed) {
+            trackingSuppressed = false;
+            settle();
+        } else if (tracking) {
             releasePending = false;
             releaseTurn.stop();
             captureAnchor(restingClosed);
@@ -208,10 +221,11 @@ Item {
         interval: 0
         onTriggered: if (transition.releasePending && !transition.tracking) transition.moveToTarget(false)
     }
-    onTrackProgressChanged: if (initialized && tracking) follow()
-    onRunningChanged: if (!running && !shown && !tracking) restingClosed = true
+    onTrackProgressChanged: if (initialized && presentationActive && !trackingSuppressed && trackingActive) follow()
+    onRunningChanged: if (!running && !shown && !trackingActive) restingClosed = true
     Component.onCompleted: {
         initialized = true;
+        trackingSuppressed = tracking && !presentationActive;
         if (shown && animateOnCompleted) moveToTarget(true);
         else settle();
     }

@@ -26,7 +26,10 @@ def compat_candidate(path, mode):
             or not stat.S_ISREG(mode) or len(path) > 4096
             or UNSAFE_PATH.search(path) is not None):
         return False
-    suffix = document_suffix(path)
+    return _compat_suffix_allowed(document_suffix(path), mode)
+
+
+def _compat_suffix_allowed(suffix, mode):
     # Metadata only during scanning. Extensionless/executable files may be ELF.
     return suffix in COMPAT_SUFFIXES or not suffix or bool(mode & 0o111)
 

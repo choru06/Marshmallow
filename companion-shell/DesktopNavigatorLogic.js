@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 .pragma library
+.import "WindowSearchLogic.js" as Search
 const kinds=["all","apps","groups","workspaces","profiles","tools"];
 const tools=[
     {key:"overview",title:"작업 공간 Overview",detail:"workspace task view 미션 컨트롤"},
@@ -18,9 +19,7 @@ const tools=[
 function marker(s) { return typeof s==="string"&&/^[0-9a-f]{16}$/.test(s); }
 function integer(n,a,b) { return Number.isInteger(n)&&n>=a&&n<=b; }
 function validSpec(s) {
-    return !!s&&typeof s.query==="string"&&Array.from(s.query).length<=128
-        &&!(/[\u0000-\u001f\u007f-\u009f]/.test(s.query))
-        &&(s.query.trim()===""||s.query.trim().split(/\s+/).length<=8)
+    return !!s&&Search.validQuery(s.query)
         &&kinds.includes(s.kind)&&integer(s.page,0,65535);
 }
 function liveKind(kind) { return ["all","apps","groups","workspaces"].includes(kind); }
@@ -52,7 +51,7 @@ function initials(s) {
     return Array.from(s,c=>{const n=c.charCodeAt(0);return n>=0xac00&&n<=0xd7a3?letters[Math.floor((n-0xac00)/588)]:c;}).join("");
 }
 function localScore(query,fields) {
-    const tokens=query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    const tokens=Search.queryTokens(query.toLowerCase());
     const values=fields.map(v=>String(v).toLowerCase());
     let score=0;
     for (const t of tokens) {

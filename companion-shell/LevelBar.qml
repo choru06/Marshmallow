@@ -56,7 +56,8 @@ Slider {
     // Opt-in for callers that need the HIG's two-row layout on compact widths.
     property bool adaptiveLabel: false
     readonly property var readout: Geometry.readout(background ? background.width : width,
-        caption.implicitWidth, Math.max(valueMeasure.implicitWidth, currentValueMeasure.implicitWidth), adaptiveLabel)
+        caption.implicitWidth, Math.max(valueMeasure.implicitWidth, endValueMeasure.implicitWidth,
+            currentValueMeasure.implicitWidth), adaptiveLabel)
     readonly property bool stackedLabel: readout.stacked
     readonly property bool separateReadout: readout.separate
     readonly property real titleHeight: Math.max(22, caption.implicitHeight)
@@ -190,7 +191,8 @@ Slider {
     // A mouse wheel or a two-finger trackpad scroll moves one step per notch.
     // Trackpads send small fractions of a notch; they add up to whole steps,
     // so a gentle scroll changes nothing and a long one is not a flood of writes.
-    property real wheelRemainder: 0
+    // Remainder is in integer angleDelta units, not fractional notches.
+    property int wheelRemainder: 0
     WheelHandler {
         id: wheel
         objectName: "levelWheel"
@@ -392,8 +394,13 @@ Slider {
         Text {
             id: valueMeasure
             visible: false
-            text: Math.max(Math.abs(bar.from), Math.abs(bar.to),
-                Number.isFinite(bar.level) ? Math.abs(Math.round(bar.level)) : 0) + "%"
+            text: Math.round(bar.from) + "%"
+            font: valueLabel.font
+        }
+        Text {
+            id: endValueMeasure
+            visible: false
+            text: Math.round(bar.to) + "%"
             font: valueLabel.font
         }
         Text {
