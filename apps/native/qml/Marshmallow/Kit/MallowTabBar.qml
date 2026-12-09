@@ -26,7 +26,7 @@ TabBar {
     }
     readonly property var widthPlan: allocate(naturalWidths,availableWidth,spacing,theme.target)
     // An implicit-width bar cannot derive its width from assigned tab widths.
-    implicitWidth: widthPlan.naturalTotal + leftPadding + rightPadding
+    implicitWidth: allocate(naturalWidths,0,spacing,theme.target).naturalTotal + leftPadding + rightPadding
     background: Rectangle {
         color: control.theme.card
         radius: Math.min(control.theme.radius, width / 2, height / 2)
