@@ -302,13 +302,21 @@ class MusicLibrary:
             count = self.db.execute('SELECT count(*) FROM tracks').fetchone()[0]
             for row in rows:
                 _validate_observation(row)
-                old = self.db.execute('SELECT id FROM tracks WHERE path=?', (row['path'],)).fetchone()
+                values = tuple(row[k] for k in ('identity', 'title', 'artist', 'album', 'duration', 'art'))
+                # Compare in SQLite without returning the stored artwork to
+                # Python. A repeat import need not construct a new row.
+                old = self.db.execute(
+                    'SELECT id,(identity,title,artist,album,duration,art) IS (?,?,?,?,?,?) AS unchanged '
+                    'FROM tracks WHERE path=?', (*values, row['path'])).fetchone()
                 if old is None:
                     if count >= MAX_TRACKS:
                         raise ValueError('library-limit')
                     count += 1
-                self.db.execute('INSERT INTO tracks VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(path) DO UPDATE SET identity=excluded.identity,title=excluded.title,artist=excluded.artist,album=excluded.album,duration=excluded.duration,art=excluded.art',
-                                (old['id'] if old else uuid.uuid4().hex, *(row[k] for k in ('path', 'identity', 'title', 'artist', 'album', 'duration', 'art'))))
+                    self.db.execute('INSERT INTO tracks VALUES (?,?,?,?,?,?,?,?)',
+                                    (uuid.uuid4().hex, row['path'], *values))
+                elif not old['unchanged']:
+                    self.db.execute('UPDATE tracks SET identity=?,title=?,artist=?,album=?,duration=?,art=? WHERE id=?',
+                                    (*values, old['id']))
 
             # Recheck all observations before committing the batch.
             for row in rows:
