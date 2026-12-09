@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Pure geometry and ranking for explicitly accepted snap suggestions.
 use smithay::utils::{Logical, Rectangle};
-use super::geometry::{snap_rect, SizeLimits, SnapSide, SnapZone};
+use super::geometry::{snap_rect, GridCell, SizeLimits, SnapSide, SnapZone, ThirdSpan};
 
 pub type Rect = Rectangle<i32, Logical>;
 pub const MAX_CANDIDATES: usize = 32;
@@ -38,6 +38,18 @@ pub fn family(anchor: SnapSide, custom: impl IntoIterator<Item = SnapZone>) -> V
         Top | Bottom => vec![Top, Bottom],
         TopLeft | TopRight | BottomLeft | BottomRight => vec![TopLeft, TopRight, BottomLeft, BottomRight],
         Zone(_) => custom.into_iter().take(32).map(Zone).collect(),
+        Columns(_) => [ThirdSpan::First, ThirdSpan::Middle, ThirdSpan::Last,
+            ThirdSpan::FirstTwo, ThirdSpan::LastTwo].into_iter().map(Columns).collect(),
+        Rows(_) => [ThirdSpan::First, ThirdSpan::Middle, ThirdSpan::Last,
+            ThirdSpan::FirstTwo, ThirdSpan::LastTwo].into_iter().map(Rows).collect(),
+        Grid(cell) => {
+            let (columns,rows)=cell.dimensions();
+            (0..rows).flat_map(|row| (0..columns).filter_map(move |column|
+                GridCell::new(column,columns,row,rows).map(Grid))).collect()
+        },
+        // Fill has no remaining area; viewport slots are owned by a dynamic
+        // paging/scrolling layout, not by manually accepted static suggestions.
+        Fill | Viewport(_) => Vec::new(),
     }
 }
 
@@ -180,6 +192,46 @@ impl<K: Copy + Eq,T> Pick<K,T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::super::geometry::{GridCell, ThirdSpan, viewport_plan};
+
+    #[test]
+    fn thirds_offer_exact_complements_without_crossing_the_anchor() {
+        use ThirdSpan::*;
+        let usable=r(-30,40,1001,701);
+        for (anchor,complement,expected) in [
+            (SnapSide::Columns(First),SnapSide::Columns(LastTwo),r(303,40,668,701)),
+            (SnapSide::Rows(LastTwo),SnapSide::Rows(First),r(-30,40,1001,233)),
+        ] {
+            let occupied=snap_rect(usable,anchor,SizeLimits::default()).unwrap();
+            let targets=vacant(usable,family(anchor,[]),&[occupied]);
+            assert_eq!(targets[0],(complement,expected));
+            assert!(targets.iter().all(|(_,target)| !overlaps(*target,occupied)));
+        }
+    }
+
+    #[test]
+    fn grid_family_retains_dimensions_and_uses_every_other_cell() {
+        let usable=r(-30,40,1001,701);
+        let anchor=SnapSide::Grid(GridCell::new(1,3,0,2).unwrap());
+        let occupied=snap_rect(usable,anchor,SizeLimits::default()).unwrap();
+        let targets=vacant(usable,family(anchor,[]),&[occupied]);
+        assert_eq!(targets.len(),5);
+        assert_eq!(targets.iter().map(|(_,rect)| i64::from(rect.size.w)*i64::from(rect.size.h)).sum::<i64>()
+            + i64::from(occupied.size.w)*i64::from(occupied.size.h),1001*701);
+        for row in 0..2 {
+            for column in 0..3 {
+                let side=SnapSide::Grid(GridCell::new(column,3,row,2).unwrap());
+                if side!=anchor { assert!(targets.iter().any(|(target,_)| *target==side)); }
+            }
+        }
+    }
+
+    #[test]
+    fn fill_and_dynamic_viewports_offer_no_unrelated_static_slots() {
+        assert!(family(SnapSide::Fill,[]).is_empty());
+        let plan=viewport_plan(r(0,0,1000,800),&[SizeLimits::default();3],0,2).unwrap();
+        for side in plan { assert!(family(side,[]).is_empty()); }
+    }
     fn r(x:i32,y:i32,w:i32,h:i32)->Rect { Rect::new((x,y).into(),(w,h).into()) }
     #[test]
     fn cards_are_bounded_nonoverlapping_and_page_around_selection() {

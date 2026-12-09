@@ -20,3 +20,10 @@ function gripY(height, gripHeight, direction, reveal) {
     const active = direction > 0 ? inset : Math.max(0, height - gripHeight - inset);
     return rest + (active - rest) * clamp(reveal, 0, 1);
 }
+
+// Ready is the recognizer's release candidate, not animated progress.
+function detentPose(availableWidth, gripWidth, ready) {
+    const width = Number.isFinite(gripWidth) ? Math.max(0, gripWidth) + 18 : 0;
+    return {visible: ready === true && width > 18
+        && Number.isFinite(availableWidth) && availableWidth >= width, width: width};
+}

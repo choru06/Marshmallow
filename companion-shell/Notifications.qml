@@ -348,7 +348,21 @@ Item {
                     label: page.timedQuietActive ? "임시 방해 금지 해제, " + page.center.temporaryQuietRemaining + "분 남음"
                         : timedQuietPanel.choosingDuration ? "1시간 방해 금지" : text
                     disabledReason: "제어 센터에서 방해 금지를 끌 수 있습니다."
+                    // One control changes meaning when another output starts or
+                    // ends quiet mode. A held gesture must not follow that change.
+                    property var heldIntent: null
+                    property bool invalidated: false
+                    readonly property var liveIntent: ({center:page.center,
+                        until:page.center ? page.center.temporaryQuietUntil : 0,
+                        active:page.timedQuietActive, allowed:visible && enabled
+                            && page.stateModel.page==="notifications"})
+                    onLiveIntentChanged: if (heldIntent && !Policy.sameQuietIntent(heldIntent,liveIntent)) invalidated=true
+                    onPressed: { heldIntent=liveIntent; invalidated=!liveIntent.allowed; }
+                    onCanceled: { heldIntent=null; invalidated=false; }
                     onClicked: {
+                        const valid=!invalidated && (!heldIntent || Policy.sameQuietIntent(heldIntent,liveIntent));
+                        heldIntent=null; invalidated=false;
+                        if (!valid || !liveIntent.allowed) return;
                         if (page.timedQuietActive) page.center.stopTemporaryQuiet();
                         else if (timedQuietPanel.choosingDuration) page.center.startTemporaryQuiet(60);
                     }

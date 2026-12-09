@@ -57,6 +57,45 @@ def elf(bits=64, endian='<'):
     return raw
 
 
+def elf_many(n, bits=64, endian='<', gap=0, paths=True):
+    names = bytearray(b'\0')
+    needed = []
+    for i in range(n):
+        needed.append(len(names))
+        names.extend(f'libTest-{i}.so.1'.encode() + b'\0' + b'X' * gap)
+    runpath = len(names)
+    names.extend(b'$ORIGIN/../lib\0')
+    dynamic = ([(1, i) for i in needed] + [(5, 0x3000), (10, len(names))]
+               + ([(29, runpath)] if paths else []) + [(0, 0)])
+    raw = bytearray(0x2000 + len(names))
+    raw[:7] = b'\x7fELF' + bytes((2 if bits == 64 else 1, 1 if endian == '<' else 2, 1))
+    hdr = 'HHIQQQIHHHHHH' if bits == 64 else 'HHIIIIIHHHHHH'
+    entry_size = 56 if bits == 64 else 32
+    header_size = 64 if bits == 64 else 52
+    struct.pack_into(endian + hdr, raw, 16, 2, 62, 1, 0, header_size, 0, 0,
+                     header_size, entry_size, 3, 0, 0, 0)
+
+    def segment(i, kind, offset, address, size):
+        if bits == 64:
+            struct.pack_into(endian + 'IIQQQQQQ', raw, header_size + i * entry_size,
+                             kind, 4, offset, address, 0, size, size, 1)
+        else:
+            struct.pack_into(endian + 'IIIIIIII', raw, header_size + i * entry_size,
+                             kind, offset, address, 0, size, size, 4, 1)
+
+    interp = b'/lib/ld-test.so\0'
+    fmt = endian + ('qQ' if bits == 64 else 'iI')
+    step = struct.calcsize(fmt)
+    segment(0, 1, 0, 0x1000, len(raw))
+    segment(1, 3, 0x180, 0x1180, len(interp))
+    segment(2, 2, 0x200, 0x1200, len(dynamic) * step)
+    raw[0x180:0x180 + len(interp)] = interp
+    raw[0x2000:] = names
+    for i, pair in enumerate(dynamic):
+        struct.pack_into(fmt, raw, 0x200 + i * step, *pair)
+    return bytes(raw)
+
+
 class BinaryDetailsTests(unittest.TestCase):
     def pe(self, raw):
         return pe_details(io.BytesIO(raw), len(raw), 64)
@@ -106,6 +145,57 @@ class BinaryDetailsTests(unittest.TestCase):
         self.assertEqual(dependency_hints({'kind': 'apk', 'abis': ['x86'], 'host': 'x86_64'}), [])
         self.assertEqual(dependency_hints({'kind': 'apk', 'abis': [], 'host': 'aarch64'}), [])
 
+
+    def test_dense_elf_names_share_one_bounded_read(self):
+        class Counting(io.BytesIO):
+            def __init__(self, data):
+                super().__init__(data)
+                self.calls = []
+
+            def read(self, n=-1):
+                self.calls.append((self.tell(), n))
+                return super().read(n)
+
+        for bits in (32, 64):
+            for endian in ('<', '>'):
+                raw = elf_many(64, bits, endian)
+                stream = Counting(raw)
+                got = elf_details(stream, len(raw), search_paths=True)
+                self.assertEqual(got['status'], 'parsed')
+                self.assertEqual(got['libraries'], sorted(f'libTest-{i}.so.1' for i in range(64)))
+                self.assertEqual(got['search_paths'], {'runpath': '$ORIGIN/../lib'})
+                self.assertEqual(len(stream.calls), 7)
+                bulk = [n for offset, n in stream.calls if offset == 0x2001]
+                self.assertEqual(len(bulk), 1)
+                self.assertLessEqual(bulk[0], 64 * 256)
+
+        raw = elf_many(64, gap=512)
+        stream = Counting(raw)
+        self.assertEqual(elf_details(stream, len(raw), search_paths=True)['status'], 'parsed')
+        self.assertEqual(len(stream.calls), 70)
+
+    def test_failed_bulk_read_uses_original_reads_and_rejects_bad_names(self):
+        class BulkFailure(io.BytesIO):
+            failures = 0
+
+            def read(self, n=-1):
+                if self.tell() == 0x2001 and n > 256:
+                    self.failures += 1
+                    raise OSError('bulk read unavailable')
+                return super().read(n)
+
+        raw = elf_many(64)
+        stream = BulkFailure(raw)
+        self.assertEqual(elf_details(stream, len(raw), search_paths=True),
+                         elf_details(io.BytesIO(raw), len(raw), search_paths=True))
+        self.assertEqual(stream.failures, 1)
+        invalid = bytearray(raw)
+        invalid[0x2001:0x2101] = b'A' * 256  # no NUL in the name's 256-byte window
+        self.assertEqual(self.elf(invalid)['status'], 'unavailable')
+        invalid = bytearray(raw)
+        invalid[0x2001] = 0x1b
+        self.assertEqual(self.elf(invalid)['status'], 'unavailable')
+        self.assertEqual(self.elf(elf_many(257))['status'], 'unavailable')
 
 if __name__ == '__main__':
     unittest.main()

@@ -54,6 +54,13 @@ function keyedPatch(current, next) {
     for (let at = tails.length ? tails[tails.length - 1] : -1; at >= 0; at = previous[at])
         stationary.add(wanted[at]);
 
+    // Sparse edits and ordered insertions keep the low-overhead array path.
+    // Only large, dense string-key reorders amortize the rank index setup.
+    if (rows.length >= 4096 && rows.length - stationary.size >= 2048
+            && rows.every(key => typeof key === "string")
+            && wanted.every(key => typeof key === "string"))
+        return densePatch(rows, wanted, positions, stationary, steps);
+
     // Work backwards, placing new/moved rows before the next target key.
     // Qt ListModel.move uses the final index, after removing the source row.
     for (let index = wanted.length - 1; index >= 0; --index) {
@@ -80,6 +87,64 @@ function keyedPatch(current, next) {
                 steps.push({op: "move", from: from, to: to});
                 rows.splice(to, 0, rows.splice(from, 1)[0]);
             }
+        }
+    }
+    return steps;
+}
+
+// Dense reorders reserve stable slots for old rows and their final locations.
+// A Fenwick tree counts occupied slots, giving each live index in O(log n).
+// The reverse traversal is identical to the array planner: a final slot is
+// before the next stationary row (or at the tail), and processed rows stay
+// in final order. Unprocessed rows retain their original slots.
+function densePatch(rows, wanted, positions, stationary, steps) {
+    const original = new Int32Array(rows.length);
+    const target = new Int32Array(wanted.length);
+    const tree = new Int32Array(rows.length + wanted.length + 1);
+    let slot = 0, at = 0;
+    for (let i = 0; i < rows.length; ++i) {
+        if (stationary.has(rows[i])) {
+            while (wanted[at] !== rows[i]) target[at++] = ++slot;
+            target[at++] = slot + 1;
+        }
+        original[i] = ++slot;
+        tree[slot] = 1;
+    }
+    while (at < wanted.length) target[at++] = ++slot;
+    // Linear construction of the Fenwick tree from the initial occupancy.
+    for (let i = 1; i <= slot; ++i) {
+        const parent = i + (i & -i);
+        if (parent <= slot) tree[parent] += tree[i];
+    }
+    function rank(index) {
+        let sum = 0;
+        for (let i = index - 1; i > 0; i -= i & -i) sum += tree[i];
+        return sum;
+    }
+    function change(index, delta) {
+        for (let i = index; i <= slot; i += i & -i) tree[i] += delta;
+    }
+    let length = rows.length;
+    for (let i = wanted.length - 1; i >= 0; --i) {
+        const key = wanted[i];
+        if (stationary.has(key)) continue;
+        const anchor = i + 1 === wanted.length ? length : rank(target[i + 1]);
+        if (!positions.has(key)) {
+            let first = i;
+            while (first > 0 && !positions.has(wanted[first - 1])) --first;
+            for (let j = i; j >= first; --j) {
+                steps.push({op: "insert", index: anchor, key: wanted[j]});
+                change(target[j], 1);
+                ++length;
+            }
+            i = first;
+        } else {
+            const source = original[positions.get(key)];
+            const from = rank(source);
+            const to = anchor - (from < anchor ? 1 : 0);
+            if (from !== to) steps.push({op: "move", from, to});
+            change(source, -1);
+            change(target[i], 1);
         }
     }
     return steps;

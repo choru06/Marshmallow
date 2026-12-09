@@ -32,44 +32,55 @@ def text_pdf(lines):
 
 class SearchCacheTests(unittest.TestCase):
     def setUp(self):
-        first = core.load_document('a.pdf',text_pdf(['Blender asset','Mallow','']))
-        second = core.load_document('b.pdf',text_pdf(['Blender render','Other']))
-        self.docs, self.pages = core.append_document((),(),first)
-        self.docs, self.pages = core.append_document(self.docs,self.pages,second)
-        self.cache = core.SearchCache()
+        first = core.load_document('a.pdf', text_pdf(['Blender asset', 'Mallow', '']))
+        second = core.load_document('b.pdf', text_pdf(['Blender render', 'Other']))
+        self.docs, self.pages = core.append_document((), (), first)
+        self.docs, self.pages = core.append_document(self.docs, self.pages, second)
 
-    def search(self, query, pages=None):
-        return core.search_pages(self.docs,self.pages if pages is None else pages,query,cache=self.cache)
+    def test_duplicate_pages_extract_once_even_without_cache(self):
+        layout = (core.Page(1,0,1), core.Page(0,1), core.Page(0,0,3),
+                  core.Page(0,0), core.Page(1,0), core.Page(1,1))
+        real = core.pdfium.PdfDocument
+        reads = []
+        class Counted:
+            def __init__(self, data):
+                self.doc = real(data)
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                self.doc.close()
+            def __getitem__(self, number):
+                reads.append(number)
+                return self.doc[number]
+        with patch.object(core.pdfium, 'PdfDocument', side_effect=Counted):
+            self.assertEqual(core.search_pages(self.docs, layout, 'BLENDER'), [0,2,3,4])
+        self.assertEqual(len(reads),4)
 
-    def test_warm_search_no_pdfium_calls_and_layout_order(self):
-        self.assertEqual(self.search('blender'),[0,3])
-        self.assertEqual(len(self.cache.texts),5)
-        self.assertIn('',self.cache.texts.values())
-        layout=(core.Page(1,0,1),core.Page(0,1),core.Page(0,0,3),core.Page(0,0),core.Page(1,1))
-        with patch.object(core.pdfium,'PdfDocument',side_effect=AssertionError('warm search reopened PDF')):
-            self.assertEqual(self.search('BLENDER',layout),[0,2,3])
-            self.assertEqual(self.search('mallow',layout),[1])
-            self.assertEqual(self.search('missing',layout),[])
+    def test_partial_cache_stays_stable_and_layout_releases_removed_pages(self):
+        from sys import getsizeof
+        # Fill only two short page strings, not the whole document.
+        cache = core.PdfTextCache(max_bytes=getsizeof('Blender asset')+getsizeof('Mallow'))
+        self.assertEqual(core.search_pages(self.docs,self.pages,'blender',cache=cache),[0,3])
+        keys = set(cache._items)
+        self.assertGreater(len(keys),0)
+        self.assertLess(len(keys),len(self.pages))
+        self.assertEqual(core.search_pages(self.docs,self.pages,'mallow',cache=cache),[1])
+        self.assertEqual(set(cache._items),keys)
+        self.assertLessEqual(cache._bytes,cache._max_bytes)
+        visible = tuple(page for page in self.pages if (page.source,page.number) not in keys)
+        self.assertTrue(visible)
+        core.search_pages(self.docs,visible,'other',cache=cache)
+        self.assertTrue(keys.isdisjoint(cache._items))
+        self.assertGreater(len(cache._items),0)
 
-    def test_new_document_tuple_and_clear(self):
-        self.search('Blender')
-        other=core.load_document('a.pdf',text_pdf(['Completely different']))
-        docs,pages=core.append_document((),(),other)
-        self.assertEqual(core.search_pages(docs,pages,'Blender',cache=self.cache),[])
-        self.assertEqual(len(self.cache.texts),1)
-        self.assertIs(self.cache.documents,docs)
-        self.assertEqual(core.search_pages(docs,pages,'  ',cache=self.cache),[])
-        self.assertIsNone(self.cache.documents)
-        self.assertEqual(self.cache.bytes,0)
-
-    def test_budget_and_failure_do_not_change_results(self):
-        self.cache=core.SearchCache(300)
-        self.assertEqual(self.search('blender'),[0,3])
-        self.assertLessEqual(self.cache.bytes,300)
-        self.assertGreater(len(self.cache.texts),0)
-        self.assertLess(len(self.cache.texts),5)
-        self.assertEqual(self.search('Mallow'),[1])
+    def test_clear_and_failure_drop_cached_content(self):
+        cache = core.PdfTextCache()
+        self.assertEqual(core.search_pages(self.docs,self.pages,'Blender',cache=cache),[0,3])
+        self.assertEqual(core.search_pages(self.docs,self.pages,'  ',cache=cache),[])
+        self.assertIsNone(cache._documents)
+        self.assertEqual(cache._bytes,0)
+        core.search_pages(self.docs,self.pages,'Blender',cache=cache)
         with self.assertRaises((ValueError,IndexError,core.pdfium.PdfiumError)):
-            self.search('Blender',(core.Page(0,0),core.Page(0,999)))
-        self.assertIsNone(self.cache.documents)
-        self.assertEqual(self.cache.bytes,0)
+            core.search_pages(self.docs,(core.Page(0,0),core.Page(0,999)),'Blender',cache=cache)
+        self.assertIsNone(cache._documents)
+        self.assertEqual(cache._bytes,0)

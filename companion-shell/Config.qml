@@ -504,14 +504,15 @@ Scope {
             lastGoodAvailable = false;
             lastGoodSavedAt = "";
         }
+        rescue.ticket++;
         rescue.reply = "";
         rescue.outputDone = false;
         rescue.exitDone = false;
         rescue.exitCode = -1;
         rescue.command = ["python3", "-B", "-c", SettingsSchema.rescueHelper, action, settingsPath, String(SettingsSchema.schemaVersion)];
-        rescue.running = true;
         rescueDeadline.restart();
         rescueLaunch.restart();
+        rescue.running = true;
         return true;
     }
     function finishRescue() {
@@ -599,26 +600,34 @@ Scope {
     Process {
         id: rescue
         objectName: "settingsRescue"
+        property int ticket: 0
         property string reply: ""
         property bool outputDone: false
         property bool exitDone: false
         property int exitCode: -1
         stdout: StdioCollector {
             onStreamFinished: {
+                if (config.rescueAction === "" || rescue.outputDone) return;
                 rescue.reply = text;
                 rescue.outputDone = true;
                 if (rescue.exitDone) config.finishRescue();
             }
         }
         onExited: (exitCode, exitStatus) => {
+            if (config.rescueAction === "" || rescue.exitDone) return;
             rescue.exitCode = exitStatus === 0 ? exitCode : -1;
             rescue.exitDone = true;
-            if (rescue.outputDone) Qt.callLater(config.finishRescue);
+            rescueDeadline.stop();
+            rescueLaunch.stop();
+            const ticket = rescue.ticket;
+            if (rescue.outputDone) Qt.callLater(() => {
+                if (rescue.ticket === ticket) config.finishRescue();
+            });
             else rescueDrain.restart();
         }
     }
     // The last output can arrive after the exit; wait for it a little.
-    Timer { id: rescueDrain; interval: 2000; onTriggered: config.finishRescue() }
+    Timer { id: rescueDrain; interval: 2000; onTriggered: if (rescue.exitDone) config.finishRescue() }
     Timer {
         id: rescueLaunch
         interval: 2000
@@ -626,9 +635,10 @@ Scope {
     }
     Timer {
         id: rescueDeadline
+        objectName: "settingsRescueDeadline"
         interval: 15000
         onTriggered: {
-            if (config.rescueAction === "") return;
+            if (config.rescueAction === "" || rescue.exitDone) return;
             // Even a success line received just before the deadline is not
             // a confirmed operation until normal process exit.
             rescue.exitCode = -1;
