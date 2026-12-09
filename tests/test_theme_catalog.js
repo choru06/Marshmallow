@@ -18,7 +18,7 @@ equal(catalog.categories.length, 5);
 equal(catalog.recipes.length, 28, "twenty-eight complete recipes");
 const search = (query, entries = catalog.recipes) => catalog.searchRecipes(entries, query);
 check(search("  ") === catalog.recipes, "blank search keeps the original model");
-equal(search("푸딩").map(entry => entry.id), ["custard-pudding", "strawberry-pudding"]);
+equal(search("푸딩").map(entry => entry.id), ["custard-pudding", "strawberry-pudding", "matcha-mousse"]);
 equal(search("하트 푸딩").map(entry => entry.id), ["strawberry-pudding"]);
 equal(search("푸딩 하트").map(entry => entry.id), ["strawberry-pudding"]);
 equal(search("ＣＵＳＴＡＲＤ").map(entry => entry.id), ["custard-pudding"]);

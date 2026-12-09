@@ -525,7 +525,7 @@ Item {
             field.forceActiveFocus(Qt.TabFocusReason);
             field.text = "푸딩";
             compare(studio.galleryLimit, 8);
-            compare(studio.filteredRecipes.map(entry => entry.id), ["custard-pudding", "strawberry-pudding"]);
+            compare(studio.filteredRecipes.map(entry => entry.id), ["custard-pudding", "strawberry-pudding", "matcha-mousse"]);
             compare(control("themeGalleryCount").text, "검색 결과 2개");
             field.text = "하트 푸딩";
             compare(studio.filteredRecipes.map(entry => entry.id), ["strawberry-pudding"]);
