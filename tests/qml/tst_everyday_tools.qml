@@ -761,6 +761,32 @@ Item {
             back.text = "#fff";
             compare(child("colorContrast").text, "대비 21.00:1");
         }
+        function test_color_held_copy_cannot_retarget_and_unrelated_inputs_do_not_cancel() {
+            create(toolsComponent);
+            click(child("toolTab_color"));
+            const front=child("colorForeground"),back=child("colorBackground"),alpha=child("colorOpacity");
+            front.text="#123456"; back.text="#FFFFFF"; alpha.text="50";
+            const hex=child("copyColorHEX"), composite=child("copyColorComposite");
+            Quickshell.clipboardText="sentinel";
+            hex.forceActiveFocus(Qt.TabFocusReason);
+            keyPress(Qt.Key_Space);
+            verify(hex.armed);
+            front.text="#654321"; front.text="#123456";
+            keyRelease(Qt.Key_Space);
+            compare(Quickshell.clipboardText,"sentinel");
+            keyPress(Qt.Key_Space);
+            back.text="#EEEEEE"; alpha.text="60";
+            keyRelease(Qt.Key_Space);
+            compare(Quickshell.clipboardText,"#123456");
+            composite.forceActiveFocus(Qt.TabFocusReason);
+            keyPress(Qt.Key_Space);
+            verify(composite.armed);
+            back.text="#FFFFFF";
+            keyRelease(Qt.Key_Space);
+            compare(Quickshell.clipboardText,"#123456");
+            keyClick(Qt.Key_Return);
+            compare(Quickshell.clipboardText,child("colorComposite").text.split(" ").pop());
+        }
         function test_color_normalized_linear_channels_independent_and_copy() {
             create(toolsComponent,{width:300,height:320});
             click(child("toolTab_color"));
