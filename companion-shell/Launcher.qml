@@ -701,7 +701,7 @@ ColumnLayout {
         scopedQuickMessage = "";
     }
     function scopedPreviewKind(row) {
-        return row && row.kind === "file"
+        return Scoped.canOpen(row)
             ? FileView.previewKind({name:row.path.split("/").pop(),canOpen:true}) : "";
     }
     function scopedRowFor(result) {
@@ -740,7 +740,7 @@ ColumnLayout {
         const command = ["python3","-B",Quickshell.shellPath("favorite_folders.py"),
             kind === "copy" ? "copy-result" : kind === "open" ? "open-result" : "preview-result",row.root,row.path];
         if (kind === "copy") command.push(row.kind);
-        if (kind === "open") command.push(row.openToken);
+        if (kind === "open" || kind === "preview") command.push(row.openToken);
         if (scopedRequest.start(command)) return true;
         scopedQuickMessage = "요청을 시작하지 못했습니다. 다시 시도하세요.";
         return false;
@@ -824,7 +824,7 @@ ColumnLayout {
                     }
                     library.scopedQuickMessage = "기본 앱으로 열지 못했습니다. 파일 관리자에서 확인하세요.";
                     return;
-                } else if (result.value.path === row.path
+                } else if (Scoped.previewReply(result.value,row)
                         && FileView.validPreviewContent(result.value,library.scopedPreviewKind(row))) {
                     library.scopedPreview = result.value;
                     library.scopedQuickMessage = "";
