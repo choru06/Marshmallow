@@ -159,6 +159,7 @@ Item {
                 const priorWidth = light.minimumReadWidth;
                 config.textScale = 1.5;
                 tryVerify(() => light.minimumReadWidth > priorWidth);
+                studioViewport.width = 300;
                 tryCompare(grid,"columns",1);
                 compare(heading.font.pixelSize,config.typeScale.body);
                 compare(selection.font.pixelSize,config.typeScale.control);

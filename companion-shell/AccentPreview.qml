@@ -94,7 +94,11 @@ Rectangle {
             color: preview.colors.tint
             Text {
                 id: selectionLabel
-                anchors.fill: parent
+                // Height follows wrapped text, not the height of the face
+                // which in turn follows this label's contentHeight.
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
                 anchors.leftMargin: 10
                 anchors.rightMargin: 10
                 horizontalAlignment: Text.AlignHCenter
@@ -116,7 +120,11 @@ Rectangle {
             Text {
                 id: actionLabel
                 objectName: "accentPreviewActionInk"
-                anchors.fill: parent
+                // Height follows wrapped text, not the height of the face
+                // which in turn follows this label's contentHeight.
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
                 anchors.leftMargin: 10
                 anchors.rightMargin: 10
                 horizontalAlignment: Text.AlignHCenter
