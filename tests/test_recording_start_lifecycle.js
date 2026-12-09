@@ -6,7 +6,7 @@ const path=require("node:path");
 const source=fs.readFileSync(path.join(__dirname,"../companion-shell/RecordingState.qml"),"utf8");
 function fixture(){
     const timer=()=>({running:false,restart(){this.running=true},start(){this.running=true},stop(){this.running=false}});
-    const s={resultBusy:false,resultInfo:null,nativeMode:false,allowed:true,phase:"idle",generation:0,launchGate:{attempt:null},aborting:false,exitSeen:false,
+    const s={resultBusy:false,resultInfo:null,resultGate:{attempt:null},nativeMode:false,allowed:true,phase:"idle",generation:0,launchGate:{attempt:null},aborting:false,exitSeen:false,
         exitStatus:-1,exitCode:-1,terminal:null,stopReason:"",shutdownArmed:false,elapsed:0,startedAt:0,
         message:"",lastPath:"",startup:timer(),preparation:timer(),shutdown:timer(),drain:timer(),
         worker:{running:false,signals:[],signal(n){this.signals.push(n)}},Quickshell:{shellPath:s=>s}};
