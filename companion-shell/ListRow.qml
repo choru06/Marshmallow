@@ -3,6 +3,7 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import "icons/Fluent.js" as Fluent
 import "RowCapsule.js" as Capsule
+import "SemanticKeys.js" as SemanticKeys
 
 // A row inside a Group: an action with a chevron, or a switch when `toggle` is set.
 Button {
@@ -58,16 +59,13 @@ Button {
     Accessible.checkable: toggle
     Accessible.checked: toggle && current
     Accessible.onToggleAction: if (row.toggle && row.enabled) row.click()
-    // Return and keypad Enter activate the row (or flip its switch) like Space.
-    // A held key repeats nothing; a page's own Keys.onReturnPressed still wins.
+    // Share the same keyboard/controller contract as TouchButton.
+    // Space retains the native Button path; directional keys are not consumed.
     function handleActivationKey(event) {
-        if (event.key !== Qt.Key_Return && event.key !== Qt.Key_Enter) return false;
-        if ((event.modifiers & ~Qt.KeypadModifier) !== Qt.NoModifier) return false;
-        event.accepted = true;
-        if (!event.isAutoRepeat && row.enabled) row.click();
-        return true;
+        return SemanticKeys.press(event, row.enabled, () => row.click());
     }
     Keys.onPressed: event => row.handleActivationKey(event)
+    Keys.onReleased: event => SemanticKeys.release(event)
     PointerPull { id: pull; objectName: "listRowPointerPull"; control: row; theme: row.theme; pressed: row.pressed || row.down }
 
     background: Item {
