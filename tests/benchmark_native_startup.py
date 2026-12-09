@@ -3,10 +3,12 @@
 """Revision-matched offscreen Qt startup, data readiness and real input.
 
 The same harness runs both unmodified application entrypoints. Fresh process
-and isolated profile per sample; filesystem caches are NOT dropped. A Qt
+and isolated profile per sample (optionally primed); filesystem caches are NOT dropped. A Qt
 frameSwapped signal is not Wayland presentation or physical display latency.
 """
 import argparse
+from contextlib import contextmanager
+import platform
 import json
 import math
 import os
@@ -241,10 +243,11 @@ def revision(root):
     return sha
 
 
-def launch(root, app):
-    # Reuse the bounded process-group cleanup and private profile contract.
+@contextmanager
+def profile_environment(app):
+    # Keep each sample private; a primed sample reuses only its own profile.
     sys.path.insert(0, str(ROOT))
-    from apps.native.diagnostic import isolated_environment, run_command
+    from apps.native.diagnostic import isolated_environment
     with tempfile.TemporaryDirectory(prefix='mallow-startup-bench-') as tmp:
         env = isolated_environment(tmp)
         if app == 'files':
@@ -252,16 +255,57 @@ def launch(root, app):
             for i in range(FILES_COUNT - 1):
                 (home / f'item-{i:03d}.dat').touch()
             (home / 'z-target.dat').touch()
-        argv = [sys.executable, '-E', '-s', '-B', str(Path(__file__).resolve()), '--child', app]
-        start = time.monotonic_ns()
-        result = run_command(argv, cwd=root, env=env, timeout=30)
-        reports = [line[len(MARKER):] for line in result['output'].splitlines() if line.startswith(MARKER)]
-        if result['status'] != 'ok' or len(reports) != 1:
-            raise ValueError(f'{app}: {result["status"]}: {result["output"][-2000:]}')
-        record = json.loads(reports[0])
-        if record.get('app') != app:
-            raise ValueError('unexpected app identity')
-        return validate_sample(record, start)
+        yield env
+
+
+def launch(root, app, env=None):
+    if env is None:
+        with profile_environment(app) as fresh:
+            return launch(root, app, fresh)
+    # Reuse the bounded process-group cleanup contract.
+    from apps.native.diagnostic import run_command
+    argv = [sys.executable, '-E', '-s', '-B', str(Path(__file__).resolve()), '--child', app]
+    start = time.monotonic_ns()
+    result = run_command(argv, cwd=root, env=env, timeout=30)
+    reports = [line[len(MARKER):] for line in result['output'].splitlines() if line.startswith(MARKER)]
+    if result['status'] != 'ok' or len(reports) != 1:
+        raise ValueError(f'{app}: {result["status"]}: {result["output"][-2000:]}')
+    record = json.loads(reports[0])
+    if record.get('app') != app:
+        raise ValueError('unexpected app identity')
+    return validate_sample(record, start)
+
+
+def sample_launch(root, app, profile_mode, priming_samples):
+    if profile_mode == 'fresh':
+        return launch(root, app)
+    if profile_mode != 'primed':
+        raise ValueError('invalid profile mode')
+    with profile_environment(app) as env:
+        # The prime must pass the same readiness and real-input validation.
+        # Keep its evidence, but never mix it with the measured cohort.
+        priming_samples.append(launch(root, app, env))
+        return launch(root, app, env)
+
+
+def compare_metrics(baseline, candidate):
+    if set(baseline) != set(candidate):
+        raise ValueError('inconsistent comparison metrics')
+    comparison = {}
+    for app, phases in baseline.items():
+        if set(phases) != set(candidate[app]):
+            raise ValueError('inconsistent comparison phases')
+        comparison[app] = {}
+        for phase, before in phases.items():
+            after = candidate[app][phase]
+            if before['count'] != after['count']:
+                raise ValueError('inconsistent comparison sample counts')
+            comparison[app][phase] = {
+                key + '_speedup': before[key] / after[key]
+                if before[key] is not None and after[key] is not None and after[key] > 0 else None
+                for key in ('p50', 'p95', 'p99')
+            }
+    return comparison
 
 
 def main(argv=None):
@@ -270,6 +314,8 @@ def main(argv=None):
     parser.add_argument('--candidate', type=Path)
     parser.add_argument('--runs', type=int, default=5)
     parser.add_argument('--app', choices=(*APPS, 'all'), default='all')
+    parser.add_argument('--profile-mode', choices=('fresh', 'primed'), default='fresh',
+                        help='fresh profile or fresh process after one verified launch in the same private profile')
     parser.add_argument('--smoke', action='store_true')
     parser.add_argument('--child', choices=APPS, help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
@@ -284,8 +330,12 @@ def main(argv=None):
             parser.error('provide two checkouts and runs in 2..100')
         roots, runs = {'baseline': args.baseline.resolve(), 'candidate': args.candidate.resolve()}, args.runs
     apps = APPS if args.app == 'all' else (args.app,)
-    report = {'complete': False, 'scope': 'fresh process/profile, offscreen software Qt, no cache drop',
-              'runs': runs, 'revisions': {}, 'samples': {key: {app: [] for app in apps} for key in roots}}
+    report = {'complete': False, 'scope': 'fresh process, offscreen software Qt, no OS cache drop',
+              'profile_mode': args.profile_mode, 'runs': runs, 'revisions': {},
+              'environment': {'python': sys.version, 'machine': platform.machine(),
+                              'kernel': platform.release(), 'cpu_count': os.cpu_count()},
+              'samples': {key: {app: [] for app in apps} for key in roots},
+              'priming_samples': {key: {app: [] for app in apps} for key in roots}}
     try:
         report['revisions'] = {key: revision(root) for key, root in roots.items()}
         if len(set(report['revisions'].values())) != len(roots):
@@ -295,14 +345,18 @@ def main(argv=None):
             for app in apps:
                 for key in order:
                     print(f'{app}: {key} {i+1}/{runs}', file=sys.stderr, flush=True)
-                    report['samples'][key][app].append(launch(roots[key], app))
+                    report['samples'][key][app].append(sample_launch(
+                        roots[key], app, args.profile_mode, report['priming_samples'][key][app]))
         if any(revision(root) != report['revisions'][key] for key, root in roots.items()):
             raise ValueError('checkout changed during measurement')
         for app in apps:
-            if len({row['qt'] for key in roots for row in report['samples'][key][app]}) != 1:
+            if len({row['qt'] for key in roots for field in ('samples', 'priming_samples')
+                    for row in report[field][key][app]}) != 1:
                 raise ValueError('Qt versions differ')
         report['metrics'] = {key: {app: summarize(rows) for app, rows in apps_data.items()}
                              for key, apps_data in report['samples'].items()}
+        if len(roots) == 2:
+            report['comparison'] = compare_metrics(report['metrics']['baseline'], report['metrics']['candidate'])
         report['complete'] = True
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         report['error'] = str(error)
