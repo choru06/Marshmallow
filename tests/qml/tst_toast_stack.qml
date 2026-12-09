@@ -216,6 +216,24 @@ Item {
             assertInputBounds();
             compare(root.popupCalls, 0);
         }
+        function test_collapsed_output_keeps_window_inside_and_recovers() {
+            make(1, {urgency:2});
+            for(const size of [48,32,16,1]) {
+                output.width=size;
+                output.height=size;
+                tryCompare(stack,"width",size);
+                tryCompare(stack,"height",size);
+                verify(stack.x>=0 && stack.x+stack.width<=output.width);
+                verify(stack.y>=0 && stack.y+stack.height<=output.height);
+                assertInputBounds();
+            }
+            output.width=360;
+            output.height=480;
+            tryCompare(stack,"pad",22);
+            tryCompare(stack,"horizontalEdge",2);
+            assertInputBounds();
+            compare(root.popupCalls,0);
+        }
         function test_popups_start_below_the_islands_own_row() {
             output.width = 800;
             output.height = 1280;
