@@ -47,6 +47,8 @@ MallowWindow {
         property string pressedKey: ""
         signal approved()
         onPressed: pressedKey = actionKey
+        // A temporarily replaced target must not revive an earlier press.
+        onActionKeyChanged: if (pressedKey !== actionKey) pressedKey = ""
         onCanceled: pressedKey = ""
         onClicked: {
             const valid = root.approvedAction(pressedKey, actionKey)
