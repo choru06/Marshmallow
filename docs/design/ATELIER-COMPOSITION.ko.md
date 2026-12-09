@@ -26,3 +26,7 @@
 부위별 재질을 직접 빌리는 작업은 material 범위의 target으로 모델링한다. 전체 기본과 달리 해당 역할의 ID만 바꾸며 전역 강도는 유지한다. 선택 범위가 제공하는 키는 미리보기 캐시 키에서 제외하고, 선택 역할의 기존 값도 제외한다. 다른 역할과 접근성·전력 정책은 키에 남긴다. 이렇게 편집 중인 값이 카드에 실제로 영향을 줄 때만 미리보기를 갱신한다.
 
 추가 검증: `tests/render_atelier.py`와 `atelier-evidence` PR workflow는 동일한 기준 설정에서 밝은 넓은 화면·어두운 좁은 화면·고대비 화면의 baseline/candidate PNG 및 20회 공통 광택 편집의 p50/p95/p99를 저장한다. 비교는 동일한 Qt 오프스크린 소프트웨어 환경에서 진행하며 캡처 포함 시간은 GPU 프레임 시간이 아니다. 조합 대비 테스트는 24×24 색/재질 조합을 두 밝기와 두 대비 정책에서 검사한다.
+
+## 저장 프로필의 조합과 되돌리기
+
+[DTCG 2025.10](https://www.designtokens.org/tr/2025.10/format/)의 그룹/별칭 분리, [Material 3 Adaptive](https://developer.android.com/codelabs/adaptive-material-guidance)의 가용 폭 대응, [Apple HIG Accessibility](https://developer.apple.com/design/human-interface-guidelines/accessibility)의 사용자 접근성 선택을 반영한다. 전체 꾸밈에서 보호 정책을 제외한 집합을 외형·모션·배치·글꼴·생활 도구로 분할한다. 버전 1 부분 JSON 계약을 재사용하며 문서를 모두 검증한 뒤 범위를 선택한다. 되돌리기는 실제 변경 키의 전후 값만 기록하고 아직 적용 당시 값과 같은 그룹을 복원한다. 색상 모드/모서리 별칭, 위젯 순서/선택은 원자 그룹이다. 저장 실패 시 직전 기록을 보존한다. 새 적용을 저장하는 동안 다른 프로필 교체를 받지 않는다. Qt 키보드·실패 회귀 및 JS 조합/충돌/비공개 키 테스트를 추가했다.

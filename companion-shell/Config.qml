@@ -1021,19 +1021,27 @@ Scope {
         profiles.push({name: name, settings: SettingsSchema.profile(options)});
         return setOptions({customProfiles: profiles}, "프리셋을 저장했습니다.");
     }
-    function applyProfile(name) {
+    function applyProfile(name, scope) {
         const found = currentOptions().customProfiles.find(p => p.name === name);
-        return found ? replaceCustomization(SettingsSchema.lookOnly(found.settings), "프리셋을 적용했습니다.") : false;
+        const values = found ? SettingsSchema.scopedProfile(found.settings, scope, false) : null;
+        return values && Object.keys(values).length ? replaceCustomization(values, "프리셋을 적용했습니다.") : false;
+    }
+    function exportNamedProfile(name, scope) {
+        const found = currentOptions().customProfiles.find(p => p.name === name);
+        return found ? SettingsSchema.exportProfile(found.settings, true, scope) : "";
     }
     function removeProfile(name) {
         return setOptions({customProfiles: currentOptions().customProfiles.filter(p => p.name !== name)}, "프리셋을 삭제했습니다.");
     }
     // look === true leaves out reduced motion, gestures, dock auto-hide and
     // units, so undoing a preset never switches them back.
-    function exportCustomization(look) { return SettingsSchema.exportProfile(editingOptions, look === true); }
-    function importCustomization(text, message) {
+    function exportCustomization(look, scope) { return SettingsSchema.exportProfile(editingOptions, look === true, scope); }
+    function importCustomization(text, message, scope) {
         try {
-            const values = SettingsSchema.importProfile(text, {travel: Design.travel, displayRadius: Design.displayRadius});
+            // Validate the entire untrusted document before selecting a group.
+            const imported = SettingsSchema.importProfile(text, {travel: Design.travel, displayRadius: Design.displayRadius});
+            const values = SettingsSchema.scopedProfile(imported, scope, true);
+            if (!values || !Object.keys(values).length) throw new Error("선택한 범위에 가져올 설정이 없습니다.");
             return replaceCustomization(values, message || "가져온 설정을 적용했습니다.");
         } catch (error) {
             showMessage(error.message);

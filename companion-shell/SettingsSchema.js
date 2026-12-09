@@ -448,6 +448,72 @@ function lookOnly(values) {
     });
     return result;
 }
+// Public, disjoint ingredients. Scoped transfer never includes accessibility,
+// performance, security or private settings.
+var profileScopes = [
+    {id:"all", name:"전체", note:"전체 꾸밈"},
+    {id:"appearance", name:"외형", note:"색상·재질·형태·마감·배경과 화면 모드"},
+    {id:"motion", name:"움직임", note:"움직임 스타일·속도·강도·직접 만든 곡선"},
+    {id:"layout", name:"배치", note:"위젯·아일랜드·빠른 설정 배치"},
+    {id:"font", name:"글꼴", note:"글꼴만, 글자 크기는 유지"},
+    {id:"activity", name:"생활 도구", note:"타이머·달력·날씨·미디어 표시 설정"}
+];
+var profileScopeKeys = {
+    appearance: ["flavour","appearanceMode","nightStartHour","nightEndHour","material","opacityPercent",
+        "colorMode","accentMode","surfaceRadius","decoration","surfaceRoundness","glossStrength","textureStrength",
+        "decorationStrength","shadowStrength","customColorsEnabled","customAccent","customTint","pressColorMode",
+        "customPressColor","effectLayers","effectStrength","surfaceMaterials","styleApps","roundedEdges","edgeRadius","wallpaperMode"],
+    motion: ["pressResponse","motionStrength","speed","motionDistance","motionSchema","motionBase","motionDessert","motionOverrides"],
+    layout: ["desktopWidget","widgetOrder","widgetEnabled","widgetPosition","widgetSize","widgetClockFormat","widgetShowMascot",
+        "islandEnabled","islandShowMedia","islandShowTimer","islandShowVolume","islandShowNotices","islandAutoCollapseSeconds",
+        "islandWidth","islandSize","islandTopMargin","controlCenterShortcuts","controlCenterHidden"],
+    font: ["fontChoice"],
+    activity: ["calendarWeekStart","tasksShowCompleted","mediaArtworkMode","mediaSeekStep","weatherSceneMode",
+        "weatherAnimations","weatherIntensity","focusMinutes","breakMinutes"]
+};
+function scopedProfile(values, scope, includeBehaviour) {
+    if (!isObject(values)) return null;
+    if (scope === undefined || scope === "all") return includeBehaviour === true ? profile(values) : lookOnly(profile(values));
+    if (typeof scope !== "string" || !own(profileScopeKeys, scope)) return null;
+    var result = {};
+    profileScopeKeys[scope].forEach(function (key) {
+        if (own(values,key)) result[key] = clone(values[key]);
+    });
+    return result;
+}
+// Alias pairs and widget order/membership must be restored atomically.
+var profileAtomicKeys = [["colorMode","accentMode","customColorsEnabled"], ["surfaceRoundness","surfaceRadius"], ["widgetOrder","widgetEnabled"]];
+function profileGroups() {
+    var grouped = profileAtomicKeys.reduce(function (all, group) { return all.concat(group); }, []);
+    return profileAtomicKeys.concat(profileKeys.filter(function (key) {
+        return grouped.indexOf(key) < 0;
+    }).map(function (key) { return [key]; }));
+}
+function profileDelta(before, after) {
+    var result = {before:{}, after:{}};
+    if (!isObject(before) || !isObject(after)) return result;
+    profileGroups().forEach(function (group) {
+        if (!group.every(function (key) { return own(before,key) && own(after,key); })
+                || group.every(function (key) { return sameValue(before[key],after[key]); })) return;
+        group.forEach(function (key) {
+            result.before[key] = clone(before[key]);
+            result.after[key] = clone(after[key]);
+        });
+    });
+    return result;
+}
+// Undo only touched groups that still equal the values this action applied.
+function profileUndoPatch(before, applied, current) {
+    var result = {};
+    if (!isObject(before) || !isObject(applied) || !isObject(current)) return result;
+    profileGroups().forEach(function (group) {
+        if (!group.every(function (key) {
+            return own(before,key) && own(applied,key) && own(current,key) && sameValue(current[key],applied[key]);
+        }) || group.every(function (key) { return sameValue(before[key],applied[key]); })) return;
+        group.forEach(function (key) { result[key] = clone(before[key]); });
+    });
+    return result;
+}
 function normalizeProfiles(values, design) {
     if (!Array.isArray(values)) return [];
     var names = [];
@@ -463,8 +529,9 @@ function normalizeProfiles(values, design) {
     return result;
 }
 // look: leave out behaviourKeys, as the undo of a preset or reset does.
-function exportProfile(values, look) {
-    var settings = look === true ? lookOnly(profile(values)) : profile(values);
+function exportProfile(values, look, scope) {
+    var settings = scopedProfile(values, scope, look !== true);
+    if (!settings || Object.keys(settings).length === 0) return "";
     return JSON.stringify({format: "marshmallow-customization", version: profileVersion, settings: settings}, null, 2) + "\n";
 }
 function importProfile(text, design) {

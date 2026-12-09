@@ -9,8 +9,11 @@ ColumnLayout {
     objectName: "presetSettings"
     required property var theme
     property string previousSettings: ""
-    // A preset or reset is undone without its behaviour keys (see
-    // SettingsSchema.behaviourKeys); an import is undone completely.
+    property var appliedSettings: ({})
+    property var priorHistory: null
+    property var undoRequested: null
+    property string profileScope: "all"
+    property string transferScope: "all"
     property bool previousLookOnly: false
     // The name of what was applied last, shown next to its undo.
     property string lastApplied: ""
@@ -24,17 +27,71 @@ ColumnLayout {
     Timer { id: resetTimeout; interval: 5000; onTriggered: settings.confirmReset = false }
     // The newest requested list, so a just-saved preset counts at once.
     readonly property var profiles: theme.editingOptions ? theme.editingOptions.customProfiles : theme.customProfiles
-    readonly property bool canUndo: previousSettings !== "" && theme.exportCustomization(previousLookOnly) !== previousSettings
+    readonly property var undoValues: previousSettings === "" ? ({})
+        : SettingsSchema.profileUndoPatch(JSON.parse(previousSettings).settings, appliedSettings, theme.editingOptions)
+    readonly property bool canUndo: undoRequested === null && Object.keys(undoValues).length > 0
     spacing: 14
 
+    function scopeName(id) {
+        const item = SettingsSchema.profileScopes.find(scope => scope.id === id);
+        return item ? item.name : "";
+    }
     function applyWithUndo(action, name, everything) {
+        // Serialize replacement actions so a pending write cannot replace an
+        // earlier successful undo target. Other ordinary editing is unaffected.
+        if (theme.savingSettings || undoRequested !== null) return false;
         const look = everything !== true;
-        const before = theme.exportCustomization(look);
-        if (!action()) return false;
-        previousSettings = before;
+        const before = JSON.parse(theme.exportCustomization(look)).settings;
+        priorHistory = {previous: previousSettings, applied: appliedSettings, label: lastApplied, look: previousLookOnly};
+        if (!action()) { priorHistory = null; return false; }
+        const after = JSON.parse(theme.exportCustomization(look)).settings;
+        const delta = SettingsSchema.profileDelta(before, after);
+        if (!Object.keys(delta.before).length) { priorHistory = null; return true; }
+        previousSettings = SettingsSchema.exportProfile(delta.before, false);
+        appliedSettings = delta.after;
         previousLookOnly = look;
         lastApplied = name || "";
+        if (!theme.savingSettings) priorHistory = null;
         return true;
+    }
+    function undoCustomization() {
+        if (!canUndo) return false;
+        const values = undoValues;
+        undoRequested = values;
+        if (!theme.restoreCustomization(SettingsSchema.exportProfile(values, false))) {
+            undoRequested = null;
+            return false;
+        }
+        if (!theme.savingSettings && undoRequested !== null) clearUndo();
+        return true;
+    }
+    function clearUndo() {
+        previousSettings = "";
+        appliedSettings = ({});
+        lastApplied = "";
+        undoRequested = null;
+        priorHistory = null;
+    }
+    Connections {
+        target: settings.theme
+        ignoreUnknownSignals: true
+        function onOptionsSaved(snapshot) {
+            const requested = settings.undoRequested;
+            if (requested && Object.keys(requested).every(key => SettingsSchema.sameValue(requested[key], snapshot[key])))
+                settings.clearUndo();
+            else if (!requested) settings.priorHistory = null;
+        }
+        function onOptionsSaveFailed() {
+            settings.undoRequested = null;
+            const prior = settings.priorHistory;
+            if (prior) {
+                settings.previousSettings = prior.previous;
+                settings.appliedSettings = prior.applied;
+                settings.lastApplied = prior.label;
+                settings.previousLookOnly = prior.look;
+            }
+            settings.priorHistory = null;
+        }
     }
     function requestDelete(name) {
         if (pendingDelete === name) {
@@ -100,6 +157,37 @@ ColumnLayout {
         font.pixelSize: settings.theme.typeScale.caption + 1
         color: settings.theme.secondary
     }
+    component ScopePicker: GridLayout {
+        id: picker
+        required property string selectedScope
+        required property string objectPrefix
+        signal selected(string scope)
+        Layout.fillWidth: true
+        columns: width >= 660 ? 6 : width >= 360 ? 3 : 2
+        columnSpacing: 6
+        rowSpacing: 6
+        Repeater {
+            model: SettingsSchema.profileScopes
+            TouchButton {
+                required property var modelData
+                readonly property bool chosen: picker.selectedScope === modelData.id
+                objectName: picker.objectPrefix + modelData.id
+                theme: settings.theme
+                Layout.fillWidth: true
+                Layout.preferredWidth: 1
+                baseHeight: 48
+                curve: Math.max(4, Math.min(settings.theme.radius, 14))
+                text: (chosen ? "✓ " : "") + modelData.name
+                accent: chosen
+                label: modelData.name + " 범위"
+                Accessible.role: Accessible.RadioButton
+                Accessible.checkable: true
+                Accessible.checked: chosen
+                Accessible.description: modelData.note
+                onClicked: picker.selected(modelData.id)
+            }
+        }
+    }
     component Field: TextField {
         Layout.fillWidth: true
         implicitHeight: 52
@@ -151,7 +239,7 @@ ColumnLayout {
                 // Keep the snapshot until another successful change replaces it.
                 // A failed write makes undo available again without losing its target.
                 enabled: settings.canUndo
-                onClicked: settings.theme.restoreCustomization(settings.previousSettings)
+                onClicked: settings.undoCustomization()
             }
         }
     }
@@ -205,6 +293,7 @@ ColumnLayout {
                 focusPolicy: Qt.StrongFocus
                 Accessible.name: modelData.name
                 Accessible.description: (current ? "지금 적용됨. " : "") + modelData.note + ". 모양과 바탕 화면 카드를 함께 바꿉니다."
+                enabled: !settings.theme.savingSettings
                 onClicked: settings.applyWithUndo(() => settings.theme.applyPreset(modelData.key), modelData.name)
                 background: Rectangle {
                     radius: Math.max(4, Math.min(settings.theme.radius, 18))
@@ -260,20 +349,55 @@ ColumnLayout {
     }
 
     Caption { text: "저장한 꾸밈"; Accessible.role: Accessible.Heading; Layout.topMargin: 6 }
+    Caption {
+        visible: settings.profiles && settings.profiles.length > 0
+        text: "가져올 요소를 고르세요. 나머지 설정은 유지됩니다."
+    }
+    ScopePicker {
+        visible: settings.profiles && settings.profiles.length > 0
+        enabled: visible
+        selectedScope: settings.profileScope
+        objectPrefix: "savedProfileScope_"
+        onSelected: scope => settings.profileScope = scope
+    }
     Repeater {
         model: settings.profiles
-        RowLayout {
+        GridLayout {
             id: savedRow
             required property var modelData
             readonly property bool confirming: settings.pendingDelete === modelData.name
             Layout.fillWidth: true
-            spacing: 8
+            columns: width >= 440 ? 3 : 2
+            columnSpacing: 8
+            rowSpacing: 6
             TouchButton {
+                objectName: "applySavedProfile_" + savedRow.modelData.name
                 theme: settings.theme
                 Layout.fillWidth: true
+                Layout.columnSpan: savedRow.columns === 2 ? 2 : 1
                 text: savedRow.modelData.name
-                label: savedRow.modelData.name + " 적용"
-                onClicked: settings.applyWithUndo(() => settings.theme.applyProfile(savedRow.modelData.name), savedRow.modelData.name)
+                label: savedRow.modelData.name + " · " + settings.scopeName(settings.profileScope) + " 적용"
+                enabled: !settings.theme.savingSettings
+                onClicked: settings.applyWithUndo(
+                    () => settings.theme.applyProfile(savedRow.modelData.name, settings.profileScope),
+                    savedRow.modelData.name + (settings.profileScope === "all" ? "" : " · " + settings.scopeName(settings.profileScope)))
+            }
+            TouchButton {
+                objectName: "shareProfile_" + savedRow.modelData.name
+                theme: settings.theme
+                Layout.fillWidth: savedRow.columns === 2
+                text: "내보내기"
+                label: savedRow.modelData.name + " · " + settings.scopeName(settings.profileScope) + " 내보내기"
+                plain: true
+                onClicked: {
+                    const value = settings.theme.exportNamedProfile(savedRow.modelData.name, settings.profileScope);
+                    if (!value) return;
+                    settings.transferScope = settings.profileScope;
+                    settings.backupOpen = true;
+                    transfer.text = value;
+                    transfer.forceActiveFocus(Qt.OtherFocusReason);
+                    transfer.selectAll();
+                }
             }
             TouchButton {
                 objectName: "deleteProfile_" + savedRow.modelData.name
@@ -326,6 +450,17 @@ ColumnLayout {
         expanded: settings.backupOpen
         spacing: 10
         Caption { text: "개인화 설정 내보내기 · 메모·사용 기록 제외" }
+        ScopePicker {
+            selectedScope: settings.transferScope
+            objectPrefix: "transferScope_"
+            onSelected: scope => settings.transferScope = scope
+        }
+        Caption {
+            objectName: "transferScopeDescription"
+            text: settings.transferScope === "all"
+                ? "전체 백업은 접근성·사용 환경 설정도 포함합니다."
+                : settings.scopeName(settings.transferScope) + "만 가져오거나 공유합니다. 접근성·사용 환경 설정은 유지합니다."
+        }
         TouchButton {
             id: backupMore
             property bool open: false
@@ -353,7 +488,7 @@ ColumnLayout {
                 objectName: "exportCustomization"
                 text: "내보내기"
                 label: "현재 설정을 아래 칸에 내보내기"
-                onClicked: { transfer.text = settings.theme.exportCustomization(); transfer.forceActiveFocus(); transfer.selectAll(); }
+                onClicked: { transfer.text = settings.theme.exportCustomization(false, settings.transferScope); transfer.forceActiveFocus(); transfer.selectAll(); }
             }
             TouchButton {
                 theme: settings.theme
@@ -401,9 +536,12 @@ ColumnLayout {
             theme: settings.theme
             text: "가져와 적용"
             label: "붙여 넣은 설정 적용"
-            enabled: transfer.text.trim() !== ""
+            enabled: transfer.text.trim() !== "" && !settings.theme.savingSettings
             accent: true
-            onClicked: settings.applyWithUndo(() => settings.theme.importCustomization(transfer.text), "가져온 설정", true)
+            onClicked: settings.applyWithUndo(
+                () => settings.theme.importCustomization(transfer.text, "", settings.transferScope),
+                "가져온 설정" + (settings.transferScope === "all" ? "" : " · " + settings.scopeName(settings.transferScope)),
+                settings.transferScope === "all")
         }
         Rectangle {
             Layout.fillWidth: true
@@ -465,6 +603,7 @@ ColumnLayout {
             label: text
             Accessible.description: "테마, 글꼴, 움직임 스타일, 바탕 화면 카드와 진행 중인 일을 기본값으로 되돌립니다."
             strong: true
+            enabled: !settings.theme.savingSettings
             onClicked: {
                 if (!settings.confirmReset) {
                     settings.confirmReset = true;
