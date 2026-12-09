@@ -24,6 +24,7 @@ use smithay::{
 
 /// Default logical cursor size, and the reference design space of all
 /// vector geometry below.
+#[cfg(test)]
 const SIZE: i32 = 32;
 const BASE_SIZE: f64 = 32.0;
 /// Accepted range for configurable logical cursor sizes.
@@ -167,6 +168,7 @@ pub struct CursorPaint {
 
 impl CursorPaint {
     /// Render at the default logical size of 32.
+    #[cfg(test)]
     pub fn element<R: Renderer + ImportMem>(
         &self,
         renderer: &mut R,

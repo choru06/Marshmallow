@@ -16,6 +16,7 @@ use tracing::{info, warn};
 ///
 /// When `xwayland_display` is `None`, `DISPLAY` is removed so X11-capable
 /// toolkits do not open windows on the host's X server.
+#[cfg(test)]
 pub fn command_with_display(
     argv: &[String],
     socket_name: &OsStr,
