@@ -959,6 +959,13 @@ Scope {
         if (partial && settingsWritable && ThemeCatalog.scopeMatches(previous, id, scope, role)) return true;
         return changeTheme(values, partial ? "선택한 요소를 적용했습니다." : "테마를 적용했습니다.");
     }
+    function applyThemeDraft(draft) {
+        if (!settingsWritable || savingSettings) return false;
+        const plan = ThemeCatalog.draftPlan(draft, currentOptions());
+        if (!plan.valid || plan.conflicts.length || !plan.count) return false;
+        // Normalize and publish the entire composition through one settings write.
+        return changeTheme(plan.patch, "조합판의 테마를 적용했습니다.");
+    }
     function captureThemeUndo(options) {
         themeUndoOptions = ThemeCatalog.appearance(options);
         const id = ThemeCatalog.matchRecipe(options);

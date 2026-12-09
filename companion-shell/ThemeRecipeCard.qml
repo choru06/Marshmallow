@@ -11,6 +11,8 @@ Item {
     required property var recipe
     property bool chosen: false
     property bool favorite: false
+    property bool staged: false
+    property bool applicationEnabled: true
     property string scope: "all"
     property string targetRole: "global"
     property var previewBase: Catalog.previewContext(theme.editingOptions, scope, targetRole)
@@ -46,12 +48,13 @@ Item {
         z: (pressed || down || applyPull.activeMotion) ? 2 : 0
         padding: 10
         focusPolicy: Qt.StrongFocus
+        enabled: card.applicationEnabled
         // Multiple recipes can share an ingredient, so a partial match is
         // not a mutually exclusive radio selection.
         Accessible.role: card.scope === "all" ? Accessible.RadioButton : Accessible.Button
         Accessible.name: card.recipe.name
-        Accessible.description: card.scope === "all" ? card.recipe.note
-            : (card.chosen ? "현재 요소와 같음. " : "") + card.recipe.note
+        Accessible.description: (card.staged ? "조합판에 추가. " : "")
+            + (card.scope !== "all" && card.chosen ? "현재 요소와 같음. " : "") + card.recipe.note
         Accessible.checkable: card.scope === "all"
         Accessible.checked: card.scope === "all" && card.chosen
         Accessible.onPressAction: if (enabled) card.clicked()

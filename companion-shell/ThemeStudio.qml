@@ -18,7 +18,13 @@ ColumnLayout {
     property string recipeScope: "all"
     property string recipeMaterialTarget: "global"
     readonly property string recipeTarget: recipeScope === "material" ? recipeMaterialTarget : "global"
-    readonly property string recipePreviewKey: JSON.stringify(ThemeCatalog.previewContext(options, recipeScope, recipeTarget))
+    property var recipeDraft: null
+    property var draftApplying: null
+    readonly property var recipeDraftPlan: recipeDraft === null ? ({patch:{}, conflicts:[], count:0})
+        : ThemeCatalog.draftPlan(recipeDraft, options)
+    readonly property var recipeOptions: recipeDraft === null ? options
+        : Object.assign({}, ThemeCatalog.previewContext(options), recipeDraftPlan.patch)
+    readonly property string recipePreviewKey: JSON.stringify(ThemeCatalog.previewContext(recipeOptions, recipeScope, recipeTarget))
     readonly property var recipePreviewBase: JSON.parse(recipePreviewKey)
     readonly property var currentScope: ThemeCatalog.recipeScopes.find(scope => scope.id === recipeScope)
         || ThemeCatalog.recipeScopes[0]
@@ -89,6 +95,65 @@ ColumnLayout {
     onRecipeFilterChanged: galleryLimit = 8
     onRecipeQueryChanged: galleryLimit = 8
 
+    function beginRecipeDraft() {
+        if (recipeDraft !== null || draftApplying !== null) return false;
+        recipeDraft = ThemeCatalog.startDraft(options);
+        return true;
+    }
+    function discardRecipeDraft() {
+        if (draftApplying !== null) return false;
+        recipeDraft = null;
+        Qt.callLater(() => { if (draftStart.visible) draftStart.forceActiveFocus(Qt.OtherFocusReason); });
+        return true;
+    }
+    function pickRecipe(id, scope, role) {
+        if (draftApplying !== null) return false;
+        if (recipeDraft === null) {
+            const accepted = theme.applyThemeRecipe(id, scope, role);
+            if (accepted) syncColorFields(true);
+            return accepted;
+        }
+        const next = ThemeCatalog.stageRecipe(recipeDraft, options, id, scope, role);
+        if (!next) return false;
+        recipeDraft = next;
+        return true;
+    }
+    function shuffleRecipe(keepColors) {
+        if (draftApplying !== null) return false;
+        if (recipeDraft === null) {
+            const accepted = theme.shuffleTheme(keepColors);
+            if (accepted) syncColorFields(true);
+            return accepted;
+        }
+        const patch = ThemeCatalog.surprise(recipeOptions, Math.floor(Math.random() * 4294967296), keepColors);
+        const next = ThemeCatalog.stageAppearance(recipeDraft, options, patch);
+        if (!next) return false;
+        recipeDraft = next;
+        return true;
+    }
+    function applyRecipeDraft() {
+        if (recipeDraft === null || draftApplying !== null || !recipeDraftPlan.count
+                || recipeDraftPlan.conflicts.length || theme.savingSettings) return false;
+        draftApplying = recipeDraftPlan.patch;
+        if (!theme.applyThemeDraft(recipeDraft)) { draftApplying = null; return false; }
+        if (!theme.savingSettings && draftApplying !== null) finishRecipeDraft();
+        return true;
+    }
+    function finishRecipeDraft() {
+        draftApplying = null;
+        discardRecipeDraft();
+        syncColorFields(true);
+    }
+    Connections {
+        target: studio.theme
+        ignoreUnknownSignals: true
+        function onOptionsSaved(snapshot) {
+            const patch = studio.draftApplying;
+            if (patch && Object.keys(patch).every(key => SettingsSchema.sameValue(patch[key], snapshot[key])))
+                studio.finishRecipeDraft();
+        }
+        function onOptionsSaveFailed() { studio.draftApplying = null; }
+    }
     function catalogueName(catalogue, value) {
         for (const item of catalogue) if (item.id === value) return item.name;
         return value;
@@ -547,6 +612,91 @@ ColumnLayout {
         Caption {
             text: "전체 테마를 쓰거나 원하는 요소만 골라 지금 모습과 조합하세요."
         }
+        TouchButton {
+            id: draftStart
+            objectName: "themeDraftStart"
+            theme: studio.theme
+            Layout.fillWidth: true
+            visible: studio.recipeDraft === null
+            text: "조합판 열기"
+            label: "설정을 저장하지 않고 여러 요소 미리 조합하기"
+            onClicked: {
+                if (studio.beginRecipeDraft()) draftDiscard.forceActiveFocus(Qt.OtherFocusReason);
+            }
+        }
+        Rectangle {
+            objectName: "themeDraftBoard"
+            visible: studio.recipeDraft !== null
+            enabled: visible
+            Layout.fillWidth: true
+            implicitHeight: draftContent.implicitHeight + 24
+            radius: studio.corner(20)
+            color: studio.theme.card
+            border.width: 1
+            border.color: studio.theme.stroke
+            ColumnLayout {
+                id: draftContent
+                anchors.fill: parent
+                anchors.margins: 12
+                spacing: 10
+                Heading { text: "조합판 · 적용 전" }
+                Caption {
+                    objectName: "themeDraftStatus"
+                    text: studio.draftApplying !== null ? "조합 저장 중…"
+                        : studio.recipeDraftPlan.conflicts.length ? "다른 설정에서 같은 요소를 변경했습니다. 현재 설정을 기준으로 다시 조합하거나 취소하세요."
+                        : studio.recipeDraftPlan.count ? "변경 " + studio.recipeDraftPlan.count + "개 · 아직 저장되지 않음"
+                        : "카드를 선택하여 재료를 모아 보세요."
+                }
+                Loader {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 172
+                    active: studio.recipeDraft !== null && studio.mode === "recipes"
+                    sourceComponent: ThemePreview {
+                        objectName: "themeDraftPreview"
+                        theme: studio.theme
+                        values: studio.recipeOptions
+                    }
+                }
+                Caption {
+                    text: "위쪽 현재 모습은 그대로입니다. 카드 선택과 무작위 조합은 여기에만 반영됩니다."
+                }
+                TouchButton {
+                    objectName: "themeDraftRebase"
+                    theme: studio.theme
+                    Layout.fillWidth: true
+                    visible: studio.recipeDraftPlan.conflicts.length > 0
+                    enabled: visible && studio.draftApplying === null
+                    text: "현재 설정 기준으로 다시 조합"
+                    label: "충돌한 요소에는 조합판의 값을 유지하고 새 기준을 사용"
+                    onClicked: studio.recipeDraft = ThemeCatalog.rebaseDraft(studio.recipeDraft, studio.options)
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 8
+                    TouchButton {
+                        id: draftDiscard
+                        objectName: "themeDraftDiscard"
+                        theme: studio.theme
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: 1
+                        text: "취소"
+                        enabled: studio.draftApplying === null
+                        onClicked: studio.discardRecipeDraft()
+                    }
+                    TouchButton {
+                        objectName: "themeDraftApply"
+                        theme: studio.theme
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: 1
+                        text: "한 번에 적용"
+                        strong: true
+                        enabled: studio.recipeDraftPlan.count > 0 && studio.recipeDraftPlan.conflicts.length === 0
+                            && studio.draftApplying === null && studio.theme.settingsWritable && !studio.theme.savingSettings
+                        onClicked: studio.applyRecipeDraft()
+                    }
+                }
+            }
+        }
         GridLayout {
             objectName: "recipeScopeSelector"
             Layout.fillWidth: true
@@ -613,8 +763,8 @@ ColumnLayout {
         }
         Caption {
             visible: studio.recipeScope === "material" && studio.recipeTarget === "global"
-                && ThemeCatalog.surfaceRoles.every(role => (studio.options.surfaceMaterials || {})[role]
-                    && studio.options.surfaceMaterials[role] !== "inherit")
+                && ThemeCatalog.surfaceRoles.every(role => (studio.recipeOptions.surfaceMaterials || {})[role]
+                    && studio.recipeOptions.surfaceMaterials[role] !== "inherit")
             text: "모든 부위가 별도 재질을 사용 중입니다. 전체 기본 재질을 바꿔도 표면의 재질은 유지됩니다."
         }
         RowLayout {
@@ -719,12 +869,14 @@ ColumnLayout {
                     scope: studio.recipeScope
                     targetRole: studio.recipeTarget
                     previewBase: studio.recipePreviewBase
-                    chosen: scope === "all" ? studio.theme.activeThemeRecipe === modelData.id
-                        : ThemeCatalog.scopeMatches(studio.options, modelData.id, scope, targetRole)
+                    staged: studio.recipeDraft !== null
+                    applicationEnabled: studio.draftApplying === null
+                    chosen: scope === "all" ? ThemeCatalog.matchRecipe(studio.recipeOptions) === modelData.id
+                        : ThemeCatalog.scopeMatches(studio.recipeOptions, modelData.id, scope, targetRole)
                     favorite: (studio.options.favoriteThemes || []).indexOf(modelData.id) >= 0
                     Layout.fillWidth: true
                     Layout.preferredWidth: 1
-                    onClicked: if (studio.theme.applyThemeRecipe(modelData.id, scope, targetRole)) studio.syncColorFields(true)
+                    onClicked: studio.pickRecipe(modelData.id, scope, targetRole)
                     onFavoriteRequested: {
                         const removingVisible = studio.recipeFilter === "favorites" && favorite;
                         studio.theme.toggleFavoriteTheme(modelData.id);
@@ -751,7 +903,8 @@ ColumnLayout {
                 Layout.preferredWidth: 1
                 text: "무작위 조합"
                 label: "색과 재질, 장식, 효과를 무작위로 조합하기"
-                onClicked: if (studio.theme.shuffleTheme(false)) studio.syncColorFields(true)
+                enabled: studio.draftApplying === null
+                onClicked: studio.shuffleRecipe(false)
             }
             TouchButton {
                 objectName: "shuffleThemeKeepColors"
@@ -760,7 +913,8 @@ ColumnLayout {
                 Layout.preferredWidth: 1
                 text: "색은 두고 섞기"
                 label: "현재 색을 유지하고 재질, 장식, 효과를 무작위로 조합하기"
-                onClicked: if (studio.theme.shuffleTheme(true)) studio.syncColorFields(true)
+                enabled: studio.draftApplying === null
+                onClicked: studio.shuffleRecipe(true)
             }
         }
     }

@@ -350,6 +350,63 @@ Item {
             flush();
             compare(config.surfaceMaterials.dock, "paper");
         }
+        function test_recipe_draft_is_atomic_and_retained_after_write_failure() {
+            config.applyOptions(config.normalized({material:"porcelain", motionDessert:"mochi",
+                memo:"보존", surfaceMaterials:{panel:"inherit",dock:"paper",widget:"knit",control:"honey"}}));
+            activate("themeDraftStart");
+            verify(studio.recipeDraft !== null);
+            activate("recipeScope_color");
+            activate("themeRecipe_custard-pudding");
+            activate("recipeScope_material");
+            activate("recipeMaterialTarget_dock");
+            activate("themeRecipe_grape-jelly");
+            compare(store.writeCount, 0);
+            compare(config.material, "porcelain");
+            compare(config.surfaceMaterials.dock, "paper");
+            const sample = control("themeDraftPreview");
+            compare(sample.sampleTheme.materialForRole("dock"), "jelly");
+            compare(sample.sampleTheme.materialForRole("panel"), "porcelain");
+            verify(waitForRendering(sample));
+            verify(!grabImage(sample).isNull());
+            // The draft shares neither private data nor unrelated role edits.
+            config.setSurfaceMaterial("widget","pearl"); flush();
+            compare(sample.sampleTheme.materialForRole("widget"), "pearl");
+            compare(studio.recipeDraftPlan.conflicts.length, 0);
+            config.setSurfaceMaterial("dock","glass"); flush();
+            verify(studio.recipeDraftPlan.conflicts.length > 0);
+            verify(!control("themeDraftApply").enabled);
+            activate("themeDraftRebase");
+            compare(studio.recipeDraftPlan.conflicts.length, 0);
+            const writes = store.writeCount;
+            activate("themeDraftApply");
+            compare(store.writeCount, writes + 1);
+            verify(studio.draftApplying !== null);
+            store.failSave();
+            verify(studio.recipeDraft !== null);
+            compare(studio.draftApplying, null);
+            compare(config.surfaceMaterials.dock, "glass");
+            tryVerify(() => control("themeDraftApply").enabled);
+            activate("themeDraftApply");
+            flush();
+            compare(studio.recipeDraft, null);
+            compare(config.surfaceMaterials.dock, "jelly");
+            compare(config.surfaceMaterials.widget, "pearl");
+            compare(config.material, "porcelain");
+            compare(config.motionDessert, "mochi");
+            compare(config.memo, "보존");
+            verify(config.undoThemeChange()); flush();
+            compare(config.surfaceMaterials.dock, "glass");
+            compare(config.surfaceMaterials.widget, "pearl");
+        }
+        function test_recipe_draft_cancel_never_writes() {
+            activate("themeDraftStart");
+            activate("themeRecipe_custard-pudding");
+            verify(studio.recipeDraftPlan.count > 0);
+            activate("themeDraftDiscard");
+            compare(studio.recipeDraft, null);
+            compare(store.writeCount, 0);
+            compare(config.material, "milk");
+        }
         function test_unrelated_edits_keep_recipe_cards_in_place() {
             const original = control("themeRecipe_custard-pudding");
             config.setOption("memo", "메모 편집"); flush();
