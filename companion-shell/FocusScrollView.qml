@@ -10,6 +10,8 @@ ScrollView {
     id: view
     property int focusPadding: 6
     readonly property var flickable: contentItem && typeof contentItem.contentY === "number" ? contentItem : null
+    readonly property bool presentationActive: visible && !!Window.window
+        && Window.visibility !== Window.Hidden && Window.visibility !== Window.Minimized
     readonly property var focusedItem: view.Window.window ? view.Window.window.activeFocusItem : null
     // Track only the focused descendant's path. Ancestor layout/transform
     // changes can move the painted target without changing its own geometry.
@@ -43,14 +45,14 @@ ScrollView {
     }
     property bool alignTallOnReveal: false
     function resumeFocusFollowing() {
+        const scroll = flickable;
+        if (!presentationActive || !scroll || !focusedItem || focusedItem === scroll.contentItem) return;
+        let item = focusedItem;
+        while (item && item !== scroll.contentItem) item = item.parent;
+        if (item !== scroll.contentItem) return;
         followFocus = true;
         alignTallOnReveal = true;
-        const scroll = flickable;
-        if (scroll && focusedItem) {
-            let item = focusedItem;
-            while (item && item !== scroll.contentItem) item = item.parent;
-            if (item === scroll.contentItem && focusedItem !== item) scroll.cancelFlick();
-        }
+        if (!interactionLocked) scroll.cancelFlick();
         scheduleReveal();
     }
 
@@ -93,6 +95,7 @@ ScrollView {
             }
         }
         function onMovementStarted() { view.suspendFocusFollowing(); }
+        function onContentXChanged() { view.scheduleReveal(); }
     }
     onInteractionLockedChanged: {
         if (!interactionLocked && revealPending) {
@@ -102,7 +105,7 @@ ScrollView {
     }
 
     function scheduleReveal() {
-        if (visible && revealTimer) revealTimer.restart();
+        if (presentationActive && revealTimer) revealTimer.restart();
     }
     Timer { id: revealTimer; interval: 0; onTriggered: view.ensureFocusVisible() }
     function scrollToTop() {
@@ -115,10 +118,11 @@ ScrollView {
     }
     function ensureFocusVisible() {
         const scroll = flickable;
-        if (!visible || !scroll || scroll.height <= 0) return;
+        if (!presentationActive || !scroll || scroll.height <= 0) return;
         if (interactionLocked) { revealPending = true; return; }
         const bounds = followFocus && !verticalBar.pressed
-            ? Geometry.visibleBounds(focusedItem, scroll.contentItem) : null;
+            ? Geometry.visibleBounds(focusedItem, scroll.contentItem,
+                scroll.contentX, scroll.contentX + scroll.width) : null;
         const next = Geometry.reveal(scroll.contentY, scroll.originY, scroll.contentHeight,
             scroll.height, bounds ? bounds.top : NaN, bounds ? bounds.bottom : NaN,
             focusPadding, alignTallOnReveal);
@@ -132,9 +136,18 @@ ScrollView {
     onAvailableHeightChanged: scheduleReveal()
     onAvailableWidthChanged: scheduleReveal()
     onContentHeightChanged: scheduleReveal()
-    onVisibleChanged: {
-        if (visible) resumeFocusFollowing();
+    onPresentationActiveChanged: {
+        if (presentationActive) { resumeFocusFollowing(); scheduleReveal(); }
         else { if (revealTimer) revealTimer.stop(); revealPending = false; alignTallOnReveal = false; }
+    }
+    // A still-focused editor may be offscreen after manual scrolling. Only
+    // explicit user edits/actions (not programmatic text changes) restore it.
+    Connections {
+        target: view.focusedItem
+        ignoreUnknownSignals: true
+        function onTextEdited() { view.resumeFocusFollowing(); }
+        function onActivated() { view.resumeFocusFollowing(); }
+        function onClicked() { view.resumeFocusFollowing(); }
     }
     onContentItemChanged: resumeFocusFollowing()
     Component.onCompleted: scheduleReveal()

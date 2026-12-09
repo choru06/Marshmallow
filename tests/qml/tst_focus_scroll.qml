@@ -505,6 +505,35 @@ Item {
             transformedParent.y = 250;
             tryVerify(() => visibleIn(transformedButton, transformedScroll));
         }
+        function test_horizontally_unreachable_focus_does_not_move_page() {
+            root.panel = "transformed";
+            transformedButton.scale = 1;
+            transformedButton.x = transformedScroll.width + 20;
+            transformedParent.y = 250;
+            transformedAlternate.forceActiveFocus(Qt.TabFocusReason);
+            transformedScroll.scrollToTop();
+            transformedButton.forceActiveFocus(Qt.TabFocusReason);
+            wait(80);
+            compare(transformedScroll.flickable.contentY, transformedScroll.flickable.originY);
+            transformedButton.x = 10;
+            tryVerify(() => visibleIn(transformedButton, transformedScroll));
+        }
+        function test_foreign_focus_cannot_restore_manual_scroll_following() {
+            root.panel = "transformed";
+            transformedButton.scale = 1;
+            transformedButton.forceActiveFocus(Qt.TabFocusReason);
+            tryVerify(() => visibleIn(transformedButton, transformedScroll));
+            transformedScroll.suspendFocusFollowing();
+            const flick = transformedScroll.flickable;
+            flick.contentY = 360;
+            root.forceActiveFocus(Qt.OtherFocusReason);
+            wait(30);
+            verify(!transformedScroll.followFocus);
+            fuzzyCompare(flick.contentY, 360, 1);
+            transformedAlternate.forceActiveFocus(Qt.TabFocusReason);
+            tryVerify(() => visibleIn(transformedAlternate, transformedScroll));
+            verify(transformedScroll.followFocus);
+        }
         function test_ancestor_changes_defer_reveal_while_held() {
             root.panel = "transformed";
             transformedButton.scale = 1;
