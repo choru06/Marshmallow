@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Controls
+import "SemanticKeys.js" as SemanticKeys
 import QtQuick.Layouts
 import Quickshell
 import "design.js" as Design
@@ -48,17 +49,10 @@ Button {
     // Return and keypad Enter activate the focused button, like Space. A held
     // key repeats nothing; a page's own Keys.onReturnPressed still wins.
     function handleActivationKey(event) {
-        if (event.key !== Qt.Key_Return && event.key !== Qt.Key_Enter && event.key !== Qt.Key_Select) return false;
-        if ((event.modifiers & ~Qt.KeypadModifier) !== Qt.NoModifier) return false;
-        event.accepted = true;
-        if (!event.isAutoRepeat && control.enabled) control.click();
-        return true;
+        return SemanticKeys.press(event, control.enabled, () => control.click());
     }
     Keys.onPressed: event => control.handleActivationKey(event)
-    Keys.onReleased: event => {
-        if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Select)
-                && (event.modifiers & ~Qt.KeypadModifier) === Qt.NoModifier) event.accepted = true;
-    }
+    Keys.onReleased: event => SemanticKeys.release(event)
 
     background: PressSurface {
         id: buttonSurface

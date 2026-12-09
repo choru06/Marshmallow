@@ -178,9 +178,18 @@ impl State {
         // A new deliberate input must interact with the native layout, not
         // a moving preview. Do not cancel on the release that ended Overview.
         match &event {
-            InputEvent::Keyboard { event } if event.state() == KeyState::Pressed => self.cancel_overview_exit(),
-            InputEvent::PointerButton { event } if event.state() == ButtonState::Pressed => self.cancel_overview_exit(),
-            InputEvent::TouchDown { .. } | InputEvent::PointerAxis { .. } => self.cancel_overview_exit(),
+            InputEvent::Keyboard { event } if event.state() == KeyState::Pressed => {
+                self.overview_input_epoch = self.overview_input_epoch.wrapping_add(1);
+                self.cancel_overview_exit();
+            }
+            InputEvent::PointerButton { event } if event.state() == ButtonState::Pressed => {
+                self.overview_input_epoch = self.overview_input_epoch.wrapping_add(1);
+                self.cancel_overview_exit();
+            }
+            InputEvent::TouchDown { .. } | InputEvent::PointerAxis { .. } => {
+                self.overview_input_epoch = self.overview_input_epoch.wrapping_add(1);
+                self.cancel_overview_exit();
+            }
             _ => {}
         }
         // Plug/unplug is topology, not deliberate user activity.
