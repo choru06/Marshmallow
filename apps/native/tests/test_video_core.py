@@ -59,6 +59,35 @@ class VideoTests(unittest.TestCase):
         self.assertEqual(subs.at(3000), '둘째')
         self.assertEqual(subs.at(4000), '')
 
+    def test_subtitle_whitespace_and_line_endings(self):
+        for separator in ('\n\n', '\n \n\t\n', '\n\n \n\t \n', '\n\t\n\n'):
+            for arrow in (' --> ', '\t-->\t', '  -->  ', '-->', ' \t-->\t '):
+                for newline in ('\n', '\r\n', '\r'):
+                    with self.subTest(separator=separator, arrow=arrow, newline=newline):
+                        text = ('1\n00:00:00,000' + arrow + '00:00:01,000\n한글 😀'
+                                + separator + '2\n00:00:01,000' + arrow
+                                + '00:00:02,000\n<b>그대로</b>')
+                        subs = Subtitles(text.replace('\n', newline).encode('utf-8-sig'))
+                        self.assertEqual(subs.at(0), '한글 😀')
+                        self.assertEqual(subs.at(999), '한글 😀')
+                        self.assertEqual(subs.at(1000), '<b>그대로</b>')
+                        self.assertEqual(subs.at(2000), '')
+
+    def test_subtitle_whitespace_does_not_relax_content_or_overlap_limits(self):
+        for raw in (b'1\n00:00:01,000-->00:00:00,000\nx',
+                    b'1\n00:00:60,000 --> 00:01:01,000\nx',
+                    b'1\n00:00:00,000-->00:00:01,000\nx\0',
+                    b'1\n00:00:00,000-->00:00:01,000\n' + b'x' * 1001):
+            with self.subTest(raw=raw[:60]), self.assertRaises(ValueError):
+                Subtitles(raw)
+        cues = '\n \n\t\n'.join(f'{i}\n00:00:00,000-->00:00:01,000\nx'
+                                 for i in range(1, 6)).encode()
+        with self.assertRaisesRegex(ValueError, 'subtitle-overlap-limit'):
+            Subtitles(cues)
+        with patch('apps.native.video_core.MAX_CUES', 3):
+            with self.assertRaisesRegex(ValueError, 'subtitle-limit'):
+                Subtitles(cues)
+
     def test_subtitle_invalid(self):
         for raw in (b'\xff', b'1\n00:00:02,000 --> 00:00:01,000\nx', b''):
             with self.assertRaises(ValueError):

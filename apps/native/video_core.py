@@ -64,7 +64,7 @@ class VideoQueue:
 
 
 TIME = r'([0-9]{2}):([0-5][0-9]):([0-5][0-9]),([0-9]{3})'
-TIMING = re.compile(TIME + r' --> ' + TIME)
+TIMING = re.compile(TIME + r'[ \t]*-->[ \t]*' + TIME)
 
 
 def _ms(parts):
@@ -79,7 +79,9 @@ class Subtitles:
         text = raw.decode('utf-8-sig').replace('\r\n', '\n').replace('\r', '\n').strip()
         if not text or '\0' in text:
             raise ValueError('subtitle-format')
-        blocks = re.split(r'\n[ \t]*\n+', text)
+        # Consecutive blank lines may contain spaces or tabs. Consume the
+        # entire separator, not a whitespace-only fragment as a new cue.
+        blocks = re.split(r'\n(?:[ \t]*\n)+', text, maxsplit=MAX_CUES)
         if len(blocks) > MAX_CUES:
             raise ValueError('subtitle-limit')
         self.cues = []
