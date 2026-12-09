@@ -7,6 +7,7 @@ use smithay::{
         TabletToolButtonEvent, TabletToolCapabilities as Caps, TabletToolDescriptor, TabletToolEvent,
         TabletToolProximityEvent, TabletToolTipEvent, TabletToolTipState},
     utils::{Logical, Point, Rectangle, SERIAL_COUNTER},
+    wayland::seat::WaylandFocus,
     wayland::tablet_manager::{TabletDescriptor, TabletSeatTrait, TabletToolHandle},
     reexports::wayland_server::{protocol::wl_surface::WlSurface, Resource},
 };
@@ -22,6 +23,7 @@ struct Contact {
     device: String,
     location: Point<f64, Logical>,
     focus: Option<(WlSurface, Point<f64, Logical>)>,
+    root_geometry: Option<(WlSurface, Rectangle<i32, Logical>)>,
     down: bool,
     buttons: HashSet<u32>,
     // Cancel rather than retarget a physical stroke at a modal/lifecycle boundary.
@@ -79,6 +81,7 @@ fn release(tool: &TabletToolHandle, contact: &mut Contact, time: u32) {
     tool.proximity_out(time);
     contact.down = false;
     contact.focus = None;
+    contact.root_geometry = None;
 }
 
 impl State {
@@ -174,7 +177,20 @@ impl State {
         if !self.tablet_allowed() {
             self.cancel_all_tablets(time);
         } else {
-            self.cancel_tablet_where(time, |contact| contact.focus.as_ref().is_some_and(|(surface, _)| !surface.is_alive()));
+            // A pinned stroke cannot use coordinates from a previous window
+            // layout after a resize/move. Cancel that physical stroke only.
+            let invalid: HashSet<_> = self.tablet_input.active.iter()
+                .filter(|(_, contact)| contact.focus.as_ref().is_some_and(|(surface, _)| !surface.is_alive())
+                    || ((contact.down || !contact.buttons.is_empty()) && contact.root_geometry.as_ref()
+                        .is_some_and(|(root, geometry)| self.surface_geometry(root) != Some(*geometry))))
+                .map(|(key, _)| key.clone()).collect();
+            let seat = self.seat.tablet_seat();
+            for key in invalid {
+                if let Some(contact) = self.tablet_input.active.get_mut(&key) {
+                    if let Some(tool) = seat.get_tool(&key) { release(&tool, contact, time); }
+                    contact.blocked_until_out = true;
+                }
+            }
         }
     }
 
@@ -200,7 +216,8 @@ impl State {
         let dh = self.display_handle.clone();
         seat.add_tool::<Self>(self, &dh, &key);
         self.tablet_input.active.insert(key, Contact {
-            device: id, location, focus: None, down: false, buttons: HashSet::new(), blocked_until_out: blocked,
+            device: id, location, focus: None, root_geometry: None,
+            down: false, buttons: HashSet::new(), blocked_until_out: blocked,
         });
         self.tablet_sample::<B, _>(event);
     }
@@ -222,7 +239,9 @@ impl State {
         let Some(tool) = seat.get_tool(&key) else { return; };
         let location = self.map_direct_input::<B, _>(event);
         if !self.tablet_allowed() || !inside(location, self.output_geometry())
-            || contact.focus.as_ref().is_some_and(|(surface, _)| !surface.is_alive()) {
+            || contact.focus.as_ref().is_some_and(|(surface, _)| !surface.is_alive())
+            || ((contact.down || !contact.buttons.is_empty()) && contact.root_geometry.as_ref()
+                .is_some_and(|(root, geometry)| self.surface_geometry(root) != Some(*geometry))) {
             release(&tool, &mut contact, time);
             contact.blocked_until_out = true;
         } else if let Some(tablet) = self.tablet_input.devices.get(&id).and_then(|desc| seat.get_tablet(desc)) {
@@ -231,7 +250,16 @@ impl State {
             let focus = if contact.down || !contact.buttons.is_empty() {
                 contact.focus.clone()
             } else {
-                self.hit_test(location).map(|(_, surface, origin)| (surface, origin))
+                let hit = self.hit_test(location);
+                contact.root_geometry = hit.as_ref().and_then(|(target, _, _)| {
+                    let root = match target {
+                        crate::shell::Hit::Window(window) => window.wl_surface()?.into_owned(),
+                        crate::shell::Hit::Layer(surface) => surface.clone(),
+                        crate::shell::Hit::Lock => return None,
+                    };
+                    self.surface_geometry(&root).map(|geometry| (root, geometry))
+                });
+                hit.map(|(_, surface, origin)| (surface, origin))
             };
             let changed = contact.focus.as_ref().map(|(surface, _)| surface) != focus.as_ref().map(|(surface, _)| surface);
             if changed && contact.focus.is_some() { tool.proximity_out(time); }

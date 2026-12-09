@@ -880,6 +880,9 @@ impl State {
             self.assist_pointer.cancel();
         }
         self.clear_drag_snap();
+        // Reorder commits on the last pointer release; discard its preview
+        // before an unplug can be mistaken for a deliberate drop.
+        self.cancel_strip_reorder();
         self.invalidate_activation_tokens();
         for &button in buttons { self.on_pointer_button(button, ButtonState::Released, time); }
     }

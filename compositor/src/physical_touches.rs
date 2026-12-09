@@ -12,13 +12,19 @@ pub(crate) struct PhysicalTouches {
 
 impl PhysicalTouches {
     fn occupied(&self, slot: TouchSlot) -> bool {
-        self.devices.values().any(|slots| slots.values().any(|value| *value == slot))
+        // TouchSlot stores Option<u32>, but Wayland uses a signed wire ID.
+        self.devices.values().any(|slots| slots.values().any(|value| i32::from(*value) == i32::from(slot)))
     }
 
     pub(crate) fn down(&mut self, device: &str, raw: TouchSlot) -> Option<TouchSlot> {
         if self.devices.get(device).is_some_and(|slots| slots.contains_key(&raw)) { return None; }
-        let seat = if i32::from(raw) >= -1 && !self.occupied(raw) { raw } else {
-            (0..=i32::MAX as u32).map(|id| Some(id).into()).find(|slot| !self.occupied(*slot))?
+        let raw_valid = i32::from(raw) >= 0 || raw == TouchSlot::default();
+        let seat = if raw_valid && !self.occupied(raw) { raw } else {
+            // Among N+1 nonnegative IDs at least one is free for N contacts.
+            // Bound the search by live contacts, not an attacker-sized raw ID.
+            let count = self.devices.values().map(HashMap::len).sum::<usize>();
+            let limit = count.min(i32::MAX as usize) as u32;
+            (0..=limit).map(|id| Some(id).into()).find(|slot| !self.occupied(*slot))?
         };
         self.devices.entry(device.to_owned()).or_default().insert(raw, seat);
         (!self.draining).then_some(seat)
@@ -68,6 +74,17 @@ mod tests {
         assert_eq!(s.up("a", slot(0)), Some(slot(0)));
         assert_eq!(s.motion("b", slot(0)), Some(slot(1)));
         assert_eq!(s.down("a", slot(0)), Some(slot(0)));
+    }
+    #[test]
+    fn signed_wire_id_and_anonymous_slot_do_not_alias() {
+        let mut s = PhysicalTouches::default();
+        let anonymous = TouchSlot::default();
+        assert_eq!(s.down("a", anonymous), Some(anonymous));
+        assert_eq!(s.down("b", slot(u32::MAX)), Some(slot(0)));
+        assert_eq!(s.down("c", slot(0)), Some(slot(1)));
+        assert_eq!(s.down("d", slot(i32::MAX as u32 + 1)), Some(slot(2)));
+        assert_eq!(s.up("b", slot(u32::MAX)), Some(slot(0)));
+        assert_eq!(s.up("a", anonymous), Some(anonymous));
     }
     #[test]
     fn cancel_drains_survivors_and_new_contacts_then_reopens_once() {

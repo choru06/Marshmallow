@@ -21,3 +21,5 @@
 - 현재 실행 환경에 rustc/cargo/Qt가 없고 기존 로컬 clone DNS 제한으로 전체 build·테스트를 직접 실행하지 못했다. CI 통과 및 실기기 측정 전 draft 유지.
 - 펜의 전용 cursor surface 렌더, tablet pad/ring, libinput 미지원 장치의 palm detection, 사용자 지정 pressure curve, device→output 설정, 동시 익명 tool descriptor 충돌, application-specific brush/hover UX, controller adapter는 별도 구현 필요. 잠금/Overview에서는 이번 tablet 입력을 보수적으로 차단한다. 전용 펜 cursor나 모든 앱의 필압을 실측 완료했다고 주장하지 않는다.
 - Smithay 0.7 tablet handle lifetime/late-binding 및 실제 device unplug의 protocol removal semantics는 물리 장비와 client protocol integration으로 추가 확인해야 한다.
+
+자체 리뷰 보강: signed wire ID와 anonymous slot 간 alias 방지, 활성 접촉 개수로 slot 탐색 상한 설정, pointer unplug 시 strip reorder preview 폐기, 움직이거나 크기가 변경된 root geometry의 held pen stroke 취소. 새 단위/통합 회귀는 아직 Rust에서 실행하지 못했다.
