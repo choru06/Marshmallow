@@ -16,7 +16,7 @@ def render_scene(template, shell_dir):
     """Substitute only the shell URI; percent signs and QML expressions are data."""
     if SHELL_MARKER not in template:
         raise ValueError("QML fixture must have an explicit shell URI marker")
-    if '%s' in template:
+    if re.search(r'^\s*import\s+"%s(?:/[^"]*)?"', template, re.MULTILINE):
         raise ValueError("legacy percent-format QML import")
     match = SELF_BINDING.search(template)
     if match:

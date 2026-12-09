@@ -1,0 +1,78 @@
+name: Sugar historical fixture revalidation
+
+"on":
+  pull_request:
+    paths:
+      - 'tests/sugar_evidence.py'
+      - 'tests/test_sugar_evidence.py'
+      - 'tests/render_sugar_weather.py'
+      - 'tests/render_sugar_state_marks.py'
+      - 'tests/render_sugar_reading_seal.py'
+      - '.github/workflows/sugar-historical-revalidation.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sugar-historical-revalidation-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  exact-feature-pair:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: weather
+            feature: '7450558753b6afe38c2ebb5b60b830e9623ad0cc'
+          - name: state_marks
+            feature: 'ea44557ec39f11b9a4a0f692012a7e983418e777'
+          - name: reading_seal
+            feature: 'a0ef36af4da435121c1290af738f014f3beb305c'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          path: runner
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: '8c1df618aee53ad01af8330087ff28e29db6db86'
+          path: baseline
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ matrix.feature }}
+          path: feature
+          persist-credentials: false
+      - name: Validate evidence contract
+        run: python3 -B runner/tests/test_sugar_evidence.py
+      - name: Install identical Qt runtime for both revisions
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libgl1 libegl1 ffmpeg
+          python3 -m venv "$RUNNER_TEMP/sugar-historical-qt"
+          "$RUNNER_TEMP/sugar-historical-qt/bin/python" -m pip install --disable-pip-version-check PySide6-Essentials==6.12.1
+      - name: Record original base and exact feature revision
+        env:
+          QT_QPA_PLATFORM: offscreen
+          QT_QUICK_BACKEND: software
+          STUDY: ${{ matrix.name }}
+        run: |
+          set -euo pipefail
+          export XDG_RUNTIME_DIR="$(mktemp -d "$RUNNER_TEMP/sugar-historical-runtime.XXXXXXXX")"
+          trap 'rm -rf -- "$XDG_RUNTIME_DIR"' EXIT
+          for version in baseline feature; do
+            "$RUNNER_TEMP/sugar-historical-qt/bin/python" -B "runner/tests/render_sugar_${STUDY}.py" \
+              --repo "$version" --output-dir "$RUNNER_TEMP/historical-evidence/$version"
+          done
+      - name: Upload historical pixels, timings and diagnostics
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: historical-sugar-${{ matrix.name }}
+          path: ${{ runner.temp }}/historical-evidence
+          if-no-files-found: warn
+          retention-days: 14

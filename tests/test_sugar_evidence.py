@@ -26,17 +26,18 @@ class EvidenceTests(unittest.TestCase):
             template = ('import "' + SHELL_MARKER + '" as Shell\n'
                         'import "' + SHELL_MARKER + '/ThemeCatalog.js" as Catalog\n'
                         'function next(i) { return (i+1) % 7; }\n'
-                        'Text { text: "80%" }\n')
+                        'Text { text: "80% / %s" }\n')
             result = render_scene(template, directory)
             uri = Path(directory).resolve().as_uri()
             self.assertEqual(result, template.replace(SHELL_MARKER, uri))
             self.assertIn("%25", uri)
             self.assertIn("%20", uri)
-            self.assertIn("80%", result)
+            self.assertIn("80% / %s", result)
             self.assertIn("% 7", result)
 
     def test_invalid_template_fails_before_qt_load(self):
         for template in ('import "%s" as Shell', 'no marker',
+                         'import "' + SHELL_MARKER + '" as Shell\n import "%s/Other.js" as Other',
                          'import "' + SHELL_MARKER + '" as Shell\n theme: theme\n',
                          'import "' + SHELL_MARKER + '" as Shell\n center: center; '):
             with self.subTest(template=template), self.assertRaises(ValueError):

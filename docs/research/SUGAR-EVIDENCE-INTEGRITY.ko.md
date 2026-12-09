@@ -10,3 +10,6 @@
 - #1248 후속 runtime CI 147871281988에서 창 상태 등 137개 테스트 통과 후 recovery UI process exit 139가 발생했다. 이 문제는 원인이 확정되지 않아 -X faulthandler 및 verbose 테스트로 다음 실패 시 Python stack 및 마지막 테스트를 수집한다. segfault 자체를 수정했다고 주장하지 않는다.
 
 기존 상태 정책과 제품 코드에는 손대지 않는다. 실제 Qt 재실행은 별도 확인 필요.
+
+## 역사적 기준판 재검증
+현재 main 기준의 paired 작업은 검증 코드의 차이만 비교할 수 있으므로, 새로운 historical workflow는 원래 기준 SHA 8c1df618...과 Weather/State Marks/Reading Seal의 원본 feature head를 각각 고정하여 동일한 개선된 fixture를 실행한다. unrelated merge로 시각 변화가 섞이지 않는다. 원본 feature head에서 runtime inventory 누락 등은 별도이며 이 workflow는 실제 QML 장면만 검증한다. raw diagnostics와 source_commit을 함께 남기며 결과가 나오기 전까지 시각 승인하지 않는다.
