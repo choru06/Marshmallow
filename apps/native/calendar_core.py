@@ -9,7 +9,7 @@ import sqlite3
 import uuid
 import unicodedata
 
-from .notes_store import private_path
+from .notes_store import PrivateStorageIdentity
 
 MIN_DATE = date(1900, 1, 1)
 MAX_DATE = date(2100, 12, 31)
@@ -186,10 +186,12 @@ def parse_quick_event(value, today):
 
 class CalendarStore:
     def __init__(self, path):
-        self.path = private_path(path)
+        self._storage = PrivateStorageIdentity(path)
+        self.path = self._storage.path
         self.db = sqlite3.connect(self.path, timeout=0.2, isolation_level=None)
         self.db.row_factory = sqlite3.Row
         try:
+            self._storage.check()
             self.db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, MAX_EVENT_ROW_BYTES)
             self.db.execute('PRAGMA trusted_schema=OFF')
             # Verify current schemas under a read lock. Only creation or
@@ -224,10 +226,13 @@ class CalendarStore:
 
     @contextmanager
     def transaction(self, *, write=True):
+        self._storage.check()
         self.db.execute('BEGIN IMMEDIATE' if write else 'BEGIN')
         try:
             yield
+            self._storage.check()
             self.db.execute('COMMIT')
+            self._storage.check()
         except BaseException:
             if self.db.in_transaction:
                 self.db.execute('ROLLBACK')
@@ -260,6 +265,7 @@ class CalendarStore:
                 raise ValueError('conflict')
 
     def search(self, query):
+        self._storage.check()
         query = _text(query, 120, True)
         def normalize(value):
             return value.casefold() if value.isascii() else unicodedata.normalize('NFC', value).casefold()
@@ -290,9 +296,11 @@ class CalendarStore:
             row = dict(row)
             row['allDay'] = bool(row['allDay'])
             result.append(row)
+        self._storage.check()
         return result
 
     def view(self, value, weekly):
+        self._storage.check()
         days = view_days(value, weekly)
         first, last = days[0]['iso'], days[-1]['iso']
         rows = [dict(row) for row in self.db.execute(
@@ -349,6 +357,7 @@ class CalendarStore:
                 count += deltas[i]
                 day['count'] = count if day['allowed'] else 0
             # At most one occurrence per original event on the selected day.
+            self._storage.check()
             return {'days': days, 'events': agenda, 'limited': False, 'label': value[:7]}
         # A week contains at most one occurrence of a weekly or monthly
         # event. Convert each schedule into one inclusive day-index range.
@@ -397,5 +406,6 @@ class CalendarStore:
                     remaining -= 1
                     if not remaining:
                         break
+        self._storage.check()
         return {'days': days, 'events': agenda, 'limited': limited,
                 'label': first + ' ~ ' + last if weekly else value[:7]}

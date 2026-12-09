@@ -204,7 +204,13 @@ def export_backup(kind, store, path, *, cancel=None):
     digest = hashlib.sha256()
     total = 0
     count = 0
-    with publish_new_file(path, before_publish=lambda: _cancel(cancel)) as stream:
+    store._storage.check()
+
+    def before_publish():
+        _cancel(cancel)
+        store._storage.check()
+
+    with publish_new_file(path, before_publish=before_publish) as stream:
         def write(value, hashed=True):
             nonlocal total
             _cancel(cancel)
