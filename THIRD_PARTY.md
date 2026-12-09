@@ -18,6 +18,10 @@ SHA-256 `12e1fea375d27869a686d7432c1e6a38154d394994f5d82ace24f36a7db68333`
 
 선택형 셸은 배포 폴더의 `companion-shell/icons/`에서 Microsoft Fluent UI System Icons의 24 Filled SVG 16개를 읽습니다. Copyright (c) 2020 Microsoft Corporation. MIT License. 동봉한 출처 목록에 각 원본 파일명, 업스트림 커밋, SHA-256을 기록했습니다. [공식 저장소 / Upstream](https://github.com/microsoft/fluentui-system-icons) · [동봉한 MIT 고지](companion-shell/icons/LICENSE.txt) · [파일별 출처](companion-shell/icons/sources.json)
 
+## 포커스 사각형 교차 · three.js Box2
+
+`companion-shell/FocusGeometry.js`의 사각형 클리핑 fast path는 [three.js r180 Box2](https://github.com/mrdoob/three.js/blob/0af9729d0c143a86a1d725d6e2c3ad83301f3f34/src/math/Box2.js)의 min/max 교차 및 containment를 QML 스칼라 좌표에 맞게 변형했습니다. Copyright © 2010-2025 three.js authors, MIT 전문은 해당 JS 파일에 포함합니다. 2026-12-09 변경: 정확한 축 정렬 확인, 양의 면적 계약과 기존 polygon fallback. [연구 및 검증](docs/research/MIT-FOCUS-RECT-CLIP.ko.md).
+
 ## 디자인 검토 · Design credit
 
 **unslop** by **Damir Sokolovsky** (@heydamir) is licensed under Creative Commons Attribution 4.0 International. 마시멜로는 이 지침의 글자·표면·움직임 검토 방식을 한글과 터치 중심의 Plasma 환경에 맞춰 적용했습니다. [작가의 원본 / Original](https://heydamir.design/unslop) · [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)
