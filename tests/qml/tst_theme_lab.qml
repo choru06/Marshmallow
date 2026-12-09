@@ -439,6 +439,55 @@ Item {
             compare(config.surfaceMaterials.dock, "glass");
             compare(config.surfaceMaterials.widget, "pearl");
         }
+        function test_save_unapplied_composition_as_profile_and_retry_failure() {
+            config.applyOptions(config.normalized({material:"porcelain", glossStrength:45, motionDessert:"mochi",
+                memo:"개인", animationsEnabled:false,reducedMotion:true,
+                surfaceMaterials:{panel:"inherit",dock:"paper",widget:"knit",control:"honey"}}));
+            verify(studio.beginRecipeDraft());
+            verify(studio.editOption("glossStrength",17));
+            verify(studio.editRole("dock","jelly"));
+            config.setSurfaceMaterial("widget","pearl"); flush();
+            const draft = studio.recipeDraft;
+            const history = studio.draftUndoStack.length;
+            activate("saveThemeCombination");
+            studio.saveLookSource = "draft";
+            const field = control("inlineProfileName");
+            field.text = "조합 보관";
+            const writes = store.writeCount;
+            activate("saveInlineProfile");
+            compare(store.writeCount,writes+1);
+            compare(studio.pendingLookName,"조합 보관");
+            compare(config.glossStrength,45);
+            store.failSave();
+            compare(studio.pendingLookName,"");
+            compare(field.text,"조합 보관");
+            verify(studio.saveOpen);
+            compare(studio.recipeDraft,draft);
+            tryVerify(() => control("saveInlineProfile").enabled);
+            activate("saveInlineProfile"); flush();
+            compare(config.customProfiles.length,1);
+            compare(config.customProfiles[0].settings.glossStrength,17);
+            compare(config.customProfiles[0].settings.surfaceMaterials.dock,"jelly");
+            compare(config.customProfiles[0].settings.surfaceMaterials.widget,"pearl");
+            verify(!Object.prototype.hasOwnProperty.call(config.customProfiles[0].settings,"memo"));
+            compare(config.glossStrength,45);
+            compare(config.surfaceMaterials.dock,"paper");
+            compare(studio.recipeDraft,draft);
+            compare(studio.draftUndoStack.length,history);
+            compare(field.text,"");
+            verify(!studio.saveOpen);
+            config.setOption("glossStrength",22); flush();
+            verify(studio.recipeDraftPlan.conflicts.length > 0);
+            verify(!config.saveProfile("충돌",true));
+            compare(config.customProfiles.length,1);
+            verify(studio.discardRecipeDraft());
+            verify(config.applyProfile("조합 보관")); flush();
+            compare(config.glossStrength,17);
+            compare(config.surfaceMaterials.dock,"jelly");
+            compare(config.memo,"개인");
+            compare(config.motionDessert,"mochi");
+            verify(config.reducedMotion);
+        }
         function test_draft_manual_recipe_history_and_conflict_resolution_share_one_transaction() {
             config.applyOptions(config.normalized({material:"porcelain",customAccent:"#426B80",
                 animationsEnabled:false,reducedMotion:true,memo:"개인"}));

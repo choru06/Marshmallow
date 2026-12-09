@@ -84,3 +84,7 @@ QJSEngine은 QML 전용 .import 지시문을 직접 처리하지 않는다. 호�
 [Google Material 3 Expressive](https://design.google/library/expressive-material-design-google-research)의 표현 축 분리와 [Apple HIG Materials](https://developer.apple.com/design/human-interface-guidelines/materials)의 계층·접근성 정책을 재해석했다. 예를 들어 보송한 마시멜로 바탕에 젤리 광택만 얹거나, 장식을 그대로 두고 도자기의 그림자만 선택할 수 있다. 기본 갤러리의 정보 밀도를 늘리지 않기 위해 하위 선택을 점진적으로 노출한다.
 
 회귀: 모든 레시피의 하위 선택별 키 보존, 묶음과 하위 합성 일치, 미리보기 parity, 조합판 적용, 잘못된 부위 거부를 검증한다. Qt 테스트는 실제 설정 화면에서 광택/그림자 선택 및 비선택 요소 보존을 확인한다. 실기기 GPU 비용과 시각 검증은 별도다.
+
+## 조합판을 적용하지 않고 보관하기
+
+조합판의 현재 결과는 기존 프리셋 스키마로 보관할 수 있다. 저장 패널에서 현재 적용된 모습 또는 조합판을 명시적으로 선택한다. Config가 현재 세션과 최신 설정에서 충돌 없는 draftPlan을 계산한 뒤 공개 profile projection만 기록하며, 외형·개인 데이터·조합판 undo/redo는 변경하지 않는다. 충돌/진행 중인 저장/빈 변경은 조합판 저장을 차단한다. 성공 확인 전 이름을 지우지 않고 실패 시 재시도할 수 있다. 새 파일 형식이나 접근성 우회는 없다. 테스트는 실제 저장 실패와 retry, 최신 비선택 부위, 저장 후 나중 적용을 확인한다.
