@@ -17,7 +17,7 @@ ComboBox {
         && Window.visibility !== Window.Hidden && Window.visibility !== Window.Minimized
     FontMetrics {
         id: labelMetrics
-        font: choice.contentItem.font
+        font: committedText.font
     }
     readonly property real popupMargin: Design.spacing[0]
     // Size from the control's option count, not the lazy popup delegate
@@ -35,8 +35,10 @@ ComboBox {
         return popupExtent(Math.min(rows * row + 2 * pad, cap), viewport, margin);
     }
     Layout.fillWidth: true
-    implicitHeight: Math.max(optionHeight, Math.ceil(contentItem.contentHeight) + 2 * Design.spacing[2])
+    implicitHeight: Math.max(optionHeight, Math.ceil(committedText.contentHeight) + 2 * Design.spacing[2])
     implicitWidth: 160
+    topPadding: Design.spacing[2]
+    bottomPadding: Design.spacing[2]
     leftPadding: mirrored ? Design.spacing[5] + Design.spacing[0] : Design.spacing[2]
     rightPadding: mirrored ? Design.spacing[2] : Design.spacing[5] + Design.spacing[0]
     textRole: "label"
@@ -80,6 +82,8 @@ ComboBox {
         easing.type: Easing.OutCubic
     }
     contentItem: Text {
+        id: committedText
+        objectName: "toolChoiceCommittedText"
         text: choice.displayText
         textFormat: Text.PlainText
         wrapMode: Text.Wrap
@@ -178,7 +182,7 @@ ComboBox {
         width: choice.popupExtent(choice.popupWidth,
             choice.Window.window ? choice.Window.window.width : NaN, margins)
         padding: Design.spacing[0]
-        implicitHeight: choice.popupHeight(choice.count, choice.optionHeight, padding,
+        implicitHeight: choice.popupHeight(choice.count, Math.max(choice.optionHeight, choice.implicitHeight), padding,
             choice.popupMaximumHeight, choice.Window.window ? choice.Window.window.height : NaN, margins)
         onOpened: {
             // Lazy delegates do not exist while closed. Reveal the actual
