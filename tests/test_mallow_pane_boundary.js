@@ -31,6 +31,7 @@ test("uninitialized layout does not start a clock",()=>{
     assert.equal(s.structureSettling,false);assert.equal(s.structureTurn.restarts,0);
 });
 test("ordinary logical page changes still use the existing momentum engine",()=>{
-    assert.equal((qml.match(/animate: pane\.compact && pane\.presentationActive && !pane\.structureSettling/g)||[]).length,2);
+    assert.equal((qml.match(/animate: pane\.compact && !pane\.structureSettling/g)||[]).length,2);
+    assert.equal((qml.match(/presentationActive: pane\.presentationActive/g)||[]).length,2);
     assert.ok(!/onDetailSelectedChanged: settleStructure/.test(qml));
 });

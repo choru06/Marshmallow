@@ -326,6 +326,7 @@ Item {
             theme.queuedHabitCount = -1;
             theme.queuedHabitGoal = -1;
             theme.holdHabitWrites = false;
+            theme.optionsSaved({habitCount: theme.habitCount});
             theme.settingsWritable = true;
             theme.refuseHabitWrite = false;
             scene.focusedSetting = "";

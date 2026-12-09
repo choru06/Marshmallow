@@ -1280,7 +1280,7 @@ fn append_native_scene<R>(
                     if !is_flush_tiled {
                         if let Some((paint, appearance, ref focused)) = scene.focus_ring {
                             if let (Some(offset), Some(mut location)) = (scene_window_offset(scene, window), scene.space.element_location(window)) {
-                                if matches!(crate::shell::viewport_clip(window, scene.usable, offset), crate::wm::geometry::ViewportClip::Full) {
+                                if matches!(crate::shell::viewport_clip(window, scene.usable, offset), crate::wm::geometry::ViewportClip::Unrestricted) {
                                     if let Some(x) = location.x.checked_add(crate::shell::viewport_render_offset(window, offset)) {
                                         location.x = x;
                                         let rect = Rectangle::new(location, window.geometry().size);
