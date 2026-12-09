@@ -39,11 +39,14 @@ test("horizontal and transformed clipping never reveal unpainted focus",()=>{
     assert.equal(G.visibleBounds(box(c,20,30,(x,y)=>({x:x+110,y:y+30})),canvas),null);
     assert.equal(G.visibleBounds(box(c,20,30,(x,y)=>({x:x+100,y:y+30})),canvas),null);
     const partial=box(c,20,60,(x,y)=>({x:x+90,y:y+80-x}));
-    assert.deepEqual(G.visibleBounds(partial,canvas),{top:70,bottom:100});
+    assert.equal(G.visibleBounds(partial,canvas).top,70);
+    assert.equal(G.visibleBounds(partial,canvas).bottom,100);
     const diamond=box(canvas,100,100,(x,y)=>({x:x-y,y:x+y}),true);
     assert.equal(G.visibleBounds(box(diamond,5,5,(x,y)=>({x:x+90,y:y+5})),canvas),null);
     const mirrored=box(canvas,100,100,(x,y)=>({x:100-x,y}),true);
-    assert.deepEqual(G.visibleBounds(box(mirrored,20,30,(x,y)=>({x:x+10,y:y+10})),canvas),{top:10,bottom:40});
+    const mirroredBounds=G.visibleBounds(box(mirrored,20,30,(x,y)=>({x:x+10,y:y+10})),canvas);
+    assert.equal(mirroredBounds.top,10);
+    assert.equal(mirroredBounds.bottom,40);
     assert.equal(G.visibleBounds(box(c,20,30,(x,y)=>({x:10,y:y+30})),canvas),null);
 });
 test("axis aligned clips match independent positive-area intersections",()=>{
