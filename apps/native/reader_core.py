@@ -182,18 +182,18 @@ def parse_feed(raw, url):
         if node is None:
             raise ValueError('invalid-feed')
         tag = ''
-        entries = node.findall('item')
+        entries = node.iterfind('item')
     elif root.tag == ATOM + 'feed':
         node, tag = root, ATOM
-        entries = node.findall(tag + 'entry')
+        entries = node.iterfind(tag + 'entry')
     else:
         raise ValueError('invalid-feed')
     title = (atom_text(node, tag+'title', 256) if tag else plain(content(node, 'title'), 256)) or urlsplit(url).hostname
     feed_base = _atom_base(url, node) if tag else url
     items, used = [], set()
-    for entry in entries[:MAX_ITEMS]:
+    for entry in islice(entries, MAX_ITEMS):
         name = (atom_text(entry, tag+'title', 256) if tag else plain(content(entry, 'title'), 256)) or '(제목 없음)'
-        alternate = next((e for e in entry.findall(tag+'link') if e.get('rel', 'alternate') == 'alternate'), None) if tag else None
+        alternate = next((e for e in entry.iterfind(tag+'link') if e.get('rel', 'alternate') == 'alternate'), None) if tag else None
         href = (alternate.get('href', '') if alternate is not None else '') if tag else content(entry, 'link')
         # Retain the old fallback identity for feeds missing the required ID.
         try:
@@ -213,7 +213,7 @@ def parse_feed(raw, url):
         else:
             body = plain(content(entry, '{http://purl.org/rss/1.0/modules/content/}encoded') or content(entry, 'description'), MAX_BODY)
         items.append(dict(key=key, title=name, link=link, body=body, published=plain(date, 128)))
-    return title, items, len(entries) > MAX_ITEMS
+    return title, items, next(entries, None) is not None
 
 
 def data_path():
