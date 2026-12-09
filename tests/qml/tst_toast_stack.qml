@@ -216,6 +216,31 @@ Item {
             assertInputBounds();
             compare(root.popupCalls, 0);
         }
+        function test_collapsed_output_keeps_window_inside_and_recovers() {
+            make(1, {urgency:2});
+            for(const size of [48,32,16,1]) {
+                output.width=size;
+                output.height=size;
+                tryCompare(stack,"width",size);
+                tryCompare(stack,"height",size);
+                // Qt's offscreen platform keeps a 2px frame margin around top-level
+                // windows, so the native x/y cannot reach 0 here. Judge the placement
+                // the production layer-shell margins request instead.
+                const left = output.width - stack.width - stack.testRightMargin;
+                verify(stack.testRightMargin >= 0 && left >= 0, "horizontal placement fits " + size);
+                verify(stack.testTopMargin >= 0 && stack.testTopMargin + stack.height <= output.height,
+                       "vertical placement fits " + size);
+                tryVerify(() => stack.inputRegion.width === stack.width - 2 * stack.pad
+                                && stack.inputRegion.y + stack.inputRegion.height <= stack.height);
+                assertInputBounds();
+            }
+            output.width=360;
+            output.height=480;
+            tryCompare(stack,"pad",22);
+            tryCompare(stack,"horizontalEdge",2);
+            assertInputBounds();
+            compare(root.popupCalls,0);
+        }
         function test_popups_start_below_the_islands_own_row() {
             output.width = 800;
             output.height = 1280;

@@ -98,11 +98,18 @@ Item {
             const mode = control("appearanceMode");
             const card = control("themeRecipe_custard-pudding");
             const viewport = workspace.viewport;
-            for (const item of [mode, card]) {
+            // The Atelier gallery puts the combine-board button, scope selector, search
+            // and filters above the cards. The mode and gallery switches stay on the first
+            // screen; the cards follow within a short scroll instead of fitting entirely.
+            for (const name of [mode.objectName, "themeStudioMode", "themeDraftStart", "recipeScopeSelector"]) {
+                const item = control(name);
                 const point = item.mapToItem(viewport, 0, 0);
                 verify(point.y >= 0 && point.y + Math.min(item.height, 80) <= viewport.height,
-                       item.objectName + " is on the first screen (" + point.y + ")");
+                       name + " is on the first screen (" + point.y + ")");
             }
+            const cardTop = card.mapToItem(viewport, 0, 0).y;
+            verify(cardTop >= 0 && cardTop < viewport.height + 160,
+                   card.objectName + " is within a short scroll of the first screen (" + cardTop + ")");
             mode.chooseIndex(2);
             compare(config.editingOptions.appearanceMode, "dark");
         }

@@ -375,7 +375,7 @@ class FavoriteFolderTests(unittest.TestCase):
             now[0] = 0.0
             started.clear()
             with self.subTest(all_roots=all_roots), \
-                    patch('time.monotonic', side_effect=lambda: now[0]), \
+                    patch.object(favorites, '_search_clock', side_effect=lambda: now[0]), \
                     patch.object(favorites, 'SEARCH_SECONDS', 1.0, create=True), \
                     patch.object(favorites.os, 'scandir', slow):
                 result = (favorites.search_all(roots, 'ext:blend') if all_roots else
@@ -423,7 +423,7 @@ class FavoriteFolderTests(unittest.TestCase):
 
         before = len(os.listdir('/proc/self/fd'))
         with patch.object(resource, 'getrlimit', return_value=(16, 16)), \
-                patch('time.monotonic', side_effect=lambda: now[0]), \
+                patch.object(favorites, '_search_clock', side_effect=lambda: now[0]), \
                 patch.object(favorites, 'SEARCH_SECONDS', 1.0, create=True), \
                 patch.object(favorites, 'SEARCH_SCAN', 40), \
                 patch.object(favorites.os, 'scandir', slow):
@@ -454,13 +454,68 @@ class FavoriteFolderTests(unittest.TestCase):
 
         before = len(os.listdir('/proc/self/fd'))
         with patch.object(favorites, 'scope_fd', delayed), \
-                patch('time.monotonic', side_effect=lambda: now[0]), \
+                patch.object(favorites, '_search_clock', side_effect=lambda: now[0]), \
                 patch.object(favorites, 'SEARCH_SECONDS', 1.0):
             result = favorites.search_all(roots, 'ext:blend')
         self.assertEqual(result, {
             'rows': [{'path': str(fast), 'kind': 'file', 'root': roots[0]}],
             'limited': True, 'skipped': 0, 'failedRoots': 0})
         self.assertEqual(len(os.listdir('/proc/self/fd')), before)
+
+    def test_search_budget_includes_suspend_and_keeps_partial_results(self):
+        import os
+        import time
+        from contextlib import contextmanager
+        from unittest.mock import patch
+        roots = []
+        for index in range(3):
+            root = self.root / str(index)
+            root.mkdir()
+            for entry in range(4):
+                (root / f'model-{entry}.blend').touch()
+            roots.append(str(root))
+        scan = os.scandir
+        boot = [0.0]
+        started = []
+
+        def clock(clock_id):
+            self.assertEqual(clock_id, time.CLOCK_BOOTTIME)
+            return boot[0]
+
+        class Entry:
+            def __init__(self, entry):
+                self.entry = entry
+                self.name = entry.name
+
+            def stat(self, *, follow_symlinks):
+                started.append(boot[0])
+                info = self.entry.stat(follow_symlinks=follow_symlinks)
+                boot[0] += 60.0  # suspend; monotonic does not advance
+                return info
+
+        @contextmanager
+        def suspended(fd):
+            with scan(fd) as entries:
+                yield (Entry(entry) for entry in entries)
+
+        before = len(os.listdir('/proc/self/fd'))
+        for all_roots in (False, True):
+            boot[0] = 0.0
+            started.clear()
+            with self.subTest(all_roots=all_roots), \
+                    patch.object(time, 'monotonic', return_value=0.0), \
+                    patch.object(time, 'clock_gettime', side_effect=clock), \
+                    patch.object(favorites.os, 'scandir', suspended):
+                result = (favorites.search_all(roots, 'ext:blend') if all_roots else
+                          favorites.search_folder(roots[0], 'ext:blend'))
+                self.assertEqual(started, [0.0])
+                self.assertTrue(result['limited'])
+                self.assertEqual(len(result['rows']), 1)
+                self.assertEqual(result['skipped'], 0)
+                if all_roots:
+                    self.assertEqual(result['failedRoots'], 0)
+                    self.assertEqual(result['rows'][0]['root'], roots[0])
+                self.assertEqual(len(os.listdir('/proc/self/fd')), before)
 
     def test_all_search_rejects_invalid_root_lists_before_scanning(self):
         for roots in ([], [str(self.root)] * 2, [str(self.root / str(i)) for i in range(21)], ['relative'], [str(self.root) + '/']):

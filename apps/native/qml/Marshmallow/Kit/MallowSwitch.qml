@@ -10,8 +10,8 @@ Switch {
     // The track must fit even without a label. Reserve a readable column
     // for wrapped text rather than letting it collapse under the indicator.
     readonly property real minimumControlWidth: Math.max(theme.target,
-        indicator.width + leftPadding + rightPadding + (text.length ? spacing + theme.target : 0))
-    implicitHeight: Math.max(theme.target, indicator.height + topPadding + bottomPadding,
+        48 + leftPadding + rightPadding + (text.length ? spacing + theme.target : 0))
+    implicitHeight: Math.max(theme.target, 28 + topPadding + bottomPadding,
                              contentItem.implicitHeight + topPadding + bottomPadding)
     implicitWidth: Math.max(minimumControlWidth, contentItem.implicitWidth + leftPadding + rightPadding)
     padding: 8
@@ -113,12 +113,26 @@ Switch {
         easing.bezierCurve: switchMotion.bezierCurve(control.pressed ? "press" : "release")
     }
 
+    // Layouts request the nominal size above; explicitly constrained hosts
+    // and intermediate resize states still keep all painted pixels inside.
+    function trackGeometry(w,h,left,right,top,bottom,mirrored) {
+        const finite=v=>Number.isFinite(v)?Math.max(0,v):0;
+        w=finite(w); h=finite(h);
+        left=Math.min(finite(left),w/2); right=Math.min(finite(right),w/2);
+        top=Math.min(finite(top),h/2); bottom=Math.min(finite(bottom),h/2);
+        const scale=Math.min(1,(w-left-right)/48,(h-top-bottom)/28);
+        const width=48*scale, height=28*scale;
+        return {scale:scale,width:width,height:height,x:mirrored?left:w-right-width,
+            y:top+(h-top-bottom-height)/2};
+    }
+    readonly property var trackPose: trackGeometry(width,height,leftPadding,rightPadding,topPadding,bottomPadding,mirrored)
     indicator: Rectangle {
         id: track
-        width: 48
-        height: 28
-        x: control.mirrored ? control.leftPadding : control.width - control.rightPadding - width
-        y: (control.height - height) / 2
+        width: control.trackPose.width
+        height: control.trackPose.height
+        x: control.trackPose.x
+        y: control.trackPose.y
+        visible: width>0 && height>0
         radius: height / 2
         color: control.checked ? control.theme.accent : control.theme.tint
         border.width: 1
@@ -138,18 +152,18 @@ Switch {
         }
         Rectangle {
             id: thumb
-            width: control.paintedThumbWidth
-            height: control.paintedThumbHeight
+            width: control.paintedThumbWidth * control.trackPose.scale
+            height: control.paintedThumbHeight * control.trackPose.scale
             radius: Math.min(width, height) / 2
             y: (parent.height - height) / 2
             objectName: "switchThumb"
-            x: control.thumbLeft(control.paintedPosition, width, parent.width)
+            x: control.thumbLeft(control.paintedPosition, control.paintedThumbWidth, 48) * control.trackPose.scale
             color: control.checked ? control.theme.onAccent : control.enabled ? control.theme.ink : control.theme.muted
             // A tiny edge reflection follows the same capsule; its solid
             // semantic fill and track boundary stay intact at all times.
             Rectangle {
                 objectName: "switchSugarHighlight"
-                visible: control.enabled && control.theme.materialEffectsAllowed === true
+                visible: width >= 4 && height >= 4 && control.enabled && control.theme.materialEffectsAllowed === true
                     && control.theme.glossStrength > 0 && !control.visualFocus
                 enabled: false
                 Accessible.ignored: true
@@ -158,7 +172,7 @@ Switch {
                 radius: Math.min(width, height) / 2
                 gradient: Gradient {
                     GradientStop { position: 0; color: Qt.rgba(1, 1, 1, 0.20 * control.theme.glossStrength / 100) }
-                    GradientStop { position: 0.33 + 0.08 * Math.max(0, (thumb.width - 20) / 6); color: "transparent" }
+                    GradientStop { position: 0.33 + 0.08 * Math.max(0, (control.paintedThumbWidth - 20) / 6); color: "transparent" }
                     GradientStop { position: 0.78; color: "transparent" }
                     GradientStop { position: 1; color: Qt.rgba(0, 0, 0, 0.12 * control.theme.glossStrength / 100) }
                 }

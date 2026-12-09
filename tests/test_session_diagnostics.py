@@ -8,11 +8,12 @@ import os
 from pathlib import Path
 import stat
 import subprocess
+import sys
 import tempfile
 import threading
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location("session_diagnostics", ROOT / "companion-shell/standalone/session_diagnostics.py")
@@ -24,10 +25,10 @@ class SessionDiagnosticsTests(unittest.TestCase):
     def test_diagnostic_budget_caps_later_bus_calls(self):
         token=diagnostics.QUERY_DEADLINE.set(100)
         try:
-            with patch.object(diagnostics.time,"monotonic",return_value=99.5),patch.object(diagnostics.subprocess,"run",return_value=subprocess.CompletedProcess([],0,'{"type":"b","data":true}',"")) as run:
+            with patch.object(diagnostics,"_clock",return_value=99.5),patch.object(diagnostics,"_capture_busctl",return_value='{"type":"b","data":true}') as run:
                 self.assertEqual(diagnostics.query(["test"])["data"],True)
                 self.assertEqual(run.call_args.kwargs["timeout"],.5)
-            with patch.object(diagnostics.time,"monotonic",return_value=100),patch.object(diagnostics.subprocess,"run") as run:
+            with patch.object(diagnostics,"_clock",return_value=100),patch.object(diagnostics,"_capture_busctl") as run:
                 with self.assertRaises(subprocess.TimeoutExpired):
                     diagnostics.query(["test"])
                 run.assert_not_called()
@@ -99,11 +100,11 @@ class SessionDiagnosticsTests(unittest.TestCase):
         self.assertNotIn(":1.", str(report))
 
     def test_worker_queries_respect_inherited_deadline(self):
-        response = subprocess.CompletedProcess([], 0, '{"type":"b","data":false}', "")
+        response = '{"type":"b","data":false}'
         with patch.object(diagnostics, "get_owner", side_effect=lambda name: diagnostics.query(["test"])["data"]), \
-             patch.object(diagnostics.subprocess, "run", return_value=response) as run, \
+             patch.object(diagnostics, "_capture_busctl", return_value=response) as run, \
              patch.object(diagnostics, "managed_state", return_value="unmanaged"):
-            token = diagnostics.QUERY_DEADLINE.set(time.monotonic() + 1)
+            token = diagnostics.QUERY_DEADLINE.set(diagnostics._clock() + 1)
             try:
                 diagnostics.collect()
             finally:
@@ -131,13 +132,13 @@ class SessionDiagnosticsTests(unittest.TestCase):
             name = args[-2].rsplit('.', 1)[-1]
             if values[name] is None:
                 raise subprocess.TimeoutExpired(args, 1)
-            return subprocess.CompletedProcess(args, 0, json.dumps({'type': 'u', 'data': values[name]}), '')
+            return json.dumps({'type': 'u', 'data': values[name]})
 
-        deadline = time.monotonic() + 2
+        deadline = diagnostics._clock() + 2
         token = diagnostics.QUERY_DEADLINE.set(deadline)
         try:
             with patch.object(diagnostics, 'get_owner', side_effect=lambda name: owner if name == diagnostics.PORTAL else False), \
-                    patch.object(diagnostics.subprocess, 'run', side_effect=run) as process, \
+                    patch.object(diagnostics, '_capture_busctl', side_effect=run) as process, \
                     patch.object(diagnostics, 'managed_state', return_value='unmanaged'):
                 report = diagnostics.collect()
             self.assertEqual(report['portalVersions'], values)
@@ -158,9 +159,9 @@ class SessionDiagnosticsTests(unittest.TestCase):
         with patch.object(diagnostics, 'query', side_effect=lambda args: responses[args[-2].rsplit('.', 1)[-1]]):
             self.assertEqual(diagnostics.portal_versions(':1.9'), {
                 'ScreenCast': None, 'Screenshot': None, 'FileChooser': None, 'GlobalShortcuts': 1})
-        token = diagnostics.QUERY_DEADLINE.set(time.monotonic() - 1)
+        token = diagnostics.QUERY_DEADLINE.set(diagnostics._clock() - 1)
         try:
-            with patch.object(diagnostics.subprocess, 'run') as run:
+            with patch.object(diagnostics, '_capture_busctl') as run:
                 self.assertEqual(diagnostics.portal_versions(':1.9'), dict.fromkeys(diagnostics.INTERFACES))
                 run.assert_not_called()
         finally:
@@ -333,7 +334,7 @@ class ServiceReplacementTests(unittest.TestCase):
                 owner.assert_called_once_with(diagnostics.NAMES[name])
 
     def test_expired_revalidation_budget_does_not_publish_stale_detail(self):
-        token = diagnostics.QUERY_DEADLINE.set(time.monotonic() - 1)
+        token = diagnostics.QUERY_DEADLINE.set(diagnostics._clock() - 1)
         try:
             get_owner = diagnostics.get_owner
             calls = []
@@ -341,7 +342,7 @@ class ServiceReplacementTests(unittest.TestCase):
                 calls.append(name)
                 return ':1.9' if len(calls) == 1 else get_owner(name)
             with patch.object(diagnostics, 'get_owner', side_effect=owner), \
-                 patch.object(diagnostics.subprocess, 'run') as run, \
+                 patch.object(diagnostics, '_capture_busctl') as run, \
                  patch.object(diagnostics, 'portal_versions', return_value=dict.fromkeys(diagnostics.INTERFACES, 2)):
                 # Only initial discovery is simulated; revalidation sees the expired budget.
                 self.assertEqual(diagnostics.observe_service('portal', diagnostics.PORTAL),
@@ -365,6 +366,76 @@ class ServiceReplacementTests(unittest.TestCase):
                 self.assertEqual(result['value']['managedSession'], 'unavailable')
                 self.assertEqual(set(result['value']['services'].values()), {'not-running'})
                 self.assertNotIn('private', stream.getvalue())
+
+
+class QueryBoundaryTests(unittest.TestCase):
+    def capture(self, code, timeout=2):
+        return diagnostics._capture_busctl([sys.executable, '-c', code],
+            deadline=diagnostics._clock()+timeout, timeout=timeout)
+
+    def test_actual_output_and_stderr_discard(self):
+        self.assertEqual(self.capture('import os; os.write(2,b"x"*1048576); os.write(1,b"y"*262144)'), 'y'*262144)
+        with self.assertRaisesRegex(ValueError, 'response limit'):
+            self.capture('import os; os.write(1,b"x"*262145)')
+        with self.assertRaises(subprocess.CalledProcessError) as exc:
+            self.capture('raise SystemExit(7)')
+        self.assertEqual(exc.exception.returncode, 7)
+
+    def test_expiry_during_capture_and_parse(self):
+        now = [10.]
+        def capture(*args, **kwargs):
+            now[0] = 20.
+            return '{"type":"b","data":true}'
+        with patch.object(diagnostics, '_clock', side_effect=lambda: now[0]), \
+             patch.object(diagnostics, '_capture_busctl', side_effect=capture), \
+             patch.object(diagnostics.json, 'loads') as parse:
+            with self.assertRaises(subprocess.TimeoutExpired):
+                diagnostics.query(['test'])
+            parse.assert_not_called()
+        now[0] = 10.
+        original = json.loads
+        def parse(*args, **kwargs):
+            result = original(*args, **kwargs)
+            now[0] = 20.
+            return result
+        with patch.object(diagnostics, '_clock', side_effect=lambda: now[0]), \
+             patch.object(diagnostics, '_capture_busctl', return_value='{"type":"b","data":true}'), \
+             patch.object(diagnostics.json, 'loads', side_effect=parse):
+            with self.assertRaises(subprocess.TimeoutExpired):
+                diagnostics.query(['test'])
+
+    def test_bad_json(self):
+        for raw in ('{"type":"b","data":true,"data":false}',
+                    '{"data":'+'['*3000+'0'+']'*3000+'}'):
+            with self.subTest(length=len(raw)), \
+                 patch.object(diagnostics, '_capture_busctl', return_value=raw), self.assertRaises(ValueError):
+                diagnostics.query(['test'])
+
+    def test_valid_escaped_braces_and_quotes(self):
+        value = {'type':'s', 'data':['"'+'{'*100+'\\'+']'*100]}
+        with patch.object(diagnostics, '_capture_busctl', return_value=json.dumps(value)):
+            self.assertEqual(diagnostics.query(['test']), value)
+
+    def test_actual_timeout_fd_cleanup(self):
+        before = set(os.listdir('/proc/self/fd'))
+        for source in ('import time; time.sleep(3)', 'import os,time; os.close(1); time.sleep(3)'):
+            start = time.monotonic()
+            with self.assertRaises(subprocess.TimeoutExpired):
+                self.capture(source, .05)
+            self.assertLess(time.monotonic()-start, 1.)
+        self.assertEqual(set(os.listdir('/proc/self/fd')), before)
+
+    def test_bounded_reap(self):
+        child = Mock()
+        child.poll.return_value = None
+        child.wait.side_effect = subprocess.TimeoutExpired('child', .2)
+        with patch.object(diagnostics.subprocess, 'Popen', return_value=child), \
+             patch.object(diagnostics.selectors.PollSelector, 'register', side_effect=OSError('fixture')):
+            with self.assertRaisesRegex(OSError, 'fixture'):
+                self.capture('pass')
+        child.stdout.close.assert_called_once_with()
+        child.kill.assert_called_once_with()
+        child.wait.assert_called_once_with(timeout=.2)
 
 
 if __name__ == "__main__":

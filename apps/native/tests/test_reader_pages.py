@@ -153,3 +153,26 @@ class ReaderPageTests(unittest.TestCase):
             self.store.mark_read_batch(ids)
         self.assertEqual(self.store.article_page(mode='unread')['total'], 10)
         self.assertFalse(self.store.db.in_transaction)
+
+    def test_body_page_matches_once_and_clamps_with_stable_order(self):
+        from unittest.mock import Mock
+        from apps.native import reader_core
+        self.fill(feeds=2, count=200)
+        self.store.db.execute('UPDATE articles SET seen=1 WHERE rowid % 3=0')
+        match = Mock(wraps=reader_core.matches_terms)
+        self.store.db.create_function('matches_terms', 3, match, deterministic=True)
+        for oldest in (False, True):
+            order = 'ASC' if oldest else 'DESC'
+            expected = [dict(row) for row in self.store.db.execute(
+                'SELECT id,feed,title,published,unread,starred FROM articles '
+                'WHERE body=? ORDER BY seen ' + order + ',id', ('한글',))]
+            match.reset_mock()
+            page = self.store.article_page(query='Article 한글', body_search=True,
+                                           oldest=oldest, offset=16000)
+            self.assertEqual(page, dict(rows=expected[100:], total=200, offset=100, pageSize=100))
+            self.assertEqual(match.call_count, 400)
+        match.reset_mock()
+        self.assertEqual(self.store.article_page(query='Article absent', body_search=True),
+                         dict(rows=[], total=0, offset=0, pageSize=100))
+        self.assertEqual(match.call_count, 400)
+        self.assertFalse(self.store.db.in_transaction)

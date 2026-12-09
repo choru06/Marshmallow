@@ -1,0 +1,2 @@
+# Sugar Network Receipt — 관측과 복사 확인의 일치
+기준 a71d92b0f9588771014f91f1316386182dcb86b1. NetworkInfoCard의 주소 제외 summary는 기존 summaryReady가 true인 상태에서 관측이 바뀌면 이전 복사 완료 메시지가 그대로 남고, 누른 동작은 release 시점의 최신 값을 복사할 수 있습니다. 기존 buildSummary의 고정 문구와 수치만 포함하는 개인정보 경계를 유지하며, 주소 제외 payload+generation을 press에 묶고 갱신/철회/복귀에서 낡은 action과 receipt를 무효화합니다. 새 report를 다시 복사하라는 접근성 안내. clipboard publication 재진입 차단, 실제 복사 후 generation 확인. 기존 조회 및 개인정보 redaction 유지, 신규 timer/Canvas/네트워크 요청 없음. Node 회귀 3개, 실제 Qt 키보드 press/release 및 주소 제외 regression 확장. Qt/CI 검증 전 Draft.

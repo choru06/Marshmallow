@@ -30,7 +30,7 @@ from .files_copy import copy_file, CopyCancelled
 from .files_move import move_file
 from .files_progress import CopyProgress
 from .files_batch_copy import BatchItem, copy_batch
-from .files_batch import make_trash_batch, move_trash_batch, trash_candidates
+from .files_batch import make_trash_batch, move_trash_batch, select_all_trash_files
 from .files_folder_copy import copy_folder
 from .files_copy_selection import CopySelection, make_plan
 from .files_operation_tabs import invalidate_operation_snapshots
@@ -1381,8 +1381,8 @@ class FilesHost(AppHost):
     def selectAllTrashFiles(self):
         if not self._trash_ready(selection=True):
             return False
-        candidates = trash_candidates(self._tab.snapshot, self._rows, self._trash_path_supported)
-        if not self._copy_selection.select_all_files(candidates):
+        if not select_all_trash_files(self._tab.snapshot, self._rows, self._copy_selection,
+                                      self._trash_path_supported):
             self._set_copy_message('이동할 수 있는 파일이 없거나 100개를 넘습니다. 검색하거나 일부를 선택하세요.')
             return False
         self.copySelectionChanged.emit()
@@ -1699,10 +1699,12 @@ class FilesHost(AppHost):
         elif plan.kind == 'batch':
             batch = tuple(BatchItem(entry.path, entry.expected) for entry in plan.items)
             self._future = self._pool.submit(copy_batch, batch, self.currentPath, destination_id,
-                                             self._copy_cancel, self._copy_progress.report)
+                                             self._copy_cancel, self._copy_progress.report,
+                                             source_directory=plan.parent_id)
         else:
             self._future = self._pool.submit(copy_file, item.path, item.expected, self.currentPath,
-                                             destination_id, self._copy_cancel, self._copy_progress.update)
+                                             destination_id, self._copy_cancel, self._copy_progress.update,
+                                             source_directory=plan.parent_id)
         self._set_copy_message('파일을 이동하는 중…' if move else
                                '폴더를 복사하는 중…' if plan.kind == 'folder' else
                                '%s개 파일을 복사하는 중…' % len(plan.items) if plan.kind == 'batch' else

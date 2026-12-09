@@ -22,6 +22,13 @@ for (const patch of [{memo: "draft"}, {doNotDisturb: "false"},
 equal(schema.quietOwnershipPatch({timerSession: {...ownedFocus, quietOwned: false}}, {doNotDisturb: true}), {doNotDisturb: true});
 equal(schema.quietOwnershipPatch({timerSession: null}, {doNotDisturb: false}), {doNotDisturb: false});
 const defaults = schema.normalize({});
+equal(defaults.reachHand, "off");
+for (const mode of ["off", "left", "right"]) {
+    equal(schema.normalize({reachHand:mode}).reachHand, mode);
+    equal(schema.lookOnly({reachHand:mode,flavour:"Mint"}), {flavour:"Mint"});
+    equal(Object.hasOwn(JSON.parse(schema.exportProfile(schema.normalize({reachHand:mode}))).settings,"reachHand"), false);
+}
+for (const invalid of [null,true,0,"LEFT","center",{},[]]) equal(schema.normalize({reachHand:invalid}).reachHand,"off");
 const iconPrefs = {appIconMode:"pack",appIconTheme:"Dessert-Dark",appIconOverlay:true};
 equal(schema.importProfile(schema.exportProfile(iconPrefs,false,"icons")),iconPrefs);
 for (const bad of ["../escape","/tmp/pack","https://example.com","hicolor","Dessert\n","x".repeat(81),null]) {

@@ -643,6 +643,54 @@ Item {
             widget.LayoutMirroring.enabled = false;
             tryCompare(widget,"mirroredGrid",false);
         }
+        function test_shortcuts_adaptive_page_preserves_focused_pin_and_covered_input() {
+            const original = DesktopEntries.applications;
+            const entries = Array.from({length: 8}, (_, i) => ({
+                id: "anchor-pinned-" + i, name: "Anchor App " + i, keywords: [], categories: []
+            }));
+            DesktopEntries.applications = ({values: original.values.concat(entries)});
+            try {
+                theme.pinnedApps = entries.map(entry => entry.id);
+                showCards(["shortcuts"]);
+                const widget = findChild(board, "widgetShortcuts");
+                const pin = findChild(widget, "widgetApp-anchor-pinned-4");
+                verify(pin);
+                pin.forceActiveFocus(Qt.TabFocusReason);
+                theme.widgetSize = "compact";
+                tryCompare(widget, "page", 1);
+                const moved = findChild(widget, "widgetApp-anchor-pinned-4");
+                verify(moved && moved.activeFocus);
+                compare(moved, pin);
+                theme.pinnedApps = [entries[4].id].concat(entries.filter(entry => entry.id !== entries[4].id).map(entry => entry.id));
+                tryCompare(widget, "page", 0);
+                verify(pin.activeFocus && findChild(widget,"widgetApp-anchor-pinned-4") === pin);
+                const observed = pin.modelData;
+                widget.presentationActive = false;
+                verify(!widget.launchEntry(observed, pin));
+                verify(!widget.launchEntry(observed, null));
+                compare(scene.launched, null);
+                widget.presentationActive = true;
+                mousePress(pin);
+                widget.presentationActive = false;
+                widget.presentationActive = true;
+                mouseRelease(pin);
+                compare(scene.launched, null, "covered and restored pointer session remains invalid");
+                mouseClick(pin);
+                compare(scene.launched.entry.id, entries[4].id);
+                const pager = findChild(widget,"widgetShortcutsNextPage");
+                verify(pager && pager.visible);
+                mousePress(pager);
+                theme.pinnedApps = [entries[4].id,entries[1].id,entries[0].id]
+                    .concat(entries.filter(entry => ![entries[4].id,entries[1].id,entries[0].id].includes(entry.id)).map(entry => entry.id));
+                mouseRelease(pager);
+                compare(widget.page,0,"an earlier pager press cannot navigate a replacement page");
+                mouseClick(pager);
+                compare(widget.page,1);
+            } finally {
+                theme.pinnedApps = [];
+                DesktopEntries.applications = original;
+            }
+        }
         function test_shortcuts_pages_preserve_live_delegate_and_guard_removed_pin() {
             const original = DesktopEntries.applications;
             const entries = Array.from({length: 8}, (_, i) => ({

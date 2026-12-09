@@ -1,4 +1,5 @@
 .pragma library
+.import "JsonValueEqual.js" as JsonValueEqual
 .import "motion.js" as Motion
 .import "FavoriteFolderLogic.js" as Folders
 
@@ -33,7 +34,7 @@ var profileKeys = [
 ];
 // Accessibility and behaviour choices. Presets, saved presets and "기본값으로"
 // change the look; they never switch these, which stay the user's own.
-var behaviourKeys = ["textScale", "highContrast", "reduceTransparency", "animationsEnabled", "reducedMotion", "fades", "touchGesturesEnabled", "dockAutoHide", "weatherUnits", "graphicsQuality", "graphicsOnBattery", "autoLockMinutes", "autoPowerMode"];
+var behaviourKeys = ["textScale", "highContrast", "reduceTransparency", "animationsEnabled", "reducedMotion", "fades", "touchGesturesEnabled", "reachHand", "dockAutoHide", "weatherUnits", "graphicsQuality", "graphicsOnBattery", "autoLockMinutes", "autoPowerMode"];
 
 function isObject(value) {
     return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -66,12 +67,7 @@ function copyOptions(values) {
     return result;
 }
 function sameValue(a, b) {
-    if (a === b) return true;
-    if (a === null || b === null || typeof a !== "object" || typeof b !== "object" || Array.isArray(a) !== Array.isArray(b)) return false;
-    var keys = Object.keys(a);
-    return keys.length === Object.keys(b).length && keys.every(function (key) {
-        return own(b, key) && sameValue(a[key], b[key]);
-    });
+    return JsonValueEqual.equal(a, b);
 }
 function bounded(value, fallback, low, high) {
     return typeof value === "number" && Number.isFinite(value) ? Math.max(low, Math.min(high, value)) : fallback;
@@ -348,6 +344,7 @@ function normalize(data, design) {
         appIconOverlay: flag(data.appIconOverlay, false),
         dockAutoHide: flag(data.dockAutoHide, true),
         touchGesturesEnabled: flag(data.touchGesturesEnabled, true),
+        reachHand: choice(data.reachHand, ["off", "left", "right"], "off"),
         shellNotifications: flag(data.shellNotifications, false),
         doNotDisturb: flag(data.doNotDisturb, false),
         desktopWidget: flag(data.desktopWidget, true),

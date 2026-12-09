@@ -140,6 +140,7 @@ impl State {
     }
 
     pub(crate) fn cancel_touch_on_surface_destruction(&mut self, surface: &WlSurface) {
+        self.cancel_tablets_on_root(surface);
         if self.touch_input.origin.as_ref().is_some_and(|(origin, _)| origin == surface) {
             self.cancel_touch_stream();
         }
@@ -147,6 +148,7 @@ impl State {
 
     /// Cancel while a hidden target still has a live surface and role.
     pub(crate) fn cancel_touch_on_hidden_root(&mut self, root: &WlSurface) {
+        self.cancel_tablets_on_root(root);
         if self.touch_belongs_to_root(root) {
             self.cancel_touch_stream();
         }
@@ -155,6 +157,7 @@ impl State {
     /// Role destruction can precede wl_surface destruction in the same batch.
     /// Deliver cancellation at removal even when the client keeps its surface.
     pub(crate) fn cancel_touch_on_removed_root(&mut self, root: &WlSurface) {
+        self.cancel_tablets_on_root(root);
         if self.touch_belongs_to_root(root) {
             self.finish_touch_cancel(false);
         }

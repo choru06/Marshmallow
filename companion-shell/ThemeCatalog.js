@@ -1,4 +1,5 @@
 .pragma library
+.import "JsonValueEqual.js" as JsonValueEqual
 
 // Pure data and colour helpers shared by the shell, previews, and Node tests.
 // Recipes change appearance only: movement, accessibility, widgets and activities
@@ -215,12 +216,7 @@ function previewContext(options, scope, role) {
     return result;
 }
 function sameValue(a, b) {
-    if (a === b) return true;
-    if (a === null || b === null || typeof a !== "object" || typeof b !== "object" || Array.isArray(a) !== Array.isArray(b)) return false;
-    var keys = Object.keys(a);
-    return keys.length === Object.keys(b).length && keys.every(function (key) {
-        return Object.prototype.hasOwnProperty.call(b, key) && sameValue(a[key], b[key]);
-    });
+    return JsonValueEqual.equal(a, b);
 }
 // A draft holds appearance-only snapshots. Roles are separate entries;
 // compatibility aliases are atomic. Untouched settings always come from the
@@ -446,13 +442,48 @@ function contrast(a, b) {
     var first = luminance(a), second = luminance(b);
     return (Math.max(first, second) + 0.05) / (Math.min(first, second) + 0.05);
 }
+// Search in exactly the same rounded 8-bit channel space as mix(). Only
+// serialize the accepted shade. Invariant surfaces are converted once.
+function roundedMixRGB(a, b, t) {
+    return [
+        Math.round(a[0] + (b[0] - a[0]) * t),
+        Math.round(a[1] + (b[1] - a[1]) * t),
+        Math.round(a[2] + (b[2] - a[2]) * t)
+    ];
+}
+function rgbLuminance(channels) {
+    return 0.2126 * linearChannels[channels[0]] + 0.7152 * linearChannels[channels[1]] + 0.0722 * linearChannels[channels[2]];
+}
+function luminancePasses(first, second, minimum) {
+    return (Math.max(first, second) + 0.05) / (Math.min(first, second) + 0.05) >= minimum;
+}
 function readable(colour, backgrounds, dark, minimum) {
     var target = dark ? "#FFFFFF" : "#000000";
+    var source = rgb(colour), pole = rgb(target), limit = minimum || 4.5;
+    var grounds = backgrounds.map(luminance);
     for (var step = 0; step <= 100; ++step) {
-        var candidate = mix(colour, target, step / 100);
-        if (backgrounds.every(function (background) { return contrast(candidate, background) >= (minimum || 4.5); })) return candidate;
+        var candidate = roundedMixRGB(source, pole, step / 100);
+        var light = rgbLuminance(candidate);
+        if (grounds.every(function (ground) { return luminancePasses(light, ground, limit); })) return hex(candidate);
     }
     return target;
+}
+// The hover and selected backgrounds change with the candidate. Fixed
+// surfaces do not; testing them first preserves the same AND predicate
+// without repeatedly mixing strings, parsing colours or removing duplicates.
+function readableBerry(palette, fixed, accent, dark, minimum, steps) {
+    var source = rgb(accent), pole = rgb(dark ? "#FFFFFF" : "#000000");
+    var paper = rgb(palette.paper), tint = rgb(palette.tint);
+    var grounds = fixed.map(luminance);
+    var candidate;
+    for (var step = 0; step <= steps; ++step) {
+        candidate = roundedMixRGB(source, pole, step / steps);
+        var light = rgbLuminance(candidate);
+        if (grounds.every(function (ground) { return luminancePasses(light, ground, minimum); })
+                && luminancePasses(light, rgbLuminance(roundedMixRGB(paper, candidate, 0.08)), minimum)
+                && luminancePasses(light, rgbLuminance(roundedMixRGB(tint, candidate, 0.15)), minimum)) break;
+    }
+    return hex(candidate);
 }
 // Use the same solid material body in the live shell and every preview. Blur
 // adds alpha outside this helper, keeping the fallback useful without a compositor.
@@ -519,10 +550,7 @@ function resolveInteractionColors(result, base, options, dark) {
         // Hover and tint mixes depend on berry. Check them after each adjustment.
         var accent = result.berry;
         var fixed = staticTextBackgrounds(result, options);
-        for (var step = 0; step <= 100; ++step) {
-            result.berry = mix(accent, dark ? "#FFFFFF" : "#000000", step / 100);
-            if (textBackgroundsWithStatic(result, fixed).every(function (bg) { return contrast(result.berry, bg) >= minimum; })) break;
-        }
+        result.berry = readableBerry(result, fixed, accent, dark, minimum, 100);
         var grounds = textBackgroundsWithStatic(result, fixed);
         result.ink = readable(result.ink, grounds, dark, minimum);
         result.secondary = readable(result.secondary, grounds, dark, minimum);
@@ -555,12 +583,8 @@ function computePalette(base, options, dark) {
     result.tint = mix(dark ? "#302637" : "#FFFFFF", tint, dark ? 0.14 : 0.26);
     result.wallpaper = mix(dark ? "#211A28" : "#FFFFFF", tint, dark ? 0.10 : 0.34);
     // Pressed backgrounds include the accent, so evaluate them for each shade.
-    var target = dark ? "#FFFFFF" : "#000000";
     var fixed = staticTextBackgrounds(result, options);
-    for (var step = 0; step <= 100; ++step) {
-        result.berry = mix(accent, target, step / 100);
-        if (textBackgroundsWithStatic(result, fixed).every(function (background) { return contrast(result.berry, background) >= 4.5; })) break;
-    }
+    result.berry = readableBerry(result, fixed, accent, dark, 4.5, 100);
     var backgrounds = textBackgroundsWithStatic(result, fixed);
     result.ink = readable(base.ink, backgrounds, dark);
     result.secondary = readable(base.secondary, backgrounds, dark);
@@ -573,12 +597,8 @@ function resolveAccentPalette(base, options, dark) {
     var result = Object.assign({}, base);
     var accent = validHex(options.customAccent) ? options.customAccent.toUpperCase() : "#934358";
     result.tint = mix(base.paper, accent, luminance(base.paper) < 0.35 ? 0.20 : 0.16);
-    var target = dark ? "#FFFFFF" : "#000000";
     var fixed = staticTextBackgrounds(result, options);
-    for (var step = 0; step <= 255; ++step) {
-        result.berry = mix(accent, target, step / 255);
-        if (textBackgroundsWithStatic(result, fixed).every(function (background) { return contrast(result.berry, background) >= 4.5; })) break;
-    }
+    result.berry = readableBerry(result, fixed, accent, dark, 4.5, 255);
     var backgrounds = textBackgroundsWithStatic(result, fixed);
     result.ink = readable(base.ink, backgrounds, dark);
     result.secondary = readable(base.secondary, backgrounds, dark);

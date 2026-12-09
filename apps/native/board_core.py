@@ -1,4 +1,5 @@
 """Local reference boards with bounded, independent image previews."""
+from bisect import bisect_left, bisect_right
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, nullcontext
 from threading import Condition
@@ -220,6 +221,33 @@ def layout_positions(rows, mode, dx=0, dy=0):
     if mode == 'top':
         top = min(r['y'] for r in rows)
         return [(r['x'], top) for r in rows]
+    if mode in ('right', 'center-x', 'bottom', 'center-y', 'distribute-x', 'distribute-y'):
+        axis = 'x' if mode in ('right', 'center-x', 'distribute-x') else 'y'
+        other = 'y' if axis == 'x' else 'x'
+        low = min(r[axis] for r in rows)
+        high = max(r[axis] + r['size'] for r in rows)
+        if mode in ('right', 'bottom'):
+            offsets = [high - r['size'] for r in rows]
+        elif mode in ('center-x', 'center-y'):
+            # Integer canvas coordinates: mixed odd/even sizes may differ
+            # by half a pixel at the center. Never resize a card to fix it.
+            offsets = [(low + high - r['size']) // 2 for r in rows]
+        else:
+            if len(rows) < 3:
+                raise ValueError('layout-needs-three')
+            free = high - low - sum(r['size'] for r in rows)
+            if free < 0:
+                raise ValueError('layout-insufficient-span')
+            # Distribute edge-to-edge gaps inside the original selection
+            # bounds. Remainder pixels are allocated deterministically.
+            order = sorted(range(len(rows)), key=lambda i: (rows[i][axis], rows[i][other], rows[i]['id']))
+            offsets = [0] * len(rows)
+            used = low
+            for ordinal, i in enumerate(order):
+                offsets[i] = used + free * ordinal // (len(rows) - 1)
+                used += rows[i]['size']
+        return [(offset, row['y']) if axis == 'x' else (row['x'], offset)
+                for row, offset in zip(rows, offsets, strict=True)]
     if mode not in ('grid', 'horizontal', 'vertical'):
         raise ValueError('invalid-layout')
     gap, margin = 24, 32
@@ -247,6 +275,22 @@ def layout_positions(rows, mode, dx=0, dy=0):
     return positions
 
 
+def _blocked_positions(xs, ys, occupied, size, gap):
+    """One bit per candidate x, for each candidate y; exact open intervals."""
+    blocked = [0] * len(ys)
+    for ox, oy, side in occupied:
+        left = bisect_right(xs, ox - size - gap)
+        right = bisect_left(xs, ox + side + gap)
+        if left >= right:
+            continue
+        mask = ((1 << (right - left)) - 1) << left
+        top = bisect_right(ys, oy - size - gap)
+        bottom = bisect_left(ys, oy + side + gap)
+        for i in range(top, bottom):
+            blocked[i] |= mask
+    return blocked
+
+
 def insertion_positions(existing, count):
     """Find nonoverlapping import positions without moving existing cards."""
     size, gap, margin = 240, 24, 32
@@ -257,26 +301,36 @@ def insertion_positions(existing, count):
         geometry(x, y, side)
         occupied.append((x, y, side))
 
-    def available(x, y):
-        return all(x + size + gap <= ox or ox + side + gap <= x
-                   or y + size + gap <= oy or oy + side + gap <= y
-                   for ox, oy, side in occupied)
-
     # Preserve the established row-major rhythm whenever a grid slot fits.
-    grid = ((x, y) for y in range(margin, limit + 1, size + gap)
-            for x in range(margin, limit + 1, size + gap))
+    # On this grid a new size-240 card blocks exactly its own slot.
+    grid = range(margin, limit + 1, size + gap)
+    blocked = _blocked_positions(grid, grid, occupied, size, gap)
+    full = (1 << len(grid)) - 1
     positions = []
+    grid_y = 0
     for _ in range(count):
-        position = next((point for point in grid if available(*point)), None)
+        position = None
+        while grid_y < len(grid):
+            free = full & ~blocked[grid_y]
+            if free:
+                bit = free & -free
+                position = (grid[bit.bit_length() - 1], grid[grid_y])
+                blocked[grid_y] |= bit
+                break
+            grid_y += 1
         if position is None:
-            # A free rectangle can be shifted left/up until it meets the
-            # margin or an occupied edge. Search these exact coordinates
-            # before declaring a crowded canvas full.
+            # Grid exhausted. Search the same edge coordinates and same
+            # row-major order, but mark all forbidden intervals in advance.
             xs = sorted({margin, *(x + side + gap for x, _, side in occupied
                                     if margin <= x + side + gap <= limit)})
             ys = sorted({margin, *(y + side + gap for _, y, side in occupied
                                     if margin <= y + side + gap <= limit)})
-            position = next(((x, y) for y in ys for x in xs if available(x, y)), None)
+            mask = (1 << len(xs)) - 1
+            for y, used in zip(ys, _blocked_positions(xs, ys, occupied, size, gap)):
+                free = mask & ~used
+                if free:
+                    position = (xs[(free & -free).bit_length() - 1], y)
+                    break
         if position is None:
             raise ValueError('board-space')
         positions.append(position)
@@ -421,14 +475,14 @@ class BoardStore:
         if type(revision) is not int or not 1 <= revision < 2**53-1:
             raise ValueError('invalid-revision')
         with self.transaction():
-            if self.db.execute('UPDATE cards SET revision=revision+1,x=?,y=?,size=?,groupName=? WHERE board=? AND id=? AND revision=?',
-                               (x, y, size, group, board, card, revision)).rowcount != 1:
+            if self.db.execute('UPDATE cards SET revision=revision+(x IS NOT ? OR y IS NOT ? OR size IS NOT ? OR groupName IS NOT ?),x=?,y=?,size=?,groupName=? WHERE board=? AND id=? AND revision=?',
+                               (x, y, size, group, x, y, size, group, board, card, revision)).rowcount != 1:
                 raise ValueError('conflict')
 
     def remove(self, board, card, revision):
         identity(board)
         identity(card)
-        if type(revision) is not int or not 1 <= revision < 2**53-1:
+        if type(revision) is not int or not 1 <= revision <= 2**53-1:
             raise ValueError('invalid-revision')
         with self.transaction():
             if self.db.execute('DELETE FROM cards WHERE board=? AND id=? AND revision=?', (board, card, revision)).rowcount != 1:
@@ -449,19 +503,22 @@ class BoardStore:
         identity(board)
         if not 0 < len(expected) <= MAX_CARDS:
             raise ValueError('layout-empty')
-        rows, seen = [], set()
+        revisions = {}
         for card, revision in expected:
             identity(card)
-            if card in seen or type(revision) is not int or not 1 <= revision < 2**53-1:
+            if card in revisions or type(revision) is not int or not 1 <= revision < 2**53-1:
                 raise ValueError('invalid-layout')
-            seen.add(card)
-            row = self.db.execute(
-                'SELECT id,revision,x,y,size FROM cards WHERE board=? AND id=? AND revision=?',
-                (board, card, revision)).fetchone()
-            if row is None:
-                raise ValueError('conflict')
-            rows.append(dict(row))
-        return rows
+            revisions[card] = revision
+        # One bounded read under the caller's writer transaction. Never
+        # materialize preview BLOBs; restore the caller's selection order.
+        placeholders = ','.join('?' for _ in revisions)
+        observed = {row['id']: dict(row) for row in self.db.execute(
+            'SELECT id,revision,x,y,size FROM cards WHERE board=? AND id IN (' + placeholders + ')',
+            (board, *revisions))}
+        if len(observed) != len(revisions) or any(
+                observed[card]['revision'] != revision for card, revision in revisions.items()):
+            raise ValueError('conflict')
+        return [observed[card] for card in revisions]
 
     def _apply_positions(self, board, rows, positions):
         # Validate every destination before any write; caller owns transaction.

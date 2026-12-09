@@ -251,6 +251,31 @@ Item {
             drawer.LayoutMirroring.enabled = false;
             compare(chevron.rotation, 0);
         }
+        function test_changed_confirmation_wording_requires_a_new_approval() {
+            config.applyOptions(config.normalized({animationsEnabled:false}));
+            const bar=createTemporaryObject(confirmFixture,root);
+            let accepted=0, canceled=0;
+            bar.confirmed.connect(()=>accepted++);
+            bar.canceled.connect(()=>canceled++);
+            verify(bar.ask(null));
+            const oldEpoch=bar.confirmationEpoch;
+            bar.message="다른 내용을 지웁니다.";
+            verify(!bar.confirming);
+            compare(canceled,1);
+            verify(!bar.accept());
+            verify(bar.ask(null));
+            verify(bar.confirmationEpoch!==oldEpoch);
+            const button=bar.confirmButton;
+            mousePress(button,button.width/2,button.height/2);
+            bar.confirmText="모두 지우기";
+            verify(!bar.confirming);
+            mouseRelease(button,button.width/2,button.height/2);
+            compare(accepted,0);
+            compare(canceled,2);
+            verify(bar.ask(null));
+            mouseClick(button,button.width/2,button.height/2);
+            compare(accepted,1);
+        }
         function test_narrow_confirmation_preserves_both_action_targets() {
             config.applyOptions(config.normalized({animationsEnabled:false, textScale:1.3}));
             const bar = createTemporaryObject(confirmFixture, root, {width:260,
@@ -424,6 +449,25 @@ Item {
             verify(action.enabled && action.visible);
             page.empty = false;
             verify(!viewport.visible && !viewport.enabled);
+        }
+        function test_compact_empty_guide_keeps_artwork_and_action_in_bounds() {
+            const empty = createTemporaryObject(emptyFixture, root, {width:80, externalPose:true,
+                externalReveal:0, externalEffect:1});
+            verify(empty !== null);
+            const mascot = findChild(empty,"emptyMascot");
+            const action = empty.actionButton;
+            tryVerify(() => mascot.width <= empty.compact.innerWidth);
+            verify(action.width >= 48);
+            verify(action.x >= -0.01);
+            verify(action.mapToItem(empty,0,0).x + action.width <= empty.width + 0.01);
+            const position=action.mapToItem(empty,0,0);
+            for(const phase of [0,0.25,0.5,1]){
+                empty.externalReveal=phase;
+                verify(empty.pose.mascotY >= -empty.compact.padding);
+                compare(action.mapToItem(empty,0,0),position);
+            }
+            empty.width=420;
+            tryCompare(mascot,"width",76);
         }
         function test_empty_card_effect_is_independent_of_spatial_track() {
             config.applyOptions(config.normalized({animationsEnabled: true,

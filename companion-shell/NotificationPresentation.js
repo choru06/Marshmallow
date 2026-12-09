@@ -41,3 +41,13 @@ function readingDescription(state) {
     if (state === "reading") return "읽기 시간이 지나면 자동으로 닫힙니다.";
     return "";
 }
+
+// Keep delivery identity independent of the card's presentation lifetime.
+function actionTarget(target,generation) {
+    return target ? Object.assign({},target,{presentationGeneration:generation}) : null;
+}
+function samePresentation(expected,current) {
+    return !!expected && !!current
+        && expected.presentationGeneration===current.presentationGeneration
+        && Number.isSafeInteger(current.presentationGeneration);
+}

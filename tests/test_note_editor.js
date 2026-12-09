@@ -216,3 +216,27 @@ test('task toggle handles large mixed selections and ignores non-task lines', ()
     const next = formatEdit(edit.text, 0, edit.text.length, 'toggleTask');
     assert.equal(next.text, '- [ ] done\n'.repeat(1000) + 'plain\n- [ ] last');
 });
+
+
+test('task toggle leaves fenced examples untouched and bases completion on real tasks only', () => {
+    const source = '- [x] actual\n\x60\x60\x60md\n- [ ] example\n\x60\x60\x60\n- [x] other';
+    const expected = '- [ ] actual\n\x60\x60\x60md\n- [ ] example\n\x60\x60\x60\n- [ ] other';
+    assert.deepEqual(formatted(source,0,source.length,'toggleTask'),[expected,0,expected.length]);
+    const mixed = '- [ ] actual\n~~~\n- [X] example\n~~~\n  + [X] nested';
+    const changed = '- [x] actual\n~~~\n- [X] example\n~~~\n  + [x] nested';
+    assert.deepEqual(formatted(mixed,0,mixed.length,'toggleTask'),[changed,0,changed.length]);
+});
+test('task toggle recognizes an opening fence before the selection and strict close boundaries', () => {
+    for(const source of ['\x60\x60\x60\x60md\n\x60\x60\x60\n- [ ] example\n\x60\x60\x60\x60',
+        '~~~\n~~~ bad\n- [ ] example\n~~~',
+        '~~~\n~~~\u00a0\n- [ ] example\n~~~',
+        '~~~\r\n- [ ] example\r\n~~~\r\n',
+        '~~~\n- [ ] example']){
+        const at=source.indexOf('example');
+        assert.equal(formatted(source,at,at,'toggleTask'),null);
+        assert.equal(formatted(source,at-6,at+7,'toggleTask'),null);
+    }
+    const source='~~~\n- [ ] example\n~~~\t\n- [ ] actual';
+    const at=source.indexOf('actual');
+    assert.deepEqual(formatted(source,at,at,'toggleTask'),[source.replace('- [ ] actual','- [x] actual'),at,at]);
+});

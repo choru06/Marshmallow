@@ -31,3 +31,26 @@ test('bounds work and result count', () => {
     assert.equal(result.items.length, 256);
     assert.deepEqual(rows('x'.repeat(131073)), {items: [], limited: true});
 });
+
+
+test('Setext headings retain full UTF-16 range and mixed line endings', () => {
+    const source = '😀 시작\r두 번째 줄\r\n===\n\n제목 2\n---\r# 끝';
+    const result = rows(source);
+    assert.deepEqual(result.items.map(x => [x.level,x.title]), [[1,'😀 시작 두 번째 줄'],[2,'제목 2'],[1,'끝']]);
+    assert.deepEqual(result.items.map(x => source.slice(x.start,x.end)), ['😀 시작\r두 번째 줄\r\n===','제목 2\n---','# 끝']);
+    assert.equal(result.items[0].start,0);
+});
+test('Setext recognizes simple top-level paragraphs, not rules or ambiguous containers', () => {
+    const source = ['---','', '> quote','continued','---','', '- list','continued','===','', '    code','---','',
+        '~~~','fake','===','~~~','', '***','', '<div>','text','---','</div>','', 'real','  -  ','', '# ATX'].join('\n');
+    assert.deepEqual(rows(source).items.map(x => [x.level,x.title]), [[2,'real'],[1,'ATX']]);
+});
+test('fence terminators only accept Markdown spaces and tabs', () => {
+    assert.deepEqual(rows('~~~\n~~~\u00a0\n# hidden\n~~~\t\n# visible').items.map(x => x.title), ['visible']);
+});
+test('ATX and Setext share the 256-heading bound', () => {
+    const result = rows('# A\n\n'.repeat(255) + 'B\n===\n\nC\n---');
+    assert.equal(result.limited,true);
+    assert.equal(result.items.length,256);
+    assert.equal(result.items[255].title,'B');
+});

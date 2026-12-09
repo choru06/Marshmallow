@@ -1,5 +1,6 @@
 """Bounded RSS/Atom parsing and local reading state; no active HTML."""
 from contextlib import contextmanager
+from itertools import islice
 import hashlib
 from html.parser import HTMLParser
 import os
@@ -15,6 +16,7 @@ MAX_FEED = 1024 * 1024
 MAX_ITEMS = 200
 MAX_FEEDS = 32
 MAX_ARTICLES = 500
+MAX_MERGE_ROWS = MAX_ARTICLES
 MAX_BODY = 8192
 MAX_LIST = 500
 PAGE_SIZE = 100
@@ -297,7 +299,15 @@ class ReaderStore:
                 self.db.execute('INSERT INTO feeds VALUES (?,?,?)', (feed,url,title))
             else:
                 self.db.execute('UPDATE feeds SET title=? WHERE id=? AND title IS NOT ?', (title,feed,title))
-            seen = time.time_ns()
+            # Reserve a non-overlapping arrival range under the writer lock.
+            # Wall time remains a compatible seed, never an ordering authority.
+            items = tuple(islice(items, MAX_MERGE_ROWS + 1))
+            if len(items) > MAX_MERGE_ROWS:
+                raise ValueError('article-limit')
+            latest = self.db.execute('SELECT max(seen) FROM articles').fetchone()[0]
+            seen = time.time_ns() if latest is None else max(time.time_ns(), latest + len(items))
+            if items and seen > 2**63 - 1:
+                raise ValueError('article-order-limit')
             def article_values():
                 for i, row in enumerate(items):
                     aid = hashlib.sha256((feed+row['key']).encode()).hexdigest()
@@ -349,6 +359,26 @@ class ReaderStore:
         if type(offset) is not int or not 0 <= offset <= capacity or offset % PAGE_SIZE:
             raise ValueError('invalid-page')
         where, args, order = self._article_filter(feed, mode, query, body_search, oldest)
+        # Body matching can normalize thousands of long articles. Count and
+        # page from a single bounded materialization of keys, not two scans.
+        # Unfiltered/title-only paths retain their existing index-driven plan.
+        if body_search and query.strip():
+            sql = (f'WITH matched AS MATERIALIZED (SELECT rowid AS rid,id,seen FROM articles WHERE {where} LIMIT ?), '
+                   'tally AS (SELECT count(*) AS total FROM matched), '
+                   f'page AS (SELECT rid,id,seen FROM matched ORDER BY seen {order},id LIMIT ? OFFSET '
+                   '(SELECT min(?,max(0,(total-1)/?*?)) FROM tally)) '
+                   'SELECT tally.total,a.id,a.feed,a.title,a.published,a.unread,a.starred '
+                   'FROM tally LEFT JOIN page ON 1 LEFT JOIN articles a ON a.rowid=page.rid '
+                   f'ORDER BY page.seen {order},page.id')
+            records = self.db.execute(sql, (*args, capacity + 1, PAGE_SIZE, offset,
+                                            PAGE_SIZE, PAGE_SIZE)).fetchall()
+            total = records[0]['total']
+            if total > capacity:
+                raise ValueError('article-limit')
+            offset = min(offset, max(0, (total - 1) // PAGE_SIZE * PAGE_SIZE))
+            rows = [{k: record[k] for k in record.keys() if k != 'total'}
+                    for record in records] if total else []
+            return dict(rows=rows, total=total, offset=offset, pageSize=PAGE_SIZE)
         # Count and page must describe the same SQLite read snapshot, even
         # when another window refreshes or changes the reading state.
         self.db.execute('BEGIN')

@@ -25,7 +25,8 @@ function current(request, generation, query, roots, page, composing) {
 
 // QML delegates can receive a copy of a QVariantMap in their model data.
 function sameTarget(a, b) {
-    return !!a && !!b && a.root === b.root && a.path === b.path && a.kind === b.kind;
+    return !!a && !!b && a.root === b.root && a.path === b.path && a.kind === b.kind
+        && a.openToken === b.openToken;
 }
 
 function currentTarget(row, rows, roots) {
@@ -46,7 +47,11 @@ function canOpen(row) {
         && /^[0-9a-f]{64}$/.test(row.openToken);
 }
 
-function openReply(value, row) {
+function previewReply(value, row) {
     return canOpen(row) && !!value && value.path === row.path
-        && value.openToken === row.openToken && typeof value.uri === "string";
+        && value.openToken === row.openToken;
+}
+
+function openReply(value, row) {
+    return previewReply(value, row) && typeof value.uri === "string";
 }

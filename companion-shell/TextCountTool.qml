@@ -28,21 +28,30 @@ ToolPage {
     property string clearedText: ""
     property int clearedCursor: 0
     readonly property bool canRestore: clearedText.length > 0 && input.text.length === 0
+    readonly property bool actionAvailable: visible && enabled
+        && Window.visibility !== Window.Hidden && Window.visibility !== Window.Minimized
+    property double actionGeneration: 0
+    function actionIntent() { return actionGeneration; }
+    function actionCurrent(expected) {
+        return actionAvailable && !input.inputMethodComposing
+            && (expected === undefined || expected === actionGeneration);
+    }
+    onActionAvailableChanged: if (!actionAvailable) invalidateTransform()
 
     function forgetCleared() {
         clearedText = "";
         clearedCursor = 0;
     }
-    function clearInput() {
-        if (!input.text.length || input.inputMethodComposing) return false;
+    function clearInput(expected) {
+        if (!actionCurrent(expected) || !input.text.length) return false;
         clearedText = input.text;
         clearedCursor = input.cursorPosition;
         input.clear();
         input.forceActiveFocus(Qt.TabFocusReason);
         return true;
     }
-    function restoreInput() {
-        if (!canRestore || input.inputMethodComposing) return false;
+    function restoreInput(expected) {
+        if (!actionCurrent(expected) || !canRestore) return false;
         const previous = clearedText;
         const cursor = clearedCursor;
         forgetCleared();
@@ -56,7 +65,7 @@ ToolPage {
     property string transformMessage: ""
     readonly property string transformSource: hasSelection ? selectedRange : input.text
     readonly property string transformMode: transformChoice ? (transformChoice.currentValue || "") : ""
-    readonly property bool canTransform: visible && enabled && !input.inputMethodComposing
+    readonly property bool canTransform: actionAvailable && !input.inputMethodComposing
         && transformSource.length > 0 && transformSource.length <= TextTools.transformLimit
     readonly property bool canCopyTransform: canTransform && transformResult !== null && transformResult.length > 0
     onTransformSourceChanged: invalidateTransform()
@@ -67,12 +76,13 @@ ToolPage {
     onEnabledChanged: if (!enabled) invalidateTransform()
 
     function invalidateTransform() {
+        actionGeneration += 1;
         transformResult = null;
         transformMessage = "";
     }
-    function previewTransform() {
+    function previewTransform(expected) {
+        if (!actionCurrent(expected) || !canTransform) return false;
         invalidateTransform();
-        if (!canTransform) return false;
         const value = TextTools.transform(transformSource, transformMode);
         if (value === null) {
             transformMessage = qsTr("변환 결과가 최대 길이를 넘었거나 변환을 지원하지 않습니다.");
@@ -81,8 +91,8 @@ ToolPage {
         transformResult = value;
         return true;
     }
-    function copyTransform() {
-        if (!canCopyTransform) return false;
+    function copyTransform(expected) {
+        if (!actionCurrent(expected) || !canCopyTransform) return false;
         Quickshell.clipboardText = transformResult;
         transformMessage = qsTr("변환 결과 전체를 복사했습니다.");
         return true;
@@ -118,7 +128,7 @@ ToolPage {
         }
         onSelectionStartChanged: tool.invalidateTransform()
         onSelectionEndChanged: tool.invalidateTransform()
-        onInputMethodComposingChanged: if (inputMethodComposing) tool.invalidateTransform()
+        onInputMethodComposingChanged: tool.invalidateTransform()
         background: Rectangle {
             radius: 14
             color: tool.theme.card
@@ -137,8 +147,15 @@ ToolPage {
             Layout.preferredWidth: 1
             text: "지우기"
             label: "입력한 글 지우기"
-            enabled: input.text.length > 0 && !input.inputMethodComposing
-            onClicked: tool.clearInput()
+            enabled: tool.actionAvailable && input.text.length > 0 && !input.inputMethodComposing
+            property var pressedIntent: undefined
+            onPressed: pressedIntent = tool.actionIntent()
+            onCanceled: pressedIntent = undefined
+            onClicked: {
+                const expected = pressedIntent === undefined ? tool.actionIntent() : pressedIntent;
+                pressedIntent = undefined;
+                tool.clearInput(expected);
+            }
         }
         TouchButton {
             objectName: "textCountRestore"
@@ -146,10 +163,17 @@ ToolPage {
             Layout.fillWidth: true
             Layout.preferredWidth: 1
             visible: tool.canRestore
-            enabled: visible && !input.inputMethodComposing
+            enabled: tool.actionAvailable && visible && !input.inputMethodComposing
             text: "되돌리기"
             label: "방금 지운 글 되돌리기"
-            onClicked: tool.restoreInput()
+            property var pressedIntent: undefined
+            onPressed: pressedIntent = tool.actionIntent()
+            onCanceled: pressedIntent = undefined
+            onClicked: {
+                const expected = pressedIntent === undefined ? tool.actionIntent() : pressedIntent;
+                pressedIntent = undefined;
+                tool.restoreInput(expected);
+            }
         }
     }
     ToolLabel {
@@ -227,7 +251,14 @@ ToolPage {
         text: qsTr("변환 미리보기")
         enabled: tool.canTransform
         disabledReason: qsTr("입력이 없거나 조합 중이거나 최대 길이를 넘었습니다.")
-        onClicked: tool.previewTransform()
+        property var pressedIntent: undefined
+        onPressed: pressedIntent = tool.actionIntent()
+        onCanceled: pressedIntent = undefined
+        onClicked: {
+            const expected = pressedIntent === undefined ? tool.actionIntent() : pressedIntent;
+            pressedIntent = undefined;
+            tool.previewTransform(expected);
+        }
     }
     ToolLabel {
         theme: tool.theme
@@ -259,7 +290,14 @@ ToolPage {
         plain: true
         enabled: tool.canCopyTransform
         text: qsTr("변환 결과 복사")
-        onClicked: tool.copyTransform()
+        property var pressedIntent: undefined
+        onPressed: pressedIntent = tool.actionIntent()
+        onCanceled: pressedIntent = undefined
+        onClicked: {
+            const expected = pressedIntent === undefined ? tool.actionIntent() : pressedIntent;
+            pressedIntent = undefined;
+            tool.copyTransform(expected);
+        }
     }
     ToolLabel {
         theme: tool.theme

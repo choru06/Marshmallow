@@ -207,20 +207,25 @@ fn distance(point: (f64, f64), (a, b): Segment) -> f64 {
     (point.0 - a.0 - t * dx).hypot(point.1 - a.1 - t * dy)
 }
 
+// A segment is contained in its endpoint AABB. A point more than two
+// logical pixels outside that box cannot reach any of our stroke thresholds
+// (maximum 1.75). The extra margin also avoids threshold rounding changes.
+fn near_segment((x, y): (f64, f64), (a, b): Segment) -> bool {
+    x >= a.0.min(b.0) - 2.0 && x <= a.0.max(b.0) + 2.0
+        && y >= a.1.min(b.1) - 2.0 && y <= a.1.max(b.1) + 2.0
+}
+
 fn sample(shape: Shape, point: (f64, f64)) -> Option<u16> {
     if shape != Shape::Arrow {
-        let distance = shape
-            .segments()
-            .iter()
-            .map(|segment| distance(point, *segment))
-            .fold(f64::INFINITY, f64::min);
-        return if distance <= 0.75 {
-            Some(20)
-        } else if distance <= 1.75 {
-            Some(245)
-        } else {
-            None
-        };
+        let mut outline = false;
+        for &segment in shape.segments() {
+            if !near_segment(point, segment) { continue; }
+            let d = distance(point, segment);
+            // No later segment can change the dark stroke's priority.
+            if d <= 0.75 { return Some(20); }
+            outline |= d <= 1.75;
+        }
+        return outline.then_some(245);
     }
     const OUTLINE: [(f64, f64); 7] = [
         (3.0, 3.0),
@@ -232,23 +237,18 @@ fn sample(shape: Shape, point: (f64, f64)) -> Option<u16> {
         (22.0, 17.0),
     ];
     let mut inside = false;
-    let mut edge = f64::INFINITY;
     for index in 0..OUTLINE.len() {
         let (a, b) = (OUTLINE[index], OUTLINE[(index + 1) % OUTLINE.len()]);
-        edge = edge.min(distance(point, (a, b)));
+        if near_segment(point, (a, b)) && distance(point, (a, b)) <= 1.0 {
+            return Some(20);
+        }
         if (a.1 > point.1) != (b.1 > point.1)
             && point.0 < (b.0 - a.0) * (point.1 - a.1) / (b.1 - a.1) + a.0
         {
             inside = !inside;
         }
     }
-    if edge <= 1.0 {
-        Some(20)
-    } else if inside {
-        Some(245)
-    } else {
-        None
-    }
+    inside.then_some(245)
 }
 
 fn raster(shape: Shape, scale: i32) -> Vec<u8> {
@@ -349,5 +349,124 @@ mod tests {
         assert_ne!(first.id(), scaled.id());
         assert_eq!(scaled.geometry(1.5.into()).size, (48, 48).into());
         assert_eq!(scaled.src().size, (64.0, 64.0).into());
+    }
+
+    fn reference_sample(shape: Shape, point: (f64, f64)) -> Option<u16> {
+        if shape != Shape::Arrow {
+            let distance = shape
+                .segments()
+                .iter()
+                .map(|segment| distance(point, *segment))
+                .fold(f64::INFINITY, f64::min);
+            return if distance <= 0.75 {
+                Some(20)
+            } else if distance <= 1.75 {
+                Some(245)
+            } else {
+                None
+            };
+        }
+        const OUTLINE: [(f64, f64); 7] = [
+            (3.0, 3.0),
+            (3.0, 25.0),
+            (9.0, 19.0),
+            (14.0, 29.0),
+            (18.0, 27.0),
+            (13.0, 17.0),
+            (22.0, 17.0),
+        ];
+        let mut inside = false;
+        let mut edge = f64::INFINITY;
+        for index in 0..OUTLINE.len() {
+            let (a, b) = (OUTLINE[index], OUTLINE[(index + 1) % OUTLINE.len()]);
+            edge = edge.min(distance(point, (a, b)));
+            if (a.1 > point.1) != (b.1 > point.1)
+                && point.0 < (b.0 - a.0) * (point.1 - a.1) / (b.1 - a.1) + a.0
+            {
+                inside = !inside;
+            }
+        }
+        if edge <= 1.0 {
+            Some(20)
+        } else if inside {
+            Some(245)
+        } else {
+            None
+        }
+    }
+    
+    fn reference_raster(shape: Shape, scale: i32) -> Vec<u8> {
+        let side = SIZE * scale;
+        let mut pixels = vec![0; (side * side * 4) as usize];
+        for y in 0..side {
+            for x in 0..side {
+                let (mut shade, mut count) = (0u16, 0u16);
+                for sy in [0.25, 0.75] {
+                    for sx in [0.25, 0.75] {
+                        if let Some(value) = reference_sample(
+                            shape,
+                            (
+                                (f64::from(x) + sx) / f64::from(scale),
+                                (f64::from(y) + sy) / f64::from(scale),
+                            ),
+                        ) {
+                            shade += value;
+                            count += 1;
+                        }
+                    }
+                }
+                let offset = ((y * side + x) * 4) as usize;
+                // Premultiplied RGBA: transparent samples contribute zero color.
+                pixels[offset..offset + 3].fill((shade / 4) as u8);
+                pixels[offset + 3] = (count * 255 / 4) as u8;
+            }
+        }
+        pixels
+    }
+
+    const SHAPES: [Shape; 9] = [Shape::Arrow, Shape::Cross, Shape::Text, Shape::VerticalText,
+        Shape::Horizontal, Shape::Vertical, Shape::NeSw, Shape::NwSe, Shape::Move];
+
+    #[test]
+    fn segment_rejection_preserves_all_supported_cursor_samples() {
+        for shape in SHAPES {
+            for scale in 1..=4 {
+                for y in 0..SIZE*scale {
+                    for x in 0..SIZE*scale {
+                        for sy in [0.25,0.75] {
+                            for sx in [0.25,0.75] {
+                                let p=((f64::from(x)+sx)/f64::from(scale),
+                                    (f64::from(y)+sy)/f64::from(scale));
+                                assert_eq!(sample(shape,p),reference_sample(shape,p));
+                            }
+                        }
+                    }
+                }
+                assert_eq!(raster(shape,scale),reference_raster(shape,scale));
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "manual release-mode cursor raster benchmark"]
+    fn benchmark_bounded_segments() {
+        use std::{hint::black_box,time::Instant};
+        let run=|reference:bool| {
+            let begin=Instant::now();
+            for shape in SHAPES {
+                for scale in [1,2,4] {
+                    let _ = black_box(if reference {reference_raster(shape,scale)} else {raster(shape,scale)});
+                }
+            }
+            begin.elapsed()
+        };
+        for _ in 0..3 {black_box(run(true));black_box(run(false));}
+        let mut old=Vec::new();let mut new=Vec::new();
+        for i in 0..15 {
+            if i%2==0 {old.push(run(true));new.push(run(false));}
+            else {new.push(run(false));old.push(run(true));}
+        }
+        old.sort_unstable();new.sort_unstable();
+        eprintln!("27 cursor rasters: old p50={:?} p95={:?}, new p50={:?} p95={:?}",old[7],old[14],new[7],new[14]);
     }
 }
