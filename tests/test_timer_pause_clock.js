@@ -5,9 +5,9 @@ const fs = require("node:fs");
 const path = require("node:path");
 const source = fs.readFileSync(path.join(__dirname, "../companion-shell/TimerState.qml"), "utf8");
 function run(source, times, end=11000, last=1000) {
-    const methods = [...source.matchAll(/^    function (\w+)\([^]*?^    }/gm)].filter(x=>["pause","tick"].includes(x[1]));
+    const methods = [...source.matchAll(/^    function (\w+)\([^]*?^    }/gm)].filter(x=>["pause","tick","advanceTick","withTransition"].includes(x[1]));
     let reads=0;
-    const scope={endsAt:end,lastTickAt:last,total:10,remaining:10,paused:false,pausedMilliseconds:0,
+    const scope={transitionGate:{busy:false,completion:null},endsAt:end,lastTickAt:last,total:10,remaining:10,paused:false,pausedMilliseconds:0,
         finished:false,focus:false,rest:false,lastWasFocus:false,lastWasRest:false,
         sessionGeneration:0,quietOwned:false,quietBefore:false,theme:{},writes:0,completions:0,
         Date:{now(){return times[Math.min(reads++,times.length-1)]}},
