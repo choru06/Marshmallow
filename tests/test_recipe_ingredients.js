@@ -86,3 +86,26 @@ test("preview keys exclude overwritten settings while preserving relevant polici
         assert.equal(JSON.stringify(base), JSON.stringify(catalog.previewContext({...options, memo:"new memo"}, scope.id)));
     }
 });
+
+test("mixed recipe colors and materials retain normal and high contrast across both brightness families", () => {
+    const day = require("../source/palettes.json");
+    const night = require("../source/dark-palettes.json");
+    const wallpapers = {Strawberry:"#F5C6CD", Cream:"#F6D69E", Lavender:"#D5CBEA", Mint:"#C7E1CE"};
+    for (const dark of [false, true]) for (const highContrast of [false, true]) {
+        for (const a of catalog.recipes) for (const b of catalog.recipes) {
+            const colors = catalog.recipePatch(a.id, "color");
+            const material = catalog.recipePatch(b.id, "material");
+            const mixed = schema.normalize({...options, ...colors, ...material, opacityPercent: 82,
+                highContrast, reduceTransparency: false,
+                surfaceMaterials: {panel:"glass", dock:"jelly", widget:"pearl", control:"porcelain"}});
+            const src = (dark ? night : day)[mixed.flavour];
+            const base = {wallpaper: dark ? src.window : wallpapers[mixed.flavour], paper:src.view,
+                card:src.card, tint:src.tint, berry:src.accent, ink:src.ink, secondary:src.muted};
+            const resolved = catalog.resolvePalette(base, mixed, dark);
+            for (const bg of catalog.textBackgrounds(resolved, mixed))
+                for (const fg of ["ink", "secondary", "berry"])
+                    assert.ok(catalog.contrast(resolved[fg], bg) >= (highContrast ? 7 : 4.5),
+                        [a.id, b.id, dark, highContrast, fg, bg].join("/"));
+        }
+    }
+});

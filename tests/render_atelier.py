@@ -1,0 +1,190 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Paired offscreen evidence from the actual ThemeStudio, not a Wayland session."""
+import argparse
+import json
+import math
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import time
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+os.environ.setdefault("QT_QUICK_BACKEND", "software")
+
+from PySide6.QtCore import QObject, QMetaObject, QUrl, qVersion
+from PySide6.QtGui import QGuiApplication
+from PySide6.QtQuick import QQuickView
+from PySide6.QtTest import QTest
+from sugar_evidence import EvidenceWarnings, render_scene
+
+SCENE = '''
+import QtQuick
+import "__SHELL_URI__" as Shell
+
+Rectangle {
+    id: root
+    width: 940
+    height: 1200
+    property bool night: false
+    property bool candidate: false
+    property bool contrast: false
+    property int phase: 0
+    property int glossProbe: 45
+    readonly property string liveMaterial: config.editingOptions.material
+    readonly property string dockMaterial: config.editingOptions.surfaceMaterials.dock
+    readonly property int editingGloss: config.editingOptions.glossStrength
+    color: config.paper
+
+    Shell.Config {
+        id: config
+        Component.onCompleted: {
+            settingsWritable = true;
+            applyOptions(normalized({appearanceMode: root.night ? "dark" : "light",
+                highContrast: root.contrast, reduceTransparency: root.contrast,
+                animationsEnabled: false, reducedMotion: true, material: "porcelain",
+                colorMode: "custom", customAccent: "#426B80", customTint: "#D7D4EA",
+                surfaceMaterials: {panel:"inherit", dock:"paper", widget:"knit", control:"honey"},
+                glossStrength: 45}));
+        }
+    }
+    Shell.FocusScrollView {
+        id: viewport
+        anchors.fill: parent
+        anchors.margins: 16
+        Shell.ThemeStudio {
+            id: studio
+            theme: config
+            width: viewport.availableWidth
+            blurAvailable: false
+        }
+    }
+    onPhaseChanged: {
+        if (phase === 1 && candidate) {
+            studio["recipeScope"] = "material";
+            studio["recipeMaterialTarget"] = "dock";
+        } else if (phase === 2) {
+            if (candidate) config.applyThemeRecipe("grape-jelly", "material", "dock");
+            else config.applyThemeRecipe("grape-jelly");
+        }
+    }
+    onGlossProbeChanged: config.setOption("glossStrength", glossProbe)
+}
+'''
+
+
+def capture(view, path):
+    image = view.grabWindow()
+    if image.isNull() or not image.save(str(path)):
+        raise RuntimeError(f"Could not render {path}")
+
+
+def distribution(values):
+    ordered = sorted(values)
+    return {"samples": len(ordered),
+            **{f"p{p}_ms": round(ordered[math.ceil(len(ordered)*p/100)-1], 3)
+               for p in (50, 95, 99)}}
+
+
+def finish_save(root):
+    store = root.findChild(QObject, "settingsStore")
+    if store is None or not QMetaObject.invokeMethod(store, "finishSave"):
+        raise RuntimeError("Settings fixture did not acknowledge save")
+
+
+def timing(view, app):
+    """Common gloss edit on both revisions; capture cost is not GPU frame time."""
+    root = view.rootObject()
+    dispatch = []
+    rendered = []
+    for index in range(25):
+        value = 65 if index % 2 == 0 else 45
+        start = time.perf_counter_ns()
+        root.setProperty("glossProbe", value)
+        if root.property("editingGloss") != value:
+            raise RuntimeError("Gloss edit was not applied to the live preview")
+        end = time.perf_counter_ns()
+        finish_save(root)
+        app.processEvents()
+        image = view.grabWindow()
+        if image.isNull():
+            raise RuntimeError("Timing render failed")
+        if index >= 5:
+            dispatch.append((end - start) / 1e6)
+            rendered.append((time.perf_counter_ns() - start) / 1e6)
+    return {"edit_and_readback": distribution(dispatch),
+            "edit_save_process_grab": distribution(rendered),
+            "limitations": "Software offscreen fixture; includes Qt event processing and image readback, not physical GPU or input-to-photon."}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--repo", type=Path, required=True)
+    parser.add_argument("--output-dir", type=Path, required=True)
+    parser.add_argument("--candidate", action="store_true")
+    args = parser.parse_args()
+    repo = args.repo.resolve()
+    output = args.output_dir.resolve()
+    output.mkdir(parents=True, exist_ok=True)
+    sys.path.insert(0, str(repo / "tests"))
+    from qml_fixtures import prepare_imports
+    app = QGuiApplication(sys.argv[:1])
+    commit = subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip()
+    for name, width, height, night, contrast in (
+            ("light-wide", 940, 1400, False, False),
+            ("dark-narrow", 390, 1100, True, False),
+            ("dark-contrast", 940, 1400, True, True)):
+        dest = output / name
+        dest.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="mm-atelier-") as folder:
+            work = Path(folder)
+            source = work / "Atelier.qml"
+            source.write_text(render_scene(SCENE, repo / "companion-shell"), encoding="utf-8")
+            view = QQuickView()
+            warnings = EvidenceWarnings()
+            view.engine().warnings.connect(warnings.collect)
+            view.engine().addImportPath(str(prepare_imports(work / "imports")))
+            view.setInitialProperties({"width": width, "height": height, "night": night,
+                                       "contrast": contrast, "candidate": args.candidate})
+            view.setResizeMode(QQuickView.SizeRootObjectToView)
+            view.setSource(QUrl.fromLocalFile(str(source)))
+            if view.status() != QQuickView.Status.Ready:
+                raise RuntimeError("\n".join(error.toString() for error in view.errors()))
+            view.resize(width, height)
+            view.show()
+            QTest.qWait(500)
+            root = view.rootObject()
+            capture(view, dest / "before.png")
+            report = timing(view, app)
+            # Reset the common measurement to the original gloss before the
+            # visual comparison. The two branches now start from the same seed.
+            root.setProperty("glossProbe", 45)
+            finish_save(root)
+            QTest.qWait(200)
+            root.setProperty("phase", 1)
+            QTest.qWait(250)
+            capture(view, dest / "scope.png")
+            root.setProperty("phase", 2)
+            finish_save(root)
+            QTest.qWait(250)
+            expected = ("porcelain", "jelly") if args.candidate else ("jelly", "inherit")
+            actual = (root.property("liveMaterial"), root.property("dockMaterial"))
+            if actual != expected:
+                raise RuntimeError(f"Unexpected composition: {actual} != {expected}")
+            capture(view, dest / "after.png")
+            report.update({"source_commit": commit, "qt": qVersion(), "scenario": name,
+                           "dimensions": [width, height], "candidate": args.candidate,
+                           "global_material": actual[0], "dock_override": actual[1]})
+            (dest / "timing.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+            warnings.verify(dest, "captured")
+            view.close()
+            view.deleteLater()
+            app.processEvents()
+            print(f"{name}: {actual}; {report['edit_and_readback']}", flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
