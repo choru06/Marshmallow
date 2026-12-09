@@ -9352,6 +9352,10 @@ class QmlTests(unittest.TestCase):
         self.assertEqual(result["value"]["start"], "15:00")
         self.assertEqual(result["value"]["end"], "16:00")
         self.assertFalse(self.host.previewQuickEvent("오늘 오후 15시 작업")["ok"])
+        ranged = self.host.previewQuickEvent("오늘 14:00-15:30 작업")
+        self.assertTrue(ranged["ok"], ranged)
+        self.assertEqual((ranged["value"]["start"], ranged["value"]["end"]), ("14:00", "15:30"))
+        self.assertFalse(self.host.previewQuickEvent("오늘 14:00 - 13:00 작업")["ok"])
         self.assertEqual(self.host.searchCalendar("작업")["value"], [])
         self.assertFalse(self.warnings, self.warnings)
 

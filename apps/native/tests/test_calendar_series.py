@@ -126,6 +126,33 @@ class SeriesTests(unittest.TestCase):
         self.assertEqual(store.search('없음'), [])
         self.assertEqual(store.search(''), [])
 
+    def test_quick_event_explicit_time_ranges(self):
+        for text,start,end,title in [('오늘 14:00-15:30 회의','14:00','15:30','회의'),('내일 오후 3시 ~ 오후 4시 30분 렌더 검토','15:00','16:30','렌더 검토'),('오늘 오전 11시 55분–12:15 점심','11:55','12:15','점심'),('오늘 23:30～23:59 마감','23:30','23:59','마감'),('오늘 0:00〜00:01 시작','00:00','00:01','시작'),('오늘 09:15 - 09:45 작업 A-B','09:15','09:45','작업 A-B')]:
+            p = parse_quick_event(text,'2026-12-08')
+            self.assertEqual((p['start'],p['end'],p['title'],p['allDay']),(start,end,title,False))
+        self.assertEqual(parse_quick_event('내일 23:30-23:59 작업','2024-02-28')['day'],'2024-02-29')
+        self.assertEqual(parse_quick_event('내일 23:30-23:59 작업','2026-12-31')['day'],'2027-01-01')
+        for text,today in [('내일 14:00-15:00 작업','2100-12-31'),('2025-02-29 10:00-11:00 작업','2026-12-08')]:
+            with self.assertRaises(ValueError):
+                parse_quick_event(text,today)
+
+    def test_quick_event_malformed_ranges_never_become_default_duration(self):
+        for text in ('오늘 14:00 - 13:30 역순','오늘 14:00~14:00 중복','오늘 23:30~00:30 자정','오늘 23:00~24:00 자정','오늘 14:00~15:99 잘못','오늘 14:00 ~ 15:00','오늘 14:00 ~ 작업','오늘 14:00~15:00~16:00 작업','오늘 오후 3시~4시 작업','오늘 오후 3시 30분','오늘 09:00abc','오늘 09:00~09:30abc','오늘 14:00 ~','오늘 09:00~09:30 - 10:00 작업','오늘 14:00~15:00 '+ 'x'*121):
+            with self.subTest(text=text), self.assertRaises(ValueError):
+                parse_quick_event(text,'2026-12-08')
+
+    def test_quick_event_range_minutes_match_reference(self):
+        for first in range(0,1440,7):
+            for last in [first,first+1,min(first+60,1439),max(0,first-1),1439]:
+                start=f'{first//60:02}:{first%60:02}';end=f'{last//60:02}:{last%60:02}'
+                text=f'오늘 {start}–{end} 작업'
+                if first<last<1440:
+                    p=parse_quick_event(text,'2026-12-08')
+                    self.assertEqual((p['start'],p['end']),(start,end))
+                else:
+                    with self.assertRaises(ValueError):
+                        parse_quick_event(text,'2026-12-08')
+
     def test_week_counts_without_cross_scan_and_preserve_agenda_cap(self):
         from apps.native import calendar_core as core
         store = self.store()
