@@ -53,3 +53,11 @@ test('end of media retains review clip and prioritizes explicit loop', () => {
             assert.equal(context.endAction(loop,auto,next,review),expected);
         }
 });
+
+test('elapsed minutes support long clips without relaxing clock fields', () => {
+    for (const [input, expected] of [['60:00',3600000],['125:03.25',7503250],['2:05:03.250',7503250],['00060:00',3600000],['0:60:00',-1],['1:005:00',-1],['60:60',-1],['100000:00',-1],['-60:00',-1]]) {
+        assert.equal(context.parseTimecode(input, 10000000),expected,input);
+    }
+    assert.equal(context.parseTimecode('60:00',3599999),-1);
+    assert.equal(context.parseTimecode('60:00',3600000),3600000);
+});
