@@ -20,7 +20,7 @@ function fillStart(width, fillWidth, mirrored) {
 function gripStart(width, fillWidth, gripWidth, inset, mirrored) {
     return mirrored ? width - fillWidth + inset : fillWidth - gripWidth - inset;
 }
-function wheelStep(remainder, delta, contact) {
+function wheelStep(remainder, delta, contact, atMin, atMax) {
     if (contact) return {steps: 0, remainder: 0};
     // Qt angleDelta is an integer in eighths of a degree. Keep that
     // unit until extracting whole 120-unit notches; fractional notches
@@ -28,7 +28,10 @@ function wheelStep(remainder, delta, contact) {
     if (!Number.isSafeInteger(remainder) || Math.abs(remainder) >= 120
         || !Number.isSafeInteger(delta) || !Number.isSafeInteger(remainder + delta))
         return {steps: 0, remainder: 0};
+    // An endpoint cannot store outward motion as debt against the next inward gesture.
+    if ((atMin && remainder < 0) || (atMax && remainder > 0)) remainder = 0;
     const total = remainder + delta;
+    if ((atMin && total < 0) || (atMax && total > 0)) return {steps: 0, remainder: 0};
     const steps = Math.trunc(total / 120);
     return {steps: steps || 0, remainder: total - steps * 120 || 0};
 }

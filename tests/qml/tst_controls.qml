@@ -4263,6 +4263,28 @@ Item {
             compare(scene.actions[2], {action: row.action, value: "65"});
             compare(scene.actions.length, 3);
         }
+        function test_wheel_endpoint_reversal_has_no_outward_debt() {
+            controls.height = 300;
+            scene.device = {sound: {value: 100, muted: false}, brightness: 100};
+            wait(20);
+            const bar = button("volumeSlider");
+            const x = Math.round(bar.width * 0.7), y = bar.height / 2;
+            compare(bar.value,100);
+            mouseWheel(bar,x,y,0,90);
+            compare(bar.wheelRemainder,0);
+            compare(scene.actions.length,0);
+            mouseWheel(bar,x,y,0,-60);
+            compare(bar.value,100);
+            mouseWheel(bar,x,y,0,-60);
+            compare(bar.value,95);
+            compare(scene.actions.length,1);
+            mouseWheel(bar,x,y,0,150);
+            compare(bar.value,100);
+            compare(bar.wheelRemainder,0);
+            mouseWheel(bar,x,y,0,-120);
+            compare(bar.value,95);
+            compare(scene.actions.length,3);
+        }
         // C11: hardware keys and output changes show in the open control center at once.
         function test_volume_follows_the_live_output() {
             scene.device = {sound: {value: 10, muted: false}};
