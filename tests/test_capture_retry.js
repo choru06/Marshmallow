@@ -258,3 +258,46 @@ test("nested capture and result action are rejected during launch publication",(
     assert.equal(f.worker.running,true);
     assert.deepEqual(f.worker.command.slice(-4),["capture-wayland","current","false","DP-1"]);
 });
+
+test("retry clearing never retargets a new capture to a same-name replacement",()=>{
+    const f=fixture(),s=f.state;f.start();f.fail();
+    let value=s.failedRequest;
+    const original=s.outputScreens[0];
+    Object.defineProperty(s,"failedRequest",{get:()=>value,set:v=>{
+        value=v;if(!v){s.outputScreens=[{name:"DP-1"}];s.checkOutputIdentity();}
+    }});
+    assert.equal(s.startForOutput("current",0,false,"DP-1"),false);
+    assert.equal(s.phase,"idle");assert.equal(f.worker.running,false);
+    s.outputScreens=[original];s.checkOutputIdentity();
+    s.beginCapture();assert.equal(f.worker.running,false);
+});
+test("delayed preparation cancellation does not hide or arm the old request",()=>{
+    for(const boundary of ["phase","preparationDeadline"]){
+        const f=fixture(),s=f.state;f.start("full",3,false);
+        let hides=0;s.hideRequested=()=>{hides++;};
+        if(boundary==="phase"){
+            let value=s.phase,armed=true;
+            Object.defineProperty(s,"phase",{get:()=>value,set:v=>{
+                value=v;if(v==="settling"&&armed){armed=false;s.cancel();}
+            }});
+        }else{
+            s.preparationDeadline.restart=function(){this.running=true;s.cancel();};
+        }
+        s.prepareCapture(true);
+        assert.equal(s.phase,"idle");assert.equal(f.worker.running,false);
+        assert.equal(s.preparationDeadline.running,false);
+        assert.equal(s.settle.running,false);
+        assert.equal(hides,boundary==="phase"?0:1);
+        assert.equal(s.failedRequest,null);
+    }
+});
+test("pending backend loss is irrevocable even if the backend returns",()=>{
+    for(const delay of [0,3]){
+        const f=fixture(),s=f.state;f.start("full",delay,false);
+        s.available=false;s.captureBackendChanged();s.available=true;
+        assert.equal(s.phase,"idle");
+        s.prepareCapture(true);s.beginCapture();
+        assert.equal(f.worker.running,false);
+        assert.equal(s.preparationDeadline.running,false);
+    }
+});

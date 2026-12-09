@@ -188,6 +188,16 @@ Item {
                 compare(completed.signalArguments[0][0].error,"session-changed");
             } finally { capture.phaseChanged.disconnect(revoke); }
         }
+        function test_pending_backend_loss_does_not_revive_on_return() {
+            for (const delay of [0,3]) {
+                verify(capture.start("full",delay,false));
+                capture.available=false;
+                capture.available=true;
+                compare(capture.phase,"idle");
+                verify(!worker().running);
+                verify(!findChild(capture,"capturePreparationDeadline").running);
+            }
+        }
         function test_unrelated_output_change_does_not_retarget_capture() {
             capture.standaloneMode = true;
             verify(capture.startForOutput("current",3,false,"DP-1"));
