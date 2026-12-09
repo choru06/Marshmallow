@@ -162,8 +162,9 @@ pub fn register(
     device_id: u64,
     resume: Option<ResumeConfig>,
     controller: Option<crate::controller_device::Config>,
-) -> Result<(), String> {
+) -> Result<Box<dyn FnMut(&crate::input_config::InputDeviceConfig)>, String> {
     let tracker = Rc::new(RefCell::new(InputTracker::default()));
+    let reload_tracker = tracker.clone();
     let mut input_token = install_input(handle, session.clone(), input, tracker.clone())?;
     let mut controller_token = crate::controller_device::install(handle, session.clone(), controller.as_ref());
     // Smithay acknowledges PauseSession before notifying us. Never issue KMS
@@ -248,7 +249,13 @@ pub fn register(
             _ => {}
         }
     }).map_err(|err| err.to_string())?;
-    Ok(())
+    let reloader: Box<dyn FnMut(&crate::input_config::InputDeviceConfig)> = Box::new(move |cfg| {
+        let mut tracker = reload_tracker.borrow_mut();
+        for device in &mut tracker.devices {
+            crate::input_config::apply_libinput_device(device, cfg);
+        }
+    });
+    Ok(reloader)
 }
 
 // Track ownership per physical device, not merely by aggregate seat count.
@@ -303,11 +310,13 @@ struct InputTracker {
     generation: u64,
     keys: Held<Keycode>,
     buttons: Held<u32>,
+    devices: Vec<smithay::reexports::input::Device>,
 }
 
 impl InputTracker {
     fn reset(&mut self, state: &mut State) {
         self.generation = self.generation.wrapping_add(1);
+        self.devices.clear();
         let serial = SERIAL_COUNTER.next_serial();
         let time = std::time::Duration::from(state.clock.now()).as_millis() as u32;
         // Use the same lifecycle recovery as the nested backend. In
@@ -338,6 +347,7 @@ impl InputTracker {
             }
             InputEvent::DeviceRemoved { device } => {
                 let id = device.id();
+                self.devices.retain(|existing| existing.id() != id);
                 let time = std::time::Duration::from(state.clock.now()).as_millis() as u32;
                 for key in self.keys.remove(&id) {
                     state.on_key(key, KeyState::Released, time);
@@ -350,6 +360,8 @@ impl InputTracker {
                 tracing::info!(device = %device.id(), "native input device connected");
                 let mut dev = device.clone();
                 crate::input_config::apply_libinput_device(&mut dev, &state.config.input);
+                self.devices.retain(|existing| existing.id() != dev.id());
+                self.devices.push(dev);
                 // Forward topology so tablet-v2 clients see the actual device.
             }
             _ => {}

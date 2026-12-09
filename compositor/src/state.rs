@@ -148,6 +148,7 @@ pub struct State {
     pub output_power: crate::handlers::output_power::OutputPowerState,
     pub gamma_control: crate::handlers::gamma_control::GammaControlState,
     pub vt_switcher: Option<Box<dyn FnMut(i32) -> Result<(), String>>>,
+    pub input_reloader: Option<Box<dyn FnMut(&crate::input_config::InputDeviceConfig)>>,
     pub xwayland: Option<crate::xwayland::XWaylandSupervisor>,
     /// Toplevels that exist but have not committed a buffer yet (or unmapped).
     pub unmapped: Vec<Window>,
@@ -175,6 +176,8 @@ pub struct State {
     pub seat: Seat<State>,
     pub cursor_status: CursorImageStatus,
     pub(crate) constraint_cursor_paint: crate::render::CursorPaint,
+    pub(crate) focus_ring_paint: crate::focus_ring::FocusRingPaint,
+    pub(crate) super_tap_armed: Option<smithay::input::keyboard::Keycode>,
     pub dnd_icon: Option<WlSurface>,
     /// Key codes whose press was consumed by a compositor binding; their
     /// release must not reach clients either.
@@ -448,6 +451,7 @@ impl State {
             output_power: crate::handlers::output_power::OutputPowerState::default(),
             gamma_control,
             vt_switcher: None,
+            input_reloader: None,
             xwayland: None,
             unmapped: Vec::new(),
             layer_surfaces: Vec::new(),
@@ -463,6 +467,8 @@ impl State {
             seat,
             cursor_status: CursorImageStatus::default_named(),
             constraint_cursor_paint: Default::default(),
+            focus_ring_paint: Default::default(),
+            super_tap_armed: None,
             dnd_icon: None,
             suppressed_keys: Vec::new(),
             discarded_overview_buttons: Vec::new(),
@@ -558,6 +564,7 @@ impl State {
             self.space.map_output(&extra.output, extra.output.current_location());
         }
         self.extra_outputs.extend(outputs);
+        crate::output_config::apply_output_configs(self);
         self.needs_redraw = true;
     }
 
@@ -645,6 +652,13 @@ impl State {
                 Err(err) => warn!(vt, %err, "VT switch failed"),
             },
             None => tracing::debug!(vt, "VT switch ignored on non-native backend"),
+        }
+    }
+
+    pub(crate) fn reapply_input_config(&mut self) {
+        if let Some(mut reloader) = self.input_reloader.take() {
+            reloader(&self.config.input);
+            self.input_reloader = Some(reloader);
         }
     }
 
