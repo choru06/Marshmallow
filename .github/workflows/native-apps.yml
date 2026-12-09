@@ -1,6 +1,8 @@
 name: Native apps / MallowKit
 "on":
   push:
+    branches: [main]
+    tags: ['**']
     paths:
       - 'apps/native/**'
       - 'apps/compat/**'
@@ -50,6 +52,7 @@ name: Native apps / MallowKit
       - 'source/*palettes.json'
       - 'typography/**'
       - '.github/workflows/native-apps.yml'
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:

@@ -4,20 +4,22 @@ const fs = require("node:fs");
 const path = require("node:path");
 const test = require("node:test");
 const qml = fs.readFileSync(path.join(__dirname, "../companion-shell/VolumeState.qml"), "utf8");
+const logicSource = fs.readFileSync(path.join(__dirname, "../companion-shell/AudioDeviceLogic.js"), "utf8");
+const Logic = new Function(logicSource.replace(/^\.pragma library\s*$/m, "") + "\nreturn {percent,percentValue};")();
 function fixture() {
     const out = {id:1,ready:true,audio:{volume:0.5,muted:false}};
     const mic = {id:2,ready:true,audio:{volume:0.4,muted:true}};
     const Pipewire = {ready:true, defaultAudioSink:out, defaultAudioSource:mic};
-    const s = {Pipewire, outputNodes:[out],sourceNodes:[mic],sinkEpoch:0,sourceEpoch:0,
+    const s = {Pipewire, Logic, snapshot:null, outputNodes:[out],sourceNodes:[mic],sinkEpoch:0,sourceEpoch:0,
         sinkSelectionBusy:false,sourceSelectionBusy:false,selectionGate:{sink:null,source:null}};
     const binding = name => {
-        const m = qml.match(new RegExp("^    readonly property (?:var|bool) "+name+": (.+)$","m"));
+        const m = qml.match(new RegExp("^    readonly property (?:var|bool|int) "+name+": (.+)$","m"));
         return new Function("s","with(s){return "+m[1]+";}");
     };
-    for (const name of ["sink","source","sinkReady","sourceReady"])
+    for (const name of ["sink","source","sinkReady","sourceReady","fallbackSound","percent","ready","muted"])
         Object.defineProperty(s,name,{get:()=>binding(name)(s)});
     Object.defineProperties(s,{
-        micPercent:{get:()=>s.sourceReady?Math.round(s.source.audio.volume*100):-1},
+        micPercent:{get:()=>{const m=qml.match(/readonly property int micPercent: \{([\s\S]*?)\n    \}/);return new Function("s","with(s){"+m[1]+"}")(s);}},
         micMuted:{get:()=>s.sourceReady && s.source.audio.muted}
     });
     const names = ["requestSound","soundObservation","setMicMuted"];
@@ -77,4 +79,35 @@ test("gain setter reentrancy cannot attach a post-transition epoch",()=>{
     }});
     const result=s.requestSound("volume","90");
     assert.equal(s.soundObservation(result),null);
+});
+
+test("unknown gain never becomes a valid level or stale fallback, and mute is independent",()=>{
+    for(const invalid of [NaN,Infinity,-Infinity,-0.01,21474836.48,1e100]){
+        const {s,out,mic}=fixture();
+        s.snapshot={sound:{value:75,muted:false},mic:{available:true,value:60,muted:true}};
+        out.audio.volume=invalid;mic.audio.volume=invalid;
+        assert.equal(s.percent,-1);assert.equal(s.ready,false);assert.equal(s.micPercent,-1);
+        assert.equal(s.requestSound("sound","up"),null);
+        assert.equal(s.requestSound("sound","down"),null);
+        assert.equal(s.requestSound("mic-volume","25"),null);
+        const receipt=s.requestSound("sound","mute");
+        assert.equal(s.soundObservation(receipt).matches,true);
+        assert.equal(s.soundObservation(receipt).value.sound,null);
+        const gain=s.requestSound("volume","30");
+        assert.equal(s.soundObservation(gain).matches,true);
+        assert.equal(s.percent,30);
+        out.audio.volume=invalid;
+        assert.equal(s.soundObservation(gain).matches,false);
+        assert.equal(s.soundObservation(gain).value.sound,null);
+    }
+});
+test("bridge fallback validates range before conversion to QML int",()=>{
+    const {s,change}=fixture();
+    change(()=>s.Pipewire.ready=false);
+    for(const invalid of [null,"75",true,-1,Infinity,2147483648]){
+        s.snapshot={sound:{value:invalid},mic:{available:true,value:invalid}};
+        assert.equal(s.percent,-1);assert.equal(s.ready,false);assert.equal(s.micPercent,-1);
+    }
+    s.snapshot={sound:{value:125.3},mic:{available:true,value:80.6}};
+    assert.equal(s.percent,125);assert.equal(s.ready,true);assert.equal(s.micPercent,81);
 });

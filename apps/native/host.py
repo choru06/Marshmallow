@@ -8,7 +8,7 @@ from PySide6.QtQml import QQmlApplicationEngine, QJSEngine
 from .core import (ROOT, theme_snapshot, shell_preferences, shell_settings_path, contrast,
                    shader_pack_ready, on_battery, material_opacity, effective_graphics_quality, accessible_palette)
 from .intents import CalculatorSession, Rejected
-from .theme_reload import snapshot_key
+from .theme_reload import snapshot_key, effective_preferences, initial_snapshot
 from .shared_js import module_source
 
 
@@ -16,7 +16,7 @@ class AppHost(QObject):
     themeChanged = Signal()
 
     def __init__(self, flavour="Strawberry", dark=False, radius=None, reduced_motion=False,
-                 font_family=None, motion_settings=None, appearance_settings=None):
+                 font_family=None, motion_settings=None, appearance_settings=None, *, prime_shell_snapshot=False):
         super().__init__()
         self._font_family = font_family
         self._font_cache = {}
@@ -65,7 +65,15 @@ class AppHost(QObject):
                         self._palette_resolver = resolver
         except (OSError, ValueError):
             pass
-        self._theme = self._snapshot(flavour, dark, radius, reduced_motion)
+        if prime_shell_snapshot:
+            prefs = effective_preferences(flavour, dark, radius, reduced_motion,
+                                          self._motion_settings, self._appearance_settings)
+            battery = on_battery() if self._appearance_settings.get("graphicsOnBattery") is True else False
+            self._theme, self._last_shell_key = initial_snapshot(
+                prefs, battery, lambda: QGuiApplication.font().family(), ROOT / "source",
+                lambda: self._snapshot(flavour, dark, radius, reduced_motion, battery=battery))
+        else:
+            self._theme = self._snapshot(flavour, dark, radius, reduced_motion)
 
     @staticmethod
     def _js_json(engine, value):
@@ -187,7 +195,7 @@ class AppHost(QObject):
         prefs.update(self._shell_overrides)
         appearance = prefs.get("appearance_settings", {})
         battery = on_battery() if appearance.get("graphicsOnBattery") is True else False
-        key = snapshot_key(prefs, battery, QGuiApplication.font().family(), ROOT / "source")
+        key = snapshot_key(effective_preferences(**prefs), battery, QGuiApplication.font().family(), ROOT / "source")
         if key is not None and key == self._last_shell_key:
             return  # Memo/tasks/other private writes need no palette or motion resolution.
         old_motion, old_appearance = self._motion_settings, self._appearance_settings
@@ -271,8 +279,8 @@ class AppHost(QObject):
             new = self._snapshot(flavour, dark, radius, reduced_motion)
         except (ValueError, KeyError, OSError):
             return False
+        self._last_shell_key = None  # Any local selection retires the initial/reload key.
         if self._shell_overrides is not None:
-            self._last_shell_key = None  # The next reload must evaluate the local override.
             for key, snapshot_key, value in (("flavour", "flavour", flavour), ("dark", "dark", dark),
                     ("radius", "radius", radius), ("reduced_motion", "reducedMotion", reduced_motion)):
                 if self._theme[snapshot_key] != value:

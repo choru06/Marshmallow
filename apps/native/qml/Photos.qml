@@ -14,6 +14,9 @@ MallowWindow {
     property bool cropMode: false
     property real zoom: 1.0
     property var pendingAction: null
+    readonly property bool modalActive: folderDialog.visible || openDialog.visible
+        || saveDialog.visible || discardDialog.visible
+    readonly property bool shortcutReady: !host.busy && !modalActive
     minimumHeight: 600
 
     // The anchor is a point in viewport coordinates, not image pixels.
@@ -48,10 +51,29 @@ MallowWindow {
     function navigate(action) {
         if (host.busy || discardDialog.visible) return
         host.endBrightness()
+        if (host.busy || discardDialog.visible) return
         if (!host.dirty) { cropMode = false; action(); return }
         // Do not exit the editing tool until navigation is confirmed.
-        pendingAction = action
+        pendingAction = { action: action, original: host.originalUrl, preview: host.previewUrl }
         discardDialog.open()
+    }
+    function navigateToIndex(target) {
+        navigate(() => host.select(target))
+    }
+    function navigationCurrent(pending = pendingAction) {
+        return !!pending && !host.busy && host.dirty
+            && pending.original === host.originalUrl && pending.preview === host.previewUrl
+    }
+    function confirmNavigation() {
+        const pending = pendingAction
+        pendingAction = null
+        if (!navigationCurrent(pending)) return
+        cropMode = false
+        host.discardEdits()
+        // Discard emits synchronous signals; do not run the old intent if
+        // a different photo or another edit took ownership in the meantime.
+        if (!host.busy && !host.dirty && pending.original === host.originalUrl)
+            pending.action()
     }
     Connections {
         target: root.host
@@ -88,85 +110,82 @@ MallowWindow {
     }
     MallowConfirmDialog {
         id: discardDialog
+        objectName: "photoDiscardDialog"
         theme: root.theme
         width: Math.min(root.width - 24, 440)
         title: qsTr("미저장 편집")
-        message: qsTr("저장하지 않은 편집을 취소하고 이동할까요?")
+        message: root.pendingAction && !root.navigationCurrent()
+            ? qsTr("사진 또는 편집이 변경되었습니다. 취소하고 다시 선택하세요.")
+            : qsTr("저장하지 않은 편집을 취소하고 이동할까요?")
         confirmationText: qsTr("편집 취소")
         cancelText: qsTr("계속 편집")
-        onAccepted: {
-            const action = root.pendingAction
-            root.pendingAction = null
-            if (!action || root.host.busy) return
-            root.cropMode = false
-            root.host.discardEdits()
-            action()
-        }
+        confirmationEnabled: root.navigationCurrent()
+        onAccepted: root.confirmNavigation()
         onRejected: root.pendingAction = null
     }
     onClosing: event => {
         if (host.busy || host.dirty) {
             event.accepted = false
-            if (!host.busy && !discardDialog.visible)
+            if (!root.modalActive && !host.busy)
                 root.navigate(function() { root.close() })
         }
     }
 
     Shortcut {
         sequences: [StandardKey.Open]
-        enabled: !root.host.busy
+        enabled: root.shortcutReady
         onActivated: openDialog.open()
     }
     Shortcut {
         sequence: "Ctrl+Shift+O"
-        enabled: !root.host.busy
+        enabled: root.shortcutReady
         onActivated: folderDialog.open()
     }
     Shortcut {
         sequences: [StandardKey.Undo]
-        enabled: root.host.canUndo
+        enabled: root.shortcutReady && root.host.canUndo
         onActivated: { root.compare = false; root.cropMode = false; root.host.undo() }
     }
     Shortcut {
         sequences: [StandardKey.Redo]
-        enabled: root.host.canRedo
+        enabled: root.shortcutReady && root.host.canRedo
         onActivated: { root.compare = false; root.cropMode = false; root.host.redo() }
     }
     Shortcut {
         sequences: [StandardKey.SaveAs]
-        enabled: root.host.ready && !root.host.busy
+        enabled: root.shortcutReady && root.host.ready
         onActivated: saveDialog.open()
     }
     Shortcut {
         sequence: "Left"
-        enabled: root.host.index > 0 && !root.host.busy && !root.showTools && !discardDialog.visible
-        onActivated: root.navigate(function() { root.host.select(root.host.index - 1) })
+        enabled: root.shortcutReady && root.host.index > 0 && !root.showTools
+        onActivated: root.navigateToIndex(root.host.index - 1)
     }
     Shortcut {
         sequence: "Right"
-        enabled: root.host.index + 1 < root.host.photos.length && !root.host.busy && !root.showTools && !discardDialog.visible
-        onActivated: root.navigate(function() { root.host.select(root.host.index + 1) })
+        enabled: root.shortcutReady && root.host.index + 1 < root.host.photos.length && !root.showTools
+        onActivated: root.navigateToIndex(root.host.index + 1)
     }
 
     Shortcut {
         sequence: "Ctrl++"
-        enabled: root.host.ready && !root.host.busy && !root.cropMode && !discardDialog.visible
+        enabled: root.shortcutReady && root.host.ready && !root.cropMode
         onActivated: root.setInspectionZoom(root.zoom + 0.5)
     }
     Shortcut {
         sequence: "Ctrl+-"
-        enabled: root.host.ready && !root.host.busy && !root.cropMode && !discardDialog.visible
+        enabled: root.shortcutReady && root.host.ready && !root.cropMode
         onActivated: root.setInspectionZoom(root.zoom - 0.5)
     }
     Shortcut {
         sequence: "Ctrl+0"
-        enabled: root.host.ready && !root.host.busy && !root.cropMode && !discardDialog.visible
+        enabled: root.shortcutReady && root.host.ready && !root.cropMode
         onActivated: root.setInspectionZoom(1)
     }
 
     Shortcut {
         sequence: "Escape"
-        enabled: (root.cropMode || root.compare) && !discardDialog.visible
+        enabled: !root.modalActive && (root.cropMode || root.compare)
         onActivated: {
             root.cropMode = false
             root.compare = false
@@ -232,7 +251,7 @@ MallowWindow {
                         visible: root.host.ready
                         contentWidth: width * root.zoom
                         contentHeight: height * root.zoom
-                        interactive: root.zoom > 1 && !root.cropMode
+                        interactive: root.zoom > 1 && !root.cropMode && !root.modalActive
                         boundsBehavior: Flickable.StopAtBounds
                         onContentWidthChanged: contentX = Math.max(0, (contentWidth - width) / 2)
                         onContentHeightChanged: contentY = Math.max(0, (contentHeight - height) / 2)
@@ -253,7 +272,7 @@ MallowWindow {
                                 anchors.centerIn: parent
                                 width: displayedPhoto.paintedWidth
                                 height: displayedPhoto.paintedHeight
-                                enabled: root.cropMode && root.host.ready && !root.host.busy
+                                enabled: root.cropMode && root.host.ready && root.shortcutReady
                                 visible: enabled
                                 preventStealing: true
                                 cursorShape: Qt.CrossCursor
@@ -346,8 +365,7 @@ MallowWindow {
                             target: null
                             acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
                             acceptedModifiers: Qt.ControlModifier
-                            enabled: root.host.ready && !root.host.busy && !root.cropMode
-                                     && !discardDialog.visible
+                            enabled: root.shortcutReady && root.host.ready && !root.cropMode
                             onWheel: event => {
                                 root.wheelInspectionZoom(event.angleDelta.y, event.pixelDelta.y,
                                                          point.position.x, point.position.y)
@@ -389,7 +407,7 @@ MallowWindow {
                         text: qsTr("이전")
                         objectName: "photoPrevious"
                         enabled: !root.host.busy && root.host.index > 0
-                        onClicked: root.navigate(function() { root.host.select(root.host.index - 1) })
+                        onClicked: root.navigateToIndex(root.host.index - 1)
                     }
                     MallowLabel {
                         theme: root.theme
@@ -402,7 +420,7 @@ MallowWindow {
                         text: qsTr("다음")
                         objectName: "photoNext"
                         enabled: !root.host.busy && root.host.index + 1 < root.host.photos.length
-                        onClicked: root.navigate(function() { root.host.select(root.host.index + 1) })
+                        onClicked: root.navigateToIndex(root.host.index + 1)
                     }
                 }
 

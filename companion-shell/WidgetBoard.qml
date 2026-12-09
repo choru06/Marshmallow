@@ -94,6 +94,19 @@ FocusScope {
         }
         scheduleLayout();
     }
+    // Repeater.itemAt() itself is not reactive. Invalidate lookup when a
+    // delegate is created or removed, without recreating live card instances.
+    property int inputRevision: 0
+    function inputItem(key) {
+        if (inputRevision < 0 || !cards || !visible || !presentationActive
+                || !widgetIds.includes(key)) return null;
+        for (let i = 0; i < cards.count; ++i) {
+            const card = cards.itemAt(i);
+            if (card && card.modelData === key)
+                return card.visible && card.item ? card : null;
+        }
+        return null;
+    }
     function settleCards() {
         if (!cards) return;
         for (let i = 0; i < cards.count; ++i) {
@@ -336,6 +349,8 @@ FocusScope {
         Repeater {
             id: cards
             model: cardModel
+            onItemAdded: board.inputRevision += 1
+            onItemRemoved: board.inputRevision += 1
             Loader {
                 id: card
                 required property string widgetKey
@@ -354,7 +369,13 @@ FocusScope {
                     ? Math.max(-y - offsetY, Math.min(Math.max(0, board.boardHeight - height) - y - offsetY, arrival.poseY)) : 0
                 scale: widgetMotion.spatial ? Math.max(0.94, Math.min(1, reflowScale * arrival.poseScale)) : 1
                 opacity: widgetMotion.fade ? Math.max(0, Math.min(1, arrival.fadeAmount)) : 1
-                transform: Translate { x: card.offsetX; y: card.offsetY + card.entryOffsetY }
+                readonly property real inputTranslationX: cardTranslation.x
+                readonly property real inputTranslationY: cardTranslation.y
+                transform: Translate {
+                    id: cardTranslation
+                    x: card.offsetX
+                    y: card.offsetY + card.entryOffsetY
+                }
                 function currentVelocity() { return reflow.currentVelocities(); }
                 function enter() { if (arrival.initialized) arrival.replayContinuous(); }
                 function settle() {

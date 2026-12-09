@@ -1,11 +1,18 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
 """Actual MaterialSurface resize evidence; timing excludes window grabs."""
+import argparse
 import json
+import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import time
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+os.environ.setdefault("QT_QUICK_BACKEND", "software")
+
+from PySide6.QtGui import QGuiApplication
 from PySide6.QtCore import QPoint, QUrl, Qt, qVersion
 from PySide6.QtQuick import QQuickView
 from PySide6.QtTest import QTest
@@ -187,3 +194,19 @@ def render_study(app, repo, output):
                         view.close()
                         view.deleteLater()
                         app.processEvents()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--repo", type=Path, required=True)
+    parser.add_argument("--output-dir", type=Path, required=True)
+    args = parser.parse_args()
+    repo, output = args.repo.resolve(), args.output_dir.resolve()
+    sys.path.insert(0, str(repo / "tests"))
+    app = QGuiApplication(sys.argv[:1])
+    render_study(app, repo, output)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
