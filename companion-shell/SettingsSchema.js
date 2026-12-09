@@ -1,4 +1,5 @@
 .pragma library
+.import "JsonValueEqual.js" as JsonValueEqual
 .import "motion.js" as Motion
 .import "FavoriteFolderLogic.js" as Folders
 
@@ -65,12 +66,7 @@ function copyOptions(values) {
     return result;
 }
 function sameValue(a, b) {
-    if (a === b) return true;
-    if (a === null || b === null || typeof a !== "object" || typeof b !== "object" || Array.isArray(a) !== Array.isArray(b)) return false;
-    var keys = Object.keys(a);
-    return keys.length === Object.keys(b).length && keys.every(function (key) {
-        return own(b, key) && sameValue(a[key], b[key]);
-    });
+    return JsonValueEqual.equal(a, b);
 }
 function bounded(value, fallback, low, high) {
     return typeof value === "number" && Number.isFinite(value) ? Math.max(low, Math.min(high, value)) : fallback;

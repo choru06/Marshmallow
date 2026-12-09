@@ -1,4 +1,5 @@
 .pragma library
+.import "JsonValueEqual.js" as JsonValueEqual
 
 // Pure data and colour helpers shared by the shell, previews, and Node tests.
 // Recipes change appearance only: movement, accessibility, widgets and activities
@@ -150,12 +151,7 @@ function recipe(id) {
     return null;
 }
 function sameValue(a, b) {
-    if (a === b) return true;
-    if (a === null || b === null || typeof a !== "object" || typeof b !== "object" || Array.isArray(a) !== Array.isArray(b)) return false;
-    var keys = Object.keys(a);
-    return keys.length === Object.keys(b).length && keys.every(function (key) {
-        return Object.prototype.hasOwnProperty.call(b, key) && sameValue(a[key], b[key]);
-    });
+    return JsonValueEqual.equal(a, b);
 }
 function matchRecipe(options) {
     if (!options || typeof options !== "object") return "";
