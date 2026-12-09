@@ -283,8 +283,42 @@ function scanSimple(text) {
     return {characters, nonSpace, words, lines, bytes};
 }
 
+/* UTF-16 cursor traversal adapted from unicode-segmenter countGraphemes.
+ * https://github.com/cometkim/unicode-segmenter/blob/5d3c7380a85bf518cb9937427926c27a2159313d/src/grapheme.js
+ * Changes: preserve existing Unicode 16 segmentation and scalar statistics;
+ * apply cursor to UTF-8 byte counting and exact ECMAScript whitespace test.
+ *
+ * MIT License
+ *
+ * Copyright (c) 2024 Hyeseong Kim <hey@hyeseong.kim>
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this software and associated documentation files (the "Software"), to deal
+ * in the Software without restriction, including without limitation the rights
+ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ * copies of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in all
+ * copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ * SOFTWARE.
+ */
 // UAX #29 Unicode 16 extended grapheme boundary rules, without requiring
 // Intl.Segmenter in QML. Keep the independent ASCII/Hangul fast path.
+// ECMAScript WhiteSpace + LineTerminator for non-ASCII scalars, not Unicode
+// White_Space (U+0085 intentionally excluded, U+FEFF intentionally included).
+function unicodeWhitespace(cp) {
+    return cp === 0xA0 || cp === 0x1680 || (cp >= 0x2000 && cp <= 0x200A)
+        || cp === 0x2028 || cp === 0x2029 || cp === 0x202F || cp === 0x205F
+        || cp === 0x3000 || cp === 0xFEFF;
+}
 function scan(text) {
     text = String(text);
     if (!/[^\x00-\x7F\uAC00-\uD7A3]/.test(text)) return scanSimple(text);
@@ -298,11 +332,12 @@ function scan(text) {
     // scans read all seven property bits from the shared immutable pages
     // directly, avoiding both repeated classifier calls and a second cache.
     const properties = !pages && text.length >= 256 ? new Uint32Array(1024) : null;
-    // Iterate directly: live counting need not allocate a code-point array.
-    for (const ch of text) {
-        const cp = ch.codePointAt(0);
+    // Walk the original UTF-16 string without materializing scalar substrings.
+    for (let cursor = 0; cursor < text.length;) {
+        const cp = text.codePointAt(cursor);
+        cursor += cp > 0xFFFF ? 2 : 1;
         const simple = cp <= 0x7F || isSyllable(cp);
-        const whitespace = simple ? cp === 32 || (cp >= 9 && cp <= 13) : /\s/.test(ch);
+        const whitespace = simple ? cp === 32 || (cp >= 9 && cp <= 13) : unicodeWhitespace(cp);
         if (!whitespace && !inWord) words++;
         inWord = !whitespace;
         if (last < 0) lines = 1;
@@ -391,8 +426,10 @@ function graphemes(text) { return scan(String(text)).characters; }
 
 function utf8Bytes(text) {
     let bytes = 0;
-    for (const ch of String(text)) {
-        const cp = ch.codePointAt(0);
+    const value = String(text);
+    for (let cursor = 0; cursor < value.length;) {
+        const cp = value.codePointAt(cursor);
+        cursor += cp > 0xFFFF ? 2 : 1;
         bytes += cp < 0x80 ? 1 : cp < 0x800 ? 2 : cp < 0x10000 ? 3 : 4;
     }
     return bytes;

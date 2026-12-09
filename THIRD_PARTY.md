@@ -22,6 +22,10 @@ SHA-256 `12e1fea375d27869a686d7432c1e6a38154d394994f5d82ace24f36a7db68333`
 
 **unslop** by **Damir Sokolovsky** (@heydamir) is licensed under Creative Commons Attribution 4.0 International. 마시멜로는 이 지침의 글자·표면·움직임 검토 방식을 한글과 터치 중심의 Plasma 환경에 맞춰 적용했습니다. [작가의 원본 / Original](https://heydamir.design/unslop) · [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)
 
+## Unicode 텍스트 순회 · unicode-segmenter
+
+`companion-shell/TextTools.js`의 UTF-16 cursor는 [unicode-segmenter 고정 소스](https://github.com/cometkim/unicode-segmenter/blob/5d3c7380a85bf518cb9937427926c27a2159313d/src/grapheme.js)의 MIT countGraphemes 순회를 변형했습니다. Copyright (c) 2024 Hyeseong Kim, MIT 전문은 해당 JS에 포함합니다. 2026-12-09 변경: 통계·byte count cursor, 기존 Unicode 16 규칙 유지 및 ECMAScript 공백 판정. [검증 기록](docs/research/MIT-TEXT-CURSOR.ko.md).
+
 ## 그림과 캡처 · Artwork and screenshots
 
 | 파일 / Files | 출처와 적용 범위 / Origin and terms |
