@@ -18,7 +18,8 @@ MallowWindow {
     property string sortMode: "name"
     property bool filesOnly: false
     readonly property var sortedRows: sortRows(catalog.rows || [], sortMode)
-    readonly property var visibleRows: filterRows(sortedRows, query, filesOnly)
+    readonly property var currentSearchIndex: searchIndex(sortedRows)
+    readonly property var visibleRows: filterRows(sortedRows, query, filesOnly, currentSearchIndex)
     onCatalogChanged: {
         if (!catalog.rows) {
             query = ""
@@ -31,11 +32,33 @@ MallowWindow {
         return rows.slice().sort((a,b) => mode === "size" ? b.size-a.size
             : mode === "packed" ? b.packed-a.packed : a.name.localeCompare(b.name))
     }
-    function filterRows(rows, query, filesOnly) {
-        if (!query && !filesOnly) return rows
-        const needle = query.toLocaleLowerCase()
-        return rows.filter(r => (!filesOnly || !r.directory)
-            && (!needle || r.name.toLocaleLowerCase().includes(needle)))
+    function searchKey(value) {
+        return value.normalize("NFC").toLocaleLowerCase()
+    }
+    function searchTerms(query) {
+        const needle = searchKey(query).trim()
+        if (needle.length > 2 && needle.startsWith('"') && needle.endsWith('"'))
+            return [needle.slice(1,-1)]
+        return Array.from(new Set(needle.split(/\s+/).filter(Boolean)))
+            .sort((a,b) => b.length-a.length)
+    }
+    // One immutable sorted snapshot owns its normalized path keys. Do not
+    // normalize or retain private paths while the user is only browsing.
+    function searchIndex(rows) {
+        return {rows:rows, keys:null}
+    }
+    function filterRows(rows, query, filesOnly, index = null) {
+        const terms = searchTerms(query)
+        if (!terms.length) return filesOnly ? rows.filter(r => !r.directory) : rows
+        if (!index || index.rows !== rows) index = searchIndex(rows)
+        if (index.keys === null) index.keys = rows.map(row => searchKey(row.name))
+        const keys = index.keys
+        if (terms.length === 1) {
+            const needle = terms[0]
+            return rows.filter((r,i) => (!filesOnly || !r.directory) && keys[i].includes(needle))
+        }
+        return rows.filter((r,i) => (!filesOnly || !r.directory)
+            && terms.every(term => keys[i].includes(term)))
     }
     function bytes(value) {
         let number = Math.max(0, Number(value) || 0)
@@ -183,8 +206,9 @@ MallowWindow {
                 Layout.fillWidth: true
                 enabled: !!root.catalog.rows
                 maximumLength: 128
-                placeholderText: qsTr("ZIP 내부 경로 검색")
+                placeholderText: qsTr("ZIP 경로 검색 · 여러 단어")
                 Accessible.name: placeholderText
+                Accessible.description: qsTr("모든 검색 단어가 포함된 경로를 찾습니다. 큰따옴표로 묶으면 정확한 구절을 찾습니다.")
                 onTextEdited: if (!inputMethodComposing) root.query = text
                 onInputMethodComposingChanged: if (!inputMethodComposing) root.query = text
             }
