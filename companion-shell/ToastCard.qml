@@ -63,8 +63,8 @@ FocusScope {
     }
     onCopyableTextChanged: resetCopyFeedback()
     onVisibleChanged: if (!visible) resetCopyFeedback()
-    function copyContents() {
-        if (!visible || !historyCopyEnabled || floating || !copyableText || dismissing || activationBlocked || swipe.active
+    function copyContents(expected) {
+        if (!deliveryAllowed(expected) || !historyCopyEnabled || floating || !copyableText
                 || !center || !center.list || !center.list.includes(note)) return false;
         Quickshell.clipboardText = copyableText;
         copied = true;
@@ -132,6 +132,12 @@ FocusScope {
     }
     readonly property bool moving: notificationMotion.spatial
     readonly property bool interacting: contact.active || swipe.pressed || swipe.active || hover.hovered || card.activeFocus
+    readonly property bool readingAvailable: visible && enabled
+        && Window.visibility !== Window.Hidden && Window.visibility !== Window.Minimized
+    readonly property string popupReadingState: Presentation.readingWindow(floating, critical,
+        expiry ? expiry.interval : -1, readingAvailable, expiryPaused || interacting || bodyExpanded,
+        arriving || returning || expandingBody || (expiryRecovery && expiryRecovery.running), dismissing)
+    readonly property string popupReadingDescription: Presentation.readingDescription(popupReadingState)
     readonly property var dragResponse: notificationMotion.dragResponse(swipe.translation, swipe.effectiveCommitDistance, gestureStartOffset)
     readonly property real liveOffset: dragResponse.offset
     readonly property real dragOffset: moving ? (swipe.active ? liveOffset : restingOffset) : 0
@@ -264,11 +270,33 @@ FocusScope {
     }
     implicitHeight: content.implicitHeight + 28
 
-    function activate() {
-        if (activationBlocked || dismissing || swipe.active) return;
-        const main = note.actions.find(action => action.identifier === "default");
+    function defaultAction() {
+        return note && note.actions ? Array.from(note.actions).find(action => action && action.identifier === "default") || null : null;
+    }
+    function deliveryTarget(action = null) {
+        return Policy.deliveryActionTarget(note, presentationRevision, action);
+    }
+    function deliveryAllowed(expected, action = null) {
+        if (!visible || !enabled || !note || activationBlocked || dismissing || swipe.active) return false;
+        // Production owners expose live lists. Standalone card previews and
+        // tests without a tracked notification retain their local behavior.
+        if (center && Array.isArray(center.tracked) && !center.tracked.includes(note)) return false;
+        const current = deliveryTarget(action);
+        return current !== null && (expected === undefined
+            || Policy.sameDeliveryActionTarget(expected, current));
+    }
+    function activate(expected) {
+        const main = defaultAction();
+        if (!deliveryAllowed(expected, main)) return false;
         if (main) main.invoke();
         activated();
+        return true;
+    }
+    function invokeAction(action, expected) {
+        if (!action || !deliveryAllowed(expected, action)) return false;
+        action.invoke();
+        activated();
+        return true;
     }
     function returnToRest(velocity) {
         if (dismissing || rebound.running) return;
@@ -297,8 +325,8 @@ FocusScope {
         departurePlan = notificationMotion.gesturePlan(restingOffset, destination, velocity, "exit", gesture);
         if (departurePlan.duration === 0) restingOffset = destination;
     }
-    function requestClose() {
-        if (dismissing || activationBlocked || swipe.active) return;
+    function requestClose(expected) {
+        if (!deliveryAllowed(expected)) return;
         activationBlocked = true;
         rebound.stop();
         dismissing = true;
@@ -307,6 +335,13 @@ FocusScope {
         prepareDeparture(notificationMotion.exitX, 0, false);
         departureY.to = notificationMotion.exitY;
         departure.restart();
+    }
+    // Timer delivery must use the same gate as running. Replacements, hiding,
+    // a changed timeout or an interruption may invalidate a queued trigger.
+    function requestAutomaticExpiry() {
+        if (popupReadingState !== "reading") return false;
+        expirePopup();
+        return dismissing;
     }
     function expirePopup() {
         if (dismissing || interacting || expiryPaused || bodyExpanded || expiryRecovery.running) return;
@@ -378,16 +413,23 @@ FocusScope {
         Accessible.name: [card.critical ? "중요 알림" : "",
             card.historyReadState === "read" ? "읽은 알림" : "",
             card.note.appName || "", card.when, card.center.clean(card.note.summary), card.center.clean(card.note.body)].filter(Boolean).join(". ")
-        Accessible.description: card.keepsInHistory ? "옆으로 밀어 보관하거나 닫기 버튼 또는 Delete 키로 지울 수 있습니다."
-            : card.floating ? "옆으로 밀거나 닫기 버튼 또는 Delete 키로 닫을 수 있습니다." : "옆으로 밀거나 닫기 버튼 또는 Delete 키로 지울 수 있습니다."
+        Accessible.description: (card.keepsInHistory ? "옆으로 밀어 보관하거나 닫기 버튼 또는 Delete 키로 지울 수 있습니다."
+            : card.floating ? "옆으로 밀거나 닫기 버튼 또는 Delete 키로 닫을 수 있습니다." : "옆으로 밀거나 닫기 버튼 또는 Delete 키로 지울 수 있습니다.")
+            + (card.popupReadingDescription ? " " + card.popupReadingDescription : "")
         Accessible.onPressAction: card.activate()
-        Keys.onReturnPressed: card.activate()
-        Keys.onEnterPressed: card.activate()
-        Keys.onSpacePressed: card.activate()
-        // Same request and guards as the close button, without tabbing to it.
-        Keys.onDeletePressed: event => {
+        // The focused surface uses the same guarded action and departure as
+        // its pointer alternatives. Modified shortcuts and auto-repeat do not
+        // repeatedly invoke an application action.
+        Keys.onPressed: event => {
+            if ((event.modifiers & ~Qt.KeypadModifier) !== Qt.NoModifier
+                    || ![Qt.Key_Return, Qt.Key_Enter, Qt.Key_Space, Qt.Key_Delete].includes(event.key)) {
+                event.accepted = false;
+                return;
+            }
             event.accepted = true;
-            if (!card.activationBlocked && !card.dismissing) card.closeRequested();
+            if (event.isAutoRepeat) return;
+            if (event.key === Qt.Key_Delete) card.requestClose();
+            else card.activate();
         }
 
         Loader {
@@ -419,13 +461,22 @@ FocusScope {
             anchors.fill: parent
             property point pressPosition: Qt.point(0, 0)
             property bool moved: false
-            onPressed: mouse => { pressPosition = Qt.point(mouse.x, mouse.y); moved = false; }
+            property var pressedTarget: null
+            onPressed: mouse => {
+                pressPosition = Qt.point(mouse.x, mouse.y);
+                moved = false;
+                pressedTarget = card.deliveryTarget(card.defaultAction());
+            }
             onPositionChanged: mouse => {
                 if (pressed && Math.hypot(mouse.x - pressPosition.x, mouse.y - pressPosition.y) > 12)
                     moved = true;
             }
-            onCanceled: moved = true
-            onClicked: if (!moved) card.activate()
+            onCanceled: { moved = true; pressedTarget = null; }
+            onClicked: {
+                const target = pressedTarget;
+                pressedTarget = null;
+                if (!moved) card.activate(target);
+            }
         }
         ColumnLayout {
             id: content
@@ -465,6 +516,39 @@ FocusScope {
                         theme: card.theme
                         tone: card.theme.berry
                         source: Fluent.urlFor("notifications")
+                    }
+                    // A held or persistent popup is not counting down.
+                    // The icon's existing seal slot keeps text and input fixed.
+                    Rectangle {
+                        id: readingSeal
+                        objectName: "notificationReadingSeal"
+                        readonly property bool held: card.popupReadingState === "held"
+                        readonly property bool manual: card.popupReadingState === "manual"
+                        visible: held || manual
+                        anchors.right: parent.right
+                        anchors.bottom: parent.bottom
+                        anchors.margins: 1
+                        width: 16; height: 16; radius: 8
+                        color: card.theme.paper
+                        border.width: card.theme.highContrast === true ? 2 : 1
+                        border.color: card.theme.berry
+                        antialiasing: true
+                        Accessible.ignored: true
+                        Row {
+                            anchors.centerIn: parent
+                            visible: readingSeal.held
+                            spacing: 2
+                            Rectangle { width: 2.5; height: 7; radius: 1; color: card.theme.berry }
+                            Rectangle { width: 2.5; height: 7; radius: 1; color: card.theme.berry }
+                        }
+                        // An open-ended loop (no automatic expiry), not a lock.
+                        Item {
+                            anchors.centerIn: parent
+                            width: 11; height: 6
+                            visible: readingSeal.manual
+                            Rectangle { x: 0; width: 6; height: 6; radius: 3; color: "transparent"; border.width: 1.5; border.color: card.theme.berry }
+                            Rectangle { x: 5; width: 6; height: 6; radius: 3; color: "transparent"; border.width: 1.5; border.color: card.theme.berry }
+                        }
                     }
                     // A fixed-slot sugar seal: filled for a new delivery,
                     // outlined and checked only after observed acknowledgement.
@@ -583,7 +667,14 @@ FocusScope {
                     iconSize: 16
                     symbol: "window-close"
                     label: card.floating ? "팝업 닫기" : "알림 지우기"
-                    onClicked: card.requestClose()
+                    property var pressedTarget: undefined
+                    onPressed: pressedTarget = card.deliveryTarget()
+                    onCanceled: pressedTarget = undefined
+                    onClicked: {
+                        const target = pressedTarget === undefined ? card.deliveryTarget() : pressedTarget;
+                        pressedTarget = undefined;
+                        card.requestClose(target);
+                    }
                 }
             }
             TouchButton {
@@ -610,7 +701,14 @@ FocusScope {
                 accent: card.copied
                 text: card.copied ? "복사했습니다" : "내용 복사"
                 label: card.copied ? "알림 내용을 복사했습니다" : "알림 제목과 전체 본문 복사"
-                onClicked: card.copyContents()
+                property var pressedTarget: undefined
+                onPressed: pressedTarget = card.deliveryTarget()
+                onCanceled: pressedTarget = undefined
+                onClicked: {
+                    const target = pressedTarget === undefined ? card.deliveryTarget() : pressedTarget;
+                    pressedTarget = undefined;
+                    card.copyContents(target);
+                }
             }
             TouchButton {
                 id: markOneRead
@@ -661,19 +759,28 @@ FocusScope {
                 spacing: 8
                 Repeater {
                     id: actions
-                    model: card.note.actions.filter(action => action.identifier !== "default" && action.text)
+                    // Positions, not objects: a JS array model can hand delegates a
+                    // copy, while press-time consent compares the delivered action.
+                    model: Array.from(card.note.actions).reduce((rows, action, index) => {
+                        if (action.identifier !== "default" && action.text) rows.push(index);
+                        return rows;
+                    }, [])
                     TouchButton {
-                        required property var modelData
+                        required property int modelData
+                        readonly property var noteAction: card.note.actions[modelData] || null
                         objectName: "notificationAction"
                         theme: card.theme
                         width: Math.max(48, (actionFlow.width - (actions.count > 1 ? actionFlow.spacing : 0)) / Math.min(2, actions.count))
                         filled: card.floating
                         baseHeight: 48
-                        text: modelData.text
+                        text: noteAction ? noteAction.text : ""
+                        property var pressedTarget: undefined
+                        onPressed: pressedTarget = card.deliveryTarget(noteAction)
+                        onCanceled: pressedTarget = undefined
                         onClicked: {
-                            if (card.activationBlocked || card.dismissing) return;
-                            modelData.invoke();
-                            card.activated();
+                            const target = pressedTarget === undefined ? card.deliveryTarget(noteAction) : pressedTarget;
+                            pressedTarget = undefined;
+                            card.invokeAction(noteAction, target);
                         }
                     }
                 }
@@ -738,6 +845,7 @@ FocusScope {
                 card.activationBlocked = true;
         }
     }
+    property var swipeTarget: null
     SwipeGesture {
         id: swipe
         visualSmoothing: notificationMotion.resolved.gestureVelocitySmoothing
@@ -755,6 +863,7 @@ FocusScope {
         flickVelocity: 800
         onPressedChanged: {
             if (pressed) {
+                card.swipeTarget = card.deliveryTarget();
                 rebound.stop();
                 card.gestureStartOffset = card.restingOffset;
                 card.activationBlocked = false;
@@ -766,8 +875,19 @@ FocusScope {
             if (active) card.activationBlocked = true;
             else card.restingOffset = card.liveOffset;
         }
-        onCanceled: card.returnToRest(swipe.visualVelocity * card.dragResponse.gain)
-        onCommitted: direction => card.dismissWithSwipe(direction)
+        onCanceled: {
+            card.swipeTarget = null;
+            card.returnToRest(swipe.visualVelocity * card.dragResponse.gain);
+        }
+        onCommitted: direction => {
+            const target = card.swipeTarget;
+            card.swipeTarget = null;
+            // A committed user dismissal retains the existing animation
+            // policy. An uncommitted old gesture cannot dismiss a new delivery.
+            if (Policy.sameDeliveryActionTarget(target, card.deliveryTarget()))
+                card.dismissWithSwipe(direction);
+            else card.returnToRest(swipe.visualVelocity * card.dragResponse.gain);
+        }
     }
     Timer {
         id: activationReset
@@ -891,8 +1011,7 @@ FocusScope {
         id: expiry
         objectName: "notificationExpiry"
         interval: Policy.popupDuration(card.note.expireTimeout)
-        running: card.floating && !card.critical && interval > 0 && !card.expiryPaused && !card.interacting && !card.dismissing && !card.arriving && !card.returning
-            && !expiryRecovery.running && !card.bodyExpanded && !card.expandingBody
-        onTriggered: card.expirePopup()
+        running: card.popupReadingState === "reading"
+        onTriggered: card.requestAutomaticExpiry()
     }
 }

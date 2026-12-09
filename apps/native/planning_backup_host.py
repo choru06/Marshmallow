@@ -5,11 +5,12 @@ from pathlib import Path
 import sqlite3
 from threading import Event
 
-from PySide6.QtCore import QObject, Property, Signal, Slot, QTimer, QUrl
+from PySide6.QtCore import QObject, Property, Signal, Slot, QUrl
 
 from .planning_backup import (STORES, PlanningCancelled, inspect_backup,
                               export_backup, restore_backup)
 from .notes_store import NotesError
+from .future_delivery import FutureDelivery
 
 
 def _work(kind, store_path, action, path, expected, cancel):
@@ -36,9 +37,7 @@ class PlanningBackupHost(QObject):
         self._preview = None
         self._status = ''
         self._closed = False
-        self._poll = QTimer(self)
-        self._poll.setInterval(50)
-        self._poll.timeout.connect(self._finish)
+        self._completion = FutureDelivery(self, self._finish)
 
     @Property(bool, notify=changed)
     def busy(self):
@@ -78,8 +77,8 @@ class PlanningBackupHost(QObject):
         self._status = {'inspect': '백업 파일을 검증하는 중입니다.',
                         'export': '백업을 저장하는 중입니다.',
                         'restore': '검증된 항목을 복원하는 중입니다.'}[action]
-        self._poll.start()
         self.changed.emit()
+        self._completion.watch(self._future)
         return True
 
     def _select(self, action, url):
@@ -125,7 +124,6 @@ class PlanningBackupHost(QObject):
     def _finish(self):
         if not self.busy or not self._future.done():
             return
-        self._poll.stop()
         future, self._future = self._future, None
         action, path = self._job
         self._job = None
@@ -157,7 +155,7 @@ class PlanningBackupHost(QObject):
         if self._closed:
             return
         self._closed = True
-        self._poll.stop()
+        self._completion.close()
         self._cancel.set()
         self._pool.shutdown(wait=True, cancel_futures=True)
         self._future = None

@@ -388,12 +388,25 @@ def pdf_preview(stream):
             'width': width, 'height': height}
 
 
+def provider_signature(path):
+    try:
+        return preview_signature(path.lstat())
+    except FileNotFoundError:
+        return None
+    except OSError as error:
+        raise RecentError('최근 파일 기록을 확인하지 못했습니다.') from error
+
+
 def preview(path, key):
     if not isinstance(key, str) or not re.fullmatch(r'[0-9a-f]{64}', key):
         raise RecentError('최근 파일을 다시 선택하세요.')
+    provider = provider_signature(path)
     for row, target in _iter_entries(path):
         if row['id'] != key:
             continue
+        # The authorization comes from the provider, not just the file inode.
+        if provider_signature(path) != provider:
+            raise RecentError('최근 파일 기록이 변경되었습니다. 다시 시도하세요.')
         suffix = target.suffix.casefold()
         text_kind = suffix in ('.txt', '.md', '.csv', '.log')
         image_kind = suffix in ('.png', '.jpg', '.jpeg', '.webp')
@@ -429,6 +442,10 @@ def preview(path, key):
                     if (preview_signature(os.fstat(stream.fileno())) != signature
                             or preview_signature(target.lstat()) != signature):
                         raise RecentError('파일 상태가 바뀌었습니다. 다시 확인하세요.')
+                    # Rendering can take seconds. A provider replacement may
+                    # have removed the entry or marked it private meanwhile.
+                    if provider_signature(path) != provider:
+                        raise RecentError('최근 파일 기록이 변경되었습니다. 다시 시도하세요.')
                     return {'id': key, **value}
             finally:
                 os.close(pinned)

@@ -18,3 +18,15 @@ cargo test --locked --release --manifest-path companion-shell/standalone/rust/Ca
 벤치마크는 기존 clone + to_vec과 실제 후보 encoder를 동일한 합성 창 목록(32/512/4096개)으로 번갈아 실행한다. 41회 × 4건, p50/p95 ns/record, JSON 값 동등성 검사. 시간 합격 임계치는 두지 않는다. 실제 compositor/Wayland IPC, stdout/QML 준비, GPU, RSS/전력은 포함하지 않는다. 실장비에서 창 열기/닫기, 제목 변경, 작업 공간 이동, 재연결 및 다중 출력 조건을 같은 장비에서 측정해야 한다.
 
 이번 작업 환경에는 cargo/rustc와 로컬 GitHub clone 네트워크가 없어 Rust 실행 및 red-green, release A/B 수치를 확보하지 못했다. 기존 CI가 테스트를 실행하도록 두고, 실측 값이 없는 상태에서 성능 향상률을 주장하지 않는다. 기존 진행 중인 창 요청 격리 PR #1226 및 일반 창 권한 검증 PR #1250과 목적은 다르지만 main.rs 통합 시 충돌 여부 확인이 필요하다.
+
+## GitHub Actions release benchmark
+
+Run 48197308316 (41 samples per size; ns):
+
+| Windows | Baseline p50 | Candidate p50 | Baseline p95 | Candidate p95 |
+|---:|---:|---:|---:|---:|
+| 32 | 13739 | 7523 | 17189 | 9013 |
+| 512 | 256242 | 114743 | 269509 | 120770 |
+| 4096 | 2172365 | 962544 | 2192888 | 982708 |
+
+These measurements precede integration of main 5ed64bd. Protocol tests passed on the measured revision; rerun on the integrated revision. Synthetic record encoding only, not compositor frame latency.

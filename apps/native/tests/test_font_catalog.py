@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
-from apps.native.font_catalog import Favorites, catalog, filtered
+from apps.native.font_catalog import Favorites, FontSearchIndex, catalog, filtered, key
 
 
 class FontCatalogTests(unittest.TestCase):
@@ -25,6 +25,38 @@ class FontCatalogTests(unittest.TestCase):
         self.assertEqual(len(filtered(names, set(), 'noto', False)), 2)
         with self.assertRaises(ValueError):
             filtered(names, set(), 'x'*121, False)
+
+    def test_search_index_matches_reference_and_keeps_favorites_live(self):
+        names = ['Noto Sans 한글', 'Noto Serif', 'Café', 'CAFE', 'Straße', 'Other']
+        index = FontSearchIndex(names)
+        for favorites in ({names[0]}, {names[2], names[4]}, set()):
+            for query in ('', '  ', 'noto', '한글 NOTO', 'cafe\u0301', 'STRASSE', 'absent'):
+                for only_favorites in (False, True):
+                    self.assertEqual(index.filter(favorites, query, only_favorites),
+                                     filtered(names, favorites, query, only_favorites))
+        for query, only_favorites in ((None, False), ('x' * 121, False), ('x', 1)):
+            with self.assertRaises(ValueError):
+                index.filter(set(), query, only_favorites)
+
+    def test_index_is_lazy_and_normalizes_once_per_generation(self):
+        names = ['Noto Sans', '한글', 'Café']
+        index = FontSearchIndex(names)
+        with patch('apps.native.font_catalog.key', wraps=key) as normalize:
+            index.filter(set(), '', False)
+            self.assertIsNone(index._normalized)
+            index.filter({'한글'}, '한', True)
+            self.assertIsNone(index._normalized)
+            normalize.reset_mock()
+            index.filter(set(), 'noto', False)
+            self.assertEqual(normalize.call_count, len(names) + 1)
+            normalize.reset_mock()
+            index.filter(set(), '한', False)
+            index.filter(set(), 'cafe', False)
+            self.assertEqual(normalize.call_count, 2)
+        names.append('New Family')
+        self.assertEqual(index.filter(set(), 'new', False), [])
+        self.assertEqual(FontSearchIndex(names).filter(set(), 'new', False),
+                         [{'family': 'New Family', 'favorite': False}])
 
     def test_concurrent_persistence_and_idempotence(self):
         second = Favorites(self.path)
@@ -57,3 +89,57 @@ class FontCatalogTests(unittest.TestCase):
         link.symlink_to(self.path)
         with self.assertRaises(ValueError):
             Favorites(link)
+
+    def test_open_existing_store_during_reserved_writer_lock(self):
+        self.store.set('Alpha', True)
+        self.store.db.execute('BEGIN IMMEDIATE')
+        try:
+            self.store.db.execute("INSERT INTO favorites VALUES ('Beta')")
+            second = Favorites(self.path)
+            try:
+                self.assertFalse(second.db.in_transaction)
+                self.assertEqual(second.names(), {'Alpha'})
+                self.store.db.execute('COMMIT')
+                self.assertEqual(second.names(), {'Alpha', 'Beta'})
+            finally:
+                second.close()
+        finally:
+            if self.store.db.in_transaction:
+                self.store.db.execute('ROLLBACK')
+
+    def test_foreign_schema_with_sqlite_like_prefix_is_not_ignored(self):
+        for initialized in (False, True):
+            with self.subTest(initialized=initialized):
+                path = self.path.parent / f'foreign-{initialized}.sqlite3'
+                if initialized:
+                    Favorites(path).close()
+                db = sqlite3.connect(path)
+                db.execute('CREATE TABLE sqliteXforeign(value TEXT)')
+                db.execute("INSERT INTO sqliteXforeign VALUES ('keep')")
+                db.commit()
+                db.close()
+                path.chmod(0o600)
+                with self.assertRaisesRegex(ValueError, 'unsupported-schema'):
+                    Favorites(path)
+                db = sqlite3.connect(path)
+                try:
+                    self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], int(initialized))
+                    self.assertEqual(db.execute('SELECT value FROM sqliteXforeign').fetchall(), [('keep',)])
+                finally:
+                    db.close()
+
+    def test_concurrent_initialization(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        path = self.path.parent / 'new.sqlite3'
+
+        def create():
+            store = Favorites(path)
+            try:
+                return store.names()
+            finally:
+                store.close()
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            futures = [pool.submit(create) for _ in range(2)]
+            self.assertEqual([future.result() for future in futures], [set(), set()])

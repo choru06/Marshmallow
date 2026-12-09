@@ -678,6 +678,35 @@ Item {
             theme.queuedHabitCount = 99;
             verify(!plus.enabled);
         }
+        function test_habit_pending_mark_distinguishes_add_and_remove_and_rollback() {
+            theme.habitCount = 1;
+            showCards(["habit"]);
+            const card = findChild(board, "widget-habit");
+            const plus = findChild(card, "widgetHabitPlus");
+            const minus = findChild(card, "widgetHabitMinus");
+            const pending = findChild(card, "widgetHabitPendingFill");
+            const mark = findChild(card, "widgetHabitPendingMark");
+            const increase = findChild(card, "widgetHabitPendingIncrease");
+            const track = findChild(card, "widgetHabitProgress");
+            verify(pending && mark && increase && track);
+            verify(!pending.visible);
+            theme.holdHabitWrites = true;
+            plus.clicked();
+            compare(pending.direction, 1);
+            verify(pending.visible && mark.visible && increase.visible);
+            verify(track.Accessible.description.includes("횟수 증가"));
+            minus.clicked();
+            compare(pending.direction, 0);
+            verify(!pending.visible);
+            minus.clicked();
+            compare(pending.direction, -1);
+            verify(pending.visible && mark.visible && !increase.visible);
+            verify(track.Accessible.description.includes("횟수 감소"));
+            theme.finishHabitWrite(false);
+            compare(pending.direction, 0);
+            verify(!pending.visible && !mark.visible);
+            compare(theme.habitCount, 1);
+        }
         function test_habit_count_save_feedback_and_retry() {
             showCards(["habit"]);
             const card = findChild(board, "widget-habit");
@@ -1304,7 +1333,7 @@ Item {
             media.present = true;
             fitBoard.alignBottom = false;
         }
-        function cleanup() { fitBoard.fitWidth = 0; fitBoard.fitHeight = 0; theme.memo = ""; }
+        function cleanup() { fitBoard.visible = false; fitBoard.fitWidth = 0; fitBoard.fitHeight = 0; theme.memo = ""; }
         function settle() {
             // Two passes: a compaction re-measures the cards once.
             for (let i = 0; i < 4; i++) wait(30);
@@ -1320,6 +1349,32 @@ Item {
                 verify(item.x + item.width <= fitBoard.fitWidth + 0.5, id + " stays inside the width");
                 compare(fitBoard.implicitHeight <= fitBoard.fitHeight + 0.5, true);
             }
+        }
+        function test_settings_header_cannot_oscillate_at_fit_boundary() {
+            // The fit fixture is intentionally hidden in other tests.
+            fitBoard.visible = true;
+            theme.widgetOrder = ["clock", "timer", "memo", "media"];
+            theme.widgetEnabled = ["clock"];
+            theme.widgetSize = "compact";
+            fitBoard.fitWidth = 380;
+            fitBoard.fitHeight = 1000;
+            settle();
+            const frame = card("clock").item;
+            const gear = findChild(frame, "widgetSettings");
+            verify(gear.visible);
+            verify(frame.heightWithSettings > frame.heightWithoutSettings);
+            const limit = (frame.heightWithSettings + frame.heightWithoutSettings) / 2;
+            fitBoard.fitHeight = limit;
+            for (let i = 0; i < 8; i++) {
+                wait(30);
+                compare(fitBoard.shownIds.length, 0);
+                compare(fitBoard.omittedIds.join(), "clock");
+            }
+            fitBoard.fitHeight = frame.heightWithSettings + 1;
+            settle();
+            compare(fitBoard.shownIds.join(), "clock");
+            verify(gear.visible && gear.height >= 48);
+            assertWhole();
         }
         function test_room_to_spare_keeps_one_comfortable_column() {
             fitBoard.fitWidth = 1200;

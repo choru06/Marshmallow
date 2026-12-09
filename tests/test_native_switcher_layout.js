@@ -137,3 +137,35 @@ test('selection marker is bounded, mirrors and follows exact frozen list index',
         }
     }
 });
+
+test('linear switcher order preserves MRU and source order, quarantining ambiguous IDs', () => {
+    const a = {id:"a", appId:"editor"}, b = {id:"b", appId:"browser"}, c = {id:"c", appId:"editor"};
+    const d = {id:"d", appId:"viewer"}, duplicate = {id:"d", appId:"other"};
+    const rows = [a, d, b, c, duplicate, null, {id:""}];
+    assert.deepEqual(Array.from(logic.orderedWindows(rows, ["c","missing","c"])), [c,a,b]);
+    assert.deepEqual(Array.from(logic.orderedWindows(rows, [])), [a,b,c]);
+    assert.equal(logic.liveWindow(rows, d), null);
+    assert.equal(logic.liveWindow(rows, c), c);
+    assert.equal(logic.liveWindow(rows, {id:"c",appId:"other"}), null);
+    assert.deepEqual(Array.from(logic.pruneWindows([c,d,a], rows)), [c,a]);
+});
+
+test('workspace lookup preserves labels, numeric fallback and missing references', () => {
+    const workspaces = [{id:"niri:1", name:"모델링", index:1}, {id:"niri:2", name:"", index:2}];
+    const labels = logic.workspaceLabels(workspaces);
+    assert.equal(labels.get("niri:1"), "모델링");
+    assert.equal(labels.get("niri:2"), "2");
+    assert.equal(labels.get("niri:3"), undefined);
+    assert.equal(logic.windowContext({workspace:3}, labels.get("niri:3")), "작업 공간 3");
+});
+
+test('recent identities do not survive observed ID reuse, and focus stays first', () => {
+    const a = {id:"a",appId:"editor",active:true}, b = {id:"b",appId:"browser"};
+    const first = logic.updateRecent([], [a,b]);
+    assert.deepEqual(Array.from(first, row => row.id), ["a"]);
+    const second = logic.updateRecent(first, [{...a,active:false},{...b,active:true}]);
+    assert.deepEqual(Array.from(second, row => row.id), ["b","a"]);
+    const replaced = logic.updateRecent(second, [{id:"a",appId:"different"},b]);
+    assert.deepEqual(Array.from(replaced, row => row.id), ["b"]);
+    assert.equal(logic.updateRecent(replaced,[b]), replaced);
+});

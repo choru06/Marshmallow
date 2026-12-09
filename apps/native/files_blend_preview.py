@@ -12,7 +12,7 @@ def _png_chunk(code, data):
     return b''.join((struct.pack('>I', len(data)), code, data, struct.pack('>I', crc)))
 
 
-def _compress_rows(rgba, stride):
+def _compress_rows(rgba, stride, check_cancel=None):
     # Blender stores RGBA rows bottom first; PNG stores top first.
     # Keep only 64 filtered rows at a time rather than materializing all
     # scanlines and their temporary row objects before compression.
@@ -20,14 +20,20 @@ def _compress_rows(rgba, stride):
         return b''.join(b'\0' + rgba[y:y + stride] for y in range(start, stop, -stride))
 
     start = len(rgba) - stride
+    if check_cancel is not None:
+        check_cancel()
     if len(rgba) <= max(64 * stride, 128 * 128 * 4):
         return zlib.compress(rows(start, -1), 3)
     compressor = zlib.compressobj(3)
     chunks = []
     while start >= 0:
+        if check_cancel is not None:
+            check_cancel()
         stop = max(-1, start - 64 * stride)
         chunks.append(compressor.compress(rows(start, stop)))
         start -= 64 * stride
+    if check_cancel is not None:
+        check_cancel()
     chunks.append(compressor.flush())
     return b''.join(chunks)
 
@@ -52,7 +58,7 @@ def parse_header(read):
     return version, offset, block_size, length_offset, length_type, endian
 
 
-def extract_thumbnail(read_at, size):
+def extract_thumbnail(read_at, size, *, check_cancel=None):
     """read_at(offset, count) reads from a pinned regular file."""
     def read(offset, count):
         if offset < 0 or count < 0 or offset + count > min(size, MAX_PREFIX):
@@ -84,7 +90,9 @@ def extract_thumbnail(read_at, size):
         stride = width * 4
         png = b''.join((b'\x89PNG\r\n\x1a\n',
                         _png_chunk(b'IHDR', struct.pack('>IIBBBBB', width, height, 8, 6, 0, 0, 0)),
-                        _png_chunk(b'IDAT', _compress_rows(rgba, stride)), _png_chunk(b'IEND', b'')))
+                        _png_chunk(b'IDAT', _compress_rows(rgba, stride, check_cancel)), _png_chunk(b'IEND', b'')))
+        if check_cancel is not None:
+            check_cancel()
         return {'kind': 'image', 'format': 'png', 'data': png,
                 'blendVersion': f'{version // 100}.{version % 100}',
                 'width': width, 'height': height}

@@ -224,3 +224,16 @@ test('batch reads stream metadata only a bounded number of times', () => {
     assert.equal(labels.get(list[199]),'Track 199 · Firefox');
     assert.ok(reads <= 3*list.length, 'metadata reads: '+reads);
 });
+
+test("microphone diagnostics require a uniquely observed serial in the entire inventory",()=>{
+    const source=node(81,{isSink:false,properties:{"device.api":"alsa","media.class":"Audio/Source","object.serial":"42"}});
+    const alias=node(82,{ready:false,isSink:true,properties:{"object.serial":42}});
+    const unrelated=node(83,{properties:{"object.serial":"43"}});
+    assert.equal(logic.microphoneTestSerial(true,[source,unrelated],source,null),"42");
+    for (const nodes of [[source,alias],[alias,source],[source,source]])
+        assert.equal(logic.microphoneTestSerial(true,nodes,source,null),"");
+    const partial={...source,properties:{"device.api":"alsa","object.serial":"42"}};
+    assert.equal(logic.microphoneTestSerial(true,[partial],partial,null),"");
+    const wrongClass={...source,properties:{...source.properties,"media.class":"Audio/Sink"}};
+    assert.equal(logic.microphoneTestSerial(true,[wrongClass],wrongClass,null),"");
+});
