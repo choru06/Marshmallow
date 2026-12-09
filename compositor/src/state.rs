@@ -399,7 +399,11 @@ impl State {
         crate::handlers::screencopy::register(&dh);
         crate::handlers::foreign_toplevel::register(&dh);
         crate::handlers::output_management::register(&dh);
-        crate::handlers::output_power::register(&dh);
+        // Do not advertise DPMS until a backend can commit an actual
+        // power transition and wake without retaining stale scanout content.
+        if backend.supports_output_power() {
+            crate::handlers::output_power::register(&dh);
+        }
         crate::handlers::gamma_control::register(&dh);
         let mut gamma_control = crate::handlers::gamma_control::GammaControlState::default();
         if let Backend::Headless(ref headless) = backend {
