@@ -154,3 +154,23 @@ test("completion cannot reenter finish or start from an idle publication",()=>{
     assert.equal(s.generation,1);
     assert.equal(s.start(),true);
 });
+
+test("revocation does not resurrect a history row removed by an earlier observer",()=>{
+    const {s,revoke}=fixture();
+    completeSaved(s,savedFile(1));
+    let value=s.lastPath;
+    const independentlyChanged=[];
+    Object.defineProperty(s,"lastPath",{get:()=>value,set:v=>{
+        value=v;
+        if(v===savedFile(2))s.recentRecordings=independentlyChanged;
+    }});
+    let msg=s.message;
+    Object.defineProperty(s,"message",{get:()=>msg,set:v=>{
+        msg=v;
+        if(v.includes("저장했습니다"))revoke();
+    }});
+    completeSaved(s,savedFile(2));
+    assert.equal(s.recentRecordings,independentlyChanged);
+    assert.equal(s.lastPath,savedFile(1));
+    assert.equal(s.message,"revoked");
+});

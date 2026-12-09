@@ -240,7 +240,10 @@ Scope {
                     attempt.publishedPath=receipt.path;
                     lastPath=receipt.path;
                     if (finishCurrent(attempt)) {
-                        attempt.publishedRows=History.remember(recentRecordings,{path:receipt.path,savedAt:Date.now()});
+                        // Snapshot at the actual history write: a path observer may
+                        // have independently changed the history before this point.
+                        attempt.previousRows=recentRecordings;
+                        attempt.publishedRows=History.remember(attempt.previousRows,{path:receipt.path,savedAt:Date.now()});
                         recentRecordings=attempt.publishedRows;
                     }
                     if (finishCurrent(attempt))
