@@ -75,7 +75,7 @@ for file in DdayWidget.qml DdayText.js HabitWidget.qml HabitProgress.js Shortcut
             ThemeEffectsSettings.qml ThemeRoleSettings.qml \
             AccentPreview.qml AppearanceColors.js CalendarInteraction.js CalendarWidget.qml TasksWidget.qml TasksState.qml TasksLogic.js \
             TimerState.qml DesktopWidgets.qml WidgetBoard.qml WidgetLayout.js ShortcutsNavigation.js WidgetSettings.qml IslandSettings.qml PresetSettings.qml \
-            ArtworkGeometry.js MediaArtwork.qml MediaSeekBar.qml FocusScrollView.qml SheetHandle.qml SwipeGesture.qml gesture.js \
+            ArtworkGeometry.js MediaArtwork.qml MediaSeekBar.qml FocusScrollView.qml ScrollContactLock.qml ScrollContactLogic.js SheetHandle.qml SwipeGesture.qml gesture.js \
             LauncherLogic.js ScopedFileSearch.js DockEntries.js launcher-catalog/LauncherCatalog.qml launcher-catalog/qmldir SettingsLogic.js ActionQueue.js NotificationPolicy.js \
             Segmented.qml Group.qml ListRow.qml LevelBar.qml ListSync.js Format.js AdjustRow.qml BatteryState.qml BatteryLogic.js BatteryStatus.qml PowerPolicy.js PowerPolicyState.qml PowerPolicyCard.qml MediaCard.qml MediaState.qml MediaQueueLogic.js MediaActionGuard.qml VolumeState.qml Island.qml NotifyCenter.qml ToastCard.qml Notifications.qml Mascot.qml Memo.qml Tips.qml ToastStack.qml TipSearch.js \
             ToolsPanel.qml ToolPage.qml ToolLabel.qml ToolField.qml ToolChoice.qml ToolResult.qml \

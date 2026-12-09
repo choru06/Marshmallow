@@ -1168,6 +1168,10 @@ Item {
         let ancestor = item ? item.parent : null;
         while (ancestor && ancestor !== contents) ancestor = ancestor.parent;
         if (!ancestor) return;
+        if (scroller.interactionLocks > 0) {
+            scroller.focusRevealPending = true;
+            return;
+        }
         const pos = item.mapToItem(contents, 0, 0);
         if (pos.y < scroller.contentY) scroller.contentY = Math.max(0, pos.y - 4);
         else if (pos.y + item.height > scroller.contentY + scroller.height)
@@ -1905,31 +1909,35 @@ Item {
         // Held controls keep the sheet still (see PointerPull). The sheet is
         // covered with tiles and rows, so a drag that starts at once still
         // scrolls it: only a slider, or a press that stays put, takes the hold.
-        property int interactionLocks: 0
-        property bool holdLocked: false
-        function acquireScrollLock(immediate) {
-            interactionLocks = Math.max(0, interactionLocks) + 1;
-            if (holdLocked) return;
-            if (immediate === true) lockHold();
-            else if (!sheetHold.running && !dragging) sheetHold.restart();
+        readonly property int interactionLocks: sheetHold.count
+        readonly property bool holdLocked: sheetHold.locked
+        property bool focusRevealPending: false
+        function acquireScrollLock(immediate) { return sheetHold.acquire(immediate); }
+        function releaseScrollLock(token) { sheetHold.release(token); }
+        onInteractionLocksChanged: {
+            if (interactionLocks !== 0 || !focusRevealPending) return;
+            focusRevealPending = false;
+            if (sheetHold.presentationActive) revealFocus();
         }
-        function releaseScrollLock() {
-            interactionLocks = Math.max(0, interactionLocks - 1);
-            if (interactionLocks > 0) return;
-            sheetHold.stop();
-            holdLocked = false;
-        }
-        function lockHold() {
-            sheetHold.stop();
-            holdLocked = true;
-            cancelFlick();
-        }
-        onDraggingChanged: if (dragging) sheetHold.stop()
-        Timer {
+        ScrollContactLock {
             id: sheetHold
-            interval: 160
-            onTriggered: if (scroller.interactionLocks > 0 && !scroller.dragging) scroller.lockHold()
+            presentationActive: scroller.visible && scroller.enabled && !!scroller.Window.window
+                && scroller.Window.visibility !== Window.Hidden && scroller.Window.visibility !== Window.Minimized
+            dragging: scroller.dragging
+            onLockStarted: scroller.cancelFlick()
         }
+        Connections {
+            target: scroller.Window.window
+            function onActiveChanged() {
+                if (!scroller.Window.window.active) {
+                    scroller.focusRevealPending = false;
+                    sheetHold.reset();
+                }
+            }
+        }
+        onVisibleChanged: if (!visible) focusRevealPending = false
+        onEnabledChanged: if (!enabled) focusRevealPending = false
+        onDraggingChanged: if (dragging) focusRevealPending = false
         interactive: !holdLocked
         anchors.left: parent.left
         anchors.right: parent.right
@@ -2420,31 +2428,35 @@ Item {
                         id: radioList
                         objectName: "radioDrawerList"
                         // As for the sheet: the list is all rows, so only a resting press holds it.
-                        property int interactionLocks: 0
-                        property bool holdLocked: false
-                        function acquireScrollLock(immediate) {
-                            interactionLocks = Math.max(0, interactionLocks) + 1;
-                            if (holdLocked) return;
-                            if (immediate === true) lockHold();
-                            else if (!radioHold.running && !dragging) radioHold.restart();
+                        readonly property int interactionLocks: radioHold.count
+                        readonly property bool holdLocked: radioHold.locked
+                        property bool focusRevealPending: false
+                        function acquireScrollLock(immediate) { return radioHold.acquire(immediate); }
+                        function releaseScrollLock(token) { radioHold.release(token); }
+                        onInteractionLocksChanged: {
+                            if (interactionLocks !== 0 || !focusRevealPending) return;
+                            focusRevealPending = false;
+                            if (radioHold.presentationActive) revealFocus();
                         }
-                        function releaseScrollLock() {
-                            interactionLocks = Math.max(0, interactionLocks - 1);
-                            if (interactionLocks > 0) return;
-                            radioHold.stop();
-                            holdLocked = false;
-                        }
-                        function lockHold() {
-                            radioHold.stop();
-                            holdLocked = true;
-                            cancelFlick();
-                        }
-                        onDraggingChanged: if (dragging) radioHold.stop()
-                        Timer {
+                        ScrollContactLock {
                             id: radioHold
-                            interval: 160
-                            onTriggered: if (radioList.interactionLocks > 0 && !radioList.dragging) radioList.lockHold()
+                            presentationActive: radioList.visible && radioList.enabled && !!radioList.Window.window
+                                && radioList.Window.visibility !== Window.Hidden && radioList.Window.visibility !== Window.Minimized
+                            dragging: radioList.dragging
+                            onLockStarted: radioList.cancelFlick()
                         }
+                        Connections {
+                            target: radioList.Window.window
+                            function onActiveChanged() {
+                                if (!radioList.Window.window.active) {
+                                    radioList.focusRevealPending = false;
+                                    radioHold.reset();
+                                }
+                            }
+                        }
+                        onVisibleChanged: if (!visible) focusRevealPending = false
+                        onEnabledChanged: if (!enabled) focusRevealPending = false
+                        onDraggingChanged: if (dragging) focusRevealPending = false
                         Layout.fillWidth: true
                         implicitHeight: Math.min(contentHeight, 240)
                         contentWidth: width
@@ -2454,20 +2466,22 @@ Item {
                         boundsBehavior: Flickable.StopAtBounds
                         clip: true
                         ScrollIndicator.vertical: ScrollIndicator {}
-                        Connections {
-                            target: controls.Window.window
-                            function onActiveFocusItemChanged() {
+                        function revealFocus() {
                                 const focused = controls.Window.window?.activeFocusItem;
                                 if (!focused) return;
                                 let ancestor = focused.parent;
                                 while (ancestor && ancestor !== radioRows) ancestor = ancestor.parent;
                                 if (!ancestor) return;
+                                if (interactionLocks > 0) { focusRevealPending = true; return; }
                                 const pos = focused.mapToItem(radioRows, 0, 0);
                                 if (pos.y < radioList.contentY) radioList.contentY = Math.max(0, pos.y);
                                 else if (pos.y + focused.height > radioList.contentY + radioList.height)
                                     radioList.contentY = Math.min(Math.max(0, radioList.contentHeight - radioList.height),
                                                                   pos.y + focused.height - radioList.height);
-                            }
+                        }
+                        Connections {
+                            target: controls.Window.window
+                            function onActiveFocusItemChanged() { radioList.revealFocus(); }
                         }
                         ColumnLayout {
                             id: radioRows

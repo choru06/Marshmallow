@@ -19,6 +19,7 @@ Item {
     // Lasts as long as the finger stays down, even after it slides off the button.
     property bool holding: false
     property var lockedViews: []
+    property bool blockedUntilRelease: false
     MotionStyle { id: motion; theme: pull.theme; channel: "controls"; onSignatureChanged: if (rebound) pull.reset() }
     readonly property real limit: Math.min(6, motion.follow)
     readonly property bool available: usable && motion.spatial && limit > 0
@@ -36,19 +37,19 @@ Item {
     property point contactPosition: Qt.point(0.5, 0.5)
 
     function hold() {
-        if (holding) return;
+        if (holding || blockedUntilRelease) return;
         holding = true;
         // Every scrolling ancestor holds still, so an outer sheet cannot take
         // the drag from a control inside a nested list.
-        const views = [];
-        for (let node = control.parent; node; node = node.parent) {
+        for (let node = control.parent; node && holding; node = node.parent) {
             if (typeof node.acquireScrollLock !== "function") continue;
-            // A slider owns the finger at once. Other controls cover whole
-            // sheets, so the view may wait a moment to tell a hold from a scroll.
-            node.acquireScrollLock(!follows);
-            views.push(node);
+            // Keep the exact lease with its original scrolling ancestor.
+            const token = node.acquireScrollLock(!follows);
+            if (!token) continue;
+            if (!holding) { node.releaseScrollLock(token); break; }
+            lockedViews = lockedViews.concat([{view:node,token:token}]);
         }
-        lockedViews = views;
+        if (!holding) return;
         if (typeof control.focusPolicy === "number" && control.focusPolicy !== Qt.NoFocus && !control.activeFocus)
             control.forceActiveFocus(Qt.MouseFocusReason);
     }
@@ -57,16 +58,28 @@ Item {
         holding = false;
         const views = lockedViews;
         lockedViews = [];
-        for (const view of views)
-            if (view && typeof view.releaseScrollLock === "function") view.releaseScrollLock();
+        for (const lease of views)
+            if (lease.view && typeof lease.view.releaseScrollLock === "function")
+                lease.view.releaseScrollLock(lease.token);
+    }
+    function retireContact() {
+        blockedUntilRelease = contact || pointer.active;
+        unhold();
+        cancel();
     }
     function updateHold() {
-        if (usable && contact) hold();
-        else if (!usable || !pointer.active) unhold();
+        if (!contact && !pointer.active) {
+            blockedUntilRelease = false;
+            unhold();
+        } else if (!usable) {
+            retireContact();
+        } else if (contact && (!follows || pointer.active)) {
+            hold();
+        }
     }
     onUsableChanged: {
         updateHold();
-        if (!usable && rebound) cancel();
+        if (!usable) cancel();
     }
     onContactChanged: updateHold()
     Component.onCompleted: updateHold()
@@ -138,23 +151,23 @@ Item {
             } else if (transition === PointerDevice.UngrabPassive) {
                 pull.release();
             } else if (transition === PointerDevice.CancelGrabPassive) {
-                pull.unhold();
-                pull.cancel();
+                pull.retireContact();
             }
         }
         onPointChanged: pull.follow()
-        onCanceled: { pull.unhold(); pull.cancel(); }
+        onCanceled: pull.retireContact()
     }
     Connections {
         target: pull.control
         ignoreUnknownSignals: true
         // Letting go outside the button also reports a cancel; let that rebound finish.
         function onCanceled() { if (!pointer.active) { pull.unhold(); if (!rebound.running) pull.cancel(); } }
+        function onParentChanged() { if (pull.holding || pull.contact) pull.retireContact(); }
     }
     Connections {
         target: pull.hostWindow
         function onActiveChanged() {
-            if (pull.hostWindow && !pull.hostWindow.active) { pull.unhold(); pull.cancel(); }
+            if (pull.hostWindow && !pull.hostWindow.active) pull.retireContact();
         }
     }
     NumberAnimation {
