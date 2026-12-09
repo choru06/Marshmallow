@@ -599,6 +599,27 @@ TestCase {
         compare(router.pending, "");
     }
 
+    function test_suspend_publication_cannot_redirect_to_replacement() {
+        config.applyOptions({lockProvider:"native"});
+        const router=makeRouter(true);
+        const previous=router.nativeLock;
+        const replacement=createTemporaryObject(nativeLockDouble,test,{controller:control});
+        function replaceOnPending() {
+            if (router.pending === "suspend") router.nativeLock=replacement;
+        }
+        router.pendingChanged.connect(replaceOnPending);
+        try {
+            verify(router.request("suspend"));
+            compare(previous.locks,0);
+            compare(replacement.locks,0);
+            compare(router.pending,"");
+            compare(router.lastRequest,[]);
+        } finally { router.pendingChanged.disconnect(replaceOnPending); }
+        verify(router.request("suspend"));
+        compare(replacement.locks,1);
+        lock.secure=true;
+        compare(router.lastRequest,["session","suspend-locked"]);
+    }
     function test_pending_suspend_cannot_follow_replaced_lock_provider() {
         config.applyOptions({lockProvider:"native"});
         const router=makeRouter(true);
