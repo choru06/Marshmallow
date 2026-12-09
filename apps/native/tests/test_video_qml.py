@@ -200,6 +200,28 @@ class VideoQmlTests(unittest.TestCase):
                 self.assertEqual(markers(), [])
                 self.assertEqual(len(host.videoQueue), 2)
                 self.assertTrue(host.videoSource(1)['ok'])
+                third = Path(tmp) / 'third.avi'
+                third.write_bytes(path.read_bytes())
+                self.assertTrue(host.addVideoFiles([QUrl.fromLocalFile(str(third))])['ok'])
+                second.unlink()
+                self.assertTrue(window.playIndex(0))
+                self.assertFalse(window.playIndex(1))
+                self.assertEqual(window.property('currentIndex'), 0)
+                self.assertTrue(window.step(1, False))
+                for _ in range(100):
+                    if window.property('currentIndex') == 2:
+                        break
+                    QTest.qWait(20)
+                self.assertEqual(window.property('currentIndex'), 2)
+                self.assertIn('1개', window.property('statusText'))
+                self.assertEqual(len(host.videoQueue), 3)
+                self.assertTrue(window.step(-1, False))
+                for _ in range(100):
+                    if window.property('currentIndex') == 0:
+                        break
+                    QTest.qWait(20)
+                self.assertEqual(window.property('currentIndex'), 0)
+                self.assertEqual(len(host.videoQueue), 3)
                 self.assertFalse(warnings, warnings)
             finally:
                 window.close()
