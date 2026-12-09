@@ -183,19 +183,30 @@ def search_pages(documents, pages, query, *, cache=None):
 
 
 def page_indices(spec, count):
-    """1-based comma/range notation; retain requested order, reject duplicates."""
-    if not isinstance(spec, str) or not 1 <= count <= MAX_PAGES or not 1 <= len(spec) <= 1024:
+    """1-based ordered ranges and parity selectors; reject duplicate pages."""
+    if (not isinstance(spec, str) or type(count) is not int
+            or not 1 <= count <= MAX_PAGES or not 1 <= len(spec) <= 1024):
         raise ValueError('invalid-range')
     result, seen = [], set()
-    for part in spec.split(','):
-        match = re.fullmatch(r'\s*([0-9]{1,3})(?:\s*[-–]\s*([0-9]{1,3}))?\s*', part)
-        if not match:
+    for part in spec.casefold().split(','):
+        part = part.strip()
+        if part in ('odd', '홀수'):
+            indices = range(0, count, 2)
+        elif part in ('even', '짝수'):
+            indices = range(1, count, 2)
+        else:
+            match = re.fullmatch(r'([0-9]{1,3}|last|마지막)(?:\s*[-–]\s*([0-9]{1,3}|last|마지막))?', part)
+            if not match:
+                raise ValueError('invalid-range')
+            first = count if match[1] in ('last', '마지막') else int(match[1])
+            last = first if match[2] is None else count if match[2] in ('last', '마지막') else int(match[2])
+            if not 1 <= first <= count or not 1 <= last <= count:
+                raise ValueError('invalid-range')
+            step = 1 if first <= last else -1
+            indices = range(first - 1, last - 1 + step, step)
+        if not indices:
             raise ValueError('invalid-range')
-        first = int(match[1])
-        last = int(match[2]) if match[2] is not None else first
-        if not 1 <= first <= last <= count:
-            raise ValueError('invalid-range')
-        for index in range(first - 1, last):
+        for index in indices:
             if index in seen:
                 raise ValueError('duplicate-page')
             seen.add(index)
