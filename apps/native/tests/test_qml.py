@@ -7450,8 +7450,18 @@ class QmlTests(unittest.TestCase):
         self.assertTrue(self.window.property("dirty"))
         self.assertEqual(self.host.listNotes("", False)["value"], [])
         self.assertEqual(self.app.clipboard().text(), "unchanged")
+        self.click("closeBodySearch")
+        self.assertFalse(self.window.property("replaceOpen"))
+        self.assertEqual(field.property("text"), "")
+        for _ in range(2):
+            if body.property("text") == "😀새\nold old":
+                break
+            self.click("undoNoteBody")
+        self.assertEqual(body.property("text"), "😀새\nold old")
         body.setProperty("text", "😀foo FOO FoO")
+        self.click("openBodySearch")
         query.setProperty("text", "foo")
+        self.click("toggleBodyReplace")
         self.click("bodyIgnoreCase")
         self.assertTrue(self.window.property("bodyIgnoreCase"))
         self.assertEqual(body.property("selectionStart"), 2)
@@ -7466,14 +7476,6 @@ class QmlTests(unittest.TestCase):
         self.assertEqual(body.property("text"), "😀foo foo foo")
         self.click("closeBodySearch")
         self.assertFalse(self.window.property("bodyIgnoreCase"))
-        self.click("closeBodySearch")
-        self.assertFalse(self.window.property("replaceOpen"))
-        self.assertEqual(field.property("text"), "")
-        for _ in range(2):
-            if body.property("text") == "😀새\nold old":
-                break
-            self.click("undoNoteBody")
-        self.assertEqual(body.property("text"), "😀새\nold old")
         self.assertFalse(self.warnings, self.warnings)
 
     def test_notes_document_exchange_preserves_draft_and_revision(self):
