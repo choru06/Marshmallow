@@ -25,6 +25,7 @@ Rectangle {
     width: 720; height: 640
     property bool night: false
     property int controlWidth: 380
+    property int popupOverride: 0
     property int calls: 0
     readonly property string selected: String(control.currentValue)
     readonly property bool opened: control.popup.visible
@@ -50,6 +51,7 @@ Rectangle {
         id: control
         objectName:"studyChoice"
         x:40; y:72; width:root.controlWidth
+        popupWidth: root.popupOverride > 0 ? root.popupOverride : width
         theme:fixtureTheme
         label:"네트워크 장치"
         model:[{id:"long",label:"연결 상태를 확인하지 못한 네트워크 장치의 설정을 다시 확인"},
@@ -133,6 +135,32 @@ def visual(view,dest,work):
         capture(view,dest/(name+"-popup.png"))
         QTest.keyClick(view,Qt.Key.Key_Escape)
         pause(100)
+    # Same short selected value, narrow popup and real Qt text layout on
+    # both revisions; candidate must not hide/overpaint it behind the seal.
+    choice=visual_find(root,"studyChoice")
+    choice.setProperty("currentIndex",1)
+    root.setProperty("popupOverride",72)
+    for name,rtl in (("compact-seal",False),("compact-seal-rtl",True)):
+        root.rtl(rtl)
+        pause(100)
+        open_popup(view)
+        pause(150)
+        capture(view,dest/(name+"-popup.png"))
+        popup=choice.property("popup")
+        listing=popup.property("contentItem")
+        row=listing.itemAtIndex(1)
+        if row is None:
+            raise RuntimeError("selected compact option missing")
+        text=visual_find(row,"toolChoiceOptionText")
+        seal=visual_find(row,"toolChoiceSelectionStamp")
+        reports[name]={"row_width":row.width(),"row_height":row.height(),
+                       "text_box":[text.x(),text.y(),text.width(),text.height()],
+                       "seal_box":[seal.x(),seal.y(),seal.width(),seal.height()],
+                       "seal_visible":seal.isVisible()}
+        QTest.keyClick(view,Qt.Key.Key_Escape)
+        pause(100)
+    root.setProperty("popupOverride",0)
+    root.selectFirst()
     root.rtl(False)
     frames=work/"frames"
     frames.mkdir()

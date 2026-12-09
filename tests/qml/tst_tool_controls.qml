@@ -242,6 +242,42 @@ Item {
             }
         }
 
+        function test_choice_stamp_uses_a_separate_reading_band_at_narrow_width() {
+            failOnWarning(/.?/);
+            const original = sampleTheme.typeScale;
+            try {
+                sampleTheme.typeScale = Object.assign({}, original, {control: 42});
+                choice.popupWidth = 72;
+                choice.forceActiveFocus(Qt.TabFocusReason);
+                keyClick(Qt.Key_Space);
+                tryCompare(choice.popup, "opened", true);
+                const list = choice.popup.contentItem;
+                tryVerify(() => list.itemAtIndex(0) !== null);
+                const row = list.itemAtIndex(0);
+                const text = findChild(row, "toolChoiceOptionText");
+                const stamp = findChild(row, "toolChoiceSelectionStamp");
+                verify(text && stamp && stamp.visible);
+                compare(row.sealPlan.mode, "stacked");
+                compare(text.leftPadding, 0);
+                compare(text.rightPadding, 0);
+                verify(stamp.y >= text.y + text.height + 7.99);
+                verify(stamp.x >= 0 && stamp.x + stamp.width <= row.width);
+                verify(stamp.y + stamp.height <= row.height);
+                const h = row.height;
+                controls.LayoutMirroring.enabled = true;
+                tryCompare(choice, "mirrored", true);
+                compare(row.height, h);
+                compare(stamp.x, (row.width - stamp.width) / 2);
+                keyClick(Qt.Key_Escape);
+                compare(activated.count, 0);
+                compare(choice.currentIndex, 0);
+            } finally {
+                choice.popup.close();
+                choice.popupWidth = Qt.binding(() => choice.width);
+                controls.LayoutMirroring.enabled = false;
+                sampleTheme.typeScale = original;
+            }
+        }
         function test_choice_model_replacement_and_hidden_popup_cancel_prospective_selection() {
             const old=Array.from(choice.model);
             try {
