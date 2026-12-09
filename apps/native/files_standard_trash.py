@@ -14,7 +14,7 @@ from .files_mutations import directory_identity, entry_identity, open_directory,
 from .files_trash import (
     DIR_FLAGS, MAX_ITEMS, open_root, pin_entry, private_directory,
     rename_noreplace, single_owned_file, sync_all, trash_path, valid_path, verify_moved, move_receipt,
-    read_metadata, check_storage_directory,
+    read_metadata, write_metadata, check_storage_directory,
 )
 
 MAX_SCAN = 5000
@@ -191,6 +191,16 @@ class StandardTrashStore:
             return False
         return sync_all(info)
 
+    def _remove_reservation(self, files, info, key, expected):
+        # A different process may use the standard trash without our lock.
+        # Preserve metadata whenever a payload has appeared at its key.
+        try:
+            if _exists(files, key):
+                return False
+        except OSError:
+            return False
+        return self._remove_info(info, key, expected)
+
     def put(self, path, expected, expected_parent):
         original = self.source_path(path)
         parent = str(original.parent)
@@ -214,11 +224,8 @@ class StandardTrashStore:
             key, fd = self._reserve(files, info)
             meta_id = None
             try:
-                with os.fdopen(fd, 'wb') as stream:
-                    stream.write(data)
-                    stream.flush()
-                    meta_id = entry_identity(os.fstat(fd))
-                    os.fsync(fd)
+                meta_id = write_metadata(fd, data,
+                                         lambda receipt: self._remove_reservation(files, info, key, receipt))
                 os.fsync(info)
                 self._check_storage(root, files, info)
                 verify_published_entry(info, str(self.path / 'info'), directory_identity(os.fstat(info)),
@@ -227,7 +234,7 @@ class StandardTrashStore:
                 rename_noreplace(src, original.name, files, key)
             except (OSError, ValueError):
                 if meta_id is not None:
-                    self._remove_info(info, key, meta_id)
+                    self._remove_reservation(files, info, key, meta_id)
                 raise
 
             receipt = move_receipt(pinned, expected)
