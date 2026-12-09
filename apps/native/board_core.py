@@ -139,6 +139,43 @@ def layout_positions(rows, mode, dx=0, dy=0):
     return positions
 
 
+def insertion_positions(existing, count):
+    """Find nonoverlapping import positions without moving existing cards."""
+    size, gap, margin = 240, 24, 32
+    limit = WORLD - margin - size
+    occupied = []
+    for row in existing:
+        x, y, side = row['x'], row['y'], row['size']
+        geometry(x, y, side)
+        occupied.append((x, y, side))
+
+    def available(x, y):
+        return all(x + size + gap <= ox or ox + side + gap <= x
+                   or y + size + gap <= oy or oy + side + gap <= y
+                   for ox, oy, side in occupied)
+
+    # Preserve the established row-major rhythm whenever a grid slot fits.
+    grid = ((x, y) for y in range(margin, limit + 1, size + gap)
+            for x in range(margin, limit + 1, size + gap))
+    positions = []
+    for _ in range(count):
+        position = next((point for point in grid if available(*point)), None)
+        if position is None:
+            # A free rectangle can be shifted left/up until it meets the
+            # margin or an occupied edge. Search these exact coordinates
+            # before declaring a crowded canvas full.
+            xs = sorted({margin, *(x + side + gap for x, _, side in occupied
+                                    if margin <= x + side + gap <= limit)})
+            ys = sorted({margin, *(y + side + gap for _, y, side in occupied
+                                    if margin <= y + side + gap <= limit)})
+            position = next(((x, y) for y in ys for x in xs if available(x, y)), None)
+        if position is None:
+            raise ValueError('board-space')
+        positions.append(position)
+        occupied.append((*position, size))
+    return positions
+
+
 class BoardStore:
     def __init__(self, path):
         self.db = sqlite3.connect(private_path(path), timeout=0.2, isolation_level=None)
@@ -207,12 +244,10 @@ class BoardStore:
             existing = self.cards(board)
             if len(existing) + len(rows) > MAX_CARDS:
                 raise ValueError('card-limit')
-            used = {(r['x'], r['y']) for r in existing}
-            for name, preview in rows:
+            positions = insertion_positions(existing, len(rows))
+            for (name, preview), (x, y) in zip(rows, positions, strict=True):
                 if not 0 < len(preview) <= MAX_PREVIEW:
                     raise ValueError('image-limit')
-                x, y = next((x, y) for y in range(32, WORLD-240, 264) for x in range(32, WORLD-240, 264) if (x, y) not in used)
-                used.add((x, y))
                 self.db.execute('INSERT INTO cards VALUES (?,?,1,?,?,?,?,?,?)',
                                 (uuid.uuid4().hex, board, label(name, 256), '', x, y, 240, preview))
 
