@@ -1,13 +1,18 @@
 name: 네이티브 패키지 검사 / Native package checks
 
-"on": [push, pull_request]
+"on":
+  push:
+    branches: [main]
+    tags: ['**']
+  pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
   # Each main push has a different before/head window to inspect.
-  group: native-checks-${{ (github.event_name == 'push' && github.ref == 'refs/heads/main' && format('main-{0}', github.run_id)) || github.event.pull_request.number || github.ref }}
+  group: native-checks-${{ github.event_name }}-${{ (github.event_name == 'push' && github.ref == 'refs/heads/main' && format('main-{0}', github.run_id)) || github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -38,7 +43,7 @@ jobs:
         run: python3 -B tests/test_merge_integrity.py
 
       - name: 변경 유실 검사 / Detect dropped merge changes
-        if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
+        if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
         env:
           BASE_COMMIT: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: python3 -B source/check_merge_integrity.py --base "$BASE_COMMIT"

@@ -192,3 +192,34 @@ test("review counts agree with plans across all recipes and each row can be remo
     assert.equal(D.resetGroup(clean,current,"surface:dock"),null);
     assert.equal(D.prepareSession({draft,undo:[],redo:[],applying:null},current),null);
 });
+
+test("save a composed profile without applying or mutating the workspace",()=>{
+    let session=D.beginSession(D.emptySession(),baseline);
+    assert.equal(D.profileSnapshot(session,baseline),null);
+    session=D.recordSession(session,D.stage(session.draft,baseline,{glossStrength:17}),baseline);
+    session=D.recordSession(session,C.stageRecipe(session.draft,baseline,"grape-jelly","material","dock"),baseline);
+    const current=S.normalize({...baseline,surfaceMaterials:{...baseline.surfaceMaterials,widget:"pearl"},
+        motionDessert:"jelly",fontChoice:"system",memo:"new private"});
+    const before=JSON.stringify(session);
+    const saved=D.profileSnapshot(session,current);
+    assert.deepEqual(plain(saved),plain(S.profile({...current,...C.draftPlan(session.draft,current).patch})));
+    assert.equal(saved.glossStrength,17);
+    assert.equal(saved.surfaceMaterials.dock,"jelly");
+    assert.equal(saved.surfaceMaterials.widget,"pearl");
+    assert.equal(saved.motionDessert,"jelly");
+    assert.equal(saved.fontChoice,"system");
+    assert.equal(saved.highContrast,true);
+    assert.equal(Object.hasOwn(saved,"memo"),false);
+    assert.equal(Object.hasOwn(saved,"customProfiles"),false);
+    assert.equal(JSON.stringify(session),before);
+    assert.equal(current.glossStrength,baseline.glossStrength);
+    assert.equal(current.surfaceMaterials.dock,"paper");
+    saved.surfaceMaterials.dock="milk";
+    assert.equal(session.draft.values.surfaceMaterials.dock,"jelly");
+    const conflicting=S.normalize({...current,glossStrength:22});
+    assert.equal(D.profileSnapshot(session,conflicting),null);
+    assert.equal(D.profileSnapshot(D.prepareSession(session,current),current),null);
+    assert.equal(D.profileSnapshot(D.emptySession(),current),null);
+    const rebased=D.resolveSession(session,conflicting,true);
+    assert.equal(D.profileSnapshot(rebased,conflicting).glossStrength,17);
+});

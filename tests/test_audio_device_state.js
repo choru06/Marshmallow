@@ -6,7 +6,7 @@ const test = require("node:test");
 const source = fs.readFileSync(path.join(__dirname, "../companion-shell/AudioDeviceState.qml"), "utf8");
 const logicSource = fs.readFileSync(path.join(__dirname, "../companion-shell/AudioDeviceLogic.js"), "utf8");
 const Logic = new Function(logicSource.replace(/^\.pragma library\s*$/m, "")
-    + "\nreturn {hardwareDevices, playbackStreams, deviceLabel, liveNode, adjustableNode};")();
+    + "\nreturn {hardwareDevices, playbackStreams, deviceLabel, liveNode, adjustableNode, percent, percentValue};")();
 
 function node(id, fields = {}) {
     return Object.assign({id, name: "node-" + id, ready: true, isStream: false, isSink: true,
@@ -126,7 +126,7 @@ test("quick output choice can retry after a failed preference write", () => {
         set() { throw Error("provider rejected the write"); }
     });
     const timer = {running: false, restart() { this.running = true; }, stop() { this.running = false; }};
-    const state = {Pipewire, sink: speaker, sinkReady: true, outputSelectionAvailable: true,
+    const state = {Pipewire, Logic, sink: speaker, sinkReady: true, outputSelectionAvailable: true,
         outputNodes: [speaker, headset], selectionGate: {source: null, sink: null},
         sinkSelectionBusy: false, pendingSink: null, sinkEpoch: 0,
         sinkSelectionMessage: "", sinkSelectionDeadline: timer};

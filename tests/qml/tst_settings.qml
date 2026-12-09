@@ -647,8 +647,25 @@ TestCase {
         config.reportWidgetLayout("DP-1",null,first);
         config.reportWidgetLayout("DP-1",report,first);
         compare(config.widgetLayouts["DP-1"].width,1600);
+        compare(config.widgetOverflow["DP-1"].join(),"memo");
         config.reportWidgetLayout("DP-1",null,second);
         compare(Object.keys(config.widgetLayouts).length,0);
+        compare(Object.keys(config.widgetOverflow).length,0);
+        // Clearing a report does not relinquish the newer owner's watermark.
+        config.reportWidgetLayout("DP-1",report,first);
+        compare(Object.keys(config.widgetLayouts).length,0);
+        config.reportWidgetLayout("DP-1",report,second);
+        compare(config.widgetOverflow["DP-1"].join(),"memo");
+        config.releaseWidgetLayout("DP-1",second);
+        config.reportWidgetLayout("DP-1",report,second);
+        compare(Object.keys(config.widgetLayouts).length,0);
+        const third = config.allocateWidgetLayoutOwner();
+        config.reportWidgetLayout("DP-1",report,third);
+        config.releaseWidgetLayout("DP-1",first);
+        compare(config.widgetLayouts["DP-1"].width,1000);
+        config.releaseWidgetLayout("DP-1",third);
+        compare(Object.keys(config.widgetLayouts).length,0);
+        compare(Object.keys(config.widgetOverflow).length,0);
         compare(store.writeCount,writes);
     }
     function test_icon_profile_can_be_layered_without_touching_visual_or_private_state() {
