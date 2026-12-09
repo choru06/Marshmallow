@@ -502,6 +502,41 @@ Item {
             compare(input.text,"🇰 🇷\nᄒ ᅡ ᆫ");
         }
 
+        function test_text_actions_reject_replaced_and_restored_input() {
+            create(toolsComponent, {width: 350, height: 600});
+            click(child("toolTab_text"));
+            const input = child("textCountInput");
+            const clear = child("textCountClear");
+            const tool = toolPage(input);
+            input.text = "first";
+            clear.forceActiveFocus(Qt.TabFocusReason);
+            tryVerify(() => fullyVisible(clear));
+            mousePress(clear);
+            input.text = "second";
+            input.text = "first";
+            mouseRelease(clear);
+            compare(input.text, "first");
+            verify(!child("textCountRestore").visible);
+            click(clear);
+            compare(input.text, "");
+            click(child("textCountRestore"));
+            compare(input.text, "first");
+            const preview = child("textTransformPreview");
+            click(preview);
+            const old = tool.actionIntent();
+            input.text = "second";
+            verify(tool.previewTransform(tool.actionIntent()));
+            Quickshell.clipboardText = "기존";
+            verify(!tool.copyTransform(old));
+            compare(Quickshell.clipboardText, "기존");
+            verify(tool.copyTransform(tool.actionIntent()));
+            compare(Quickshell.clipboardText, "SECOND");
+            const pending = tool.actionIntent();
+            tool.visible = false;
+            tool.visible = true;
+            verify(!tool.clearInput(pending));
+            compare(input.text, "second");
+        }
         function test_text_count_clear_undo_and_new_input_invalidates_restore() {
             create(toolsComponent, {width: 300, height: 500});
             click(child("toolTab_text"));
