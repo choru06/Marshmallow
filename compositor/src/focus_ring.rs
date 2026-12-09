@@ -7,6 +7,9 @@
 //! and application content is never covered.
 
 use std::cell::Cell;
+use std::path::PathBuf;
+
+use crate::wallpaper::WallpaperMode;
 
 use serde::Deserialize;
 use smithay::{
@@ -44,6 +47,10 @@ pub struct AppearanceConfig {
     pub background_color: [f32; 4],
     /// Opacity multiplier for inactive windows, `MIN_INACTIVE_OPACITY..=1.0`.
     pub inactive_opacity: f32,
+    pub wallpaper: Option<PathBuf>,
+    pub wallpaper_mode: WallpaperMode,
+    pub inner_gap: i32,
+    pub outer_gap: i32,
 }
 
 impl Default for AppearanceConfig {
@@ -55,6 +62,10 @@ impl Default for AppearanceConfig {
             inactive_border_color: DEFAULT_INACTIVE_COLOR,
             background_color: DEFAULT_BACKGROUND_COLOR,
             inactive_opacity: DEFAULT_INACTIVE_OPACITY,
+            wallpaper: None,
+            wallpaper_mode: WallpaperMode::Fill,
+            inner_gap: 0,
+            outer_gap: 0,
         }
     }
 }
@@ -79,6 +90,10 @@ impl PartialEq for AppearanceConfig {
             && color_bits(&self.inactive_border_color) == color_bits(&other.inactive_border_color)
             && color_bits(&self.background_color) == color_bits(&other.background_color)
             && self.inactive_opacity.to_bits() == other.inactive_opacity.to_bits()
+            && self.wallpaper == other.wallpaper
+            && self.wallpaper_mode == other.wallpaper_mode
+            && self.inner_gap == other.inner_gap
+            && self.outer_gap == other.outer_gap
     }
 }
 impl Eq for AppearanceConfig {}
@@ -93,6 +108,10 @@ pub struct RawAppearanceConfig {
     pub inactive_border_color: Option<String>,
     pub background_color: Option<String>,
     pub inactive_opacity: Option<f32>,
+    pub wallpaper: Option<String>,
+    pub wallpaper_mode: Option<String>,
+    pub inner_gap: Option<i32>,
+    pub outer_gap: Option<i32>,
 }
 
 /// Parse `#RRGGBB` or `#RRGGBBAA` into straight (non-premultiplied) RGBA.
@@ -118,6 +137,32 @@ pub fn parse_hex_color(input: &str) -> Result<[f32; 4], String> {
 /// Validate the raw table, filling unspecified keys with defaults.
 pub fn parse_appearance(raw: RawAppearanceConfig) -> Result<AppearanceConfig, String> {
     let mut config = AppearanceConfig::default();
+    config.wallpaper = raw.wallpaper.and_then(|path| {
+        if path.trim().is_empty() || path.contains('\0') { return None; }
+        let path = if let Some(rest) = path.strip_prefix("~/") {
+            PathBuf::from(std::env::var_os("HOME")?).join(rest)
+        } else { PathBuf::from(path) };
+        path.is_absolute().then_some(path)
+    });
+    if let Some(mode) = raw.wallpaper_mode {
+        config.wallpaper_mode = match mode.to_ascii_lowercase().as_str() {
+            "fill" => WallpaperMode::Fill,
+            "fit" => WallpaperMode::Fit,
+            "center" => WallpaperMode::Center,
+            _ => return Err("appearance.wallpaper_mode must be fill, fit or center".into()),
+        };
+    }
+    for (name, value, max, target) in [
+        ("inner_gap", raw.inner_gap, 32, &mut config.inner_gap),
+        ("outer_gap", raw.outer_gap, 64, &mut config.outer_gap),
+    ] {
+        if let Some(value) = value {
+            if !(0..=max).contains(&value) {
+                return Err(format!("appearance.{name} must be 0..={max}, got {value}"));
+            }
+            *target = value;
+        }
+    }
     if let Some(width) = raw.focus_ring_width {
         if !(0..=MAX_RING_WIDTH).contains(&width) {
             return Err(format!("appearance.focus_ring_width must be 0..={MAX_RING_WIDTH}, got {width}"));
@@ -272,6 +317,48 @@ mod tests {
 
     fn close(a: [f32; 4], b: [f32; 4]) -> bool {
         a.iter().zip(b.iter()).all(|(x, y)| (x - y).abs() < 1e-6)
+    }
+
+    #[test]
+    fn wallpaper_paths_modes_and_defaults_are_validated() {
+        let defaults = parse_appearance(RawAppearanceConfig::default()).unwrap();
+        assert!(defaults.wallpaper.is_none());
+        assert_eq!(defaults.wallpaper_mode, WallpaperMode::Fill);
+        assert_eq!((defaults.inner_gap, defaults.outer_gap), (0, 0));
+        for (text, expected) in [("fill", WallpaperMode::Fill), ("FiT", WallpaperMode::Fit), ("CENTER", WallpaperMode::Center)] {
+            let cfg = parse_appearance(RawAppearanceConfig {
+                wallpaper: Some("/tmp/desktop.png".into()), wallpaper_mode: Some(text.into()), ..Default::default()
+            }).unwrap();
+            assert_eq!(cfg.wallpaper, Some(PathBuf::from("/tmp/desktop.png")));
+            assert_eq!(cfg.wallpaper_mode, expected);
+            assert_ne!(cfg, defaults);
+        }
+        let cfg = parse_appearance(RawAppearanceConfig { wallpaper: Some("~/desktop.png".into()), ..Default::default() }).unwrap();
+        let expected = std::env::var_os("HOME").map(PathBuf::from).filter(|path| path.is_absolute()).map(|path| path.join("desktop.png"));
+        assert_eq!(cfg.wallpaper, expected);
+        for path in ["", "  ", "relative.png", "/tmp/bad\0.png"] {
+            assert!(parse_appearance(RawAppearanceConfig { wallpaper: Some(path.into()), ..Default::default() }).unwrap().wallpaper.is_none());
+        }
+        assert!(parse_appearance(RawAppearanceConfig { wallpaper_mode: Some("stretch".into()), ..Default::default() }).is_err());
+    }
+
+    #[test]
+    fn tiling_gap_bounds_and_config_equality() {
+        for (inner, outer) in [(0, 0), (32, 64), (12, 24)] {
+            let cfg = parse_appearance(RawAppearanceConfig { inner_gap: Some(inner), outer_gap: Some(outer), ..Default::default() }).unwrap();
+            assert_eq!((cfg.inner_gap, cfg.outer_gap), (inner, outer));
+            assert_eq!(cfg == AppearanceConfig::default(), inner == 0 && outer == 0);
+        }
+        for (inner, outer) in [(-1, 0), (33, 0), (0, -1), (0, 65)] {
+            assert!(parse_appearance(RawAppearanceConfig { inner_gap: Some(inner), outer_gap: Some(outer), ..Default::default() }).is_err());
+        }
+    }
+
+    #[test]
+    fn appearance_accepts_wallpaper_and_tiling_gaps() {
+        let raw = toml::from_str::<RawAppearanceConfig>(
+            "wallpaper = '/tmp/wallpaper.png'\nwallpaper_mode = 'FiT'\ninner_gap = 12\nouter_gap = 24\n");
+        assert!(raw.is_ok(), "appearance wallpaper/gap keys should be accepted: {raw:?}");
     }
 
     #[test]
