@@ -57,46 +57,72 @@ class WindowClosedError(BridgeError):
 
 
 COMMAND_OUTPUT_LIMIT = 8 * 1024 * 1024
+COMMAND_WAIT_SLICE = 0.25
+COMMAND_REAP_TIMEOUT = 0.2
+
+
+def _command_clock():
+    return time.clock_gettime(time.CLOCK_BOOTTIME)
 
 
 def output(args, *, timeout=4):
     # Stable machine labels, but preserve UTF-8 names and the old newline policy.
-    deadline = time.monotonic() + timeout
+    deadline = _command_clock() + timeout
     stdout, stderr = bytearray(), bytearray()
-    with subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                          env={**os.environ, "LC_ALL": "C"}, bufsize=0) as child:
-        try:
-            with selectors.PollSelector() as selector:
-                selector.register(child.stdout, selectors.EVENT_READ, stdout)
-                selector.register(child.stderr, selectors.EVENT_READ, stderr)
-                while selector.get_map():
-                    remaining = deadline - time.monotonic()
-                    if remaining <= 0:
-                        raise subprocess.TimeoutExpired(args, timeout)
-                    for key, _ in selector.select(remaining):
-                        budget = COMMAND_OUTPUT_LIMIT - len(stdout) - len(stderr)
-                        chunk = os.read(key.fd, min(65536, budget + 1))
-                        if not chunk:
-                            selector.unregister(key.fileobj)
-                            continue
-                        if len(chunk) > budget:
-                            # Never return a truncated protocol reply as success.
-                            raise subprocess.SubprocessError("command output limit exceeded")
-                        key.data.extend(chunk)
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise subprocess.TimeoutExpired(args, timeout)
-            code = child.wait(timeout=remaining)
-        finally:
-            # A failed capture owns only the CLI we spawned, not other session
-            # services. Close inherited pipes through Popen and reap the child.
-            if child.poll() is None:
+
+    def remaining():
+        left = deadline - _command_clock()
+        if left <= 0:
+            raise subprocess.TimeoutExpired(args, timeout)
+        return left
+
+    # Popen.__exit__ waits without a timeout. A killed task can still be
+    # stuck in the kernel, so own the pipes and bounded reap explicitly.
+    child = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                             env={**os.environ, "LC_ALL": "C"}, bufsize=0)
+    try:
+        with selectors.PollSelector() as selector:
+            selector.register(child.stdout, selectors.EVENT_READ, stdout)
+            selector.register(child.stderr, selectors.EVENT_READ, stderr)
+            while selector.get_map():
+                ready = selector.select(min(COMMAND_WAIT_SLICE, remaining()))
+                remaining()
+                for key, _ in ready:
+                    remaining()
+                    budget = COMMAND_OUTPUT_LIMIT - len(stdout) - len(stderr)
+                    chunk = os.read(key.fd, min(65536, budget + 1))
+                    remaining()
+                    if not chunk:
+                        selector.unregister(key.fileobj)
+                        continue
+                    if len(chunk) > budget:
+                        raise subprocess.SubprocessError("command output limit exceeded")
+                    key.data.extend(chunk)
+        while True:
+            try:
+                code = child.wait(timeout=min(COMMAND_WAIT_SLICE, remaining()))
+            except subprocess.TimeoutExpired:
+                remaining()
+                continue
+            remaining()
+            break
+    finally:
+        child.stdout.close()
+        child.stderr.close()
+        if child.poll() is None:
+            try:
                 child.kill()
+                child.wait(timeout=COMMAND_REAP_TIMEOUT)
+            except (OSError, subprocess.TimeoutExpired):
+                # Do not block the bridge forever on uninterruptible sleep.
+                # Popen can reap later; never retry or signal another PID.
+                pass
     def decode(data):
         return data.decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
     result = decode(stdout)
     if code:
         raise subprocess.CalledProcessError(code, args, result, decode(stderr))
+    remaining()
     return result
 
 
