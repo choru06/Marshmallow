@@ -81,3 +81,7 @@ https://github.com/nothings/stb/blob/5c205738c191bcb0abc65c4febfa9bd25ff35234/st
 ## Fuzzysort 문자 마스크
 
 `companion-shell/LauncherLogic.js`의 `searchLetterMask` 및 문자 존재 검사는 [Fuzzysort v4.0.2](https://github.com/farzher/fuzzysort/blob/ac4d42ec894a2125d78802ec9b5e74e43518d0fc/fuzzysort.js)의 `lowerInfoRemapped` bitflags를 변형합니다. Copyright (c) 2018 Stephen Kamenar, MIT. [원본 LICENSE](https://github.com/farzher/fuzzysort/blob/ac4d42ec894a2125d78802ec9b5e74e43518d0fc/LICENSE) 전문을 LauncherLogic.js 안에 동봉합니다. 기존 정규화 결과의 lowercase ASCII 문자만 사용하며 `TasksLogic.js`에서 공유합니다. 별도 패키지·점수 계산·remap·전역 인덱스를 이식하지 않았습니다. 2026-12-09 변경·측정: [연구 기록](docs/research/MIT-SEARCH-LETTER-MASK.ko.md).
+
+## 포커스 사각형 교차 · three.js Box2
+
+`companion-shell/FocusGeometry.js`의 사각형 클리핑 fast path는 [three.js r180 Box2](https://github.com/mrdoob/three.js/blob/0af9729d0c143a86a1d725d6e2c3ad83301f3f34/src/math/Box2.js)의 min/max 교차 및 containment를 QML 스칼라 좌표에 맞게 변형했습니다. Copyright © 2010-2025 three.js authors, MIT 전문은 해당 JS 파일에 포함합니다. 2026-12-09 변경: 정확한 축 정렬 확인, 양의 면적 계약과 기존 polygon fallback. [연구 및 검증](docs/research/MIT-FOCUS-RECT-CLIP.ko.md).
