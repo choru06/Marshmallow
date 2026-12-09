@@ -8117,6 +8117,39 @@ class QmlTests(unittest.TestCase):
         self.assertEqual(self.item("taskList").property("count"), 1)
         self.assertFalse(self.warnings, self.warnings)
 
+    def test_task_checklist_continues_and_reuses_terminal_line(self):
+        self.load("tasks")
+        self.window.resize(900, 900)
+        self.click("taskNew")
+        self.item("taskTitle").setProperty("text", "체크리스트 작업")
+        checklist = self.item("taskChecklist")
+        add = self.item("taskAddChecklistItem")
+        self.click("taskAddChecklistItem")
+        self.assertEqual(checklist.property("text"), "- [ ] ")
+        self.click("taskAddChecklistItem")
+        self.assertEqual(checklist.property("text"), "- [ ] ")
+        self.assertTrue(checklist.hasActiveFocus())
+        checklist.setProperty("text", "- [ ] 메시")
+        checklist.setProperty("cursorPosition", checklist.property("length"))
+        checklist.forceActiveFocus()
+        QTest.keyClick(self.window, Qt.Key.Key_Return)
+        self.assertEqual(checklist.property("text"), "- [ ] 메시\n- [ ] ")
+        checklist.setProperty("text", "\n".join("- [ ] " + str(i) for i in range(31)) + "\n")
+        checklist.setProperty("cursorPosition", checklist.property("length"))
+        self.assertTrue(add.isEnabled())
+        # Invoke the real button's activation using keyboard focus; its
+        # position may be below the editor's scroll viewport at 31 lines.
+        add.forceActiveFocus()
+        QTest.keyClick(self.window, Qt.Key.Key_Return)
+        self.assertTrue(checklist.property("text").endswith("\n- [ ] "))
+        self.assertEqual(len(checklist.property("text").splitlines()), 32)
+        checklist.insert(checklist.property("length"), "마지막")
+        self.assertFalse(add.isEnabled())
+        self.click("taskSave")
+        rows = self.host.taskView("inbox", "", "")["value"]["rows"]
+        self.assertEqual(rows[0]["total"], 32)
+        self.assertFalse(self.warnings, self.warnings)
+
     def test_calendar_date_controls_keep_focus_and_identity_on_refresh(self):
         from shiboken6 import isValid
         self.load("calendar")
