@@ -11,3 +11,7 @@
 - 실제 Node v22.16.0에서 신규 순수 JS 테스트 2/2, failure/skip 0. 로컬 Git blob SHA-1: production `2057ffcc06269edd1eb6df84e6bdf1869496ee00`, test `119573d1011def59c33eaca305b0efa2b39aea16`. 원격 게시 후 동일 해시 대조.
 - 독립 Qt Quick suite에서 실제 로컬 SVG 준비, 중첩 위상, 비활성화, 고대비, 투명도 줄이기, 모션 끔의 상태를 검증한다. Qt 실행은 아직 미확인.
 - 기존 정적 캡처와 로컬 Node 검증을 GPU/실제 세션의 시각·성능 증거로 간주하지 않는다.
+
+## paired evidence
+
+동일한 64px 실제 MediaArtwork에 결정적인 로컬 SVG를 제공하여 기준/후보를 라이트/다크에서 기록한다. missing/settled PNG, 40fps 실제 grab 영상, 각 grab의 준비 상태와 실제 두 layer opacity, 별도 pass에서 source assignment→Ready readback, frameSwapped 간격과 원시 표본을 기록한다. 입력 지연이 아닌 로컬 소스 준비 측정이며 5ms polling/cache 포함. CI와 QML 경고 확인 전에는 시각 또는 성능 통과로 간주하지 않는다.
