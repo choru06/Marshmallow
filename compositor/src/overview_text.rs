@@ -62,6 +62,32 @@ impl Glyphs {
     }
 }
 
+// Clip once per glyph. Within the intersection, source and destination
+// are contiguous row slices; transparent or already-covered pixels cannot
+// change the premultiplied white union.
+fn blit_coverage(pixels: &mut [u8], w: i32, h: i32, left: i32, top: i32,
+    glyph_w: usize, glyph_h: usize, bitmap: &[u8]) {
+    let left = i64::from(left);
+    let top = i64::from(top);
+    let x0 = left.max(0);
+    let y0 = top.max(0);
+    let x1 = (left + glyph_w as i64).min(i64::from(w));
+    let y1 = (top + glyph_h as i64).min(i64::from(h));
+    if x0 >= x1 || y0 >= y1 { return; }
+    let count = (x1 - x0) as usize;
+    let src_x = (x0 - left) as usize;
+    for y in y0..y1 {
+        let src = (y - top) as usize * glyph_w + src_x;
+        let dst = (y as usize * w as usize + x0 as usize) * 4;
+        for (&coverage, pixel) in bitmap[src..src + count].iter()
+            .zip(pixels[dst..dst + count * 4].chunks_exact_mut(4)) {
+            if coverage > pixel[3] {
+                pixel.fill(coverage);
+            }
+        }
+    }
+}
+
 fn raster_cached(text: &str, width: i32, scale: i32, cache: &mut Glyphs) -> Option<Vec<u8>> {
     let font = font()?;
     let (w, h) = (width * scale, HEIGHT * scale);
@@ -89,17 +115,7 @@ fn raster_cached(text: &str, width: i32, scale: i32, cache: &mut Glyphs) -> Opti
         cache.with_glyph(font, ch, scale, |metrics, bitmap| {
             let left = x.round() as i32 + metrics.xmin;
             let top = baseline - metrics.ymin - metrics.height as i32;
-            for y in 0..metrics.height {
-                for x in 0..metrics.width {
-                    let (dx, dy) = (left + x as i32, top + y as i32);
-                    if dx < 0 || dy < 0 || dx >= w || dy >= h { continue; }
-                    let a = bitmap[y * metrics.width + x];
-                    let i = ((dy * w + dx) * 4) as usize;
-                    // Premultiplied white RGBA; union overlapping glyph coverage.
-                    let a = pixels[i + 3].max(a);
-                    pixels[i..i + 4].fill(a);
-                }
-            }
+            blit_coverage(&mut pixels, w, h, left, top, metrics.width, metrics.height, bitmap);
         });
     }
     Some(pixels)
@@ -281,5 +297,100 @@ mod tests {
         assert!(labels.with_buffer(11, "A", 160, 1, |_| ()).is_none());
         assert!(labels.with_buffer(0, "B", 160, 1, |_| ()).is_some());
         assert!(labels.with_buffer(0, "B", 8, 1, |_| ()).is_none());
+    }
+
+    fn reference_cached_blit(text: &str, width: i32, scale: i32, cache: &mut Glyphs) -> Option<Vec<u8>> {
+        let font = font()?;
+        let (w, h) = (width * scale, HEIGHT * scale);
+        let mut pixels = vec![0u8; (w * h * 4) as usize];
+        let px = 15.0 * scale as f32;
+        let baseline = 16 * scale;
+        let mut pen = 3.0 * scale as f32;
+        let end = (w - 3 * scale) as f32;
+        // Measure advances once, reserving room for an ellipsis on overflow.
+        let chars: Vec<_> = text.chars().take(192).map(|ch| {
+            let ch = if font.lookup_glyph_index(ch) == 0 { '?' } else { ch };
+            (ch, font.metrics(ch, px).advance_width)
+        }).collect();
+        let dots = if font.lookup_glyph_index('…') != 0 { '…' } else { '.' };
+        let dots_width = font.metrics(dots, px).advance_width;
+        let truncate = pen + chars.iter().map(|(_, width)| *width).sum::<f32>() > end;
+        let mut glyphs = Vec::new();
+        for (ch, advance) in chars {
+            if pen + advance > end - if truncate { dots_width } else { 0.0 } { break; }
+            glyphs.push((ch, pen));
+            pen += advance;
+        }
+        if truncate && pen + dots_width <= end { glyphs.push((dots, pen)); }
+        for (ch, x) in glyphs {
+            cache.with_glyph(font, ch, scale, |metrics, bitmap| {
+                let left = x.round() as i32 + metrics.xmin;
+                let top = baseline - metrics.ymin - metrics.height as i32;
+                for y in 0..metrics.height {
+                    for x in 0..metrics.width {
+                        let (dx, dy) = (left + x as i32, top + y as i32);
+                        if dx < 0 || dy < 0 || dx >= w || dy >= h { continue; }
+                        let a = bitmap[y * metrics.width + x];
+                        let i = ((dy * w + dx) * 4) as usize;
+                        // Premultiplied white RGBA; union overlapping glyph coverage.
+                        let a = pixels[i + 3].max(a);
+                        pixels[i..i + 4].fill(a);
+                    }
+                }
+            });
+        }
+        Some(pixels)
+    }
+    
+
+    #[test]
+    fn clipped_coverage_matches_per_pixel_reference_with_overlap() {
+        let mut seed=0x92a5d77fu32;
+        let mut next=|| {seed=seed.wrapping_mul(1664525).wrapping_add(1013904223);seed};
+        for _ in 0..10000 {
+            let (w,h)=((next()%32+1) as i32,(next()%24+1) as i32);
+            let (gw,gh)=((next()%40) as usize,(next()%40) as usize);
+            let (left,top)=((next()%80) as i32-40,(next()%80) as i32-40);
+            let mut actual=vec![0; (w*h*4) as usize];
+            for pixel in actual.chunks_exact_mut(4) {pixel.fill((next()>>24) as u8);}
+            let bitmap:Vec<_>=(0..gw*gh).map(|_|(next()>>24) as u8).collect();
+            let mut expected=actual.clone();
+            for y in 0..gh {
+                for x in 0..gw {
+                    let (dx,dy)=(left+x as i32,top+y as i32);
+                    if dx<0||dy<0||dx>=w||dy>=h {continue;}
+                    let i=((dy*w+dx)*4) as usize;
+                    let a=expected[i+3].max(bitmap[y*gw+x]);
+                    expected[i..i+4].fill(a);
+                }
+            }
+            blit_coverage(&mut actual,w,h,left,top,gw,gh,&bitmap);
+            assert_eq!(actual,expected);
+        }
+    }
+
+    #[test]
+    #[ignore = "manual release-mode comparison with original full raster"]
+    fn compare_clipped_glyph_blit_cost() {
+        use std::{hint::black_box,time::Instant};
+        let titles:Vec<_>=(0..120).map(|i|format!("Blender 캐릭터 장면 {i:03}")).collect();
+        // Reference and candidate use the same cached coverage, isolating
+        // blitting from font rasterization and cache-miss behavior.
+        let run=|old:bool| {
+            let mut cache=Glyphs::default();
+            for title in &titles {let _=raster_cached(title,320,4,&mut cache);}
+            let start=Instant::now();
+            for title in &titles {
+                let _=black_box(if old {reference_cached_blit(title,320,4,&mut cache)}
+                    else {raster_cached(title,320,4,&mut cache)});
+            }
+            start.elapsed()
+        };
+        for _ in 0..3 {black_box(run(true));black_box(run(false));}
+        let mut a=Vec::new();let mut b=Vec::new();
+        for i in 0..15 {if i%2==0 {a.push(run(true));b.push(run(false));}
+            else {b.push(run(false));a.push(run(true));}}
+        a.sort_unstable();b.sort_unstable();
+        eprintln!("120 warm-cache labels: p50 {:?}->{:?}, p95 {:?}->{:?}",a[7],b[7],a[14],b[14]);
     }
 }
