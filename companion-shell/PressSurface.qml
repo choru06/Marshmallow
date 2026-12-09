@@ -53,8 +53,11 @@ MaterialSurface {
     readonly property bool rippleEnabled: animatePress && decorativeFeedbackAllowed && rippleStrength > 0
     property real ripplePhase: 1
     readonly property bool rippleRunning: rippleMotion.running
-    readonly property var ripplePose: Motion.rippleGeometry(width, height, radius, pull.contactPosition.x,
-        pull.contactPosition.y, ripplePhase, rippleStrength)
+    // The contact/contour envelope does not depend on animation phase. Qt
+    // reuses it for the entire ripple unless geometry or contact changes.
+    readonly property var rippleEnvelope: Motion.rippleEnvelope(width, height, radius,
+        pull.contactPosition.x, pull.contactPosition.y)
+    readonly property var ripplePose: Motion.rippleFromEnvelope(rippleEnvelope, ripplePhase, rippleStrength)
     function stopRipple() { if (rippleMotion) rippleMotion.stop(); ripplePhase = 1; }
     function startRipple() {
         if (!rippleEnabled || pull.suppressed || !visible || !enabled) return;

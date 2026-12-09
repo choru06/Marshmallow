@@ -34,6 +34,9 @@ Rectangle {
     width: 720
     height: 360
     property bool night: false
+    property bool rippleStudy: false
+    readonly property real ripplePhase: button.background.ripplePhase
+    readonly property real rippleRadius: button.background.ripplePose.radius
     readonly property bool buttonDown: button.down
     property int clicks: 0
     color: fixtureTheme.paper
@@ -44,7 +47,8 @@ Rectangle {
             appearanceMode: root.night ? "dark" : "light",
             material: "milk", animationsEnabled: true, reducedMotion: false,
             motionStrength: 1, motionDistance: 12, graphicsQuality: "balanced",
-            glossStrength: 60, textureStrength: 45
+            glossStrength: 60, textureStrength: 45,
+            motionOverrides: root.rippleStudy ? {pressRipple: 1, speed: 0.5} : {}
         }))
     }
 
@@ -63,6 +67,7 @@ Rectangle {
         id: button
         x: 200; y: 135; width: 320; height: 96
         theme: fixtureTheme
+        curve: root.rippleStudy ? 48 : fixtureTheme.radius
         text: "마시멜로"
         hoverEnabled: true
         onClicked: root.clicks++
@@ -124,12 +129,16 @@ def visual_pass(view, output, work):
     frames.mkdir()
     index = 0
     times = []
+    ripple_samples = []
     origin = time.monotonic_ns()
 
     def frame():
         nonlocal index
         capture(view, frames / f"{index:05d}.png")
         times.append(round((time.monotonic_ns() - origin) / 1e6, 3))
+        root = view.rootObject()
+        if root.property("rippleStudy"):
+            ripple_samples.append({"phase": root.property("ripplePhase"), "radius": root.property("rippleRadius")})
         index += 1
 
     QTest.mouseMove(view, QPoint(20, 20), 0)
@@ -148,6 +157,8 @@ def visual_pass(view, output, work):
         for _ in range(12):
             QTest.qWait(40)
             frame()
+    if view.rootObject().property("rippleStudy") and not any(0 < x["phase"] < 1 and x["radius"] > 0 for x in ripple_samples):
+        raise RuntimeError("opt-in ripple did not render a nonzero animated sample")
     subprocess.run([
         "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
         "-framerate", "25", "-i", str(frames / "%05d.png"),
@@ -156,6 +167,7 @@ def visual_pass(view, output, work):
     ], check=True)
     (output / "capture-times.json").write_text(json.dumps({
         "capture_elapsed_ms": times,
+        "ripple_samples": ripple_samples,
         "video_fps": 25,
         "note": "25fps playback of real QML grabs; capture overhead is not frame time."
     }, indent=2) + "\n", encoding="utf-8")
@@ -209,6 +221,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", type=Path, required=True)
     parser.add_argument("--output-dir", type=Path, required=True)
+    parser.add_argument("--ripple", action="store_true", help="opt-in rounded contour ripple study")
     args = parser.parse_args()
     repo = args.repo.resolve()
     output = args.output_dir.resolve()
@@ -231,7 +244,7 @@ def main():
             warnings = EvidenceWarnings()
             view.engine().warnings.connect(warnings.collect)
             view.engine().addImportPath(str(imports))
-            view.setInitialProperties({"night": mode == "dark"})
+            view.setInitialProperties({"night": mode == "dark", "rippleStudy": args.ripple})
             view.setSource(QUrl.fromLocalFile(str(source)))
             if view.status() != QQuickView.Status.Ready:
                 raise RuntimeError("\n".join(e.toString() for e in view.errors()))
@@ -242,6 +255,7 @@ def main():
             report["source_commit"] = subprocess.check_output(
                 ["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip()
             report["appearance"] = mode
+            report["ripple_study"] = args.ripple
             (dest / "timing.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
             try:
                 visual_pass(view, dest, work)

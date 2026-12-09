@@ -417,6 +417,40 @@ Item {
             compare(clicks.count,2);
         }
 
+        function test_ripple_envelope_is_maximal_and_reused_across_phase() {
+            const face = button.background;
+            const oldWidth = button.width, oldHeight = button.height, oldCurve = button.curve;
+            try {
+                button.width = 72;
+                button.height = 72;
+                button.curve = 36;
+                theme.setMotionOption("pressRipple", 1);
+                settleSettings();
+                const p = face.rippleEnvelope;
+                fuzzyCompare(p.radius, 34, 0.001);
+                const x = p.x, y = p.y;
+                face.ripplePhase = 0.2;
+                compare(face.rippleEnvelope, p);
+                fuzzyCompare(face.ripplePose.x, x, 0.001);
+                fuzzyCompare(face.ripplePose.y, y, 0.001);
+                face.ripplePhase = 0.75;
+                compare(face.rippleEnvelope, p);
+                verify(face.ripplePose.radius > 30);
+                root.mouseHeld = true;
+                mousePress(button, 4, 4);
+                tryVerify(() => face.rippleRunning);
+                const ring = part(face, "pressRippleRing");
+                tryVerify(() => ring.width > 0);
+                const center = face.rippleEnvelope;
+                // Radius 36: the ring and its two pixel margin fit the disk.
+                verify(Math.hypot(center.x-36,center.y-36)+center.radius+2 <= 36.001);
+                releaseButton(4,4);
+            } finally {
+                button.width = oldWidth;
+                button.height = oldHeight;
+                button.curve = oldCurve;
+            }
+        }
         function test_opt_in_ripple_uses_contact_and_stops_on_accessibility_change() {
             theme.setMotionOption("pressRipple", 1);
             theme.setMotionOption("speed", 0.5);
