@@ -7795,6 +7795,48 @@ class QmlTests(unittest.TestCase):
             self.assertIs(field, self.item("sampleField"))
         self.assertFalse(self.warnings, self.warnings)
 
+    def test_startup_theme_primes_only_matching_complete_shell_projection(self):
+        from unittest.mock import patch
+        from apps.native.core import shell_preferences
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "settings.json"
+            initial = dict(schemaVersion=5, flavour="Mint", appearanceMode="light",
+                           reducedMotion=False, fontChoice="system", graphicsQuality="detail",
+                           graphicsOnBattery=True, material="jelly")
+            path.write_text(json.dumps(initial), encoding="utf-8")
+            prefs = shell_preferences(path, strict=True)
+            with patch("apps.native.host.on_battery", return_value=False) as battery:
+                host = make_host("gallery", prime_shell_snapshot=True, **prefs)
+                try:
+                    before = host.theme
+                    self.assertEqual(before["paletteSource"], "shared")
+                    self.assertTrue(before["motionAvailable"])
+                    self.assertIsNotNone(host._last_shell_key)
+                    with patch.object(host, "_snapshot", wraps=host._snapshot) as build:
+                        host.follow_shell(path)
+                        self.assertEqual(build.call_count, 0)
+                        self.assertEqual(host.theme, before)
+                        battery.return_value = True
+                        host.reload_shell()
+                        self.assertEqual(build.call_count, 1)
+                        self.assertEqual(host.theme["effectiveGraphicsQuality"], "simple")
+                        path.write_text(json.dumps({**initial, "appearanceMode": "dark"}), encoding="utf-8")
+                        host.reload_shell()
+                        self.assertEqual(build.call_count, 2)
+                        self.assertTrue(host.theme["dark"])
+                finally:
+                    dispose_native_host(host)
+                battery.return_value = False
+                path.write_text(json.dumps(initial), encoding="utf-8")
+                host = make_host("gallery", prime_shell_snapshot=True, **prefs)
+                try:
+                    self.assertTrue(host.selectTheme("Cream", False, 24, True))
+                    self.assertIsNone(host._last_shell_key)
+                    host.follow_shell(path)
+                    self.assertEqual(host.theme["flavour"], "Mint")
+                finally:
+                    dispose_native_host(host)
+
     def test_shell_theme_projection_skips_private_writes_but_not_external_inputs(self):
         from unittest.mock import patch
         self.load("gallery")
