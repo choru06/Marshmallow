@@ -176,7 +176,7 @@ def start_approved(path, expected, plan):
 
 
 def main():
-    from .native_package import installed_bundle_guard
+    from .bundle_guard import installed_bundle_guard
 
     if len(sys.argv) != 2 or os.geteuid() == 0:
         return 2

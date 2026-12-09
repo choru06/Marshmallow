@@ -46,7 +46,7 @@ def main():
                 command = [sys.executable, '-E', '-s', '-B', '-c',
                            CODE.format(module=modules[key]), str(bundle)]
                 start = time.perf_counter_ns()
-                result = subprocess.check_output(command, cwd=roots[key], text=True)
+                result = subprocess.check_output(command, cwd=roots[key], text=True, timeout=30)
                 elapsed = time.perf_counter_ns() - start
                 guard, installer = map(int, result.split())
                 if i >= args.warmup:

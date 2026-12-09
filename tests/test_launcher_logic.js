@@ -1050,3 +1050,36 @@ test('ranker scans only preceding direct records for a selective growing word', 
         assert.equal(calls,0);
     } finally { logic.tierOf=original; }
 });
+
+
+test('catalogue rebuild reuses only unchanged normalized derivatives and current entries', () => {
+    const apps = Array.from({length: 300}, (_, i) => ({
+        id: 'app'+i, name: '블렌더 '+i, keywords: ['graphics','도구'], categories: ['Graphics']
+    }));
+    const builder = logic.createIndexBuilder();
+    const initial = builder(apps), oldEntry = initial.find(r => r.entry.id === 'app0');
+    let calls = 0;
+    const original = logic.koreanSpelling;
+    logic.koreanSpelling = (...args) => { ++calls; return original(...args); };
+    let updated;
+    try {
+        const next = apps.map((entry, i) => ({...entry, categories: i === 0 ? ['Utility'] : entry.categories}));
+        next[1].keywords = ['new keyword'];
+        updated = builder(next);
+        assert.ok(calls > 0 && calls < 10, String(calls));
+        assert.equal(updated.find(r => r.entry.id === 'app0').entry, next[0]);
+        assert.equal(oldEntry.entry, apps[0]);
+        assert.deepEqual(Array.from(oldEntry.categories), ['Graphics']);
+        assert.deepEqual(Array.from(updated.find(r => r.entry.id === 'app0').categories), ['Utility']);
+        assert.equal(JSON.stringify(updated), JSON.stringify(logic.buildIndex(next)));
+        for (const query of ['','블렌더','ㅂㄹㄷ','qmffpsej','new keyword','graphics'])
+            assert.equal(JSON.stringify(logic.ranked(updated,query,'')),
+                         JSON.stringify(logic.ranked(logic.buildIndex(next),query,'')));
+    } finally { logic.koreanSpelling = original; }
+    const smaller = apps.slice(0,255);
+    const smallIndex = builder(smaller);
+    assert.ok(smallIndex.every(r => r.searchMask === undefined));
+    assert.equal(JSON.stringify(builder(apps)), JSON.stringify(logic.buildIndex(apps)));
+    const removed = apps.slice(1).concat({id:'app0',name:'new app',categories:['Network']});
+    assert.equal(JSON.stringify(builder(removed)), JSON.stringify(logic.buildIndex(removed)));
+});
