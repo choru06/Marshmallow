@@ -24,13 +24,17 @@ def _main_locked(argv, root, *, diagnostic=False):
     # and avoid constructing/parsing a full CLI for this common path. All
     # other invocations (including missing payloads) retain argparse errors.
     argv = sys.argv[1:] if argv is None else list(argv)
-    if len(argv) == 1:
+    # The registered photo desktop entry passes an absolute local path after
+    # '--'. Keep ambiguous/option-like arguments on the full parser path.
+    photo_path = (argv[2] if len(argv) == 3 and argv[:2] == ["photos", "--"]
+                  and argv[2].startswith("/") else None)
+    if len(argv) == 1 or photo_path is not None:
         selected = CATALOG.get(argv[0])
         if selected is not None and selected.is_available(root):
             return _run(argparse.Namespace(
                 app=selected.id, list_apps=False, flavour=None, dark=False,
                 light=False, radius=None, reduced_motion=False, ai_demo=False,
-                check_runtime=False, app_id=None, photo_path=None,
+                check_runtime=False, app_id=None, photo_path=photo_path,
             ))
 
     from .core import FLAVOURS
