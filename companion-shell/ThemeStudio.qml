@@ -79,12 +79,38 @@ ColumnLayout {
     }
     property bool saveOpen: false
     property bool hexOpen: false
+    property string saveLookSource: "current"
+    property string pendingLookName: ""
     readonly property bool canSaveLook: options.customProfiles.length < 8
-    function saveLook() {
-        if (!canSaveLook || !lookName.text.trim() || !theme.saveProfile(lookName.text)) return;
+    readonly property bool canSaveLookSource: saveLookSource === "current"
+        || (composing && recipeDraftPlan.count > 0 && recipeDraftPlan.conflicts.length === 0 && draftApplying === null)
+    readonly property bool canSubmitLook: canSaveLook && canSaveLookSource
+        && theme.settingsWritable && !theme.savingSettings && pendingLookName === ""
+    function finishLookSave() {
+        if (!pendingLookName || !theme.customProfiles.some(profile => profile.name === pendingLookName)) return;
+        pendingLookName = "";
+        const restoreFocus = lookName.activeFocus || inlineSave.activeFocus;
         lookName.clear();
         saveOpen = false;
-        saveButton.forceActiveFocus(Qt.OtherFocusReason);
+        if (restoreFocus) saveButton.forceActiveFocus(Qt.OtherFocusReason);
+    }
+    function saveLook() {
+        const name = lookName.text.trim();
+        if (!canSubmitLook || !name) return;
+        pendingLookName = name;
+        if (!theme.saveProfile(name, saveLookSource === "draft")) {
+            pendingLookName = "";
+            return;
+        }
+        finishLookSave();
+    }
+    Connections {
+        target: studio.theme
+        function onSettingsCommitted() { studio.finishLookSave(); }
+        function onSettingsSaveFailed() {
+            // A failed disk write keeps both the user's name and the draft.
+            studio.pendingLookName = "";
+        }
     }
     property string observedAccent: ""
     property string observedTint: ""
@@ -503,11 +529,12 @@ ColumnLayout {
                         theme: studio.theme
                         Layout.fillWidth: true
                         Layout.preferredWidth: 1
-                        text: studio.composing ? "현재 적용된 모습 저장" : "이 모습 저장"
+                        text: "꾸밈 저장"
                         Accessible.checkable: true
                         Accessible.checked: studio.saveOpen
                         onClicked: {
                             studio.saveOpen = !studio.saveOpen;
+                            if (studio.saveOpen && !studio.pendingLookName) studio.saveLookSource = "current";
                             if (studio.saveOpen && studio.canSaveLook)
                                 lookName.forceActiveFocus(Qt.OtherFocusReason);
                         }
@@ -517,6 +544,23 @@ ColumnLayout {
                     objectName: "themeSaveReveal"
                     theme: studio.theme
                     expanded: studio.saveOpen
+                    Segmented {
+                        objectName: "saveLookSource"
+                        theme: studio.theme
+                        Layout.fillWidth: true
+                        visible: studio.composing || studio.saveLookSource === "draft"
+                        enabled: !studio.pendingLookName
+                        label: "저장할 꾸밈"
+                        options: [["current", "현재 적용"], ["draft", "조합판"]]
+                        current: studio.saveLookSource
+                        onChosen: value => studio.saveLookSource = value
+                    }
+                    Caption {
+                        visible: studio.saveLookSource === "draft"
+                        text: studio.canSaveLookSource
+                            ? "조합판을 프리셋에 저장해요. 현재 화면은 바뀌지 않습니다."
+                            : "저장할 변경이 없거나 충돌이 있습니다. 조합판을 확인해 주세요."
+                    }
                     RowLayout {
                         Layout.fillWidth: true
                         spacing: 8
@@ -526,7 +570,7 @@ ColumnLayout {
                             placeholderText: studio.canSaveLook ? "저장할 이름" : "저장 8개 가득 참"
                             Accessible.name: "저장할 꾸밈 이름"
                             maximumLength: 32
-                            enabled: studio.canSaveLook
+                            enabled: studio.canSaveLook && !studio.pendingLookName && !studio.theme.savingSettings
                             inputMethodHints: Qt.ImhNone
                             submit: studio.saveLook
                             Keys.onEscapePressed: {
@@ -535,12 +579,13 @@ ColumnLayout {
                             }
                         }
                         TouchButton {
+                            id: inlineSave
                             objectName: "saveInlineProfile"
                             theme: studio.theme
                             text: "저장"
                             baseHeight: 52
                             accent: enabled
-                            enabled: studio.canSaveLook && !!lookName.text.trim()
+                            enabled: studio.canSubmitLook && !!lookName.text.trim()
                             onClicked: studio.saveLook()
                         }
                     }
