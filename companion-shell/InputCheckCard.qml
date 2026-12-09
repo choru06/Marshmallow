@@ -273,7 +273,7 @@ ColumnLayout {
         Accessible.role: Accessible.ProgressBar
         Accessible.name: spoken
         Rectangle {
-            width: parent.width * parent.fraction
+            width: parent.width * Math.max(0,Math.min(1,parent.fraction))
             x: card.LayoutMirroring.enabled ? parent.width - width : 0
             height: parent.height
             radius: Math.min(height, width) / 2
@@ -298,7 +298,7 @@ ColumnLayout {
         objectName: "inputCheckKeyboardCoverage"
         visible: card.testing
         fraction: card.coverage.keys
-        spoken: qsTr("키보드 확인 %1/%2").arg(Logic.seenCount(card.observation, card.keyGroup)).arg(card.keyRows.length)
+        spoken: qsTr("키보드 확인 %1/%2").arg(card.coverage.keySeen).arg(card.coverage.keyTotal)
     }
     GridLayout {
         Layout.fillWidth: true

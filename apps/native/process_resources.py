@@ -267,25 +267,25 @@ class ProcessResourceSampler:
         # Leave margin for a slow scan before the existing five-second
         # per-process validity limit. Too early or stale: take a fresh pair.
         reuse = previous is not None and 0.1 <= started - previous[2] <= 4.0
-        if reuse:
-            before, before_cpu, before_stamp = previous
+        baseline = previous if reuse else None
+        if nvidia or intel:
+            # Start the independent GPU query before either CPU scan, not
+            # after the initial scan. Keep the CPU baseline on this worker
+            # and join the GPU reader even if the first observation fails.
+            with ThreadPoolExecutor(max_workers=1, thread_name_prefix='mallow-gpu-sample') as pool:
+                gpu = pool.submit(read_gpus, nvidia=nvidia, intel=intel)
+                return self._sample(baseline, nvidia=nvidia, intel=intel, gpu_future=gpu)
+        return self._sample(baseline, nvidia=nvidia, intel=intel)
+
+    def _sample(self, baseline, **resource_options):
+        if baseline is not None:
+            before, before_cpu, before_stamp = baseline
         else:
             before_stamp = resource_clock()
             before_cpu = read_cpu_rows()
             before = _read_snapshot(include_cpu=True)
-        if nvidia or intel:
-            # Explicit GPU telemetry can block for its own sample interval.
-            # Overlap it with the process scan on both fresh and reused
-            # baselines. Join the GPU reader even if the CPU read fails.
-            with ThreadPoolExecutor(max_workers=1, thread_name_prefix='mallow-gpu-sample') as pool:
-                gpu = pool.submit(read_gpus, nvidia=nvidia, intel=intel)
-                if not reuse:
-                    time.sleep(0.35)
-                return self._finish_sample(before, before_cpu, before_stamp,
-                                           nvidia=nvidia, intel=intel, gpu_future=gpu)
-        if not reuse:
             time.sleep(0.35)
-        return self._finish_sample(before, before_cpu, before_stamp, nvidia=nvidia, intel=intel)
+        return self._finish_sample(before, before_cpu, before_stamp, **resource_options)
 
     def _finish_sample(self, before, before_cpu, before_stamp, **resource_options):
         after_stamp = resource_clock()

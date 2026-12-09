@@ -38,7 +38,7 @@ class ArchivePreflightTests(unittest.TestCase):
         class Stream(BytesIO):
             def read(self, count=-1):
                 result = super().read(count)
-                if count == 46:
+                if result.startswith(b'PK\x01\x02'):
                     headers.append(result)
                     cancel.set()
                 return result

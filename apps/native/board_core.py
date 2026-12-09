@@ -1,5 +1,7 @@
 """Local reference boards with bounded, independent image previews."""
-from contextlib import contextmanager
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager, nullcontext
+from threading import Condition
 from io import BytesIO
 import os
 import math
@@ -54,23 +56,49 @@ def fingerprint(info):
     return file_identity(info)
 
 
-def encode_preview(raw):
+class _DecodeBudget:
+    """Per-batch admission for full-resolution image decoding."""
+    def __init__(self):
+        self.condition = Condition()
+        self.used = 0
+
+    @contextmanager
+    def reserve(self, pixels):
+        with self.condition:
+            self.condition.wait_for(lambda: self.used + pixels <= 32_000_000)
+            self.used += pixels
+        try:
+            yield
+        finally:
+            with self.condition:
+                self.used -= pixels
+                self.condition.notify_all()
+
+
+def encode_preview(raw, *, _budget=None):
     with Image.open(BytesIO(raw), formats=['PNG', 'JPEG', 'WEBP']) as image:
         if max(image.size) > 8192 or image.width * image.height > 32_000_000 or getattr(image, 'is_animated', False):
             raise ValueError('image-limit')
-        image = ImageOps.exif_transpose(image)
-        image.thumbnail((512, 512))
-        rgba = image.convert('RGBA')
-        flattened = Image.new('RGB', rgba.size, 'white')
-        flattened.paste(rgba, mask=rgba.getchannel('A'))
-        output = BytesIO()
-        flattened.save(output, 'JPEG', quality=78)
-        if len(output.getvalue()) > MAX_PREVIEW:
-            raise ValueError('image-limit')
-        return output.getvalue()
+        # Reserve decoded pixel capacity until the image is closed. The caller
+        # holds the compressed bytes separately (at most two bounded inputs).
+        with (_budget.reserve(image.width * image.height) if _budget else nullcontext()):
+            try:
+                ImageOps.exif_transpose(image, in_place=True)
+                image.thumbnail((512, 512))
+                rgba = image.convert('RGBA')
+                flattened = Image.new('RGB', rgba.size, 'white')
+                flattened.paste(rgba, mask=rgba.getchannel('A'))
+                output = BytesIO()
+                flattened.save(output, 'JPEG', quality=78)
+                result = output.getvalue()
+                if len(result) > MAX_PREVIEW:
+                    raise ValueError('image-limit')
+                return result
+            finally:
+                image.close()
 
 
-def preview_file(value):
+def preview_file(value, *, _budget=None):
     path = Path(value)
     if not path.is_absolute() or path.suffix.lower() not in {'.png', '.jpg', '.jpeg', '.webp'}:
         raise ValueError('invalid-file')
@@ -85,7 +113,8 @@ def preview_file(value):
                 raw = stream.read(before[2] + 1)
             if len(raw) != before[2] or file_identity(os.fstat(fd)) != before:
                 raise ValueError('changed-file')
-            preview = encode_preview(raw)
+            preview = (encode_preview(raw) if _budget is None
+                       else encode_preview(raw, _budget=_budget))
     except PreviewPathChanged as error:
         raise ValueError('changed-file') from error
     return label(path.name, 256), preview
@@ -94,13 +123,24 @@ def preview_file(value):
 def inspect_batch(paths):
     if not 0 < len(paths) <= MAX_BATCH:
         raise ValueError('batch-limit')
-    rows, skipped = [], 0
-    for path in dict.fromkeys(paths):
+    unique = tuple(dict.fromkeys(paths))
+    budget = _DecodeBudget() if len(unique) > 1 else None
+
+    def inspect(path):
         try:
-            rows.append(preview_file(path))
+            return preview_file(path, _budget=budget)
         except (OSError, ValueError, Image.DecompressionBombError):
-            skipped += 1
-    return rows, skipped
+            return None
+
+    if budget is None:
+        results = [inspect(unique[0])]
+    else:
+        # Separate files have no shared decoder or database transaction.
+        # map preserves input order; at most two decodes and reads are live.
+        with ThreadPoolExecutor(max_workers=2, thread_name_prefix='mallow-image') as pool:
+            results = list(pool.map(inspect, unique))
+    rows = [row for row in results if row is not None]
+    return rows, len(results) - len(rows)
 
 
 def geometry(x, y, size):
@@ -204,6 +244,43 @@ def layout_positions(rows, mode, dx=0, dy=0):
     for ordinal, i in enumerate(order):
         positions[i] = margin + (ordinal % columns)*cell, margin + (ordinal//columns)*cell
         geometry(*positions[i], rows[i]['size'])
+    return positions
+
+
+def insertion_positions(existing, count):
+    """Find nonoverlapping import positions without moving existing cards."""
+    size, gap, margin = 240, 24, 32
+    limit = WORLD - margin - size
+    occupied = []
+    for row in existing:
+        x, y, side = row['x'], row['y'], row['size']
+        geometry(x, y, side)
+        occupied.append((x, y, side))
+
+    def available(x, y):
+        return all(x + size + gap <= ox or ox + side + gap <= x
+                   or y + size + gap <= oy or oy + side + gap <= y
+                   for ox, oy, side in occupied)
+
+    # Preserve the established row-major rhythm whenever a grid slot fits.
+    grid = ((x, y) for y in range(margin, limit + 1, size + gap)
+            for x in range(margin, limit + 1, size + gap))
+    positions = []
+    for _ in range(count):
+        position = next((point for point in grid if available(*point)), None)
+        if position is None:
+            # A free rectangle can be shifted left/up until it meets the
+            # margin or an occupied edge. Search these exact coordinates
+            # before declaring a crowded canvas full.
+            xs = sorted({margin, *(x + side + gap for x, _, side in occupied
+                                    if margin <= x + side + gap <= limit)})
+            ys = sorted({margin, *(y + side + gap for _, y, side in occupied
+                                    if margin <= y + side + gap <= limit)})
+            position = next(((x, y) for y in ys for x in xs if available(x, y)), None)
+        if position is None:
+            raise ValueError('board-space')
+        positions.append(position)
+        occupied.append((*position, size))
     return positions
 
 
@@ -329,13 +406,10 @@ class BoardStore:
                 raise ValueError('card-limit')
             if len(existing) + len(rows) > MAX_CARDS:
                 raise ValueError('card-limit')
-            used = {(r['x'], r['y']) for r in existing}
-            free = ((x, y) for y in range(32, WORLD-240, 264)
-                    for x in range(32, WORLD-240, 264) if (x, y) not in used)
-            for name, preview in rows:
+            positions = insertion_positions(existing, len(rows))
+            for (name, preview), (x, y) in zip(rows, positions):
                 if not 0 < len(preview) <= MAX_PREVIEW:
                     raise ValueError('image-limit')
-                x, y = next(free)
                 self.db.execute('INSERT INTO cards VALUES (?,?,1,?,?,?,?,?,?)',
                                 (uuid.uuid4().hex, board, label(name, 256), '', x, y, 240, preview))
 

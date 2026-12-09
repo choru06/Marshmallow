@@ -101,36 +101,80 @@ class PdfTextCache:
         self._bytes += cost
 
 
+class SearchCache:
+    """Window-local normalized text; never retain live PDFium handles."""
+    def __init__(self, max_bytes=MAX_SEARCH_CACHE_BYTES):
+        self.max_bytes = max_bytes
+        self.clear()
+
+    def clear(self):
+        self.documents = None
+        self.texts = {}
+        self.bytes = 0
+
+    def prepare(self, documents):
+        # A layout edit preserves the exact immutable document tuple. A new
+        # open/append/undo to different documents must not inherit its text.
+        if self.documents is not documents:
+            self.clear()
+            self.documents = documents
+
+    def get(self, key):
+        return self.texts.get(key)
+
+    def remember(self, key, value):
+        # Admit once, without eviction during a full scan (which would thrash
+        # on large documents). Include key/string storage and entry overhead.
+        cost = getsizeof(value) + getsizeof(key) + 128
+        if (key not in self.texts and len(self.texts) < MAX_PAGES
+                and self.bytes + cost <= self.max_bytes):
+            self.texts[key] = value
+            self.bytes += cost
+
+    bind = prepare
+    put = remember
+
+
 def search_pages(documents, pages, query, *, cache=None):
     needle = unicodedata.normalize('NFC', query.strip()).casefold()
     if not needle or len(needle) > 128:
+        if cache is not None:
+            cache.clear()
         return []
     if cache is not None:
         cache.bind(documents)
     hits = []
-    # Cached page identity is independent of its current position/rotation.
-    # Group only misses so warm searches do not enter the PDFium lock.
     groups = {}
     for index, page in enumerate(pages):
-        haystack = cache.get((page.source, page.number)) if cache is not None else None
+        key = (page.source, page.number)
+        haystack = cache.get(key) if cache is not None else None
         if haystack is None:
             groups.setdefault(page.source, []).append((index, page.number))
         elif needle in haystack:
             hits.append(index)
-    if groups:
-        with _LOCK:
-            for source_index, entries in groups.items():
-                with pdfium.PdfDocument(documents[source_index].data) as doc:
-                    for index, number in entries:
-                        with closing(doc[number]) as source, closing(source.get_textpage()) as text:
-                            count = text.count_chars()
-                            if count > 200_000:
-                                raise ValueError('text-limit')
-                            haystack = unicodedata.normalize('NFC', text.get_text_range()).casefold()
-                            if cache is not None:
-                                cache.put((source_index, number), haystack)
+    # A warm search is pure string matching, without contending for the
+    # renderer's PDFium lock. Only missing pages need a live document.
+    try:
+        if groups:
+            with _LOCK:
+                for source_index, entries in groups.items():
+                    with pdfium.PdfDocument(documents[source_index].data) as doc:
+                        for index, number in entries:
+                            key = (source_index, number)
+                            haystack = cache.get(key) if cache is not None else None
+                            if haystack is None:
+                                with closing(doc[number]) as source, closing(source.get_textpage()) as text:
+                                    if text.count_chars() > 200_000:
+                                        raise ValueError('text-limit')
+                                    haystack = unicodedata.normalize('NFC', text.get_text_range()).casefold()
+                                if cache is not None:
+                                    cache.put(key, haystack)
                             if needle in haystack:
                                 hits.append(index)
+    except BaseException:
+        if cache is not None:
+            cache.clear()
+        raise
     return sorted(hits)
 
 

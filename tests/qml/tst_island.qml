@@ -200,6 +200,7 @@ Item {
             island.notice = "";
             island.noticeAction = "";
             island.noticeActionName = "";
+            island.noticeActionToken = null;
             noticeActions.clear();
             island.level = -1;
             island.pausedHideMs = 120000;
@@ -1124,6 +1125,45 @@ Item {
             wait(20);
             compare(island.hasNoticeAction, false);
             compare(findChild(island, "islandNoticeActionCompact").visible, false);
+        }
+        function test_notice_action_replacement_is_not_a_held_click_data() {
+            return [{tag:"compact", expanded:false}, {tag:"expanded", expanded:true}];
+        }
+        function test_notice_action_replacement_is_not_a_held_click(data) {
+            island.notice = "완료";
+            island.noticeAction = "열기";
+            island.noticeActionName = "저장한 파일 열기";
+            const first = {id:1};
+            const second = {id:2};
+            island.noticeActionToken = first;
+            if (data.expanded) island.expand();
+            tryCompare(island, "expanded", data.expanded);
+            tryCompare(island, "morphPending", false);
+            tryCompare(island.body, "height", island.targetHeight);
+            const button = findChild(island, data.expanded ? "islandNoticeAction" : "islandNoticeActionCompact");
+            tryCompare(button, "visible", true);
+            if (data.expanded) {
+                button.forceActiveFocus(Qt.TabFocusReason);
+                const scroll = findChild(island, "islandScroll");
+                tryVerify(function() {
+                    const p = button.mapToItem(scroll, 0, 0);
+                    return p.y >= 0 && p.y + button.height <= scroll.height + 0.5;
+                });
+            }
+            mousePress(button);
+            verify(button.holdingNotice);
+            island.noticeActionToken = second; // same visible label and text
+            verify(button.invalidated);
+            mouseRelease(button);
+            compare(noticeActions.count, 0);
+            mousePress(button);
+            island.noticeActionToken = first;
+            island.noticeActionToken = second;
+            verify(button.invalidated);
+            mouseRelease(button);
+            compare(noticeActions.count, 0, "restoring the token cannot restore a held action");
+            mouseClick(button);
+            compare(noticeActions.count, 1, "a new press can choose the current action");
         }
         function test_narrow_long_notice_and_reduced_motion() {
             island.availableWidth = 260;

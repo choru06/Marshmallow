@@ -75,8 +75,14 @@ pub fn vacant(usable: Rect, sides: impl IntoIterator<Item = SnapSide>, occupied:
 pub fn suggestions<T: Clone>(usable: Rect, targets: &[(SnapSide, Rect)], candidates: &[Candidate<T>]) -> Vec<Suggestion<T>> {
     let mut result = Vec::new();
     for &(side, target) in targets {
+        // Geometry is independent of client limits: a strict snap either
+        // accepts the exact region or fails. Validate once per target,
+        // including callers supplying a stale or malformed target.
+        if snap_rect(usable, side, SizeLimits::default()) != Some(target) {
+            continue;
+        }
         for candidate in candidates.iter().take(MAX_CANDIDATES) {
-            if snap_rect(usable, side, candidate.limits) == Some(target) {
+            if candidate.limits.clamp(target.size.w, target.size.h) == target.size {
                 result.push(Suggestion { window: candidate.window.clone(), side, target, source: candidate.source });
             }
         }
@@ -152,6 +158,7 @@ impl<K: Copy + Eq,T> Default for Pick<K,T> {
 }
 impl<K: Copy + Eq,T> Pick<K,T> {
     pub fn active(&self)->bool { !self.held.is_empty() }
+    pub fn owns(&self,key:K)->bool { self.held.contains(&key) }
     pub fn begin(&mut self,key:K,card:Card<T>,point:smithay::utils::Point<f64,Logical>) {
         self.held.push(key);
         self.card=Some(card);
@@ -233,6 +240,51 @@ mod tests {
         for side in plan { assert!(family(side,[]).is_empty()); }
     }
     fn r(x:i32,y:i32,w:i32,h:i32)->Rect { Rect::new((x,y).into(),(w,h).into()) }
+    #[test]
+    fn cached_target_geometry_preserves_strict_suggestion_order() {
+        let mut seed = 0x8765_4321u32;
+        let mut random = |n: u32| {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            (seed % n) as i32
+        };
+        let sides = [
+            SnapSide::Left, SnapSide::Right, SnapSide::Top, SnapSide::Bottom,
+            SnapSide::TopLeft, SnapSide::TopRight, SnapSide::BottomLeft, SnapSide::BottomRight,
+            SnapSide::Zone(SnapZone::new([123, 234, 7890, 9876]).unwrap()),
+            SnapSide::Fill,
+            SnapSide::Columns(ThirdSpan::First),
+            SnapSide::Columns(ThirdSpan::LastTwo),
+            SnapSide::Rows(ThirdSpan::Middle),
+            SnapSide::Rows(ThirdSpan::FirstTwo),
+            SnapSide::Grid(GridCell::new(1, 3, 0, 2).unwrap()),
+        ];
+        for case in 0..1000 {
+            let usable = r(random(2000)-1000, random(2000)-1000, random(1600), random(1200));
+            let mut targets = vacant(usable, sides, &[]);
+            // A mismatched target must still be rejected rather than used
+            // merely because the client happens to fit its dimensions.
+            targets.push((SnapSide::Left, r(12, 34, 56, 78)));
+            let candidates: Vec<_> = (0..40).map(|window| Candidate {
+                window, source: r(0, 0, 100, 100),
+                limits: SizeLimits {
+                    min: (random(1000), random(800)).into(),
+                    max: (random(1600), random(1200)).into(),
+                },
+            }).collect();
+            let mut expected = Vec::new();
+            for &(side, target) in &targets {
+                for candidate in candidates.iter().take(MAX_CANDIDATES) {
+                    if snap_rect(usable, side, candidate.limits) == Some(target) {
+                        expected.push(Suggestion { window: candidate.window, side, target, source: candidate.source });
+                    }
+                }
+            }
+            assert_eq!(suggestions(usable, &targets, &candidates), expected, "case {case}");
+        }
+    }
+
     #[test]
     fn cards_are_bounded_nonoverlapping_and_page_around_selection() {
         let target=r(-30,40,601,401);

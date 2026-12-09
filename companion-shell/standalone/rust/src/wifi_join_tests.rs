@@ -16,6 +16,8 @@ const SAVED: &str = "02:00:00:00:00:04";
 const MODERN: &str = "02:00:00:00:00:05";
 const NEW_PROFILE: &str = "/org/freedesktop/NetworkManager/Settings/9";
 const NEW_ACTIVE: &str = "/org/freedesktop/NetworkManager/ActiveConnection/9";
+const FOREIGN_PROFILE: &str = "/org/freedesktop/NetworkManager/Settings/10";
+const FOREIGN_UUID: &str = "11111111-1111-4111-8111-111111111111";
 const POINTS: [(&str, &str, &str, u32, u32, u32); 5] = [
     ("/org/freedesktop/NetworkManager/AccessPoint/1", "Home", HOME, 1, 0, 0x100),
     ("/org/freedesktop/NetworkManager/AccessPoint/2", "Corp", CORP, 1, 0, 0x200),
@@ -95,10 +97,43 @@ struct JoinState {
     deletes: AtomicUsize,
     delete_fails: AtomicBool,
     received: Mutex<Option<(String, String, Vec<u8>, String, String)>>,
+    attempt: Mutex<(String,String)>,
+    foreign_created: AtomicBool,
+    foreign_deletes: AtomicUsize,
+    scan_fixture: AtomicBool,
+    duplicate_point: AtomicBool,
+    missing_profile: AtomicBool,
+    ap_reads: ReadMeter,
+    profile_reads: ReadMeter,
 }
 impl JoinState {
     fn mode(&self) -> &'static str { *self.mode.lock().unwrap() }
 }
+
+#[derive(Default)]
+struct ReadMeter { count: AtomicUsize, active: AtomicUsize, peak: AtomicUsize }
+struct ReadGuard<'a>(&'a ReadMeter);
+impl Drop for ReadGuard<'_> {
+    fn drop(&mut self) { self.0.active.fetch_sub(1, Ordering::SeqCst); }
+}
+impl ReadMeter {
+    async fn delay(&self, enabled: bool) {
+        self.count.fetch_add(1, Ordering::SeqCst);
+        let active = self.active.fetch_add(1, Ordering::SeqCst) + 1;
+        self.peak.fetch_max(active, Ordering::SeqCst);
+        let _guard = ReadGuard(self);
+        if enabled { tokio::time::sleep(Duration::from_millis(12)).await; }
+    }
+    fn reset(&self) {
+        assert_eq!(self.active.load(Ordering::SeqCst), 0);
+        self.count.store(0, Ordering::SeqCst);
+        self.peak.store(0, Ordering::SeqCst);
+    }
+}
+const EXTRA_READS: usize = 24;
+fn extra_point(i: usize) -> String { format!("/org/freedesktop/NetworkManager/AccessPoint/{}",100+i) }
+fn extra_profile(i: usize) -> String { format!("/org/freedesktop/NetworkManager/Settings/{}",100+i) }
+
 #[derive(Clone)]
 struct FakeJoinNm(Arc<JoinState>);
 #[zbus::interface(name = "org.freedesktop.NetworkManager")]
@@ -122,8 +157,24 @@ impl FakeJoinNm {
         *self.0.received.lock().unwrap() = Some((text("802-11-wireless-security", "key-mgmt"),
             text("802-11-wireless-security", "psk"), ssid, device.to_string(), specific.to_string()));
         self.0.adds.fetch_add(1, Ordering::SeqCst);
-        if self.0.mode() == "reject" { return Err(zbus::fdo::Error::Failed("refused".into())); }
+        let uuid = text("connection","uuid");
+        assert_eq!(uuid.len(),36);
+        assert_ne!(uuid,FOREIGN_UUID);
+        *self.0.attempt.lock().unwrap() = (text("connection","id"),uuid);
+        if matches!(self.0.mode(),"reject-race" | "lost-race" | "late-race" | "foreign-return") {
+            self.0.foreign_created.store(true,Ordering::SeqCst);
+        }
+        if matches!(self.0.mode(),"reject" | "reject-race") {
+            return Err(zbus::fdo::Error::AccessDenied("refused".into()));
+        }
+        if self.0.mode() == "late-race" { std::future::pending::<()>().await; }
+        if self.0.mode() == "foreign-return" {
+            return Ok((path(FOREIGN_PROFILE),path(NEW_ACTIVE)));
+        }
         self.0.created.store(true, Ordering::SeqCst);
+        if self.0.mode() == "lost-race" {
+            return Err(zbus::fdo::Error::Failed("reply lost after creating profile".into()));
+        }
         match self.0.mode() {
             "ok" => self.0.active.store(true, Ordering::SeqCst),
             // The handshake fails: the device reports FAILED / NO_SECRETS.
@@ -140,6 +191,11 @@ impl FakeJoinSettings {
     fn list_connections(&self) -> Vec<OwnedObjectPath> {
         let mut paths = vec![path(FAKE_PROFILE)];
         if self.0.created.load(Ordering::SeqCst) { paths.push(path(NEW_PROFILE)); }
+        if self.0.foreign_created.load(Ordering::SeqCst) { paths.push(path(FOREIGN_PROFILE)); }
+        if self.0.scan_fixture.load(Ordering::SeqCst) {
+            paths.extend((0..EXTRA_READS).map(|i| path(&extra_profile(i))));
+            if self.0.missing_profile.load(Ordering::SeqCst) { paths.push(path("/org/freedesktop/NetworkManager/Settings/999")); }
+        }
         paths
     }
 }
@@ -150,21 +206,42 @@ fn wifi_settings(id: &str) -> Settings {
         ("802-11-wireless".into(), HashMap::from([("ssid".into(), ssid)])),
     ])
 }
-struct FakeSavedProfile;
+struct FakeSavedProfile(Arc<JoinState>, &'static str);
 #[zbus::interface(name = "org.freedesktop.NetworkManager.Settings.Connection")]
 impl FakeSavedProfile {
-    fn get_settings(&self) -> Settings { wifi_settings("Saved WiFi") }
+    async fn get_settings(&self) -> Settings {
+        self.0.profile_reads.delay(self.0.scan_fixture.load(Ordering::SeqCst)).await;
+        wifi_settings(self.1)
+    }
 }
 struct FakeNewProfile(Arc<JoinState>);
 #[zbus::interface(name = "org.freedesktop.NetworkManager.Settings.Connection")]
 impl FakeNewProfile {
-    fn get_settings(&self) -> Settings { wifi_settings("Home") }
+    fn get_settings(&self) -> Settings {
+        let (name, uuid) = self.0.attempt.lock().unwrap().clone();
+        let mut data = wifi_settings(&name);
+        data.get_mut("connection").unwrap().insert("uuid".into(),text(&uuid));
+        data
+    }
     fn delete(&self) -> zbus::fdo::Result<()> {
         if self.0.delete_fails.load(Ordering::SeqCst) { return Err(zbus::fdo::Error::AccessDenied("test".into())); }
         self.0.deletes.fetch_add(1, Ordering::SeqCst);
         self.0.created.store(false, Ordering::SeqCst);
         self.0.active.store(false, Ordering::SeqCst);
         Ok(())
+    }
+}
+struct FakeForeignProfile(Arc<JoinState>);
+#[zbus::interface(name = "org.freedesktop.NetworkManager.Settings.Connection")]
+impl FakeForeignProfile {
+    fn get_settings(&self) -> Settings {
+        let mut data = wifi_settings("Home");
+        data.get_mut("connection").unwrap().insert("uuid".into(),text(FOREIGN_UUID));
+        data
+    }
+    fn delete(&self) {
+        self.0.foreign_deletes.fetch_add(1,Ordering::SeqCst);
+        self.0.foreign_created.store(false,Ordering::SeqCst);
     }
 }
 struct FakeJoinDevice(Arc<JoinState>);
@@ -177,16 +254,26 @@ impl FakeJoinDevice {
     }
     #[zbus(property)] fn state_reason(&self) -> (u32, u32) { if self.0.mode() == "gone" { (30, 11) } else { (30, 0) } }
 }
-struct FakeWireless;
+struct FakeWireless(Arc<JoinState>);
 #[zbus::interface(name = "org.freedesktop.NetworkManager.Device.Wireless")]
 impl FakeWireless {
-    #[zbus(property)] fn access_points(&self) -> Vec<OwnedObjectPath> { POINTS.iter().map(|p| path(p.0)).collect() }
+    #[zbus(property)] fn access_points(&self) -> Vec<OwnedObjectPath> {
+        let mut points: Vec<_> = POINTS.iter().map(|p| path(p.0)).collect();
+        if self.0.scan_fixture.load(Ordering::SeqCst) {
+            points.extend((0..EXTRA_READS).map(|i| path(&extra_point(i))));
+        }
+        if self.0.duplicate_point.load(Ordering::SeqCst) { points.push(path(POINTS[0].0)); }
+        points
+    }
 }
-struct FakePoint(&'static str, &'static str, u32, u32, u32);
+struct FakePoint(&'static str, &'static str, u32, u32, u32, Arc<JoinState>);
 #[zbus::interface(name = "org.freedesktop.NetworkManager.AccessPoint")]
 impl FakePoint {
     #[zbus(property)] fn ssid(&self) -> Vec<u8> { self.0.as_bytes().to_vec() }
-    #[zbus(property)] fn hw_address(&self) -> String { self.1.into() }
+    #[zbus(property)] async fn hw_address(&self) -> String {
+        self.5.ap_reads.delay(self.5.scan_fixture.load(Ordering::SeqCst)).await;
+        self.1.into()
+    }
     #[zbus(property)] fn flags(&self) -> u32 { self.2 }
     #[zbus(property)] fn wpa_flags(&self) -> u32 { self.3 }
     #[zbus(property)] fn rsn_flags(&self) -> u32 { self.4 }
@@ -212,13 +299,20 @@ async fn serve(bus: &PrivateBus, state: &Arc<JoinState>) -> zbus::Connection {
     let mut builder = zbus::connection::Builder::address(bus.address.as_str()).unwrap().name(NM).unwrap()
         .serve_at(NM_PATH, FakeJoinNm(state.clone())).unwrap()
         .serve_at(SETTINGS_PATH, FakeJoinSettings(state.clone())).unwrap()
-        .serve_at(FAKE_PROFILE, FakeSavedProfile).unwrap()
+        .serve_at(FAKE_PROFILE, FakeSavedProfile(state.clone(),"Saved WiFi")).unwrap()
         .serve_at(NEW_PROFILE, FakeNewProfile(state.clone())).unwrap()
+        .serve_at(FOREIGN_PROFILE, FakeForeignProfile(state.clone())).unwrap()
         .serve_at(FAKE_WIFI, FakeJoinDevice(state.clone())).unwrap()
-        .serve_at(FAKE_WIFI, FakeWireless).unwrap()
+        .serve_at(FAKE_WIFI, FakeWireless(state.clone())).unwrap()
         .serve_at(NEW_ACTIVE, FakeJoinActive(state.clone())).unwrap();
     for (p, ssid, hw, flags, wpa, rsn) in POINTS {
-        builder = builder.serve_at(p, FakePoint(ssid, hw, flags, wpa, rsn)).unwrap();
+        builder = builder.serve_at(p, FakePoint(ssid, hw, flags, wpa, rsn, state.clone())).unwrap();
+    }
+    if state.scan_fixture.load(Ordering::SeqCst) {
+        for i in 0..EXTRA_READS {
+            builder = builder.serve_at(extra_point(i), FakePoint("Noise","02:00:00:00:00:88",1,0,0x100,state.clone())).unwrap()
+                .serve_at(extra_profile(i), FakeSavedProfile(state.clone(),"Unrelated")).unwrap();
+        }
     }
     builder.build().await.unwrap()
 }
@@ -345,4 +439,87 @@ async fn private_bus_wifi_join_unanswered_state_read_still_expires_and_removes_t
     assert_eq!(state.adds.load(Ordering::SeqCst), 1);
     assert_eq!(state.deletes.load(Ordering::SeqCst), 1, "the unfinished profile is removed");
     assert!(!state.created.load(Ordering::SeqCst));
+}
+
+
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "requires private dbus-daemon"]
+async fn private_bus_wifi_join_bounded_parallel_target_and_profile_reads() {
+    let bus = PrivateBus::start();
+    let state = Arc::new(JoinState::default());
+    state.scan_fixture.store(true, Ordering::SeqCst);
+    let _server = serve(&bus, &state).await;
+    let client = bus.client().await;
+    let owner = unique_owner(&client,NM).await.unwrap().unwrap();
+    let req = join("Home",HOME);
+    let target = req.join.as_ref().unwrap();
+    let mut samples = [Vec::new(),Vec::new()];
+    for round in 0..4 {
+        for index in if round%2==0 {[0,1]} else {[1,0]} {
+            state.ap_reads.reset();
+            state.profile_reads.reset();
+            let limit = if index==0 {1} else {8};
+            let start=Instant::now();
+            let result=wifi_join::inspect_for_test(&client,&owner,target,limit).await.unwrap();
+            let elapsed=start.elapsed().as_secs_f64()*1000.0;
+            assert_eq!(result,(FAKE_WIFI.to_owned(),POINTS[0].0.to_owned(),"wpa-psk",Vec::<OwnedObjectPath>::new(),1+EXTRA_READS));
+            assert_eq!(state.ap_reads.count.load(Ordering::SeqCst),POINTS.len()+EXTRA_READS);
+            assert_eq!(state.profile_reads.count.load(Ordering::SeqCst),1+EXTRA_READS);
+            for meter in [&state.ap_reads,&state.profile_reads] {
+                let peak=meter.peak.load(Ordering::SeqCst);
+                assert!(peak<=limit,"{peak} > {limit}");
+                if index==0 { assert_eq!(peak,1); } else { assert!(peak>1,"reads remained serial"); }
+            }
+            if round>0 {samples[index].push(elapsed);}
+        }
+    }
+    println!("Wi-Fi preflight 29 AP / 25 profile reads: serial_ms={:?}, bounded_ms={:?}",samples[0],samples[1]);
+    state.duplicate_point.store(true, Ordering::SeqCst);
+    assert_eq!(wifi_join::inspect_for_test(&client,&owner,target,8).await.unwrap_err(),"ambiguous-target");
+    state.duplicate_point.store(false, Ordering::SeqCst);
+    state.missing_profile.store(true, Ordering::SeqCst);
+    assert_eq!(wifi_join::inspect_for_test(&client,&owner,target,8).await.unwrap_err(),"unavailable");
+    assert_eq!(state.adds.load(Ordering::SeqCst),0);
+    assert_eq!(state.deletes.load(Ordering::SeqCst),0);
+}
+
+
+#[test]
+fn wifi_join_attempt_uuid_is_v4_and_unique() {
+    let mut values = std::collections::HashSet::new();
+    for _ in 0..256 {
+        let id=wifi_join::attempt_uuid().unwrap();
+        assert_eq!(id.len(),36);
+        for (i,b) in id.bytes().enumerate() {
+            if [8,13,18,23].contains(&i) { assert_eq!(b,b'-'); }
+            else { assert!(b.is_ascii_hexdigit() && !b.is_ascii_uppercase()); }
+        }
+        assert_eq!(id.as_bytes()[14],b'4');
+        assert!(b"89ab".contains(&id.as_bytes()[19]));
+        assert!(values.insert(id));
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "requires private dbus-daemon"]
+async fn private_bus_wifi_join_cleanup_never_deletes_concurrent_same_name_profile() {
+    let bus=PrivateBus::start();
+    let state=Arc::new(JoinState::default());
+    let _server=serve(&bus,&state).await;
+    let client=bus.client().await;
+    for (mode,expected,deletes) in [("reject-race","rejected",0),
+            ("lost-race","rejected",1),("foreign-return","cleanup-failed",1),
+            ("late-race","cleanup-failed",1)] {
+        state.foreign_created.store(false,Ordering::SeqCst);
+        state.created.store(false,Ordering::SeqCst);
+        state.active.store(false,Ordering::SeqCst);
+        *state.mode.lock().unwrap()=mode;
+        let mut req=join("Home",HOME);
+        req.expires=Instant::now()+CLEANUP_RESERVE+Duration::from_millis(800);
+        assert_eq!(join_action(&client,&req).await.1,expected,"{mode}");
+        assert!(state.foreign_created.load(Ordering::SeqCst),"{mode}");
+        assert_eq!(state.foreign_deletes.load(Ordering::SeqCst),0,"{mode}");
+        assert_eq!(state.deletes.load(Ordering::SeqCst),deletes,"{mode}");
+        assert!(!state.created.load(Ordering::SeqCst),"{mode}");
+    }
 }

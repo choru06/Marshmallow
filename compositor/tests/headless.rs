@@ -230,6 +230,7 @@ struct Client {
     workspace_active: std::collections::BTreeMap<u32, bool>,
     workspace_committed: Vec<String>,
     workspace_done: usize,
+    workspace_state_events: Vec<(u32, bool)>,
     membership_manager: Option<membership::MarshmallowWindowWorkspaceManagerV1>,
     membership_pending: std::collections::BTreeMap<String,u32>,
     membership_rows: std::collections::BTreeMap<String,u32>,
@@ -511,7 +512,9 @@ impl Dispatch<workspace_handle::ExtWorkspaceHandleV1, ()> for Client {
         match event {
             workspace_handle::Event::Id { id } => { state.workspace_ids.insert(key, id); }
             workspace_handle::Event::State { state: WEnum::Value(flags) } => {
-                state.workspace_active.insert(key, flags.contains(workspace_handle::State::Active));
+                let active = flags.contains(workspace_handle::State::Active);
+                state.workspace_active.insert(key, active);
+                state.workspace_state_events.push((key, active));
             }
             _ => {}
         }
@@ -765,9 +768,20 @@ fn workspace_activation_commits_atomically_and_updates_both_clients() {
     queue.roundtrip(&mut client).expect("request before commit");
     assert_eq!(client.workspace_committed, vec!["marshmallow:1".to_string()]);
     assert_eq!(client.keyboard_focus.as_ref(), Some(&window.surface));
+    client.workspace_state_events.clear();
+    observer.workspace_state_events.clear();
+    let client_done = client.workspace_done;
+    let observer_done = observer.workspace_done;
     manager.commit();
     wait_until(&mut queue, &mut client, "workspace two", |c| c.workspace_committed == ["marshmallow:2"] && c.keyboard_focus.is_none());
     wait_until(&mut observer_queue, &mut observer, "observer workspace two", |c| c.workspace_committed == ["marshmallow:2"]);
+    for (state, done) in [(&client, client_done), (&observer, observer_done)] {
+        let mut changes: Vec<_> = state.workspace_state_events.iter()
+            .map(|(id, active)| (state.workspace_ids[id].as_str(), *active)).collect();
+        changes.sort_unstable();
+        assert_eq!(changes, [("marshmallow:1", false), ("marshmallow:2", true)]);
+        assert_eq!(state.workspace_done, done + 1);
+    }
     let key = *client.workspace_ids.iter().find(|(_, id)| id.as_str() == "marshmallow:1").unwrap().0;
     client.workspace_handles.get(&key).unwrap().activate();
     manager.commit();
@@ -1196,6 +1210,32 @@ fn dynamic_layout_reflows_on_map_and_minimize_with_real_wayland_clients() {
     second_queue.roundtrip(&mut second_client).expect("minimize second");
     wait_until(&mut queue, &mut client, "remaining window fills again", |c| c.toplevel_size == Some(fill));
     assert_eq!(client.keyboard_focus.as_ref(), Some(&first.surface));
+}
+
+#[test]
+fn workspace_activation_survives_handle_destroy_but_not_manager_stop() {
+    let compositor = Compositor::start(&[]);
+    let (_connection, mut queue, mut client) = compositor.connect();
+    let (_observer_connection, mut observer_queue, mut observer) = compositor.connect();
+    wait_until(&mut queue, &mut client, "initial workspaces", |c| c.workspace_ids.len() == 9 && c.workspace_done > 0);
+    wait_until(&mut observer_queue, &mut observer, "observer initial workspaces", |c| c.workspace_done > 0);
+    let manager = Client::global(&client.workspace_manager, "ext_workspace_manager_v1");
+    let key = *client.workspace_ids.iter().find(|(_, id)| id.as_str() == "marshmallow:2").unwrap().0;
+    let two = client.workspace_handles.remove(&key).unwrap();
+    two.activate();
+    two.destroy();
+    queue.roundtrip(&mut client).expect("activate and destroy before commit");
+    observer_queue.roundtrip(&mut observer).expect("observe before commit");
+    assert_eq!(observer.workspace_committed, ["marshmallow:1"]);
+    manager.commit();
+    queue.roundtrip(&mut client).expect("flush commit after proxy destroy");
+    wait_until(&mut observer_queue, &mut observer, "committed despite proxy destroy", |c| c.workspace_committed == ["marshmallow:2"]);
+    let key = *client.workspace_ids.iter().find(|(_, id)| id.as_str() == "marshmallow:3").unwrap().0;
+    client.workspace_handles[&key].activate();
+    manager.stop();
+    queue.roundtrip(&mut client).expect("stop discards uncommitted activation");
+    observer_queue.roundtrip(&mut observer).expect("observe after stop");
+    assert_eq!(observer.workspace_committed, ["marshmallow:2"]);
 }
 
 #[test]
