@@ -114,6 +114,8 @@ def copy_folder(source, expected, destination, destination_id, cancel, progress=
         stage_id = None
         created = []
         directories = {}
+        directory_mtimes = {}
+        directory_receipts = {}
         published = False
         durable = True
         clean = True
@@ -134,6 +136,7 @@ def copy_folder(source, expected, destination, destination_id, cancel, progress=
                     os.mkdir(target, 0o700)
                     identity_created = directory_identity(os.lstat(target))
                     directories[target] = identity_created
+                    directory_mtimes[target] = identity[4]
                     created.append((target, True, identity_created))
                 else:
                     src = os.path.join(source_prefix, relative)
@@ -154,8 +157,13 @@ def copy_folder(source, expected, destination, destination_id, cancel, progress=
                     check_cancel(cancel)
                     fd = os.open(path, FLAGS)
                     try:
-                        if directory_identity(os.fstat(fd)) != identity:
+                        info = os.fstat(fd)
+                        if directory_identity(info) != identity:
                             raise ValueError('staging directory changed')
+                        # Restore mtime only after all children have been
+                        # created. Record the actual filesystem precision.
+                        os.utime(fd, ns=(info.st_atime_ns, directory_mtimes[path]))
+                        directory_receipts[path] = entry_identity(os.fstat(fd))
                         os.fsync(fd)
                     finally:
                         os.close(fd)
@@ -171,12 +179,12 @@ def copy_folder(source, expected, destination, destination_id, cancel, progress=
             # Pin the verified root through publication and final sync.
             staged_root = opened(name, dir_fd=stage)
             staged = _plan(staged_root, entry_identity(os.fstat(staged_root)), destination_id, cancel)
-            recorded = {path: (is_directory, identity) for path, is_directory, identity in created}
+            recorded = {path: (is_directory, directory_receipts[path] if is_directory else identity)
+                        for path, is_directory, identity in created}
             actual = {}
             for relative, is_directory, identity in staged:
                 path = os.path.join(prefix, relative) if relative else prefix
-                actual[path] = (is_directory, (identity[0], identity[1], stat.S_IFMT(identity[2]))
-                                if is_directory else identity)
+                actual[path] = (is_directory, identity)
             if actual != recorded:
                 raise ValueError('staging contents changed')
             if (entry_identity(os.lstat(source)) != expected
