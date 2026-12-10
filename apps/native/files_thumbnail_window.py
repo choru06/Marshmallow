@@ -1,4 +1,5 @@
 """Bounded viewport requests; one job in flight, no executor backlog."""
+from concurrent.futures import ThreadPoolExecutor
 from threading import Event
 
 MAX_VISIBLE = 48
@@ -73,8 +74,17 @@ class ThumbnailWindow:
                 return self.pending
         return None
 
-    def finish(self, job, source):
-        if job != self.pending:
+    def abort_submission(self, job):
+        """Release a reservation which never obtained a future."""
+        if self.pending is None or job != self.pending:
+            return False
+        self._retire()
+        self.pending = None
+        self.pending_cancel = None
+        return True
+
+    def finish(self, job, source, *, verify=None):
+        if self.pending is None or job != self.pending:
             return False
         self.pending = None
         self.pending_cancel = None
@@ -82,10 +92,38 @@ class ThumbnailWindow:
         if generation != self.generation or key not in self.visible:
             return False
         # Empty means attempted and failed: no retry storm on malformed input.
-        self.visible[key] = (source if isinstance(source, str) and source.isascii()
-                             and source.startswith('data:image/png;base64,')
-                             and len(source) <= MAX_SOURCE else '')
+        source = (source if isinstance(source, str) and source.isascii()
+                  and source.startswith('data:image/png;base64,')
+                  and len(source) <= MAX_SOURCE else '')
+        # A worker may finish just before the file is replaced. Recheck only
+        # a live, usable result, without reopening or decoding the file.
+        if source and verify is not None:
+            try:
+                verify(*key)
+            except (OSError, ValueError, RuntimeError):
+                source = ''
+        self.visible[key] = source
         return True
 
     def source(self, path):
         return self.visible.get(self._by_path.get(path)) or ''
+
+
+def submit_thumbnail(window, pool, load, decoder):
+    """Reserve one viewport job and return its owning pool, job and future."""
+    job = window.next_job()
+    if job is None:
+        return pool, None, None
+    path, expected = job[1]
+    try:
+        future = pool.submit(load, path, expected, decoder,
+                             cancelled=window.pending_cancel.is_set)
+    except (OSError, RuntimeError):
+        # submit() may have queued the job before thread startup failed.
+        # Cancel and replace the single-job pool, not just its viewport slot.
+        window.abort_submission(job)
+        pool.shutdown(wait=False, cancel_futures=True)
+        # A later viewport request can retry; do not immediately pump again
+        # or mark a valid image permanently failed due to worker exhaustion.
+        return ThreadPoolExecutor(max_workers=1, thread_name_prefix='mallow-thumbnail'), None, None
+    return pool, job, future

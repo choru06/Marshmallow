@@ -24,6 +24,7 @@ class BoardHost(AppHost):
         self._layout_undo = None
         self._layout_redo = None
         self._future = None
+        self._finishing = False
         self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='mallow-board')
         self._preview_paths = {}
         self._preview_version = None
@@ -107,7 +108,9 @@ class BoardHost(AppHost):
         self._boards, self._board, self._cards = boards, board, rows
         self._preview_paths, self._preview_version = paths, version
         self.boardChanged.emit()
-        current = set(paths.values())
+        # A boardChanged observer may have synchronously selected or loaded
+        # another board. Only the newest published snapshot owns previews.
+        current = set(self._preview_paths.values())
         for path in Path(self._temp.name).glob('*.jpg'):
             if path not in current:
                 path.unlink(missing_ok=True)
@@ -178,22 +181,40 @@ class BoardHost(AppHost):
                 paths.append(url.toLocalFile())
         except (ValueError, TypeError) as error:
             return self._error(error)
-        self._future = self._pool.submit(inspect_batch, paths)
+        try:
+            future = self._pool.submit(inspect_batch, paths)
+        except (RuntimeError, OSError):
+            self._pool.shutdown(wait=False, cancel_futures=True)
+            self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='mallow-board')
+            self._message('이미지 가져오기를 시작하지 못했습니다. 다시 시도하세요.')
+            return False
+        self._future = future
+        self._completion.watch(future)
         self._message('이미지 미리보기를 만드는 중…')
-        self._completion.watch(self._future)
         return True
 
     def _finish(self):
-        if self._future is None or not self._future.done():
+        if self._store is None or self._finishing or self._future is None or not self._future.done():
             return
-        future, self._future = self._future, None
+        self._finishing = True
+        error = None
         try:
-            rows, skipped = future.result()
+            rows, skipped = self._future.result()
             self._store.add(self._board, rows)
             self._reload(self._board)
-            self._message(f'{len(rows)}개 추가 · {skipped}개 건너뜀')
-        except Exception as error:
+        except Exception as exc:
+            error = exc
+        finally:
+            self._future = None
+            self._finishing = False
+        # Completion owns the board and its previews until the commit and
+        # publication finish. Only the final notification can start new work.
+        if self._store is None:
+            return
+        if error is not None:
             self._error(error)
+        else:
+            self._message(f'{len(rows)}개 추가 · {skipped}개 건너뜀')
 
     @staticmethod
     def _revision(value):

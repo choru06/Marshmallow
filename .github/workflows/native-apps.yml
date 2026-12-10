@@ -141,6 +141,7 @@ jobs:
           "$RUNNER_TEMP/mallowkit-qt/bin/python" -B -m unittest discover -s apps/native/tests -p test_qt_files_blend_thumbnail_fast.py -v
           "$RUNNER_TEMP/mallowkit-qt/bin/python" -B -m unittest discover -s apps/native/tests -p 'test_files*.py' -v
           "$RUNNER_TEMP/mallowkit-qt/bin/python" -B -m unittest discover -s apps/native/tests -p test_future_delivery_qt.py -v
+          "$RUNNER_TEMP/mallowkit-qt/bin/python" -B -m unittest discover -s apps/native/tests -p test_archive_host_qt.py -v
           "$RUNNER_TEMP/mallowkit-qt/bin/python" -B -m apps.native.tests.benchmark_future_delivery --samples 100
       - name: Real Qt Quick inputs and theme
         id: qml_suite

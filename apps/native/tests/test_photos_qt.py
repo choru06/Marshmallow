@@ -643,3 +643,98 @@ class PhotosTests(unittest.TestCase):
         finally:
             window.close()
             dispose_native_host(host, engine)
+
+    def test_rejected_photo_save_never_runs_after_retry(self):
+        from threading import Thread
+        from unittest.mock import patch
+        host = make_host("photos", reduced_motion=True)
+        try:
+            host._photos = [self.path]
+            host._set_photo(0, read_photo(self.path))
+            host.rotate()
+            self.assertTrue(host.dirty)
+            rejected = self.folder / "rejected.png"
+            accepted = self.folder / "accepted.png"
+            for error in (RuntimeError("thread"), OSError("thread")):
+                with patch.object(Thread, "start", side_effect=error):
+                    host.saveCopy(QUrl.fromLocalFile(str(rejected)))
+                self.assertFalse(host.busy)
+                self.assertTrue(host.dirty)
+                self.assertIn("다시 시도", host.status)
+            host.saveCopy(QUrl.fromLocalFile(str(accepted)))
+            host._future.result(timeout=2)
+            host._finish()
+            self.assertFalse(host.busy)
+            self.assertFalse(host.dirty)
+            self.assertFalse(rejected.exists())
+            self.assertTrue(accepted.is_file())
+        finally:
+            host.wait_for_photos()
+
+    def test_result_publication_keeps_worker_ownership_until_final_changed(self):
+        host = make_host("photos", reduced_motion=True)
+        observations = []
+        try:
+            def complete(value):
+                observations.append(("callback", host.busy, value))
+                host._start(lambda: 3, lambda _: self.fail("nested request"), "nested")
+                host._finish()
+                host._status = "committed"
+
+            def changed():
+                if not host.busy and host.status == "committed":
+                    observations.append(("next", host.busy))
+                    host._start(lambda: 4, lambda value: observations.append(("accepted", value)), "next")
+
+            host.changed.connect(changed)
+            host._start(lambda: 1, complete, "first")
+            host._future.result(timeout=2)
+            host._finish()
+            self.assertEqual(host.status, "next")
+            host._future.result(timeout=2)
+            host._finish()
+            self.assertEqual(observations, [("callback", True, 1), ("next", False), ("accepted", 4)])
+            self.assertFalse(host.busy)
+        finally:
+            host.wait_for_photos()
+
+    def test_busy_notification_can_close_the_photo_worker(self):
+        host = make_host("photos", reduced_motion=True)
+        observations = []
+        try:
+            def changed():
+                observations.append((host.busy, host._completion._future is host._future))
+                host.wait_for_photos()
+
+            host.changed.connect(changed)
+            host._start(lambda: 1, lambda _: self.fail("closed callback"), "busy")
+            self.assertEqual(observations, [(True, True)])
+            self.assertFalse(host.busy)
+            self.assertIsNone(host._callback)
+            host._start(lambda: 2, lambda _: self.fail("closed submission"), "closed")
+            QTest.qWait(10)
+            self.assertEqual(observations, [(True, True)])
+        finally:
+            host.wait_for_photos()
+
+    def test_completion_error_retires_photo_worker(self):
+        host = make_host("photos", reduced_motion=True)
+        try:
+            def fail(_):
+                raise FileExistsError()
+            host._start(lambda: 1, fail, "save")
+            host._future.result(timeout=2)
+            host._finish()
+            self.assertFalse(host.busy)
+            self.assertIn("같은 이름", host.status)
+
+            def unexpected(_):
+                raise TypeError("unexpected")
+            host._start(lambda: 1, unexpected, "save")
+            host._future.result(timeout=2)
+            with self.assertRaises(TypeError):
+                host._finish()
+            self.assertFalse(host.busy)
+            self.assertIsNone(host._callback)
+        finally:
+            host.wait_for_photos()

@@ -63,6 +63,7 @@ class PhotosHost(AppHost):
         self._completion = FutureDelivery(self, self._finish)
         self._future = None
         self._callback = None
+        self._closed = False
         self._photos = []
         self._thumb_overrides = {}
         self._folder = ""
@@ -164,20 +165,33 @@ class PhotosHost(AppHost):
             self._apply_edit(self._history.redo(), record=False)
 
     def _start(self, work, done, message):
-        if self.busy:
+        if self._closed or self.busy:
             return
-        self._future = self._pool.submit(work)
+        try:
+            future = self._pool.submit(work)
+        except (RuntimeError, OSError):
+            # submit() can enqueue before thread creation fails. Retire that
+            # executor so a rejected save cannot run on a subsequent start.
+            self._pool.shutdown(wait=False, cancel_futures=True)
+            self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="mallow-photos")
+            self._status = "사진 작업을 시작하지 못했습니다. 다시 시도하세요."
+            self.changed.emit()
+            return
+        self._future = future
         self._callback = done
         self._status = message
+        self._completion.watch(future)
         self.changed.emit()
-        self._completion.watch(self._future)
 
     def _finish(self):
         future = self._future
-        if future is None or not future.done():
+        if self._closed or future is None or not future.done() or self._callback is None:
             return
         callback = self._callback
-        self._future = self._callback = None
+        # Keep busy through every result publication; observers of preview,
+        # selection and collection changes must not start another operation
+        # before the old callback has finished committing its state.
+        self._callback = None
         try:
             callback(future.result())
         except NotesError as error:
@@ -188,7 +202,10 @@ class PhotosHost(AppHost):
             self._status = "같은 이름의 파일이 있습니다. 다른 이름을 선택하세요."
         except (ValueError, OSError):
             self._status = "사진을 열거나 저장하지 못했습니다. 파일 형식, 크기 및 권한을 확인하세요."
-        self.changed.emit()
+        finally:
+            self._future = None
+            if not self._closed:
+                self.changed.emit()
 
     def _refresh(self):
         key = (self._turns, self._ratio)
@@ -403,5 +420,9 @@ class PhotosHost(AppHost):
         self._start(work, done, "복사본을 저장하는 중입니다.")
 
     def wait_for_photos(self):
+        if self._closed:
+            return
+        self._closed = True
         self._completion.close()
         self._pool.shutdown(wait=True)
+        self._future = self._callback = None
