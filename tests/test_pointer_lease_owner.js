@@ -42,12 +42,12 @@ function fixture(source) {
     const outer=ancestor(null),inner=ancestor(outer);
     values.control={parent:inner,focusPolicy:1,activeFocus:false,
         forceActiveFocus(){this.activeFocus=true}};
-    const names=["hold","unhold"];
+    const names=["publishLease","hold","unhold"];
     const code=names.map(name=>{
         const match=source.match(new RegExp("^    function "+name+"\\([^]*?\\n    }","m"));
         assert.ok(match,name);return match[0];
     }).join("\n");
-    Object.assign(values,Function("scope","with(scope){"+code+"\nreturn {hold,unhold};}")(scope));
+    Object.assign(values,Function("scope","with(scope){"+code+"\nreturn {publishLease,hold,unhold};}")(scope));
     return {scope,callbacks,outer,inner,ledgers};
 }
 function check(f,expected){
@@ -100,5 +100,12 @@ test("destruction cannot acquire another lease from a notification",()=>{
     const f=fixture(source);f.scope.hold();
     f.scope.destroying=true;
     f.callbacks.holding=held=>{if(!held){f.callbacks.holding=null;f.scope.hold()}};
+    f.scope.unhold();check(f,0);
+});
+
+test("a view-list observer may replace a releasing owner without stale publication",()=>{
+    const f=fixture(source);f.scope.hold();
+    f.callbacks.views=views=>{if(views.length===0){f.callbacks.views=null;f.scope.hold()}};
+    f.scope.unhold();check(f,1);
     f.scope.unhold();check(f,0);
 });

@@ -20,8 +20,18 @@ Item {
     // Publish owner and leases together. QML observers may synchronously
     // replace a hold from holdingChanged or an ancestor's acquire/release.
     property var leaseState: ({owner:null, views:[]})
-    readonly property bool holding: leaseState.owner !== null
-    readonly property var lockedViews: leaseState.views
+    // These are explicit publications, not bindings to leaseState: a
+    // holdingChanged/lockedViewsChanged observer may synchronously replace
+    // the owner, which would reenter a derived QML binding evaluation.
+    property bool holding: false
+    property var lockedViews: []
+    function publishLease(next) {
+        leaseState = next;
+        if (leaseState !== next) return;
+        lockedViews = next.views;
+        if (leaseState !== next) return;
+        holding = next.owner !== null;
+    }
     property bool retiredContact: false
     property bool destroying: false
     MotionStyle { id: motion; theme: pull.theme; channel: "controls"; onSignatureChanged: if (rebound) pull.reset() }
@@ -44,7 +54,7 @@ Item {
         if (leaseState.owner !== null || retiredContact || destroying || !usable || !control) return;
         const owner = {};
         const target = control;
-        leaseState = {owner:owner, views:[]};
+        publishLease({owner:owner, views:[]});
         // Every scrolling ancestor holds still, so an outer sheet cannot take
         // the drag from a control inside a nested list. A returned token may
         // belong to a hold that was retired while acquireScrollLock ran.
@@ -58,7 +68,7 @@ Item {
                 if (node && typeof node.releaseScrollLock === "function") node.releaseScrollLock(token);
                 break;
             }
-            leaseState = {owner:owner, views:leaseState.views.concat([{view:node,token:token}])};
+            publishLease({owner:owner, views:leaseState.views.concat([{view:node,token:token}])});
             if (leaseState.owner !== owner) break;
             node = ancestor;
         }
@@ -71,7 +81,7 @@ Item {
         // Retire the old lease set before announcing holding=false. A new
         // hold started by an observer must not be cleared by this release.
         const views = leaseState.views;
-        leaseState = {owner:null, views:[]};
+        publishLease({owner:null, views:[]});
         for (const lease of views)
             if (lease.view && typeof lease.view.releaseScrollLock === "function")
                 lease.view.releaseScrollLock(lease.token);
