@@ -14,8 +14,7 @@ except ModuleNotFoundError as error:
 class HostHarness:
     def __init__(self):
         self._store = Mock()
-        self._store.unread_counts.return_value = {'new': 1}
-        self._store.feeds.return_value = [{'id': 'new', 'title': 'New'}]
+        self._store.feed_snapshot.return_value = [{'id': 'new', 'title': 'New', 'unread': 1}]
         self._store.mark_read_batch.return_value = 2
         self._feeds = [{'id': 'old', 'title': 'Old', 'unread': 2}]
         self._status = ''
@@ -50,7 +49,7 @@ class ReaderLocalWriteTests(unittest.TestCase):
             with self.subTest(method=method):
                 host = HostHarness()
                 host._store.import_subscriptions.return_value = 3
-                host._store.feeds.side_effect = sqlite3.OperationalError('readback')
+                host._store.feed_snapshot.side_effect = sqlite3.OperationalError('readback')
                 self.assertTrue(getattr(host, method)(*args))
                 self.assertTrue(host._local_readback_failed)
                 self.assertIn(expected, host._status)
@@ -60,7 +59,7 @@ class ReaderLocalWriteTests(unittest.TestCase):
                 getattr(host._store, write).assert_called_once()
                 self.assertFalse(host.reloadReader())
                 self.assertTrue(host._local_readback_failed)
-                host._store.feeds.side_effect = None
+                host._store.feed_snapshot.side_effect = None
                 self.assertTrue(host.reloadReader())
                 self.assertFalse(host._local_readback_failed)
                 self.assertEqual(host._feeds, [{'id': 'new', 'title': 'New', 'unread': 1}])
@@ -73,7 +72,7 @@ class ReaderLocalWriteTests(unittest.TestCase):
         self.assertFalse(host.removeReaderFeed('old'))
         self.assertFalse(host._local_readback_failed)
         self.assertIn('제거하지 못했습니다', host._status)
-        host._store.feeds.assert_not_called()
+        host._store.feed_snapshot.assert_not_called()
 
     def test_reentrant_new_work_owns_status(self):
         host = HostHarness()
@@ -90,7 +89,7 @@ class ReaderLocalWriteTests(unittest.TestCase):
         host._status = 'network worker'
         self.assertTrue(host.flagReader('a', 'starred', True))
         self.assertEqual(host._status, 'network worker')
-        host._store.unread_counts.side_effect = OSError('readback')
+        host._store.feed_snapshot.side_effect = OSError('readback')
         self.assertTrue(host.flagReader('a', 'starred', False))
         self.assertTrue(host._local_readback_failed)
         self.assertIn('기사 상태를 저장했습니다', host._status)

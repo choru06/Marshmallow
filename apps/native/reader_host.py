@@ -72,8 +72,7 @@ class ReaderHost(AppHost):
         self.readerStateChanged.emit()
 
     def _reload(self, *, message=None):
-        counts = self._store.unread_counts()
-        self._feeds = [dict(id=r['id'], title=r['title'], unread=counts.get(r['id'], 0)) for r in self._store.feeds()]
+        self._feeds = self._store.feed_snapshot()
         recovered = self._local_readback_failed
         self._local_readback_failed = False
         if message is not None:
