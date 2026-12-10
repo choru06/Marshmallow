@@ -44,6 +44,9 @@ pub enum DecorationPreference {
     Server,
 }
 
+pub const DEFAULT_MODAL_DIM_STRENGTH: f32 = 0.28;
+pub const MAX_MODAL_DIM_STRENGTH: f32 = 0.7;
+
 /// Validated `[appearance]` settings.
 #[derive(Debug, Clone)]
 pub struct AppearanceConfig {
@@ -60,6 +63,10 @@ pub struct AppearanceConfig {
     pub inner_gap: i32,
     pub outer_gap: i32,
     pub decoration_mode: DecorationPreference,
+    /// Dim a parented modal's parent window while the modal has focus.
+    pub dim_behind_modal: bool,
+    /// Scrim opacity over the parent, `0.0..=MAX_MODAL_DIM_STRENGTH`.
+    pub modal_dim_strength: f32,
 }
 
 impl Default for AppearanceConfig {
@@ -76,6 +83,8 @@ impl Default for AppearanceConfig {
             inner_gap: 0,
             outer_gap: 0,
             decoration_mode: DecorationPreference::Client,
+            dim_behind_modal: true,
+            modal_dim_strength: DEFAULT_MODAL_DIM_STRENGTH,
         }
     }
 }
@@ -105,6 +114,8 @@ impl PartialEq for AppearanceConfig {
             && self.inner_gap == other.inner_gap
             && self.outer_gap == other.outer_gap
             && self.decoration_mode == other.decoration_mode
+            && self.dim_behind_modal == other.dim_behind_modal
+            && self.modal_dim_strength.to_bits() == other.modal_dim_strength.to_bits()
     }
 }
 impl Eq for AppearanceConfig {}
@@ -123,6 +134,8 @@ pub struct RawAppearanceConfig {
     pub wallpaper_mode: Option<String>,
     pub inner_gap: Option<i32>,
     pub outer_gap: Option<i32>,
+    pub dim_behind_modal: Option<bool>,
+    pub modal_dim_strength: Option<f32>,
     pub decoration_mode: Option<String>,
 }
 
@@ -216,6 +229,13 @@ pub fn parse_appearance(raw: RawAppearanceConfig) -> Result<AppearanceConfig, St
             ));
         }
         config.inactive_opacity = opacity;
+    }
+    if let Some(enabled) = raw.dim_behind_modal { config.dim_behind_modal = enabled; }
+    if let Some(strength) = raw.modal_dim_strength {
+        if !strength.is_finite() {
+            return Err(format!("appearance.modal_dim_strength must be finite, got {strength}"));
+        }
+        config.modal_dim_strength = strength.clamp(0.0, MAX_MODAL_DIM_STRENGTH);
     }
     Ok(config)
 }
@@ -461,6 +481,22 @@ mod tests {
         let mut other = AppearanceConfig::default();
         other.background_color[0] += 0.01;
         assert_ne!(AppearanceConfig::default(), other);
+    }
+
+    #[test]
+    fn modal_dim_defaults_and_clamps() {
+        let defaults = parse_appearance(RawAppearanceConfig::default()).unwrap();
+        assert!(defaults.dim_behind_modal);
+        assert_eq!(defaults.modal_dim_strength, 0.28);
+        let raw = |on, strength| RawAppearanceConfig { dim_behind_modal: on, modal_dim_strength: strength, ..Default::default() };
+        assert!(!parse_appearance(raw(Some(false), None)).unwrap().dim_behind_modal);
+        for (input, expected) in [(0.0, 0.0), (0.5, 0.5), (0.7, 0.7), (0.9, 0.7), (-1.0, 0.0)] {
+            assert_eq!(parse_appearance(raw(None, Some(input))).unwrap().modal_dim_strength, expected);
+        }
+        assert!(parse_appearance(raw(None, Some(f32::NAN))).is_err());
+        assert!(toml::from_str::<RawAppearanceConfig>("dim_behind_modal = \"yes\"").is_err());
+        assert!(toml::from_str::<RawAppearanceConfig>("dim_behind_modal = false
+modal_dim_strength = 0.4").is_ok());
     }
 
     #[test]

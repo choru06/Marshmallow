@@ -106,6 +106,8 @@ viewport_columns = 2
 viewport_animation_ms = 180
 # Map/restore fade-in; floating-workspace minimize/close fade-out and close shrink. 0 disables.
 window_animation_ms = 160
+# Directional workspace-switch glide with crossfade, interruptible; 0 switches instantly (max 600).
+workspace_animation_ms = 220
 # Three-finger horizontal swipe in page and continuous strip modes; velocity-based settling.
 viewport_swipe = true
 # Super+right-button drag: page divider or focused strip tile left/right edge (precision widths).
