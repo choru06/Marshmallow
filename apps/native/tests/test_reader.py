@@ -50,7 +50,7 @@ class ReaderTests(unittest.TestCase):
             self.assertFalse(public_address(ip), ip)
         self.assertTrue(public_address('8.8.8.8'))
         rows = [(2,1,6,'',('8.8.8.8',443)),(2,1,6,'',('127.0.0.1',443))]
-        with patch('apps.native.reader_network.socket.getaddrinfo', return_value=rows):
+        with patch('apps.native.reader_network._lookup', return_value=rows):
             with self.assertRaisesRegex(ValueError, 'non-public'):
                 resolve('example.org')
 
@@ -109,7 +109,9 @@ class ReaderTests(unittest.TestCase):
             conn = transport.return_value
             conn.getresponse.return_value = Response(RSS, headers={'Content-Length': str(len(RSS))})
             self.assertEqual(fetch_feed(URL)[0], 'Example')
-            dns.assert_called_once_with('example.org')
+            dns.assert_called_once()
+            self.assertEqual(dns.call_args.args[0], 'example.org')
+            self.assertIsInstance(dns.call_args.args[1], (int, float))
             self.assertEqual(conn.request.call_args.args[:2], ('GET', '/feed'))
             self.assertEqual(conn.request.call_args.kwargs['headers']['Accept-Encoding'], 'identity')
             for response in (Response(b'', 302, {'Location': 'https://127.0.0.1/'}),
