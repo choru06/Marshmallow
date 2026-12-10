@@ -135,7 +135,10 @@ impl State {
             Ok(())
         });
         match outcome {
-            Ok(()) => info!("config reloaded; autostart remains startup-only"),
+            Ok(()) => {
+                info!("config reloaded; autostart remains startup-only");
+                self.emit_ipc_event(crate::ipc::IpcEvent::ConfigReloaded);
+            }
             Err(err) => {
                 if let Some(monitor) = &mut self.zone_profile_monitor {
                     monitor.discard_observations();
@@ -165,7 +168,18 @@ impl State {
         let input_changed = self.config.input != config.input;
         let outputs_changed = self.config.outputs != config.outputs;
         let appearance_changed = self.config.appearance != config.appearance;
+        let gaps_changed = self.config.appearance.inner_gap != config.appearance.inner_gap
+            || self.config.appearance.outer_gap != config.appearance.outer_gap;
+        self.wallpaper_paint.reload();
+        if self.config.appearance.wallpaper.is_some() || config.appearance.wallpaper.is_some() {
+            self.needs_redraw = true;
+        }
         self.config = config;
+        if gaps_changed {
+            self.auto_layout_dirty = true;
+            self.needs_redraw = true;
+            self.refit_tiling_gaps();
+        }
         self.settle_disabled_motion();
         // No spawn call here: reloading autostart data never launches programs.
         if membership_changed {
@@ -244,6 +258,29 @@ mod tests {
             server.pump();
             assert!(Instant::now() < deadline, "reload did not complete");
         }
+    }
+
+    #[test]
+    fn gap_reload_marks_layout_dirty_and_refits_existing_tiles() {
+        let mut server = TestServer::new();
+        let mut client = server.connect();
+        let first = server.window(&mut client, 160, 120);
+        let _second = server.window(&mut client, 160, 120);
+        server.state.toggle_auto_layout();
+        server.state.refresh_auto_layout();
+        let mut config = server.state.config.clone();
+        config.appearance.inner_gap = 12;
+        config.appearance.outer_gap = 20;
+        server.state.needs_redraw = false;
+        server.state.apply_config(config).unwrap();
+        assert!(server.state.auto_layout_dirty);
+        assert!(server.state.needs_redraw);
+        assert_eq!(server.state.space.element_location(&first.window).unwrap(), (20, 20).into());
+        let mut config = server.state.config.clone();
+        config.appearance.inner_gap = 0;
+        config.appearance.outer_gap = 0;
+        server.state.apply_config(config).unwrap();
+        assert_eq!(server.state.space.element_location(&first.window).unwrap(), (0, 0).into());
     }
 
     #[test]

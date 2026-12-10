@@ -152,6 +152,7 @@ macro_rules! scene {
             overview: $state.overview.as_ref().map(|view| (view, &$state.overview_paint)),
             overview_exit: $state.overview_exit.as_ref().map(|exit| (exit, &$state.overview_paint)),
             strip_preview: $state.strip_reorder_preview().map(|preview| (preview, &$state.strip_ghost_paint, &$state.strip_marker_paint)),
+            wallpaper: Some(&$state.wallpaper_paint),
             focus_ring: Some((&$state.focus_ring_paint, &$state.config.appearance, $state.focused_window())),
         }
     }};
@@ -437,6 +438,7 @@ impl State {
             thumbnail_paint: &self.assist_thumbnail_paint,
             overview: self.overview.as_ref().map(|view| (view, &self.overview_paint)),
             overview_exit: self.overview_exit.as_ref().map(|exit| (exit, &self.overview_paint)),
+            wallpaper: Some(&self.wallpaper_paint),
             focus_ring: Some((&self.focus_ring_paint, &self.config.appearance, focused_window)),
         };
         match extra.backend.render(&scene, pending && extra.lock_epoch != Some(epoch)) {
@@ -502,6 +504,7 @@ impl State {
             assist_cards: Vec::new(), thumbnail_paint: &self.assist_thumbnail_paint,
             overview: self.overview.as_ref().map(|view| (view, &self.overview_paint)),
             overview_exit: self.overview_exit.as_ref().map(|exit| (exit, &self.overview_paint)),
+            wallpaper: Some(&self.wallpaper_paint),
             focus_ring: Some((&self.focus_ring_paint, &self.config.appearance, focused_window)),
         };
         match extra.backend.capture(&scene, path) {
@@ -568,6 +571,7 @@ impl State {
             thumbnail_paint: &self.assist_thumbnail_paint,
             overview: self.overview.as_ref().map(|view| (view, &self.overview_paint)),
             overview_exit: self.overview_exit.as_ref().map(|exit| (exit, &self.overview_paint)),
+            wallpaper: Some(&self.wallpaper_paint),
             focus_ring: Some((&self.focus_ring_paint, &self.config.appearance, focused_window)),
         };
         extra.backend.capture_rgba(&scene).map_err(|err| err.to_string())
