@@ -319,9 +319,14 @@ function unicodeWhitespace(cp) {
         || cp === 0x2028 || cp === 0x2029 || cp === 0x202F || cp === 0x205F
         || cp === 0x3000 || cp === 0xFEFF;
 }
-function scan(text) {
+function scan(text, boundaryLimit) {
     text = String(text);
-    if (!/[^\x00-\x7F\uAC00-\uD7A3]/.test(text)) return scanSimple(text);
+    if (!/[^\x00-\x7F\uAC00-\uD7A3]/.test(text)) {
+        if (boundaryLimit === undefined) return scanSimple(text);
+        return text.charCodeAt(boundaryLimit - 1) === 13 && text.charCodeAt(boundaryLimit) === 10
+            ? boundaryLimit - 1 : boundaryLimit;
+    }
+    let lastBoundary = 0;
     if (!unicodePages && text.length >= 1024) buildUnicodePages();
     const pages = text.length >= 1024 ? unicodePages : null;
     let characters = 0, nonSpace = 0, words = 0, lines = 0, bytes = 0;
@@ -335,6 +340,8 @@ function scan(text) {
     // Walk the original UTF-16 string without materializing scalar substrings.
     // Decode surrogate pairs via charCodeAt to avoid Node 24/V8 vm codePointAt JIT miscompilation on lone surrogates.
     for (let cursor = 0; cursor < text.length;) {
+        const start = cursor;
+        if (boundaryLimit !== undefined && start > boundaryLimit) return lastBoundary;
         const unit = text.charCodeAt(cursor++);
         let cp = unit;
         if (unit >= 0xD800 && unit <= 0xDBFF && cursor < text.length) {
@@ -356,6 +363,7 @@ function scan(text) {
         // through all boundary rules (Prepend, jamo, marks, etc.).
         if (simple && lastSimple) {
             if (!(last === 0x0D && cp === 0x0A)) {
+                if (boundaryLimit !== undefined) lastBoundary = start;
                 characters++;
                 if (!whitespace) nonSpace++;
             }
@@ -399,6 +407,7 @@ function scan(text) {
         else if ((isVowelJamo(last) || isLvSyllable(last)) && (isVowelJamo(cp) || isTailJamo(cp))) joins = true;
         else if ((isTailJamo(last) || isSyllable(last)) && isTailJamo(cp)) joins = true;
         if (!joins) {
+            if (boundaryLimit !== undefined) lastBoundary = start;
             characters++;
             regionalRun = 0;
             indic = 0;
@@ -427,7 +436,25 @@ function scan(text) {
         else if (!(extend && cp !== 0x200C) && cp !== 0x200D) indic = 0;
         last = cp;
     }
+    if (boundaryLimit !== undefined) return lastBoundary;
     return {characters, nonSpace, words, lines, bytes};
+}
+
+// A UTF-16 display budget, not a grapheme count. Inspect at most the
+// budget plus one complete scalar of lookahead. A grapheme boundary is
+// decided by its left context and the next scalar, not the hidden tail.
+function graphemePrefix(text, limit) {
+    const value = String(text);
+    if (!Number.isSafeInteger(limit) || limit <= 0) return "";
+    if (value.length <= limit) return value;
+    const prefix = value.slice(0, limit + 2);
+    return value.slice(0, scan(prefix, limit));
+}
+function elideGraphemes(text, limit) {
+    const value = String(text);
+    if (!Number.isSafeInteger(limit) || limit <= 0) return "";
+    if (value.length <= limit) return value;
+    return graphemePrefix(value, limit - 1) + "…";
 }
 
 function graphemes(text) { return scan(String(text)).characters; }

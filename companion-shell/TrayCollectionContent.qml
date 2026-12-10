@@ -3,6 +3,7 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Layouts
 import "ListSync.js" as ListSync
+import "TextTools.js" as TextTools
 import "icons/Fluent.js" as Fluent
 
 ColumnLayout {
@@ -121,11 +122,7 @@ ColumnLayout {
         return item ? String(item.title || item.tooltipTitle || item.id || item.objectName || "앱") : "앱";
     }
     function titleFor(item) {
-        const title = fullTitleFor(item);
-        if (title.length <= 80) return title;
-        // Keep the visual budget without splitting a UTF-16 surrogate pair.
-        const end = title.charCodeAt(78);
-        return title.slice(0, end >= 0xd800 && end <= 0xdbff ? 78 : 79) + "…";
+        return TextTools.elideGraphemes(fullTitleFor(item), 80);
     }
     function canSecondary(item) {
         return !!item && !item.onlyMenu && typeof item.secondaryActivate === "function";
