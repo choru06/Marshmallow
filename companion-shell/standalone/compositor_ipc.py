@@ -21,9 +21,21 @@ QUERIES = ("status", "outputs", "windows", "workspaces", "reload")
 
 def find_compositor_bin():
     """Return the compositor executable path, or None when it cannot be found."""
+    # The session launcher and installed wrapper publish the selected binary
+    # separately from MARSHMALLOW_COMPOSITOR, which names the backend.
+    override = os.environ.get("MARSHMALLOW_COMPOSITOR_BIN")
+    if override:
+        selected = shutil.which(override)
+        # An explicitly selected executable must not silently fall back to a
+        # potentially incompatible installed compositor.
+        if selected is None:
+            return None
+        return selected if os.path.isabs(selected) else os.path.join(os.getcwd(), selected)
+    # Retain compatibility with the old explicit path override, but never
+    # execute a bare backend label such as "marshmallow" from the current dir.
     override = os.environ.get("MARSHMALLOW_COMPOSITOR")
-    if override and os.path.isfile(override) and os.access(override, os.X_OK):
-        return override
+    if override and os.sep in override and os.path.isfile(override) and os.access(override, os.X_OK):
+        return override if os.path.isabs(override) else os.path.join(os.getcwd(), override)
     found = shutil.which(BIN_NAME)
     if found:
         return found
