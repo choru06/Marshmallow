@@ -74,7 +74,6 @@ Button {
         // Do not alter semantic accent/hover/focus/disabled backgrounds.
         preserveContentColor: control.primary || !control.enabled || control.down || control.hovered || control.checked || control.visualFocus
         decorative: false
-        radius: Math.min(control.theme.radius, width / 2, height / 2)
         color: !control.enabled ? (control.theme.controlSurface || control.theme.card)
               : control.down
               ? (control.primary ? (control.theme.pressedStrong || control.theme.accent) : (control.theme.pressed || control.theme.tint))

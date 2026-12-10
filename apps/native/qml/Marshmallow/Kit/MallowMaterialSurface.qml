@@ -43,7 +43,7 @@ Rectangle {
     readonly property bool gpuActive: optics.status === Loader.Ready
     readonly property bool localBlurActive: blur.status === Loader.Ready
     readonly property bool finishActive: finish.status === Loader.Ready
-    radius: Math.min(theme.radius, width / 2, height / 2)
+    radius: Math.min(Catalog.roleRadius(theme,surfaceRole,theme.radius), width / 2, height / 2)
     color: theme.card
 
     // A single local, app-owned background is eligible for sampling. It is

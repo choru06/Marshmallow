@@ -5,7 +5,7 @@ from pathlib import Path
 
 from apps.native.theme_reload import snapshot_key, effective_preferences, initial_snapshot
 from apps.native.theme_reload import initial_snapshot as prime_snapshot
-from apps.native.core import normalize_surface_optics
+from apps.native.core import normalize_surface_optics, normalize_surface_radii
 
 
 class ThemeReloadTests(unittest.TestCase):
@@ -40,6 +40,19 @@ class ThemeReloadTests(unittest.TestCase):
         self.assertNotEqual(first, second)
         (self.source / "design.json").write_text("{\"radius\":2}", encoding="utf-8")
         self.assertNotEqual(second, self.key())
+
+    def test_role_radii_are_bounded_and_invalidate_theme_identity(self):
+        values = normalize_surface_radii({"panel": 0, "dock": 90, "widget": 12.5,
+                                         "control": True, "unknown": 22})
+        self.assertEqual(values, {"panel": 8, "dock": 40, "widget": 13, "control": -1})
+        self.assertEqual(normalize_surface_radii(None), dict.fromkeys(values, -1))
+        self.assertEqual(normalize_surface_radii({"panel": float("inf")})["panel"], -1)
+        before = self.key()
+        self.prefs["appearance_settings"]["surfaceRadii"] = values
+        after = self.key()
+        self.assertNotEqual(before, after)
+        values["control"] = 16
+        self.assertNotEqual(after, self.key())
 
     def test_optics_channels_are_bounded_and_invalidate_theme_identity(self):
         data = {"panel": {"glossStrength": 0, "textureStrength": 90.5},

@@ -197,6 +197,51 @@ Item {
             flush();
             compare(config.usesBackdropBlur, false);
         }
+        function test_role_curvature_stage_preview_apply_and_reset_preserve_other_axes() {
+            config.applyOptions(config.normalized({surfaceRoundness:24,animationsEnabled:false,
+                reducedMotion:true,material:"porcelain",surfaceOptics:{control:{glossStrength:0}},
+                surfaceMaterials:{dock:"jelly"}}));
+            const initial=config.currentOptions();
+            studio.mode="mix";
+            verify(studio.beginRecipeDraft());
+            activate("toggleRoleOptics");
+            const roleSelector=control("roleOpticsRole");
+            roleSelector.chooseIndex(3);
+            activate("inheritRoleRadius");
+            const slider=control("surfaceRadius_controlSlider");
+            slider.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Home);
+            compare(studio.detailOptions.surfaceRadii.control,8);
+            compare(config.surfaceRadii.control,-1);
+            compare(config.surfaceRoundness,24);
+            compare(store.writeCount,0);
+            const preview=control("themeDraftPreview");
+            compare(findChild(preview,"previewControl").radius,8);
+            compare(findChild(preview,"previewPanel").radius,24);
+            const explicit=specimen(buttonComponent,{theme:config,curve:12});
+            compare(explicit.curve,12);
+            verify(studio.applyRecipeDraft()); flush();
+            compare(config.surfaceRadii.control,8);
+            compare(config.surfaceMaterials.dock,"jelly");
+            compare(config.surfaceOptics.control.glossStrength,0);
+            compare(config.surfaceRoundness,24);
+            const live=specimen(buttonComponent,{theme:config});
+            compare(live.curve,8);
+            compare(explicit.curve,12);
+            verify(waitForRendering(live));
+            const before=grabImage(live);
+            config.setOption("surfaceRoundness",36); flush();
+            compare(live.curve,8);
+            compare(explicit.curve,12);
+            activate("resetRoleRadii"); flush();
+            compare(config.surfaceRadii.control,-1);
+            compare(live.curve,36);
+            compare(explicit.curve,12);
+            verify(waitForRendering(live));
+            verify(!grabImage(live).equals(before));
+            compare(config.surfaceMaterials.dock,initial.surfaceMaterials.dock);
+            compare(config.surfaceOptics.control.glossStrength,initial.surfaceOptics.control.glossStrength);
+        }
         function test_role_selectors_update_the_live_preview_with_keyboard_input() {
             studio.mode = "mix";
             workspace.viewport.width = 300;
