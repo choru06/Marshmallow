@@ -511,18 +511,35 @@ ColumnLayout {
                     text: "어두운 색상을 읽지 못해 밝게 표시"
                     color: studio.theme.berry
                 }
-                RowLayout {
+                GridLayout {
+                    id: heroActions
+                    objectName: "themeHeroActions"
                     Layout.fillWidth: true
-                    spacing: 8
+                    columnSpacing: 8
+                    rowSpacing: 8
+                    // Allocate by the actual font rather than splitting the row equally.
+                    readonly property real undoWidth: Math.max(48, Math.ceil(undoMetrics.advanceWidth) + 28)
+                    readonly property real saveWidth: saveButton.implicitWidth
+                    columns: width >= undoWidth + saveWidth + columnSpacing ? 2 : 1
+                    TextMetrics {
+                        id: undoMetrics
+                        text: undoButton.fullLabel
+                        font.family: studio.theme.fontFamily
+                        font.variableAxes: studio.theme.fontAxes(Font.DemiBold)
+                        font.pixelSize: studio.theme.typeScale.control
+                        font.weight: Font.DemiBold
+                    }
                     TouchButton {
+                        id: undoButton
                         objectName: "undoTheme"
                         theme: studio.theme
                         curve: 10
                         baseHeight: 48
                         Layout.fillWidth: true
-                        Layout.preferredWidth: 1
-                        text: "되돌리기"
-                        label: studio.theme.themeUndoLabel === "직전 설정" ? "직전 설정으로 되돌리기" : "‘" + studio.theme.themeUndoLabel + "’로 되돌리기"
+                        Layout.preferredWidth: heroActions.columns === 2 ? heroActions.undoWidth : 1
+                        readonly property string fullLabel: studio.theme.themeUndoLabel === "직전 설정" ? "직전 설정으로 되돌리기" : "‘" + studio.theme.themeUndoLabel + "’로 되돌리기"
+                        text: width >= heroActions.undoWidth ? fullLabel : "되돌리기"
+                        label: fullLabel
                         ToolTip.visible: hovered || visualFocus
                         ToolTip.text: label
                         enabled: !studio.composing && studio.theme.canUndoTheme === true
@@ -535,8 +552,8 @@ ColumnLayout {
                         curve: 10
                         baseHeight: 48
                         Layout.fillWidth: true
-                        Layout.preferredWidth: 1
-                        text: "꾸밈 저장"
+                        Layout.preferredWidth: heroActions.columns === 2 ? heroActions.saveWidth : 1
+                        text: studio.composing ? "꾸밈 저장" : "이 모습 저장"
                         Accessible.checkable: true
                         Accessible.checked: studio.saveOpen
                         onClicked: {
@@ -546,6 +563,11 @@ ColumnLayout {
                                 lookName.forceActiveFocus(Qt.OtherFocusReason);
                         }
                     }
+                }
+                Caption {
+                    objectName: "themeUndoTarget"
+                    visible: undoButton.enabled && undoButton.text !== undoButton.fullLabel
+                    text: undoButton.fullLabel
                 }
                 RevealPanel {
                     objectName: "themeSaveReveal"
@@ -1022,7 +1044,7 @@ ColumnLayout {
         GridLayout {
             objectName: "recipeFilter"
             Layout.fillWidth: true
-            columns: width >= 720 ? 7 : width >= 600 ? 4 : width >= 330 ? 3 : 2
+            columns: width >= 660 ? 7 : width >= 600 ? 4 : width >= 330 ? 3 : 2
             columnSpacing: 6
             rowSpacing: 6
             Repeater {
