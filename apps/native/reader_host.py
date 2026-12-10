@@ -1,5 +1,6 @@
 """Qt bridge for explicit, single-feed refresh and local reading state."""
 from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 import sqlite3
 from PySide6.QtCore import Property, Signal, Slot, QUrl
 from PySide6.QtGui import QDesktopServices
@@ -150,9 +151,31 @@ class ReaderHost(AppHost):
         except ValueError:
             self._message('HTTPS 피드 주소를 확인하세요. 사용자 정보·별도 포트·프래그먼트는 지원하지 않습니다.')
             return False
+        # CPython may enqueue work before a failing Thread.start(). Admission
+        # belongs to this exact submission, not the next successful request.
+        admission = Event()
+        approved = False
+        fetcher = self._fetcher
+        pool = self._pool
+
+        def fetch_if_admitted():
+            admission.wait()
+            if not approved:
+                raise RuntimeError('reader fetch not admitted')
+            return fetcher(url)
+
         try:
-            future = self._pool.submit(self._fetcher, url)
+            future = pool.submit(fetch_if_admitted)
+            approved = True
         except (RuntimeError, OSError):
+            future = None
+        finally:
+            admission.set()
+        if future is None:
+            # No accepted job is in flight. Retire the failed queue before
+            # notifying observers, who may immediately retry or close.
+            pool.shutdown(wait=False, cancel_futures=True)
+            self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='mallow-reader')
             self._message('피드 갱신을 시작하지 못했습니다. 다시 시도하세요.')
             return False
         self._job = (url, existing)

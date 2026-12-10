@@ -2,7 +2,7 @@
 from concurrent.futures import Future
 import sqlite3
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 try:
     from apps.native.reader_host import ReaderHost
@@ -109,14 +109,22 @@ class ReaderHostHandoffTests(unittest.TestCase):
 
     def test_submission_failure_leaves_no_job_and_batch_can_advance(self):
         host = Harness()
-        host._pool.submit.side_effect = RuntimeError('fixture submit failed')
-        self.assertFalse(host.subscribeReader(A))
-        self.assertIsNone(host._job)
-        self.assertFalse(host.readerBusy)
-        host._completion.watch.assert_not_called()
-        self.assertIn('시작하지 못했습니다', host._status)
-        host._pool.submit.side_effect = [RuntimeError('fixture submit failed'), finished()]
-        self.assertTrue(host.refreshAllReader())
+        first = host._pool
+        second, third = Mock(), Mock()
+        first.submit.side_effect = RuntimeError('fixture submit failed')
+        second.submit.side_effect = RuntimeError('fixture submit failed')
+        third.submit.return_value = finished()
+        with patch('apps.native.reader_host.ThreadPoolExecutor', side_effect=[second, third]):
+            self.assertFalse(host.subscribeReader(A))
+            self.assertIsNone(host._job)
+            self.assertFalse(host.readerBusy)
+            self.assertIs(host._pool, second)
+            first.shutdown.assert_called_once_with(wait=False, cancel_futures=True)
+            host._completion.watch.assert_not_called()
+            self.assertIn('시작하지 못했습니다', host._status)
+            self.assertTrue(host.refreshAllReader())
+        self.assertIs(host._pool, third)
+        second.shutdown.assert_called_once_with(wait=False, cancel_futures=True)
         self.assertEqual(host._job, (B, True))
         self.assertEqual(host._batch_done, 1)
         self.assertEqual(host._batch_failed, 1)
@@ -136,15 +144,20 @@ class ReaderHostHandoffTests(unittest.TestCase):
 
     def test_close_during_failed_batch_start_does_not_publish_old_summary(self):
         host = Harness()
-        host._pool.submit.side_effect = RuntimeError('fixture submit failed')
+        retired, replacement = host._pool, Mock()
+        retired.submit.side_effect = RuntimeError('fixture submit failed')
         host.readerStateChanged.emit.side_effect = host.close_reader
-        self.assertTrue(host.refreshAllReader())
+        with patch('apps.native.reader_host.ThreadPoolExecutor', return_value=replacement):
+            self.assertTrue(host.refreshAllReader())
         self.assertIsNone(host._store)
         self.assertEqual(host._batch_done, 0)
         self.assertEqual(host._batch_failed, 0)
         self.assertIn('시작하지 못했습니다', host._status)
         host.readerStateChanged.emit.assert_called_once()
-        host._pool.submit.assert_called_once()
+        retired.submit.assert_called_once()
+        retired.shutdown.assert_called_once_with(wait=False, cancel_futures=True)
+        replacement.submit.assert_not_called()
+        replacement.shutdown.assert_called_once_with(wait=True, cancel_futures=True)
 
     def test_committed_merge_and_readback_failure_are_distinct(self):
         for batch in (False, True):
