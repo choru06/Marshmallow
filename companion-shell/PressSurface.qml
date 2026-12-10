@@ -159,6 +159,38 @@ MaterialSurface {
         pressed: surface.pressed
         onSuppressedChanged: if (suppressed) surface.stopRipple()
     }
+    // Quiet craft edge: a 1px ink hairline plus a 1px top specular rim, drawn as
+    // children so border.width, colour and the tactile-rim contract stay intact.
+    // Strong, selected and fully transparent (plain) faces keep their own look.
+    readonly property bool quietEdge: !strong && !selected && baseColor.a > 0 && width >= 8 && height >= 8
+    Rectangle {
+        objectName: "pressHairline"
+        anchors.fill: parent
+        radius: surface.radius
+        color: "transparent"
+        antialiasing: true
+        enabled: false
+        Accessible.ignored: true
+        visible: surface.quietEdge && surface.theme.highContrast !== true
+        border.width: 1
+        border.color: Qt.rgba(surface.theme.ink.r, surface.theme.ink.g, surface.theme.ink.b,
+                              surface.hovered || surface.visualPressed ? 0.18 : 0.10)
+    }
+    Rectangle {
+        objectName: "pressSpecularRim"
+        anchors.top: parent.top
+        anchors.topMargin: 1
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.leftMargin: Math.max(2, surface.radius * 0.7)
+        anchors.rightMargin: anchors.leftMargin
+        height: 1
+        enabled: false
+        Accessible.ignored: true
+        visible: surface.quietEdge && surface.theme.highContrast !== true
+                 && surface.theme.reduceTransparency !== true && width > 4
+        color: surface.theme.isDark ? Qt.rgba(1, 1, 1, 0.14) : Qt.rgba(1, 1, 1, 0.68)
+    }
     // A native rounded gradient, not a Canvas, layer capture or separate
     // animation. Only the outer six logical pixels change; the label's
     // background remains the existing state colour. It follows the painted

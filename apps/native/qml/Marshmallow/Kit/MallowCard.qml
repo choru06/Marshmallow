@@ -3,7 +3,10 @@ import QtQuick
 MallowMaterialSurface {
     surfaceRole: "widget"
     material: theme.cardMaterial || "milk"
-    color: theme.card
+    glassEdge: true
+    // Frosted pastel card; fully opaque when transparency is reduced or contrast is high.
+    color: theme.reduceTransparency === true || theme.highContrast === true
+        ? theme.card : Qt.rgba(theme.card.r, theme.card.g, theme.card.b, 0.84)
     effectOpacity: theme.cardFxOpacity || 0
     border.width: theme.highContrast || material !== "milk" ? 1 : 0
     border.color: theme.accent
