@@ -10,23 +10,24 @@ const logic = new Function(logicSource.replace(/^\.pragma library\s*$/m,"") + "\
 const Qt = {NoModifier:0, KeypadModifier:16, ShiftModifier:1, ControlModifier:2, AltModifier:4,
     LeftButton:1, RightButton:2, MiddleButton:4, BackButton:8, ForwardButton:16};
 function fixture() {
-    let observation=logic.fresh(), sources=[], keyState={observation,sources}, notify=null;
-    const atomic = cardSource.includes("property var keyState:");
+    let observation=logic.fresh(), sources=[], keyState={observation,sources}, notify=null, observationNotify=null;
+    const direct = cardSource.includes("property var observation: Logic.fresh()");
+    const atomic = !direct && cardSource.includes("property var keyState:");
     const ctx=vm.createContext({
         Logic:logic, Qt, testing:true, windowActive:true, testPad:{activeFocus:true},
         keyGroup:"basic", sessionGeneration:0, touchObservation:logic.freshTouch(), penObservation:[],
         keyId:key=>key===65?"a":key===37?"left":""
     });
     Object.defineProperties(ctx, {
-        observation:{get:()=>atomic?keyState.observation:observation,set:v=>{observation=v;}},
+        observation:{get:()=>atomic?keyState.observation:observation,set:v=>{observation=v;if(observationNotify)observationNotify();}},
         heldKeySources:{get:()=>atomic?keyState.sources:sources,set:v=>{sources=v;if(notify)notify();}},
-        keyState:{get:()=>keyState,set:v=>{keyState=v;if(notify)notify();}}
+        keyState:{get:()=>keyState,set:v=>{keyState=v;if(atomic&&notify)notify();}}
     });
     for (const name of ["handleKey","publishKeyState","releaseHeldKeys","retireContacts","newSession","recordClick","recordDoubleClick","recordWheel"]) {
         const at=cardSource.indexOf("    function "+name+"(");
         if(at>=0)vm.runInContext(cardSource.slice(at,cardSource.indexOf("\n    }",at)+6),ctx);
     }
-    return {ctx, onPublish(fn){notify=fn;}, key(scan,key,down,repeat=false,modifiers=0){
+    return {ctx, onPublish(fn){notify=fn;}, onObservation(fn){observationNotify=fn;}, key(scan,key,down,repeat=false,modifiers=0){
         const event={nativeScanCode:scan,key,modifiers,isAutoRepeat:repeat,accepted:false};
         ctx.handleKey(event,down);
         return event.accepted;
@@ -77,4 +78,23 @@ test("pointer observations preserve held key identity and clear only held state 
     assert.equal(f.ctx.observation.held.length,0);
     assert.deepEqual(Array.from(f.ctx.observation.seen),["a"]);
     assert.equal(f.ctx.observation.pointer.length,5);
+});
+
+test("a reset from the observation notification cannot publish the retired source afterward",()=>{
+    const f=fixture();
+    let reset=false;
+    f.onObservation(()=>{
+        if(reset || !f.ctx.observation.held.length) return;
+        reset=true;
+        f.ctx.newSession();
+    });
+    assert.equal(f.key(30,65,true),true);
+    assert.equal(reset,true);
+    assert.equal(f.ctx.heldKeySources.length,0);
+    assert.equal(f.ctx.observation.held.length,0);
+    assert.equal(f.ctx.observation.seen.length,0);
+    assert.equal(f.key(30,65,false),false);
+    f.onObservation(null);
+    assert.equal(f.key(30,65,true),true);
+    assert.equal(f.ctx.heldKeySources.length,1);
 });

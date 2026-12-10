@@ -21,12 +21,20 @@ ColumnLayout {
     // A held physical source and its displayed observation are one state.
     // A synchronous observer may reset the session during publication.
     property var keyState: ({observation: Logic.fresh(), sources: []})
-    readonly property var observation: keyState.observation
+    // Direct notify properties are observation-only for consumers. A
+    // derived binding can still be evaluating when a reset is requested
+    // from its Changed handler. Keep the private snapshot authoritative.
+    property var observation: Logic.fresh()
     // Only accepted held test keys, never text or key history.
-    readonly property var heldKeySources: keyState.sources
+    property var heldKeySources: []
     function publishKeyState(nextObservation, nextSources) {
-        if (keyState.observation !== nextObservation || keyState.sources !== nextSources)
-            keyState = {observation: nextObservation, sources: nextSources};
+        if (keyState.observation === nextObservation && keyState.sources === nextSources) return;
+        const next = {observation: nextObservation, sources: nextSources};
+        keyState = next;
+        if (keyState !== next) return;
+        if (observation !== nextObservation) observation = nextObservation;
+        if (keyState !== next) return;
+        if (heldKeySources !== nextSources) heldKeySources = nextSources;
     }
     property var touchObservation: Logic.freshTouch()
     property var penObservation: []
