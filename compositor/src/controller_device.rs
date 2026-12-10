@@ -276,6 +276,8 @@ mod tests {
         use crate::controller::Event;
         use crate::test_support::TestServer;
         let mut server = TestServer::new();
+        let mut client = server.connect();
+        let _window = server.window(&mut client, 240, 160);
         let mut controller = ControllerSession::new(None);
         server.state.lock = crate::state::LockState::Locked;
         controller.sync(&server.state);
