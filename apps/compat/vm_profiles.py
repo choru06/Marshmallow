@@ -171,33 +171,15 @@ class VMProfiles:
         if len(raw) > MAX_RECORD:
             raise CompatError("가상 머신 등록 정보가 너무 큽니다.")
         fd = self.storage.open_dir(create=True)
-        temp = ".tmp-" + uuid.uuid4().hex
-        created = False
         try:
             self.storage.lock_write(fd)
             if len(self.storage.entries(fd)) >= MAX_APPS:
                 raise CompatError("가상 머신 등록 수가 한도에 도달했습니다.")
-            child = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
-                            0o600, dir_fd=fd)
-            created = True
-            with os.fdopen(child, "wb") as stream:
-                stream.write(raw)
-                stream.flush()
-                os.fsync(stream.fileno())
-            os.link(temp, self.storage.filename(profile_id), src_dir_fd=fd, dst_dir_fd=fd,
-                    follow_symlinks=False)
-            os.unlink(temp, dir_fd=fd)
-            created = False
-            os.fsync(fd)
+            self.storage._publish_new_record(fd, self.storage.filename(profile_id), raw)
             return self.public(record)
         except OSError as exc:
             raise CompatError("가상 머신 설정을 저장하지 못했습니다.") from exc
         finally:
-            if created:
-                try:
-                    os.unlink(temp, dir_fd=fd)
-                except OSError:
-                    pass
             os.close(fd)
 
     def plan(self, profile_id):
