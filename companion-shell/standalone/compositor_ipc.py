@@ -7,12 +7,15 @@ and its JSON replies; it shares no code with the compositor itself.
 """
 import json
 import os
+import selectors
 import shutil
 import subprocess
 import sys
+import time
 
 MAX_OUTPUT_BYTES = 262_144
 MAX_ERROR_CHARS = 300
+MAX_JSON_DEPTH = 64
 BIN_NAME = "marshmallow-compositor"
 QUERIES = ("status", "outputs", "windows", "workspaces", "reload")
 
@@ -42,6 +45,81 @@ def _decode(data):
     return data.decode("utf-8", "replace") if isinstance(data, bytes) else (data or "")
 
 
+class _OutputLimitExceeded(ValueError):
+    pass
+
+
+def _capture(argv, *, timeout):
+    """Drain both pipes without ever buffering an unbounded response."""
+    deadline = time.monotonic() + timeout
+
+    def remaining():
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise subprocess.TimeoutExpired(argv, timeout)
+        return left
+
+    process = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                               stdin=subprocess.DEVNULL)
+    stdout, stderr = bytearray(), bytearray()
+    try:
+        with selectors.DefaultSelector() as selector:
+            selector.register(process.stdout, selectors.EVENT_READ, (stdout, "reply too large"))
+            selector.register(process.stderr, selectors.EVENT_READ, (stderr, "error output too large"))
+            while selector.get_map():
+                for key, _ in selector.select(remaining()):
+                    remaining()
+                    buffer, message = key.data
+                    # Read at most one byte beyond the limit to distinguish
+                    # an exact-size stream from an oversized one.
+                    chunk = os.read(key.fd, min(65536, MAX_OUTPUT_BYTES + 1 - len(buffer)))
+                    if not chunk:
+                        selector.unregister(key.fileobj)
+                        continue
+                    if len(buffer) + len(chunk) > MAX_OUTPUT_BYTES:
+                        raise _OutputLimitExceeded(message)
+                    buffer.extend(chunk)
+        code = process.wait(timeout=remaining())
+        return subprocess.CompletedProcess(argv, code, bytes(stdout), bytes(stderr))
+    finally:
+        # Do not wait for EOF from descendants or use communicate() again.
+        # Signal only the short-lived IPC client we launched, never the compositor.
+        process.stdout.close()
+        process.stderr.close()
+        if process.poll() is None:
+            process.kill()
+            try:
+                process.wait(timeout=0.25)
+            except subprocess.TimeoutExpired:
+                # A kernel-blocked child cannot be reaped synchronously.
+                pass
+
+
+def _check_json_depth(data):
+    # Most replies need only the cheap structural-byte count. For larger
+    # counts, ignore delimiters inside JSON strings, including escaped quotes.
+    if data.count(b"[") + data.count(b"{") <= MAX_JSON_DEPTH:
+        return
+    depth = 0
+    quoted = escaped = False
+    for byte in data:
+        if quoted:
+            if escaped:
+                escaped = False
+            elif byte == 92:
+                escaped = True
+            elif byte == 34:
+                quoted = False
+        elif byte == 34:
+            quoted = True
+        elif byte in (91, 123):
+            depth += 1
+            if depth > MAX_JSON_DEPTH:
+                raise ValueError("JSON reply nesting too deep")
+        elif byte in (93, 125):
+            depth -= 1
+
+
 def query(command, *, socket=None, timeout=2.0):
     """Run `marshmallow-compositor msg [--socket NAME] <command...>`.
 
@@ -59,9 +137,9 @@ def query(command, *, socket=None, timeout=2.0):
         argv += ["--socket", str(socket)]
     argv += list(command)
     try:
-        result = subprocess.run(
-            argv, capture_output=True, timeout=timeout, check=False, stdin=subprocess.DEVNULL
-        )
+        result = _capture(argv, timeout=timeout)
+    except _OutputLimitExceeded as err:
+        return _error(err)
     except subprocess.TimeoutExpired:
         return _error(f"timed out after {timeout:g}s")
     except OSError as err:
@@ -73,8 +151,9 @@ def query(command, *, socket=None, timeout=2.0):
     if len(stdout) > MAX_OUTPUT_BYTES:
         return _error("reply too large")
     try:
-        reply = json.loads(_decode(stdout))
-    except ValueError:
+        _check_json_depth(stdout)
+        reply = json.loads(stdout.decode("utf-8"))
+    except (ValueError, RecursionError):
         return _error("invalid JSON reply: " + _decode(stdout).strip())
     if not isinstance(reply, dict):
         return _error("unexpected JSON reply (not an object)")
