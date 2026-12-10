@@ -37,3 +37,45 @@ test("a validated launch owns its own argv and environment snapshot", () => {
     delete environment.REMOVE;
     assert.deepEqual(JSON.parse(JSON.stringify(result)), {command: ["helper", "one"], environment: {PAYLOAD: "old", REMOVE: null}});
 });
+
+test("argv shape changes during accessors cannot drop or append launch arguments", () => {
+    const shortened = ["helper", "--dry-run"];
+    Object.defineProperty(shortened, 0, {get() { shortened.length = 1; return "helper"; }});
+    assert.equal(logic.copyLaunch(shortened, {}), null);
+    const extended = ["helper"];
+    Object.defineProperty(extended, 0, {get() { extended.push("--unexpected"); return "helper"; }});
+    assert.equal(logic.copyLaunch(extended, {}), null);
+});
+
+test("a changing or invalid proxy length cannot validate an empty argv", () => {
+    let reads = 0;
+    const command = new Proxy(["helper"], {get(target, key, receiver) {
+        if (key === "length") return ++reads === 1 ? 1 : 0;
+        return Reflect.get(target, key, receiver);
+    }});
+    assert.equal(logic.copyLaunch(command, {}), null);
+    for (const length of [-1, 1.5, "1", NaN, Infinity, 0x100000000]) {
+        const invalid = new Proxy(["helper"], {get(target, key, receiver) {
+            return key === "length" ? length : Reflect.get(target, key, receiver);
+        }});
+        assert.equal(logic.copyLaunch(invalid, {}), null);
+    }
+});
+
+test("deleted environment entries cannot fall through to inherited values", () => {
+    const environment = Object.create({SECOND: "inherited"});
+    Object.defineProperty(environment, "FIRST", {enumerable: true, get() {
+        delete environment.SECOND;
+        return "first";
+    }});
+    environment.SECOND = "own";
+    assert.equal(logic.copyLaunch(["helper"], environment), null);
+});
+
+test("stable accessors retain literal launch values", () => {
+    const command = ["helper", "--dry-run"];
+    Object.defineProperty(command, 0, {get() { return "helper"; }});
+    const environment = {get PAYLOAD() { return "literal"; }};
+    assert.deepEqual(JSON.parse(JSON.stringify(logic.copyLaunch(command, environment))),
+        {command: ["helper", "--dry-run"], environment: {PAYLOAD: "literal"}});
+});

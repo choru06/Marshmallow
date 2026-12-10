@@ -63,7 +63,9 @@ QtObject {
     property var command: []
     property var environment: ({})
     property bool running: false
-    property var processId: running ? 1234 : null
+    // Model PID allocation in the binding itself. QObject.setProperty does
+    // not remove a QML binding, so an injected PID would be overwritten.
+    property var processId: running ? (deferStart ? 0 : 1234) : null
     property bool failStart: false
     property bool deferStart: false
     property bool exitOnStart: false
@@ -261,17 +263,17 @@ QtObject {
 
     def test_pre_pid_timeout_never_signals_the_process_group(self):
         self.worker.setProperty("deferStart", True)
-        self.worker.setProperty("processId", 0)
         self.request.setProperty("timeoutMs", 30)
         self.start()
+        self.assertEqual(variant(self.worker.property("processId")), 0)
         QTest.qWait(80)
         self.assertEqual(variant(self.worker.property("kills")), [])
         self.assertEqual(self.results, [{"ok": False, "error": "timeout"}])
         self.assertFalse(self.request.property("running"))
-        self.worker.setProperty("processId", 1234)
         self.worker.setProperty("deferStart", False)
         self.request.setProperty("timeoutMs", 45000)
         self.start()
+        self.assertEqual(variant(self.worker.property("processId")), 1234)
         self.finish('{"ok":true}')
         self.assertTrue(self.results[-1]["ok"])
 
