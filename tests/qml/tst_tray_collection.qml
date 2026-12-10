@@ -178,6 +178,23 @@ Item {
             compare(tray.shown.length, 0, "live title changes update search");
             verify(field.activeFocus);
         }
+        function test_elided_titles_keep_complete_graphemes() {
+            failOnWarning(/.*/);
+            const tray = createTemporaryObject(component, root, {entries: [extraItem]});
+            verify(tray !== null);
+            const action = findChild(tray, "trayActivate-extra");
+            const prefix = "a".repeat(78);
+            for (const cluster of ["한", "e\u0301", "👩🏻‍💻", "🇰🇷", "1️⃣"]) {
+                extraItem.title = prefix + cluster + " 숨은제목";
+                compare(action.text, prefix + "…");
+                compare(action.Accessible.name, extraItem.title);
+                compare(findChild(tray, "trayActivate-extra"), action);
+            }
+            extraItem.title = "한".repeat(79) + "글";
+            compare(action.text, extraItem.title);
+            extraItem.title += "끝";
+            compare(action.text, "한".repeat(79) + "…");
+        }
         function test_duplicate_entries_do_not_inflate_status_counts() {
             failOnWarning(/.*/);
             activeItem.status = 2;
