@@ -5514,6 +5514,94 @@ class QmlTests(unittest.TestCase):
         self.assertEqual(failed, (True, True, [], {}, {}))
         self.assertFalse(self.warnings, self.warnings)
 
+    def test_process_refresh_thread_start_failure_is_recoverable(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Thread
+        from unittest.mock import patch
+
+        calls = []
+        def reader():
+            calls.append(True)
+            return {"rows": [{"pid": 42, "name": "worker", "state": "S",
+                              "rssBytes": 4096, "cpuPercent": 5.0}],
+                    "skipped": 0, "limited": False, "resources": {"cpuPercent": 5.0}}
+
+        def settle():
+            for _ in range(100):
+                if not self.host.busy:
+                    break
+                QTest.qWait(10)
+            self.assertFalse(self.host.busy)
+
+        self.load("processes", process_reader=reader)
+        settle()
+        self.assertEqual(calls, [True])
+        self.host._pool.shutdown(wait=True)
+        self.host._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="mallow-process")
+        for _ in range(8):
+            with patch.object(Thread, "start", side_effect=RuntimeError("fixture thread start failure")):
+                self.host.refreshProcesses()
+            settle()
+            self.assertTrue(self.host.failed)
+            self.assertEqual(self.host.rows, [])
+            self.assertEqual(self.host.resources, {})
+            self.assertEqual(calls, [True])
+        self.host.refreshProcesses()
+        settle()
+        self.assertFalse(self.host.failed)
+        self.assertEqual(calls, [True, True])
+        self.assertEqual(self.host.rows[0]["pid"], 42)
+        self.assertEqual(self.host.resources["cpuPercent"], 5.0)
+        self.assertFalse(self.warnings, self.warnings)
+
+    def test_process_refresh_registers_delivery_and_publishes_before_idle(self):
+        calls = []
+        def reader():
+            calls.append(True)
+            return {"rows": [], "skipped": 0, "limited": False}
+
+        self.load("processes", process_reader=reader)
+        for _ in range(100):
+            if not self.host.busy:
+                break
+            QTest.qWait(10)
+        self.assertFalse(self.host.busy)
+        self.assertEqual(calls, [True])
+        events, nested = [], []
+
+        def busy():
+            events.append(("busy", self.host.busy))
+            if events == [("busy", True)]:
+                # Process the real queued completion even while the first
+                # synchronous busy observer has not returned.
+                for _ in range(100):
+                    if not self.host.busy:
+                        break
+                    QTest.qWait(10)
+                nested.append(not self.host.busy)
+
+        def published():
+            events.append(("snapshot", self.host.busy))
+            if sum(event[0] == "snapshot" for event in events) == 1:
+                self.host.refreshProcesses()
+
+        self.host.busyChanged.connect(busy)
+        self.host.snapshotChanged.connect(published)
+        try:
+            self.host.refreshProcesses()
+            for _ in range(100):
+                if not self.host.busy:
+                    break
+                QTest.qWait(10)
+        finally:
+            self.host.busyChanged.disconnect(busy)
+            self.host.snapshotChanged.disconnect(published)
+        self.assertEqual(nested, [True])
+        self.assertEqual(events, [("busy", True), ("snapshot", True), ("busy", False)])
+        self.assertFalse(self.host.busy)
+        self.assertEqual(calls, [True, True])
+        self.assertFalse(self.warnings, self.warnings)
+
     def test_process_manager(self):
         calls = []
         def reader():

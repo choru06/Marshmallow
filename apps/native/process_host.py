@@ -1,6 +1,6 @@
 """Process manager Qt host; scans on a worker, explicit one-shot stop requests."""
 import os
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 
 from PySide6.QtCore import Property, Signal, Slot, QTimer
 
@@ -328,9 +328,18 @@ class ProcessHost(AppHost):
             if self._io_sampler is not None:
                 result['resources'] = dict(result.get('resources', {}), io=self._io_sampler())
             return result
-        self._future = self._pool.submit(work)
-        self.busyChanged.emit()
+        try:
+            self._future = self._pool.submit(work)
+        except (OSError, RuntimeError) as error:
+            # submit can enqueue work before Thread.start fails. Retire the
+            # single-worker pool so a later refresh cannot run the rejected job.
+            self._pool.shutdown(wait=False, cancel_futures=True)
+            self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="mallow-process")
+            self._future = Future()
+            self._future.set_exception(error)
+        # Register even an already-completed failure before notifying observers.
         self._completion.watch(self._future)
+        self.busyChanged.emit()
 
     def _finish_refresh(self):
         if self._future is None or not self._future.done():
@@ -363,11 +372,12 @@ class ProcessHost(AppHost):
                 self._renew_selection()
                 if not self._closed:
                     self.resourcesChanged.emit()
+                if not self._closed:
+                    self.snapshotChanged.emit()
             finally:
                 if not self._closed:
                     self._future = None
                     self.busyChanged.emit()
-                    self.snapshotChanged.emit()
 
     @Slot()
     def closeMonitor(self):
