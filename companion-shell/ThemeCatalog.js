@@ -247,11 +247,28 @@ var recipeMaterialTargets = [
     {id: "global", name: "전체 기본"}, {id: "panel", name: "패널"},
     {id: "dock", name: "독"}, {id: "widget", name: "위젯"}, {id: "control", name: "버튼"}
 ];
+function opticalRecipeKey(scope) {
+    return scope === "gloss" ? "glossStrength" : scope === "texture" ? "textureStrength" : "";
+}
 function recipePatch(id, scope, options, role) {
     var values = recipe(id);
     if (!values) return null;
     if (role !== undefined && role !== "global") {
-        if (scope !== "material" || surfaceRoles.indexOf(role) < 0) return null;
+        if (surfaceRoles.indexOf(role) < 0) return null;
+        var channel = opticalRecipeKey(scope);
+        if (channel) {
+            var optics = inheritedOptics(), currentOptics = options && options.surfaceOptics;
+            surfaceRoles.forEach(function (target) {
+                opticalKeys.forEach(function (key) {
+                    var entry = currentOptics && currentOptics[target];
+                    var n = entry && entry[key];
+                    if (Number.isInteger(n) && n >= -1 && n <= 100) optics[target][key] = n;
+                });
+            });
+            optics[role][channel] = values[channel];
+            return {surfaceOptics: optics};
+        }
+        if (scope !== "material") return null;
         var overrides = inheritedMaterials();
         var current = options && options.surfaceMaterials;
         surfaceRoles.forEach(function (key) {
@@ -286,6 +303,9 @@ function ingredientSummary(patch, scope, role) {
     }
     if (scope === "material" && surfaceRoles.indexOf(role) >= 0 && patch.surfaceMaterials)
         return label(recipeMaterialTargets,role) + " · " + label(materials,patch.surfaceMaterials[role]);
+    var channel = opticalRecipeKey(scope);
+    if (channel && surfaceRoles.indexOf(role) >= 0 && patch.surfaceOptics)
+        return label(recipeMaterialTargets,role) + " · " + percent(scope === "gloss" ? "광택" : "질감",patch.surfaceOptics[role][channel]);
     switch (scope) {
     case "color":
         return "강조 " + patch.customAccent + " · 바탕 " + patch.customTint;
@@ -320,6 +340,8 @@ function previewContext(options, scope, role) {
     if (scope === "all") appearanceKeys.forEach(function (key) { delete result[key]; });
     else if (scope === "material" && surfaceRoles.indexOf(role) >= 0) {
         if (result.surfaceMaterials) delete result.surfaceMaterials[role];
+    } else if (opticalRecipeKey(scope) && surfaceRoles.indexOf(role) >= 0) {
+        if (result.surfaceOptics && result.surfaceOptics[role]) delete result.surfaceOptics[role][opticalRecipeKey(scope)];
     } else if (typeof scope === "string" && Object.prototype.hasOwnProperty.call(scopeKeys, scope))
         scopeKeys[scope].forEach(function (key) { delete result[key]; });
     ["appearanceMode", "highContrast", "reduceTransparency", "graphicsQuality",
