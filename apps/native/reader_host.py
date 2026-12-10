@@ -170,15 +170,26 @@ class ReaderHost(AppHost):
             self._message('구독을 읽지 못했습니다.')
             return False
 
-    @Slot(result=bool)
-    def refreshAllReader(self):
+    @Slot('QVariantList', result=bool)
+    def refreshAllReader(self, approved_ids=None):
         if self._store is None or self.readerBusy:
             return False
         try:
-            urls = [row['url'] for row in self._store.feeds()]
-        except (ValueError, sqlite3.Error):
+            rows = self._store.feeds()
+        except (OSError, ValueError, sqlite3.Error):
             self._message('구독을 읽지 못했습니다.')
             return False
+        # The UI supplies exact subscription identities, not only a count.
+        # Revalidate against the very rows used for dispatch: another window
+        # may have imported or removed a feed without publishing a signal.
+        # The no-argument Python API remains available to trusted callers.
+        if approved_ids is not None and (
+                not isinstance(approved_ids, (list, tuple))
+                or not all(type(value) is str for value in approved_ids)
+                or sorted(approved_ids) != sorted(row['id'] for row in rows)):
+            self._message('구독 목록이 변경되었습니다. 다시 확인하세요.')
+            return False
+        urls = [row['url'] for row in rows]
         if not urls:
             return False
         self._batch = urls

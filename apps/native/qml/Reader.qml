@@ -56,9 +56,53 @@ MallowWindow {
             next:ready && (index < 0 || index + 1 < rows.length || offset + rows.length < total)}
     }
 
+    function feedApprovalKey(values) {
+        return JSON.stringify(values.map(value => value.id).sort())
+    }
     function requestRefresh() {
-        if (feed) host.refreshReader(feed)
-        else refreshAllDialog.open()
+        if (!host.readerAvailable || host.readerBusy || readerDialogVisible) return false
+        if (feed) return host.refreshReader(feed)
+        if (!feeds.length) return false
+        refreshAllDialog.approvedIds = feeds.map(value => value.id).sort()
+        refreshAllDialog.approvedNames = feeds.map(value => value.title)
+        refreshAllDialog.open()
+        return true
+    }
+    function refreshApprovalCurrent() {
+        const ids = refreshAllDialog.approvedIds
+        return host.readerAvailable && !host.readerBusy && !feed && ids.length > 0
+            && JSON.stringify(ids) === feedApprovalKey(feeds)
+    }
+    function confirmRefreshAll() {
+        const valid = refreshApprovalCurrent()
+        const ids = refreshAllDialog.approvedIds
+        refreshAllDialog.approvedIds = []
+        if (!valid) return false
+        return host.refreshAllReader(ids)
+    }
+    function clearOriginalApproval() {
+        pendingArticle = ""
+        pendingLink = ""
+    }
+    function requestOriginal() {
+        if (queryPending || pageError || readerDialogVisible || !selectedId
+                || article.id !== selectedId || !article.link) return false
+        pendingArticle = selectedId
+        pendingLink = article.link
+        originalDialog.open()
+        return true
+    }
+    function originalApprovalCurrent() {
+        return !queryPending && !pageError && !!pendingArticle && !!pendingLink
+            && selectedId === pendingArticle && article.id === pendingArticle
+            && article.link === pendingLink
+    }
+    function confirmOriginal() {
+        const valid = originalApprovalCurrent()
+        const id = pendingArticle
+        const link = pendingLink
+        clearOriginalApproval()
+        return valid && host.openReaderOriginal(id, link)
     }
     function refresh(edgeDirection, requestedOffset) {
         if (feed && !feeds.some(f => f.id === feed)) {
@@ -240,10 +284,18 @@ MallowWindow {
         parent: Overlay.overlay
         theme: root.theme
         width: Math.min(460, parent.width-24)
+        objectName: "readerRefreshAllDialog"
+        property var approvedIds: []
+        property var approvedNames: []
         title: qsTr("모든 구독 갱신")
-        message: qsTr("%1개 피드의 서버에 순차적으로 요청합니다. 각 서버에 IP 주소가 노출될 수 있습니다. 진행 중 나머지 요청을 중단할 수 있습니다.").arg(root.feeds.length)
+        message: root.refreshApprovalCurrent()
+            ? qsTr("%1개 피드의 서버에 순차적으로 요청합니다. 각 서버에 IP 주소가 노출될 수 있습니다. 진행 중 나머지 요청을 중단할 수 있습니다.").arg(approvedIds.length)
+                + "\n\n" + approvedNames.join("\n")
+            : qsTr("구독 목록 또는 작업 상태가 변경되었습니다. 취소하고 다시 확인하세요.")
         confirmationText: qsTr("갱신")
-        onAccepted: root.host.refreshAllReader()
+        confirmationEnabled: root.refreshApprovalCurrent()
+        onAccepted: root.confirmRefreshAll()
+        onRejected: approvedIds = []
     }
     MallowConfirmDialog {
         id: opmlDialog
@@ -356,23 +408,20 @@ MallowWindow {
             root.resetPage()
         }
     }
-    MallowConfirmDialog {
+    ReaderMessageDialog {
         id: originalDialog
+        objectName: "readerOriginalDialog"
         parent: Overlay.overlay
         theme: root.theme
         width: Math.min(500, parent.width-24)
         title: qsTr("외부 브라우저에서 열기")
-        contentItem: MallowLabel {
-            theme: root.theme
-            text: qsTr("이 주소를 외부 브라우저에 전달합니다.\n%1").arg(root.pendingLink)
-            textFormat: Text.PlainText
-            wrapMode: Text.WrapAnywhere
-            maximumLineCount: 8
-            elide: Text.ElideMiddle
-        }
+        message: root.originalApprovalCurrent()
+            ? qsTr("이 주소를 외부 브라우저에 전달합니다.\n%1").arg(root.pendingLink)
+            : qsTr("기사가 변경되었습니다. 취소하고 다시 확인하세요.")
         confirmationText: qsTr("열기")
-        confirmationEnabled: !root.pageError
-        onAccepted: if (!root.pageError) root.host.openReaderOriginal(root.pendingArticle, root.pendingLink)
+        confirmationEnabled: root.originalApprovalCurrent()
+        onAccepted: root.confirmOriginal()
+        onRejected: root.clearOriginalApproval()
     }
     ColumnLayout {
         anchors.fill: parent
@@ -632,12 +681,7 @@ MallowWindow {
                 Layout.minimumHeight: 150
                 onMarkRead: unread => { if (!root.pageError) root.host.flagReader(root.selectedId, "unread", unread) }
                 onStar: starred => { if (!root.pageError) root.host.flagReader(root.selectedId, "starred", starred) }
-                onOriginal: {
-                    if (root.pageError) return
-                    root.pendingArticle = root.selectedId
-                    root.pendingLink = root.article.link
-                    originalDialog.open()
-                }
+                onOriginal: root.requestOriginal()
             }
         }
         MallowLabel {
