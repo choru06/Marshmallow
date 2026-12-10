@@ -1,5 +1,6 @@
 """Opt-in user desktop entry for the native task manager; no global installation."""
 import argparse
+from contextlib import contextmanager
 import ctypes
 import errno
 import fcntl
@@ -92,25 +93,56 @@ def _inspect(directory, expected, desktop_id):
     if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
             or info.st_mode & 0o022 or info.st_nlink != 1 or info.st_size != len(expected)):
         return 'conflict', None
-    fd = os.open(desktop_id, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
-                 dir_fd=directory)
-    with os.fdopen(fd, 'rb') as stream:
-        current = os.fstat(stream.fileno())
-        signature = _signature(current)
-        if _signature(info) != signature or stream.read(len(expected)+1) != expected:
+    pinned = os.open(desktop_id, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC,
+                     dir_fd=directory)
+    try:
+        signature = _signature(os.fstat(pinned))
+        if _signature(info) != signature:
             return 'conflict', None
-        named = _entry_stamp(directory, desktop_id)
-        if (signature != _signature(os.fstat(stream.fileno())) or named is None
-                or signature != _signature(named)):
-            return 'conflict', None
-    return 'registered', signature
+        fd = os.open(f'/proc/self/fd/{pinned}', os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+        try:
+            with os.fdopen(fd, 'rb', closefd=False) as stream:
+                if _signature(os.fstat(fd)) != signature or stream.read(len(expected)+1) != expected:
+                    return 'conflict', None
+                named = _entry_stamp(directory, desktop_id)
+                if (signature != _signature(os.fstat(fd)) or named is None
+                        or signature != _signature(named)):
+                    return 'conflict', None
+        finally:
+            os.close(fd)
+        return 'registered', signature
+    finally:
+        os.close(pinned)
+
+
+@contextmanager
+def _staging_stream(directory, temporary):
+    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+                 0o600, dir_fd=directory)
+    try:
+        owned = _inode(os.fstat(fd))
+        try:
+            stream = os.fdopen(fd, 'wb', closefd=False)
+        except BaseException as error:
+            # No caller owns the stage yet. Keep the original error and
+            # remove only the name that still identifies our pinned inode.
+            try:
+                named = _entry_stamp(directory, temporary)
+                if named is not None and _inode(named) == owned:
+                    os.unlink(temporary, dir_fd=directory)
+                    os.fsync(directory)
+            except OSError as cleanup:
+                error.add_note(f'staging cleanup failed: {cleanup}')
+            raise
+        with stream:
+            yield stream
+    finally:
+        os.close(fd)
 
 
 def _register(folder, directory, expected, desktop_id):
     temporary = '.mallow-task-' + uuid.uuid4().hex
-    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
-                 0o600, dir_fd=directory)
-    with os.fdopen(fd, 'wb') as stream:
+    with _staging_stream(directory, temporary) as stream:
         owned = _inode(os.fstat(stream.fileno()))
         published = False
         try:
@@ -160,9 +192,7 @@ def _exchange_entries(directory, staged_name, desktop_id):
 
 def _upgrade(folder, directory, expected, desktop_id, previous, signature):
     temporary = '.mallow-upgrade-' + uuid.uuid4().hex
-    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
-                 0o600, dir_fd=directory)
-    with os.fdopen(fd, 'wb') as stream:
+    with _staging_stream(directory, temporary) as stream:
         owned = _inode(os.fstat(stream.fileno()))
         written = None
         try:
