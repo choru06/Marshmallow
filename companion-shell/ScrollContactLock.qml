@@ -15,9 +15,15 @@ QtObject {
         if (next === state) return;
         state = next;
         if (state !== next) return;
+        // Even during a synchronous notification, a locked scroll must
+        // have a live contact. Release lock before publishing zero count.
+        if (!next.locked) {
+            locked = false;
+            if (state !== next) return;
+        }
         count = next.leases.length;
         if (state !== next) return;
-        locked = next.locked;
+        if (next.locked) locked = true;
     }
     signal lockStarted()
 

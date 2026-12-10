@@ -123,3 +123,19 @@ test("release observer may acquire a new locked episode; retiring publication is
     assert.equal(s.count,0);
     assert.equal(s.locked,false);
 });
+
+
+test("every observable lock state has at least one contact",()=>{
+    const s=fixture();
+    const check=()=>assert.ok(!s.locked || s.count>0);
+    s.onCount=check;
+    s.onLocked=check;
+    const first=s.acquire(true);
+    const second=s.acquire(false);
+    s.release(first);
+    s.release(second);
+    const third=s.acquire(true);
+    assert.ok(third>second);
+    s.reset();
+    check();
+});
