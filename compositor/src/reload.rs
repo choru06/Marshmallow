@@ -168,6 +168,8 @@ impl State {
         let input_changed = self.config.input != config.input;
         let outputs_changed = self.config.outputs != config.outputs;
         let appearance_changed = self.config.appearance != config.appearance;
+        let decoration_changed =
+            self.config.appearance.decoration_mode != config.appearance.decoration_mode;
         let gaps_changed = self.config.appearance.inner_gap != config.appearance.inner_gap
             || self.config.appearance.outer_gap != config.appearance.outer_gap;
         self.wallpaper_paint.reload();
@@ -190,6 +192,9 @@ impl State {
         }
         if outputs_changed {
             crate::output_config::apply_output_configs(self);
+        }
+        if decoration_changed {
+            self.refresh_decoration_modes();
         }
         if appearance_changed {
             self.needs_redraw = true;

@@ -166,11 +166,38 @@ smithay::delegate_tablet_manager!(State);
 
 impl FractionalScaleHandler for State {
     fn new_fractional_scale(&mut self, surface: WlSurface) {
-        // Stage 0 has a single output, so its scale is everyone's preferred scale.
-        let scale = self.output.current_scale().fractional_scale();
+        let scale = self.fractional_scale_for_surface(&surface);
         with_states(&surface, |states| {
             with_fractional_scale(states, |fractional| fractional.set_preferred_scale(scale));
         });
+    }
+}
+
+impl State {
+    /// Preferred scale of the output a surface lives on: its mapped window's
+    /// highest-scale output, or its layer surface's output. Surfaces without
+    /// a placement yet (and subsurface/popup trees without one) use the primary output.
+    pub(crate) fn fractional_scale_for_surface(&self, surface: &WlSurface) -> f64 {
+        let mut root = surface.clone();
+        while let Some(parent) = smithay::wayland::compositor::get_parent(&root) {
+            root = parent;
+        }
+        let window_scale = self.window_for_surface(&root).and_then(|window| {
+            self.space
+                .outputs_for_element(&window)
+                .into_iter()
+                .map(|output| output.current_scale().fractional_scale())
+                .fold(None::<f64>, |max, scale| Some(max.map_or(scale, |max| max.max(scale))))
+        });
+        let layer_scale = || {
+            self.layer_surfaces
+                .iter()
+                .find(|entry| entry.surface.wl_surface() == &root)
+                .map(|entry| entry.output.current_scale().fractional_scale())
+        };
+        window_scale
+            .or_else(layer_scale)
+            .unwrap_or_else(|| self.output.current_scale().fractional_scale())
     }
 }
 delegate_fractional_scale!(State);

@@ -1732,6 +1732,7 @@ impl State {
         if usable != self.usable_area {
             self.clear_snap_assist();
             self.usable_area = usable;
+            self.refresh_toplevel_bounds();
             self.refit_windows();
         }
         self.needs_redraw = true;
@@ -1758,6 +1759,7 @@ impl State {
             }
         }
         self.usable_area = self.usable_area();
+        self.refresh_toplevel_bounds();
         self.refit_windows();
         self.refresh_workspace_pointer();
         self.needs_redraw = true;
