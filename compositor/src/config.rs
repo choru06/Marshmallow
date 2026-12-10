@@ -64,6 +64,7 @@ pub enum Action {
     Quit,
     ReleasePointer,
     SwitchVt(u8),
+    SwitchKeyboardLayout,
     ReloadConfig,
     Spawn(Vec<String>),
     Minimize,
@@ -133,6 +134,7 @@ impl Action {
             Action::ConfirmRecording => "confirm-recording",
             Action::ReleasePointer => "release-pointer",
             Action::SwitchVt(_) => "internal-switch-vt",
+            Action::SwitchKeyboardLayout => "switch-keyboard-layout",
             Action::ReloadConfig => "reload-config",
             Action::AppWindow(AppWindowAction::Cycle { reverse: false }) => "cycle-app-windows",
             Action::AppWindow(AppWindowAction::Cycle { reverse: true }) => "cycle-app-windows-reverse",
@@ -924,6 +926,7 @@ pub fn parse_action_name(name: &str, zones: &BTreeMap<String, SnapZone>) -> Resu
         "confirm-recording" => Action::ConfirmRecording,
         "quit" => Action::Quit,
         "release-pointer" => Action::ReleasePointer,
+        "switch-keyboard-layout" => Action::SwitchKeyboardLayout,
         "reload-config" => Action::ReloadConfig,
         "minimize" => Action::Minimize,
         "restore-minimized" => Action::RestoreMinimized,
@@ -1188,6 +1191,7 @@ fn default_bindings() -> Vec<Binding> {
         ("Super+Ctrl+Alt+R", Action::ConfirmRecording),
         ("Super+Shift+E", Action::Quit),
         ("Super+Escape", Action::ReleasePointer),
+        ("Super+space", Action::SwitchKeyboardLayout),
         ("Super+Shift+R", Action::ReloadConfig),
         ("Super+Return", Action::Spawn(vec!["kitty".into()])),
         ("Super+M", Action::Minimize),
@@ -1326,6 +1330,17 @@ mod reload_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn layout_switch_binding_is_unique_and_configurable() {
+        let config = parse("").unwrap();
+        let combo = parse_combo("Super+space").unwrap();
+        assert_eq!(config.bindings.iter().filter(|binding| binding.combo == combo).count(), 1);
+        let binding = find_binding(&config.bindings, combo.modifiers, &[combo.keysym]).unwrap();
+        assert_eq!(binding.action.name(), "switch-keyboard-layout");
+        let custom = parse("default_bindings = false\n[[binding]]\nkeys = \"Alt+F3\"\naction = \"switch-keyboard-layout\"").unwrap();
+        assert_eq!(action_for(&custom, "Alt+F3").unwrap().name(), "switch-keyboard-layout");
+    }
 
     fn action_for(config: &Config, keys: &str) -> Option<Action> {
         let combo = parse_combo(keys).ok()?;
