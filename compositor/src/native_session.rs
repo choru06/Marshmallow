@@ -333,10 +333,25 @@ impl InputTracker {
         state.dnd_icon = None;
     }
 
+    // The seat sees one press per keycode, but a Super tap requires a
+    // single physical press. Retire authorization even for filtered presses.
+    fn accept_key(&mut self, state: &mut State, device: String, key: Keycode, edge: KeyState) -> bool {
+        let forward = self.keys.update(device, key, edge == KeyState::Pressed);
+        if !forward && edge == KeyState::Pressed { state.super_tap_armed = None; }
+        forward
+    }
+
+    fn retire_key_device(&mut self, state: &mut State, id: &str, keyboard: bool) -> Vec<Keycode> {
+        // DeviceRemoved reaches the common dispatcher only AFTER synthetic
+        // releases. Disarm here, before an unplug can launch the tap command.
+        if keyboard || self.keys.devices.contains_key(id) { state.super_tap_armed = None; }
+        self.keys.remove(id)
+    }
+
     fn route(&mut self, event: InputEvent<LibinputInputBackend>, state: &mut State) {
         match &event {
             InputEvent::Keyboard { event } => {
-                if !self.keys.update(event.device().id(), event.key_code(), event.state() == KeyState::Pressed) {
+                if !self.accept_key(state, event.device().id(), event.key_code(), event.state()) {
                     return;
                 }
             }
@@ -349,7 +364,7 @@ impl InputTracker {
                 let id = device.id();
                 self.devices.retain(|existing| existing.id() != id);
                 let time = std::time::Duration::from(state.clock.now()).as_millis() as u32;
-                for key in self.keys.remove(&id) {
+                for key in self.retire_key_device(state, &id, device.has_capability(smithay::backend::input::DeviceCapability::Keyboard)) {
                     state.on_key(key, KeyState::Released, time);
                 }
                 state.release_removed_buttons(&self.buttons.remove(&id), time);
@@ -372,7 +387,59 @@ impl InputTracker {
 
 #[cfg(test)]
 mod tests {
-    use super::Held;
+    use super::{Held, InputTracker, KeyState};
+    use crate::test_support::TestServer;
+
+    #[test]
+    fn unplug_retires_tap_before_balancing_client_key_release() {
+        let mut server = TestServer::new();
+        let mut client = server.connect();
+        let _window = server.window(&mut client, 300, 200);
+        let mut tracker = InputTracker::default();
+        let super_key = 133u32.into();
+        server.state.config.super_tap_command = Some(vec!["true".into()]);
+        assert!(tracker.accept_key(&mut server.state, "a".into(), super_key, KeyState::Pressed));
+        server.state.on_key(super_key, KeyState::Pressed, 1);
+        assert_eq!(server.state.super_tap_armed, Some(super_key));
+        // An unrelated pointer unplug must not retire a lone keyboard tap.
+        assert!(tracker.retire_key_device(&mut server.state, "mouse", false).is_empty());
+        assert_eq!(server.state.super_tap_armed, Some(super_key));
+        let released = tracker.retire_key_device(&mut server.state, "a", true);
+        assert_eq!(released, vec![super_key]);
+        assert!(server.state.super_tap_armed.is_none(), "must cancel before synthetic release");
+        for key in released { server.state.on_key(key, KeyState::Released, 2); }
+        assert!(server.state.seat.get_keyboard().unwrap().pressed_keys().is_empty());
+        server.roundtrip(&mut client);
+        assert_eq!(client.data.keyboard_keys.len(), 2);
+        assert!(tracker.accept_key(&mut server.state, "a".into(), super_key, KeyState::Pressed));
+        server.state.on_key(super_key, KeyState::Pressed, 3);
+        assert_eq!(server.state.super_tap_armed, Some(super_key));
+        server.state.super_tap_armed = None;
+        assert!(tracker.accept_key(&mut server.state, "a".into(), super_key, KeyState::Released));
+        server.state.on_key(super_key, KeyState::Released, 4);
+    }
+
+    #[test]
+    fn duplicate_physical_press_cannot_turn_two_owners_into_a_lone_tap() {
+        let mut server = TestServer::new();
+        let mut tracker = InputTracker::default();
+        let super_key = 133u32.into();
+        server.state.config.super_tap_command = Some(vec!["true".into()]);
+        for second in ["a", "b"] {
+            assert!(tracker.accept_key(&mut server.state, "a".into(), super_key, KeyState::Pressed));
+            server.state.on_key(super_key, KeyState::Pressed, 1);
+            assert_eq!(server.state.super_tap_armed, Some(super_key));
+            assert!(!tracker.accept_key(&mut server.state, second.into(), super_key, KeyState::Pressed));
+            assert!(server.state.super_tap_armed.is_none());
+            if second == "b" {
+                assert!(!tracker.accept_key(&mut server.state, "b".into(), super_key, KeyState::Released));
+                assert_eq!(server.state.seat.get_keyboard().unwrap().pressed_keys().len(), 1);
+            }
+            assert!(tracker.accept_key(&mut server.state, "a".into(), super_key, KeyState::Released));
+            server.state.on_key(super_key, KeyState::Released, 2);
+            assert!(server.state.seat.get_keyboard().unwrap().pressed_keys().is_empty());
+        }
+    }
 
     #[test]
     fn shared_keys_release_only_after_last_owner() {
