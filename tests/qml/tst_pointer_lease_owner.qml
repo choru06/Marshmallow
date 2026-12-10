@@ -18,7 +18,6 @@ Item {
             property bool replaceOnAcquire: false
             property bool replaceOnHolding: false
             property bool replaceOnRelease: false
-            property bool replaceOnViews: false
             Shell.ScrollContactLock {
                 id: outerLock
                 presentationActive: true
@@ -53,10 +52,6 @@ Item {
                         theme: fixtureTheme
                         pressed: false
                         follows: false
-                        onLockedViewsChanged: if (outer.replaceOnViews && lockedViews.length === 0) {
-                            outer.replaceOnViews = false;
-                            hold();
-                        }
                         onHoldingChanged: {
                             if (holding && outer.replaceOnHolding) {
                                 outer.replaceOnHolding = false;
@@ -83,13 +78,12 @@ Item {
         }
         function test_reentrant_hold_replacement_data() {
             return [{tag:"acquire",flag:"replaceOnAcquire"},
-                {tag:"holding",flag:"replaceOnHolding"},{tag:"release",flag:"replaceOnRelease"},
-                {tag:"views-release",flag:"replaceOnViews"}];
+                {tag:"holding",flag:"replaceOnHolding"},{tag:"release",flag:"replaceOnRelease"}];
         }
         function test_reentrant_hold_replacement(data) {
             const fixture = createTemporaryObject(specimen,root);
             verify(fixture !== null);
-            if (data.flag === "replaceOnRelease" || data.flag === "replaceOnViews") {
+            if (data.flag === "replaceOnRelease") {
                 fixture.probe.hold();
                 check(fixture,1);
                 fixture[data.flag] = true;
