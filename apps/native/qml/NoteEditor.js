@@ -134,7 +134,10 @@ function formatEdit(source, start, end, command) {
         let fence = "", foundTask = false;
         allChecked = true;
         const updateFence = line => {
-            const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line.replace(/\r$/, ""));
+            // Accept the full suffix first, then enforce the original dot
+            // grammar. Avoid retrying a long marker run at each invalid suffix.
+            let marker = /^ {0,3}(`{3,}|~{3,})([\s\S]*)$/.exec(line.replace(/\r$/, ""));
+            if (marker && /[\r\u2028\u2029]/.test(marker[2])) marker = null;
             if (fence) {
                 if (marker && marker[1][0] === fence[0] && marker[1].length >= fence.length
                         && /^[ \t]*$/.test(marker[2])) fence = "";
