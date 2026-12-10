@@ -258,7 +258,7 @@ def render_budget(app, repo, output):
             try:
                 view.setSource(QUrl.fromLocalFile(str(source)))
                 if view.status() != QQuickView.Status.Ready:
-                    raise RuntimeError("\\n".join(e.toString() for e in view.errors()))
+                    raise RuntimeError("\n".join(e.toString() for e in view.errors()))
                 view.show()
                 QTest.qWait(200)
                 root = view.rootObject()
@@ -311,7 +311,7 @@ def render_budget(app, repo, output):
                           "source_commit": subprocess.check_output(
                               ["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip(),
                           "limitations": "Offscreen software, allocation readback and paint signals; not GPU latency."}
-                (dest / "budget.json").write_text(json.dumps(report, indent=2) + "\\n", encoding="utf-8")
+                (dest / "budget.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
                 print(f"Zero contribution {dest.name}: {report}", flush=True)
             finally:
                 try:
