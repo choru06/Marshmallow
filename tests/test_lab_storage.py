@@ -166,6 +166,66 @@ class AtomicWriteBoundaryTests(unittest.TestCase):
             self.assertEqual(self.path.read_bytes(), b'new')
             self.assertEqual(list(self.root.glob('.pending-*')), [])
 
+    def _at_publication(self, mutate):
+        from contextlib import ExitStack
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        for name in ('replace', 'link'):
+            original = getattr(os, name)
+            def run(*args, _original=original, **kwargs):
+                mutate()
+                return _original(*args, **kwargs)
+            stack.enter_context(patch('apps.lab.storage.os.' + name, side_effect=run))
+        return stack
+
+    def test_first_publication_never_clobbers_new_destination(self):
+        self.path.unlink()
+
+        def mutate():
+            self.path.write_bytes(b'new external state')
+
+        with self._at_publication(mutate):
+            with self.assertRaises(OSError):
+                atomic_write(self.path, b'our state')
+        self.assertEqual(self.path.read_bytes(), b'new external state')
+        self.assertEqual(list(self.root.glob('.pending-*')), [])
+
+    def test_first_publication_uses_pinned_stage(self):
+        self.path.unlink()
+
+        def mutate():
+            stage, = self.root.glob('.pending-*')
+            stage.rename(self.root / 'retired-stage')
+            stage.write_bytes(b'external stage')
+
+        with self._at_publication(mutate):
+            with self.assertRaises(OSError):
+                atomic_write(self.path, b'our state')
+        self.assertEqual(self.path.read_bytes(), b'our state')
+        stage, = self.root.glob('.pending-*')
+        self.assertEqual(stage.read_bytes(), b'external stage')
+        self.assertEqual((self.root / 'retired-stage').read_bytes(), b'our state')
+
+    def test_first_publication_normal_and_no_sync_preview(self):
+        for durable in (True, False):
+            self.path.unlink()
+            atomic_write(self.path, b'new', durable=durable)
+            self.assertEqual(self.path.read_bytes(), b'new')
+            self.assertEqual(list(self.root.glob('.pending-*')), [])
+
+    def test_in_place_stage_edit_survives_failed_sync(self):
+        def mutate():
+            stage, = self.root.glob('.pending-*')
+            stage.write_bytes(b'external edit')
+            raise OSError('sync failed')
+
+        with self._during_sync(mutate):
+            with self.assertRaisesRegex(OSError, 'sync failed'):
+                atomic_write(self.path, b'new')
+        self.assertEqual(self.path.read_bytes(), b'old')
+        stage, = self.root.glob('.pending-*')
+        self.assertEqual(stage.read_bytes(), b'external edit')
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -163,6 +163,7 @@ def atomic_write(path, data, *, durable=True):
         fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
                      0o600, dir_fd=directory)
         published = False
+        written = None
         try:
             with os.fdopen(fd, "wb", closefd=False) as stream:
                 stream.write(data)
@@ -174,9 +175,25 @@ def atomic_write(path, data, *, durable=True):
             if (_entry_stamp(os.fstat(fd)) != written or _named_stamp(directory, name) != written
                     or _named_stamp(directory, path.name) != previous):
                 raise OSError(errno.ESTALE, 'App Lab storage entry changed before publication', path)
-            os.replace(name, path.name, src_dir_fd=directory, dst_dir_fd=directory)
-            published = True
-            # Rename changes ctime; capture the published stamp before syncing.
+            if previous is None:
+                # Exclusive first publication cannot overwrite a file that
+                # appeared after preflight, or resolve a substituted stage.
+                os.link(f'/proc/self/fd/{fd}', path.name, dst_dir_fd=directory,
+                        follow_symlinks=True)
+                published = True
+                linked = _entry_stamp(os.fstat(fd))
+                if (linked[:-1] != written[:-1] or _named_stamp(directory, name) != linked
+                        or _named_stamp(directory, path.name) != linked):
+                    if durable:
+                        os.fsync(directory)
+                    raise OSError(errno.ESTALE, 'App Lab initial publication changed', path)
+                os.unlink(name, dir_fd=directory)
+            else:
+                # Existing state is serialized by Store.locked(). This check
+                # is not a compare-and-swap against noncooperating writers.
+                os.replace(name, path.name, src_dir_fd=directory, dst_dir_fd=directory)
+                published = True
+            # Link/unlink/rename change ctime; capture the published stamp.
             receipt = _entry_stamp(os.fstat(fd))
             if durable:
                 os.fsync(directory)
@@ -188,7 +205,8 @@ def atomic_write(path, data, *, durable=True):
                 # Never unlink a replacement or remove a successfully published file.
                 if not published:
                     named = _named_stamp(directory, name)
-                    if named is not None and named[:2] == _entry_stamp(os.fstat(fd))[:2]:
+                    if (named is not None and named[:2] == _entry_stamp(os.fstat(fd))[:2]
+                            and (written is None or named == written)):
                         os.unlink(name, dir_fd=directory)
             finally:
                 os.close(fd)

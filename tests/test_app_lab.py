@@ -565,6 +565,7 @@ class DurableStorageTests(unittest.TestCase):
     def test_replace_is_synced_before_success(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / 'state.json'
+            path.write_bytes(b'old')
             events = []
             sync, replace = os.fsync, os.replace
             def record_sync(fd):
