@@ -1337,10 +1337,10 @@ impl State {
             windows, limits, sides, plan, start_x, current_x: start_x })
     }
 
-    pub(crate) fn update_viewport_boundary_drag(&mut self, drag: &mut ViewportBoundaryDrag, delta: f64) -> bool {
-        // A pointer grab is intentionally active, so do not call the ordinary
-        // keyboard arrangement guard (which rejects all grabs).
-        if self.lock.is_locked() || self.seat.keyboard_shortcuts_inhibited()
+    pub(crate) fn viewport_boundary_drag_valid(&self, drag: &ViewportBoundaryDrag) -> bool {
+        // The compositor owns this pointer grab; do not use the ordinary
+        // arrangement guard, which rejects all active grabs.
+        !(self.lock.is_locked() || self.seat.keyboard_shortcuts_inhibited()
             || self.overview.is_some() || self.overview_exit.is_some()
             || self.snap_assist.is_some() || self.assist_pointer.active()
             || self.seat.get_keyboard().is_some_and(|keyboard| keyboard.is_grabbed())
@@ -1357,8 +1357,11 @@ impl State {
                     || has_state(window, xdg_toplevel::State::Fullscreen)
                     || window_size_limits(window) != drag.limits[index]
                     || with_extra(window, |extra| extra.placement.side()) != Some(drag.sides[index])
-            })
-        { return false; }
+            }))
+    }
+
+    pub(crate) fn update_viewport_boundary_drag(&mut self, drag: &mut ViewportBoundaryDrag, delta: f64) -> bool {
+        if !self.viewport_boundary_drag_valid(drag) { return false; }
         let wanted = f64::from(drag.start_x) + delta;
         let (x, sides) = match &drag.plan {
             BoundaryResizePlan::Page { boundary, plan } => {
@@ -1475,7 +1478,7 @@ impl State {
         true
     }
 
-    fn strip_reorder_valid(&self, drag: &StripReorderDrag) -> bool {
+    pub(crate) fn strip_reorder_valid(&self, drag: &StripReorderDrag) -> bool {
         !self.lock.is_locked() && !self.seat.keyboard_shortcuts_inhibited()
             && self.overview.is_none() && self.overview_exit.is_none()
             && self.snap_assist.is_none() && !self.assist_pointer.active()
@@ -1512,6 +1515,7 @@ impl State {
     pub(crate) fn advance_strip_reorder(&mut self) {
         let Some(mut drag) = self.strip_reorder_drag.take() else { return; };
         if !self.strip_reorder_valid(&drag) {
+            self.set_compositor_cursor_override(None);
             self.needs_redraw = true;
             return;
         }
@@ -1554,6 +1558,7 @@ impl State {
 
     pub(crate) fn cancel_strip_reorder(&mut self) {
         let Some(drag) = self.strip_reorder_drag.take() else { return; };
+        self.set_compositor_cursor_override(None);
         self.needs_redraw = true;
         if self.strip_reorder_valid(&drag) {
             if let Some(origins) = drag.visual_origins() {
@@ -2200,6 +2205,7 @@ impl State {
 
     pub fn clear_drag_snap(&mut self) {
         if self.drag_snap.take().is_some() {
+            self.set_compositor_cursor_override(None);
             self.needs_redraw = true;
         }
     }

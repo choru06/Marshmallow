@@ -168,6 +168,7 @@ impl State {
         let input_changed = self.config.input != config.input;
         let outputs_changed = self.config.outputs != config.outputs;
         let appearance_changed = self.config.appearance != config.appearance;
+        let cursor_changed = self.config.cursor != config.cursor;
         let decoration_changed =
             self.config.appearance.decoration_mode != config.appearance.decoration_mode;
         let gaps_changed = self.config.appearance.inner_gap != config.appearance.inner_gap
@@ -177,6 +178,11 @@ impl State {
             self.needs_redraw = true;
         }
         self.config = config;
+        if cursor_changed {
+            self.constraint_cursor_paint.clear_cache();
+            self.update_pointer_cursor();
+            self.needs_redraw = true;
+        }
         self.sync_background_effects();
         if gaps_changed {
             self.auto_layout_dirty = true;
@@ -335,6 +341,20 @@ mod tests {
         assert!(!view.entering);
         assert_eq!(view.selected, selected);
         assert!(!server.state.advance_overview_animation());
+    }
+
+    #[test]
+    fn cursor_theme_and_size_reload_schedule_a_frame() {
+        let mut server = TestServer::new();
+        for theme in [Some("TestTheme".to_owned()), None] {
+            let mut next = server.state.config.clone();
+            next.cursor.theme = theme;
+            next.cursor.size = if next.cursor.size == 48 { 24 } else { 48 };
+            server.state.needs_redraw = false;
+            server.state.apply_config(next.clone()).unwrap();
+            assert_eq!(server.state.config.cursor, next.cursor);
+            assert!(server.state.needs_redraw, "stationary cursor must update on reload");
+        }
     }
 
     #[test]

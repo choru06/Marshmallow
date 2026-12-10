@@ -5,13 +5,13 @@
 // `grabs/resize_grab.rs` (MIT); geometry maths moved to `wm::geometry`. See
 // PROVENANCE.md.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 use smithay::{
     desktop::Window,
     input::{
         pointer::{
-            AxisFrame, ButtonEvent, ClickGrab, Focus, GestureHoldBeginEvent, GestureHoldEndEvent,
+            AxisFrame, ButtonEvent, ClickGrab, CursorIcon, Focus, GestureHoldBeginEvent, GestureHoldEndEvent,
             GesturePinchBeginEvent, GesturePinchEndEvent, GesturePinchUpdateEvent,
             GestureSwipeBeginEvent, GestureSwipeEndEvent, GestureSwipeUpdateEvent,
             GrabStartData as PointerGrabStartData, MotionEvent, PointerGrab, PointerInnerHandle,
@@ -39,6 +39,37 @@ use crate::{
 
 mod touch;
 pub(crate) use touch::client_touch_grab_start;
+
+/// Directional cursor shared by interactive grabs and future resize borders.
+pub fn cursor_icon_for_edges(edges: crate::wm::geometry::Edges) -> CursorIcon {
+    match (edges.top, edges.bottom, edges.left, edges.right) {
+        (true, false, true, false) => CursorIcon::NwResize,
+        (true, false, false, true) => CursorIcon::NeResize,
+        (false, true, true, false) => CursorIcon::SwResize,
+        (false, true, false, true) => CursorIcon::SeResize,
+        (true, false, false, false) => CursorIcon::NResize,
+        (false, true, false, false) => CursorIcon::SResize,
+        (false, false, true, false) => CursorIcon::WResize,
+        (false, false, false, true) => CursorIcon::EResize,
+        _ => CursorIcon::Default,
+    }
+}
+
+fn restore_pointer_focus(state: &mut State, handle: &mut PointerInnerHandle<'_, State>, owner: &Window, serial: Serial, time: u32) {
+    let status = state.cursor_status.clone();
+    let location = handle.current_location();
+    let hit = state.hit_test(location);
+    let same_owner = matches!(&hit, Some((crate::shell::Hit::Window(window), _, _)) if window == owner);
+    let focus = hit.map(|(_, surface, origin)| (surface, origin));
+    handle.motion(state, focus, &MotionEvent { location, serial, time });
+    // Smithay resets the cursor on a synthetic leave/enter. Keep the client's
+    // last request only when returning to its window. Empty desktop or another
+    // client must not inherit the old client's hidden cursor or cursor surface.
+    if !state.lock.is_locked() {
+        state.cursor_status = if same_owner { status } else { smithay::input::pointer::CursorImageStatus::default_named() };
+        state.update_pointer_cursor();
+    }
+}
 
 /// Pointer grab methods that simply forward to the inner handle.
 macro_rules! forward_pointer_grab_methods {
@@ -241,6 +272,7 @@ impl MoveGrab {
         {
             self.canceled = true;
             state.clear_drag_snap();
+            state.set_compositor_cursor_override(None);
             return;
         }
         if let Some(drag) = &mut state.drag_snap {
@@ -326,9 +358,7 @@ impl PointerGrab<State> for MoveGrab {
             if let Some(side) = target {
                 state.snap_window_from_drag(&window, side, original);
             }
-            let location = handle.current_location();
-            let focus = state.hit_test(location).map(|(_, surface, origin)| (surface, origin));
-            handle.motion(state, focus, &MotionEvent { location, serial: event.serial, time: event.time });
+            restore_pointer_focus(state, handle, &self.window, event.serial, event.time);
         }
     }
 
@@ -338,6 +368,7 @@ impl PointerGrab<State> for MoveGrab {
 
     fn unset(&mut self, state: &mut State) {
         state.clear_drag_snap();
+        state.set_compositor_cursor_override(None);
     }
 
     forward_pointer_grab_methods!();
@@ -347,15 +378,19 @@ impl PointerGrab<State> for MoveGrab {
 /// consumed button or pointer motion during the grab.
 struct ViewportBoundaryGrab {
     start: PointerGrabStartData<State>,
+    window: Window,
     drag: crate::shell::ViewportBoundaryDrag,
-    canceled: bool,
+    // Refresh validates through a shared grab reference while the pointer's
+    // mutex is held. Cell lets cancellation stay terminal without reentering it.
+    canceled: Cell<bool>,
 }
 
 impl PointerGrab<State> for ViewportBoundaryGrab {
     fn motion(&mut self, state: &mut State, handle: &mut PointerInnerHandle<'_, State>, _focus: Option<(WlSurface, Point<f64, Logical>)>, event: &MotionEvent) {
         handle.motion(state, None, event);
-        if !self.canceled {
-            self.canceled = !state.update_viewport_boundary_drag(&mut self.drag, event.location.x - self.start.location.x);
+        if !self.canceled.get() {
+            self.canceled.set(!state.update_viewport_boundary_drag(&mut self.drag, event.location.x - self.start.location.x));
+            if self.canceled.get() { state.set_compositor_cursor_override(None); }
         }
     }
 
@@ -363,14 +398,12 @@ impl PointerGrab<State> for ViewportBoundaryGrab {
         handle.button(state, event);
         if handle.current_pressed().is_empty() {
             handle.unset_grab(self, state, event.serial, event.time, false);
-            let location = handle.current_location();
-            let focus = state.hit_test(location).map(|(_, surface, origin)| (surface, origin));
-            handle.motion(state, focus, &MotionEvent { location, serial: event.serial, time: event.time });
+            restore_pointer_focus(state, handle, &self.window, event.serial, event.time);
         }
     }
 
     fn start_data(&self) -> &PointerGrabStartData<State> { &self.start }
-    fn unset(&mut self, _state: &mut State) {}
+    fn unset(&mut self, state: &mut State) { state.set_compositor_cursor_override(None); }
     forward_pointer_grab_methods!();
 }
 
@@ -378,6 +411,7 @@ impl PointerGrab<State> for ViewportBoundaryGrab {
 /// the pointer is stationary at a screen edge.
 struct StripReorderGrab {
     start: PointerGrabStartData<State>,
+    window: Window,
 }
 
 impl PointerGrab<State> for StripReorderGrab {
@@ -391,14 +425,15 @@ impl PointerGrab<State> for StripReorderGrab {
         if handle.current_pressed().is_empty() {
             state.finish_strip_reorder();
             handle.unset_grab(self, state, event.serial, event.time, false);
-            let location = handle.current_location();
-            let focus = state.hit_test(location).map(|(_, surface, origin)| (surface, origin));
-            handle.motion(state, focus, &MotionEvent { location, serial: event.serial, time: event.time });
+            restore_pointer_focus(state, handle, &self.window, event.serial, event.time);
         }
     }
 
     fn start_data(&self) -> &PointerGrabStartData<State> { &self.start }
-    fn unset(&mut self, state: &mut State) { state.cancel_strip_reorder(); }
+    fn unset(&mut self, state: &mut State) {
+        state.cancel_strip_reorder();
+        state.set_compositor_cursor_override(None);
+    }
     forward_pointer_grab_methods!();
 }
 
@@ -479,6 +514,7 @@ impl ResizeGrab {
     fn apply_motion(&mut self, state: &mut State, location: Point<f64, Logical>) {
         if !self.valid(state) {
             cancel_resize(&self.window);
+            state.set_compositor_cursor_override(None);
             return;
         }
         let delta = location - self.start.location;
@@ -537,16 +573,15 @@ impl PointerGrab<State> for ResizeGrab {
         handle.unset_grab(self, state, event.serial, event.time, false);
         // A window may have hidden without pointer motion. Resolve the current
         // scene instead of restoring Smithay's pre-grab pending focus.
-        let location = handle.current_location();
-        let focus = state.hit_test(location).map(|(_, surface, origin)| (surface, origin));
-        handle.motion(state, focus, &MotionEvent { location, serial: event.serial, time: event.time });
+        restore_pointer_focus(state, handle, &self.window, event.serial, event.time);
     }
 
     fn start_data(&self) -> &PointerGrabStartData<State> {
         &self.start
     }
 
-    fn unset(&mut self, _state: &mut State) {
+    fn unset(&mut self, state: &mut State) {
+        state.set_compositor_cursor_override(None);
         if !self.completed {
             cancel_resize(&self.window);
         }
@@ -602,7 +637,10 @@ impl State {
         if pointer.is_grabbed() { return false; }
         let start = PointerGrabStartData { focus: None, ..start };
         if !self.begin_strip_reorder(window, start.location) { return false; }
-        pointer.set_grab(self, StripReorderGrab { start }, serial, Focus::Clear);
+        let cursor = self.cursor_status.clone();
+        pointer.set_grab(self, StripReorderGrab { start, window: window.clone() }, serial, Focus::Clear);
+        self.cursor_status = cursor;
+        self.set_compositor_cursor_override(Some(CursorIcon::Grabbing));
         true
     }
 
@@ -612,7 +650,10 @@ impl State {
         if pointer.is_grabbed() { return false; }
         let start = PointerGrabStartData { focus: None, ..start };
         let Some(drag) = self.viewport_boundary_drag(window, start.location) else { return false; };
-        pointer.set_grab(self, ViewportBoundaryGrab { start, drag, canceled: false }, serial, Focus::Clear);
+        let cursor = self.cursor_status.clone();
+        pointer.set_grab(self, ViewportBoundaryGrab { start, window: window.clone(), drag, canceled: Cell::new(false) }, serial, Focus::Clear);
+        self.cursor_status = cursor;
+        self.set_compositor_cursor_override(Some(CursorIcon::ColResize));
         true
     }
 
@@ -636,7 +677,10 @@ impl State {
             return;
         };
         let drag = grab.drag_snap();
+        let cursor = self.cursor_status.clone();
         pointer.set_grab(self, grab, serial, Focus::Clear);
+        self.cursor_status = cursor;
+        self.set_compositor_cursor_override(Some(CursorIcon::Grabbing));
         self.drag_snap = Some(drag);
     }
 
@@ -699,7 +743,10 @@ impl State {
         let Some(grab) = self.prepare_resize_grab(window, edges, start) else {
             return;
         };
+        let cursor = self.cursor_status.clone();
         pointer.set_grab(self, grab, serial, Focus::Clear);
+        self.cursor_status = cursor;
+        self.set_compositor_cursor_override(Some(cursor_icon_for_edges(edges)));
     }
 
     fn prepare_resize_grab(&mut self, window: Window, edges: Edges, start: PointerGrabStartData<State>) -> Option<ResizeGrab> {
@@ -749,7 +796,34 @@ impl State {
         });
         if let Some(window) = canceled {
             cancel_resize(&window);
+            self.set_compositor_cursor_override(None);
         }
+        let canceled_move = self.seat.get_pointer().and_then(|pointer| {
+            pointer.with_grab(|_, grab| {
+                grab.downcast_ref::<MoveGrab>().is_some_and(|grab| {
+                    grab.canceled || !self.can_move_floating(&grab.window)
+                        || self.focused_window().as_ref() != Some(&grab.window)
+                        || !self.drag_snap.as_ref().is_some_and(|drag| drag.window == grab.window)
+                })
+            })
+        }).unwrap_or(false);
+        if canceled_move {
+            self.clear_drag_snap();
+            self.set_compositor_cursor_override(None);
+        }
+        let canceled_layout = self.seat.get_pointer().and_then(|pointer| {
+            pointer.with_grab(|_, grab| {
+                if let Some(boundary) = grab.downcast_ref::<ViewportBoundaryGrab>() {
+                    if !self.viewport_boundary_drag_valid(&boundary.drag) { boundary.canceled.set(true); }
+                    boundary.canceled.get()
+                } else if grab.is::<StripReorderGrab>() {
+                    !self.strip_reorder_drag.as_ref().is_some_and(|drag| self.strip_reorder_valid(drag))
+                } else {
+                    false
+                }
+            })
+        }).unwrap_or(false);
+        if canceled_layout { self.set_compositor_cursor_override(None); }
     }
 
     /// Keeps the opposite edge fixed when a top/left resize is committed.
@@ -802,6 +876,194 @@ mod tests {
     use wayland_protocols::xdg::shell::client::xdg_toplevel::ResizeEdge;
 
     const LEFT: u32 = 0x110;
+
+    #[test]
+    fn move_cursor_override_restores_client_cursor_on_release_and_cancel() {
+        use smithay::input::pointer::{CursorIcon, CursorImageStatus};
+        for cancel in [false, true] {
+            let mut server = TestServer::new();
+            server.state.config.window_animation_ms = 0;
+            let mut client = server.connect();
+            let window = server.window(&mut client, 300, 200);
+            server.state.space.map_element(window.window.clone(), (0, 0), false);
+            let serial = server.pointer_press(&window.server_surface, LEFT);
+            server.state.cursor_status = CursorImageStatus::Named(CursorIcon::Text);
+            window.toplevel._move(client.data.seat.as_ref().unwrap(), serial.into());
+            server.roundtrip(&mut client);
+            assert_eq!(server.state.effective_cursor_status(), CursorImageStatus::Named(CursorIcon::Grabbing));
+            assert_eq!(server.state.cursor_status, CursorImageStatus::Named(CursorIcon::Text));
+            // A late client request must not replace the grab image.
+            let seat = server.state.seat.clone();
+            smithay::input::SeatHandler::cursor_image(&mut server.state, &seat, CursorImageStatus::Named(CursorIcon::Crosshair));
+            assert_eq!(server.state.effective_cursor_status(), CursorImageStatus::Named(CursorIcon::Grabbing));
+            if cancel {
+                let pointer = server.state.seat.get_pointer().unwrap();
+                pointer.unset_grab(&mut server.state, 900.into(), 1);
+            } else {
+                server.pointer_release(LEFT);
+            }
+            assert_eq!(server.state.compositor_cursor_override, None);
+            assert_eq!(server.state.effective_cursor_status(), CursorImageStatus::Named(CursorIcon::Crosshair));
+        }
+    }
+
+    #[test]
+    fn resize_cursor_override_tracks_all_eight_edges_and_clears() {
+        use smithay::input::pointer::{CursorIcon, CursorImageStatus};
+        let directions = [
+            (ResizeEdge::Top, CursorIcon::NResize), (ResizeEdge::Bottom, CursorIcon::SResize),
+            (ResizeEdge::Left, CursorIcon::WResize), (ResizeEdge::Right, CursorIcon::EResize),
+            (ResizeEdge::TopLeft, CursorIcon::NwResize), (ResizeEdge::TopRight, CursorIcon::NeResize),
+            (ResizeEdge::BottomLeft, CursorIcon::SwResize), (ResizeEdge::BottomRight, CursorIcon::SeResize),
+        ];
+        for (edge, expected) in directions {
+            for cancel in [false, true] {
+                let mut server = TestServer::new();
+                server.state.config.window_animation_ms = 0;
+                let mut client = server.connect();
+                let window = server.window(&mut client, 300, 200);
+                server.state.space.map_element(window.window.clone(), (0, 0), false);
+                let serial = server.pointer_press(&window.server_surface, LEFT);
+                server.state.cursor_status = CursorImageStatus::Named(CursorIcon::Text);
+                window.toplevel.resize(client.data.seat.as_ref().unwrap(), serial.into(), edge);
+                server.roundtrip(&mut client);
+                assert_eq!(server.state.effective_cursor_status(), CursorImageStatus::Named(expected), "{edge:?}");
+                if cancel {
+                    server.state.seat.get_pointer().unwrap().unset_grab(&mut server.state, 900.into(), 1);
+                } else {
+                    server.pointer_release(LEFT);
+                }
+                assert_eq!(server.state.compositor_cursor_override, None);
+                assert_eq!(server.state.effective_cursor_status(), CursorImageStatus::Named(CursorIcon::Text));
+            }
+        }
+    }
+
+    #[test]
+    fn lock_cursor_ignores_desktop_override() {
+        use smithay::input::pointer::{CursorIcon, CursorImageStatus};
+        let mut server = TestServer::new();
+        server.state.cursor_status = CursorImageStatus::Named(CursorIcon::Text);
+        server.state.compositor_cursor_override = Some(CursorIcon::Grabbing);
+        server.state.lock = crate::state::LockState::Locked;
+        assert_eq!(server.state.effective_cursor_status(), CursorImageStatus::Named(CursorIcon::Text));
+        server.state.cursor_status = CursorImageStatus::Hidden;
+        assert_eq!(server.state.effective_cursor_status(), CursorImageStatus::Hidden);
+    }
+
+    #[test]
+    fn host_focus_loss_clears_move_cursor_without_committing_drag() {
+        use smithay::input::pointer::{CursorIcon, CursorImageStatus};
+        let mut server = TestServer::new();
+        let mut client = server.connect();
+        let window = server.window(&mut client, 300, 200);
+        let serial = server.pointer_press(&window.server_surface, LEFT);
+        window.toplevel._move(client.data.seat.as_ref().unwrap(), serial.into());
+        server.roundtrip(&mut client);
+        assert_eq!(server.state.effective_cursor_status(), CursorImageStatus::Named(CursorIcon::Grabbing));
+        server.state.recover_host_input(&[], &[LEFT], 3);
+        assert_eq!(server.state.compositor_cursor_override, None);
+        assert!(server.state.drag_snap.is_none());
+    }
+
+    #[test]
+    fn invalidated_resize_clears_cursor_while_draining_held_button() {
+        use smithay::input::pointer::{CursorIcon, CursorImageStatus};
+        let mut server = TestServer::new();
+        let mut client = server.connect();
+        let first = server.window(&mut client, 300, 200);
+        let second = server.window(&mut client, 300, 200);
+        server.state.activate_window(&first.window);
+        begin_left_resize(&mut server, &mut client, &first);
+        assert_eq!(server.state.effective_cursor_status(), CursorImageStatus::Named(CursorIcon::WResize));
+        server.state.activate_window(&second.window);
+        server.state.refresh_interactive_grabs();
+        assert_eq!(server.state.compositor_cursor_override, None);
+        assert!(server.state.seat.get_pointer().unwrap().is_grabbed());
+        server.pointer_release(LEFT);
+        assert_eq!(server.state.compositor_cursor_override, None);
+    }
+
+    #[test]
+    fn canceled_move_does_not_restore_hidden_client_cursor_on_empty_desktop() {
+        use smithay::input::pointer::CursorImageStatus;
+        let mut server = TestServer::new();
+        let mut client = server.connect();
+        let window = server.window(&mut client, 300, 200);
+        let serial = server.pointer_press(&window.server_surface, LEFT);
+        window.toplevel._move(client.data.seat.as_ref().unwrap(), serial.into());
+        server.roundtrip(&mut client);
+        server.state.cursor_status = CursorImageStatus::Hidden;
+        server.state.minimize(&window.window);
+        server.pointer_motion((799.0, 599.0).into());
+        server.pointer_release(LEFT);
+        assert_eq!(server.state.effective_cursor_status(), CursorImageStatus::default_named());
+    }
+
+    #[test]
+    fn viewport_boundary_cursor_is_col_resize_and_clears_on_release_or_cancel() {
+        use smithay::input::pointer::CursorImageStatus;
+        for ending in 0..3 {
+            let mut server = TestServer::new();
+            let mut client = server.connect();
+            let _first = server.window(&mut client, 240, 160);
+            let second = server.window(&mut client, 240, 160);
+            server.state.config.viewport_animation_ms = 0;
+            server.state.toggle_viewport();
+            server.state.refresh_auto_layout();
+            server.roundtrip(&mut client);
+            let tile = server.state.space.element_geometry(&second.window).unwrap();
+            let point = (f64::from(tile.loc.x + 1), f64::from(tile.loc.y + 50)).into();
+            let seat = server.state.seat.clone();
+            let start = PointerGrabStartData { focus: None, button: LEFT, location: point };
+            assert!(server.state.start_viewport_boundary_resize(&seat, &second.window, start, 800.into()));
+            assert_eq!(server.state.effective_cursor_status(), CursorImageStatus::Named(CursorIcon::ColResize));
+            if ending == 2 {
+                server.state.auto_layout_dirty = true;
+                server.state.refresh_interactive_grabs();
+                assert_eq!(server.state.compositor_cursor_override, None);
+                server.state.auto_layout_dirty = false;
+                let before = server.state.space.element_location(&second.window);
+                server.pointer_motion(point + Point::from((80.0, 0.0)));
+                assert_eq!(server.state.space.element_location(&second.window), before,
+                    "an invalidated boundary grab cannot resume without its cursor");
+                server.pointer_release(LEFT);
+            } else if ending == 1 {
+                seat.get_pointer().unwrap().unset_grab(&mut server.state, 900.into(), 1);
+            } else {
+                server.pointer_release(LEFT);
+            }
+            assert_eq!(server.state.compositor_cursor_override, None);
+        }
+    }
+
+    #[test]
+    fn strip_reorder_cursor_is_grabbing_and_clears_on_release_or_cancel() {
+        use smithay::input::pointer::CursorImageStatus;
+        for cancel in [false, true] {
+            let mut server = TestServer::new();
+            let mut client = server.connect();
+            let _first = server.window(&mut client, 240, 160);
+            let second = server.window(&mut client, 240, 160);
+            server.state.config.strip_pointer_reorder = true;
+            server.state.config.viewport_animation_ms = 0;
+            server.state.toggle_strip();
+            server.state.refresh_auto_layout();
+            server.roundtrip(&mut client);
+            let tile = server.state.space.element_geometry(&second.window).unwrap();
+            let point = (f64::from(tile.loc.x + 50), f64::from(tile.loc.y + 50)).into();
+            let seat = server.state.seat.clone();
+            let start = PointerGrabStartData { focus: None, button: LEFT, location: point };
+            assert!(server.state.start_strip_reorder(&seat, &second.window, start, 800.into()));
+            assert_eq!(server.state.effective_cursor_status(), CursorImageStatus::Named(CursorIcon::Grabbing));
+            if cancel {
+                seat.get_pointer().unwrap().unset_grab(&mut server.state, 900.into(), 1);
+            } else {
+                server.pointer_release(LEFT);
+            }
+            assert_eq!(server.state.compositor_cursor_override, None);
+        }
+    }
 
     fn begin_left_resize(server: &mut TestServer, client: &mut TestClient, window: &TestWindow) {
         let serial = server.pointer_press(&window.server_surface, LEFT);

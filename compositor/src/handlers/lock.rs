@@ -97,6 +97,7 @@ delegate_session_lock!(State);
 
 impl State {
     pub(super) fn cancel_session_input(&mut self) {
+        self.set_compositor_cursor_override(None);
         self.super_tap_armed = None;
         let time = std::time::Duration::from(self.clock.now()).as_millis() as u32;
         self.cancel_client_gesture(time);

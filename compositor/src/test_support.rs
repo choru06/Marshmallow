@@ -129,7 +129,7 @@ impl TestServer {
         let (backend, output) = backend::headless::init((800, 600), 60_000).expect("pixman backend");
         // Clients connect through private socket pairs below, so this fixture
         // does not need a filesystem listener or process-global runtime path.
-        let state = State::initialize(InitParams {
+        let mut state = State::initialize(InitParams {
             display: Display::new().expect("Wayland display"),
             loop_handle: event_loop.handle(),
             loop_signal: event_loop.get_signal(),
@@ -138,6 +138,8 @@ impl TestServer {
             config: Config::default(),
             socket: None,
         }, OsString::from("private-socketpair")).expect("compositor state");
+        // Pixel tests opt into real themes explicitly, independent of the host.
+        state.inherited_cursor_theme = None;
         Self { state, event_loop, directory }
     }
 

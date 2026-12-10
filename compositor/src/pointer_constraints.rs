@@ -69,6 +69,31 @@ impl Target {
 }
 
 impl State {
+    /// Cursor requested by the client, with compositor interaction policy applied.
+    pub fn effective_cursor_status(&self) -> CursorImageStatus {
+        if !self.lock.is_locked() {
+            if let Some(icon) = self.compositor_cursor_override {
+                return CursorImageStatus::Named(icon);
+            }
+        }
+        self.cursor_status.clone()
+    }
+
+    /// This may run inside a Smithay grab callback: never query the pointer here.
+    pub(crate) fn set_compositor_cursor_override(&mut self, icon: Option<smithay::input::pointer::CursorIcon>) {
+        if self.compositor_cursor_override != icon {
+            self.compositor_cursor_override = icon;
+            self.update_pointer_cursor();
+            self.needs_redraw = true;
+        }
+    }
+
+    pub(crate) fn software_named_cursor(&self) -> bool {
+        self.pointer_constrained() || self.backend.is_native_output()
+            || (self.config.cursor.theme.is_some() || self.inherited_cursor_theme.is_some())
+            || (matches!(self.backend, Backend::Headless(_)) && self.compositor_cursor_override.is_some())
+    }
+
     pub(crate) fn pointer_locked(&self) -> bool {
         self.pointer_constraint_state
             .active
@@ -84,10 +109,10 @@ impl State {
     /// guest position while confined. No pointer-handle query is allowed here:
     /// cursor_image can be called while Smithay holds its internal pointer lock.
     pub(crate) fn update_pointer_cursor(&mut self) {
-        let status = if self.pointer_constrained() {
+        let status = if self.pointer_constrained() || (self.config.cursor.theme.is_some() || self.inherited_cursor_theme.is_some()) {
             CursorImageStatus::Hidden
         } else {
-            self.cursor_status.clone()
+            self.effective_cursor_status()
         };
         self.backend.update_cursor(&status);
     }

@@ -193,6 +193,9 @@ pub struct State {
     // Input
     pub seat: Seat<State>,
     pub cursor_status: CursorImageStatus,
+    pub compositor_cursor_override: Option<smithay::input::pointer::CursorIcon>,
+    /// Captured once so an unset config theme follows the session environment.
+    pub(crate) inherited_cursor_theme: Option<String>,
     pub(crate) constraint_cursor_paint: crate::render::CursorPaint,
     pub(crate) wallpaper_paint: crate::wallpaper::WallpaperPaint,
     pub(crate) focus_ring_paint: crate::focus_ring::FocusRingPaint,
@@ -440,7 +443,7 @@ impl State {
         let stack = Stack::with_auto_layout(config.auto_layout_workspaces, config.viewport_workspaces, config.strip_workspaces, config.viewport_columns);
         info!(socket = ?socket_name, "listening");
 
-        Ok(Self {
+        let mut state = Self {
             display_handle: dh,
             loop_handle,
             loop_signal,
@@ -497,6 +500,8 @@ impl State {
             lock_surface: None,
             seat,
             cursor_status: CursorImageStatus::default_named(),
+            compositor_cursor_override: None,
+            inherited_cursor_theme: std::env::var("XCURSOR_THEME").ok().filter(|theme| !theme.is_empty()),
             constraint_cursor_paint: Default::default(),
             focus_ring_paint: Default::default(),
             wallpaper_paint: Default::default(),
@@ -559,7 +564,9 @@ impl State {
             session_lock_state,
             foreign_toplevel_state,
             idle_notifier_state,
-        })
+        };
+        state.update_pointer_cursor();
+        Ok(state)
     }
 
     pub(crate) fn poll_zone_profile(&mut self) {

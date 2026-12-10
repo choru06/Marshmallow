@@ -477,6 +477,7 @@ impl State {
     /// focus cannot select an Overview card or commit an edge snap.
     /// Ordinary client presses still receive matching releases via their grab.
     pub(crate) fn recover_host_input(&mut self, keys: &[smithay::input::keyboard::Keycode], buttons: &[u32], time: u32) {
+        self.set_compositor_cursor_override(None);
         self.cancel_client_gesture(time);
         self.reset_tablet_devices(time);
         self.physical_touches.reset();
@@ -1100,9 +1101,9 @@ impl State {
         self.refresh_pointer_constraints();
         self.refresh_overview_cursor();
         if self.dnd_icon.is_some() || self.pointer_constrained()
-            || !matches!(self.cursor_status, smithay::input::pointer::CursorImageStatus::Named(_))
-            || native_named_cursor_moved(previous, pointer.current_location(), &self.cursor_status,
-                self.backend.is_native_output() || self.extra_outputs.iter().any(|output| output.backend.is_native()))
+            || !matches!(self.effective_cursor_status(), smithay::input::pointer::CursorImageStatus::Named(_))
+            || native_named_cursor_moved(previous, pointer.current_location(), &self.effective_cursor_status(),
+                self.software_named_cursor() || self.extra_outputs.iter().any(|output| output.backend.is_native()))
         {
             self.needs_redraw = true;
         }

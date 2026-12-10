@@ -46,6 +46,7 @@ mod spawn;
 mod state;
 mod touch;
 mod wm;
+mod xcursor;
 mod xwayland;
 mod zone_profile;
 mod group_session;

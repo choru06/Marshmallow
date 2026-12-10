@@ -364,7 +364,7 @@ mod tests {
             output: &output, space: &space, usable: Rectangle::from_size((32, 16).into()),
             viewport_offset: 0, strip_settle_offsets: vec![], window_fades: Default::default(),
             close_frames: vec![], windows: vec![], fullscreen: vec![], lock: None,
-            cursor: None, named_cursor: None, cursor_paint: &cursor, cursor_size: 32,
+            cursor: None, named_cursor: None, cursor_paint: &cursor, cursor_size: 32, cursor_theme: None,
             dnd_icon: None, previews: [None, None], assist_cards: vec![], thumbnail_paint: &thumbnails,
             overview: None, overview_exit: None, strip_preview: None,
             focus_ring: Some((&ring, &config, None)), wallpaper: Some(&paint),

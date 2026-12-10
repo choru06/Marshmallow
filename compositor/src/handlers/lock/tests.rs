@@ -15,6 +15,21 @@ use crate::test_support::{TestClient, TestServer, TestWindow};
 
 const BTN_LEFT: u32 = 0x110;
 
+#[test]
+fn session_lock_clears_desktop_cursor_override_and_keeps_locker_request() {
+    use smithay::input::{pointer::{CursorIcon, CursorImageStatus}, SeatHandler};
+    let mut server = TestServer::new();
+    let mut locker = server.connect();
+    server.state.compositor_cursor_override = Some(CursorIcon::Grabbing);
+    let _lock = lock(&mut server, &mut locker);
+    assert_eq!(server.state.compositor_cursor_override, None);
+    // Even a stale desktop override cannot override a locker's cursor.
+    server.state.compositor_cursor_override = Some(CursorIcon::ColResize);
+    let seat = server.state.seat.clone();
+    server.state.cursor_image(&seat, CursorImageStatus::Named(CursorIcon::Text));
+    assert_eq!(server.state.effective_cursor_status(), CursorImageStatus::Named(CursorIcon::Text));
+}
+
 fn lock(server: &mut TestServer, locker: &mut TestClient) -> ExtSessionLockV1 {
     let lock = locker
         .data
