@@ -38,12 +38,22 @@ Item {
     readonly property bool selectedMuteEligible: supportsAppMute && !!Policy.muteKey(selectedApp)
         && (selectedMuted || history.entries.some(entry=>Policy.muteKey(entry.note.appName) === selectedApp))
     onMutedAppsChanged: if (historyReady) syncHistory()
-    function toggleSelectedMute() {
-        if (searchOpen || !selectedMuteEligible) return;
-        if (!selectedMuted && mutedApps.length >= Policy.mutedAppLimit) return;
-        if (selectedMuted && !history.apps[selectedApp] && muteButton.activeFocus)
+    function muteIntent() {
+        if (!visible || searchOpen || !selectedMuteEligible
+                || (!selectedMuted && mutedApps.length >= Policy.mutedAppLimit)) return null;
+        return {owner:center, app:selectedApp, muted:selectedMuted};
+    }
+    function sameMuteIntent(a,b) {
+        return !!a && !!b && a.owner===b.owner && a.app===b.app && a.muted===b.muted;
+    }
+    function toggleSelectedMute(expected) {
+        if (!sameMuteIntent(expected,muteIntent())) return;
+        if (expected.muted && !history.apps[expected.app] && muteButton.activeFocus)
             searchButton.forceActiveFocus(Qt.TabFocusReason);
-        center.setAppMuted(selectedApp,!selectedMuted);
+        // Focus observers can synchronously select a different app, change
+        // the mute state or replace the notification service.
+        if (!sameMuteIntent(expected,muteIntent())) return;
+        expected.owner.setAppMuted(expected.app,!expected.muted);
     }
     readonly property var historyBuilder: Policy.createHistoryBuilder()
     readonly property var history: historyBuilder(notes, searchOpen, searchOpen ? center : null, !searchOpen || visible)
@@ -581,7 +591,20 @@ Item {
             accent: page.selectedMuted
             Accessible.checkable: true
             Accessible.checked: page.selectedMuted
-            onClicked: page.toggleSelectedMute()
+            // A held contact owns the displayed app and requested direction.
+            property var heldIntent: null
+            readonly property var currentIntent: visible && enabled ? page.muteIntent() : null
+            onPressed: heldIntent = currentIntent || {retired:true}
+            onCurrentIntentChanged: {
+                if (heldIntent && !heldIntent.retired && !page.sameMuteIntent(heldIntent,currentIntent))
+                    heldIntent = {retired:true};
+            }
+            onCanceled: heldIntent = null
+            onClicked: {
+                const expected = heldIntent === null ? currentIntent : heldIntent;
+                heldIntent = null;
+                page.toggleSelectedMute(expected);
+            }
         }
         TouchButton {
             id: markReadButton
