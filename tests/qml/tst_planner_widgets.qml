@@ -619,6 +619,51 @@ Item {
             calendar.showToday();
             compare(findChild(calendar, "calendarSelectionRow").visible, false);
         }
+        function test_calendar_action_targets_survive_hidden_resize_without_polish() {
+            const oldWidth = calendarScroll.width;
+            const oldScale = config.textScale;
+            const oldMirror = calendar.LayoutMirroring.enabled;
+            try {
+                for (const mirrored of [false, true]) {
+                    calendar.LayoutMirroring.enabled = mirrored;
+                    calendar.LayoutMirroring.childrenInherit = true;
+                    for (const scale of [1, 1.5, 2]) {
+                        config.textScale = scale;
+                        for (const width of [330, 180, 240]) {
+                            calendar.showToday();
+                            calendarScroll.width = width;
+                            tryVerify(() => Math.abs(calendar.width-calendarScroll.availableWidth)<1);
+                            const row = findChild(calendar, "calendarSelectionRow");
+                            const today = findChild(calendar, "calendarToday");
+                            const copy = findChild(calendar, "calendarCopyDate");
+                            verify(!row.visible);
+                            // The hidden layout child has not been allocated the
+                            // new width. The action plan must already use it.
+                            verify(Math.abs(row.slots.readingWidth - calendar.width) < 1
+                                || row.slots.columns === 3);
+                            verify(calendar.moveMonth(1, false));
+                            verify(today.visible && copy.visible);
+                            verify(today.width >= 48 && today.height >= 48);
+                            verify(copy.width >= 48 && copy.height >= 48);
+                            verify(today.x >= 0 && today.x + today.width <= calendar.width+1);
+                            verify(copy.x >= 0 && copy.x + copy.width <= calendar.width+1);
+                            tryVerify(() => Math.abs(row.width-calendar.width)<1);
+                            verify(Math.abs(today.width-row.slots.todayWidth)<1);
+                            today.forceActiveFocus(Qt.TabFocusReason);
+                            keyClick(Qt.Key_Return);
+                            verify(calendar.followingToday);
+                            verify(!row.visible);
+                        }
+                    }
+                }
+            } finally {
+                calendar.LayoutMirroring.enabled = oldMirror;
+                calendar.LayoutMirroring.childrenInherit = oldMirror;
+                config.textScale = oldScale;
+                calendarScroll.width = oldWidth;
+                calendar.showToday();
+            }
+        }
         function test_calendar_copy_today_and_narrow_layout() {
             const width = calendarScroll.width;
             try {
