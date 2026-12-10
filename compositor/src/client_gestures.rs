@@ -295,6 +295,42 @@ mod tests {
     }
 
     #[test]
+    fn overview_passive_axis_stop_retires_only_its_own_fractional_stream() {
+        use crate::overview::ScrollTarget;
+        let mut server = TestServer::new();
+        let mut client = server.connect();
+        let _window = server.window(&mut client, 300, 200);
+        server.state.toggle_overview();
+        assert!(server.state.overview.is_some());
+        for axis in [Axis::Vertical, Axis::Horizontal] {
+            let target = ScrollTarget::Workspace;
+            let sample = ScrollSample { device: Pad("a"), time: 11, source: AxisSource::Finger,
+                horizontal: if axis == Axis::Horizontal { Some(0.0) } else { None },
+                vertical: if axis == Axis::Vertical { Some(0.0) } else { None }, v120: None };
+            for (event, expected) in [
+                (ScrollSample { device: Pad("b"), ..sample }, 1),
+                (ScrollSample { source: AxisSource::Continuous, ..sample }, 1),
+                (ScrollSample { horizontal: sample.vertical, vertical: sample.horizontal, ..sample }, 1),
+                (ScrollSample { horizontal: None, vertical: None, ..sample }, 1),
+                (sample, 0),
+            ] {
+                server.state.overview_scroll.reset();
+                server.state.overview_scroll.select_stream("a", AxisSource::Finger, axis);
+                assert_eq!(server.state.overview_scroll.advance(target, false, 0.75, 10), 0);
+                let epoch = server.state.overview_input_epoch;
+                server.state.process_input_event::<Backend>(InputEvent::PointerAxis { event });
+                assert_eq!(server.state.overview_input_epoch, epoch);
+                assert!(server.state.overview.is_some());
+                server.state.overview_scroll.select_stream("a", AxisSource::Finger, axis);
+                assert_eq!(server.state.overview_scroll.advance(target, false, 0.25, 12), expected);
+            }
+        }
+        server.roundtrip(&mut client);
+        assert!(!client.data.pointer_events.iter().any(|event| matches!(event,
+            wayland_client::protocol::wl_pointer::Event::AxisStop { .. })));
+    }
+
+    #[test]
     fn focus_change_cancels_old_client_and_never_leaks_to_next_client() {
         let mut server = TestServer::new();
         let mut a = server.connect();
