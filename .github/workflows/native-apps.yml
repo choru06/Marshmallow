@@ -63,6 +63,8 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6, same as existing CI
         with:
           persist-credentials: false
+      - name: Verify native test registration
+        run: python3 -B tests/test_native_ci_discovery.py -v
       - name: Offline core contracts
         run: |
           python3 -B -m unittest discover -s apps/native/tests -p test_app_catalog.py -v
@@ -70,9 +72,13 @@ jobs:
           python3 -B -m unittest discover -s apps/native/tests -p test_diagnostic.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_core.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_calculator_context.py -v
+          python3 -B -m unittest discover -s apps/native/tests -p test_notebook_expression_reuse.py -v
+          python3 -B -m unittest discover -s apps/native/tests -p test_shared_js.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_calculation_notebook.py -v
           python3 -B -m unittest discover -s apps/native/tests -p 'test_clipboard*.py' -v
           python3 -B -m unittest discover -s apps/native/tests -p test_settings_integrity.py -v
+          python3 -B -m unittest discover -s apps/native/tests -p 'test_png*.py' -v
+          python3 -B -m unittest discover -s apps/native/tests -p test_trash_receipt.py -v
           # Discover every pure-Python file manager regression, including new modules.
           python3 -B -m unittest discover -s apps/native/tests -p 'test_files*.py' -v
           python3 -B -m unittest discover -s apps/native/tests -p test_compat_center.py -v
@@ -85,6 +91,8 @@ jobs:
           python3 -B -m unittest discover -s apps/native/tests -p 'test_calendar*.py' -v
           python3 -B -m unittest discover -s apps/native/tests -p 'test_task*.py' -v
           python3 -B -m unittest discover -s apps/native/tests -p test_planning_backup.py -v
+          python3 -B -m unittest discover -s apps/native/tests -p test_planning_backup_descriptor.py -v
+          python3 -B -m unittest discover -s apps/native/tests -p test_planning_noop_save.py -v
           python3 -B -m unittest discover -s apps/native/tests -p 'test_archive*.py' -v
           python3 -B -m unittest discover -s apps/native/tests -p test_font_catalog.py -v
           python3 -B -m unittest discover -s apps/native/tests -p 'test_disk*.py' -v
@@ -93,10 +101,13 @@ jobs:
           python3 -B -m unittest discover -s apps/native/tests -p test_process_observation.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_process_pid_search.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_process_query_partition.py -v
+          python3 -B -m unittest discover -s apps/native/tests -p test_process_topk.py -v
+          python3 -B -m unittest discover -s apps/native/tests -p test_process_read_ownership.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_process_view.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_process_stop.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_process_resources.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_process_gpu_inventory_isolation.py -v
+          python3 -B -m unittest discover -s apps/native/tests -p test_process_gpu_inventory_boundary.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_process_io.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_process_io_clock.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_process_tree.py -v
@@ -117,6 +128,7 @@ jobs:
           python3 -B -m unittest discover -s apps/native/tests -p test_video_reselect.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_video_subtitle_budget.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_video_webvtt.py -v
+          python3 -B -m unittest discover -s apps/native/tests -p test_video_webvtt_separators.py -v
           node --test tests/test_note_editor.js tests/test_note_outline.js tests/test_file_viewport.js tests/test_calculator_format.js tests/test_mallow_tab_seal.js apps/native/tests/test_*.js
       - name: Prepare required Qt runtime
         id: qt_runtime
@@ -194,6 +206,7 @@ jobs:
           PYTHONFAULTHANDLER: "1"
         run: |
           "$RUNNER_TEMP/mallowkit-qt/bin/python" -B -m unittest discover -s apps/native/tests -p test_photos_qt.py -v
+          "$RUNNER_TEMP/mallowkit-qt/bin/python" -B -m unittest discover -s apps/native/tests -p test_photo_preview_crop.py -v
       - name: Planning backup with Qt runtime
         if: ${{ !cancelled() && steps.qt_runtime.outcome == 'success' }}
         env:
@@ -265,6 +278,7 @@ jobs:
           QT_QUICK_BACKEND: software
         run: |
           "$RUNNER_TEMP/mallowkit-reference-qt/bin/python" -B -m unittest discover -s apps/native/tests -p 'test_board*.py' -v
+          "$RUNNER_TEMP/mallowkit-reference-qt/bin/python" -B -m unittest discover -s apps/native/tests -p test_jpeg_gate.py -v
           node --test apps/native/tests/test_board_model_sync.js
           "$RUNNER_TEMP/mallowkit-reference-qt/bin/python" -B tests/test_native_installed.py
 
