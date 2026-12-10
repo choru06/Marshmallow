@@ -20,6 +20,10 @@ Item {
     // Publish owner and leases together. QML observers may synchronously
     // replace a hold from holdingChanged or an ancestor's acquire/release.
     property var leaseState: ({owner:null, views:[]})
+    // Reentrant observers may request another hold while QML is evaluating
+    // holding/lockedViews. Drain those requests after the current snapshot
+    // has been published, not from inside its binding evaluation.
+    readonly property var leasePublication: ({busy:false, pending:[]})
     readonly property bool holding: leaseState.owner !== null
     readonly property var lockedViews: leaseState.views
     property bool retiredContact: false
@@ -40,11 +44,22 @@ Item {
     // It contains no absolute coordinates and is never persisted.
     property point contactPosition: Qt.point(0.5, 0.5)
 
+    function publishLease(next) {
+        leasePublication.busy = true;
+        try { leaseState = next; }
+        finally { leasePublication.busy = false; }
+        while (leasePublication.pending.length) {
+            const acquire = leasePublication.pending.shift();
+            if (acquire) hold();
+            else unhold();
+        }
+    }
     function hold() {
+        if (leasePublication.busy) { leasePublication.pending.push(true); return; }
         if (leaseState.owner !== null || retiredContact || destroying || !usable || !control) return;
         const owner = {};
         const target = control;
-        leaseState = {owner:owner, views:[]};
+        publishLease({owner:owner, views:[]});
         // Every scrolling ancestor holds still, so an outer sheet cannot take
         // the drag from a control inside a nested list. A returned token may
         // belong to a hold that was retired while acquireScrollLock ran.
@@ -58,7 +73,7 @@ Item {
                 if (node && typeof node.releaseScrollLock === "function") node.releaseScrollLock(token);
                 break;
             }
-            leaseState = {owner:owner, views:leaseState.views.concat([{view:node,token:token}])};
+            publishLease({owner:owner, views:leaseState.views.concat([{view:node,token:token}])});
             if (leaseState.owner !== owner) break;
             node = ancestor;
         }
@@ -67,11 +82,12 @@ Item {
             target.forceActiveFocus(Qt.MouseFocusReason);
     }
     function unhold() {
+        if (leasePublication.busy) { leasePublication.pending.push(false); return; }
         if (leaseState.owner === null) return;
         // Retire the old lease set before announcing holding=false. A new
         // hold started by an observer must not be cleared by this release.
         const views = leaseState.views;
-        leaseState = {owner:null, views:[]};
+        publishLease({owner:null, views:[]});
         for (const lease of views)
             if (lease.view && typeof lease.view.releaseScrollLock === "function")
                 lease.view.releaseScrollLock(lease.token);
