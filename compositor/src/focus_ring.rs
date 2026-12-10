@@ -55,6 +55,20 @@ pub struct AppearanceConfig {
     pub background_color: [f32; 4],
     /// Opacity multiplier for inactive windows, `MIN_INACTIVE_OPACITY..=1.0`.
     pub inactive_opacity: f32,
+    /// Enable backdrop blur for translucent surfaces.
+    pub blur_enabled: bool,
+    /// Blur radius, clamped to `0..=32`.
+    pub blur_radius: u8,
+    /// Blur pass count, clamped to `1..=6`.
+    pub blur_passes: u8,
+    /// Finite noise amount, clamped to `0.0..=0.10`.
+    pub blur_noise: f32,
+    /// Finite saturation multiplier, clamped to `0.5..=1.6`.
+    pub blur_saturation: f32,
+    /// Finite brightness multiplier, clamped to `0.7..=1.3`.
+    pub blur_brightness: f32,
+    /// Also allow backdrop blur for layer-shell surfaces.
+    pub blur_layer_surfaces: bool,
     pub wallpaper: Option<PathBuf>,
     pub wallpaper_mode: WallpaperMode,
     pub inner_gap: i32,
@@ -71,6 +85,13 @@ impl Default for AppearanceConfig {
             inactive_border_color: DEFAULT_INACTIVE_COLOR,
             background_color: DEFAULT_BACKGROUND_COLOR,
             inactive_opacity: DEFAULT_INACTIVE_OPACITY,
+            blur_enabled: true,
+            blur_radius: 12,
+            blur_passes: 3,
+            blur_noise: 0.02,
+            blur_saturation: 1.12,
+            blur_brightness: 1.04,
+            blur_layer_surfaces: true,
             wallpaper: None,
             wallpaper_mode: WallpaperMode::Fill,
             inner_gap: 0,
@@ -100,6 +121,13 @@ impl PartialEq for AppearanceConfig {
             && color_bits(&self.inactive_border_color) == color_bits(&other.inactive_border_color)
             && color_bits(&self.background_color) == color_bits(&other.background_color)
             && self.inactive_opacity.to_bits() == other.inactive_opacity.to_bits()
+            && self.blur_enabled == other.blur_enabled
+            && self.blur_radius == other.blur_radius
+            && self.blur_passes == other.blur_passes
+            && self.blur_noise.to_bits() == other.blur_noise.to_bits()
+            && self.blur_saturation.to_bits() == other.blur_saturation.to_bits()
+            && self.blur_brightness.to_bits() == other.blur_brightness.to_bits()
+            && self.blur_layer_surfaces == other.blur_layer_surfaces
             && self.wallpaper == other.wallpaper
             && self.wallpaper_mode == other.wallpaper_mode
             && self.inner_gap == other.inner_gap
@@ -119,6 +147,14 @@ pub struct RawAppearanceConfig {
     pub inactive_border_color: Option<String>,
     pub background_color: Option<String>,
     pub inactive_opacity: Option<f32>,
+    pub blur_enabled: Option<bool>,
+    // Accept signed values so clamping happens before narrowing to u8.
+    pub blur_radius: Option<i32>,
+    pub blur_passes: Option<i32>,
+    pub blur_noise: Option<f32>,
+    pub blur_saturation: Option<f32>,
+    pub blur_brightness: Option<f32>,
+    pub blur_layer_surfaces: Option<bool>,
     pub wallpaper: Option<String>,
     pub wallpaper_mode: Option<String>,
     pub inner_gap: Option<i32>,
@@ -146,9 +182,39 @@ pub fn parse_hex_color(input: &str) -> Result<[f32; 4], String> {
     Ok([channel(0)?, channel(1)?, channel(2)?, alpha])
 }
 
+/// Apply the blur settings independently of focus-ring and wallpaper validation.
+fn parse_blur_appearance(raw: &RawAppearanceConfig, config: &mut AppearanceConfig) -> Result<(), String> {
+    if let Some(enabled) = raw.blur_enabled {
+        config.blur_enabled = enabled;
+    }
+    if let Some(radius) = raw.blur_radius {
+        config.blur_radius = radius.clamp(0, 32) as u8;
+    }
+    if let Some(passes) = raw.blur_passes {
+        config.blur_passes = passes.clamp(1, 6) as u8;
+    }
+    for (name, value, min, max, target) in [
+        ("blur_noise", raw.blur_noise, 0.0, 0.10, &mut config.blur_noise),
+        ("blur_saturation", raw.blur_saturation, 0.5, 1.6, &mut config.blur_saturation),
+        ("blur_brightness", raw.blur_brightness, 0.7, 1.3, &mut config.blur_brightness),
+    ] {
+        if let Some(value) = value {
+            if !value.is_finite() {
+                return Err(format!("appearance.{name} must be finite, got {value}"));
+            }
+            *target = value.clamp(min, max);
+        }
+    }
+    if let Some(enabled) = raw.blur_layer_surfaces {
+        config.blur_layer_surfaces = enabled;
+    }
+    Ok(())
+}
+
 /// Validate the raw table, filling unspecified keys with defaults.
 pub fn parse_appearance(raw: RawAppearanceConfig) -> Result<AppearanceConfig, String> {
     let mut config = AppearanceConfig::default();
+    parse_blur_appearance(&raw, &mut config)?;
     config.wallpaper = raw.wallpaper.and_then(|path| {
         if path.trim().is_empty() || path.contains('\0') { return None; }
         let path = if let Some(rest) = path.strip_prefix("~/") {
@@ -329,6 +395,182 @@ pub fn build_ring_elements(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn blur_settings_are_accepted_in_appearance_table() {
+        let result = crate::config::parse(
+            "[appearance]\n\
+             blur_enabled = false\n\
+             blur_radius = 8\n\
+             blur_passes = 2\n\
+             blur_noise = 0.04\n\
+             blur_saturation = 1.2\n\
+             blur_brightness = 1.1\n\
+             blur_layer_surfaces = false\n",
+        );
+        assert!(result.is_ok(), "blur settings should parse: {result:?}");
+    }
+
+    #[test]
+    fn blur_defaults_apply_when_appearance_keys_are_omitted() -> Result<(), Box<dyn std::error::Error>> {
+        for config in [
+            AppearanceConfig::default(),
+            parse_appearance(RawAppearanceConfig::default())?,
+            crate::config::parse("")?.appearance,
+            crate::config::parse("[appearance]\n")?.appearance,
+        ] {
+            assert!(config.blur_enabled);
+            assert_eq!((config.blur_radius, config.blur_passes), (12_u8, 3_u8));
+            assert_eq!(
+                [config.blur_noise, config.blur_saturation, config.blur_brightness],
+                [0.02, 1.12, 1.04],
+            );
+            assert!(config.blur_layer_surfaces);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn blur_overrides_preserve_in_range_values() -> Result<(), Box<dyn std::error::Error>> {
+        let config = crate::config::parse(
+            "[appearance]\n\
+             blur_enabled = false\n\
+             blur_radius = 8\n\
+             blur_passes = 2\n\
+             blur_noise = 0.04\n\
+             blur_saturation = 1.2\n\
+             blur_brightness = 1.1\n\
+             blur_layer_surfaces = false\n",
+        )?.appearance;
+        assert!(!config.blur_enabled);
+        assert_eq!((config.blur_radius, config.blur_passes), (8_u8, 2_u8));
+        assert_eq!(
+            [config.blur_noise, config.blur_saturation, config.blur_brightness],
+            [0.04, 1.2, 1.1],
+        );
+        assert!(!config.blur_layer_surfaces);
+        Ok(())
+    }
+
+    #[test]
+    fn blur_integer_settings_clamp_to_supported_ranges() -> Result<(), Box<dyn std::error::Error>> {
+        for (radius, passes, expected) in [
+            (i32::MIN, i32::MIN, (0_u8, 1_u8)),
+            (-1, -1, (0, 1)),
+            (0, 0, (0, 1)),
+            (12, 3, (12, 3)),
+            (32, 6, (32, 6)),
+            (33, 7, (32, 6)),
+            (255, 255, (32, 6)),
+            (i32::MAX, i32::MAX, (32, 6)),
+        ] {
+            let config = crate::config::parse(&format!(
+                "[appearance]\nblur_radius = {radius}\nblur_passes = {passes}\n",
+            ))?.appearance;
+            assert_eq!((config.blur_radius, config.blur_passes), expected);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn blur_finite_float_settings_clamp_to_supported_ranges() -> Result<(), Box<dyn std::error::Error>> {
+        for (values, expected) in [
+            ([f32::MIN; 3], [0.0, 0.5, 0.7]),
+            ([-0.01, 0.49, 0.69], [0.0, 0.5, 0.7]),
+            ([0.0, 0.5, 0.7], [0.0, 0.5, 0.7]),
+            ([0.04, 1.2, 1.1], [0.04, 1.2, 1.1]),
+            ([0.10, 1.6, 1.3], [0.10, 1.6, 1.3]),
+            ([0.11, 1.61, 1.31], [0.10, 1.6, 1.3]),
+            ([f32::MAX; 3], [0.10, 1.6, 1.3]),
+        ] {
+            let config = parse_appearance(RawAppearanceConfig {
+                blur_noise: Some(values[0]),
+                blur_saturation: Some(values[1]),
+                blur_brightness: Some(values[2]),
+                ..Default::default()
+            })?;
+            assert_eq!(
+                [config.blur_noise, config.blur_saturation, config.blur_brightness],
+                expected,
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn blur_rejects_non_finite_raw_floats_with_field_context() {
+        for name in ["blur_noise", "blur_saturation", "blur_brightness"] {
+            for value in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                let mut raw = RawAppearanceConfig::default();
+                match name {
+                    "blur_noise" => raw.blur_noise = Some(value),
+                    "blur_saturation" => raw.blur_saturation = Some(value),
+                    "blur_brightness" => raw.blur_brightness = Some(value),
+                    _ => unreachable!(),
+                }
+                let result = parse_appearance(raw);
+                let prefix = format!("appearance.{name}");
+                assert!(
+                    matches!(&result, Err(error) if error.starts_with(&prefix)),
+                    "{name} = {value} should be rejected with field context: {result:?}",
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn blur_rejects_non_finite_toml_floats_with_field_context() {
+        for name in ["blur_noise", "blur_saturation", "blur_brightness"] {
+            for value in ["nan", "+nan", "-nan", "inf", "+inf", "-inf", "1e100"] {
+                let result = crate::config::parse(&format!("[appearance]\n{name} = {value}\n"));
+                let field = format!("appearance.{name}");
+                assert!(
+                    matches!(&result, Err(error) if error.to_string().contains(&field)),
+                    "{name} = {value} should be rejected with field context: {result:?}",
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn blur_setting_changes_affect_config_equality() -> Result<(), Box<dyn std::error::Error>> {
+        let base = AppearanceConfig::default();
+        for setting in [
+            "blur_enabled = false",
+            "blur_radius = 0",
+            "blur_passes = 1",
+            "blur_noise = 0.0",
+            "blur_saturation = 0.5",
+            "blur_brightness = 0.7",
+            "blur_layer_surfaces = false",
+        ] {
+            let config = crate::config::parse(&format!("[appearance]\n{setting}\n"))?.appearance;
+            assert_ne!(base, config, "{setting} must affect reload equality");
+            assert_eq!(config, config.clone());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn blur_float_equality_preserves_existing_bitwise_eq_contract() {
+        let config = AppearanceConfig {
+            blur_noise: f32::NAN,
+            blur_saturation: f32::NAN,
+            blur_brightness: f32::NAN,
+            ..Default::default()
+        };
+        assert_eq!(config, config.clone());
+        for field in ["blur_noise", "blur_saturation", "blur_brightness"] {
+            let mut changed = config.clone();
+            match field {
+                "blur_noise" => changed.blur_noise = 0.0,
+                "blur_saturation" => changed.blur_saturation = 1.0,
+                "blur_brightness" => changed.blur_brightness = 1.0,
+                _ => unreachable!(),
+            }
+            assert_ne!(config, changed, "{field} must use its own bits");
+        }
+    }
 
     fn r(x: i32, y: i32, w: i32, h: i32) -> Rectangle<i32, Logical> {
         Rectangle::new((x, y).into(), (w, h).into())

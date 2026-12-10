@@ -6,6 +6,8 @@
 // `state.rs` (MIT); see PROVENANCE.md.
 
 mod cursor;
+pub(crate) mod backdrop;
+mod backdrop_origins;
 pub use cursor::CursorPaint;
 
 use std::{cell::RefCell, collections::HashMap, fs::File, io::BufWriter, path::Path, time::{Duration, Instant}};
@@ -137,6 +139,7 @@ render_elements! {
     Clipped=CropRenderElement<WaylandSurfaceRenderElement<R>>,
     Preview=SolidColorRenderElement,
     Label=MemoryRenderBufferRenderElement<R>,
+    Backdrop=backdrop::BackdropElement<R>,
     Thumbnail=CropRenderElement<RelocateRenderElement<RescaleRenderElement<WaylandSurfaceRenderElement<R>>>>,
     AssistThumbnail=ThumbnailElement<R>,
     Snapshot=TextureRenderElement<R::TextureId>,
@@ -1160,7 +1163,9 @@ where
         .map(|geometry| geometry.loc).unwrap_or_else(|| scene.output.current_location());
     let physical: Point<i32, Physical> = origin.to_physical_precise_round(scale);
     let offset: Point<i32, Physical> = (physical.x.saturating_neg(), physical.y.saturating_neg()).into();
-    global_scene_elements(renderer, scene, origin).into_iter()
+    let mut elements = global_scene_elements(renderer, scene, origin);
+    backdrop::compose(renderer, scene, &mut elements);
+    elements.into_iter()
         .map(|element| RelocateRenderElement::from_element(element, offset, Relocate::Relative))
         .collect()
 }

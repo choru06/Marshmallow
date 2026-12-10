@@ -107,7 +107,7 @@ impl CloseTexture {
 
 /// Each renderer accepts only its own texture variant. Stable buffer IDs
 /// allow the output damage tracker to invalidate both old and new bounds.
-pub trait SnapshotRenderer: Renderer {
+pub trait SnapshotRenderer: Renderer + crate::render::backdrop::BackdropRenderer {
     fn close_texture<'a>(&self, texture: &'a CloseTexture) -> Option<&'a TextureBuffer<Self::TextureId>>;
 
     fn close_element(&self, frame: &CloseFrame, scale: Scale<f64>) -> Option<TextureRenderElement<Self::TextureId>>
