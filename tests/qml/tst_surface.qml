@@ -459,6 +459,9 @@ Item {
             tryCompare(layer, "width", 300);
             shadow.depth = 0;
             compare(findChild(shadow, "shadowSceneGraph").visible, false);
+            // Zero elevation intentionally requests no new shadow backend.
+            // Restore visible work before checking the raster fallback.
+            shadow.depth = 1;
             shadow.sceneGraphEnabled = false;
             tryVerify(() => findChild(shadow, "shadowRaster") !== null);
         }

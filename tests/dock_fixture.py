@@ -58,6 +58,12 @@ def function(source: str, name: str) -> str:
 
 def prepare_dock_fixture(source_path: Path, destination: Path) -> None:
     source = source_path.read_text(encoding="utf-8")
+    color_start = source.index("    function backdropColor(")
+    color_end = source.index('    property string page:', color_start)
+    colors = source[color_start:color_end]
+    # Existing shader guard tests deliberately override capability. Keep that
+    # writable fixture seam while retaining the production binding by default.
+    colors = colors.replace("readonly property bool dockBlurAvailable:", "property bool dockBlurAvailable:")
     start = source.index("    PanelWindow {\n        id: dock\n")
     dock, _ = qml_block(source, start)
     dock = dock.replace("PanelWindow {", "Rectangle {", 1)
@@ -104,9 +110,7 @@ Item {
     property var sessionExtras: null
     function finishStartup() {}
     function rememberFocusReturn() {}
-    readonly property color panelColor: theme.surfaceColor(false)
-    readonly property color dockColor: theme.surfaceColor(false, "dock")
-    property bool dockBlurAvailable: false
+    // Native colour bindings are copied verbatim from ScreenShell below.
     property bool fullscreenWindow: false
     property string activeAppId: ""
     property bool notificationBusy: false
@@ -151,4 +155,4 @@ Item {
     }
     property alias appLauncher: pinnedLauncher
     property alias launches: pinnedLauncher.launches
-''' + state + "\n" + methods + "\n" + dock + "\n}\n", encoding="utf-8")
+''' + colors + state + "\n" + methods + "\n" + dock + "\n}\n", encoding="utf-8")

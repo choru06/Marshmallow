@@ -101,6 +101,12 @@ def virtual_keyboard_available(env):
                 folders.append(Path(result.stdout.strip()))
             break
     folders += [Path("/usr/lib/qt6/plugins"), Path("/usr/lib/qt6/qml"), Path("/usr/lib64/qt6/plugins"), Path("/usr/lib64/qt6/qml")]
+    try:
+        from PySide6.QtCore import QLibraryInfo
+        folders += [Path(QLibraryInfo.path(location)) for location in
+                    (QLibraryInfo.LibraryPath.PluginsPath, QLibraryInfo.LibraryPath.QmlImportsPath)]
+    except ImportError:
+        pass
     plugin = any((folder / "platforminputcontexts/libqtvirtualkeyboardplugin.so").exists() for folder in folders)
     module = any((folder / "QtQuick/VirtualKeyboard/qmldir").exists() for folder in folders)
     return plugin and module

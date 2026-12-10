@@ -116,3 +116,85 @@ test("unmuting an empty group still moves focus and targets the captured app",()
     scope.searchButton.forceActiveFocus=()=>focused++;
     click();assert.equal(focused,1);assert.deepEqual(calls,[["old","Mail",false]]);
 });
+
+function clearFixture() {
+    const clearPolicy=Object.assign({},policy,new Function(read("NotificationPolicy.js").replace(/^\.pragma library\s*/m,"")+"\nreturn {sameClearTarget};")());
+    const calls=[],scope={center:{},selectedApp:"",visible:true,searchOpen:false,unreadOnly:false,
+        Policy:clearPolicy,clearGate:{dismissing:false}};
+    const refresh=()=>scope.clearScope={owner:scope.center,app:scope.selectedApp,
+        available:scope.visible&&!scope.searchOpen&&!scope.unreadOnly&&!!scope.center};
+    refresh();
+    const n1={...one.note,dismiss(){calls.push(1);scope.clearTargets=scope.clearTargets.filter(x=>x.key!==one.key);}},
+        n2={...two.note,dismiss(){calls.push(2);scope.clearTargets=scope.clearTargets.filter(x=>x.key!==two.key);}};
+    scope.clearTargets=[{...one,note:n1},{...two,note:n2}];
+    const approved=scope.clearTargets.slice(),expected=scope.clearScope;
+    const names=["clearScopeCurrent","clearSelection"].filter(n=>qml.includes("    function "+n+"("));
+    const funcs=names.map(n=>{const start=qml.indexOf("    function "+n+"(");return qml.slice(start,qml.indexOf("\n    }",start)+6);}).join("\n");
+    Object.assign(scope,new Function("s","with(s){"+funcs+";return {"+names.join(",")+"}}")(scope));
+    const b={page:scope,Policy:clearPolicy,armed:false,confirmedTargets:[],confirmedScope:null,
+        confirmationGate:{active:false},disarm:{running:false,restart(){this.running=true},stop(){this.running=false}},
+        resetConfirmation(){this.armed=false;this.confirmedTargets=[];this.confirmedScope=null;this.disarm.stop();}};
+    const button=qml.slice(qml.indexOf('                id: clearButton'));
+    const start=button.indexOf("                onClicked: {")+"                onClicked: {".length;
+    const body=button.slice(start,button.indexOf("\n                }",start));
+    b.resetConfirmation=b.resetConfirmation.bind(b);
+    const click=()=>new Function("s","with(s){"+body+"}")(b);
+    return {scope,calls,approved,expected,refresh,n1,n2,b,click};
+}
+test("bulk clear stops when a dismissal changes the mode, scope or provider",()=>{
+    for(const change of [s=>s.searchOpen=true,s=>s.unreadOnly=true,s=>s.visible=false,
+        s=>s.center={},s=>s.selectedApp="Chat"]){
+        const {scope,calls,approved,expected,refresh,n1}=clearFixture();
+        const first=n1.dismiss;
+        n1.dismiss=()=>{first();change(scope);refresh();};
+        scope.clearSelection(approved,expected);
+        assert.deepEqual(calls,[1]);
+    }
+});
+test("bulk clear cannot dispatch after its confirmation scope was replaced",()=>{
+    const {scope,calls,approved,expected,refresh}=clearFixture();
+    scope.center={};refresh();
+    scope.clearSelection(approved,expected);
+    assert.deepEqual(calls,[]);
+});
+test("reset confirmation observer cannot dispatch a stale deletion",()=>{
+    const {scope,calls,refresh,b,click}=clearFixture();
+    click();assert.equal(b.armed,true);
+    const reset=b.resetConfirmation;
+    b.resetConfirmation=()=>{reset();scope.center={};refresh();};
+    click();
+    assert.deepEqual(calls,[]);
+});
+test("a nested bulk clear cannot enter an active deletion",()=>{
+    const {scope,calls,approved,expected,n1}=clearFixture();
+    const first=n1.dismiss;
+    n1.dismiss=()=>{first();scope.clearSelection(scope.clearTargets.slice(),expected);assert.deepEqual(calls,[1]);};
+    scope.clearSelection(approved,expected);
+    assert.deepEqual(calls,[1,2]);
+});
+test("a normal confirmed clear dismisses each original delivery once",()=>{
+    const {calls,b,click}=clearFixture();
+    click();assert.equal(b.armed,true);
+    click();assert.deepEqual(calls,[1,2]);assert.equal(b.armed,false);
+});
+test("replacement during a dismissal is skipped without deleting the new delivery",()=>{
+    const {scope,calls,approved,expected,n1}=clearFixture();
+    const first=n1.dismiss;
+    n1.dismiss=()=>{first();scope.clearTargets=[{...approved[1],revision:999}];};
+    scope.clearSelection(approved,expected);
+    assert.deepEqual(calls,[1]);
+});
+test("a confirmation cannot transfer to another provider with identical deliveries",()=>{
+    const {scope,calls,b,click,refresh}=clearFixture();
+    click();assert.equal(b.armed,true);
+    scope.center={};refresh();
+    click();assert.deepEqual(calls,[]);assert.equal(b.armed,true);
+    click();assert.deepEqual(calls,[1,2]);
+});
+test("bulk clear cannot resume after the scope changes and returns during a dismissal",()=>{
+    const {scope,calls,approved,expected,refresh,n1}=clearFixture();
+    const first=n1.dismiss;
+    n1.dismiss=()=>{first();scope.searchOpen=true;refresh();scope.searchOpen=false;refresh();};
+    scope.clearSelection(approved,expected);
+    assert.deepEqual(calls,[1]);
+});

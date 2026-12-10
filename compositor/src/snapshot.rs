@@ -46,7 +46,8 @@ pub fn close_rect(rect: Rectangle<i32, Logical>, progress: f32) -> Option<Rectan
     if !progress.is_finite() || !snapshot_size_allowed(rect.size) { return None; }
     rect.loc.x.checked_add(rect.size.w)?;
     rect.loc.y.checked_add(rect.size.h)?;
-    let factor = 1.0 - 0.12 * f64::from(progress.clamp(0.0, 1.0));
+    // Linear time progress in; the ease-out curve lives in `wm::animation`.
+    let factor = f64::from(crate::wm::animation::close_scale(progress));
     let w = (f64::from(rect.size.w) * factor).round().max(1.0) as i32;
     let h = (f64::from(rect.size.h) * factor).round().max(1.0) as i32;
     let x = rect.loc.x.checked_add((rect.size.w - w) / 2)?;
@@ -107,7 +108,7 @@ impl CloseTexture {
 
 /// Each renderer accepts only its own texture variant. Stable buffer IDs
 /// allow the output damage tracker to invalidate both old and new bounds.
-pub trait SnapshotRenderer: Renderer {
+pub trait SnapshotRenderer: Renderer + crate::render::backdrop::BackdropRenderer {
     fn close_texture<'a>(&self, texture: &'a CloseTexture) -> Option<&'a TextureBuffer<Self::TextureId>>;
 
     fn close_element(&self, frame: &CloseFrame, scale: Scale<f64>) -> Option<TextureRenderElement<Self::TextureId>>

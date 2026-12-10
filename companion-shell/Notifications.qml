@@ -149,6 +149,12 @@ Item {
         } else { event.accepted = false; return; }
         event.accepted = true;
     }
+    // The confirmation belongs to one presentation, not just matching
+    // delivery IDs. Replacing the scope retires it even if it returns later.
+    readonly property var clearScope: ({owner:center, app:selectedApp,
+        available:visible && !searchOpen && !unreadOnly && !!center})
+    readonly property var clearGate: ({dismissing:false})
+    onClearScopeChanged: if (clearButton && clearButton.armed) clearButton.resetConfirmation()
     readonly property var clearTargets: Policy.clearTargets(history.entries, selectedApp, arrivalOrder)
     readonly property var unreadTargets: readAvailable && !(searchOpen && searchField.inputMethodComposing)
         ? Policy.unreadActionTargets(history.entries, selectedApp, searchOpen,
@@ -166,14 +172,24 @@ Item {
         if (center !== owner || !readAvailable || !Policy.sameClearTargets(targets, unreadTargets)) return;
         owner.markRead(targets);
     }
-    function clearSelection(targets) {
-        if (searchOpen || unreadOnly) return;
-        // Only dismiss the confirmed history rows, not hidden transient popups
-        // or a replacement that arrives while a preceding dismissal is handled.
-        for (const target of targets) {
-            const current = clearTargets.find(entry => entry.key === target.key);
-            if (Policy.sameClearTarget(target, current) && current.note) current.note.dismiss();
-        }
+    function clearScopeCurrent(expected) {
+        return !!expected && expected===clearScope && expected.available
+            && expected.owner===center && expected.app===selectedApp
+            && visible && !searchOpen && !unreadOnly;
+    }
+    function clearSelection(targets, expectedScope) {
+        if (clearGate.dismissing || !clearScopeCurrent(expectedScope)
+                || !Policy.sameClearTargets(targets,clearTargets)) return;
+        clearGate.dismissing=true;
+        try {
+            // Each dismissal can synchronously change the scope or replace a
+            // later delivery. Never continue a retired presentation.
+            for (const target of targets) {
+                if (!clearScopeCurrent(expectedScope)) break;
+                const current = clearTargets.find(entry => entry.key === target.key);
+                if (Policy.sameClearTarget(target,current) && current.note) current.note.dismiss();
+            }
+        } finally { clearGate.dismissing=false; }
     }
     onClearTargetsChanged: {
         if (clearButton && clearButton.armed && !Policy.sameClearTargets(clearButton.confirmedTargets, clearTargets))
@@ -657,12 +673,15 @@ Item {
                 objectName: "notificationClearAll"
                 property bool armed: false
                 property var confirmedTargets: []
+                property var confirmedScope: null
+                readonly property var confirmationGate: ({active:false})
                 readonly property string confirmText: page.selectedApp ? "이 앱 " + page.clearTargets.length + "개 지우기"
                                                                      : page.clearTargets.length + "개 모두 지우기"
                 function resetConfirmation() {
                     armed = false;
                     confirmedTargets = [];
-                    disarm.stop();
+                    confirmedScope = null;
+                    if (disarm) disarm.stop();
                 }
                 theme: page.theme
                 Layout.fillWidth: true
@@ -671,19 +690,29 @@ Item {
                 text: page.selectedApp ? confirmText + (armed ? " · 한 번 더" : "")
                                        : armed ? confirmText : "모두 지우기"
                 label: armed ? confirmText + ", 한 번 더 누르면 지웁니다" : text
-                onVisibleChanged: if (!visible) { armed = false; confirmedTargets = []; }
+                onVisibleChanged: if (!visible) resetConfirmation()
                 onClicked: {
-                    const current = page.clearTargets;
-                    if (page.searchOpen || page.unreadOnly || !current.length) { resetConfirmation(); return; }
-                    if (!armed || !Policy.sameClearTargets(confirmedTargets, current)) {
-                        confirmedTargets = current;
-                        armed = true;
-                        disarm.restart();
-                        return;
-                    }
-                    const targets = confirmedTargets;
-                    resetConfirmation();
-                    page.clearSelection(targets);
+                    if (confirmationGate.active) return;
+                    confirmationGate.active=true;
+                    try {
+                        const scope=page.clearScope, current=page.clearTargets;
+                        if (!page.clearScopeCurrent(scope) || !current.length) { resetConfirmation(); return; }
+                        if (!armed || confirmedScope!==scope || !Policy.sameClearTargets(confirmedTargets,current)) {
+                            confirmedScope=scope;
+                            confirmedTargets=current;
+                            armed=true;
+                            if (!armed || confirmedScope!==scope || !page.clearScopeCurrent(scope)
+                                    || !Policy.sameClearTargets(confirmedTargets,page.clearTargets)) {
+                                resetConfirmation();
+                                return;
+                            }
+                            disarm.restart();
+                            return;
+                        }
+                        const targets=confirmedTargets;
+                        resetConfirmation();
+                        page.clearSelection(targets,scope);
+                    } finally { confirmationGate.active=false; }
                 }
                 Timer { id: disarm; interval: 4000; onTriggered: clearButton.resetConfirmation() }
             }

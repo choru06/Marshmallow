@@ -242,6 +242,8 @@ Item {
             store.failSave();
             tryCompare(studio,"pairPending",false);
             compare(config.editingOptions.motionDessert,"mochi");
+            // Failure queues a store reload after clearing the optimistic pair.
+            tryCompare(config,"savingSettings",false);
             verify(apply.enabled);
             apply.forceActiveFocus(Qt.TabFocusReason);
             keyClick(Qt.Key_Space);

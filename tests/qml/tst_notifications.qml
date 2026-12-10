@@ -1903,6 +1903,53 @@ Item {
             compare(root.dismissCalls, 0);
         }
 
+        function test_bulk_clear_retires_when_dismissal_enters_search() {
+            const first=root.note(1), second=root.note(2);
+            notificationCenter.list=[first,second];
+            const history=createTemporaryObject(historyComponent,root);
+            verify(history!==null);
+            waitForRendering(history);
+            first.dismiss=function() {
+                root.dismissCalls++;
+                notificationCenter.list=[second];
+                history.openSearch();
+            };
+            const clear=findChild(history,"notificationClearAll");
+            mouseClick(clear);
+            verify(clear.armed);
+            mouseClick(clear);
+            compare(root.dismissCalls,1);
+            verify(history.searchOpen);
+            compare(notificationCenter.list.map(item=>item.id),[2]);
+        }
+        function test_clear_confirmation_reset_cannot_dispatch_to_retired_scope() {
+            notificationCenter.list=[root.note(1),root.note(2)];
+            const history=createTemporaryObject(historyComponent,root);
+            verify(history!==null);
+            waitForRendering(history);
+            const clear=findChild(history,"notificationClearAll");
+            mouseClick(clear);
+            verify(clear.armed);
+            let changed=false;
+            const retire=()=>{
+                if (!clear.armed && !changed) {
+                    changed=true;
+                    history.searchOpen=true;
+                    history.searchOpen=false;
+                }
+            };
+            clear.armedChanged.connect(retire);
+            try {
+                mouseClick(clear);
+                verify(changed);
+                compare(root.dismissCalls,0);
+                compare(notificationCenter.list.length,2);
+            } finally { clear.armedChanged.disconnect(retire); }
+            mouseClick(clear);
+            verify(clear.armed);
+            mouseClick(clear);
+            compare(root.dismissCalls,2);
+        }
         function test_app_clear_disarms_on_filter_change_and_only_dismisses_the_selected_app() {
             const mail = root.note(2);
             mail.appName = "메일";
