@@ -389,6 +389,42 @@ Item {
             compare(config.effectLayers.join(","), "foil");
             compare(config.effectStrength, before.effectStrength);
         }
+        function test_partial_card_describes_real_patch_and_wraps_large_type() {
+            config.applyOptions(config.normalized({textScale:1.3, highContrast:true,
+                reducedMotion:true,animationsEnabled:false,glossStrength:11}));
+            workspace.viewport.width = 390;
+            workspace.appearance.width = workspace.viewport.availableWidth;
+            const card = control("themeRecipe_custard-pudding");
+            const detail = findChild(card,"recipeIngredientSummary");
+            const title = findChild(card,"recipeTitle");
+            const favorite = control("favoriteTheme_custard-pudding");
+            verify(detail && title);
+            verify(!detail.visible);
+            activate("recipeScope_material");
+            activate("recipeSubscope_gloss");
+            compare(control("themeRecipe_custard-pudding"),card);
+            compare(detail.text,"광택 64%");
+            verify(detail.visible);
+            compare(control("recipeSpecimen_custard-pudding").values.glossStrength,64);
+            compare(config.glossStrength,11);
+            compare(store.writeCount,0);
+            activate("recipeScope_finish");
+            verify(detail.text.includes("그림자 66%"));
+            verify(detail.text.includes("효과 없음"));
+            wait(20);
+            verify(detail.height + 1 >= detail.contentHeight);
+            const edge = detail.mapToItem(card,detail.width,detail.height);
+            verify(edge.y <= card.height + 1);
+            const favoriteOrigin = favorite.mapToItem(card,0,0);
+            verify(edge.x <= favoriteOrigin.x + 1);
+            verify(favorite.width >= 48 && favorite.height >= 48);
+            verify(waitForRendering(card));
+            const shot = grabImage(card);
+            verify(shot.width > 0 && shot.height > 0);
+            activate("recipeScope_all");
+            verify(!detail.visible);
+            compare(store.writeCount,0);
+        }
         function test_recipe_draft_is_atomic_and_retained_after_write_failure() {
             config.applyOptions(config.normalized({material:"porcelain", motionDessert:"mochi",
                 reducedMotion:true, animationsEnabled:false, memo:"보존", surfaceMaterials:{panel:"inherit",dock:"paper",widget:"knit",control:"honey"}}));

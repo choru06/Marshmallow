@@ -140,3 +140,28 @@ test("material and finish subscopes preserve all unselected settings and preview
         }
     }
 });
+
+test("ingredient descriptions expose exact scoped values, not unrelated recipe decorations", () => {
+    for (const entry of catalog.recipes) {
+        const id=entry.id, v=entry.settings;
+        assert.equal(catalog.ingredientSummary(catalog.recipePatch(id,"all"),"all"),"");
+        const label=(scope,role)=>catalog.ingredientSummary(catalog.recipePatch(id,scope,options,role),scope,role);
+        assert.equal(label("shape"),"둥글기 "+v.surfaceRoundness+" px");
+        assert.equal(label("opacity"),"불투명도 "+v.opacityPercent+"%");
+        assert.equal(label("gloss"),"광택 "+v.glossStrength+"%");
+        assert.equal(label("texture"),"질감 "+v.textureStrength+"%");
+        assert.equal(label("shadow"),"그림자 "+v.shadowStrength+"%");
+        assert.equal(label("body"),catalog.materials.find(m=>m.id===v.material).name);
+        assert.ok(label("color").includes(v.customAccent) && label("color").includes(v.customTint));
+        assert.ok(label("ornament").includes(v.decorationStrength+"%"));
+        assert.ok(label("effects").includes(v.effectStrength+"%"));
+        assert.ok(label("material").includes(v.glossStrength+"%") && label("material").includes(v.opacityPercent+"%"));
+        assert.ok(label("finish").includes(v.shadowStrength+"%") && label("finish").includes(v.effectStrength+"%"));
+        for (const role of catalog.surfaceRoles) {
+            assert.equal(label("material",role),catalog.recipeMaterialTargets.find(r=>r.id===role).name+" · "+label("body"));
+            assert.ok(!label("material",role).includes("%"));
+        }
+        assert.equal(label("press"),v.pressColorMode==="custom"?"직접 "+v.customPressColor:"자동");
+    }
+    assert.equal(catalog.ingredientSummary(null,"gloss"),"");
+});
