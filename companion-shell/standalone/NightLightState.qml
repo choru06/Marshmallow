@@ -237,14 +237,21 @@ Scope {
             control.exitCode = -1;
             controlGate.expired = false;
             control.command = command;
+            if (destroying) return false;
             if (kelvin !== 0 && phase !== "on") phase = "starting";
+            if (destroying) return false;
             // Arm before launch; a synchronous exit must not rearm it.
             controlDeadline.restart();
+            if (destroying) return false;
             control.running = true;
             return true;
         } finally {
+            if (destroying && !control.running) {
+                controlDeadline.stop();
+                control.purpose = "";
+            }
             controlGate.launching = false;
-            if (!control.running) Qt.callLater(finishControl);
+            if (!control.running && !destroying) Qt.callLater(finishControl);
         }
     }
     function finishControl() {

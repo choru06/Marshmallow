@@ -179,3 +179,19 @@ test("signal helper rejects nonpositive, malformed and out-of-range PIDs",()=>{
     if(s.signalProcess)s.signalProcess(s.helper,9);else s.helper.signal(9);
     assert.deepEqual(s.calls,[["signal",9]]);
 });
+
+test("shutdown during control publication cannot dispatch a new filter",()=>{
+    const s=helperFixture();s.backend="hyprsunset";s.liveAdjust=true;
+    during(s.control,"purpose",()=>s.shutdown());s.reconcile();s.flush();
+    assert.deepEqual(s.calls,[]);assert.equal(s.control.running,false);
+    assert.equal(s.control.purpose,"");assert.equal(s.applied,0);
+});
+test("shutdown during control deadline arming cancels the reserved launch",()=>{
+    const s=helperFixture();s.backend="hyprsunset";s.liveAdjust=true;
+    let armed=false;
+    s.controlDeadline.restart=()=>{armed=true;s.shutdown();};
+    s.controlDeadline.stop=()=>{armed=false;};
+    s.reconcile();s.flush();
+    assert.deepEqual(s.calls,[]);assert.equal(s.control.purpose,"");
+    assert.equal(armed,false);
+});

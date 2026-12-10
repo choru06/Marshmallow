@@ -128,6 +128,22 @@ Item {
             verify(!helper.running);
         }
 
+        function test_shutdown_during_control_publication_does_not_launch() {
+            const state = make();
+            answerProbe(state, [true, true, false, false]);
+            const control = proc(state, "nightLightControl");
+            const cancel = () => { if (control.purpose !== "") state.shutdown(); };
+            control.purposeChanged.connect(cancel);
+            enable();
+            tryVerify(() => state.destroying);
+            wait(0);
+            control.purposeChanged.disconnect(cancel);
+            verify(!control.running);
+            compare(control.purpose, "");
+            compare(state.applied, 0);
+            compare(root.detachedCommands, []);
+        }
+
         function test_own_hyprsunset_starts_adjusts_and_stops() {
             const state = make();
             answerProbe(state, [true, true, false, false]);
