@@ -4,6 +4,7 @@ import QtQuick
 import QtQuick.Layouts
 import Quickshell
 import "RecentFileView.js" as FileView
+import "RecentOpenLogic.js" as RecentOpen
 import "ListSync.js" as ListSync
 import "FavoriteFolderLogic.js" as Folders
 
@@ -96,7 +97,10 @@ Group {
     }
     property string message: ""
     property int generation: 0
-    readonly property bool busy: request.running
+    // Keep request ownership through terminal delivery, including the
+    // synchronous running=false notification before BridgeProcess.finished.
+    property var operation: null
+    readonly property bool busy: operation !== null || request.running
     // The desktop opener accepts a URI; acceptance is not proof that a window opened.
     property var openUri: uri => Qt.openUrlExternally(uri)
     property var copyText: text => { Quickshell.clipboardText = text; }
@@ -122,13 +126,19 @@ Group {
                 && typeof row.canOpen === "boolean")
             && new Set(value.map(row => row.id)).size === value.length;
     }
-    function start(kind, args) {
-        if (!requested || request.running) return false;
-        request.generation = generation;
-        request.kind = kind;
+    function start(kind, args, recordId, intent) {
+        if (!requested || busy) return false;
+        const op = {kind, generation, recordId: recordId || "", intent: intent || null};
+        operation = op;
+        if (op.intent) openIntent = op.intent;
         message = "";
-        if (request.start(["python3", "-B", Quickshell.shellPath("recent_files.py")].concat(args))) return true;
-        message = "요청을 시작하지 못했습니다. 다시 시도하세요.";
+        if (requested && generation === op.generation
+                && (!op.intent || (openIntent === op.intent && validTarget(op.intent)))
+                && request.start(["python3", "-B", Quickshell.shellPath("recent_files.py")].concat(args))) return true;
+        if (openIntent === op.intent) openIntent = null;
+        operation = null;
+        if (requested && generation !== op.generation) Qt.callLater(card.refresh);
+        else if (requested) message = "요청을 시작하지 못했습니다. 다시 시도하세요.";
         return false;
     }
     function clearProperties() {
@@ -143,8 +153,7 @@ Group {
         if (!requested || busy || !FileView.retainPropertiesId(shownRows, id, compact, expandedId)) return;
         clearProperties();
         propertiesId = id;
-        request.recordId = id;
-        if (!start("properties", ["properties", id])) clearProperties();
+        if (!start("properties", ["properties", id], id)) clearProperties();
     }
     function previewRow(id) {
         if (!FileView.retainPropertiesId(shownRows, id, compact, expandedId)) return null;
@@ -168,8 +177,7 @@ Group {
         if (busy || !previewRow(id)) return;
         clearPreview();
         previewId = id;
-        request.recordId = id;
-        if (!start("preview", ["preview", id])) clearPreview();
+        if (!start("preview", ["preview", id], id)) clearPreview();
     }
     function changeSort(mode) {
         if (!requested || busy || sortMode === mode || !sortChoices.some(choice => choice.id === mode)) return;
@@ -201,10 +209,7 @@ Group {
         if (!openPresentation || busy || !["file", "folder"].includes(kind)) return false;
         const intent = expected === undefined ? targetIntent(id,kind) : expected;
         if (!validTarget(intent) || intent.id !== id || intent.kind !== kind) return false;
-        openIntent = intent;
-        if (start("resolve", ["resolve", id, kind])) return true;
-        openIntent = null;
-        return false;
+        return start("resolve", ["resolve", id, kind], id, intent);
     }
     function retainReveal() {
         if (revealId && !FileView.retainPropertiesId(shownRows, revealId, compact, expandedId))
@@ -213,8 +218,7 @@ Group {
     function revealRecord(id) {
         if (!requested || busy || !FileView.retainPropertiesId(shownRows, id, compact, expandedId)) return;
         revealId = id;
-        request.recordId = id;
-        if (!start("reveal", ["reveal", id])) revealId = "";
+        if (!start("reveal", ["reveal", id], id)) revealId = "";
     }
     function copyRecord(id, kind, expected) {
         if (!openPresentation || busy || !["name","path"].includes(kind)) return;
@@ -248,10 +252,13 @@ Group {
         id: request
         objectName: "recentFilesRequest"
         timeoutMs: 5000
-        property int generation: -1
-        property string kind: ""
-        property string recordId: ""
-        onFinished: result => {
+        onFinished: result => card.finishOperation(result)
+    }
+    function finishOperation(result) {
+        const op = operation;
+        if (!op) return;
+        const {kind, generation, recordId, intent} = op;
+        try {
             if (!card.requested) return;
             if (generation !== card.generation) {
                 // Reopened while a previous read drained: issue a new read.
@@ -291,11 +298,7 @@ Group {
                 card.fileProperties = result.value;
                 return;
             }
-            if (kind === "resolve") {
-                const intent = card.openIntent;
-                card.openIntent = null;
-                if (!card.validTarget(intent)) return;
-            }
+            if (kind === "resolve" && (card.openIntent !== intent || !card.validTarget(intent))) return;
             if (!result.ok || !result.value) {
                 if (kind === "list" || kind === "list-properties") card.recentRows = [];
                 card.message = result.message || "최근 파일을 확인하지 못했습니다. 다시 시도하세요.";
@@ -313,13 +316,17 @@ Group {
                 card.message = card.recentRows.length ? "" : "표시할 최근 파일이 없습니다.";
             } else if (kind === "resolve") {
                 const uri = result.value.uri;
-                if (typeof uri !== "string" || !uri.startsWith("file:///") || /[?#\x00-\x1f]/.test(uri)
-                        || !card.openUri(uri)) {
+                const path = intent.kind === "file" ? FileView.copyValue(intent, "path") : intent.folder;
+                if (!RecentOpen.matches(path, uri) || !card.validTarget(intent)
+                        || card.openIntent !== intent || !card.openUri(uri)) {
                     card.message = "파일을 열지 못했습니다. 다시 확인하세요.";
                     return;
                 }
                 card.message = "열기 요청을 전달했습니다.";
             }
+        } finally {
+            if (intent && card.openIntent === intent) card.openIntent = null;
+            if (card.operation === op) card.operation = null;
         }
     }
     ColumnLayout {
