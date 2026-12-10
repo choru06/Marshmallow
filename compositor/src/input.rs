@@ -1001,6 +1001,9 @@ impl State {
                 (surface, loc)
             })
         };
+        // Passive pointer hover is not permission to interrupt another
+        // direct contact. Keep keyboard focus/stacking stable through a pen
+        // stroke or touch sequence, while still routing the mouse normally.
         if self.config.focus_follows_mouse
             && !self.lock.is_locked()
             && self.overview.is_none()
@@ -1008,6 +1011,8 @@ impl State {
             && !pointer.is_grabbed()
             && !self.assist_pointer.active()
             && !self.assist_touch.active()
+            && !self.touch_input.has_contacts()
+            && !self.tablet_contact_active()
         {
             if let Some(window) = hovered_window {
                 if self.stack.workspace_of(&window) == Some(self.stack.active_workspace())
