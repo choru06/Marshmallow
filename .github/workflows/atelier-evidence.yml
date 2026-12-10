@@ -11,6 +11,12 @@ name: Atelier paired QML evidence
       - 'companion-shell/AccentPreview.qml'
       - 'companion-shell/ThemeRecipeCard.qml'
       - 'companion-shell/Config.qml'
+      - 'companion-shell/MaterialSurface.qml'
+      - 'companion-shell/MaterialDecoration.qml'
+      - 'companion-shell/MaterialFinishPolicy.js'
+      - 'companion-shell/ThemeRoleSettings.qml'
+      - 'companion-shell/SettingsSchema.js'
+      - 'tests/render_role_optics.py'
       - 'tests/render_atelier.py'
       - '.github/workflows/atelier-evidence.yml'
 
@@ -52,6 +58,8 @@ jobs:
           python="$RUNNER_TEMP/atelier-qt/bin/python"
           "$python" -B candidate/tests/render_atelier.py --repo baseline --output-dir "$RUNNER_TEMP/atelier-evidence/baseline"
           "$python" -B candidate/tests/render_atelier.py --repo candidate --candidate --output-dir "$RUNNER_TEMP/atelier-evidence/candidate"
+          "$python" -B candidate/tests/render_role_optics.py --repo baseline --output-dir "$RUNNER_TEMP/atelier-evidence/baseline/role-optics"
+          "$python" -B candidate/tests/render_role_optics.py --repo candidate --candidate --output-dir "$RUNNER_TEMP/atelier-evidence/candidate/role-optics"
       - name: Upload actual PNG and timing reports
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
