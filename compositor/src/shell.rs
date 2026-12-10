@@ -42,6 +42,7 @@ use crate::{
 };
 
 pub(crate) mod snap_assist;
+mod multi_output;
 mod snap_groups;
 mod transient;
 
@@ -1733,6 +1734,7 @@ impl State {
             self.clear_snap_assist();
             self.usable_area = usable;
             self.refit_windows();
+            self.rescue_offscreen_windows();
         }
         self.needs_redraw = true;
         self.update_focus();
@@ -1759,6 +1761,7 @@ impl State {
         }
         self.usable_area = self.usable_area();
         self.refit_windows();
+        self.rescue_offscreen_windows();
         self.refresh_workspace_pointer();
         self.needs_redraw = true;
     }
@@ -3708,21 +3711,7 @@ mod focus_isolation_tests;
 mod transient_tests;
 
 #[cfg(test)]
-mod multi_output_tests {
-    use crate::{backend::headless, test_support::TestServer};
-
-    #[test]
-    fn output_routing_respects_boundary_and_rejects_points_outside_all_outputs() {
-        let mut server = TestServer::new();
-        let extra = headless::virtual_outputs(&server.state.output, &[((640, 480), 60_000)])
-            .expect("second output");
-        server.state.add_extra_outputs(extra);
-        assert_eq!(server.state.output_at((799.0, 10.0).into()), Some(&server.state.output));
-        assert_eq!(server.state.output_at((800.0, 10.0).into()), Some(&server.state.extra_outputs[0].output));
-        assert!(server.state.output_at((1440.0, 10.0).into()).is_none());
-        assert!(server.state.output_at((800.0, 480.0).into()).is_none());
-    }
-}
+mod multi_output_tests;
 
 #[cfg(test)]
 mod viewport_integration_tests {

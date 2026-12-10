@@ -590,6 +590,18 @@ impl State {
         self.needs_redraw = true;
     }
 
+    /// An output went away: drop its protocol state, unmap it and bring
+    /// stranded windows back onto the remaining outputs.
+    pub(crate) fn handle_output_removed(&mut self, output: &Output) {
+        let name = output.name();
+        self.output_power.output_removed(&name);
+        self.gamma_control.output_removed(&name);
+        self.space.unmap_output(output);
+        self.rescue_offscreen_windows();
+        crate::handlers::output_management::sync_outputs(self);
+        self.needs_redraw = true;
+    }
+
     pub fn fanout_redraw(&mut self) {
         if std::mem::take(&mut self.needs_redraw) {
             self.primary_dirty = true;

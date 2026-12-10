@@ -649,6 +649,11 @@ impl State {
                     return FilterResult::Forward;
                 }
             }
+            if matches!(&binding.action, Action::FocusOutput { .. } | Action::MoveToOutput { .. })
+                && !state.can_switch_outputs()
+            {
+                return FilterResult::Forward;
+            }
             if let Action::FocusPage { next } = &binding.action {
                 if state.page_focus_target(*next).is_none() { return FilterResult::Forward; }
             }
@@ -851,6 +856,8 @@ impl State {
             Action::NavigateWorkspace { target, follow } => self.navigate_workspace(target, follow),
             Action::SwapTile(direction) => self.swap_tile(direction),
             Action::FocusTile { next } => self.focus_tile(next),
+            Action::FocusOutput { next } => self.focus_output(next),
+            Action::MoveToOutput { next } => self.move_focused_to_output(next),
             Action::TileVisible(mode) => self.tile_workspace(mode),
             Action::RestoreSnapped => self.restore_snapped_workspace(),
             Action::ToggleAutoLayout => self.toggle_auto_layout(),
@@ -925,7 +932,7 @@ impl State {
         }
     }
 
-    fn on_pointer_motion(&mut self, location: Point<f64, Logical>, time: u32) {
+    pub(crate) fn on_pointer_motion(&mut self, location: Point<f64, Logical>, time: u32) {
         self.dispatch_pointer_motion(location, time, None);
     }
 
