@@ -29,10 +29,13 @@ Scope {
     function finishStartup() { if (startupReveal) startupReveal.finish(); }
     MotionStyle { id: panelMotion; theme: scene.theme; channel: "sheet" }
     property bool blurAvailable: false
-    readonly property bool panelBlurAvailable: blurAvailable && theme.surfaceColor(true, "panel").a < 1
-    readonly property bool dockBlurAvailable: blurAvailable && theme.surfaceColor(true, "dock").a < 1
-    readonly property color panelColor: theme.surfaceColor(panelBlurAvailable, "panel")
-    readonly property color dockColor: theme.surfaceColor(dockBlurAvailable, "dock")
+    function backdropColor(available, role) {
+        return typeof theme.backdropColor === "function" ? theme.backdropColor(available, role) : theme.surfaceColor(available, role);
+    }
+    readonly property bool panelBlurAvailable: blurAvailable && backdropColor(true, "panel").a < 1
+    readonly property bool dockBlurAvailable: blurAvailable && backdropColor(true, "dock").a < 1
+    readonly property color panelColor: backdropColor(panelBlurAvailable, "panel")
+    readonly property color dockColor: backdropColor(dockBlurAvailable, "dock")
     property string page: ""
     // All source coordinates are output-local logical pixels. Do not assume
     // Wayland exposes a globally positioned native window.
@@ -2040,8 +2043,7 @@ Scope {
             radius: Math.min(scene.theme.radius, width / 2, height / 2)
             antialiasing: radius > 0
             color: leadButton.down || leadSwipe.active ? scene.theme.pressed : leadButton.hovered ? scene.theme.hover
-                 : scene.flatClock ? "transparent" : Qt.rgba(scene.dockColor.r, scene.dockColor.g, scene.dockColor.b,
-                     scene.theme.reduceTransparency === true || scene.theme.highContrast === true ? 1 : 0.80)
+                 : scene.flatClock ? "transparent" : scene.dockColor
             border.width: scene.flatClock ? 0 : 1
             border.color: scene.theme.highContrast === true ? scene.theme.ink : Qt.rgba(1, 1, 1, 0.10)
             Rectangle {
@@ -2443,8 +2445,7 @@ Scope {
             antialiasing: radius > 0
             color: status.visualFocus || status.down || statusSwipe.active ? scene.theme.pressed
                    : status.hovered ? scene.theme.hover : scene.flatClock ? "transparent"
-                   : Qt.rgba(scene.dockColor.r, scene.dockColor.g, scene.dockColor.b,
-                       scene.theme.reduceTransparency === true || scene.theme.highContrast === true ? 1 : 0.80)
+                   : scene.dockColor
             border.width: scene.flatClock ? 0 : 1
             border.color: scene.theme.highContrast === true ? scene.theme.ink : Qt.rgba(1, 1, 1, 0.10)
             Rectangle {
@@ -3088,8 +3089,8 @@ Scope {
             height: dock.baseHeight - 2 * dockShadow.padding
             radius: Math.min(typeof scene.theme.surfaceRoundness === "number" ? scene.theme.surfaceRoundness + 8 : height / 2, width / 2, height / 2)
             antialiasing: radius > 0
-            color: Qt.rgba(scene.dockColor.r, scene.dockColor.g, scene.dockColor.b,
-                scene.theme.reduceTransparency === true || scene.theme.highContrast === true ? 1 : 0.80)
+            color: scene.dockColor
+            glassEdge: scene.dockBlurAvailable
             border.width: scene.theme.highContrast === true ? 2 : 1
             border.color: scene.theme.highContrast === true ? scene.theme.ink : Qt.rgba(1, 1, 1, 0.10)
             glassStrength: dockMotion.resolved.surfaceGlass

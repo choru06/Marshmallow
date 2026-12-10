@@ -216,7 +216,12 @@ Item {
             wait(20);
             compare(control("widgetOverflowNote").visible, false);
             // Reported by a screen's desktop board; runtime only, never saved.
-            config.reportWidgetOverflow("DP-1", ["weather", "tasks"]);
+            const owner = config.allocateWidgetLayoutOwner();
+            const report = {width: 760, height: 680, columns: 1,
+                compact: false, autoCompact: false,
+                cards: [{id: "clock", x: 0, y: 0, width: 368, height: 200}],
+                omitted: ["weather", "tasks"]};
+            config.reportWidgetLayout("DP-1", report, owner);
             wait(20);
             const note = control("widgetOverflowNote");
             compare(note.visible, true);
@@ -225,7 +230,7 @@ Item {
             compare(control("widgetToggle_weather").note, "자리 없음");
             compare(control("widgetToggle_clock").note, "");
             verify(!("widgetOverflow" in config.currentOptions()), "the overflow is not a setting");
-            config.reportWidgetOverflow("DP-1", []);
+            config.reportWidgetLayout("DP-1", Object.assign({}, report, {omitted: []}), owner);
             wait(20);
             compare(control("widgetOverflowNote").visible, false);
             compare(control("widgetToggle_weather").note, "");
@@ -250,7 +255,7 @@ Item {
         function test_save_look_inline() {
             const trigger = control("saveThemeCombination");
             const field = control("inlineProfileName");
-            compare(trigger.text, "이 모습 저장");
+            compare(trigger.text, "꾸밈 저장");
             verify(!field.visible);
             mouseClick(trigger);
             compare(workspace.appearance.selectedSection, "appearance");

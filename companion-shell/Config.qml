@@ -318,6 +318,16 @@ Scope {
         return Qt.rgba(body[0] / 255, body[1] / 255, body[2] / 255,
             ThemeCatalog.isTranslucent(selected) && blurAvailable ? translucentOpacity : 1);
     }
+    // Preserve surfaceColor's stored-opacity contract for existing consumers.
+    // Only native blur hosts use the lighter acrylic fill; fallback RGB/alpha
+    // remain exactly the same as the legacy opaque material.
+    function backdropColor(blurAvailable, role) {
+        const fallback = surfaceColor(false, role);
+        if (!blurAvailable) return fallback;
+        const selected = ThemeCatalog.effectiveMaterial(materialOptions, role);
+        return Qt.rgba(fallback.r, fallback.g, fallback.b, ThemeCatalog.backdropOpacity(
+            {opacityPercent: opacityPercent, reduceTransparency: reduceTransparency, highContrast: highContrast}, selected));
+    }
     readonly property color card: palette.card
     readonly property color ink: palette.ink
     readonly property color secondary: palette.secondary

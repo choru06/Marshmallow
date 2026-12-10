@@ -7,8 +7,15 @@ QtObject {
     required property bool presentationActive
     required property bool dragging
     property var state: Logic.fresh()
-    readonly property int count: state.leases.length
-    readonly property bool locked: state.locked
+    property int leaseCount: 0
+    property bool leaseLocked: false
+    readonly property alias count: lock.leaseCount
+    readonly property alias locked: lock.leaseLocked
+    onStateChanged: {
+        const current = state;
+        leaseCount = current.leases.length;
+        if (state === current) leaseLocked = current.locked;
+    }
     signal lockStarted()
 
     function acquire(immediate) {

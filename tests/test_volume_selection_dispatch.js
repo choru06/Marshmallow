@@ -42,7 +42,7 @@ test("observed default changes during publication do not need another preference
     }
 });
 
-const screenSource=fs.readFileSync(path.join(__dirname,"../companion-shell/ScreenShell.qml"),"utf8");
+const screenSource=fs.readFileSync(path.join(__dirname,"../companion-shell/ScreenShell.qml"),"utf8").replace(/\r\n/g,"\n");
 const queueSource=fs.readFileSync(path.join(__dirname,"../companion-shell/ActionQueue.js"),"utf8");
 const AQ=new Function(queueSource.replace(/^\.pragma library\s*/,"")+"\nreturn {append,retiredNative,nextIndex};")();
 function screenFixture(){
@@ -50,11 +50,12 @@ function screenFixture(){
     const provider=()=>({sink:{id:1},source:{id:2},sinkEpoch:0,sourceEpoch:0,sinkReady:true,sourceReady:true,micPercent:45,
         requestSound(verb,arg){writes.push([this,verb,arg]);return {level:50};}});
     const a=provider();
-    const s={audioState:a,standaloneMode:true,standaloneMonitor:false,actionQueue:[],actionMessage:"",
+    const s={actionDispatchGate:{launching:false,finishing:false},
+        audioState:a,standaloneMode:true,standaloneMonitor:false,actionQueue:[],actionMessage:"",
         sinkSelectionBusy:false,microphoneSelectionBusy:false,nativeRadioBusy:false,
         deviceVerbs:["volume","sound","mic-volume","brightness"],helper:"fixture",
         Qt:{callLater(){}},ActionQueue:AQ,
-        action:{running:false,mutationToken:0,start(command){cli.push(command);}},
+        action:{running:false,mutationToken:0,start(command){cli.push(command);return true;}},
         audioConfirm:{token:0,expected:null,restart(){},stop(){}},
         deviceState:{mutationBusy:false,canBeginScopedMutation(){return true;},beginScopedMutation(){return 1;},
             liveMutation(){return true;},beginMutation(){return 2;},finishMutation(){}}
