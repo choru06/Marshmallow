@@ -74,6 +74,33 @@ class SearchCacheTests(unittest.TestCase):
             self.assertEqual(self.search('Blender', layout), [0, 1, 2, 3])
         self.assertEqual(len(extracted), 2)
 
+    def test_warm_duplicate_pages_match_each_physical_page_once(self):
+        class CountedText(str):
+            calls = 0
+
+            def __contains__(self, needle):
+                self.calls += 1
+                return super().__contains__(needle)
+
+        layout = tuple(core.Page(0, i % 3, i % 4) for i in range(core.MAX_PAGES))
+        for cache in (core.SearchCache(), core.PdfTextCache()):
+            core.search_pages(self.docs, self.pages[:3], 'Blender', cache=cache)
+            texts = {(0, i): CountedText(cache.get((0, i))) for i in range(3)}
+            cache.clear()
+            cache.bind(self.docs)
+            for key, value in texts.items():
+                cache.put(key, value)
+            for query in ('BLENDER', 'Mallow', 'missing', 'asset'):
+                for value in texts.values():
+                    value.calls = 0
+                expected = [i for i, page in enumerate(layout)
+                            if query.casefold() in str(texts[(page.source, page.number)])]
+                with patch.object(core.pdfium, 'PdfDocument',
+                                  side_effect=AssertionError('warm search reopened PDF')):
+                    self.assertEqual(core.search_pages(self.docs, layout, query, cache=cache),
+                                     expected)
+                self.assertEqual(sum(value.calls for value in texts.values()), 3)
+
     def test_warm_search_does_not_enter_pdfium_lock(self):
         class ForbiddenLock:
             def __enter__(self):

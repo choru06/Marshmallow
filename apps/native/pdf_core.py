@@ -161,13 +161,20 @@ def search_pages(documents, pages, query, *, cache=None):
         cache.bind(documents)
     hits = []
     groups = {}
+    # Match each immutable physical page once per query, even if the layout
+    # contains rotated or duplicated copies. Keep cache access/LRU order.
+    matched = {}
     for index, page in enumerate(pages):
         key = (page.source, page.number)
         haystack = cache.get(key) if cache is not None else None
         if haystack is None:
             groups.setdefault(page.source, {}).setdefault(page.number, []).append(index)
-        elif needle in haystack:
-            hits.append(index)
+        else:
+            match = matched.get(key)
+            if match is None:
+                match = matched[key] = needle in haystack
+            if match:
+                hits.append(index)
     # A warm search is pure string matching, without contending for the
     # renderer's PDFium lock. Only missing pages need a live document.
     try:
