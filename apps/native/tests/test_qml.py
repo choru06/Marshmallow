@@ -9707,6 +9707,59 @@ class QmlTests(unittest.TestCase):
         self.assertFalse(self.warnings, self.warnings)
 
 
+    def test_calendar_readback_failure_preserves_dates_and_committed_write(self):
+        import sqlite3
+        from unittest.mock import patch
+        from shiboken6 import isValid
+        self.load("calendar")
+        self.window.resize(1020, 760)
+        self.window.setProperty("selectedDay", "2026-12-07")
+        self.assertTrue(self.host.saveEvent("", 0, "2026-12-07", "기존 일정", True, "", "", "")["ok"])
+        self.window.refresh()
+        QTest.qWait(50)
+        day = self.item("calendarDay2026-12-07")
+        day.forceActiveFocus()
+        self.assertEqual(day.property("eventCount"), 1)
+        self.assertEqual(self.item("calendarAgenda").property("count"), 1)
+        with patch.object(self.host._store, "view", side_effect=sqlite3.OperationalError("fixture")):
+            self.window.refresh()
+            self.assertTrue(isValid(day))
+            self.assertIs(self.item("calendarDay2026-12-07"), day)
+            self.assertTrue(day.hasActiveFocus())
+            self.assertEqual(day.property("eventCount"), -1)
+            self.assertEqual(self.item("calendarAgenda").property("count"), 1)
+            self.assertFalse(self.item("calendarEvent0").isEnabled())
+            self.assertFalse(self.item("calendarNew").isEnabled())
+            self.assertIn("참고용", self.item("calendarViewStatus").property("text"))
+            QTest.keyClick(self.window, Qt.Key.Key_Right)
+            QTest.qWait(50)
+            self.assertEqual(self.window.property("selectedDay"), "2026-12-08")
+            self.assertEqual(self.item("calendarAgenda").property("count"), 0)
+            self.assertTrue(self.item("calendarDay2026-12-08").hasActiveFocus())
+            self.click("calendarNext")
+            self.assertEqual(self.window.property("selectedDay"), "2027-01-08")
+            self.assertEqual(self.item("calendarDay2027-01-08").property("eventCount"), -1)
+            self.assertEqual(self.item("calendarPeriod").property("text"), "2027-01")
+            self.click("calendarWeek")
+            self.assertTrue(self.window.property("weekly"))
+            self.assertEqual(self.item("calendarDay2027-01-08").property("eventCount"), -1)
+
+        self.click("calendarRetryView")
+        self.assertTrue(self.window.property("viewReady"))
+        self.assertEqual(self.item("calendarDay2027-01-08").property("eventCount"), 0)
+        self.click("calendarNew")
+        self.item("calendarTitle").setProperty("text", "저장된 일정")
+        with patch.object(self.host._store, "view", side_effect=sqlite3.OperationalError("fixture")):
+            self.click("calendarSave")
+            self.assertIn("저장했습니다", self.item("calendarViewStatus").property("text"))
+            self.assertIn("다시 읽지 못했습니다", self.item("calendarViewStatus").property("text"))
+            self.assertFalse(self.item("calendarNew").isEnabled())
+        self.assertEqual(len(self.host.searchCalendar("저장된 일정")["value"]), 1)
+        self.click("calendarRetryView")
+        self.assertEqual(self.item("calendarAgenda").property("count"), 1)
+        self.assertTrue(self.item("calendarNew").isEnabled())
+        self.assertFalse(self.warnings, self.warnings)
+
     def test_calendar_month_anchor_and_arrow_navigation(self):
         self.load("calendar")
         self.window.resize(1020, 760)

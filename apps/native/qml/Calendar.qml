@@ -21,6 +21,13 @@ MallowWindow {
     property var snapshot: ({days: [], events: [], label: ""})
     property var gridDays: []
     property string statusText: ""
+    property string viewError: ""
+    property string snapshotScope: ""
+    readonly property string currentScope: JSON.stringify([selectedDay,weekly])
+    readonly property bool viewReady: host.calendarAvailable && !viewError && snapshotScope === currentScope
+    readonly property var displayedEvents: snapshotScope === currentScope ? snapshot.events : []
+    readonly property string periodLabel: weekly && gridDays.length
+        ? gridDays[0].iso + " ~ " + gridDays[gridDays.length-1].iso : selectedDay.slice(0,7)
     readonly property bool wide: width >= 800
     // Keep the date controls alive when only the selection or counts change.
     function sameGrid(previous, next) {
@@ -32,14 +39,26 @@ MallowWindow {
     }
     function refresh() {
         const result = host.calendarView(selectedDay, weekly)
-        snapshot = result.ok ? result.value : {days: [], events: [], label: selectedDay}
+        if (!result.ok) {
+            // Civil dates do not depend on storage. Retain date controls
+            // and only present an earlier agenda for its exact scope.
+            viewError = result.error || qsTr("일정을 다시 읽지 못했습니다.")
+            const dates = host.calendarDays(selectedDay, weekly)
+            if (!sameGrid(gridDays, dates)) gridDays = dates
+            return false
+        }
+        snapshot = result.value
+        snapshotScope = currentScope
         if (!sameGrid(gridDays, snapshot.days)) gridDays = snapshot.days
-        statusText = result.ok ? "" : result.error
+        viewError = ""
+        statusText = ""
+        return true
     }
     function select(day) {
         if (!steppingMonth) preferredMonthDay = Number(day.slice(8, 10))
+        if (day !== selectedDay) statusText = ""
         selectedDay = day
-        refresh()
+        return refresh()
     }
     function stepTarget(amount) {
         return weekly ? host.stepCalendar(selectedDay, amount, true)
@@ -90,7 +109,10 @@ MallowWindow {
         Qt.callLater(() => focusDay(next))
     }
     function changeView(value) {
-        if (weekly !== value) preferredMonthDay = Number(selectedDay.slice(8, 10))
+        if (weekly !== value) {
+            preferredMonthDay = Number(selectedDay.slice(8, 10))
+            statusText = ""
+        }
         weekly = value
         refresh()
     }
@@ -115,8 +137,8 @@ MallowWindow {
         parent: Overlay.overlay
         theme: root.theme
         host: root.host
-        onSaved: day => root.select(day)
-        onRemoved: root.refresh()
+        onSaved: day => { root.select(day); root.statusText = qsTr("일정을 저장했습니다.") }
+        onRemoved: { root.refresh(); root.statusText = qsTr("일정을 삭제했습니다.") }
     }
     PlanningDateDialog {
         id: jumpDialog
@@ -268,7 +290,7 @@ MallowWindow {
     }
     Shortcut {
         sequences: [StandardKey.New]
-        enabled: !backupDialog.visible && !editor.visible && !quickDialog.visible && !searchDialog.visible && !jumpDialog.visible && root.host.calendarAvailable
+        enabled: !backupDialog.visible && !editor.visible && !quickDialog.visible && !searchDialog.visible && !jumpDialog.visible && root.viewReady
         onActivated: editor.edit(null, root.selectedDay)
     }
     Shortcut {
@@ -308,7 +330,7 @@ MallowWindow {
                 objectName: "calendarNew"
                 primary: true
                 text: qsTr("새 일정")
-                enabled: root.host.calendarAvailable
+                enabled: root.viewReady
                 onClicked: editor.edit(null, root.selectedDay)
             }
         }
@@ -326,8 +348,8 @@ MallowWindow {
                 theme: root.theme
                 objectName: "calendarPeriod"
                 Layout.fillWidth: true
-                text: root.weekly && !root.wide ? root.selectedDay : root.snapshot.label
-                Accessible.name: qsTr("현재 %1 · 날짜로 이동").arg(root.snapshot.label)
+                text: root.weekly && !root.wide ? root.selectedDay : root.periodLabel
+                Accessible.name: qsTr("현재 %1 · 날짜로 이동").arg(root.periodLabel)
                 onClicked: {
                     jumpDialog.dateText = root.selectedDay
                     jumpDialog.open()
@@ -362,14 +384,15 @@ MallowWindow {
             }
             MallowButton {
                 theme: root.theme
-                text: "↻"
-                Accessible.name: qsTr("일정 새로고침")
+                objectName: "calendarRetryView"
+                text: root.viewError ? qsTr("다시 읽기") : "↻"
+                Accessible.name: qsTr("저장된 일정 다시 읽기")
                 onClicked: root.refresh()
             }
         }
         RowLayout {
             Layout.fillWidth: true
-            MallowButton { theme: root.theme; objectName: "calendarQuick"; text: qsTr("빠른 일정"); Layout.fillWidth: true; enabled: root.host.calendarAvailable; onClicked: quickDialog.open() }
+            MallowButton { theme: root.theme; objectName: "calendarQuick"; text: qsTr("빠른 일정"); Layout.fillWidth: true; enabled: root.viewReady; onClicked: quickDialog.open() }
             MallowButton { theme: root.theme; objectName: "calendarSearch"; text: qsTr("검색"); Layout.fillWidth: true; enabled: root.host.calendarAvailable; onClicked: searchDialog.open() }
         }
         GridLayout {
@@ -419,7 +442,7 @@ MallowWindow {
                                 const day = root.snapshot.days[index]
                                 return day && day.iso === modelData.iso ? day : modelData
                             }
-                            readonly property int eventCount: currentDay.count
+                            readonly property int eventCount: root.viewReady ? currentDay.count : -1
                             theme: root.theme
                             objectName: "calendarDay" + modelData.iso
                             Layout.fillWidth: true
@@ -430,7 +453,8 @@ MallowWindow {
                             primary: modelData.iso === root.selectedDay
                             text: modelData.number + (isToday ? " ·" : "")
                             Accessible.name: modelData.iso + (isToday ? qsTr(" · 오늘") : "")
-                                + (primary ? qsTr(" · 선택됨") : "") + qsTr(" · 일정 %1개").arg(eventCount)
+                                + (primary ? qsTr(" · 선택됨") : "")
+                                + (eventCount < 0 ? qsTr(" · 일정 수 확인 안 됨") : qsTr(" · 일정 %1개").arg(eventCount))
                             contentItem: ColumnLayout {
                                 spacing: 0
                                 Text {
@@ -442,7 +466,8 @@ MallowWindow {
                                 }
                                 Text {
                                     Layout.fillWidth: true
-                                    text: dayButton.eventCount > 0 ? qsTr("%1개").arg(dayButton.eventCount) : ""
+                                    text: dayButton.eventCount < 0 && dayButton.modelData.allowed ? "—"
+                                        : dayButton.eventCount > 0 ? qsTr("%1개").arg(dayButton.eventCount) : ""
                                     horizontalAlignment: Text.AlignHCenter
                                     color: dayButton.secondaryContentInk
                                     font.pixelSize: root.theme.caption
@@ -472,8 +497,16 @@ MallowWindow {
                 }
                 MallowLabel {
                     theme: root.theme
-                    text: root.statusText || (root.snapshot.events.length ? qsTr("%1개 일정").arg(root.snapshot.events.length) + (root.snapshot.limited ? qsTr(" · 일부만 표시") : "") : qsTr("일정이 없습니다."))
+                    objectName: "calendarViewStatus"
+                    text: root.viewError
+                        ? [root.statusText, qsTr("일정 목록을 다시 읽지 못했습니다."),
+                           root.displayedEvents.length ? qsTr("이전 목록 · 참고용") : "",
+                           root.viewError].filter(value => value).join(" · ")
+                        : !root.viewReady ? qsTr("일정 확인 중…")
+                        : root.statusText || (root.displayedEvents.length ? qsTr("%1개 일정").arg(root.displayedEvents.length) + (root.snapshot.limited ? qsTr(" · 일부만 표시") : "") : qsTr("일정이 없습니다."))
                     textFormat: Text.PlainText
+                    wrapMode: Text.WrapAtWordBoundaryOrAnywhere
+                    Accessible.role: root.viewError ? Accessible.AlertMessage : Accessible.StaticText
                     Layout.fillWidth: true
                 }
                 ListView {
@@ -483,7 +516,7 @@ MallowWindow {
                     Layout.fillHeight: true
                     clip: true
                     spacing: 4
-                    model: root.snapshot.events
+                    model: root.displayedEvents
                     ScrollBar.vertical: ScrollBar {}
                     delegate: MallowButton {
                         id: entry
@@ -491,6 +524,7 @@ MallowWindow {
                         required property int index
                         theme: root.theme
                         objectName: "calendarEvent" + index
+                        enabled: root.viewReady
                         width: events.width
                         height: Math.max(root.theme.target, 64)
                         text: modelData.title
@@ -516,7 +550,7 @@ MallowWindow {
                                 Layout.fillWidth: true
                             }
                         }
-                        onClicked: editor.edit(modelData, root.selectedDay)
+                        onClicked: if (root.viewReady) editor.edit(modelData, root.selectedDay)
                     }
                 }
             }
