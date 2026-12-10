@@ -198,6 +198,14 @@ action = "quit"
 # wallpaper_mode = "fill" # fill: cover + crop; fit: contain; center: 1:1
 # inner_gap = 0 # 0..32 logical pixels between tiles
 # outer_gap = 0 # 0..64 logical pixels around the tiling area
+# corner_radius = 12 # 0..32; rounds the focus ring and masks window corners (0 = square 4-bar ring)
+# shadow_enabled = true # soft drop shadows under floating and gapped windows
+# shadow_radius = 24 # 0..64; focused window blur (inactive windows use 0.75x)
+# shadow_offset_y = 8 # -32..32; downward shift of the diffuse layer
+# shadow_opacity = 0.24 # 0.0..0.8; focused window (inactive windows use 0.55x)
+# shadow_color = "#231820" # #RRGGBB or #RRGGBBAA; warm espresso-plum
+# Shadows are skipped for fullscreen, maximized and flush-tiled windows
+# (tiled with inner_gap = 0 and outer_gap = 0), and when opacity or radius is 0.
 # Transparent pixels and fit/center padding show background_color.
 # Wallpaper files are limited to 32 MiB and 8192x8192; symlinks are rejected.
 # Missing/invalid PNGs fall back to background_color. Reload also rereads the

@@ -35,6 +35,16 @@ pub const DEFAULT_BACKGROUND_COLOR: [f32; 4] = [0.12, 0.10, 0.14, 1.0];
 pub const DEFAULT_INACTIVE_OPACITY: f32 = 1.0;
 /// Lowest accepted inactive-window opacity.
 pub const MIN_INACTIVE_OPACITY: f32 = 0.2;
+pub const MAX_CORNER_RADIUS: i32 = 32;
+pub const DEFAULT_CORNER_RADIUS: i32 = 12;
+pub const MAX_SHADOW_RADIUS: i32 = 64;
+pub const DEFAULT_SHADOW_RADIUS: i32 = 24;
+pub const MAX_SHADOW_OFFSET_Y: i32 = 32;
+pub const DEFAULT_SHADOW_OFFSET_Y: i32 = 8;
+pub const MAX_SHADOW_OPACITY: f32 = 0.8;
+pub const DEFAULT_SHADOW_OPACITY: f32 = 0.24;
+/// `#231820` warm Marshmallow espresso-plum; softer than pure black.
+pub const DEFAULT_SHADOW_COLOR: [f32; 4] = [0.137_254_9, 0.094_117_65, 0.125_490_2, 1.0];
 
 /// Which side draws window decorations when a client negotiates xdg-decoration.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -60,6 +70,16 @@ pub struct AppearanceConfig {
     pub inner_gap: i32,
     pub outer_gap: i32,
     pub decoration_mode: DecorationPreference,
+    /// Window corner radius in logical px, `0..=32`; 0 keeps square 4-bar rings.
+    pub corner_radius: i32,
+    pub shadow_enabled: bool,
+    /// Active-window shadow blur radius, `0..=64`.
+    pub shadow_radius: i32,
+    /// Downward shift of the diffuse shadow layer, `-32..=32`.
+    pub shadow_offset_y: i32,
+    /// Peak shadow opacity, `0.0..=0.8`.
+    pub shadow_opacity: f32,
+    pub shadow_color: [f32; 4],
 }
 
 impl Default for AppearanceConfig {
@@ -76,6 +96,12 @@ impl Default for AppearanceConfig {
             inner_gap: 0,
             outer_gap: 0,
             decoration_mode: DecorationPreference::Client,
+            corner_radius: DEFAULT_CORNER_RADIUS,
+            shadow_enabled: true,
+            shadow_radius: DEFAULT_SHADOW_RADIUS,
+            shadow_offset_y: DEFAULT_SHADOW_OFFSET_Y,
+            shadow_opacity: DEFAULT_SHADOW_OPACITY,
+            shadow_color: DEFAULT_SHADOW_COLOR,
         }
     }
 }
@@ -105,6 +131,12 @@ impl PartialEq for AppearanceConfig {
             && self.inner_gap == other.inner_gap
             && self.outer_gap == other.outer_gap
             && self.decoration_mode == other.decoration_mode
+            && self.corner_radius == other.corner_radius
+            && self.shadow_enabled == other.shadow_enabled
+            && self.shadow_radius == other.shadow_radius
+            && self.shadow_offset_y == other.shadow_offset_y
+            && self.shadow_opacity.to_bits() == other.shadow_opacity.to_bits()
+            && color_bits(&self.shadow_color) == color_bits(&other.shadow_color)
     }
 }
 impl Eq for AppearanceConfig {}
@@ -124,6 +156,12 @@ pub struct RawAppearanceConfig {
     pub inner_gap: Option<i32>,
     pub outer_gap: Option<i32>,
     pub decoration_mode: Option<String>,
+    pub corner_radius: Option<i32>,
+    pub shadow_enabled: Option<bool>,
+    pub shadow_radius: Option<i32>,
+    pub shadow_offset_y: Option<i32>,
+    pub shadow_opacity: Option<f32>,
+    pub shadow_color: Option<String>,
 }
 
 /// Parse `#RRGGBB` or `#RRGGBBAA` into straight (non-premultiplied) RGBA.
@@ -217,6 +255,34 @@ pub fn parse_appearance(raw: RawAppearanceConfig) -> Result<AppearanceConfig, St
         }
         config.inactive_opacity = opacity;
     }
+    for (name, value, range, target) in [
+        ("corner_radius", raw.corner_radius, 0..=MAX_CORNER_RADIUS, &mut config.corner_radius),
+        ("shadow_radius", raw.shadow_radius, 0..=MAX_SHADOW_RADIUS, &mut config.shadow_radius),
+        ("shadow_offset_y", raw.shadow_offset_y, -MAX_SHADOW_OFFSET_Y..=MAX_SHADOW_OFFSET_Y, &mut config.shadow_offset_y),
+    ] {
+        if let Some(value) = value {
+            if !range.contains(&value) {
+                return Err(format!(
+                    "appearance.{name} must be {}..={}, got {value}", range.start(), range.end()));
+            }
+            *target = value;
+        }
+    }
+    if let Some(enabled) = raw.shadow_enabled {
+        config.shadow_enabled = enabled;
+    }
+    if let Some(opacity) = raw.shadow_opacity {
+        if !opacity.is_finite() || !(0.0..=MAX_SHADOW_OPACITY).contains(&opacity) {
+            return Err(format!(
+                "appearance.shadow_opacity must be 0.0..={MAX_SHADOW_OPACITY}, got {opacity}"
+            ));
+        }
+        config.shadow_opacity = opacity;
+    }
+    if let Some(color) = raw.shadow_color {
+        config.shadow_color =
+            parse_hex_color(&color).map_err(|e| format!("appearance.shadow_color: {e}"))?;
+    }
     Ok(config)
 }
 
@@ -279,6 +345,8 @@ impl RingSlot {
 pub struct FocusRingPaint {
     active: RingSlot,
     inactive: [RingSlot; MAX_INACTIVE_SLOTS],
+    /// Cached rounded-ring and drop-shadow buffers (see `window_effects`).
+    pub(crate) effects: crate::window_effects::WindowEffectsCache,
 }
 
 impl Default for FocusRingPaint {
@@ -286,6 +354,7 @@ impl Default for FocusRingPaint {
         Self {
             active: RingSlot::default(),
             inactive: std::array::from_fn(|_| RingSlot::default()),
+            effects: Default::default(),
         }
     }
 }
@@ -477,6 +546,73 @@ mod tests {
         let mut other = AppearanceConfig::default();
         other.inactive_opacity = 0.5;
         assert_ne!(AppearanceConfig::default(), other);
+    }
+
+    #[test]
+    fn window_effect_defaults_and_overrides() {
+        let d = AppearanceConfig::default();
+        assert_eq!(d.corner_radius, 12);
+        assert!(d.shadow_enabled);
+        assert_eq!((d.shadow_radius, d.shadow_offset_y), (24, 8));
+        assert_eq!(d.shadow_opacity, 0.24);
+        assert!(close(d.shadow_color, parse_hex_color("#231820").unwrap()));
+        assert_eq!(parse_appearance(RawAppearanceConfig::default()).unwrap(), d);
+        let cfg = parse_appearance(RawAppearanceConfig {
+            corner_radius: Some(0),
+            shadow_enabled: Some(false),
+            shadow_radius: Some(64),
+            shadow_offset_y: Some(-32),
+            shadow_opacity: Some(0.8),
+            shadow_color: Some("#11223344".into()),
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!((cfg.corner_radius, cfg.shadow_radius, cfg.shadow_offset_y), (0, 64, -32));
+        assert!(!cfg.shadow_enabled);
+        assert_eq!(cfg.shadow_opacity, 0.8);
+        assert!(close(cfg.shadow_color, parse_hex_color("#11223344").unwrap()));
+        assert_ne!(cfg, d);
+        for tweak in [
+            |c: &mut AppearanceConfig| c.corner_radius += 1,
+            |c: &mut AppearanceConfig| c.shadow_enabled = false,
+            |c: &mut AppearanceConfig| c.shadow_radius += 1,
+            |c: &mut AppearanceConfig| c.shadow_offset_y += 1,
+            |c: &mut AppearanceConfig| c.shadow_opacity += 0.01,
+            |c: &mut AppearanceConfig| c.shadow_color[0] += 0.01,
+        ] {
+            let mut other = d.clone();
+            tweak(&mut other);
+            assert_ne!(d, other);
+        }
+        let raw = toml::from_str::<RawAppearanceConfig>(
+            "corner_radius = 8\nshadow_enabled = true\nshadow_radius = 20\nshadow_offset_y = 6\nshadow_opacity = 0.3\nshadow_color = '#000000'\n");
+        assert!(raw.is_ok(), "{raw:?}");
+    }
+
+    #[test]
+    fn window_effect_ranges_are_enforced() {
+        let p = |raw: RawAppearanceConfig| parse_appearance(raw);
+        let radius = |v| RawAppearanceConfig { corner_radius: Some(v), ..Default::default() };
+        assert!(p(radius(0)).is_ok() && p(radius(32)).is_ok());
+        assert!(p(radius(-1)).is_err() && p(radius(33)).is_err());
+        let sr = |v| RawAppearanceConfig { shadow_radius: Some(v), ..Default::default() };
+        assert!(p(sr(0)).is_ok() && p(sr(64)).is_ok());
+        assert!(p(sr(-1)).is_err() && p(sr(65)).is_err());
+        let so = |v| RawAppearanceConfig { shadow_offset_y: Some(v), ..Default::default() };
+        assert!(p(so(-32)).is_ok() && p(so(32)).is_ok());
+        assert!(p(so(-33)).is_err() && p(so(33)).is_err());
+        let op = |v| RawAppearanceConfig { shadow_opacity: Some(v), ..Default::default() };
+        assert!(p(op(0.0)).is_ok() && p(op(0.8)).is_ok());
+        for bad in [-0.01, 0.81, f32::NAN, f32::INFINITY] {
+            let err = p(op(bad)).unwrap_err();
+            assert!(err.starts_with("appearance.shadow_opacity"), "{err}");
+        }
+        for bad in ["black", "#12", "#GGGGGG"] {
+            let err = p(RawAppearanceConfig { shadow_color: Some(bad.into()), ..Default::default() }).unwrap_err();
+            assert!(err.starts_with("appearance.shadow_color: "), "{err}");
+        }
+        let rgb = p(RawAppearanceConfig { shadow_color: Some("#102030".into()), ..Default::default() }).unwrap();
+        assert_eq!(rgb.shadow_color[3], 1.0);
     }
 
     fn assert_disjoint(rect: Rectangle<i32, Logical>, bars: &[Rectangle<i32, Logical>; 4]) {
