@@ -21,7 +21,7 @@ from .files_compat import (inspect_compat, prepare_compat, start_approved, apk_r
 from .files_image_preview import load_preview, load_preview_channel, load_thumbnail
 from .files_preview import PreviewPathChanged, preview_for_display, verify_path_identity, verified_file
 from .files_preview_cache import PreviewCache
-from .files_thumbnail_window import ThumbnailWindow, MAX_VISIBLE
+from .files_thumbnail_window import ThumbnailWindow, MAX_VISIBLE, submit_thumbnail
 from .files_places import PlacesStore, places_path
 from .files_properties import inspect_entry, property_identity
 from .files_tabs import BrowserTab, BrowserTabs, MAX_TABS, RefreshQueue, retains_selection, watch_needs_reset
@@ -1865,14 +1865,10 @@ class FilesHost(AppHost):
         if (self._closed or self.busy or self.previewBusy or self._preview_request
                 or not self.gridMode or self._thumbnail_paused or self._thumbnail_future is not None):
             return
-        job = self._thumbnail_window.next_job()
-        if job is None:
+        self._thumbnail_pool, self._thumbnail_job, self._thumbnail_future = submit_thumbnail(
+            self._thumbnail_window, self._thumbnail_pool, self._thumbnail_cache.load, load_thumbnail)
+        if self._thumbnail_future is None:
             return
-        self._thumbnail_job = job
-        path, expected = job[1]
-        self._thumbnail_future = self._thumbnail_pool.submit(
-            self._thumbnail_cache.load, path, expected, load_thumbnail,
-            cancelled=self._thumbnail_window.pending_cancel.is_set)
         owner_ref = ref(self)
 
         def ready(_future):
