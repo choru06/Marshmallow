@@ -385,10 +385,10 @@ function createRanker(index) {
     return function(text, category) {
         const key = JSON.stringify([String(text || ""), String(category || "")]);
         if (recent.has(key)) {
-            const result = recent.get(key);
+            const cached = recent.get(key);
             recent.delete(key);
-            recent.set(key, result);
-            return result;
+            recent.set(key, cached);
+            return cached.result;
         }
         const query = normalized(text);
         // A single ASCII word has no initials/key-layout tiers. If it grows
@@ -397,13 +397,27 @@ function createRanker(index) {
         // always take the full path. Recovery still receives the full index.
         let scan = null;
         if (index.length >= 256 && /^[a-z0-9]+$/.test(query)) {
-            const candidates = previous && previous.category === category
+            let candidates = previous && previous.category === category
                 && query.startsWith(previous.query) ? previous.rows : index;
+            // Editing/backspacing can branch from a cached prefix rather
+            // than the last uncached query. Use the smallest proven superset.
+            // Retain only selective scans (16 x 1024 references at most);
+            // broad results keep the original single previous observation.
+            if (candidates.length > 0) {
+                for (const cached of recent.values()) {
+                    const prior = cached.prefix;
+                    if (prior && prior.category === category
+                            && prior.rows.length < candidates.length && query.startsWith(prior.query)) {
+                        candidates = prior.rows;
+                        if (!candidates.length) break;
+                    }
+                }
+            }
             scan = {rows: candidates, matched: []};
         }
         const result = ranked(index, text, category, true, scan);
         previous = scan ? {query: query, category: category, rows: scan.matched} : null;
-        recent.set(key, result);
+        recent.set(key, {result, prefix: previous && previous.rows.length <= 1024 ? previous : null});
         if (recent.size > 16) recent.delete(recent.keys().next().value);
         return result;
     };

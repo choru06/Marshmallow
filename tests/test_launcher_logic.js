@@ -1043,8 +1043,8 @@ test('ranker scans only preceding direct records for a selective growing word', 
         assert.equal(rank('blender','').length,1);
         assert.equal(calls,2);
         calls=0;
-        assert.equal(rank('ble','').length,2); // backspace: full scan
-        assert.equal(calls,index.length);
+        assert.equal(rank('ble','').length,2); // backspace: reuse cached bl prefix
+        assert.equal(calls,2);
         calls=0;
         assert.equal(rank('blender','').length,1); // existing LRU hit
         assert.equal(calls,0);
@@ -1082,4 +1082,51 @@ test('catalogue rebuild reuses only unchanged normalized derivatives and current
     assert.equal(JSON.stringify(builder(apps)), JSON.stringify(logic.buildIndex(apps)));
     const removed = apps.slice(1).concat({id:'app0',name:'new app',categories:['Network']});
     assert.equal(JSON.stringify(builder(removed)), JSON.stringify(logic.buildIndex(removed)));
+});
+
+test('ranker restores cached literal prefix candidates after branching edits', () => {
+    const apps=Array.from({length:4096},(_,i)=>({id:'app'+i,name:'Utility '+i,categories:['Utility']}));
+    apps.push({id:'blend',name:'Blender',categories:['Graphics']},
+        {id:'blue',name:'Blue Editor',categories:['Graphics']},
+        {id:'render',name:'Render',keywords:['blend'],categories:['Utility']});
+    const index=logic.buildIndex(apps), rank=logic.createRanker(index);
+    const original=logic.tierOf;
+    let calls=0;
+    logic.tierOf=(...args)=>{calls++;return original(...args);};
+    try {
+        assert.equal(rank('bl','').length,3);
+        assert.equal(calls,index.length);
+        assert.equal(rank('blend','').length,2);
+        calls=0;
+        assert.equal(rank('bl','').length,3);
+        assert.equal(calls,0);
+        assert.deepEqual(Array.from(rank('blu',''),x=>x.entry.id),['blue']);
+        assert.equal(calls,3,'branch should use all direct candidates of cached bl');
+        calls=0;
+        assert.equal(rank('blue','').length,1);
+        assert.equal(calls,1);
+        calls=0;
+        assert.equal(rank('blu','Utility').length,0);
+        assert.equal(calls,4097,'a different category must not reuse the old prefix');
+    } finally { logic.tierOf=original; }
+});
+
+test('cached empty direct prefix never removes name-form recovery and is generation-local', () => {
+    const apps=Array.from({length:256},(_,i)=>({id:'app'+i,name:'Utility '+i}));
+    apps.push({id:'code',name:'Visual Studio Code'},
+        {id:'studio',name:'Visual Studio Code X'});
+    const index=logic.buildIndex(apps), rank=logic.createRanker(index);
+    const original=logic.tierOf;
+    let calls=0;
+    logic.tierOf=(...args)=>{calls++;return original(...args);};
+    try {
+        assert.deepEqual(Array.from(rank('vsc',''),x=>[x.entry.id,x.tier]),[['code',17]]);
+        rank('utility','');
+        calls=0;
+        assert.deepEqual(Array.from(rank('vscx',''),x=>[x.entry.id,x.tier]),[['studio',17]]);
+        assert.equal(calls,0,'direct miss can be reused, but recovery must still search the full index');
+        const updated=logic.buildIndex(apps.concat({id:'new',name:'VSCX'}));
+        const fresh=logic.createRanker(updated);
+        assert.deepEqual(Array.from(fresh('vscx',''),x=>[x.entry.id,x.tier]),[['new',0]]);
+    } finally { logic.tierOf=original; }
 });
