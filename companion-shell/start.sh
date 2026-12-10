@@ -129,8 +129,28 @@ fi
 # The explicit session mode takes precedence over inherited desktop names.
 if [ "${MARSHMALLOW_STANDALONE:-}" = 1 ]; then
     [ "$mode" != "--restart" ] || fail '독립 세션에서는 공용 재시작을 사용할 수 없습니다. 현재 세션을 종료한 뒤 다시 실행하세요.'
-    daemon=${MARSHMALLOW_DAEMON:-marshmallow-daemon}
-    command -v "$daemon" >/dev/null || fail 'Rust 데몬을 빌드하고 MARSHMALLOW_DAEMON에 실행 파일 경로를 지정하세요.'
+    # Match standalone/start.sh and the compositor launcher's preflight.
+    # A direct compositor launch also enters this shared script, without the
+    # standalone wrapper having resolved and exported a daemon path first.
+    daemon=${MARSHMALLOW_DAEMON:-}
+    if [ -z "$daemon" ]; then
+        if [ -f "$base/bin/marshmallow-daemon" ] && [ -x "$base/bin/marshmallow-daemon" ]; then
+            daemon=$base/bin/marshmallow-daemon
+        elif [ -f "${base%/*}/build/standalone-rust/release/marshmallow-daemon" ] && [ -x "${base%/*}/build/standalone-rust/release/marshmallow-daemon" ]; then
+            daemon=${base%/*}/build/standalone-rust/release/marshmallow-daemon
+        else
+            daemon=marshmallow-daemon
+        fi
+    fi
+    daemon=$(command -v "$daemon") || fail 'Rust 데몬을 빌드하고 MARSHMALLOW_DAEMON에 실행 파일 경로를 지정하세요.'
+    # Resolve a relative executable before Quickshell can change directory.
+    case "$daemon" in
+        /*) ;;
+        */*) daemon=$(CDPATH='' cd -- "$(dirname -- "$daemon")" && pwd -P)/${daemon##*/} ;;
+        *) fail 'Rust 데몬은 실행 가능한 파일이어야 합니다.' ;;
+    esac
+    [ -f "$daemon" ] && [ -x "$daemon" ] || fail 'Rust 데몬은 실행 가능한 파일이어야 합니다.'
+    export MARSHMALLOW_DAEMON="$daemon"
 fi
 
 if [ "$mode" != "--run" ] && [ "$mode" != "--restart" ]; then
