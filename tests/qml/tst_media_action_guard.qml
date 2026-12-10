@@ -79,6 +79,97 @@ Item {
             guard.reset();
         }
 
+        function test_reentrant_target_change_during_release_data() {
+            return [{tag: "replacement", restore: false}, {tag: "a-b-a", restore: true}];
+        }
+        function test_reentrant_target_change_during_release(data) {
+            mousePress(button);
+            const observer = () => {
+                if (guard.held) return;
+                fakeMedia.trackKey = "track-2";
+                compare(guard.currentSnapshot.trackKey, "track-2");
+                if (data.restore) fakeMedia.trackKey = "track-1";
+            };
+            guard.heldChanged.connect(observer);
+            try {
+                mouseRelease(button);
+                compare(fakeMedia.calls, []);
+            } finally {
+                guard.heldChanged.disconnect(observer);
+            }
+            mouseClick(button);
+            compare(fakeMedia.calls, ["toggle"]);
+        }
+
+        function test_reentrant_click_during_release_sends_once() {
+            mousePress(button);
+            const observer = () => { if (!guard.held) button.clicked(); };
+            guard.heldChanged.connect(observer);
+            try {
+                mouseRelease(button);
+                compare(fakeMedia.calls, ["toggle"]);
+            } finally {
+                guard.heldChanged.disconnect(observer);
+            }
+        }
+
+        function test_reentrant_new_press_owns_next_activation() {
+            mousePress(button);
+            let replaced = false;
+            const observer = () => {
+                if (guard.held || replaced) return;
+                replaced = true;
+                fakeMedia.trackKey = "track-2";
+                guard.beginPress();
+            };
+            guard.heldChanged.connect(observer);
+            try {
+                mouseRelease(button);
+                compare(fakeMedia.calls, []);
+                verify(guard.held);
+                compare(guard.pressedSnapshot.trackKey, "track-2");
+            } finally {
+                guard.heldChanged.disconnect(observer);
+            }
+            button.clicked();
+            compare(fakeMedia.calls, ["toggle"]);
+            verify(!guard.held);
+        }
+
+        function test_reentrant_cancel_during_release_revokes_activation() {
+            mousePress(button);
+            const observer = () => { if (!guard.held) guard.reset(); };
+            guard.heldChanged.connect(observer);
+            try {
+                mouseRelease(button);
+                compare(fakeMedia.calls, []);
+            } finally {
+                guard.heldChanged.disconnect(observer);
+            }
+            button.clicked();
+            compare(fakeMedia.calls, ["toggle"]);
+        }
+
+        function test_reentrant_target_change_during_press_publication() {
+            const observer = () => {
+                if (!guard.pressedSnapshot) return;
+                fakeMedia.trackKey = "track-2";
+                compare(guard.currentSnapshot.trackKey, "track-2");
+                fakeMedia.trackKey = "track-1";
+            };
+            guard.pressedSnapshotChanged.connect(observer);
+            try {
+                mousePress(button);
+                verify(guard.invalidated);
+                mouseRelease(button);
+                compare(fakeMedia.calls, []);
+            } finally {
+                guard.pressedSnapshotChanged.disconnect(observer);
+            }
+            mouseClick(button);
+            compare(fakeMedia.calls, ["toggle"]);
+        }
+
         function test_mouse_click_sends_once() {
             mouseClick(button);
             compare(fakeMedia.calls, ["toggle"]);
