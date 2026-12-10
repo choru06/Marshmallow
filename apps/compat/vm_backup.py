@@ -16,7 +16,7 @@ import time
 
 from .catalog import strict_object
 from .core import CompatError
-from .identity import optional_fingerprint
+from .identity import file_stamp, optional_fingerprint
 from .firmware import flash_fd
 from .tpm import state_fd, snapshot, state_path, STATE_FILES
 from .vm import VMRequest, media_fd, signature, disk_format, copy_pinned_disk
@@ -213,15 +213,38 @@ def write_manifest(fd, req):
                       "request": asdict(req)}, ensure_ascii=True).encode("utf-8")
     if len(raw) > MAX_MANIFEST:
         raise CompatError("백업 설정이 너무 큽니다.")
-    # Atomic visibility of a complete manifest, never replace.
-    child = os.open(".manifest.tmp", WRITE_FLAGS, 0o600, dir_fd=fd)
-    with os.fdopen(child, "wb") as stream:
-        stream.write(raw)
-        stream.flush()
-        os.fsync(stream.fileno())
-    os.link(".manifest.tmp", MANIFEST, src_dir_fd=fd, dst_dir_fd=fd, follow_symlinks=False)
-    os.unlink(".manifest.tmp", dir_fd=fd)
-    os.fsync(fd)
+    # Atomic visibility of a complete manifest, never replace. Keep the
+    # written inode pinned through publication, cleanup and directory sync.
+    temporary = ".manifest.tmp"
+    child = os.open(temporary, WRITE_FLAGS, 0o600, dir_fd=fd)
+    try:
+        with os.fdopen(child, "wb", closefd=False) as stream:
+            stream.write(raw)
+            stream.flush()
+            written = file_stamp(os.fstat(child))
+            os.fsync(child)
+        current = os.fstat(child)
+        if (current.st_nlink != 1 or file_stamp(current) != written
+                or file_stamp(os.stat(temporary, dir_fd=fd, follow_symlinks=False)) != written):
+            raise CompatError("백업 임시 manifest가 변경되었습니다.")
+        os.link(f"/proc/self/fd/{child}", MANIFEST, dst_dir_fd=fd, follow_symlinks=True)
+        linked = os.fstat(child)
+        if (linked.st_nlink != 2 or file_stamp(linked)[:-1] != written[:-1]
+                or file_stamp(os.stat(temporary, dir_fd=fd, follow_symlinks=False)) != file_stamp(linked)):
+            raise CompatError("공개 중 백업 manifest가 변경되었습니다.")
+        os.unlink(temporary, dir_fd=fd)
+        receipt = os.fstat(child)
+        # The link and unlink change ctime and nlink, not file contents.
+        if receipt.st_nlink != 1 or file_stamp(receipt)[:-1] != written[:-1]:
+            raise CompatError("공개된 백업 manifest가 변경되었습니다.")
+        os.fsync(fd)
+        if (file_stamp(os.fstat(child)) != file_stamp(receipt)
+                or file_stamp(os.stat(MANIFEST, dir_fd=fd, follow_symlinks=False)) != file_stamp(receipt)):
+            raise CompatError("공개된 백업 manifest가 변경되었습니다.")
+    finally:
+        # Preserve uncertain or incomplete files for recovery, never remove
+        # a replacement path or a published completion marker on failure.
+        os.close(child)
 
 
 def read_backup(value):
