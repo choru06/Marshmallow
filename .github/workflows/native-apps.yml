@@ -7,6 +7,7 @@ name: Native apps / MallowKit
       - 'apps/native/**'
       - 'apps/compat/**'
       - 'tests/test_native_installed.py'
+      - 'tests/test_native_offline_ci.py'
       - 'tests/render_mallowkit_touch.py'
       - 'touch_session.py'
       - 'tests/test_note_editor.js'
@@ -32,6 +33,7 @@ name: Native apps / MallowKit
       - 'apps/native/**'
       - 'apps/compat/**'
       - 'tests/test_native_installed.py'
+      - 'tests/test_native_offline_ci.py'
       - 'tests/render_mallowkit_touch.py'
       - 'touch_session.py'
       - 'tests/test_note_editor.js'
@@ -61,10 +63,17 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6, same as existing CI
+        id: checkout
         with:
           persist-credentials: false
       - name: Offline core contracts
+        shell: bash
         run: |
+          # Preserve a red result while collecting independent suite failures.
+          set +e
+          failed=0
+          trap 'failed=1; printf "::error::Offline contract failed: %s\n" "$BASH_COMMAND"' ERR
+          python3 -B tests/test_native_offline_ci.py
           python3 -B -m unittest discover -s apps/native/tests -p test_app_catalog.py -v
           python3 -B -m unittest discover -s apps/native/tests -p 'test_native*.py' -v
           python3 -B -m unittest discover -s apps/native/tests -p test_diagnostic.py -v
@@ -118,14 +127,17 @@ jobs:
           python3 -B -m unittest discover -s apps/native/tests -p test_video_subtitle_budget.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_video_webvtt.py -v
           node --test tests/test_note_editor.js tests/test_note_outline.js tests/test_file_viewport.js tests/test_calculator_format.js tests/test_mallow_tab_seal.js apps/native/tests/test_*.js
+          exit "$failed"
       - name: Prepare required Qt runtime
         id: qt_runtime
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends libgl1 libegl1
           python3 -m venv "$RUNNER_TEMP/mallowkit-qt"
           "$RUNNER_TEMP/mallowkit-qt/bin/python" -m pip install --disable-pip-version-check PySide6-Essentials==6.12.1
       - name: Installed standalone smoke with Qt Essentials
+        if: ${{ !cancelled() && steps.qt_runtime.outcome == 'success' }}
         env:
           QT_QPA_PLATFORM: offscreen
           QT_QUICK_BACKEND: software
