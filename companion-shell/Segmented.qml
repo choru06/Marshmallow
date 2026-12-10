@@ -17,6 +17,9 @@ Rectangle {
     property bool paintReady: false
     property real paintedIndex: 0
     property double choiceRevision: 0
+    // An admission can be canceled synchronously while publishing delegate state.
+    property var choiceAdmitting: null
+    property bool choiceDispatching: false
     onPaintActiveChanged: if (!paintActive) choiceRevision += 1
     readonly property bool paintActive: enabled && visible
         && Window.visibility !== Window.Hidden && Window.visibility !== Window.Minimized
@@ -120,7 +123,65 @@ Rectangle {
         return Geometry.matchesChoice(intent, choiceRevision, button.index,
             options[button.index], true) ? intent : null;
     }
+    function anyChoiceArmed() {
+        for (let index = 0; index < choices.count; ++index) {
+            const button = choices.itemAt(index);
+            if (button && button.choiceArmed) return true;
+        }
+        return false;
+    }
+    function beginChoice(button) {
+        const contested = choiceAdmitting || choiceDispatching || anyChoiceArmed();
+        const intent = contested ? null : captureChoice(button);
+        const previous = choiceAdmitting;
+        const admission = {button, canceled: false, previous};
+        choiceAdmitting = admission;
+        try {
+            if (contested) {
+                // Retire all existing intents, but keep their release latches.
+                choiceRevision += 1;
+            }
+            if (admission.canceled) return;
+            button.choiceArmed = true;
+            if (admission.canceled) return;
+            button.heldChoice = intent;
+        } finally {
+            choiceAdmitting = previous;
+        }
+    }
     function acceptChoice(button, intent) {
+        if (choiceAdmitting || choiceDispatching || anyChoiceArmed()) return false;
+        choiceDispatching = true;
+        try { return applyChoice(button, intent); }
+        finally { choiceDispatching = false; }
+    }
+    function finishChoice(button) {
+        if (choiceAdmitting || choiceDispatching) return false;
+        const intent = button.choiceArmed ? button.heldChoice : captureChoice(button);
+        choiceDispatching = true;
+        try {
+            button.clearChoice();
+            if (anyChoiceArmed()) return false;
+            return applyChoice(button, intent);
+        } finally {
+            choiceDispatching = false;
+        }
+    }
+    function cancelChoice(button) {
+        // Do not let a synchronous observer treat cancellation as a click.
+        if (choiceAdmitting || choiceDispatching) {
+            for (let admission = choiceAdmitting; admission; admission = admission.previous) {
+                if (admission.button === button) admission.canceled = true;
+            }
+            choiceRevision += 1;
+            button.clearChoice();
+            return;
+        }
+        choiceDispatching = true;
+        try { choiceRevision += 1; button.clearChoice(); }
+        finally { choiceDispatching = false; }
+    }
+    function applyChoice(button, intent) {
         if (!intent || !choicePresented() || choices.itemAt(intent.index) !== button
                 || !button || !button.enabled || !button.visible
                 || !Geometry.matchesChoice(intent, choiceRevision, button.index, button.modelData, true)
@@ -130,7 +191,8 @@ Rectangle {
         return true;
     }
     function chooseIndex(index) {
-        if (!choicePresented() || options.length === 0) return;
+        if (choiceAdmitting || choiceDispatching || anyChoiceArmed()
+                || !choicePresented() || options.length === 0) return;
         const next = Geometry.wrap(index, options.length);
         if (next < 0) return;
         const button = choices.itemAt(next);
@@ -238,16 +300,9 @@ Rectangle {
                 Accessible.checked: on
                 Accessible.onToggleAction: if (!choiceArmed)
                     track.acceptChoice(option, track.captureChoice(option))
-                onPressed: {
-                    heldChoice = track.captureChoice(option);
-                    choiceArmed = true;
-                }
-                onCanceled: clearChoice()
-                onClicked: {
-                    const intent = choiceArmed ? heldChoice : track.captureChoice(option);
-                    clearChoice();
-                    track.acceptChoice(option, intent);
-                }
+                onPressed: track.beginChoice(option)
+                onCanceled: track.cancelChoice(option)
+                onClicked: track.finishChoice(option)
                 Keys.onRightPressed: event => {
                     if ((event.modifiers & ~Qt.KeypadModifier) !== Qt.NoModifier) { event.accepted = false; return; }
                     track.chooseIndex(index + (track.mirrored ? -1 : 1));

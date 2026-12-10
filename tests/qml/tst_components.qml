@@ -106,6 +106,44 @@ Item {
             compare(chosen.count, 1);
         }
 
+        function test_segment_contact_blocks_keyboard_and_accessibility_peer() {
+            segmented.current="c";
+            chosen.clear();
+            const first=findChild(segmented,"segmentOption_0");
+            const second=findChild(segmented,"segmentOption_1");
+            mousePress(first,first.width/2,first.height/2);
+            verify(first.choiceArmed);
+            first.forceActiveFocus(Qt.TabFocusReason);
+            keyClick(Qt.Key_Right);
+            compare(chosen.count,0);
+            verify(!segmented.acceptChoice(second,segmented.captureChoice(second)));
+            mouseRelease(first,first.width/2,first.height/2);
+            compare(chosen.count,1);
+            compare(segmented.current,"a");
+            keyClick(Qt.Key_Right);
+            compare(segmented.current,"b");
+            compare(chosen.count,2);
+            segmented.current="a";
+        }
+        function test_segment_terminal_clear_cannot_dispatch_peer() {
+            segmented.current="c";
+            chosen.clear();
+            const first=findChild(segmented,"segmentOption_0");
+            mousePress(first,first.width/2,first.height/2);
+            verify(first.choiceArmed);
+            let changed=false;
+            const redirect=()=>{
+                if(changed||first.choiceArmed)return;
+                changed=true;
+                segmented.chooseIndex(1);
+            };
+            first.choiceArmedChanged.connect(redirect);
+            try { mouseRelease(first,first.width/2,first.height/2); }
+            finally { first.choiceArmedChanged.disconnect(redirect); }
+            verify(changed);
+            compare(chosen.count,1);
+            compare(segmented.current,"a");
+        }
         function test_toggle_row_switches() {
             compare(toggleRow.current, false);
             mouseClick(toggleRow);
