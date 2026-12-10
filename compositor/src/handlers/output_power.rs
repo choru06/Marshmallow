@@ -4,7 +4,7 @@
 //! The global is advertised only on backends with confirmed hardware DPMS
 //! support and input wake handling. Mode changes are committed and reported
 //! only after hardware confirmation; skipping redraw cannot power off scanout.
-#![allow(dead_code)] // Backend wiring (is_off/any_on/wake_all/output_removed) lands separately.
+#![allow(dead_code)] // Backend wiring (is_off/any_on/wake_all) lands separately.
 
 use std::collections::HashMap;
 

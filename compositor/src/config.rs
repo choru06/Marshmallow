@@ -75,6 +75,8 @@ pub enum Action {
     AppWindow(AppWindowAction),
     SwapTile(FocusDirection),
     FocusTile { next: bool },
+    FocusOutput { next: bool },
+    MoveToOutput { next: bool },
     ToggleDesktop,
     ToggleFocusIsolation,
     ToggleOverview,
@@ -210,6 +212,10 @@ impl Action {
             Action::SwapTile(FocusDirection::Down) => "swap-tile-down",
             Action::FocusTile { next: false } => "focus-tile-previous",
             Action::FocusTile { next: true } => "focus-tile-next",
+            Action::FocusOutput { next: false } => "focus-output-previous",
+            Action::FocusOutput { next: true } => "focus-output-next",
+            Action::MoveToOutput { next: false } => "move-to-output-previous",
+            Action::MoveToOutput { next: true } => "move-to-output-next",
             Action::ToggleDesktop => "toggle-desktop",
             Action::Snap(SnapSide::Left) => "snap-left",
             Action::Snap(SnapSide::Right) => "snap-right",
@@ -947,6 +953,10 @@ pub fn parse_action_name(name: &str, zones: &BTreeMap<String, SnapZone>) -> Resu
         "swap-tile-down" => Action::SwapTile(FocusDirection::Down),
         "focus-tile-previous" => Action::FocusTile { next: false },
         "focus-tile-next" => Action::FocusTile { next: true },
+        "focus-output-previous" => Action::FocusOutput { next: false },
+        "focus-output-next" => Action::FocusOutput { next: true },
+        "move-to-output-previous" => Action::MoveToOutput { next: false },
+        "move-to-output-next" => Action::MoveToOutput { next: true },
         "toggle-desktop" => Action::ToggleDesktop,
         "workspace-previous" => Action::NavigateWorkspace { target: WorkspaceTarget::Previous, follow: false },
         "workspace-next" => Action::NavigateWorkspace { target: WorkspaceTarget::Next, follow: false },
@@ -1212,6 +1222,10 @@ fn default_bindings() -> Vec<Binding> {
         ("Super+Ctrl+Alt+Shift+L", Action::SwapTile(FocusDirection::Right)),
         ("Super+Ctrl+bracketleft", Action::FocusTile { next: false }),
         ("Super+Ctrl+bracketright", Action::FocusTile { next: true }),
+        ("Super+Alt+bracketleft", Action::FocusOutput { next: false }),
+        ("Super+Alt+bracketright", Action::FocusOutput { next: true }),
+        ("Super+Alt+Shift+bracketleft", Action::MoveToOutput { next: false }),
+        ("Super+Alt+Shift+bracketright", Action::MoveToOutput { next: true }),
         ("Super+D", Action::ToggleDesktop),
         ("Super+Page_Up", Action::NavigateWorkspace { target: WorkspaceTarget::Previous, follow: false }),
         ("Super+Page_Down", Action::NavigateWorkspace { target: WorkspaceTarget::Next, follow: false }),
@@ -1960,6 +1974,28 @@ action = "snap-group-move-to-workspace-3""#,
             assert!(!config.bindings[..index].iter().any(|other| other.combo == binding.combo));
         }
         assert_eq!(action_for(&config, "Super+Alt+H"), Some(Action::FocusDirection(FocusDirection::Left)));
+    }
+
+    #[test]
+    fn output_focus_and_move_actions_parse_and_have_unique_default_bindings() {
+        let config = Config::default();
+        for (keys, name, action) in [
+            ("Super+Alt+bracketleft", "focus-output-previous", Action::FocusOutput { next: false }),
+            ("Super+Alt+bracketright", "focus-output-next", Action::FocusOutput { next: true }),
+            ("Super+Alt+Shift+bracketleft", "move-to-output-previous", Action::MoveToOutput { next: false }),
+            ("Super+Alt+Shift+bracketright", "move-to-output-next", Action::MoveToOutput { next: true }),
+        ] {
+            assert_eq!(parse_action_name(name, &BTreeMap::new()), Ok(action.clone()));
+            assert_eq!(action.name(), name);
+            assert_eq!(action_for(&config, keys), Some(action.clone()));
+            let combo = parse_combo(keys).unwrap();
+            let owners = config.bindings.iter()
+                .filter(|binding| binding.combo == combo).count();
+            assert_eq!(owners, 1, "{keys} must have exactly one default binding");
+            let custom = parse(&format!("default_bindings = false\n[[binding]]\nkeys = \"Alt+F1\"\naction = \"{name}\"")).unwrap();
+            assert_eq!(action_for(&custom, "Alt+F1"), Some(action));
+        }
+        assert_eq!(action_for(&config, "Super+Ctrl+bracketright"), Some(Action::FocusTile { next: true }));
     }
 
     #[test]

@@ -5,8 +5,8 @@
 //! `Default::default()` and call `register`. The backend calls
 //! `set_output_gamma_size` once it knows each CRTC's ramp size and drains
 //! `take_dirty_outputs()` to program the hardware (`None` means identity).
-//! Call `output_removed` on output removal.
-#![allow(dead_code)] // Backend wiring (sizes, dirty drain, output_removed) lands separately.
+//! `State::handle_output_removed` calls `output_removed` on output removal.
+#![allow(dead_code)] // Backend wiring (sizes, dirty drain) lands separately.
 
 use std::{collections::HashMap, io, os::unix::fs::FileExt};
 
