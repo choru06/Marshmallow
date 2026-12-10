@@ -794,6 +794,7 @@ FocusScope {
         height: view.chipMorph ? chipPose.height : layoutHeight
         radius: view.chipMorph ? chipPose.radius : targetRadius
         antialiasing: radius > 0
+        glassEdge: !view.full
         color: view.full ? "transparent" : view.stateModel.panelColor
         glassStrength: view.full ? 0 : motion.resolved.surfaceGlass
         nativeBackdropBlur: view.stateModel.blurAvailable === true

@@ -140,6 +140,36 @@ FocusScope {
     }
 
     // ---- clock -----------------------------------------------------------
+    // A quiet text bed follows the palette rather than casting a dark halo
+    // around every glyph. Keep authentication and its input plane untouched.
+    Rectangle {
+        objectName: "lockClockGlass"
+        anchors.horizontalCenter: clockColumn.horizontalCenter
+        y: clockColumn.y - 12
+        width: Math.min(Math.max(0, surface.width - 32),
+            Math.max(clockText.implicitWidth, dateText.implicitWidth, weatherText.visible ? weatherText.implicitWidth : 0) + 48)
+        height: clockColumn.height + 24
+        radius: Math.min(24, height / 2)
+        visible: clockColumn.visible
+        color: Qt.rgba(surface.theme.card.r, surface.theme.card.g, surface.theme.card.b,
+            surface.theme.reduceTransparency === true || surface.theme.highContrast === true ? 1 : 0.72)
+        border.width: surface.theme.highContrast === true ? 2 : 1
+        border.color: surface.theme.highContrast === true ? surface.theme.ink
+            : Qt.rgba(surface.theme.ink.r, surface.theme.ink.g, surface.theme.ink.b, 0.10)
+        Accessible.ignored: true
+        Rectangle {
+            anchors.top: parent.top
+            anchors.topMargin: 1
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.leftMargin: parent.radius
+            anchors.rightMargin: parent.radius
+            height: 1
+            color: Qt.rgba(1, 1, 1, surface.theme.isDark ? 0.16 : 0.64)
+            visible: surface.theme.highContrast !== true && surface.theme.reduceTransparency !== true
+            Accessible.ignored: true
+        }
+    }
     ColumnLayout {
         id: clockColumn
         anchors.horizontalCenter: parent.horizontalCenter
@@ -148,8 +178,9 @@ FocusScope {
         width: Math.max(0, Math.min(parent.width - 32, 720))
         // When the output is too short, password access wins over the clock.
         visible: promptViewport.y >= Math.max(100, 2 * surface.theme.typeScale.section + 56)
-        spacing: 4
+        spacing: 8
         Text {
+            id: clockText
             objectName: "lockClock"
             Layout.fillWidth: true
             horizontalAlignment: Text.AlignHCenter
@@ -164,6 +195,7 @@ FocusScope {
             Accessible.name: text
         }
         Text {
+            id: dateText
             objectName: "lockDate"
             Layout.fillWidth: true
             horizontalAlignment: Text.AlignHCenter
@@ -177,6 +209,7 @@ FocusScope {
             Accessible.name: text
         }
         Text {
+            id: weatherText
             objectName: "lockWeather"
             Layout.fillWidth: true
             visible: text !== "" && promptViewport.y >= 180

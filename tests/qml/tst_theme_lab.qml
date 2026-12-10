@@ -217,7 +217,7 @@ Item {
             compare(store.writeCount,0);
             const preview=control("themeDraftPreview");
             compare(findChild(preview,"previewControl").radius,8);
-            compare(findChild(preview,"previewPanel").radius,24);
+            compare(findChild(preview,"previewPanel").radius,14);
             const explicit=specimen(buttonComponent,{theme:config,curve:12});
             compare(explicit.curve,12);
             verify(studio.applyRecipeDraft()); flush();
@@ -235,7 +235,7 @@ Item {
             compare(explicit.curve,12);
             activate("resetRoleRadii"); flush();
             compare(config.surfaceRadii.control,-1);
-            compare(live.curve,36);
+            compare(live.curve,12); // Retain the acrylic concentric default on inheritance.
             compare(explicit.curve,12);
             verify(waitForRendering(live));
             verify(!grabImage(live).equals(before));

@@ -119,7 +119,7 @@ def run(app, repo, output):
                         raise RuntimeError("Role curvature capture failed")
                     return img
                 initial = geometry()
-                if initial != [24,24,24,24,30]:
+                if initial != [24,24,24,12,30]:
                     raise RuntimeError(f"Unexpected inherited values: {initial}")
                 bounds = [root.property("buttonWidth"),root.property("buttonHeight")]
                 image = capture("inherited.png")

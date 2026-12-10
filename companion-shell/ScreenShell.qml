@@ -2023,7 +2023,22 @@ Scope {
             radius: Math.min(Catalog.roleRadius(scene.theme,"dock",scene.theme.radius), width / 2, height / 2)
             antialiasing: radius > 0
             color: leadButton.down || leadSwipe.active ? scene.theme.pressed : leadButton.hovered ? scene.theme.hover
-                 : scene.flatClock ? "transparent" : scene.dockColor
+                 : scene.flatClock ? "transparent" : Qt.rgba(scene.dockColor.r, scene.dockColor.g, scene.dockColor.b,
+                     scene.theme.reduceTransparency === true || scene.theme.highContrast === true ? 1 : 0.80)
+            border.width: scene.flatClock ? 0 : 1
+            border.color: scene.theme.highContrast === true ? scene.theme.ink : Qt.rgba(1, 1, 1, 0.10)
+            Rectangle {
+                anchors.top: parent.top
+                anchors.topMargin: 1
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.leftMargin: leadBody.radius
+                anchors.rightMargin: leadBody.radius
+                height: 1
+                color: Qt.rgba(1, 1, 1, scene.theme.isDark ? 0.16 : 0.64)
+                visible: !scene.flatClock && scene.theme.highContrast !== true && scene.theme.reduceTransparency !== true
+                Accessible.ignored: true
+            }
             SurfaceShadow {
                 id: leadShadow
                 theme: scene.theme
@@ -2031,6 +2046,7 @@ Scope {
                 visible: !scene.flatClock
                 cornerRadius: leadBody.radius
                 depth: leadButton.down ? 0.25 : 0.55
+                strength: (typeof scene.theme.shadowStrength === "number" ? scene.theme.shadowStrength / 100 : 1) * 0.55
             }
             Rectangle {
                 anchors.horizontalCenter: parent.horizontalCenter
@@ -2409,7 +2425,23 @@ Scope {
             radius: Math.min(Catalog.roleRadius(scene.theme,"dock",scene.theme.radius), width / 2, height / 2)
             antialiasing: radius > 0
             color: status.visualFocus || status.down || statusSwipe.active ? scene.theme.pressed
-                   : status.hovered ? scene.theme.hover : scene.flatClock ? "transparent" : scene.dockColor
+                   : status.hovered ? scene.theme.hover : scene.flatClock ? "transparent"
+                   : Qt.rgba(scene.dockColor.r, scene.dockColor.g, scene.dockColor.b,
+                       scene.theme.reduceTransparency === true || scene.theme.highContrast === true ? 1 : 0.80)
+            border.width: scene.flatClock ? 0 : 1
+            border.color: scene.theme.highContrast === true ? scene.theme.ink : Qt.rgba(1, 1, 1, 0.10)
+            Rectangle {
+                anchors.top: parent.top
+                anchors.topMargin: 1
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.leftMargin: statusBody.radius
+                anchors.rightMargin: statusBody.radius
+                height: 1
+                color: Qt.rgba(1, 1, 1, scene.theme.isDark ? 0.16 : 0.64)
+                visible: !scene.flatClock && scene.theme.highContrast !== true && scene.theme.reduceTransparency !== true
+                Accessible.ignored: true
+            }
             Rectangle {
                 anchors.horizontalCenter: parent.horizontalCenter
                 anchors.bottom: parent.bottom
@@ -2426,6 +2458,7 @@ Scope {
                 visible: !scene.flatClock
                 cornerRadius: statusBody.radius
                 depth: status.down ? 0.25 : 0.55
+                strength: (typeof scene.theme.shadowStrength === "number" ? scene.theme.shadowStrength / 100 : 1) * 0.55
             }
             RowLayout {
                 id: statusRow
@@ -3038,7 +3071,10 @@ Scope {
             height: dock.baseHeight - 2 * dockShadow.padding
             radius: Math.min(Catalog.roleRadius(scene.theme,"dock", typeof scene.theme.surfaceRoundness === "number" ? scene.theme.surfaceRoundness : Math.max(0,height / 2 - 8)) + 8, width / 2, height / 2)
             antialiasing: radius > 0
-            color: scene.dockColor
+            color: Qt.rgba(scene.dockColor.r, scene.dockColor.g, scene.dockColor.b,
+                scene.theme.reduceTransparency === true || scene.theme.highContrast === true ? 1 : 0.80)
+            border.width: scene.theme.highContrast === true ? 2 : 1
+            border.color: scene.theme.highContrast === true ? scene.theme.ink : Qt.rgba(1, 1, 1, 0.10)
             glassStrength: dockMotion.resolved.surfaceGlass
             nativeBackdropBlur: scene.dockBlurAvailable
             visible: scene.dockShown || edgeSwipe.active || dockTransition.running
@@ -3047,6 +3083,18 @@ Scope {
             transformOrigin: Item.Bottom
             scale: (dockMotion.spatial ? Math.min(1.04, dockTransition.poseScale) : 1)
                 * (scene.startupReveal ? scene.startupReveal.dockScale : 1)
+            Rectangle {
+                anchors.top: parent.top
+                anchors.topMargin: 1
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.leftMargin: dockBody.radius
+                anchors.rightMargin: dockBody.radius
+                height: 1
+                color: Qt.rgba(1, 1, 1, scene.theme.isDark ? 0.16 : 0.64)
+                visible: scene.theme.highContrast !== true && scene.theme.reduceTransparency !== true
+                Accessible.ignored: true
+            }
             // Brief reflected light at the moving edge. Use the existing bounded
             // reveal; no new animation, raster, input region or layout geometry.
             Rectangle {
@@ -3150,6 +3198,7 @@ Scope {
                 theme: scene.theme
                 dark: scene.theme.isDark
                 cornerRadius: dockBody.radius
+                strength: (typeof scene.theme.shadowStrength === "number" ? scene.theme.shadowStrength / 100 : 1) * 0.55
                 paddingDepth: dockMotion.spatial && dockMotion.resolved.gestureElevation > 0 ? 1.35 : 1
                 depth: Motion.gestureShadowDepth(dock.swipeOffset, 64, dockMotion.resolved.gestureElevation, dockMotion.spatial)
                 motionBlurStrength: dockMotion.resolved.surfaceMotionBlur
@@ -3174,7 +3223,7 @@ Scope {
                     iconSize: 24
                     symbol: "view-grid"
                     label: "앱 보관함"
-                    strong: true
+                    plain: true
                     onClicked: scene.openPage("apps", "dock-apps")
                 }
                 Rectangle {

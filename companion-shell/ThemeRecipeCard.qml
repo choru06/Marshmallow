@@ -51,7 +51,7 @@ Item {
         readonly property bool strongPress: chosen && (pressed || down || applyPull.tracking) && !!card.theme.pressedStrong
         anchors.fill: parent
         z: (pressed || down || applyPull.activeMotion) ? 2 : 0
-        padding: 10
+        padding: 8
         focusPolicy: Qt.StrongFocus
         enabled: card.applicationEnabled
         // Multiple recipes can share an ingredient, so a partial match is
@@ -82,7 +82,7 @@ Item {
                 objectName: "recipeFace"
                 anchors.fill: parent
                 transform: Translate { x: applyPull.offset.x; y: applyPull.offset.y }
-                radius: Math.max(4, Math.min(card.theme.radius, 22))
+                radius: Math.max(4, Math.min(20, card.theme.radius - 4))
                 readonly property color targetColor: applyButton.strongPress ? card.theme.pressedStrong
                     : applyButton.visualFocus || applyButton.pressed || applyButton.down || applyPull.tracking ? card.theme.pressed
                     : card.chosen ? card.theme.tint : applyButton.hovered ? card.theme.hover : card.theme.card
@@ -113,7 +113,7 @@ Item {
         }
         contentItem: ColumnLayout {
             transform: Translate { x: applyPull.offset.x; y: applyPull.offset.y }
-            spacing: 6
+            spacing: 8
             ThemePreview {
                 objectName: "recipeSpecimen_" + card.recipe.id
                 theme: card.theme
@@ -151,8 +151,8 @@ Item {
                         text: card.recipe.name
                         textFormat: Text.PlainText
                         font.family: card.theme.fontFamily
-                        font.variableAxes: card.theme.fontAxes(Font.Bold)
-                        font.weight: Font.Bold
+                        font.variableAxes: card.theme.fontAxes(Font.DemiBold)
+                        font.weight: Font.DemiBold
                         font.pixelSize: card.theme.typeScale.control
                         color: applyButton.strongPress ? card.theme.paper : card.theme.ink
                         wrapMode: Text.Wrap
@@ -218,7 +218,7 @@ Item {
                 width: 40
                 height: 40
                 transform: Translate { x: favoritePull.offset.x; y: favoritePull.offset.y }
-                radius: Math.max(4, Math.min(card.theme.radius, 14))
+                radius: Math.max(4, Math.min(10, card.theme.radius - 6))
                 readonly property color targetColor: favoriteButton.strongPress ? card.theme.pressedStrong
                     : favoriteButton.visualFocus || favoriteButton.pressed || favoriteButton.down || favoritePull.tracking ? card.theme.pressed
                     : card.favorite ? card.theme.tint : favoriteButton.hovered ? card.theme.hover : card.theme.card

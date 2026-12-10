@@ -911,7 +911,7 @@ class QmlTests(unittest.TestCase):
             self.assertTrue(self.window.property("selectedId"))
             self.click("readerFocusReading")
             self.window.setProperty("feed", self.host.readerFeeds[0]["id"])
-            self.window.refresh(0)
+            self.window.refresh(0, 0)
             QTest.qWait(50)
             self.click("readerFocusReading")
             self.click("readerRemoveFeed")
@@ -1774,7 +1774,7 @@ class QmlTests(unittest.TestCase):
 
     def test_files_auto_refresh_retains_unchanged_thumbnails(self):
         import gzip
-        from test_files_blend_preview import fixture
+        from apps.native.tests.test_files_blend_preview import fixture
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             stable, changed = root / "stable.blend", root / "changed.blend"
@@ -1815,7 +1815,7 @@ class QmlTests(unittest.TestCase):
             self.assertFalse(self.warnings, self.warnings)
 
     def test_files_thumbnail_after_tabbed_move(self):
-        from test_files_blend_preview import fixture
+        from apps.native.tests.test_files_blend_preview import fixture
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             source = root / "scene.blend"
@@ -1859,8 +1859,8 @@ class QmlTests(unittest.TestCase):
     def test_files_grid_thumbnails_only_visible_and_reset(self):
         import gzip
         from PySide6.QtCore import QEventLoop, QMetaObject, QTimer
-        from test_files_blend_compressed import zstd
-        from test_files_blend_preview import fixture
+        from apps.native.tests.test_files_blend_compressed import zstd
+        from apps.native.tests.test_files_blend_preview import fixture
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)
             for index in range(120):
@@ -1910,7 +1910,7 @@ class QmlTests(unittest.TestCase):
         from PySide6.QtGui import QImage
         from apps.native.files_image_preview import load_thumbnail
         from apps.native.files_preview import file_identity
-        from test_files_blend_preview import fixture
+        from apps.native.tests.test_files_blend_preview import fixture
 
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "scene.blend"
@@ -1932,8 +1932,8 @@ class QmlTests(unittest.TestCase):
             self.assertEqual(picture.pixelColor(0, 0).getRgb(), (18, 52, 86, 255))
 
     def test_files_blend_preview_cached_and_changed(self):
-        from test_files_blend_compressed import zstd
-        from test_files_blend_preview import fixture
+        from apps.native.tests.test_files_blend_compressed import zstd
+        from apps.native.tests.test_files_blend_preview import fixture
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "scene.blend"
             path.write_bytes(zstd(fixture()))
@@ -9203,6 +9203,55 @@ class QmlTests(unittest.TestCase):
         QTest.qWait(50)
         self.assertEqual(self.window.property("statusText"), "취소했습니다.")
         self.assertTrue(self.item("openConfirm").property("activeFocus"))
+        self.assertFalse(self.warnings, self.warnings)
+
+    def test_frosted_card_and_tab_track_preserve_palette_channels(self):
+        from PySide6.QtCore import QObject
+        from PySide6.QtQml import QQmlProperty
+
+        self.load("gallery")
+        card = self.item("sampleField").parentItem().parentItem()
+        track = self.item("galleryTabBar").property("background")
+        self.assertTrue(card.property("glassEdge"))
+        for dark in (False, True):
+            for restricted in (False, True):
+                with self.subTest(dark=dark, restricted=restricted):
+                    self.host._appearance_settings.update(highContrast=restricted, reduceTransparency=restricted)
+                    self.assertTrue(self.host.selectTheme("Mint", dark, 16, True))
+                    QTest.qWait(30)
+                    face = card.property("color")
+                    self.assertEqual(face.name().upper(), self.host.theme["card"].upper())
+                    self.assertAlmostEqual(face.alphaF(), 1 if restricted else 0.84, delta=0.005)
+                    self.assertGreaterEqual(contrast(self.host.theme["ink"], face.name()), 7 if restricted else 4.5)
+                    edge = QQmlProperty.read(track, "border.color")
+                    self.assertEqual(edge.name().upper(), self.host.theme["ink"].upper())
+                    expected_alpha = 1 if restricted else 0.14 if dark else 0.08
+                    self.assertAlmostEqual(edge.alphaF(), expected_alpha, delta=0.005)
+                    hairline = card.findChild(QObject, "mallowSurfaceHairline")
+                    self.assertIsNotNone(hairline)
+                    edge = QQmlProperty.read(hairline, "border.color")
+                    expected_ink = self.host.theme["accent"] if restricted else "#FFFFFF" if dark else self.host.theme["ink"]
+                    self.assertEqual(edge.name().upper(), expected_ink.upper())
+                    self.assertAlmostEqual(edge.alphaF(), 1 if restricted else 0.10 if dark else 0.09, delta=0.005)
+        self.assertFalse(self.warnings, self.warnings)
+
+    def test_normal_button_face_preserves_palette_contrast(self):
+        from PySide6.QtQml import QQmlProperty
+
+        self.load("gallery")
+        self.item("sampleField").forceActiveFocus()
+        button = self.item("sampleNormalButton")
+        for flavour in FLAVOURS:
+            for dark in (False, True):
+                with self.subTest(flavour=flavour, dark=dark):
+                    self.assertTrue(self.host.selectTheme(flavour, dark, 16, True))
+                    QTest.qWait(30)
+                    face = button.property("background")
+                    background = face.property("color").name()
+                    self.assertGreaterEqual(contrast(button.property("contentInk").name(), background), 4.5)
+                    edge = QQmlProperty.read(face, "border.color")
+                    self.assertGreater(edge.alphaF(), 0)
+                    self.assertEqual(edge.name().upper(), self.host.theme["ink"].upper())
         self.assertFalse(self.warnings, self.warnings)
 
     def test_button_checked_hover_and_keyboard_focus_are_distinct(self):

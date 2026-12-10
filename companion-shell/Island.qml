@@ -152,7 +152,7 @@ FocusScope {
     readonly property string compactLabel: primaryKind !== "" ? liveLabel : heldLabel
     readonly property string compactSymbol: primaryKind !== "" ? liveSymbol : heldSymbol
     readonly property real layoutScale: theme.islandSize === "compact" ? 0.9 : theme.islandSize === "large" ? 1.14 : 1
-    readonly property int contentInset: Math.round(14 * layoutScale)
+    readonly property int contentInset: theme.islandSize === "compact" ? 12 : theme.islandSize === "large" ? 20 : 16
     readonly property real widthLimit: Math.max(0, Math.min(availableWidth,
         Math.round(layoutScale * (Number.isFinite(theme.islandWidth) ? Math.max(280, Math.min(480, theme.islandWidth)) : 360))))
     readonly property int autoCollapseMs: (Number.isFinite(theme.islandAutoCollapseSeconds)
@@ -713,9 +713,10 @@ FocusScope {
             function onSpatialChanged() { actionSurface.settlePressure(); }
         }
         Connections { target: island; function onPresentationVisibleChanged() { actionSurface.settlePressure(); } }
-        radius: height / 2
-        color: solid ? island.text : Qt.rgba(island.text.r, island.text.g, island.text.b, control.down || control.checked ? 0.28 : control.hovered ? 0.20 : 0.12)
-        border.width: control.visualFocus ? 2 : 0
+        radius: 12
+        color: solid ? island.text : island.theme.highContrast === true ? island.ground
+            : Qt.rgba(1, 1, 1, control.down || control.checked ? 0.20 : control.hovered ? 0.16 : 0.10)
+        border.width: control.visualFocus ? 2 : island.theme.highContrast === true ? 1 : 0
         border.color: solid ? island.ground : island.text
         transform: [
             Translate { x: actionSurface.contentOffsetX; y: actionSurface.contentOffset },
@@ -768,7 +769,7 @@ FocusScope {
                 width: 20
                 height: 20
                 theme: island.theme
-                tone: round.solid ? island.ground : island.text
+                tone: round.solid ? island.ground : island.faint
                 source: Fluent.urlFor(round.symbol)
                 visible: round.symbol !== ""
             }
@@ -780,7 +781,7 @@ FocusScope {
                 font.pixelSize: 12
                 horizontalAlignment: Text.AlignHCenter
                 verticalAlignment: Text.AlignVCenter
-                color: round.solid ? island.ground : island.text
+                color: round.solid ? island.ground : island.faint
             }
         }
     }
@@ -872,12 +873,27 @@ FocusScope {
         height: Math.min(island.reserve(island.morphStartHeight, island.targetHeight, island.availableHeight),
             Math.max(Math.min(island.morphStartHeight, island.targetHeight) * 0.975, island.displayHeight))
         radius: Math.min(island.roundness, height / 2)
-        color: island.ground
+        color: Qt.rgba(island.ground.r, island.ground.g, island.ground.b,
+            island.theme.reduceTransparency === true || island.theme.highContrast === true ? 1 : 0.84)
+        border.width: 1
+        border.color: island.theme.highContrast === true ? island.text : Qt.rgba(1, 1, 1, 0.10)
         clip: true
         scale: Math.min(1.035, island.displayScale)
         opacity: island.displayOpacity
         transform: Translate { x: island.displayX; y: island.displayY }
         enabled: island.active && island.presentationVisible
+        Rectangle {
+            anchors.top: parent.top
+            anchors.topMargin: 1
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.leftMargin: pill.radius
+            anchors.rightMargin: pill.radius
+            height: 1
+            color: Qt.rgba(1, 1, 1, 0.16)
+            visible: island.theme.highContrast !== true && island.theme.reduceTransparency !== true
+            Accessible.ignored: true
+        }
         // Settle presentation geometry before a pointer starts a real action.
         PointHandler {
             target: null
@@ -1041,10 +1057,10 @@ FocusScope {
             RowLayout {
                 id: openHeader
                 width: parent.width
-                spacing: 6
+                spacing: 8
                 Label {
                     Layout.fillWidth: true
-                    text: island.pinned ? "펼친 상태로 유지" : "진행 중인 일"
+                    text: island.pinned ? "고정됨" : "진행 중인 일"
                     color: island.faint
                     font.pixelSize: 13
                 }
@@ -1107,7 +1123,7 @@ FocusScope {
                         id: activities
                         // Reserve a little space for the scroll indicator.
                         width: Math.max(0, activityScroll.width - 8)
-                        spacing: 14
+                        spacing: 12
                         ColumnLayout {
                             visible: island.hasNotice
                             Layout.fillWidth: true
@@ -1143,7 +1159,7 @@ FocusScope {
                         RowLayout {
                             visible: island.hasLevel
                             Layout.fillWidth: true
-                            spacing: 10
+                            spacing: 8
                             ShellGlyph {
                                 theme: island.theme
                                 tone: island.text
@@ -1176,7 +1192,7 @@ FocusScope {
                                 }
                             }
                             sourceComponent: ColumnLayout {
-                                spacing: 10
+                                spacing: 8
                                 RowLayout {
                                     Layout.fillWidth: true
                                     Label {
@@ -1188,7 +1204,8 @@ FocusScope {
                                         font.pixelSize: 13
                                     }
                                     Label {
-                                        text: island.timer && island.timer.paused ? "일시 정지" : island.timer && island.timer.finished ? "완료" : "진행 중"
+                                        text: island.timer && island.timer.paused ? "일시 정지" : island.timer && island.timer.finished ? "완료" : ""
+                                        visible: text !== ""
                                         color: island.faint
                                         font.pixelSize: 13
                                     }
@@ -1289,6 +1306,7 @@ FocusScope {
                                         contentItem: Label {
                                             transform: Translate { x: moreSurface.contentOffsetX; y: moreSurface.contentOffset }
                                             text: "+1분"
+                                            color: island.faint
                                             horizontalAlignment: Text.AlignHCenter
                                             verticalAlignment: Text.AlignVCenter
                                             textWeight: Font.DemiBold
@@ -1364,7 +1382,7 @@ FocusScope {
                             }
                             sourceComponent: ColumnLayout {
                                 readonly property alias seekEditing: mediaSeek.editing
-                                spacing: 10
+                                spacing: 8
                                 RowLayout {
                                     Layout.fillWidth: true
                                     spacing: 12
@@ -1401,7 +1419,8 @@ FocusScope {
                                         }
                                         Label {
                                             Layout.fillWidth: true
-                                            text: island.media ? (island.media.artist || "아티스트 정보 없음") : ""
+                                            text: island.media ? (island.media.artist || "") : ""
+                                            visible: text !== ""
                                             color: island.faint
                                             font.pixelSize: 13
                                         }
@@ -1420,8 +1439,7 @@ FocusScope {
                                     spacing: 8
                                     Label {
                                         Layout.fillWidth: true
-                                        text: island.media ? (island.media.playing ? "재생 중 · " : "일시 정지 · ")
-                                            + (island.media.identity || "미디어") : ""
+                                        text: island.media ? (island.media.identity || "미디어") : ""
                                         color: island.faint
                                         font.pixelSize: 12
                                     }
@@ -1445,7 +1463,7 @@ FocusScope {
                                     Layout.fillWidth: true
                                     visible: !!island.media && island.media.present === true
                                         && typeof island.media.togglePlayerSelection === "function"
-                                    text: island.media && island.media.pinned === true ? "고정 해제 · 자동 선택" : "현재 재생기 고정"
+                                    text: island.media && island.media.pinned === true ? "자동 선택" : "재생기 고정"
                                     Accessible.name: text
                                     Accessible.description: island.media && island.media.pinned === true
                                         ? "선택한 재생기를 계속 표시하고 있습니다." : "재생 중인 앱을 자동으로 선택합니다."

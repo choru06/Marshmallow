@@ -98,7 +98,7 @@ ColumnLayout {
                     color: settings.theme.berry
                 }
                 background: Rectangle {
-                    radius: Math.max(4, Math.min(settings.theme.radius, 15))
+                    radius: 10
                     color: choice.down ? settings.theme.pressed : choice.hovered ? settings.theme.hover : settings.theme.card
                     border.width: choice.visualFocus || choice.popup.visible ? 2 : 1
                     border.color: choice.visualFocus || choice.popup.visible ? settings.theme.berry : settings.theme.stroke
@@ -156,8 +156,10 @@ ColumnLayout {
     TouchButton {
         objectName: "resetSurfaceMaterials"
         theme: settings.theme
+        curve: 10
+        baseHeight: 48
         Layout.fillWidth: true
-        text: "모두 전체와 같게"
+        text: "전체 재질 따르기"
         label: "모든 부위가 전체 재질을 따르도록 되돌리기"
         enabled: {
             const overrides = settings.options.surfaceMaterials || {};
@@ -169,9 +171,11 @@ ColumnLayout {
     TouchButton {
         objectName: "toggleRoleOptics"
         theme: settings.theme
+        curve: 10
+        baseHeight: 48
         Layout.fillWidth: true
         text: settings.opticsOpen ? "부위별 마감·형태 닫기" : "부위별 마감·형태 조정"
-        label: text
+        label: settings.opticsOpen ? "부위별 광택·질감 닫기" : "부위별 광택·질감 조정"
         onClicked: settings.opticsOpen = !settings.opticsOpen
     }
     ColumnLayout {
@@ -201,6 +205,8 @@ ColumnLayout {
                 TouchButton {
                     objectName: "inheritRoleOptics_" + channel.modelData.key
                     theme: settings.theme
+                    curve: 10
+                    baseHeight: 48
                     Layout.fillWidth: true
                     text: channel.modelData.title + (channel.overrideAmount < 0 ? " · 전체와 같게" : " · 직접 조정")
                     label: text + " 전환"
@@ -223,9 +229,11 @@ ColumnLayout {
         }
         TouchButton {
             theme: settings.theme
+            curve: 10
+            baseHeight: 48
             Layout.fillWidth: true
-            text: "모든 부위의 광택·질감 초기화"
-            label: text
+            text: "광택·질감 초기화"
+            label: "모든 부위의 광택·질감 초기화"
             enabled: {
                 const values = settings.options.surfaceOptics || {};
                 return Object.keys(values).some(role => values[role].glossStrength >= 0 || values[role].textureStrength >= 0);
