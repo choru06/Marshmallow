@@ -177,6 +177,7 @@ impl State {
             self.needs_redraw = true;
         }
         self.config = config;
+        self.sync_background_effects();
         if gaps_changed {
             self.auto_layout_dirty = true;
             self.needs_redraw = true;

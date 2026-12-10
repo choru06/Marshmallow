@@ -747,6 +747,13 @@ function surfaceOpacity(options) {
     return options && Number.isFinite(options.opacityPercent)
         ? Math.max(82, Math.min(96, options.opacityPercent)) / 100 : 0.9;
 }
+// Native blur can show through more clearly than the legacy material opacity.
+// Bound the fill to a legible 82..84%; higher user opacity still makes the
+// acrylic firmer. Palette resolution checks this actual alpha as well.
+function backdropOpacity(options, material) {
+    if (!isTranslucent(material) || options && (options.reduceTransparency || options.highContrast)) return 1;
+    return Math.max(0.82, Math.min(0.84, surfaceOpacity(options) - (material === "glass" ? 0.08 : 0.06)));
+}
 function staticTextBackgrounds(palette, options) {
     var panel = mix(palette.paper, palette.wallpaper, 0.32);
     var backgrounds = [palette.paper, palette.card, palette.tint, panel];
@@ -754,7 +761,14 @@ function staticTextBackgrounds(palette, options) {
     [undefined].concat(surfaceRoles).forEach(function (role) {
         var material = effectiveMaterial(options, role), body = surfaceTone(palette, material);
         backgrounds.push(body);
-        if (!(options && options.reduceTransparency) && isTranslucent(material)) backgrounds.push(mix("#000000", body, opacity), mix("#FFFFFF", body, opacity));
+        if (!(options && options.reduceTransparency) && isTranslucent(material)) {
+            backgrounds.push(mix("#000000", body, opacity), mix("#FFFFFF", body, opacity));
+            // Stored material opacity and native acrylic can differ. Resolve
+            // ink against both, including an all-black or all-white desktop.
+            const nativeOpacity = backdropOpacity(options, material);
+            if (nativeOpacity < opacity)
+                backgrounds.push(mix("#000000", body, nativeOpacity), mix("#FFFFFF", body, nativeOpacity));
+        }
     });
     return backgrounds;
 }

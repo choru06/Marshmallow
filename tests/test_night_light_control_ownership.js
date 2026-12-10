@@ -3,19 +3,19 @@ const fs=require("node:fs"),path=require("node:path"),test=require("node:test"),
 const source=fs.readFileSync(path.join(__dirname,"../companion-shell/standalone/NightLightState.qml"),"utf8");
 function fixture(){
     const calls=[],later=[];
-    const s={helperGate:{pending:false,launching:false,retiring:false},controlGate:{launching:false,finishing:false},destroying:false,settings:{enabled:true},desired:4000,
+    const s={helperGate:{pending:false,launching:false,retiring:false,stopSignal:0},controlGate:{launching:false,finishing:false,expired:false},destroying:false,settings:{enabled:true},desired:4000,
         supported:true,backend:"hyprsunset",liveAdjust:true,programs:{hyprctl:"hyprctl"},applied:0,
         external:false,attachTried:false,gaveUp:false,failures:0,message:"",phase:"off",helperStopping:false,helperReady:false,
         helper:{running:false},retryTimer:{running:false,stop(){}},
-        control:{running:false,purpose:"",kelvin:0,exitCode:-1,command:[]},
+        control:{running:false,purpose:"",kelvin:0,exitCode:-1,command:[],processId:1234,signal(n){calls.push(["control-signal",n]);}},
         controlDeadline:{restart(){},stop(){}},
         Logic:{hyprctlCommand:(_program,k)=>["hyprctl",k]},
         Qt:{callLater(fn){later.push(fn);}},
         startHelper(k){calls.push(["helper",k]);this.helper.running=true;},
         stopHelper(){calls.push(["stop"]);this.helperStopping=true;}};
     let running=false;
-    Object.defineProperty(s.control,"running",{get:()=>running,set:v=>{running=v;if(v)calls.push(["control",s.control.kelvin]);}});
-    const names=["controlPending","reconcile","runControl","finishControl","helperPending"].filter(n=>source.includes("    function "+n+"("));
+    Object.defineProperty(s.control,"running",{configurable:true,get:()=>running,set:v=>{running=v;if(v)calls.push(["control",s.control.kelvin]);}});
+    const names=["controlPending","reconcile","runControl","finishControl","helperPending","signalProcess","controlTimedOut","controlStarted"].filter(n=>source.includes("    function "+n+"("));
     const fns=names.map(n=>{const i=source.indexOf("    function "+n+"(");return source.slice(i,source.indexOf("\n    }",i)+6);}).join("\n");
     Object.assign(s,new Function("s","with(s){"+fns+";return {"+names.join(",")+"}}")(s));
     s.calls=calls;s.flush=()=>{let count=0;while(later.length){if(++count>30)throw Error("unbounded callback loop");later.shift()();}};
@@ -75,12 +75,12 @@ function helperFixture(){
     s.helperTemperature=0;s.helperStarted=0;s.helperReady=false;
     const timer=()=>({running:false,interval:0,restart(){this.running=true},stop(){this.running=false}});
     s.settle=timer();s.stopDeadline=timer();s.retryTimer=timer();
-    s.Logic.helperCommand=(_role,_program,k)=>["gammastep",String(k)];
+    s.choice={liveAdjust:false};s.runDetached=()=>{};s.Logic.helperCommand=(_role,_program,k)=>["gammastep",String(k)];
     s.Logic.maxRestarts=4;s.Logic.restartDelay=n=>2000*2**(n-1);
     let running=false;
-    s.helper={command:[],signal(n){s.calls.push(["signal",n]);}};
-    Object.defineProperty(s.helper,"running",{get:()=>running,set:v=>{running=v;if(v)s.calls.push(["helper",Number(s.helper.command[1])]);}});
-    const names=["helperPending","startHelper","stopHelper","helperExited","giveUp"].filter(n=>source.includes("    function "+n+"("));
+    s.helper={command:[],processId:1234,signal(n){s.calls.push(["signal",n]);}};
+    Object.defineProperty(s.helper,"running",{configurable:true,get:()=>running,set:v=>{running=v;if(v)s.calls.push(["helper",Number(s.helper.command[1])]);}});
+    const names=["helperPending","startHelper","stopHelper","helperExited","giveUp","helperTimedOut","helperStartedProcess","shutdown"].filter(n=>source.includes("    function "+n+"("));
     const fns=names.map(n=>{const i=source.indexOf("    function "+n+"(");return source.slice(i,source.indexOf("\n    }",i)+6);}).join("\n");
     Object.assign(s,new Function("s","with(s){"+fns+";return {"+names.join(",")+"}}")(s));
     return s;
@@ -127,4 +127,55 @@ test("expected helper stop preserves the retry budget and restarts with the curr
     s.helper.running=false;s.helperExited();s.flush();
     assert.deepEqual(s.calls,[["helper",4000],["signal",15],["helper",3000]]);
     assert.equal(s.failures,0);assert.equal(s.retryTimer.running,false);
+});
+
+test("pre-PID helper stop never sends a process group signal",()=>{
+    const s=helperFixture();s.reconcile();s.desired=0;s.helper.processId=0;
+    s.stopHelper();
+    assert.deepEqual(s.calls,[["helper",4000]]);
+    assert.equal(s.helper.running,false);
+});
+test("late helper start after cancellation receives child-only termination",()=>{
+    const s=helperFixture();s.reconcile();s.desired=0;s.helper.processId=0;
+    // QProcess may remain in Starting after terminate was requested.
+    Object.defineProperty(s.helper,"running",{get:()=>true,set:()=>{}});
+    s.stopHelper();assert.deepEqual(s.calls,[["helper",4000]]);
+    s.helper.processId=1234;
+    if(s.helperStartedProcess)s.helperStartedProcess();
+    assert.deepEqual(s.calls,[["helper",4000],["signal",15]]);
+});
+test("pre-PID escalation stays deferred until child PID is valid",()=>{
+    const s=helperFixture();s.reconcile();s.desired=0;s.helper.processId=0;
+    Object.defineProperty(s.helper,"running",{get:()=>true,set:()=>{}});
+    s.stopHelper();
+    if(s.helperTimedOut)s.helperTimedOut();else s.helper.signal(9);
+    assert.deepEqual(s.calls,[["helper",4000]]);
+    s.helper.processId=1234;
+    if(s.helperStartedProcess)s.helperStartedProcess();
+    assert.deepEqual(s.calls,[["helper",4000],["signal",9]]);
+});
+test("control timeout never signals an invalid PID and handles late start",()=>{
+    const s=fixture();s.reconcile();s.control.processId=0;
+    Object.defineProperty(s.control,"running",{get:()=>true,set:()=>{}});
+    if(s.controlTimedOut)s.controlTimedOut();else s.control.signal(9);
+    assert.deepEqual(s.calls,[["control",4000]]);
+    s.control.processId=1234;
+    if(s.controlStarted)s.controlStarted();
+    assert.deepEqual(s.calls,[["control",4000],["control-signal",9]]);
+});
+test("shutdown never signals a pre-PID helper",()=>{
+    const s=helperFixture();s.reconcile();s.helper.processId=0;s.shutdown();
+    assert.deepEqual(s.calls,[["helper",4000]]);
+    assert.equal(s.destroying,true);assert.equal(s.helper.running,false);
+});
+test("signal helper rejects nonpositive, malformed and out-of-range PIDs",()=>{
+    const s=helperFixture();
+    for(const pid of [null,undefined,0,-1,NaN,Infinity,"1234",1.5,2147483648]){
+        s.helper.running=true;s.calls.length=0;s.helper.processId=pid;
+        if(s.signalProcess)s.signalProcess(s.helper,9);else s.helper.signal(9);
+        assert.deepEqual(s.calls,[]);assert.equal(s.helper.running,false);
+    }
+    s.helper.running=true;s.calls.length=0;s.helper.processId=1234;
+    if(s.signalProcess)s.signalProcess(s.helper,9);else s.helper.signal(9);
+    assert.deepEqual(s.calls,[["signal",9]]);
 });

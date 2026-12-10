@@ -42,7 +42,7 @@ test("observed default changes during publication do not need another preference
     }
 });
 
-const screenSource=fs.readFileSync(path.join(__dirname,"../companion-shell/ScreenShell.qml"),"utf8");
+const screenSource=fs.readFileSync(path.join(__dirname,"../companion-shell/ScreenShell.qml"),"utf8").replace(/\r\n/g,"\n");
 const queueSource=fs.readFileSync(path.join(__dirname,"../companion-shell/ActionQueue.js"),"utf8");
 const AQ=new Function(queueSource.replace(/^\.pragma library\s*/,"")+"\nreturn {append,retiredNative,nextIndex};")();
 function screenFixture(){

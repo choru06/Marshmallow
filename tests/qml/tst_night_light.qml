@@ -310,6 +310,42 @@ Item {
             } finally { state.phaseChanged.disconnect(cancel); }
         }
 
+        function test_pre_pid_helper_cancel_and_control_timeout_never_signal_group() {
+            const state = make({compositor: "niri", autoProbe: false,
+                installed: ({hyprsunset:false, hyprctl:false, gammastep:true, wlsunset:false})});
+            enable();
+            const helper=proc(state,"nightLightHelper");
+            tryCompare(helper,"running",true);
+            helper.processId=0;
+            state.stopHelper();
+            compare(helper.sentSignals,[]);
+            verify(!helper.running);
+            state.shutdown();
+            const other=make({autoProbe:false,
+                installed: ({hyprsunset:true, hyprctl:true, gammastep:false, wlsunset:false})});
+            const control=proc(other,"nightLightControl");
+            tryCompare(control,"running",true);
+            control.processId=0;
+            other.controlTimedOut();
+            compare(control.sentSignals,[]);
+            verify(!control.running);
+            other.shutdown();
+        }
+
+        function test_late_started_helper_uses_reserved_stop_signal() {
+            const state=make({compositor:"niri",autoProbe:false,
+                installed:({hyprsunset:false,hyprctl:false,gammastep:true,wlsunset:false})});
+            enable();
+            const helper=proc(state,"nightLightHelper");
+            tryCompare(helper,"running",true);
+            state.helperStopping=true;
+            state.helperGate.stopSignal=9;
+            helper.started();
+            compare(helper.sentSignals,[9]);
+            helper.running=false;
+            state.shutdown();
+        }
+
         function test_crashing_helper_backs_off_then_gives_up_visibly() {
             const state = make({compositor: "wayfire"});
             answerProbe(state, [false, false, false, true]);

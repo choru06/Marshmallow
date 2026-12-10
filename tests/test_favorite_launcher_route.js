@@ -4,7 +4,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const Folders = require("./qml_js_loader.js")("FavoriteFolderLogic.js");
-const source = fs.readFileSync(path.join(__dirname, "../companion-shell/ScreenShell.qml"), "utf8");
+const source = fs.readFileSync(path.join(__dirname, "../companion-shell/ScreenShell.qml"), "utf8").replace(/\r\n/g, "\n");
 const begin = source.indexOf("    function cancelFilePlace()");
 const end = source.indexOf("    BridgeProcess {", begin);
 const callbackStart = source.indexOf("        onFinished: result => {", end);

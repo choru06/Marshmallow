@@ -153,7 +153,7 @@ Scope {
     property double helperStarted: 0
     // A stopped helper still owns its exit until the deferred callback
     // consumes it. Keep reservation/retirement non-notifying.
-    readonly property var helperGate: ({pending:false,launching:false,retiring:false})
+    readonly property var helperGate: ({pending:false,launching:false,retiring:false,stopSignal:0})
     function helperPending() {
         return helperGate.launching || helperGate.retiring || (helperGate.pending && !helper.running);
     }
@@ -207,6 +207,23 @@ Scope {
     }
 
     // ---- hyprctl ------------------------------------------------------------------
+    // Quickshell's signal() calls kill(processId(), number). A starting
+    // QProcess can report PID 0, which would signal the whole process group.
+    // Request termination through QProcess until a child PID is available.
+    function signalProcess(process, number) {
+        if (!process.running) return;
+        const pid = process.processId;
+        if (Number.isSafeInteger(pid) && pid > 0 && pid <= 2147483647) process.signal(number);
+        else process.running = false;
+    }
+    function controlTimedOut() {
+        if (!control.running) { finishControl(); return; }
+        controlGate.expired = true;
+        signalProcess(control, 9);
+    }
+    function controlStarted() {
+        if (controlGate.expired) signalProcess(control, 9);
+    }
     function runControl(kelvin, purpose) {
         if (destroying || controlPending()) return false;
         controlGate.launching = true;
@@ -218,6 +235,7 @@ Scope {
             control.purpose = purpose;
             control.kelvin = kelvin;
             control.exitCode = -1;
+            controlGate.expired = false;
             control.command = command;
             if (kelvin !== 0 && phase !== "on") phase = "starting";
             // Arm before launch; a synchronous exit must not rearm it.
@@ -268,16 +286,14 @@ Scope {
         property string purpose: ""
         property int kelvin: 0
         property int exitCode: -1
+        onStarted: night.controlStarted()
         onExited: (exitCode, exitStatus) => control.exitCode = exitStatus === 0 ? exitCode : -1
         onRunningChanged: if (!running) Qt.callLater(night.finishControl)
     }
     Timer {
         id: controlDeadline
         interval: 5000
-        onTriggered: {
-            if (control.running) control.signal(9);
-            else night.finishControl();
-        }
+        onTriggered: night.controlTimedOut()
     }
 
     // ---- Helper process ---------------------------------------------------------------
@@ -295,6 +311,7 @@ Scope {
             helperTemperature = kelvin;
             helperReady = false;
             helperStopping = false;
+            helperGate.stopSignal = 0;
             helperStarted = Date.now();
             phase = "starting";
             helper.command = command;
@@ -318,13 +335,23 @@ Scope {
     }
     function stopHelper() {
         if (!helper.running || helperStopping) return;
+        helperGate.stopSignal = 15;
         helperStopping = true;
         settle.stop();
         // Reserve the deadline before signalling: synchronous retirement
         // must be able to stop it, not leave it armed for the next child.
         if (!helper.running || !helperStopping) return;
         stopDeadline.restart();
-        if (helper.running && helperStopping) helper.signal(15);
+        if (helper.running && helperStopping) signalProcess(helper, helperGate.stopSignal);
+    }
+    function helperTimedOut() {
+        if (!helper.running || !helperStopping) return;
+        helperGate.stopSignal = 9;
+        signalProcess(helper, 9);
+    }
+    function helperStartedProcess() {
+        if (destroying || helperStopping)
+            signalProcess(helper, helperGate.stopSignal || 15);
     }
     function helperExited() {
         if (helper.running || !helperGate.pending || helperGate.launching || helperGate.retiring) return;
@@ -337,6 +364,7 @@ Scope {
             // The compositor resets gamma/CTM when the helper's client goes away.
             applied = 0;
             helperStopping = false;
+            helperGate.stopSignal = 0;
             if (destroying) return;
             if (expected || desired === 0) {
                 if (desired === 0) phase = "off";
@@ -368,6 +396,7 @@ Scope {
     Process {
         id: helper
         objectName: "nightLightHelper"
+        onStarted: night.helperStartedProcess()
         onRunningChanged: if (!running) Qt.callLater(night.helperExited)
     }
     // A helper that stays up this long has taken the display.
@@ -386,7 +415,7 @@ Scope {
     Timer {
         id: stopDeadline
         interval: 2000
-        onTriggered: if (helper.running) helper.signal(9)
+        onTriggered: night.helperTimedOut()
     }
     Timer {
         id: retryTimer
@@ -417,7 +446,7 @@ Scope {
         const identity = Logic.hyprctlCommand(programs.hyprctl, 0);
         if (backend === "hyprsunset" && choice.liveAdjust && identity && (external || helper.running) && applied !== 0)
             runDetached(identity);
-        if (helper.running) helper.signal(15);
+        if (helper.running) signalProcess(helper, 15);
         applied = 0;
     }
     Component.onDestruction: shutdown()

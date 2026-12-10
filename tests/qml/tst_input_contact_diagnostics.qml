@@ -26,7 +26,8 @@ Item {
             card.stop();
             verify(card.start());
             tryVerify(()=>card.windowActive);
-            wait(0);
+            // Showing the test pad schedules a layout that clears old contacts.
+            verify(waitForPolish(root.Window.window));
         }
         function cleanup() { card.stop(); }
         function test_key_source_repeat_and_reset_handoff() {
@@ -95,6 +96,7 @@ Item {
             const pad=part("inputCheckTouchPad");
             const touch=touchEvent(pad);
             touch.press(0,pad,30,30).commit();
+            tryCompare(pad,"contactCount",1);
             touch.move(0,pad,70,30).commit();
             tryVerify(()=>card.touchObservation.seen.includes("motion"));
             verify(card.copySummary());

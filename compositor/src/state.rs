@@ -147,10 +147,14 @@ pub struct State {
     pub(crate) window_fades: Vec<crate::shell::WindowFade>,
     pub(crate) prepared_close: Option<crate::shell::PreparedClose>,
     pub(crate) closed_animations: Vec<crate::shell::ClosedAnimation>,
+    pub(crate) workspace_transition: Option<crate::shell::WorkspaceTransition>,
+    pub(crate) modal_dim: crate::shell::ModalDim,
     pub viewport_swipe: Option<crate::wm::gesture::ViewportSwipe>,
     pub viewport_slide: Option<crate::wm::animation::ViewportSlide>,
     pub(crate) viewport_slide_clock: crate::wm::animation::AnimationClock,
     pub workspace_subscribers: Vec<crate::handlers::workspace::Subscription>,
+    pub(crate) background_effect_global: Option<smithay::reexports::wayland_server::backend::GlobalId>,
+    pub(crate) background_effect_managers: Vec<crate::handlers::background_effect::Manager>,
     pub membership_subscribers: Vec<crate::handlers::window_workspace::Manager>,
     pub(crate) membership_publication: Option<crate::handlers::window_workspace::Publication>,
     pub screencopy: crate::handlers::screencopy::ScreencopyState,
@@ -410,6 +414,8 @@ impl State {
 
         let _global = output.create_global::<Self>(&dh);
         dh.create_global::<Self, crate::handlers::window_workspace::Manager, _>(1, ());
+        let background_effect_global = config.appearance.blur_enabled.then(||
+            dh.create_global::<Self, crate::handlers::background_effect::Manager, _>(1, ()));
         dh.create_global::<Self, smithay::reexports::wayland_protocols::ext::workspace::v1::server::ext_workspace_manager_v1::ExtWorkspaceManagerV1, _>(1, ());
         crate::handlers::screencopy::register(&dh);
         crate::handlers::foreign_toplevel::register(&dh);
@@ -458,10 +464,14 @@ impl State {
             window_fades: Vec::new(),
             prepared_close: None,
             closed_animations: Vec::new(),
+            workspace_transition: None,
+            modal_dim: crate::shell::ModalDim::new(),
             viewport_swipe: None,
             viewport_slide: None,
             viewport_slide_clock: crate::wm::animation::AnimationClock::new(std::time::Instant::now()),
             workspace_subscribers: Vec::new(),
+            background_effect_global,
+            background_effect_managers: Vec::new(),
             membership_subscribers: Vec::new(),
             membership_publication: None,
             screencopy: crate::handlers::screencopy::ScreencopyState::default(),
@@ -666,6 +676,10 @@ impl State {
         self.advance_viewport_slide();
         self.advance_window_fades();
         self.advance_closed_animations();
+        self.advance_workspace_transition();
+        self.advance_modal_dim();
+        // Keep frames flowing until every time-based motion has settled.
+        if self.has_active_animations() { self.needs_redraw = true; }
         self.refresh_workspace_subscribers();
         self.prune_membership_subscribers();
         self.apply_pending_gamma();

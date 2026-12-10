@@ -40,6 +40,9 @@ Item {
             worker.running = false;
             worker.exited(0, 0);
             tryCompare(editor, "editable", true);
+            // The synchronous process stand-in skips the queued response turn.
+            // Drain pending Qt animation stops before dispatching another key.
+            wait(0);
         }
 
         function activate(name) {
