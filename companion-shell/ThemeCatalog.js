@@ -706,10 +706,14 @@ function surfaceTone(palette, material) {
 }
 // Text can appear on cards, highlighted controls, and the wallpaper-tinted
 // panel. For translucent panels, check both worst-case desktop extremes.
+function surfaceOpacity(options) {
+    return options && Number.isFinite(options.opacityPercent)
+        ? Math.max(82, Math.min(96, options.opacityPercent)) / 100 : 0.9;
+}
 function staticTextBackgrounds(palette, options) {
     var panel = mix(palette.paper, palette.wallpaper, 0.32);
     var backgrounds = [palette.paper, palette.card, palette.tint, panel];
-    var opacity = options && typeof options.opacityPercent === "number" ? Math.max(82, Math.min(96, options.opacityPercent)) / 100 : 0.9;
+    var opacity = surfaceOpacity(options);
     [undefined].concat(surfaceRoles).forEach(function (role) {
         var material = effectiveMaterial(options, role), body = surfaceTone(palette, material);
         backgrounds.push(body);
@@ -733,15 +737,39 @@ function textBackgrounds(palette, options) {
 // shared: treat them as read-only.
 var paletteCache = [];
 var paletteKeys = ["colorMode", "accentMode", "customColorsEnabled", "customAccent", "customTint", "pressColorMode", "customPressColor", "highContrast", "reduceTransparency", "material", "opacityPercent", "surfaceMaterials"];
+// The resolved semantic palette depends on the set of effective materials,
+// not their assignment to roles, dormant colour inputs or optical decoration.
+// Keep the exact-key fast path for ordinary repeated rendering; on a new raw
+// key, use the same semantic result instead of repeating shade searches.
+function semanticPaletteKey(base, options, dark) {
+    var mode = paletteMode(options);
+    function activeColor(value) { return validHex(value) ? value.toUpperCase() : null; }
+    var used = [undefined].concat(surfaceRoles).map(function(role) { return effectiveMaterial(options,role); });
+    used = used.filter(function(id,index) { return used.indexOf(id) === index; }).sort();
+    var alpha = !options.reduceTransparency && used.some(isTranslucent) ? surfaceOpacity(options) : null;
+    return JSON.stringify([base, !!dark, mode,
+        mode === "palette" ? null : activeColor(options.customAccent),
+        mode === "custom" ? activeColor(options.customTint) : null,
+        options.pressColorMode === "custom" ? activeColor(options.customPressColor) : null,
+        !!options.highContrast, used, alpha]);
+}
 function resolvePalette(base, options, dark) {
     options = options || {};
-    var key = JSON.stringify([base, dark === true, paletteKeys.map(function (name) { return options[name]; })]);
-    for (var index = 0; index < paletteCache.length; ++index) {
-        if (paletteCache[index].key === key) return paletteCache[index].value;
+    var rawKey = JSON.stringify([base, !!dark, paletteKeys.map(function (name) { return options[name]; })]);
+    var index;
+    for (index = 0; index < paletteCache.length; ++index) {
+        if (paletteCache[index].rawKey === rawKey) return paletteCache[index].value;
+    }
+    var key = semanticPaletteKey(base,options,dark);
+    for (index = 0; index < paletteCache.length; ++index) {
+        if (paletteCache[index].key === key) {
+            paletteCache[index].rawKey = rawKey;
+            return paletteCache[index].value;
+        }
     }
     var value = computePalette(base, options, dark);
     resolveInteractionColors(value, base, options, dark);
-    paletteCache.unshift({key: key, value: value});
+    paletteCache.unshift({key: key, rawKey: rawKey, value: value});
     if (paletteCache.length > 24) paletteCache.length = 24;
     return value;
 }
