@@ -101,7 +101,9 @@ Rectangle {
     onChosenIndexChanged: if (paintReady) { syncIndicator(false); focusUpdate.restart(); }
     Timer { id: focusUpdate; interval: 0; onTriggered: track.syncChoiceFocus() }
     function syncChoiceFocus() {
-        if (!choices || !visible || !enabled) return;
+        // A queued selection update must not cancel a held pointer by
+        // moving focus back to the previously selected option.
+        if (!choices || !visible || !enabled || choiceAdmitting || choiceDispatching || anyChoiceArmed()) return;
         const selected = choices.itemAt(Math.max(0, chosenIndex));
         if (!selected) return;
         for (let index = 0; index < choices.count; ++index) {

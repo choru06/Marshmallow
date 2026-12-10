@@ -139,6 +139,9 @@ Item {
                 {tag:"tracking",property:"tracking"}];
         }
         function test_start_publication_cannot_revive_retired_contact(data) {
+            // The last press origin is retained between contacts. Ensure
+            // this press really publishes a changed origin for this case.
+            if (data.property === "origin") swipe.origin = Qt.point(-1,-1);
             const signal = data.property === "primary" ? swipe.primaryPointChanged
                 : data.property === "origin" ? swipe.originChanged : swipe.trackingChanged;
             let changed=false;

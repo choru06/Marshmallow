@@ -3239,7 +3239,10 @@ Item {
             verify(!request.running,"old idle cannot immediately lock");
             grace.triggered();
             tryVerify(() => request.running);
-            compare(findChild(request,"bridgeWorker").command.slice(-1),["auto-lock"]);
+            const lockCommand = findChild(request,"bridgeWorker").command;
+            compare(lockCommand.length,5);
+            compare(lockCommand[3],"auto-lock");
+            verify(lockCommand[4].startsWith("auto-"));
             finishRequest(request,{requested:true,alreadyLocked:false});
             verify(!policy.considerLock(),"same idle period never retries");
             monitor.isIdle = false;

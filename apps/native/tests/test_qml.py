@@ -2930,8 +2930,8 @@ class QmlTests(unittest.TestCase):
             self.assertTrue(app.exists())
             self.assertFalse(self.warnings, self.warnings)
 
-    def files_until(self, predicate):
-        for _ in range(150):
+    def files_until(self, predicate, timeout_ms=3000):
+        for _ in range(timeout_ms // 20):
             if predicate():
                 return
             QTest.qWait(20)
@@ -4206,7 +4206,9 @@ class QmlTests(unittest.TestCase):
 
             self.click("filesSelectionTrash")
             self.click("confirmButton")
-            self.files_until(lambda: not self.host.busy and not self.host.trashSelectionReady)
+            # Two durable moves include filesystem syncs, which can exceed
+            # the ordinary UI wait under WSL storage load.
+            self.files_until(lambda: not self.host.busy and not self.host.trashSelectionReady, timeout_ms=15000)
             self.assertFalse(self.host.copySelectionMode)
             self.assertIn("이동 2개 · 미시도 0개", self.host.trashMessage)
             self.assertFalse(first.exists() or second.exists())

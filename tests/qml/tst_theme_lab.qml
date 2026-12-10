@@ -112,6 +112,21 @@ Item {
             tryVerify(() => loader.item !== null);
             const day=control("themeCompareSpecimen_light");
             const night=control("themeCompareSpecimen_dark");
+            function revealSpecimen() {
+                day.forceActiveFocus(Qt.TabFocusReason);
+                tryVerify(() => {
+                    const origin = day.mapToItem(workspace.viewport,0,0);
+                    return origin.y >= 0 && origin.y + day.height <= workspace.viewport.height;
+                });
+                Qt.callLater(() => day.Window.window.update());
+                verify(waitForRendering(day));
+            }
+            function pixelAt(image,item,x,y) {
+                // QtTest's nested-item capture does not follow this viewport's
+                // scrolling correctly. Read the actual scene coordinates.
+                const point = item.mapToItem(root,x,y);
+                return image.pixel(Math.round(point.x),Math.round(point.y));
+            }
             const panel=findChild(day,"previewPanel"), dock=findChild(day,"previewDock");
             compare(day.dark,false);
             compare(night.dark,true);
@@ -123,12 +138,16 @@ Item {
             fuzzyCompare(dock.color.a,0.84,0.005);
             compare(findChild(day,"previewControl").color.a,1);
             compare(findChild(day,"previewWidget").color.a,1);
-            verify(waitForRendering(day));
-            const black=grabImage(day);
+            revealSpecimen();
+            const black=grabImage(root);
+            fuzzyCompare(pixelAt(black,day,day.width-20,day.height-10),"#000000",0.005);
+            const blackPanel = pixelAt(black,panel,panel.width/2,panel.height/2);
             selector.chooseIndex(2);
             compare(day.backdropSample,"white");
-            verify(waitForRendering(day));
-            verify(!grabImage(day).equals(black));
+            revealSpecimen();
+            const white=grabImage(root);
+            fuzzyCompare(pixelAt(white,day,day.width-20,day.height-10),"#ffffff",0.005);
+            verify(!Qt.colorEqual(pixelAt(white,panel,panel.width/2,panel.height/2),blackPanel));
             compare(config.opacityPercent,82);
             compare(config.appearanceMode,"light");
             compare(store.writeCount,0);

@@ -25,6 +25,8 @@ Rectangle {
     readonly property real texture: strength(Catalog.opticalStrength(theme,surfaceRole,"textureStrength",0), 100)
     readonly property real ornaments: strength(theme.decorationStrength, 100)
     readonly property real effects: strength(theme.effectStrength, 100)
+    // Python's QVariantList is a QML sequence, not a JavaScript Array.
+    readonly property var decorativeLayers: decorative ? Array.from(theme.effectLayers || []) : []
     function strength(value, maxValue) {
         return Number.isFinite(value) ? Math.max(0, Math.min(maxValue, value)) / maxValue : 0;
     }
@@ -96,7 +98,7 @@ Rectangle {
         anchors.fill: parent
         active: surface.supported && surface.finishContributes(surface.material, surface.decorative,
             surface.gloss, surface.texture, surface.theme.decoration, surface.ornaments,
-            surface.theme.effectLayers, surface.effects, surface.width, surface.height)
+            surface.decorativeLayers, surface.effects, surface.width, surface.height)
         enabled: false
         opacity: surface.opticalOpacity / 3
         sourceComponent: Shell.MaterialDecoration {
@@ -105,7 +107,7 @@ Rectangle {
             cornerRadius: surface.radius
             material: surface.material
             decoration: surface.decorative ? surface.theme.decoration : "none"
-            effectLayers: surface.decorative ? surface.theme.effectLayers : []
+            effectLayers: surface.decorativeLayers
             effectStrength: surface.effects
             gloss: surface.gloss
             texture: surface.texture

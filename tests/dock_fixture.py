@@ -93,6 +93,7 @@ def prepare_dock_fixture(source_path: Path, destination: Path) -> None:
 import QtQuick.Controls as QQC
 import QtQuick.Layouts
 import "design.js" as Design
+import "ThemeCatalog.js" as Catalog
 import "motion.js" as Motion
 import "ReachLayout.js" as Reach
 import "ListSync.js" as ListSync

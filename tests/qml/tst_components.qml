@@ -116,6 +116,8 @@ Item {
             first.forceActiveFocus(Qt.TabFocusReason);
             keyClick(Qt.Key_Right);
             compare(chosen.count,0);
+            verify(first.choiceArmed);
+            verify(first.activeFocus);
             verify(!segmented.acceptChoice(second,segmented.captureChoice(second)));
             mouseRelease(first,first.width/2,first.height/2);
             compare(chosen.count,1);
