@@ -14,7 +14,7 @@ SCHEMA = 'CREATE TABLE favorites (family TEXT PRIMARY KEY NOT NULL)'
 
 
 def valid_name(value):
-    return type(value) is str and 0 < len(value) <= 256 and all(c.isprintable() for c in value)
+    return type(value) is str and 0 < len(value) <= 256 and value.isprintable()
 
 
 def key(value):
