@@ -94,8 +94,19 @@ def ensure_general_user():
         raise CompatError("관리자(root) 계정에서는 Wine 환경을 백업/복원하지 않습니다.")
 
 
-def publish(root_fd, temporary, final):
-    """Linux atomic no-replace directory publication; no unsafe fallback."""
+def stage_matches(root_fd, name, fd):
+    try:
+        current = os.stat(name, dir_fd=root_fd, follow_symlinks=False)
+    except FileNotFoundError:
+        return False
+    return os.path.samestat(os.fstat(fd), current)
+
+
+def publish(root_fd, temporary, final, fd):
+    """Linux atomic no-replace publication of the checked staging directory."""
+    private_directory(fd)
+    if not stage_matches(root_fd, temporary, fd):
+        raise CompatError("공개할 임시 작업 폴더가 변경되었습니다.")
     try:
         rename = ctypes.CDLL(None, use_errno=True).renameat2
     except AttributeError as exc:
@@ -106,6 +117,31 @@ def publish(root_fd, temporary, final):
         error = ctypes.get_errno()
         raise OSError(error, os.strerror(error))
     os.fsync(root_fd)
+    # renameat2 protects the destination from overwrite, not the source
+    # name from replacement. Verify the receipt before reporting success.
+    if not stage_matches(root_fd, final, fd):
+        raise CompatError("공개된 폴더가 변경되었습니다. 직접 확인해 주세요.")
+
+
+def cleanup_stage(root_fd, name, fd):
+    # Work below the pinned directory, never recursively remove the root
+    # name: it could refer to another directory after an identity check.
+    if not stage_matches(root_fd, name, fd):
+        return
+    listing = os.open(".", DIR, dir_fd=fd)
+    try:
+        with os.scandir(listing) as entries:
+            for entry in entries:
+                if not stage_matches(root_fd, name, fd):
+                    return
+                if entry.is_dir(follow_symlinks=False):
+                    shutil.rmtree(entry.name, dir_fd=fd)
+                else:
+                    os.unlink(entry.name, dir_fd=fd)
+    finally:
+        os.close(listing)
+    if stage_matches(root_fd, name, fd):
+        os.rmdir(name, dir_fd=root_fd)
 
 
 @contextmanager
@@ -115,20 +151,23 @@ def staging(root_fd, final):
     name = ".backup-stage-" + uuid.uuid4().hex
     os.mkdir(name, mode=0o700, dir_fd=root_fd)
     fd = None
+    owned = False
     try:
         fd = os.open(name, DIR, dir_fd=root_fd)
         private_directory(fd)
+        owned = True
         yield name, fd
     finally:
         if fd is not None:
-            os.close(fd)
-        # Only remove the uniquely named unpublished staging tree. If
-        # publication already succeeded, the staging name no longer exists.
-        if not absent(root_fd, name):
             try:
-                shutil.rmtree(name, dir_fd=root_fd)
+                # If the name was moved, replaced or published, leave it
+                # untouched. An unverified stage is safer left for recovery.
+                if owned:
+                    cleanup_stage(root_fd, name, fd)
             except OSError as exc:
                 raise CompatError("임시 작업 폴더 정리에 실패했습니다. 숨김 staging 폴더를 확인해 주세요.") from exc
+            finally:
+                os.close(fd)
 
 
 def write_all(fd, data):
@@ -497,7 +536,7 @@ class BackupManager:
                             finally:
                                 os.close(child)
                             os.fsync(dest)
-                            publish(dest_root, temporary, name)
+                            publish(dest_root, temporary, name, dest)
                         finally:
                             os.close(objects)
         return {**summary(name, manifest), "verification": "offline-attested-stable-read",
@@ -548,7 +587,7 @@ class BackupManager:
                     raise CompatError("복원 이름의 엔진 연결 정보가 변경되었습니다.")
                 sync_restore_directories(dest, manifest)
                 os.fsync(dest)
-                publish(root_fd, temporary, prefix)
+                publish(root_fd, temporary, prefix, dest)
         return {**summary(name, manifest), "prefix": prefix, "verification": "new-prefix-content-restored",
                 "original_overwritten": False, "runtime_verified": False}
 
