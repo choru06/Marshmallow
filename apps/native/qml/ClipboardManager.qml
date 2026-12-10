@@ -102,28 +102,64 @@ MallowWindow {
         confirmationText: qsTr("가져오기")
         onAccepted: root.capture()
     }
-    MallowConfirmDialog {
+    // Both destructive confirmations own the session selected at open.
+    // The backend checks it again after synchronously publishing expiry.
+    component HistoryClearDialog: MallowConfirmDialog {
+        id: approval
+        property bool keepPinned: false
+        property int generation: -1
+        readonly property bool sessionCurrent: root.visible && generation >= 0
+            && generation === root.host.clipboardGeneration && root.host.clipboardSeconds > 0
+        confirmationEnabled: sessionCurrent && (!keepPinned || root.host.clipboardCanKeepPinned)
+        function requestClear() {
+            if (visible || presentationRequested || !root.visible || root.host.clipboardSeconds <= 0
+                    || (keepPinned && !root.host.clipboardCanKeepPinned)) return
+            generation = root.host.clipboardGeneration
+            open()
+        }
+        function confirmClear() {
+            const approved = generation
+            const valid = presentationRequested && confirmationEnabled
+            // Consume before a synchronous history change can reenter this dialog.
+            generation = -1
+            if (!valid) return
+            if (keepPinned) root.host.clearUnpinnedClipboard(approved)
+            else root.host.clearClipboardHistoryIfCurrent(approved)
+        }
+        onAccepted: confirmClear()
+        onRejected: generation = -1
+        onClosed: generation = -1
+        Connections {
+            target: root
+            function onVisibleChanged() {
+                if (!root.visible) approval.generation = -1
+            }
+        }
+    }
+    HistoryClearDialog {
         id: clearDialog
+        objectName: "clipClearDialog"
         parent: Overlay.overlay
         theme: root.theme
         width: Math.min(440, parent.width-24)
         title: qsTr("보관함 비우기")
-        message: qsTr("고정 항목을 포함한 보관 기록을 모두 제거합니다. 시스템 클립보드와 다른 앱의 기록은 변경하지 않습니다.")
+        message: presentationRequested && !confirmationEnabled
+            ? qsTr("보관 기록이 변경되었거나 만료되었습니다. 취소한 뒤 다시 확인하세요.")
+            : qsTr("고정 항목을 포함한 보관 기록을 모두 제거합니다. 시스템 클립보드와 다른 앱의 기록은 변경하지 않습니다.")
         confirmationText: qsTr("모두 지우기")
-        onAccepted: root.host.clearClipboardHistory()
     }
-    MallowConfirmDialog {
+    HistoryClearDialog {
         id: clearUnpinnedDialog
+        objectName: "clipKeepPinnedDialog"
+        keepPinned: true
         parent: Overlay.overlay
         theme: root.theme
         width: Math.min(440, parent.width-24)
-        property int generation: -1
         title: qsTr("고정 항목만 남기기")
-        message: qsTr("검색 및 필터에 관계없이 고정하지 않은 모든 항목을 지웁니다. 고정 항목은 원래의 만료 시간까지만 보관하며 시스템 클립보드는 변경하지 않습니다.")
+        message: presentationRequested && !confirmationEnabled
+            ? qsTr("보관 기록이 변경되었거나 만료되었습니다. 취소한 뒤 다시 확인하세요.")
+            : qsTr("검색 및 필터에 관계없이 고정하지 않은 모든 항목을 지웁니다. 고정 항목은 원래의 만료 시간까지만 보관하며 시스템 클립보드는 변경하지 않습니다.")
         confirmationText: qsTr("고정만 남기기")
-        confirmationEnabled: root.host.clipboardCanKeepPinned && root.host.clipboardSeconds > 0
-            && generation === root.host.clipboardGeneration
-        onAccepted: root.host.clearUnpinnedClipboard(generation)
     }
     Dialog {
         id: transformDialog
@@ -230,7 +266,7 @@ MallowWindow {
                 objectName: "clipClear"
                 text: qsTr("비우기")
                 enabled: root.host.clipboardSeconds > 0
-                onClicked: clearDialog.open()
+                onClicked: clearDialog.requestClear()
             }
         }
         MallowLabel {
@@ -269,10 +305,7 @@ MallowWindow {
                 Accessible.name: qsTr("고정 항목만 남기고 나머지 지우기")
                 Layout.fillWidth: true
                 enabled: root.host.clipboardCanKeepPinned && root.host.clipboardSeconds > 0
-                onClicked: {
-                    clearUnpinnedDialog.generation = root.host.clipboardGeneration
-                    clearUnpinnedDialog.open()
-                }
+                onClicked: clearUnpinnedDialog.requestClear()
             }
         }
         MallowField {
