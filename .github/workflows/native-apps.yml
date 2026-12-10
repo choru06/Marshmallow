@@ -71,6 +71,7 @@ jobs:
           python3 -B -m unittest discover -s apps/native/tests -p test_core.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_calculator_context.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_calculation_notebook.py -v
+          python3 -B -m unittest discover -s apps/native/tests -p test_notebook_won_scale.py -v
           python3 -B -m unittest discover -s apps/native/tests -p 'test_clipboard*.py' -v
           python3 -B -m unittest discover -s apps/native/tests -p test_settings_integrity.py -v
           # Discover every pure-Python file manager regression, including new modules.
