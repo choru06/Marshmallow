@@ -17,6 +17,7 @@ function fixture() {
     const folder = "/mnt/작업 #?%", opened = [], calls = [];
     const scene = {page: "apps", theme: {settingsLoaded: true, favoriteFolders: [folder]},
         filePlacePending: false, filePlaceFavorite: "", filePlaceMessage: "",
+        filePlaceGate: {current:null, launching:false, clearing:false},
         closeSheet() { this.page = ""; }};
     const filePlaceRequest = {running: false, accept: true, start(command) {
         calls.push(command); this.running = this.accept; return this.accept;
@@ -28,7 +29,7 @@ function fixture() {
         get(target,key){return key in target ? target[key] : scene[key];},
         set(target,key,value){if(key in target)target[key]=value;else scene[key]=value;return true;}});
     Object.assign(scene, new Function("context", "with(context){\n" + methods
-        + "\nreturn {cancelFilePlace,hasFavoriteFolder,openFavoriteFolder,openFilePlace, validatePendingFavorite, finish:" + handler + "};}")(context));
+        + "\nreturn {cancelFilePlace,hasFavoriteFolder,openFavoriteFolder,openFilePlace, validatePendingFavorite, filePlaceCurrent, finish:" + handler + "};}")(context));
     function finish(result) {filePlaceRequest.running = false; scene.finish(result);}
     return {scene, folder, opened, calls, filePlaceRequest, finish, uri: "file:///mnt/" + encodeURIComponent("작업 #?%")};
 }
@@ -123,4 +124,121 @@ test("non-favorite requests remain independent of favorite membership changes", 
     f.scene.validatePendingFavorite();
     f.finish({ok:true,value:{url:"file:///home/user/Downloads"}});
     assert.deepEqual(f.opened, ["file:///home/user/Downloads"]);
+});
+
+// QML property notifications are synchronous. Model a one-shot observer at
+// each publication boundary without replacing any production request logic.
+function onChange(scene, key, callback) {
+    let value=scene[key], armed=true;
+    Object.defineProperty(scene,key,{get:()=>value,set:next=>{
+        if (next===value) return;
+        value=next;
+        if (armed) { armed=false; callback(next); }
+    }});
+}
+
+test("a start observer cannot dispatch another request before the first helper starts", () => {
+    const f=fixture(); let nested;
+    onChange(f.scene,"filePlacePending",()=>{nested=f.scene.openFilePlace("downloads");});
+    assert.equal(f.scene.openFavoriteFolder(f.folder),true);
+    assert.equal(nested,false);
+    assert.deepEqual(f.calls,[["python3","-B","favorite_folders.py","resolve",f.folder]]);
+    f.finish({ok:true,value:{uri:f.uri}});
+    assert.deepEqual(f.opened,[f.uri]);
+});
+
+test("canceling at any start publication boundary prevents helper dispatch", () => {
+    for (const key of ["filePlacePending","filePlaceFavorite","filePlaceMessage"]) {
+        const f=fixture();
+        onChange(f.scene,key,()=>f.scene.cancelFilePlace());
+        assert.equal(f.scene.openFavoriteFolder(f.folder),false,key);
+        assert.deepEqual(f.calls,[],key);
+        assert.equal(f.scene.filePlacePending,false,key);
+        assert.equal(f.scene.filePlaceFavorite,"",key);
+        assert.equal(f.scene.openFavoriteFolder(f.folder),true,key);
+    }
+});
+
+test("removal and restoration during initial publication cannot authorize the old favorite", () => {
+    const f=fixture();
+    onChange(f.scene,"filePlacePending",()=>{
+        f.scene.theme.favoriteFolders=[]; f.scene.validatePendingFavorite();
+        f.scene.theme.favoriteFolders=[f.folder]; f.scene.validatePendingFavorite();
+    });
+    assert.equal(f.scene.openFavoriteFolder(f.folder),false);
+    assert.deepEqual(f.calls,[]);
+    assert.equal(f.scene.openFavoriteFolder(f.folder),true);
+});
+
+test("helper running false is not terminal delivery and cannot admit a replacement", () => {
+    const f=fixture(); assert.equal(f.scene.openFavoriteFolder(f.folder),true);
+    f.filePlaceRequest.running=false;
+    assert.equal(f.scene.openFilePlace("downloads"),false);
+    f.finish({ok:true,value:{uri:f.uri}});
+    assert.deepEqual(f.opened,[f.uri]);
+    assert.equal(f.calls.length,1);
+});
+
+test("terminal publication retains the original request until dispatch finishes", () => {
+    const f=fixture(); assert.equal(f.scene.openFavoriteFolder(f.folder),true);
+    let nested;
+    onChange(f.scene,"filePlacePending",()=>{nested=f.scene.openFilePlace("downloads");});
+    f.finish({ok:true,value:{uri:f.uri}});
+    assert.equal(nested,false);
+    assert.equal(f.calls.length,1);
+    assert.deepEqual(f.opened,[f.uri]);
+});
+
+test("cancellation or page change during terminal publication prevents external opening", () => {
+    for (const cancel of [s=>s.cancelFilePlace(),s=>{s.page="controls";}]) {
+        const f=fixture(); assert.equal(f.scene.openFavoriteFolder(f.folder),true);
+        onChange(f.scene,"filePlacePending",()=>cancel(f.scene));
+        f.finish({ok:true,value:{uri:f.uri}});
+        assert.deepEqual(f.opened,[]);
+        f.scene.page="apps";
+        assert.equal(f.scene.openFavoriteFolder(f.folder),true);
+    }
+});
+
+test("favorite removal and restoration during terminal publication cannot resurrect approval", () => {
+    const f=fixture(); assert.equal(f.scene.openFavoriteFolder(f.folder),true);
+    onChange(f.scene,"filePlaceFavorite",()=>{
+        f.scene.theme.favoriteFolders=[]; f.scene.validatePendingFavorite();
+        f.scene.theme.favoriteFolders=[f.folder]; f.scene.validatePendingFavorite();
+    });
+    f.finish({ok:true,value:{uri:f.uri}});
+    assert.deepEqual(f.opened,[]);
+    assert.equal(f.scene.openFavoriteFolder(f.folder),true);
+});
+
+test("cancellation inside helper startup keeps the old response isolated until finished", () => {
+    const f=fixture(), start=f.filePlaceRequest.start;
+    f.filePlaceRequest.start=function(command){
+        const accepted=start.call(this,command);
+        f.scene.cancelFilePlace();
+        return accepted;
+    };
+    assert.equal(f.scene.openFavoriteFolder(f.folder),false);
+    assert.equal(f.calls.length,1);
+    f.filePlaceRequest.start=start;
+    f.filePlaceRequest.running=false;
+    assert.equal(f.scene.openFilePlace("downloads"),false);
+    f.finish({ok:true,value:{uri:f.uri}});
+    assert.deepEqual(f.opened,[]);
+    assert.equal(f.scene.openFilePlace("downloads"),true);
+    f.finish({ok:true,value:{url:"file:///home/user/Downloads"}});
+    assert.deepEqual(f.opened,["file:///home/user/Downloads"]);
+});
+
+test("standard file-place requests share the same start and terminal ownership", () => {
+    const f=fixture();
+    onChange(f.scene,"filePlaceMessage",()=>f.scene.cancelFilePlace());
+    assert.equal(f.scene.openFilePlace("downloads"),false);
+    assert.deepEqual(f.calls,[]);
+    assert.equal(f.scene.openFilePlace("downloads"),true);
+    let nested;
+    onChange(f.scene,"filePlacePending",()=>{nested=f.scene.openFavoriteFolder(f.folder);});
+    f.finish({ok:true,value:{url:"file:///home/user/Downloads"}});
+    assert.equal(nested,false);
+    assert.deepEqual(f.opened,["file:///home/user/Downloads"]);
 });
