@@ -1708,7 +1708,7 @@ def lock_color(value):
     return value.lstrip("#")
 
 
-def lock_standalone(background="f9eef1", ring="a64368", *, locker=None, context=None):
+def lock_standalone(background="f9eef1", ring="a64368", *, locker=None, context=None, before_lock=None):
     if locker is None:
         locker = standalone_locker()
     if locker is None:
@@ -1721,6 +1721,8 @@ def lock_standalone(background="f9eef1", ring="a64368", *, locker=None, context=
                 raise BridgeError("lock-unconfirmed", "현재 로그인 세션의 잠금 서비스인지 확인하지 못했습니다.")
             if screensaver_active(owner) is True:
                 return
+            if before_lock is not None:
+                before_lock()
             dbus(owner, "/ScreenSaver", SCREENSAVER, "Lock")
             deadline = time.monotonic() + 4
             while time.monotonic() < deadline:
@@ -1731,8 +1733,11 @@ def lock_standalone(background="f9eef1", ring="a64368", *, locker=None, context=
         # swaylock --daemonize returns only after the compositor locks.
         # Do not pipe stdout/stderr into the helper: the detached locker may
         # inherit those descriptors. Do not implement an insecure QML cover.
-        subprocess.run([locker[1], "--daemonize", "--color", lock_color(background),
-                        "--ring-color", lock_color(ring)], stdin=subprocess.DEVNULL,
+        argv = [locker[1], "--daemonize", "--color", lock_color(background),
+                "--ring-color", lock_color(ring)]
+        if before_lock is not None:
+            before_lock()
+        subprocess.run(argv, stdin=subprocess.DEVNULL,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                        start_new_session=True, check=True, timeout=8)
     except BridgeError:
@@ -2473,14 +2478,18 @@ def auto_lock_request(apply, token=None):
                 raise BridgeError("auto-lock-changed", "로그인 세션 또는 잠금 도구가 바뀌었습니다.")
             if locked:
                 return {"requested": False, "alreadyLocked": True}
-            if _command_clock() >= deadline:
-                raise BridgeError("auto-lock-expired", "자동 잠금 확인 시간이 지났습니다. 다음 유휴 상태에서 다시 확인합니다.")
-            authorized = auto_lock_authorized(token, deadline)
-            if _command_clock() >= deadline:
-                raise BridgeError("auto-lock-expired", "자동 잠금 확인 시간이 지났습니다. 다음 유휴 상태에서 다시 확인합니다.")
-            if not authorized:
-                raise BridgeError("auto-lock-retired", "유휴 상태가 바뀌어 자동 잠금 요청을 취소했습니다.")
-            lock_standalone(locker=locker, context=context)
+            # Consume the live idle token only at the backend's final dispatch
+            # boundary, after any further service discovery or state checks.
+            def authorize_dispatch():
+                if _command_clock() >= deadline:
+                    raise BridgeError("auto-lock-expired", "자동 잠금 확인 시간이 지났습니다. 다음 유휴 상태에서 다시 확인합니다.")
+                authorized = auto_lock_authorized(token, deadline)
+                if _command_clock() >= deadline:
+                    raise BridgeError("auto-lock-expired", "자동 잠금 확인 시간이 지났습니다. 다음 유휴 상태에서 다시 확인합니다.")
+                if not authorized:
+                    raise BridgeError("auto-lock-retired", "유휴 상태가 바뀌어 자동 잠금 요청을 취소했습니다.")
+
+            lock_standalone(locker=locker, context=context, before_lock=authorize_dispatch)
             return {"requested": True, "alreadyLocked": False}
         finally:
             os.close(fd)
