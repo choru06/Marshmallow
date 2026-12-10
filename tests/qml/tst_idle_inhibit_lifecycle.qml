@@ -59,6 +59,50 @@ Item {
             } finally { lease.messageChanged.disconnect(reenter); }
             verify(lease.start(30));
         }
+        function test_startup_timeout_does_not_cancel_replacement() {
+            verify(lease.start(15));
+            worker().running=false;
+            let attempted=false, nested=null;
+            const reenter=()=>{
+                if (attempted || !lease.message.includes("응답이 없습니다")) return;
+                attempted=true;
+                lease.stop();
+                nested=lease.start(30);
+            };
+            lease.messageChanged.connect(reenter);
+            try {
+                findChild(lease,"idleInhibitStartup").triggered();
+                verify(attempted);
+                compare(nested,false);
+                compare(lease.phase,"idle");
+                compare(worker().sentSignals.length,0);
+                verify(lease.message.includes("응답이 없습니다"));
+                verify(!findChild(lease,"idleInhibitShutdown").running);
+            } finally { lease.messageChanged.disconnect(reenter); }
+            verify(lease.start(30));
+        }
+        function test_terminal_phase_observer_cannot_replace_worker() {
+            verify(lease.start(15));
+            worker().running=false;
+            let attempted=false, nested=null;
+            const reenter=()=>{
+                if (attempted || lease.phase!=="stopping") return;
+                attempted=true;
+                lease.finish(lease.ticket);
+                nested=lease.start(30);
+            };
+            lease.phaseChanged.connect(reenter);
+            try {
+                lease.accept(JSON.stringify({version:1,kind:"idle-inhibit",state:"expired"}));
+                verify(attempted);
+                compare(nested,false);
+                compare(lease.phase,"idle");
+                compare(lease.minutes,0);
+                compare(worker().sentSignals.length,0);
+                verify(!findChild(lease,"idleInhibitShutdown").running);
+            } finally { lease.phaseChanged.disconnect(reenter); }
+            verify(lease.start(30));
+        }
         function test_elapsed_clock_is_reset_per_request_and_expiry_is_exact() {
             const clock=findChild(lease,"idleInhibitElapsedClock");
             verify(clock!==null);

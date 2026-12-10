@@ -6,7 +6,7 @@ const path = require("node:path");
 const source = fs.readFileSync(path.join(__dirname,"../companion-shell/standalone/IdleInhibitState.qml"),"utf8");
 function fixture() {
     const timer=()=>({running:false,restart(){this.running=true},stop(){this.running=false}});
-    const s={launchGate:{attempt:null},ticket:0,phase:"idle",mode:"",minutes:0,sessionAllowed:true,screenAvailable:true,
+    const s={launchGate:{attempt:null,retiring:false},ticket:0,phase:"idle",mode:"",minutes:0,sessionAllowed:true,screenAvailable:true,
         screenDeadline:0,lastScreenTick:0,systemDeadline:0,lastSystemTick:0,message:"",executable:"daemon",
         elapsedClock:{sample:0,restart(){this.sample=0},elapsedMs(){return this.sample}},
         startup:timer(),shutdown:timer(),worker:{running:false,processId:1234,kills:[],signal(n){this.kills.push(n)}}};
@@ -236,4 +236,121 @@ test("retirement cannot recursively clear a newer request",()=>{
     assert.equal(nested,false);
     assert.equal(s.phase,"idle");
     assert.equal(s.worker.running,false);
+});
+
+test("startup timeout cannot cancel a replacement from its message observer",()=>{
+    const s=fixture();assert.equal(s.start(15),true);
+    s.worker.running=false;
+    let message=s.message,attempted=false,nested;
+    Object.defineProperty(s,"message",{get:()=>message,set:v=>{
+        message=v;
+        if(!attempted && v.includes("응답이 없습니다")){
+            attempted=true;
+            s.stop();
+            nested=s.start(30);
+        }
+    }});
+    const startup=source.match(/id: startup[\s\S]*?onTriggered: \{([\s\S]*?)\n        \}/)[1];
+    new Function("s","with(s){"+startup+"}")(Object.assign(s,{lease:s}));
+    assert.equal(attempted,true);
+    assert.equal(nested,false);
+    assert.equal(s.phase,"idle");
+    assert.ok(s.message.includes("응답이 없습니다"));
+    assert.deepEqual(s.worker.kills,[]);
+    assert.equal(s.shutdown.running,false);
+    assert.equal(s.start(30),true);
+});
+
+for(const boundary of ["stop","terminal","late-start"]){
+    test(boundary+" owns shutdown publication until the old worker is retired",()=>{
+        const s=fixture();assert.equal(s.start(15),true);
+        s.worker.running=false;
+        if(boundary==="late-start"){
+            s.finish(s.ticket);
+            s.worker.running=true;
+        }
+        let phase=s.phase,attempted=false,nested;
+        Object.defineProperty(s,"phase",{get:()=>phase,set:v=>{
+            phase=v;
+            if(v==="stopping" && !attempted){
+                attempted=true;
+                s.worker.running=false;
+                s.finish(s.ticket);
+                nested=s.start(30);
+            }
+        }});
+        if(boundary==="stop") assert.equal(s.stop(),true);
+        else if(boundary==="terminal") s.accept(JSON.stringify({version:1,kind:"idle-inhibit",state:"expired"}));
+        else s.startedWorker();
+        assert.equal(attempted,true);
+        assert.equal(nested,false);
+        assert.equal(s.phase,"idle");
+        assert.equal(s.minutes,0);
+        assert.deepEqual(s.worker.kills,[]);
+        assert.equal(s.shutdown.running,false);
+        assert.equal(s.startup.running,false);
+        assert.equal(s.start(30),true);
+    });
+}
+
+test("late started reassertion cannot signal the next worker",()=>{
+    const s=fixture();assert.equal(s.start(15),true);
+    assert.equal(s.stop(),true);
+    s.shutdown.stop();
+    let armed=false,attempted=false,nested;
+    Object.defineProperty(s.shutdown,"running",{get:()=>armed,set:v=>{
+        armed=v;
+        if(v && !attempted){
+            attempted=true;
+            s.worker.running=false;
+            s.finish(s.ticket);
+            nested=s.start(30);
+        }
+    }});
+    s.startedWorker();
+    assert.equal(attempted,true);
+    assert.equal(nested,false);
+    assert.deepEqual(s.worker.kills,[15]);
+    assert.equal(s.phase,"idle");
+    assert.equal(s.shutdown.running,false);
+    assert.equal(s.start(30),true);
+});
+
+test("active acknowledgement cannot reset a replacement screen clock",()=>{
+    const s=fixture();assert.equal(s.start(15),true);
+    let running=s.startup.running,replaced=false;
+    Object.defineProperty(s.startup,"running",{get:()=>running,set:v=>{
+        running=v;
+        if(!v && !replaced){
+            replaced=true;
+            s.worker.running=false;
+            assert.equal(s.stop(),true);
+            assert.equal(s.startScreen(30),true);
+            s.elapsedClock.sample=120000;
+            s.tickScreen(120000);
+        }
+    }});
+    s.accept(JSON.stringify({version:1,kind:"idle-inhibit",state:"active",minutes:15}));
+    assert.equal(replaced,true);
+    assert.equal(s.phase,"active");
+    assert.equal(s.mode,"screen");
+    assert.equal(s.elapsedClock.sample,120000);
+    assert.equal(s.lastScreenTick,120000);
+});
+
+test("terminal reply keeps a running worker bounded without signalling early",()=>{
+    for(const state of ["expired","unavailable","cancelled"]){
+        const s=fixture();assert.equal(s.start(15),true);
+        s.accept(JSON.stringify({version:1,kind:"idle-inhibit",state}));
+        assert.equal(s.phase,"stopping");
+        assert.equal(s.startup.running,false);
+        assert.equal(s.shutdown.running,true);
+        assert.deepEqual(s.worker.kills,[]);
+        const notice=s.message;
+        s.worker.running=false;
+        s.finish(s.ticket);
+        assert.equal(s.phase,"idle");
+        assert.equal(s.message,notice);
+        assert.equal(s.shutdown.running,false);
+    }
 });
