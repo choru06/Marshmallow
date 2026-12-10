@@ -114,21 +114,31 @@ class VMProfiles:
         self.planner = planner
 
     def read(self, fd, profile_id):
+        return self._read_record(fd, profile_id)[0]
+
+    def _read_record(self, fd, profile_id):
         name = self.storage.filename(profile_id)
         pinned = None
         try:
+            self.storage._check_root(fd)
             pinned = os.open(name, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fd)
             info = os.fstat(pinned)
             if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
                     or info.st_mode & 0o077 or info.st_nlink != 1 or info.st_size > MAX_RECORD):
                 raise CompatError("가상 머신 등록 파일을 안전하게 읽을 수 없습니다.")
-            with open(f"/proc/self/fd/{pinned}", "rb") as stream:
-                raw = stream.read(MAX_RECORD + 1)
-                after = os.fstat(stream.fileno())
-            if (len(raw) > MAX_RECORD or (info.st_size, info.st_mtime_ns, info.st_ctime_ns)
-                    != (after.st_size, after.st_mtime_ns, after.st_ctime_ns)):
-                raise CompatError("가상 머신 등록 정보가 변경되었습니다.")
-            return check_record(json.loads(raw, object_pairs_hook=strict_object), profile_id)
+            stamp = self.storage._record_stamp(info)
+            child = os.open(f"/proc/self/fd/{pinned}", os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+            with os.fdopen(child, "rb") as stream:
+                if self.storage._record_stamp(os.fstat(stream.fileno())) != stamp:
+                    raise CompatError("가상 머신 등록 정보가 변경되었습니다.")
+                raw = stream.read(info.st_size + 1)
+                if (len(raw) != info.st_size
+                        or self.storage._record_stamp(os.fstat(stream.fileno())) != stamp
+                        or self.storage._record_stamp(os.stat(name, dir_fd=fd, follow_symlinks=False)) != stamp):
+                    raise CompatError("가상 머신 등록 정보가 변경되었습니다.")
+            record = check_record(json.loads(raw, object_pairs_hook=strict_object), profile_id)
+            self._check_record_binding(fd, name, stamp)
+            return record, stamp
         except (OSError, UnicodeError, ValueError, RecursionError) as exc:
             if isinstance(exc, CompatError):
                 raise
@@ -136,6 +146,15 @@ class VMProfiles:
         finally:
             if pinned is not None:
                 os.close(pinned)
+
+    def _check_record_binding(self, fd, name, stamp):
+        self.storage._check_root(fd)
+        try:
+            current = self.storage._record_stamp(os.stat(name, dir_fd=fd, follow_symlinks=False))
+        except OSError as exc:
+            raise CompatError("가상 머신 등록 정보가 변경되었습니다.") from exc
+        if current != stamp:
+            raise CompatError("가상 머신 등록 정보가 변경되었습니다.")
 
     @staticmethod
     def public(record):
@@ -153,6 +172,7 @@ class VMProfiles:
                     rows.append(self.public(self.read(fd, profile_id)))
                 except CompatError:
                     invalid += 1
+            self.storage._check_root(fd)
             return {"profiles": sorted(rows, key=lambda row: (row["name"].casefold(), row["id"])),
                     "invalid_count": invalid}
         finally:
@@ -188,15 +208,16 @@ class VMProfiles:
         if fd is None:
             raise CompatError("등록된 가상 머신이 없습니다.")
         try:
-            record = self.read(fd, profile_id)
+            record, stamp = self._read_record(fd, profile_id)
             plan = self.planner(VMRequest(**record["request"]))
-            if self.read(fd, profile_id) != record:
+            if self._read_record(fd, profile_id) != (record, stamp):
                 raise CompatError("가상 머신 설정이 변경되었습니다.")
             disk, iso, code, variables, tpm = evidence(plan)
             if (disk != record["disk_identity"] or iso != record["iso_identity"]
                     or code != record.get("code_identity") or variables != record.get("vars_identity")
                     or tpm != record.get("tpm_identity")):
                 raise CompatError("등록한 가상 디스크 또는 ISO가 변경되었습니다. 확인 후 새로 등록해 주세요.")
+            self._check_record_binding(fd, self.storage.filename(profile_id), stamp)
             return plan
         finally:
             os.close(fd)
@@ -208,9 +229,17 @@ class VMProfiles:
             raise CompatError("등록된 가상 머신이 없습니다.")
         try:
             self.storage.lock_write(fd)
-            self.read(fd, profile_id)
+            _, stamp = self._read_record(fd, profile_id)
+            self._check_record_binding(fd, name, stamp)
             os.unlink(name, dir_fd=fd)
             os.fsync(fd)
+            self.storage._check_root(fd)
+            try:
+                os.stat(name, dir_fd=fd, follow_symlinks=False)
+            except FileNotFoundError:
+                pass
+            else:
+                raise CompatError("가상 머신 등록 해제 결과를 확인하지 못했습니다.")
         except OSError as exc:
             raise CompatError("가상 머신 등록 해제를 완료하지 못했습니다.") from exc
         finally:
