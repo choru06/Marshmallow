@@ -189,7 +189,29 @@ def initial_key(key):
     return _INITIAL_CHAR.sub(replace, key)
 
 
-def index_initials(name_keys):
+class _LazyInitialIndex(dict):
+    """At most one projection per exact name in the tab's current snapshot."""
+    def __init__(self, name_keys):
+        super().__init__()
+        self._name_keys = name_keys
+
+    def __missing__(self, name):
+        projected = initial_key(self._name_keys[name])
+        self[name] = projected
+        return projected
+
+    def complete(self):
+        # Widening to an initial-only query may need most of the names.
+        # Fill the remaining entries without per-name missing dispatch.
+        for name, key in self._name_keys.items():
+            if name not in self:
+                self[name] = initial_key(key)
+        return dict(self)
+
+
+def index_initials(name_keys, *, eager=True):
+    if not eager:
+        return _LazyInitialIndex(name_keys)
     return {name: initial_key(key) for name, key in name_keys.items()}
 
 
@@ -211,16 +233,21 @@ def filter_rows(rows, query, show_hidden, order='name', *,
     needle = terms[0] if terms else ''
     initials = initial_terms(query, terms)
     if initials:
+        # Literal terms cannot match the projected name. Reject those rows
+        # before consulting the (possibly lazy) initial index.
+        literals = tuple(term for term in terms if term not in initials)
+        pairs = tuple(initials.items())
+
         def matches(row):
             name = row['name']
             key = name_key(name)
+            for term in literals:
+                if term not in key:
+                    return False
             projected = None
-            for term in terms:
+            for term, initial in pairs:
                 if term in key:
                     continue
-                initial = initials.get(term)
-                if initial is None:
-                    return False
                 if projected is None:
                     projected = initial_key(key) if initial_keys is None else initial_keys[name]
                 if initial not in projected:
