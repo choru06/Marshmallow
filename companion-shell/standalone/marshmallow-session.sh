@@ -99,6 +99,17 @@ else
 fi
 compositor=${MARSHMALLOW_COMPOSITOR_BIN:-marshmallow-compositor}
 
+resolve_compositor() {
+    location=$(command -v "$1" 2>/dev/null) || return 1
+    [ -f "$location" ] && [ -x "$location" ] || return 1
+    # Preserve the path's components (including symlinks) while making the
+    # selection independent of the working directory of spawned clients.
+    case "$location" in
+        /*) printf '%s\n' "$location" ;;
+        *) printf '%s/%s\n' "$(pwd -P)" "$location" ;;
+    esac
+}
+
 if [ "$check" = 1 ]; then
     ready=0
     report_required() {
@@ -109,7 +120,12 @@ if [ "$check" = 1 ]; then
             ready=1
         fi
     }
-    report_required marshmallow-compositor "$compositor"
+    if location=$(resolve_compositor "$compositor"); then
+        printf 'required: marshmallow-compositor: %s\n' "$location"
+    else
+        printf 'required: marshmallow-compositor: missing (%s)\n' "$compositor"
+        ready=1
+    fi
     daemon=${MARSHMALLOW_DAEMON:-}
     if [ -z "$daemon" ]; then
         shell_dir=${SHELL_START%/*}
@@ -147,7 +163,8 @@ if [ "$check" = 1 ]; then
 fi
 
 if [ "$dry" = 0 ]; then
-    command -v "$compositor" >/dev/null 2>&1 || { echo "marshmallow-compositor not found (set MARSHMALLOW_COMPOSITOR_BIN)." >&2; exit 1; }
+    compositor=$(resolve_compositor "$compositor") || { echo "marshmallow-compositor not found (set MARSHMALLOW_COMPOSITOR_BIN)." >&2; exit 1; }
+    export MARSHMALLOW_COMPOSITOR_BIN="$compositor"
     [ -n "$SHELL_START" ] || { echo 'Shell launcher not found (set MARSHMALLOW_SHELL_DIR).' >&2; exit 1; }
 fi
 
