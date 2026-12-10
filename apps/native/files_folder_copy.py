@@ -120,8 +120,15 @@ def copy_folder(source, expected, destination, destination_id, cancel, progress=
         durable = True
         clean = True
         try:
+            # Observe the newly created name before opening it. A replacement
+            # between this observation and open is not owned by this job.
+            info = os.stat(stage_name, dir_fd=dest, follow_symlinks=False)
+            if not stat.S_ISDIR(info.st_mode):
+                raise ValueError('staging directory changed')
+            stage_id = directory_identity(info)
             stage = opened(stage_name, dir_fd=dest)
-            stage_id = directory_identity(os.fstat(stage))
+            if directory_identity(os.fstat(stage)) != stage_id:
+                raise ValueError('staging directory changed')
             prefix = f'/proc/self/fd/{stage}/{name}'
             source_prefix = f'/proc/self/fd/{root}'
             done = 0
