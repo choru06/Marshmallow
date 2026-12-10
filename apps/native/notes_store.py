@@ -437,6 +437,16 @@ class NotesStore:
         self._check_storage()
         return dict(row)
 
+    def _commit_write(self):
+        self._check_storage()
+        self.db.execute("COMMIT")
+        try:
+            self._check_storage()
+        except NotesError as exc:
+            # The transaction completed on the old connection, but its
+            # selected pathname no longer identifies a trusted store.
+            raise NotesError("write-uncertain") from exc
+
     def save(self, note_id, revision, title, body):
         self._content(title, body)
         if note_id == "":
@@ -454,11 +464,11 @@ class NotesStore:
             if result.rowcount != 1:
                 raise NotesError("stale-revision")
             snapshot = self.get(note_id)
-            self._check_storage()
-            self.db.execute("COMMIT")
+            self._commit_write()
             return snapshot
         except BaseException:
-            self.db.execute("ROLLBACK")
+            if self.db.in_transaction:
+                self.db.execute("ROLLBACK")
             raise
 
     def _insert(self, title, body):
@@ -472,11 +482,11 @@ class NotesStore:
                 "INSERT INTO notes (id,title,body,revision,updated,trashed) VALUES (?,?,?,?,?,0)",
                 (note_id, title, body, 1, time.time_ns()))
             snapshot = self.get(note_id)
-            self._check_storage()
-            self.db.execute("COMMIT")
+            self._commit_write()
             return snapshot
         except BaseException:
-            self.db.execute("ROLLBACK")
+            if self.db.in_transaction:
+                self.db.execute("ROLLBACK")
             raise
 
     def set_trashed(self, note_id, revision, trashed):
@@ -493,11 +503,11 @@ class NotesStore:
             if result.rowcount != 1:
                 raise NotesError("stale-revision")
             snapshot = self.get(note_id)
-            self._check_storage()
-            self.db.execute("COMMIT")
+            self._commit_write()
             return snapshot
         except BaseException:
-            self.db.execute("ROLLBACK")
+            if self.db.in_transaction:
+                self.db.execute("ROLLBACK")
             raise
 
     def set_pinned(self, note_id, revision, pinned):
@@ -515,11 +525,11 @@ class NotesStore:
             if result.rowcount != 1:
                 raise NotesError("stale-revision")
             snapshot = self.get(note_id)
-            self._check_storage()
-            self.db.execute("COMMIT")
+            self._commit_write()
             return snapshot
         except BaseException:
-            self.db.execute("ROLLBACK")
+            if self.db.in_transaction:
+                self.db.execute("ROLLBACK")
             raise
 
     def set_tags(self, note_id, revision, tags):
@@ -536,9 +546,9 @@ class NotesStore:
             if snapshot["tags"] != tags:
                 self.db.execute("UPDATE notes SET tags=?,revision=revision+1 WHERE id=?", (tags, note_id))
                 snapshot = self.get(note_id)
-            self._check_storage()
-            self.db.execute("COMMIT")
+            self._commit_write()
             return snapshot
         except BaseException:
-            self.db.execute("ROLLBACK")
+            if self.db.in_transaction:
+                self.db.execute("ROLLBACK")
             raise
