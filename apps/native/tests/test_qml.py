@@ -9178,6 +9178,36 @@ class QmlTests(unittest.TestCase):
         self.assertTrue(self.item("openConfirm").property("activeFocus"))
         self.assertFalse(self.warnings, self.warnings)
 
+    def test_frosted_card_and_tab_track_preserve_palette_channels(self):
+        from PySide6.QtCore import QObject
+        from PySide6.QtQml import QQmlProperty
+
+        self.load("gallery")
+        card = self.item("sampleField").parentItem().parentItem()
+        track = self.item("galleryTabBar").property("background")
+        self.assertTrue(card.property("glassEdge"))
+        for dark in (False, True):
+            for restricted in (False, True):
+                with self.subTest(dark=dark, restricted=restricted):
+                    self.host._appearance_settings.update(highContrast=restricted, reduceTransparency=restricted)
+                    self.assertTrue(self.host.selectTheme("Mint", dark, 16, True))
+                    QTest.qWait(30)
+                    face = card.property("color")
+                    self.assertEqual(face.name().upper(), self.host.theme["card"].upper())
+                    self.assertAlmostEqual(face.alphaF(), 1 if restricted else 0.84, delta=0.005)
+                    self.assertGreaterEqual(contrast(self.host.theme["ink"], face.name()), 7 if restricted else 4.5)
+                    edge = QQmlProperty.read(track, "border.color")
+                    self.assertEqual(edge.name().upper(), self.host.theme["ink"].upper())
+                    expected_alpha = 1 if restricted else 0.14 if dark else 0.08
+                    self.assertAlmostEqual(edge.alphaF(), expected_alpha, delta=0.005)
+                    hairline = card.findChild(QObject, "mallowSurfaceHairline")
+                    self.assertIsNotNone(hairline)
+                    edge = QQmlProperty.read(hairline, "border.color")
+                    expected_ink = self.host.theme["accent"] if restricted else "#FFFFFF" if dark else self.host.theme["ink"]
+                    self.assertEqual(edge.name().upper(), expected_ink.upper())
+                    self.assertAlmostEqual(edge.alphaF(), 1 if restricted else 0.10 if dark else 0.09, delta=0.005)
+        self.assertFalse(self.warnings, self.warnings)
+
     def test_normal_button_face_preserves_palette_contrast(self):
         from PySide6.QtQml import QQmlProperty
 
