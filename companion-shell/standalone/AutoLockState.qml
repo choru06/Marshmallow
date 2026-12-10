@@ -13,6 +13,9 @@ Scope {
     property var lifecycle: null
     property bool inhibited: false
     property url monitorSource: Quickshell.shellPath("standalone/AutoLockMonitor.qml")
+    // The preflight and request run in the Rust daemon (--auto-lock): one
+    // D-Bus connection instead of a Python helper and a busctl per property.
+    property string executable: Quickshell.env("MARSHMALLOW_DAEMON") || "marshmallow-daemon"
     property bool started: false
     property bool verified: false
     property bool attempted: false
@@ -55,7 +58,7 @@ Scope {
         verified = false;
         message = qsTr("잠금 도구 확인 중…");
         probe.epoch = epoch;
-        if (probe.start(["python3", "-B", Quickshell.shellPath("bridge.py"), "auto-lock-check"])) return true;
+        if (probe.start([executable, "--auto-lock", "check"])) return true;
         message = qsTr("잠금 도구를 확인하지 못했습니다.");
         scheduleProbeRetry();
         return false;
@@ -102,7 +105,7 @@ Scope {
                 if (message === qsTr("화면 잠금 요청 중…")) message = "";
                 return false;
             }
-            if (locking.start(["python3", "-B", Quickshell.shellPath("bridge.py"), "auto-lock"])) return true;
+            if (locking.start([executable, "--auto-lock", "lock"])) return true;
             message = qsTr("자동 잠금을 시작하지 못했습니다.");
             return false;
         } finally {

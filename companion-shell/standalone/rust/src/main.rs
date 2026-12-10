@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 mod services;
 mod bt_pairing;
+mod auto_lock;
 mod idle;
 mod session_lifecycle;
 mod native_sleep_guard;
@@ -43,6 +44,9 @@ fn run() -> io::Result<u8> {
     }
     if args.first().is_some_and(|arg|arg=="--idle-inhibit"){
         return if args.len()==2{idle::run(&args[1],emit)}else{Ok(2)};
+    }
+    if args.first().is_some_and(|arg| arg == "--auto-lock") {
+        return if args.len() == 2 { auto_lock::run(&args[1], emit) } else { Ok(2) };
     }
     if args.first().is_some_and(|arg| arg == "--native-sleep-guard") {
         return if args.len() == 1 { native_sleep_guard::run(emit) } else { Ok(2) };

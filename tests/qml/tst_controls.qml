@@ -21,6 +21,7 @@ Item {
         id: autoLockFixture
         Standalone.AutoLockState {
             monitorSource: Qt.resolvedUrl("AutoLockMonitorFixture.qml")
+            executable: "fixture-daemon"
         }
     }
     Component { id: nightLightComponent; Standalone.NightLightState { theme: config; standalone: true; compositor: "niri" } }
@@ -3180,7 +3181,7 @@ Item {
             verify(!request.running,"old idle cannot immediately lock");
             grace.triggered();
             tryVerify(() => request.running);
-            compare(findChild(request,"bridgeWorker").command.slice(-1),["auto-lock"]);
+            compare(findChild(request,"bridgeWorker").command,["fixture-daemon","--auto-lock","lock"]);
             finishRequest(request,{requested:true,alreadyLocked:false});
             verify(!policy.considerLock(),"same idle period never retries");
             monitor.isIdle = false;
