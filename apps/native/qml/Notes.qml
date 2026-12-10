@@ -28,6 +28,7 @@ MallowWindow {
     property string statusText: host.notesStatus
     property bool navigating: false
     property bool closeConfirmed: false
+    property var closeSnapshot: null
     property bool recoveryReady: false
     property bool recoveredDraft: false
     property bool bodySearchOpen: false
@@ -644,17 +645,50 @@ MallowWindow {
         refresh()
         recoveryReady = true
     }
-    onClosing: function(event) {
-        if (dirty && !closeConfirmed) {
-            event.accepted = false
-            closeDialog.open()
-        } else if (!closeConfirmed) {
-            // Best effort: a recovery copy that cannot be removed (full or
-            // read-only disk) is offered again next time; it never keeps the
-            // window from closing.
-            clearCheckpoint()
-        }
+    function captureCloseApproval() {
+        return {id: noteId, revision: revision, title: titleField.text, body: editor.text}
     }
+    function closeApprovalCurrent() {
+        return closeSnapshot !== null && dirty && !composing
+            && closeSnapshot.id === noteId && closeSnapshot.revision === revision
+            && closeSnapshot.title === titleField.text && closeSnapshot.body === editor.text
+    }
+    function acceptClose() {
+        if (!closeApprovalCurrent()) {
+            closeSnapshot = null
+            statusText = composing ? qsTr("입력 중인 글자를 먼저 확정하세요.")
+                : qsTr("편집 상태가 변경되었습니다. 다시 확인하세요.")
+            return
+        }
+        closeConfirmed = true
+        close()
+    }
+    function handleWindowClosing(event) {
+        const approved = closeConfirmed && closeApprovalCurrent()
+        // Approval is consumed by this close event, including a rejected one.
+        closeConfirmed = false
+        if (composing) {
+            event.accepted = false
+            closeSnapshot = null
+            statusText = qsTr("입력 중인 글자를 먼저 확정하세요.")
+            return
+        }
+        if (dirty && !approved) {
+            event.accepted = false
+            // Do not stack a second modal or replace its captured approval.
+            if (!dialogOpen) {
+                closeSnapshot = captureCloseApproval()
+                closeDialog.open()
+            }
+            return
+        }
+        closeSnapshot = null
+        // Best effort: a recovery copy that cannot be removed (full or
+        // read-only disk) is offered again next time; it never keeps the
+        // window from closing.
+        clearCheckpoint()
+    }
+    onClosing: event => handleWindowClosing(event)
     NotesConfirmDialog {
         id: replaceDialog
         objectName: "replaceAllDialog"
@@ -669,17 +703,18 @@ MallowWindow {
     }
     NotesConfirmDialog {
         id: closeDialog
+        objectName: "notesCloseDialog"
         parent: Overlay.overlay
         width: Math.min(420, parent.width - 32)
         theme: root.theme
         title: qsTr("저장하지 않은 메모")
-        message: qsTr("창을 닫으면 저장하지 않은 편집 내용이 사라집니다.")
+        message: root.closeApprovalCurrent()
+            ? qsTr("창을 닫으면 저장하지 않은 편집 내용이 사라집니다.")
+            : qsTr("편집 상태가 변경되었습니다. 취소하고 다시 확인하세요.")
         confirmationText: qsTr("저장하지 않고 닫기")
-        onAccepted: {
-            root.clearCheckpoint()
-            root.closeConfirmed = true
-            root.close()
-        }
+        confirmationEnabled: root.closeApprovalCurrent()
+        onAccepted: root.acceptClose()
+        onRejected: root.closeSnapshot = null
     }
     MallowConfirmDialog {
         id: switchDialog
