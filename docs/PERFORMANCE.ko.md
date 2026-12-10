@@ -778,3 +778,150 @@ archive 기준과 같았다. 이는 실제 전체 Node 결과를 대체하지 �
 소유 범위 밖 `tests/qml/tst_launcher_search.qml`의
 `test_scoped_search_requires_enter_and_routes_selected_root`는 새 문서 열기 검색
 명령을 반영해 기대값 `search-all`을 `search-all-open`으로 바꾸어야 한다.
+
+## 창 상태 전달 경로 — 데몬 경유와 컴포지터 IPC 직접 구독 (2026-12-10)
+
+데몬 기능을 컴포지터로 옮기기 전에 창 상태 전달 단계가 병목인지 측정했다.
+`compositor/tests/headless/event_latency.rs`(`#[ignore]`)는 headless
+`marshmallow-compositor`에서 실제 Wayland 클라이언트로 창을 연결(map)하고 닫는다(unmap).
+측정 기준점은 그 commit을 보낸 시각이다. shm 버퍼 파일 생성은 클라이언트 비용이므로
+기준점 전에 끝내고 따로 기록한다. 같은 변화가 아래 두 경로에 도착한 시각을 비교한다.
+
+- A: `marshmallow-daemon`(HEAD `cf9144f2`, `MARSHMALLOW_COMPOSITOR=marshmallow`)이
+  wlr-foreign-toplevel로 받아 stdout에 쓴 창 레코드 한 줄
+- B: 컴포지터 IPC `subscribe`의 `windows_changed` 이벤트, 그리고 직접 구독하는
+  소비자에게 필요한 `windows` 재조회 응답까지(이벤트에는 개수만 들어 있음)
+
+WSL2 `Marshmallow`(커널 6.6.87.2, 32 스레드)에서 release 빌드, pixman 렌더러로
+200라운드·라운드 간격 20 ms를 4회 실행한 결과의 범위다.
+
+| 단계 | A 데몬 p50 / p95 | B 이벤트 p50 / p95 | B 이벤트+조회 p50 / p95 |
+| --- | --- | --- | --- |
+| map | 0.53–0.59 / 0.68–0.77 ms | 0.36–0.41 / 0.47–0.57 ms | 0.54–0.61 / 0.73–0.83 ms |
+| unmap | 0.26–0.31 / 0.35–0.41 ms | 0.15–0.18 / 0.20–0.27 ms | 0.28–0.33 / 0.37–0.42 ms |
+
+라운드 간격을 600 ms로 늘려 열기·닫기 애니메이션이 끝난 뒤 측정한 3회와
+`--headless-gles` 2회도 p50·p95가 같은 범위였다.
+
+결론:
+
+- 데몬을 거치는 비용은 IPC 이벤트보다 약 0.15 ms 늦은 수준이다. 직접 구독해도 전체
+  목록을 다시 조회해야 하므로 실제로 쓸 수 있는 B(이벤트+조회)와 A는 차이가 없다.
+- 이 측정에서 창 상태를 컴포지터 IPC 직접 구독으로 옮길 근거는 확인되지 않았다.
+- 첫 측정(기준점이 버퍼 생성 전)에서 보인 map p95 약 16 ms의 꼬리는 기준점을 옮긴 뒤
+  12회·2,000라운드 넘게 다시 나타나지 않았다(8 ms 초과 0건). 같은 실행들의 버퍼 생성
+  시간은 최대 3.5 ms였다. 따라서 그 꼬리는 컴포지터의 map·발행 처리가 아니다. 다만 당시
+  측정 구간에 포함된 클라이언트 버퍼 생성과 WSL 호스트의 일시적 부하 중 어느 쪽이
+  원인이었는지는 구분하지 못했다.
+- 직접 조회 경로(B 이벤트+조회)에서만 실행마다 한 번씩 14–37 ms의 최대값이 나왔다.
+  반복 실행에서 같은 라운드(#43, #107)에 자주 걸렸으며 원인은 조사하지 않았다. 데몬
+  경로(A)의 최대값은 1.7 ms 이하였다. 직접 구독으로 전환한다면 먼저 확인해야 할 항목이다.
+
+측정하지 않은 범위: QML이 레코드를 받아 JSON을 해석하고 모델을 갱신하는 비용(데몬은
+변화마다 전체 스냅샷을 보내므로 창 수에 비례), 창이 많을 때, 실기기 DRM 세션, 데몬의
+D-Bus 서비스 경로.
+
+```sh
+MARSHMALLOW_BENCH_DAEMON=/path/to/marshmallow-daemon MARSHMALLOW_BENCH_ROUNDS=200 \
+MARSHMALLOW_BENCH_GAP_MS=20 MARSHMALLOW_BENCH_ARGS= \
+cargo test --locked --release --manifest-path compositor/Cargo.toml --test headless \
+    event_latency -- --ignored --nocapture
+```
+
+## 외부 도구·Python 도우미와 컴포지터 내장 경로 (2026-12-10)
+
+`tests/benchmark_native_paths.py`는 headless `marshmallow-compositor` 하나에서 셸이 실제로
+쓰는 도우미 경로, 그 안의 외부 도구만 실행한 경우, 컴포지터 IPC를 번갈아 측정한다.
+WSL2 `Marshmallow`, Python 3(시스템), Ubuntu noble의 `grim` 1.4.0, `wlr-randr` 0.3.0,
+`gammastep` 2.0.9를 `apt-get download`로 받아 사용자 폴더에 풀어 썼다. 40라운드씩
+3회 실행한 p50 범위다.
+
+| 기능 | 셸 경로 | 외부 도구만 | 컴포지터 IPC |
+| --- | --- | --- | --- |
+| 전체 화면 스크린샷 | `capture.py` 159–202 ms | `grim` 31–39 ms | `action screenshot` 12–14 ms(PNG 완성까지) |
+| 출력 정보 읽기 | `outputctl.py --preview` 229–325 ms | `wlr-randr` 1.9–2.2 ms | `outputs` 0.20 ms |
+| 출력 배율 적용 | — | `wlr-randr --scale` 1.7–1.9 ms | 없음 |
+| 야간 조명 시작 | `gammastep` 시작부터 감마 지원 판정까지 3.2–3.5 ms | | 없음 |
+
+기준선: 빈 프로세스 실행 0.8–0.9 ms, `python3 -B -c pass` 15–22 ms.
+
+결론:
+
+- 네이티브 C 도구 자체의 실행·접속 비용은 2–4 ms다. 이 도구들을 컴포지터 안으로 옮겨서
+  줄일 수 있는 시간은 작다. 출력 적용과 야간 조명은 옮길 근거가 없다.
+- 지연의 대부분은 Python 도우미 안에 있다.
+  - `outputctl.py --preview`: 적용 가능 여부를 판단하는 `managed_socket()`이 `bridge.py`를
+    import한다. `-X importtime` 기준으로 이 import만 약 125 ms다. 실제 `wlr-randr`
+    호출은 약 3 ms다.
+  - `capture.py`: `grim`의 종료를 `Popen.wait(timeout=…)`로 기다린다. cProfile 기준으로
+    이 대기의 `time.sleep` 폴링이 약 110 ms였다(`grim` 자체는 30–40 ms).
+  - 두 비용은 컴포지터 이전 없이 도우미 안에서 줄일 수 있고, 모든 컴포지터에 적용된다.
+- 컴포지터 IPC 스크린샷은 `grim`보다 약 20 ms 빠르다. 다만 기능이 같지는 않다.
+  `capture.py`의 임시 폴더 저장, 이미지 검증, 이름 규칙, 영역·현재 출력 선택은
+  IPC `screenshot`에 없다.
+
+측정하지 않은 범위: 실제 감마 적용(헤드리스 WSL에 vkms·DRM 없음), `slurp` 영역 선택
+(사람의 입력 필요), 관리 세션의 `MARSHMALLOW_SESSION_CONTROL` 소켓 왕복(이 측정에서는
+해당 환경 변수가 없어 즉시 실패), 실기기.
+
+```sh
+python3 -B tests/benchmark_native_paths.py --compositor PATH/marshmallow-compositor \
+    --daemon PATH/marshmallow-daemon --tools-bin DIR_WITH_grim_wlr-randr_gammastep --rounds 40
+```
+
+### 출력 제어를 Rust 데몬으로 이전 (2026-12-10)
+
+`standalone/outputctl.py`를 `marshmallow-daemon --outputctl`(`output_control.rs`)로 옮겼다.
+명령행, JSON 응답, 종료 코드(인자 오류 2, 실패 1), 오류 문구, 잠금·확인·원복 규칙은
+그대로다. 관리 세션 판별은 `bridge.py` import 대신 `--auto-lock`과 같은
+`managed_ready()`를 쓴다. 제어 센터는 `MARSHMALLOW_DAEMON`(없으면 `marshmallow-daemon`)을
+실행한다.
+
+같은 조건(WSL2 headless, 관리 세션 환경 변수 없음), 40라운드 1회의 p50·p95다. 같은 실행의
+기준선은 빈 프로세스 0.55 ms, `python3 -B -c pass` 10.8 ms였다.
+
+| 경로 | p50 | p95 |
+| --- | --- | --- |
+| 이전: `outputctl.py --preview` (앞 표, 3회 범위) | 229–325 ms | — |
+| `marshmallow-daemon --outputctl --preview` | 2.47 ms | 2.85 ms |
+| `wlr-randr` 단독 | 1.21 ms | 1.40 ms |
+
+남은 약 1.3 ms는 데몬 실행과 `wlr-randr` 하위 프로세스 하나다. 헤드리스 컴포지터와 가짜
+관리 세션 소켓으로 미리보기, GUI 확인 KEEP 유지, REVERT·EOF 원복, 오래된 지문 거부,
+TTY 없는 적용 거부를 실제 `wlr-randr`로 확인했다. 회전 적용, 다른 백엔드(KWin, Niri,
+Hyprland, Wayfire, Labwc)의 실제 도구, 실기기는 확인하지 않았다(단위 테스트의 대역으로만 검증).
+
+### 캡처를 Rust 데몬으로 이전 (2026-12-10)
+
+`capture.py`의 동작(`capture`, `capture-wayland`, `open`, `open-path`, `copy-image`,
+`edit-copy`)을 `marshmallow-daemon --capture`(`capture.rs`)로 옮겼다. 인자,
+JSON 응답, 종료 코드(취소 0, 거부 1), 오류 문구, 비공개 스테이지 디렉터리·inode 검증·
+덮어쓰지 않는 게시 규칙은 그대로다. PNG 편집(회전, 정사각형 자르기, 가리기, 테두리,
+미리보기)은 `png` 크레이트(0.18.1, 기본 기능 없음)로 디코드·인코드하며 메타데이터를
+남기지 않는다. `CaptureState.qml`은 `MARSHMALLOW_DAEMON`이 있는 독립 세션에서만 데몬을
+쓰고, Plasma는 제거 전까지 `capture.py`를 그대로 쓴다.
+
+Portal 캡처(`capture-portal`)도 `capture_portal.rs`로 옮기고 `portal_capture.py`와 그 테스트를
+지웠다. `portal_picker.py`의 PyGObject 대신 zbus로 같은 순서를 지킨다: 실행 중인 소유자와
+Screenshot version 2 이상 확인(자동 활성화 없음), 제출 전 응답·소유자 변경 구독, 고유
+handle_token, boottime 기준 90초 기한, 취소·시간 초과·잘못된 응답 때 자기 요청만 Close.
+결과는 단일 로컬 `file:` URI만 받고, Portal 원본은 고정한 inode에서 비공개 스테이지로 복사해
+덮어쓰지 않고 게시한다. 사용 가능 여부 점검도 `--capture capture-check`로 옮겼다. 캡처 화면의
+다시 확인은 데몬을 바로 실행하고, `bridge.py`의 기능 점검은 Portal 백엔드일 때만 데몬에 묻는다.
+`portal_picker.screenshot_available`을 지웠고 `doctor.py`는 Portal 점검에 PyGObject를 요구하지 않는다. 비공개 `dbus-daemon`의 가짜 Portal로 요청 9개, 복사 규칙 8개(대역 도구),
+실제 데몬 프로세스 1개를 확인했다. 실제 xdg-desktop-portal 백엔드와 실기기는 확인하지 않았다.
+
+같은 조건(WSL2 headless, 실제 `grim`), 40라운드 1회의 p50·p95다. 같은 실행의 기준선은
+빈 프로세스 0.54 ms, `python3 -B -c pass` 10.3 ms였다.
+
+| 경로 | p50 | p95 |
+| --- | --- | --- |
+| `capture.py capture-wayland full` (Plasma 대체 경로) | 105.6 ms | 111.1 ms |
+| `marshmallow-daemon --capture capture-wayland full` | 25.3 ms | 28.8 ms |
+| `grim` 단독 | 22.8 ms | 23.9 ms |
+| IPC `action screenshot` | 5.5 ms | 7.9 ms |
+
+남은 약 2.5 ms는 데몬 실행, 스테이지 생성, PNG 헤더 검증, fsync와 링크다. 나머지는
+`grim`의 몫이라 더 줄이려면 IPC 스크린샷으로 바꿔야 한다. 단위 테스트 34개(대역 도구)와
+실제 프로세스 테스트 2개(가짜 `spectacle`에 SIGTERM, 가짜 `grim` 게시)로 확인했다.
+실제 `slurp`·`wl-copy`·`xdg-open`, 실기기는 확인하지 않았다.
