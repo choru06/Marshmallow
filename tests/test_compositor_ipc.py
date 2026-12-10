@@ -37,7 +37,7 @@ def fake_bin():
 
 class FindBinaryTests(unittest.TestCase):
     def test_env_override_wins_then_path_then_local(self):
-        with patch.dict(ipc.os.environ, {"MARSHMALLOW_COMPOSITOR": "/x/mc"}), \
+        with patch.dict(ipc.os.environ, {"MARSHMALLOW_COMPOSITOR": "/x/mc"}, clear=True), \
              patch.object(ipc.os.path, "isfile", return_value=True), \
              patch.object(ipc.os, "access", return_value=True):
             self.assertEqual(ipc.find_compositor_bin(), "/x/mc")
