@@ -118,3 +118,61 @@ class CopyStagingTests(unittest.TestCase):
                 else:
                     self.assertEqual(list(stage.iterdir()), [])
                 stage.rmdir()
+
+    def test_replaced_directory_before_open_is_never_adopted(self):
+        real_open = os.open
+        retired = self.root / 'retired'
+        replacement = []
+
+        def replace(path, flags, *args, **kwargs):
+            if str(path).startswith('.mallow-copy-'):
+                stage = self.dest / path
+                stage.rename(retired)
+                stage.mkdir()
+                replacement.append(stage.stat().st_ino)
+            return real_open(path, flags, *args, **kwargs)
+
+        before = len(os.listdir('/proc/self/fd'))
+        with patch('apps.native.files_copy.os.open', side_effect=replace):
+            with self.assertRaises((ValueError, OSError)):
+                self.copy()
+        self.assertFalse(self.target.exists())
+        self.assertEqual(self.staging().stat().st_ino, replacement[0])
+        self.assertEqual(list(self.staging().iterdir()), [])
+        self.assertEqual(list(retired.iterdir()), [])
+        self.assertEqual(self.source.read_bytes(), b'original scene')
+        self.assertEqual(len(os.listdir('/proc/self/fd')), before)
+
+    def test_cancel_during_last_stage_observation_prevents_link(self):
+        from apps.native.files_copy import CopyCancelled
+        cancel = Event()
+        real_stat = os.stat
+        real_link = os.link
+
+        def observe(path, *args, **kwargs):
+            info = real_stat(path, *args, **kwargs)
+            if path == 'data' and kwargs.get('dir_fd') is not None:
+                cancel.set()
+            return info
+
+        with patch('apps.native.files_copy.os.stat', side_effect=observe), \
+                patch('apps.native.files_copy.os.link', wraps=real_link) as link:
+            with self.assertRaises(CopyCancelled):
+                copy_file(str(self.source), self.expected, str(self.dest), self.dest_id, cancel)
+        link.assert_not_called()
+        self.assertEqual(list(self.dest.iterdir()), [])
+        self.assertEqual(self.source.read_bytes(), b'original scene')
+
+    def test_cancel_after_link_preserves_verified_copy(self):
+        cancel = Event()
+        real_link = os.link
+
+        def publish(*args, **kwargs):
+            real_link(*args, **kwargs)
+            cancel.set()
+
+        with patch('apps.native.files_copy.os.link', side_effect=publish):
+            self.assertTrue(copy_file(str(self.source), self.expected, str(self.dest), self.dest_id, cancel))
+        self.assertEqual(self.target.read_bytes(), b'original scene')
+        self.assertEqual(list(self.dest.iterdir()), [self.target])
+        self.assertEqual(self.source.read_bytes(), b'original scene')
