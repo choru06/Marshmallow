@@ -9608,6 +9608,55 @@ class QmlTests(unittest.TestCase):
         self.assertTrue(self.window.close())
         self.assertFalse(self.warnings, self.warnings)
 
+    def _planning_close_rejects_changed_draft(self, app_name, new_button, title_name):
+        from PySide6.QtCore import QObject
+        self.load(app_name)
+        self.window.resize(1020, 760)
+        self.click(new_button)
+        title = self.item(title_name)
+        title.setProperty("text", "첫 초안")
+        title.forceActiveFocus()
+        guard = self.window.findChild(QObject, "planningDiscardDraftDialog")
+        self.assertIsNotNone(guard)
+        self.assertFalse(self.window.close())
+        QTest.qWait(60)
+        self.assertTrue(guard.property("confirmationEnabled"))
+        title.setProperty("text", "확인 후 바뀐 초안")
+        self.assertFalse(guard.property("confirmationEnabled"))
+        self.assertFalse(self.item("confirmButton").isEnabled())
+        self.click("cancelButton")
+        QTest.qWait(60)
+        self.assertTrue(self.window.isVisible())
+        self.assertTrue(title.hasActiveFocus())
+        self.assertEqual(title.property("text"), "확인 후 바뀐 초안")
+
+        self.assertFalse(self.window.close())
+        QTest.qWait(60)
+        self.assertTrue(guard.property("confirmationEnabled"))
+        # Native popup acceptance can complete synchronously in reduced motion,
+        # but the window close is deferred to avoid closing during exit.
+        guard.accept()
+        title.setProperty("text", "종료 대기 중 바뀐 초안")
+        QTest.qWait(80)
+        self.assertTrue(self.window.isVisible())
+        self.assertEqual(title.property("text"), "종료 대기 중 바뀐 초안")
+        self.assertFalse(guard.property("closeApproved"))
+
+        self.assertFalse(self.window.close())
+        QTest.qWait(60)
+        self.assertTrue(guard.property("confirmationEnabled"))
+        self.click("confirmButton")
+        QTest.qWait(80)
+        self.assertFalse(self.window.isVisible())
+        self.assertFalse(guard.property("closeApproved"))
+        self.assertFalse(self.warnings, self.warnings)
+
+    def test_calendar_close_approval_is_bound_to_current_draft(self):
+        self._planning_close_rejects_changed_draft("calendar", "calendarNew", "calendarTitle")
+
+    def test_tasks_close_approval_is_bound_to_current_draft(self):
+        self._planning_close_rejects_changed_draft("tasks", "taskNew", "taskTitle")
+
     def test_calendar_date_controls_keep_focus_and_identity_on_refresh(self):
         from shiboken6 import isValid
         self.load("calendar")
