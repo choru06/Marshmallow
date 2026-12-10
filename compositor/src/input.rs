@@ -372,14 +372,17 @@ impl State {
                 self.on_touch_down(slot, location, event.time_msec());
             }
             InputEvent::TouchMotion { event } => {
-                let location = touch_location.unwrap_or_else(|| self.map_direct_input::<B, _>(&event));
-                if !location.x.is_finite() || !location.y.is_finite() { return; }
                 let Some(slot) = self.physical_touches.motion(&event.device().id(), event.slot()) else { return; };
+                let location = touch_location.unwrap_or_else(|| self.map_direct_input::<B, _>(&event));
                 if self.assist_touch.is_orphaned(slot) || self.discarded_overview_touches.contains(&slot) {
                     return;
                 }
                 if self.overview_touches.contains(&slot) {
                     if let Some((slot, mut press)) = self.overview_touch_press.filter(|(contact, _)| *contact == slot) {
+                        if !location.x.is_finite() || !location.y.is_finite() {
+                            self.cancel_overview_press();
+                            return;
+                        }
                         press.advance(location, self.overview_hit(location));
                         self.overview_touch_press = Some((slot, press));
                         self.set_overview_drag(Some(press));

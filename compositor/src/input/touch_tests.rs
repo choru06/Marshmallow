@@ -90,6 +90,88 @@ fn overview_minimize_uses_the_full_touch_target_without_leaking_to_the_client() 
 }
 
 #[test]
+fn invalid_owned_overview_touch_cannot_commit_a_stale_pick() {
+    for owned in [false, true] {
+        let mut server = TestServer::new();
+        let mut app = server.connect();
+        let window = server.window(&mut app, 240, 160);
+        server.state.toggle_overview();
+        let layout = server.state.overview.as_ref().unwrap().layout(server.state.output_geometry()).unwrap();
+        let card = layout.cards[0].1;
+        let x = f64::from(card.loc.x + card.size.w - 104);
+        let y = f64::from(card.loc.y + 6);
+        send(&mut server, InputEvent::TouchDown { event: sample(0, x, y, 1) });
+        send(&mut server, InputEvent::TouchMotion { event: sample(if owned { 0 } else { 1 }, f64::NAN, y, 2) });
+        // Returning to a valid position cannot resurrect a cancelled pick.
+        send(&mut server, InputEvent::TouchMotion { event: sample(0, x, y, 3) });
+        send(&mut server, InputEvent::TouchUp { event: sample(0, x, y, 4) });
+        frame(&mut server);
+        server.roundtrip(&mut app);
+        assert_eq!(server.state.stack.is_minimized(&window.window), !owned);
+        assert!(server.state.overview.is_some());
+        assert!(app.data.touch_events.is_empty());
+        if owned {
+            send(&mut server, InputEvent::TouchDown { event: sample(0, x, y, 5) });
+            send(&mut server, InputEvent::TouchUp { event: sample(0, x, y, 6) });
+            assert!(server.state.stack.is_minimized(&window.window));
+        }
+    }
+}
+
+#[test]
+fn invalid_owned_snap_assist_touch_cannot_commit_a_stale_pick() {
+    for owned in [false, true] {
+        let mut server = TestServer::new();
+        let mut app = server.connect();
+        let candidate = server.window(&mut app, 240, 160);
+        let anchor = server.window(&mut app, 240, 160);
+        server.state.snap_window(&anchor.window, SnapSide::Left);
+        server.state.next_snap_assist();
+        send(&mut server, InputEvent::TouchDown { event: sample(0, 600.0, 300.0, 1) });
+        assert!(server.state.assist_touch.active());
+        send(&mut server, InputEvent::TouchMotion { event: sample(if owned { 0 } else { 1 }, 600.0, f64::INFINITY, 2) });
+        send(&mut server, InputEvent::TouchMotion { event: sample(0, 600.0, 300.0, 3) });
+        send(&mut server, InputEvent::TouchUp { event: sample(0, 600.0, 300.0, 4) });
+        frame(&mut server);
+        server.roundtrip(&mut app);
+        assert_eq!(server.state.is_snapped(&candidate.window), !owned);
+        assert!(!server.state.assist_touch.active());
+        assert!(app.data.touch_events.is_empty());
+    }
+}
+
+#[test]
+fn invalid_client_motion_cancels_using_last_real_samples_and_drains_until_lift() {
+    let mut server = TestServer::new();
+    let mut client = server.connect();
+    let window = server.window(&mut client, 800, 600);
+    completed_contacts(&mut server, &mut client, &window.surface);
+    send(&mut server, InputEvent::TouchMotion { event: sample(3, f64::NAN, 0.0, 21) });
+    frame(&mut server);
+    server.roundtrip(&mut client);
+    assert!(!client.data.touch_events.iter().any(|event| matches!(event, wl_touch::Event::Cancel)));
+    client.data.touch_events.clear();
+    send(&mut server, InputEvent::TouchMotion { event: sample(0, f64::NAN, 0.0, 22) });
+    server.roundtrip(&mut client);
+    assert_last_samples_then_cancel(&client);
+    client.data.touch_events.clear();
+    send(&mut server, InputEvent::TouchMotion { event: sample(1, f64::INFINITY, 0.0, 23) });
+    send(&mut server, InputEvent::TouchDown { event: sample(2, 300.0, 40.0, 24) });
+    for slot in [0, 1, 2] {
+        send(&mut server, InputEvent::TouchUp { event: sample(slot, 0.0, 0.0, 25) });
+    }
+    frame(&mut server);
+    server.roundtrip(&mut client);
+    assert!(!client.data.touch_events.iter().any(|event| matches!(event,
+        wl_touch::Event::Down { .. } | wl_touch::Event::Up { .. } | wl_touch::Event::Cancel | wl_touch::Event::Motion { .. })));
+    assert!(!server.state.touch_input.has_contacts());
+    send(&mut server, InputEvent::TouchDown { event: sample(0, 100.0, 100.0, 26) });
+    frame(&mut server);
+    server.roundtrip(&mut client);
+    assert!(client.data.touch_events.iter().any(|event| matches!(event, wl_touch::Event::Down { .. })));
+}
+
+#[test]
 fn overview_close_cancels_only_for_metadata_changes_on_the_pressed_window() {
     use crate::overview::card_controls;
     use smithay::backend::input::ButtonState;
