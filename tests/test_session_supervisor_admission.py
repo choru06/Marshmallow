@@ -91,6 +91,44 @@ class AdmissionTests(unittest.TestCase):
         self.assertTrue(all(b - a >= .05 for a, b in zip(attempts, attempts[1:])), attempts)
         self.assertEqual(list(self.runtime.iterdir()), [])
 
+    def test_recovery_never_replays_backlogged_logout(self):
+        real_accept = socket.socket.accept
+        remaining = [errno.EMFILE] * 4
+        drained = threading.Event()
+
+        def accept(server):
+            if remaining:
+                code = remaining.pop()
+                raise OSError(code, os.strerror(code))
+            try:
+                return real_accept(server)
+            except BlockingIOError:
+                drained.set()
+                raise
+
+        def requests(peer, endpoint):
+            peer.sendall(b'logout\n')
+            stale = peer.recv(32)
+            if stale != b'denied\n':
+                return stale, None, None
+            if not drained.wait(2):
+                raise TimeoutError('recovery backlog was not drained')
+
+            def request(command):
+                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as fresh:
+                    fresh.settimeout(4)
+                    fresh.connect(str(endpoint))
+                    fresh.sendall(command)
+                    return fresh.recv(32)
+            return stale, request(b'probe\n'), request(b'logout\n')
+
+        thread, result = self.client(requests)
+        with patch.object(socket.socket, 'accept', accept):
+            self.assertEqual(self.supervise(5), 0)
+        thread.join(5)
+        self.assertEqual(result, [(b'denied\n', b'ready\n', b'accepted\n')])
+        self.assertEqual(list(self.runtime.iterdir()), [])
+
     def test_clock_failure_during_admission_does_not_leave_stale_selector_key(self):
         real_clock = supervisor.request_clock
         calls = []
