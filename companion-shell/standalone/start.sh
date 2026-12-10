@@ -98,7 +98,8 @@ export MARSHMALLOW_COMPOSITOR="$backend"
 export MARSHMALLOW_DAEMON="$daemon"
 if [ "$mode" = --probe ]; then
     command -v timeout >/dev/null || fail 'IPC 진단에는 coreutils timeout이 필요합니다.'
-    exec timeout 20s "$daemon" --probe
+    # A stuck probe may ignore TERM; bound the cleanup grace period too.
+    exec timeout --kill-after=2s 20s "$daemon" --probe
 fi
 printf 'compositor: %s\n' "$backend"
 printf 'daemon: %s\n' "$daemon"
