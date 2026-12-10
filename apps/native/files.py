@@ -44,10 +44,13 @@ def _key(value):
     return unicodedata.normalize('NFC', value).casefold()
 
 
+_NAME_DIGITS = re.compile(r'([0-9]+)')
+
+
 def _name_key(value):
     # Alternating text and ASCII digit runs keep comparisons type-safe.
     # Compare significant digits by length and text, avoiding integer limits.
-    parts = re.split(r'([0-9]+)', _key(value))
+    parts = _NAME_DIGITS.split(_key(value))
     padding = []
     for index in range(1, len(parts), 2):
         digits = parts[index]
