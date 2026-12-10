@@ -176,5 +176,43 @@ class OutputSafetyTests(unittest.TestCase):
             self.assertIn('Output control failed', errors.getvalue())
 
 
+class OutputConfirmationOwnershipTests(unittest.TestCase):
+    def test_confirmation_never_reacquires_a_changed_observation(self):
+        for backend in ('kwin', 'hyprland', 'wayfire', 'labwc', 'marshmallow'):
+            extra = ({'id': 7} if backend == 'kwin' else
+                     {'mode': '1920x1080@60', 'position': '0x0'} if backend == 'hyprland' else {})
+            original = out.row('DP-1', 1.0, 'normal', **extra)
+            applied = dict(original, scale=1.5, rotation='90')
+            for changed in (dict(applied, rotation='180'), dict(applied, scale=1.51),
+                            OSError('observation unavailable')):
+                with self.subTest(backend=backend, changed=changed):
+                    observations = ([original] if backend in ('wayfire', 'labwc', 'marshmallow') else [])
+                    observations += [applied, changed, applied, original]
+                    with patch.object(out, 'single_output', side_effect=observations) as read, \
+                         patch.object(out, 'apply_commands') as apply, \
+                         patch.object(out, 'run'), patch.object(out.time, 'sleep') as sleep:
+                        with self.assertRaisesRegex(ValueError, 'confirmation'):
+                            out.transact(backend, original, 1.5, '90', 'lua', lambda: True)
+                        self.assertEqual(apply.call_count, 1)
+                        self.assertEqual(read.call_count, 3 if backend in ('wayfire', 'labwc', 'marshmallow') else 2)
+                        sleep.assert_not_called()
+
+    def test_initial_delayed_observation_still_allows_normal_confirmation_or_rollback(self):
+        original = out.row('DP-1', 1.0, 'normal', id=7)
+        # The compositor may round scale. Keep the exact verified state.
+        applied = dict(original, scale=1.501, rotation='90')
+        for keep in (True, False):
+            with self.subTest(keep=keep):
+                observations = [original, applied, applied]
+                if not keep:
+                    observations.append(original)
+                with patch.object(out, 'single_output', side_effect=observations), \
+                     patch.object(out, 'apply_commands') as apply, \
+                     patch.object(out.time, 'sleep') as sleep:
+                    self.assertEqual(out.transact('kwin', original, 1.5, '90', '', lambda: keep), keep)
+                    self.assertEqual(apply.call_count, 1 if keep else 2)
+                    sleep.assert_called_once_with(.2)
+
+
 if __name__ == '__main__':
     unittest.main()
