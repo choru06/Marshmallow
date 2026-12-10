@@ -40,11 +40,14 @@ def start_vm(plan):
     client, listener = open_channel()
     try:
         fd = listener.fileno()
-        process = subprocess.Popen(
+        # Complete fallible QMP setup before launching a detached supervisor.
+        # Once Popen succeeds, retain its handle without another setup step.
+        managed = ManagedVM(None, client)
+        managed.process = subprocess.Popen(
             [sys.executable, "-E", "-s", "-B", "-m", "apps.native.compat_vm", payload, str(fd)],
             cwd=str(root), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL, shell=False, start_new_session=True, pass_fds=(fd,))
-        return ManagedVM(process, client)
+        return managed
     except BaseException:
         client.close()
         raise

@@ -51,8 +51,9 @@ def checked_status(result):
 def open_channel():
     """Connect before unlinking the private Unix listener name."""
     listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    client = None
     try:
+        client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         with tempfile.TemporaryDirectory(prefix="mallow-qmp-", dir="/tmp") as directory:
             path = str(Path(directory) / "control")
             listener.bind(path)
@@ -61,8 +62,11 @@ def open_channel():
             client.connect(path)
         return client, listener
     except BaseException:
-        listener.close()
-        client.close()
+        try:
+            listener.close()
+        finally:
+            if client is not None:
+                client.close()
         raise
 
 
