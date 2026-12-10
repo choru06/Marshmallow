@@ -12,6 +12,7 @@ name: Atelier paired QML evidence
       - 'companion-shell/ThemeRecipeCard.qml'
       - 'companion-shell/Config.qml'
       - 'tests/render_atelier.py'
+      - 'tests/render_role_curvature.py'
       - '.github/workflows/atelier-evidence.yml'
 
 permissions:
@@ -52,6 +53,10 @@ jobs:
           python="$RUNNER_TEMP/atelier-qt/bin/python"
           "$python" -B candidate/tests/render_atelier.py --repo baseline --output-dir "$RUNNER_TEMP/atelier-evidence/baseline"
           "$python" -B candidate/tests/render_atelier.py --repo candidate --candidate --output-dir "$RUNNER_TEMP/atelier-evidence/candidate"
+          for version in baseline candidate; do
+            "$python" -B candidate/tests/render_role_curvature.py --repo "$version" \
+              --output-dir "$RUNNER_TEMP/atelier-evidence/$version/role-curvature"
+          done
       - name: Upload actual PNG and timing reports
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1

@@ -146,6 +146,7 @@ MallowWindow {
                         }
                     }
                     MallowCard {
+                        objectName: "sampleRoleCard"
                         theme: root.theme
                         Layout.fillWidth: true
                         implicitHeight: samples.implicitHeight + 24
