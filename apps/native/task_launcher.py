@@ -113,14 +113,17 @@ def _register(folder, directory, expected, desktop_id):
     with os.fdopen(fd, 'wb') as stream:
         owned = _inode(os.fstat(stream.fileno()))
         published = False
+        written = None
         try:
             stream.write(expected)
             stream.flush()
             os.fchmod(stream.fileno(), 0o644)
+            written = _signature(os.fstat(stream.fileno()))
             os.fsync(stream.fileno())
             _check_directory(folder, directory)
             staged = _entry_stamp(directory, temporary)
-            if staged is None or _signature(staged) != _signature(os.fstat(stream.fileno())):
+            if (staged is None or _signature(staged) != written
+                    or _signature(os.fstat(stream.fileno())) != written):
                 raise ValueError('launcher staging file changed')
             try:
                 # Publish the pinned, synced inode rather than resolving the
@@ -135,9 +138,17 @@ def _register(folder, directory, expected, desktop_id):
             # Only clean up our own inode, never an observed replacement.
             staged = _entry_stamp(directory, temporary)
             if staged is not None and _inode(staged) == owned:
-                os.unlink(temporary, dir_fd=directory)
-                # Persist the publication and removal of the staging name.
-                os.fsync(directory)
+                observed = _signature(staged)
+                # Creating the published hard link changes nlink and ctime.
+                # Before publication, even a ctime-only edit must be preserved.
+                linked = (published and written is not None
+                          and observed[:4] == written[:4]
+                          and observed[4] == written[4] + 1
+                          and observed[5:7] == written[5:7])
+                if written is None or observed == written or linked:
+                    os.unlink(temporary, dir_fd=directory)
+                    # Persist the publication and removal of the staging name.
+                    os.fsync(directory)
         _check_directory(folder, directory)
         if published:
             named = _entry_stamp(directory, desktop_id)
@@ -165,22 +176,25 @@ def _upgrade(folder, directory, expected, desktop_id, previous, signature):
     with os.fdopen(fd, 'wb') as stream:
         owned = _inode(os.fstat(stream.fileno()))
         written = None
+        exchanged = False
         try:
             stream.write(expected)
             stream.flush()
             os.fchmod(stream.fileno(), 0o644)
-            os.fsync(stream.fileno())
             written = _signature(os.fstat(stream.fileno()))
+            os.fsync(stream.fileno())
             _check_directory(folder, directory)
             if _inspect(directory, previous, desktop_id) != ('registered', signature):
                 return 'conflict'
             staged = _entry_stamp(directory, temporary)
-            if staged is None or _signature(staged) != written:
+            if (staged is None or _signature(staged) != written
+                    or _signature(os.fstat(stream.fileno())) != written):
                 return 'conflict'
 
             # An exchange retains the displaced entry even if an outside writer
             # changes the live name after the final preflight observation.
             _exchange_entries(directory, temporary, desktop_id)
+            exchanged = True
             state, installed = _inspect(directory, expected, desktop_id)
             if state != 'registered' or installed[:-1] != written[:-1]:
                 return 'conflict'
@@ -208,7 +222,8 @@ def _upgrade(folder, directory, expected, desktop_id, previous, signature):
             if staged is not None and _inode(staged) == owned:
                 # Remove only our own stage. An edited replacement is preserved
                 # even if the editor kept the original inode.
-                if written is None or _signature(staged)[:-1] == written[:-1]:
+                if (written is None or _signature(staged) == written
+                        or (exchanged and _signature(staged)[:-1] == written[:-1])):
                     os.unlink(temporary, dir_fd=directory)
                     staged = None
             os.fsync(directory)
