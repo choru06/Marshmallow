@@ -6,7 +6,7 @@ const path=require("node:path");
 const source=fs.readFileSync(path.join(__dirname,"../companion-shell/MediaSeekBar.qml"),"utf8");
 function fixture(){
     const events=[];
-    const scope={paintReady:true,editing:false,invalidated:false,coordinatePending:false,inputActive:true,
+    const scope={paintReady:true,editing:false,invalidated:false,terminalEdit:null,coordinatePending:false,inputActive:true,
         durationKnown:true,duration:240,playhead:180,paintedPosition:0.5,media:{},currentTrackKey:"a",
         gestureMedia:null,gestureTrack:"",gestureDuration:0,draftPosition:0,movedDuringEdit:false,
         seek:{position:0.75,value:180,pressed:false},seekMotion:{spatial:true},
