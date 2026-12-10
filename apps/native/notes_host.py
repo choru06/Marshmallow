@@ -75,9 +75,10 @@ class NotesHost(AppHost):
         try:
             value = method(*args)
         except (NotesError, OSError, sqlite3.Error, OverflowError, UnicodeError) as exc:
-            self._status = self._message(exc)
+            message = self._message(exc)
+            self._status = message
             self.notesChanged.emit()
-            return {"ok": False, "error": self._status}
+            return {"ok": False, "error": message}
         self._status = ""
         self.notesChanged.emit()
         return {"ok": True, "value": value}
@@ -127,11 +128,13 @@ class NotesHost(AppHost):
     def _local_file(self, operation, url, *args):
         if self._store is None:
             return {"ok": False, "error": self._status}
-        path = url.toLocalFile() if url.isLocalFile() and url.host() in ("", "localhost") else ""
+        path = (url.toLocalFile() if url.isLocalFile() and url.host() in ("", "localhost")
+                and not url.hasQuery() and not url.hasFragment() else "")
         if not path or "\0" in path or not Path(path).is_absolute():
-            self._status = MESSAGES["invalid-backup-path"]
+            message = MESSAGES["invalid-backup-path"]
+            self._status = message
             self.notesChanged.emit()
-            return {"ok": False, "error": self._status}
+            return {"ok": False, "error": message}
         return self._call(operation, self._store, path, *args)
 
     @Slot(QUrl, result="QVariantMap")
@@ -175,11 +178,12 @@ class NotesHost(AppHost):
             value = method(*args)
         except (NotesError, OSError, sqlite3.Error, OverflowError, UnicodeError) as error:
             if getattr(error, "code", None) == "unsafe-storage":
-                self._draft_status = "복구용 저장소가 변경되어 초안 상태를 확인하지 못했습니다. 현재 내용을 직접 저장하고 메모를 다시 여세요."
+                message = "복구용 저장소가 변경되어 초안 상태를 확인하지 못했습니다. 현재 내용을 직접 저장하고 메모를 다시 여세요."
             else:
-                self._draft_status = "복구용 초안을 갱신하지 못했습니다. 이전 복구본은 유지됩니다. 직접 저장하세요."
+                message = "복구용 초안을 갱신하지 못했습니다. 이전 복구본은 유지됩니다. 직접 저장하세요."
+            self._draft_status = message
             self.draftChanged.emit()
-            return {"ok": False, "error": self._draft_status}
+            return {"ok": False, "error": message}
         self._draft_status = success
         self.draftChanged.emit()
         return {"ok": True, "value": value}
