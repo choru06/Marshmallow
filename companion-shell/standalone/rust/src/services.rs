@@ -616,8 +616,14 @@ impl RadioRequest {
         Some(Self{id,service,enabled,target,expires:Instant::now()+Duration::from_secs(timeout),level:None,join:None})
     }
     pub fn reply(&self, ok: bool, error: &str, value: Option<&Value>) -> Value {
-        json!({"version":1,"kind":"device-action","requestId":self.id,
-               "service":label(self.service),"ok":ok,"error":error,"value":value})
+        let mut reply = json!({"version":1,"kind":"device-action","requestId":self.id,
+               "service":label(self.service),"ok":ok,"error":error,"value":value});
+        if ok && self.service == NM && self.join.is_none() {
+            if let Some(name) = &self.target {
+                reply["confirmedProfile"] = json!(name);
+            }
+        }
+        reply
     }
 }
 
@@ -672,9 +678,14 @@ async fn saved_wifi_path(conn:&Connection,owner:&str,name:&str)->Result<OwnedObj
 }
 
 async fn profile_active(conn:&Connection,owner:&str,path:&OwnedObjectPath)->Result<bool,&'static str>{
+    profile_active_on(conn, owner, path, None).await
+}
+
+async fn profile_active_on(conn:&Connection,owner:&str,path:&OwnedObjectPath,expected:Option<&OwnedObjectPath>)->Result<bool,&'static str>{
     let nm=Proxy::new(conn,owner,NM_PATH,NM).await.map_err(|_|"unavailable")?;
     let active:Vec<OwnedObjectPath>=nm.get_property("ActiveConnections").await.map_err(|_|"unavailable")?;
     for active_path in active.iter().take(128){
+        if expected.is_some_and(|p| p != active_path) { continue; }
         let p=Proxy::new(conn,owner,active_path.as_str(),"org.freedesktop.NetworkManager.Connection.Active").await.map_err(|_|"unavailable")?;
         let connection:OwnedObjectPath=p.get_property("Connection").await.map_err(|_|"unavailable")?;
         let state:u32=p.get_property("State").await.map_err(|_|"unavailable")?;
@@ -683,11 +694,11 @@ async fn profile_active(conn:&Connection,owner:&str,path:&OwnedObjectPath)->Resu
     Ok(false)
 }
 
-async fn wifi_connect(conn:&Connection,req:&RadioRequest,owner:&str,target:&str)->Result<(),&'static str>{
+async fn wifi_connect(conn:&Connection,req:&RadioRequest,owner:&str,target:&str)->Result<OwnedObjectPath,&'static str>{
     let current=network(conn,owner).await.map_err(|_|"unavailable")?;
     if current["wifi"]["enabled"]!=true{return Err("blocked");}
     let path=saved_wifi_path(conn,owner,target).await?;
-    if profile_active(conn,owner,&path).await?{return Ok(());}
+    if profile_active(conn,owner,&path).await?{return Ok(path);}
     let nm=Proxy::new(conn,owner,NM_PATH,NM).await.map_err(|_|"unavailable")?;
     let any=OwnedObjectPath::try_from("/").map_err(|_|"unavailable")?;
     if req.expires<=Instant::now(){return Err("expired");}
@@ -695,7 +706,8 @@ async fn wifi_connect(conn:&Connection,req:&RadioRequest,owner:&str,target:&str)
     // Subscribe to the returned object on the original unique owner, then
     // read its state. Activation may have finished before subscription.
     let changes = saved_activation_changes(conn, owner, &active).await;
-    wait_saved_activation(conn, owner, &path, &active, changes, req.expires).await
+    wait_saved_activation(conn, owner, &path, &active, changes, req.expires).await?;
+    Ok(path)
 }
 
 const ACTIVE_CONNECTION: &str = "org.freedesktop.NetworkManager.Connection.Active";
@@ -724,7 +736,7 @@ async fn wait_saved_activation(conn: &Connection, owner: &str, path: &OwnedObjec
             .await.map_err(|_| "unconfirmed")?;
         let state = u32::try_from(state).map_err(|_| "unconfirmed")?;
         if state == 2 {
-            return if profile_active(conn, owner, path).await? { Ok(()) } else { Err("unconfirmed") };
+            return if profile_active_on(conn, owner, path, Some(active)).await? { Ok(()) } else { Err("unconfirmed") };
         }
         if state >= 3 || deadline <= Instant::now() { return Err("unconfirmed"); }
         let pause = SAVED_ACTIVATION_POLL.min(deadline.saturating_duration_since(Instant::now()));
@@ -785,7 +797,6 @@ async fn set_radio(conn:&Connection,req:&RadioRequest,owner:&str)->Result<(),&'s
     if req.expires<=Instant::now(){return Err("expired");}
     if let Some(target)=req.target.as_deref(){
         return match req.service{
-            NM=>wifi_connect(conn,req,owner,target).await,
             BLUEZ=>bt_connect(conn,req,owner,target).await,
             PPD=>{
                 let value=power_profiles(conn,owner).await.map_err(|_|"unavailable")?;
@@ -830,15 +841,25 @@ async fn radio_action_guarded(conn:&Connection,req:&RadioRequest,invalidated:&st
     let result=tokio::time::timeout_at(tokio::time::Instant::from_std(req.expires),async{
         let owner=unique_owner(conn,req.service).await.map_err(|_|"unavailable")?.ok_or("unavailable")?;
         if invalidated.get(){return Err("unavailable");}
-        let write=set_radio(conn,req,&owner).await;
+        let write = match (req.service, req.target.as_deref()) {
+            (NM, Some(name)) => wifi_connect(conn,req,&owner,name).await.map(Some),
+            _ => set_radio(conn,req,&owner).await.map(|()| None),
+        };
         // Refresh even when Set is rejected: a partial change is possible.
         let mut value=None;
+        let mut confirmed = false;
         for attempt in 0..4{
             if unique_owner(conn,req.service).await.map_err(|_|"unavailable")?.as_deref()!=Some(owner.as_str()){
                 return Err("unavailable");
             }
             value=match req.service{NM=>network(conn,&owner).await.ok(),PPD=>power_profiles(conn,&owner).await.ok(),_=>bluetooth(conn,&owner).await.ok()};
-            if write.is_err() || value.as_ref().is_some_and(|v|matches_request(req,v)) || attempt==3{break;}
+            confirmed = match (&write, &value) {
+                (Ok(Some(path)), Some(v)) => v["wifi"]["enabled"] == true && v["wifi"]["state"] == "connected"
+                    && profile_active(conn,&owner,path).await?,
+                (Ok(None), Some(v)) => matches_request(req,v),
+                _ => false,
+            };
+            if write.is_err() || confirmed || attempt==3{break;}
             tokio::time::sleep(Duration::from_millis(150)).await;
         }
         if unique_owner(conn,req.service).await.map_err(|_|"unavailable")?.as_deref()!=Some(owner.as_str()){
@@ -846,8 +867,8 @@ async fn radio_action_guarded(conn:&Connection,req:&RadioRequest,invalidated:&st
         }
         let error=match write{
             Err(e)=>e,
-            Ok(()) if value.as_ref().is_some_and(|v|matches_request(req,v))=>"",
-            Ok(())=>"unconfirmed"
+            Ok(_) if confirmed=>"",
+            Ok(_)=>"unconfirmed"
         };
         Ok((value,error))
     }).await;
@@ -1866,17 +1887,24 @@ mod tests {
     pub(super) const FAKE_PROFILE:&str="/org/freedesktop/NetworkManager/Settings/1";
     const FAKE_DUPLICATE:&str="/org/freedesktop/NetworkManager/Settings/2";
     const FAKE_ACTIVE:&str="/org/freedesktop/NetworkManager/ActiveConnection/1";
+    const FIRST_WIFI: &str = "/org/freedesktop/NetworkManager/Devices/2";
+    const FIRST_ACTIVE: &str = "/org/freedesktop/NetworkManager/ActiveConnection/2";
     pub(super) fn path(value:&str)->OwnedObjectPath{OwnedObjectPath::try_from(value).unwrap()}
     pub(super) fn text(value:&str)->OwnedValue{OwnedValue::try_from(zbus::zvariant::Value::from(value)).unwrap()}
     #[derive(Clone)]
-    struct FakeActivation{active:Arc<AtomicBool>,writes:Arc<AtomicUsize>}
+    struct FakeActivation{active:Arc<AtomicBool>,writes:Arc<AtomicUsize>,multi_adapter:bool}
     #[zbus::interface(name="org.freedesktop.NetworkManager")]
     impl FakeActivation{
         #[zbus(property)]fn wireless_enabled(&self)->bool{true}
         #[zbus(property)]fn wireless_hardware_enabled(&self)->bool{true}
-        fn get_devices(&self)->Vec<OwnedObjectPath>{vec![path(FAKE_WIFI)]}
+        fn get_devices(&self)->Vec<OwnedObjectPath>{
+            if self.multi_adapter {vec![path(FIRST_WIFI),path(FAKE_WIFI)]} else {vec![path(FAKE_WIFI)]}
+        }
         #[zbus(property)]fn active_connections(&self)->Vec<OwnedObjectPath>{
-            if self.active.load(Ordering::SeqCst){vec![path(FAKE_ACTIVE)]}else{vec![]}
+            let mut paths=Vec::new();
+            if self.multi_adapter {paths.push(path(FIRST_ACTIVE));}
+            if self.active.load(Ordering::SeqCst){paths.push(path(FAKE_ACTIVE));}
+            paths
         }
         fn activate_connection(&self,connection:OwnedObjectPath,device:OwnedObjectPath,specific:OwnedObjectPath)->zbus::fdo::Result<OwnedObjectPath>{
             if connection.as_str()!=FAKE_PROFILE||device.as_str()!="/"||specific.as_str()!="/"{return Err(zbus::fdo::Error::InvalidArgs("wrong profile".into()));}
@@ -1905,12 +1933,12 @@ mod tests {
         #[zbus(property)]fn state(&self)->u32{if self.0.load(Ordering::SeqCst){100}else{30}}
         #[zbus(property)]fn active_connection(&self)->OwnedObjectPath{if self.0.load(Ordering::SeqCst){path(FAKE_ACTIVE)}else{path("/")}}
     }
-    struct FakeActive;
+    struct FakeActive(&'static str, &'static str);
     #[zbus::interface(name="org.freedesktop.NetworkManager.Connection.Active")]
     impl FakeActive{
-        #[zbus(property)]fn connection(&self)->OwnedObjectPath{path(FAKE_PROFILE)}
+        #[zbus(property)]fn connection(&self)->OwnedObjectPath{path(self.0)}
         #[zbus(property)]fn state(&self)->u32{2}
-        #[zbus(property)]fn id(&self)->String{"Saved WiFi".into()}
+        #[zbus(property)]fn id(&self)->String{self.1.into()}
     }
 
     fn request(verb:&str,setting:&str)->RadioRequest{
@@ -1924,11 +1952,14 @@ mod tests {
         let duplicate=Arc::new(AtomicBool::new(false));
         let writes=Arc::new(AtomicUsize::new(0));
         let _server=zbus::connection::Builder::address(bus.address.as_str()).unwrap().name(NM).unwrap()
-            .serve_at(NM_PATH,FakeActivation{active:active.clone(),writes:writes.clone()}).unwrap()
+            .serve_at(NM_PATH,FakeActivation{active:active.clone(),writes:writes.clone(),multi_adapter:true}).unwrap()
             .serve_at(SETTINGS_PATH,FakeSettings(duplicate.clone())).unwrap()
             .serve_at(FAKE_PROFILE,FakeProfile).unwrap().serve_at(FAKE_DUPLICATE,FakeProfile).unwrap()
             .serve_at(FAKE_WIFI,FakeConnectedDevice(active)).unwrap()
-            .serve_at(FAKE_ACTIVE,FakeActive).unwrap().build().await.unwrap();
+            .serve_at(FIRST_WIFI,ObservedDevice { kind:2, connection:path(FIRST_ACTIVE), delay:Duration::ZERO,
+                concurrent:Arc::new(AtomicUsize::new(0)), peak:Arc::new(AtomicUsize::new(0)) }).unwrap()
+            .serve_at(FIRST_ACTIVE,FakeActive(FAKE_DUPLICATE,"First WiFi")).unwrap()
+            .serve_at(FAKE_ACTIVE,FakeActive(FAKE_PROFILE,"Saved WiFi")).unwrap().build().await.unwrap();
         let client=bus.client().await;
         assert_eq!(radio_action(&client,&request("wifi-connect","Not saved")).await.1,"target-unavailable");
         duplicate.store(true,Ordering::SeqCst);
@@ -1937,9 +1968,28 @@ mod tests {
         duplicate.store(false,Ordering::SeqCst);
         let (value,error)=radio_action(&client,&request("wifi-connect","Saved WiFi")).await;
         assert_eq!(error,"");
-        assert_eq!(value.unwrap()["wifi"]["name"],"Saved WiFi");
+        let reply = request("wifi-connect","Saved WiFi").reply(true,error,value.as_ref());
+        assert_eq!(reply["value"]["wifi"]["name"],"First WiFi");
+        assert_eq!(reply["confirmedProfile"],"Saved WiFi");
         assert_eq!(radio_action(&client,&request("wifi-connect","Saved WiFi")).await.1,"");
         assert_eq!(writes.load(Ordering::SeqCst),1);
+    }
+
+    #[tokio::test(flavor="current_thread")]
+    #[ignore = "requires private dbus-daemon"]
+    async fn private_bus_wifi_saved_profile_rejects_wrong_activation_object() {
+        let bus = PrivateBus::start();
+        let _server = zbus::connection::Builder::address(bus.address.as_str()).unwrap().name(NM).unwrap()
+            .serve_at(NM_PATH, FakeActivation { active:Arc::new(AtomicBool::new(true)),
+                writes:Arc::new(AtomicUsize::new(0)), multi_adapter:true }).unwrap()
+            .serve_at(FIRST_ACTIVE, FakeActive(FAKE_DUPLICATE,"Saved WiFi")).unwrap()
+            .serve_at(FAKE_ACTIVE, FakeActive(FAKE_PROFILE,"Saved WiFi")).unwrap().build().await.unwrap();
+        let client = bus.client().await;
+        let owner = unique_owner(&client,NM).await.unwrap().unwrap();
+        // Another active object uses the requested profile, but the object
+        // returned by ActivateConnection points at a different settings path.
+        assert_eq!(wait_saved_activation(&client,&owner,&path(FAKE_PROFILE),&path(FIRST_ACTIVE),
+            None,Instant::now()+Duration::from_secs(2)).await,Err("unconfirmed"));
     }
 
     struct DelayedSavedActive {
@@ -1966,7 +2016,7 @@ mod tests {
         let reads = Arc::new(AtomicUsize::new(0));
         let observed = Arc::new(tokio::sync::Notify::new());
         let server = zbus::connection::Builder::address(bus.address.as_str()).unwrap().name(NM).unwrap()
-            .serve_at(NM_PATH, FakeActivation { active: ready.clone(), writes: Arc::new(AtomicUsize::new(0)) }).unwrap()
+            .serve_at(NM_PATH, FakeActivation { active: ready.clone(), writes: Arc::new(AtomicUsize::new(0)), multi_adapter:false }).unwrap()
             .serve_at(FAKE_ACTIVE, DelayedSavedActive { ready: ready.clone(), reads: reads.clone(), observed: observed.clone() }).unwrap()
             .build().await.unwrap();
         let client = bus.client().await;

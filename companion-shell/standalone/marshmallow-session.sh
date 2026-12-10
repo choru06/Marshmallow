@@ -98,6 +98,17 @@ else
     fi
 fi
 compositor=${MARSHMALLOW_COMPOSITOR_BIN:-marshmallow-compositor}
+if [ -z "${MARSHMALLOW_DAEMON:-}" ]; then
+    shell_dir=${SHELL_START%/*}
+    if [ -n "$SHELL_START" ] && [ -x "$shell_dir/bin/marshmallow-daemon" ]; then
+        MARSHMALLOW_DAEMON=$shell_dir/bin/marshmallow-daemon
+    elif [ -n "$SHELL_START" ] && [ -x "$shell_dir/../build/standalone-rust/release/marshmallow-daemon" ]; then
+        MARSHMALLOW_DAEMON=$shell_dir/../build/standalone-rust/release/marshmallow-daemon
+    else
+        MARSHMALLOW_DAEMON=marshmallow-daemon
+    fi
+fi
+export MARSHMALLOW_DAEMON
 
 if [ "$check" = 1 ]; then
     ready=0
@@ -110,18 +121,7 @@ if [ "$check" = 1 ]; then
         fi
     }
     report_required marshmallow-compositor "$compositor"
-    daemon=${MARSHMALLOW_DAEMON:-}
-    if [ -z "$daemon" ]; then
-        shell_dir=${SHELL_START%/*}
-        if [ -n "$SHELL_START" ] && [ -x "$shell_dir/bin/marshmallow-daemon" ]; then
-            daemon=$shell_dir/bin/marshmallow-daemon
-        elif [ -n "$SHELL_START" ] && [ -x "$shell_dir/../build/standalone-rust/release/marshmallow-daemon" ]; then
-            daemon=$shell_dir/../build/standalone-rust/release/marshmallow-daemon
-        else
-            daemon=marshmallow-daemon
-        fi
-    fi
-    report_required marshmallow-daemon "$daemon"
+    report_required marshmallow-daemon "$MARSHMALLOW_DAEMON"
     if [ -n "$SHELL_START" ]; then
         printf 'required: shell start.sh: %s\n' "$SHELL_START"
     else
@@ -171,10 +171,12 @@ shell_quote() {
     printf "'"
 }
 
-# Quote the assignment as shell data, including quotes, dollars and backticks in
-# installation paths. The spawn command also stays usable outside this process.
-spawn="SHELL_START=$(shell_quote "$SHELL_START"); "'dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP XDG_SESSION_TYPE DISPLAY '"$cursor_vars"' >/dev/null 2>&1 || true; systemctl --user import-environment WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP XDG_SESSION_TYPE DISPLAY '"$cursor_vars"' >/dev/null 2>&1 || true; sh "$SHELL_START" --run'
+spawn="exec sh $(shell_quote "$SHELL_START") --run"
 if [ "$mode" = native ]; then
+    # The compositor sets WAYLAND_DISPLAY in the child. Only a login
+    # session owns the service managers' activation environment.
+    activation_vars="WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP XDG_SESSION_TYPE DISPLAY $cursor_vars"
+    spawn="dbus-update-activation-environment --systemd $activation_vars >/dev/null 2>&1 || true; systemctl --user import-environment $activation_vars >/dev/null 2>&1 || true; $spawn"
     # Native KMS refuses to combine with the config autostart list.
     set -- --backend headless --no-autostart --headless-gles --native-output auto auto \
         --render-node auto --native-gbm --input-auto --native-resume

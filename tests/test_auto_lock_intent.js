@@ -9,7 +9,7 @@ function fixture() {
     const timer={running:false,stop(){this.running=false},restart(){this.running=true}};
     const s={started:true,watching:true,grace:timer,gracePassed:true,idle:true,attempted:false,
         minutes:5,epoch:1,message:"",dispatchGate:{intent:null},qsTr:x=>x,
-        Quickshell:{shellPath:x=>x},locking:{running:false,epoch:0,start(args){requests.push(args);return true}}};
+        executable:"/fixture/marshmallow-daemon",locking:{running:false,epoch:0,start(args){requests.push(args);return true}}};
     const names=["retireLockIntent","resetInterval","lockIntentCurrent","considerLock","idleObserved"];
     const funcs=names.map(name=>{
         const i=source.indexOf("    function "+name+"(");
@@ -58,7 +58,7 @@ test("one live idle observation dispatches once, and the next actual idle may di
     const {s,requests}=fixture();
     assert.equal(s.considerLock(),true);
     assert.equal(s.considerLock(),false);
-    assert.equal(requests.length,1);
+    assert.deepEqual(requests,[[s.executable,"--auto-lock","lock"]]);
     s.idle=false;s.idleObserved();s.idle=true;s.idleObserved();
     assert.equal(requests.length,2);
 });

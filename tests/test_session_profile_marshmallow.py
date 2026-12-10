@@ -13,7 +13,6 @@ import sys
 import tempfile
 import tomllib
 import unittest
-from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 STANDALONE = ROOT / "companion-shell/standalone"
@@ -192,9 +191,6 @@ class MarshmallowLauncherTests(unittest.TestCase):
                     self.assertEqual(command[command.index("--transform") + 1], "90")
                     self.assertIn("--allow-active-takeover", command)
                 spawn = command[command.index("--spawn") + 1]
-                self.assertIn("dbus-update-activation-environment --systemd WAYLAND_DISPLAY", spawn)
-                self.assertIn("XDG_SESSION_TYPE DISPLAY", spawn)
-                self.assertIn("systemctl --user import-environment WAYLAND_DISPLAY", spawn)
                 self.assertIn("--run", spawn)
         self.assertFalse((self.root / "state").exists(), "dry-run must not create logs")
 
@@ -209,7 +205,7 @@ class MarshmallowLauncherTests(unittest.TestCase):
                 if size:
                     self.env["XCURSOR_SIZE"] = size
                     self.env["XCURSOR_THEME"] = theme
-                command = self.command(self.launch("--nested", "--no-xwayland", "--dry-run"))
+                command = self.command(self.launch("--native", "--no-xwayland", "--dry-run"))
                 spawn = command[command.index("--spawn") + 1]
                 dbus, systemd = spawn.split("systemctl --user import-environment", 1)
                 names = "XCURSOR_SIZE XCURSOR_THEME" if theme else "XCURSOR_SIZE"
@@ -217,6 +213,35 @@ class MarshmallowLauncherTests(unittest.TestCase):
                 self.assertIn("DISPLAY %s >/dev/null" % names, dbus)
                 self.assertIn("DISPLAY %s >/dev/null" % names, systemd)
                 self.assertEqual("XCURSOR_THEME" in spawn, bool(theme))
+
+    def test_only_native_login_exports_child_display_to_service_managers(self):
+        # Run the published spawn command with an isolated PATH. The fake
+        # compositor supplies the child socket just before launching the shell.
+        (self.tools / "sh").symlink_to(shutil.which("sh"))
+        self.tool("marshmallow-compositor",
+                  'while [ "$1" != "--spawn" ]; do shift; done\n'
+                  'WAYLAND_DISPLAY=wayland-child exec sh -c "$2"\n')
+        trace = self.root / "activation"
+        self.env["TRACE"] = str(trace)
+        for manager in ("dbus-update-activation-environment", "systemctl"):
+            self.tool(manager, 'echo "${0##*/} $WAYLAND_DISPLAY $*" >> "$TRACE"\n')
+        shell_dir = self.root / "session shell"
+        shell_dir.mkdir()
+        (shell_dir / "start.sh").write_text('echo "shell $WAYLAND_DISPLAY $1" >> "$TRACE"\n')
+        self.env["MARSHMALLOW_SHELL_DIR"] = str(shell_dir)
+        self.env["WAYLAND_DISPLAY"] = "wayland-parent"
+        for flags in ((), ("--nested",), ("--native",)):
+            with self.subTest(flags=flags):
+                trace.write_text("")
+                result = self.launch(*flags)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                calls = trace.read_text().splitlines()
+                self.assertEqual(calls[-1], "shell wayland-child --run")
+                expected = ["dbus-update-activation-environment", "systemctl"] if flags == ("--native",) else []
+                self.assertEqual([call.split()[0] for call in calls[:-1]], expected)
+                for call in calls[:-1]:
+                    self.assertIn("wayland-child", call.split())
+                    self.assertIn("WAYLAND_DISPLAY", call.split())
 
     def test_launcher_script_is_valid_posix_sh(self):
         subprocess.run([shutil.which("sh"), "-n", str(STANDALONE / "marshmallow-session.sh")], check=True)
@@ -254,6 +279,26 @@ class MarshmallowLauncherTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertFalse(marker.exists())
 
+    def test_run_uses_same_bundled_daemon_as_check(self):
+        shell_dir = self.root / "local shell"
+        shell_dir.mkdir()
+        (shell_dir / "start.sh").write_text("exit 0\n")
+        bindir = shell_dir / "bin"
+        bindir.mkdir()
+        daemon = bindir / "marshmallow-daemon"
+        daemon.write_text("#!/bin/sh\nexit 0\n")
+        daemon.chmod(0o755)
+        self.env["MARSHMALLOW_SHELL_DIR"] = str(shell_dir)
+        self.tool("marshmallow-compositor", 'echo "${MARSHMALLOW_DAEMON:-missing}"\n')
+        for name in ("qs", "python3", "busctl"):
+            self.tool(name)
+        check = self.launch("--check")
+        self.assertEqual(check.returncode, 0, check.stderr)
+        self.assertIn(str(daemon), check.stdout)
+        launched = self.launch("--nested")
+        self.assertEqual(launched.returncode, 0, launched.stderr)
+        self.assertEqual(launched.stdout.strip(), str(daemon))
+
     def test_native_logs_rotate_but_nested_stderr_stays_on_terminal(self):
         self.tool("marshmallow-compositor", "echo compositor-output\necho compositor-error >&2\n")
         log = self.root / "state/marshmallow/compositor.log"
@@ -272,34 +317,8 @@ class MarshmallowLauncherTests(unittest.TestCase):
         self.assertIn("compositor-error", explicit.read_text())
 
 
-@unittest.skipUnless(os.name == "posix", "output control uses POSIX fcntl/termios")
-class MarshmallowOutputTests(unittest.TestCase):
-    def test_wlr_query_and_apply_adapter(self):
-        outputctl = load_module("outputctl")
-        self.assertIn("marshmallow", outputctl.BACKENDS)
-        raw = "eDP-1 Built-in display\n  Enabled: yes\n  Scale: 1.25\n  Transform: normal\n"
-        expected = [{"name": "eDP-1", "scale": 1.25, "rotation": "normal"}]
-        self.assertEqual(outputctl.parse_outputs("marshmallow", raw), expected)
-        with patch.object(outputctl, "run", return_value=raw) as run:
-            self.assertEqual(outputctl.current_outputs("marshmallow"), expected)
-            self.assertEqual(run.call_args.args[0], ["wlr-randr"])
-        self.assertEqual(outputctl.plan("marshmallow", expected[0], 1.5, "90"),
-                         [["wlr-randr", "--output", "eDP-1", "--scale", "1.5", "--transform", "90"]])
-
-    def test_transaction_rechecks_after_wlr_dryrun_and_preserves_external_change(self):
-        out = load_module("outputctl")
-        original = {"name": "DP-1", "scale": 1.0, "rotation": "normal"}
-        changed = dict(original, scale=1.5, rotation="90")
-        external = dict(changed, scale=2.0)
-        with patch.object(out, "single_output", side_effect=[original, changed, external]), \
-             patch.object(out, "run") as run, patch.object(out, "apply_commands") as apply:
-            with self.assertRaisesRegex(ValueError, "automatic rollback skipped"):
-                out.transact("marshmallow", original, 1.5, "90", "", lambda: False)
-            self.assertEqual(run.call_args.args[0], ["wlr-randr", "--dryrun", "--output", "DP-1",
-                                                   "--scale", "1.5", "--transform", "90"])
-            self.assertEqual(apply.call_args_list[0].args[0],
-                             [["wlr-randr", "--output", "DP-1", "--scale", "1.5", "--transform", "90"]])
-            self.assertEqual(apply.call_count, 1, "must not overwrite an external setting during rollback")
+# Output control for the marshmallow backend moved to `marshmallow-daemon --outputctl`:
+# companion-shell/standalone/rust/src/output_control_tests.rs (marshmallow_backend_*).
 
 
 class MarshmallowNightLightTests(unittest.TestCase):
