@@ -4210,7 +4210,7 @@ Item {
                 config.applyOptions(config.normalized({surfaceRoundness: roundness, animationsEnabled: false}));
                 wait(20);
                 const wifi = button("wifiToggle").background;
-                compare(wifi.radius, Math.min(roundness, wifi.height / 2), "toggle tile at " + roundness);
+                compare(wifi.radius, 12, "compact rounded rectangle at " + roundness);
                 const welcome = findChild(controls, "beginnerWelcome");
                 compare(welcome.radius, Math.min(roundness, welcome.height / 2), "group at " + roundness);
                 const timer = findChild(controls, "focusStart");

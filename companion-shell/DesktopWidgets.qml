@@ -122,18 +122,32 @@ PanelWindow {
             width: Math.min(320, board.fitWidth)
             sourceComponent: Rectangle {
                 objectName: "desktopCardsEmptyState"
-                implicitHeight: message.implicitHeight + 24
-                color: desktop.theme.card
-                radius: Math.max(4, Math.min(20, desktop.theme.radius))
-                border.width: 1
-                border.color: desktop.theme.stroke
+                implicitHeight: message.implicitHeight + 32
+                color: Qt.rgba(desktop.theme.card.r, desktop.theme.card.g, desktop.theme.card.b,
+                    desktop.theme.reduceTransparency === true || desktop.theme.highContrast === true ? 1 : desktop.theme.isDark ? 0.78 : 0.82)
+                radius: 16
+                border.width: desktop.theme.highContrast === true ? 2 : 1
+                border.color: desktop.theme.highContrast === true ? desktop.theme.ink
+                    : Qt.rgba(desktop.theme.ink.r, desktop.theme.ink.g, desktop.theme.ink.b, 0.10)
+                Rectangle {
+                    anchors.top: parent.top
+                    anchors.topMargin: 1
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.leftMargin: 16
+                    anchors.rightMargin: 16
+                    height: 1
+                    color: Qt.rgba(1, 1, 1, desktop.theme.isDark ? 0.16 : 0.64)
+                    visible: desktop.theme.highContrast !== true && desktop.theme.reduceTransparency !== true
+                    Accessible.ignored: true
+                }
 
                 ColumnLayout {
                     id: message
                     anchors.left: parent.left
                     anchors.right: parent.right
                     anchors.top: parent.top
-                    anchors.margins: 12
+                    anchors.margins: 16
                     spacing: 8
                     Item {
                         Layout.fillWidth: true
@@ -153,6 +167,7 @@ PanelWindow {
                             text: "×"
                             label: "바탕 화면 카드 안내 닫기"
                             plain: true
+                            curve: 12
                             anchors.top: parent.top
                             anchors.right: parent.right
                             onClicked: desktop.emptyDismissed = true
@@ -173,6 +188,7 @@ PanelWindow {
                         Layout.alignment: Qt.AlignHCenter
                         text: "카드 고르기"
                         accent: true
+                        curve: 12
                         onClicked: desktop.shell.openCustomization("widgets")
                     }
                 }
