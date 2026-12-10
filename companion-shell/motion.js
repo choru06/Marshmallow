@@ -308,19 +308,28 @@ function choiceDefinition(key) {
     return typeof key === "string" ? choiceDefinitions[key] : undefined;
 }
 
+// Three controls remain top-level for compatibility with existing files.
+var persistedControls = controls.filter(function(item) {
+    return ["speed", "motionStrength", "motionDistance"].indexOf(item.key) === -1;
+});
+
 function normalizeOverrides(input) {
     var result = {};
     if (!record(input)) return result;
-    controls.forEach(function(item) {
-        // These three remain top-level for compatibility with existing files.
-        if (["speed", "motionStrength", "motionDistance"].indexOf(item.key) !== -1) return;
-        var value = bounded(input[item.key], item.defaultValue, item.min, item.max);
+    for (var i = 0; i < persistedControls.length; i++) {
+        var item = persistedControls[i];
+        var raw = input[item.key];
+        if (raw === undefined) continue;
+        var value = bounded(raw, item.defaultValue, item.min, item.max);
         if (value !== item.defaultValue) result[item.key] = value;
-    });
-    choices.forEach(function(item) {
-        var value = known(item.options, input[item.key], "auto");
+    }
+    for (var i = 0; i < choices.length; i++) {
+        var item = choices[i];
+        var raw = input[item.key];
+        if (raw === undefined) continue;
+        var value = known(item.options, raw, "auto");
         if (value !== "auto") result[item.key] = value;
-    });
+    }
     if (input.ambientEnabled === false) result.ambientEnabled = false;
     // Preserve the effective ordered control points in saved/shared recipes.
     if (result.curveX1 !== undefined || result.curveX2 !== undefined) {
