@@ -364,6 +364,7 @@ pub fn register(state: &mut State, event_loop: WinitEventLoop, handle: &LoopHand
             }
             WinitEvent::CloseRequested => {
                 info!("nested window closed");
+                state.handle_output_removed(&state.output.clone());
                 state.loop_signal.stop();
             }
             WinitEvent::Focus(false) => {

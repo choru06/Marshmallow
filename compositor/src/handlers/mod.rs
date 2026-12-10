@@ -182,10 +182,14 @@ impl State {
         while let Some(parent) = smithay::wayland::compositor::get_parent(&root) {
             root = parent;
         }
-        let window_scale = self.window_for_surface(&root).and_then(|window| {
+        // Space's output-enter cache is refreshed after dispatch. A client may
+        // request fractional scale in the same dispatch that moves its window.
+        let window_scale = self.window_for_surface(&root)
+            .and_then(|window| self.space.element_bbox(&window)).and_then(|bbox| {
             self.space
-                .outputs_for_element(&window)
-                .into_iter()
+                .outputs()
+                .filter(|output| self.space.output_geometry(output)
+                    .is_some_and(|geometry| geometry.intersection(bbox).is_some()))
                 .map(|output| output.current_scale().fractional_scale())
                 .fold(None::<f64>, |max, scale| Some(max.map_or(scale, |max| max.max(scale))))
         });

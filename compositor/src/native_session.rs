@@ -457,7 +457,6 @@ mod tests {
         }
     }
 
-
     #[test]
     fn pause_releases_seat_keys_missing_from_the_physical_tracker() {
         let mut server = TestServer::new();

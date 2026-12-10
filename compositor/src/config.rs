@@ -1346,6 +1346,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn all_default_shortcuts_are_unique_and_reachable() {
+        let bindings = default_bindings();
+        for (index, binding) in bindings.iter().enumerate() {
+            assert!(!bindings[..index].iter().any(|other| other.combo == binding.combo),
+                "duplicate default shortcut: {:?}", binding.combo);
+            assert_eq!(find_binding(&bindings, binding.combo.modifiers, &[binding.combo.keysym]),
+                Some(binding), "default shortcut must reach its own action");
+        }
+    }
+
+    #[test]
     fn layout_switch_binding_is_unique_and_configurable() {
         let config = parse("").unwrap();
         let combo = parse_combo("Super+space").unwrap();

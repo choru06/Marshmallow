@@ -43,7 +43,15 @@ impl XdgShellHandler for State {
     fn new_toplevel(&mut self, surface: ToplevelSurface) {
         // Advertised with the initial configure so clients never open oversized.
         let bounds = self.toplevel_bounds();
-        surface.with_pending_state(|state| state.bounds = Some(bounds));
+        surface.with_pending_state(|state| {
+            state.bounds = Some(bounds);
+            // Smithay's default also includes WindowMenu, which we do not implement.
+            state.capabilities.replace([
+                xdg_toplevel::WmCapabilities::Maximize,
+                xdg_toplevel::WmCapabilities::Fullscreen,
+                xdg_toplevel::WmCapabilities::Minimize,
+            ]);
+        });
         // Mapped on the first commit with a buffer (see `handle_xdg_commit`).
         self.unmapped.push(Window::new_wayland_window(surface));
     }

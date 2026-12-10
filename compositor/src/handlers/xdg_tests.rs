@@ -18,6 +18,26 @@ use crate::test_support::{TestClient, TestServer};
 const BTN_LEFT: u32 = 0x110;
 
 #[test]
+fn initial_configure_advertises_only_supported_wm_capabilities() {
+    use wayland_protocols::xdg::shell::client::xdg_toplevel::WmCapabilities;
+    let mut server = TestServer::new();
+    let mut client = server.connect();
+    let window = server.window(&mut client, 200, 150);
+    let (_, capabilities) = client.data.toplevel_capabilities.iter()
+        .find(|(toplevel, _)| toplevel == &window.toplevel)
+        .expect("initial configure must advertise wm_capabilities to v5 clients");
+    let mut actual = capabilities.clone();
+    actual.sort_unstable();
+    let mut expected = vec![
+        WmCapabilities::Maximize as u32,
+        WmCapabilities::Fullscreen as u32,
+        WmCapabilities::Minimize as u32,
+    ];
+    expected.sort_unstable();
+    assert_eq!(actual, expected, "window-menu requests are not implemented");
+}
+
+#[test]
 fn initial_window_rule_is_one_configure_map_decision() {
     use crate::{shell::window_rule_opacity, window_rules::{parse_window_rules, RawWindowRule}};
     let mut server = TestServer::new();

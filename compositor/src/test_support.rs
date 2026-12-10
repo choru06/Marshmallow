@@ -364,6 +364,7 @@ pub(crate) struct TestClientState {
     pub membership_flags: Vec<(u32, u32)>,
     pub configures: Vec<(XdgSurface, u32)>,
     pub close_requests: Vec<XdgToplevel>,
+    pub toplevel_capabilities: Vec<(XdgToplevel, Vec<u32>)>,
     pub dismissed_popups: Vec<XdgPopup>,
     pub popup_configures: Vec<(XdgPopup, (i32, i32, i32, i32))>,
     pub popup_repositions: Vec<(XdgPopup, u32)>,
@@ -609,6 +610,12 @@ impl Dispatch<XdgToplevel, ()> for TestClientState {
                 state.toplevel_sizes.push((toplevel.clone(), (width, height)));
             }
             xdg_toplevel::Event::Close => state.close_requests.push(toplevel.clone()),
+            xdg_toplevel::Event::WmCapabilities { capabilities } => {
+                state.toplevel_capabilities.push((toplevel.clone(), capabilities
+                    .chunks_exact(4)
+                    .map(|bytes| u32::from_ne_bytes(bytes.try_into().unwrap()))
+                    .collect()));
+            }
             _ => {}
         }
     }

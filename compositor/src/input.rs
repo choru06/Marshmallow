@@ -634,7 +634,9 @@ impl State {
             // Quit always works so a broken client can never trap the user.
             // Bindings marked `allow_when_locked = true` (e.g. media/brightness)
             // remain usable on the lock screen unless a client inhibits shortcuts.
-            let allowed = matches!(binding.action, Action::Quit | Action::ReleasePointer | Action::SwitchKeyboardLayout)
+            let allowed = matches!(binding.action, Action::Quit | Action::ReleasePointer)
+                || (matches!(binding.action, Action::SwitchKeyboardLayout)
+                    && !state.seat.keyboard_shortcuts_inhibited())
                 || (binding.allow_when_locked && !state.seat.keyboard_shortcuts_inhibited())
                 || !(state.lock.is_locked() || state.seat.keyboard_shortcuts_inhibited());
             if !allowed {
