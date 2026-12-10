@@ -119,8 +119,8 @@ Item {
             const selector=control("themeCompareBackdrop");
             selector.chooseIndex(1);
             compare(day.backdropSample,"black");
-            fuzzyCompare(panel.color.a,0.96,0.005);
-            fuzzyCompare(dock.color.a,0.96,0.005);
+            fuzzyCompare(panel.color.a,0.84,0.005);
+            fuzzyCompare(dock.color.a,0.84,0.005);
             compare(findChild(day,"previewControl").color.a,1);
             compare(findChild(day,"previewWidget").color.a,1);
             verify(waitForRendering(day));

@@ -57,15 +57,16 @@ jobs:
           export XDG_RUNTIME_DIR="$(mktemp -d "$RUNNER_TEMP/atelier-runtime.XXXXXXXX")"
           trap 'rm -rf -- "$XDG_RUNTIME_DIR"' EXIT
           python="$RUNNER_TEMP/atelier-qt/bin/python"
+          "$python" -B candidate/tests/render_atelier.py --self-test --output-dir "$RUNNER_TEMP/atelier-evidence/capture-checks"
+          "$python" -B candidate/tests/render_role_curvature.py --self-test
           "$python" -B candidate/tests/render_atelier.py --repo baseline --output-dir "$RUNNER_TEMP/atelier-evidence/baseline"
           "$python" -B candidate/tests/render_atelier.py --repo candidate --candidate --output-dir "$RUNNER_TEMP/atelier-evidence/candidate"
           "$python" -B candidate/tests/render_role_optics.py --repo baseline --output-dir "$RUNNER_TEMP/atelier-evidence/baseline/role-optics"
           "$python" -B candidate/tests/render_role_optics.py --repo candidate --candidate --output-dir "$RUNNER_TEMP/atelier-evidence/candidate/role-optics"
-
-          for version in baseline candidate; do
-            "$python" -B candidate/tests/render_role_curvature.py --repo "$version" \
-              --output-dir "$RUNNER_TEMP/atelier-evidence/$version/role-curvature"
-          done
+          "$python" -B candidate/tests/render_role_curvature.py --repo baseline \
+            --output-dir "$RUNNER_TEMP/atelier-evidence/baseline/role-curvature"
+          "$python" -B candidate/tests/render_role_curvature.py --repo candidate --candidate \
+            --output-dir "$RUNNER_TEMP/atelier-evidence/candidate/role-curvature"
       - name: Upload actual PNG and timing reports
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1

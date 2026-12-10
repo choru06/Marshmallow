@@ -8,7 +8,6 @@ import QtQuick.Layouts
 import "icons/Fluent.js" as Fluent
 import "Format.js" as Format
 import "IslandTimerDial.js" as TimerDial
-import "ThemeCatalog.js" as Catalog
 import "ArtworkGeometry.js" as ArtworkGeometry
 
 // One compact glance, with all ongoing activities available together when opened.

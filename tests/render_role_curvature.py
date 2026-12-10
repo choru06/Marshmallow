@@ -88,7 +88,32 @@ Rectangle {
 '''
 
 
-def run(app, repo, output):
+def validate_support(root, candidate):
+    supported = bool(root.property("supported"))
+    if candidate and not supported:
+        raise RuntimeError("Candidate lacks independent role curvature support")
+    return supported
+
+
+def self_test():
+    """Missing support may produce baseline evidence, never candidate evidence."""
+    import unittest
+    from PySide6.QtCore import QObject
+
+    class SupportChecks(unittest.TestCase):
+        def runTest(self):
+            root = QObject()
+            root.setProperty("supported", False)
+            self.assertFalse(validate_support(root, False))
+            with self.assertRaisesRegex(RuntimeError, "Candidate lacks"):
+                validate_support(root, True)
+            root.setProperty("supported", True)
+            self.assertTrue(validate_support(root, True))
+
+    return 0 if unittest.TextTestRunner(verbosity=2).run(SupportChecks()).wasSuccessful() else 1
+
+
+def run(app, repo, output, candidate=False):
     from qml_fixtures import prepare_imports
     for name, night, contrast in (("light", False, False), ("dark", True, False),
                                    ("dark-contrast", True, True)):
@@ -110,6 +135,7 @@ def run(app, repo, output):
                 view.show()
                 QTest.qWait(200)
                 root = view.rootObject()
+                supported = validate_support(root, candidate)
                 keys = ("panelRadius","dockRadius","widgetRadius","controlRadius","fixedRadius")
                 def geometry():
                     return [root.property(k) for k in keys]
@@ -127,12 +153,12 @@ def run(app, repo, output):
                 root.setProperty("varied",True)
                 mixed = geometry()
                 elapsed = (time.monotonic_ns()-start)/1e6
-                expected = [8,12,40,10,30] if root.property("supported") else initial
+                expected = [8,12,40,10,30] if supported else initial
                 if mixed != expected or bounds != [root.property("buttonWidth"),root.property("buttonHeight")]:
                     raise RuntimeError(f"Role radius or input bounds mismatch: {mixed}")
                 QTest.qWait(200)
                 changed = capture("mixed.png")
-                if root.property("supported") and image == changed:
+                if supported and image == changed:
                     raise RuntimeError("Independent curvature changed no rendered pixels")
                 root.setProperty("varied",False)
                 QTest.qWait(200)
@@ -140,7 +166,7 @@ def run(app, repo, output):
                     raise RuntimeError("Inherited geometry did not restore original pixels")
                 report = {"source_commit":subprocess.check_output(
                     ["git","-C",str(repo),"rev-parse","HEAD"],text=True).strip(),
-                    "qt":qVersion(),"independent_shape_available":root.property("supported"),
+                    "qt":qVersion(),"independent_shape_available":supported,"candidate":candidate,
                     "inherited":initial,"mixed":mixed,"button_bounds":bounds,
                     "edit_and_geometry_readback_ms":elapsed,"restored_pixels_equal":True,
                     "limitations":"Offscreen software fixture; no compositor or GPU latency claim."}
@@ -157,13 +183,19 @@ def run(app, repo, output):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--repo",type=Path,required=True)
-    parser.add_argument("--output-dir",type=Path,required=True)
+    parser.add_argument("--repo",type=Path)
+    parser.add_argument("--output-dir",type=Path)
+    parser.add_argument("--candidate",action="store_true")
+    parser.add_argument("--self-test",action="store_true")
     args = parser.parse_args()
+    if args.self_test:
+        return self_test()
+    if args.repo is None or args.output_dir is None:
+        parser.error("--repo and --output-dir are required unless --self-test is used")
     repo = args.repo.resolve()
     sys.path.insert(0,str(repo / "tests"))
     app = QGuiApplication(sys.argv[:1])
-    run(app,repo,args.output_dir.resolve())
+    run(app,repo,args.output_dir.resolve(),candidate=args.candidate)
     return 0
 
 

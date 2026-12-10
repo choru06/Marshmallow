@@ -556,7 +556,7 @@ ColumnLayout {
                         baseHeight: 48
                         Layout.fillWidth: true
                         Layout.preferredWidth: heroActions.columns === 2 ? heroActions.saveWidth : 1
-                        text: studio.composing ? "꾸밈 저장" : "이 모습 저장"
+                        text: "꾸밈 저장"
                         Accessible.checkable: true
                         Accessible.checked: studio.saveOpen
                         onClicked: {

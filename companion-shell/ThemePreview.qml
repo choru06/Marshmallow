@@ -106,8 +106,11 @@ Item {
         function surfaceColor(blurAvailable, role) {
             const selected = preview.materialForRole(role);
             if (preview.backdropSample === "styled") return preview.colorForMaterial(selected);
-            return preview.colorForMaterial(selected, preview.simulatedBackdrop && blurAvailable === true
-                && (role === "panel" || role === "dock"));
+            const fallback = preview.colorForMaterial(selected, false);
+            if (!preview.simulatedBackdrop || blurAvailable !== true
+                || (role !== "panel" && role !== "dock")) return fallback;
+            return Qt.rgba(fallback.r, fallback.g, fallback.b,
+                ThemeCatalog.backdropOpacity(preview.previewOptions, selected));
         }
     }
 
