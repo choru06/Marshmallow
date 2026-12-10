@@ -51,6 +51,7 @@ mod group_inventory;
 mod group_control_client;
 mod group_auto_restore;
 mod group_overview;
+mod window_effects;
 mod window_rules;
 mod window_search;
 mod desktop_catalog;

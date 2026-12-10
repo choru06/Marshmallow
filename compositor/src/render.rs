@@ -1251,6 +1251,61 @@ where
     elements
 }
 
+/// Anti-aliased rounded focus ring (with a liquid-glass glint when active).
+#[allow(clippy::too_many_arguments)]
+fn rounded_ring_element<R>(
+    renderer: &mut R, paint: &crate::focus_ring::FocusRingPaint, rect: Rectangle<i32, Logical>,
+    scale: Scale<f64>, opacity: f32, appearance: &crate::focus_ring::AppearanceConfig,
+    active: bool, slot: usize,
+) -> Option<SceneElement<R>> where R: Renderer + ImportAll + ImportMem, R::TextureId: Clone + Send + 'static {
+    if !(opacity > 0.0) || (!active && slot >= crate::focus_ring::MAX_INACTIVE_SLOTS) { return None; }
+    let color = if active { appearance.focus_ring_color } else { appearance.inactive_border_color };
+    let raster_scale = scale.x.ceil().clamp(1.0, 4.0) as i32;
+    paint.effects.with_ring(
+        slot, rect.size.w, rect.size.h, appearance.corner_radius, appearance.focus_ring_width,
+        appearance.focus_ring_gap, color, raster_scale, active,
+        |buffer, placement| effect_element(renderer, buffer, placement, rect, scale, opacity),
+    ).flatten()
+}
+
+/// Soft multi-layer drop shadow beneath a window.
+#[allow(clippy::too_many_arguments)]
+fn shadow_element<R>(
+    renderer: &mut R, paint: &crate::focus_ring::FocusRingPaint, rect: Rectangle<i32, Logical>,
+    scale: Scale<f64>, opacity: f32, appearance: &crate::focus_ring::AppearanceConfig,
+    active: bool, slot: usize,
+) -> Option<SceneElement<R>> where R: Renderer + ImportAll + ImportMem, R::TextureId: Clone + Send + 'static {
+    if !(opacity > 0.0) || (!active && slot >= crate::focus_ring::MAX_INACTIVE_SLOTS) { return None; }
+    let params = crate::window_effects::ShadowParams::from_config(appearance)?;
+    let raster_scale = scale.x.ceil().clamp(1.0, 4.0) as i32;
+    paint.effects.with_shadow(
+        slot, rect.size.w, rect.size.h, &params, raster_scale, active,
+        |buffer, placement| effect_element(renderer, buffer, placement, rect, scale, opacity),
+    ).flatten()
+}
+
+/// Place a padded effect buffer around the window rectangle.
+fn effect_element<R>(
+    renderer: &mut R, buffer: &smithay::backend::renderer::element::memory::MemoryRenderBuffer,
+    placement: crate::window_effects::Placement, rect: Rectangle<i32, Logical>,
+    scale: Scale<f64>, opacity: f32,
+) -> Option<SceneElement<R>> where R: Renderer + ImportAll + ImportMem, R::TextureId: Clone + Send + 'static {
+    let m = placement.margin;
+    let bounds = Rectangle::new(
+        (rect.loc.x.checked_sub(m)?, rect.loc.y.checked_sub(m)?).into(),
+        (rect.size.w.checked_add(2 * m)?, rect.size.h.checked_add(2 * m)?).into(),
+    );
+    bounds.loc.x.checked_add(bounds.size.w)?;
+    bounds.loc.y.checked_add(bounds.size.h)?;
+    let physical = preview_physical_rect(bounds, scale)?;
+    let (w, h) = placement.raster;
+    MemoryRenderBufferRenderElement::from_buffer(
+        renderer, physical.loc.to_f64(), buffer, Some(opacity.min(1.0)),
+        Some(Rectangle::from_size((f64::from(w), f64::from(h)).into())), Some(bounds.size),
+        Kind::Unspecified,
+    ).ok().map(SceneElement::Label)
+}
+
 /// Draw the rest of the live desktop once. Background layers remain
 /// visible underneath the dim veil, while panels and off-page windows fade.
 fn append_native_scene<R>(
@@ -1290,17 +1345,23 @@ fn append_native_scene<R>(
         for window in scene.windows.iter().rev() {
             if !scene.fullscreen.contains(window) && !omit(window)
                 && !scene.strip_preview.as_ref().is_some_and(|(preview, _, _)| &preview.dragged == *window) {
-                elements.extend(scene_window_elements(renderer, scene, window, scale, opacity));
+                let surfaces = scene_window_elements(renderer, scene, window, scale, opacity);
+                // Front-to-back: focus ring, window surfaces, drop shadow.
+                let mut ring = Vec::new();
+                let mut shadow = Vec::new();
                 if show_rings {
-                    let is_flush_tiled = window.toplevel().is_some_and(|toplevel| {
+                    use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::State;
+                    let (tiled, maximized) = window.toplevel().map_or((false, false), |toplevel| {
                         let states = toplevel.current_state().states;
-                        states.contains(smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::State::TiledLeft)
-                            || states.contains(smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::State::TiledRight)
-                            || states.contains(smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::State::TiledTop)
-                            || states.contains(smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::State::TiledBottom)
+                        (
+                            states.contains(State::TiledLeft) || states.contains(State::TiledRight)
+                                || states.contains(State::TiledTop) || states.contains(State::TiledBottom),
+                            states.contains(State::Maximized),
+                        )
                     });
-                    if !is_flush_tiled {
-                        if let Some((paint, appearance, ref focused)) = scene.focus_ring {
+                    if let Some((paint, appearance, ref focused)) = scene.focus_ring {
+                        let wants_shadow = crate::window_effects::shadow_applies(appearance, false, maximized, tiled);
+                        if !tiled || wants_shadow {
                             if let (Some(offset), Some(mut location)) = (scene_window_offset(scene, window), scene.space.element_location(window)) {
                                 if matches!(crate::shell::viewport_clip(window, scene.usable, offset), crate::wm::geometry::ViewportClip::Unrestricted) {
                                     if let Some(x) = location.x.checked_add(crate::shell::viewport_render_offset(window, offset)) {
@@ -1314,19 +1375,33 @@ fn append_native_scene<R>(
                                         };
                                         let ring_alpha = opacity * scene.window_fades.entering.iter()
                                             .find(|(candidate, _)| candidate == *window).map_or(1.0, |(_, a)| *a);
-                                        elements.extend(
-                                            crate::focus_ring::build_ring_elements(
-                                                paint, rect, scale, ring_alpha, appearance, active, slot,
-                                            )
-                                            .into_iter()
-                                            .map(SceneElement::Preview),
-                                        );
+                                        if !tiled {
+                                            if crate::window_effects::rounded_ring_applies(appearance) {
+                                                ring.extend(rounded_ring_element(
+                                                    renderer, paint, rect, scale, ring_alpha, appearance, active, slot));
+                                            } else {
+                                                ring.extend(
+                                                    crate::focus_ring::build_ring_elements(
+                                                        paint, rect, scale, ring_alpha, appearance, active, slot,
+                                                    )
+                                                    .into_iter()
+                                                    .map(SceneElement::Preview),
+                                                );
+                                            }
+                                        }
+                                        if wants_shadow {
+                                            shadow.extend(shadow_element(
+                                                renderer, paint, rect, scale, ring_alpha, appearance, active, slot));
+                                        }
                                     }
                                 }
                             }
                         }
                     }
                 }
+                elements.extend(ring);
+                elements.extend(surfaces);
+                elements.extend(shadow);
             }
         }
         if scene.fullscreen.is_empty() {
