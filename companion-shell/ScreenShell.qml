@@ -1343,6 +1343,7 @@ Scope {
         if (!readWindows.running) readWindows.running = true;
     }
     property var actionQueue: []
+    readonly property var actionDispatchGate: ({launching:false,finishing:false})
     property var nativeRadioTokens: ({})
     readonly property bool nativeRadioBusy: Object.keys(nativeRadioTokens).length > 0
     readonly property bool sinkSelectionBusy: audioState?.sinkSelectionBusy === true
@@ -1538,6 +1539,7 @@ Scope {
         return true;
     }
     function runAction(verb, arg) {
+        if (actionDispatchGate.launching || actionDispatchGate.finishing) return false;
         if (verb === "mic-volume" && microphoneSelectionBusy) return false;
         if (["volume", "sound", "set-sink"].includes(verb) && sinkSelectionBusy) return false;
         if (standaloneMode && (["home", "shortcut", "settings", "notifier", "dnd"].includes(verb) || (verb === "session" && (!["lock","logout","suspend"].includes(arg) || !sessionActions.includes(arg))))) {
@@ -1608,8 +1610,7 @@ Scope {
             }
             wifiDisconnecting = arg;
             showNotice("Wi-Fi 연결을 해제하고 있습니다.");
-            startAction(verb, arg);
-            return true;
+            return startAction(verb, arg);
         }
         // A power mode choice belongs to the displayed capability and current
         // gesture, not a delayed queue that could outlive a provider switch.
@@ -1628,8 +1629,7 @@ Scope {
             }
             if (fields.powerProfile === arg) return false;
             deviceState.powerProfileMessage = "";
-            startAction(verb, arg);
-            return true;
+            return startAction(verb, arg);
         }
         // A session action is a time-sensitive user decision, in Plasma too.
         // Never deliver it after a preceding volume/brightness/window action.
@@ -1646,8 +1646,7 @@ Scope {
                 page = "";
                 return lockRouter.request(arg);
             }
-            startAction(verb,arg);
-            return true;
+            return startAction(verb,arg);
         }
         // Do not accumulate new D-Bus gestures during an uncertain transport
         // recovery. Native audio still has its independent PipeWire path.
@@ -1677,33 +1676,46 @@ Scope {
             Qt.callLater(nextAction);
             return;
         }
-        startAction(verb, arg);
+        return startAction(verb, arg);
     }
     function startAction(verb, arg) {
+        if (actionDispatchGate.launching || actionDispatchGate.finishing || action.running || action.mutationToken) return false;
         const audioIntent = audioAuthority(verb);
-        if (audioIntent) { startNativeAudio(verb,arg,audioIntent); return; }
-        actionMessage = "";
-        if (nativeRadio(verb)) { startRadioSlot(verb,arg); return; }
-        action.verb = verb;
-        action.mutationToken = deviceVerbs.includes(verb) ? deviceState.beginMutation(scene) : 0;
-        if (deviceVerbs.includes(verb) && !action.mutationToken) return;
-        if (standaloneMonitor && verb === "bt-list" && Array.isArray(taskMonitor.deviceFields.btDevices)) {
-            finishNativeRadio({ok:true,value:{btDevices:taskMonitor.deviceFields.btDevices}});
-            return;
-        }
-        if (verb === "power-profile" && !nativeRadio(verb)) {
-            finishNativeRadio({ok:false,message:"전원 프로필 서비스를 사용할 수 없습니다."});
-            return;
-        }
-        // One-word verbs ("sinks", "wifi-list") are sent without an empty argument.
-        // The bridge still reads "home" as the pair ["home", ""].
-        const command = ["python3", helper, verb];
-        if (arg !== undefined && arg !== null && String(arg) !== "") command.push(arg);
-        else if (verb === "home") command.push("");
-        action.start(command);
+        if (audioIntent) return startNativeAudio(verb,arg,audioIntent);
+        if (nativeRadio(verb)) return startRadioSlot(verb,arg);
+        actionDispatchGate.launching = true;
+        try {
+            actionMessage = "";
+            action.verb = verb;
+            action.mutationToken = deviceVerbs.includes(verb) ? deviceState.beginMutation(scene) : 0;
+            if (deviceVerbs.includes(verb) && !action.mutationToken) {
+                completeAction({ok:false,message:"기기 제어를 시작할 수 없습니다. 다시 시도하세요."});
+                return false;
+            }
+            if (standaloneMonitor && verb === "bt-list" && Array.isArray(taskMonitor.deviceFields.btDevices)) {
+                finishNativeRadio({ok:true,value:{btDevices:taskMonitor.deviceFields.btDevices}});
+                return true;
+            }
+            if (verb === "power-profile" && !nativeRadio(verb)) {
+                finishNativeRadio({ok:false,message:"전원 프로필 서비스를 사용할 수 없습니다."});
+                return false;
+            }
+            // One-word verbs ("sinks", "wifi-list") are sent without an empty argument.
+            // The bridge still reads "home" as the pair ["home", ""].
+            const command = ["python3", helper, verb];
+            if (arg !== undefined && arg !== null && arg !== "") command.push(arg);
+            else if (verb === "home") command.push("");
+            // A rejected BridgeProcess start never emits finished. Retire
+            // our lease and notify the caller through the normal failure path.
+            if (action.start(command) !== true) {
+                completeAction({ok:false,message:"실행을 시작하지 못했습니다. 다시 시도하세요."});
+                return false;
+            }
+            return true;
+        } finally { actionDispatchGate.launching = false; }
     }
     function nextAction() {
-        if (action.running || actionQueue.length === 0) return;
+        if (actionDispatchGate.launching || actionDispatchGate.finishing || action.running || actionQueue.length === 0) return;
         const retired = entry => entry[2] && typeof entry[2] === "object" ? !audioAuthorityCurrent(entry[2])
             : typeof entry[2] === "string" && ActionQueue.retiredNative(entry,
                 standaloneMonitor ? taskMonitor.radioQueueEpoch(entry[0]) : "", nativeRadio(entry[0]));
@@ -1853,16 +1865,16 @@ Scope {
         }
     }
     Timer { interval: 5000; running: scene.page === "windows" && !scene.standaloneMode; repeat: true; onTriggered: scene.refreshWindows() }
-    BridgeProcess {
-        id: action
-        property string verb: ""
-        property int mutationToken: 0
-        onFinished: result => {
+    function completeAction(result) {
+        if (actionDispatchGate.finishing) return;
+        actionDispatchGate.finishing = true;
+        try {
             // Queued work that does not belong to an open sheet: device steps.
+            const verb = action.verb;
             const keep = item => scene.deviceVerbs.includes(item[0]);
-            if (mutationToken) {
-                scene.deviceState.finishMutation(mutationToken, result);
-                mutationToken = 0;
+            if (action.mutationToken) {
+                scene.deviceState.finishMutation(action.mutationToken, result);
+                action.mutationToken = 0;
             }
             if (!result.ok) {
                 // Only this action failed. Volume, mute or microphone steps
@@ -1889,7 +1901,13 @@ Scope {
             if (verb === "wifi-disconnect") scene.wifiDisconnecting = "";
             if (verb === "wifi-join-open") scene.wifiOpenJoinFinished(result.ok, result.ok ? "" : result.message || "");
             Qt.callLater(scene.nextAction);
-        }
+        } finally { actionDispatchGate.finishing = false; }
+    }
+    BridgeProcess {
+        id: action
+        property string verb: ""
+        property int mutationToken: 0
+        onFinished: result => scene.completeAction(result)
     }
 
     Variants {
