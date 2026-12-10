@@ -99,6 +99,7 @@ pub struct Scene<'a> {
     pub overview: Option<(&'a crate::overview::Overview<Window>, &'a OverviewPaint)>,
     pub overview_exit: Option<(&'a OverviewExit, &'a OverviewPaint)>,
     pub(crate) strip_preview: Option<(StripRenderPreview, &'a PreviewPaint, &'a PreviewPaint)>,
+    pub(crate) wallpaper: Option<&'a crate::wallpaper::WallpaperPaint>,
     pub(crate) focus_ring: Option<(&'a crate::focus_ring::FocusRingPaint, &'a crate::focus_ring::AppearanceConfig, Option<Window>)>,
 }
 
@@ -1339,6 +1340,20 @@ fn append_native_scene<R>(
         elements.extend(layer_elements(renderer, output, origin, Layer::Bottom, scale, opacity).into_iter().map(SceneElement::Surface));
     }
     elements.extend(layer_elements(renderer, output, origin, Layer::Background, scale, 1.0).into_iter().map(SceneElement::Surface));
+    if scene.lock.is_none() {
+        if let (Some(paint), Some((_, config, _)), Some(area)) =
+            (scene.wallpaper, scene.focus_ring.as_ref(), scene.space.output_geometry(output))
+        {
+            if let Some(Ok(element)) = paint.with_buffer(config, area.size, |buffer| {
+                MemoryRenderBufferRenderElement::from_buffer(renderer,
+                    area.loc.to_f64().to_physical(scale), buffer, None,
+                    Some(Rectangle::new((1.0, 1.0).into(), area.size.to_f64())),
+                    Some(area.size), Kind::Unspecified)
+            }) {
+                elements.push(SceneElement::Label(element));
+            }
+        }
+    }
 }
 
 /// Records which output each surface is primarily shown on and updates the
@@ -1740,7 +1755,7 @@ mod tests {
             lock: None, cursor: Some((&cursor, (870, -80).into())), named_cursor: None,
             cursor_paint: &cursor_paint, cursor_size: 32, dnd_icon: None, previews: [None, None], assist_cards: vec![],
             thumbnail_paint: &thumbnails, overview: None, overview_exit: None,
-            focus_ring: None,
+            focus_ring: None, wallpaper: None,
         };
         let frame = capture_rgba::<_, smithay::reexports::pixman::Image<'static, 'static>>(backend.renderer(), &scene).unwrap();
         let pixel = |x: usize, y: usize| &frame.rgba[(y * 100 + x) * 4..][..4];
@@ -1776,7 +1791,7 @@ mod tests {
             lock: Some(Some(lock_surface)), cursor: None, named_cursor: Some((CursorIcon::Default, (50.0, 50.0).into())),
             cursor_paint: &cursor_paint, cursor_size: 32, dnd_icon: None, previews: [None, None], assist_cards: vec![],
             thumbnail_paint: &thumbnails, overview: None, overview_exit: None,
-            focus_ring: None,
+            focus_ring: None, wallpaper: None,
         };
         let with_cursor = scene_elements(backend.renderer(), &scene);
         assert!(with_cursor.iter().any(|element| element.geometry(Scale::from(1.0)).size == (32, 32).into()));
@@ -1812,7 +1827,7 @@ mod tests {
             lock: None, cursor: None, named_cursor: None, cursor_paint: &cursor_paint, cursor_size: 32,
             dnd_icon: None, previews: [None, None], assist_cards: vec![],
             thumbnail_paint: &thumbnail_paint, overview: None, overview_exit: None,
-            focus_ring: None,
+            focus_ring: None, wallpaper: None,
         };
         let mut cache = None;
         let first = capture_rgba_cached::<_, smithay::reexports::pixman::Image<'static, 'static>>(

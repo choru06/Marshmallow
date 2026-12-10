@@ -918,6 +918,43 @@ pub fn snap_rect(
     Some(Rectangle::new((x, y).into(), size))
 }
 
+/// Inset tiles without changing their normalized layout identities. Zero gaps
+/// delegate directly to the historic geometry, including all size-hint rules.
+/// If space is tight, reduce the requested margins before violating a minimum.
+pub fn snap_rect_with_gaps(
+    usable: Rectangle<i32, Logical>, side: SnapSide, limits: SizeLimits,
+    inner: i32, outer: i32,
+) -> Option<Rectangle<i32, Logical>> {
+    if inner == 0 && outer == 0 { return snap_rect(usable, side, limits); }
+    let original = snap_rect(usable, side, SizeLimits::default())?;
+    let axis = |origin: i32, length: i32, start: i32, extent: i32, minimum: i32, maximum: i32| {
+        let minimum = minimum.max(64);
+        if length < minimum { return None; }
+        let outer = i64::from(outer.clamp(0, 64)).min(i64::from((extent - 64).max(0) / 2));
+        // Keep parked viewport pages one full output apart, just as before.
+        let offset = (i64::from(origin) - i64::from(start)).rem_euclid(i64::from(extent));
+        let end = offset + i64::from(length);
+        // Transform shared edges identically, including odd output widths.
+        let inset_extent = i64::from(extent) - 2 * outer;
+        let leading = outer + offset * inset_extent / i64::from(extent) - offset
+            + if offset > 0 { i64::from(inner.clamp(0, 32) / 2) } else { 0 };
+        let trailing = end - outer - end * inset_extent / i64::from(extent)
+            + if end < i64::from(extent) { i64::from((inner.clamp(0, 32) + 1) / 2) } else { 0 };
+        let wanted = (leading + trailing).max(0);
+        let shrink = wanted.min(i64::from(length - minimum));
+        let before = if wanted == 0 { 0 } else { leading * shrink / wanted };
+        let available = length - shrink as i32;
+        let final_size = if maximum > 0 { available.min(maximum.max(minimum)) } else { available };
+        let location = i64::from(origin) + before + i64::from((available - final_size) / 2);
+        Some((i32::try_from(location).ok()?, final_size))
+    };
+    let (x, width) = axis(original.loc.x, original.size.w, usable.loc.x, usable.size.w, limits.min.w, limits.max.w)?;
+    let (y, height) = axis(original.loc.y, original.size.h, usable.loc.y, usable.size.h, limits.min.h, limits.max.h)?;
+    x.checked_add(width)?;
+    y.checked_add(height)?;
+    Some(Rectangle::new((x, y).into(), (width, height).into()))
+}
+
 /// An explicit one-shot arrangement of the visible workspace, not a persistent
 /// tiling tree. The first item is the topmost/focused window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -3878,4 +3915,38 @@ mod tests {
         }
     }
 
+}
+
+#[cfg(test)]
+mod gap_tests {
+    use super::*;
+    fn rect(x: i32, y: i32, w: i32, h: i32) -> Rectangle<i32, Logical> {
+        Rectangle::new((x, y).into(), (w, h).into())
+    }
+
+    #[test]
+    fn gaps_inset_outer_edges_and_split_odd_inner_gaps_exactly() {
+        let area = rect(-100, 40, 800, 600);
+        let limits = SizeLimits::default();
+        assert_eq!(snap_rect_with_gaps(area, SnapSide::Left, limits, 13, 20), Some(rect(-80, 60, 373, 560)));
+        assert_eq!(snap_rect_with_gaps(area, SnapSide::Right, limits, 13, 20), Some(rect(306, 60, 374, 560)));
+        let odd = rect(0, 0, 801, 601);
+        assert_eq!(snap_rect_with_gaps(odd, SnapSide::Left, limits, 12, 20), Some(rect(20, 20, 374, 561)));
+        assert_eq!(snap_rect_with_gaps(odd, SnapSide::Right, limits, 12, 20), Some(rect(406, 20, 375, 561)));
+        for side in [SnapSide::Left, SnapSide::Right, SnapSide::TopLeft, SnapSide::BottomRight] {
+            assert_eq!(snap_rect_with_gaps(area, side, limits, 0, 0), snap_rect(area, side, limits));
+        }
+    }
+
+    #[test]
+    fn margins_shrink_before_client_minimum_or_sixty_four_pixels() {
+        let area = rect(0, 0, 180, 100);
+        let normal = snap_rect_with_gaps(area, SnapSide::Left, SizeLimits::default(), 32, 64).unwrap();
+        assert!(normal.size.w >= 64 && normal.size.h >= 64);
+        let limits = SizeLimits { min: (85, 95).into(), ..Default::default() };
+        let tile = snap_rect_with_gaps(area, SnapSide::Left, limits, 32, 64).unwrap();
+        assert_eq!(tile.size, (85, 95).into());
+        assert!(snap_rect_with_gaps(rect(0, 0, 100, 100), SnapSide::Left, limits, 32, 64).is_none());
+        assert!(snap_rect_with_gaps(rect(i32::MAX - 5, 0, 100, 100), SnapSide::Left, limits, 32, 64).is_none());
+    }
 }
