@@ -14,7 +14,7 @@ import time
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("QT_QUICK_BACKEND", "software")
 
-from PySide6.QtCore import QObject, QMetaObject, QUrl, qVersion
+from PySide6.QtCore import QObject, QMetaObject, QPointF, QUrl, qVersion
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtQuick import QQuickView
 from PySide6.QtTest import QTest
@@ -63,6 +63,7 @@ Rectangle {
     }
     Shell.FocusScrollView {
         id: viewport
+        objectName: "atelierEvidenceViewport"
         anchors.fill: parent
         anchors.margins: 16
         Shell.ThemeStudio {
@@ -141,6 +142,26 @@ def visual_child(root, name):
             return item
         pending.extend(item.childItems())
     return None
+
+
+def reveal_and_capture(view, item, path):
+    """Reveal the specimen itself, not a clipped offscreen portion of the studio."""
+    root = view.rootObject()
+    viewport = visual_child(root, "atelierEvidenceViewport")
+    if viewport is None:
+        raise RuntimeError("Atelier viewport missing")
+    scroll = viewport.property("contentItem")
+    content = scroll.property("contentItem")
+    y = item.mapToItem(content, QPointF(0, 0)).y()
+    origin = scroll.property("originY")
+    maximum = max(origin, origin + scroll.property("contentHeight") - scroll.height())
+    scroll.setProperty("contentY", max(origin, min(maximum, y - 18)))
+    QTest.qWait(120)
+    top = item.mapToScene(QPointF(0, 0)).y()
+    bottom = item.mapToScene(QPointF(0, item.height())).y()
+    if not item.isVisible() or item.width() <= 0 or top < -1 or bottom > view.height() + 1:
+        raise RuntimeError(f"Specimen not entirely visible in capture: {top}, {bottom}, {view.height()}")
+    capture(view, path)
 
 
 def settings_store(root):
@@ -332,7 +353,8 @@ def main():
                             surface = visual_child(specimen, name)
                             if surface is None or abs(surface.property("color").alphaF() - alpha) > 0.005:
                                 raise RuntimeError(f"Backdrop alpha policy mismatch: {name}, expected {alpha}")
-                    capture(view, dest / ("backdrop-" + backdrop + ".png"))
+                    for family, specimen in (("day", day), ("night", night_sample)):
+                        reveal_and_capture(view, specimen, dest / f"backdrop-{backdrop}-{family}.png")
             if store.property("writeCount") != writes_before_comparison:
                 raise RuntimeError("Backdrop comparison must not persist settings")
             report["backdrop_comparison"] = {"available": available, "writes": 0}
