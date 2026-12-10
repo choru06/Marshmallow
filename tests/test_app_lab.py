@@ -570,9 +570,9 @@ class DurableStorageTests(unittest.TestCase):
             def record_sync(fd):
                 events.append('dir' if stat.S_ISDIR(os.fstat(fd).st_mode) else 'file')
                 sync(fd)
-            def record_replace(*args):
+            def record_replace(*args, **kwargs):
                 events.append('replace')
-                replace(*args)
+                replace(*args, **kwargs)
             with patch('apps.lab.storage.os.fsync', side_effect=record_sync), \
                     patch('apps.lab.storage.os.replace', side_effect=record_replace):
                 atomic_write(path, b'new')

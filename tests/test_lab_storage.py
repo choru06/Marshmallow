@@ -4,6 +4,7 @@
 import json
 import os
 from pathlib import Path
+import stat
 import subprocess
 import sys
 import tempfile
@@ -12,7 +13,7 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from apps.lab.storage import LabError, Store
+from apps.lab.storage import LabError, Store, atomic_write
 
 
 class LabStorageTests(unittest.TestCase):
@@ -75,6 +76,95 @@ else:
                     self.fail('entered without lock')
         self.assertEqual(self.store.path.read_bytes(), original)
         self.assertEqual(self.compete(), {'ok': True})
+
+
+class AtomicWriteBoundaryTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name) / 'store'
+        self.root.mkdir()
+        self.path = self.root / 'state.json'
+        self.path.write_bytes(b'old')
+
+    def _during_sync(self, mutation, *, directory=False):
+        sync = os.fsync
+
+        def inject(fd):
+            sync(fd)
+            if stat.S_ISDIR(os.fstat(fd).st_mode) == directory:
+                mutation()
+
+        return patch('apps.lab.storage.os.fsync', side_effect=inject)
+
+    def test_replaced_stage_not_published(self):
+        def mutate():
+            stage, = self.root.glob('.pending-*')
+            stage.rename(self.root / 'saved-stage')
+            stage.write_bytes(b'unrelated')
+        with self._during_sync(mutate):
+            with self.assertRaises(OSError):
+                atomic_write(self.path, b'new')
+        self.assertEqual(self.path.read_bytes(), b'old')
+        stage, = self.root.glob('.pending-*')
+        self.assertEqual(stage.read_bytes(), b'unrelated')
+
+    def test_failed_sync_preserves_replacement_stage(self):
+        def mutate():
+            stage, = self.root.glob('.pending-*')
+            stage.rename(self.root / 'saved-stage')
+            stage.write_bytes(b'unrelated')
+            raise OSError('sync failed')
+        with self._during_sync(mutate):
+            with self.assertRaisesRegex(OSError, 'sync failed'):
+                atomic_write(self.path, b'new')
+        self.assertEqual(self.path.read_bytes(), b'old')
+        stage, = self.root.glob('.pending-*')
+        self.assertEqual(stage.read_bytes(), b'unrelated')
+
+    def test_parent_replaced_during_write(self):
+        moved = self.root.with_name('moved')
+
+        def mutate():
+            self.root.rename(moved)
+            self.root.mkdir()
+            self.path.write_bytes(b'unrelated')
+            stage, = moved.glob('.pending-*')
+            (self.root / stage.name).write_bytes(b'other stage')
+        with self._during_sync(mutate):
+            with self.assertRaises(OSError):
+                atomic_write(self.path, b'new')
+        self.assertEqual(self.path.read_bytes(), b'unrelated')
+        self.assertEqual((moved / self.path.name).read_bytes(), b'old')
+        stage, = self.root.glob('.pending-*')
+        self.assertEqual(stage.read_bytes(), b'other stage')
+        self.assertEqual(list(moved.glob('.pending-*')), [])
+
+    def test_destination_replaced_during_write(self):
+        def mutate():
+            self.path.rename(self.root / 'saved-state')
+            self.path.write_bytes(b'unrelated')
+        with self._during_sync(mutate):
+            with self.assertRaises(OSError):
+                atomic_write(self.path, b'new')
+        self.assertEqual(self.path.read_bytes(), b'unrelated')
+        self.assertEqual(list(self.root.glob('.pending-*')), [])
+
+    def test_destination_replaced_during_directory_sync(self):
+        def mutate():
+            self.path.rename(self.root / 'saved-state')
+            self.path.write_bytes(b'unrelated')
+        with self._during_sync(mutate, directory=True):
+            with self.assertRaises(OSError):
+                atomic_write(self.path, b'new')
+        self.assertEqual(self.path.read_bytes(), b'unrelated')
+        self.assertEqual((self.root / 'saved-state').read_bytes(), b'new')
+
+    def test_normal_writes_and_cleanup(self):
+        for durable in (True, False):
+            atomic_write(self.path, b'new', durable=durable)
+            self.assertEqual(self.path.read_bytes(), b'new')
+            self.assertEqual(list(self.root.glob('.pending-*')), [])
 
 
 if __name__ == '__main__':
