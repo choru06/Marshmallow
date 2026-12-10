@@ -2,6 +2,7 @@ import QtQuick
 import "../../../../../companion-shell/ThemeCatalog.js" as Catalog
 import "../../../../../companion-shell" as Shell
 import "../../../../../companion-shell/motion.js" as Motion
+import "../../../../../companion-shell/MaterialFinishPolicy.js" as Policy
 
 // Paint-only material. The original Rectangle owns hit targets, geometry and
 // text backgrounds; no desktop capture or compositor service is required.
@@ -28,12 +29,8 @@ Rectangle {
         return Number.isFinite(value) ? Math.max(0, Math.min(maxValue, value)) / maxValue : 0;
     }
     function finishContributes(material, decorative, gloss, texture, ornament, ornaments, layers, effects, width, height) {
-        const textured = ["pudding","glass","jelly","marshmallow","porcelain","paper","honey",
-            "sorbet","knit","sticker","pearl"].includes(material) && (gloss > 0 || texture > 0);
-        const detail = decorative && width >= 100 && height >= 72
-            && typeof ornament === "string" && ornament !== "" && ornament !== "none" && ornaments > 0;
-        const layered = decorative && layers && layers.length > 0 && effects > 0;
-        return !!(textured || detail || layered);
+        return Policy.contributes(Policy.channels(material,decorative ? ornament : "none",
+            decorative ? layers : [],gloss,texture,ornaments,effects,width,height));
     }
     readonly property bool supported: theme.materialEffectsAllowed === true && !preserveContentColor
         && opticalOpacity > 0 && opticalPresentationActive
@@ -43,7 +40,8 @@ Rectangle {
     readonly property bool gpuActive: optics.status === Loader.Ready
     readonly property bool localBlurActive: blur.status === Loader.Ready
     readonly property bool finishActive: finish.status === Loader.Ready
-    radius: Math.min(theme.radius, width / 2, height / 2)
+    property real inheritedRadius: theme.radius
+    radius: Math.min(Catalog.roleRadius(theme,surfaceRole,inheritedRadius), width / 2, height / 2)
     color: theme.card
 
     // Opt-in acrylic edge (cards, floating panels): quiet outer hairline plus a

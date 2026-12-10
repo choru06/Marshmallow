@@ -1,6 +1,7 @@
 import QtQuick
 import "CrystalFinish.js" as Crystal
 import "EdgeDetail.js" as Edge
+import "MaterialFinishPolicy.js" as Policy
 
 // Static, cached paint: no shaders, random noise or input handlers. Its only
 // timer throttles repaints of costly finishes while the surface is resized.
@@ -106,19 +107,12 @@ Canvas {
     onTargetWidthChanged: resized()
     onTargetHeightChanged: resized()
     onCornerRadiusChanged: resized()
-    onFilledChanged: invalidatePaint()
-    onMaterialChanged: invalidatePaint()
-    onDecorationChanged: invalidatePaint()
-    onEffectLayersChanged: invalidatePaint()
-    onEffectStrengthChanged: invalidatePaint()
-    onGlossChanged: invalidatePaint()
-    onTextureChanged: invalidatePaint()
-    onOrnamentsChanged: invalidatePaint()
-    onAccentChanged: invalidatePaint()
-    onTintChanged: invalidatePaint()
-    onInkChanged: invalidatePaint()
-    onDarkChanged: invalidatePaint()
-    onDetailedChanged: invalidatePaint()
+    // Use raster geometry rather than the target size: a held/throttled
+    // raster must keep using the original ornament fit until its next resize.
+    readonly property var paintChannels: Policy.channels(material,decoration,effectLayers,gloss,texture,
+        ornaments,effectStrength,rasterSize.width,rasterSize.height)
+    readonly property string paintKey: Policy.paintKey(paintChannels,filled,dark,accent,tint,ink,detailed)
+    onPaintKeyChanged: invalidatePaint()
     onVisibleChanged: {
         if (visible) {
             heldStale = false;
@@ -154,17 +148,20 @@ Canvas {
         // Clearing the previous raster is mandatory. After that, avoid
         // transparent paths, gradients and destination-out passes if their
         // independent finish channel has no visible contribution.
-        const paintedMaterial = gloss > 0 || texture > 0 ? material : "";
-        const basePaint = ["pudding", "glass", "jelly", "marshmallow", "porcelain",
-            "paper", "honey", "sorbet", "knit", "sticker", "pearl"].includes(paintedMaterial);
-        const strength = Math.max(0, Math.min(1, effectStrength));
-        const layers = Array.isArray(effectLayers) ? effectLayers.slice(0, 2) : [];
-        const effectPaint = strength > 0 && layers.length > 0;
-        const ornamentPaint = !small && ornaments > 0 && decoration !== "none";
-        if (!basePaint && !effectPaint && !ornamentPaint) return;
+        const state = finish.paintChannels;
+        const paintedMaterial = state.material;
+        const basePaint = paintedMaterial !== "";
+        const strength = state.strength;
+        const layers = state.layers;
+        const effectPaint = layers.length > 0;
+        const decoration = state.decoration;
+        const ornaments = state.ornaments;
+        const ornamentPaint = decoration !== "none";
+        if (!Policy.contributes(state)) return;
         const white = Qt.rgba(1, 1, 1, 1);
+        const gloss = state.gloss;
         const shine = gloss * (dark ? 0.45 : 1);
-        const grain = texture;
+        const grain = state.texture;
         const detailed = finish.detailed;
         p.save();
         p.beginPath(); p.roundedRect(0, 0, w, h, r, r); p.clip();

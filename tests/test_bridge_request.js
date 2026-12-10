@@ -37,3 +37,87 @@ test("a validated launch owns its own argv and environment snapshot", () => {
     delete environment.REMOVE;
     assert.deepEqual(JSON.parse(JSON.stringify(result)), {command: ["helper", "one"], environment: {PAYLOAD: "old", REMOVE: null}});
 });
+
+test("argv shape changes during accessors cannot drop or append launch arguments", () => {
+    const shortened = ["helper", "--dry-run"];
+    Object.defineProperty(shortened, 0, {get() { shortened.length = 1; return "helper"; }});
+    assert.equal(logic.copyLaunch(shortened, {}), null);
+    const extended = ["helper"];
+    Object.defineProperty(extended, 0, {get() { extended.push("--unexpected"); return "helper"; }});
+    assert.equal(logic.copyLaunch(extended, {}), null);
+});
+
+test("a changing or invalid proxy length cannot validate an empty argv", () => {
+    let reads = 0;
+    const command = new Proxy(["helper"], {get(target, key, receiver) {
+        if (key === "length") return ++reads === 1 ? 1 : 0;
+        return Reflect.get(target, key, receiver);
+    }});
+    assert.equal(logic.copyLaunch(command, {}), null);
+    for (const length of [-1, 1.5, "1", NaN, Infinity, 0x100000000]) {
+        const invalid = new Proxy(["helper"], {get(target, key, receiver) {
+            return key === "length" ? length : Reflect.get(target, key, receiver);
+        }});
+        assert.equal(logic.copyLaunch(invalid, {}), null);
+    }
+});
+
+test("deleted environment entries cannot fall through to inherited values", () => {
+    const environment = Object.create({SECOND: "inherited"});
+    Object.defineProperty(environment, "FIRST", {enumerable: true, get() {
+        delete environment.SECOND;
+        return "first";
+    }});
+    environment.SECOND = "own";
+    assert.equal(logic.copyLaunch(["helper"], environment), null);
+});
+
+test("stable accessors retain literal launch values", () => {
+    const command = ["helper", "--dry-run"];
+    Object.defineProperty(command, 0, {get() { return "helper"; }});
+    const environment = {get PAYLOAD() { return "literal"; }};
+    assert.deepEqual(JSON.parse(JSON.stringify(logic.copyLaunch(command, environment))),
+        {command: ["helper", "--dry-run"], environment: {PAYLOAD: "literal"}});
+});
+
+test("environment shape changes cannot silently omit a new explicit unset", () => {
+    const environment = {get PAYLOAD() {
+        this.REMOVE = null;
+        return "literal";
+    }};
+    assert.equal(logic.copyLaunch(["helper"], environment), null);
+});
+
+for (const replace of [false, true]) {
+    test(replace ? "an environment accessor cannot swap the key set at equal size"
+        : "an environment accessor cannot retain a deleted key", () => {
+        const environment = {REMOVE: null, get PAYLOAD() {
+            delete this.REMOVE;
+            if (replace) this.OTHER = null;
+            return "literal";
+        }};
+        assert.equal(logic.copyLaunch(["helper"], environment), null);
+    });
+}
+
+test("environment enumeration changes cannot retain a newly hidden key", () => {
+    const environment = {REMOVE: null, get PAYLOAD() {
+        Object.defineProperty(this, "REMOVE", {enumerable: false});
+        return "literal";
+    }};
+    assert.equal(logic.copyLaunch(["helper"], environment), null);
+});
+
+test("environment key order and nonenumerable metadata are not part of the launch shape", () => {
+    const target = {get PAYLOAD() {
+        Object.defineProperty(this, "metadata", {value: 42, configurable: true});
+        return "literal";
+    }, REMOVE: null};
+    let reads = 0;
+    const environment = new Proxy(target, {ownKeys(obj) {
+        const keys = Reflect.ownKeys(obj);
+        return ++reads % 2 ? keys : keys.reverse();
+    }});
+    assert.deepEqual(JSON.parse(JSON.stringify(logic.copyLaunch(["helper"], environment))),
+        {command: ["helper"], environment: {PAYLOAD: "literal", REMOVE: null}});
+});

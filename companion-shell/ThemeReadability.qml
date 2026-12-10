@@ -10,6 +10,9 @@ ColumnLayout {
     required property var theme
     required property var values
     property bool staged: false
+    property bool specimensOpen: false
+    property string backdropSample: "opaque"
+    readonly property var specimenModes: theme.darkPalettes ? ["light","dark"] : ["light"]
     readonly property var results: {
         const rows = [];
         const day = theme.lightPalettes[values.flavour] || theme.lightPalettes.Strawberry;
@@ -33,6 +36,79 @@ ColumnLayout {
         font.pixelSize: audit.theme.typeScale.control
         color: audit.theme.ink
         wrapMode: Text.Wrap
+    }
+    TouchButton {
+        objectName: "themeCompareSpecimens"
+        theme: audit.theme
+        Layout.fillWidth: true
+        text: audit.specimensOpen ? "화면 비교 닫기" : "실제 재질 견본 비교"
+        Accessible.checkable: true
+        Accessible.checked: audit.specimensOpen
+        onClicked: audit.specimensOpen = !audit.specimensOpen
+    }
+    Loader {
+        objectName: "themeCompareSpecimensLoader"
+        Layout.fillWidth: true
+        active: audit.specimensOpen && audit.visible
+        visible: active
+        sourceComponent: ColumnLayout {
+            spacing: 8
+            Segmented {
+                objectName: "themeCompareBackdrop"
+                theme: audit.theme
+                Layout.fillWidth: true
+                label: "견본의 배경"
+                options: [["opaque","불투명"],["black","검정"],["white","흰색"]]
+                current: audit.backdropSample
+                onChosen: value => audit.backdropSample = value
+            }
+            Text {
+                Layout.fillWidth: true
+                text: audit.values.reduceTransparency ? "투명도 감소 적용 중 · 표면은 불투명합니다."
+                    : audit.backdropSample === "opaque" ? "블러를 사용할 수 없을 때의 불투명 표면입니다."
+                    : "패널과 독의 투명도를 단색 배경 위에 합성합니다. 실제 블러나 배경 화면을 재현하지 않습니다."
+                textFormat: Text.PlainText
+                font.family: audit.theme.fontFamily
+                font.pixelSize: audit.theme.typeScale.caption + 1
+                color: audit.theme.secondary
+                wrapMode: Text.Wrap
+            }
+            GridLayout {
+                Layout.fillWidth: true
+                columns: width >= 520 ? 2 : 1
+                columnSpacing: 8
+                rowSpacing: 8
+                Repeater {
+                    model: audit.specimenModes
+                    ColumnLayout {
+                        id: specimenFamily
+                        required property string modelData
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: 1
+                        spacing: 4
+                        Text {
+                            Layout.fillWidth: true
+                            text: specimenFamily.modelData === "dark" ? "어두운 화면" : "밝은 화면"
+                            textFormat: Text.PlainText
+                            font.family: audit.theme.fontFamily
+                            font.pixelSize: audit.theme.typeScale.control
+                            color: audit.theme.ink
+                            Accessible.role: Accessible.Heading
+                        }
+                        ThemePreview {
+                            objectName: "themeCompareSpecimen_" + specimenFamily.modelData
+                            Layout.fillWidth: true
+                            Layout.preferredWidth: 1
+                            Layout.preferredHeight: 172
+                            theme: audit.theme
+                            values: Object.assign({}, Catalog.previewContext(audit.values),
+                                {appearanceMode: specimenFamily.modelData})
+                            backdropSample: audit.backdropSample
+                        }
+                    }
+                }
+            }
+        }
     }
     GridLayout {
         Layout.fillWidth: true

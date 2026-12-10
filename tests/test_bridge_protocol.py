@@ -949,16 +949,31 @@ class AutoLockTests(unittest.TestCase):
         self.sleeping = False
         self.shutdown = False
         self.calls = []
+        self.token = "auto-fixture-1"
+        self.authorization = True
+        self.auth_checks = []
+        self.real_authorize = bridge.auto_lock_authorized
+        self.real_lock_standalone = bridge.lock_standalone
         for name, kwargs in (
             ("managed_session_request", {"return_value": True}),
             ("local_session", {"side_effect": lambda: self.context}),
             ("standalone_locker", {"side_effect": lambda: self.locker}),
             ("system_bus_scalar", {"side_effect": self.property}),
-            ("lock_standalone", {"side_effect": lambda **kw: self.calls.append(kw)}),
+            ("lock_standalone", {"side_effect": self.dispatch}),
+            ("auto_lock_authorized", {"side_effect": self.authorize}),
         ):
             mock = patch.object(bridge, name, **kwargs)
             mock.start()
             self.addCleanup(mock.stop)
+
+    def dispatch(self, *, before_lock=None, **kwargs):
+        if before_lock is not None:
+            before_lock()
+        self.calls.append(kwargs)
+
+    def authorize(self, token, deadline):
+        self.auth_checks.append((token, deadline))
+        return self.authorization
 
     def property(self, args, signature):
         self.assertEqual(signature, "b")
@@ -968,13 +983,16 @@ class AutoLockTests(unittest.TestCase):
     def test_check_does_not_lock_and_apply_reuses_verified_locker(self):
         self.assertEqual(bridge.main(["auto-lock-check"]), {"available": True})
         self.assertEqual(self.calls, [])
-        self.assertEqual(bridge.main(["auto-lock"]), {"requested": True, "alreadyLocked": False})
+        self.assertEqual(self.auth_checks, [])
+        self.assertEqual(bridge.main(["auto-lock", self.token]), {"requested": True, "alreadyLocked": False})
         self.assertEqual(self.calls, [{"locker": self.locker, "context": self.context}])
+        self.assertEqual([token for token, _ in self.auth_checks], [self.token])
 
     def test_locked_hint_only_suppresses_duplicate(self):
         self.locked = True
-        self.assertEqual(bridge.auto_lock_request(True), {"requested": False, "alreadyLocked": True})
+        self.assertEqual(bridge.auto_lock_request(True, self.token), {"requested": False, "alreadyLocked": True})
         self.assertEqual(self.calls, [])
+        self.assertEqual(self.auth_checks, [])
 
     def test_not_active_sleep_shutdown_or_unsupported_never_locks(self):
         for field, value in (("context", None), ("sleeping", True), ("shutdown", True),
@@ -982,23 +1000,23 @@ class AutoLockTests(unittest.TestCase):
             previous = getattr(self, field)
             setattr(self, field, value)
             with self.subTest(field=field), self.assertRaises(bridge.BridgeError):
-                bridge.auto_lock_request(True)
+                bridge.auto_lock_request(True, self.token)
             setattr(self, field, previous)
         with patch.object(bridge, "managed_session_request", return_value=False), self.assertRaises(bridge.BridgeError):
-            bridge.auto_lock_request(True)
+            bridge.auto_lock_request(True, self.token)
         os.environ["MARSHMALLOW_STANDALONE"] = "0"
         with self.assertRaises(bridge.BridgeError):
-            bridge.auto_lock_request(True)
+            bridge.auto_lock_request(True, self.token)
         self.assertEqual(self.calls, [])
 
     def test_context_change_and_expired_preflight_never_lock(self):
         with patch.object(bridge, "local_session", side_effect=[self.context, (":1.3", self.context[1])]):
             with self.assertRaises(bridge.BridgeError) as error:
-                bridge.auto_lock_request(True)
+                bridge.auto_lock_request(True, self.token)
             self.assertEqual(error.exception.code, "auto-lock-changed")
         with patch.object(bridge, "_command_clock", side_effect=[0, 6]):
             with self.assertRaises(bridge.BridgeError) as error:
-                bridge.auto_lock_request(True)
+                bridge.auto_lock_request(True, self.token)
             self.assertEqual(error.exception.code, "auto-lock-expired")
         self.assertEqual(self.calls, [])
 
@@ -1007,17 +1025,17 @@ class AutoLockTests(unittest.TestCase):
             self.calls.clear()
             with self.subTest(end=end), \
                  patch.object(bridge.time, "monotonic", return_value=100.0), \
-                 patch.object(bridge.time, "clock_gettime", side_effect=[100.0, end]) as clock:
+                 patch.object(bridge.time, "clock_gettime", side_effect=[100.0, end, end]) as clock:
                 if end < 105.0:
-                    self.assertEqual(bridge.auto_lock_request(True), {"requested": True, "alreadyLocked": False})
+                    self.assertEqual(bridge.auto_lock_request(True, self.token), {"requested": True, "alreadyLocked": False})
                     self.assertEqual(len(self.calls), 1)
                 else:
                     with self.assertRaises(bridge.BridgeError) as error:
-                        bridge.auto_lock_request(True)
+                        bridge.auto_lock_request(True, self.token)
                     self.assertEqual(error.exception.code, "auto-lock-expired")
                     self.assertEqual(self.calls, [])
                 self.assertEqual([call.args for call in clock.call_args_list],
-                                 [(time.CLOCK_BOOTTIME,), (time.CLOCK_BOOTTIME,)])
+                                 [(time.CLOCK_BOOTTIME,)] * (3 if end < 105.0 else 2))
 
     def test_lock_contention_and_symlink_fail_closed(self):
         import fcntl
@@ -1026,15 +1044,138 @@ class AutoLockTests(unittest.TestCase):
             lock.chmod(0o600)
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             with self.assertRaises(bridge.BridgeError):
-                bridge.auto_lock_request(True)
+                bridge.auto_lock_request(True, self.token)
         lock.unlink()
         sentinel = Path(self.tmp.name) / "sentinel"
         sentinel.write_text("unchanged")
         lock.symlink_to(sentinel)
         with self.assertRaises(bridge.BridgeError):
-            bridge.auto_lock_request(True)
+            bridge.auto_lock_request(True, self.token)
         self.assertEqual(sentinel.read_text(), "unchanged")
         self.assertEqual(self.calls, [])
+
+
+    def test_missing_or_invalid_token_never_probes_or_locks(self):
+        with patch.object(bridge, "auto_lock_context") as context:
+            for token in (None, "", "--", "other-1", "auto-!", "auto-" + "a" * 124, 12):
+                with self.subTest(token=token), self.assertRaises(bridge.BridgeError) as error:
+                    bridge.auto_lock_request(True, token)
+                self.assertEqual(error.exception.code, "auto-lock-retired")
+            for args in (["auto-lock"], ["auto-lock", self.token, "extra"]):
+                with self.assertRaises(bridge.BridgeError) as error:
+                    bridge.main(args)
+                self.assertEqual(error.exception.code, "auto-lock-retired")
+            context.assert_not_called()
+        self.assertEqual(self.calls, [])
+
+    def test_retired_observation_cannot_lock(self):
+        self.authorization = False
+        with self.assertRaises(bridge.BridgeError) as error:
+            bridge.auto_lock_request(True, self.token)
+        self.assertEqual(error.exception.code, "auto-lock-retired")
+        self.assertEqual([token for token, _ in self.auth_checks], [self.token])
+        self.assertEqual(self.calls, [])
+
+    def test_deadline_expiring_during_authorization_cannot_lock(self):
+        with patch.object(bridge, "_command_clock", side_effect=[100, 104, 105]):
+            with self.assertRaises(bridge.BridgeError) as error:
+                bridge.auto_lock_request(True, self.token)
+        self.assertEqual(error.exception.code, "auto-lock-expired")
+        self.assertEqual(self.auth_checks, [(self.token, 105)])
+        self.assertEqual(self.calls, [])
+
+    def test_kwin_activity_during_backend_probe_retires_before_lock(self):
+        self.locker = ("kwin", ":1.42")
+        def active(owner):
+            self.assertEqual(owner, self.locker[1])
+            self.authorization = False
+            return False
+        with patch.object(bridge, "lock_standalone", self.real_lock_standalone), \
+             patch.object(bridge, "screensaver_binding", return_value=self.locker[1]), \
+             patch.object(bridge, "screensaver_active", side_effect=active), \
+             patch.object(bridge, "dbus") as dbus:
+            with self.assertRaises(bridge.BridgeError) as error:
+                bridge.auto_lock_request(True, self.token)
+            self.assertEqual(error.exception.code, "auto-lock-retired")
+            dbus.assert_not_called()
+        self.assertEqual([token for token, _ in self.auth_checks], [self.token])
+
+    def test_kwin_backend_probe_can_expire_before_authorization(self):
+        self.locker = ("kwin", ":1.42")
+        clock = [100.0]
+        def active(owner):
+            clock[0] = 105.0
+            return False
+        with patch.object(bridge, "lock_standalone", self.real_lock_standalone), \
+             patch.object(bridge, "screensaver_binding", return_value=self.locker[1]), \
+             patch.object(bridge, "screensaver_active", side_effect=active), \
+             patch.object(bridge, "_command_clock", side_effect=lambda: clock[0]), \
+             patch.object(bridge, "dbus") as dbus:
+            with self.assertRaises(bridge.BridgeError) as error:
+                bridge.auto_lock_request(True, self.token)
+            self.assertEqual(error.exception.code, "auto-lock-expired")
+            dbus.assert_not_called()
+        self.assertEqual(self.auth_checks, [])
+
+    def test_kwin_dispatch_order_and_manual_lock_compatibility(self):
+        self.locker = ("kwin", ":1.42")
+        events = []
+        def binding(context):
+            events.append("binding")
+            return self.locker[1]
+        def active(owner):
+            events.append("active")
+            return False
+        def authorize(token, deadline):
+            events.append("authorize")
+            return True
+        def lock(*args):
+            self.assertEqual(args, (self.locker[1], "/ScreenSaver", bridge.SCREENSAVER, "Lock"))
+            events.append("lock")
+        with patch.object(bridge, "lock_standalone", self.real_lock_standalone), \
+             patch.object(bridge, "screensaver_binding", side_effect=binding), \
+             patch.object(bridge, "screensaver_active", side_effect=active), \
+             patch.object(bridge, "auto_lock_authorized", side_effect=authorize), \
+             patch.object(bridge, "screensaver_confirmed", return_value=True), \
+             patch.object(bridge, "dbus", side_effect=lock):
+            self.assertEqual(bridge.auto_lock_request(True, self.token), {"requested": True, "alreadyLocked": False})
+            self.assertEqual(events, ["binding", "active", "authorize", "lock"])
+            events.clear()
+            self.real_lock_standalone(locker=self.locker, context=self.context)
+            self.assertEqual(events, ["binding", "active", "lock"])
+
+    def test_swaylock_dispatch_requires_authorization_but_manual_does_not(self):
+        with patch.object(bridge, "lock_standalone", self.real_lock_standalone), \
+             patch.object(bridge.subprocess, "run") as run:
+            self.authorization = False
+            with self.assertRaises(bridge.BridgeError) as error:
+                bridge.auto_lock_request(True, self.token)
+            self.assertEqual(error.exception.code, "auto-lock-retired")
+            run.assert_not_called()
+            self.authorization = True
+            self.assertEqual(bridge.auto_lock_request(True, self.token), {"requested": True, "alreadyLocked": False})
+            run.assert_called_once()
+            run.reset_mock()
+            self.real_lock_standalone(locker=self.locker, context=self.context)
+            run.assert_called_once()
+        self.assertEqual([token for token, _ in self.auth_checks], [self.token, self.token])
+
+    def test_authorization_requires_exact_reply_and_remaining_budget(self):
+        argv = ["qs", "ipc", "--path", str(bridge.SHELL_DIR / "shell.qml"),
+                "call", "marshmallow", "autoLockAuthorized", self.token]
+        for reply, accepted in (("authorized\n", True), ("retired", False), ("", False),
+                                ("authorized\nretired", False), ("not authorized", False)):
+            with self.subTest(reply=reply), patch.object(bridge, "_command_clock", return_value=104.75), \
+                 patch.object(bridge, "output", return_value=reply) as output:
+                self.assertEqual(self.real_authorize(self.token, 105), accepted)
+                output.assert_called_once_with(argv, timeout=0.25)
+        with patch.object(bridge, "_command_clock", return_value=100), \
+             patch.object(bridge, "output", side_effect=subprocess.TimeoutExpired(argv, 1)) as output:
+            self.assertFalse(self.real_authorize(self.token, 105))
+            output.assert_called_once_with(argv, timeout=1.0)
+        with patch.object(bridge, "_command_clock", return_value=105), patch.object(bridge, "output") as output:
+            self.assertFalse(self.real_authorize(self.token, 105))
+            output.assert_not_called()
 
 
 class TimeSettingsTests(unittest.TestCase):

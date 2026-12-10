@@ -23,3 +23,7 @@
 정확한 owner lifetime은 직접 reparent, visibility, enabled, window state, Qt grab loss를 기준으로 처리한다. 임의의 조상 subtree 재배치가 grab 취소를 전혀 발생시키지 않는 경우, Qt 런타임에서 추가 확인이 필요하다. 실제 mouse/touch/stylus, keyboard-only focus, nested list, animation off/reduced motion, rapid hide/show, rotation, pointer cancel을 확인한다. 스크롤 잠금은 입력 지연의 실측이나 터치패드 protocol의 검증을 대체하지 않는다.
 
 [Qt PointerHandler](https://doc.qt.io/qt-6/qml-qtquick-pointerhandler.html), [Qt Timer](https://doc.qt.io/qt-6/qml-qtqml-timer.html), [Qt Flickable](https://doc.qt.io/qt-6/qml-qtquick-flickable.html) 계약과 기존 HCI 정책을 따른다.
+
+## 스크롤 잠금의 Qt 바인딩 재진입 회귀
+
+실제 Qt 6.12 CI에서 `count`, `locked` 계산 바인딩이 동기 관찰자의 재획득 중 재평가되어 binding loop가 발생했다. 내부의 단일 lease 상태를 먼저 기록하고 표시용 속성은 명시적으로 발행한다. 각 발행 후 현재 상태가 같은지 검사하여 이전 호출이 새 소유자의 표시 상태를 덮지 않는다. 기존 지연 잠금, 토큰 단조 증가, 에피소드별 lockStarted 1회 및 오래된 토큰 해제 정책은 유지한다. 포인터의 holding 발행 수정은 별도 PR #1852에서 다룬다. JS 하네스는 실제 함수의 명시적 속성 발행을 모사하고 Qt 테스트는 실제 재진입 경고 없이 새 접촉이 살아남는지 검증한다.

@@ -8264,6 +8264,33 @@ class QmlTests(unittest.TestCase):
         self.assertEqual(bar.property("currentIndex"), 1)
         self.assertFalse(self.warnings, self.warnings)
 
+    def test_role_curvature_changes_faces_not_input_geometry(self):
+        self.load("gallery", radius=24, appearance_settings={
+            "surfaceRadii": {"widget": 36, "control": 8}, "surfaceMaterials": {"widget": "paper", "control": "jelly"}})
+        button = self.item("sampleNormalButton")
+        tab = self.item("tabDialogs")
+        card = self.item("sampleRoleCard")
+        face, tab_face = button.property("background"), tab.property("background")
+        self.assertEqual(face.property("radius"), 8)
+        self.assertEqual(tab_face.property("radius"), 8)
+        self.assertEqual(card.property("radius"), min(36, card.width() / 2, card.height() / 2))
+        bounds = (button.x(), button.y(), button.width(), button.height(),
+                  tab.x(), tab.y(), tab.width(), tab.height())
+        self.host._appearance_settings["surfaceRadii"] = {"widget": 12, "control": 18}
+        self.assertTrue(self.host.selectTheme("Mint", False, 32, True))
+        QTest.qWait(50)
+        self.assertEqual(face.property("radius"), min(18, face.width() / 2, face.height() / 2))
+        self.assertEqual(tab_face.property("radius"), min(18, tab_face.width() / 2, tab_face.height() / 2))
+        self.assertEqual(card.property("radius"), min(12, card.width() / 2, card.height() / 2))
+        self.assertEqual((button.x(), button.y(), button.width(), button.height(),
+                          tab.x(), tab.y(), tab.width(), tab.height()), bounds)
+        tab.forceActiveFocus()
+        QTest.keyClick(self.window, Qt.Key.Key_Return)
+        self.assertTrue(tab.property("checked"))
+        self.assertEqual(self.host.theme["controlMaterial"], "jelly")
+        self.assertEqual(self.host.theme["cardMaterial"], "paper")
+        self.assertFalse(self.warnings, self.warnings)
+
     def test_tab_control_material_respects_roles_and_semantic_states(self):
         self.load("gallery", appearance_settings={
             "material": "milk", "surfaceMaterials": {"widget": "paper", "control": "marshmallow"},
@@ -9503,6 +9530,50 @@ class QmlTests(unittest.TestCase):
         self.assertEqual(self.window.property("selectedCount"), 0)
         self.assertFalse(self.warnings, self.warnings)
 
+    def test_tasks_committed_write_and_failed_view_recover_without_duplicate(self):
+        import sqlite3
+        from unittest.mock import patch
+        self.load("tasks")
+        self.window.resize(900, 720)
+        self.assertTrue(self.host.quickAddTask("기존 작업", "", "")["ok"])
+        self.window.refresh()
+        QTest.qWait(50)
+        self.assertEqual(self.item("taskList").property("count"), 1)
+        quick = self.item("taskQuickTitle")
+        quick.setProperty("text", "새 작업")
+        quick.forceActiveFocus()
+        with patch.object(self.host._store, "view", side_effect=sqlite3.OperationalError("fixture")):
+            QTest.keyClick(self.window, Qt.Key.Key_Return)
+            QTest.qWait(50)
+            self.assertEqual(quick.property("text"), "")
+            self.assertTrue(self.window.property("viewError"))
+            self.assertFalse(quick.isEnabled())
+            self.assertFalse(self.item("taskDone0").isEnabled())
+            self.assertFalse(self.item("taskEdit0").isEnabled())
+            self.assertFalse(self.item("taskNew").isEnabled())
+            self.assertEqual(self.item("taskList").property("count"), 1)
+            self.assertIn("추가했습니다", self.item("taskStatus").property("text"))
+            self.assertIn("다시 읽지 못했습니다", self.item("taskStatus").property("text"))
+            self.assertTrue(self.item("taskRetryView").isVisible())
+            quick.setProperty("text", "중복 금지")
+            self.window.addQuick()
+            self.assertEqual(quick.property("text"), "중복 금지")
+        self.assertEqual(len(self.host.taskView("inbox", "", "")["value"]["rows"]), 2)
+        self.click("taskRetryView")
+        self.assertFalse(self.window.property("viewError"))
+        self.assertTrue(quick.isEnabled())
+        self.assertEqual(self.item("taskList").property("count"), 2)
+        self.assertEqual(quick.property("text"), "중복 금지")
+        # A different scope cannot present the previously observed rows.
+        with patch.object(self.host._store, "view", side_effect=sqlite3.OperationalError("fixture")):
+            self.click("taskMode_today")
+            self.assertEqual(self.item("taskList").property("count"), 0)
+            self.assertIn("다시 읽지 못했습니다", self.item("taskStatus").property("text"))
+        self.click("taskRetryView")
+        self.assertTrue(self.window.property("viewReady"))
+        self.assertEqual(self.item("taskList").property("count"), 0)
+        self.assertFalse(self.warnings, self.warnings)
+
     def test_tasks_planner_create_complete_restore(self):
         self.load("tasks")
         self.window.resize(900, 720)
@@ -9635,6 +9706,59 @@ class QmlTests(unittest.TestCase):
         self.click("calendarWeek")
         self.assertFalse(self.warnings, self.warnings)
 
+
+    def test_calendar_readback_failure_preserves_dates_and_committed_write(self):
+        import sqlite3
+        from unittest.mock import patch
+        from shiboken6 import isValid
+        self.load("calendar")
+        self.window.resize(1020, 760)
+        self.window.setProperty("selectedDay", "2026-12-07")
+        self.assertTrue(self.host.saveEvent("", 0, "2026-12-07", "기존 일정", True, "", "", "")["ok"])
+        self.window.refresh()
+        QTest.qWait(50)
+        day = self.item("calendarDay2026-12-07")
+        day.forceActiveFocus()
+        self.assertEqual(day.property("eventCount"), 1)
+        self.assertEqual(self.item("calendarAgenda").property("count"), 1)
+        with patch.object(self.host._store, "view", side_effect=sqlite3.OperationalError("fixture")):
+            self.window.refresh()
+            self.assertTrue(isValid(day))
+            self.assertIs(self.item("calendarDay2026-12-07"), day)
+            self.assertTrue(day.hasActiveFocus())
+            self.assertEqual(day.property("eventCount"), -1)
+            self.assertEqual(self.item("calendarAgenda").property("count"), 1)
+            self.assertFalse(self.item("calendarEvent0").isEnabled())
+            self.assertFalse(self.item("calendarNew").isEnabled())
+            self.assertIn("참고용", self.item("calendarViewStatus").property("text"))
+            QTest.keyClick(self.window, Qt.Key.Key_Right)
+            QTest.qWait(50)
+            self.assertEqual(self.window.property("selectedDay"), "2026-12-08")
+            self.assertEqual(self.item("calendarAgenda").property("count"), 0)
+            self.assertTrue(self.item("calendarDay2026-12-08").hasActiveFocus())
+            self.click("calendarNext")
+            self.assertEqual(self.window.property("selectedDay"), "2027-01-08")
+            self.assertEqual(self.item("calendarDay2027-01-08").property("eventCount"), -1)
+            self.assertEqual(self.item("calendarPeriod").property("text"), "2027-01")
+            self.click("calendarWeek")
+            self.assertTrue(self.window.property("weekly"))
+            self.assertEqual(self.item("calendarDay2027-01-08").property("eventCount"), -1)
+
+        self.click("calendarRetryView")
+        self.assertTrue(self.window.property("viewReady"))
+        self.assertEqual(self.item("calendarDay2027-01-08").property("eventCount"), 0)
+        self.click("calendarNew")
+        self.item("calendarTitle").setProperty("text", "저장된 일정")
+        with patch.object(self.host._store, "view", side_effect=sqlite3.OperationalError("fixture")):
+            self.click("calendarSave")
+            self.assertIn("저장했습니다", self.item("calendarViewStatus").property("text"))
+            self.assertIn("다시 읽지 못했습니다", self.item("calendarViewStatus").property("text"))
+            self.assertFalse(self.item("calendarNew").isEnabled())
+        self.assertEqual(len(self.host.searchCalendar("저장된 일정")["value"]), 1)
+        self.click("calendarRetryView")
+        self.assertEqual(self.item("calendarAgenda").property("count"), 1)
+        self.assertTrue(self.item("calendarNew").isEnabled())
+        self.assertFalse(self.warnings, self.warnings)
 
     def test_calendar_month_anchor_and_arrow_navigation(self):
         self.load("calendar")
