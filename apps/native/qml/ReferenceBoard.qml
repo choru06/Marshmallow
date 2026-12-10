@@ -27,13 +27,28 @@ MallowWindow {
     property var removal: ({})
     readonly property var selected: cards.find(c => c.id === selectedId) || ({})
     readonly property var groups: [...new Set(cards.map(c => c.groupName).filter(g => g))]
-    readonly property var visibleCards: cards.filter(c => (!group || c.groupName === group)
-        && (!query.trim() || (c.name + " " + c.groupName).toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())))
+    // An immutable host snapshot owns its lazily populated search keys.
+    readonly property var cardSearchIndex: ({rows:cards, keys:null})
+    readonly property var visibleCards: filterCards(cards, group, query, cardSearchIndex)
     readonly property int selectedIndex: visibleCards.findIndex(c => c.id === selectedId)
     readonly property bool editable: host.boardAvailable && !host.boardBusy && !dragging
     readonly property bool wide: width >= 820
 
     ListModel { id: cardModel }
+
+    function cardSearchKey(value) {
+        return value.normalize("NFC").toLocaleLowerCase().normalize("NFC")
+    }
+    function filterCards(rows, group, query, index) {
+        const needle = cardSearchKey(query.trim())
+        if (!needle) return rows.filter(card => !group || card.groupName === group)
+        // A different observation (including a group rename) owns fresh keys.
+        if (!index || index.rows !== rows) index = {rows:rows, keys:null}
+        if (index.keys === null)
+            index.keys = rows.map(card => cardSearchKey(card.name + " " + card.groupName))
+        const keys = index.keys
+        return rows.filter((card,i) => (!group || card.groupName === group) && keys[i].includes(needle))
+    }
 
     function syncCards(model, rows, shownRows = rows) {
         const keys = []
