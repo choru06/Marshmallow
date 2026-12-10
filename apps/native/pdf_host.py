@@ -43,6 +43,17 @@ class PageImages(QQuickImageProvider):
         return image
 
 
+def _local_pdf_path(url):
+    # isLocalFile() checks the scheme, not the authority or path absoluteness.
+    if (not url.isValid() or not url.isLocalFile() or url.authority()
+            or url.hasQuery() or url.hasFragment()):
+        raise ValueError('invalid local PDF path')
+    raw = url.toLocalFile()
+    if not raw.startswith('/') or raw.startswith('//') or '\0' in raw:
+        raise ValueError('invalid local PDF path')
+    return Path(raw)
+
+
 class PdfHost(AppHost):
     changed = Signal()
     pagesChanged = Signal()
@@ -188,9 +199,14 @@ class PdfHost(AppHost):
 
     @Slot(QUrl, bool)
     def openPdf(self, url, append):
-        if self.busy or not url.isLocalFile():
+        if self.busy:
             return
-        path = Path(url.toLocalFile())
+        try:
+            path = _local_pdf_path(url)
+        except ValueError:
+            self._status = '로컬 PDF 파일의 절대 경로를 선택하세요.'
+            self.changed.emit()
+            return
         if path.suffix.lower() != '.pdf':
             self._status = 'PDF 파일을 선택하세요.'
             self.changed.emit()
@@ -328,9 +344,14 @@ class PdfHost(AppHost):
         self._save(url, pages, extract)
 
     def _save(self, url, pages, extract):
-        if self.busy or not pages or not url.isLocalFile():
+        if self.busy or not pages:
             return
-        path = Path(url.toLocalFile())
+        try:
+            path = _local_pdf_path(url)
+        except ValueError:
+            self._status = '로컬 PDF 저장 위치의 절대 경로를 선택하세요.'
+            self.changed.emit()
+            return
         if path.suffix.lower() != '.pdf':
             self._status = 'PDF 확장자로 저장하세요.'
             self.changed.emit()
