@@ -176,3 +176,29 @@ class ReaderPageTests(unittest.TestCase):
                          dict(rows=[], total=0, offset=0, pageSize=100))
         self.assertEqual(match.call_count, 400)
         self.assertFalse(self.store.db.in_transaction)
+
+    def test_empty_title_page_matches_once(self):
+        from unittest.mock import Mock
+        from apps.native import reader_core
+        self.fill(feeds=2, count=200)
+        match = Mock(wraps=reader_core.matches_terms)
+        self.store.db.create_function('matches_terms', 3, match, deterministic=True)
+        for oldest in (False, True):
+            match.reset_mock()
+            self.assertEqual(self.store.article_page(query='Article absent', oldest=oldest, offset=16000),
+                             dict(rows=[], total=0, offset=0, pageSize=PAGE_SIZE))
+            self.assertEqual(match.call_count, 400)
+            self.assertFalse(self.store.db.in_transaction)
+
+    def test_empty_feed_omits_payload_query(self):
+        self.fill(feeds=2, count=200)
+        trace = []
+        self.store.db.set_trace_callback(trace.append)
+        try:
+            self.assertEqual(self.store.article_page(feed='missing', offset=16000),
+                             dict(rows=[], total=0, offset=0, pageSize=PAGE_SIZE))
+        finally:
+            self.store.db.set_trace_callback(None)
+        self.assertEqual(sum(sql.startswith('SELECT count(*) FROM articles') for sql in trace), 1)
+        self.assertFalse(any('ORDER BY seen' in sql for sql in trace), trace)
+        self.assertFalse(self.store.db.in_transaction)
