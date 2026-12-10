@@ -8,7 +8,7 @@ const source=fs.readFileSync(path.join(__dirname,"../companion-shell/RecordingSt
 function fixture(){
     const file="/tmp/Recordings/marshmallow-20261207-123456-"+"a".repeat(32)+".webm";
     const target={path:file,savedAt:1},calls=[];
-    const s={allowed:true,busy:false,resultBusy:false,resultGate:{attempt:null},launchGate:{attempt:null},
+    const s={allowed:true,busy:false,resultBusy:false,resultGate:{attempt:null},launchGate:{attempt:null},finishGate:{attempt:null},
         resultTarget:null,resultKind:"",resultTicket:0,resultEpoch:0,resultInfo:{old:true},message:"",recentRecordings:[target],
         History,Quickshell:{shellPath:x=>x},resultWorker:{running:false,start(args){calls.push(args);this.running=true;return true}}};
     const names=[...source.matchAll(/^    function (\w+)\(/gm)].map(m=>m[1]);

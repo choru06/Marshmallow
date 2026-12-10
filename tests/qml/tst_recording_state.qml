@@ -386,6 +386,60 @@ Item {
                 compare(recording.lastPath,"");
             }
         }
+        function test_completion_revocation_preserves_previous_receipt() {
+            for (const key of ["lastPath","recentRecordings","message","phase"]) {
+                recording.allowed=true;
+                recording.lastPath="";
+                recording.recentRecordings=[];
+                save(savedPath(1));
+                const prior=recording.recentRecordings;
+                let armed=true;
+                const revoke=()=>{
+                    const hit=key==="lastPath" ? recording.lastPath===savedPath(2)
+                        : key==="recentRecordings" ? recording.recentRecordings[0]?.path===savedPath(2)
+                        : key==="message" ? recording.message.includes("저장했습니다")
+                        : recording.phase==="idle";
+                    if (!armed || !hit) return;
+                    armed=false;
+                    recording.allowed=false;
+                    recording.allowed=true;
+                };
+                const signal=recording[key+"Changed"];
+                signal.connect(revoke);
+                try { save(savedPath(2)); }
+                finally { signal.disconnect(revoke); }
+                verify(!armed);
+                compare(recording.lastPath,savedPath(1));
+                compare(recording.recentRecordings,prior);
+                verify(!recording.message.includes("저장했습니다"));
+                save(savedPath(3));
+                compare(recording.lastPath,savedPath(3));
+                compare(recording.recentRecordings.length,2);
+            }
+        }
+        function test_progress_revocation_keeps_abort_state_and_deadline() {
+            for (const target of ["connecting","recording","stopping"]) {
+                verify(recording.start());
+                if (target!=="connecting") line({phase:"connecting"});
+                if (target==="stopping") line({phase:"recording"});
+                let armed=true;
+                const revoke=()=>{
+                    if (!armed || recording.phase!==target) return;
+                    armed=false;
+                    recording.allowed=false;
+                    recording.allowed=true;
+                };
+                recording.phaseChanged.connect(revoke);
+                try { line({phase:target,reason:"time-limit"}); }
+                finally { recording.phaseChanged.disconnect(revoke); }
+                verify(!armed);
+                compare(recording.phase,"stopping");
+                verify(recording.message.includes("잠겼거나"));
+                verify(!findChild(recording,"recordingPreparation").running);
+                compare(worker().sentSignals.slice(-1)[0],15);
+                finish(1,0);
+            }
+        }
         function test_invalid_path_and_failed_exit_do_not_publish() {
             verify(recording.start());
             line({phase:"connecting"});
