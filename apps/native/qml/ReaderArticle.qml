@@ -7,6 +7,7 @@ import "Marshmallow/Kit/MallowDialogGeometry.js" as Geometry
 MallowCard {
     id: panel
     required property var article
+    property bool actionsEnabled: true
     signal markRead(bool unread)
     signal star(bool starred)
     signal original()
@@ -111,6 +112,7 @@ MallowCard {
             MallowButton {
                 theme: panel.theme
                 objectName: "readerMarkRead"
+                enabled: panel.actionsEnabled
                 Layout.fillWidth: true
                 text: panel.article.unread ? qsTr("읽음") : qsTr("읽지 않음")
                 Accessible.name: panel.article.unread ? qsTr("읽은 기사로 표시") : qsTr("읽지 않은 기사로 표시")
@@ -119,6 +121,7 @@ MallowCard {
             MallowButton {
                 theme: panel.theme
                 objectName: "readerStar"
+                enabled: panel.actionsEnabled
                 text: panel.article.starred ? "★" : "☆"
                 Accessible.name: panel.article.starred ? qsTr("즐겨찾기 해제") : qsTr("즐겨찾기 추가")
                 onClicked: panel.star(!panel.article.starred)
@@ -126,7 +129,7 @@ MallowCard {
             MallowButton {
                 theme: panel.theme
                 text: qsTr("원문")
-                enabled: !!panel.article.link
+                enabled: panel.actionsEnabled && !!panel.article.link
                 Accessible.name: qsTr("외부 브라우저에서 원문 열기")
                 onClicked: panel.original()
             }

@@ -955,7 +955,27 @@ class QmlTests(unittest.TestCase):
             self.click("readerRow0")
             self.click("readerFocusReading")
             self.assertTrue(self.window.property("focusReading"))
-            self.click("readerPreviousArticle")
+            # A failed local page read must not interrupt focused reading or
+            # make the retry fetch the remote feed instead of the intended page.
+            import sqlite3
+            from unittest.mock import Mock, patch
+            old_article = self.window.property("selectedId")
+            old_body = self.item("readerArticleBody").property("text")
+            with patch.object(self.host, "_fetcher", Mock()) as fetcher:
+                with patch.object(self.host._store, "article_page", side_effect=sqlite3.OperationalError("fixture")):
+                    self.click("readerPreviousArticle")
+                self.assertTrue(self.window.property("pageError"))
+                self.assertEqual(self.window.property("pageOffset"), 100)
+                self.assertEqual(self.window.property("selectedId"), old_article)
+                self.assertEqual(self.item("readerArticleBody").property("text"), old_body)
+                self.assertTrue(self.window.property("focusReading"))
+                self.assertFalse(self.item("readerPreviousArticle").isEnabled())
+                self.assertFalse(self.item("readerMarkRead").isEnabled())
+                self.assertFalse(self.item("readerStar").isEnabled())
+                self.assertTrue(self.item("readerRetryPage").isVisible())
+                self.click("readerRetryPage")
+                fetcher.assert_not_called()
+            self.assertFalse(self.window.property("pageError"))
             self.assertEqual(self.window.property("pageOffset"), 0)
             self.assertTrue(self.window.property("focusReading"))
             self.assertEqual(self.window.property("selectedId"),

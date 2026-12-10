@@ -18,7 +18,7 @@ for(const edge of [undefined,0,-1,1]) for(const pageError of [true,false])
  for(const rowIds of [[],['a'],['a','b']]) for(const initial of ['','a','stale'])
   for(const focused of [false,true]) {
     const page={ok:!pageError,rows:rowIds.map(id=>({id})),offset:100,total:200,pageSize:100};
-    const actual=new Function('page','initial','focused','edge',`let feed="",feeds=[],pageOffset=0,mode="",search={text:""},bodySearch=false,oldest=false,pageError=false,rows=[],pageTotal=0,pageSize=100,selectedId=initial,focusReading=focused;const host={readerPage:()=>page};function select(id){selectedId=id} ${refreshSource};refresh(edge);return [selectedId,focusReading]`)(page,initial,focused,edge);
+    const actual=new Function('page','initial','focused','edge',`let feed="",feeds=[],pageOffset=0,mode="",search={text:""},bodySearch=false,oldest=false,pageError=false,pageScope="",failedPage=null,rows=[],pageTotal=0,pageSize=100,selectedId=initial,focusReading=focused;const host={readerPage:()=>page};function select(id){selectedId=id} ${refreshSource};refresh(edge);return [selectedId,focusReading]`)(page,initial,focused,edge);
     const chosen=(!pageError&&rowIds.length&&(edge===1||edge===-1))?rowIds[edge===1?0:rowIds.length-1]:!pageError&&rowIds.includes(initial)?initial:'';
     assert.deepEqual(actual,[chosen,focused&&!!chosen]);
   }

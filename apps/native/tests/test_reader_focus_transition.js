@@ -8,6 +8,7 @@ const run = new Function('scenario', `
     let {feed, feeds, mode, queryPending, pageError, rows, pageOffset, pageTotal,
          pageSize, selectedId, focusReading} = scenario;
     let article = {};
+    let pageScope = JSON.stringify([feed,mode,'',false,false]), failedPage = null;
     const calls = [];
     const search = {text:''}, bodySearch = false, oldest = false;
     const host = {
@@ -40,11 +41,19 @@ for (const pending of [false, true]) for (const sameId of [false, true]) {
     }
     const chosen = ok && rows.length ? (edge ? rows[delta < 0 ? 1 : 0].id
         : sameId ? 'old' : '') : '';
+    if (!ok) {
+        assert.equal(result.selectedId, 'old');
+        assert.equal(result.focusReading, focusReading);
+        assert.equal(result.pageOffset, 2);
+        assert.equal(result.pageError, true);
+        assert.deepEqual(result.calls, [['page', target]]);
+        continue;
+    }
     const selected = chosen && !missing ? chosen : '';
     assert.equal(result.selectedId, selected);
     assert.equal(result.focusReading, focusReading && !!selected);
     assert.equal(result.pageOffset, target);
-    assert.equal(result.pageError, !ok);
+    assert.equal(result.pageError, false);
     assert.deepEqual(result.calls.filter(x => x[0] === 'detail'),
         chosen ? [['detail',chosen]] : []);
     assert.deepEqual(result.calls.filter(x => x[0] === 'position'),
