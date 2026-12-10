@@ -283,6 +283,23 @@ QtObject {
         self.finish('{"ok":true}')
         self.assertTrue(self.results[-1]["ok"])
 
+    def test_late_pid_notification_terminates_only_once(self):
+        self.worker.setProperty("deferStart", True)
+        self.assertTrue(self.worker.setProperty("pendingPid", 0))
+        self.start()
+        self.assertEqual(variant(self.worker.property("processId")), 0)
+        # Cancellation may already be in flight while the provider still
+        # reports running. Simulate that observation without changing running.
+        self.request.setProperty("timedOut", True)
+        self.assertTrue(self.worker.setProperty("pendingPid", 1234))
+        self.assertEqual(variant(self.worker.property("kills")), [9])
+        call(self.request, "workerStateChanged", self.request.property("serial"))
+        self.assertEqual(variant(self.worker.property("kills")), [9])
+        call(self.worker, "finish", 9, 1)
+        QTest.qWait(20)
+        self.assertEqual(self.results, [{"ok": False, "error": "timeout"}])
+        self.assertFalse(self.request.property("running"))
+
     def test_start_failure_after_watchdog_finishes_without_exit(self):
         self.worker.setProperty("deferStart", True)
         self.start()
