@@ -67,6 +67,19 @@ class OfflineContractsTests(unittest.TestCase):
                       step(self.source, 'Installed standalone smoke with Qt Essentials'))
         self.assertIn('        id: checkout\n', self.source)
 
+    def test_qt_prerequisite_contracts_are_independently_gated(self):
+        condition = "if: ${{ !cancelled() && steps.qt_runtime.outcome == 'success' }}"
+        for name, command in (
+                ('Qt BLEND thumbnail contracts', 'test_qt_files_blend_thumbnail_fast.py'),
+                ('Qt file manager contracts', 'test_files*.py'),
+                ('Qt queued completion contracts', 'test_future_delivery_qt.py'),
+                ('Qt queued completion benchmark', 'benchmark_future_delivery --samples 100')):
+            with self.subTest(name=name):
+                block = step(self.source, name)
+                self.assertIn(condition, block)
+                self.assertIn(command, block)
+                self.assertEqual(block.count('"$RUNNER_TEMP/mallowkit-qt/bin/python"'), 1)
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -143,7 +143,7 @@ jobs:
           QT_QUICK_BACKEND: software
         run: |
           "$RUNNER_TEMP/mallowkit-qt/bin/python" -B tests/test_native_installed.py
-      - name: Real Qt Quick inputs and theme — prerequisites
+      - name: Qt BLEND thumbnail contracts
         if: ${{ !cancelled() && steps.qt_runtime.outcome == 'success' }}
         env:
           QT_QPA_PLATFORM: offscreen
@@ -151,8 +151,29 @@ jobs:
           PYTHONFAULTHANDLER: "1"
         run: |
           "$RUNNER_TEMP/mallowkit-qt/bin/python" -B -m unittest discover -s apps/native/tests -p test_qt_files_blend_thumbnail_fast.py -v
+      - name: Qt file manager contracts
+        if: ${{ !cancelled() && steps.qt_runtime.outcome == 'success' }}
+        env:
+          QT_QPA_PLATFORM: offscreen
+          QT_QUICK_BACKEND: software
+          PYTHONFAULTHANDLER: "1"
+        run: |
           "$RUNNER_TEMP/mallowkit-qt/bin/python" -B -m unittest discover -s apps/native/tests -p 'test_files*.py' -v
+      - name: Qt queued completion contracts
+        if: ${{ !cancelled() && steps.qt_runtime.outcome == 'success' }}
+        env:
+          QT_QPA_PLATFORM: offscreen
+          QT_QUICK_BACKEND: software
+          PYTHONFAULTHANDLER: "1"
+        run: |
           "$RUNNER_TEMP/mallowkit-qt/bin/python" -B -m unittest discover -s apps/native/tests -p test_future_delivery_qt.py -v
+      - name: Qt queued completion benchmark
+        if: ${{ !cancelled() && steps.qt_runtime.outcome == 'success' }}
+        env:
+          QT_QPA_PLATFORM: offscreen
+          QT_QUICK_BACKEND: software
+          PYTHONFAULTHANDLER: "1"
+        run: |
           "$RUNNER_TEMP/mallowkit-qt/bin/python" -B -m apps.native.tests.benchmark_future_delivery --samples 100
       - name: Real Qt Quick inputs and theme
         id: qml_suite
