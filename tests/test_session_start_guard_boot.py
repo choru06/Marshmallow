@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
 """Boot/suspend-sensitive startup guard regression tests (real private files)."""
+import errno
 import importlib.util
 import json
 import os
@@ -213,6 +214,70 @@ class StatePublicationTests(unittest.TestCase):
             self.save([10])
         self.assertEqual(self.state.read_text(), 'foreign')
         self.assertFalse(list(self.root.glob('.state-*')))
+
+
+class GuardResourceTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.command = [sys.executable, '-c', 'pass']
+        self.directory = self.root / KEY
+        self.directory.mkdir(mode=0o700)
+        self.state = self.directory / 'state.json'
+        self.state.write_text(json.dumps({'version': 2, 'boot': guard.boot_id(), 'failures': []}))
+        self.state.chmod(0o600)
+
+    def test_real_lock_contention_retains_active_and_busy_contract(self):
+        with guard.session_directory(self.root, KEY, create=True):
+            self.assertEqual(guard.status(self.root, KEY), ('active', None))
+            with patch.object(guard.subprocess, 'Popen') as spawn:
+                self.assertEqual(guard.run(self.root, KEY, self.command), guard.BUSY)
+                spawn.assert_not_called()
+        with guard.settings_lock(self.root, exclusive=True):
+            with patch.object(guard.subprocess, 'Popen') as spawn:
+                self.assertEqual(guard.run(self.root, KEY, self.command), guard.BUSY)
+                spawn.assert_not_called()
+        self.assertEqual(guard.status(self.root, KEY), ('ready', 0))
+
+    def test_spawn_resource_failure_is_not_reported_as_lock_contention(self):
+        before = self.state.read_bytes()
+        with patch.object(guard.subprocess, 'Popen', side_effect=BlockingIOError(errno.EAGAIN, 'fixture process limit')):
+            with self.assertRaises(BlockingIOError):
+                guard.run(self.root, KEY, self.command)
+        self.assertEqual(self.state.read_bytes(), before)
+        self.assertEqual(guard.status(self.root, KEY), ('ready', 0))
+        self.assertEqual(guard.run(self.root, KEY, self.command), 0)
+
+    def test_record_read_resource_failure_is_not_reported_active(self):
+        with patch.object(guard, '_load_record', side_effect=BlockingIOError(errno.EAGAIN, 'fixture read')):
+            with self.assertRaises(BlockingIOError):
+                guard.status(self.root, KEY)
+        self.assertEqual(guard.status(self.root, KEY), ('ready', 0))
+
+    def test_stream_creation_failure_closes_content_and_pin_descriptors(self):
+        before = len(os.listdir('/proc/self/fd'))
+        failures = []
+        payload = self.state.read_bytes()
+
+        def fail(fd, *args, **kwargs):
+            failures.append(fd)
+            raise OSError(errno.ENOMEM, 'fixture stream allocation')
+
+        try:
+            with patch.object(guard.os, 'fdopen', side_effect=fail):
+                for _ in range(10):
+                    with self.assertRaises(OSError):
+                        guard.status(self.root, KEY)
+            self.assertEqual(len(os.listdir('/proc/self/fd')), before)
+            self.assertEqual(self.state.read_bytes(), payload)
+            self.assertEqual(guard.status(self.root, KEY), ('ready', 0))
+        finally:
+            for fd in set(failures):
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
 
 
 if __name__ == '__main__':
