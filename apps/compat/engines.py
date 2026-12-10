@@ -8,7 +8,7 @@ import stat
 import uuid
 
 from .core import CompatError
-from .identity import optional_fingerprint
+from .identity import file_stamp, optional_fingerprint
 
 COMMANDS = ("wine", "wineboot", "wineserver")
 MAX_RECORD = 16384
@@ -27,7 +27,9 @@ def capture_bundle(value):
         if (not stat.S_ISDIR(info.st_mode) or info.st_uid not in (0, os.getuid())
                 or info.st_mode & 0o022):
             raise CompatError("공유 쓰기가 불가능한 Wine bin 폴더를 선택해 주세요.")
-        result = [(str(folder), True, optional_fingerprint(folder, True))]
+        # Keep evidence from the exact metadata used for the safety checks.
+        directory_stamp = (str(folder), info.st_dev, info.st_ino, info.st_uid, info.st_mode)
+        result = [(str(folder), True, directory_stamp)]
         for name in COMMANDS:
             path = folder / name
             actual = path.resolve(strict=True)
@@ -39,9 +41,14 @@ def capture_bundle(value):
             if (not stat.S_ISREG(info.st_mode) or info.st_uid not in (0, os.getuid())
                     or info.st_mode & 0o6022 or not os.access(actual, os.X_OK)):
                 raise CompatError("Wine 엔진 실행 파일의 소유권과 실행 권한을 확인해 주세요.")
-            result.append((str(path), False, optional_fingerprint(path)))
-        if any(fp is None for _, _, fp in result):
-            raise CompatError("Wine 엔진 식별 정보를 읽을 수 없습니다.")
+            evidence = (str(actual), *file_stamp(info))
+            if optional_fingerprint(path) != evidence:
+                raise CompatError("Wine 엔진 검사 중 실행 파일이 변경되었습니다.")
+            result.append((str(path), False, evidence))
+        # Checking a later command can race with replacement of an earlier
+        # command or the entire folder. Never return mixed-generation evidence.
+        if any(optional_fingerprint(p, directory) != fp for p, directory, fp in result):
+            raise CompatError("Wine 엔진 검사 중 실행 파일 또는 폴더가 변경되었습니다.")
         return str(folder), tuple(result)
     except (OSError, RuntimeError) as exc:
         raise CompatError("wine, wineboot, wineserver가 있는 bin 폴더를 선택해 주세요.") from exc
