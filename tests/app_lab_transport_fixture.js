@@ -2,7 +2,7 @@
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
-const source = fs.readFileSync(path.join(__dirname, "../companion-shell/AppLabTransport.qml"), "utf8");
+const source = fs.readFileSync(path.join(__dirname, "../companion-shell/AppLabTransport.qml"), "utf8").replace(/\r\n/g, "\n");
 
 // Shared deterministic transport fixture: execute the production QML state
 // machine, with only the process, timer and Loader boundaries substituted.

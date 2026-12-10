@@ -69,6 +69,37 @@ Rectangle {
     color: theme.card
     antialiasing: radius > 0
 
+    // Opt-in acrylic edge for floating panels and cards: a quiet outer hairline
+    // and a 1px top specular rim. Both are paint-only children. Reduced
+    // transparency gets a firmer solid hairline; high contrast a real outline.
+    property bool glassEdge: false
+    readonly property bool glassEdgeSolid: theme.reduceTransparency === true || theme.highContrast === true
+    Rectangle {
+        objectName: "surfaceHairline"
+        anchors.fill: parent
+        radius: surface.radius
+        color: "transparent"
+        antialiasing: true
+        enabled: false
+        Accessible.ignored: true
+        visible: surface.glassEdge && width > 2 && height > 2
+        border.width: surface.theme.highContrast === true ? 2 : 1
+        border.color: surface.theme.highContrast === true ? (surface.theme.stroke || surface.theme.berry)
+            : surface.theme.isDark ? Qt.rgba(1, 1, 1, surface.glassEdgeSolid ? 0.18 : 0.10)
+            : Qt.rgba(surface.theme.ink.r, surface.theme.ink.g, surface.theme.ink.b, surface.glassEdgeSolid ? 0.18 : 0.09)
+    }
+    Rectangle {
+        objectName: "surfaceSpecularRim"
+        anchors.top: parent.top
+        anchors.topMargin: 1
+        anchors.horizontalCenter: parent.horizontalCenter
+        width: Math.max(0, parent.width - 2 * Math.max(2, surface.radius * 0.7))
+        height: 1
+        enabled: false
+        Accessible.ignored: true
+        visible: surface.glassEdge && !surface.glassEdgeSolid && width > 4
+        color: surface.theme.isDark ? Qt.rgba(1, 1, 1, 0.12) : Qt.rgba(1, 1, 1, 0.65)
+    }
     Loader {
         objectName: "surfaceGlassShader"
         anchors.fill: parent

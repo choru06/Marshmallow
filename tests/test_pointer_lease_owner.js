@@ -8,13 +8,17 @@ const source = fs.readFileSync(path.join(__dirname,"../companion-shell/PointerPu
 // Run the production methods with synchronous property notifications and
 // independent token ledgers for nested scroll owners; no Qt timing claim.
 function fixture(source) {
-    const atomic = source.includes("readonly property bool holding: leaseState.owner");
-    const values = {holding:false, lockedViews:[], leaseState:{owner:null,views:[]},
+    const atomic = source.includes("property var leaseState:");
+    const alias = source.match(/readonly property alias holding:\s*pull\.(\w+)/);
+    const change = source.match(/^    onLeaseStateChanged: (.+)$/m);
+    const publish = change ? Function("scope", "with(scope){"+change[1]+"}") : null;
+    const values = {holding:false, leaseHeld:false, lockedViews:[], leaseState:{owner:null,views:[]},
         retiredContact:false, destroying:false, usable:true, follows:true, Qt:{NoFocus:0,MouseFocusReason:1}};
     const callbacks={holding:null,views:null,acquired:null,released:null};
     const ledgers=[];
     const scope=new Proxy(values,{
         get(obj,key){
+            if(alias&&key==="holding") return obj[alias[1]];
             if(atomic&&key==="holding") return obj.leaseState.owner!==null;
             if(atomic&&key==="lockedViews") return obj.leaseState.views;
             return obj[key];
@@ -22,7 +26,8 @@ function fixture(source) {
         set(obj,key,value){
             const held=scope.holding, views=scope.lockedViews;
             obj[key]=value;
-            if(held!==scope.holding&&callbacks.holding) callbacks.holding(scope.holding);
+            if(key==="leaseState"&&publish) publish(scope);
+            if(!(key==="leaseState"&&publish)&&held!==scope.holding&&callbacks.holding) callbacks.holding(scope.holding);
             if(views!==scope.lockedViews&&callbacks.views) callbacks.views(scope.lockedViews);
             return true;
         }

@@ -2,6 +2,8 @@
 //! Marshmallow compositor, stage 0: a Smithay-based floating Wayland
 //! compositor that runs nested (winit) or headless.
 
+#![deny(unsafe_code)]
+
 mod activation;
 mod backend;
 mod cli;
@@ -39,6 +41,7 @@ mod recording_lease;
 mod reload;
 mod shell;
 mod snapshot;
+mod backdrop_blur;
 mod spawn;
 mod state;
 mod touch;
@@ -50,6 +53,7 @@ mod group_inventory;
 mod group_control_client;
 mod group_auto_restore;
 mod group_overview;
+mod window_effects;
 mod window_rules;
 mod window_search;
 mod desktop_catalog;

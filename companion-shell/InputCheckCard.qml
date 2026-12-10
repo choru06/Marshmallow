@@ -21,12 +21,23 @@ ColumnLayout {
     // A held physical source and its displayed observation are one state.
     // A synchronous observer may reset the session during publication.
     property var keyState: ({observation: Logic.fresh(), sources: []})
-    readonly property var observation: keyState.observation
+    readonly property QtObject keyPublication: QtObject {
+        id: publishedKeys
+        property var observation: Logic.fresh()
+        property var sources: []
+    }
+    readonly property alias observation: publishedKeys.observation
     // Only accepted held test keys, never text or key history.
-    readonly property var heldKeySources: keyState.sources
+    readonly property alias heldKeySources: publishedKeys.sources
     function publishKeyState(nextObservation, nextSources) {
-        if (keyState.observation !== nextObservation || keyState.sources !== nextSources)
-            keyState = {observation: nextObservation, sources: nextSources};
+        if (keyState.observation === nextObservation && keyState.sources === nextSources) return;
+        const next = {observation: nextObservation, sources: nextSources};
+        keyState = next;
+        if (keyState !== next) return;
+        // Alias notifications allow a synchronous reset without reentering a binding.
+        publishedKeys.observation = nextObservation;
+        if (keyState !== next) return;
+        publishedKeys.sources = nextSources;
     }
     property var touchObservation: Logic.freshTouch()
     property var penObservation: []

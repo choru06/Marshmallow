@@ -25,46 +25,24 @@ Rectangle {
     ColumnLayout {
         anchors.fill: parent
         anchors.margins: showcase.width < 500 ? 16 : 32
-        spacing: 14
+        spacing: 12
         RowLayout {
             Layout.fillWidth: true
-            ColumnLayout {
+            Text {
                 Layout.fillWidth: true
-                spacing: 6
-                Text {
-                    text: "MARSHMALLOW  /  THEME ATELIER"
-                    color: config.berry
-                    font.family: config.fontFamily
-                    font.pixelSize: showcase.width < 500 ? 11 : 13
-                    font.letterSpacing: 1.3
-                }
-                Text {
-                    Layout.fillWidth: true
-                    text: showcase.mode === "gallery" ? (showcase.night ? "밤에도 사랑스럽게" : "오늘은 어떤 촉감일까요?")
-                        : showcase.mode === "colors" ? "내 색을 낮과 밤에 미리 봐요" : "나만의 테마를 섞어요"
-                    color: config.ink
-                    font.family: config.fontFamily
-                    font.variableAxes: config.fontAxes(Font.Bold)
-                    font.weight: Font.Bold
-                    font.pixelSize: showcase.width < 500 ? 25 : 35
-                    wrapMode: Text.Wrap
-                }
-                Text {
-                    Layout.fillWidth: true
-                    text: showcase.mode === "gallery" ? Catalog.recipes.length + "가지 테마 · " + Catalog.materials.length + "가지 재질 · " + Catalog.effects.length + "가지 효과를 내 마음대로"
-                        : showcase.mode === "colors" ? "기본색 · 강조색만 · 강조+바탕 / 적용하기 전에 밝음·어두움 비교"
-                        : "색상 + 재질 + 토핑 + 효과 두 겹 + 부분마다 다른 촉감"
-                    color: config.secondary
-                    font.family: config.fontFamily
-                    font.pixelSize: 14
-                    wrapMode: Text.Wrap
-                }
+                text: showcase.mode === "colors" ? qsTr("색상") : qsTr("테마")
+                color: config.ink
+                font.family: config.fontFamily
+                font.variableAxes: config.fontAxes(Font.DemiBold)
+                font.weight: Font.DemiBold
+                font.pixelSize: showcase.width < 500 ? 24 : 28
+                Accessible.role: Accessible.Heading
             }
-            Shell.Mascot {
-                visible: showcase.width > 500
-                theme: config
-                mood: "happy"
-                Layout.alignment: Qt.AlignVCenter
+            Text {
+                text: showcase.night ? qsTr("어두운 화면") : qsTr("밝은 화면")
+                color: config.secondary
+                font.family: config.fontFamily
+                font.pixelSize: 13
             }
         }
         GridLayout {
@@ -109,16 +87,13 @@ Rectangle {
                 }
             }
         }
-        Shell.MaterialSurface {
+        Item {
             visible: showcase.mode !== "gallery"
             Layout.fillWidth: true
             Layout.fillHeight: true
-            theme: config
-            color: config.surfaceColor(false)
             Shell.FocusScrollView {
                 id: viewport
                 anchors.fill: parent
-                anchors.margins: showcase.width < 500 ? 12 : 20
                 Shell.ThemeStudio {
                     theme: config
                     width: viewport.availableWidth

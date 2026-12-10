@@ -15,7 +15,7 @@ QtObject {
     // running=false before emitting finished. Consumers can start a new run
     // synchronously from either sampled or runningChanged.
     property bool driving: false
-    readonly property bool running: driving
+    readonly property alias running: root.driving
     signal sampled(var values)
     property double generation: 0
     property double clockGeneration: -1

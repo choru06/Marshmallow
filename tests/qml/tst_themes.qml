@@ -173,7 +173,7 @@ Item {
             flush();
             verify(config.setOption("glossStrength", 21));
             compare(config.themeUndoLabel, "소다 유리");
-            verify(findChild(studio, "undoTheme").text.indexOf("소다 유리") >= 0);
+            verify(findChild(studio, "undoTheme").Accessible.name.indexOf("소다 유리") >= 0);
             verify(config.setOption("glossStrength", 22));
             flush();
             verify(config.undoThemeChange());
@@ -242,6 +242,8 @@ Item {
             store.failSave();
             tryCompare(studio,"pairPending",false);
             compare(config.editingOptions.motionDessert,"mochi");
+            // Failure queues a store reload after clearing the optimistic pair.
+            tryCompare(config,"savingSettings",false);
             verify(apply.enabled);
             apply.forceActiveFocus(Qt.TabFocusReason);
             keyClick(Qt.Key_Space);
@@ -362,7 +364,14 @@ Item {
                          "the text area keeps the exact contrast-safe base colour");
             const preview = findChild(studio, "liveThemePreview");
             compare(preview.sampleTheme.material, data.recipe.settings.material);
-            fuzzyCompare(preview.sampleTheme.surfaceColor(false), config.surfaceColor(false), 0.005);
+            const previewColor = preview.sampleTheme.surfaceColor(false);
+            const base = config.surfaceColor(false);
+            // The controlled specimen stage can show glass translucency while
+            // the production no-blur surface above stays opaque and readable.
+            const alpha = Catalog.isTranslucent(data.recipe.settings.material)
+                && !config.reduceTransparency && !config.highContrast
+                ? Catalog.surfaceOpacity(config.editingOptions) : 1;
+            fuzzyCompare(previewColor, Qt.rgba(base.r, base.g, base.b, alpha), 0.005);
         }
         function test_finishes_change_pixels_without_changing_text_background() {
             config.applyOptions(config.normalized({animationsEnabled: false, glossStrength: 100, textureStrength: 100, decoration: "none"}));

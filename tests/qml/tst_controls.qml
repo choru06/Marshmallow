@@ -1028,6 +1028,10 @@ Item {
             activate("calendarNext");
             compare(calendar.month, 0);
             compare(calendar.year, 2027);
+            // Browsing reveals a layout row that is polished after the key event.
+            const today = findChild(calendar, "calendarToday");
+            verify(today !== null);
+            tryVerify(() => today.visible && today.width >= 48 && today.height >= 48);
             activate("calendarToday");
             compare(calendar.month, 11);
             compare(calendar.selectedDate.getDate(), 2);
@@ -3093,6 +3097,9 @@ Item {
             worker.running = false;
             worker.exited(0,0);
             tryVerify(() => !request.running);
+            // Real process replies arrive on a queued turn; settle Qt's posted
+            // animation stops before the synchronous stand-in accepts new input.
+            wait(0);
         }
         function test_auto_lock_probe_retries_only_while_enabled_and_recovers_fresh_grace() {
             const policy = createTemporaryObject(autoLockFixture, root);
@@ -4210,7 +4217,7 @@ Item {
                 config.applyOptions(config.normalized({surfaceRoundness: roundness, animationsEnabled: false}));
                 wait(20);
                 const wifi = button("wifiToggle").background;
-                compare(wifi.radius, Math.min(roundness, wifi.height / 2), "toggle tile at " + roundness);
+                compare(wifi.radius, 12, "compact rounded rectangle at " + roundness);
                 const welcome = findChild(controls, "beginnerWelcome");
                 compare(welcome.radius, Math.min(roundness, welcome.height / 2), "group at " + roundness);
                 const timer = findChild(controls, "focusStart");
