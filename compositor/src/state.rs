@@ -835,7 +835,7 @@ impl State {
         let (focused_title, focused_app_id) = self
             .focused_window()
             .map(|window| {
-                let (title, app_id) = crate::shell::window_title_and_app_id(&window);
+                let (title, app_id) = crate::shell::title_and_app_id(&window);
                 ((!title.is_empty()).then_some(title), (!app_id.is_empty()).then_some(app_id))
             })
             .unwrap_or((None, None));
