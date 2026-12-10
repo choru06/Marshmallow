@@ -32,7 +32,7 @@ def fixture(names):
     rows = []
     for name in names:
         z = zipfile.ZipInfo(name)
-        z.file_size = 0 if z.is_dir() else 5
+        z.file_size = z.compress_size = 0 if z.is_dir() else 5
         rows.append(z)
     return Archive(rows)
 
@@ -65,9 +65,10 @@ def main():
     print('parity', 12000, flush=True)
     q = lambda v: [round(sorted(v)[math.ceil(p*len(v))-1],3) for p in (.5,.95,.99)]
     for name, paths in [
-        ('deep',[f'프로젝트/텍스처/Cafe\u0301/캐릭터/재질/맵/{i}.png' for i in range(4000)]),
+        ('deep',[f'프로젝트/텍스처/Cafe\u0301/캐릭터/재질/맵/작업/asset/render/version/shot/textures/{i}.png' for i in range(4000)]),
         ('wide',[f'{i}.png' for i in range(4000)]),
-        ('mixed',[f'작업/{i//100}/렌더/{i}.png' for i in range(4000)]),
+        ('mixed',[f'작업/{i%40}/렌더/{i}.png' for i in range(4000)]),
+        ('shallow',[f'작업/{i}.png' for i in range(4000)]),
         ('small',[f'작업/{i}.png' for i in range(20)])]:
         buf=io.BytesIO()
         with zipfile.ZipFile(buf,'w') as archive:

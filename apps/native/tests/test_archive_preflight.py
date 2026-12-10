@@ -119,3 +119,38 @@ class ArchivePreflightTests(unittest.TestCase):
                     self.assertEqual(len(seen), 1)
                     self.assertEqual(len(os.listdir('/proc/self/fd')), before)
                     self.assertEqual(list(Path(temp).iterdir()), [path])
+
+    def test_known_deep_parent_preserves_exact_path_and_type_conflicts(self):
+        names = ['한글/A/b/x', 'other/folder/z', '한글/A/b/y',
+                 '한글/A/b/nested/a', '한글/A/b/', '한글/A/b/nested/',
+                 '한글/A/b/nested/c']
+        with zipfile.ZipFile(BytesIO(fixture(names))) as source:
+            entries, directories, total = archive._extract_plan(source, len(names))
+            self.assertEqual([info.filename for _, info in entries], names)
+        self.assertEqual(directories, sorted([
+            ('한글',), ('한글', 'A'), ('한글', 'A', 'b'), ('한글', 'A', 'b', 'nested'),
+            ('other',), ('other', 'folder')]))
+        self.assertEqual(total, 5)
+        for names in (['a/b/c', 'a/b/d', 'A/b/e'],
+                      ['a/b/c', 'a/b/d', 'a/B/e'],
+                      ['a/b/c', 'a/b/d', 'a/b/C'],
+                      ['a/b/c', 'a/b/d', 'a/b/c/'],
+                      ['a/b/c', 'a/b/d', 'a/b/c/e'],
+                      ['a/b/c', 'a/b/d', 'a/b'],
+                      ['é/b/c', 'é/b/d', 'e\u0301/b/e'],
+                      ['a/b/c', 'a/b/d', 'a/b/c']):
+            with self.subTest(names=names), zipfile.ZipFile(BytesIO(fixture(names))) as source:
+                with self.assertRaisesRegex(ValueError, 'conflicting ZIP paths|duplicate ZIP entry'):
+                    archive._extract_plan(source, len(names))
+
+    def test_known_parent_preserves_implicit_directory_budget(self):
+        # Three implicit directories and 4,997 files exactly fill the budget.
+        names = [f'a/b/c/{i}' for i in range(4997)]
+        with zipfile.ZipFile(BytesIO(fixture(names))) as source:
+            entries, directories, total = archive._extract_plan(source, len(names))
+        self.assertEqual((len(entries), len(directories), total), (4997, 3, 4997))
+        names.append('a/b/c/extra')
+        with zipfile.ZipFile(BytesIO(fixture(names))) as source:
+            with self.assertRaisesRegex(ValueError, 'ZIP entry limit'):
+                archive._extract_plan(source, len(names))
+
