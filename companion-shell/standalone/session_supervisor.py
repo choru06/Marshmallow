@@ -7,6 +7,7 @@ shell commands, system-wide kills, or termination of other login sessions.
 """
 import argparse
 from contextlib import ExitStack
+import errno
 import os
 from pathlib import Path
 import selectors
@@ -22,6 +23,11 @@ COMPOSITORS = ("kwin_wayland", "wayfire", "labwc", "Hyprland", "niri")
 MAX_CLIENTS = 8
 REQUEST_TIMEOUT = 0.25
 MAX_REQUEST = 32
+ACCEPT_RETRY_SECONDS = 0.1
+RETRYABLE_ACCEPT_ERRORS = frozenset({
+    errno.ECONNABORTED, errno.EINTR, errno.EPROTO,
+    errno.EMFILE, errno.ENFILE, errno.ENOBUFS, errno.ENOMEM,
+})
 
 
 def request_clock():
@@ -91,6 +97,7 @@ def supervise(command, runtime, *, stop_timeout=8):
             selector.register(server, selectors.EVENT_READ)
             selector.register(wake_reader, selectors.EVENT_READ)
             clients = {}
+            accept_retry_at = None
             # A launcher may inherit a blocked SIGCHLD. Match the startup
             # guard fallback without changing the mask inherited by the child.
             poll_timeout = 0.2 if signal.SIGCHLD in signal.pthread_sigmask(signal.SIG_BLOCK, []) else None
@@ -130,11 +137,26 @@ def supervise(command, runtime, *, stop_timeout=8):
                         terminate()
                     if child.poll() is not None:
                         break
+                    # A failed accept is local to the control endpoint. Keep
+                    # observing the child and signals while the listener is
+                    # temporarily disabled, without spinning on its backlog.
+                    if accept_retry_at is not None and time.monotonic() >= accept_retry_at:
+                        try:
+                            selector.register(server, selectors.EVENT_READ)
+                        except OSError as error:
+                            if error.errno not in RETRYABLE_ACCEPT_ERRORS:
+                                raise
+                            accept_retry_at = time.monotonic() + ACCEPT_RETRY_SECONDS
+                        else:
+                            accept_retry_at = None
                     # Normally only incomplete clients need a timer. If
                     # SIGCHLD is blocked, bound the wait to observe child exit.
                     timeout = max(0, min(deadline for deadline, _ in clients.values()) - request_clock()) if clients else None
                     if poll_timeout is not None:
                         timeout = poll_timeout if timeout is None else min(timeout, poll_timeout)
+                    if accept_retry_at is not None:
+                        retry = max(0, accept_retry_at - time.monotonic())
+                        timeout = retry if timeout is None else min(timeout, retry)
                     ready = {key.fileobj for key, _ in selector.select(timeout)}
                     if wake_reader in ready:
                         # A full buffer already guarantees a wakeup. One bounded
@@ -188,13 +210,22 @@ def supervise(command, runtime, *, stop_timeout=8):
                         connection, _ = server.accept()
                     except BlockingIOError:
                         continue
+                    except OSError as error:
+                        if error.errno not in RETRYABLE_ACCEPT_ERRORS:
+                            raise
+                        selector.unregister(server)
+                        accept_retry_at = time.monotonic() + ACCEPT_RETRY_SECONDS
+                        continue
                     admitted = False
                     try:
                         connection.setblocking(False)
                         _, uid, _ = struct.unpack("3i", connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i")))
                         if uid == os.getuid() and len(clients) < MAX_CLIENTS:
+                            # Finish fallible request initialization before
+                            # transferring the socket to the selector.
+                            request = (request_clock() + REQUEST_TIMEOUT, bytearray())
                             selector.register(connection, selectors.EVENT_READ)
-                            clients[connection] = (request_clock() + REQUEST_TIMEOUT, bytearray())
+                            clients[connection] = request
                             admitted = True
                     except (OSError, ValueError):
                         pass

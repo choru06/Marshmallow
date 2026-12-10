@@ -74,6 +74,7 @@ jobs:
           python3 -B tests/test_sleep_guard.py
           python3 -B tests/test_session_diagnostics.py
           python3 -B tests/test_session_supervisor.py
+          python3 -B tests/test_session_supervisor_admission.py
           python3 -B tests/test_session_control_concurrency.py
           python3 -B tests/test_session_request_deadline.py
           python3 -B tests/test_outputctl.py
