@@ -191,6 +191,13 @@ class MarshmallowLauncherTests(unittest.TestCase):
                     self.assertEqual(command[command.index("--transform") + 1], "90")
                     self.assertIn("--allow-active-takeover", command)
                 spawn = command[command.index("--spawn") + 1]
+                if "--native" in flags:
+                    self.assertIn("dbus-update-activation-environment --systemd WAYLAND_DISPLAY", spawn)
+                    self.assertIn("XDG_SESSION_TYPE DISPLAY", spawn)
+                    self.assertIn("systemctl --user import-environment WAYLAND_DISPLAY", spawn)
+                else:
+                    self.assertNotIn("dbus-update-activation-environment", spawn)
+                    self.assertNotIn("systemctl --user import-environment", spawn)
                 self.assertIn("--run", spawn)
         self.assertFalse((self.root / "state").exists(), "dry-run must not create logs")
 
@@ -214,34 +221,49 @@ class MarshmallowLauncherTests(unittest.TestCase):
                 self.assertIn("DISPLAY %s >/dev/null" % names, systemd)
                 self.assertEqual("XCURSOR_THEME" in spawn, bool(theme))
 
-    def test_only_native_login_exports_child_display_to_service_managers(self):
-        # Run the published spawn command with an isolated PATH. The fake
-        # compositor supplies the child socket just before launching the shell.
+    def test_spawn_keeps_nested_activation_local(self):
+        # Execute the real launcher and its --spawn command. Only the
+        # compositor/socket and global activation tools are test doubles.
         (self.tools / "sh").symlink_to(shutil.which("sh"))
-        self.tool("marshmallow-compositor",
-                  'while [ "$1" != "--spawn" ]; do shift; done\n'
-                  'WAYLAND_DISPLAY=wayland-child exec sh -c "$2"\n')
-        trace = self.root / "activation"
-        self.env["TRACE"] = str(trace)
-        for manager in ("dbus-update-activation-environment", "systemctl"):
-            self.tool(manager, 'echo "${0##*/} $WAYLAND_DISPLAY $*" >> "$TRACE"\n')
-        shell_dir = self.root / "session shell"
-        shell_dir.mkdir()
-        (shell_dir / "start.sh").write_text('echo "shell $WAYLAND_DISPLAY $1" >> "$TRACE"\n')
-        self.env["MARSHMALLOW_SHELL_DIR"] = str(shell_dir)
-        self.env["WAYLAND_DISPLAY"] = "wayland-parent"
+        shell = self.root / "shell ' quoted"
+        shell.mkdir()
+        child = self.root / "child-env"
+        activation = self.root / "activation-env"
+        (shell / "start.sh").write_text(
+            'printf "%s\\n" "$WAYLAND_DISPLAY" "$DISPLAY" "$XDG_CURRENT_DESKTOP" '
+            '"$XDG_SESSION_DESKTOP" "$XDG_SESSION_TYPE" "$XCURSOR_SIZE" "$XCURSOR_THEME" "$1" '
+            '> ' + shlex.quote(str(child)) + '\n')
+        self.env.update(MARSHMALLOW_SHELL_DIR=str(shell), WAYLAND_DISPLAY="host-wayland",
+                        DISPLAY=":0", XCURSOR_SIZE="32", XCURSOR_THEME="Adwaita")
+        self.tool("marshmallow-compositor", '''while [ "$#" -gt 0 ]; do
+    if [ "$1" = --spawn ]; then
+        shift
+        export WAYLAND_DISPLAY=mallow-test DISPLAY=:99
+        exec sh -c "$1"
+    fi
+    shift
+done
+exit 2
+''')
+        for tool in ("dbus-update-activation-environment", "systemctl"):
+            self.tool(tool, 'printf "%s:%s:%s\\n" ' + shlex.quote(tool)
+                      + ' "$WAYLAND_DISPLAY" "$*" >> ' + shlex.quote(str(activation)) + '\n')
         for flags in ((), ("--nested",), ("--native",)):
             with self.subTest(flags=flags):
-                trace.write_text("")
-                result = self.launch(*flags)
+                child.unlink(missing_ok=True)
+                activation.unlink(missing_ok=True)
+                result = self.launch(*flags, "--no-xwayland")
                 self.assertEqual(result.returncode, 0, result.stderr)
-                calls = trace.read_text().splitlines()
-                self.assertEqual(calls[-1], "shell wayland-child --run")
-                expected = ["dbus-update-activation-environment", "systemctl"] if flags == ("--native",) else []
-                self.assertEqual([call.split()[0] for call in calls[:-1]], expected)
-                for call in calls[:-1]:
-                    self.assertIn("wayland-child", call.split())
-                    self.assertIn("WAYLAND_DISPLAY", call.split())
+                self.assertEqual(child.read_text().splitlines(), [
+                    "mallow-test", ":99", "marshmallow", "marshmallow", "wayland", "32", "Adwaita", "--run"])
+                if "--native" in flags:
+                    names = ("WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP "
+                             "XDG_SESSION_TYPE DISPLAY XCURSOR_SIZE XCURSOR_THEME")
+                    self.assertEqual(activation.read_text().splitlines(), [
+                        "dbus-update-activation-environment:mallow-test:--systemd " + names,
+                        "systemctl:mallow-test:--user import-environment " + names])
+                else:
+                    self.assertFalse(activation.exists(), "nested launch must not replace the host activation environment")
 
     def test_launcher_script_is_valid_posix_sh(self):
         subprocess.run([shutil.which("sh"), "-n", str(STANDALONE / "marshmallow-session.sh")], check=True)

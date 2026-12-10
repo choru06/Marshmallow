@@ -22,6 +22,7 @@ const DBUS_PATH: &str = "/org/freedesktop/DBus";
 /// An idle observation is time sensitive: lock only after a prompt preflight.
 const PREFLIGHT: Duration = Duration::from_secs(5);
 const QUERY_LIMIT: Duration = Duration::from_secs(4);
+const AUTHORIZE_LIMIT: Duration = Duration::from_secs(1);
 const MANAGED_LIMIT: Duration = Duration::from_secs(1);
 const KWIN_CONFIRM: Duration = Duration::from_secs(4);
 const KWIN_POLL: Duration = Duration::from_millis(150);
@@ -43,12 +44,13 @@ const NO_LOCKER: Failure = failure("auto-lock-unavailable", "지원하는 화면
 const UNCONFIRMED: Failure = failure("auto-lock-unavailable", "자동 잠금 요청을 확인하지 못했습니다. 잠금 도구와 세션을 확인하세요.");
 const CHANGED: Failure = failure("auto-lock-changed", "로그인 세션 또는 잠금 도구가 바뀌었습니다.");
 const EXPIRED: Failure = failure("auto-lock-expired", "자동 잠금 확인 시간이 지났습니다. 다음 유휴 상태에서 다시 확인합니다.");
+const RETIRED: Failure = failure("auto-lock-retired", "유휴 상태가 바뀌어 자동 잠금 요청을 취소했습니다.");
 const LOCK_SESSION: Failure = failure("lock-unconfirmed", "현재 로그인 세션의 잠금 서비스인지 확인하지 못했습니다.");
 const LOCK_STATE: Failure = failure("lock-unconfirmed", "잠금 상태를 확인하지 못했습니다.");
 const LOCK_TOOL: Failure = failure("lock-unconfirmed", "잠금 요청을 확인하지 못했습니다. 컴포지터 및 잠금 도구를 확인하세요.");
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Mode { Check, Lock }
+pub(crate) enum Mode<'a> { Check, Lock(&'a str) }
 
 /// The logind owner and the caller's own session object on it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -81,7 +83,26 @@ pub(crate) trait Host {
     /// CLOCK_BOOTTIME: an observation from before suspend cannot authorize a post-resume lock.
     fn clock(&mut self) -> Duration;
     fn guard_dir(&self) -> Option<PathBuf>;
-    fn lock(&mut self, locker: &Locker, context: &Context) -> Result<(), Failure>;
+    /// Ask the originating shell to consume its live idle observation.
+    fn authorize(&mut self, token: &str, limit: Duration) -> bool;
+    /// Call `authorize_dispatch` immediately before the request that locks.
+    fn lock(&mut self, locker: &Locker, context: &Context, token: &str, deadline: Duration) -> Result<(), Failure>;
+}
+
+/// `auto-` and up to 123 lowercase letters, digits or dashes.
+fn valid_token(token: &str) -> bool {
+    token.strip_prefix("auto-").is_some_and(|rest| (1..=123).contains(&rest.len())
+        && rest.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-'))
+}
+
+/// Consume the idle token only at the final dispatch boundary, after any
+/// further service discovery or state checks.
+fn authorize_dispatch(host: &mut dyn Host, token: &str, deadline: Duration) -> Result<(), Failure> {
+    let now = host.clock();
+    if now >= deadline { return Err(EXPIRED); }
+    let authorized = host.authorize(token, deadline - now);
+    if host.clock() >= deadline { return Err(EXPIRED); }
+    if authorized { Ok(()) } else { Err(RETIRED) }
 }
 
 fn resolve(host: &mut dyn Host) -> Result<Observation, Failure> {
@@ -90,9 +111,10 @@ fn resolve(host: &mut dyn Host) -> Result<Observation, Failure> {
 }
 
 pub(crate) fn request(mode: Mode, host: &mut dyn Host) -> Result<Value, Failure> {
+    if matches!(mode, Mode::Lock(token) if !valid_token(token)) { return Err(RETIRED); }
     let deadline = host.clock() + PREFLIGHT;
     let first = resolve(host)?;
-    if mode == Mode::Check { return Ok(json!({"available": true})); }
+    let Mode::Lock(token) = mode else { return Ok(json!({"available": true})); };
     // LockedHint only suppresses another lock; it is not proof of a secure lock.
     if first.locked { return Ok(json!({"requested": false, "alreadyLocked": true})); }
     let dir = host.guard_dir().ok_or(UNCONFIRMED)?;
@@ -100,8 +122,7 @@ pub(crate) fn request(mode: Mode, host: &mut dyn Host) -> Result<Value, Failure>
     let second = resolve(host)?;
     if second.context != first.context || second.locker != first.locker { return Err(CHANGED); }
     if second.locked { return Ok(json!({"requested": false, "alreadyLocked": true})); }
-    if host.clock() >= deadline { return Err(EXPIRED); }
-    host.lock(&first.locker, &first.context)?;
+    host.lock(&first.locker, &first.context, token, deadline)?;
     drop(guard);
     Ok(json!({"requested": true, "alreadyLocked": false}))
 }
@@ -216,6 +237,8 @@ struct Live {
     runtime: tokio::runtime::Runtime,
     system: Option<Connection>,
     user: Option<Connection>,
+    /// The running shell's entry file, for its IPC.
+    shell: PathBuf,
 }
 
 impl Live {
@@ -267,15 +290,20 @@ impl Live {
             Some(Locker::Kwin(name))
         })
     }
-    fn kwin_lock(&mut self, name: &str, context: &Context) -> Result<(), Failure> {
+    fn kwin_lock(&mut self, name: &str, context: &Context, token: &str, deadline: Duration) -> Result<(), Failure> {
         let user = self.user().map_err(|_| LOCK_TOOL)?;
         let system = self.system().map_err(|_| LOCK_TOOL)?;
+        let active = self.runtime.block_on(async {
+            let bound = timed(screensaver_binding(&user, &system, context)).await.ok().flatten();
+            if bound.as_deref() != Some(name) { return Err(LOCK_SESSION); }
+            timed(screensaver_active(&user, name)).await.map_err(|_| LOCK_TOOL)
+        })?;
+        if active { return Ok(()); }
+        authorize_dispatch(self, token, deadline)?;
         self.runtime.block_on(async {
             let bound = |user: Connection, system: Connection| async move {
                 timed(screensaver_binding(&user, &system, context)).await.ok().flatten()
             };
-            if bound(user.clone(), system.clone()).await.as_deref() != Some(name) { return Err(LOCK_SESSION); }
-            if timed(screensaver_active(&user, name)).await.map_err(|_| LOCK_TOOL)? { return Ok(()); }
             let proxy = Proxy::new(&user, name, "/ScreenSaver", SCREENSAVER).await.map_err(|_| LOCK_TOOL)?;
             timed(proxy.call::<_, _, ()>("Lock", &())).await.map_err(|_| LOCK_TOOL)?;
             let deadline = tokio::time::Instant::now() + KWIN_CONFIRM;
@@ -317,6 +345,30 @@ fn swaylock(path: &Path) -> Result<(), Failure> {
     }
 }
 
+/// Recheck the originating shell's live idle observation, exactly once.
+fn authorized(qs: &Path, shell: &Path, token: &str, limit: Duration) -> bool {
+    let expires = Instant::now() + limit;
+    let Ok(mut child) = Command::new(qs).args(["ipc", "--path"]).arg(shell)
+        .args(["call", "marshmallow", "autoLockAuthorized", token])
+        .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() else { return false; };
+    // The reply is one short word: it fits the pipe, so wait before reading.
+    let finished = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status.success(),
+            Ok(None) if Instant::now() < expires => std::thread::sleep(Duration::from_millis(5)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break false;
+            }
+        }
+    };
+    if !finished { return false; }
+    let mut reply = [0u8; 64];
+    let Some(mut output) = child.stdout.take() else { return false; };
+    output.read(&mut reply).is_ok_and(|read| std::str::from_utf8(&reply[..read]).is_ok_and(|text| text.trim() == "authorized"))
+}
+
 impl Host for Live {
     fn standalone(&self) -> bool { env::var("MARSHMALLOW_STANDALONE").ok().as_deref() == Some("1") }
     fn managed(&mut self) -> bool {
@@ -348,10 +400,16 @@ impl Host for Live {
     fn guard_dir(&self) -> Option<PathBuf> {
         Some(PathBuf::from(env::var_os("MARSHMALLOW_SESSION_CONTROL")?).parent()?.to_path_buf())
     }
-    fn lock(&mut self, locker: &Locker, context: &Context) -> Result<(), Failure> {
+    fn authorize(&mut self, token: &str, limit: Duration) -> bool {
+        authorized(Path::new("qs"), &self.shell, token, limit.min(AUTHORIZE_LIMIT))
+    }
+    fn lock(&mut self, locker: &Locker, context: &Context, token: &str, deadline: Duration) -> Result<(), Failure> {
         match locker {
-            Locker::Kwin(name) => self.kwin_lock(name, context),
-            Locker::Swaylock(path) => swaylock(path),
+            Locker::Kwin(name) => self.kwin_lock(name, context, token, deadline),
+            Locker::Swaylock(path) => {
+                authorize_dispatch(self, token, deadline)?;
+                swaylock(path)
+            }
         }
     }
 }
@@ -363,10 +421,16 @@ pub(crate) fn reply(result: Result<Value, Failure>) -> (Value, u8) {
     }
 }
 
-pub fn run(value: &str, emit: fn(&Value) -> io::Result<()>) -> io::Result<u8> {
-    let mode = match value { "check" => Mode::Check, "lock" => Mode::Lock, _ => return Ok(2) };
+/// `check`, or `lock TOKEN SHELL` with the idle token and the shell's entry file.
+pub fn run(args: &[String], emit: fn(&Value) -> io::Result<()>) -> io::Result<u8> {
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let (mode, shell) = match args[..] {
+        ["check"] => (Mode::Check, ""),
+        ["lock", token, shell] => (Mode::Lock(token), shell),
+        _ => return Ok(2),
+    };
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
-    let mut host = Live { runtime, system: None, user: None };
+    let mut host = Live { runtime, system: None, user: None, shell: shell.into() };
     let (record, code) = reply(request(mode, &mut host));
     emit(&record)?;
     Ok(code)

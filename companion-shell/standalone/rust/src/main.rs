@@ -56,7 +56,7 @@ fn run() -> io::Result<u8> {
         return if args.len()==2{idle::run(&args[1],emit)}else{Ok(2)};
     }
     if args.first().is_some_and(|arg| arg == "--auto-lock") {
-        return if args.len() == 2 { auto_lock::run(&args[1], emit) } else { Ok(2) };
+        return auto_lock::run(&args[1..], emit);
     }
     if args.first().is_some_and(|arg| arg == "--native-sleep-guard") {
         return if args.len() == 1 { native_sleep_guard::run(emit) } else { Ok(2) };

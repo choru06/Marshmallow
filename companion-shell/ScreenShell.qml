@@ -1,5 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
+import "ThemeCatalog.js" as Catalog
 import "motion.js" as Motion
 import QtQuick.Controls as QQC
 import QtQuick.Layouts
@@ -38,10 +39,13 @@ DockState {
     required property var clock
     required property var capabilityMonitor
     property bool blurAvailable: false
-    readonly property bool panelBlurAvailable: blurAvailable && theme.surfaceColor(true, "panel").a < 1
-    readonly property bool dockBlurAvailable: blurAvailable && theme.surfaceColor(true, "dock").a < 1
-    readonly property color panelColor: theme.surfaceColor(panelBlurAvailable, "panel")
-    readonly property color dockColor: theme.surfaceColor(dockBlurAvailable, "dock")
+    function backdropColor(available, role) {
+        return typeof theme.backdropColor === "function" ? theme.backdropColor(available, role) : theme.surfaceColor(available, role);
+    }
+    readonly property bool panelBlurAvailable: blurAvailable && backdropColor(true, "panel").a < 1
+    readonly property bool dockBlurAvailable: blurAvailable && backdropColor(true, "dock").a < 1
+    readonly property color panelColor: backdropColor(panelBlurAvailable, "panel")
+    readonly property color dockColor: backdropColor(dockBlurAvailable, "dock")
     property string appearanceSection: "appearance"
     // A control a settings search result asked the open sheet to focus. One
     // shot: Surface clears it once used, and a page change or close drops it.
@@ -828,6 +832,7 @@ DockState {
         if (!readWindows.running) readWindows.running = true;
     }
     property var actionQueue: []
+    readonly property var actionDispatchGate: ({launching:false,finishing:false})
     property var nativeRadioTokens: ({})
     readonly property bool nativeRadioBusy: Object.keys(nativeRadioTokens).length > 0
     readonly property bool sinkSelectionBusy: audioState?.sinkSelectionBusy === true
@@ -1026,6 +1031,7 @@ DockState {
         return true;
     }
     function runAction(verb, arg) {
+        if (actionDispatchGate.launching || actionDispatchGate.finishing) return false;
         if (verb === "mic-volume" && microphoneSelectionBusy) return false;
         if (["volume", "sound", "set-sink"].includes(verb) && sinkSelectionBusy) return false;
         if (standaloneMode && (["home", "shortcut", "settings", "notifier", "dnd"].includes(verb) || (verb === "session" && (!["lock","logout","suspend"].includes(arg) || !sessionActions.includes(arg))))) {
@@ -1096,8 +1102,7 @@ DockState {
             }
             wifiDisconnecting = arg;
             showNotice("Wi-Fi 연결을 해제하고 있습니다.");
-            startAction(verb, arg);
-            return true;
+            return startAction(verb, arg);
         }
         // A power mode choice belongs to the displayed capability and current
         // gesture, not a delayed queue that could outlive a provider switch.
@@ -1116,8 +1121,7 @@ DockState {
             }
             if (fields.powerProfile === arg) return false;
             deviceState.powerProfileMessage = "";
-            startAction(verb, arg);
-            return true;
+            return startAction(verb, arg);
         }
         // A session action is a time-sensitive user decision, in Plasma too.
         // Never deliver it after a preceding volume/brightness/window action.
@@ -1134,8 +1138,7 @@ DockState {
                 page = "";
                 return lockRouter.request(arg);
             }
-            startAction(verb,arg);
-            return true;
+            return startAction(verb,arg);
         }
         // Do not accumulate new D-Bus gestures during an uncertain transport
         // recovery. Native audio still has its independent PipeWire path.
@@ -1165,33 +1168,46 @@ DockState {
             Qt.callLater(nextAction);
             return;
         }
-        startAction(verb, arg);
+        return startAction(verb, arg);
     }
     function startAction(verb, arg) {
+        if (actionDispatchGate.launching || actionDispatchGate.finishing || action.running || action.mutationToken) return false;
         const audioIntent = audioAuthority(verb);
-        if (audioIntent) { startNativeAudio(verb,arg,audioIntent); return; }
-        actionMessage = "";
-        if (nativeRadio(verb)) { startRadioSlot(verb,arg); return; }
-        action.verb = verb;
-        action.mutationToken = deviceVerbs.includes(verb) ? deviceState.beginMutation(scene) : 0;
-        if (deviceVerbs.includes(verb) && !action.mutationToken) return;
-        if (standaloneMonitor && verb === "bt-list" && Array.isArray(taskMonitor.deviceFields.btDevices)) {
-            finishNativeRadio({ok:true,value:{btDevices:taskMonitor.deviceFields.btDevices}});
-            return;
-        }
-        if (verb === "power-profile" && !nativeRadio(verb)) {
-            finishNativeRadio({ok:false,message:"전원 프로필 서비스를 사용할 수 없습니다."});
-            return;
-        }
-        // One-word verbs ("sinks", "wifi-list") are sent without an empty argument.
-        // The bridge still reads "home" as the pair ["home", ""].
-        const command = ["python3", helper, verb];
-        if (arg !== undefined && arg !== null && String(arg) !== "") command.push(arg);
-        else if (verb === "home") command.push("");
-        action.start(command);
+        if (audioIntent) return startNativeAudio(verb,arg,audioIntent);
+        if (nativeRadio(verb)) return startRadioSlot(verb,arg);
+        actionDispatchGate.launching = true;
+        try {
+            actionMessage = "";
+            action.verb = verb;
+            action.mutationToken = deviceVerbs.includes(verb) ? deviceState.beginMutation(scene) : 0;
+            if (deviceVerbs.includes(verb) && !action.mutationToken) {
+                completeAction({ok:false,message:"기기 제어를 시작할 수 없습니다. 다시 시도하세요."});
+                return false;
+            }
+            if (standaloneMonitor && verb === "bt-list" && Array.isArray(taskMonitor.deviceFields.btDevices)) {
+                finishNativeRadio({ok:true,value:{btDevices:taskMonitor.deviceFields.btDevices}});
+                return true;
+            }
+            if (verb === "power-profile" && !nativeRadio(verb)) {
+                finishNativeRadio({ok:false,message:"전원 프로필 서비스를 사용할 수 없습니다."});
+                return false;
+            }
+            // One-word verbs ("sinks", "wifi-list") are sent without an empty argument.
+            // The bridge still reads "home" as the pair ["home", ""].
+            const command = ["python3", helper, verb];
+            if (arg !== undefined && arg !== null && arg !== "") command.push(arg);
+            else if (verb === "home") command.push("");
+            // A rejected BridgeProcess start never emits finished. Retire
+            // our lease and notify the caller through the normal failure path.
+            if (action.start(command) !== true) {
+                completeAction({ok:false,message:"실행을 시작하지 못했습니다. 다시 시도하세요."});
+                return false;
+            }
+            return true;
+        } finally { actionDispatchGate.launching = false; }
     }
     function nextAction() {
-        if (action.running || actionQueue.length === 0) return;
+        if (actionDispatchGate.launching || actionDispatchGate.finishing || action.running || actionQueue.length === 0) return;
         const retired = entry => entry[2] && typeof entry[2] === "object" ? !audioAuthorityCurrent(entry[2])
             : typeof entry[2] === "string" && ActionQueue.retiredNative(entry,
                 standaloneMonitor ? taskMonitor.radioQueueEpoch(entry[0]) : "", nativeRadio(entry[0]));
@@ -1341,16 +1357,16 @@ DockState {
         }
     }
     Timer { interval: 5000; running: scene.page === "windows" && !scene.standaloneMode; repeat: true; onTriggered: scene.refreshWindows() }
-    BridgeProcess {
-        id: action
-        property string verb: ""
-        property int mutationToken: 0
-        onFinished: result => {
+    function completeAction(result) {
+        if (actionDispatchGate.finishing) return;
+        actionDispatchGate.finishing = true;
+        try {
             // Queued work that does not belong to an open sheet: device steps.
+            const verb = action.verb;
             const keep = item => scene.deviceVerbs.includes(item[0]);
-            if (mutationToken) {
-                scene.deviceState.finishMutation(mutationToken, result);
-                mutationToken = 0;
+            if (action.mutationToken) {
+                scene.deviceState.finishMutation(action.mutationToken, result);
+                action.mutationToken = 0;
             }
             if (!result.ok) {
                 // Only this action failed. Volume, mute or microphone steps
@@ -1377,7 +1393,13 @@ DockState {
             if (verb === "wifi-disconnect") scene.wifiDisconnecting = "";
             if (verb === "wifi-join-open") scene.wifiOpenJoinFinished(result.ok, result.ok ? "" : result.message || "");
             Qt.callLater(scene.nextAction);
-        }
+        } finally { actionDispatchGate.finishing = false; }
+    }
+    BridgeProcess {
+        id: action
+        property string verb: ""
+        property int mutationToken: 0
+        onFinished: result => scene.completeAction(result)
     }
 
     Variants {
@@ -1511,11 +1533,10 @@ DockState {
             y: scene.flatClock ? 0 : lead.floatingGeometry.y
             width: scene.flatClock ? parent.width - 2 * leadShadow.padding : leadButton.implicitWidth
             height: 32
-            radius: Math.min(scene.theme.radius, width / 2, height / 2)
+            radius: Math.min(Catalog.roleRadius(scene.theme,"dock",scene.theme.radius), width / 2, height / 2)
             antialiasing: radius > 0
             color: leadButton.down || leadSwipe.active ? scene.theme.pressed : leadButton.hovered ? scene.theme.hover
-                 : scene.flatClock ? "transparent" : Qt.rgba(scene.dockColor.r, scene.dockColor.g, scene.dockColor.b,
-                     scene.theme.reduceTransparency === true || scene.theme.highContrast === true ? 1 : 0.80)
+                 : scene.flatClock ? "transparent" : scene.dockColor
             border.width: scene.flatClock ? 0 : 1
             border.color: scene.theme.highContrast === true ? scene.theme.ink : Qt.rgba(1, 1, 1, 0.10)
             Rectangle {
@@ -1913,12 +1934,11 @@ DockState {
             y: scene.flatClock ? 0 : top.floatingGeometry.y
             width: scene.flatClock ? parent.width - 2 * statusShadow.padding : status.implicitWidth
             height: 32
-            radius: Math.min(scene.theme.radius, width / 2, height / 2)
+            radius: Math.min(Catalog.roleRadius(scene.theme,"dock",scene.theme.radius), width / 2, height / 2)
             antialiasing: radius > 0
             color: status.visualFocus || status.down || statusSwipe.active ? scene.theme.pressed
                    : status.hovered ? scene.theme.hover : scene.flatClock ? "transparent"
-                   : Qt.rgba(scene.dockColor.r, scene.dockColor.g, scene.dockColor.b,
-                       scene.theme.reduceTransparency === true || scene.theme.highContrast === true ? 1 : 0.80)
+                   : scene.dockColor
             border.width: scene.flatClock ? 0 : 1
             border.color: scene.theme.highContrast === true ? scene.theme.ink : Qt.rgba(1, 1, 1, 0.10)
             Rectangle {

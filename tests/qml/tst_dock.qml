@@ -22,9 +22,36 @@ Item {
         id: dockComponent
         Shell.DockFixture { anchors.fill: parent; theme: testTheme; targetScreen: output }
     }
+    Component {
+        id: acrylicComponent
+        Item {
+            width: 800; height: 600
+            property alias config: nativeTheme
+            property alias scene: nativeScene
+            Shell.Config { id: nativeTheme }
+            Shell.DockFixture { id: nativeScene; anchors.fill: parent; theme: nativeTheme; targetScreen: output }
+        }
+    }
     TestCase {
         name: "TabletDock"
         when: windowShown
+        function test_native_blur_changes_actual_dock_fill_and_disconnect_restores_opaque() {
+            const host = createTemporaryObject(acrylicComponent, root);
+            verify(host !== null);
+            host.config.applyOptions(host.config.normalized({material: "glass", animationsEnabled: false}));
+            const body = findChild(host, "dockBody");
+            compare(body.color.a, 1);
+            host.scene.blurAvailable = true;
+            fuzzyCompare(body.color.a, 0.82, 0.005);
+            compare(body.glassEdge, true);
+            host.scene.blurAvailable = false;
+            compare(body.color.a, 1);
+            compare(body.glassEdge, false);
+            host.scene.blurAvailable = true;
+            host.config.applyOptions(host.config.normalized({material: "milk", animationsEnabled: false}));
+            compare(body.color.a, 1);
+            compare(body.glassEdge, false);
+        }
         property var scene: null
         function init() {
             failOnWarning(/.?/);

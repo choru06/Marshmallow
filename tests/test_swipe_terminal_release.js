@@ -12,6 +12,7 @@ function setup(callback, presented = true, operation = "finish") {
     const notifications = [];
     const state = {
         tracking: true, rejected: false, claimed: true, terminalRevoked: false, terminalPreparing: false,
+        startTransaction: null, sampleTransaction: null,
         primaryPoint: {}, displacement: 120, speed: 700, visualSpeed: 500,
         lastMoveTime: 1000, holdDuration: 0, direction: 0,
         effectiveCommitDistance: 88, effectiveMinimumFlickDistance: 28,

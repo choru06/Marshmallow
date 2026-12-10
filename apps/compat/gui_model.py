@@ -15,6 +15,12 @@ from .recipes import WineRecipe
 APPROVAL_SECONDS = 60
 
 
+def approval_clock():
+    # A user cannot renew an approval during suspend. Use the same elapsed
+    # boot clock in the GUI and detached child, not wall time or MONOTONIC.
+    return time.clock_gettime(time.CLOCK_BOOTTIME)
+
+
 def plan_digest(plan):
     """Cross-process plan equality, not authentication."""
     raw = json.dumps(asdict(plan), ensure_ascii=True, sort_keys=True,
@@ -73,7 +79,7 @@ class PrefixApproval:
 
 class ManagerModel:
     def __init__(self, catalog=None, prefixes=None, *, discover=probe,
-                 executor=execute, clock=time.monotonic):
+                 executor=execute, clock=approval_clock):
         self.catalog = Catalog() if catalog is None else catalog
         self.prefixes = PrefixManager() if prefixes is None else prefixes
         self.discover = discover

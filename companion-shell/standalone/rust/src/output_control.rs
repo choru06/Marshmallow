@@ -689,11 +689,19 @@ pub(crate) fn transact(
         applied = Some(state.clone());
         if confirm()? {
             // The output may have changed while the confirmation was visible.
-            if verify(host, backend, original, scale, rotation_name)? != state {
-                return Err(bad("output changed during confirmation"));
+            // Initial application may settle asynchronously; confirmation is
+            // different. Never wait for a changed state to match old consent,
+            // and never reacquire an observed retirement during rollback.
+            let current = single_output(host, backend, &name);
+            if matches!(current, Err(Fail::Interrupted)) {
+                return Err(Fail::Interrupted);
             }
             changed = false;
-            return Ok(true);
+            return match current {
+                Ok(current) if current == state => Ok(true),
+                Ok(_) => Err(bad("output changed during confirmation; manual recovery required")),
+                Err(_) => Err(bad("output observation unavailable during confirmation; manual recovery required")),
+            };
         }
         Ok(false)
     })();

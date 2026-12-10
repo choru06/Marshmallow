@@ -13,12 +13,17 @@ function fixture(){
     const backend={snapshot:live,actionBusy:false,moveToWorkspace(...args){requests.push(args);return true}};
     const s={Logic,backend,busy:true,restoreGeneration:1,remaining:Logic.restoreQueue(saved,live),
         preset:saved,slots:[saved,null,null],selectedSlot:0,pendingEntry:null,pendingOwner:null,
-        acknowledged:false,confirmed:0,total:1,message:"",dispatchGate:{advancing:false,finishing:false,candidate:null,starting:null},
-        observationDeadline:{stop(){}},Qt:{callLater(){}}};
+        acknowledged:false,confirmed:0,total:1,message:"",dispatchGate:{advancing:false,finishing:false,candidate:null,starting:null,observing:false},
+        observationDeadline:{running:false,stop(){this.running=false},restart(){this.running=true}},
+        scheduled:[],Qt:{callLater(callback){s.scheduled.push(callback)}}};
     const names=["publicationBusy","startCurrent","restore","finish","stop","invalidate","checkSnapshot","scheduleAdvance","advance","dispatchCurrent","abortDispatch","advanceOwned","observe"];
+    if (source.includes("    function acknowledge(")) names.push("acknowledge","ownsPending");
     const funcs=names.map(n=>{const i=source.indexOf("    function "+n+"(");return source.slice(i,source.indexOf("\n    }",i)+6)}).join("\n");
     Object.assign(s,new Function("s","with(s){"+funcs+";return {"+names.join(",")+"};}")(s));
-    return {s,backend,live,snapshot,requests};
+    const oldAck=source.match(/function onActionFinished\(owner,verb,ok,message\) \{([\s\S]*?)\n        \}/)[1];
+    const acknowledge=(owner,ok=true)=>s.acknowledge ? s.acknowledge(owner,"move-workspace-ref",ok,"")
+        : new Function("state","owner","verb","ok","message",oldAck)(s,owner,"move-workspace-ref",ok,"");
+    return {s,backend,live,snapshot,requests,acknowledge};
 }
 function intercept(s,key,onSet){
     let value=s[key];Object.defineProperty(s,key,{get:()=>value,set:v=>{value=v;onSet(v);}});
@@ -80,4 +85,67 @@ test("initial restore cannot revive a transient source change",()=>{
     assert.equal(requests.length,0);
     assert.equal(s.busy,false);
     assert.deepEqual(s.remaining,[]);
+});
+
+test("cancellation during arrival publication cannot report progress or schedule the next move",()=>{
+    for(const key of ["pendingEntry","pendingOwner","acknowledged","confirmed","message"]){
+        const {s,backend,snapshot}=fixture();s.advance();
+        s.acknowledged=true;backend.snapshot=snapshot("niri:1");
+        let armed=true;
+        intercept(s,key,()=>{if(armed){armed=false;s.stop();}});
+        s.observe();
+        assert.equal(s.busy,false,key);
+        assert.ok(s.message.includes("중단"),key);
+        assert.equal(s.scheduled.length,0,key);
+        assert.equal(s.pendingOwner,null,key);
+    }
+});
+test("arrival notification cannot admit a replacement restore while retiring the old move",()=>{
+    const {s,backend,live,snapshot,requests}=fixture();s.advance();
+    s.acknowledged=true;backend.snapshot=snapshot("niri:1");s.canRestore=true;
+    let armed=true,nested;
+    intercept(s,"pendingEntry",v=>{if(armed && v===null){
+        armed=false;s.stop();backend.snapshot=live;nested=s.restore();
+    }});
+    s.observe();
+    assert.equal(nested,false);
+    assert.equal(s.busy,false);
+    assert.equal(requests.length,1);
+    assert.equal(s.scheduled.length,0);
+    assert.equal(s.restore(),true);
+    assert.equal(requests.length,2);
+});
+test("cancellation during acknowledgement must not rearm the observation deadline",()=>{
+    const {s,acknowledge}=fixture();s.advance();const owner=s.pendingOwner;
+    intercept(s,"acknowledged",v=>{if(v)s.stop();});
+    acknowledge(owner);
+    assert.equal(s.busy,false);
+    assert.equal(s.observationDeadline.running,false);
+    assert.ok(s.message.includes("중단"));
+});
+test("arrival during acknowledgement must not rearm the retired observation deadline",()=>{
+    const {s,backend,snapshot,acknowledge}=fixture();s.advance();const owner=s.pendingOwner;
+    intercept(s,"acknowledged",v=>{if(v){backend.snapshot=snapshot("niri:1");s.checkSnapshot();}});
+    acknowledge(owner);
+    assert.equal(s.pendingOwner,null);
+    assert.equal(s.confirmed,1);
+    assert.equal(s.scheduled.length,1);
+    assert.equal(s.observationDeadline.running,false);
+});
+test("an acknowledgement without an assigned move owner is ignored",()=>{
+    const {s,acknowledge}=fixture();
+    s.pendingEntry=s.remaining[0];
+    acknowledge(null);
+    assert.equal(s.acknowledged,false);
+    assert.equal(s.observationDeadline.running,false);
+});
+test("a no-op arrival cancelled by a progress observer cannot schedule another move",()=>{
+    const {s,backend,snapshot,requests}=fixture();
+    backend.snapshot=snapshot("niri:1");
+    intercept(s,"confirmed",()=>s.stop());
+    s.advance();
+    assert.equal(s.busy,false);
+    assert.equal(requests.length,0);
+    assert.equal(s.scheduled.length,0);
+    assert.ok(s.message.includes("중단"));
 });

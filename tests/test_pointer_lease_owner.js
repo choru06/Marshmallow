@@ -7,14 +7,20 @@ const source = fs.readFileSync(path.join(__dirname,"../companion-shell/PointerPu
 
 // Run the production methods with synchronous property notifications and
 // independent token ledgers for nested scroll owners; no Qt timing claim.
-function fixture(source) {
-    const atomic = source.includes("readonly property bool holding: leaseState.owner");
-    const values = {holding:false, lockedViews:[], leaseState:{owner:null,views:[]},
+function fixture(source, viewsFirst=false) {
+    const atomic = source.includes("property var leaseState:");
+    const alias = source.match(/readonly property alias holding:\s*pull\.(\w+)/);
+    const viewsAlias = source.match(/readonly property alias lockedViews:\s*pull\.(\w+)/);
+    const change = source.match(/^    onLeaseStateChanged: (.+)$/m);
+    const publish = change ? Function("scope", "with(scope){"+change[1]+"}") : null;
+    const values = {holding:false, leaseHeld:false, leaseViews:[], lockedViews:[], leaseState:{owner:null,views:[]},
         retiredContact:false, destroying:false, usable:true, follows:true, Qt:{NoFocus:0,MouseFocusReason:1}};
     const callbacks={holding:null,views:null,acquired:null,released:null};
     const ledgers=[];
     const scope=new Proxy(values,{
         get(obj,key){
+            if(viewsAlias&&key==="lockedViews") return obj[viewsAlias[1]];
+            if(alias&&key==="holding") return obj[alias[1]];
             if(atomic&&key==="holding") return obj.leaseState.owner!==null;
             if(atomic&&key==="lockedViews") return obj.leaseState.views;
             return obj[key];
@@ -22,7 +28,8 @@ function fixture(source) {
         set(obj,key,value){
             const held=scope.holding, views=scope.lockedViews;
             obj[key]=value;
-            if(held!==scope.holding&&callbacks.holding) callbacks.holding(scope.holding);
+            if(key==="leaseState"&&publish) publish(scope);
+            if(!(key==="leaseState"&&publish)&&held!==scope.holding&&callbacks.holding) callbacks.holding(scope.holding);
             if(views!==scope.lockedViews&&callbacks.views) callbacks.views(scope.lockedViews);
             return true;
         }
@@ -42,12 +49,12 @@ function fixture(source) {
     const outer=ancestor(null),inner=ancestor(outer);
     values.control={parent:inner,focusPolicy:1,activeFocus:false,
         forceActiveFocus(){this.activeFocus=true}};
-    const names=["hold","unhold"];
+    const names=["hold","unhold","publishLeaseState"].filter(name=>source.includes("function "+name+"("));
     const code=names.map(name=>{
         const match=source.match(new RegExp("^    function "+name+"\\([^]*?\\n    }","m"));
         assert.ok(match,name);return match[0];
     }).join("\n");
-    Object.assign(values,Function("scope","with(scope){"+code+"\nreturn {hold,unhold};}")(scope));
+    Object.assign(values,Function("scope","with(scope){"+code+"\nreturn {"+names.join(",")+"};}")(scope));
     return {scope,callbacks,outer,inner,ledgers};
 }
 function check(f,expected){
@@ -101,4 +108,30 @@ test("destruction cannot acquire another lease from a notification",()=>{
     f.scope.destroying=true;
     f.callbacks.holding=held=>{if(!held){f.callbacks.holding=null;f.scope.hold()}};
     f.scope.unhold();check(f,0);
+});
+
+test("publication retirement and replacement are consistent in either binding notification order",()=>{
+    for(const viewsFirst of [false,true]){
+        const f=fixture(source,viewsFirst),observed=[];
+        f.scope.hold();check(f,1);
+        f.callbacks.holding=held=>{
+            observed.push(held);
+            if(!held&&observed.length===1)f.scope.hold();
+        };
+        f.scope.unhold();check(f,1);
+        assert.deepEqual(observed,[false,true]);
+        f.callbacks.holding=null;
+        f.scope.unhold();check(f,0);
+        f.callbacks.views=views=>{if(views.length===1){
+            f.callbacks.views=null;f.scope.unhold();f.scope.hold();
+        }};
+        f.scope.hold();check(f,1);
+        f.scope.unhold();check(f,0);
+    }
+});
+
+test("public holding and lease-list notifications expose direct storage aliases",()=>{
+ assert.match(source,/readonly property alias holding: pull\.leaseHeld/);
+ assert.match(source,/readonly property alias lockedViews: pull\.leaseViews/);
+ assert.ok(!source.includes("readonly property bool holding: leaseState.owner"));
 });

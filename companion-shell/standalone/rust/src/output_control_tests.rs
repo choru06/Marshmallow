@@ -358,7 +358,8 @@ fn keep_rechecks_state_and_rejects_replaced_identity() {
     let changed = with(&original, 1.5, "90");
     let mut host = Fake::states(vec![changed.clone(), replaced, changed.clone(), original.clone()]);
     assert!(message(transact(&mut host, "kwin", &original, 1.5, "90", "", &mut accept())).contains("changed"));
-    assert_eq!(host.runs.len(), 2);
+    // The observed replacement retires the lease: no rollback either.
+    assert_eq!(host.runs.len(), 1);
 
     let mut host = Fake::states(vec![original.clone()]);
     assert_eq!(transact(&mut host, "kwin", &original, 1.0, "normal", "", &mut decline()), Ok(true));
@@ -426,7 +427,7 @@ fn keep_rejects_external_change_even_within_scale_tolerance() {
     let changed = with(&original, 1.5, "90");
     let external = with(&changed, 1.51, "90");
     let mut host = Fake::states(vec![changed, external.clone(), external]);
-    assert!(message(transact(&mut host, "kwin", &original, 1.5, "90", "", &mut accept())).contains("automatic rollback skipped"));
+    assert!(message(transact(&mut host, "kwin", &original, 1.5, "90", "", &mut accept())).contains("manual recovery required"));
     assert_eq!(host.runs.len(), 1);
 }
 
@@ -742,6 +743,37 @@ fn gui_event_and_decisions() {
         let event: Value = serde_json::from_slice(&stream).unwrap();
         assert_eq!(event, json!({"event": "pending", "output": "DP-1", "transform": "90", "scale": 1.25, "seconds": 15}));
     }
+}
+
+#[test]
+fn confirmation_never_reacquires_a_changed_observation() {
+    for backend in BACKENDS.iter().copied().filter(|backend| *backend != "niri") {
+        let base = out("DP-1", 1.0, "normal");
+        let original = match backend { "kwin" => with_id(base, 7), "hyprland" => hypr(base), _ => base };
+        let applied = with(&original, 1.5, "90");
+        // A later observation matches the old consent again, or even the
+        // original: neither may be accepted or rolled back.
+        for changed in [with(&applied, 1.5, "180"), with(&applied, 1.51, "90")] {
+            let dry = matches!(backend, "wayfire" | "labwc" | "marshmallow");
+            let mut states = if dry { vec![original.clone()] } else { vec![] };
+            states.extend([applied.clone(), changed, applied.clone(), original.clone()]);
+            let mut host = Fake::states(states);
+            let error = message(transact(&mut host, backend, &original, 1.5, "90", "lua", &mut accept()));
+            assert!(error.contains("output changed during confirmation"), "{backend}: {error}");
+            assert_eq!(host.writes().len(), 1, "{backend}");
+            assert_eq!(host.observations, if dry { 3 } else { 2 }, "{backend}");
+        }
+    }
+}
+
+#[test]
+fn unavailable_observation_during_confirmation_skips_rollback() {
+    let original = with_id(out("DP-1", 1.0, "normal"), 7);
+    let mut states = VecDeque::from([Ok(vec![with(&original, 1.5, "90")]), Err(bad("observation unavailable")), Ok(vec![original.clone()])]);
+    let mut host = Fake::new(Box::new(move || states.pop_front().unwrap()), Box::new(|_| Ok("ok".into())));
+    let error = message(transact(&mut host, "kwin", &original, 1.5, "90", "", &mut accept()));
+    assert!(error.contains("unavailable during confirmation"), "{error}");
+    assert_eq!((host.writes().len(), host.observations), (1, 2));
 }
 
 #[test]

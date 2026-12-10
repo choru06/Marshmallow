@@ -120,6 +120,46 @@ pub(crate) struct WindowFade {
     tick: std::time::Instant,
 }
 
+
+/// Visual-only workspace glide. Outgoing windows are unmapped from the
+/// space, so they are kept as live-surface ghosts at their last location.
+pub(crate) struct WorkspaceTransition {
+    slide: crate::wm::animation::WorkspaceSlide,
+    to: u8,
+    output: Rectangle<i32, Logical>,
+    slide_px: i32,
+    ghosts: Vec<(Window, Rectangle<i32, Logical>)>,
+    tick: std::time::Instant,
+}
+
+/// Fading scrim over the parent of a focused modal dialog.
+pub(crate) struct ModalDim {
+    pub(crate) id: smithay::backend::renderer::element::Id,
+    pub(crate) commit: smithay::backend::renderer::utils::CommitCounter,
+    level: f32,
+    rect: Option<Rectangle<i32, Logical>>,
+    parent: Option<Window>,
+    tick: std::time::Instant,
+}
+
+impl ModalDim {
+    pub(crate) fn new() -> Self {
+        Self { id: smithay::backend::renderer::element::Id::new(), commit: Default::default(),
+            level: 0.0, rect: None, parent: None, tick: std::time::Instant::now() }
+    }
+}
+
+/// Pure resolution of the scrim area: the focused modal's visible parent,
+/// never while locked, never when disabled or when the focus has no parent.
+pub(crate) fn modal_dim_target_geometry(
+    enabled: bool, locked: bool, parent_geometry: Option<Rectangle<i32, Logical>>,
+) -> Option<Rectangle<i32, Logical>> {
+    if !enabled || locked { return None; }
+    parent_geometry.filter(|rect| rect.size.w > 0 && rect.size.h > 0)
+}
+
+const MODAL_DIM_COLOR: [f32; 3] = [0.08, 0.05, 0.09];
+
 const MAX_WINDOW_FADES: usize = 32;
 const PREPARED_CLOSE_TTL: std::time::Duration = std::time::Duration::from_millis(500);
 
@@ -526,10 +566,9 @@ impl State {
     pub(crate) fn close_animation_frames(&self) -> Vec<crate::snapshot::CloseFrame> {
         self.closed_animations.iter().filter_map(|animation| {
             if !self.close_context_valid(&animation.prepared) { return None; }
-            let progress = animation.progress.alpha();
             let mut frame = animation.prepared.frame.clone();
-            frame.rect = crate::snapshot::close_rect(frame.rect, progress)?;
-            frame.alpha *= 1.0 - progress;
+            frame.rect = crate::snapshot::close_rect(frame.rect, animation.progress.progress())?;
+            frame.alpha *= 1.0 - animation.progress.alpha();
             Some(frame)
         }).collect()
     }
@@ -606,13 +645,123 @@ impl State {
             let alpha = fade.transition.alpha();
             if let Some(rect) = fade.leaving {
                 scene.leaving.push(crate::render::LeavingWindow {
-                    window: fade.window.clone(), rect, alpha,
+                    window: fade.window.clone(), rect, alpha, dx: 0,
                 });
             } else {
                 scene.entering.push((fade.window.clone(), alpha));
             }
         }
+        if let Some(transition) = self.workspace_transition.as_ref().filter(|t| self.workspace_transition_valid(t)) {
+            let slide = &transition.slide;
+            scene.workspace = Some(crate::render::WorkspaceScene {
+                incoming_dx: slide.incoming_offset(transition.slide_px),
+                incoming_alpha: slide.incoming_alpha(),
+            });
+            let (dx, alpha) = (slide.outgoing_offset(transition.slide_px), slide.outgoing_alpha());
+            for (window, rect) in &transition.ghosts {
+                if window.wl_surface().is_some_and(|surface| surface.is_alive()) {
+                    scene.leaving.push(crate::render::LeavingWindow { window: window.clone(), rect: *rect, alpha, dx });
+                }
+            }
+        }
+        if let (Some(rect), Some(parent)) = (self.modal_dim.rect, self.modal_dim.parent.as_ref()) {
+            let alpha = self.modal_dim.level * self.config.appearance.modal_dim_strength;
+            if alpha > 0.0 && !self.lock.is_locked() && self.overview.is_none() && self.overview_exit.is_none() {
+                scene.modal_dim = Some(crate::render::ModalDimScene {
+                    parent: parent.clone(), rect, id: self.modal_dim.id.clone(), commit: self.modal_dim.commit,
+                    color: [MODAL_DIM_COLOR[0], MODAL_DIM_COLOR[1], MODAL_DIM_COLOR[2], alpha],
+                });
+            }
+        }
         scene
+    }
+
+    fn workspace_transition_valid(&self, transition: &WorkspaceTransition) -> bool {
+        !self.lock.is_locked() && self.overview.is_none() && self.overview_exit.is_none()
+            && self.stack.active_workspace() == transition.to
+            && self.output_geometry() == transition.output
+            && self.top_fullscreen_window().is_none()
+    }
+
+    /// Start (or retarget) the glide. `ghosts` were captured before the old
+    /// workspace's windows were unmapped. A running slide hands its pose over.
+    fn begin_workspace_transition(&mut self, from: u8, to: u8, ghosts: Vec<(Window, Rectangle<i32, Logical>)>) {
+        let previous = self.workspace_transition.take();
+        let output = self.output_geometry();
+        let slide_px = crate::wm::animation::workspace_slide_px(output.size.w);
+        let carried = previous.as_ref().map(|transition| &transition.slide);
+        let Some(slide) = crate::wm::animation::WorkspaceSlide::new(from, to, self.config.workspace_animation_ms, carried, slide_px) else {
+            if previous.is_some() { self.needs_redraw = true; }
+            return;
+        };
+        let transition = WorkspaceTransition { slide, to, output, slide_px, ghosts, tick: std::time::Instant::now() };
+        if !self.workspace_transition_valid(&transition) { return; }
+        self.workspace_transition = Some(transition);
+        self.needs_redraw = true;
+    }
+
+    pub(crate) fn has_active_animations(&self) -> bool {
+        self.workspace_transition.is_some() || !self.window_fades.is_empty()
+            || !self.closed_animations.is_empty()
+    }
+
+    pub(crate) fn advance_workspace_transition(&mut self) {
+        let Some(mut transition) = self.workspace_transition.take() else { return; };
+        if !self.workspace_transition_valid(&transition) {
+            self.needs_redraw = true;
+            return;
+        }
+        let now = std::time::Instant::now();
+        transition.slide.advance(now.saturating_duration_since(transition.tick));
+        transition.tick = now;
+        // Always redraw, including the final settled frame without ghosts.
+        self.needs_redraw = true;
+        if !transition.slide.finished() { self.workspace_transition = Some(transition); }
+    }
+
+    /// The focused modal's visible parent, resolved against current state.
+    fn modal_dim_parent(&self) -> Option<(Window, Rectangle<i32, Logical>)> {
+        let focused = self.focused_window()?;
+        if !self.stack.is_visible(&focused) { return None; }
+        let parent_surface = focused.toplevel()?.parent()?;
+        let parent = self.window_for_surface(&parent_surface)?;
+        if !self.stack.is_visible(&parent) || parent == focused { return None; }
+        let rect = Rectangle::new(self.space.element_location(&parent)?, parent.geometry().size);
+        let rect = modal_dim_target_geometry(
+            self.config.appearance.dim_behind_modal, self.lock.is_locked(), Some(rect))?;
+        Some((parent, rect))
+    }
+
+    pub(crate) fn advance_modal_dim(&mut self) {
+        let now = std::time::Instant::now();
+        let delta = now.saturating_duration_since(self.modal_dim.tick);
+        self.modal_dim.tick = now;
+        if self.modal_dim.level <= 0.0 && self.modal_dim.rect.is_none()
+            && !self.config.appearance.dim_behind_modal { return; }
+        let target = if self.lock.is_locked() { None } else { self.modal_dim_parent() };
+        let before = (self.modal_dim.level, self.modal_dim.rect);
+        let goal = match target {
+            Some((parent, rect)) => {
+                self.modal_dim.parent = Some(parent);
+                self.modal_dim.rect = Some(rect);
+                1.0
+            }
+            None => 0.0,
+        };
+        let ms = self.config.window_animation_ms;
+        let level = self.modal_dim.level;
+        self.modal_dim.level = if ms == 0 || self.lock.is_locked() { goal } else {
+            let step = (delta.as_secs_f32() / (f32::from(ms) / 1000.0)).clamp(0.0, 1.0);
+            if goal > level { (level + step).min(goal) } else { (level - step).max(goal) }
+        };
+        if self.modal_dim.level <= 0.0 {
+            self.modal_dim.parent = None;
+            self.modal_dim.rect = None;
+        }
+        if before != (self.modal_dim.level, self.modal_dim.rect) {
+            self.modal_dim.commit.increment();
+            self.needs_redraw = true;
+        }
     }
 
     pub fn map_window(&mut self, window: Window) {
@@ -886,18 +1035,28 @@ impl State {
         }
         // Pinned windows are sticky: they travel with the user.
         self.stack.carry_pinned_to_active(from);
-        self.finish_workspace_switch(workspace, old);
+        self.finish_workspace_switch(from, workspace, old);
         true
     }
 
     /// Commit one visible-set change after the stack transaction is complete.
     /// Move-and-follow passes the pre-move snapshot so no intermediate source
     /// focus or membership notification is emitted.
-    fn finish_workspace_switch(&mut self, workspace: u8, old: Vec<Window>) {
+    fn finish_workspace_switch(&mut self, from: u8, workspace: u8, old: Vec<Window>) {
         self.auto_restore = None;
         self.requested_window_focus = None;
         self.clear_window_fades();
         self.clear_drag_snap();
+        let animate = self.config.workspace_animation_ms > 0 && !self.lock.is_locked()
+            && self.overview.is_none() && self.overview_exit.is_none();
+        let ghosts: Vec<(Window, Rectangle<i32, Logical>)> = if animate {
+            old.iter().filter(|window| !has_state(window, xdg_toplevel::State::Fullscreen)
+                && !is_window_pinned(window))
+                .filter_map(|window| {
+                    let location = self.space.element_location(window)?;
+                    Some((window.clone(), Rectangle::new(location, window.geometry().size)))
+                }).collect()
+        } else { Vec::new() };
         for window in old {
             self.hide_workspace_window(&window);
         }
@@ -912,6 +1071,8 @@ impl State {
         self.refit_windows();
         self.update_focus();
         self.refresh_workspace_pointer();
+        if animate { self.begin_workspace_transition(from, workspace, ghosts); }
+        else { self.workspace_transition = None; }
         debug!(workspace, "workspace switched");
     }
 
@@ -947,7 +1108,7 @@ impl State {
         let from = self.stack.active_workspace();
         self.stack.switch_workspace(workspace);
         self.stack.carry_pinned_to_active(from);
-        self.finish_workspace_switch(workspace, old);
+        self.finish_workspace_switch(from, workspace, old);
         self.refresh_membership_subscribers();
     }
 
@@ -3924,5 +4085,57 @@ mod viewport_integration_tests {
         server.state.restore_arranged_windows();
         assert_eq!(server.state.space.element_location(&first.window), first_origin);
         assert_eq!(server.state.space.element_location(&second.window), second_origin);
+    }
+}
+
+#[cfg(test)]
+mod modal_dim_tests {
+    use super::*;
+
+    #[test]
+    fn modal_dim_target_resolution() {
+        let parent = Rectangle::new((10, 20).into(), (400, 300).into());
+        assert_eq!(modal_dim_target_geometry(true, false, Some(parent)), Some(parent));
+        // A normal top-level has no parent window.
+        assert_eq!(modal_dim_target_geometry(true, false, None), None);
+        assert_eq!(modal_dim_target_geometry(false, false, Some(parent)), None);
+        assert_eq!(modal_dim_target_geometry(true, true, Some(parent)), None);
+        assert_eq!(modal_dim_target_geometry(true, false, Some(Rectangle::new((0, 0).into(), (0, 5).into()))), None);
+    }
+
+    #[test]
+    fn workspace_switch_starts_interruptible_glide_and_zero_is_instant() {
+        use crate::test_support::TestServer;
+        let mut server = TestServer::new();
+        server.state.config.window_animation_ms = 0;
+        let mut client = server.connect();
+        let first = server.window(&mut client, 160, 120);
+
+        server.state.config.workspace_animation_ms = 0;
+        assert!(server.state.switch_workspace(2));
+        assert!(server.state.workspace_transition.is_none());
+        assert!(server.state.switch_workspace(1));
+        assert!(server.state.workspace_transition.is_none());
+
+        server.state.config.workspace_animation_ms = 220;
+        assert!(server.state.switch_workspace(2));
+        assert!(server.state.has_active_animations());
+        let scene = server.state.window_fade_scene();
+        assert_eq!(scene.workspace.as_ref().map(|w| (w.incoming_dx > 0, w.incoming_alpha)), Some((true, 0.0)));
+        assert!(scene.leaving.iter().any(|ghost| ghost.window == first.window && ghost.dx == 0));
+
+        // Interrupt mid-flight: ghosts are replaced, never accumulated.
+        assert!(server.state.switch_workspace(1));
+        let scene = server.state.window_fade_scene();
+        assert!(scene.workspace.as_ref().is_some_and(|w| w.incoming_dx < 0));
+        assert!(scene.leaving.len() <= 1);
+
+        // Time expires the transition and its ghosts.
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        server.state.workspace_transition.as_mut().unwrap().slide.advance(std::time::Duration::from_secs(1));
+        server.state.advance_workspace_transition();
+        assert!(server.state.workspace_transition.is_none());
+        assert!(server.state.window_fade_scene().workspace.is_none());
+        assert!(!server.state.has_active_animations());
     }
 }

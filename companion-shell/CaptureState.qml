@@ -13,6 +13,8 @@ Scope {
     // A non-notifying reservation covers launch publication, including the
     // interval before the worker is running. A retired intent cannot revive.
     readonly property var launchGate: ({attempt:null})
+    readonly property var completionGate: ({busy:false})
+    readonly property var resultGate: ({launching:false,finishing:false,dispatched:false})
     onAvailableChanged: if (!available) captureBackendChanged()
     onStandaloneModeChanged: captureBackendChanged()
     onPortalModeChanged: captureBackendChanged()
@@ -48,7 +50,7 @@ Scope {
         }
     }
     function undoForget(expected) {
-        if (!canUndoForget || expected !== forgetUndo) return false;
+        if (!canUndoForget || resultGate.launching || resultGate.finishing || completionGate.busy || expected !== forgetUndo) return false;
         const restored = History.restoreForgotten(recentCaptures,expected,Date.now());
         discardForgetUndo();
         if (!restored) return false;
@@ -220,7 +222,8 @@ Scope {
         }
     }
     function startForOutput(selectedMode, seconds, pointer, selectedOutput) {
-        if (busy || opening || opener.running || worker.running || launchGate.attempt) return false;
+        if (busy || opening || opener.running || worker.running || launchGate.attempt || completionGate.busy
+                || resultGate.launching || resultGate.finishing) return false;
         const attempt = {stage:"start",request:null,screen:null,retired:null,dispatched:false};
         launchGate.attempt = attempt;
         try { return startOwned(attempt, selectedMode, seconds, pointer, selectedOutput); }
@@ -408,6 +411,7 @@ Scope {
         worker.reply = "";
         worker.outputDone = false;
         worker.exitDone = false;
+        worker.escalated = false;
         worker.ticket = serial;
         worker.command = request.mode === "portal" ? actionCommand.concat(["capture-portal"])
             : request.standalone ? actionCommand.concat(["capture-wayland", request.mode, request.pointer ? "true" : "false", request.output])
@@ -417,8 +421,10 @@ Scope {
         // the process, not only when entering beginCapture().
         if (!dispatchCurrent(attempt)) return;
         // Arm the watchdogs first: a synchronous exit must be able to stop them.
+        launchCheck.ticket = worker.ticket;
         launchCheck.restart();
         if (!dispatchCurrent(attempt)) return;
+        deadline.ticket = worker.ticket;
         deadline.restart();
         if (!dispatchCurrent(attempt)) return;
         attempt.dispatched = true;
@@ -438,30 +444,118 @@ Scope {
     }
 
     function cancel() {
+        if (completionGate.busy) return false;
         if (launchGate.attempt && !launchGate.attempt.dispatched) {
             if (launchGate.attempt.retired) return false;
             retireLaunch("cancelled");
             return true;
         }
-        if (!busy || phase === "cancelling") return false;
+        if (!busy || phase === "cancelling" || (phase==="capturing" && cancelRequested)) return false;
         if (phase === "waiting" || phase === "settling") {
             countdown.stop();
             settle.stop();
             preparationDeadline.stop();
             presentResult({ok: false, cancelled: true});
         } else {
+            const ticket=worker.ticket;
             cancelRequested = true;
+            if (!captureWorkerCurrent(ticket)) return true;
             phase = "cancelling";
+            if (!captureWorkerCurrent(ticket)) return true;
             statusText = "캡처를 취소하고 있습니다.";
-            if (worker.running) worker.signal(15);
-            // running can already be false while the final stdout chunk is
-            // still queued. Preserve a successful file from that interval.
-            else maybeFinish(worker.ticket);
-            if (busy) cancellation.restart();
+            if (!captureWorkerCurrent(ticket)) return true;
+            // Arm before signalling: synchronous exit must not leave a
+            // stale cancellation deadline on the next request.
+            if (!worker.exitDone) {
+                cancellation.ticket=ticket;
+                cancellation.restart();
+            }
+            if (!captureWorkerCurrent(ticket)) return true;
+            if (worker.running) signalChild(worker,15,ticket);
+            // Preserve successful files reported during exit drain.
+            else maybeFinish(ticket);
         }
         return true;
     }
 
+    // Process.running describes a QProcess, not necessarily a valid PID.
+    // Quickshell casts processId to qint32 and calls kill(); zero is a group.
+    function signalChild(process, number, ticket) {
+        if (process.ticket!==ticket || !process.running || process.exitDone) return;
+        const pid=process.processId;
+        if (Number.isSafeInteger(pid) && pid>0 && pid<=2147483647) process.signal(number);
+        else process.running=false;
+    }
+    function captureWorkerCurrent(ticket) {
+        return !completionGate.busy && (!launchGate.attempt || launchGate.attempt.dispatched)
+            && ticket===serial && ticket===worker.ticket
+            && (phase==="capturing" || phase==="cancelling");
+    }
+    function captureWorkerStarted() {
+        const ticket=worker.ticket;
+        if (!captureWorkerCurrent(ticket)) {
+            // A retired launch must not resume capture or acquire a new lease.
+            signalChild(worker,9,ticket);
+        } else if (phase==="cancelling") signalChild(worker,worker.escalated ? 9 : 15,ticket);
+    }
+    function captureWorkerChanged(ticket) {
+        if (!captureWorkerCurrent(ticket) || worker.running) return;
+        if (!worker.exitDone) {
+            launchCheck.ticket=ticket;
+            launchCheck.restart();
+        } else if (worker.outputDone) maybeFinish(ticket);
+        else if (!resultDrain.running) {
+            resultDrain.ticket=ticket;
+            resultDrain.restart();
+        }
+    }
+    function checkCaptureLaunch(ticket) {
+        if (captureWorkerCurrent(ticket) && !worker.running && !worker.exitDone) finish(ticket,-1,0);
+    }
+    function expireCapture(ticket) {
+        if (!captureWorkerCurrent(ticket) || worker.exitDone) return;
+        timedOut=true;
+        if (captureWorkerCurrent(ticket) && !worker.exitDone) cancel();
+    }
+    function expireCancellation(ticket) {
+        if (!captureWorkerCurrent(ticket) || phase!=="cancelling") return;
+        if (worker.exitDone) maybeFinish(ticket);
+        else if (worker.running) {
+            worker.escalated=true;
+            if (captureWorkerCurrent(ticket)) signalChild(worker,9,ticket);
+        } else finish(ticket,-1,0);
+    }
+    function openerCurrent(ticket) {
+        return opening && !resultGate.finishing && (!resultGate.launching || resultGate.dispatched)
+            && ticket===opener.ticket;
+    }
+    function openerStarted() {
+        const ticket=opener.ticket;
+        if (!openerCurrent(ticket) || opener.timedOut) signalChild(opener,9,ticket);
+    }
+    function openerChanged(ticket) {
+        if (!openerCurrent(ticket) || opener.running) return;
+        if (!opener.exitDone) {
+            openLaunchCheck.ticket=ticket;
+            openLaunchCheck.restart();
+        } else if (opener.outputDone || opener.timedOut)
+            finishOpen(opener.exitCode,opener.exitStatus,ticket);
+        else if (!openResultDrain.running) {
+            openResultDrain.ticket=ticket;
+            openResultDrain.restart();
+        }
+    }
+    function checkOpenLaunch(ticket) {
+        if (openerCurrent(ticket) && !opener.running && !opener.exitDone) finishOpen(-1,0,ticket);
+    }
+    function expireOpen(ticket) {
+        if (!openerCurrent(ticket) || opener.exitDone) return;
+        if (!opener.running) { finishOpen(-1,0,ticket); return; }
+        opener.timedOut=true;
+        if (!openerCurrent(ticket) || opener.exitDone) return;
+        statusText="시간 초과 · 결과 작업을 종료하고 있습니다.";
+        if (openerCurrent(ticket)) signalChild(opener,9,ticket);
+    }
     function decode(reply, exitCode, exitStatus) {
         let result = null;
         try { result = JSON.parse(reply); } catch (_) {}
@@ -481,28 +575,39 @@ Scope {
     }
 
     function finish(ticket, exitCode, exitStatus) {
-        if (!busy || phase === "waiting" || phase === "settling" || ticket !== serial) return;
-        launchCheck.stop(); deadline.stop(); cancellation.stop(); resultDrain.stop();
-        let result = decode(worker.reply, exitCode, exitStatus);
-        // A file the helper saved and reported counts, even when it reported
-        // only after the deadline stopped it: the picture is in Pictures.
-        if (result.ok && validImage(result.value)) {}
-        else if (timedOut)
-            result = {ok: false, error: "timeout", message: "캡처 시간이 초과되었습니다. 다시 시도하세요."};
-        else if (result.ok)
-            result = {ok: false, error: "invalid-response", message: "저장된 파일 경로를 확인하지 못했습니다."};
-        else if (cancelRequested && !result.ok)
-            result = {ok: false, cancelled: true};
-        presentResult(result);
+        if (!captureWorkerCurrent(ticket) || worker.running) return;
+        completionGate.busy=true;
+        let result;
+        try {
+            launchCheck.stop(); deadline.stop(); cancellation.stop(); resultDrain.stop();
+            result = decode(worker.reply, worker.exitDone ? worker.exitCode : exitCode,
+                worker.exitDone ? worker.exitStatus : exitStatus);
+            // Keep a verified saved file even if cancellation crossed its reply.
+            if (result.ok && validImage(result.value)) {}
+            else if (timedOut)
+                result = {ok: false, error: "timeout", message: "캡처 시간이 초과되었습니다. 다시 시도하세요."};
+            else if (result.ok)
+                result = {ok: false, error: "invalid-response", message: "저장된 파일 경로를 확인하지 못했습니다."};
+            else if (cancelRequested && !result.ok)
+                result = {ok: false, cancelled: true};
+            result=publishResult(result);
+        } finally { completionGate.busy=false; }
+        completed(result);
     }
 
     function presentResult(result) {
+        if (completionGate.busy) return;
+        completionGate.busy=true;
+        try { result=publishResult(result); }
+        finally { completionGate.busy=false; }
+        completed(result);
+    }
+    function publishResult(result) {
         remainingSeconds = 0;
         if (result.ok && !validImage(result.value))
             result = {ok: false, error: "invalid-response", message: "저장된 파일 경로를 확인하지 못했습니다."};
         if (result.ok) {
             recentCaptures = History.remember(recentCaptures, result.value);
-            // Also the toast text after the panel has closed: no "아래에서".
             statusText = "스크린샷을 저장했습니다 · " + result.value.file;
             errorMessage = "";
         } else if (result.cancelled === true) {
@@ -517,11 +622,11 @@ Scope {
         activeScreen = null;
         activeRequest = null;
         phase = "idle";
-        completed(result);
+        return result;
     }
 
     function maybeFinish(ticket) {
-        if (worker.outputDone && worker.exitDone)
+        if (captureWorkerCurrent(ticket) && !worker.running && worker.outputDone && worker.exitDone)
             finish(ticket, worker.exitCode, worker.exitStatus);
     }
 
@@ -535,7 +640,7 @@ Scope {
         return !!lastCapture && openCapture(kind, lastCapture.path);
     }
     function forgetRecent(path) {
-        if (busy || opening || opener.running) return false;
+        if (busy || opening || opener.running || worker.running || completionGate.busy || resultGate.launching || resultGate.finishing) return false;
         const snapshot = History.forgetSnapshot(recentCaptures,path,Date.now());
         if (!snapshot) return false;
         recentCaptures = snapshot.after;
@@ -547,7 +652,7 @@ Scope {
         return true;
     }
     function clearRecent() {
-        if (busy || opening || opener.running) return false;
+        if (busy || opening || opener.running || worker.running || completionGate.busy || resultGate.launching || resultGate.finishing) return false;
         discardForgetUndo();
         recentCaptures = [];
         failedRequest = null;
@@ -556,27 +661,39 @@ Scope {
         return true;
     }
     function runResultAction(args, markOwner) {
-        if (busy || opening || opener.running || launchGate.attempt) return false;
-        failedRequest = null;
-        errorMessage = "";
-        opener.copyImage = args[0] === "copy-image";
-        opener.editSource = args[0] === "edit-copy" ? lookupCapture(args[1]) : null;
-        opener.editKind = args[0] === "edit-copy" ? args[2] : "";
-        opener.markOwner = markOwner || null;
-        opener.timedOut = false;
-        opening = true;
-        statusText = opener.editKind === "mark-preview" ? "미리보기를 불러오고 있습니다."
-            : editingImage ? "편집본을 저장하고 있습니다."
-            : copyingImage ? "이미지를 복사하고 있습니다." : "열기 요청을 보내고 있습니다.";
-        opener.ticket++;
-        opener.reply = "";
-        opener.outputDone = false;
-        opener.exitDone = false;
-        opener.command = actionCommand.concat(args);
-        openLaunchCheck.restart();
-        openDeadline.restart();
-        opener.running = true;
-        return true;
+        if (busy || opening || opener.running || worker.running || launchGate.attempt || completionGate.busy
+                || resultGate.launching || resultGate.finishing) return false;
+        resultGate.launching=true;
+        resultGate.dispatched=false;
+        try {
+            const requestArgs=Array.from(args);
+            const command=actionCommand.concat(requestArgs);
+            const source=requestArgs[0]==="edit-copy" ? lookupCapture(requestArgs[1]) : null;
+            if (requestArgs[0]==="edit-copy" && !source) return false;
+            failedRequest = null;
+            errorMessage = "";
+            opener.copyImage = requestArgs[0] === "copy-image";
+            opener.editSource = source;
+            opener.editKind = requestArgs[0] === "edit-copy" ? requestArgs[2] : "";
+            opener.markOwner = markOwner || null;
+            opener.timedOut = false;
+            opening = true;
+            statusText = opener.editKind === "mark-preview" ? "미리보기를 불러오고 있습니다."
+                : editingImage ? "편집본을 저장하고 있습니다."
+                : copyingImage ? "이미지를 복사하고 있습니다." : "열기 요청을 보내고 있습니다.";
+            opener.ticket++;
+            opener.reply = "";
+            opener.outputDone = false;
+            opener.exitDone = false;
+            opener.command = command;
+            openLaunchCheck.ticket=opener.ticket;
+            openLaunchCheck.restart();
+            openDeadline.ticket=opener.ticket;
+            openDeadline.restart();
+            resultGate.dispatched=true;
+            opener.running = true;
+            return true;
+        } finally { resultGate.launching=false; resultGate.dispatched=false; }
     }
     function openLastFile() { return openLast("file"); }
     function openLastFolder() { return openLast("folder"); }
@@ -603,59 +720,61 @@ Scope {
     function copyLastPath() { return !!lastCapture && copyCapturePath(lastCapture.path); }
     function copyCapturePath(path) {
         const entry = lookupCapture(path);
-        if (!entry || busy || opening || opener.running) return false;
+        if (!entry || busy || opening || opener.running || worker.running || completionGate.busy || resultGate.launching || resultGate.finishing) return false;
         Quickshell.clipboardText = entry.path;
         failedRequest = null;
         errorMessage = "";
         statusText = "경로를 복사했습니다.";
         return true;
     }
-    function finishOpen(exitCode, exitStatus) {
-        if (!opening) return;
-        openLaunchCheck.stop(); openDeadline.stop(); openResultDrain.stop();
-        const result = opener.timedOut
-            ? {ok: false, message: "결과 작업 시간이 초과되었습니다. 다시 시도하세요."}
-            : decode(opener.reply, exitCode, exitStatus);
-        opener.reply = "";
-        const copied = copyingImage;
-        const edited = editingImage;
-        const source = opener.editSource;
-        const markOwner = opener.markOwner;
-        const kind = opener.editKind;
-        if (kind === "mark-preview") {
-            const value = result.ok && History.validMarkPreview(result.value)
-                && lookupCapture(source.path) === source ? result.value : null;
-            statusText = value ? "영역을 선택하세요." : "";
-            errorMessage = value ? "" : result.message || "미리보기를 확인하지 못했습니다.";
-            opening = false;
+    function finishOpen(exitCode, exitStatus, ticket=opener.ticket) {
+        if (!openerCurrent(ticket) || opener.running) return;
+        resultGate.finishing=true;
+        let preview=null;
+        try {
+            openLaunchCheck.stop(); openDeadline.stop(); openResultDrain.stop();
+            const result = opener.timedOut
+                ? {ok: false, message: "결과 작업 시간이 초과되었습니다. 다시 시도하세요."}
+                : decode(opener.reply, opener.exitDone ? opener.exitCode : exitCode,
+                    opener.exitDone ? opener.exitStatus : exitStatus);
+            opener.reply = "";
+            const copied = copyingImage;
+            const edited = editingImage;
+            const source = opener.editSource;
+            const markOwner = opener.markOwner;
+            const kind = opener.editKind;
+            if (kind === "mark-preview") {
+                const value = result.ok && source && History.validMarkPreview(result.value)
+                    && lookupCapture(source.path) === source ? result.value : null;
+                statusText = value ? "영역을 선택하세요." : "";
+                errorMessage = value ? "" : result.message || "미리보기를 확인하지 못했습니다.";
+                preview={owner:markOwner,source:source,value:value};
+            } else {
+                const validEdit = edited && result.ok && validImage(result.value)
+                    && result.value.folder === source.folder
+                    && result.value.path !== source.path
+                    && result.value.file.includes("-" + kind + "-")
+                    && !lookupCapture(result.value.path);
+                if (validEdit) {
+                    if (["redact", "outline"].includes(kind)) markSaved(markOwner, source, result.value);
+                    recentCaptures = History.remember(recentCaptures, result.value);
+                    statusText = "편집본을 저장했습니다 · " + result.value.file;
+                } else if (result.ok && !edited) {
+                    statusText = copied ? "이미지를 복사했습니다." : "열기 요청을 전달했습니다.";
+                } else {
+                    statusText = "";
+                    errorMessage = result.message || (edited ? "편집본을 확인하지 못했습니다. 저장 폴더를 확인하세요."
+                        : copied ? "이미지를 복사하지 못했습니다." : "파일을 열지 못했습니다.");
+                }
+            }
+            // Retire metadata before publishing the idle state. An observer
+            // cannot start another operation inside this terminal publication.
             opener.editSource = null;
             opener.editKind = "";
             opener.markOwner = null;
-            markPreviewFinished(markOwner, source, value);
-            return;
-        }
-        const validEdit = edited && result.ok && validImage(result.value)
-            && result.value.folder === source.folder
-            && result.value.path !== source.path
-            && result.value.file.includes("-" + opener.editKind + "-")
-            && !lookupCapture(result.value.path);
-        if (validEdit) {
-            // Notify the requesting panel before inserting the result: insertion
-            // can evict the oldest source or replace the implicit latest selection.
-            if (["redact", "outline"].includes(kind)) markSaved(markOwner, source, result.value);
-            recentCaptures = History.remember(recentCaptures, result.value);
-            statusText = "편집본을 저장했습니다 · " + result.value.file;
-        } else if (result.ok && !edited) {
-            statusText = copied ? "이미지를 복사했습니다." : "열기 요청을 전달했습니다.";
-        } else {
-            statusText = "";
-            errorMessage = result.message || (edited ? "편집본을 확인하지 못했습니다. 저장 폴더를 확인하세요."
-                : copied ? "이미지를 복사하지 못했습니다." : "파일을 열지 못했습니다.");
-        }
-        opening = false;
-        opener.editSource = null;
-        opener.editKind = "";
-        opener.markOwner = null;
+            opening = false;
+        } finally { resultGate.finishing=false; }
+        if (preview) markPreviewFinished(preview.owner,preview.source,preview.value);
     }
 
     Timer {
@@ -688,23 +807,30 @@ Scope {
         property int ticket: 0
         property bool outputDone: false
         property bool exitDone: false
+        property bool escalated: false
         property int exitCode: -1
         property int exitStatus: -1
         stdout: StdioCollector {
             onStreamFinished: {
-                if (!capture.busy || worker.outputDone) return;
+                const done=worker.ticket;
+                if (!capture.captureWorkerCurrent(done) || worker.outputDone) return;
                 worker.reply = text;
+                if (!capture.captureWorkerCurrent(done)) return;
                 worker.outputDone = true;
-                capture.maybeFinish(worker.ticket);
+                capture.maybeFinish(done);
             }
         }
+        onStarted: capture.captureWorkerStarted()
+        onRunningChanged: capture.captureWorkerChanged(worker.ticket)
         onExited: (exitCode, exitStatus) => {
-            if (!capture.busy || worker.exitDone) return;
+            const done=worker.ticket;
+            if (!capture.captureWorkerCurrent(done) || worker.exitDone) return;
             worker.exitCode = exitCode;
+            if (!capture.captureWorkerCurrent(done)) return;
             worker.exitStatus = exitStatus;
+            if (!capture.captureWorkerCurrent(done)) return;
             worker.exitDone = true;
-            const done = ticket;
-            if (capture.busy && done === capture.serial) {
+            if (capture.captureWorkerCurrent(done)) {
                 // Process lifetime has ended; only the bounded stdout drain
                 // remains. A process timeout must not discard its saved file.
                 launchCheck.stop(); deadline.stop(); cancellation.stop();
@@ -718,7 +844,8 @@ Scope {
     }
     Timer {
         id: launchCheck; objectName: "captureLaunchCheck"; interval: 1000
-        onTriggered: if (capture.busy && !worker.running && !worker.exitDone) capture.finish(worker.ticket, -1, 0)
+        property int ticket: 0
+        onTriggered: capture.checkCaptureLaunch(ticket)
     }
     Timer {
         id: resultDrain; objectName: "captureResultDrain"; interval: 2000
@@ -730,20 +857,13 @@ Scope {
     }
     Timer {
         id: deadline; objectName: "captureDeadline"; interval: 125000
-        onTriggered: {
-            if (!capture.busy || worker.ticket !== capture.serial || worker.exitDone) return;
-            capture.timedOut = true;
-            capture.cancel();
-        }
+        property int ticket: 0
+        onTriggered: capture.expireCapture(ticket)
     }
     Timer {
         id: cancellation; objectName: "captureCancellation"; interval: 4000
-        onTriggered: {
-            if (capture.phase !== "cancelling" || worker.ticket !== capture.serial) return;
-            if (worker.running) worker.signal(9);
-            else if (worker.exitDone) capture.maybeFinish(worker.ticket);
-            else capture.finish(worker.ticket, -1, 0);
-        }
+        property int ticket: 0
+        onTriggered: capture.expireCancellation(ticket)
     }
     Process {
         id: opener; objectName: "captureOpener"
@@ -760,19 +880,26 @@ Scope {
         property int exitStatus: -1
         stdout: StdioCollector {
             onStreamFinished: {
-                if (!capture.opening || opener.outputDone) return;
+                const done=opener.ticket;
+                if (!capture.openerCurrent(done) || opener.outputDone) return;
                 opener.reply = text;
+                if (!capture.openerCurrent(done)) return;
                 opener.outputDone = true;
-                if (opener.exitDone) capture.finishOpen(opener.exitCode, opener.exitStatus);
+                if (capture.openerCurrent(done) && opener.exitDone) capture.finishOpen(opener.exitCode, opener.exitStatus, done);
             }
         }
+        onStarted: capture.openerStarted()
+        onRunningChanged: capture.openerChanged(opener.ticket)
         onExited: (exitCode, exitStatus) => {
-            if (!capture.opening || opener.exitDone) return;
+            const done=opener.ticket;
+            if (!capture.openerCurrent(done) || opener.exitDone) return;
             opener.exitCode = exitCode;
+            if (!capture.openerCurrent(done)) return;
             opener.exitStatus = exitStatus;
+            if (!capture.openerCurrent(done)) return;
             opener.exitDone = true;
+            if (!capture.openerCurrent(done)) return;
             openLaunchCheck.stop(); openDeadline.stop();
-            const done = ticket;
             // Exit can arrive before the final JSON. Give it a separate,
             // bounded drain, not the original process deadline.
             if (!opener.outputDone && !opener.timedOut) {
@@ -781,39 +908,30 @@ Scope {
             }
             Qt.callLater(() => {
                 if (opener.ticket === done && (opener.outputDone || opener.timedOut))
-                    capture.finishOpen(exitCode, exitStatus);
+                    capture.finishOpen(exitCode, exitStatus, done);
             });
         }
     }
     Timer {
         id: openLaunchCheck; objectName: "captureOpenLaunchCheck"; interval: 1000
-        onTriggered: if (capture.opening && !opener.running && !opener.exitDone) capture.finishOpen(-1, 0)
+        property int ticket: 0
+        onTriggered: capture.checkOpenLaunch(ticket)
     }
     Timer {
         id: openResultDrain; objectName: "captureOpenResultDrain"; interval: 2000
         property int ticket: 0
         onTriggered: {
             if (capture.opening && opener.ticket === ticket && opener.exitDone)
-                capture.finishOpen(opener.exitCode, opener.exitStatus);
+                capture.finishOpen(opener.exitCode, opener.exitStatus, ticket);
         }
     }
     Timer {
         id: openDeadline; objectName: "captureOpenDeadline"; interval: 12000
-        onTriggered: {
-            // A completed process owns only the bounded stdout drain.
-            if (!capture.opening || opener.exitDone) return;
-            if (opener.running) {
-                opener.timedOut = true;
-                capture.statusText = "시간 초과 · 결과 작업을 종료하고 있습니다.";
-                // Keep the shared action lease until the process exits.
-                opener.signal(9);
-                return;
-            }
-            capture.finishOpen(-1, 0);
-        }
+        property int ticket: 0
+        onTriggered: capture.expireOpen(ticket)
     }
     Component.onDestruction: {
-        if (worker.running) worker.signal(15);
-        if (opener.running) opener.signal(15);
+        signalChild(worker,15,worker.ticket);
+        signalChild(opener,15,opener.ticket);
     }
 }

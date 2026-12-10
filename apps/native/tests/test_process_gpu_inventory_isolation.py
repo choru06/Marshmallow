@@ -117,5 +117,86 @@ class GPUIsolationTests(unittest.TestCase):
         self.assertEqual([r.get('intelSampled',False) for r in rows],[False,True,True,False])
 
 
+    def test_inventory_first_worker_start_failure_preserves_direct_metrics(self):
+        self.fixture()
+        with patch.object(threading.Thread, 'start', side_effect=RuntimeError('no thread')), \
+             patch.object(resources, 'query_nvidia') as nvidia, \
+             patch.object(resources, 'query_intel') as intel:
+            result = resources.read_gpus(self.root, nvidia=True, intel=True)
+        self.assertEqual(result['status'], 'ok')
+        self.assertEqual([r['busyPercent'] for r in result['devices']], [None, None, None, 42])
+        self.assertFalse(any(r.get('intelSampled') for r in result['devices']))
+        nvidia.assert_not_called()
+        intel.assert_not_called()
+
+    def test_partial_worker_start_failure_never_runs_unowned_provider(self):
+        self.fixture()
+        real_start = threading.Thread.start
+        started, release = threading.Event(), threading.Event()
+        attempts = []
+
+        def start(thread):
+            attempts.append(thread)
+            if len(attempts) == 1:
+                return real_start(thread)
+            try:
+                self.assertTrue(started.wait(2))
+                raise RuntimeError('no additional thread')
+            finally:
+                release.set()
+
+        def nvidia():
+            started.set()
+            self.assertTrue(release.wait(2))
+            return {'0000:01:00.0': (23, 10, 20)}
+
+        with patch.object(threading.Thread, 'start', start), \
+             patch.object(resources, 'query_nvidia', side_effect=nvidia), \
+             patch.object(resources, 'query_intel', side_effect=self.intel) as intel:
+            result = resources.read_gpus(self.root, nvidia=True, intel=True)
+        self.assertEqual(len(attempts), 2)
+        self.assertEqual([r['busyPercent'] for r in result['devices']], [23, None, None, 42])
+        self.assertFalse(any(r.get('intelSampled') for r in result['devices']))
+        intel.assert_not_called()
+
+    def test_sampler_start_failure_keeps_cpu_baseline_and_direct_inventory(self):
+        self.fixture()
+        sampler = resources.ProcessResourceSampler()
+        before, after = {'before': True}, {'after': True}
+        cpu_before = {'cpu': (1, 0, 0, 3, 0, 0, 0, 0)}
+        cpu_after = {'cpu': (3, 0, 0, 5, 0, 0, 0, 0)}
+        sampler._previous = before, cpu_before, 10.0
+        read = resources._read
+        read_gpus = resources.read_gpus
+
+        def fixture_read(path, limit):
+            if path == Path('/proc/meminfo'):
+                return 'MemTotal: 100 kB\nMemAvailable: 50 kB\n'
+            if path == Path('/proc/loadavg'):
+                return '0.10 0.20 0.30 1/1 1'
+            return read(path, limit)
+
+        with patch.object(threading.Thread, 'start', side_effect=RuntimeError('no thread')), \
+             patch.object(resources, 'resource_clock', side_effect=[10.5, 10.6, 10.6, 10.7]), \
+             patch.object(resources, 'read_cpu_rows', return_value=cpu_after), \
+             patch.object(resources, '_read_snapshot', return_value=after), \
+             patch.object(resources, 'combine_process_samples', return_value={'rows': ['fresh']}) as combine, \
+             patch.object(resources, '_read', side_effect=fixture_read), \
+             patch.object(resources, 'read_gpus', side_effect=lambda *a, **kw: read_gpus(self.root, **kw)) as gpu, \
+             patch.object(resources, 'query_nvidia') as nvidia, \
+             patch.object(resources, 'query_intel') as intel:
+            result = sampler(nvidia=True, intel=True)
+        self.assertEqual(result['rows'], ['fresh'])
+        self.assertEqual(result['resources']['cpuPercent'], 50.0)
+        self.assertEqual(result['resources']['memory']['percent'], 50.0)
+        self.assertEqual(result['resources']['gpu']['devices'][3]['busyPercent'], 42)
+        self.assertEqual(sampler._previous, (after, cpu_after, 10.6))
+        self.assertIs(combine.call_args.args[0], before)
+        self.assertIs(combine.call_args.args[1], after)
+        gpu.assert_called_once_with(Path('/sys/class/drm'), nvidia=False, intel=False)
+        nvidia.assert_not_called()
+        intel.assert_not_called()
+
+
 if __name__=='__main__':
     unittest.main()

@@ -1106,6 +1106,23 @@ fn portal_copy_never_exposes_a_partial_png_and_cancel_removes_only_its_stage() {
 }
 
 #[test]
+fn portal_cancel_after_the_final_directory_check_prevents_publication() {
+    let dir = TestDir::new();
+    let mut fake = Fake::new(&dir);
+    let source = portal_source(&mut fake, &dir, &tiny_png());
+    let cancel = fake.cancel.clone();
+    fake.hook = Box::new(move |at| {
+        if matches!(at, Checkpoint::Publishing(_)) {
+            cancel.set(true);
+        }
+        Ok(())
+    });
+    assert_eq!(code(dispatch(&mut fake, &["capture-portal".into()])), "cancelled");
+    assert!(fake.entries().is_empty());
+    assert_eq!(fs::read(&source).unwrap(), tiny_png());
+}
+
+#[test]
 fn portal_stage_replacement_never_publishes_foreign_data() {
     let dir = TestDir::new();
     let mut fake = Fake::new(&dir);

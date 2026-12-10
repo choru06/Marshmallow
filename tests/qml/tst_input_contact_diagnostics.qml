@@ -26,7 +26,8 @@ Item {
             card.stop();
             verify(card.start());
             tryVerify(()=>card.windowActive);
-            wait(0);
+            // Showing the test pad schedules a layout that clears old contacts.
+            verify(waitForPolish(root.Window.window));
         }
         function cleanup() { card.stop(); }
         function test_key_source_repeat_and_reset_handoff() {
@@ -62,6 +63,28 @@ Item {
                 card.heldKeySourcesChanged.disconnect(handoff);
             }
         }
+        function test_observation_reset_retires_pending_source_publication() {
+            let reset=false;
+            const handoff=()=>{
+                if (reset || card.observation.held.length===0) return;
+                reset=true;
+                card.newSession();
+            };
+            card.observationChanged.connect(handoff);
+            try {
+                const event={nativeScanCode:30,key:Qt.Key_A,modifiers:Qt.NoModifier,isAutoRepeat:false,accepted:false};
+                card.handleKey(event,true);
+                verify(event.accepted);
+                verify(reset);
+                compare(card.heldKeySources.length,0);
+                compare(card.observation.held.length,0);
+                compare(card.observation.seen.length,0);
+                card.handleKey(event,false);
+                verify(!event.accepted);
+            } finally {
+                card.observationChanged.disconnect(handoff);
+            }
+        }
         function test_mouse_is_not_touch_and_touch_is_not_mouse() {
             const pad=part("inputCheckTouchPad");
             mouseClick(pad,30,30);
@@ -95,6 +118,7 @@ Item {
             const pad=part("inputCheckTouchPad");
             const touch=touchEvent(pad);
             touch.press(0,pad,30,30).commit();
+            tryCompare(pad,"contactCount",1);
             touch.move(0,pad,70,30).commit();
             tryVerify(()=>card.touchObservation.seen.includes("motion"));
             verify(card.copySummary());

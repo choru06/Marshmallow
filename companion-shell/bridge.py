@@ -1708,7 +1708,7 @@ def lock_color(value):
     return value.lstrip("#")
 
 
-def lock_standalone(background="f9eef1", ring="a64368", *, locker=None, context=None):
+def lock_standalone(background="f9eef1", ring="a64368", *, locker=None, context=None, before_lock=None):
     if locker is None:
         locker = standalone_locker()
     if locker is None:
@@ -1721,6 +1721,8 @@ def lock_standalone(background="f9eef1", ring="a64368", *, locker=None, context=
                 raise BridgeError("lock-unconfirmed", "현재 로그인 세션의 잠금 서비스인지 확인하지 못했습니다.")
             if screensaver_active(owner) is True:
                 return
+            if before_lock is not None:
+                before_lock()
             dbus(owner, "/ScreenSaver", SCREENSAVER, "Lock")
             deadline = time.monotonic() + 4
             while time.monotonic() < deadline:
@@ -1731,8 +1733,11 @@ def lock_standalone(background="f9eef1", ring="a64368", *, locker=None, context=
         # swaylock --daemonize returns only after the compositor locks.
         # Do not pipe stdout/stderr into the helper: the detached locker may
         # inherit those descriptors. Do not implement an insecure QML cover.
-        subprocess.run([locker[1], "--daemonize", "--color", lock_color(background),
-                        "--ring-color", lock_color(ring)], stdin=subprocess.DEVNULL,
+        argv = [locker[1], "--daemonize", "--color", lock_color(background),
+                "--ring-color", lock_color(ring)]
+        if before_lock is not None:
+            before_lock()
+        subprocess.run(argv, stdin=subprocess.DEVNULL,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                        start_new_session=True, check=True, timeout=8)
     except BridgeError:

@@ -22,6 +22,8 @@ fn context(owner: &str) -> Context {
     Context { owner: owner.into(), session: "/org/freedesktop/login1/session/_1".into() }
 }
 
+const TOKEN: &str = "auto-fixture-1";
+
 struct Fake {
     standalone: bool,
     managed: bool,
@@ -30,13 +32,16 @@ struct Fake {
     dir: PathBuf,
     locks: Vec<(Locker, Context)>,
     lock_result: Result<(), Failure>,
+    authorization: bool,
+    asked: Vec<String>,
 }
 
 impl Fake {
     fn new(dir: &Path) -> Self {
         Self { standalone: true, managed: true, observations: Vec::new(),
-               clocks: vec![Duration::from_secs(100), Duration::from_secs(101)],
-               dir: dir.to_path_buf(), locks: Vec::new(), lock_result: Ok(()) }
+               clocks: vec![Duration::from_secs(100), Duration::from_secs(101), Duration::from_secs(102)],
+               dir: dir.to_path_buf(), locks: Vec::new(), lock_result: Ok(()),
+               authorization: true, asked: Vec::new() }
     }
     fn seen(mut self, locked: bool) -> Self {
         let observation = Observation { context: context(":1.2"),
@@ -52,7 +57,12 @@ impl Host for Fake {
     fn observe(&mut self) -> Result<Observation, Failure> { self.observations.remove(0) }
     fn clock(&mut self) -> Duration { self.clocks.remove(0) }
     fn guard_dir(&self) -> Option<PathBuf> { Some(self.dir.clone()) }
-    fn lock(&mut self, locker: &Locker, context: &Context) -> Result<(), Failure> {
+    fn authorize(&mut self, token: &str, _limit: Duration) -> bool {
+        self.asked.push(token.into());
+        self.authorization
+    }
+    fn lock(&mut self, locker: &Locker, context: &Context, token: &str, deadline: Duration) -> Result<(), Failure> {
+        authorize_dispatch(self, token, deadline)?;
         self.locks.push((locker.clone(), context.clone()));
         self.lock_result
     }
@@ -65,7 +75,7 @@ fn check_does_not_lock_and_apply_reuses_verified_locker() {
     assert_eq!(request(Mode::Check, &mut host), Ok(json!({"available": true})));
     assert!(host.locks.is_empty());
     let mut host = Fake::new(&dir.0).seen(false);
-    assert_eq!(request(Mode::Lock, &mut host), Ok(json!({"requested": true, "alreadyLocked": false})));
+    assert_eq!(request(Mode::Lock(TOKEN), &mut host), Ok(json!({"requested": true, "alreadyLocked": false})));
     assert_eq!(host.locks, vec![(Locker::Swaylock("/usr/bin/swaylock".into()), context(":1.2"))]);
 }
 
@@ -73,7 +83,7 @@ fn check_does_not_lock_and_apply_reuses_verified_locker() {
 fn locked_hint_only_suppresses_duplicate() {
     let dir = TestDir::new();
     let mut host = Fake::new(&dir.0).seen(true);
-    assert_eq!(request(Mode::Lock, &mut host), Ok(json!({"requested": false, "alreadyLocked": true})));
+    assert_eq!(request(Mode::Lock(TOKEN), &mut host), Ok(json!({"requested": false, "alreadyLocked": true})));
     assert!(host.locks.is_empty());
 }
 
@@ -83,12 +93,12 @@ fn unmanaged_unsupported_or_unobservable_sessions_never_lock() {
     for failure in [NO_SESSION, POWER_STATE, LOCKED_UNKNOWN, NO_LOCKER] {
         let mut host = Fake::new(&dir.0);
         host.observations = vec![Err(failure)];
-        assert_eq!(request(Mode::Lock, &mut host), Err(failure));
+        assert_eq!(request(Mode::Lock(TOKEN), &mut host), Err(failure));
         assert!(host.locks.is_empty());
     }
     let mut host = Fake::new(&dir.0).seen(false);
     host.managed = false;
-    assert_eq!(request(Mode::Lock, &mut host), Err(MANAGED_REQUIRED));
+    assert_eq!(request(Mode::Lock(TOKEN), &mut host), Err(MANAGED_REQUIRED));
     let mut host = Fake::new(&dir.0).seen(false);
     host.standalone = false;
     assert_eq!(request(Mode::Check, &mut host), Err(MANAGED_REQUIRED));
@@ -100,14 +110,14 @@ fn context_or_locker_change_never_locks() {
     let dir = TestDir::new();
     let mut host = Fake::new(&dir.0).seen(false);
     host.observations[1].as_mut().unwrap().context = context(":1.3");
-    assert_eq!(request(Mode::Lock, &mut host), Err(CHANGED));
+    assert_eq!(request(Mode::Lock(TOKEN), &mut host), Err(CHANGED));
     let mut host = Fake::new(&dir.0).seen(false);
     host.observations[1].as_mut().unwrap().locker = Locker::Kwin(":1.9".into());
-    assert_eq!(request(Mode::Lock, &mut host), Err(CHANGED));
+    assert_eq!(request(Mode::Lock(TOKEN), &mut host), Err(CHANGED));
     // A lock that appeared while waiting for the guard is not requested again.
     let mut host = Fake::new(&dir.0).seen(false);
     host.observations[1].as_mut().unwrap().locked = true;
-    assert_eq!(request(Mode::Lock, &mut host), Ok(json!({"requested": false, "alreadyLocked": true})));
+    assert_eq!(request(Mode::Lock(TOKEN), &mut host), Ok(json!({"requested": false, "alreadyLocked": true})));
     assert!(host.locks.is_empty());
 }
 
@@ -118,7 +128,8 @@ fn deadline_includes_suspend_and_has_exact_boundary() {
                          (Duration::from_secs(135), false)] {
         let mut host = Fake::new(&dir.0).seen(false);
         host.clocks = vec![Duration::from_secs(100), end];
-        let result = request(Mode::Lock, &mut host);
+        if locks { host.clocks.push(end); }
+        let result = request(Mode::Lock(TOKEN), &mut host);
         if locks {
             assert_eq!(result, Ok(json!({"requested": true, "alreadyLocked": false})));
             assert_eq!(host.locks.len(), 1);
@@ -126,8 +137,52 @@ fn deadline_includes_suspend_and_has_exact_boundary() {
             assert_eq!(result, Err(EXPIRED));
             assert!(host.locks.is_empty());
         }
-        assert!(host.clocks.is_empty(), "the preflight reads the clock exactly twice");
+        assert!(host.clocks.is_empty(), "every clock read is accounted for");
     }
+}
+
+#[test]
+fn missing_or_invalid_token_never_probes_or_locks() {
+    let dir = TestDir::new();
+    let long = format!("auto-{}", "a".repeat(124));
+    for token in ["", "--", "other-1", "auto-", "auto-!", "auto-A", "auto-1\n", long.as_str()] {
+        let mut host = Fake::new(&dir.0).seen(false);
+        assert_eq!(request(Mode::Lock(token), &mut host), Err(RETIRED), "{token:?}");
+        assert_eq!(host.observations.len(), 2, "never probes");
+        assert!(host.locks.is_empty() && host.asked.is_empty());
+    }
+}
+
+#[test]
+fn retired_or_late_authorization_cannot_lock() {
+    let dir = TestDir::new();
+    let mut host = Fake::new(&dir.0).seen(false);
+    host.authorization = false;
+    assert_eq!(request(Mode::Lock(TOKEN), &mut host), Err(RETIRED));
+    assert_eq!(host.asked, [TOKEN]);
+    assert!(host.locks.is_empty());
+    // An approval that arrives after the deadline, even across suspend, is void.
+    let mut host = Fake::new(&dir.0).seen(false);
+    host.clocks = [100, 104, 135].map(Duration::from_secs).to_vec();
+    assert_eq!(request(Mode::Lock(TOKEN), &mut host), Err(EXPIRED));
+    assert_eq!(host.asked, [TOKEN]);
+    assert!(host.locks.is_empty());
+}
+
+#[test]
+fn authorization_asks_the_shell_ipc_and_fails_closed() {
+    let dir = TestDir::new();
+    let qs = dir.0.join("qs");
+    let log = dir.0.join("args");
+    for (body, limit, expected) in [("echo authorized", 5000, true), ("echo retired", 5000, false),
+            ("echo authorized; exit 1", 5000, false), ("echo authorized extra", 5000, false),
+            ("exec sleep 5", 100, false)] {
+        fs::write(&qs, format!("#!/bin/sh\nprintf '%s ' \"$@\" > '{}'\n{body}\n", log.display())).unwrap();
+        fs::set_permissions(&qs, fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(authorized(&qs, Path::new("/s/shell.qml"), TOKEN, Duration::from_millis(limit)), expected, "{body}");
+    }
+    assert_eq!(fs::read_to_string(&log).unwrap(), "ipc --path /s/shell.qml call marshmallow autoLockAuthorized auto-fixture-1 ");
+    assert!(!authorized(&dir.0.join("missing"), Path::new("/s/shell.qml"), TOKEN, Duration::from_secs(1)));
 }
 
 #[test]
@@ -135,7 +190,7 @@ fn lock_failure_is_reported_as_is() {
     let dir = TestDir::new();
     let mut host = Fake::new(&dir.0).seen(false);
     host.lock_result = Err(LOCK_TOOL);
-    assert_eq!(request(Mode::Lock, &mut host), Err(LOCK_TOOL));
+    assert_eq!(request(Mode::Lock(TOKEN), &mut host), Err(LOCK_TOOL));
 }
 
 #[test]
@@ -143,7 +198,7 @@ fn guard_contention_symlink_and_loose_mode_fail_closed() {
     let dir = TestDir::new();
     let held = Guard::acquire(&dir.0).unwrap();
     let mut host = Fake::new(&dir.0).seen(false);
-    assert_eq!(request(Mode::Lock, &mut host), Err(UNCONFIRMED));
+    assert_eq!(request(Mode::Lock(TOKEN), &mut host), Err(UNCONFIRMED));
     assert!(host.locks.is_empty());
     drop(held);
     // Released on drop: a later idle period can lock.
@@ -158,7 +213,7 @@ fn guard_contention_symlink_and_loose_mode_fail_closed() {
     fs::write(&sentinel, "unchanged").unwrap();
     symlink(&sentinel, &lock).unwrap();
     let mut host = Fake::new(&dir.0).seen(false);
-    assert_eq!(request(Mode::Lock, &mut host), Err(UNCONFIRMED));
+    assert_eq!(request(Mode::Lock(TOKEN), &mut host), Err(UNCONFIRMED));
     assert_eq!(fs::read_to_string(&sentinel).unwrap(), "unchanged");
     assert!(host.locks.is_empty());
 }

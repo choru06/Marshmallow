@@ -47,14 +47,19 @@ fn is_super_keysym(raw: u32) -> bool {
     raw == 0xffeb || raw == 0xffec
 }
 
+// Leave headroom for fixed-point conversion at the signed 24.8 boundary.
+fn valid_pointer_wire_value(value: f64) -> bool {
+    value.is_finite() && value.abs() <= 8_000_000.0
+}
+
 /// Preserve continuous pixel motion and discrete v120 independently, while
 /// refusing values outside Wayland's signed fixed-point wire range.
 fn axis_payload(amount: Option<f64>, v120: Option<f64>, source: AxisSource) -> (f64, Option<i32>, bool) {
-    let valid = |v: f64| v.is_finite() && v.abs() <= 8_000_000.0;
+
     let wheel = matches!(source, AxisSource::Wheel | AxisSource::WheelTilt);
-    let discrete = v120.filter(|v| wheel && valid(*v) && v.abs() >= 1.0 && v.fract() == 0.0)
+    let discrete = v120.filter(|v| wheel && valid_pointer_wire_value(*v) && v.abs() >= 1.0 && v.fract() == 0.0)
         .map(|v| v as i32);
-    let pixels = amount.filter(|v| valid(*v) && *v != 0.0)
+    let pixels = amount.filter(|v| valid_pointer_wire_value(*v) && *v != 0.0)
         .or_else(|| discrete.map(|v| f64::from(v) * 15.0 / 120.0)).unwrap_or(0.0);
     let stop = source == AxisSource::Finger && amount == Some(0.0);
     (pixels, discrete, stop)
@@ -292,11 +297,17 @@ impl State {
                 }, event.time_msec());
             }
             InputEvent::PointerMotionAbsolute { event } => {
-                let output = self.output_geometry();
-                let location = event.position_transformed(output.size) + output.loc.to_f64();
                 if matches!(&self.backend, crate::backend::Backend::Winit(_)) {
+                    // Winit positions already belong to the host window's
+                    // coordinate plane, including its presentation transform.
+                    let output = self.output_geometry();
+                    let location = event.position_transformed(output.size) + output.loc.to_f64();
                     self.on_host_pointer_motion(location, event.time_msec(), event.time());
                 } else {
+                    // Native libinput absolute pointers use the same physical
+                    // output mapping as pen and touch, not the rotated size
+                    // alone. Relative mouse motion remains unchanged.
+                    let location = self.map_direct_input::<B, _>(&event);
                     self.on_pointer_motion(location, event.time_msec());
                 }
             }
@@ -371,9 +382,16 @@ impl State {
                 self.super_tap_armed = None;
                 self.cancel_client_gesture(event.time_msec());
                 self.abort_viewport_swipe();
-                let location = touch_location.unwrap_or_else(|| self.map_direct_input::<B, _>(&event));
-                if !location.x.is_finite() || !location.y.is_finite() { return; }
                 let Some(slot) = self.physical_touches.down(&event.device().id(), event.slot()) else { return; };
+                let location = touch_location.unwrap_or_else(|| self.map_direct_input::<B, _>(&event));
+                if !location.x.is_finite() || !location.y.is_finite() {
+                    // A real down with unusable coordinates is still a contact.
+                    // Never let it disappear from a single-finger transaction.
+                    self.physical_touches.drain();
+                    self.overview_scroll.reset();
+                    self.cancel_physical_touch();
+                    return;
+                }
                 self.assist_touch.forget_orphan(slot);
                 self.discarded_overview_touches.retain(|old| *old != slot);
                 if self.overview.is_some() || !self.overview_touches.is_empty() || !self.overview_buttons.is_empty() {
@@ -978,7 +996,13 @@ impl State {
     }
 
     fn on_relative_pointer_motion(&mut self, event: RelativeMotionEvent, time: u32) {
-        if !event.delta_unaccel.x.is_finite() || !event.delta_unaccel.y.is_finite() {
+        // Both accelerated and raw deltas travel over Wayland as signed
+        // 24.8 fixed-point values. Reject the whole malformed sample before
+        // changing cursor/focus/grab state; clipping axes independently
+        // would fabricate a different motion vector.
+        if ![event.delta.x, event.delta.y, event.delta_unaccel.x, event.delta_unaccel.y]
+            .into_iter().all(valid_pointer_wire_value)
+        {
             return;
         }
         if let Some(pointer) = self.seat.get_pointer() {

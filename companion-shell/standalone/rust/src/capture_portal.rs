@@ -208,6 +208,9 @@ impl Transfer<'_> {
         }
         check_capture_directory(self.destination, directory).map_err(|_| failed())?;
         self.tools.checkpoint(Checkpoint::Publishing(&self.destination.join(target)))?;
+        if self.tools.cancelled() {
+            return Err(Fail::Cancelled);
+        }
         // Publish the verified inode, not a potentially replaced name.
         let source = PathBuf::from(format!("/proc/self/fd/{output}"));
         link_at(libc::AT_FDCWD, &source, directory, Path::new(target), libc::AT_SYMLINK_FOLLOW)?;

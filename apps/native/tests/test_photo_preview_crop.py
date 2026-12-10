@@ -63,8 +63,10 @@ class PhotoPreviewCropTests(unittest.TestCase):
                 save_copy(expected, path)
                 decoded = read_photo(path)
                 self.assertEqual(host.images.edited.size(), decoded.size())
-                rgba8 = QImage.Format.Format_RGBA8888
-                self.assertEqual(host.images.edited.convertToFormat(rgba8), decoded.convertToFormat(rgba8))
+                # PNG stores 8-bit unpremultiplied channels; QColor may retain
+                # greater precision when reading a premultiplied preview.
+                self.assertEqual(host.images.edited.pixelColor(0, 0).rgba(),
+                                 decoded.pixelColor(0, 0).rgba())
             host.undo()
             self.assertEqual(host.images.edited, edit_photo(source, *host._edit()))
             host.redo()

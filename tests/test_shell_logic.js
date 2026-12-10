@@ -193,7 +193,7 @@ test('changing the microphone discards only pending microphone gain writes', () 
     assert.match(source, /onMicrophoneSelectionBusyChanged: if \(microphoneSelectionBusy\) discardPendingMicLevels\(\)/);
     const runStart = source.indexOf('    function runAction(');
     const runEnd = source.indexOf('\n    }', runStart);
-    const run = new Function('scope', 'with (scope) {' + source.slice(runStart, runEnd + 6) + '; return runAction;}')({microphoneSelectionBusy: true});
+    const run = new Function('scope', 'with (scope) {' + source.slice(runStart, runEnd + 6) + '; return runAction;}')({actionDispatchGate: {launching: false, finishing: false}, microphoneSelectionBusy: true});
     assert.equal(run('mic-volume', '95'), false);
 });
 
@@ -210,6 +210,7 @@ test('production session dispatch refuses busy requests in Plasma and standalone
                 const pending = busy === 'queue' ? [['volume', '65']] : [];
                 const calls = [];
                 const scope = {
+                    actionDispatchGate: {launching: false, finishing: false},
                     standaloneMode, standaloneMonitor: standaloneMode,
                     taskMonitor: {radioBusy: busy === 'orphan-radio', windowRecoveryPending: busy === 'recovering', terminating: false},
                     sessionActions: kinds, actionMessage: '', lockRouter: null, page: '', microphoneSelectionBusy: false,
@@ -217,7 +218,7 @@ test('production session dispatch refuses busy requests in Plasma and standalone
                     actionQueue: pending.slice(), deviceState: {mutationBusy: busy === 'shared'},
                     ActionQueue: queue, deviceActionBlocked: () => false,
                     Qt: {callLater() {}}, nextAction() {},
-                    startAction(verb, arg) { calls.push([verb, arg]); }
+                    startAction(verb, arg) { calls.push([verb, arg]); return true; }
                 };
                 const run = makeRun(scope);
                 assert.equal(run('session', kind), false, kind + ' / ' + busy);
@@ -266,13 +267,14 @@ test('production power profile dispatch rejects contention and rechecks live sup
         const pending = reason === 'queue' ? [['volume','65']] : [];
         const calls = [];
         const scope = {
+            actionDispatchGate: {launching: false, finishing: false},
             standaloneMode:true,sessionActions:[],actionMessage:'',
             action:{running:reason==='running',mutationToken:reason==='token'?1:0},
             actionQueue:pending.slice(),deviceState:{mutationBusy:reason==='shared',powerProfileMessage:''},
             sessionExtras:{powerBusy:reason==='fallback'},
             deviceActionBlocked:()=>reason==='radio'||reason==='shared',
             ActionQueue:queue,Qt:{callLater(){}},nextAction(){},
-            startAction(...args){calls.push(args)},nativeRadio:()=>reason!=='revoked',
+            startAction(...args){calls.push(args);return true;},nativeRadio:()=>reason!=='revoked',
             taskMonitor:{deviceFields:{powerProfiles:reason==='unsupported'?['balanced']:['balanced','power-saver'],
                 powerProfile:reason==='already-active'?'power-saver':'balanced'}}
         };
@@ -312,7 +314,7 @@ test('production queue pump discards stale native work before any fallback', () 
     const end = source.indexOf('\n    }', start);
     assert.ok(start >= 0 && end > start);
     const calls = [];
-    const scope = {action:{running:false,mutationToken:0},actionQueue:[['wifi','off','2:0'],['brightness','50']],
+    const scope = {actionDispatchGate:{launching:false,finishing:false},action:{running:false,mutationToken:0},actionQueue:[['wifi','off','2:0'],['brightness','50']],
         actionMessage:'',ActionQueue:queue,standaloneMonitor:true,taskMonitor:{radioQueueEpoch:()=> '3:0'},
         nativeRadio:()=>false,nativeAudio:()=>false,audioConfirm:{token:0},nativeRadioBusy:false,
         deviceActionBlocked:()=>false,Qt:{callLater(){}},startAction(...args){calls.push(args)}};
@@ -352,7 +354,7 @@ test('production queue pump runs independent native lanes without spinning or cr
     const native = (verb,arg) => [verb,arg,'2:0'];
     function fixture(entries, busy, parallel=true) {
         const calls=[], later=[];
-        const scope={action:{running:false,mutationToken:0},actionQueue:entries.slice(),actionMessage:'',ActionQueue:queue,
+        const scope={actionDispatchGate:{launching:false,finishing:false},action:{running:false,mutationToken:0},actionQueue:entries.slice(),actionMessage:'',ActionQueue:queue,
             standaloneMonitor:true,taskMonitor:{parallelRadioActions:parallel,radioService:service,radioQueueEpoch:()=> '2:0'},
             nativeRadio:verb=>!!service(verb),nativeAudio:()=>false,audioConfirm:{token:0},nativeRadioBusy:busy.size>0,
             deviceActionBlocked:verb=>busy.has(service(verb)),Qt:{callLater(fn){later.push(fn)}},

@@ -196,3 +196,81 @@ class HostCommitTests(unittest.TestCase):
         self.assertEqual(self.host.clearUnpinnedClipboard(generation), 0)
         self.assertEqual(self.host.clipboardRows('', 'all', False, False), [])
         self.host.historyCleared.emit.assert_called_once_with()
+
+    def test_close_is_terminal_and_late_tick_inert(self):
+        host = self.host
+        self.clipboard.reset_mock()
+        host.clipboardStateChanged.reset_mock()
+        host.close_clipboard()
+        generation = host.clipboardGeneration
+        self.assertEqual(host.captureClipboard(), '')
+        self.assertEqual(host.clipboardRows('', 'all', False, False), [])
+        self.assertEqual(host.clipboardHiddenRows('all', False), [])
+        self.assertEqual(host.clipboardDetail(self.old), {})
+        self.assertFalse(host.copyClipboard(self.old))
+        self.assertFalse(host.copyClipboardTransform(self.old, 'upper'))
+        self.assertFalse(host.pinClipboard(self.old, True))
+        self.assertFalse(host.removeClipboard(self.old))
+        self.assertEqual(host.clearUnpinnedClipboard(generation), 0)
+        host.clearClipboardHistory()
+        host._tick()
+        host.close_clipboard()
+        self.assertEqual(host.clipboardGeneration, generation)
+        self.assertEqual(host._history.items, [])
+        self.clipboard.mimeData.assert_not_called()
+        self.clipboard.setText.assert_not_called()
+        self.clipboard.setImage.assert_not_called()
+        host._timer.start.assert_not_called()
+        host.clipboardStateChanged.emit.assert_not_called()
+        host.historyChanged.emit.assert_not_called()
+
+    def test_close_during_expiry_prevents_new_capture(self):
+        host = self.host
+        self.clipboard.reset_mock()
+        self.now = 900
+        host.historyCleared.emit.side_effect = host.close_clipboard
+        self.assertEqual(host.captureClipboard(), '')
+        self.assertEqual(host._history.items, [])
+        self.clipboard.mimeData.assert_not_called()
+        host._timer.start.assert_not_called()
+        host.historyChanged.emit.assert_not_called()
+
+    def test_close_during_mime_acquisition_stops_payload_read(self):
+        host = self.host
+        self.mime.reset_mock()
+        host.clipboardStateChanged.reset_mock()
+
+        def closing_mime():
+            host.close_clipboard()
+            return self.mime
+
+        self.clipboard.mimeData.side_effect = closing_mime
+        self.assertEqual(host.captureClipboard(), '')
+        self.assertEqual(host._history.items, [])
+        self.mime.text.assert_not_called()
+        host._timer.start.assert_not_called()
+        host.clipboardStateChanged.emit.assert_not_called()
+
+    def test_close_during_capture_notification_stops_followup(self):
+        host = self.host
+        host.clipboardStateChanged.emit.side_effect = host.close_clipboard
+        self.assertEqual(host.captureClipboard(), '')
+        self.assertEqual(host._history.items, [])
+        host.historyChanged.emit.assert_not_called()
+        host._timer.stop.assert_called_once_with()
+
+    def test_clear_notification_reentry_preserves_new_session(self):
+        host = self.host
+        order = []
+        host.historyCleared.emit.side_effect = lambda: order.append('clear')
+
+        def status():
+            if host.clipboardStatus.startswith('보관함을 비웠습니다'):
+                order.append('status')
+                self.mime.text.return_value = 'new private text'
+                self.assertTrue(host.captureClipboard())
+
+        host.clipboardStateChanged.emit.side_effect = status
+        host.clearClipboardHistory()
+        self.assertEqual(order, ['clear', 'status'])
+        self.assertEqual([entry.data for entry in host._history.items], [b'new private text'])

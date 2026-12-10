@@ -655,6 +655,7 @@ Item {
             idleLease.sessionAllowed=true;
             const idleWorker=findChild(idleLease,"idleInhibitWorker");
             idleWorker.running=false;
+            idleWorker.pidReady=true;
             idleLease.finish(idleLease.ticket);
             scene.standaloneDisplays = [];
             scene.standaloneScreens = [];
@@ -1033,9 +1034,10 @@ Item {
             activate("calendarNext");
             compare(calendar.month, 0);
             compare(calendar.year, 2027);
-            // The month changes before the calendar lays out the new grid.
+            // Browsing reveals a layout row that is polished after the key event.
             const today = findChild(calendar, "calendarToday");
-            tryVerify(() => today && today.width >= 48 && today.height >= 48);
+            verify(today !== null);
+            tryVerify(() => today.visible && today.width >= 48 && today.height >= 48);
             activate("calendarToday");
             compare(calendar.month, 11);
             compare(calendar.selectedDate.getDate(), 2);
@@ -1234,6 +1236,36 @@ Item {
             tryCompare(face, "finishEnabled", true, 1000);
             // Reduced motion keeps static decoration but no extra animation.
             compare(face.scale, 1);
+        }
+        function test_candy_finish_follows_only_control_optics() {
+            config.applyOptions(config.normalized({animationsEnabled: false, glossStrength: 60,
+                textureStrength: 45, graphicsQuality: "balanced", graphicsOnBattery: false}));
+            scene.device = {wifi: {enabled: true, name: "우리 집", state: "connected"}};
+            controls.forceActiveFocus(Qt.OtherFocusReason);
+            const tile = button("wifiToggle"), face = tile.background;
+            tryVerify(() => !tile.visualFocus && face.finishEnabled);
+            const before = Qt.size(tile.width, tile.height);
+            const inherited = JSON.stringify(face.finishProfile);
+            const optics = config.currentOptions().surfaceOptics;
+            optics.panel.glossStrength = 0;
+            optics.panel.textureStrength = 0;
+            config.surfaceOptics = optics;
+            compare(JSON.stringify(face.finishProfile), inherited);
+            config.surfaceOptics = Object.assign({}, optics, {control:{glossStrength:0, textureStrength:100}});
+            tryCompare(face, "finishEnabled", true);
+            compare(face.finishProfile.light, 0);
+            verify(face.finishProfile.shade > 0);
+            config.surfaceOptics = Object.assign({}, optics, {control:{glossStrength:100, textureStrength:0}});
+            verify(face.finishProfile.light > 0);
+            compare(face.finishProfile.shade, 0);
+            config.surfaceOptics = Object.assign({}, optics, {control:{glossStrength:0, textureStrength:0}});
+            tryCompare(face, "finishEnabled", false);
+            compare(face.color, config.berry);
+            config.surfaceOptics = Object.assign({}, optics, {control:{glossStrength:-1, textureStrength:-1}});
+            tryCompare(face, "finishEnabled", true);
+            compare(JSON.stringify(face.finishProfile), inherited);
+            compare(Qt.size(tile.width, tile.height), before);
+            verify(findChild(tile, "tileCandyCheck").visible);
         }
         function test_wifi_status_names_each_state() {
             const cases = [
@@ -2422,6 +2454,27 @@ Item {
             verify(!idleLease.busy);
             verify(!worker.running);
         }
+        function test_idle_inhibit_pre_pid_revocation_never_signals_process_group() {
+            const worker=findChild(idleLease,"idleInhibitWorker");
+            worker.pidReady=false;
+            const before=worker.sentSignals.length;
+            verify(idleLease.start(15));
+            compare(worker.processId,0);
+            idleLease.sessionAllowed=false;
+            compare(worker.sentSignals.length,before);
+            verify(!worker.running);
+            tryCompare(idleLease,"phase","idle");
+            idleLease.sessionAllowed=true;
+            worker.pidReady=true;
+            verify(idleLease.start(15));
+            compare(worker.processId,1234);
+            idleLease.sessionAllowed=false;
+            compare(worker.sentSignals.length,before+1);
+            compare(worker.sentSignals.slice(-1)[0],15);
+            compare(idleLease.phase,"stopping");
+            worker.running=false;
+            tryCompare(idleLease,"phase","idle");
+        }
         function test_idle_inhibit_revocation_during_start_reasserts_stop() {
             const worker=findChild(idleLease,"idleInhibitWorker");
             verify(idleLease.start(15));
@@ -3120,6 +3173,9 @@ Item {
             worker.running = false;
             worker.exited(0,0);
             tryVerify(() => !request.running);
+            // Real process replies arrive on a queued turn; settle Qt's posted
+            // animation stops before the synchronous stand-in accepts new input.
+            wait(0);
         }
         function test_auto_lock_probe_retries_only_while_enabled_and_recovers_fresh_grace() {
             const policy = createTemporaryObject(autoLockFixture, root);
@@ -3207,7 +3263,10 @@ Item {
             verify(!request.running,"old idle cannot immediately lock");
             grace.triggered();
             tryVerify(() => request.running);
-            compare(findChild(request,"bridgeWorker").command,["fixture-daemon","--auto-lock","lock"]);
+            const lockCommand = findChild(request,"bridgeWorker").command;
+            compare(lockCommand.length,5);
+            compare(lockCommand.slice(0,3),["fixture-daemon","--auto-lock","lock"]);
+            verify(lockCommand[3].startsWith("auto-"));
             finishRequest(request,{requested:true,alreadyLocked:false});
             verify(!policy.considerLock(),"same idle period never retries");
             monitor.isIdle = false;

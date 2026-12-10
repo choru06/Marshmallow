@@ -83,11 +83,14 @@ QtObject {
     property var command: []
     property var environment: ({})
     property bool running: false
+    property bool pidReady: true
+    property var processId: running ? (pidReady ? 1234 : 0) : null
     property bool failStart: false
     property QtObject stdout
     property int starts: 0
     property var kills: []
     signal exited(int code, int status)
+    signal started()
     onRunningChanged: if (running) { starts++; if (failStart) running = false; }
     function output(payload) { stdout.text = payload; stdout.streamFinished(); }
     function finish(code, status) { running = false; exited(code, status); }
@@ -338,6 +341,50 @@ class CaptureStateTests(CaptureFixture):
         self.start_capture()
         self.complete()
         self.assertEqual(self.state.property("errorMessage"), "")
+
+    def test_pending_pid_cancel_and_opener_timeout_do_not_signal_group(self):
+        self.worker.setProperty("pidReady", False)
+        self.start_capture()
+        self.assertTrue(call(self.state, "cancel"))
+        self.assertEqual(variant(self.worker.property("kills")), [])
+        # Simulate QProcess still alive during startup cancellation.
+        self.worker.setProperty("running", True)
+        self.timer("captureCancellation")
+        self.assertEqual(variant(self.worker.property("kills")), [])
+        self.worker.setProperty("pidReady", True)
+        self.worker.setProperty("running", True)
+        QMetaObject.invokeMethod(self.worker, "started")
+        self.assertEqual(variant(self.worker.property("kills")), [9])
+        self.complete(raw="", code=137, status=1)
+        self.start_capture()
+        self.complete()
+        self.opener.setProperty("pidReady", False)
+        self.assertTrue(call(self.state, "openLastFile"))
+        self.timer("captureOpenDeadline")
+        self.assertEqual(variant(self.opener.property("kills")), [])
+        self.opener.setProperty("pidReady", True)
+        self.opener.setProperty("running", True)
+        QMetaObject.invokeMethod(self.opener, "started")
+        self.assertEqual(variant(self.opener.property("kills")), [9])
+        call(self.opener, "finish", 137, 1)
+        QTest.qWait(5)
+        self.assertFalse(self.state.property("opening"))
+
+    def test_late_failed_capture_and_opener_rearm_launch_watchdogs(self):
+        self.start_capture()
+        self.timer("captureLaunchCheck")
+        self.worker.setProperty("running", False)
+        self.assertTrue(self.state.findChild(QObject, "captureLaunchCheck").property("running"))
+        self.timer("captureLaunchCheck")
+        self.assertFalse(self.state.property("busy"))
+        self.start_capture()
+        self.complete()
+        self.assertTrue(call(self.state, "openLastFile"))
+        self.timer("captureOpenLaunchCheck")
+        self.opener.setProperty("running", False)
+        self.assertTrue(self.state.findChild(QObject, "captureOpenLaunchCheck").property("running"))
+        self.timer("captureOpenLaunchCheck")
+        self.assertFalse(self.state.property("opening"))
 
     def test_failed_start_releases_busy_and_can_retry(self):
         self.worker.setProperty("failStart", True)

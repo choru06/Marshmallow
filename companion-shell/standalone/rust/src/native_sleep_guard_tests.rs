@@ -312,6 +312,22 @@ async fn managed_probe_requires_private_socket_and_exact_ready_reply() {
 
 #[test]
 fn python_guard_lock_is_exclusive_and_private() {
+    const CHILD: &str = "MARSHMALLOW_GUARD_LOCK_TEST_CHILD";
+    const COMPLETE: &str = "guard lock assertions completed";
+    if env::var_os(CHILD).is_none() {
+        // Other tests fork helpers while running in parallel. Their pre-exec
+        // copies can briefly retain our flock after this thread closes it.
+        // Acquire the lock only in a fresh process with no sibling tests.
+        let output = Command::new(env::current_exe().unwrap())
+            .args(["--exact", "native_sleep_guard::tests::python_guard_lock_is_exclusive_and_private",
+                   "--test-threads=1", "--nocapture"])
+            .env(CHILD, "1")
+            .output().unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success() && stdout.contains(COMPLETE),
+            "isolated lock assertions failed:\n{stdout}\n{}", String::from_utf8_lossy(&output.stderr));
+        return;
+    }
     let directory = TestDir::new();
     let uid = fs::metadata("/proc/self").unwrap().uid();
     let path = directory.0.join("sleep-guard.lock");
@@ -324,4 +340,5 @@ fn python_guard_lock_is_exclusive_and_private() {
     let link = directory.0.join("linked.lock");
     std::os::unix::fs::symlink(&path, &link).unwrap();
     assert!(exclusive(&link, uid).is_err());
+    println!("{COMPLETE}");
 }

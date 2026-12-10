@@ -17,7 +17,7 @@ from PySide6.QtCore import QPoint, QPointF, QUrl, Qt, qVersion
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtQuick import QQuickView
 from PySide6.QtTest import QTest
-from sugar_evidence import EvidenceWarnings, render_scene
+from sugar_evidence import EvidenceWarnings, render_scene, find_visual_item
 from render_sugar_skin import capture, distribution
 
 SCENE = '''
@@ -90,15 +90,7 @@ Rectangle {
 
 
 def target(view, name):
-    # Repeater delegates belong to the visual tree, even when their QObject
-    # owner is outside the view's ownership hierarchy.
-    items = [view.rootObject()]
-    while items:
-        item = items.pop()
-        if item.objectName() == name:
-            return item
-        items.extend(item.childItems())
-    raise RuntimeError("missing production dock item: " + name)
+    return find_visual_item(view.rootObject(), name)
 
 
 def set_count(view, count):

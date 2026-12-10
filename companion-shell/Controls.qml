@@ -13,6 +13,7 @@ import "Format.js" as Format
 import "design.js" as Design
 import "BatteryLogic.js" as BatteryLogic
 import "ControlTileFinish.js" as TileFinish
+import "ThemeCatalog.js" as Catalog
 import "standalone/StandaloneLogic.js" as Standalone
 
 // The control center in three short tiers: 연결과 소리, 지금 and 바로 가기.
@@ -1850,7 +1851,8 @@ Item {
             // semantic fill, including text and icons, stays unchanged.
             readonly property var finishProfile: TileFinish.profile(width, height,
                 Math.max(34, tileTextColumn.implicitHeight),
-                controls.theme.glossStrength, controls.theme.textureStrength,
+                Catalog.opticalStrength(controls.theme, "control", "glossStrength", 60),
+                Catalog.opticalStrength(controls.theme, "control", "textureStrength", 45),
                 !tile.enabled || tile.visualFocus || tile.visualPressed
                     || controls.theme.highContrast === true || color.a !== 1
                     || (controls.theme.effectiveGraphicsQuality || controls.theme.graphicsQuality) === "simple",

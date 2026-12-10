@@ -459,8 +459,19 @@ Item {
             tryCompare(layer, "width", 300);
             shadow.depth = 0;
             compare(findChild(shadow, "shadowSceneGraph").visible, false);
+            const cached = findChild(shadow, "shadowSceneGraph");
             shadow.sceneGraphEnabled = false;
+            // Zero depth has no paint demand. Keep the hidden graph cache,
+            // and only instantiate the raster when elevation returns.
+            wait(50);
+            compare(findChild(shadow, "shadowRaster"), null);
+            compare(findChild(shadow, "shadowSceneGraph"), cached);
+            compare(cached.visible, false);
+            shadow.depth = 1;
             tryVerify(() => findChild(shadow, "shadowRaster") !== null);
+            tryVerify(() => findChild(shadow, "shadowSceneGraph") === null);
+            compare(shadow.padding, padding);
+            verify(findChild(shadow, "shadowRaster").visible);
         }
         function test_shadow_contact_core_redistributes_existing_bands() {
             const fixture = createTemporaryObject(shadowFixture, root);

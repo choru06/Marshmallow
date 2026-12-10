@@ -73,7 +73,8 @@ case "$backend" in
         printf "%s\n" 'Labwc foreign-toplevel 프로토콜 확인은 실제 실행 시 수행됩니다.' >&2
         ;;
     marshmallow)
-        # The daemon binds the window and workspace protocols on the Wayland socket.
+        # The native Rust backend uses the current Wayland connection.
+        printf "%s\n" 'Marshmallow 창 관리 프로토콜 확인은 실제 실행 시 수행됩니다.' >&2
         ;;
     ext-toplevel)
         printf '%s\n' '표준 Wayland 창 목록 전용 모드: 창 제어는 지원하지 않습니다.' >&2
@@ -97,7 +98,8 @@ export MARSHMALLOW_COMPOSITOR="$backend"
 export MARSHMALLOW_DAEMON="$daemon"
 if [ "$mode" = --probe ]; then
     command -v timeout >/dev/null || fail 'IPC 진단에는 coreutils timeout이 필요합니다.'
-    exec timeout 20s "$daemon" --probe
+    # A stuck probe may ignore TERM; bound the cleanup grace period too.
+    exec timeout --kill-after=2s 20s "$daemon" --probe
 fi
 printf 'compositor: %s\n' "$backend"
 printf 'daemon: %s\n' "$daemon"

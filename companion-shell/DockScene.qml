@@ -3,6 +3,7 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls as QQC
 import QtQuick.Layouts
+import "ThemeCatalog.js" as Catalog
 import "motion.js" as Motion
 import "ListSync.js" as ListSync
 import "DockCandy.js" as DockCandy
@@ -396,10 +397,10 @@ DockWindow {
             + (scene.startupReveal ? scene.startupReveal.dockY : 0)
         width: parent.width - 2 * dockShadow.padding
         height: dock.baseHeight - 2 * dockShadow.padding
-        radius: Math.min(typeof scene.theme.surfaceRoundness === "number" ? scene.theme.surfaceRoundness + 8 : height / 2, width / 2, height / 2)
+        radius: Math.min(Catalog.roleRadius(scene.theme,"dock", typeof scene.theme.surfaceRoundness === "number" ? scene.theme.surfaceRoundness : Math.max(0,height / 2 - 8)) + 8, width / 2, height / 2)
         antialiasing: radius > 0
-        color: Qt.rgba(scene.dockColor.r, scene.dockColor.g, scene.dockColor.b,
-            scene.theme.reduceTransparency === true || scene.theme.highContrast === true ? 1 : 0.80)
+        color: scene.dockColor
+        glassEdge: scene.dockBlurAvailable
         border.width: scene.theme.highContrast === true ? 2 : 1
         border.color: scene.theme.highContrast === true ? scene.theme.ink : Qt.rgba(1, 1, 1, 0.10)
         glassStrength: dockMotion.resolved.surfaceGlass

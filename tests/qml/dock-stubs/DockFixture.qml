@@ -12,8 +12,13 @@ DockState {
     sheetItem: content.item
     actionRunning: false
 
-    property bool dockBlurAvailable: false
-    readonly property color dockColor: theme.surfaceColor(false, "dock")
+    // Writable so shader guard tests can override the capability.
+    property bool blurAvailable: false
+    function backdropColor(available, role) {
+        return typeof theme.backdropColor === "function" ? theme.backdropColor(available, role) : theme.surfaceColor(available, role);
+    }
+    property bool dockBlurAvailable: blurAvailable && backdropColor(true, "dock").a < 1
+    readonly property color dockColor: backdropColor(dockBlurAvailable, "dock")
     property var pinnedEntries: []
     property var sessionExtras: null
     property bool standaloneMode: false
