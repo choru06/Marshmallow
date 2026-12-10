@@ -17,7 +17,7 @@ function block(src,start) {
 }
 
 function harness(src) {
-    const logical=src.includes("running: driving");
+    const logical=/\brunning:\s*(?:root\.)?driving\b/.test(src);
     const callbacks={samples:[],running:[]};
     const Motion={
         samplePlan(p,ms){return !p.duration||ms>=p.duration?p.to:p.from+(p.to-p.from)*ms/p.duration},
