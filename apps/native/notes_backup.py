@@ -176,8 +176,10 @@ def import_notes(store, path):
                        (tuple(row[key] for key in FIELDS) for row in missing))
         store._check_storage()
         db.execute("COMMIT")
+        store._check_storage()
         return {"added": len(missing), "skipped": len(rows) - len(missing),
                 "conflicts": conflicts}
     except BaseException:
-        db.execute("ROLLBACK")
+        if db.in_transaction:
+            db.execute("ROLLBACK")
         raise
