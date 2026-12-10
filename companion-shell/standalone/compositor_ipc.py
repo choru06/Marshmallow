@@ -7,9 +7,11 @@ and its JSON replies; it shares no code with the compositor itself.
 """
 import json
 import os
+import selectors
 import shutil
 import subprocess
 import sys
+import time
 
 MAX_OUTPUT_BYTES = 262_144
 MAX_ERROR_CHARS = 300
@@ -42,6 +44,48 @@ def _decode(data):
     return data.decode("utf-8", "replace") if isinstance(data, bytes) else (data or "")
 
 
+class _OutputLimit(ValueError):
+    pass
+
+
+def _bounded_run(argv, *, timeout):
+    """Read both pipes under independent byte caps and one execution deadline."""
+    deadline = time.monotonic() + timeout
+    with subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE, bufsize=0) as child:
+        try:
+            stdout, stderr = bytearray(), bytearray()
+            with selectors.DefaultSelector() as ready:
+                ready.register(child.stdout, selectors.EVENT_READ, (stdout, "reply too large"))
+                ready.register(child.stderr, selectors.EVENT_READ, (stderr, "error output too large"))
+                while ready.get_map():
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise subprocess.TimeoutExpired(argv, timeout)
+                    # Keep the selector's platform timeout representable even
+                    # when a caller explicitly chooses a very long deadline.
+                    events = ready.select(min(remaining, 60.0))
+                    for key, _ in events:
+                        buffer, error = key.data
+                        # Read at most one byte beyond the limit: an exact-cap
+                        # reply may be followed by EOF and is still legal.
+                        chunk = os.read(key.fd, min(65536, MAX_OUTPUT_BYTES + 1 - len(buffer)))
+                        if not chunk:
+                            ready.unregister(key.fileobj)
+                            continue
+                        if len(buffer) + len(chunk) > MAX_OUTPUT_BYTES:
+                            raise _OutputLimit(error)
+                        buffer.extend(chunk)
+            # EOF does not imply exit. The same deadline owns the final wait.
+            code = child.wait(timeout=max(0, deadline - time.monotonic()))
+            return subprocess.CompletedProcess(argv, code, bytes(stdout), bytes(stderr))
+        except BaseException:
+            # Only terminate the child we started; never signal a process group.
+            child.kill()
+            child.wait()
+            raise
+
+
 def query(command, *, socket=None, timeout=2.0):
     """Run `marshmallow-compositor msg [--socket NAME] <command...>`.
 
@@ -51,6 +95,14 @@ def query(command, *, socket=None, timeout=2.0):
         isinstance(part, str) for part in command
     ):
         return _error("command must be a non-empty list of strings")
+    if type(timeout) not in (int, float) or not 0 <= timeout < float("inf"):
+        return _error("invalid timeout")
+    try:
+        timeout = float(timeout)
+    except OverflowError:
+        return _error("invalid timeout")
+    if timeout == float("inf"):
+        return _error("invalid timeout")
     binary = find_compositor_bin()
     if binary is None:
         return _error("marshmallow-compositor executable not found")
@@ -59,9 +111,9 @@ def query(command, *, socket=None, timeout=2.0):
         argv += ["--socket", str(socket)]
     argv += list(command)
     try:
-        result = subprocess.run(
-            argv, capture_output=True, timeout=timeout, check=False, stdin=subprocess.DEVNULL
-        )
+        result = _bounded_run(argv, timeout=timeout)
+    except _OutputLimit as err:
+        return _error(err)
     except subprocess.TimeoutExpired:
         return _error(f"timed out after {timeout:g}s")
     except OSError as err:
