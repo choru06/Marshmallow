@@ -14,6 +14,8 @@ MallowWindow {
     readonly property var boards: host.boardList
     readonly property var cards: host.boardCards
     property string selectedId: ""
+    property string groupDraftScope: ""
+    property string groupDraftBase: ""
     property string group: ""
     property string query: ""
     // A filter is a presentation policy, not deletion or a new board.
@@ -32,6 +34,14 @@ MallowWindow {
     readonly property int selectedIndex: visibleCards.findIndex(c => c.id === selectedId)
     readonly property bool editable: host.boardAvailable && !host.boardBusy && !dragging
     readonly property bool wide: width >= 820
+    readonly property bool groupDraftDirty: groupField.text !== groupDraftBase
+    readonly property bool groupDraftConflict: groupDraftScope !== ""
+        && groupDraftScope === groupScope(selected)
+        && (selected.groupName || "") !== groupDraftBase
+    readonly property bool groupApplyReady: editable && !!selected.id
+        && groupDraftScope === groupScope(selected) && groupDraftDirty
+        && !groupDraftConflict && !groupField.inputMethodComposing
+    onSelectedChanged: syncGroupDraft()
 
     ListModel { id: cardModel }
 
@@ -51,9 +61,36 @@ MallowWindow {
         ListSync.syncKeyed(model, "cardKey", keys, values)
     }
 
+    function groupScope(row) {
+        return row.id ? JSON.stringify([host.activeBoard, row.id]) : ""
+    }
+    function syncGroupDraft(force = false) {
+        if (!groupField) return
+        const scope = groupScope(selected)
+        const value = selected.groupName || ""
+        // Geometry and preview updates are independent of the group editor.
+        // A new group observation must not overwrite an in-progress draft.
+        if (force || scope !== groupDraftScope
+                || (!groupField.inputMethodComposing && groupField.text === groupDraftBase)) {
+            groupDraftScope = scope
+            groupDraftBase = value
+            if (groupField.text !== value) groupField.text = value
+        }
+    }
+    function applyGroup() {
+        if (!groupApplyReady) return false
+        const row = selected
+        const scope = groupScope(row)
+        const value = groupField.text
+        if (!edit(row, row.x, row.y, row.size, value)) return false
+        if (groupScope(selected) === scope && groupField.text === value
+                && !groupField.inputMethodComposing)
+            syncGroupDraft(true)
+        return true
+    }
     function select(id) {
         selectedId = id
-        groupField.text = selected.groupName || ""
+        syncGroupDraft()
     }
     function resetView() {
         selectedId = ""
@@ -61,7 +98,7 @@ MallowWindow {
         query = ""
         searchField.clear()
         moveVisible = false
-        groupField.clear()
+        syncGroupDraft(true)
         zoom = 0.75
         viewport.contentX = 0
         viewport.contentY = 0
@@ -119,10 +156,9 @@ MallowWindow {
         return true
     }
     function edit(row, x, y, size, groupName) {
-        if (!editable || !row.id) return
-        if (host.editBoardCard(row.id, row.revision, Math.max(0,Math.min(4096-size,x)),
-                           Math.max(0,Math.min(4096-size,y)),size,groupName) && selectedId === row.id)
-            groupField.text = selected.groupName || ""
+        if (!editable || !row.id) return false
+        return host.editBoardCard(row.id, row.revision, Math.max(0,Math.min(4096-size,x)),
+                           Math.max(0,Math.min(4096-size,y)),size,groupName)
     }
     function resizeCard(delta) {
         if (!selected.id) return
@@ -148,6 +184,7 @@ MallowWindow {
     }
     Component.onCompleted: {
         syncCards(cardModel, cards, visibleCards)
+        syncGroupDraft()
         host.refreshBoard()
     }
     onActiveChanged: if (active && !dragging && !groupField.activeFocus && !importDialog.visible && !createDialog.visible && !removeDialog.visible && !renameDialog.visible && !layoutDialog.visible && !searchField.activeFocus) host.refreshBoard()
@@ -156,6 +193,7 @@ MallowWindow {
         function onBoardChanged() {
             if (root.group && !root.groups.includes(root.group)) root.group = ""
             if (!root.visibleCards.some(c => c.id === root.selectedId)) root.select("")
+            else root.syncGroupDraft()
         }
     }
     Shortcut {
@@ -597,15 +635,32 @@ MallowWindow {
                         maximumLength: 80
                         placeholderText: qsTr("그룹 이름")
                         Accessible.name: placeholderText
+                        Accessible.description: root.groupDraftConflict ? qsTr("다른 곳에서 그룹 이름이 변경되었습니다. 새로 읽은 이름을 확인하세요.") : ""
                         enabled: root.editable && !!root.selected.id
+                        onAccepted: root.applyGroup()
                     }
                     MallowButton {
                         theme: root.theme
                         objectName: "boardApplyGroup"
                         text: qsTr("적용")
-                        enabled: root.editable && !!root.selected.id && !groupField.inputMethodComposing
-                        onClicked: root.edit(root.selected,root.selected.x,root.selected.y,root.selected.size,groupField.text)
+                        enabled: root.groupApplyReady
+                        onClicked: root.applyGroup()
                     }
+                }
+                MallowLabel {
+                    theme: root.theme
+                    Layout.fillWidth: true
+                    visible: root.groupDraftConflict
+                    text: qsTr("저장된 그룹 이름: %1. 입력 내용은 보존되었습니다. 저장된 이름을 다시 읽어 변경을 확인하세요.").arg(root.selected.groupName || qsTr("(그룹 없음)"))
+                }
+                MallowButton {
+                    theme: root.theme
+                    objectName: "boardResetGroupDraft"
+                    Layout.fillWidth: true
+                    visible: !!root.selected.id && (root.groupDraftDirty || root.groupDraftConflict)
+                    enabled: root.editable && !groupField.inputMethodComposing
+                    text: qsTr("저장된 그룹 이름으로 되돌리기")
+                    onClicked: { root.syncGroupDraft(true); groupField.forceActiveFocus() }
                 }
                 RowLayout {
                     Layout.fillWidth: true
