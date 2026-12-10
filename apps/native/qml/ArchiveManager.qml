@@ -113,12 +113,23 @@ MallowWindow {
         runIntent = null
         runConsumed = false
     }
+    // Linux path components can contain control/bidi characters and '%2'.
+    // Show a reversible literal representation without altering the request.
+    function displayRunPath(value) {
+        return value.replace(/[\\\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/g,
+            ch => ch === "\\" ? "\\\\" : "\\u" + ("0000" + ch.charCodeAt(0).toString(16)).slice(-4))
+    }
     function runMessage(intent) {
         if (!intent) return ""
         const method = intent.mode === "extract" ? qsTr("전체 압축 해제")
             : intent.stored ? qsTr("무압축 저장") : qsTr("Deflate 압축")
-        let message = qsTr("원본: %1\n저장 대상: %2/%3\n방식: %4\n기존 항목과 원본은 변경하지 않습니다.")
-            .arg(intent.source).arg(intent.destination).arg(intent.name).arg(method)
+        const target = intent.destination + (intent.destination.endsWith("/") ? "" : "/") + intent.name
+        // One substitution per localized line: a literal '%2' in a filename
+        // cannot become a placeholder in the next arg() call.
+        let message = qsTr("원본: %1").arg(displayRunPath(intent.source)) + "\n"
+            + qsTr("저장 대상: %1").arg(displayRunPath(target)) + "\n"
+            + qsTr("방식: %1").arg(method) + "\n"
+            + qsTr("기존 항목과 원본은 변경하지 않습니다.")
         if (!runConsumed && !runIntentCurrent(intent))
             message += "\n" + qsTr("선택 또는 입력이 변경되었습니다. 취소하고 다시 확인하세요.")
         return message

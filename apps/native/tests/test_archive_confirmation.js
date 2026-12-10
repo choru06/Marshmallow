@@ -26,7 +26,7 @@ function model() {
         calls:[],qsTr:x=>x};
     s.root=s;
     const evaluate=code=>new Function('s','with(s){'+code+'}')(s);
-    for(const name of ['invalidateRun','runIntentCurrent','beginRun','acceptRun','rejectRun','finishRun','runMessage']){
+    for(const name of ['invalidateRun','runIntentCurrent','beginRun','acceptRun','rejectRun','finishRun','displayRunPath','runMessage']){
         const match=qml.match(new RegExp('    function '+name+'\\([^\\n]*\\) \\{[\\s\\S]*?\\n    \\}'));
         if(match)s[name]=evaluate('return ('+match[0]+');');
     }
@@ -110,4 +110,39 @@ test('second open while the first confirmation exits cannot replace the original
     s.open();s.accept();assert.equal(s.calls.length,0);
     s.close();s.open();s.accept();
     assert.deepEqual(s.calls,[['create','/source/a','/destination/a','changed.zip',false]]);
+});
+
+test('confirmation renders literal paths without placeholder substitution or hidden control characters',()=>{
+    const s=model();
+    // QString::arg replaces the lowest numbered placeholder each time.
+    // A replacement itself may contain a placeholder for a later call.
+    function translation(value) {
+        return {toString:()=>value,arg(replacement){
+            const matches=Array.from(value.matchAll(/%([1-9][0-9]?)/g));
+            if(!matches.length)return translation(value);
+            const lowest=Math.min(...matches.map(m=>Number(m[1])));
+            return translation(value.replace(/%([1-9][0-9]?)/g,(m,num)=>Number(num)===lowest?String(replacement):m));
+        }};
+    }
+    s.qsTr=translation;
+    s.host.archiveSource='/source/%2/a\nb\u202e.txt';
+    s.host.archiveDestination='/';
+    s.output.text='100%4.zip';
+    s.open();
+    const message=String(s.runMessage(s.runIntent));
+    assert.deepEqual(message.split('\n'),[
+        '원본: /source/%2/a\\u000ab\\u202e.txt',
+        '저장 대상: /100%4.zip',
+        '방식: Deflate 압축',
+        '기존 항목과 원본은 변경하지 않습니다.'
+    ]);
+    s.accept();
+    assert.deepEqual(s.calls,[['create','/source/%2/a\nb\u202e.txt','/','100%4.zip',false]]);
+    s.close();
+    s.host.archiveSource='/source/한글 😀/literal\\u000a';
+    s.host.archiveDestination='/destination/%3';
+    s.open();
+    const next=String(s.runMessage(s.runIntent));
+    assert.equal(next.split('\n')[0],'원본: /source/한글 😀/literal\\\\u000a');
+    assert.equal(next.split('\n')[1],'저장 대상: /destination/%3/100%4.zip');
 });

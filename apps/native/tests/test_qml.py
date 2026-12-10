@@ -1200,11 +1200,11 @@ class QmlTests(unittest.TestCase):
         from PySide6.QtCore import QObject
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            first = root / "first.txt"
+            first = root / "first%2.txt"
             second = root / "second.txt"
             first.write_text("first")
             second.write_text("second")
-            dest = root / "destination"
+            dest = root / "destination%3"
             dest.mkdir()
             self.load("archive")
             self.window.resize(900, 720)
@@ -1212,13 +1212,14 @@ class QmlTests(unittest.TestCase):
             self.assertTrue(self.host.chooseArchiveSource(QUrl.fromLocalFile(str(first))))
             self.assertTrue(self.host.chooseArchiveDestination(QUrl.fromLocalFile(str(dest))))
             output = self.item("archiveOutput")
-            output.setProperty("text", "result.zip")
+            output.setProperty("text", "result%4.zip")
             dialog = self.window.findChild(QObject, "archiveRunConfirm")
             self.assertIsNotNone(dialog)
             self.click("archiveRun")
             original = dialog.property("message")
-            self.assertIn(str(first), original)
-            self.assertIn(str(dest), original)
+            self.assertEqual(original.splitlines()[:3], [
+                f"원본: {first}", f"저장 대상: {dest / 'result%4.zip'}", "방식: Deflate 압축"
+            ])
             self.assertTrue(dialog.property("confirmationEnabled"))
             self.assertTrue(self.host.chooseArchiveSource(QUrl.fromLocalFile(str(second))))
             self.assertTrue(self.host.chooseArchiveSource(QUrl.fromLocalFile(str(first))))
@@ -1232,10 +1233,10 @@ class QmlTests(unittest.TestCase):
             dialog.accept()
             QTest.qWait(100)
             self.assertFalse(self.host.archiveBusy)
-            self.assertFalse((dest / "result.zip").exists())
+            self.assertFalse((dest / "result%4.zip").exists())
             self.click("archiveRun")
             output.setProperty("text", "changed.zip")
-            output.setProperty("text", "result.zip")
+            output.setProperty("text", "result%4.zip")
             QTest.qWait(30)
             self.assertFalse(dialog.property("confirmationEnabled"))
             self.click("cancelButton")
@@ -1247,7 +1248,7 @@ class QmlTests(unittest.TestCase):
                     break
                 QTest.qWait(30)
             self.assertFalse(self.host.archiveBusy)
-            with zipfile.ZipFile(dest / "result.zip") as archive:
+            with zipfile.ZipFile(dest / "result%4.zip") as archive:
                 self.assertEqual(archive.namelist(), [first.name])
                 self.assertEqual(archive.read(first.name), b"first")
             self.assertFalse((dest / "changed.zip").exists())
