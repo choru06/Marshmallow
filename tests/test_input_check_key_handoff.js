@@ -109,3 +109,22 @@ test("repeat does not republish the same source or fixed observation",()=>{
     assert.equal(sources,2);
     assert.equal(observations,2);
 });
+
+test("a reset from the observation notification cannot publish the retired source afterward",()=>{
+    const f=fixture();
+    let reset=false;
+    f.onObservation(()=>{
+        if(reset || !f.ctx.observation.held.length) return;
+        reset=true;
+        f.ctx.newSession();
+    });
+    assert.equal(f.key(30,65,true),true);
+    assert.equal(reset,true);
+    assert.equal(f.ctx.heldKeySources.length,0);
+    assert.equal(f.ctx.observation.held.length,0);
+    assert.equal(f.ctx.observation.seen.length,0);
+    assert.equal(f.key(30,65,false),false);
+    f.onObservation(null);
+    assert.equal(f.key(30,65,true),true);
+    assert.equal(f.ctx.heldKeySources.length,1);
+});
