@@ -42,3 +42,41 @@ test("compact media slot is stable while a cover loads and fits the reserved sta
     assert.equal(G.compactSlot("media",32),24);
     assert.equal(G.compactSlot("timer",32),18);
 });
+
+test("vertical arrival has maximal safe clearance at the actual corner circle",()=>{
+    for(const w of [8,16,24,36,48,56,64,100,200])
+    for(const h of [8,16,24,36,48,56,64,100,200])
+    for(const radius of [0,1,4,8,14,18,24,100]){
+        const p=G.frame(w,h,radius),r=Math.min(radius,w/2,h/2);
+        const fits=shift=>{
+            for(const x of [p.inset,w-p.inset])for(const y of [p.inset+shift,h-p.inset+shift]){
+                if(x<0||x>w||y<0||y>h+1e-9)return false;
+                if(Math.hypot(Math.max(0,r-x,x-w+r),Math.max(0,r-y,y-h+r))>r+1e-9)return false;
+            }
+            return true;
+        };
+        assert.ok(fits(p.shift),"safe at computed limit");
+        assert.ok(!fits(p.shift+1e-6),"additional travel crosses contour");
+        assert.ok(p.shift<=p.inset+1e-9);
+    }
+    assert.ok(G.frame(64,64,14).shift>3);
+    assert.equal(G.frame(64,64,0).shift,6);
+});
+test("limited travel uses the entire easing range without an initial plateau",()=>{
+    for(const budget of [0,.001,.2,1,1.9,3,4,6,NaN])
+    for(const travel of [0,.5,1,3,12,64,NaN]){
+        let prev=Infinity;
+        const requested=Number.isFinite(travel)?Math.max(0,Math.min(3,travel)):0;
+        const limit=Number.isFinite(budget)?Math.max(0,Math.min(requested,budget)):0;
+        for(let i=100;i>=0;i--){
+            const offset=G.arrivalOffset(requested*i/100,budget,travel);
+            assert.ok(Number.isFinite(offset));
+            assert.ok(Math.abs(offset-limit*i/100)<1e-12);
+            assert.ok(offset<=prev+1e-12);
+            if(limit>0&&i<100)assert.ok(offset<prev);
+            prev=offset;
+        }
+        assert.equal(G.arrivalOffset(Infinity,budget,travel),0);
+        assert.equal(G.arrivalOffset(-1,budget,travel),0);
+    }
+});

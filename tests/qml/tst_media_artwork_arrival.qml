@@ -77,6 +77,31 @@ Item {
             compare(artwork.arrivalPhase, 1);
             compare(artwork.Accessible.name, "작은 하루 앨범 표지 없음");
         }
+        function test_arrival_uses_full_safe_travel_and_no_clamped_plateau() {
+            const image = part("mediaArtworkImage");
+            loadCover();
+            artwork.settleCover();
+            const translation = image.transform[0];
+            const originalRadius = artwork.radius;
+            try {
+                artwork.arrivalShift = 3;
+                fuzzyCompare(translation.y, 3, 0.001);
+                artwork.arrivalShift = 1.5;
+                fuzzyCompare(translation.y, 1.5, 0.001);
+                artwork.radius = 20;
+                const budget = artwork.coverFrame.shift;
+                verify(budget > 0 && budget < 3);
+                artwork.arrivalShift = 3;
+                fuzzyCompare(translation.y, budget, 0.001);
+                artwork.arrivalShift = 2.5;
+                fuzzyCompare(translation.y, budget * 2.5 / 3, 0.001);
+                artwork.arrivalShift = 0;
+                compare(translation.y, 0);
+            } finally {
+                artwork.radius = originalRadius;
+                artwork.settleCover();
+            }
+        }
         function test_accessibility_retires_translucent_finish() {
             const placeholder = part("mediaArtworkPlaceholder");
             const image = part("mediaArtworkImage");
