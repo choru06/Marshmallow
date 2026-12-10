@@ -20,6 +20,7 @@ class MusicHost(AppHost):
         self._rows = []
         self._playlists = []
         self._status = ''
+        self._refresh_required = False
         self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='mallow-music')
         self._future = None
         self._inspection_cache = InspectionCache()
@@ -44,6 +45,10 @@ class MusicHost(AppHost):
     def musicBusy(self):
         return self._future is not None
 
+    @Property(bool, notify=musicStateChanged)
+    def musicRefreshRequired(self):
+        return self._refresh_required
+
     @Property(str, notify=musicStateChanged)
     def musicStatus(self):
         return self._status
@@ -60,20 +65,38 @@ class MusicHost(AppHost):
         self._status = message
         self.musicStateChanged.emit()
 
-    @Slot()
-    def refreshMusic(self):
+    def _refresh_snapshot(self, committed_message=''):
         if self._store is None or self.musicBusy:
-            return
+            return False
         try:
             rows, playlists = self._store.snapshot()
-            self._rows, self._playlists = rows, playlists
-            self.musicChanged.emit()
         except (OSError, ValueError, sqlite3.Error):
-            self._message('라이브러리를 다시 읽지 못했습니다.')
+            # A committed write and a failed readback are different outcomes.
+            # Preserve the last complete observation; retry must only read.
+            self._refresh_required = True
+            prefix = committed_message + ' · ' if committed_message else ''
+            self._message(prefix + '목록을 다시 읽지 못했습니다.')
+            return False
+        recovering = self._refresh_required
+        self._rows, self._playlists = rows, playlists
+        self._refresh_required = False
+        # Publish the status before signals can synchronously start new work.
+        if committed_message:
+            self._status = committed_message
+        elif recovering:
+            self._status = '라이브러리를 다시 읽었습니다.'
+        self.musicChanged.emit()
+        if committed_message or recovering:
+            self.musicStateChanged.emit()
+        return True
+
+    @Slot(result=bool)
+    def refreshMusic(self):
+        return self._refresh_snapshot()
 
     @Slot('QVariantList', result=bool)
     def importMusic(self, urls):
-        if self._store is None or self.musicBusy:
+        if self._store is None or self.musicBusy or self._refresh_required:
             return False
         try:
             if not 0 < len(urls) <= MAX_BATCH:
@@ -95,7 +118,7 @@ class MusicHost(AppHost):
 
     @Slot(QUrl, result=bool)
     def importMusicFolder(self, url):
-        if self._store is None or self.musicBusy or not url.isLocalFile() or url.host() or url.hasQuery() or url.hasFragment():
+        if self._store is None or self.musicBusy or self._refresh_required or not url.isLocalFile() or url.host() or url.hasQuery() or url.hasFragment():
             return False
         self._import_limit = MAX_FOLDER_TRACKS
         self._future = self._pool.submit(inspect_folder, url.toLocalFile(), cache=self._inspection_cache)
@@ -110,8 +133,6 @@ class MusicHost(AppHost):
         try:
             rows, skipped = future.result()
             self._store.add(rows, self._import_limit)
-            self.refreshMusic()
-            self._message(f'{len(rows)}개 추가 또는 갱신 · {skipped}개 건너뜀')
         except ValueError as error:
             self._inspection_cache.clear()
             messages = {'folder-limit': '폴더는 최대 256곡, 5000개 항목까지 가져올 수 있습니다.',
@@ -122,6 +143,8 @@ class MusicHost(AppHost):
             self._inspection_cache.clear()
             # A parser failure or a failed transaction cannot silently appear successful.
             self._message('음악을 가져오지 못했습니다. 라이브러리 한도(1000곡)와 파일을 확인하세요.')
+        else:
+            self._refresh_snapshot(f'{len(rows)}개 추가 또는 갱신 · {skipped}개 건너뜀')
 
     @Slot(str, result='QVariantMap')
     def musicSource(self, track_id):
@@ -155,7 +178,7 @@ class MusicHost(AppHost):
 
     @Slot(str, result=bool)
     def removeMusic(self, track_id):
-        if self._store is None or self.musicBusy:
+        if self._store is None or self.musicBusy or self._refresh_required:
             return False
         try:
             self._store.remove(track_id)
@@ -164,27 +187,29 @@ class MusicHost(AppHost):
             return False
         # A worker cannot be active here; discard cached private metadata.
         self._inspection_cache.clear()
-        self.refreshMusic()
-        self._message('라이브러리에서 제거했습니다. 원본 파일은 유지됩니다.')
+        self._refresh_snapshot('라이브러리에서 제거했습니다. 원본 파일은 유지됩니다.')
         return True
 
     @Slot(str, 'QVariantList', result='QVariantMap')
     def saveMusicPlaylist(self, name, ids):
         if self._store is None or self.musicBusy:
             return {'ok': False, 'error': '라이브러리를 사용할 수 없습니다.'}
+        if self._refresh_required:
+            return {'ok': False, 'error': '목록을 다시 읽으세요.'}
         try:
             self._store.save_playlist(name, list(ids))
         except (OSError, ValueError, sqlite3.Error) as error:
             messages = {'duplicate-playlist': '같은 이름의 재생 목록이 있습니다.',
                         'playlist-limit': '재생 목록은 최대 100개입니다.'}
             return {'ok': False, 'error': messages.get(str(error), '이름과 대기열을 확인하세요.')}
-        self.refreshMusic()
-        return {'ok': True}
+        return {'ok': True, 'refreshed': self._refresh_snapshot('재생 목록을 저장했습니다.')}
 
     @Slot(str, str, 'QVariantList', str, 'QVariantList', bool, result='QVariantMap')
     def updateMusicPlaylist(self, playlist_id, expected_name, expected_ids, name, ids, replace):
         if self._store is None or self.musicBusy:
             return {'ok': False, 'error': '라이브러리를 사용할 수 없습니다.'}
+        if self._refresh_required:
+            return {'ok': False, 'error': '목록을 다시 읽으세요.'}
         try:
             self._store.update_playlist(playlist_id, expected_name, list(expected_ids), name, list(ids) if replace else None)
         except (OSError, ValueError, sqlite3.Error) as error:
@@ -192,20 +217,20 @@ class MusicHost(AppHost):
                         'duplicate-playlist': '같은 이름의 재생 목록이 있습니다.'}
             self.refreshMusic()
             return {'ok': False, 'error': messages.get(str(error), '이름과 대기열을 확인하세요.')}
-        self.refreshMusic()
-        return {'ok': True}
+        return {'ok': True, 'refreshed': self._refresh_snapshot('재생 목록을 변경했습니다.')}
 
     @Slot(str, str, 'QVariantList', result='QVariantMap')
     def removeMusicPlaylist(self, playlist_id, expected_name, expected_ids):
         if self._store is None or self.musicBusy:
             return {'ok': False, 'error': '라이브러리를 사용할 수 없습니다.'}
+        if self._refresh_required:
+            return {'ok': False, 'error': '목록을 다시 읽으세요.'}
         try:
             self._store.remove_playlist(playlist_id, expected_name, list(expected_ids))
         except (OSError, ValueError, sqlite3.Error) as error:
             self.refreshMusic()
             return {'ok': False, 'error': '목록이 변경되었습니다. 다시 확인하세요.' if str(error) == 'conflict' else '재생 목록을 제거하지 못했습니다.'}
-        self.refreshMusic()
-        return {'ok': True}
+        return {'ok': True, 'refreshed': self._refresh_snapshot('재생 목록을 제거했습니다.')}
 
     def close_music(self):
         self._completion.close()

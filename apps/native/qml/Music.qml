@@ -12,6 +12,7 @@ MallowWindow {
     height: 740
     minimumHeight: 540
     readonly property var tracks: host.musicRows
+    readonly property bool libraryReady: host.musicAvailable && !host.musicBusy && !host.musicRefreshRequired
     property string artist: ""
     property string album: ""
     property string query: ""
@@ -59,7 +60,7 @@ MallowWindow {
             && a.trackIds.every((id,i) => id === b.trackIds[i])
     }
     function playlistLoadIntent() {
-        if (!playlistDialog.visible || host.musicBusy || playlistName.inputMethodComposing
+        if (!playlistDialog.visible || host.musicBusy || host.musicRefreshRequired || playlistName.inputMethodComposing
                 || playlistDialog.deleteId) return null
         return playlistIntent(playlistById(playlists, playlistDialog.selectedId))
     }
@@ -272,6 +273,7 @@ MallowWindow {
         title: qsTr("라이브러리에서 제거")
         message: qsTr("선택한 곡을 목록에서 제거합니다. 원본 음악 파일은 삭제하지 않습니다.")
         confirmationText: qsTr("제거")
+        confirmationEnabled: root.libraryReady
         onAccepted: root.host.removeMusic(root.removeId)
     }
     Dialog {
@@ -364,7 +366,7 @@ MallowWindow {
                     text: playlistDialog.deleteSnapshot ? qsTr("제거 확인") : qsTr("제거…")
                     Layout.fillWidth: true
                     enabled: (playlistDialog.deleteSnapshot !== null || !!playlistDialog.selectedRow)
-                        && !root.host.musicBusy && !playlistName.inputMethodComposing
+                        && root.libraryReady && !playlistName.inputMethodComposing
                     onClicked: {
                         if (!playlistDialog.deleteSnapshot) {
                             const row = playlistDialog.selectedRow
@@ -403,7 +405,7 @@ MallowWindow {
                     theme: root.theme
                     text: qsTr("편집")
                     Layout.fillWidth: true
-                    enabled: !!playlistDialog.selectedRow && !playlistDialog.deleteId && !root.host.musicBusy && !playlistName.inputMethodComposing
+                    enabled: !!playlistDialog.selectedRow && !playlistDialog.deleteId && root.libraryReady && !playlistName.inputMethodComposing
                     onClicked: {
                         const row = playlistDialog.selectedRow
                         if (!row) return
@@ -432,7 +434,7 @@ MallowWindow {
                 objectName: "musicUpdatePlaylist"
                 text: qsTr("변경 저장")
                 visible: playlistDialog.editSnapshot !== null
-                enabled: !!playlistName.text.trim() && !playlistName.inputMethodComposing && (!replaceQueue.checked || root.queue.length > 0) && !root.host.musicBusy
+                enabled: !!playlistName.text.trim() && !playlistName.inputMethodComposing && (!replaceQueue.checked || root.queue.length > 0) && root.libraryReady
                 Layout.fillWidth: true
                 onClicked: {
                     const old = playlistDialog.editSnapshot
@@ -449,19 +451,36 @@ MallowWindow {
                 text: qsTr("현재 대기열 저장 · %1곡").arg(root.queue.length)
                 Layout.fillWidth: true
                 enabled: root.queue.length > 0 && playlistName.text.trim().length > 0
-                    && !playlistName.inputMethodComposing && !root.host.musicBusy && !playlistDialog.deleteId
+                    && !playlistName.inputMethodComposing && root.libraryReady && !playlistDialog.deleteId
                 onClicked: {
                     const result = root.host.saveMusicPlaylist(playlistName.text, root.queue)
                     playlistDialog.message = result.ok ? qsTr("재생 목록을 저장했습니다.") : result.error
                     if (result.ok) playlistName.clear()
                 }
             }
-            MallowLabel {
-                theme: root.theme
+            RowLayout {
                 Layout.fillWidth: true
-                visible: text.length > 0
-                text: playlistDialog.message
-                textFormat: Text.PlainText
+                visible: root.host.musicRefreshRequired || playlistDialog.message.length > 0
+                MallowLabel {
+                    objectName: "musicPlaylistStatus"
+                    theme: root.theme
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    text: root.host.musicRefreshRequired ? root.host.musicStatus : playlistDialog.message
+                    textFormat: Text.PlainText
+                    Accessible.role: root.host.musicRefreshRequired ? Accessible.AlertMessage : Accessible.StaticText
+                }
+                MallowButton {
+                    objectName: "musicPlaylistRefresh"
+                    theme: root.theme
+                    text: qsTr("다시 읽기")
+                    visible: root.host.musicRefreshRequired
+                    enabled: !root.host.musicBusy && !playlistName.inputMethodComposing
+                    onClicked: if (root.host.refreshMusic()) {
+                        playlistDialog.message = qsTr("목록을 다시 읽었습니다.")
+                        playlistSelector.forceActiveFocus()
+                    }
+                }
             }
         }
         footer: MallowButton {
@@ -474,7 +493,7 @@ MallowWindow {
     }
     Shortcut {
         sequences: [StandardKey.Open]
-        enabled: root.host.musicAvailable && !root.host.musicBusy && !openDialog.visible && !folderDialog.visible && !removeDialog.visible && !playlistDialog.visible
+        enabled: root.libraryReady && !openDialog.visible && !folderDialog.visible && !removeDialog.visible && !playlistDialog.visible
         onActivated: openDialog.open()
     }
     Shortcut {
@@ -506,18 +525,19 @@ MallowWindow {
                 objectName: "musicImport"
                 text: qsTr("가져오기")
                 primary: true
-                enabled: root.host.musicAvailable && !root.host.musicBusy
+                enabled: root.libraryReady
                 onClicked: openDialog.open()
             }
             MallowButton {
                 theme: root.theme
                 text: qsTr("폴더")
                 Accessible.name: qsTr("음악 폴더 가져오기")
-                enabled: root.host.musicAvailable && !root.host.musicBusy
+                enabled: root.libraryReady
                 onClicked: folderDialog.open()
             }
             MallowButton {
                 theme: root.theme
+                id: queueToggle
                 objectName: "musicQueueToggle"
                 text: root.showQueue ? qsTr("보관함") : qsTr("대기열")
                 onClicked: root.showQueue = !root.showQueue
@@ -609,13 +629,30 @@ MallowWindow {
                 onClicked: root.repeatMode = root.repeatMode === "off" ? "all" : root.repeatMode === "all" ? "one" : "off"
             }
         }
-        MallowLabel {
-            theme: root.theme
+        RowLayout {
             Layout.fillWidth: true
-            textFormat: Text.PlainText
-            text: root.playbackMessage || root.host.musicStatus || (root.showQueue ? qsTr("대기열 %1곡").arg(root.queue.length) : qsTr("보관함 %1곡").arg(root.tracks.length))
-            maximumLineCount: 2
-            elide: Text.ElideRight
+            MallowLabel {
+                objectName: "musicLibraryStatus"
+                theme: root.theme
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                textFormat: Text.PlainText
+                text: root.host.musicRefreshRequired ? root.host.musicStatus : (root.playbackMessage || root.host.musicStatus || (root.showQueue ? qsTr("대기열 %1곡").arg(root.queue.length) : qsTr("보관함 %1곡").arg(root.tracks.length)))
+                maximumLineCount: 2
+                elide: Text.ElideRight
+                Accessible.role: root.host.musicRefreshRequired ? Accessible.AlertMessage : Accessible.StaticText
+            }
+            MallowButton {
+                objectName: "musicRefresh"
+                theme: root.theme
+                text: qsTr("다시 읽기")
+                visible: root.host.musicRefreshRequired
+                enabled: !root.host.musicBusy && !search.inputMethodComposing
+                onClicked: if (root.host.refreshMusic()) {
+                    if (root.showQueue) queueToggle.forceActiveFocus()
+                    else search.forceActiveFocus()
+                }
+            }
         }
         GridLayout {
             Layout.fillWidth: true
@@ -693,7 +730,7 @@ MallowWindow {
                     MallowButton {
                         theme: root.theme
                         text: "×"
-                        enabled: !root.host.musicBusy && (!root.showQueue || row.modelData.id !== root.currentId)
+                        enabled: !root.host.musicBusy && (root.showQueue ? row.modelData.id !== root.currentId : root.libraryReady)
                         Accessible.name: root.showQueue ? qsTr("대기열에서 제거") : qsTr("라이브러리에서 제거")
                         onClicked: {
                             if (root.showQueue) root.queue = root.queue.filter(id => id !== row.modelData.id)
