@@ -305,7 +305,9 @@ class ReaderHost(AppHost):
         # replacement that would receive the preceding job's notifications.
         if self._future is not future or self._batch is not batch:
             return
-        if batch is None and not failed and not readback_failed:
+        # Only subscription admission requests navigation. Refreshing an
+        # existing feed publishes data without resetting the reading scope.
+        if batch is None and not existing and not failed and not readback_failed:
             self.readerFetched.emit(feed)
             if self._future is not future or self._batch is not batch:
                 return

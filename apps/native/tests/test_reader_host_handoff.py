@@ -79,6 +79,16 @@ class ReaderHostHandoffTests(unittest.TestCase):
         host.readerFetched.emit.assert_called_once_with('a')
         self.assertEqual(host._pool.submit.call_count, 2)
 
+    def test_existing_feed_refresh_publishes_data_without_requesting_navigation(self):
+        host = Harness()
+        self.assertTrue(host.refreshReader('a'))
+        host._finish()
+        host._store.merge.assert_called_once_with(A, 'Fixture', [{'title': 'Article'}], existing=True)
+        host.readerChanged.emit.assert_called_once_with()
+        host.readerFetched.emit.assert_not_called()
+        self.assertFalse(host.readerBusy)
+        self.assertIn('1개 기사 확인', host._status)
+
     def test_close_from_data_observer_retires_single_and_batch_completion(self):
         for batch in (False, True):
             with self.subTest(batch=batch):
