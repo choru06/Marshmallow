@@ -78,6 +78,9 @@ Rectangle {
             radius: 24
             color: config.surfaceColor(false,modelData)
             decorative: false
+            readonly property bool rasterReady: !!finishRaster && finishRaster.available
+            readonly property real rasterGloss: finishRaster ? finishRaster.gloss : -1
+            readonly property real rasterTexture: finishRaster ? finishRaster.texture : -1
             property int paintCount: 0
             Connections {
                 target: surface.finishRaster
@@ -121,16 +124,16 @@ def read_roles(root, contrast):
         surface = root.findChild(QObject, "evidenceRole_" + role)
         if surface is None:
             raise RuntimeError("Missing actual MaterialSurface: " + role)
-        raster = surface.property("finishRaster")
+        ready = surface.property("rasterReady")
         requested = surface.property("finishRequested")
         if contrast:
             if requested:
                 raise RuntimeError("High contrast requested optical raster")
-        elif raster is None or not requested or not raster.property("available"):
+        elif not requested or not ready:
             raise RuntimeError("Missing ready optical raster: " + role)
         result[role] = {"requested": bool(requested), "paint_count": surface.property("paintCount"),
-                        "gloss": None if raster is None else raster.property("gloss"),
-                        "texture": None if raster is None else raster.property("texture")}
+                        "gloss": surface.property("rasterGloss") if ready else None,
+                        "texture": surface.property("rasterTexture") if ready else None}
     return result
 
 
