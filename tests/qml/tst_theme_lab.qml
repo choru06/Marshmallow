@@ -488,6 +488,55 @@ Item {
             compare(config.motionDessert,"mochi");
             verify(config.reducedMotion);
         }
+        function test_motion_pair_uses_staged_control_role_and_current_motion_policy() {
+            config.applyOptions(config.normalized({material:"porcelain",motionDessert:"mochi",
+                motionBase:"fluent",speed:0.7,motionStrength:0,motionDistance:8,
+                motionOverrides:{stretch:1.5},reducedMotion:true,animationsEnabled:false,
+                fades:false,pressResponse:"tilt"}));
+            studio.pairingOpen = true;
+            compare(studio.motionPair.material,"porcelain");
+            verify(studio.beginRecipeDraft());
+            verify(studio.editRole("control","jelly"));
+            const sample = control("themeDraftPreview").sampleTheme;
+            const specimen = control("themeMotionPairSpecimen");
+            compare(studio.motionPair.material,"jelly");
+            compare(studio.motionPair.dessert,"jelly");
+            compare(specimen.theme,sample);
+            compare(sample.materialForRole("control"),"jelly");
+            compare(sample.motionBase,"fluent");
+            compare(sample.motionDessert,"jelly");
+            fuzzyCompare(sample.speed,0.7,0.001);
+            compare(sample.motionStrength,0);
+            compare(sample.motionDistance,8);
+            compare(sample.motionOverrides.stretch,1.5);
+            verify(sample.reducedMotion);
+            verify(!sample.motionEnabled);
+            verify(!sample.fades);
+            compare(sample.pressResponse,"tilt");
+            studio.pairingPreview = "current";
+            compare(sample.motionDessert,"mochi");
+            studio.pairingPreview = "recommended";
+            verify(waitForRendering(specimen));
+            const shot = grabImage(specimen);
+            verify(shot.width > 0 && shot.height > 0);
+            verify(!control("themeMotionPairApply").enabled);
+            verify(!studio.applyMotionPair());
+            compare(store.writeCount,0);
+            compare(config.motionDessert,"mochi");
+            compare(config.material,"porcelain");
+            verify(studio.discardRecipeDraft());
+            compare(studio.motionPair.material,"porcelain");
+            verify(studio.beginRecipeDraft());
+            verify(studio.editRole("control","jelly"));
+            verify(studio.applyRecipeDraft()); flush();
+            compare(config.surfaceMaterials.control,"jelly");
+            compare(config.motionDessert,"mochi");
+            verify(studio.applyMotionPair()); flush();
+            compare(config.motionDessert,"jelly");
+            compare(config.motionBase,"fluent");
+            verify(config.reducedMotion);
+            compare(store.writeCount,2);
+        }
         function test_draft_manual_recipe_history_and_conflict_resolution_share_one_transaction() {
             config.applyOptions(config.normalized({material:"porcelain",customAccent:"#426B80",
                 animationsEnabled:false,reducedMotion:true,memo:"개인"}));

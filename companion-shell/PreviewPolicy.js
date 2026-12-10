@@ -19,3 +19,16 @@ function glassInk(values) {
         && [undefined].concat(Catalog.surfaceRoles).some(role =>
             Catalog.isTranslucent(Catalog.effectiveMaterial(values, role)));
 }
+
+// A staged appearance is intentionally motion-free. Only an opened
+// specimen borrows the current motion settings; never a memo or other
+// private data. The returned snapshot owns its nested override object.
+function motionSpecimenOptions(appearance, current) {
+    const values = Catalog.previewContext(appearance);
+    ["motionBase","motionDessert","motionOverrides","speed","motionStrength",
+        "motionDistance","animationsEnabled","reducedMotion","fades","pressResponse"].forEach(key => {
+        if (current && Object.prototype.hasOwnProperty.call(current,key))
+            values[key] = Catalog.copy(current[key]);
+    });
+    return values;
+}
