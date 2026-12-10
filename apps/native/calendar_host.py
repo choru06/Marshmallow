@@ -5,7 +5,7 @@ import sqlite3
 from PySide6.QtCore import QObject, Property, Slot
 from .planning_backup_host import PlanningBackupHost
 from .host import AppHost
-from .calendar_core import CalendarStore, data_path, step_date, step_month, shift_day, civil, parse_quick_event, event_content
+from .calendar_core import CalendarStore, data_path, step_date, step_month, shift_day, civil, parse_quick_event, event_content, view_days
 
 
 class CalendarHost(AppHost):
@@ -89,6 +89,14 @@ class CalendarHost(AppHost):
     @Slot(str, result='QVariantMap')
     def searchCalendar(self, query):
         return self._call(self._store.search if self._store else None, query)
+
+    @Slot(str, bool, result='QVariantList')
+    def calendarDays(self, value, weekly):
+        # Date navigation remains available without a readable event store.
+        try:
+            return view_days(value, weekly)
+        except (ValueError, OverflowError):
+            return []
 
     @Slot(str, bool, result='QVariantMap')
     def calendarView(self, value, weekly):
