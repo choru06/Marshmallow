@@ -12,8 +12,10 @@ MallowWindow {
     minimumHeight: 540
     readonly property bool creating: host.archiveMode === "create"
     readonly property var catalog: host.archiveCatalog
-    property string pendingName: ""
-    property bool pendingStored: false
+    property var runIntent: null
+    property double runEpoch: 0
+    property bool runConsumed: false
+    readonly property bool runLocked: runIntent !== null || confirm.visible
     property string query: ""
     property string sortMode: "name"
     property bool filesOnly: false
@@ -74,6 +76,59 @@ MallowWindow {
             output.text = creating ? name + ".zip" : name.replace(/\.zip$/i, "") + "-extracted"
         } else output.clear()
     }
+    // An archiveChanged notification can mean a new identity at the same
+    // path. Retire the approval even when all displayed strings are equal.
+    function invalidateRun() {
+        if (runIntent !== null && !runConsumed) runEpoch += 1
+    }
+    function runIntentCurrent(intent) {
+        return intent !== null && !runConsumed && visible && host.archiveReady
+            && intent.epoch === runEpoch && intent.mode === host.archiveMode
+            && intent.source === host.archiveSource && intent.destination === host.archiveDestination
+            && intent.name === output.text && intent.stored === stored.checked
+            && !output.inputMethodComposing
+    }
+    function beginRun() {
+        if (runIntent !== null || confirm.visible || !visible || !host.archiveReady
+                || !output.text.length || output.inputMethodComposing
+                || sourceDialog.visible || sourceFolder.visible || destinationDialog.visible) return false
+        runConsumed = false
+        runIntent = {epoch:runEpoch, mode:host.archiveMode, source:host.archiveSource,
+            destination:host.archiveDestination, name:output.text, stored:stored.checked}
+        confirm.open()
+        return true
+    }
+    function acceptRun() {
+        const intent = runIntent
+        if (!confirm.presentationRequested || !runIntentCurrent(intent)) return false
+        // Consume before calling the host: its synchronous notifications
+        // must not permit another accept or substitute a different request.
+        runConsumed = true
+        return host.runArchive(intent.name, intent.stored)
+    }
+    function rejectRun() {
+        runConsumed = true
+    }
+    function finishRun() {
+        runIntent = null
+        runConsumed = false
+    }
+    function runMessage(intent) {
+        if (!intent) return ""
+        const method = intent.mode === "extract" ? qsTr("전체 압축 해제")
+            : intent.stored ? qsTr("무압축 저장") : qsTr("Deflate 압축")
+        let message = qsTr("원본: %1\n저장 대상: %2/%3\n방식: %4\n기존 항목과 원본은 변경하지 않습니다.")
+            .arg(intent.source).arg(intent.destination).arg(intent.name).arg(method)
+        if (!runConsumed && !runIntentCurrent(intent))
+            message += "\n" + qsTr("선택 또는 입력이 변경되었습니다. 취소하고 다시 확인하세요.")
+        return message
+    }
+    Connections {
+        target: root.host
+        function onArchiveChanged() { root.invalidateRun() }
+        function onArchiveCatalogChanged() { root.invalidateRun() }
+    }
+    onVisibleChanged: if (!visible) root.invalidateRun()
     NativeDialogs.FileDialog {
         id: sourceDialog
         title: root.creating ? qsTr("원본 파일 선택") : qsTr("ZIP 선택")
@@ -97,13 +152,17 @@ MallowWindow {
     }
     MallowConfirmDialog {
         id: confirm
+        objectName: "archiveRunConfirm"
         parent: Overlay.overlay
         theme: root.theme
         width: Math.min(460, parent.width-24)
-        title: root.creating ? qsTr("새 ZIP 생성") : qsTr("새 폴더로 압축 해제")
-        message: qsTr("저장 대상: %1/%2\n기존 항목과 원본은 변경하지 않습니다.").arg(root.host.archiveDestination).arg(root.pendingName)
+        title: root.runIntent && root.runIntent.mode === "extract" ? qsTr("새 폴더로 압축 해제") : qsTr("새 ZIP 생성")
+        message: root.runMessage(root.runIntent)
         confirmationText: qsTr("실행")
-        onAccepted: root.host.runArchive(root.pendingName, root.pendingStored)
+        confirmationEnabled: root.runIntentCurrent(root.runIntent)
+        onAccepted: root.acceptRun()
+        onRejected: root.rejectRun()
+        onClosed: root.finishRun()
     }
     ColumnLayout {
         anchors.fill: parent
@@ -175,6 +234,8 @@ MallowWindow {
             id: output
             theme: root.theme
             objectName: "archiveOutput"
+            onTextChanged: root.invalidateRun()
+            onInputMethodComposingChanged: root.invalidateRun()
             Layout.fillWidth: true
             maximumLength: 255
             placeholderText: root.creating ? qsTr("출력 이름.zip") : qsTr("새 폴더 이름")
@@ -183,6 +244,8 @@ MallowWindow {
         }
         MallowSwitch {
             id: stored
+            objectName: "archiveStored"
+            onCheckedChanged: root.invalidateRun()
             theme: root.theme
             visible: root.creating
             enabled: !root.host.archiveBusy
@@ -325,12 +388,8 @@ MallowWindow {
                 primary: true
                 Layout.fillWidth: true
                 text: root.creating ? qsTr("압축") : qsTr("해제")
-                enabled: root.host.archiveReady && output.text.length > 0 && !output.inputMethodComposing
-                onClicked: {
-                    root.pendingName = output.text
-                    root.pendingStored = stored.checked
-                    confirm.open()
-                }
+                enabled: !root.runLocked && root.host.archiveReady && output.text.length > 0 && !output.inputMethodComposing
+                onClicked: root.beginRun()
             }
             MallowButton {
                 theme: root.theme

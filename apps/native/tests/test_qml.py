@@ -1195,6 +1195,64 @@ class QmlTests(unittest.TestCase):
                 release.set()
 
 
+    def test_archive_confirmation_is_bound_to_exact_selection(self):
+        import zipfile
+        from PySide6.QtCore import QObject
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            first = root / "first.txt"
+            second = root / "second.txt"
+            first.write_text("first")
+            second.write_text("second")
+            dest = root / "destination"
+            dest.mkdir()
+            self.load("archive")
+            self.window.resize(900, 720)
+            QTest.qWait(80)
+            self.assertTrue(self.host.chooseArchiveSource(QUrl.fromLocalFile(str(first))))
+            self.assertTrue(self.host.chooseArchiveDestination(QUrl.fromLocalFile(str(dest))))
+            output = self.item("archiveOutput")
+            output.setProperty("text", "result.zip")
+            dialog = self.window.findChild(QObject, "archiveRunConfirm")
+            self.assertIsNotNone(dialog)
+            self.click("archiveRun")
+            original = dialog.property("message")
+            self.assertIn(str(first), original)
+            self.assertIn(str(dest), original)
+            self.assertTrue(dialog.property("confirmationEnabled"))
+            self.assertTrue(self.host.chooseArchiveSource(QUrl.fromLocalFile(str(second))))
+            self.assertTrue(self.host.chooseArchiveSource(QUrl.fromLocalFile(str(first))))
+            QTest.qWait(30)
+            self.assertFalse(dialog.property("confirmationEnabled"))
+            self.assertFalse(self.item("confirmButton").isEnabled())
+            self.assertIn(str(first), dialog.property("message"))
+            self.assertIn("다시 확인", dialog.property("message"))
+            # Programmatic accept bypasses button.enabled; the slot must
+            # independently reject a stale approval.
+            dialog.accept()
+            QTest.qWait(100)
+            self.assertFalse(self.host.archiveBusy)
+            self.assertFalse((dest / "result.zip").exists())
+            self.click("archiveRun")
+            output.setProperty("text", "changed.zip")
+            output.setProperty("text", "result.zip")
+            QTest.qWait(30)
+            self.assertFalse(dialog.property("confirmationEnabled"))
+            self.click("cancelButton")
+            self.click("archiveRun")
+            self.assertTrue(dialog.property("confirmationEnabled"))
+            self.click("confirmButton")
+            for _ in range(100):
+                if not self.host.archiveBusy:
+                    break
+                QTest.qWait(30)
+            self.assertFalse(self.host.archiveBusy)
+            with zipfile.ZipFile(dest / "result.zip") as archive:
+                self.assertEqual(archive.namelist(), [first.name])
+                self.assertEqual(archive.read(first.name), b"first")
+            self.assertFalse((dest / "changed.zip").exists())
+            self.assertFalse(self.warnings, self.warnings)
+
     def test_archive_manager_round_trip(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
