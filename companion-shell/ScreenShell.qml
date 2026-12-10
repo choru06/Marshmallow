@@ -1666,13 +1666,15 @@ Scope {
                 || ((audioConfirm.token || nativeRadioBusy) && !nativeRadio(verb) && !nativeAudio(verb))) {
             // Keep taps made while the helper is busy, such as repeated volume steps.
             const epoch = audioIntent || (nativeRadio(verb) ? taskMonitor.radioQueueEpoch(verb) : "");
-            // Retired native audio gestures must not occupy the bounded queue
-            // and prevent the first new gesture on the replacement device.
-            const pending = actionQueue.filter(entry => !entry[2] || typeof entry[2] !== "object"
-                || audioAuthorityCurrent(entry[2]));
+            // Retire stale audio and radio owners before checking capacity.
+            // A dead connection must not reject the first new gesture.
+            const pending = actionQueue.filter(entry => !retiredQueuedAction(entry));
             const queued = ActionQueue.append(pending, verb, arg, 8, epoch);
             if (queued) actionQueue = queued;
-            else actionMessage = "앞선 작업을 마친 뒤 다시 시도하세요.";
+            else {
+                if (pending.length !== actionQueue.length) actionQueue = pending;
+                actionMessage = "앞선 작업을 마친 뒤 다시 시도하세요.";
+            }
             Qt.callLater(nextAction);
             return;
         }
@@ -1701,13 +1703,15 @@ Scope {
         else if (verb === "home") command.push("");
         action.start(command);
     }
-    function nextAction() {
-        if (action.running || actionQueue.length === 0) return;
-        const retired = entry => entry[2] && typeof entry[2] === "object" ? !audioAuthorityCurrent(entry[2])
+    function retiredQueuedAction(entry) {
+        return entry[2] && typeof entry[2] === "object" ? !audioAuthorityCurrent(entry[2])
             : typeof entry[2] === "string" && ActionQueue.retiredNative(entry,
                 standaloneMonitor ? taskMonitor.radioQueueEpoch(entry[0]) : "", nativeRadio(entry[0]));
+    }
+    function nextAction() {
+        if (action.running || actionQueue.length === 0) return;
         const ready = entry => {
-            if (retired(entry)) return true;
+            if (retiredQueuedAction(entry)) return true;
             const verb = entry[0];
             if (action.mutationToken && !nativeAudio(verb)) return false;
             if ((audioConfirm.token || nativeRadioBusy) && !nativeRadio(verb) && !nativeAudio(verb)) return false;
@@ -1718,7 +1722,7 @@ Scope {
         if (index < 0) return;
         const next = actionQueue[index];
         actionQueue = actionQueue.slice(0,index).concat(actionQueue.slice(index+1));
-        if (retired(next)) {
+        if (retiredQueuedAction(next)) {
             actionMessage = typeof next[2] === "object" ? "소리 장치가 변경되었습니다. 다시 조절하세요."
                 : "기기 제어 연결이 변경되었습니다. 다시 선택하세요.";
             Qt.callLater(nextAction);

@@ -19,11 +19,12 @@ function append(queue, verb, argument, limit, nativeEpoch) {
     // Coalescing across that boundary would let the parallel dispatcher
     // bypass earlier work and discard a gesture intended for another route.
     // Audio keeps its QObject provenance and direction-specific epoch.
-    // Unlike a D-Bus string epoch, a different audio lifetime is not the
-    // same slot. Audio also remains a global ordering barrier in nextIndex.
+    // Different provider lifetimes are not the same slot. Audio also
+    // remains a global ordering barrier in nextIndex.
     const sameRoute = latest && typeof latest[2] === typeof entry[2]
-        && (typeof entry[2] !== "object" || (latest[2].state === entry[2].state
-            && latest[2].node === entry[2].node && latest[2].epoch === entry[2].epoch));
+        && (typeof entry[2] === "object" ? (latest[2].state === entry[2].state
+            && latest[2].node === entry[2].node && latest[2].epoch === entry[2].epoch)
+            : latest[2] === entry[2]);
     if (latest && latest[0] === verb && sameRoute
             && absolute(verb, argument) && absolute(verb, latest[1]))
         result[result.length - 1] = entry;
