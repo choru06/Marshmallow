@@ -39,6 +39,7 @@ mod recording_lease;
 mod reload;
 mod shell;
 mod snapshot;
+mod backdrop_blur;
 mod spawn;
 mod state;
 mod touch;

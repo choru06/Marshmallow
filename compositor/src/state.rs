@@ -151,6 +151,8 @@ pub struct State {
     pub viewport_slide: Option<crate::wm::animation::ViewportSlide>,
     pub(crate) viewport_slide_clock: crate::wm::animation::AnimationClock,
     pub workspace_subscribers: Vec<crate::handlers::workspace::Subscription>,
+    pub(crate) background_effect_global: Option<smithay::reexports::wayland_server::backend::GlobalId>,
+    pub(crate) background_effect_managers: Vec<crate::handlers::background_effect::Manager>,
     pub membership_subscribers: Vec<crate::handlers::window_workspace::Manager>,
     pub(crate) membership_publication: Option<crate::handlers::window_workspace::Publication>,
     pub screencopy: crate::handlers::screencopy::ScreencopyState,
@@ -410,6 +412,8 @@ impl State {
 
         let _global = output.create_global::<Self>(&dh);
         dh.create_global::<Self, crate::handlers::window_workspace::Manager, _>(1, ());
+        let background_effect_global = config.appearance.blur_enabled.then(||
+            dh.create_global::<Self, crate::handlers::background_effect::Manager, _>(1, ()));
         dh.create_global::<Self, smithay::reexports::wayland_protocols::ext::workspace::v1::server::ext_workspace_manager_v1::ExtWorkspaceManagerV1, _>(1, ());
         crate::handlers::screencopy::register(&dh);
         crate::handlers::foreign_toplevel::register(&dh);
@@ -462,6 +466,8 @@ impl State {
             viewport_slide: None,
             viewport_slide_clock: crate::wm::animation::AnimationClock::new(std::time::Instant::now()),
             workspace_subscribers: Vec::new(),
+            background_effect_global,
+            background_effect_managers: Vec::new(),
             membership_subscribers: Vec::new(),
             membership_publication: None,
             screencopy: crate::handlers::screencopy::ScreencopyState::default(),
