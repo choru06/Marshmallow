@@ -147,6 +147,8 @@ pub struct State {
     pub(crate) window_fades: Vec<crate::shell::WindowFade>,
     pub(crate) prepared_close: Option<crate::shell::PreparedClose>,
     pub(crate) closed_animations: Vec<crate::shell::ClosedAnimation>,
+    pub(crate) workspace_transition: Option<crate::shell::WorkspaceTransition>,
+    pub(crate) modal_dim: crate::shell::ModalDim,
     pub viewport_swipe: Option<crate::wm::gesture::ViewportSwipe>,
     pub viewport_slide: Option<crate::wm::animation::ViewportSlide>,
     pub(crate) viewport_slide_clock: crate::wm::animation::AnimationClock,
@@ -462,6 +464,8 @@ impl State {
             window_fades: Vec::new(),
             prepared_close: None,
             closed_animations: Vec::new(),
+            workspace_transition: None,
+            modal_dim: crate::shell::ModalDim::new(),
             viewport_swipe: None,
             viewport_slide: None,
             viewport_slide_clock: crate::wm::animation::AnimationClock::new(std::time::Instant::now()),
@@ -672,6 +676,10 @@ impl State {
         self.advance_viewport_slide();
         self.advance_window_fades();
         self.advance_closed_animations();
+        self.advance_workspace_transition();
+        self.advance_modal_dim();
+        // Keep frames flowing until every time-based motion has settled.
+        if self.has_active_animations() { self.needs_redraw = true; }
         self.refresh_workspace_subscribers();
         self.prune_membership_subscribers();
         self.apply_pending_gamma();

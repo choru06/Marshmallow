@@ -65,12 +65,31 @@ pub(crate) struct StripRenderPreview {
 pub(crate) struct WindowFadeScene {
     pub entering: Vec<(Window, f32)>,
     pub leaving: Vec<LeavingWindow>,
+    pub workspace: Option<WorkspaceScene>,
+    pub modal_dim: Option<ModalDimScene>,
 }
 
 pub(crate) struct LeavingWindow {
     pub window: Window,
     pub rect: Rectangle<i32, Logical>,
     pub alpha: f32,
+    /// Horizontal workspace-glide displacement in logical pixels.
+    pub dx: i32,
+}
+
+/// Pose of the live windows of the workspace being entered.
+pub(crate) struct WorkspaceScene {
+    pub incoming_dx: i32,
+    pub incoming_alpha: f32,
+}
+
+/// Scrim drawn directly above `parent` and below everything stacked over it.
+pub(crate) struct ModalDimScene {
+    pub parent: Window,
+    pub rect: Rectangle<i32, Logical>,
+    pub id: Id,
+    pub commit: CommitCounter,
+    pub color: [f32; 4],
 }
 
 pub struct Scene<'a> {
@@ -137,6 +156,7 @@ render_elements! {
     pub SceneElement<R> where R: ImportAll + ImportMem, R::TextureId: 'static;
     Surface=WaylandSurfaceRenderElement<R>,
     Clipped=CropRenderElement<WaylandSurfaceRenderElement<R>>,
+    Scaled=RescaleRenderElement<WaylandSurfaceRenderElement<R>>,
     Preview=SolidColorRenderElement,
     Label=MemoryRenderBufferRenderElement<R>,
     Backdrop=backdrop::BackdropElement<R>,
@@ -404,6 +424,15 @@ fn scene_window_offset(scene: &Scene<'_>, window: &Window) -> Option<i32> {
     scene.viewport_offset.checked_add(extra)
 }
 
+/// Displacement and opacity of a window on the workspace being entered.
+/// Pinned windows travel with the user and never glide.
+fn incoming_glide(scene: &Scene<'_>, window: &Window) -> (i32, f32) {
+    match &scene.window_fades.workspace {
+        Some(glide) if !crate::shell::is_window_pinned(window) => (glide.incoming_dx, glide.incoming_alpha),
+        _ => (0, 1.0),
+    }
+}
+
 fn scene_window_elements<R>(renderer: &mut R, scene: &Scene<'_>, window: &Window, scale: Scale<f64>, opacity: f32) -> Vec<SceneElement<R>>
 where
     R: Renderer + ImportAll + ImportMem,
@@ -414,7 +443,10 @@ where
     let clip = crate::shell::viewport_clip(window, scene.usable, offset);
     if clip == ViewportClip::Hidden { return Vec::new(); }
     let Some(mut location) = scene.space.element_location(window) else { return Vec::new(); };
-    let Some(x) = location.x.checked_add(crate::shell::viewport_render_offset(window, offset)) else { return Vec::new(); };
+    let (glide_dx, glide_alpha) = incoming_glide(scene, window);
+    let Some(x) = location.x
+        .checked_add(crate::shell::viewport_render_offset(window, offset))
+        .and_then(|x| x.checked_add(glide_dx)) else { return Vec::new(); };
     location.x = x;
     let Some(render_location) = native_root(location, window.geometry().loc, scale) else { return Vec::new(); };
     let inactive_dim = if scene.lock.is_none()
@@ -429,16 +461,30 @@ where
     } else {
         1.0
     };
+    let entering = scene.window_fades.entering.iter()
+        .find(|(candidate, _)| candidate == window).map(|(_, alpha)| *alpha);
     let alpha = opacity
         * inactive_dim
+        * glide_alpha
         * crate::shell::window_rule_opacity(window)
-        * scene.window_fades.entering.iter()
-            .find(|(candidate, _)| candidate == window).map_or(1.0, |(_, alpha)| *alpha);
+        * entering.unwrap_or(1.0);
     let elements = window.render_elements::<Element<R>>(renderer, render_location, scale, alpha);
     match clip {
-        ViewportClip::Unrestricted => elements.into_iter().map(SceneElement::Surface).collect(),
+        ViewportClip::Unrestricted => {
+            // Opening windows grow from 94% around their own center.
+            let pose = entering.map(crate::wm::animation::open_scale).filter(|factor| *factor < 1.0);
+            let center = pose.and_then(|_| checked_physical_point(
+                (location.x.checked_add(window.geometry().size.w / 2)?, location.y.checked_add(window.geometry().size.h / 2)?).into(),
+                scale));
+            match (pose, center) {
+                (Some(factor), Some(center)) => elements.into_iter().map(|element|
+                    SceneElement::Scaled(RescaleRenderElement::from_element(element, center, f64::from(factor)))).collect(),
+                _ => elements.into_iter().map(SceneElement::Surface).collect(),
+            }
+        }
         ViewportClip::Hidden => Vec::new(),
         ViewportClip::Cell(rect) => {
+            let rect = Rectangle::new((rect.loc.x.saturating_add(glide_dx), rect.loc.y).into(), rect.size);
             let Some(crop) = preview_physical_rect(rect, scale) else { return Vec::new(); };
             elements.into_iter().filter_map(|element| {
                 CropRenderElement::from_element(element, scale, crop).map(SceneElement::Clipped)
@@ -470,8 +516,9 @@ where
     R::TextureId: Clone + Texture + Send + 'static,
 {
     if leaving.alpha <= 0.0 { return Vec::new(); }
-    let Some(location) = native_root(leaving.rect.loc, leaving.window.geometry().loc, scale) else { return Vec::new(); };
-    let Some(crop) = preview_physical_rect(leaving.rect, scale) else { return Vec::new(); };
+    let rect = Rectangle::new((leaving.rect.loc.x.saturating_add(leaving.dx), leaving.rect.loc.y).into(), leaving.rect.size);
+    let Some(location) = native_root(rect.loc, leaving.window.geometry().loc, scale) else { return Vec::new(); };
+    let Some(crop) = preview_physical_rect(rect, scale) else { return Vec::new(); };
     leaving.window.render_elements::<Element<R>>(renderer, location, scale, leaving.alpha * opacity)
         .into_iter().filter_map(|element| CropRenderElement::from_element(element, scale, crop).map(SceneElement::Clipped))
         .collect()
@@ -1349,6 +1396,16 @@ fn append_native_scene<R>(
                 // Front-to-back: focus ring, window surfaces, drop shadow.
                 let mut ring = Vec::new();
                 let mut shadow = Vec::new();
+                if let Some(dim) = scene.window_fades.modal_dim.as_ref().filter(|dim| &dim.parent == *window) {
+                    // Front-to-back order: this lands over the parent and
+                    // under any window already pushed (the modal dialog).
+                    if let Some(rect) = preview_physical_rect(dim.rect, scale) {
+                        let [r, g, b, a] = dim.color;
+                        elements.push(SolidColorRenderElement::new(dim.id.clone(), rect, dim.commit,
+                            Color32F::new(r, g, b, 1.0) * (a * opacity), Kind::Unspecified).into());
+                    }
+                }
+
                 if show_rings {
                     use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::State;
                     let (tiled, maximized) = window.toplevel().map_or((false, false), |toplevel| {
@@ -1364,7 +1421,9 @@ fn append_native_scene<R>(
                         if !tiled || wants_shadow {
                             if let (Some(offset), Some(mut location)) = (scene_window_offset(scene, window), scene.space.element_location(window)) {
                                 if matches!(crate::shell::viewport_clip(window, scene.usable, offset), crate::wm::geometry::ViewportClip::Unrestricted) {
-                                    if let Some(x) = location.x.checked_add(crate::shell::viewport_render_offset(window, offset)) {
+                                    let (glide_dx, glide_alpha) = incoming_glide(scene, window);
+                                    if let Some(x) = location.x.checked_add(crate::shell::viewport_render_offset(window, offset))
+                                        .and_then(|x| x.checked_add(glide_dx)) {
                                         location.x = x;
                                         let rect = Rectangle::new(location, window.geometry().size);
                                         let active = focused.as_ref() == Some(*window);
@@ -1373,7 +1432,7 @@ fn append_native_scene<R>(
                                             inactive_slot = inactive_slot.saturating_add(1);
                                             current
                                         };
-                                        let ring_alpha = opacity * scene.window_fades.entering.iter()
+                                        let ring_alpha = opacity * glide_alpha * scene.window_fades.entering.iter()
                                             .find(|(candidate, _)| candidate == *window).map_or(1.0, |(_, a)| *a);
                                         if !tiled {
                                             if crate::window_effects::rounded_ring_applies(appearance) {
