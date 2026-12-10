@@ -79,6 +79,7 @@ jobs:
           python3 -B tests/test_outputctl.py
           python3 -B tests/test_outputctl_safety.py
           python3 -B tests/test_standalone_start.py
+          python3 -B tests/test_probe_deadline.py
           python3 -B tests/test_session_start_guard.py
           python3 -B tests/test_session_start_guard_boot.py
           python3 -B tests/test_start_guard_launcher.py
