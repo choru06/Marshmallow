@@ -63,7 +63,10 @@ QtObject {
     property var command: []
     property var environment: ({})
     property bool running: false
-    property var processId: running ? 1234 : null
+    // Drive the PID from explicit fixture state, not a Python setProperty
+    // override of a live QML binding (which can reevaluate on runningChanged).
+    property var pendingPid: 0
+    property var processId: running ? (deferStart ? pendingPid : 1234) : null
     property bool failStart: false
     property bool deferStart: false
     property bool exitOnStart: false
@@ -260,18 +263,23 @@ QtObject {
         self.assertTrue(self.results[-1]["ok"])
 
     def test_pre_pid_timeout_never_signals_the_process_group(self):
-        self.worker.setProperty("deferStart", True)
-        self.worker.setProperty("processId", 0)
-        self.request.setProperty("timeoutMs", 30)
-        self.start()
-        QTest.qWait(80)
-        self.assertEqual(variant(self.worker.property("kills")), [])
-        self.assertEqual(self.results, [{"ok": False, "error": "timeout"}])
-        self.assertFalse(self.request.property("running"))
-        self.worker.setProperty("processId", 1234)
+        for pid in (0, None):
+            with self.subTest(pid=pid):
+                self.worker.setProperty("deferStart", True)
+                self.worker.setProperty("pendingPid", pid)
+                self.request.setProperty("timeoutMs", 30)
+                self.start()
+                # Assert the fixture actually represents the pre-PID state.
+                self.assertEqual(variant(self.worker.property("processId")), pid)
+                before = len(self.results)
+                QTest.qWait(80)
+                self.assertEqual(variant(self.worker.property("kills")), [])
+                self.assertEqual(self.results[before:], [{"ok": False, "error": "timeout"}])
+                self.assertFalse(self.request.property("running"))
         self.worker.setProperty("deferStart", False)
         self.request.setProperty("timeoutMs", 45000)
         self.start()
+        self.assertEqual(variant(self.worker.property("processId")), 1234)
         self.finish('{"ok":true}')
         self.assertTrue(self.results[-1]["ok"])
 

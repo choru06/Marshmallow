@@ -650,6 +650,7 @@ Item {
             idleLease.sessionAllowed=true;
             const idleWorker=findChild(idleLease,"idleInhibitWorker");
             idleWorker.running=false;
+            idleWorker.pidReady=true;
             idleLease.finish(idleLease.ticket);
             scene.standaloneDisplays = [];
             scene.standaloneScreens = [];
@@ -2398,6 +2399,27 @@ Item {
             idleLease.sessionAllowed=true;
             verify(!idleLease.busy);
             verify(!worker.running);
+        }
+        function test_idle_inhibit_pre_pid_revocation_never_signals_process_group() {
+            const worker=findChild(idleLease,"idleInhibitWorker");
+            worker.pidReady=false;
+            const before=worker.sentSignals.length;
+            verify(idleLease.start(15));
+            compare(worker.processId,0);
+            idleLease.sessionAllowed=false;
+            compare(worker.sentSignals.length,before);
+            verify(!worker.running);
+            tryCompare(idleLease,"phase","idle");
+            idleLease.sessionAllowed=true;
+            worker.pidReady=true;
+            verify(idleLease.start(15));
+            compare(worker.processId,1234);
+            idleLease.sessionAllowed=false;
+            compare(worker.sentSignals.length,before+1);
+            compare(worker.sentSignals.slice(-1)[0],15);
+            compare(idleLease.phase,"stopping");
+            worker.running=false;
+            tryCompare(idleLease,"phase","idle");
         }
         function test_idle_inhibit_revocation_during_start_reasserts_stop() {
             const worker=findChild(idleLease,"idleInhibitWorker");
