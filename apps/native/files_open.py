@@ -7,6 +7,7 @@ from pathlib import Path
 
 from .files_preview import document_suffix, file_identity, read_exact
 from .files_blend_compressed import validate_compressed_blend
+from .files_blend_preview import parse_header
 
 # Opening a document also rejects DEL/C1 controls, unlike text preview.
 UNSAFE_TEXT = re.compile(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]')
@@ -54,6 +55,17 @@ def supported_prefix(suffix, data, truncated):
                 and '[desktop entry]' not in folded and '[desktop action' not in folded)
     if suffix in ZIP_SUFFIXES:
         return data.startswith(b'PK\x03\x04')
+    if suffix == ".blend":
+        def read(offset, count):
+            chunk = data[offset:offset + count]
+            if len(chunk) != count:
+                raise ValueError("truncated blend header")
+            return chunk
+        try:
+            parse_header(read)
+        except ValueError:
+            return False
+        return True
     if suffix in SIGNATURES:
         return data.startswith(SIGNATURES[suffix])
     if suffix in ('.wav', '.webp'):
@@ -74,8 +86,9 @@ def validate_open(path, expected, *, dir_fd=None):
         try:
             if file_identity(os.fstat(fd)) != expected:
                 raise ValueError('file changed')
-            data = read_exact(fd, min(PREFIX_LIMIT, before.st_size))
             suffix = Path(path).suffix.casefold()
+            limit = 17 if suffix == ".blend" else PREFIX_LIMIT
+            data = read_exact(fd, min(limit, before.st_size))
             if suffix == '.blend' and not data.startswith(b'BLENDER'):
                 validate_compressed_blend(
                     lambda offset, count: read_exact(fd, count, offset=offset), before.st_size, data[:4])
