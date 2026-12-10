@@ -160,6 +160,21 @@ MallowWindow {
     function cancelNavigation() {
         navigationEpoch += 1
     }
+    function queueActionIntent(index, path, action) {
+        if (!Number.isInteger(index) || index < 0 || index >= queue.length
+                || typeof path !== "string" || !path || queue[index].path !== path
+                || (action !== "play" && action !== "remove")) return null
+        return {index, path, action, generation, epoch: navigationEpoch}
+    }
+    function applyQueueAction(expected, index, path, action) {
+        const current = queueActionIntent(index, path, action)
+        if (!expected || !current || expected.index !== current.index || expected.path !== current.path
+                || expected.action !== current.action || expected.generation !== current.generation
+                || expected.epoch !== current.epoch) return false
+        if (action === "play") return playIndex(index)
+        removeIndex(index)
+        return true
+    }
     function playIndex(index) {
         cancelNavigation()
         return tryPlayIndex(index, false)
@@ -845,13 +860,29 @@ MallowWindow {
                             text: row.modelData.name
                             Accessible.name: qsTr("재생: %1").arg(row.modelData.name)
                             primary: row.index === root.currentIndex
-                            onClicked: root.playIndex(row.index)
+                            property var heldQueue: undefined
+                            onPressed: heldQueue = root.queueActionIntent(row.index, row.modelData.path, "play")
+                            onCanceled: heldQueue = undefined
+                            onClicked: {
+                                const expected = heldQueue === undefined
+                                    ? root.queueActionIntent(row.index, row.modelData.path, "play") : heldQueue
+                                heldQueue = undefined
+                                root.applyQueueAction(expected, row.index, row.modelData.path, "play")
+                            }
                         }
                         MallowButton {
                             theme: root.theme
                             text: "×"
                             Accessible.name: qsTr("목록에서 제거: %1").arg(row.modelData.name)
-                            onClicked: root.removeIndex(row.index)
+                            property var heldQueue: undefined
+                            onPressed: heldQueue = root.queueActionIntent(row.index, row.modelData.path, "remove")
+                            onCanceled: heldQueue = undefined
+                            onClicked: {
+                                const expected = heldQueue === undefined
+                                    ? root.queueActionIntent(row.index, row.modelData.path, "remove") : heldQueue
+                                heldQueue = undefined
+                                root.applyQueueAction(expected, row.index, row.modelData.path, "remove")
+                            }
                         }
                     }
                 }
