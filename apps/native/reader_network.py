@@ -9,11 +9,13 @@ import ssl
 import subprocess
 import sys
 import time
+from threading import Lock
 from urllib.parse import urlsplit
 from .reader_core import https_url, MAX_FEED, parse_feed
 
 FETCH_TIMEOUT = 20
 IO_TIMEOUT = 8
+DNS_REAP_TIMEOUT = 0.25
 MAX_CHUNK_LINE = 8192
 MAX_TRAILER_BYTES = 65536
 MAX_TRAILER_FIELDS = 100
@@ -35,30 +37,60 @@ print(json.dumps(rows if len(rows) <= 32 else []))
 """
 
 
+# A resolver with SIGKILL pending in uninterruptible kernel I/O must not
+# keep a Reader worker alive, nor allow repeated refreshes to spawn more.
+_UNREAPED_RESOLVERS = set()
+_RESOLVER_CLEANUP_LOCK = Lock()
+
+
+def _check_resolver_cleanup():
+    with _RESOLVER_CLEANUP_LOCK:
+        for child in tuple(_UNREAPED_RESOLVERS):
+            if child.poll() is not None:
+                _UNREAPED_RESOLVERS.remove(child)
+        if _UNREAPED_RESOLVERS:
+            raise TimeoutError('feed-dns-cleanup-timeout')
+
+
 def _lookup(host, deadline):
+    _check_resolver_cleanup()
     _deadline_check(deadline)
-    with subprocess.Popen([sys.executable, '-I', '-S', '-c', _RESOLVER_CODE, host],
-                          stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                          stderr=subprocess.DEVNULL) as child:
+    # Popen.__exit__ waits without a deadline. Own the pipe and child
+    # explicitly so even a failed SIGKILL reap cannot trap the worker.
+    child = subprocess.Popen([sys.executable, '-I', '-S', '-c', _RESOLVER_CODE, host],
+                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                             stderr=subprocess.DEVNULL)
+    try:
+        # Short waits observe CLOCK_BOOTTIME after suspend as well as
+        # ordinary elapsed time; no late result is accepted after expiry.
+        while True:
+            try:
+                output, _ = child.communicate(timeout=min(0.25, _deadline_check(deadline)))
+                break
+            except subprocess.TimeoutExpired:
+                continue
+        _deadline_check(deadline)
+    finally:
         try:
-            # Short waits observe CLOCK_BOOTTIME after suspend as well as
-            # ordinary elapsed time; no thread or late result survives expiry.
-            while True:
-                try:
-                    output, _ = child.communicate(timeout=min(0.25, _deadline_check(deadline)))
-                    break
-                except subprocess.TimeoutExpired:
-                    continue
-            _deadline_check(deadline)
-        finally:
             if child.poll() is None:
-                child.kill()
-                child.wait()
-        if child.returncode != 0:
-            raise OSError('feed-dns-failed')
+                try:
+                    child.kill()
+                    child.wait(timeout=DNS_REAP_TIMEOUT)
+                except subprocess.TimeoutExpired as error:
+                    with _RESOLVER_CLEANUP_LOCK:
+                        _UNREAPED_RESOLVERS.add(child)
+                    raise TimeoutError('feed-dns-cleanup-timeout') from error
+                except OSError:
+                    if child.poll() is None:
+                        with _RESOLVER_CLEANUP_LOCK:
+                            _UNREAPED_RESOLVERS.add(child)
+                    raise
+        finally:
+            child.stdout.close()
+    if child.returncode != 0:
+        raise OSError('feed-dns-failed')
     return tuple((family, kind, proto, name, tuple(address))
                  for family, kind, proto, name, address in json.loads(output))
-
 
 def resolve(host, deadline=None):
     if deadline is None:

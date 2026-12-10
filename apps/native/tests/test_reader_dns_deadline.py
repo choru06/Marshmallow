@@ -61,3 +61,31 @@ class ReaderDnsDeadlineTests(unittest.TestCase):
                 with self.assertRaises(error):
                     network.fetch_feed(URL)
                 transport.assert_not_called()
+
+    def test_unreaped_resolver_does_not_block_or_admit_another(self):
+        from unittest.mock import MagicMock
+        child = MagicMock()
+        child.__enter__.return_value = child
+        child.poll.return_value = None
+        child.communicate.side_effect = TimeoutError('feed-time-limit')
+
+        def wait(timeout=None):
+            self.assertIsNotNone(timeout, 'unbounded resolver wait')
+            self.assertLessEqual(timeout, 0.5)
+            raise subprocess.TimeoutExpired('resolver', timeout)
+
+        child.wait.side_effect = wait
+        with patch.object(network, '_UNREAPED_RESOLVERS', set(), create=True):
+            with patch.object(network.subprocess, 'Popen', return_value=child) as spawn:
+                with self.assertRaisesRegex(TimeoutError, 'feed-dns-cleanup-timeout'):
+                    network.resolve('8.8.8.8')
+                child.kill.assert_called_once_with()
+                child.wait.assert_called_once()
+                child.stdout.close.assert_called_once_with()
+                with self.assertRaisesRegex(TimeoutError, 'feed-dns-cleanup-timeout'):
+                    network.resolve('8.8.8.8')
+                spawn.assert_called_once()
+                child.wait.assert_called_once()
+            child.poll.return_value = -9
+            self.assertEqual(network.resolve('8.8.8.8'), (PUBLIC,))
+            self.assertFalse(network._UNREAPED_RESOLVERS)
