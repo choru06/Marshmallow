@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use smithay::backend::input::{
     AbsolutePositionEvent, Device, DeviceCapability, Event, InputBackend, InputEvent,
     TouchCancelEvent, TouchDownEvent, TouchEvent, TouchFrameEvent, TouchMotionEvent,
-    TouchSlot, TouchUpEvent, UnusedEvent,
+    TouchSlot, TouchUpEvent, UnusedEvent, PointerMotionAbsoluteEvent,
 };
 use wayland_client::protocol::{wl_buffer::WlBuffer, wl_surface::WlSurface, wl_touch};
 use wayland_protocols_wlr::layer_shell::v1::client::{
@@ -57,6 +57,37 @@ fn sample(slot: u32, x: f64, y: f64, time: u32) -> TouchSample {
 
 fn frame(server: &mut TestServer) {
     send(server, InputEvent::TouchFrame { event: sample(0, 0.0, 0.0, 20) });
+}
+
+#[test]
+fn native_absolute_pointer_matches_touch_coordinates_for_every_output_transform() {
+    use smithay::utils::Transform;
+    use crate::output_config::{apply_output_configs, OutputConfig};
+    let mut server = TestServer::new();
+    for scale in [1.0, 1.25, 2.0] {
+        for transform in [Transform::Normal, Transform::_90, Transform::_180, Transform::_270,
+            Transform::Flipped, Transform::Flipped90, Transform::Flipped180, Transform::Flipped270] {
+            server.state.config.outputs = vec![OutputConfig {
+                name: server.state.output.name(),
+                scale: Some(scale),
+                transform: Some(transform),
+                position: Some((-120, 80)),
+                mode: None,
+            }];
+            apply_output_configs(&mut server.state);
+            assert_eq!(server.state.output.current_transform(), transform);
+            let output = server.state.output_geometry();
+            let event = sample(0, 160.0, 420.0, 1);
+            let expected = server.state.map_direct_input::<TouchBackend, _>(&event);
+            // An asymmetric interior point distinguishes all nonidentity
+            // transforms from the previous unrotated pointer mapping.
+            let unrotated = event.position_transformed(output.size) + output.loc.to_f64();
+            if transform != Transform::Normal { assert_ne!(expected, unrotated); }
+            send(&mut server, InputEvent::PointerMotionAbsolute { event });
+            let pointer = server.state.seat.get_pointer().unwrap();
+            assert_eq!(pointer.current_location(), expected, "{transform:?} scale={scale}");
+        }
+    }
 }
 
 #[test]
@@ -1010,6 +1041,7 @@ impl AbsolutePositionEvent<TouchBackend> for TouchSample {
     fn x_transformed(&self, width: i32) -> f64 { self.x * f64::from(width) / 800.0 }
     fn y_transformed(&self, height: i32) -> f64 { self.y * f64::from(height) / 600.0 }
 }
+impl PointerMotionAbsoluteEvent<TouchBackend> for TouchSample {}
 impl TouchDownEvent<TouchBackend> for TouchSample {}
 impl TouchMotionEvent<TouchBackend> for TouchSample {}
 impl TouchUpEvent<TouchBackend> for TouchSample {}
@@ -1024,7 +1056,7 @@ impl InputBackend for TouchBackend {
     type PointerAxisEvent = UnusedEvent;
     type PointerButtonEvent = UnusedEvent;
     type PointerMotionEvent = UnusedEvent;
-    type PointerMotionAbsoluteEvent = UnusedEvent;
+    type PointerMotionAbsoluteEvent = TouchSample;
     type GestureSwipeBeginEvent = UnusedEvent;
     type GestureSwipeUpdateEvent = UnusedEvent;
     type GestureSwipeEndEvent = UnusedEvent;
