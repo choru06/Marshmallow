@@ -20,7 +20,9 @@ Item {
     // Publish owner and leases together. QML observers may synchronously
     // replace a hold from holdingChanged or an ancestor's acquire/release.
     property var leaseState: ({owner:null, views:[]})
-    readonly property bool holding: leaseState.owner !== null
+    property bool leaseHeld: false
+    readonly property alias holding: pull.leaseHeld
+    onLeaseStateChanged: leaseHeld = leaseState.owner !== null
     readonly property var lockedViews: leaseState.views
     property bool retiredContact: false
     property bool destroying: false

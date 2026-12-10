@@ -197,6 +197,33 @@ Item {
             flush();
             compare(config.usesBackdropBlur, false);
         }
+        function test_native_acrylic_preserves_legacy_colors_and_opaque_fallback() {
+            for (const material of ["glass", "translucent", "milk"]) {
+                config.applyOptions(config.normalized({material: material}));
+                const fallback = config.backdropColor(false, "panel");
+                compare(fallback, config.surfaceColor(false, "panel"));
+                compare(fallback.a, 1);
+                const native = config.backdropColor(true, "panel");
+                if (material === "milk") compare(native.a, 1);
+                else {
+                    verify(native.a >= 0.82 - 0.005 && native.a <= 0.84 + 0.005);
+                    fuzzyCompare(config.surfaceColor(true, "panel").a, 0.90, 0.005);
+                }
+            }
+            config.applyOptions(config.normalized({material: "glass", reduceTransparency: true}));
+            for (const role of ["panel", "dock", "widget", "control"])
+                compare(config.backdropColor(true, role).a, 1);
+        }
+        function test_blur_status_tracks_native_availability_without_changing_fallback_copy() {
+            config.applyOptions(config.normalized({material: "glass"}));
+            studio.mode = "mix";
+            const status = control("themeBlurStatus");
+            compare(status.text, "배경 흐림 미지원 · 불투명 표시");
+            studio.blurAvailable = true;
+            compare(status.text, "배경 흐림 활성 · 아크릴·유리 지원");
+            studio.blurAvailable = false;
+            compare(status.text, "배경 흐림 미지원 · 불투명 표시");
+        }
         function test_role_selectors_update_the_live_preview_with_keyboard_input() {
             studio.mode = "mix";
             workspace.viewport.width = 300;

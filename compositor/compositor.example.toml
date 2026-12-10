@@ -106,6 +106,9 @@ viewport_columns = 2
 viewport_animation_ms = 180
 # Map/restore fade-in; floating-workspace minimize/close fade-out and close shrink. 0 disables.
 window_animation_ms = 160
+# Top-level directional workspace-switch glide with crossfade, interruptible.
+# Default 220 ms; clamped to 0..600; 0 switches instantly.
+workspace_animation_ms = 220
 # Three-finger horizontal swipe in page and continuous strip modes; velocity-based settling.
 viewport_swipe = true
 # Super+right-button drag: page divider or focused strip tile left/right edge (precision widths).
@@ -194,10 +197,34 @@ action = "quit"
 # Desktop appearance (Super+Shift+R reloads this configuration).
 # [appearance]
 # background_color = "#1F1A24"
+# Backdrop blur defaults. Numeric values are clamped to the ranges below;
+# noise, saturation and brightness must be finite (NaN/infinity are rejected).
+# blur_enabled = true
+# blur_radius = 12 # 0..32
+# blur_passes = 3 # 1..6
+# blur_noise = 0.02 # 0.0..0.10
+# blur_saturation = 1.12 # 0.5..1.6
+# blur_brightness = 1.04 # 0.7..1.3
+# blur_layer_surfaces = true
+# Automatically frost translucent Bottom/Top/Overlay shell surfaces. Explicit
+# ext-background-effect regions override this policy; NULL/empty disables blur
+# until the effect is destroyed and that removal is committed. Locked sessions
+# never sample desktop backdrops. blur_enabled also controls global advertisement.
 # wallpaper = "~/Pictures/desktop.png" # absolute path or ~/; PNG only
 # wallpaper_mode = "fill" # fill: cover + crop; fit: contain; center: 1:1
 # inner_gap = 0 # 0..32 logical pixels between tiles
 # outer_gap = 0 # 0..64 logical pixels around the tiling area
+# corner_radius = 12 # 0..32; rounds the focus ring and masks window corners (0 = square 4-bar ring)
+# shadow_enabled = true # soft drop shadows under floating and gapped windows
+# shadow_radius = 24 # 0..64; focused window blur (inactive windows use 0.75x)
+# shadow_offset_y = 8 # -32..32; downward shift of the diffuse layer
+# shadow_opacity = 0.24 # 0.0..0.8; focused window (inactive windows use 0.55x)
+# shadow_color = "#231820" # #RRGGBB or #RRGGBBAA; warm espresso-plum
+# Shadows are skipped for fullscreen, maximized and flush-tiled windows
+# (tiled with inner_gap = 0 and outer_gap = 0), and when opacity or radius is 0.
+# Dim only the parent of a focused modal window; other windows are unchanged.
+# dim_behind_modal = true
+# modal_dim_strength = 0.28 # finite; clamped to 0.0..0.7; 0 disables the scrim
 # Transparent pixels and fit/center padding show background_color.
 # Wallpaper files are limited to 32 MiB and 8192x8192; symlinks are rejected.
 # Missing/invalid PNGs fall back to background_color. Reload also rereads the

@@ -1567,8 +1567,11 @@ ColumnLayout {
                 }
             }
             Caption {
-                visible: studio.hasTranslucentSurface && !studio.blurAvailable
-                text: "배경 흐림 미지원 · 불투명 표시"
+                objectName: "themeBlurStatus"
+                visible: studio.hasTranslucentSurface
+                text: studio.blurAvailable ? qsTr("배경 흐림 활성 · 아크릴·유리 지원") : qsTr("배경 흐림 미지원 · 불투명 표시")
+                Accessible.role: Accessible.StaticText
+                Accessible.name: text
             }
         }
 

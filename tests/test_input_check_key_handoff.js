@@ -11,16 +11,20 @@ const Qt = {NoModifier:0, KeypadModifier:16, ShiftModifier:1, ControlModifier:2,
     LeftButton:1, RightButton:2, MiddleButton:4, BackButton:8, ForwardButton:16};
 function fixture() {
     let observation=logic.fresh(), sources=[], keyState={observation,sources}, notify=null;
-    const atomic = cardSource.includes("property var keyState:");
+    const publishedKeys = {};
+    Object.defineProperties(publishedKeys, {
+        observation:{get:()=>observation,set:v=>{observation=v;}},
+        sources:{get:()=>sources,set:v=>{sources=v;if(notify)notify();}}
+    });
     const ctx=vm.createContext({
         Logic:logic, Qt, testing:true, windowActive:true, testPad:{activeFocus:true},
-        keyGroup:"basic", sessionGeneration:0, touchObservation:logic.freshTouch(), penObservation:[],
+        keyGroup:"basic", sessionGeneration:0, touchObservation:logic.freshTouch(), penObservation:[], publishedKeys,
         keyId:key=>key===65?"a":key===37?"left":""
     });
     Object.defineProperties(ctx, {
-        observation:{get:()=>atomic?keyState.observation:observation,set:v=>{observation=v;}},
-        heldKeySources:{get:()=>atomic?keyState.sources:sources,set:v=>{sources=v;if(notify)notify();}},
-        keyState:{get:()=>keyState,set:v=>{keyState=v;if(notify)notify();}}
+        observation:{get:()=>publishedKeys.observation},
+        heldKeySources:{get:()=>publishedKeys.sources},
+        keyState:{get:()=>keyState,set:v=>{keyState=v;}}
     });
     for (const name of ["handleKey","publishKeyState","releaseHeldKeys","retireContacts","newSession","recordClick","recordDoubleClick","recordWheel"]) {
         const at=cardSource.indexOf("    function "+name+"(");
