@@ -292,11 +292,17 @@ impl State {
                 }, event.time_msec());
             }
             InputEvent::PointerMotionAbsolute { event } => {
-                let output = self.output_geometry();
-                let location = event.position_transformed(output.size) + output.loc.to_f64();
                 if matches!(&self.backend, crate::backend::Backend::Winit(_)) {
+                    // Winit positions already belong to the host window's
+                    // coordinate plane, including its presentation transform.
+                    let output = self.output_geometry();
+                    let location = event.position_transformed(output.size) + output.loc.to_f64();
                     self.on_host_pointer_motion(location, event.time_msec(), event.time());
                 } else {
+                    // Native libinput absolute pointers use the same physical
+                    // output mapping as pen and touch, not the rotated size
+                    // alone. Relative mouse motion remains unchanged.
+                    let location = self.map_direct_input::<B, _>(&event);
                     self.on_pointer_motion(location, event.time_msec());
                 }
             }
