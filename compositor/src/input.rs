@@ -377,9 +377,16 @@ impl State {
                 self.super_tap_armed = None;
                 self.cancel_client_gesture(event.time_msec());
                 self.abort_viewport_swipe();
-                let location = touch_location.unwrap_or_else(|| self.map_direct_input::<B, _>(&event));
-                if !location.x.is_finite() || !location.y.is_finite() { return; }
                 let Some(slot) = self.physical_touches.down(&event.device().id(), event.slot()) else { return; };
+                let location = touch_location.unwrap_or_else(|| self.map_direct_input::<B, _>(&event));
+                if !location.x.is_finite() || !location.y.is_finite() {
+                    // A real down with unusable coordinates is still a contact.
+                    // Never let it disappear from a single-finger transaction.
+                    self.physical_touches.drain();
+                    self.overview_scroll.reset();
+                    self.cancel_physical_touch();
+                    return;
+                }
                 self.assist_touch.forget_orphan(slot);
                 self.discarded_overview_touches.retain(|old| *old != slot);
                 if self.overview.is_some() || !self.overview_touches.is_empty() || !self.overview_buttons.is_empty() {
