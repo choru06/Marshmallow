@@ -27,10 +27,13 @@ def open_source(source):
                 or not 0 < info.st_size <= MAX_SCREENSHOT_BYTES):
             raise ValueError('Invalid portal screenshot')
         fd = os.open(f'/proc/self/fd/{pinned}', os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
-        with os.fdopen(fd, 'rb') as stream:
-            if source_signature(os.fstat(stream.fileno())) != source_signature(info):
-                raise ValueError('Screenshot changed before copy')
-            yield stream, info
+        try:
+            with os.fdopen(fd, 'rb', closefd=False) as stream:
+                if source_signature(os.fstat(stream.fileno())) != source_signature(info):
+                    raise ValueError('Screenshot changed before copy')
+                yield stream, info
+        finally:
+            os.close(fd)
     finally:
         os.close(pinned)
 
@@ -114,6 +117,8 @@ def save_screenshot(folder, validate, cancelled):
                             or current.st_nlink != 1):
                         raise ValueError('Saved screenshot changed')
                     check_directory(destination, directory)
+                    if cancelled():
+                        raise PortalCancelled()
                     # Publish the verified inode, not a potentially replaced name.
                     os.link(f'/proc/self/fd/{fd}', target.name, dst_dir_fd=directory, follow_symlinks=True)
                     published = True
