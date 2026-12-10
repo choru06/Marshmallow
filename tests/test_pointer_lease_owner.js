@@ -42,12 +42,12 @@ function fixture(source) {
     const outer=ancestor(null),inner=ancestor(outer);
     values.control={parent:inner,focusPolicy:1,activeFocus:false,
         forceActiveFocus(){this.activeFocus=true}};
-    const names=["hold","unhold"];
+    const names=["hold","unhold","publishLeaseState"].filter(name=>source.includes("function "+name+"("));
     const code=names.map(name=>{
         const match=source.match(new RegExp("^    function "+name+"\\([^]*?\\n    }","m"));
         assert.ok(match,name);return match[0];
     }).join("\n");
-    Object.assign(values,Function("scope","with(scope){"+code+"\nreturn {hold,unhold};}")(scope));
+    Object.assign(values,Function("scope","with(scope){"+code+"\nreturn {"+names.join(",")+"};}")(scope));
     return {scope,callbacks,outer,inner,ledgers};
 }
 function check(f,expected){
@@ -101,4 +101,10 @@ test("destruction cannot acquire another lease from a notification",()=>{
     f.scope.destroying=true;
     f.callbacks.holding=held=>{if(!held){f.callbacks.holding=null;f.scope.hold()}};
     f.scope.unhold();check(f,0);
+});
+
+test("actual public holding and lease-list notifications are direct stores",()=>{
+    assert.ok(source.includes("property bool holding: false"));
+    assert.ok(source.includes("property var lockedViews: []"));
+    assert.ok(!source.includes("readonly property bool holding: leaseState.owner"));
 });

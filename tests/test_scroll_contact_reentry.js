@@ -11,18 +11,25 @@ const Logic = new Function(source + "\nreturn {fresh,acquire,begin,release,clear
 // Publish actual production function bodies through synchronous property
 // notifications, like QML count/locked bindings. No Qt timing assumption.
 function fixture() {
-    let state = Logic.fresh();
+    let state = Logic.fresh(), count = 0, locked = false;
     const scope = { Logic, presentationActive: true, dragging: false, signals: 0,
-        changed: null, delay: { running:false, restart(){this.running=true}, stop(){this.running=false} },
+        changed: null, countChanged: null, lockedChanged: null, delay: { running:false, restart(){this.running=true}, stop(){this.running=false} },
         lockStarted(){scope.signals++} };
     Object.defineProperties(scope, {
         state: {get(){return state}, set(next){
             const prior=state; state=next;
             if (scope.changed) scope.changed(prior,next);
         }},
-        locked: {get(){return state.locked}}
+        count: {get(){return count}, set(next){
+            const prior=count; count=next;
+            if (prior!==next && scope.countChanged) scope.countChanged(next);
+        }},
+        locked: {get(){return locked}, set(next){
+            const prior=locked; locked=next;
+            if (prior!==next && scope.lockedChanged) scope.lockedChanged(next);
+        }}
     });
-    const names=["acquire","beginHold","release","reset"];
+    const names=["acquire","beginHold","release","reset","publishState"];
     const functions=names.map(name=>{
         const found=qml.match(new RegExp("^( +)function "+name+"\\([^]*?\\n\\1}","m"));
         assert.ok(found,name); return found[0];
@@ -100,4 +107,42 @@ test("deactivation during publication returns no token and starts no delay",()=>
         assert.equal(s.delay.running,false);
         assert.equal(s.signals,0);
     }
+});
+
+test("public count notification can replace an acquisition without a stale locked mirror",()=>{
+    const s=fixture(); let replacement=0;
+    s.countChanged=count=>{
+        if(count===1){s.countChanged=null;s.reset();replacement=s.acquire(false)}
+    };
+    assert.equal(s.acquire(true),0);
+    assert.ok(replacement>0);
+    assert.equal(s.count,1);
+    assert.equal(s.locked,false);
+    assert.equal(s.state.leases[0],replacement);
+    s.release(replacement);
+    assert.equal(s.count,0);
+    assert.equal(s.locked,false);
+});
+test("public locked notification can replace an episode and retain its one announcement",()=>{
+    const s=fixture();let replacement=0;
+    s.lockedChanged=locked=>{
+        if(locked){s.lockedChanged=null;s.reset();replacement=s.acquire(true)}
+    };
+    assert.equal(s.acquire(true),0);
+    assert.equal(s.count,1);
+    assert.equal(s.locked,true);
+    assert.equal(s.signals,1);
+    assert.deepEqual(s.state.leases,[replacement]);
+    s.release(replacement);
+    assert.equal(s.count,0);
+    assert.equal(s.locked,false);
+});
+test("every public release notification obeys locked implies positive count",()=>{
+    const s=fixture();
+    const check=()=>assert.ok(!s.locked||s.count>0);
+    s.countChanged=check;s.lockedChanged=check;
+    const a=s.acquire(true),b=s.acquire(true);
+    s.release(a);s.release(b);
+    assert.equal(s.count,0);
+    assert.equal(s.locked,false);
 });
