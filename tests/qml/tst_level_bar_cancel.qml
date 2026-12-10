@@ -297,6 +297,63 @@ Item {
             compare(bar.awaitingEcho, false);
             compare(bar.value, bar.level);
         }
+        function test_terminal_write_target_replacement_data() {
+            return [{tag:"sent", property:"sent"}, {tag:"echo", property:"echo"}, {tag:"value", property:"value"}];
+        }
+        function test_terminal_write_target_replacement(data) {
+            bar.targetKey = "first";
+            let changed = false;
+            const replace = () => {
+                if (changed) return;
+                changed = true;
+                bar.targetKey = "second";
+                bar.level = 60;
+                bar.targetKey = "first";
+                bar.level = 30;
+            };
+            const signal = data.property === "sent" ? bar.sentChanged
+                : data.property === "echo" ? bar.unconfirmedChanged : bar.valueChanged;
+            signal.connect(replace);
+            try {
+                bar.stepBy(1);
+            } finally {
+                signal.disconnect(replace);
+            }
+            verify(changed);
+            compare(writes.count, 0);
+            compare(bar.awaitingEcho, false);
+            compare(bar.sent, 30);
+            compare(bar.value, 30);
+            bar.stepBy(1);
+            compare(writes.count, 1);
+            compare(writes.signalArguments[0][0], 35);
+        }
+        function test_mouse_press_target_change_cannot_restart_drag_timer() {
+            bar.targetKey = "first";
+            let changed = false;
+            const replace = () => {
+                if (changed) return;
+                changed = true;
+                bar.targetKey = "second";
+                bar.level = 60;
+            };
+            bar.heldChanged.connect(replace);
+            try {
+                mousePress(bar, 300, bar.height / 2);
+                mouseMove(bar, 340, bar.height / 2);
+                mouseRelease(bar, 340, bar.height / 2);
+            } finally {
+                bar.heldChanged.disconnect(replace);
+            }
+            verify(changed);
+            wait(180);
+            compare(writes.count, 0);
+            compare(bar.held, false);
+            compare(bar.value, 60);
+            mouseClick(bar, 280, bar.height / 2);
+            compare(writes.count, 1);
+            compare(writes.signalArguments[0][0], 70);
+        }
         function test_interrupted_track_press_data() {
             return [{tag: "disabled", property: "enabled"}, {tag: "hidden", property: "visible"}];
         }
