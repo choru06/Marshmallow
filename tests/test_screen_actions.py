@@ -93,7 +93,7 @@ def screen_fixture(source):
             raise AssertionError(f"Expected the production {module} import")
         imports.extend(matches)
     parts = [block(source, r"^    function " + name + r"\([^\n]*\) \{")
-             for name in ("nativeAudio", "audioAuthority", "audioAuthorityCurrent", "startNativeAudio", "finishNativeAudio", "nativeRadio", "nativeMutationScope", "deviceActionBlocked", "finishNativeRadio", "acquireRadioSlot", "finishRadioSlot", "startRadioSlot", "joinSecureWifi", "runAction", "startAction", "nextAction", "cancelFilePlace", "cancelDisplayIdentification", "hasFavoriteFolder", "openFilePlace", "discardPendingMicLevels")]
+             for name in ("nativeAudio", "audioAuthority", "audioAuthorityCurrent", "startNativeAudio", "finishNativeAudio", "nativeRadio", "nativeMutationScope", "deviceActionBlocked", "finishNativeRadio", "acquireRadioSlot", "finishRadioSlot", "startRadioSlot", "joinSecureWifi", "runAction", "startAction", "completeAction", "nextAction", "cancelFilePlace", "cancelDisplayIdentification", "hasFavoriteFolder", "openFilePlace", "discardPendingMicLevels")]
     parts.extend([
         block(source, r"^    BridgeProcess \{\n        id: action\b"),
         block(source, r"^    BridgeProcess \{\n        id: filePlaceRequest\b"),
@@ -105,7 +105,7 @@ def screen_fixture(source):
         block(source, r"^    Component\.onDestruction: \{"),
     ])
     declarations = []
-    for name in ("deviceVerbs", "actionQueue", "nativeRadioTokens", "nativeRadioBusy", "sinkSelectionBusy", "volumeTarget", "device", "actionMessage", "pendingSettingTarget",
+    for name in ("deviceVerbs", "actionQueue", "actionDispatchGate", "nativeRadioTokens", "nativeRadioBusy", "sinkSelectionBusy", "volumeTarget", "device", "actionMessage", "pendingSettingTarget",
                  "wallpaperPicking", "wallpaperPickerMessage", "filePlacePending",
                  "filePlaceFavorite", "filePlaceMessage", "filePlaceBusy", "wifiSecureJoinReady",
                  "microphoneSelectionBusy", "microphoneTarget", "wifiDisconnecting"):
@@ -317,6 +317,18 @@ QtObject {
              "requestId":request["requestId"],"ok":ok,"error":error,
              "value":{"wifi":{"enabled":enabled,"name":""},"radioControl":True,"radioSetting":enabled}}))
         QTest.qWait(10)
+
+    def test_rejected_bridge_start_releases_shared_mutation(self):
+        # A non-string argv is rejected before any Process starts.
+        self.assertFalse(call(self.a, "runAction", "volume", 42))
+        self.assertFalse(self.worker_a.property("running"))
+        self.assertEqual(self.action_a.property("mutationToken"), 0)
+        self.assertFalse(self.state.property("mutationBusy"))
+        self.assertTrue(value(self.a, "actionMessage"))
+        self.assertTrue(call(self.b, "runAction", "volume", "60"))
+        self.assertEqual(self.command(self.worker_b), ["volume", "60"])
+        self.complete(self.worker_b, {"ok": True, "value": FULL})
+        self.assertFalse(self.state.property("mutationBusy"))
 
     def test_power_profile_refuses_busy_output_and_revoked_capability(self):
         self.enable_native_radios()
