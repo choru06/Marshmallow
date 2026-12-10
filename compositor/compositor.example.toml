@@ -190,3 +190,16 @@ action = "quit"
 # [[binding]]
 # keys = "Super+Ctrl+F3"
 # action = "snap-group-restore-profile-creative"
+
+# Desktop appearance (Super+Shift+R reloads this configuration).
+# [appearance]
+# background_color = "#1F1A24"
+# wallpaper = "~/Pictures/desktop.png" # absolute path or ~/; PNG only
+# wallpaper_mode = "fill" # fill: cover + crop; fit: contain; center: 1:1
+# inner_gap = 0 # 0..32 logical pixels between tiles
+# outer_gap = 0 # 0..64 logical pixels around the tiling area
+# Transparent pixels and fit/center padding show background_color.
+# Wallpaper files are limited to 32 MiB and 8192x8192; symlinks are rejected.
+# Missing/invalid PNGs fall back to background_color. Reload also rereads the
+# file when its path is unchanged. The lock screen never shows the wallpaper.
+# Gaps shrink when needed to preserve client minimums and at least 64x64.

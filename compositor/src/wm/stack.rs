@@ -44,6 +44,8 @@ struct Entry<T> {
     workspace: u8,
     parent: Option<T>,
     layout_order: u64,
+    /// Always-on-top: kept above every unpinned entry of its workspace.
+    pinned: bool,
 }
 
 /// Numbered workspaces are available on demand; no windows are persisted.
@@ -381,15 +383,84 @@ impl<T: Clone + PartialEq> Stack<T> {
                 workspace: self.active_workspace,
                 parent: None,
                 layout_order: self.next_layout_order,
+                pinned: false,
             });
             self.next_layout_order = self.next_layout_order.saturating_add(1);
+            self.lift_pinned();
         }
     }
 
     /// Raise a window and its ancestors, keeping transient descendants above
     /// them. This changes stacking only, never workspace or minimized state.
+    /// Pinned windows always remain above unpinned ones.
     pub fn raise(&mut self, item: &T) -> bool {
-        self.raise_transient_chain(item)
+        let raised = self.raise_transient_chain(item);
+        if raised {
+            self.lift_pinned();
+        }
+        raised
+    }
+
+    pub fn is_pinned(&self, item: &T) -> bool {
+        self.position(item).is_some_and(|index| self.entries[index].pinned)
+    }
+
+    /// Marks a window always-on-top (or clears it) and re-establishes the
+    /// stacking invariant. Returns `false` for unknown windows or no change.
+    pub fn set_pinned(&mut self, item: &T, pinned: bool) -> bool {
+        let Some(index) = self.position(item) else { return false; };
+        if self.entries[index].pinned == pinned {
+            return false;
+        }
+        self.entries[index].pinned = pinned;
+        if pinned {
+            self.raise(item);
+        }
+        true
+    }
+
+    /// Moves pinned, non-minimized windows from `from` to the active workspace
+    /// so they stay visible. Returns whether any window moved.
+    pub fn carry_pinned_to_active(&mut self, from: u8) -> bool {
+        let active = self.active_workspace;
+        if from == active {
+            return false;
+        }
+        let mut moved = false;
+        for entry in &mut self.entries {
+            if entry.pinned && !entry.minimized && entry.workspace == from {
+                entry.workspace = active;
+                moved = true;
+            }
+        }
+        if moved {
+            self.lift_pinned();
+        }
+        moved
+    }
+
+    /// Stable partition: unpinned entries first, pinned entries last, then
+    /// restore parent-before-child order. No-op when nothing is pinned or the
+    /// order is already valid.
+    fn lift_pinned(&mut self) {
+        let mut seen_pinned = false;
+        let mut needs_lift = false;
+        for entry in &self.entries {
+            if entry.pinned {
+                seen_pinned = true;
+            } else if seen_pinned {
+                needs_lift = true;
+                break;
+            }
+        }
+        if !needs_lift {
+            return;
+        }
+        let (mut ordered, pinned): (Vec<_>, Vec<_>) =
+            self.entries.drain(..).partition(|entry| !entry.pinned);
+        ordered.extend(pinned);
+        self.entries = ordered;
+        self.normalize_transients();
     }
 
     pub fn remove(&mut self, item: &T) -> bool {
@@ -460,6 +531,11 @@ impl<T: Clone + PartialEq> Stack<T> {
         self.minimize_order.iter().rev().filter(move |item| self.workspace_of(item) == Some(self.active_workspace))
     }
 
+    /// Most recently minimized first, across every workspace.
+    pub fn minimized_recent_first_any_workspace(&self) -> impl Iterator<Item = &T> {
+        self.minimize_order.iter().rev()
+    }
+
     /// The topmost window that is not minimized.
     pub fn top_visible(&self) -> Option<&T> {
         self.visible_bottom_to_top().next_back()
@@ -489,6 +565,14 @@ impl<T: Clone + PartialEq> Stack<T> {
     /// Rotate only the selected visible slots, grouped by transient family.
     /// Other entries retain their slots unless ancestor ordering requires a lift.
     pub fn cycle_visible_matching(&mut self, reverse: bool, matches: impl Fn(&T) -> bool) -> bool {
+        let changed = self.cycle_visible_unpinned(reverse, matches);
+        if changed {
+            self.lift_pinned();
+        }
+        changed
+    }
+
+    fn cycle_visible_unpinned(&mut self, reverse: bool, matches: impl Fn(&T) -> bool) -> bool {
         if self.entries.iter().any(|entry| entry.parent.is_some()) {
             return self.cycle_transient_families(reverse, &matches);
         }
@@ -674,6 +758,7 @@ mod tests {
                 workspace: 1,
                 parent: None,
                 layout_order: value as u64,
+                pinned: false,
             }).collect(),
             ..Stack::default()
         };
@@ -1364,6 +1449,35 @@ mod tests {
         let mut stack = stack_of(&[1, 2, 3]);
         assert!(stack.raise(&2));
         assert_eq!(visible(&stack), vec![1, 3, 2]);
+    }
+
+    #[test]
+    fn pinned_window_stays_above_raised_and_new_windows() {
+        let mut stack = stack_of(&[1, 2, 3]);
+        assert!(stack.set_pinned(&1, true));
+        assert!(!stack.set_pinned(&1, true));
+        assert_eq!(visible(&stack), vec![2, 3, 1]);
+        stack.raise(&2);
+        stack.push(4);
+        assert_eq!(visible(&stack), vec![3, 2, 4, 1]);
+        assert!(stack.set_pinned(&1, false));
+        assert!(!stack.is_pinned(&1));
+        stack.raise(&3);
+        assert_eq!(visible(&stack), vec![2, 4, 1, 3]);
+    }
+
+    #[test]
+    fn pinned_windows_follow_active_workspace_unless_minimized() {
+        let mut stack = stack_of(&[1, 2, 3]);
+        stack.set_pinned(&1, true);
+        stack.set_pinned(&2, true);
+        stack.minimize(&2);
+        assert!(stack.switch_workspace(2));
+        assert!(stack.carry_pinned_to_active(1));
+        assert_eq!(stack.workspace_of(&1), Some(2));
+        assert_eq!(stack.workspace_of(&2), Some(1));
+        assert_eq!(stack.workspace_of(&3), Some(1));
+        assert!(!stack.carry_pinned_to_active(1));
     }
 
     #[test]

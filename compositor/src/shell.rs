@@ -181,6 +181,20 @@ struct WindowExtra {
     rule_opacity: Option<f32>,
     /// Whether `[[window_rule]]` explicitly pinned this window floating.
     rule_floating: bool,
+    /// Sticky always-on-top; mirrors the stack's z-order flag.
+    pinned: bool,
+    /// `rule_floating` as it was before the window was pinned.
+    floating_before_pin: bool,
+    /// Parked in (or summoned from) the scratchpad.
+    scratchpad: bool,
+}
+
+pub(crate) fn is_window_pinned(window: &Window) -> bool {
+    with_extra(window, |extra| extra.pinned)
+}
+
+pub(crate) fn is_window_scratchpad(window: &Window) -> bool {
+    with_extra(window, |extra| extra.scratchpad)
 }
 
 pub(crate) fn capture_initial_window_rule(
@@ -373,7 +387,10 @@ impl State {
     }
 
     pub fn top_fullscreen_window(&self) -> Option<Window> {
-        let top = self.stack.top_visible()?;
+        // Always-on-top pins never mask a fullscreen window beneath them.
+        let top = self.stack.visible_bottom_to_top().rev()
+            .find(|window| !self.stack.is_pinned(window))
+            .or_else(|| self.stack.top_visible())?;
         std::iter::once(top).chain(self.stack.ancestors(top)
             .take_while(|ancestor| self.stack.is_visible(ancestor)))
             .find(|window| has_state(window, xdg_toplevel::State::Fullscreen)).cloned()
@@ -619,6 +636,9 @@ impl State {
         with_extra(&window, |extra| {
             extra.rule_opacity = rule_effect.opacity;
             extra.rule_floating = rule_effect.is_floating();
+            extra.pinned = rule_effect.is_pinned();
+            extra.floating_before_pin = false;
+            extra.scratchpad = false;
         });
         let workspace = rule_effect
             .workspace
@@ -662,6 +682,9 @@ impl State {
         };
         self.stack.push(window.clone());
         self.stack.set_parent(&window, parent.as_ref());
+        if rule_effect.is_pinned() {
+            self.stack.set_pinned(&window, true);
+        }
         if workspace != active {
             // Set membership before publishing the foreign handle. Never map
             // a background window into Space even for a single frame.
@@ -856,9 +879,12 @@ impl State {
             return false;
         }
         let old: Vec<_> = self.stack.visible_bottom_to_top().cloned().collect();
+        let from = self.stack.active_workspace();
         if !self.stack.switch_workspace(workspace) {
             return false;
         }
+        // Pinned windows are sticky: they travel with the user.
+        self.stack.carry_pinned_to_active(from);
         self.finish_workspace_switch(workspace, old);
         true
     }
@@ -917,7 +943,9 @@ impl State {
         self.snap_groups.detach(&window);
         // The resolver and move policy both guarantee a different valid
         // workspace. No external event can interleave these stack mutations.
+        let from = self.stack.active_workspace();
         self.stack.switch_workspace(workspace);
+        self.stack.carry_pinned_to_active(from);
         self.finish_workspace_switch(workspace, old);
         self.refresh_membership_subscribers();
     }
@@ -1735,6 +1763,13 @@ impl State {
         self.needs_redraw = true;
     }
 
+    fn tiling_rect(&self, side: SnapSide, limits: SizeLimits) -> Option<Rectangle<i32, Logical>> {
+        crate::wm::geometry::snap_rect_with_gaps(self.usable_area(), side, limits,
+            self.config.appearance.inner_gap, self.config.appearance.outer_gap)
+    }
+
+    pub(crate) fn refit_tiling_gaps(&mut self) { self.refit_windows(); }
+
     /// Re-applies maximized/fullscreen geometry and keeps floating windows reachable.
     fn refit_windows(&mut self) {
         self.cancel_viewport_slide();
@@ -1751,7 +1786,7 @@ impl State {
                     self.unsnap_window(&window);
                     continue;
                 }
-                if let Some(rect) = snap_rect(usable, side, window_size_limits(&window)) {
+                if let Some(rect) = self.tiling_rect(side, window_size_limits(&window)) {
                     toplevel.with_pending_state(|state| state.size = Some(rect.size));
                     toplevel.send_pending_configure();
                     self.space.map_element(window.clone(), rect.loc, false);
@@ -1816,7 +1851,7 @@ impl State {
         let Some(side) = with_extra(window, |extra| extra.placement.side()) else {
             return;
         };
-        if snap_rect(self.usable_area(), side, window_size_limits(window)).is_some() {
+        if self.tiling_rect(side, window_size_limits(window)).is_some() {
             return;
         }
         self.clear_snap_assist_for(window);
@@ -2351,11 +2386,17 @@ impl State {
             if self.stack.viewport_enabled() { self.disable_auto_layout(); self.refresh_workspace_pointer(); }
             return;
         }
-        let limits: Vec<_> = windows.iter().map(|window| {
+        let mut limits: Vec<_> = windows.iter().map(|window| {
             let limits = window_size_limits(window);
             with_extra(window, |extra| extra.auto_layout_limits = Some(limits));
             limits
         }).collect();
+        if self.config.appearance.inner_gap > 0 || self.config.appearance.outer_gap > 0 {
+            for limits in &mut limits {
+                limits.min.w = limits.min.w.max(64);
+                limits.min.h = limits.min.h.max(64);
+            }
+        }
         let plan = if self.stack.viewport_enabled() {
             let focus = self.focused_window().and_then(|focused| windows.iter().position(|window| window == &focused)).unwrap_or(0);
             let weights: Vec<_> = windows.iter().map(|window| with_extra(window, |extra| extra.viewport_weight.unwrap_or(DEFAULT_VIEWPORT_WEIGHT))).collect();
@@ -2503,7 +2544,13 @@ impl State {
             return false;
         }
         let previous = with_extra(window, |extra| extra.placement.side());
-        if previous == Some(side) {
+        let target = self.tiling_rect(side, window_size_limits(window));
+        let same_geometry = target.is_some_and(|rect| {
+            self.space.element_location(window) == Some(rect.loc)
+                && window.toplevel().is_some_and(|toplevel| toplevel.with_pending_state(|state| state.size == Some(rect.size)))
+        });
+        if previous == Some(side) && (toggle_same || same_geometry
+            || (self.config.appearance.inner_gap == 0 && self.config.appearance.outer_gap == 0)) {
             if toggle_same {
                 self.unsnap_window(window);
             } else {
@@ -2512,7 +2559,7 @@ impl State {
             }
             return toggle_same;
         }
-        let Some(rect) = snap_rect(self.usable_area(), side, window_size_limits(window)) else {
+        let Some(rect) = target else {
             return false;
         };
         let Some(toplevel) = window.toplevel() else {
@@ -2637,6 +2684,116 @@ impl State {
             self.auto_layout_dirty = true;
             self.needs_redraw = true;
         }
+    }
+
+    /// Floats the window cleanly: leaves any snap or maximized state.
+    fn float_out_of_layout(&mut self, window: &Window) {
+        if self.is_snapped(window) {
+            self.unsnap_window(window);
+        } else if has_state(window, xdg_toplevel::State::Maximized) {
+            self.set_maximized(window, false);
+        }
+    }
+
+    /// Toggles sticky always-on-top for the focused window. A pinned window
+    /// floats above unpinned windows and follows workspace switches.
+    pub fn toggle_pin_focused(&mut self) {
+        if self.lock.is_locked() || self.overview.is_some() {
+            return;
+        }
+        let Some(window) = self.focused_window() else {
+            return;
+        };
+        if has_state(&window, xdg_toplevel::State::Fullscreen) || !self.stack.is_visible(&window) {
+            return;
+        }
+        if is_window_pinned(&window) {
+            with_extra(&window, |extra| {
+                extra.pinned = false;
+                extra.rule_floating = extra.floating_before_pin;
+                extra.floating_before_pin = false;
+            });
+            self.stack.set_pinned(&window, false);
+        } else {
+            with_extra(&window, |extra| {
+                extra.floating_before_pin = extra.rule_floating;
+                extra.rule_floating = true;
+                extra.pinned = true;
+                extra.scratchpad = false;
+            });
+            self.float_out_of_layout(&window);
+            self.stack.set_pinned(&window, true);
+        }
+        self.auto_layout_dirty = true;
+        self.sync_space();
+        self.needs_redraw = true;
+    }
+
+    /// Parks the focused window in the scratchpad: floating, unpinned, hidden.
+    pub fn move_focused_to_scratchpad(&mut self) {
+        if self.lock.is_locked() || self.overview.is_some() {
+            return;
+        }
+        let Some(window) = self.focused_window() else {
+            return;
+        };
+        if has_state(&window, xdg_toplevel::State::Fullscreen) || !self.stack.is_visible(&window) {
+            return;
+        }
+        self.snap_groups.detach(&window);
+        with_extra(&window, |extra| {
+            extra.scratchpad = true;
+            extra.rule_floating = true;
+            extra.pinned = false;
+            extra.floating_before_pin = false;
+        });
+        self.stack.set_pinned(&window, false);
+        self.float_out_of_layout(&window);
+        self.minimize(&window);
+        self.auto_layout_dirty = true;
+        self.needs_redraw = true;
+    }
+
+    /// Hides the focused scratchpad window, or summons the most recently
+    /// hidden one — from any workspace — centered on the active workspace.
+    pub fn toggle_scratchpad(&mut self) {
+        if self.lock.is_locked() || self.overview.is_some() {
+            return;
+        }
+        if let Some(window) = self.focused_window() {
+            if is_window_scratchpad(&window) && self.stack.is_visible(&window) {
+                self.minimize(&window);
+                return;
+            }
+        }
+        // Closed windows leave the stack, so only live ones are candidates.
+        let hidden = self
+            .stack
+            .minimized_recent_first_any_workspace()
+            .find(|window| is_window_scratchpad(window))
+            .cloned();
+        let Some(window) = hidden else {
+            // Nothing parked: bring an already visible scratchpad window forward.
+            let visible = self
+                .stack
+                .visible_bottom_to_top()
+                .rev()
+                .find(|window| is_window_scratchpad(window))
+                .cloned();
+            if let Some(window) = visible {
+                self.activate_window(&window);
+            }
+            return;
+        };
+        let active = self.stack.active_workspace();
+        if self.stack.workspace_of(&window) != Some(active) {
+            self.stack.move_to_workspace(&window, active);
+        }
+        let usable = self.usable_area();
+        let origin = crate::window_rules::compute_centered_origin(usable, window.geometry().size);
+        with_extra(&window, |extra| extra.minimized_at = Some(origin));
+        self.restore(&window);
+        self.needs_redraw = true;
     }
 
     pub fn set_maximized(&mut self, window: &Window, maximized: bool) {
@@ -2975,7 +3132,7 @@ impl State {
     /// Geometry in logical output coordinates, including inactive windows.
     pub(crate) fn overview_geometry(&self, window: &Window) -> Option<Rectangle<i32, Logical>> {
         if let Some(side) = with_extra(window, |extra| extra.placement.side()) {
-            return snap_rect(self.usable_area(), side, window_size_limits(window));
+            return self.tiling_rect(side, window_size_limits(window));
         }
         overview_window_geometry(&self.space, window)
     }
@@ -3460,10 +3617,9 @@ impl State {
         let members = group.members.clone();
         // Refuse to move a group whose remembered snap no longer fits;
         // otherwise the active-space refit could detach members immediately.
-        let usable = self.usable_area();
         if members.iter().any(|w| {
             with_extra(w, |extra| extra.placement.side())
-                .and_then(|side| snap_rect(usable, side, window_size_limits(w)))
+                .and_then(|side| self.tiling_rect(side, window_size_limits(w)))
                 .is_none()
         }) {
             return false;
@@ -3540,6 +3696,9 @@ mod batch_layout_tests;
 mod workspace_navigation_tests;
 
 #[cfg(test)]
+mod pin_scratchpad_tests;
+
+#[cfg(test)]
 mod app_window_tests;
 
 #[cfg(test)]
@@ -3569,6 +3728,33 @@ mod multi_output_tests {
 mod viewport_integration_tests {
     use super::*;
     use crate::test_support::TestServer;
+
+    #[test]
+    fn tiling_gaps_inset_auto_layout_and_zero_is_a_noop() {
+        let mut server = TestServer::new();
+        let mut client = server.connect();
+        let first = server.window(&mut client, 160, 120);
+        let second = server.window(&mut client, 160, 120);
+        server.state.toggle_auto_layout();
+        server.state.refresh_auto_layout();
+        let original = server.state.space.element_location(&first.window).unwrap();
+        assert_eq!(original, (0, 0).into());
+        server.state.config.appearance.inner_gap = 12;
+        server.state.config.appearance.outer_gap = 20;
+        server.state.auto_layout_dirty = true;
+        server.state.refresh_auto_layout();
+        let a = server.state.space.element_location(&first.window).unwrap();
+        let b = server.state.space.element_location(&second.window).unwrap();
+        assert_eq!(a, (20, 20).into());
+        assert_eq!(b, (406, 20).into());
+        server.state.config.appearance.inner_gap = 0;
+        server.state.config.appearance.outer_gap = 0;
+        server.state.refit_tiling_gaps();
+        server.state.auto_layout_dirty = true;
+        server.state.refresh_auto_layout();
+        assert_eq!(server.state.space.element_location(&first.window).unwrap(), original);
+        assert_eq!(server.state.space.element_location(&second.window).unwrap(), (400, 0).into());
+    }
 
     fn assigned_width(state: &State, window: &Window) -> i32 {
         let side = with_extra(window, |extra| extra.placement.side()).expect("assigned tile");

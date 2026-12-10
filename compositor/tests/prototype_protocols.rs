@@ -1031,6 +1031,56 @@ fn ipc_msg_queries_live_state_and_runs_actions() {
 }
 
 #[test]
+fn ipc_subscribe_streams_workspace_and_focus_events() {
+    use std::io::{BufRead as _, BufReader};
+
+    let comp = Compositor::start(&["--size", "640x480"]);
+    let socket_name = comp.socket.file_name().expect("socket filename");
+    let bin = env!("CARGO_BIN_EXE_marshmallow-compositor");
+
+    let mut subscriber = Command::new(bin)
+        .env("XDG_RUNTIME_DIR", &comp.runtime_dir)
+        .env("WAYLAND_DISPLAY", socket_name)
+        .args(["msg", "subscribe"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("spawn msg subscribe");
+    let (tx, rx) = std::sync::mpsc::channel::<String>();
+    let stdout = subscriber.stdout.take().expect("subscriber stdout");
+    thread::spawn(move || {
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            if tx.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    let ack = rx.recv_timeout(Duration::from_secs(5)).expect("subscribe acknowledgement");
+    assert!(ack.contains("\"subscribed\":true"), "ack={ack}");
+
+    let switch = Command::new(bin)
+        .env("XDG_RUNTIME_DIR", &comp.runtime_dir)
+        .env("WAYLAND_DISPLAY", socket_name)
+        .args(["msg", "action", "workspace-3"])
+        .output()
+        .expect("run msg action");
+    assert!(switch.status.success());
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut seen = Vec::new();
+    let found = loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        match rx.recv_timeout(remaining) {
+            Ok(line) if line == "{\"event\":\"workspace\",\"workspace\":3}" => break true,
+            Ok(line) => seen.push(line),
+            Err(_) => break false,
+        }
+    };
+    let _ = subscriber.kill();
+    let _ = subscriber.wait();
+    assert!(found, "workspace event missing; saw {seen:?}");
+}
+
+#[test]
 fn appearance_background_color_renders_custom_backdrop_pixels() {
     let comp = Compositor::start_with_config(
         &["--size", "320x240"],
@@ -1074,4 +1124,69 @@ fn appearance_background_color_renders_custom_backdrop_pixels() {
         bg[2].abs_diff(0x22) <= 2 && bg[1].abs_diff(0x44) <= 2 && bg[0].abs_diff(0x66) <= 2,
         "expected backdrop #224466 (BGR=[102,68,34]), got {bg:?}"
     );
+}
+
+#[test]
+fn wallpaper_png_renders_real_pixels_and_hides_on_lock() {
+    let png_path = std::env::temp_dir().join(format!("mm-wallpaper-{}-{}.png", std::process::id(), NEXT_ID.fetch_add(1, Ordering::Relaxed)));
+    let mut encoder = png::Encoder::new(File::create(&png_path).unwrap(), 32, 32);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    encoder.write_header().unwrap().write_image_data(&[0x10, 0xb9, 0x81, 0xff].repeat(32 * 32)).unwrap();
+    let comp = Compositor::start_with_config(
+        &["--size", "320x240"],
+        &format!("[appearance]\nwallpaper = {0:?}\nbackground_color = \"#224466\"\n", png_path.to_str().unwrap()),
+    );
+    let (mut queue, mut state) = comp.connect();
+    let qh = queue.handle();
+
+    let frame = state
+        .screencopy_manager
+        .as_ref()
+        .unwrap()
+        .capture_output(0, state.output.as_ref().unwrap(), &qh, ());
+    queue.roundtrip(&mut state).unwrap();
+    let (fmt, w, h, stride) = state.screencopy.buffer_info.expect("buffer info");
+    let (mut cap_file, cap_buf) = create_shm_buffer(
+        &comp.runtime_dir,
+        "bg_cap.shm",
+        state.shm.as_ref().unwrap(),
+        &qh,
+        w as i32,
+        h as i32,
+        fmt,
+        [0, 0, 0, 0],
+    );
+    frame.copy(&cap_buf);
+    let deadline = Instant::now() + TIMEOUT;
+    while !state.screencopy.ready && !state.screencopy.failed && Instant::now() < deadline {
+        queue.roundtrip(&mut state).unwrap();
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert!(state.screencopy.ready, "screencopy frame ready");
+
+    let mut data = vec![0u8; (stride * h) as usize];
+    cap_file.seek(SeekFrom::Start(0)).unwrap();
+    cap_file.read_exact(&mut data).unwrap();
+    for y in 0..h as usize {
+        let row = &data[y * stride as usize..y * stride as usize + w as usize * 4];
+        assert!(row.chunks_exact(4).all(|pixel| pixel == [0x81, 0xb9, 0x10, 0xff]),
+            "every captured pixel must match the emerald PNG, row {y}");
+    }
+    frame.destroy();
+    let lock = state.lock_manager.as_ref().unwrap().lock(&qh, ());
+    let deadline = Instant::now() + TIMEOUT;
+    while !state.locked && Instant::now() < deadline {
+        queue.roundtrip(&mut state).unwrap();
+    }
+    assert!(state.locked);
+    state.screencopy = ScreencopyResult::default();
+    let locked_frame = state.screencopy_manager.as_ref().unwrap()
+        .capture_output(0, state.output.as_ref().unwrap(), &qh, ());
+    queue.roundtrip(&mut state).unwrap();
+    assert!(state.screencopy.failed);
+    assert!(!state.screencopy.ready);
+    locked_frame.destroy();
+    lock.unlock_and_destroy();
+    fs::remove_file(png_path).unwrap();
 }

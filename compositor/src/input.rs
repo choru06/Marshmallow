@@ -902,6 +902,9 @@ impl State {
                 }
             }
             Action::ToggleFloating => self.toggle_floating_focused(),
+            Action::TogglePin => self.toggle_pin_focused(),
+            Action::MoveToScratchpad => self.move_focused_to_scratchpad(),
+            Action::ToggleScratchpad => self.toggle_scratchpad(),
             Action::ToggleFullscreen => {
                 if let Some(window) = self.focused_window() {
                     let fullscreen = self.top_fullscreen_window().as_ref() == Some(&window);
