@@ -76,7 +76,7 @@ MIT 라이선스의 `marshmallow-daemon`은 `companion-shell/standalone/rust/Car
 ## stb_image · Paeth predictor
 
 `apps/native/files_png_preview.py`의 Paeth 필터 threshold 판정은 [stb_image.h](
-https://github.com/nothings/stb/blob/5c205738c191bcb0abc65c4febfa9bd25ff35234/stb_image.h#L4657-L4668)의 C 구현을 Python으로 이식했습니다. Copyright (c) 2017 Sean Barrett, [선택 A MIT](https://github.com/nothings/stb/blob/5c205738c191bcb0abc65c4febfa9bd25ff35234/LICENSE). 원문 고지는 배포 Python 파일에 포함되며 전체 라이브러리 의존성은 없습니다. 고정 커밋과 변경·시험 기록은 [연구 문서](docs/research/STB-PAETH-PREVIEW.ko.md)에 있습니다.
+https://github.com/nothings/stb/blob/5c205738c191bcb0abc65c4febfa9bd25ff35234/stb_image.h#L4657-L4668)의 C 구현을 Python으로 이식했습니다. Copyright (c) 2017 Sean Barrett, [선택 A MIT](https://github.com/nothings/stb/blob/5c205738c191bcb0abc65c4febfa9bd25ff35234/LICENSE). 원문 고지는 배포 Python 파일에 포함되며 전체 라이브러리 의존성은 없습니다. 고정 커밋과 변경·시험 기록은 [연구 문서](docs/research/STB-PAETH-PREVIEW.ko.md)에 있습니다. 균일한 이전 행에서 Paeth가 Sub와 동치인 경우를 추가 활용하는 자체 최적화는 [후속 연구](docs/research/PNG-PAETH-UNIFORM-PREDECESSOR.ko.md)에 기록했습니다.
 
 ## CAM16/HCT color science
 

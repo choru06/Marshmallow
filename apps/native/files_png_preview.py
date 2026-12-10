@@ -176,6 +176,14 @@ def stream_png_preview(data, max_edge=MAX_PREVIEW_EDGE, *, sampling='nearest', c
                 row = previous
             elif mode == 4 and previous.count(0) == row_size:
                 row = sub_row(raw)
+            elif (mode == 4 and width > 1
+                  and previous[:bpp] == previous[bpp:2 * bpp]
+                  and previous == previous[:bpp] * width):
+                # A uniform preceding row has b == c after the first pixel,
+                # so Paeth is exactly Sub with an adjusted first pixel.
+                first = bytes((a + b) & 255 for a, b in zip(raw[:bpp], previous[:bpp]))
+                row = (first * width if raw.count(0, bpp) == row_size - bpp
+                       else sub_row(first + raw[bpp:]))
             elif mode in (3, 4):
                 slow_work += row_size
                 if slow_work > SLOW_FILTER_LIMIT:
