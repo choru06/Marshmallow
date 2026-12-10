@@ -192,6 +192,23 @@ class InstallTest(InstallBase):
         self.assertNotIn("theme", data["cursor"])
         self.assertIs(data["default_bindings"], True)
 
+    def test_starter_config_enables_modern_visual_defaults(self):
+        import tomllib
+        self.assertEqual(self.install()[0], 0)
+        data = tomllib.loads(self.config.read_text(encoding="utf-8"))
+        expected = {
+            "blur_enabled": True, "blur_radius": 12, "blur_passes": 3,
+            "blur_noise": 0.02, "blur_saturation": 1.12, "blur_brightness": 1.04,
+            "blur_layer_surfaces": True, "corner_radius": 12,
+            "shadow_enabled": True, "shadow_radius": 24, "shadow_offset_y": 8,
+            "shadow_opacity": 0.24, "dim_behind_modal": True, "modal_dim_strength": 0.28,
+        }
+        for key, value in expected.items():
+            with self.subTest(key=key):
+                self.assertEqual(data["appearance"].get(key), value)
+        self.assertEqual(data.get("window_animation_ms"), 160)
+        self.assertEqual(data.get("workspace_animation_ms"), 220)
+
     def test_portal_config_seeded_only_when_absent(self):
         user = self.xdg / "xdg-desktop-portal" / "marshmallow-portals.conf"
         share = self.prefix / "share" / "marshmallow-compositor" / "marshmallow-portals.conf"

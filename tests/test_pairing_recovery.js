@@ -443,7 +443,7 @@ test("switching desktop or activity on the same output does not select the previ
 // Run the real QML session functions at their process boundary. This checks the
 // asynchronous refresh contract; native Quickshell signal ordering is separate.
 function panelSession() {
-    const qml = fs.readFileSync(path.join(root, "companion-shell/PairingPanel.qml"), "utf8");
+    const qml = fs.readFileSync(path.join(root, "companion-shell/PairingPanel.qml"), "utf8").replace(/\r\n/g, "\n");
     const start = qml.indexOf("        function windowById");
     const end = qml.indexOf("\n    }\n\n    Process", start);
     assert.ok(start >= 0 && end > start);

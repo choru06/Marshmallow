@@ -400,6 +400,10 @@ default_bindings = true
 # 마우스를 올린 창으로 포커스 이동 (기본: 끔)
 focus_follows_mouse = false
 
+# 창과 작업 공간 전환 (0으로 설정하면 움직임을 끕니다)
+window_animation_ms = 160
+workspace_animation_ms = 220
+
 # 참고: Super+V 는 떠 있는 창 전환(toggle-floating)입니다.
 # 실행 중인 컴포지터는 marshmallow-msg status|outputs|windows|workspaces|action|reload 로 제어합니다.
 
@@ -410,6 +414,20 @@ inactive_border_color = "#4A3B52A6"
 background_color = "#1F1A24"
 # 비활성 창 투명도. 1.0 은 그대로, 0.94 처럼 낮추면 살짝 어두워집니다.
 inactive_opacity = 1.0
+blur_enabled = true
+blur_radius = 12
+blur_passes = 3
+blur_noise = 0.02
+blur_saturation = 1.12
+blur_brightness = 1.04
+blur_layer_surfaces = true
+corner_radius = 12
+shadow_enabled = true
+shadow_radius = 24
+shadow_offset_y = 8
+shadow_opacity = 0.24
+dim_behind_modal = true
+modal_dim_strength = 0.28
 
 [cursor]
 size = 24
