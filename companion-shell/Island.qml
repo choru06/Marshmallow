@@ -7,6 +7,7 @@ import QtQuick.Layouts
 import "icons/Fluent.js" as Fluent
 import "Format.js" as Format
 import "IslandTimerDial.js" as TimerDial
+import "ThemeCatalog.js" as Catalog
 import "ArtworkGeometry.js" as ArtworkGeometry
 
 // One compact glance, with all ongoing activities available together when opened.
@@ -799,8 +800,7 @@ FocusScope {
         property real progress: 0
         property bool sugarFinish: false
         readonly property bool solidTrack: island.theme.highContrast === true || island.theme.reduceTransparency === true
-        readonly property real gloss: Number.isFinite(island.theme.glossStrength)
-            ? Math.max(0, Math.min(100, island.theme.glossStrength)) / 100 : 0.6
+        readonly property real gloss: Catalog.opticalStrength(island.theme, "panel", "glossStrength", 60) / 100
         readonly property var pose: TimerDial.trackGeometry(width, height, progress)
         implicitHeight: 4
         radius: height / 2

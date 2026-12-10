@@ -100,3 +100,7 @@ QJSEngine은 QML 전용 .import 지시문을 직접 처리하지 않는다. 호�
 이 값은 셸 MaterialSurface의 페인트 마감, 네이티브 MallowKit의 카드·창·버튼·탭 및 입력부의 광학 강도에 적용합니다. 명시적인 컴포넌트의 강도 지정, 고대비·간소화 모드와 콘텐츠 색상 보호, GPU 효과 예산은 우선합니다. 셸의 모션/블러 셰이더와 타사 앱의 자체 렌더링을 변경하는 옵션은 아닙니다.
 
 기존 설정과 이전 프로필은 광학 채널이 빠져 있어도 사용할 수 있습니다. 이전 프로필의 부분 가져오기는 현재 채널을 보존합니다. 새 필드가 포함된 내보내기 파일은 이 기능을 모르는 이전 버전의 엄격한 가져오기 검증에서 거부될 수 있습니다.
+
+### Lightweight finish consumers
+
+Control-center tile edge lighting resolves the control role's optical strength. The Island timer track glaze resolves the panel role. These reuse the catalog's inherited/local strength contract and retain existing semantic state, accessibility, geometry and graphics-quality gates; no new Canvas or animation is allocated.

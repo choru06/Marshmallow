@@ -1227,6 +1227,36 @@ Item {
             // Reduced motion keeps static decoration but no extra animation.
             compare(face.scale, 1);
         }
+        function test_candy_finish_follows_only_control_optics() {
+            config.applyOptions(config.normalized({animationsEnabled: false, glossStrength: 60,
+                textureStrength: 45, graphicsQuality: "balanced", graphicsOnBattery: false}));
+            scene.device = {wifi: {enabled: true, name: "우리 집", state: "connected"}};
+            controls.forceActiveFocus(Qt.OtherFocusReason);
+            const tile = button("wifiToggle"), face = tile.background;
+            tryVerify(() => !tile.visualFocus && face.finishEnabled);
+            const before = Qt.size(tile.width, tile.height);
+            const inherited = JSON.stringify(face.finishProfile);
+            const optics = config.currentOptions().surfaceOptics;
+            optics.panel.glossStrength = 0;
+            optics.panel.textureStrength = 0;
+            config.surfaceOptics = optics;
+            compare(JSON.stringify(face.finishProfile), inherited);
+            config.surfaceOptics = Object.assign({}, optics, {control:{glossStrength:0, textureStrength:100}});
+            tryCompare(face, "finishEnabled", true);
+            compare(face.finishProfile.light, 0);
+            verify(face.finishProfile.shade > 0);
+            config.surfaceOptics = Object.assign({}, optics, {control:{glossStrength:100, textureStrength:0}});
+            verify(face.finishProfile.light > 0);
+            compare(face.finishProfile.shade, 0);
+            config.surfaceOptics = Object.assign({}, optics, {control:{glossStrength:0, textureStrength:0}});
+            tryCompare(face, "finishEnabled", false);
+            compare(face.color, config.berry);
+            config.surfaceOptics = Object.assign({}, optics, {control:{glossStrength:-1, textureStrength:-1}});
+            tryCompare(face, "finishEnabled", true);
+            compare(JSON.stringify(face.finishProfile), inherited);
+            compare(Qt.size(tile.width, tile.height), before);
+            verify(findChild(tile, "tileCandyCheck").visible);
+        }
         function test_wifi_status_names_each_state() {
             const cases = [
                 [{enabled: true, name: "", state: "connecting"}, "연결 중…", true],
