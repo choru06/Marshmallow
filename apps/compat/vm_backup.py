@@ -330,6 +330,9 @@ def clone(plan, destination, *, manifest, check_source=None):
                 write_manifest(directory, relative)
             else:
                 os.fsync(directory)
+            # The final sync can outlast the approved path binding. Never
+            # report success or register media from a replacement directory.
+            directory_identity(directory, path)
             return absolute_request(relative, path)
 
 
