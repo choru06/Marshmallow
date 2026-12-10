@@ -22,6 +22,18 @@ Item {
         }
     }
     Component {
+        id: shadowComponent
+        Item {
+            width: 200; height: 96
+            property alias shadow: probe
+            Shell.SurfaceShadow {
+                id: probe
+                theme: config
+                cornerRadius: 16
+            }
+        }
+    }
+    Component {
         id: nativeHostComponent
         Window {
             id: host
@@ -393,17 +405,54 @@ Item {
             compare(finish.visible, true);
         }
 
+        function test_shadow_first_use_does_not_allocate_restricted_backends_data() {
+            return [{tag:"raster",graph:false},{tag:"scene-graph",graph:true}];
+        }
+        function test_shadow_first_use_does_not_allocate_restricted_backends(data) {
+            const host = createTemporaryObject(shadowComponent, root, {visible:false});
+            verify(host !== null);
+            const shadow = host.shadow;
+            shadow.sceneGraphEnabled = data.graph;
+            const loader = findChild(shadow, "shadowRenderer");
+            verify(loader !== null);
+            compare(loader.item, null);
+            shadow.strength = 0;
+            host.visible = true;
+            wait(50);
+            compare(loader.item, null);
+            shadow.strength = 1;
+            host.visible = false;
+            wait(50);
+            compare(loader.item, null, "withdraw before first-use delivery");
+            host.visible = true;
+            tryVerify(() => loader.item !== null);
+            const cached = loader.item;
+            compare(cached.objectName, data.graph ? "shadowSceneGraph" : "shadowRaster");
+            config.applyOptions({graphicsQuality:"simple"});
+            tryCompare(cached, "visible", false);
+            compare(loader.item, cached);
+            config.applyOptions({graphicsQuality:"balanced"});
+            tryCompare(cached, "visible", true);
+            compare(loader.item, cached);
+            host.visible = false;
+            shadow.sceneGraphEnabled = !data.graph;
+            wait(50);
+            compare(loader.item, cached, "do not allocate the newly selected backend while hidden");
+            host.visible = true;
+            tryVerify(() => loader.item !== null && loader.item !== cached);
+            compare(loader.item.objectName, data.graph ? "shadowRaster" : "shadowSceneGraph");
+        }
         function test_native_hidden_window_defers_both_cached_surfaces() {
             const host = createTemporaryObject(nativeHostComponent, root);
             verify(host !== null);
             const surface = host.face;
             compare(surface.paintPresented, false);
             compare(surface.finishRaster, null);
-            const raster = findChild(surface, "shadowRaster");
-            verify(raster !== null);
-            compare(raster.width, 0);
+            compare(findChild(surface, "shadowRaster"), null);
             host.show();
             tryVerify(() => surface.paintPresented && surface.finishRaster !== null);
+            tryVerify(() => findChild(surface, "shadowRaster") !== null);
+            const raster = findChild(surface, "shadowRaster");
             const finish = surface.finishRaster;
             tryCompare(finish, "width", 200);
             tryVerify(() => raster.width > 200);

@@ -71,9 +71,42 @@ Item {
         return Lighting.elevationValues(elevation, strength,
             reservedPadding === undefined ? padding : reservedPadding);
     }
+    // An invisible or zero-strength shadow has no first-use allocation.
+    // Keep the current backend's cache across hiding and policy changes.
+    // A backend change while hidden is deferred until it has actual work.
+    readonly property var graphValues: sceneGraphEnabled
+        && FinishPolicy.shadowRaster(paintPresented, graphics, strength, depth)
+        && width > 2 * padding && height > 2 * padding ? elevationValues(depth) : null
+    readonly property var requestedRenderer: sceneGraphEnabled
+        ? (graphValues && graphValues.opacity > 0 ? sceneGraphComponent : null)
+        : (rasterRequested ? rasterComponent : null)
+    function queueRenderer() {
+        if (!renderer || !rendererTurn) return;
+        if (!requestedRenderer || renderer.sourceComponent === requestedRenderer) {
+            rendererTurn.stop();
+            return;
+        }
+        if (!rendererTurn.running) rendererTurn.start();
+    }
+    function loadRenderer() {
+        const target = requestedRenderer;
+        if (!target || renderer.sourceComponent === target) return;
+        // Re-read the live request on delivery, not the mode that queued us.
+        renderer.sourceComponent = target;
+    }
+    onRequestedRendererChanged: queueRenderer()
+    Component.onCompleted: queueRenderer()
+    Timer {
+        id: rendererTurn
+        interval: 0
+        onTriggered: shadow.loadRenderer()
+    }
     Loader {
         id: renderer
-        sourceComponent: shadow.sceneGraphEnabled ? sceneGraphComponent : rasterComponent
+        objectName: "shadowRenderer"
+        sourceComponent: null
+        // Never show a cached backend that no longer owns the selected mode.
+        visible: shadow.requestedRenderer !== null && sourceComponent === shadow.requestedRenderer
     }
     Component {
         id: rasterComponent
@@ -225,8 +258,8 @@ Item {
             readonly property real bodyWidth: Math.max(0, width - 2 * shadow.padding)
             readonly property real bodyHeight: Math.max(0, height - 2 * shadow.padding)
             // Unquantized depth is cheap on a scene graph; no JavaScript paint.
-            readonly property var values: shadow.elevationValues(shadow.depth)
-            visible: shadow.paintPresented && shadow.graphics !== "simple" && bodyWidth > 0 && bodyHeight > 0 && shadow.depth > 0 && values.opacity > 0
+            readonly property var values: shadow.graphValues || ({blur:0,offset:0,contactMix:0,opacity:0})
+            visible: shadow.graphValues !== null && values.opacity > 0
             function alphaAt(y) {
                 return Lighting.alphaAt(y, shadow.padding, bodyHeight);
             }
