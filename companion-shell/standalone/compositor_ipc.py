@@ -17,6 +17,7 @@ import time
 MAX_OUTPUT_BYTES = 262_144
 MAX_ERROR_CHARS = 300
 MAX_JSON_DEPTH = 64
+WAIT_SLICE = 0.25
 BIN_NAME = "marshmallow-compositor"
 QUERIES = ("status", "outputs", "windows", "workspaces", "reload")
 
@@ -52,10 +53,10 @@ class _OutputLimitExceeded(ValueError):
 
 def _capture(argv, *, timeout):
     """Drain both pipes without ever buffering an unbounded response."""
-    deadline = time.monotonic() + timeout
+    deadline = time.clock_gettime(time.CLOCK_BOOTTIME) + timeout
 
     def remaining():
-        left = deadline - time.monotonic()
+        left = deadline - time.clock_gettime(time.CLOCK_BOOTTIME)
         if left <= 0:
             raise subprocess.TimeoutExpired(argv, timeout)
         return left
@@ -68,7 +69,9 @@ def _capture(argv, *, timeout):
             selector.register(process.stdout, selectors.EVENT_READ, (stdout, "reply too large"))
             selector.register(process.stderr, selectors.EVENT_READ, (stderr, "error output too large"))
             while selector.get_map():
-                for key, _ in selector.select(remaining()):
+                ready = selector.select(min(WAIT_SLICE, remaining()))
+                remaining()
+                for key, _ in ready:
                     remaining()
                     buffer, message = key.data
                     # Read at most one byte beyond the limit to distinguish
@@ -80,7 +83,14 @@ def _capture(argv, *, timeout):
                     if len(buffer) + len(chunk) > MAX_OUTPUT_BYTES:
                         raise _OutputLimitExceeded(message)
                     buffer.extend(chunk)
-        code = process.wait(timeout=remaining())
+        while True:
+            try:
+                code = process.wait(timeout=min(WAIT_SLICE, remaining()))
+            except subprocess.TimeoutExpired:
+                remaining()
+                continue
+            remaining()
+            break
         return subprocess.CompletedProcess(argv, code, bytes(stdout), bytes(stderr))
     finally:
         # Do not wait for EOF from descendants or use communicate() again.

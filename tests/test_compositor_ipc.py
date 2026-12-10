@@ -8,6 +8,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 import unittest
 from unittest.mock import patch
@@ -215,6 +216,46 @@ class IPCBoundsTests(unittest.TestCase):
         raw = json.dumps({'ok': True, 'value': label, 'ratio': 1.25}).encode('ascii')
         result = self.run_child(f'os.write(1, {raw!r})\n')
         self.assertEqual(result, {'ok': True, 'value': label, 'ratio': 1.25})
+
+    def test_suspend_during_pipe_wait_expires_response(self):
+        # Advance only the boot-time clock: CLOCK_MONOTONIC excludes suspend.
+        actual_clock = time.clock_gettime
+        actual_select = ipc.selectors.DefaultSelector.select
+        offset = 0
+
+        def clock(clock_id):
+            return actual_clock(clock_id) + (offset if clock_id == time.CLOCK_BOOTTIME else 0)
+
+        def select(selector, timeout=None):
+            nonlocal offset
+            ready = actual_select(selector, timeout)
+            if ready:
+                offset = 60
+            return ready
+
+        with patch.object(ipc.time, 'clock_gettime', side_effect=clock), \
+             patch.object(ipc.selectors.DefaultSelector, 'select', select):
+            reply = self.run_child("os.write(1, b'{\"ok\":true}')\n")
+        self.assertEqual(reply, {'ok': False, 'error': 'timed out after 2s'})
+
+    def test_suspend_after_eof_before_exit_expires_response(self):
+        actual_clock = time.clock_gettime
+        actual_wait = ipc.subprocess.Popen.wait
+        offset = 0
+
+        def clock(clock_id):
+            return actual_clock(clock_id) + (offset if clock_id == time.CLOCK_BOOTTIME else 0)
+
+        def wait(process, *args, **kwargs):
+            nonlocal offset
+            code = actual_wait(process, *args, **kwargs)
+            offset = 60
+            return code
+
+        with patch.object(ipc.time, 'clock_gettime', side_effect=clock), \
+             patch.object(ipc.subprocess.Popen, 'wait', wait):
+            reply = self.run_child("os.write(1, b'{\"ok\":true}')\nos.close(1)\nos.close(2)\n")
+        self.assertEqual(reply, {'ok': False, 'error': 'timed out after 2s'})
 
     def test_closed_pipes_do_not_disable_deadline(self):
         reply = self.run_child('os.close(1)\nos.close(2)\ntime.sleep(10)\n', timeout=1)
