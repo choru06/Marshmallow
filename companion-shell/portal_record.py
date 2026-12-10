@@ -109,7 +109,14 @@ def encode_video(executable, probe, node, remote_fd, output_fd, stopped, alive, 
     # The lease includes suspend time and is independent of wall-clock edits.
     # Obtain it before launching: clock failure cannot orphan an encoder.
     end = time.clock_gettime(time.CLOCK_BOOTTIME) + MAX_SECONDS
-    process = subprocess.Popen(pipeline(executable, node, remote_fd, output_fd),
+    argv = pipeline(executable, node, remote_fd, output_fd)
+    # Preparation can outlive the portal or shell request. A stop before
+    # launch cancels selection; only a stop after launch finalizes video.
+    if not alive():
+        raise ValueError('Recording connection ended')
+    if stopped():
+        raise PortalCancelled()
+    process = subprocess.Popen(argv,
                                pass_fds=(remote_fd, output_fd), start_new_session=True,
                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                stderr=subprocess.DEVNULL)
@@ -175,10 +182,11 @@ def save_video(folder, encode, *, alive=lambda: True):
         parent = parent.parent
     folder.mkdir(parents=True, exist_ok=True)
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
-    directory = os.open(folder, flags)
     token = secrets.token_hex(16)
     stage = '.marshmallow-record-' + token + '.tmp'
     name = datetime.now().strftime('marshmallow-%Y%m%d-%H%M%S-') + token + '.webm'
+    # Name preparation may fail; acquire the directory only afterward.
+    directory = os.open(folder, flags)
     fd = None
     published = False
     try:
