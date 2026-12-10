@@ -221,6 +221,43 @@ Item {
             verify(!control.running);
         }
 
+        function test_terminal_helper_crash_during_control_publication_keeps_failure_visible() {
+            const state = make();
+            answerProbe(state, [true, true, false, false]);
+            const control = proc(state, "nightLightControl");
+            const helper = proc(state, "nightLightHelper");
+            const retry = proc(state, "nightLightRetry");
+            enable();
+            tryCompare(control, "running", true);
+            finish(control, 1);
+            tryCompare(helper, "running", true);
+            tryCompare(state, "phase", "on", 4000);
+            state.failures = 4;
+            const retire = () => {
+                if (control.purpose === "set") {
+                    helper.running = false;
+                    state.helperExited();
+                }
+            };
+            control.purposeChanged.connect(retire);
+            try {
+                enable({nightLightTemperature: 3000});
+                state.reconcile();
+                tryVerify(() => state.gaveUp);
+                tryCompare(control, "purpose", "");
+                compare(state.failures, 5);
+                compare(state.phase, "failed");
+                compare(state.statusText, "도우미 오류");
+                verify(!retry.running);
+                verify(!helper.running);
+                verify(!control.running);
+                compare(state.applied, 0);
+                verify(!state.external);
+            } finally {
+                control.purposeChanged.disconnect(retire);
+            }
+        }
+
         function test_failed_live_write_restarts_even_at_startup_temperature() {
             const state = make();
             answerProbe(state, [true, true, false, false]);

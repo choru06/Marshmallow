@@ -239,3 +239,21 @@ test("helper exit during control publication cancels dispatch to the retired own
     assert.equal(s.control.purpose,"");assert.equal(s.retryTimer.running,true);
     assert.equal(s.external,false);assert.equal(s.applied,0);
 });
+
+for (const field of ["purpose","command"]) {
+    test("final helper crash during "+field+" publication keeps terminal failure visible",()=>{
+        const s=ownedLiveControlFixture();
+        s.failures=s.Logic.maxRestarts;
+        let armed=0;
+        s.controlDeadline.restart=()=>{armed++};
+        during(s.control,field,()=>{s.helper.running=false;s.helperExited()});
+        s.reconcile();s.flush();
+        assert.equal(s.gaveUp,true);
+        assert.equal(s.failures,s.Logic.maxRestarts+1);
+        assert.equal(s.phase,"failed");
+        assert.equal(s.retryTimer.running,false);
+        assert.equal(s.applied,0);assert.equal(s.external,false);
+        assert.equal(s.control.purpose,"");assert.equal(armed,0);
+        assert.deepEqual(s.calls,[["helper",4000]]);
+    });
+}

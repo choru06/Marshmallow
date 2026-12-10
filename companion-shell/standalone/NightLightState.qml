@@ -240,9 +240,11 @@ Scope {
             control.exitCode = -1;
             controlGate.expired = false;
             control.command = command;
-            if (destroying) return false;
+            // Retirement can publish a terminal failure synchronously.
+            // Do not overwrite its phase or arm a deadline for a dead owner.
+            if (destroying || (controlGate.ownedHelper && !helper.running)) return false;
             if (kelvin !== 0 && phase !== "on") phase = "starting";
-            if (destroying) return false;
+            if (destroying || (controlGate.ownedHelper && !helper.running)) return false;
             // Arm before launch; a synchronous exit must not rearm it.
             controlDeadline.restart();
             if (destroying || (controlGate.ownedHelper && !helper.running)) return false;
