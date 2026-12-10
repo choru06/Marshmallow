@@ -1,6 +1,6 @@
 # 프로젝트 공용 에이전트 스킬
 
-Marshmallow의 Qt/QML 셸과 Rust 데몬 개발에 맞춘 스킬 8개입니다. **2026-12-05 KST**에 공개 원본과 기본 브랜치의 현재 커밋을 확인하고, 움직이는 `main` 대신 확인한 커밋에 고정해 저장했습니다. 개인 전역 설정에 설치하지 않으므로 저장소를 복제한 개발자가 같은 파일을 사용할 수 있습니다.
+Marshmallow의 Qt/QML 셸과 Rust 데몬 개발에 맞춘 스킬 12개입니다. **2026-12-05 KST**(디자인·모션 스킬 4개는 **2026-12-10 KST**)에 공개 원본과 기본 브랜치의 현재 커밋을 확인하고, 움직이는 `main` 대신 확인한 커밋에 고정해 저장했습니다. 개인 전역 설정에 설치하지 않으므로 저장소를 복제한 개발자가 같은 파일을 사용할 수 있습니다.
 
 ## 구성과 선정 이유
 
@@ -10,10 +10,14 @@ Marshmallow의 Qt/QML 셸과 Rust 데몬 개발에 맞춘 스킬 8개입니다. 
 | [qt-qml-test](skills/qt-qml-test/SKILL.md) | Qt 공식 | Qt Quick Test, 포인터·키보드 입력, 신호와 비동기 검사 | 2026-10-01 |
 | [qt-ui-design](skills/qt-ui-design/SKILL.md) | Qt 공식 | Qt 화면 설계와 접근성·다중 입력 검토 | 2026-10-01 |
 | [qt-qml-profiler](skills/qt-qml-profiler/SKILL.md) | Qt 공식 | `.qtd` 트레이스 분석, 프레임 지연과 메모리 진단 | 2026-10-01 |
+| [qt-qml-review](skills/qt-qml-review/SKILL.md) | Qt 공식 | 규칙 기반 QML 린트(48개 이상)와 바인딩·레이아웃·성능 심층 검토, 읽기 전용 | 2026-10-16 |
 | [systematic-debugging](skills/systematic-debugging/SKILL.md) | Superpowers | 재현 → 원인 추적 → 가설 검증 → 수정 | 2026-11-03 |
 | [test-driven-development](skills/test-driven-development/SKILL.md) | Superpowers | 동작 변경을 재현하는 테스트부터 구현 | 2026-09-19 |
 | [verification-before-completion](skills/verification-before-completion/SKILL.md) | Superpowers | 실행 결과를 근거로 완료·통과 여부 보고 | 2026-07-24 |
 | [rust-best-practices](skills/rust-best-practices/SKILL.md) | Apollo GraphQL 공식 | 소유권, 오류 처리, Clippy, 성능과 Rust 코드 검토 | 2026-09-28 |
+| [apple-design](skills/apple-design/SKILL.md) | Emil Kowalski | 스프링·중단 가능한 전환, 재질과 깊이, 움직임 줄이기 원칙 | 2026-12-09 |
+| [improve-animations](skills/improve-animations/SKILL.md) | Emil Kowalski | 모션 코드 감사와 실행 계획 작성, 소스 수정 없음 | 2026-12-09 |
+| [review-animations](skills/review-animations/SKILL.md) | Emil Kowalski | 모션 변경 검토, 직접 호출할 때만 실행 | 2026-11-13 |
 
 기술 적합성, 원 제작자, 공개 라이선스, 유지보수 상태와 공개 인기도를 함께 보았습니다. 웹 전용 프레임워크·배포 스킬은 이 프로젝트의 주요 구성과 맞지 않아 포함하지 않았습니다.
 
@@ -24,6 +28,7 @@ Marshmallow의 Qt/QML 셸과 Rust 데몬 개발에 맞춘 스킬 8개입니다. 
 | [TheQtCompanyRnD/agent-skills](https://github.com/TheQtCompanyRnD/agent-skills) | 585 | 2026-12-01 | `6b14b705c2cd` |
 | [obra/superpowers](https://github.com/obra/superpowers) | 332,939 | 2026-11-28 | `22f0b463e7a5` |
 | [apollographql/skills](https://github.com/apollographql/skills) | 139 | 2026-12-03 | `02e1fc572a83` |
+| [emilkowalski/skills](https://github.com/emilkowalski/skills) | 64,206 | 2026-12-09 | `5feb47473c2b` |
 
 저장소 push 일자와 스킬 자체의 변경일은 다릅니다. 최신 기본 브랜치에서 가져왔더라도 모든 스킬이 최근에 수정된 것은 아닙니다. 전체 커밋 SHA와 스킬별 최근 변경 커밋은 [skills.lock.json](skills.lock.json)에 기록했습니다.
 
@@ -66,7 +71,8 @@ QML 테스트 실행에는 Qt Quick Test 또는 프로젝트에서 사용하는 
 - `qt-qml-profiler`: Qt 경로를 찾을 때 `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`를 모두 참고하도록 했습니다.
 - `systematic-debugging`: 플러그인 전용 `superpowers:` 접두사를 제거해 함께 설치된 스킬 이름으로 연결했습니다.
 - `test-driven-development`: 기존 사용자 작업을 삭제하지 않도록 재작성 범위를 명확히 하고, 문서·설정 변경은 적절한 직접 검증을 사용하도록 했습니다.
-- Qt 스킬에는 원래 포함된 BSD-3-Clause 고지를 유지했습니다. Superpowers와 Apollo 스킬에는 각 원본 저장소의 MIT 고지를 함께 넣었습니다.
+- Emil Kowalski의 모션 스킬 3개는 원본을 그대로 두었습니다. 예시는 CSS·Motion 등 웹 기준이므로 원칙과 수치를 QML의 `Behavior`·`SpringAnimation`·`NumberAnimation`과 프로젝트 모션 토큰(`docs/design/MOTION.ko.md`, `source/design.json`)으로 옮겨 적용하고, 충돌하면 프로젝트 HIG를 따릅니다. `improve-animations`는 계획 파일을 `plans/`에 씁니다.
+- Qt 스킬에는 원래 포함된 BSD-3-Clause 고지를 유지했습니다. Superpowers, Apollo, Emil Kowalski 스킬에는 각 원본 저장소의 MIT 고지를 함께 넣었습니다.
 
 스크립트 실행 예시의 npm·CMake 명령은 저장소 구성을 먼저 확인하고 해석해야 합니다. 특히 Superpowers의 `find-polluter.sh`는 npm 프로젝트용 원본 보조 도구라 이 저장소의 기본 테스트 실행기로 사용하지 않습니다. Rust 예제는 프로젝트 MSRV인 1.75와의 호환성을 확인해야 합니다.
 
