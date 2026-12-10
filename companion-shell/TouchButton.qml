@@ -16,7 +16,17 @@ Button {
     // Plain buttons have no resting surface, for text tabs and quiet actions.
     property bool plain: false
     property bool strong: false
-    property int curve: theme.radius
+    // Concentric control radius: crisp 8..12px inside 14..20px cards. A caller
+    // may set `curve` directly or ask for a full capsule with `circular`.
+    property bool circular: false
+    property int curve: circular ? Math.round(height / 2)
+        : Math.min(12, Math.max(8, Math.round((theme.surfaceRoundness ?? theme.radius ?? 16) - 4)))
+    // Calm frosted pastel face so a normal button never disappears into its card.
+    readonly property color frostedFill: {
+        const c = theme.card;
+        const w = theme.isDark ? 0.07 : 0.55;
+        return Qt.rgba(c.r + (1 - c.r) * w, c.g + (1 - c.g) * w, c.b + (1 - c.b) * w, 1);
+    }
     property int iconSize: 21
     property string label: text
     // Why the action is unavailable, read to assistive technology only while disabled.
@@ -91,7 +101,7 @@ Button {
         raised: control.raised && !control.contrastUnavailable
         baseColor: control.contrastUnavailable ? control.theme.card
                  : control.strong ? control.theme.berry : control.plain ? "transparent"
-                 : control.filled ? control.theme.card : control.theme.paper
+                 : control.filled ? control.frostedFill : control.theme.paper
         // A thinner outline and no raised/accent-action face distinguish an
         // unavailable action without dimming its label. Selection stays intact.
         border.width: control.contrastUnavailable ? 1 : control.contrastMode ? 2 : 0

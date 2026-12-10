@@ -46,6 +46,37 @@ Rectangle {
     radius: Math.min(theme.radius, width / 2, height / 2)
     color: theme.card
 
+    // Opt-in acrylic edge (cards, floating panels): quiet outer hairline plus a
+    // 1px top specular rim. Solid and firmer when transparency is reduced.
+    property bool glassEdge: false
+    readonly property bool glassEdgeSolid: theme.reduceTransparency === true || theme.highContrast === true
+    Rectangle {
+        objectName: "mallowSurfaceHairline"
+        anchors.fill: parent
+        radius: surface.radius
+        color: "transparent"
+        antialiasing: true
+        enabled: false
+        Accessible.ignored: true
+        visible: surface.glassEdge && width > 2 && height > 2
+        border.width: 1
+        border.color: surface.theme.highContrast === true ? surface.theme.accent
+            : surface.theme.dark === true ? Qt.rgba(1, 1, 1, surface.glassEdgeSolid ? 0.18 : 0.10)
+            : Qt.rgba(surface.theme.ink.r, surface.theme.ink.g, surface.theme.ink.b, surface.glassEdgeSolid ? 0.18 : 0.09)
+    }
+    Rectangle {
+        objectName: "mallowSurfaceSpecularRim"
+        anchors.top: parent.top
+        anchors.topMargin: 1
+        anchors.horizontalCenter: parent.horizontalCenter
+        width: Math.max(0, parent.width - 2 * Math.max(2, surface.radius * 0.7))
+        height: 1
+        enabled: false
+        Accessible.ignored: true
+        visible: surface.glassEdge && !surface.glassEdgeSolid && width > 4
+        color: surface.theme.dark === true ? Qt.rgba(1, 1, 1, 0.12) : Qt.rgba(1, 1, 1, 0.65)
+    }
+
     // A single local, app-owned background is eligible for sampling. It is
     // explicitly marked by MallowWindow, never the application content tree.
     Loader {
