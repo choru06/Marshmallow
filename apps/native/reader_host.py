@@ -21,6 +21,7 @@ class ReaderHost(AppHost):
         self._store = None
         self._feeds = []
         self._status = ''
+        self._local_readback_failed = False
         self._future = None
         self._job = None
         self._batch = None
@@ -59,6 +60,10 @@ class ReaderHost(AppHost):
     def readerStatus(self):
         return self._status
 
+    @Property(bool, notify=readerStateChanged)
+    def readerRefreshRequired(self):
+        return self._local_readback_failed
+
     @Property('QVariantList', notify=readerChanged)
     def readerFeeds(self):
         return self._feeds
@@ -67,18 +72,39 @@ class ReaderHost(AppHost):
         self._status = value
         self.readerStateChanged.emit()
 
-    def _reload(self):
-        counts = self._store.unread_counts()
-        self._feeds = [dict(id=r['id'], title=r['title'], unread=counts.get(r['id'], 0)) for r in self._store.feeds()]
+    def _reload(self, *, message=None):
+        self._feeds = self._store.feed_snapshot()
+        recovered = self._local_readback_failed
+        self._local_readback_failed = False
+        if message is not None:
+            self._status = message
         self.readerChanged.emit()
+        if (recovered or message is not None) and self._store is not None:
+            self.readerStateChanged.emit()
 
-    @Slot()
+    @Slot(result=bool)
     def reloadReader(self):
-        if self._store is not None:
-            try:
-                self._reload()
-            except (ValueError, sqlite3.Error):
+        if self._store is None:
+            return False
+        try:
+            message = '저장된 구독을 다시 읽었습니다.' if self._local_readback_failed and not self.readerBusy else None
+            self._reload(message=message)
+        except (OSError, ValueError, sqlite3.Error):
+            if not self._local_readback_failed:
+                self._local_readback_failed = True
                 self._message('저장된 구독을 다시 읽지 못했습니다.')
+            return False
+        return True
+
+    def _publish_local_write(self, message):
+        # A write that returned successfully is committed. A subsequent read
+        # failure must never turn it into a failed write or invite a retry.
+        try:
+            self._reload(message=None if self.readerBusy else message)
+        except (OSError, ValueError, sqlite3.Error):
+            self._local_readback_failed = True
+            self._message(message + ' · 저장된 구독을 다시 읽지 못했습니다.')
+        return True
 
     @Slot(str, str, str, result='QVariantList')
     def readerRows(self, feed, mode, query):
@@ -125,13 +151,10 @@ class ReaderHost(AppHost):
             return False
         try:
             count = self._store.mark_read_batch(list(ids))
-            self._reload()
-            if not self.readerBusy:
-                self._message(f'{count}개 기사를 읽음으로 표시했습니다.')
-            return True
         except (ValueError, sqlite3.Error):
             self._message('기사 상태를 저장하지 못했습니다.')
             return False
+        return self._publish_local_write(f'{count}개 기사를 읽음으로 표시했습니다.')
 
     @Slot(str, result='QVariantMap')
     def readerDetail(self, aid):
@@ -233,12 +256,10 @@ class ReaderHost(AppHost):
             return False
         try:
             added = import_subscriptions(self._store, load_opml(self._local_opml(url)))
-            self._reload()
-            self._message(f'구독 {added}개 추가 · 아직 네트워크 요청을 하지 않았습니다.')
-            return True
         except (OSError, ValueError, ET.ParseError, sqlite3.Error):
             self._message('OPML을 가져오지 못했습니다. UTF-8, HTTPS 주소 및 최대 32개 구독 한도를 확인하세요. 기존 구독은 유지됩니다.')
             return False
+        return self._publish_local_write(f'구독 {added}개 추가 · 아직 네트워크 요청을 하지 않았습니다.')
 
     @Slot(QUrl, result=bool)
     def exportReaderOpml(self, url):
@@ -302,13 +323,10 @@ class ReaderHost(AppHost):
             return False
         try:
             self._store.flag(aid, field, value)
-            self._reload()
-            if not self.readerBusy:
-                self._message('')
-            return True
         except (ValueError, sqlite3.Error):
             self._message('기사 상태를 저장하지 못했습니다.')
             return False
+        return self._publish_local_write('기사 상태를 저장했습니다.')
 
     @Slot(str, result=bool)
     def removeReaderFeed(self, feed):
@@ -316,12 +334,10 @@ class ReaderHost(AppHost):
             return False
         try:
             self._store.remove(feed)
-            self._reload()
-            self._message('구독과 저장된 기사를 제거했습니다.')
-            return True
         except (ValueError, sqlite3.Error):
             self._message('구독을 제거하지 못했습니다.')
             return False
+        return self._publish_local_write('구독과 저장된 기사를 제거했습니다.')
 
     @Slot(str, str, result=bool)
     def openReaderOriginal(self, aid, confirmed_url):
