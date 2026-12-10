@@ -848,6 +848,39 @@ Item {
             verify(Math.abs(Motion.splineSlope([0, 1, 0, 1, 1, 1], 0)) <= 32);
         }
 
+        function test_retarget_does_not_retire_the_presented_surface_data() {
+            return [{tag:"ordinary", momentum:0},{tag:"kinetic", momentum:1}];
+        }
+        function test_retarget_does_not_retire_the_presented_surface(data) {
+            const theme = config({speed:0.5, motionOverrides:{dockFactor:2, entryStyle:"slide",
+                exitStyle:"sink", transitionMomentum:data.momentum}});
+            const motion = style(theme,"dock");
+            const pose = createTemporaryObject(transitionFactory,root,{style:motion,shown:false});
+            pose.shown = true;
+            tryVerify(() => pose.reveal > 0.01 && pose.reveal < 0.9,1000);
+            let retired = 0;
+            const published = [];
+            pose.runningChanged.connect(() => {
+                if (!pose.running) {
+                    ++retired;
+                    published.push([pose.reveal,pose.poseY,pose.shown]);
+                }
+            });
+            pose.shown = false;
+            compare(retired,0,"a clock handoff must not hide the native presentation");
+            verify(pose.running);
+            tryCompare(pose,"running",false,2500);
+            compare(retired,1);
+            compare(published[0][0],0);
+            compare(published[0][1],pose.exitY);
+            compare(published[0][2],false);
+            pose.shown = true;
+            tryVerify(() => pose.reveal > 0.01 && pose.reveal < 0.9,1000);
+            pose.shown = false;
+            pose.settle();
+            compare(retired,2);
+            compare(published[1],[0,pose.exitY,false]);
+        }
         function test_ordinary_dock_retarget_inherits_momentum_by_default() {
             const theme = config({speed: 0.5, motionOverrides: {dockFactor: 2, entryStyle: "slide",
                 exitStyle: "sink", curve: "spring", damping: 0}});
