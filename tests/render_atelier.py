@@ -14,9 +14,9 @@ import time
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("QT_QUICK_BACKEND", "software")
 
-from PySide6.QtCore import QObject, QMetaObject, QUrl, qVersion
+from PySide6.QtCore import QObject, QMetaObject, QPointF, QUrl, Qt, qVersion
 from PySide6.QtGui import QGuiApplication
-from PySide6.QtQuick import QQuickView
+from PySide6.QtQuick import QQuickItem, QQuickView
 from PySide6.QtTest import QTest
 from sugar_evidence import EvidenceWarnings, render_scene
 
@@ -63,6 +63,7 @@ Rectangle {
     }
     Shell.FocusScrollView {
         id: viewport
+        objectName: "atelierEvidenceViewport"
         anchors.fill: parent
         anchors.margins: 16
         Shell.ThemeStudio {
@@ -77,6 +78,7 @@ Rectangle {
             studio.mode = "recipes";
             studio.recipeScope = "all";
             studio.recipeFilter = hasSignature ? "signature" : "cozy";
+            studio["readabilityOpen"] = false;
             if (viewport.contentItem && viewport.contentItem.contentY !== undefined)
                 viewport.contentItem.contentY = 0;
         } else if (phase === 8) {
@@ -115,6 +117,37 @@ def capture(view, path):
     image = view.grabWindow()
     if image.isNull() or not image.save(str(path)):
         raise RuntimeError(f"Could not render {path}")
+
+
+def reveal_recipe(root, recipe_id):
+    """Verify the actual recipe target is inside the clipped scroll viewport."""
+    viewport = root.findChild(QQuickItem, "atelierEvidenceViewport")
+    card = root.findChild(QQuickItem, "themeRecipe_" + recipe_id)
+    if viewport is None or card is None or not card.isVisible():
+        raise RuntimeError(f"Missing visible gallery target: {recipe_id}")
+
+    def bounds():
+        p = card.mapToItem(viewport, QPointF(0, 0))
+        return [p.x(), p.y(), card.width(), card.height()]
+
+    def fits(box):
+        x, y, w, h = box
+        return (w >= 48 and h >= 48 and x >= -1 and y >= -1
+                and x + w <= viewport.width() + 1 and y + h <= viewport.height() + 1)
+
+    box = bounds()
+    if not fits(box):
+        card.forceActiveFocus(Qt.FocusReason.TabFocusReason)
+        # Exercise the real keyboard-focus reveal behavior, not a guessed offset.
+        for _ in range(20):
+            QTest.qWait(50)
+            box = bounds()
+            if fits(box):
+                break
+    if not fits(box):
+        raise RuntimeError(f"Gallery target clipped: {recipe_id}, {box}")
+    return {"card": recipe_id, "bounds": box,
+            "viewport": [viewport.width(), viewport.height()]}
 
 
 def distribution(values):
@@ -274,20 +307,23 @@ def main():
             # recipes; this is a curated visual comparison, not a pixel oracle.
             root.setProperty("phase", 7)
             QTest.qWait(250)
+            expected_recipe = "vanilla-souffle" if root.property("hasSignature") else "cloud-marshmallow"
+            gallery_bounds = reveal_recipe(root, expected_recipe)
             capture(view, dest / "signature-gallery.png")
             root.setProperty("phase", 8)
             finish_save(root)
             QTest.qWait(250)
-            expected_recipe = "vanilla-souffle" if root.property("hasSignature") else "cloud-marshmallow"
             if root.property("activeRecipe") != expected_recipe:
                 raise RuntimeError("Expected recipe was not applied")
             if root.property("hasSignature") and (root.property("decorationStrength") != 0 or
                                                   root.property("effectCount") != 0):
                 raise RuntimeError("Signature recipe contains an unexpected decorative layer")
+            applied_bounds = reveal_recipe(root, expected_recipe)
             capture(view, dest / "signature-applied.png")
             report["signature_comparison"] = {"recipe": expected_recipe,
                 "decoration_strength": root.property("decorationStrength"),
-                "effect_layers": root.property("effectCount")}
+                "effect_layers": root.property("effectCount"),
+                "gallery_target": gallery_bounds, "applied_target": applied_bounds}
             (dest / "timing.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
             warnings.verify(dest, "captured")
             view.close()
