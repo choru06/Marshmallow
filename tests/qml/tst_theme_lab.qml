@@ -395,7 +395,7 @@ Item {
             activate("recipeSubscope_gloss");
             compare(studio.recipeTarget, "global");
             compare(studio.recipeParentScope, "material");
-            verify(!control("recipeMaterialTargets").visible);
+            verify(control("recipeMaterialTargets").visible);
             const specimen = control("recipeSpecimen_custard-pudding");
             compare(specimen.values.material, before.material);
             compare(specimen.values.glossStrength, 64);
@@ -415,6 +415,40 @@ Item {
             compare(config.decorationStrength, before.decorationStrength);
             compare(config.effectLayers.join(","), "foil");
             compare(config.effectStrength, before.effectStrength);
+        }
+        function test_role_optical_recipe_targets_stage_and_apply_one_channel() {
+            config.applyOptions(config.normalized({glossStrength:11,textureStrength:23,material:"pudding",
+                surfaceOptics:{dock:{textureStrength:77},widget:{glossStrength:15}}}));
+            activate("recipeScope_material");
+            activate("recipeMaterialTarget_dock");
+            activate("recipeSubscope_gloss");
+            compare(studio.recipeTarget,"global");
+            activate("recipeMaterialTarget_control");
+            compare(studio.recipeTarget,"control");
+            const specimen = control("recipeSpecimen_custard-pudding");
+            compare(specimen.values.glossStrength,11);
+            compare(specimen.values.surfaceOptics.control.glossStrength,64);
+            compare(specimen.values.surfaceOptics.dock.textureStrength,77);
+            compare(specimen.values.surfaceOptics.widget.glossStrength,15);
+            const card = control("themeRecipe_custard-pudding");
+            compare(findChild(card,"recipeIngredientSummary").text,"버튼 · 광택 64%");
+            activate("themeDraftStart");
+            activate("themeRecipe_custard-pudding");
+            compare(config.surfaceOptics.control.glossStrength,-1);
+            compare(studio.recipeOptions.surfaceOptics.control.glossStrength,64);
+            compare(store.writeCount,0);
+            verify(studio.applyRecipeDraft()); flush();
+            compare(config.surfaceOptics.control.glossStrength,64);
+            compare(config.surfaceOptics.control.textureStrength,-1);
+            compare(config.glossStrength,11);
+            compare(config.surfaceOptics.dock.textureStrength,77);
+            compare(config.surfaceOptics.widget.glossStrength,15);
+            compare(store.writeCount,1);
+            verify(config.undoThemeChange()); flush();
+            compare(config.surfaceOptics.control.glossStrength,-1);
+            compare(config.surfaceOptics.widget.glossStrength,15);
+            activate("recipeScope_material");
+            compare(studio.recipeTarget,"dock");
         }
         function test_partial_card_describes_real_patch_and_wraps_large_type() {
             config.applyOptions(config.normalized({textScale:1.3, highContrast:true,

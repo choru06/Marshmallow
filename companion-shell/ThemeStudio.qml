@@ -19,7 +19,10 @@ ColumnLayout {
     property string recipeFilter: "all"
     property string recipeScope: "all"
     property string recipeMaterialTarget: "global"
-    readonly property string recipeTarget: recipeScope === "material" ? recipeMaterialTarget : "global"
+    property string recipeOpticalTarget: "global"
+    readonly property bool opticalScope: !!ThemeCatalog.opticalRecipeKey(recipeScope)
+    readonly property string recipeTarget: recipeScope === "material" ? recipeMaterialTarget
+        : opticalScope ? recipeOpticalTarget : "global"
     readonly property var recipeDraft: theme.themeComposition.draft
     readonly property var draftApplying: theme.themeComposition.applying
     readonly property var draftUndoStack: theme.themeComposition.undo
@@ -971,7 +974,7 @@ ColumnLayout {
         }
         GridLayout {
             objectName: "recipeMaterialTargets"
-            visible: studio.recipeScope === "material"
+            visible: studio.recipeScope === "material" || studio.opticalScope
             enabled: visible
             Layout.fillWidth: true
             columns: width >= 600 ? 5 : width >= 330 ? 3 : 2
@@ -989,12 +992,15 @@ ColumnLayout {
                     baseHeight: 48
                     curve: studio.corner(14)
                     text: (selected ? "✓ " : "") + modelData.name
-                    label: modelData.name + " 재질 가져오기"
+                    label: modelData.name + " " + studio.currentScope.name + " 가져오기"
                     accent: selected
                     Accessible.role: Accessible.RadioButton
                     Accessible.checkable: true
                     Accessible.checked: selected
-                    onClicked: studio.recipeMaterialTarget = modelData.id
+                    onClicked: {
+                        if (studio.opticalScope) studio.recipeOpticalTarget = modelData.id;
+                        else studio.recipeMaterialTarget = modelData.id;
+                    }
                 }
             }
         }
@@ -1002,7 +1008,9 @@ ColumnLayout {
             objectName: "recipeScopeDescription"
             text: (studio.recipeScope === "material" && studio.recipeTarget !== "global"
                 ? "고른 부위의 재질만 바꿉니다. 다른 부위와 강도는 유지합니다."
-                : studio.currentScope.note)
+                : studio.opticalScope && studio.recipeTarget !== "global"
+                    ? "고른 부위의 " + studio.currentScope.name + "만 직접 지정합니다. 전체 강도와 다른 채널은 유지합니다."
+                    : studio.currentScope.note) + " 카드에서 적용할 모습을 미리 볼 수 있습니다."
         }
         Caption {
             visible: (studio.recipeScope === "material" || studio.recipeScope === "body") && studio.recipeTarget === "global"

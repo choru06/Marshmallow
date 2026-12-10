@@ -74,3 +74,34 @@ test("profile import roundtrips optics and rejects invalid channel payloads",()=
     const staged=D.stage(C.startDraft(baseline),baseline,{surfaceOptics:edited.surfaceOptics});
     assert.equal(C.draftPlan(staged,baseline).patch.surfaceOptics.widget.textureStrength,0);
 });
+
+test("borrow one optical channel for a role, keep gallery keys stable and preserve independent values",()=>{
+    const current=S.normalize({...baseline,material:"pudding",highContrast:true,memo:"private",
+        surfaceOptics:{panel:{glossStrength:0,textureStrength:24},dock:{glossStrength:30,textureStrength:77},
+            widget:{glossStrength:15},control:{textureStrength:95}}});
+    for(const entry of C.recipes) for(const scope of ["gloss","texture"]) for(const role of C.surfaceRoles) {
+        const key=C.opticalRecipeKey(scope), value=entry.settings[key];
+        const patch=C.recipePatch(entry.id,scope,current,role);
+        assert.deepEqual(Object.keys(patch),["surfaceOptics"]);
+        const expected=plain(current.surfaceOptics); expected[role][key]=value;
+        assert.deepEqual(plain(patch.surfaceOptics),expected);
+        const merged=S.normalize({...current,...patch});
+        assert.deepEqual(plain(merged),{...plain(current),surfaceOptics:expected});
+        assert.equal(C.opticalStrength(merged,role,key,0),value);
+        assert.equal(C.scopeMatches(merged,entry.id,scope,role),true);
+        assert.equal(C.ingredientSummary(patch,scope,role),C.recipeMaterialTargets.find(t=>t.id===role).name+
+            " · "+(scope==="gloss"?"광택":"질감")+" "+value+"%");
+        const base=C.previewContext(current,scope,role);
+        assert.equal(Object.hasOwn(base.surfaceOptics[role],key),false);
+        assert.deepEqual(plain(base),plain(C.previewContext(merged,scope,role)));
+        assert.deepEqual(plain({...base,...C.recipePatch(entry.id,scope,base,role)}),plain(C.previewContext(merged)));
+        const draft=C.stageRecipe(C.startDraft(current),current,entry.id,scope,role);
+        const plan=C.draftPlan(draft,current);
+        assert.equal(plan.count,current.surfaceOptics[role][key]===value?0:1);
+        assert.equal(plan.conflicts.length,0);
+        assert.deepEqual(plain(S.normalize({...current,...plan.patch})),plain(merged));
+        patch.surfaceOptics[role][key]=999;
+        assert.notEqual(current.surfaceOptics[role][key],999);
+        assert.equal(C.recipePatch(entry.id,scope,current,"unknown"),null);
+    }
+});
