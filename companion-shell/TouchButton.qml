@@ -1,4 +1,5 @@
 import QtQuick
+import "ThemeCatalog.js" as Catalog
 import QtQuick.Controls
 import "SemanticKeys.js" as SemanticKeys
 import QtQuick.Layouts
@@ -16,7 +17,7 @@ Button {
     // Plain buttons have no resting surface, for text tabs and quiet actions.
     property bool plain: false
     property bool strong: false
-    property int curve: theme.radius
+    property int curve: Catalog.roleRadius(theme,"control",theme.radius)
     property int iconSize: 21
     property string label: text
     // Why the action is unavailable, read to assistive technology only while disabled.

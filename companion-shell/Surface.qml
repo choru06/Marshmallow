@@ -1,5 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
+import "ThemeCatalog.js" as Catalog
 import QtQuick.Controls
 import QtQuick.Layouts
 import Quickshell
@@ -783,8 +784,8 @@ FocusScope {
             view.reachable ? view.reachHand : "off", view.quick ? view.width - layoutWidth - view.inset : view.leading ? view.inset
                 : Math.round((view.width - layoutWidth) / 2))
         readonly property real targetY: view.full ? 0 : view.fromTop ? view.inset : view.height - layoutHeight - view.inset
-        readonly property real targetRadius: view.full ? 0 : Math.min(view.theme.surfaceRoundness !== undefined
-            ? view.theme.surfaceRoundness + 12 : 28, layoutWidth / 2, layoutHeight / 2)
+        readonly property real targetRadius: view.full ? 0 : Math.min(Catalog.roleRadius(view.theme,"panel",
+            view.theme.surfaceRoundness !== undefined ? view.theme.surfaceRoundness : 16) + 12, layoutWidth / 2, layoutHeight / 2)
         readonly property var chipPose: Motion.sharedElementPose(view.sharedSourceRect,
             Qt.rect(targetX, targetY, layoutWidth, layoutHeight), view.sharedSourceRadius, targetRadius, view.chipProgress, 1)
         x: (view.chipMorph ? chipPose.x : targetX + view.motionOffsetX) + view.paintedDragX

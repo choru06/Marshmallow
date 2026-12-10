@@ -21,6 +21,11 @@ ColumnLayout {
         values[role][key] = amount;
         editOption("surfaceOptics", values);
     }
+    function setRoleRadius(role, value) {
+        const values = Schema.normalizeSurfaceRadii(options.surfaceRadii);
+        values[role] = value;
+        editOption("surfaceRadii",values);
+    }
     spacing: 10
 
     Text {
@@ -165,7 +170,7 @@ ColumnLayout {
         objectName: "toggleRoleOptics"
         theme: settings.theme
         Layout.fillWidth: true
-        text: settings.opticsOpen ? "부위별 광택·질감 닫기" : "부위별 광택·질감 조정"
+        text: settings.opticsOpen ? "부위별 마감·형태 닫기" : "부위별 마감·형태 조정"
         label: text
         onClicked: settings.opticsOpen = !settings.opticsOpen
     }
@@ -178,7 +183,7 @@ ColumnLayout {
             objectName: "roleOpticsRole"
             theme: settings.theme
             Layout.fillWidth: true
-            label: "광택과 질감을 바꿀 부위"
+            label: "마감과 형태를 바꿀 부위"
             options: [["panel","패널"],["dock","독"],["widget","위젯"],["control","버튼"]]
             current: settings.opticsRole
             onChosen: value => settings.opticsRole = value
@@ -226,6 +231,52 @@ ColumnLayout {
                 return Object.keys(values).some(role => values[role].glossStrength >= 0 || values[role].textureStrength >= 0);
             }
             onClicked: settings.editOption("surfaceOptics",Schema.normalizeSurfaceOptics({}))
+        }
+        ColumnLayout {
+            id: shape
+            Layout.fillWidth: true
+            readonly property int localRadius: settings.options.surfaceRadii
+                ? settings.options.surfaceRadii[settings.opticsRole] : -1
+            readonly property real effectiveRadius: Catalog.roleRadius(settings.options,settings.opticsRole,
+                settings.options.surfaceRoundness)
+            TouchButton {
+                objectName: "inheritRoleRadius"
+                theme: settings.theme
+                Layout.fillWidth: true
+                text: "둥글기" + (shape.localRadius < 0 ? " · 전체와 같게" : " · 직접 조정")
+                label: text + " 전환"
+                onClicked: settings.setRoleRadius(settings.opticsRole,shape.localRadius < 0 ? shape.effectiveRadius : -1)
+            }
+            AdjustRow {
+                theme: settings.theme
+                title: "기본 둥글기"
+                keyName: "surfaceRadius_" + settings.opticsRole
+                value: shape.effectiveRadius
+                enabled: shape.localRadius >= 0
+                minimum: 8
+                maximum: 40
+                increment: 2
+                unit: " px"
+                onSettled: amount => settings.setRoleRadius(settings.opticsRole,amount)
+            }
+            Text {
+                Layout.fillWidth: true
+                text: "원형 버튼과 전체 화면은 고유한 형태를 유지해요."
+                textFormat: Text.PlainText
+                wrapMode: Text.Wrap
+                font.family: settings.theme.fontFamily
+                font.pixelSize: settings.theme.typeScale.caption + 1
+                color: settings.theme.secondary
+            }
+            TouchButton {
+                objectName: "resetRoleRadii"
+                theme: settings.theme
+                Layout.fillWidth: true
+                text: "모든 부위의 둥글기 초기화"
+                label: text
+                enabled: Object.values(settings.options.surfaceRadii || {}).some(value => value >= 0)
+                onClicked: settings.editOption("surfaceRadii",Schema.normalizeSurfaceRadii({}))
+            }
         }
     }
 }

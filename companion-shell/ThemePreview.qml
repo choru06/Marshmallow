@@ -58,6 +58,7 @@ Item {
         readonly property string decoration: preview.values.decoration || "none"
         readonly property var surfaceMaterials: preview.values.surfaceMaterials || {}
         readonly property var surfaceOptics: preview.values.surfaceOptics || ({})
+        readonly property var surfaceRadii: preview.values.surfaceRadii || ({})
         readonly property var effectLayers: preview.values.effectLayers || []
         readonly property int effectStrength: preview.values.effectStrength === undefined ? 55 : preview.values.effectStrength
         readonly property string pressResponse: preview.values.pressResponse || "classic"
@@ -124,7 +125,7 @@ Item {
         height: preview.compact ? 76 : 94
         theme: sample
         surfaceRole: "panel"
-        radius: Math.min(sample.surfaceRoundness, height / 2)
+        radius: Math.min(ThemeCatalog.roleRadius(sample,"panel",sample.surfaceRoundness), height / 2)
         color: sample.surfaceColor(false, "panel")
         SurfaceShadow {
             objectName: "previewSurfaceShadow"
@@ -153,7 +154,7 @@ Item {
             theme: sample
             surfaceRole: "control"
             decorative: false
-            radius: Math.min(sample.surfaceRoundness, height / 2)
+            radius: Math.min(ThemeCatalog.roleRadius(sample,"control",sample.surfaceRoundness), height / 2)
             color: sample.surfaceColor(false, "control")
             border.width: 1
             border.color: sample.stroke
@@ -177,7 +178,7 @@ Item {
             theme: sample
             surfaceRole: "widget"
             decorative: false
-            radius: height * 0.36
+            radius: Math.min(height / 2, ThemeCatalog.roleRadius(sample,"widget",height * 0.36))
             color: sample.surfaceColor(false, "widget")
             border.width: 1
             border.color: sample.stroke
@@ -213,7 +214,7 @@ Item {
         theme: sample
         surfaceRole: "dock"
         color: sample.surfaceColor(false, "dock")
-        radius: height / 2
+        radius: Math.min(height / 2, ThemeCatalog.roleRadius(sample,"dock",height) * (preview.compact ? 0.5 : 1))
         decorative: false
         SurfaceShadow {
             theme: sample

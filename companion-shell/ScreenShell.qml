@@ -1,5 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
+import "ThemeCatalog.js" as Catalog
 import "motion.js" as Motion
 import "ReachLayout.js" as Reach
 import QtQuick.Controls as QQC
@@ -2019,7 +2020,7 @@ Scope {
             y: scene.flatClock ? 0 : lead.floatingGeometry.y
             width: scene.flatClock ? parent.width - 2 * leadShadow.padding : leadButton.implicitWidth
             height: 32
-            radius: Math.min(scene.theme.radius, width / 2, height / 2)
+            radius: Math.min(Catalog.roleRadius(scene.theme,"dock",scene.theme.radius), width / 2, height / 2)
             antialiasing: radius > 0
             color: leadButton.down || leadSwipe.active ? scene.theme.pressed : leadButton.hovered ? scene.theme.hover
                  : scene.flatClock ? "transparent" : scene.dockColor
@@ -2405,7 +2406,7 @@ Scope {
             y: scene.flatClock ? 0 : top.floatingGeometry.y
             width: scene.flatClock ? parent.width - 2 * statusShadow.padding : status.implicitWidth
             height: 32
-            radius: Math.min(scene.theme.radius, width / 2, height / 2)
+            radius: Math.min(Catalog.roleRadius(scene.theme,"dock",scene.theme.radius), width / 2, height / 2)
             antialiasing: radius > 0
             color: status.visualFocus || status.down || statusSwipe.active ? scene.theme.pressed
                    : status.hovered ? scene.theme.hover : scene.flatClock ? "transparent" : scene.dockColor
@@ -3035,7 +3036,7 @@ Scope {
                 + (scene.startupReveal ? scene.startupReveal.dockY : 0)
             width: parent.width - 2 * dockShadow.padding
             height: dock.baseHeight - 2 * dockShadow.padding
-            radius: Math.min(typeof scene.theme.surfaceRoundness === "number" ? scene.theme.surfaceRoundness + 8 : height / 2, width / 2, height / 2)
+            radius: Math.min(Catalog.roleRadius(scene.theme,"dock", typeof scene.theme.surfaceRoundness === "number" ? scene.theme.surfaceRoundness : Math.max(0,height / 2 - 8)) + 8, width / 2, height / 2)
             antialiasing: radius > 0
             color: scene.dockColor
             glassStrength: dockMotion.resolved.surfaceGlass

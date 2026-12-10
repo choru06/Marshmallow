@@ -1,5 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
+import "ThemeCatalog.js" as Catalog
 import QtQuick.Layouts
 import "WidgetLayout.js" as WidgetLayout
 import "motion.js" as Motion
@@ -299,7 +300,7 @@ FocusScope {
         readonly property real heightWithoutSettings: implicitHeight - header.implicitHeight + headerTitle.implicitHeight
         readonly property real heightWithSettings: implicitHeight - header.implicitHeight
             + Math.max(headerTitle.implicitHeight, settingsButton.implicitHeight)
-        radius: typeof board.theme.surfaceRoundness === "number" ? board.theme.surfaceRoundness : 24
+        radius: Catalog.roleRadius(board.theme,"widget",typeof board.theme.surfaceRoundness === "number" ? board.theme.surfaceRoundness : 24)
         // DesktopWidgets has no compositor blur region; keep its text bed opaque.
         color: typeof board.theme.surfaceColor === "function"
                ? board.theme.surfaceColor(false, "widget") : board.shell.panelColor

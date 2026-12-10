@@ -1,4 +1,5 @@
 import QtQuick
+import "ThemeCatalog.js" as Catalog
 import "motion.js" as Motion
 import "PointerPullLogic.js" as PullLogic
 
@@ -14,7 +15,7 @@ MaterialSurface {
     property bool strong: false
     // Only surfaces that float above the page cast a shadow. Controls inside a sheet stay flat.
     property bool raised: false
-    property real curve: theme.radius
+    property real curve: Catalog.roleRadius(theme,"control",theme.radius)
     readonly property color foreground: strong ? theme.paper : selected && !visualPressed && !keyboardFocus ? theme.berry : theme.ink
     property color baseColor: filled ? theme.card : theme.paper
     surfaceRole: "control"
