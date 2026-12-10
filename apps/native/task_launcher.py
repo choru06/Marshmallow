@@ -145,14 +145,17 @@ def _register(folder, directory, expected, desktop_id):
     with _staging_stream(directory, temporary) as stream:
         owned = _inode(os.fstat(stream.fileno()))
         published = False
+        written = None
         try:
             stream.write(expected)
             stream.flush()
             os.fchmod(stream.fileno(), 0o644)
+            written = _signature(os.fstat(stream.fileno()))
             os.fsync(stream.fileno())
             _check_directory(folder, directory)
             staged = _entry_stamp(directory, temporary)
-            if staged is None or _signature(staged) != _signature(os.fstat(stream.fileno())):
+            if (staged is None or _signature(staged) != written
+                    or _signature(os.fstat(stream.fileno())) != written):
                 raise ValueError('launcher staging file changed')
             try:
                 # Publish the pinned, synced inode rather than resolving the
@@ -167,15 +170,29 @@ def _register(folder, directory, expected, desktop_id):
             # Only clean up our own inode, never an observed replacement.
             staged = _entry_stamp(directory, temporary)
             if staged is not None and _inode(staged) == owned:
-                os.unlink(temporary, dir_fd=directory)
-                # Persist the publication and removal of the staging name.
-                os.fsync(directory)
+                signature = _signature(staged)
+                # A successful link changes link count and ctime, but not the
+                # content metadata. Before publication require the full stamp.
+                unchanged = written is None or signature == written
+                if published:
+                    unchanged = signature[:4] == written[:4] and signature[5:7] == written[5:7]
+                if unchanged:
+                    os.unlink(temporary, dir_fd=directory)
+                    # Persist the publication and removal of the staging name.
+                    os.fsync(directory)
         _check_directory(folder, directory)
         if published:
             named = _entry_stamp(directory, desktop_id)
             if named is None or _inode(named) != owned:
                 return 'conflict'
-        return _inspect(directory, expected, desktop_id)[0]
+        state, signature = _inspect(directory, expected, desktop_id)
+        _check_directory(folder, directory)
+        if state == 'registered':
+            named = _entry_stamp(directory, desktop_id)
+            if (named is None or _signature(named) != signature
+                    or (published and signature[:2] != owned)):
+                return 'conflict'
+        return state
 
 
 def _exchange_entries(directory, staged_name, desktop_id):
@@ -195,22 +212,25 @@ def _upgrade(folder, directory, expected, desktop_id, previous, signature):
     with _staging_stream(directory, temporary) as stream:
         owned = _inode(os.fstat(stream.fileno()))
         written = None
+        exchanged = False
         try:
             stream.write(expected)
             stream.flush()
             os.fchmod(stream.fileno(), 0o644)
-            os.fsync(stream.fileno())
             written = _signature(os.fstat(stream.fileno()))
+            os.fsync(stream.fileno())
             _check_directory(folder, directory)
             if _inspect(directory, previous, desktop_id) != ('registered', signature):
                 return 'conflict'
             staged = _entry_stamp(directory, temporary)
-            if staged is None or _signature(staged) != written:
+            if (staged is None or _signature(staged) != written
+                    or _signature(os.fstat(stream.fileno())) != written):
                 return 'conflict'
 
             # An exchange retains the displaced entry even if an outside writer
             # changes the live name after the final preflight observation.
             _exchange_entries(directory, temporary, desktop_id)
+            exchanged = True
             state, installed = _inspect(directory, expected, desktop_id)
             if state != 'registered' or installed[:-1] != written[:-1]:
                 return 'conflict'
@@ -232,19 +252,28 @@ def _upgrade(folder, directory, expected, desktop_id, previous, signature):
                     or named is None or _signature(named) != displaced):
                 return 'conflict'
             os.unlink(temporary, dir_fd=directory)
-            return 'registered'
         finally:
             staged = _entry_stamp(directory, temporary)
             if staged is not None and _inode(staged) == owned:
                 # Remove only our own stage. An edited replacement is preserved
                 # even if the editor kept the original inode.
-                if written is None or _signature(staged)[:-1] == written[:-1]:
+                signature = _signature(staged)
+                unchanged = written is None or signature == written
+                if exchanged:
+                    unchanged = signature[:-1] == written[:-1]
+                if unchanged:
                     os.unlink(temporary, dir_fd=directory)
                     staged = None
             os.fsync(directory)
             if staged is not None:
                 raise OSError(errno.ESTALE, f'desktop entry preserved as {temporary}')
 
+        # The final cleanup fsync can itself span a pathname replacement.
+        _check_directory(folder, directory)
+        current = _entry_stamp(directory, desktop_id)
+        if current is None or _signature(current) != installed:
+            return 'conflict'
+        return 'registered'
 
 def manage_entry(data, expected, action, *, desktop_id=DESKTOP_ID, managed=None, legacy=()):
     if (desktop_id not in DESKTOP_IDS and desktop_id != 'org.marshmallow.compat.desktop'

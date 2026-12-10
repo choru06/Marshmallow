@@ -87,3 +87,78 @@ class LauncherDescriptorTests(unittest.TestCase):
         self.assertEqual(stage.read_bytes(), b'external')
         self.assertEqual(retired.read_bytes(), b'')
         self.assertFalse(self.path.exists())
+
+    def test_register_preserves_stage_edited_during_file_sync(self):
+        original = os.fsync
+        edited = []
+
+        def change(fd):
+            original(fd)
+            stages = list(self.folder.glob('.mallow-task-*'))
+            if stages and not edited:
+                stage = stages[0]
+                stage.write_bytes(b'outside edit')
+                edited.append(stage)
+
+        with patch.object(launcher.os, 'fsync', side_effect=change):
+            with self.assertRaisesRegex(ValueError, 'staging file changed'):
+                self.manage('register')
+        self.assertFalse(self.path.exists())
+        self.assertEqual(edited[0].read_bytes(), b'outside edit')
+
+    def test_register_final_read_cannot_report_retired_directory(self):
+        original = launcher._inspect
+        retired = self.data / 'retired'
+
+        def change(*args):
+            result = original(*args)
+            if result[0] == 'registered':
+                self.folder.rename(retired)
+                self.folder.mkdir(mode=0o700)
+                self.path.write_bytes(b'external')
+            return result
+
+        with patch.object(launcher, '_inspect', side_effect=change):
+            with self.assertRaises(PermissionError):
+                self.manage('register')
+        self.assertEqual(self.path.read_bytes(), b'external')
+        self.assertEqual((retired / self.path.name).read_bytes(), self.entry)
+
+    def test_upgrade_final_directory_sync_replacement_is_not_success(self):
+        import stat
+        self.path.write_bytes(self.previous)
+        original = os.fsync
+        syncs = []
+
+        def change(fd):
+            original(fd)
+            if stat.S_ISDIR(os.fstat(fd).st_mode):
+                syncs.append(1)
+                if len(syncs) == 2:
+                    other = self.folder / 'replacement'
+                    other.write_bytes(b'external')
+                    other.replace(self.path)
+
+        with patch.object(launcher.os, 'fsync', side_effect=change):
+            self.assertEqual(self.manage('register', legacy=(self.previous,)), 'conflict')
+        self.assertEqual(len(syncs), 2)
+        self.assertEqual(self.path.read_bytes(), b'external')
+
+    def test_upgrade_preserves_legacy_and_stage_edited_during_file_sync(self):
+        self.path.write_bytes(self.previous)
+        original = os.fsync
+        edited = []
+
+        def change(fd):
+            original(fd)
+            stages = list(self.folder.glob('.mallow-upgrade-*'))
+            if stages and not edited:
+                stage = stages[0]
+                stage.write_bytes(b'outside edit')
+                edited.append(stage)
+
+        with patch.object(launcher.os, 'fsync', side_effect=change):
+            with self.assertRaisesRegex(OSError, 'preserved as'):
+                self.manage('register', legacy=(self.previous,))
+        self.assertEqual(self.path.read_bytes(), self.previous)
+        self.assertEqual(edited[0].read_bytes(), b'outside edit')
