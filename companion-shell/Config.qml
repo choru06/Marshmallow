@@ -43,6 +43,7 @@ Scope {
     property bool onBatteryPower: false
     readonly property string effectiveGraphicsQuality: graphicsOnBattery && onBatteryPower ? "simple" : graphicsQuality
     property var surfaceOptics: SettingsSchema.normalizeSurfaceOptics({})
+    property var surfaceRadii: SettingsSchema.normalizeSurfaceRadii({})
     property var surfaceMaterials: ({panel: "inherit", dock: "inherit", widget: "inherit", control: "inherit"})
     property var favoriteThemes: []
     // Private local paths, excluded from appearance profiles.

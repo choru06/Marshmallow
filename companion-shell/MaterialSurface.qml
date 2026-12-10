@@ -74,7 +74,7 @@ Rectangle {
         const value = overrideValue >= 0 ? overrideValue : Catalog.opticalStrength(theme,surfaceRole,key,fallback);
         return typeof value === "number" && isFinite(value) ? Math.max(0, Math.min(100, value)) : fallback;
     }
-    radius: theme.surfaceRoundness !== undefined ? theme.surfaceRoundness : theme.radius
+    radius: Catalog.roleRadius(theme,surfaceRole,theme.surfaceRoundness !== undefined ? theme.surfaceRoundness : theme.radius)
     color: theme.card
     antialiasing: radius > 0
 

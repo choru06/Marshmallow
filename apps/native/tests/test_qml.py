@@ -8264,6 +8264,33 @@ class QmlTests(unittest.TestCase):
         self.assertEqual(bar.property("currentIndex"), 1)
         self.assertFalse(self.warnings, self.warnings)
 
+    def test_role_curvature_changes_faces_not_input_geometry(self):
+        self.load("gallery", radius=24, appearance_settings={
+            "surfaceRadii": {"widget": 36, "control": 8}, "surfaceMaterials": {"widget": "paper", "control": "jelly"}})
+        button = self.item("sampleNormalButton")
+        tab = self.item("tabDialogs")
+        card = self.item("sampleRoleCard")
+        face, tab_face = button.property("background"), tab.property("background")
+        self.assertEqual(face.property("radius"), 8)
+        self.assertEqual(tab_face.property("radius"), 8)
+        self.assertEqual(card.property("radius"), min(36, card.width() / 2, card.height() / 2))
+        bounds = (button.x(), button.y(), button.width(), button.height(),
+                  tab.x(), tab.y(), tab.width(), tab.height())
+        self.host._appearance_settings["surfaceRadii"] = {"widget": 12, "control": 18}
+        self.assertTrue(self.host.selectTheme("Mint", False, 32, True))
+        QTest.qWait(50)
+        self.assertEqual(face.property("radius"), min(18, face.width() / 2, face.height() / 2))
+        self.assertEqual(tab_face.property("radius"), min(18, tab_face.width() / 2, tab_face.height() / 2))
+        self.assertEqual(card.property("radius"), min(12, card.width() / 2, card.height() / 2))
+        self.assertEqual((button.x(), button.y(), button.width(), button.height(),
+                          tab.x(), tab.y(), tab.width(), tab.height()), bounds)
+        tab.forceActiveFocus()
+        QTest.keyClick(self.window, Qt.Key.Key_Return)
+        self.assertTrue(tab.property("checked"))
+        self.assertEqual(self.host.theme["controlMaterial"], "jelly")
+        self.assertEqual(self.host.theme["cardMaterial"], "paper")
+        self.assertFalse(self.warnings, self.warnings)
+
     def test_tab_control_material_respects_roles_and_semantic_states(self):
         self.load("gallery", appearance_settings={
             "material": "milk", "surfaceMaterials": {"widget": "paper", "control": "marshmallow"},

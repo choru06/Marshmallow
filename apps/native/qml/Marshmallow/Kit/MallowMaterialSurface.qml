@@ -40,7 +40,8 @@ Rectangle {
     readonly property bool gpuActive: optics.status === Loader.Ready
     readonly property bool localBlurActive: blur.status === Loader.Ready
     readonly property bool finishActive: finish.status === Loader.Ready
-    radius: Math.min(theme.radius, width / 2, height / 2)
+    property real inheritedRadius: theme.radius
+    radius: Math.min(Catalog.roleRadius(theme,surfaceRole,inheritedRadius), width / 2, height / 2)
     color: theme.card
 
     // Opt-in acrylic edge (cards, floating panels): quiet outer hairline plus a

@@ -70,6 +70,7 @@ Item {
         readonly property string decoration: preview.values.decoration || "none"
         readonly property var surfaceMaterials: preview.values.surfaceMaterials || {}
         readonly property var surfaceOptics: preview.values.surfaceOptics || ({})
+        readonly property var surfaceRadii: preview.values.surfaceRadii || ({})
         readonly property var effectLayers: preview.values.effectLayers || []
         readonly property int effectStrength: preview.values.effectStrength === undefined ? 55 : preview.values.effectStrength
         readonly property string pressResponse: preview.values.pressResponse || "classic"
@@ -130,7 +131,7 @@ Item {
         height: preview.compact ? 76 : Math.min(108, preview.height - 64)
         theme: sample
         surfaceRole: "panel"
-        radius: Math.min(sample.surfaceRoundness, preview.compact ? 10 : 14)
+        radius: Math.min(width / 2, height / 2, ThemeCatalog.roleRadius(sample,"panel",Math.min(sample.surfaceRoundness, preview.compact ? 10 : 14)))
         color: sample.surfaceColor(preview.simulatedBackdrop, "panel")
         SurfaceShadow {
             objectName: "previewSurfaceShadow"
@@ -160,7 +161,7 @@ Item {
             theme: sample
             surfaceRole: "control"
             decorative: false
-            radius: Math.min(sample.surfaceRoundness, 8)
+            radius: Math.min(width / 2, height / 2, ThemeCatalog.roleRadius(sample,"control",Math.min(sample.surfaceRoundness, 8)))
             color: sample.surfaceColor(false, "control")
             border.width: 1
             border.color: sample.stroke
@@ -178,7 +179,7 @@ Item {
             y: controlSpecimen.y
             width: controlSpecimen.width
             height: controlSpecimen.height
-            radius: 8
+            radius: controlSpecimen.radius
             color: sample.berry
             Text {
                 anchors.centerIn: parent
@@ -211,7 +212,7 @@ Item {
             theme: sample
             surfaceRole: "widget"
             decorative: false
-            radius: 8
+            radius: Math.min(width / 2, height / 2, ThemeCatalog.roleRadius(sample,"widget",8))
             color: sample.surfaceColor(false, "widget")
             border.width: 1
             border.color: sample.stroke
@@ -243,7 +244,7 @@ Item {
         theme: sample
         surfaceRole: "dock"
         color: sample.surfaceColor(preview.simulatedBackdrop, "dock")
-        radius: height / 2
+        radius: Math.min(height / 2, ThemeCatalog.roleRadius(sample,"dock",height) * (preview.compact ? 0.5 : 1))
         decorative: false
         SurfaceShadow {
             theme: sample
