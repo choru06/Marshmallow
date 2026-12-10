@@ -27,7 +27,7 @@ def entry_identity(info):
     return (info.st_dev, info.st_ino, info.st_mode, info.st_size,
             info.st_mtime_ns, info.st_ctime_ns)
 
-def _rename_noreplace(source_fd, name, destination_fd):
+def _rename_noreplace(source_fd, name, destination_fd, cancel=None):
     libc = ctypes.CDLL(None, use_errno=True)
     rename = getattr(libc, 'renameat2', None)
     if rename is None:
@@ -36,6 +36,10 @@ def _rename_noreplace(source_fd, name, destination_fd):
                        ctypes.c_char_p, ctypes.c_uint]
     rename.restype = ctypes.c_int
     encoded = os.fsencode(name)
+    # Cancellation may arrive during final observations or libc preparation.
+    # Once rename succeeds, finish verification rather than rolling back.
+    if cancel is not None:
+        check_cancel(cancel)
     if rename(source_fd, encoded, destination_fd, encoded, 1):
         code = ctypes.get_errno()
         raise OSError(code, os.strerror(code), name)

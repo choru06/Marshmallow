@@ -18,8 +18,12 @@ def _check_destination_directory(path, directory, nofollow_parent=False):
 
 @contextmanager
 def publish_new_file(path, *, nofollow_parent=False, expected_directory=None, readable=False,
-                     prefix=".mallow-notes-", before_publish=None):
-    """Write a private temporary file and publish without replacing a name."""
+                     prefix=".mallow-notes-", before_publish=None, before_link=None):
+    """Write privately and publish without replacement.
+
+    before_publish may revalidate the source; before_link is a cheap final
+    cancellation check after the destination/staging observations.
+    """
     path = Path(path)
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC
     if nofollow_parent:
@@ -65,6 +69,8 @@ def publish_new_file(path, *, nofollow_parent=False, expected_directory=None, re
                     raise OSError(errno.ESTALE, os.strerror(errno.ESTALE), path)
                 # Linux linkat with AT_SYMLINK_FOLLOW publishes the pinned
                 # inode, not a potentially replaced staging pathname.
+                if before_link is not None:
+                    before_link()
                 os.link(f'/proc/self/fd/{fd}', path.name, dst_dir_fd=directory,
                         follow_symlinks=True)
                 published = True

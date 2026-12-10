@@ -264,7 +264,8 @@ def export_backup(kind, store, path, *, cancel=None):
         _cancel(cancel)
         store._storage.check()
 
-    with publish_new_file(path, before_publish=before_publish) as stream:
+    with publish_new_file(path, before_publish=before_publish,
+                          before_link=lambda: _cancel(cancel)) as stream:
         def write(value, hashed=True):
             nonlocal total
             _cancel(cancel)
