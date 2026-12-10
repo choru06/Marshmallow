@@ -84,6 +84,8 @@ Item {
     property bool rejected: false
     property bool claimed: false
     property bool finishing: false
+    // Guard final velocity publication without ending the visual drag yet.
+    property bool terminalPreparing: false
     property bool terminalRevoked: false
     property var primaryPoint: null
     property point origin: Qt.point(0, 0)
@@ -115,7 +117,7 @@ Item {
     function begin(handler, point) {
         // Qt does not promise which sibling PointHandler gets the first finger.
         // Elect its observer instead of treating one particular handler as extra.
-        if (!canPresent() || finishing || tracking || rejected || (pointer.active && extraPoint.active)) {
+        if (!canPresent() || finishing || terminalPreparing || tracking || rejected || (pointer.active && extraPoint.active)) {
             cancel();
             return;
         }
@@ -133,7 +135,7 @@ Item {
         if (handler === primaryPoint) update(point);
     }
     function update(point) {
-        if (!tracking || rejected || finishing) return;
+        if (!tracking || rejected || finishing || terminalPreparing) return;
         const dx = point.scenePosition.x - origin.x;
         const dy = point.scenePosition.y - origin.y;
         if (!Number.isFinite(dx) || !Number.isFinite(dy)) { cancel(); return; }
@@ -158,7 +160,7 @@ Item {
         displacement = primary;
     }
     function finish(handler, point) {
-        if (!tracking || finishing || handler !== primaryPoint) return;
+        if (!tracking || finishing || terminalPreparing || handler !== primaryPoint) return;
         lostGrabCheck.stop();
         if (rejected) {
             // Keep other still-held contacts quarantined. The final passive
@@ -173,14 +175,21 @@ Item {
         if (!canPresent()) { cancel(); return; }
         const hadGrab = claimed && !rejected;
         const age = Date.now() - lastMoveTime;
-        if (age < 0 || age > 100) speed = 0;
-        visualSpeed = Gesture.releaseVisualVelocity(visualSpeed, age);
-        const rawResult = hadGrab ? Gesture.commitDirection(displacement, speed, direction,
+        const finalSpeed = age < 0 || age > 100 ? 0 : speed;
+        const finalVisualSpeed = Gesture.releaseVisualVelocity(visualSpeed, age);
+        const rawResult = hadGrab ? Gesture.commitDirection(displacement, finalSpeed, direction,
             effectiveCommitDistance, effectiveMinimumFlickDistance, effectiveFlickVelocity) : 0;
         const result = holdDuration <= 0 || (holdReadyDirection === rawResult
             && Math.abs(displacement) >= effectiveCommitDistance) ? rawResult : 0;
         terminalRevoked = false;
+        // Velocity bindings also notify synchronously. Protect this phase
+        // before publishing either value; keep active=true until the final
+        // visual momentum is available to the existing release consumers.
+        terminalPreparing = true;
+        speed = finalSpeed;
+        visualSpeed = finalVisualSpeed;
         finishing = true;
+        terminalPreparing = false;
         tracking = false;
         if (hadGrab) {
             // Publishing active=false/tracking=false may synchronously hide,
@@ -204,15 +213,18 @@ Item {
         rejected = false;
     }
     function cancel() {
-        if (finishing) {
+        if (finishing || terminalPreparing) {
             terminalRevoked = true;
             return;
         }
         lostGrabCheck.stop();
         const hadGrab = claimed;
         // System interruption (second finger, rotation, lost grab) has no fling.
+        // Guard the publication as well: a velocity observer may cancel again.
+        terminalPreparing = true;
         visualSpeed = 0;
         finishing = true;
+        terminalPreparing = false;
         rejected = pressed; // Reject the current press, never the next one.
         if (!pressed) {
             tracking = false;
