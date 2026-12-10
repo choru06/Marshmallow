@@ -6,4 +6,4 @@
 - 기존 backend 캐시를 동일 mode의 숨김·zero strength·simple 품질 변경에서 재사용. 숨겨진 backend 변경은 reveal 시에만 반영하며 stale mode의 paint를 허용하지 않는다.
 - scene graph의 elevation 계산은 요청되는 경우에만 수행하고 계산 결과를 공유한다. 기존 그림자 band, 색, offset, padding, depth 및 shader 정책은 유지.
 - 실제 생산 QML 함수 및 이전 eager source binding을 실행한 동기 harness: 기존 1/5 → 후보 5/5 (44 assertions). 실제 Qt Quick Test에는 숨김/강도 0/취소/동일 캐시/숨겨진 backend 변경을 raster 및 geometry 양쪽에서 검증하도록 추가.
-- Qt 및 Wayland 런타임 부재로 실제 생성 비용, 최초 그림자 프레임, 성능·렌더링 확인은 미완료. 최초 표시 최대 1 Qt animation tick 지연 가능성을 명시하고 CI 전 draft.
+- Qt 및 Wayland 런타임 부재로 실제 생성 비용, 최초 그림자 프레임, 성능·렌더링 확인은 미완료. 최초 표시가 다음 Qt timer turn까지 지연될 수 있으며 부하에 따른 실제 지연은 별도 측정해야 한다. CI 전 draft.
