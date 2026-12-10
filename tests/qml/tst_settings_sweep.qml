@@ -113,6 +113,31 @@ Item {
             mode.chooseIndex(2);
             compare(config.editingOptions.appearanceMode, "dark");
         }
+        function test_hero_actions_fit_narrow_and_large_type() {
+            config.applyOptions(config.normalized({appearanceMode: "light", textScale: 1.3,
+                animationsEnabled: false, reducedMotion: true, highContrast: true}));
+            config.applyThemeRecipe("custard-pudding"); flush();
+            config.applyThemeRecipe("vanilla-souffle"); flush();
+            for (const width of [760, 390, 300]) {
+                workspace.viewport.width = width;
+                wait(50);
+                const undo = control("undoTheme");
+                const save = control("saveThemeCombination");
+                const actions = control("themeHeroActions");
+                verify(undo.enabled);
+                verify(undo.label.indexOf("되돌리기") >= 0);
+                for (const action of [undo, save]) {
+                    verify(action.width >= 48 && action.height >= 48);
+                    const origin = action.mapToItem(actions, 0, 0);
+                    verify(origin.x >= -1 && origin.x + action.width <= actions.width + 1);
+                    compare(truncatedLabels(action).join(" | "), "");
+                }
+                if (undo.text !== undo.label) {
+                    verify(control("themeUndoTarget").visible);
+                    compare(control("themeUndoTarget").text, undo.label);
+                }
+            }
+        }
         function test_evening_hours_live_next_to_the_mode() {
             const hours = findChild(workspace.appearance, "nightStartHourSlider");
             verify(hours !== null);
