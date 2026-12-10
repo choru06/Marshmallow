@@ -83,8 +83,8 @@ class ThumbnailWindow:
         self.pending_cancel = None
         return True
 
-    def finish(self, job, source):
-        if job != self.pending:
+    def finish(self, job, source, *, verify=None):
+        if self.pending is None or job != self.pending:
             return False
         self.pending = None
         self.pending_cancel = None
@@ -92,9 +92,17 @@ class ThumbnailWindow:
         if generation != self.generation or key not in self.visible:
             return False
         # Empty means attempted and failed: no retry storm on malformed input.
-        self.visible[key] = (source if isinstance(source, str) and source.isascii()
-                             and source.startswith('data:image/png;base64,')
-                             and len(source) <= MAX_SOURCE else '')
+        source = (source if isinstance(source, str) and source.isascii()
+                  and source.startswith('data:image/png;base64,')
+                  and len(source) <= MAX_SOURCE else '')
+        # A worker may finish just before the file is replaced. Recheck only
+        # a live, usable result, without reopening or decoding the file.
+        if source and verify is not None:
+            try:
+                verify(*key)
+            except (OSError, ValueError, RuntimeError):
+                source = ''
+        self.visible[key] = source
         return True
 
     def source(self, path):

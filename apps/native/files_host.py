@@ -1894,7 +1894,7 @@ class FilesHost(AppHost):
             source = future.result().get('source', '')
         except (OSError, ValueError, RuntimeError):
             source = ''
-        if self._thumbnail_window.finish(job, source):
+        if self._thumbnail_window.finish(job, source, verify=verify_path_identity):
             self._thumbnail_changed()
         self._pump_thumbnail()
 
