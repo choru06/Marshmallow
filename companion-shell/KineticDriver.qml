@@ -14,8 +14,10 @@ QtObject {
     // Publish the logical run, not the raw clock signal: Qt may announce
     // running=false before emitting finished. Consumers can start a new run
     // synchronously from either sampled or runningChanged.
-    property bool driving: false
-    readonly property alias running: root.driving
+    // Store the public state directly. A derived binding is still evaluating
+    // when its runningChanged observer restarts us; writing its dependency
+    // then causes a Qt binding loop and drops the new running notification.
+    property bool running: false
     signal sampled(var values)
     property double generation: 0
     property double clockGeneration: -1
@@ -46,7 +48,7 @@ QtObject {
         if (generation !== run) return -1;
         playbackMilliseconds = 0;
         if (generation !== run) return -1;
-        driving = false;
+        running = false;
         return generation === run ? run : -1;
     }
     function stop() { retire(); }
@@ -70,7 +72,7 @@ QtObject {
             if (generation !== run) return;
             clockGeneration = run;
             if (generation !== run) return;
-            driving = true;
+            running = true;
             if (generation === run) clock.start();
         } else plans = [];
     }
@@ -91,7 +93,7 @@ QtObject {
         if (generation !== run) return;
         plans = [];
         if (generation !== run) return;
-        driving = false;
+        running = false;
     }
     onPhaseChanged: handlePhase()
 
