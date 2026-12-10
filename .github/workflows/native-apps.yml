@@ -7,6 +7,8 @@ name: Native apps / MallowKit
       - 'apps/native/**'
       - 'apps/compat/**'
       - 'tests/test_native_installed.py'
+      - 'tests/test_native_startup_latency.py'
+      - 'tests/benchmark_native_startup.py'
       - 'tests/render_mallowkit_touch.py'
       - 'touch_session.py'
       - 'tests/test_note_editor.js'
@@ -32,6 +34,8 @@ name: Native apps / MallowKit
       - 'apps/native/**'
       - 'apps/compat/**'
       - 'tests/test_native_installed.py'
+      - 'tests/test_native_startup_latency.py'
+      - 'tests/benchmark_native_startup.py'
       - 'tests/render_mallowkit_touch.py'
       - 'touch_session.py'
       - 'tests/test_note_editor.js'
@@ -71,10 +75,13 @@ jobs:
           python3 -B -m unittest discover -s apps/native/tests -p test_core.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_calculator_context.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_calculation_notebook.py -v
+          python3 -B -m unittest discover -s apps/native/tests -p test_notebook_expression_reuse.py -v
           python3 -B -m unittest discover -s apps/native/tests -p 'test_clipboard*.py' -v
           python3 -B -m unittest discover -s apps/native/tests -p test_settings_integrity.py -v
           # Discover every pure-Python file manager regression, including new modules.
           python3 -B -m unittest discover -s apps/native/tests -p 'test_files*.py' -v
+          python3 -B -m unittest discover -s apps/native/tests -p 'test_png*.py' -v
+          python3 -B -m unittest discover -s apps/native/tests -p test_shared_js.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_compat_center.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_compat_approval_json.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_compat_discovery.py -v
@@ -85,6 +92,8 @@ jobs:
           python3 -B -m unittest discover -s apps/native/tests -p 'test_calendar*.py' -v
           python3 -B -m unittest discover -s apps/native/tests -p 'test_task*.py' -v
           python3 -B -m unittest discover -s apps/native/tests -p test_planning_backup.py -v
+          python3 -B -m unittest discover -s apps/native/tests -p test_planning_backup_descriptor.py -v
+          python3 -B -m unittest discover -s apps/native/tests -p test_planning_noop_save.py -v
           python3 -B -m unittest discover -s apps/native/tests -p 'test_archive*.py' -v
           python3 -B -m unittest discover -s apps/native/tests -p test_font_catalog.py -v
           python3 -B -m unittest discover -s apps/native/tests -p 'test_disk*.py' -v
@@ -97,6 +106,9 @@ jobs:
           python3 -B -m unittest discover -s apps/native/tests -p test_process_stop.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_process_resources.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_process_gpu_inventory_isolation.py -v
+          python3 -B -m unittest discover -s apps/native/tests -p test_process_gpu_inventory_boundary.py -v
+          python3 -B -m unittest discover -s apps/native/tests -p test_process_read_ownership.py -v
+          python3 -B -m unittest discover -s apps/native/tests -p test_process_topk.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_process_io.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_process_io_clock.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_process_tree.py -v
@@ -116,7 +128,7 @@ jobs:
           python3 -B -m unittest discover -s apps/native/tests -p test_video_overlap.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_video_reselect.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_video_subtitle_budget.py -v
-          python3 -B -m unittest discover -s apps/native/tests -p test_video_webvtt.py -v
+          python3 -B -m unittest discover -s apps/native/tests -p 'test_video_webvtt*.py' -v
           node --test tests/test_note_editor.js tests/test_note_outline.js tests/test_file_viewport.js tests/test_calculator_format.js tests/test_mallow_tab_seal.js apps/native/tests/test_*.js
       - name: Prepare required Qt runtime
         id: qt_runtime
@@ -194,6 +206,7 @@ jobs:
           PYTHONFAULTHANDLER: "1"
         run: |
           "$RUNNER_TEMP/mallowkit-qt/bin/python" -B -m unittest discover -s apps/native/tests -p test_photos_qt.py -v
+          "$RUNNER_TEMP/mallowkit-qt/bin/python" -B -m unittest discover -s apps/native/tests -p test_photo_preview_crop.py -v
       - name: Planning backup with Qt runtime
         if: ${{ !cancelled() && steps.qt_runtime.outcome == 'success' }}
         env:
@@ -202,6 +215,10 @@ jobs:
           PYTHONFAULTHANDLER: "1"
         run: |
           "$RUNNER_TEMP/mallowkit-qt/bin/python" -B -m unittest discover -s apps/native/tests -p test_planning_backup_host.py -v
+      - name: Trash receipts across moves and restores
+        if: ${{ !cancelled() }}
+        run: |
+          python3 -B -m unittest discover -s apps/native/tests -p test_trash_receipt.py -v
 
   native-pdf:
     runs-on: ubuntu-24.04
@@ -259,6 +276,9 @@ jobs:
           sudo apt-get install -y --no-install-recommends libgl1 libegl1
           python3 -m venv "$RUNNER_TEMP/mallowkit-reference-qt"
           "$RUNNER_TEMP/mallowkit-reference-qt/bin/python" -m pip install --disable-pip-version-check PySide6-Essentials==6.12.1 Pillow==12.3.0
+      - name: JPEG preview decoder gate with Pillow
+        run: |
+          "$RUNNER_TEMP/mallowkit-reference-qt/bin/python" -B -m unittest discover -s apps/native/tests -p test_jpeg_gate.py -v
       - name: Reference Board storage, real Qt input and installed smoke
         env:
           QT_QPA_PLATFORM: offscreen

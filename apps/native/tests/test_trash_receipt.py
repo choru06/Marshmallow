@@ -38,11 +38,18 @@ class TrashReceiptTests(unittest.TestCase):
                             else:
                                 target = next((store.path / 'files').iterdir())
                             before = target.stat()
-                            time.sleep(.002)
                             target.write_bytes(b'other')
-                            os.utime(target, ns=(before.st_atime_ns, before.st_mtime_ns))
-                            self.assertEqual(entry_identity(target.stat())[:-1], entry_identity(before)[:-1])
-                            self.assertNotEqual(target.stat().st_ctime_ns, before.st_ctime_ns)
+                            # Keep mtime fixed until a real ctime change is observable.
+                            deadline = time.monotonic() + 2
+                            while True:
+                                os.utime(target, ns=(before.st_atime_ns, before.st_mtime_ns))
+                                after = target.stat()
+                                if after.st_ctime_ns != before.st_ctime_ns:
+                                    break
+                                if time.monotonic() >= deadline:
+                                    self.fail("filesystem ctime did not advance within 2 seconds")
+                                time.sleep(.01)
+                            self.assertEqual(entry_identity(after)[:-1], entry_identity(before)[:-1])
                             edited.append(target)
                         return real_sync(*fds)
                     with patch.object(backend, 'sync_all', side_effect=sync):
