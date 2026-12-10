@@ -92,10 +92,11 @@ def view_days(value, weekly):
              'allowed': MIN_DATE <= d <= MAX_DATE} for d in days]
 
 
-def _text(value, limit, single=False):
-    if type(value) is not str or len(value) > limit or '\0' in value or (single and any(c in value for c in '\r\n')):
+def _text(value, limit, single=False, *, decoded=False):
+    if type(value) is not str or len(value) > limit or '\0' in value or (single and ('\r' in value or '\n' in value)):
         raise ValueError('invalid-content')
-    value.encode('utf-8')
+    if not decoded:
+        value.encode('utf-8')
     return value
 
 
@@ -311,6 +312,20 @@ class CalendarStore:
             if self.db.execute('DELETE FROM events WHERE id=? AND revision=?', (event_id, revision)).rowcount != 1:
                 raise ValueError('conflict')
 
+    @staticmethod
+    def _validate_view_row(row):
+        # SQLite affinity/CHECK do not guarantee safe Python/QML values.
+        # Check observed records before normalization, counting or publication.
+        _id_revision(row['id'], row['revision'], advance=False)
+        if type(row['allDay']) is not int or row['allDay'] not in (0, 1):
+            raise ValueError('invalid-record')
+        for field, limit in (('day', 10), ('endDay', 10), ('repeatUntil', 10),
+                             ('title', 120), ('start', 5), ('end', 5), ('repeat', 7)):
+            _text(row[field], limit, True, decoded=True)
+        _text(row['details'], 2000, decoded=True)
+        if row['repeat'] not in ('none', 'daily', 'weekly', 'monthly'):
+            raise ValueError('invalid-record')
+
     def search(self, query):
         self._storage.check()
         query = _text(query, 120, True)
@@ -324,12 +339,11 @@ class CalendarStore:
                 'SELECT * FROM events ORDER BY day,start,title,id LIMIT ?', (MAX_EVENTS + 1,)), 1):
             if count > MAX_EVENTS:
                 raise ValueError('event-limit')
+            self._validate_view_row(row)
             # Terms contain no whitespace, so they cannot cross the spaces
             # between fields. Preserve the original NFC + casefold semantics.
             title_day = normalize(row['title'] + ' ' + row['day'])
             details = row['details']
-            if not isinstance(details, str):
-                raise TypeError('invalid event details')
             if len(terms) == 1:
                 term = terms[0]
                 if term not in title_day and term not in normalize(details):
@@ -371,6 +385,7 @@ class CalendarStore:
             return result
 
         for row in rows:
+            self._validate_view_row(row)
             row['allDay'] = bool(row['allDay'])
             repeat = row['repeat']
             schedules.append((row, parsed(row['day']),

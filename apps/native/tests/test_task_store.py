@@ -106,7 +106,7 @@ class TasksTests(unittest.TestCase):
                 row[k] for k in ('title','project','details','checklist'))) for term in terms)]
             self.assertEqual([row['id'] for row in self.view('all', query=query)['rows']], expected, query)
         self.store.db.execute('UPDATE tasks SET details=? WHERE id=?', (sqlite3.Binary(b'invalid'), ids[0]))
-        with self.assertRaises(TypeError):
+        with self.assertRaisesRegex(ValueError, 'invalid-content'):
             self.view('all', query='blender')
 
     def test_view_keeps_limit_even_if_group_is_empty(self):
