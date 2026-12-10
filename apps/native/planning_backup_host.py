@@ -73,14 +73,25 @@ class PlanningBackupHost(QObject):
             return False
         self._preview = None
         self._cancel = Event()
+        try:
+            future = self._pool.submit(_work, self._kind, self._path, action,
+                                       path, expected, self._cancel)
+        except (OSError, RuntimeError):
+            # submit may have queued a restore before its worker failed to
+            # start. Retire that queue; never replay an unaccepted operation.
+            self._cancel.set()
+            self._pool.shutdown(wait=False, cancel_futures=True)
+            self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='planning-backup')
+            self._status = '백업 작업을 시작하지 못했습니다. 다시 시도하세요.'
+            self.changed.emit()
+            return False
         self._job = (action, path)
-        self._future = self._pool.submit(_work, self._kind, self._path, action,
-                                         path, expected, self._cancel)
+        self._future = future
         self._status = {'inspect': '백업 파일을 검증하는 중입니다.',
                         'export': '백업을 저장하는 중입니다.',
                         'restore': '검증된 항목을 복원하는 중입니다.'}[action]
+        self._completion.watch(future)
         self.changed.emit()
-        self._completion.watch(self._future)
         return True
 
     def _select(self, action, url):
