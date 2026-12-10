@@ -7,14 +7,25 @@ QtObject {
     required property bool presentationActive
     required property bool dragging
     property var state: Logic.fresh()
+    // Publish directly so a synchronous reset/acquire from either signal
+    // never enters the same derived binding while it is evaluating.
     property int leaseCount: 0
     property bool leaseLocked: false
     readonly property alias count: lock.leaseCount
     readonly property alias locked: lock.leaseLocked
-    onStateChanged: {
-        const current = state;
-        leaseCount = current.leases.length;
-        if (state === current) leaseLocked = current.locked;
+    function publish(next) {
+        if (next === state) return;
+        state = next;
+        if (state !== next) return;
+        // Even during a synchronous notification, a locked scroll must
+        // have a live contact. Release lock before publishing zero count.
+        if (!next.locked) {
+            leaseLocked = false;
+            if (state !== next) return;
+        }
+        leaseCount = next.leases.length;
+        if (state !== next) return;
+        if (next.locked) leaseLocked = true;
     }
     signal lockStarted()
 
@@ -22,7 +33,7 @@ QtObject {
         if (!presentationActive) return 0;
         const next=Logic.acquire(state);
         if (!next.token) return 0;
-        state=next.state;
+        publish(next.state);
         // countChanged can synchronously hide/reopen the owner or replace
         // the contact. Never apply this acquisition to someone else's lease.
         if (!presentationActive || !state.leases.includes(next.token)) return 0;
@@ -37,18 +48,18 @@ QtObject {
         if (!presentationActive) return;
         const next=Logic.begin(state);
         if (next===state) return;
-        state=next;
+        publish(next);
         if (state.locked && presentationActive && state.episode===next.episode) lockStarted();
     }
     function release(token) {
         const next=Logic.release(state,token);
         if (next===state) return;
         if (!next.leases.length) delay.stop();
-        state=next;
+        publish(next);
     }
     function reset() {
         if (delay) delay.stop();
-        state=Logic.clear(state);
+        publish(Logic.clear(state));
     }
     onPresentationActiveChanged: if (!presentationActive) reset()
     onDraggingChanged: if (dragging) delay.stop()

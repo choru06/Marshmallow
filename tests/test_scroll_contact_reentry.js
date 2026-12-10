@@ -15,14 +15,19 @@ function fixture() {
     const scope = { Logic, presentationActive: true, dragging: false, signals: 0,
         changed: null, delay: { running:false, restart(){this.running=true}, stop(){this.running=false} },
         lockStarted(){scope.signals++} };
+    let count=0, locked=false;
     Object.defineProperties(scope, {
-        state: {get(){return state}, set(next){
-            const prior=state; state=next;
-            if (scope.changed) scope.changed(prior,next);
+        state: {get(){return state}, set(next){state=next;}},
+        count: {get(){return count}, set(next){
+            const prior=count; count=next;
+            if (prior!==next && scope.onCount) scope.onCount(prior,next);
         }},
-        locked: {get(){return state.locked}}
+        locked: {get(){return locked}, set(next){
+            const prior=locked; locked=next;
+            if (prior!==next && scope.onLocked) scope.onLocked(prior,next);
+        }}
     });
-    const names=["acquire","beginHold","release","reset"];
+    const names=["publish","acquire","beginHold","release","reset"];
     const functions=names.map(name=>{
         const found=qml.match(new RegExp("^( +)function "+name+"\\([^]*?\\n\\1}","m"));
         assert.ok(found,name); return found[0];
@@ -33,9 +38,9 @@ function fixture() {
 
 test("a retired immediate acquisition cannot lock a replacement delayed contact",()=>{
     const s=fixture(); let replacement=0;
-    s.changed=(prior,next)=>{
-        if (!prior.leases.length && next.leases.length) {
-            s.changed=null;
+    s.onCount=(prior,next)=>{
+        if (!prior && next) {
+            s.onCount=null;
             s.reset();
             replacement=s.acquire(false);
         }
@@ -54,9 +59,9 @@ test("a retired immediate acquisition cannot lock a replacement delayed contact"
 
 test("an outer begin cannot announce the replacement lock twice",()=>{
     const s=fixture(); let replacement=0;
-    s.changed=(prior,next)=>{
-        if (!prior.locked && next.locked) {
-            s.changed=null;
+    s.onLocked=(prior,next)=>{
+        if (!prior && next) {
+            s.onLocked=null;
             s.reset();
             replacement=s.acquire(true);
         }
@@ -71,9 +76,9 @@ test("an outer begin cannot announce the replacement lock twice",()=>{
 
 test("adding a lease within the same lock episode preserves its one announcement",()=>{
     const s=fixture(); let peer=0;
-    s.changed=(prior,next)=>{
-        if (!prior.locked && next.locked) {
-            s.changed=null;
+    s.onLocked=(prior,next)=>{
+        if (!prior && next) {
+            s.onLocked=null;
             peer=s.acquire(false);
         }
     };
@@ -89,9 +94,9 @@ test("adding a lease within the same lock episode preserves its one announcement
 test("deactivation during publication returns no token and starts no delay",()=>{
     for(const immediate of [true,false]) {
         const s=fixture();
-        s.changed=(prior,next)=>{
-            if (!prior.leases.length && next.leases.length) {
-                s.changed=null; s.presentationActive=false; s.reset();
+        s.onCount=(prior,next)=>{
+            if (!prior && next) {
+                s.onCount=null; s.presentationActive=false; s.reset();
             }
         };
         assert.equal(s.acquire(immediate),0);
@@ -100,4 +105,37 @@ test("deactivation during publication returns no token and starts no delay",()=>
         assert.equal(s.delay.running,false);
         assert.equal(s.signals,0);
     }
+});
+
+test("release observer may acquire a new locked episode; retiring publication is inert",()=>{
+    const s=fixture(); const first=s.acquire(true);
+    let next=0;
+    s.onCount=(prior,count)=>{if(prior && count===0){s.onCount=null;next=s.acquire(true)}};
+    s.release(first);
+    assert.ok(next>first);
+    assert.equal(s.count,1);
+    assert.equal(s.locked,true);
+    assert.deepEqual(s.state.leases,[next]);
+    assert.equal(s.signals,2);
+    s.release(first);
+    assert.equal(s.count,1);
+    s.release(next);
+    assert.equal(s.count,0);
+    assert.equal(s.locked,false);
+});
+
+
+test("every observable lock state has at least one contact",()=>{
+    const s=fixture();
+    const check=()=>assert.ok(!s.locked || s.count>0);
+    s.onCount=check;
+    s.onLocked=check;
+    const first=s.acquire(true);
+    const second=s.acquire(false);
+    s.release(first);
+    s.release(second);
+    const third=s.acquire(true);
+    assert.ok(third>second);
+    s.reset();
+    check();
 });
