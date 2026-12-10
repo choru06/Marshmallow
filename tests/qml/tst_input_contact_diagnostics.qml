@@ -29,6 +29,39 @@ Item {
             wait(0);
         }
         function cleanup() { card.stop(); }
+        function test_key_source_repeat_and_reset_handoff() {
+            const event = {nativeScanCode:30,key:Qt.Key_A,modifiers:Qt.NoModifier,isAutoRepeat:false,accepted:false};
+            card.handleKey(event,true);
+            verify(event.accepted);
+            const repeat = {nativeScanCode:30,key:Qt.Key_B,modifiers:Qt.ControlModifier,isAutoRepeat:true,accepted:false};
+            card.handleKey(repeat,true);
+            verify(repeat.accepted);
+            const fresh = {nativeScanCode:48,key:Qt.Key_A,modifiers:Qt.ControlModifier,isAutoRepeat:false,accepted:false};
+            card.handleKey(fresh,true);
+            verify(!fresh.accepted);
+            compare(card.observation.held,["a"]);
+            card.handleKey(repeat,false);
+            compare(card.observation.held,["a"]);
+            repeat.isAutoRepeat=false;
+            card.handleKey(repeat,false);
+            compare(card.observation.held,[]);
+            let reset=false;
+            const handoff=()=>{
+                if (reset || card.heldKeySources.length===0) return;
+                reset=true;
+                card.newSession();
+            };
+            card.heldKeySourcesChanged.connect(handoff);
+            try {
+                card.handleKey(event,true);
+                verify(reset);
+                compare(card.heldKeySources.length,0);
+                compare(card.observation.held.length,0);
+                compare(card.observation.seen.length,0);
+            } finally {
+                card.heldKeySourcesChanged.disconnect(handoff);
+            }
+        }
         function test_mouse_is_not_touch_and_touch_is_not_mouse() {
             const pad=part("inputCheckTouchPad");
             mouseClick(pad,30,30);
