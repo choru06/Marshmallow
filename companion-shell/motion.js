@@ -711,21 +711,41 @@ function mechanicalCurve(initialSlope, rebound, mass, stiffness, dampingRatio, f
 // Preview geometry is bounded independently of the commit decision.
 // Fixed conservative interior of a rounded rectangle. The ring cannot
 // bleed into the corners even on the software renderer, without a GPU mask.
-function rippleGeometry(width, height, radius, nx, ny, phase, strength) {
+// Erode the actual rounded rectangle, then project the contact onto that
+// convex region. This is the nearest safe centre, including round corners,
+// not a conservative rectangle inset from every edge.
+function rippleEnvelope(width, height, radius, nx, ny) {
     var w = bounded(width, 0, 0, 16384), h = bounded(height, 0, 0, 16384);
-    var inset = Math.min(w / 2, h / 2, Math.max(0, radius) * (1 - Math.SQRT1_2) + 2);
-    if (!Number.isFinite(inset)) inset = Math.min(w, h) / 2;
-    var cx = bounded(bounded(nx, 0.5, 0, 1) * w, w / 2, inset, w - inset);
-    var cy = bounded(bounded(ny, 0.5, 0, 1) * h, h / 2, inset, h - inset);
-    var maxRadius = Math.max(0, Math.min(cx - inset, w - inset - cx, cy - inset, h - inset - cy));
-    // Near the edge move the centre inward just enough to keep a visible ring.
-    var safe = Math.min(w / 2, h / 2, inset + Math.min(10, Math.min(w, h) * 0.12));
-    cx = bounded(cx, w / 2, safe, w - safe);
-    cy = bounded(cy, h / 2, safe, h - safe);
-    maxRadius = Math.max(0, Math.min(cx - inset, w - inset - cx, cy - inset, h - inset - cy));
+    var hw = w / 2, hh = h / 2, half = Math.min(hw, hh);
+    var corner = bounded(radius, 0, 0, half);
+    var margin = 2;
+    var clearance = Math.min(half, margin + Math.min(10, Math.min(w, h) * 0.12));
+    var innerRadius = Math.max(0, corner - clearance);
+    var coreX = Math.max(0, hw - clearance - innerRadius);
+    var coreY = Math.max(0, hh - clearance - innerRadius);
+    var x = bounded(nx, 0.5, 0, 1) * w - hw;
+    var y = bounded(ny, 0.5, 0, 1) * h - hh;
+    var px = bounded(x, 0, -coreX, coreX), py = bounded(y, 0, -coreY, coreY);
+    var dx = x - px, dy = y - py, distance = Math.hypot(dx, dy);
+    if (distance > innerRadius) {
+        var fit = innerRadius / distance;
+        x = px + dx * fit;
+        y = py + dy * fit;
+    }
+    // Signed distance to the original rounded rectangle; the largest
+    // centred circle stays a full two logical pixels inside that boundary.
+    var qx = Math.abs(x) - (hw - corner), qy = Math.abs(y) - (hh - corner);
+    var depth = corner - Math.hypot(Math.max(0, qx), Math.max(0, qy)) - Math.min(Math.max(qx, qy), 0);
+    return {x: x + hw, y: y + hh, radius: Math.max(0, depth - margin)};
+}
+function rippleFromEnvelope(envelope, phase, strength) {
     var t = bounded(phase, 0, 0, 1);
-    var r = maxRadius * (1 - Math.pow(1 - t, 3));
-    return {x: cx, y: cy, radius: r, opacity: 0.34 * bounded(strength, 0, 0, 1) * Math.sin(Math.PI * t)};
+    return {x: envelope.x, y: envelope.y,
+        radius: envelope.radius * (1 - Math.pow(1 - t, 3)),
+        opacity: 0.34 * bounded(strength, 0, 0, 1) * Math.sin(Math.PI * t)};
+}
+function rippleGeometry(width, height, radius, nx, ny, phase, strength) {
+    return rippleFromEnvelope(rippleEnvelope(width, height, radius, nx, ny), phase, strength);
 }
 
 function gestureShadowDepth(offset, detent, strength, spatial) {
