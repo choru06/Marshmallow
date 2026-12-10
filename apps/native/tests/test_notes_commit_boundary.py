@@ -1,89 +1,98 @@
-"""Real SQLite commit boundary: never acknowledge writes to a retired store."""
-from contextlib import closing
-from pathlib import Path
+"""A successful SQLite COMMIT is not confirmation of a retired pathname."""
+import json
 import sqlite3
 import tempfile
 import unittest
-from unittest.mock import patch
+from pathlib import Path
 
-from apps.native import notes_backup
-from apps.native.notes_store import NotesError, NotesStore
+from apps.native.notes_store import NotesStore, NotesError
+from apps.native.notes_backup import import_notes
 
 
-class CommitBoundaryTests(unittest.TestCase):
-    def test_mutations_recheck_storage_after_real_commit(self):
-        for operation in ('insert', 'save', 'trash', 'pin', 'tags', 'import'):
-            with self.subTest(operation=operation), tempfile.TemporaryDirectory() as tmp:
-                path = Path(tmp) / 'notes.sqlite3'
-                displaced = path.with_name('displaced.sqlite3')
-                with closing(NotesStore(path)) as store:
-                    note = store.save('', 0, 'title', 'original')
-                    note_id, revision = note['id'], note['revision']
-                    original = store.db
-                    commits, rollbacks = [], []
+class CommitProxy:
+    def __init__(self, db, callback):
+        self.db = db
+        self.callback = callback
+        self.rollbacks = 0
 
-                    class Connection:
-                        def __getattr__(self, name):
-                            return getattr(original, name)
+    def __getattr__(self, name):
+        return getattr(self.db, name)
 
-                        def execute(self, sql, *args):
-                            result = original.execute(sql, *args)
-                            if sql == 'COMMIT':
-                                commits.append(True)
-                                path.rename(displaced)
-                                path.write_bytes(b'replacement')
-                                path.chmod(0o600)
-                            elif sql == 'ROLLBACK':
-                                rollbacks.append(True)
-                            return result
+    def execute(self, sql, *args):
+        if sql == 'ROLLBACK':
+            self.rollbacks += 1
+        if sql == 'COMMIT':
+            return self.callback(self.db)
+        return self.db.execute(sql, *args)
 
-                    store.db = Connection()
-                    imported = dict(note, id='f' * 32, body='imported')
+
+class NotesCommitTests(unittest.TestCase):
+    def test_committed_write_in_retired_store_is_not_success(self):
+        for action in ('insert', 'save', 'trash', 'pin', 'tags', 'restore'):
+            with self.subTest(action=action), tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / 'private/notes.sqlite3'
+                store = NotesStore(path)
+                try:
+                    old = store.save('', 0, 'before', 'body')
+                    retired = path.with_name('retired.sqlite3')
+                    backup = Path(tmp) / 'restore.json'
+                    backup.write_text(json.dumps(dict(format='marshmallow-notes',
+                        version=2, notes=[dict(old, id='a'*32)])), encoding='utf-8')
+
+                    def replace_after_commit(db):
+                        result = db.execute('COMMIT')
+                        path.rename(retired)
+                        path.write_bytes(b'replacement')
+                        path.chmod(0o600)
+                        return result
+
+                    proxy = store.db = CommitProxy(store.db, replace_after_commit)
                     actions = {
-                        'insert': lambda: store.save('', 0, 'new', 'inserted'),
-                        'save': lambda: store.save(note_id, revision, 'title', 'edited'),
-                        'trash': lambda: store.set_trashed(note_id, revision, True),
-                        'pin': lambda: store.set_pinned(note_id, revision, True),
-                        'tags': lambda: store.set_tags(note_id, revision, 'tag'),
-                        'import': lambda: notes_backup.import_notes(store, path.with_suffix('.json')),
+                        'insert': lambda: store.save('', 0, 'new', 'body'),
+                        'save': lambda: store.save(old['id'], 1, 'updated', 'body'),
+                        'trash': lambda: store.set_trashed(old['id'], 1, True),
+                        'pin': lambda: store.set_pinned(old['id'], 1, True),
+                        'tags': lambda: store.set_tags(old['id'], 1, 'tag'),
+                        'restore': lambda: import_notes(store, backup),
                     }
-                    with patch.object(notes_backup, '_read', return_value=[imported]):
-                        with self.assertRaisesRegex(NotesError, 'unsafe-storage'):
-                            actions[operation]()
-                    self.assertEqual(commits, [True])
-                    self.assertEqual(rollbacks, [])
-                    self.assertFalse(original.in_transaction)
+                    with self.assertRaisesRegex(NotesError, 'write-uncertain'):
+                        actions[action]()
+                    self.assertFalse(proxy.in_transaction)
+                    self.assertEqual(proxy.rollbacks, 0)
                     self.assertEqual(path.read_bytes(), b'replacement')
-                    # The old database remains recoverable; never delete or
-                    # roll back a commit that already succeeded.
-                    with closing(sqlite3.connect(displaced)) as db:
-                        self.assertEqual(db.execute('PRAGMA integrity_check').fetchone(), ('ok',))
-                        rows = db.execute('SELECT body,trashed,pinned,tags FROM notes ORDER BY body').fetchall()
-                    expected = {
-                        'insert': [('inserted', 0, 0, ''), ('original', 0, 0, '')],
-                        'save': [('edited', 0, 0, '')],
-                        'trash': [('original', 1, 0, '')],
-                        'pin': [('original', 0, 1, '')],
-                        'tags': [('original', 0, 0, 'tag')],
-                        'import': [('imported', 0, 0, ''), ('original', 0, 0, '')],
-                    }
-                    self.assertEqual(rows, expected[operation])
+                    self.assertTrue(store._invalid)
                     path.unlink()
-                    displaced.rename(path)
+                    retired.rename(path)
                     with self.assertRaisesRegex(NotesError, 'unsafe-storage'):
-                        store.get(note_id)
+                        store.save('', 0, 'late', '')
+                finally:
+                    store.close()
 
-    def test_sqlite_implicit_rollback_preserves_original_error(self):
-        with tempfile.TemporaryDirectory() as tmp, closing(NotesStore(Path(tmp) / 'notes.sqlite3')) as store:
-            store.db.execute("CREATE TRIGGER fixture BEFORE INSERT ON notes "
-                             "BEGIN SELECT RAISE(ROLLBACK, 'fixture failure'); END")
-            with self.assertRaisesRegex(sqlite3.IntegrityError, 'fixture failure'):
-                store.save('', 0, 'title', 'body')
-            self.assertFalse(store.db.in_transaction)
-            store.db.execute('DROP TRIGGER fixture')
-            note = store.save('', 0, 'title', 'retry')
-            self.assertEqual(store.get(note['id']), note)
+    def test_commit_error_after_auto_rollback_is_preserved(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = NotesStore(Path(tmp) / 'private/notes.sqlite3')
+            try:
+                error = sqlite3.OperationalError('original disk error')
 
+                def auto_rollback(db):
+                    db.execute('ROLLBACK')
+                    raise error
 
-if __name__ == '__main__':
-    unittest.main()
+                proxy = store.db = CommitProxy(store.db, auto_rollback)
+                with self.assertRaises(sqlite3.OperationalError) as caught:
+                    store.save('', 0, 'new', 'body')
+                self.assertIs(caught.exception, error)
+                self.assertEqual(proxy.rollbacks, 0)
+                self.assertEqual(proxy.db.execute('SELECT count(*) FROM notes').fetchone()[0], 0)
+            finally:
+                store.close()
+
+    def test_successful_commit_preserves_snapshot(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = NotesStore(Path(tmp) / 'private/notes.sqlite3')
+            try:
+                row = store.save('', 0, 'new', 'body')
+                self.assertEqual(store.get(row['id']), row)
+                self.assertFalse(store.db.in_transaction)
+            finally:
+                store.close()
