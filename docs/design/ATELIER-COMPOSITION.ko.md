@@ -116,3 +116,7 @@ QJSEngine은 QML 전용 .import 지시문을 직접 처리하지 않는다. 호�
 ## 부위별 기본 둥글기
 
 패널·독·위젯·버튼은 각각 전체 둥글기 상속(-1) 또는 8~40px의 독립 기본 값을 가진다. 전역/부위별 광학 재료와 독립적이다. 조합판, 검토, 충돌 해결, undo 및 프리셋 가져오기에서 부위별로 처리한다. 전체 레시피는 역할별 둥글기를 상속으로 되돌리고 부분 레시피는 기존 값을 보존한다. 패널의 +12px, 독의 +8px 등 기존 기하 규칙과 크기 제한을 유지한다. 전체 화면, 원형/캡슐/고정 곡률 등 의미적 형태와 hit target은 그대로다. 셸의 패널·아일랜드·독/상단칩·알림·위젯·기본 버튼, native MallowKit 카드/버튼/탭/입력부에 적용한다. 작게 축소된 견본은 곡률 차이를 전달하되 실제 출력 픽셀과 동일한 크기를 보장하지 않는다. 기존 프로필은 새 필드를 포함하지 않으면 현재 값을 유지하고, 새 필드를 포함한 파일은 지원하는 버전에서만 가져올 수 있다.
+
+### Lightweight finish consumers
+
+Control-center tile edge lighting resolves the control role's optical strength. The Island timer track glaze resolves the panel role. These reuse the catalog's inherited/local strength contract and retain existing semantic state, accessibility, geometry and graphics-quality gates; no new Canvas or animation is allocated.

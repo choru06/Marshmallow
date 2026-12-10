@@ -105,3 +105,21 @@ test("borrow one optical channel for a role, keep gallery keys stable and preser
         assert.equal(C.recipePatch(entry.id,scope,current,"unknown"),null);
     }
 });
+
+// Lightweight control rims must resolve the same role as the full Canvas.
+const Tile=load("ControlTileFinish.js");
+test("control rim optical channels and panel glaze remain independent",()=>{
+    const values=[-1,0,25,100];
+    for(const g of values) for(const t of values) for(const panel of values) {
+        const o=S.normalize({glossStrength:60,textureStrength:45,surfaceOptics:{control:{glossStrength:g,textureStrength:t},panel:{glossStrength:panel}}});
+        const a=C.opticalStrength(o,"control","glossStrength",60), b=C.opticalStrength(o,"control","textureStrength",45);
+        for(const restricted of [false,true]) for(const hovered of [false,true]) {
+            const actual=Tile.profile(140,60,34,a,b,restricted,hovered);
+            const expected=Tile.profile(140,60,34,g<0?60:g,t<0?45:t,restricted,hovered);
+            assert.deepEqual(plain(actual),plain(expected));
+            assert.equal(actual.enabled,!restricted && (a>0||b>0));
+        }
+        assert.equal(C.opticalStrength(o,"panel","glossStrength",60),panel<0?60:panel);
+        assert.equal(C.opticalStrength(o,"widget","glossStrength",60),60);
+    }
+});
