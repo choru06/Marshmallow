@@ -13,6 +13,10 @@ Item {
     // specimen opts into the actual motion resolver.
     property bool motionSpecimen: false
     property string specimenDessert: ""
+    // Only an explicit audit sample simulates the backdrop; never claim to
+    // reproduce compositor blur or capture a real desktop.
+    property string backdropSample: "opaque"
+    readonly property bool simulatedBackdrop: backdropSample === "black" || backdropSample === "white"
     readonly property bool requestedDark: values.appearanceMode === "dark" ? true
                                 : values.appearanceMode === "light" ? false : theme.isDark
     // Match Config's light fallback when the dark palette is unavailable.
@@ -88,14 +92,21 @@ Item {
         function duration(ms) { return motionEnabled ? Math.round(Math.max(0, ms) / Math.max(0.5, speed)) : 0; }
         function fontAxes(weight) { return preview.theme.fontAxes(weight); }
         function materialForRole(role) { return preview.materialForRole(role); }
-        // Preview samples use the same opaque fallback as a surface without blur.
-        function surfaceColor(blurAvailable, role) { return preview.colorForMaterial(preview.materialForRole(role)); }
+        // Only panel and dock use compositor backdrop regions in the shell.
+        function surfaceColor(blurAvailable, role) {
+            const selected = preview.materialForRole(role);
+            const body = ThemeCatalog.rgb(preview.colorForMaterial(selected));
+            const alpha = ThemeCatalog.surfaceAlpha(selected,preview.previewOptions,
+                preview.simulatedBackdrop && blurAvailable === true && (role === "panel" || role === "dock"));
+            return Qt.rgba(body[0]/255,body[1]/255,body[2]/255,alpha);
+        }
     }
 
     Rectangle {
         anchors.fill: parent
         radius: preview.compact ? 14 : 20
-        color: sample.wallpaper
+        color: preview.backdropSample === "black" ? "#000000"
+            : preview.backdropSample === "white" ? "#FFFFFF" : sample.wallpaper
     }
     Rectangle {
         width: parent.width * 0.66
@@ -104,6 +115,7 @@ Item {
         x: parent.width * 0.56
         y: -height * 0.62
         color: sample.tint
+        visible: !preview.simulatedBackdrop
         opacity: 0.72
     }
     Rectangle {
@@ -113,6 +125,7 @@ Item {
         x: -width * 0.42
         y: parent.height * 0.54
         color: sample.paper
+        visible: !preview.simulatedBackdrop
         opacity: 0.34
     }
     MaterialSurface {
@@ -125,7 +138,7 @@ Item {
         theme: sample
         surfaceRole: "panel"
         radius: Math.min(sample.surfaceRoundness, height / 2)
-        color: sample.surfaceColor(false, "panel")
+        color: sample.surfaceColor(preview.simulatedBackdrop, "panel")
         SurfaceShadow {
             objectName: "previewSurfaceShadow"
             theme: sample
@@ -212,7 +225,7 @@ Item {
         height: preview.compact ? 14 : 28
         theme: sample
         surfaceRole: "dock"
-        color: sample.surfaceColor(false, "dock")
+        color: sample.surfaceColor(preview.simulatedBackdrop, "dock")
         radius: height / 2
         decorative: false
         SurfaceShadow {

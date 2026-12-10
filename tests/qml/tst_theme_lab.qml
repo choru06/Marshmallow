@@ -98,6 +98,47 @@ Item {
             keyClick(Qt.Key_Space);
             return item;
         }
+        function test_readability_backdrop_comparison_is_staged_lazy_and_policy_safe() {
+            config.applyOptions(config.normalized({appearanceMode:"light",material:"porcelain",
+                surfaceMaterials:{panel:"glass",dock:"translucent",control:"glass",widget:"glass"},
+                opacityPercent:82,animationsEnabled:false,reducedMotion:true}));
+            verify(studio.beginRecipeDraft());
+            verify(studio.editOption("opacityPercent",96));
+            const toggle=control("themeReadabilityToggle");
+            activate(toggle.objectName);
+            const loader=control("themeCompareSpecimensLoader");
+            compare(loader.item,null);
+            activate("themeCompareSpecimens");
+            tryVerify(() => loader.item !== null);
+            const day=control("themeCompareSpecimen_light");
+            const night=control("themeCompareSpecimen_dark");
+            const panel=findChild(day,"previewPanel"), dock=findChild(day,"previewDock");
+            compare(day.dark,false);
+            compare(night.dark,true);
+            compare(panel.color.a,1);
+            const selector=control("themeCompareBackdrop");
+            selector.chooseIndex(1);
+            compare(day.backdropSample,"black");
+            fuzzyCompare(panel.color.a,0.96,0.005);
+            fuzzyCompare(dock.color.a,0.96,0.005);
+            compare(findChild(day,"previewControl").color.a,1);
+            compare(findChild(day,"previewWidget").color.a,1);
+            verify(waitForRendering(day));
+            const black=grabImage(day);
+            selector.chooseIndex(2);
+            compare(day.backdropSample,"white");
+            verify(waitForRendering(day));
+            verify(!grabImage(day).equals(black));
+            compare(config.opacityPercent,82);
+            compare(config.appearanceMode,"light");
+            compare(store.writeCount,0);
+            config.applyOptions(config.normalized(Object.assign({},config.currentOptions(),{reduceTransparency:true})));
+            compare(panel.color.a,1);
+            compare(dock.color.a,1);
+            activate("themeCompareSpecimens");
+            tryCompare(loader,"item",null);
+            compare(store.writeCount,0);
+        }
         function test_disclosures_use_separate_effect_track_and_static_reduced_geometry() {
             config.applyOptions(config.normalized({animationsEnabled: true,
                 reducedMotion: false, motionDistance: 12, motionStrength: 1, fades: true, speed: 0.5}));

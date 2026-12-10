@@ -316,7 +316,7 @@ Scope {
         const selected = ThemeCatalog.effectiveMaterial(materialOptions, role);
         const body = ThemeCatalog.rgb(ThemeCatalog.surfaceTone(palette, selected));
         return Qt.rgba(body[0] / 255, body[1] / 255, body[2] / 255,
-            ThemeCatalog.isTranslucent(selected) && blurAvailable ? translucentOpacity : 1);
+            ThemeCatalog.surfaceAlpha(selected, {opacityPercent: opacityPercent, reduceTransparency: reduceTransparency}, blurAvailable));
     }
     readonly property color card: palette.card
     readonly property color ink: palette.ink

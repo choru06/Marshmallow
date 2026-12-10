@@ -747,14 +747,19 @@ function surfaceOpacity(options) {
     return options && Number.isFinite(options.opacityPercent)
         ? Math.max(82, Math.min(96, options.opacityPercent)) / 100 : 0.9;
 }
+// One opacity contract for actual surfaces and explicit backdrop specimens.
+function surfaceAlpha(material, options, backdropAvailable) {
+    return backdropAvailable === true && isTranslucent(material) && !(options && options.reduceTransparency)
+        ? surfaceOpacity(options) : 1;
+}
 function staticTextBackgrounds(palette, options) {
     var panel = mix(palette.paper, palette.wallpaper, 0.32);
     var backgrounds = [palette.paper, palette.card, palette.tint, panel];
-    var opacity = surfaceOpacity(options);
     [undefined].concat(surfaceRoles).forEach(function (role) {
         var material = effectiveMaterial(options, role), body = surfaceTone(palette, material);
+        var opacity = surfaceAlpha(material, options, true);
         backgrounds.push(body);
-        if (!(options && options.reduceTransparency) && isTranslucent(material)) backgrounds.push(mix("#000000", body, opacity), mix("#FFFFFF", body, opacity));
+        if (opacity < 1) backgrounds.push(mix("#000000", body, opacity), mix("#FFFFFF", body, opacity));
     });
     return backgrounds;
 }

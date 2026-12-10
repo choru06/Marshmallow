@@ -81,6 +81,14 @@ Rectangle {
                 viewport.contentItem.contentY = 0;
         } else if (phase === 8) {
             studio["pickRecipe"](hasSignature ? "vanilla-souffle" : "cloud-marshmallow", "all", "global");
+        } else if (phase === 9) {
+            studio["beginRecipeDraft"]();
+            studio["editRole"]("panel","glass");
+            studio["editRole"]("dock","translucent");
+            studio["editOption"]("opacityPercent",82);
+            studio["readabilityOpen"] = true;
+            if (viewport.contentItem && viewport.contentItem.contentY !== undefined)
+                viewport.contentItem.contentY = 250;
         } else if (phase === 1) {
             studio["recipeScope"] = "material";
             studio["recipeMaterialTarget"] = "dock";
@@ -288,6 +296,30 @@ def main():
             report["signature_comparison"] = {"recipe": expected_recipe,
                 "decoration_strength": root.property("decorationStrength"),
                 "effect_layers": root.property("effectCount")}
+            writes_before_comparison = store.property("writeCount")
+            root.setProperty("phase", 9)
+            QTest.qWait(250)
+            capture(view, dest / "backdrop-before.png")
+            audit_loader = root.findChild(QObject, "themeReadabilityLoader")
+            audit = audit_loader.property("item")
+            available = audit.metaObject().indexOfProperty("specimensOpen") >= 0
+            if available:
+                audit.setProperty("specimensOpen", True)
+                for backdrop in ("black", "white"):
+                    audit.setProperty("backdropSample", backdrop)
+                    QTest.qWait(250)
+                    day = root.findChild(QObject, "themeCompareSpecimen_light")
+                    night = root.findChild(QObject, "themeCompareSpecimen_dark")
+                    if day is None or night is None or day.property("dark") or not night.property("dark"):
+                        raise RuntimeError("Day/night specimen mismatch")
+                    panel = day.findChild(QObject, "previewPanel")
+                    expected_alpha = 1.0 if contrast else 0.82
+                    if abs(panel.property("color").alphaF() - expected_alpha) > 0.005:
+                        raise RuntimeError("Backdrop specimen alpha does not match policy")
+                    capture(view, dest / ("backdrop-" + backdrop + ".png"))
+            if store.property("writeCount") != writes_before_comparison:
+                raise RuntimeError("Backdrop comparison must not persist settings")
+            report["backdrop_comparison"] = {"available": available, "writes": 0}
             (dest / "timing.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
             warnings.verify(dest, "captured")
             view.close()
