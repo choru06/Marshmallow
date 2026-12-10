@@ -295,6 +295,7 @@ class ReaderHost(AppHost):
                 # The transaction committed; a readback failure is not a
                 # network or merge failure and must not prompt a duplicate fetch.
                 readback_failed = True
+                self._local_readback_failed = True
                 status = '피드를 저장했지만 목록을 다시 읽지 못했습니다. 창을 다시 활성화하세요.'
             else:
                 status = f'{len(items)}개 기사 확인' + (' · 피드의 처음 200개까지만 검사했습니다.' if truncated else '')

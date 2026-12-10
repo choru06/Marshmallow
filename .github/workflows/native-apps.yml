@@ -67,7 +67,7 @@ jobs:
         run: |
           python3 -B -m unittest discover -s apps/native/tests -p test_app_catalog.py -v
           python3 -B -m unittest discover -s apps/native/tests -p 'test_native*.py' -v
-          python3 -B -m unittest discover -s apps/native/tests -p test_diagnostic.py -v
+          python3 -B -m unittest discover -s apps/native/tests -p 'test_diagnostic*.py' -v
           python3 -B -m unittest discover -s apps/native/tests -p test_core.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_calculator_context.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_calculation_notebook.py -v
@@ -87,7 +87,7 @@ jobs:
           python3 -B -m unittest discover -s apps/native/tests -p 'test_task*.py' -v
           python3 -B -m unittest discover -s apps/native/tests -p test_planning_backup.py -v
           python3 -B -m unittest discover -s apps/native/tests -p 'test_archive*.py' -v
-          python3 -B -m unittest discover -s apps/native/tests -p test_font_catalog.py -v
+          python3 -B -m unittest discover -s apps/native/tests -p 'test_font_catalog*.py' -v
           python3 -B -m unittest discover -s apps/native/tests -p 'test_disk*.py' -v
           python3 -B -m unittest discover -s apps/native/tests -p test_processes.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_process_cpu.py -v

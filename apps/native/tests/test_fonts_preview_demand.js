@@ -4,7 +4,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
-const read = name => fs.readFileSync(path.join(__dirname, "../qml", name), "utf8");
+const read = name => fs.readFileSync(path.join(__dirname, "../qml", name), "utf8").replace(/\r\n/g, "\n");
 const preview = read("FontPreview.qml"), fonts = read("Fonts.qml");
 function handler(name) {
     const source = preview.match(new RegExp("^    " + name + ": ([^\\n]+)", "m"))?.[1] || "";
