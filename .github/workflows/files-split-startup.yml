@@ -1,0 +1,64 @@
+name: Files split startup and interaction comparison
+"on":
+  pull_request:
+    paths:
+      - 'tests/benchmark_files_split_activation.py'
+      - '.github/workflows/files-split-startup.yml'
+permissions:
+  contents: read
+concurrency:
+  group: files-split-startup-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  paired:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [fresh, primed]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: baseline
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          path: candidate
+          persist-credentials: false
+      - name: Install identical Qt runtime
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libgl1 libegl1
+          python3 -m venv "$RUNNER_TEMP/mallow-qt"
+          "$RUNNER_TEMP/mallow-qt/bin/python" -m pip install --disable-pip-version-check PySide6-Essentials==6.12.1
+      - name: Real split lifetime, focus and IME regressions
+        run: |
+          cd candidate
+          "$RUNNER_TEMP/mallow-qt/bin/python" -B -m unittest \
+            apps.native.tests.test_files_split_lazy \
+            apps.native.tests.test_qml.QmlTests.test_files_split_search_sort_and_fresh_tab_reopen \
+            apps.native.tests.test_qml.QmlTests.test_files_split_keyboard_paging_keeps_search_and_left_selection
+      - name: Collect 100 alternating verified Files startup pairs
+        env:
+          PROFILE: ${{ matrix.profile }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/mallow-split"
+          "$RUNNER_TEMP/mallow-qt/bin/python" -B candidate/tests/benchmark_native_startup.py \
+            --baseline baseline --candidate candidate --runs 100 --app files --profile-mode "$PROFILE" \
+            > "$RUNNER_TEMP/mallow-split/startup.json"
+      - name: Collect 100 alternating verified split open and reopen pairs
+        env:
+          PROFILE: ${{ matrix.profile }}
+        run: |
+          "$RUNNER_TEMP/mallow-qt/bin/python" -B candidate/tests/benchmark_files_split_activation.py \
+            baseline candidate "$PROFILE" > "$RUNNER_TEMP/mallow-split/interaction.json"
+      - name: Preserve raw evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: files-split-startup-${{ matrix.profile }}
+          path: ${{ runner.temp }}/mallow-split
+          if-no-files-found: warn
+          retention-days: 14
