@@ -8,6 +8,7 @@ ApplicationWindow {
     color: theme.window
     background: MallowMaterialSurface {
         theme: window.theme
+        surfaceRole: "panel"
         material: theme.panelMaterial || "milk"
         color: theme.window
         radius: 0

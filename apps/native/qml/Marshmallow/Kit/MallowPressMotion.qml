@@ -1,4 +1,5 @@
 import QtQuick
+import "../../../../../companion-shell/ThemeCatalog.js" as Catalog
 import "../../../../../companion-shell/motion.js" as Motion
 import "../../../../../companion-shell/PointerPullLogic.js" as Pull
 import "MallowContact.js" as Contact
@@ -24,8 +25,8 @@ QtObject {
     readonly property real target: pressed && active && spatial ? 1 : 0
     property real progress: 0
     property bool initialized: false
-    readonly property real gloss: Contact.strength(theme.glossStrength)
-    readonly property real texture: Contact.strength(theme.textureStrength)
+    readonly property real gloss: Contact.strength(Catalog.opticalStrength(theme,"control","glossStrength",0))
+    readonly property real texture: Contact.strength(Catalog.opticalStrength(theme,"control","textureStrength",0))
     readonly property bool rimAllowed: Contact.allowed(active, spatial, tactile,
         theme.materialEffectsAllowed === true, hostControl ? hostControl.width : 0,
         hostControl ? hostControl.height : 0, gloss, texture)

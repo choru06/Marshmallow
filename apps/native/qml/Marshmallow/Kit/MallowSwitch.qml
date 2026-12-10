@@ -1,4 +1,5 @@
 import QtQuick
+import "../../../../../companion-shell/ThemeCatalog.js" as Catalog
 import QtQuick.Controls
 import QtQuick.Layouts
 import "MallowKeys.js" as Activation
@@ -6,6 +7,8 @@ import "../../../../../companion-shell" as Shell
 
 Switch {
     id: control
+    readonly property real controlGloss: Catalog.opticalStrength(theme,"control","glossStrength",0)
+    readonly property real controlTexture: Catalog.opticalStrength(theme,"control","textureStrength",0)
     required property var theme
     // The track must fit even without a label. Reserve a readable column
     // for wrapped text rather than letting it collapse under the indicator.
@@ -141,14 +144,14 @@ Switch {
         // shadow. Preserve the exact semantic colour through its broad centre
         // and keep the same border. No additional item, layer or shader.
         readonly property bool richTrack: control.enabled && control.theme.materialEffectsAllowed === true
-            && !control.visualFocus && (control.theme.glossStrength > 0 || control.theme.textureStrength > 0)
+            && !control.visualFocus && (control.controlGloss > 0 || control.controlTexture > 0)
         gradient: richTrack ? foamWell : null
         Gradient {
             id: foamWell
-            GradientStop { position: 0; color: Qt.tint(track.color, Qt.rgba(0, 0, 0, 0.14 * control.theme.textureStrength / 100)) }
+            GradientStop { position: 0; color: Qt.tint(track.color, Qt.rgba(0, 0, 0, 0.14 * control.controlTexture / 100)) }
             GradientStop { position: 0.22; color: track.color }
             GradientStop { position: 0.78; color: track.color }
-            GradientStop { position: 1; color: Qt.tint(track.color, Qt.rgba(1, 1, 1, 0.16 * control.theme.glossStrength / 100)) }
+            GradientStop { position: 1; color: Qt.tint(track.color, Qt.rgba(1, 1, 1, 0.16 * control.controlGloss / 100)) }
         }
         Rectangle {
             id: thumb
@@ -164,17 +167,17 @@ Switch {
             Rectangle {
                 objectName: "switchSugarHighlight"
                 visible: width >= 4 && height >= 4 && control.enabled && control.theme.materialEffectsAllowed === true
-                    && control.theme.glossStrength > 0 && !control.visualFocus
+                    && control.controlGloss > 0 && !control.visualFocus
                 enabled: false
                 Accessible.ignored: true
                 anchors.fill: parent
                 anchors.margins: 2
                 radius: Math.min(width, height) / 2
                 gradient: Gradient {
-                    GradientStop { position: 0; color: Qt.rgba(1, 1, 1, 0.20 * control.theme.glossStrength / 100) }
+                    GradientStop { position: 0; color: Qt.rgba(1, 1, 1, 0.20 * control.controlGloss / 100) }
                     GradientStop { position: 0.33 + 0.08 * Math.max(0, (control.paintedThumbWidth - 20) / 6); color: "transparent" }
                     GradientStop { position: 0.78; color: "transparent" }
-                    GradientStop { position: 1; color: Qt.rgba(0, 0, 0, 0.12 * control.theme.glossStrength / 100) }
+                    GradientStop { position: 1; color: Qt.rgba(0, 0, 0, 0.12 * control.controlGloss / 100) }
                 }
             }
         }

@@ -2,6 +2,7 @@ import QtQuick
 import Quickshell
 import "motion.js" as Motion
 import "MaterialFinishPolicy.js" as FinishPolicy
+import "ThemeCatalog.js" as Catalog
 
 // A normal Rectangle with a painted finish. Callers retain their own colour,
 // radius, children and hit areas; the finish never creates an input surface.
@@ -61,7 +62,7 @@ Rectangle {
         return active;
     }
     function setting(overrideValue, key, fallback) {
-        const value = overrideValue >= 0 ? overrideValue : theme[key];
+        const value = overrideValue >= 0 ? overrideValue : Catalog.opticalStrength(theme,surfaceRole,key,fallback);
         return typeof value === "number" && isFinite(value) ? Math.max(0, Math.min(100, value)) : fallback;
     }
     radius: theme.surfaceRoundness !== undefined ? theme.surfaceRoundness : theme.radius

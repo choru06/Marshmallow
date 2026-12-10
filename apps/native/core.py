@@ -317,6 +317,21 @@ def _finite_settings_float(value):
     return number
 
 
+def normalize_surface_optics(value):
+    """Mirror the bounded, fixed-role shell optical schema."""
+    source = value if type(value) is dict else {}
+    result = {}
+    for role in ("panel", "dock", "widget", "control"):
+        local = source.get(role)
+        local = local if type(local) is dict else {}
+        result[role] = {}
+        for key in ("glossStrength", "textureStrength"):
+            n = local.get(key)
+            result[role][key] = math.floor(min(100, n) + 0.5) if (
+                type(n) in (int, float) and n >= 0 and (type(n) is int or math.isfinite(n))) else -1
+    return result
+
+
 def shell_preferences(path=None, *, hour=None, system_dark=False, strict=False):
     """Strict reads distinguish failed reads from valid default settings."""
     path = shell_settings_path() if path is None else Path(path)
@@ -394,6 +409,8 @@ def shell_preferences(path=None, *, hour=None, system_dark=False, strict=False):
     if type(data.get("surfaceMaterials")) is dict:
         appearance["surfaceMaterials"] = {k: v for k, v in data["surfaceMaterials"].items()
             if k in ("panel", "dock", "widget", "control") and v in ("inherit",) + material_ids}
+    if "surfaceOptics" in data:
+        appearance["surfaceOptics"] = normalize_surface_optics(data["surfaceOptics"])
     if type(data.get("textScale")) in (int, float) and -1e6 <= data["textScale"] <= 1e6:
         appearance["textScale"] = max(0.9, min(1.3, data["textScale"]))
     for key in ("glossStrength", "textureStrength", "decorationStrength", "effectStrength"):

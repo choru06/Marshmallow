@@ -5,6 +5,7 @@ from pathlib import Path
 
 from apps.native.theme_reload import snapshot_key, effective_preferences, initial_snapshot
 from apps.native.theme_reload import initial_snapshot as prime_snapshot
+from apps.native.core import normalize_surface_optics
 
 
 class ThemeReloadTests(unittest.TestCase):
@@ -38,6 +39,24 @@ class ThemeReloadTests(unittest.TestCase):
         second = self.key()
         self.assertNotEqual(first, second)
         (self.source / "design.json").write_text("{\"radius\":2}", encoding="utf-8")
+        self.assertNotEqual(second, self.key())
+
+    def test_optics_channels_are_bounded_and_invalidate_theme_identity(self):
+        data = {"panel": {"glossStrength": 0, "textureStrength": 90.5},
+                "dock": {"glossStrength": True, "textureStrength": float("inf")},
+                "widget": {"glossStrength": 200, "textureStrength": -7},
+                "unknown": {"glossStrength": 100}}
+        values = normalize_surface_optics(data)
+        self.assertEqual(values, {
+            "panel": {"glossStrength": 0, "textureStrength": 91},
+            "dock": {"glossStrength": -1, "textureStrength": -1},
+            "widget": {"glossStrength": 100, "textureStrength": -1},
+            "control": {"glossStrength": -1, "textureStrength": -1}})
+        first = self.key()
+        self.prefs["appearance_settings"]["surfaceOptics"] = values
+        second = self.key()
+        self.assertNotEqual(first, second)
+        values["control"]["textureStrength"] = 0
         self.assertNotEqual(second, self.key())
 
     def test_invalid_input_and_missing_resource_disable_cache(self):

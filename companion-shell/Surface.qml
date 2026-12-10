@@ -860,8 +860,7 @@ FocusScope {
             enabled: false
             Accessible.ignored: true
             readonly property real progress: Math.max(0, Math.min(1, view.backdropProgress))
-            readonly property real gloss: typeof view.theme.glossStrength === "number"
-                ? Math.max(0, Math.min(100, view.theme.glossStrength)) / 100 : 0.6
+            readonly property real gloss: panel.setting(panel.glossOverride,"glossStrength",60) / 100
             opacity: 0.48 * gloss * 4 * progress * (1 - progress) * panel.color.a
             visible: motion.spatial && !view.full && panel.width >= 4 && panel.height >= 4
                 && view.theme.highContrast !== true

@@ -1,4 +1,5 @@
 import QtQuick
+import "../../../../../companion-shell/ThemeCatalog.js" as Catalog
 
 // A recessed sugar well. The semantic outline is immediate; only the
 // decorative lip fades. Never animate text contrast or the input geometry.
@@ -8,8 +9,8 @@ Rectangle {
     required property var theme
     property bool focused: false
     property bool interactive: true
-    readonly property real gloss: finishAmount(theme.glossStrength)
-    readonly property real texture: finishAmount(theme.textureStrength)
+    readonly property real gloss: finishAmount(Catalog.opticalStrength(theme,"control","glossStrength",0))
+    readonly property real texture: finishAmount(Catalog.opticalStrength(theme,"control","textureStrength",0))
     function finishAmount(value) {
         return Number.isFinite(value) ? Math.max(0, Math.min(100, value)) / 100 : 0;
     }

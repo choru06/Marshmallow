@@ -1,6 +1,7 @@
 import QtQuick
 
 MallowMaterialSurface {
+    surfaceRole: "widget"
     material: theme.cardMaterial || "milk"
     color: theme.card
     effectOpacity: theme.cardFxOpacity || 0
