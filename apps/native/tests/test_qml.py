@@ -236,6 +236,56 @@ class QmlTests(unittest.TestCase):
         self.assertEqual(self.window.property("sample"), original_sample)
         self.assertFalse(self.warnings, self.warnings)
 
+    def test_fonts_hidden_specimens_are_dormant_and_keep_selection(self):
+        from PySide6.QtTest import QSignalSpy
+
+        storage = tempfile.TemporaryDirectory()
+        self.addCleanup(storage.cleanup)
+        self.load("fonts", fonts_path=Path(storage.name) / "private/favorites.sqlite3")
+        self.window.resize(1320, 820)
+        QTest.qWait(70)
+        sample = self.item("fontSample")
+        a, b = (self.item("fontSpecimen" + label) for label in ("A", "B"))
+        title, body = self.item("fontPairTitle"), self.item("fontPairBody")
+        styles = self.item("fontStyleB")
+        self.assertEqual(styles.property("count"), 0)
+        spies = [QSignalSpy(item.textChanged) for item in (a, b, title, body)]
+        self.assertTrue(all(spy.isValid() for spy in spies))
+        for i in range(32):
+            sample.setProperty("text", f"한글 제목 {i}\n본문 {i}")
+            self.window.setProperty("previewSize", 20 + i)
+        self.assertEqual(spies[0].count(), 32)
+        self.assertEqual([spy.count() for spy in spies[1:]], [0, 0, 0])
+        self.assertEqual([item.property("text") for item in (b, title, body)], ["", "", ""])
+
+        family = next((name for name in self.host.fontFamilies if len(self.host.fontStyles(name)) > 1), None)
+        self.assertIsNotNone(family)
+        self.window.setProperty("familyB", family)
+        self.assertEqual(styles.property("count"), 0)
+        self.click("fontCompare")
+        self.assertEqual(b.property("text"), sample.property("text"))
+        self.assertGreater(styles.property("count"), 1)
+        before = styles.property("currentIndex")
+        styles.forceActiveFocus()
+        QTest.keyClick(self.window, Qt.Key.Key_Down if before == 0 else Qt.Key.Key_Up)
+        chosen = styles.property("currentIndex")
+        self.assertNotEqual(chosen, before)
+        self.click("fontCompare")
+        self.host.refreshFonts()
+        self.assertEqual(styles.property("currentIndex"), chosen)
+        sample.setProperty("text", "제목\n본문\n두 번째 줄")
+        self.assertEqual(b.property("text"), "")
+        self.click("fontPair")
+        self.assertEqual(styles.property("currentIndex"), chosen)
+        self.assertEqual(b.property("text"), sample.property("text"))
+        self.assertEqual(title.property("text"), "제목")
+        self.assertEqual(body.property("text"), "본문\n두 번째 줄")
+        self.click("fontPair")
+        self.assertEqual(title.property("text"), "")
+        self.assertEqual(body.property("text"), "")
+        self.assertEqual(b.property("text"), sample.property("text"))
+        self.assertFalse(self.warnings, self.warnings)
+
     def test_fonts_presets_script_filter_and_style_refresh(self):
         storage = tempfile.TemporaryDirectory()
         self.addCleanup(storage.cleanup)
@@ -5514,6 +5564,94 @@ class QmlTests(unittest.TestCase):
         self.assertEqual(failed, (True, True, [], {}, {}))
         self.assertFalse(self.warnings, self.warnings)
 
+    def test_process_refresh_thread_start_failure_is_recoverable(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Thread
+        from unittest.mock import patch
+
+        calls = []
+        def reader():
+            calls.append(True)
+            return {"rows": [{"pid": 42, "name": "worker", "state": "S",
+                              "rssBytes": 4096, "cpuPercent": 5.0}],
+                    "skipped": 0, "limited": False, "resources": {"cpuPercent": 5.0}}
+
+        def settle():
+            for _ in range(100):
+                if not self.host.busy:
+                    break
+                QTest.qWait(10)
+            self.assertFalse(self.host.busy)
+
+        self.load("processes", process_reader=reader)
+        settle()
+        self.assertEqual(calls, [True])
+        self.host._pool.shutdown(wait=True)
+        self.host._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="mallow-process")
+        for _ in range(8):
+            with patch.object(Thread, "start", side_effect=RuntimeError("fixture thread start failure")):
+                self.host.refreshProcesses()
+            settle()
+            self.assertTrue(self.host.failed)
+            self.assertEqual(self.host.rows, [])
+            self.assertEqual(self.host.resources, {})
+            self.assertEqual(calls, [True])
+        self.host.refreshProcesses()
+        settle()
+        self.assertFalse(self.host.failed)
+        self.assertEqual(calls, [True, True])
+        self.assertEqual(self.host.rows[0]["pid"], 42)
+        self.assertEqual(self.host.resources["cpuPercent"], 5.0)
+        self.assertFalse(self.warnings, self.warnings)
+
+    def test_process_refresh_registers_delivery_and_publishes_before_idle(self):
+        calls = []
+        def reader():
+            calls.append(True)
+            return {"rows": [], "skipped": 0, "limited": False}
+
+        self.load("processes", process_reader=reader)
+        for _ in range(100):
+            if not self.host.busy:
+                break
+            QTest.qWait(10)
+        self.assertFalse(self.host.busy)
+        self.assertEqual(calls, [True])
+        events, nested = [], []
+
+        def busy():
+            events.append(("busy", self.host.busy))
+            if events == [("busy", True)]:
+                # Process the real queued completion even while the first
+                # synchronous busy observer has not returned.
+                for _ in range(100):
+                    if not self.host.busy:
+                        break
+                    QTest.qWait(10)
+                nested.append(not self.host.busy)
+
+        def published():
+            events.append(("snapshot", self.host.busy))
+            if sum(event[0] == "snapshot" for event in events) == 1:
+                self.host.refreshProcesses()
+
+        self.host.busyChanged.connect(busy)
+        self.host.snapshotChanged.connect(published)
+        try:
+            self.host.refreshProcesses()
+            for _ in range(100):
+                if not self.host.busy:
+                    break
+                QTest.qWait(10)
+        finally:
+            self.host.busyChanged.disconnect(busy)
+            self.host.snapshotChanged.disconnect(published)
+        self.assertEqual(nested, [True])
+        self.assertEqual(events, [("busy", True), ("snapshot", True), ("busy", False)])
+        self.assertFalse(self.host.busy)
+        self.assertEqual(calls, [True, True])
+        self.assertFalse(self.warnings, self.warnings)
+
     def test_process_manager(self):
         calls = []
         def reader():
@@ -7215,6 +7353,63 @@ class QmlTests(unittest.TestCase):
         self.click("confirmButton")
         QTest.qWait(200)
         self.assertFalse(self.window.isVisible(), "discarding must close the window")
+
+    def test_notes_close_waits_for_preedit_and_revalidates_discard(self):
+        from PySide6.QtGui import QInputMethodEvent
+        from PySide6.QtCore import QObject
+        self.load("notes")
+        self.window.resize(840, 620)
+        self.click("newNote")
+        title = self.item("noteTitle")
+        body = self.item("noteBody")
+        title.setProperty("text", "초안")
+        body.setProperty("text", "보존할 본문")
+        self.assertTrue(self.host.checkpointDraft(title.property("text"), body.property("text"))["ok"])
+        dialog = self.window.findChild(QObject, "notesCloseDialog")
+        self.assertIsNotNone(dialog)
+        for field in (title, body):
+            field.forceActiveFocus()
+            QGuiApplication.sendEvent(field, QInputMethodEvent("한", []))
+            self.assertTrue(field.property("inputMethodComposing"))
+            self.assertFalse(self.window.close())
+            self.assertFalse(dialog.property("visible"))
+            self.assertTrue(field.property("inputMethodComposing"))
+            self.assertEqual(self.host._draft.snapshot["body"], "보존할 본문")
+            QGuiApplication.sendEvent(field, QInputMethodEvent())
+            self.assertFalse(field.property("inputMethodComposing"))
+
+        self.assertFalse(self.window.close())
+        QTest.qWait(100)
+        self.assertTrue(dialog.property("confirmationEnabled"))
+        body.setProperty("text", "승인 이후 변경")
+        QTest.qWait(30)
+        self.assertFalse(dialog.property("confirmationEnabled"))
+        self.assertFalse(self.item("confirmButton").isEnabled())
+        self.assertFalse(self.window.close())
+        self.assertFalse(dialog.property("confirmationEnabled"))
+        self.click("cancelButton")
+        QTest.qWait(100)
+        self.assertTrue(self.window.isVisible())
+        self.assertEqual(body.property("text"), "승인 이후 변경")
+        self.assertTrue(self.window.property("dirty"))
+        self.assertFalse(self.window.close())
+        QTest.qWait(100)
+        self.assertTrue(dialog.property("confirmationEnabled"))
+        self.click("confirmButton")
+        QTest.qWait(100)
+        self.assertFalse(self.window.isVisible())
+        self.assertFalse(self.window.property("closeConfirmed"))
+        self.assertIsNone(self.host._draft.snapshot)
+        # Reopening the same window must not inherit a consumed approval.
+        self.window.show()
+        QTest.qWait(50)
+        self.assertFalse(self.window.close())
+        QTest.qWait(100)
+        self.assertTrue(dialog.property("confirmationEnabled"))
+        self.click("confirmButton")
+        QTest.qWait(100)
+        self.assertFalse(self.window.isVisible())
+        self.assertFalse(self.warnings, self.warnings)
 
     def test_notes_replaced_recovery_lock_reports_uncertain_state(self):
         self.load("notes")

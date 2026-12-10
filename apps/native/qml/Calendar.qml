@@ -192,7 +192,7 @@ MallowWindow {
                 Layout.fillWidth: true
                 textFormat: Text.PlainText
                 text: quickDialog.draft ? quickDialog.draft.day + " · " + (quickDialog.draft.allDay ? qsTr("종일") : quickDialog.draft.start + "–" + quickDialog.draft.end) + "\n" + quickDialog.draft.title
-                    : quickDialog.previewError || qsTr("요일은 오늘부터 가장 가까운 날, 이번/다음 주는 월요일 기준입니다. 예: 다음 주 금요일 오후3시 회의, 내일 14:00-15:30 작업. 종료 생략 시 1시간, 자정 넘김 불가.")
+                    : quickDialog.previewError || qsTr("요일과 월/일은 오늘부터 가장 가까운 날짜, 이번/다음 주는 월요일 기준입니다. 예: 12월25일 휴일, 2027년1월2일 오후3시 회의, 내일 14:00-15:30 작업. 종료 생략 시 1시간, 자정 넘김 불가.")
             }
             RowLayout {
                 Layout.fillWidth: true

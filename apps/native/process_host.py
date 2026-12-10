@@ -1,6 +1,6 @@
 """Process manager Qt host; scans on a worker, explicit one-shot stop requests."""
 import os
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 
 from PySide6.QtCore import Property, Signal, Slot, QTimer
 
@@ -296,8 +296,7 @@ class ProcessHost(AppHost):
         def read_detail(target):
             return read_process_gpu_detail(target, sample_client_gpu,
                                            sample_nvidia_process if nvidia else None)
-        self._start_refresh(lambda: refresh_with_gpu_detail(self._reader, target, read_detail))
-        return True
+        return self._start_refresh(lambda: refresh_with_gpu_detail(self._reader, target, read_detail))
 
     @Slot()
     def refreshNvidia(self):
@@ -318,6 +317,8 @@ class ProcessHost(AppHost):
                             if self._uses_default_reader else self._reader)
 
     def _start_refresh(self, reader):
+        if self._closed or self.busy or self._stop is not None:
+            return False
         def work():
             try:
                 result = reader()
@@ -328,9 +329,26 @@ class ProcessHost(AppHost):
             if self._io_sampler is not None:
                 result['resources'] = dict(result.get('resources', {}), io=self._io_sampler())
             return result
-        self._future = self._pool.submit(work)
-        self.busyChanged.emit()
+        try:
+            self._future = self._pool.submit(work)
+        except (OSError, RuntimeError) as error:
+            # submit() can enqueue work before Thread.start() fails. Retire
+            # that executor so a subsequent refresh cannot run the old work.
+            self._pool.shutdown(wait=False, cancel_futures=True)
+            self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="mallow-process")
+            if self._uses_default_reader:
+                self._reader = ProcessResourceSampler()
+            if self._io_sampler is not None:
+                self._io_sampler.previous = None
+            # Publish the same failed generation as a worker-side failure,
+            # including revocation of the old process identity and selection.
+            self._future = Future()
+            self._future.set_exception(error)
+            self._finish_refresh()
+            return False
         self._completion.watch(self._future)
+        self.busyChanged.emit()
+        return True
 
     def _finish_refresh(self):
         if self._future is None or not self._future.done():
@@ -363,11 +381,12 @@ class ProcessHost(AppHost):
                 self._renew_selection()
                 if not self._closed:
                     self.resourcesChanged.emit()
+                if not self._closed:
+                    self.snapshotChanged.emit()
             finally:
                 if not self._closed:
                     self._future = None
                     self.busyChanged.emit()
-                    self.snapshotChanged.emit()
 
     @Slot()
     def closeMonitor(self):

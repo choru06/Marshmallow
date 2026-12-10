@@ -70,6 +70,7 @@ class AssistantHost(QObject):
         self._kill_timer.setSingleShot(True)
         self._kill_timer.timeout.connect(self._process.kill)
         self._serial = 0
+        self._session_epoch = 0
         self._status = "오프라인 데모 또는 OpenAI 연결을 선택하세요."
         self._ready = False
         self._pending = None
@@ -144,6 +145,7 @@ class AssistantHost(QObject):
         return {**self._theme, **{key: change["after"] for key, change in self.diff.items()}}
 
     def _reset(self):
+        self._session_epoch += 1
         self._timer.stop()
         self._expired = False
         self._ready = False
@@ -165,6 +167,7 @@ class AssistantHost(QObject):
             self.changed.emit()
             return
         self._reset()
+        epoch = self._session_epoch
         self._needs_credential = False
         self._provider = provider
         if provider == "openai":
@@ -179,6 +182,10 @@ class AssistantHost(QObject):
         self._status = "연결 중…"
         self._timer.start(8000)
         self.changed.emit()
+        # Qt observers may synchronously cancel or replace this start.
+        if (epoch != self._session_epoch or not self._starting or self._stopping
+                or self._process.state() != QProcess.ProcessState.NotRunning):
+            return
         self._process.start()
 
     def _started(self):
@@ -198,10 +205,27 @@ class AssistantHost(QObject):
         if len(frame) > MAX_FRAME:
             self._stop("요청 크기가 너무 큽니다.")
             return
-        self._pending = (request_id, op)
+        pending = (request_id, op)
+        self._pending = pending
         self._timer.start(self.chat_timeout_ms if op == "chat" else 8000)
         self.changed.emit()
-        if self._process.write(frame) != len(frame):
+        # The status notification is a reentrant boundary. A retired request
+        # must never be written, including after a new session has started.
+        if self._pending is not pending or self._stopping:
+            return
+        if self._expired:
+            # A nested event loop may exhaust the chat budget before write.
+            # Nothing was dispatched, so no late reply needs draining.
+            self._timer.stop()
+            self._pending = None
+            self._expired = False
+            self._status = "응답 시간이 초과되었습니다. 요청은 전송하지 않았으며 가상 테마는 유지됩니다."
+            self.changed.emit()
+            return
+        if self._process.state() != QProcess.ProcessState.Running:
+            self._stop("세션과 연결할 수 없습니다.")
+            return
+        if self._process.write(frame) != len(frame) and self._pending is pending:
             self._stop("세션에 요청을 전송하지 못했습니다.")
 
     @Slot(str)
