@@ -35,8 +35,8 @@ ColumnLayout {
         objectName: "effectLayerStatus"
         Layout.fillWidth: true
         text: settings.layers.length === 2
-            ? "두 개까지 고를 수 있습니다. 다른 효과를 넣으려면 하나를 끄세요."
-            : "두 개까지 겹칠 수 있습니다."
+            ? "2개 선택됨 · 바꾸려면 하나를 끄세요."
+            : "최대 2개"
         textFormat: Text.PlainText
         wrapMode: Text.Wrap
         font.family: settings.theme.fontFamily
@@ -54,6 +54,8 @@ ColumnLayout {
                 id: effect
                 required property var modelData
                 readonly property bool selected: settings.layers.indexOf(modelData.id) >= 0
+                readonly property bool iridescent: modelData.id === "prism" || modelData.id === "aurora"
+                readonly property real sampleRadius: 8
                 objectName: "effect_" + modelData.id
                 Layout.fillWidth: true
                 Layout.preferredWidth: 1
@@ -72,23 +74,64 @@ ColumnLayout {
                 ToolTip.delay: 700
                 ToolTip.text: modelData.note
                 background: Rectangle {
-                    radius: Math.max(4, Math.min(settings.theme.radius, 18))
+                    radius: 12
                     color: effect.down ? settings.theme.pressed : effect.hovered ? settings.theme.hover : settings.theme.card
                     border.width: effect.selected || effect.visualFocus ? 2 : 1
                     border.color: effect.selected || effect.visualFocus ? settings.theme.berry : settings.theme.stroke
                 }
                 contentItem: ColumnLayout {
                     spacing: 5
-                    MaterialSurface {
-                        theme: settings.previewTheme
-                        materialOverride: "milk"
-                        decorationOverride: "none"
-                        effectLayersOverride: [effect.modelData.id]
-                        effectStrengthOverride: 85
-                        color: settings.previewTheme.paper
-                        radius: Math.max(4, Math.min(settings.theme.radius, 14))
+                    Item {
                         Layout.fillWidth: true
                         Layout.preferredHeight: 48
+                        // Inset the face by 1.5px to expose a quiet glass rim.
+                        // Keep the full-size effect painter out of these tiny swatches.
+                        Rectangle {
+                            anchors.fill: parent
+                            visible: effect.iridescent && !settings.theme.highContrast
+                            radius: effect.sampleRadius
+                            gradient: Gradient {
+                                orientation: effect.modelData.id === "prism" ? Gradient.Horizontal : Gradient.Vertical
+                                GradientStop {
+                                    position: 0
+                                    color: Qt.tint(settings.previewTheme.paper,
+                                        Qt.hsva((settings.previewTheme.berry.hsvHue + 0.92) % 1, 0.24, 0.94, 0.55))
+                                }
+                                GradientStop { position: 0.5; color: settings.previewTheme.tint }
+                                GradientStop {
+                                    position: 1
+                                    color: Qt.tint(settings.previewTheme.paper,
+                                        Qt.hsva((settings.previewTheme.berry.hsvHue + 0.16) % 1, 0.24, 0.94, 0.55))
+                                }
+                            }
+                            Accessible.ignored: true
+                        }
+                        MaterialSurface {
+                            anchors.fill: parent
+                            anchors.margins: effect.iridescent && !settings.theme.highContrast ? 1.5 : 0
+                            theme: settings.previewTheme
+                            materialOverride: "milk"
+                            decorationOverride: "none"
+                            effectLayersOverride: effect.iridescent ? [] : [effect.modelData.id]
+                            effectStrengthOverride: 85
+                            color: settings.previewTheme.paper
+                            radius: Math.max(0, effect.sampleRadius - anchors.margins)
+                            border.width: settings.theme.highContrast ? 1 : 0
+                            border.color: settings.theme.stroke
+                            Accessible.ignored: true
+                        }
+                        Rectangle {
+                            anchors.left: parent.left
+                            anchors.top: parent.top
+                            anchors.leftMargin: 10
+                            anchors.topMargin: 8
+                            width: 18
+                            height: 1.5
+                            radius: 0.75
+                            visible: effect.iridescent && !settings.theme.highContrast
+                            color: Qt.rgba(1, 1, 1, 0.55)
+                            Accessible.ignored: true
+                        }
                         Text {
                             anchors.centerIn: parent
                             visible: effect.selected
@@ -96,6 +139,7 @@ ColumnLayout {
                             color: settings.previewTheme.berry
                             font.family: settings.theme.fontFamily
                             font.pixelSize: 18
+                            Accessible.ignored: true
                         }
                     }
                     Text {
