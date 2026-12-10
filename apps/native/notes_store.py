@@ -104,7 +104,13 @@ def search_key(value):
     # without changing the text stored in a note.
     if value.isascii():
         return value.casefold()
-    return unicodedata.normalize("NFC", unicodedata.normalize("NFC", value).casefold())
+    normalized = unicodedata.normalize("NFC", value)
+    folded = normalized.casefold()
+    # An unchanged casefold result is already NFC; changed text still needs
+    # the final normalization (including combining characters and expansions).
+    if type(value) is str and folded == normalized:
+        return folded
+    return unicodedata.normalize("NFC", folded)
 
 
 def _tag_labels(value):
