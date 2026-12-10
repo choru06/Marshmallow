@@ -14,7 +14,7 @@ import time
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("QT_QUICK_BACKEND", "software")
 
-from PySide6.QtCore import QObject, QMetaObject, QUrl, qVersion
+from PySide6.QtCore import QObject, QMetaObject, QPointF, QUrl, qVersion
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtQuick import QQuickView
 from PySide6.QtTest import QTest
@@ -63,6 +63,7 @@ Rectangle {
     }
     Shell.FocusScrollView {
         id: viewport
+        objectName: "atelierEvidenceViewport"
         anchors.fill: parent
         anchors.margins: 16
         Shell.ThemeStudio {
@@ -81,6 +82,14 @@ Rectangle {
                 viewport.contentItem.contentY = 0;
         } else if (phase === 8) {
             studio["pickRecipe"](hasSignature ? "vanilla-souffle" : "cloud-marshmallow", "all", "global");
+        } else if (phase === 9) {
+            studio["beginRecipeDraft"]();
+            studio["editRole"]("panel","glass");
+            studio["editRole"]("dock","translucent");
+            studio["editOption"]("opacityPercent",82);
+            studio["readabilityOpen"] = true;
+            if (viewport.contentItem && viewport.contentItem.contentY !== undefined)
+                viewport.contentItem.contentY = 250;
         } else if (phase === 1) {
             studio["recipeScope"] = "material";
             studio["recipeMaterialTarget"] = "dock";
@@ -122,6 +131,37 @@ def distribution(values):
     return {"samples": len(ordered),
             **{f"p{p}_ms": round(ordered[math.ceil(len(ordered)*p/100)-1], 3)
                for p in (50, 95, 99)}}
+
+
+def visual_child(root, name):
+    """Repeater delegates are visual children, not necessarily QObject children."""
+    pending = [root]
+    while pending:
+        item = pending.pop()
+        if item.objectName() == name:
+            return item
+        pending.extend(item.childItems())
+    return None
+
+
+def reveal_and_capture(view, item, path):
+    """Reveal the specimen itself, not a clipped offscreen portion of the studio."""
+    root = view.rootObject()
+    viewport = visual_child(root, "atelierEvidenceViewport")
+    if viewport is None:
+        raise RuntimeError("Atelier viewport missing")
+    scroll = viewport.property("contentItem")
+    content = scroll.property("contentItem")
+    y = item.mapToItem(content, QPointF(0, 0)).y()
+    origin = scroll.property("originY")
+    maximum = max(origin, origin + scroll.property("contentHeight") - scroll.height())
+    scroll.setProperty("contentY", max(origin, min(maximum, y - 18)))
+    QTest.qWait(120)
+    top = item.mapToScene(QPointF(0, 0)).y()
+    bottom = item.mapToScene(QPointF(0, item.height())).y()
+    if not item.isVisible() or item.width() <= 0 or top < -1 or bottom > view.height() + 1:
+        raise RuntimeError(f"Specimen not entirely visible in capture: {top}, {bottom}, {view.height()}")
+    capture(view, path)
 
 
 def settings_store(root):
@@ -288,6 +328,36 @@ def main():
             report["signature_comparison"] = {"recipe": expected_recipe,
                 "decoration_strength": root.property("decorationStrength"),
                 "effect_layers": root.property("effectCount")}
+            writes_before_comparison = store.property("writeCount")
+            root.setProperty("phase", 9)
+            QTest.qWait(250)
+            capture(view, dest / "backdrop-before.png")
+            audit_loader = root.findChild(QObject, "themeReadabilityLoader")
+            audit = audit_loader.property("item")
+            available = audit.metaObject().indexOfProperty("specimensOpen") >= 0
+            if available:
+                audit.setProperty("specimensOpen", True)
+                for backdrop in ("black", "white"):
+                    audit.setProperty("backdropSample", backdrop)
+                    QTest.qWait(250)
+                    day = visual_child(audit, "themeCompareSpecimen_light")
+                    night_sample = visual_child(audit, "themeCompareSpecimen_dark")
+                    if day is None or night_sample is None:
+                        raise RuntimeError(f"Day/night specimens missing from visual tree: day={day is not None}, night={night_sample is not None}")
+                    if day.property("dark") or not night_sample.property("dark"):
+                        raise RuntimeError(f"Day/night specimen mismatch: {day.property('dark')}, {night_sample.property('dark')}")
+                    expected_alpha = 1.0 if contrast else 0.82
+                    for specimen in (day, night_sample):
+                        for name, alpha in (("previewPanel", expected_alpha), ("previewDock", expected_alpha),
+                                            ("previewControl", 1.0), ("previewWidget", 1.0)):
+                            surface = visual_child(specimen, name)
+                            if surface is None or abs(surface.property("color").alphaF() - alpha) > 0.005:
+                                raise RuntimeError(f"Backdrop alpha policy mismatch: {name}, expected {alpha}")
+                    for family, specimen in (("day", day), ("night", night_sample)):
+                        reveal_and_capture(view, specimen, dest / f"backdrop-{backdrop}-{family}.png")
+            if store.property("writeCount") != writes_before_comparison:
+                raise RuntimeError("Backdrop comparison must not persist settings")
+            report["backdrop_comparison"] = {"available": available, "writes": 0}
             (dest / "timing.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
             warnings.verify(dest, "captured")
             view.close()
