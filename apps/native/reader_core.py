@@ -421,6 +421,10 @@ class ReaderStore:
             total = self.db.execute('SELECT count(*) FROM articles WHERE ' + where, args).fetchone()[0]
             if total > capacity:
                 raise ValueError('article-limit')
+            # The same read snapshot cannot contain a page when its count is zero.
+            # Still exit through transaction() so storage checks and COMMIT run.
+            if total == 0:
+                return dict(rows=[], total=0, offset=0, pageSize=PAGE_SIZE)
             offset = min(offset, max(0, (total - 1) // PAGE_SIZE * PAGE_SIZE))
             sql = ('SELECT id,feed,title,published,unread,starred FROM articles WHERE ' + where
                    + ' ORDER BY seen ' + order + ',id LIMIT ? OFFSET ?')
