@@ -283,6 +283,16 @@ class StandardTrashStore:
                         raise ValueError('trash name reused')
                 except (OSError, ValueError):
                     return 'restored-unconfirmed'
-                if synced and self._remove_info(info, key, current['metadata']):
-                    return 'restored'
-                return 'restored-unsynced'
+                if not synced:
+                    return 'restored-unsynced'
+                removed = self._remove_info(info, key, current['metadata'])
+                # The final metadata-directory sync can outlast the previous
+                # destination observation. Verify the pinned result again.
+                try:
+                    self._check_storage(root, files, info)
+                    verify_moved(pinned, receipt, dst, parent, target.name)
+                    if _exists(files, key) or (removed and _exists(info, key + INFO_SUFFIX)):
+                        raise ValueError('trash name reused')
+                except (OSError, ValueError):
+                    return 'restored-unconfirmed'
+                return 'restored' if removed else 'restored-unsynced'

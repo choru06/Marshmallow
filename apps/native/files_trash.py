@@ -331,7 +331,10 @@ class TrashStore:
                 receipt = move_receipt(pinned, expected)
                 synced = sync_all(item, root, source)
                 try:
+                    check_storage_directory(root, self.path)
+                    private_directory(item)
                     verify_moved(pinned, receipt, item, item_path, 'payload')
+                    verify_published_entry(item, item_path, directory_identity(os.fstat(item)), 'meta.json', meta_id)
                     if directory_identity(os.lstat(parent)) != expected_parent:
                         raise ValueError('original directory moved')
                 except (OSError, ValueError):
@@ -362,6 +365,21 @@ class TrashStore:
                         raise ValueError('trash directory moved')
                 except (OSError, ValueError):
                     return 'restored-unconfirmed'
-            if synced and self._remove_empty(root, item, key, current['metadata']):
-                return 'restored'
-            return 'restored-unsynced'
+                if not synced:
+                    return 'restored-unsynced'
+                removed = self._remove_empty(root, item, key, current['metadata'])
+                # Cleanup sync is another potentially slow boundary. Keep the
+                # destination and payload pinned until the final observation.
+                try:
+                    check_storage_directory(root, self.path)
+                    verify_moved(pinned, receipt, dst, parent, name)
+                    if removed:
+                        try:
+                            os.stat(key, dir_fd=root, follow_symlinks=False)
+                        except FileNotFoundError:
+                            pass
+                        else:
+                            raise ValueError('trash name reused')
+                except (OSError, ValueError):
+                    return 'restored-unconfirmed'
+                return 'restored' if removed else 'restored-unsynced'
