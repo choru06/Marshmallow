@@ -456,9 +456,11 @@ class NotesStore:
             snapshot = self.get(note_id)
             self._check_storage()
             self.db.execute("COMMIT")
+            self._check_storage()
             return snapshot
         except BaseException:
-            self.db.execute("ROLLBACK")
+            if self.db.in_transaction:
+                self.db.execute("ROLLBACK")
             raise
 
     def _insert(self, title, body):
@@ -474,9 +476,11 @@ class NotesStore:
             snapshot = self.get(note_id)
             self._check_storage()
             self.db.execute("COMMIT")
+            self._check_storage()
             return snapshot
         except BaseException:
-            self.db.execute("ROLLBACK")
+            if self.db.in_transaction:
+                self.db.execute("ROLLBACK")
             raise
 
     def set_trashed(self, note_id, revision, trashed):
@@ -495,9 +499,11 @@ class NotesStore:
             snapshot = self.get(note_id)
             self._check_storage()
             self.db.execute("COMMIT")
+            self._check_storage()
             return snapshot
         except BaseException:
-            self.db.execute("ROLLBACK")
+            if self.db.in_transaction:
+                self.db.execute("ROLLBACK")
             raise
 
     def set_pinned(self, note_id, revision, pinned):
@@ -517,9 +523,11 @@ class NotesStore:
             snapshot = self.get(note_id)
             self._check_storage()
             self.db.execute("COMMIT")
+            self._check_storage()
             return snapshot
         except BaseException:
-            self.db.execute("ROLLBACK")
+            if self.db.in_transaction:
+                self.db.execute("ROLLBACK")
             raise
 
     def set_tags(self, note_id, revision, tags):
@@ -538,7 +546,9 @@ class NotesStore:
                 snapshot = self.get(note_id)
             self._check_storage()
             self.db.execute("COMMIT")
+            self._check_storage()
             return snapshot
         except BaseException:
-            self.db.execute("ROLLBACK")
+            if self.db.in_transaction:
+                self.db.execute("ROLLBACK")
             raise
