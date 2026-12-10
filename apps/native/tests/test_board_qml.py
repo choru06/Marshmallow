@@ -323,5 +323,3 @@ class BoardPublicationTests(unittest.TestCase):
         self.assertTrue(host.importBoardImages(self.first, [QUrl.fromLocalFile(str(self.b))]))
         self.assertEqual(seen, [(True, True)])
         self.assertFalse(host.boardBusy)
-
-

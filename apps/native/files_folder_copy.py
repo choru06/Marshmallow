@@ -125,10 +125,11 @@ def copy_folder(source, expected, destination, destination_id, cancel, progress=
             info = os.stat(stage_name, dir_fd=dest, follow_symlinks=False)
             if not stat.S_ISDIR(info.st_mode):
                 raise ValueError('staging directory changed')
-            stage_id = directory_identity(info)
+            observed_stage_id = directory_identity(info)
             stage = opened(stage_name, dir_fd=dest)
-            if directory_identity(os.fstat(stage)) != stage_id:
+            if directory_identity(os.fstat(stage)) != observed_stage_id:
                 raise ValueError('staging directory changed')
+            stage_id = observed_stage_id
             prefix = f'/proc/self/fd/{stage}/{name}'
             source_prefix = f'/proc/self/fd/{root}'
             done = 0
