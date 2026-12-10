@@ -17,7 +17,8 @@ function block(src,start) {
 }
 
 function harness(src) {
-    const logical=src.includes("running: driving");
+    const logical=/running:\s*(?:root\.)?driving\b/.test(src);
+    const indirect=src.includes("readonly property bool running: driving");
     const callbacks={samples:[],running:[]};
     const Motion={
         samplePlan(p,ms){return !p.duration||ms>=p.duration?p.to:p.from+(p.to-p.from)*ms/p.duration},
@@ -27,13 +28,21 @@ function harness(src) {
     const values={generation:0,clockGeneration:-1,terminalGeneration:-1,phase:0,
         plans:[],milliseconds:0,playbackMilliseconds:0,driving:false,velocities:[],Motion};
     let phaseHook=()=>{};
-    let clockRunning=false;
+    let clockRunning=false, exposedRunning=false, evaluating=false;
     function notify(before) {
         const now=logical?values.driving:clockRunning;
-        if(before!==now)for(const f of callbacks.running.slice())f(now);
+        if(indirect) {
+            // Model the QML failure observed in CI: a computed binding
+            // cannot publish a nested update during its own notification.
+            if(evaluating || exposedRunning===now)return;
+            exposedRunning=now;
+            evaluating=true;
+            try{for(const f of callbacks.running.slice())f(now)}
+            finally{evaluating=false}
+        } else if(before!==now)for(const f of callbacks.running.slice())f(now);
     }
     const s=new Proxy(values,{
-        get(target,key){if(key==="running")return logical?target.driving:clockRunning;return target[key]},
+        get(target,key){if(key==="running")return indirect?exposedRunning:logical?target.driving:clockRunning;return target[key]},
         set(target,key,value){
             const before=logical?target.driving:clockRunning, previous=target[key];
             target[key]=value;
@@ -117,4 +126,17 @@ test("a nested stop in the initial sample prevents clock start",()=>{
     assert.equal(h.s.running,false);
     assert.equal(h.s.plans.length,0);
     assert.equal(h.s.milliseconds,0);
+});
+
+test("a synchronous running observer can cancel the just-published start",()=>{
+    const h=harness(source),observations=[];
+    h.callbacks.running.push(running=>{
+        observations.push([running,h.s.running]);
+        if(running)h.s.stop();
+    });
+    h.s.start([plan(0,1)]);
+    assert.deepEqual(observations,[[true,true],[false,false]]);
+    assert.equal(h.s.running,false);
+    assert.equal(h.s.clock.running,false);
+    assert.equal(h.s.plans.length,0);
 });
