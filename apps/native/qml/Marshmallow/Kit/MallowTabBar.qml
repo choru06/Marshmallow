@@ -28,7 +28,12 @@ TabBar {
     // An implicit-width bar cannot derive its width from assigned tab widths.
     implicitWidth: allocate(naturalWidths,0,spacing,theme.target).naturalTotal + leftPadding + rightPadding
     background: Rectangle {
+        readonly property color edgeInk: control.theme.ink
         color: control.theme.card
-        radius: Math.min(control.theme.radius, width / 2, height / 2)
+        // Concentric track: 12px outside, 9px active tab, 3px apart.
+        radius: Math.min(12, width / 2, height / 2)
+        border.width: 1
+        border.color: control.theme.highContrast === true ? control.theme.ink
+            : Qt.rgba(edgeInk.r, edgeInk.g, edgeInk.b, control.theme.dark === true ? 0.14 : 0.08)
     }
 }

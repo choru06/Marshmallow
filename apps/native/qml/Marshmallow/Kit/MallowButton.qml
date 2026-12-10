@@ -74,17 +74,34 @@ Button {
         // Do not alter semantic accent/hover/focus/disabled backgrounds.
         preserveContentColor: control.primary || !control.enabled || control.down || control.hovered || control.checked || control.visualFocus
         decorative: false
-        radius: Math.min(control.theme.radius, width / 2, height / 2)
+        // Concentric control radius (10..12px), never a full capsule.
+        radius: Math.min(Math.max(10, Math.min(12, control.theme.radius - 4)), width / 2, height / 2)
+        // Calm frosted pastel face for a resting normal button.
+        // Native themes arrive as string-valued maps; coerce before reading RGB.
+        readonly property color restingBase: control.theme.controlSurface || control.theme.card
+        readonly property color edgeInk: control.theme.ink
+        readonly property color restingFace: {
+            const c = restingBase;
+            if (control.theme.highContrast === true) return c;
+            const w = control.theme.dark === true ? 0.07 : 0.5;
+            return Qt.rgba(c.r + (1 - c.r) * w, c.g + (1 - c.g) * w, c.b + (1 - c.b) * w, 1);
+        }
+        readonly property bool quietNormal: control.theme.highContrast !== true
+            && !control.primary && !control.checked && !control.visualFocus
+            && !control.down
         color: !control.enabled ? (control.theme.controlSurface || control.theme.card)
               : control.down
               ? (control.primary ? (control.theme.pressedStrong || control.theme.accent) : (control.theme.pressed || control.theme.tint))
               : control.primary && control.enabled ? control.theme.accent
-              : control.hovered || control.checked ? control.theme.tint : (control.theme.controlSurface || control.theme.card)
+              : control.hovered || control.checked ? control.theme.tint : restingFace
         // A checked button stays distinguishable from a transient hover.
         // Strong actions use an inset outline for hover without changing fill.
+        // A quiet normal button keeps a 1px ink hairline (stronger on hover).
         border.width: control.visualFocus ? 2
-            : control.checked || (control.enabled && control.primary && control.hovered && !control.down) ? 1 : 0
-        border.color: !control.enabled ? control.theme.muted
+            : control.checked || (control.enabled && control.primary && control.hovered && !control.down) || quietNormal ? 1 : 0
+        border.color: quietNormal ? Qt.rgba(edgeInk.r, edgeInk.g, edgeInk.b,
+                                            !control.enabled ? 0.08 : control.hovered ? 0.18 : 0.12)
+            : !control.enabled ? control.theme.muted
             : control.down ? control.pressedInk
             : control.primary ? control.theme.onAccent : control.theme.accent
         // Only paint moves; the real input area never changes.

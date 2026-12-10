@@ -1239,6 +1239,7 @@ Item {
     component ActionButton: TouchButton {
         theme: controls.theme
         baseHeight: 48
+        curve: 12
         property var keyboardAction: () => click()
         function activateFromKey(event) {
             event.accepted = true;
@@ -1246,6 +1247,54 @@ Item {
         }
         Keys.onReturnPressed: event => activateFromKey(event)
         Keys.onEnterPressed: event => activateFromKey(event)
+    }
+
+    // Related controls share one milk-glass bed; rows remain independent
+    // keyboard/touch targets, with no additional input layer over them.
+    component SpecularEdge: Rectangle {
+        property real corner: 14
+        anchors.top: parent.top
+        anchors.topMargin: 1
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.leftMargin: corner
+        anchors.rightMargin: corner
+        height: 1
+        color: Qt.rgba(1, 1, 1, controls.theme.isDark ? 0.16 : 0.64)
+        visible: controls.theme.highContrast !== true && controls.theme.reduceTransparency !== true
+        Accessible.ignored: true
+    }
+
+    component SectionDivider: Rectangle {
+        Layout.fillWidth: true
+        implicitHeight: 1
+        color: Qt.rgba(controls.theme.ink.r, controls.theme.ink.g, controls.theme.ink.b, 0.10)
+        Accessible.ignored: true
+    }
+
+    component AcrylicSection: MaterialSurface {
+        id: section
+        theme: controls.theme
+        surfaceRole: "panel"
+        decorative: false
+        default property alias rows: sectionBody.data
+        Layout.fillWidth: true
+        implicitHeight: sectionBody.implicitHeight + 16
+        radius: 14
+        color: Qt.rgba(controls.theme.card.r, controls.theme.card.g, controls.theme.card.b,
+            controls.theme.reduceTransparency === true || controls.theme.highContrast === true ? 1 : 0.84)
+        border.width: controls.theme.highContrast === true ? 2 : 1
+        border.color: controls.theme.highContrast === true ? controls.theme.ink
+            : Qt.rgba(controls.theme.ink.r, controls.theme.ink.g, controls.theme.ink.b, 0.10)
+        SpecularEdge { parent: section }
+        ColumnLayout {
+            id: sectionBody
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: parent.top
+            anchors.margins: 8
+            spacing: 8
+        }
     }
 
     component Chevron: ShellGlyph {
@@ -1309,7 +1358,7 @@ Item {
             id: body
             objectName: "controlsDisclosureBody"
             width: disclosure.width
-            spacing: 6
+            spacing: 8
             enabled: disclosure.expanded
             opacity: pose.paintOpacity
             transform: [
@@ -1336,7 +1385,7 @@ Item {
     // A short Korean heading above each tier.
     component SectionHeader: Text {
         Layout.fillWidth: true
-        Layout.topMargin: 4
+        Layout.topMargin: 0
         leftPadding: 4
         textFormat: Text.PlainText
         elide: Text.ElideRight
@@ -1355,13 +1404,13 @@ Item {
         property bool expanded: false
         property string note: ""
         Layout.fillWidth: true
-        leftPadding: 14
+        leftPadding: 12
         rightPadding: 12
-        curve: Math.min(controls.cardRadius, 24)
+        curve: 12
         Component.onCompleted: A11y.bindDisclosure(Accessible, () => disclosureRow.expanded)
         Accessible.description: note
         contentItem: RowLayout {
-            spacing: 10
+            spacing: 8
             transform: Translate {
                 x: disclosureRow.background.contentOffsetX
                 y: disclosureRow.background.contentOffset
@@ -1413,7 +1462,7 @@ Item {
         Layout.fillWidth: true
         Layout.preferredWidth: 1
         baseHeight: 48
-        curve: 24
+        curve: 12
         plain: !selected
         accent: selected
         Accessible.role: Accessible.RadioButton
@@ -1425,7 +1474,7 @@ Item {
     component TimerChip: TouchButton {
         theme: controls.theme
         baseHeight: 48
-        curve: 24
+        curve: 12
     }
 
 
@@ -1706,6 +1755,9 @@ Item {
 
         ToggleTile {
             id: power
+            // A radio reserves both text lines before its parent is polished.
+            // Changing width must not move the target during the first tap.
+            implicitHeight: 68
             objectName: radio.action + "Toggle"
             symbol: radio.action
             Accessible.description: radio.opensList ? status + ". 누르면 네트워크 목록을 엽니다" : status
@@ -1750,9 +1802,9 @@ Item {
         Layout.fillWidth: true
         Layout.preferredWidth: 1
         Layout.minimumWidth: 48
-        implicitHeight: 60
-        leftPadding: 10
-        rightPadding: 10
+        implicitHeight: 56
+        leftPadding: 12
+        rightPadding: 12
         focusPolicy: Qt.StrongFocus
         Accessible.name: text
         Accessible.description: status
@@ -1776,7 +1828,7 @@ Item {
             id: tileFace
             transform: Translate { x: tilePull.offset.x; y: tilePull.offset.y }
             property bool snappingMotion: false
-            radius: Math.min(controls.cardRadius, height / 2)
+            radius: 12
             border.width: tile.visualFocus ? 2 : 0
             border.color: controls.theme.berry
             readonly property color targetColor: tile.visualPressed && tile.on ? controls.theme.pressedStrong
@@ -1842,23 +1894,29 @@ Item {
                 }
             }
         }
-        contentItem: RowLayout {
-            spacing: 8
+        contentItem: GridLayout {
+            id: tileTextColumn
+            readonly property bool stackedStatus: tile.width < 180
+            columns: 2
+            columnSpacing: 8
+            rowSpacing: 4
             transform: Translate { x: tilePull.offset.x; y: tilePull.offset.y }
             Rectangle {
                 id: iconPlate
                 objectName: "tileCandyPlate"
-                Layout.preferredWidth: 30
-                Layout.preferredHeight: 30
+                Layout.row: 0
+                Layout.column: 0
+                Layout.rowSpan: tileTextColumn.stackedStatus ? 1 : 2
+                Layout.preferredWidth: 32
+                Layout.preferredHeight: 32
                 radius: tile.on ? 10 : 15
-                color: tile.lit ? Qt.rgba(controls.theme.paper.r, controls.theme.paper.g, controls.theme.paper.b, 0.18)
-                                : controls.theme.tint
+                color: "transparent"
                 Accessible.ignored: true
                 ShellGlyph {
                     objectName: "tileCandyGlyph"
-                    x: tile.on ? 3 : (iconPlate.width - width) / 2
-                    y: tile.on ? 3 : (iconPlate.height - height) / 2
-                    width: tile.on ? 16 : 18
+                    x: 0
+                    y: 0
+                    width: 18
                     height: width
                     theme: controls.theme
                     tone: tile.lit ? controls.theme.paper : controls.theme.berry
@@ -1875,31 +1933,31 @@ Item {
                     markColor: tile.lit ? controls.theme.berry : controls.theme.paper
                 }
             }
-            ColumnLayout {
-                id: tileTextColumn
+            Text {
+                Layout.row: 0
+                Layout.column: 1
                 Layout.fillWidth: true
-                spacing: 3
-                Text {
-                    Layout.fillWidth: true
-                    text: tile.text
-                    textFormat: Text.PlainText
-                    elide: Text.ElideRight
-                    font.family: controls.theme.fontFamily
-                    font.variableAxes: controls.theme.fontAxes(Font.Bold)
-                    font.weight: Font.Bold
-                    font.pixelSize: controls.theme.typeScale.control
-                    color: tile.lit ? controls.theme.paper : controls.theme.ink
-                }
-                Text {
-                    Layout.fillWidth: true
-                    text: tile.status
-                    textFormat: Text.PlainText
-                    elide: Text.ElideRight
-                    font.family: controls.theme.fontFamily
-                    font.variableAxes: controls.theme.fontAxes(Font.Normal)
-                    font.pixelSize: controls.theme.typeScale.caption
-                    color: tile.lit ? controls.theme.paper : controls.theme.secondary
-                }
+                text: tile.text
+                textFormat: Text.PlainText
+                elide: Text.ElideRight
+                font.family: controls.theme.fontFamily
+                font.variableAxes: controls.theme.fontAxes(Font.Bold)
+                font.weight: Font.Bold
+                font.pixelSize: controls.theme.typeScale.control
+                color: tile.lit ? controls.theme.paper : controls.theme.ink
+            }
+            Text {
+                Layout.row: 1
+                Layout.column: tileTextColumn.stackedStatus ? 0 : 1
+                Layout.columnSpan: tileTextColumn.stackedStatus ? 2 : 1
+                Layout.fillWidth: true
+                text: tile.status
+                textFormat: Text.PlainText
+                elide: Text.ElideRight
+                font.family: controls.theme.fontFamily
+                font.variableAxes: controls.theme.fontAxes(Font.Normal)
+                font.pixelSize: controls.theme.typeScale.caption
+                color: tile.lit ? controls.theme.paper : controls.theme.secondary
             }
         }
     }
@@ -2036,17 +2094,18 @@ Item {
         ColumnLayout {
             id: contents
             width: scroller.width
-            spacing: 8
+            spacing: 12
 
             Group {
                 objectName: "beginnerWelcome"
                 visible: controls.theme.tipsSeen !== true
                 theme: controls.theme
+                color: "transparent"
                 ListRow {
                     objectName: "beginnerOpenTips"
                     theme: controls.theme
-                    text: "처음 사용하시나요?"
-                    note: "쓰는 법"
+                    text: "쓰는 법"
+                    note: ""
                     symbol: "help"
                     divider: false
                     function activateFromKey(event) {
@@ -2099,7 +2158,7 @@ Item {
                 // disturb below, Wi-Fi took the row and pushed Bluetooth out of the panel.
                 uniformCellWidths: wideRadios
                 columnSpacing: 8
-                rowSpacing: 6
+                rowSpacing: 8
                 RadioTile {
                     id: wifiTile
                     Layout.columnSpan: toggles.wideRadios ? 1 : toggles.columns
@@ -3032,11 +3091,10 @@ Item {
                 }
             }
 
-            ColumnLayout {
+            AcrylicSection {
                 id: levels
                 Layout.fillWidth: true
                 visible: controls.sound !== null || controls.hasBrightness || controls.micAvailable || controls.hasOutputs || controls.audioInputActive || controls.sourceChoices.length > 0
-                spacing: 6
                 LevelBar {
                     objectName: "brightnessSlider"
                     theme: controls.theme
@@ -3106,6 +3164,7 @@ Item {
                     visible: controls.micAvailable || controls.hasOutputs
                     ShortcutTile {
                         id: outputPicker
+                        plain: true
                         objectName: "audioOutputPicker"
                         visible: controls.hasOutputs
                         text: "소리 출력"
@@ -3124,6 +3183,7 @@ Item {
                     }
                     ShortcutTile {
                         objectName: "micToggle"
+                        plain: true
                         visible: controls.micAvailable
                         enabled: !controls.sourceSelectionBusy
                         text: controls.micMuted ? "마이크 음소거" : "마이크 켜짐"
@@ -3201,13 +3261,14 @@ Item {
                 }
                 // Output and input devices and per-app volume, read straight from
                 // PipeWire. The panel and its node bindings exist only while open.
+                SectionDivider { visible: audioDevicesToggle.visible }
                 DisclosureRow {
                     id: audioDevicesToggle
                     objectName: "audioDevicesToggle"
                     visible: controls.micAvailable || controls.hasOutputs
                     plain: true
                     symbol: "speaker"
-                    text: "소리 장치와 앱 음량"
+                    text: "장치 · 앱 음량"
                     label: controls.audioDevicesExpanded ? "소리 장치와 앱 음량 접기" : "소리 장치와 앱 음량 열기"
                     expanded: controls.audioDevicesExpanded
                     onClicked: controls.audioDevicesExpanded = !controls.audioDevicesExpanded
@@ -3233,6 +3294,7 @@ Item {
                     objectName: "audioInputPicker"
                     visible: controls.sourceChoices.length > 0
                     text: "소리 입력"
+                    plain: true
                     symbol: "audio-input-microphone"
                     note: controls.sourceName(controls.activeSource) || "기본 입력 미확인"
                     Accessible.name: "소리 입력 선택"
@@ -3286,23 +3348,25 @@ Item {
 
             // This is independent of the Wi-Fi tile: wired and virtual
             // interfaces are visible even without a wireless adapter.
-            DisclosureRow {
-                id: networkInfoToggle
-                objectName: "networkInfoToggle"
-                text: qsTr("네트워크 정보")
-                label: controls.networkInfoExpanded ? qsTr("네트워크 정보 접기") : qsTr("네트워크 정보 열기")
-                symbol: "configure"
-                filled: false
-                expanded: controls.networkInfoExpanded
-                onClicked: controls.networkInfoExpanded = !controls.networkInfoExpanded
-            }
-            Reveal {
-                expanded: controls.networkInfoExpanded
-                opener: () => { controls.networkInfoExpanded = true; }
-                NetworkInfoCard {
-                    objectName: "networkInfoCard"
-                    theme: controls.theme
-                    requested: controls.visible && controls.networkInfoExpanded
+            AcrylicSection {
+                DisclosureRow {
+                    id: networkInfoToggle
+                    objectName: "networkInfoToggle"
+                    text: qsTr("네트워크 정보")
+                    label: controls.networkInfoExpanded ? qsTr("네트워크 정보 접기") : qsTr("네트워크 정보 열기")
+                    symbol: "configure"
+                    plain: true
+                    expanded: controls.networkInfoExpanded
+                    onClicked: controls.networkInfoExpanded = !controls.networkInfoExpanded
+                }
+                Reveal {
+                    expanded: controls.networkInfoExpanded
+                    opener: () => { controls.networkInfoExpanded = true; }
+                    NetworkInfoCard {
+                        objectName: "networkInfoCard"
+                        theme: controls.theme
+                        requested: controls.visible && controls.networkInfoExpanded
+                    }
                 }
             }
 
@@ -3967,7 +4031,7 @@ Item {
                 visible: controls.visibleShortcuts.length > 6 || !!controls.stateModel.sessionExtras
                 text: "더 보기"
                 label: controls.moreExpanded ? "바로 가기 접기" : "바로 가기 더 보기"
-                note: controls.moreExpanded ? "" : controls.visibleShortcuts.slice(6, 9).map(id => controls.shortcutInfo[id][1]).join(" · ")
+                note: ""
                 symbol: "apps"
                 expanded: controls.moreExpanded
                 onClicked: controls.moreExpanded = !controls.moreExpanded
@@ -5403,13 +5467,20 @@ Item {
     // ── Session footer, pinned below the scrolling area ─────────────────
     // 로그아웃 / 절전 swap the row in place for a confirmation bar. Both
     // share one clock: the row sinks and shrinks while the bar rises.
-    Item {
+    Rectangle {
         id: sessionFooter
         objectName: "sessionFooter"
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.bottom: parent.bottom
         visible: controls.sessionActions.length > 0
+        radius: 14
+        color: Qt.rgba(controls.theme.card.r, controls.theme.card.g, controls.theme.card.b,
+            controls.theme.reduceTransparency === true || controls.theme.highContrast === true ? 1 : 0.84)
+        border.width: controls.theme.highContrast === true ? 2 : 1
+        border.color: controls.theme.highContrast === true ? controls.theme.ink
+            : Qt.rgba(controls.theme.ink.r, controls.theme.ink.g, controls.theme.ink.b, 0.10)
+        SpecularEdge { }
         readonly property alias transition: sessionExchange
         readonly property real confirmReveal: sessionExchange.progress
         readonly property real confirmEffect: sessionExchange.effect
@@ -5424,14 +5495,6 @@ Item {
             shown: controls.confirming
             presentationActive: controls.visible && sessionFooter.visible
         }
-        Rectangle {
-            anchors.left: parent.left
-            anchors.right: parent.right
-            anchors.top: parent.top
-            height: 1
-            color: controls.theme.tint
-            opacity: motion.fade ? 1 - Math.max(0, Math.min(1, sessionFooter.confirmEffect)) : (controls.confirming ? 0 : 1)
-        }
 
         // Leaving the session. Plasma's log out, restart and shut down open its
         // own confirmation; the shell asks only where nothing else will.
@@ -5441,7 +5504,7 @@ Item {
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.top: parent.top
-            implicitHeight: sessionRowContent.implicitHeight + 6
+            implicitHeight: sessionRowContent.implicitHeight + 16
             height: implicitHeight
             visible: sessionExchange.normalVisible
             Accessible.ignored: controls.confirming
@@ -5461,8 +5524,8 @@ Item {
                 anchors.left: parent.left
                 anchors.right: parent.right
                 anchors.top: parent.top
-                anchors.topMargin: 6
-                spacing: 0
+                anchors.margins: 8
+                spacing: 4
                 Repeater {
                     model: [["lock", "잠금", "lock"], ["suspend", "절전", "power"], ["logout", "로그아웃", "logout"],
                             ["reboot", "다시 시작", "restart"], [controls.stateModel.standaloneMode === true ? "poweroff" : "shutdown", "종료", "power"]]
@@ -5483,7 +5546,7 @@ Item {
                                 Layout.alignment: Qt.AlignHCenter
                                 Layout.preferredWidth: 48
                                 Layout.preferredHeight: 48
-                                curve: 24
+                                curve: 10
                                 symbol: leave.modelData[2]
                                 label: leave.modelData[1]
                                 onClicked: {
@@ -5519,7 +5582,7 @@ Item {
             visible: sessionExchange.confirmationVisible
             enabled: controls.confirming
             Accessible.ignored: !controls.confirming
-            radius: Math.min(controls.cardRadius, 24)
+            radius: 14
             color: controls.theme.card
             opacity: motion.fade ? Math.max(0, Math.min(1, sessionFooter.confirmEffect)) : 1
             Accessible.role: Accessible.AlertMessage
@@ -5539,7 +5602,7 @@ Item {
                 anchors.right: parent.right
                 anchors.top: parent.top
                 anchors.margins: 12
-                spacing: 10
+                spacing: 8
                 Text {
                     id: confirmText
                     objectName: "sessionConfirmMessage"
@@ -5566,7 +5629,7 @@ Item {
                         Layout.fillWidth: true
                         Layout.preferredWidth: 1
                         baseHeight: 48
-                        curve: 24
+                        curve: 10
                         plain: true
                         text: "취소"
                         label: controls.confirmLabel + " 취소"
@@ -5579,7 +5642,7 @@ Item {
                         Layout.fillWidth: true
                         Layout.preferredWidth: 1
                         baseHeight: 48
-                        curve: 24
+                        curve: 10
                         strong: true
                         text: controls.confirmLabel
                         label: controls.confirmLabel + " 확인"

@@ -76,8 +76,11 @@ Rectangle {
     implicitWidth: Math.max(1, options.length) * Design.touchTarget
     Layout.minimumHeight: Design.touchTarget
     Layout.minimumWidth: implicitWidth
-    radius: height / 2
+    // Concentric: 12px track, 9px thumb (3px visual gap), never a sausage pill.
+    radius: Math.min(12, height / 2)
     color: theme.card
+    border.width: 1
+    border.color: Qt.rgba(theme.ink.r, theme.ink.g, theme.ink.b, theme.isDark ? 0.14 : 0.08)
     Accessible.role: Accessible.Grouping
     Accessible.name: label
 
@@ -154,8 +157,35 @@ Rectangle {
         y: 4
         width: Math.max(0, track.slot - 8)
         height: Math.max(0, track.height - 8)
-        radius: height / 2
-        color: track.theme.tint
+        radius: Math.min(9, height / 2)
+        // Raised frosted-glass thumb: a lighter pastel in light themes.
+        color: track.theme.isDark ? track.theme.tint
+            : Qt.rgba(track.theme.tint.r + (1 - track.theme.tint.r) * 0.35,
+                      track.theme.tint.g + (1 - track.theme.tint.g) * 0.35,
+                      track.theme.tint.b + (1 - track.theme.tint.b) * 0.35, 1)
+        Rectangle {
+            objectName: "segmentedIndicatorHairline"
+            anchors.fill: parent
+            radius: parent.radius
+            color: "transparent"
+            enabled: false
+            Accessible.ignored: true
+            visible: track.theme.highContrast !== true && track.theme.reduceTransparency !== true
+            border.width: 1
+            border.color: Qt.rgba(track.theme.ink.r, track.theme.ink.g, track.theme.ink.b, 0.09)
+        }
+        Rectangle {
+            objectName: "segmentedIndicatorSpecular"
+            anchors.top: parent.top
+            anchors.topMargin: 1
+            anchors.horizontalCenter: parent.horizontalCenter
+            width: Math.max(0, parent.width - 2 * parent.radius * 0.7)
+            height: 1
+            enabled: false
+            Accessible.ignored: true
+            visible: track.theme.highContrast !== true && track.theme.reduceTransparency !== true
+            color: track.theme.isDark ? Qt.rgba(1, 1, 1, 0.14) : Qt.rgba(1, 1, 1, 0.68)
+        }
         transform: [
             // Area-preserving affine deformation; no independent scale clock.
             Scale {
@@ -253,7 +283,7 @@ Rectangle {
                         anchors.fill: parent
                         anchors.margins: 4
                         transform: Translate { x: pull.offset.x; y: pull.offset.y }
-                        radius: height / 2
+                        radius: Math.min(9, height / 2)
                         border.width: track.theme.highContrast ? 2 : 0
                         border.color: track.theme.stroke || track.theme.berry
                         // Idle faces are a clear hover tone, so fades never pass through black.
@@ -267,9 +297,9 @@ Rectangle {
                             ColorAnimation { duration: motion.duration((option.pressed || option.down || pull.tracking) ? "press" : "fade") }
                         }
                     }
-                    // The elastic pill may cross other choices; the fixed
-                    // sugar grain always belongs to the actual selected value.
-                    // It is independent of focus, the moving indicator and input.
+                    // Contract-only marker: the filled thumb already shows the
+                    // selection, so the old underscore bar is never painted. The
+                    // item keeps its name and visibility for accessibility tests.
                     Rectangle {
                         objectName: "segmentSelectionMark_" + option.index
                         visible: option.on && option.width >= 32
@@ -280,6 +310,7 @@ Rectangle {
                         width: 12
                         height: 3
                         radius: 1.5
+                        opacity: 0
                         transform: Translate { x: pull.offset.x; y: pull.offset.y }
                         color: option.strongPress ? track.theme.paper : track.theme.berry
                         Accessible.ignored: true
@@ -290,7 +321,7 @@ Rectangle {
                         anchors.fill: parent
                         anchors.margins: 1
                         transform: Translate { x: pull.offset.x; y: pull.offset.y }
-                        radius: height / 2
+                        radius: Math.min(10, height / 2)
                         color: "transparent"
                         border.width: track.theme.highContrast ? 3 : 2
                         border.color: track.theme.berry
