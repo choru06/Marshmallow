@@ -216,7 +216,11 @@ Item {
             wait(20);
             compare(control("widgetOverflowNote").visible, false);
             // Reported by a screen's desktop board; runtime only, never saved.
-            config.reportWidgetOverflow("DP-1", ["weather", "tasks"]);
+            const owner = config.allocateWidgetLayoutOwner();
+            const report = {width:1000,height:600,columns:1,compact:false,autoCompact:false,
+                cards:[{id:"clock",x:0,y:0,width:368,height:150}],omitted:["weather","tasks"]};
+            const writes = store.writeCount;
+            config.reportWidgetLayout("DP-1",report,owner);
             wait(20);
             const note = control("widgetOverflowNote");
             compare(note.visible, true);
@@ -225,10 +229,13 @@ Item {
             compare(control("widgetToggle_weather").note, "자리 없음");
             compare(control("widgetToggle_clock").note, "");
             verify(!("widgetOverflow" in config.currentOptions()), "the overflow is not a setting");
-            config.reportWidgetOverflow("DP-1", []);
+            config.releaseWidgetLayout("DP-1",owner);
+            // A delayed report from the retired board must not bring the warning back.
+            config.reportWidgetLayout("DP-1",report,owner);
             wait(20);
             compare(control("widgetOverflowNote").visible, false);
             compare(control("widgetToggle_weather").note, "");
+            compare(store.writeCount,writes);
         }
         function test_widget_rows_survive_unrelated_edits() {
             workspace.appearance.selectedSection = "widgets";

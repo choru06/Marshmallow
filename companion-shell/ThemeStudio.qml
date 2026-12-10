@@ -534,7 +534,7 @@ ColumnLayout {
                         theme: studio.theme
                         Layout.fillWidth: true
                         Layout.preferredWidth: 1
-                        text: "꾸밈 저장"
+                        text: studio.composing ? "꾸밈 저장" : "이 모습 저장"
                         Accessible.checkable: true
                         Accessible.checked: studio.saveOpen
                         onClicked: {
@@ -1030,7 +1030,7 @@ ColumnLayout {
         GridLayout {
             objectName: "recipeFilter"
             Layout.fillWidth: true
-            columns: width >= 720 ? 7 : width >= 600 ? 4 : width >= 330 ? 3 : 2
+            columns: width >= 660 ? 7 : width >= 600 ? 4 : width >= 330 ? 3 : 2
             columnSpacing: 6
             rowSpacing: 6
             Repeater {
