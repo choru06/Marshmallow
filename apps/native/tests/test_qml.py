@@ -9454,6 +9454,50 @@ class QmlTests(unittest.TestCase):
         self.assertEqual(self.window.property("selectedCount"), 0)
         self.assertFalse(self.warnings, self.warnings)
 
+    def test_tasks_committed_write_and_failed_view_recover_without_duplicate(self):
+        import sqlite3
+        from unittest.mock import patch
+        self.load("tasks")
+        self.window.resize(900, 720)
+        self.assertTrue(self.host.quickAddTask("기존 작업", "", "")["ok"])
+        self.window.refresh()
+        QTest.qWait(50)
+        self.assertEqual(self.item("taskList").property("count"), 1)
+        quick = self.item("taskQuickTitle")
+        quick.setProperty("text", "새 작업")
+        quick.forceActiveFocus()
+        with patch.object(self.host._store, "view", side_effect=sqlite3.OperationalError("fixture")):
+            QTest.keyClick(self.window, Qt.Key.Key_Return)
+            QTest.qWait(50)
+            self.assertEqual(quick.property("text"), "")
+            self.assertTrue(self.window.property("viewError"))
+            self.assertFalse(quick.isEnabled())
+            self.assertFalse(self.item("taskDone0").isEnabled())
+            self.assertFalse(self.item("taskEdit0").isEnabled())
+            self.assertFalse(self.item("taskNew").isEnabled())
+            self.assertEqual(self.item("taskList").property("count"), 1)
+            self.assertIn("추가했습니다", self.item("taskStatus").property("text"))
+            self.assertIn("다시 읽지 못했습니다", self.item("taskStatus").property("text"))
+            self.assertTrue(self.item("taskRetryView").isVisible())
+            quick.setProperty("text", "중복 금지")
+            self.window.addQuick()
+            self.assertEqual(quick.property("text"), "중복 금지")
+        self.assertEqual(len(self.host.taskView("inbox", "", "")["value"]["rows"]), 2)
+        self.click("taskRetryView")
+        self.assertFalse(self.window.property("viewError"))
+        self.assertTrue(quick.isEnabled())
+        self.assertEqual(self.item("taskList").property("count"), 2)
+        self.assertEqual(quick.property("text"), "중복 금지")
+        # A different scope cannot present the previously observed rows.
+        with patch.object(self.host._store, "view", side_effect=sqlite3.OperationalError("fixture")):
+            self.click("taskMode_today")
+            self.assertEqual(self.item("taskList").property("count"), 0)
+            self.assertIn("다시 읽지 못했습니다", self.item("taskStatus").property("text"))
+        self.click("taskRetryView")
+        self.assertTrue(self.window.property("viewReady"))
+        self.assertEqual(self.item("taskList").property("count"), 0)
+        self.assertFalse(self.warnings, self.warnings)
+
     def test_tasks_planner_create_complete_restore(self):
         self.load("tasks")
         self.window.resize(900, 720)
