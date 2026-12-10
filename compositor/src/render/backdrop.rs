@@ -28,7 +28,7 @@ use smithay::{
     wayland::{compositor::with_states, shell::wlr_layer::Layer},
 };
 
-use super::backdrop_origins::{region_in_physical, surface_origins};
+use super::backdrop_origins::{region_in_physical, rescaled_region_in_physical, surface_origins};
 use super::{Scene, SceneElement};
 use crate::{
     backdrop_blur::{blur_region, clip_region_alpha, BlurParams, ClipRect},
@@ -169,6 +169,7 @@ impl BackdropRenderer for GlesRenderer {
 struct Candidate {
     surface: WlSurface,
     origin: Point<f64, Physical>,
+    opening: Option<(Point<i32, Physical>, f64)>,
     rects: Option<Vec<Rectangle<i32, Logical>>>,
 }
 
@@ -325,7 +326,8 @@ where
     let mut result = Vec::new();
     let mut collect = |surfaces: Vec<(WlSurface, Point<f64, Physical>)>,
                        raw: Vec<super::Element<R>>,
-                       auto: bool| {
+                       auto: bool,
+                       opening: Option<(Point<i32, Physical>, f64)>| {
         for (surface, origin) in surfaces {
             let id = Id::from_wayland_resource(&surface);
             let Some(element) = raw.iter().find(|element| element.id() == &id) else {
@@ -356,6 +358,7 @@ where
                 Candidate {
                     surface,
                     origin,
+                    opening,
                     rects,
                 },
             ));
@@ -381,6 +384,7 @@ where
             surfaces,
             raw,
             automatic && layer.layer() != Layer::Background,
+            None,
         );
     }
     for window in scene.windows.iter().chain(scene.fullscreen.iter()) {
@@ -393,30 +397,43 @@ where
         let Some(x) = location
             .x
             .checked_add(crate::shell::viewport_render_offset(window, offset))
+            .and_then(|x| x.checked_add(super::incoming_glide(scene, window).0))
         else {
             continue;
         };
         location.x = x;
-        let Some(location) = super::native_root(location, window.geometry().loc, scale) else {
+        let Some(render_location) = super::native_root(location, window.geometry().loc, scale) else {
             continue;
         };
         let Some(toplevel) = window.toplevel() else {
             continue;
         };
-        let mut surfaces = surface_origins(toplevel.wl_surface(), location, scale);
+        // Match the pivot used by scene_window_elements. Clipped windows do
+        // not use this pose; compose applies it only to Scaled elements.
+        let opening = scene.window_fades.entering.iter()
+            .find(|(candidate, _)| candidate == *window)
+            .map(|(_, alpha)| crate::wm::animation::open_scale(*alpha))
+            .filter(|factor| *factor < 1.0)
+            .and_then(|factor| {
+                let x = location.x.checked_add(window.geometry().size.w / 2)?;
+                let y = location.y.checked_add(window.geometry().size.h / 2)?;
+                Some((super::checked_physical_point((x, y).into(), scale)?, f64::from(factor)))
+            });
+        let mut surfaces = surface_origins(toplevel.wl_surface(), render_location, scale);
         for (popup, offset) in PopupManager::popups_for_surface(toplevel.wl_surface()) {
             let offset = (window.geometry().loc + offset - popup.geometry().loc)
                 .to_physical_precise_round(scale);
             surfaces.extend(surface_origins(
                 popup.wl_surface(),
-                location + offset,
+                render_location + offset,
                 scale,
             ));
         }
         collect(
             surfaces,
-            window.render_elements::<super::Element<R>>(renderer, location, scale, 1.0),
+            window.render_elements::<super::Element<R>>(renderer, render_location, scale, 1.0),
             false,
+            opening,
         );
     }
     result
@@ -465,7 +482,7 @@ where
     for index in (0..elements.len()).rev() {
         if !matches!(
             elements[index],
-            SceneElement::Surface(_) | SceneElement::Clipped(_)
+            SceneElement::Surface(_) | SceneElement::Clipped(_) | SceneElement::Scaled(_)
         ) {
             continue;
         }
@@ -478,7 +495,11 @@ where
             rects
                 .iter()
                 .filter_map(|rect| {
-                    let rect = region_in_physical(*rect, candidate.origin, scale)?;
+                    let rect = match (&elements[index], candidate.opening) {
+                        (SceneElement::Scaled(_), Some((center, factor))) =>
+                            rescaled_region_in_physical(*rect, candidate.origin, scale, center, factor),
+                        _ => region_in_physical(*rect, candidate.origin, scale),
+                    }?;
                     rect.intersection(visible)?.intersection(output)
                 })
                 .collect()

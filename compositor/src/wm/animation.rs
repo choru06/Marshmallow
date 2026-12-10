@@ -140,6 +140,7 @@ pub fn close_scale(t: f32) -> f32 { 1.0 - (1.0 - CLOSE_SCALE_END) * ease_out_cub
 
 /// `(scale, alpha)` of a window opening at linear progress `t`. A zero
 /// duration (reduced motion) is always the settled pose.
+#[cfg(test)]
 pub fn open_pose(t: f32, duration_ms: u16) -> (f32, f32) {
     if duration_ms == 0 { return (1.0, 1.0); }
     (open_scale(t), ease_out_cubic(t))
@@ -147,6 +148,7 @@ pub fn open_pose(t: f32, duration_ms: u16) -> (f32, f32) {
 
 /// `(scale, alpha)` of a window closing at linear progress `t`. A zero
 /// duration means the window is already gone: nothing is drawn.
+#[cfg(test)]
 pub fn close_pose(t: f32, duration_ms: u16) -> (f32, f32) {
     if duration_ms == 0 { return (1.0, 0.0); }
     (close_scale(t), 1.0 - ease_out_cubic(t))
@@ -187,6 +189,7 @@ impl WorkspaceSlide {
         Some(Self { direction, elapsed: Duration::ZERO, duration, carry_offset, carry_alpha })
     }
 
+    #[cfg(test)]
     pub fn direction(&self) -> i8 { self.direction }
 
     /// Linear time progress in `0.0..=1.0`.

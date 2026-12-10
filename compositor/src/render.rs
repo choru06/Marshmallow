@@ -433,6 +433,15 @@ fn incoming_glide(scene: &Scene<'_>, window: &Window) -> (i32, f32) {
     }
 }
 
+/// Decorations use the same centred opening pose as the live surface tree.
+fn opening_rect(rect: Rectangle<i32, Logical>, alpha: f32) -> Option<Rectangle<i32, Logical>> {
+    let factor = f64::from(crate::wm::animation::open_scale(alpha));
+    let w = (f64::from(rect.size.w) * factor).round().max(1.0) as i32;
+    let h = (f64::from(rect.size.h) * factor).round().max(1.0) as i32;
+    Some(Rectangle::new((rect.loc.x.checked_add((rect.size.w - w) / 2)?,
+        rect.loc.y.checked_add((rect.size.h - h) / 2)?).into(), (w, h).into()))
+}
+
 fn scene_window_elements<R>(renderer: &mut R, scene: &Scene<'_>, window: &Window, scale: Scale<f64>, opacity: f32) -> Vec<SceneElement<R>>
 where
     R: Renderer + ImportAll + ImportMem,
@@ -1399,10 +1408,23 @@ fn append_native_scene<R>(
                 if let Some(dim) = scene.window_fades.modal_dim.as_ref().filter(|dim| &dim.parent == *window) {
                     // Front-to-back order: this lands over the parent and
                     // under any window already pushed (the modal dialog).
-                    if let Some(rect) = preview_physical_rect(dim.rect, scale) {
+                    let (dx, alpha) = incoming_glide(scene, window);
+                    let dim_rect = dim.rect.loc.x.checked_add(dx)
+                        .map(|x| Rectangle::new((x, dim.rect.loc.y).into(), dim.rect.size));
+                    if let Some(rect) = dim_rect {
                         let [r, g, b, a] = dim.color;
-                        elements.push(SolidColorRenderElement::new(dim.id.clone(), rect, dim.commit,
-                            Color32F::new(r, g, b, 1.0) * (a * opacity), Kind::Unspecified).into());
+                        let rounded = scene.focus_ring.as_ref().and_then(|(paint, appearance, _)| {
+                            paint.effects.with_modal_scrim(rect.size.w, rect.size.h, appearance.corner_radius,
+                                [r, g, b, 1.0], scale.x.ceil().clamp(1.0, 4.0) as i32,
+                                |buffer, placement| effect_element(renderer, buffer, placement, rect, scale,
+                                    a * opacity * alpha)).flatten()
+                        });
+                        if let Some(element) = rounded {
+                            elements.push(element);
+                        } else if let Some(rect) = preview_physical_rect(rect, scale) {
+                            elements.push(SolidColorRenderElement::new(dim.id.clone(), rect, dim.commit,
+                                Color32F::new(r, g, b, 1.0) * (a * opacity * alpha), Kind::Unspecified).into());
+                        }
                     }
                 }
 
@@ -1425,15 +1447,19 @@ fn append_native_scene<R>(
                                     if let Some(x) = location.x.checked_add(crate::shell::viewport_render_offset(window, offset))
                                         .and_then(|x| x.checked_add(glide_dx)) {
                                         location.x = x;
-                                        let rect = Rectangle::new(location, window.geometry().size);
+                                        let base_rect = Rectangle::new(location, window.geometry().size);
+                                        let entering = scene.window_fades.entering.iter()
+                                            .find(|(candidate, _)| candidate == *window).map_or(1.0, |(_, a)| *a);
+                                        let Some(rect) = opening_rect(base_rect, entering) else { continue; };
                                         let active = focused.as_ref() == Some(*window);
                                         let slot = if active { 0 } else {
                                             let current = inactive_slot;
                                             inactive_slot = inactive_slot.saturating_add(1);
                                             current
                                         };
-                                        let ring_alpha = opacity * glide_alpha * scene.window_fades.entering.iter()
-                                            .find(|(candidate, _)| candidate == *window).map_or(1.0, |(_, a)| *a);
+                                        let ring_alpha = opacity * glide_alpha * entering
+                                            * crate::shell::window_rule_opacity(window)
+                                            * if active { 1.0 } else { appearance.inactive_opacity };
                                         if !tiled {
                                             if crate::window_effects::rounded_ring_applies(appearance) {
                                                 ring.extend(rounded_ring_element(
@@ -1464,15 +1490,46 @@ fn append_native_scene<R>(
             }
         }
         if scene.fullscreen.is_empty() {
-            for frame in scene.close_frames.iter().rev() {
+            for (index, frame) in scene.close_frames.iter().rev().enumerate() {
                 let faded = crate::snapshot::CloseFrame { alpha: frame.alpha * opacity, ..frame.clone() };
+                // Separate cache slots keep closing snapshots independent of
+                // the newly focused live window's effect identities.
+                let slot = crate::focus_ring::MAX_INACTIVE_SLOTS + index + 1;
+                if show_rings {
+                    if let Some((paint, appearance, _)) = scene.focus_ring.as_ref() {
+                        elements.extend(rounded_ring_element(renderer, paint, frame.rect, scale,
+                            faded.alpha, appearance, true, slot));
+                    }
+                }
                 if let Some(element) = renderer.close_element(&faded, scale) {
                     elements.push(SceneElement::Snapshot(element));
+                }
+                if show_rings {
+                    if let Some((paint, appearance, _)) = scene.focus_ring.as_ref() {
+                        elements.extend(shadow_element(renderer, paint, frame.rect, scale,
+                            faded.alpha, appearance, true, slot));
+                    }
                 }
             }
             for leaving in scene.window_fades.leaving.iter().rev() {
                 if !scene.windows.contains(&&leaving.window) && !omit(&leaving.window) {
+                    let rect = leaving.rect.loc.x.checked_add(leaving.dx)
+                        .map(|x| Rectangle::new((x, leaving.rect.loc.y).into(), leaving.rect.size));
+                    let slot = inactive_slot;
+                    inactive_slot = inactive_slot.saturating_add(1);
+                    if show_rings {
+                        if let (Some(rect), Some((paint, appearance, _))) = (rect, scene.focus_ring.as_ref()) {
+                            elements.extend(rounded_ring_element(renderer, paint, rect, scale,
+                                leaving.alpha * opacity, appearance, false, slot));
+                        }
+                    }
                     elements.extend(leaving_window_elements(renderer, leaving, scale, opacity));
+                    if show_rings {
+                        if let (Some(rect), Some((paint, appearance, _))) = (rect, scene.focus_ring.as_ref()) {
+                            elements.extend(shadow_element(renderer, paint, rect, scale,
+                                leaving.alpha * opacity, appearance, false, slot));
+                        }
+                    }
                 }
             }
         }
@@ -1867,6 +1924,74 @@ fn write_png(path: &Path, size: Size<i32, Physical>, rgba: &[u8]) -> Result<(), 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lifecycle_effects_follow_open_close_and_workspace_poses() {
+        let mut server = crate::test_support::TestServer::new();
+        let mut client = server.connect();
+        let window = server.window(&mut client, 100, 80);
+        server.state.space.map_element(window.window.clone(), (100, 100), false);
+        let (mut backend, _) = crate::backend::headless::init((800, 600), 60_000).unwrap();
+        let cursor = CursorPaint::default();
+        let thumbnails = ThumbnailPaint::default();
+        let paint = crate::focus_ring::FocusRingPaint::default();
+        let appearance = crate::focus_ring::AppearanceConfig::default();
+        let rect = Rectangle::new((100, 100).into(), (100, 80).into());
+        let mut scene = Scene {
+            usable: Rectangle::from_size((800, 600).into()), viewport_offset: 0,
+            strip_settle_offsets: vec![], strip_preview: None, window_fades: Default::default(), close_frames: vec![],
+            output: &server.state.output, space: &server.state.space, windows: vec![], fullscreen: vec![],
+            lock: None, cursor: None, named_cursor: None, cursor_paint: &cursor, cursor_size: 24,
+            dnd_icon: None, previews: [None, None], assist_cards: vec![], thumbnail_paint: &thumbnails,
+            overview: None, overview_exit: None, wallpaper: None,
+            focus_ring: Some((&paint, &appearance, Some(window.window.clone()))),
+        };
+        scene.window_fades.leaving.push(LeavingWindow {
+            window: window.window.clone(), rect, alpha: 0.5, dx: -40,
+        });
+        let scale = Scale::from(1.0);
+        let outgoing = global_scene_elements(backend.renderer(), &scene, (0, 0).into());
+        let labels: Vec<_> = outgoing.iter().filter(|e| matches!(e, SceneElement::Label(_))).collect();
+        assert_eq!(labels.len(), 2, "outgoing workspace retains ring and shadow");
+        assert!(labels.iter().all(|e| e.alpha() == 0.5));
+        assert!(labels.iter().all(|e| e.geometry(scale).loc.x < 60));
+
+        scene.window_fades = WindowFadeScene::default();
+        let texture = crate::snapshot::CloseTexture::capture_pixman(backend.renderer(), &window.window, rect.size).unwrap();
+        scene.close_frames.push(crate::snapshot::CloseFrame { texture, rect, alpha: 0.4 });
+        let closing = global_scene_elements(backend.renderer(), &scene, (0, 0).into());
+        let labels: Vec<_> = closing.iter().filter(|e| matches!(e, SceneElement::Label(_))).collect();
+        assert_eq!(labels.len(), 2, "closed snapshot retains fading ring and shadow");
+        assert!(labels.iter().all(|e| e.alpha() == 0.4));
+
+        scene.close_frames.clear();
+        scene.windows.push(&window.window);
+        scene.window_fades.entering.push((window.window.clone(), 0.0));
+        let opening = global_scene_elements(backend.renderer(), &scene, (0, 0).into());
+        assert!(opening.iter().all(|e| !matches!(e, SceneElement::Label(_))), "zero opacity hides decorations");
+        scene.window_fades.entering[0].1 = 0.5;
+        let opening = global_scene_elements(backend.renderer(), &scene, (0, 0).into());
+        let surface = opening.iter().find(|e| matches!(e, SceneElement::Scaled(_))).unwrap();
+        let ring = opening.iter().find(|e| matches!(e, SceneElement::Label(_))).unwrap();
+        assert_eq!(ring.geometry(scale).size.w - surface.geometry(scale).size.w, 4,
+            "opening ring follows scaled window bounds with a two-pixel rim");
+        scene.window_fades = WindowFadeScene::default();
+        let undimmed = capture_rgba::<_, smithay::reexports::pixman::Image<'static, 'static>>(
+            backend.renderer(), &scene).unwrap();
+        scene.window_fades.modal_dim = Some(ModalDimScene {
+            parent: window.window.clone(), rect, id: Id::new(), commit: CommitCounter::default(),
+            color: [0.08, 0.05, 0.09, 0.28],
+        });
+        let dimmed = capture_rgba::<_, smithay::reexports::pixman::Image<'static, 'static>>(
+            backend.renderer(), &scene).unwrap();
+        let corner = (100 * 800 + 100) * 4;
+        let center = (140 * 800 + 150) * 4;
+        assert_eq!(&dimmed.rgba[corner..corner + 4], &undimmed.rgba[corner..corner + 4],
+            "modal dimming must preserve the parent's rounded corner cutout");
+        assert!(dimmed.rgba[center] < undimmed.rgba[center], "parent interior must still dim");
+        scene.lock = Some(None);
+        assert!(global_scene_elements(backend.renderer(), &scene, (0, 0).into()).is_empty());
+    }
 
     #[test]
     fn secondary_output_composites_global_window_and_cursor_in_local_pixels() {

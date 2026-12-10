@@ -106,7 +106,8 @@ viewport_columns = 2
 viewport_animation_ms = 180
 # Map/restore fade-in; floating-workspace minimize/close fade-out and close shrink. 0 disables.
 window_animation_ms = 160
-# Directional workspace-switch glide with crossfade, interruptible; 0 switches instantly (max 600).
+# Top-level directional workspace-switch glide with crossfade, interruptible.
+# Default 220 ms; clamped to 0..600; 0 switches instantly.
 workspace_animation_ms = 220
 # Three-finger horizontal swipe in page and continuous strip modes; velocity-based settling.
 viewport_swipe = true
@@ -221,6 +222,9 @@ action = "quit"
 # shadow_color = "#231820" # #RRGGBB or #RRGGBBAA; warm espresso-plum
 # Shadows are skipped for fullscreen, maximized and flush-tiled windows
 # (tiled with inner_gap = 0 and outer_gap = 0), and when opacity or radius is 0.
+# Dim only the parent of a focused modal window; other windows are unchanged.
+# dim_behind_modal = true
+# modal_dim_strength = 0.28 # finite; clamped to 0.0..0.7; 0 disables the scrim
 # Transparent pixels and fit/center padding show background_color.
 # Wallpaper files are limited to 32 MiB and 8192x8192; symlinks are rejected.
 # Missing/invalid PNGs fall back to background_color. Reload also rereads the

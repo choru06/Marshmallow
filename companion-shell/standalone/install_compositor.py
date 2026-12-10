@@ -400,7 +400,8 @@ default_bindings = true
 # 마우스를 올린 창으로 포커스 이동 (기본: 끔)
 focus_follows_mouse = false
 
-# 창과 작업 공간 전환 (0으로 설정하면 움직임을 끕니다)
+# 창 전환: 기본 160 ms, 0..500. 작업 공간 전환: 기본 220 ms, 0..600.
+# 최상위 설정이며 0으로 설정하면 해당 움직임을 끕니다.
 window_animation_ms = 160
 workspace_animation_ms = 220
 
@@ -414,20 +415,27 @@ inactive_border_color = "#4A3B52A6"
 background_color = "#1F1A24"
 # 비활성 창 투명도. 1.0 은 그대로, 0.94 처럼 낮추면 살짝 어두워집니다.
 inactive_opacity = 1.0
+# 반투명 창·셸 배경 흐림. 숫자는 범위 안으로 제한하며 실수는 유한해야 합니다.
 blur_enabled = true
-blur_radius = 12
-blur_passes = 3
-blur_noise = 0.02
-blur_saturation = 1.12
-blur_brightness = 1.04
+blur_radius = 12 # 0..32
+blur_passes = 3 # 1..6
+blur_noise = 0.02 # 0.0..0.10
+blur_saturation = 1.12 # 0.5..1.6
+blur_brightness = 1.04 # 0.7..1.3
 blur_layer_surfaces = true
-corner_radius = 12
+# 타일 간격. 0이면 밀착 타일이며 밀착 타일에는 그림자를 그리지 않습니다.
+inner_gap = 0 # 0..32 논리 px
+outer_gap = 0 # 0..64 논리 px
+# 둥근 모서리와 그림자. 범위를 벗어난 숫자는 설정 오류입니다.
+corner_radius = 12 # 0..32 논리 px; 0은 사각형
 shadow_enabled = true
-shadow_radius = 24
-shadow_offset_y = 8
-shadow_opacity = 0.24
+shadow_radius = 24 # 0..64
+shadow_offset_y = 8 # -32..32
+shadow_opacity = 0.24 # 0.0..0.8; 유한한 값
+shadow_color = "#231820" # #RRGGBB 또는 #RRGGBBAA
+# 포커스를 가진 모달 창의 부모 창에만 적용하는 어둡기
 dim_behind_modal = true
-modal_dim_strength = 0.28
+modal_dim_strength = 0.28 # 유한한 값; 0.0..0.7로 제한
 
 [cursor]
 size = 24

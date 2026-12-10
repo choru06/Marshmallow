@@ -92,9 +92,55 @@ pub(super) fn region_in_physical(
     Some(Rectangle::new((x, y).into(), (width, height).into()))
 }
 
+/// Apply the opening element's physical pivot and scale before rounding edges.
+pub(super) fn rescaled_region_in_physical(
+    rect: Rectangle<i32, Logical>,
+    origin: Point<f64, Physical>,
+    scale: Scale<f64>,
+    center: Point<i32, Physical>,
+    factor: f64,
+) -> Option<Rectangle<i32, Physical>> {
+    let center = center.to_f64();
+    region_in_physical(
+        rect,
+        center + (origin - center).upscale(factor),
+        Scale::from((scale.x * factor, scale.y * factor)),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn opening_region_scales_around_window_center_including_fractional_origins() {
+        for (origin, scale, center, factor, rect, expected) in [
+            ((80.0, 60.0), (1.0, 1.0), (160, 120), 0.94,
+                (0, 30, 160, 30), (85, 92, 150, 28)),
+            ((-7.25, 3.75), (1.25, 1.5), (-10, 10), 0.5,
+                (-1, 2, 5, 3), (-9, 8, 3, 3)),
+            ((80.0, 60.0), (1.0, 1.0), (160, 120), 1.0,
+                (0, 30, 160, 30), (80, 90, 160, 30)),
+        ] {
+            assert_eq!(
+                rescaled_region_in_physical(
+                    Rectangle::new((rect.0, rect.1).into(), (rect.2, rect.3).into()),
+                    origin.into(), Scale::from(scale), center.into(), factor,
+                ),
+                Some(Rectangle::new((expected.0, expected.1).into(), (expected.2, expected.3).into())),
+            );
+        }
+    }
+
+    #[test]
+    fn invalid_opening_scales_cannot_create_blur_regions() {
+        for factor in [0.0, -1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert!(rescaled_region_in_physical(
+                Rectangle::from_size((160, 60).into()), (80.0, 60.0).into(),
+                Scale::from(1.0), (160, 120).into(), factor,
+            ).is_none());
+        }
+    }
 
     #[test]
     fn fractional_origin_and_scale_round_absolute_edges_once() {

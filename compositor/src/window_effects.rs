@@ -253,6 +253,24 @@ pub fn render_rounded_focus_ring_rgba(
     Some(Raster { pixels, width: rw, height: rh, margin: outset })
 }
 
+/// Parent-only modal veil with the same antialiased corner cutout as its ring.
+fn render_modal_scrim_rgba(win_w: i32, win_h: i32, radius: i32, color: [f32; 4], scale: i32) -> Option<Raster> {
+    let (rw, rh) = raster_dims(i64::from(win_w), i64::from(win_h), scale)?;
+    let (dx, dy) = (win_w as f32 / rw as f32, win_h as f32 / rh as f32);
+    let (hw, hh) = (win_w as f32 * 0.5, win_h as f32 * 0.5);
+    let mut pixels = vec![0; rw as usize * rh as usize * 4];
+    for row in 0..rh {
+        for col in 0..rw {
+            let d = rounded_rect_sdf((col as f32 + 0.5) * dx - hw,
+                (row as f32 + 0.5) * dy - hh, hw, hh, radius as f32);
+            let i = (row as usize * rw as usize + col as usize) * 4;
+            premultiplied([color[0], color[1], color[2]], coverage(d, dx.max(dy)) * color[3],
+                &mut pixels[i..i + 4]);
+        }
+    }
+    Some(Raster { pixels, width: rw, height: rh, margin: 0 })
+}
+
 struct Fnv(u64);
 
 impl Fnv {
@@ -271,6 +289,7 @@ impl Fnv {
 enum Layer {
     Shadow,
     Ring,
+    ModalScrim,
 }
 
 /// Quantised identity of a generated buffer. `slot` keeps buffers of
@@ -312,6 +331,18 @@ pub struct WindowEffectsCache {
 }
 
 impl WindowEffectsCache {
+    pub fn with_modal_scrim<T>(
+        &self, win_w: i32, win_h: i32, radius: i32, color: [f32; 4], scale: i32,
+        f: impl FnOnce(&MemoryRenderBuffer, Placement) -> T,
+    ) -> Option<T> {
+        let scale = scale.clamp(1, 4);
+        let mut hash = Fnv::new();
+        for channel in color { hash.write(channel.to_bits()); }
+        let key = Key { layer: Layer::ModalScrim, slot: 0, width: win_w, height: win_h,
+            corner_radius: radius, scale, active: false, params: hash.0 };
+        self.get_or_insert(key, || render_modal_scrim_rgba(win_w, win_h, radius, color, scale), f)
+    }
+
     fn get_or_insert<T>(
         &self, key: Key, make: impl FnOnce() -> Option<Raster>,
         f: impl FnOnce(&MemoryRenderBuffer, Placement) -> T,

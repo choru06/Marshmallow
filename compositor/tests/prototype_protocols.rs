@@ -806,6 +806,158 @@ fn blur_config(enabled: bool) -> String {
     format!("window_animation_ms = 0\n[appearance]\nfocus_ring_width = 0\nblur_enabled = {enabled}\nblur_layer_surfaces = false\nblur_noise = 0.0\nblur_saturation = 1.0\nblur_brightness = 1.0\n")
 }
 
+fn map_blur_window(
+    comp: &Compositor,
+    queue: &mut EventQueue<ClientState>,
+    state: &mut ClientState,
+    rect: (i32, i32, i32, i32),
+) -> (WlSurface, XdgSurface, XdgToplevel, ExtBackgroundEffectSurfaceV1, File, WlBuffer) {
+    let qh = queue.handle();
+    let surface = state.compositor.as_ref().unwrap().create_surface(&qh, ());
+    let xdg = state.wm_base.as_ref().unwrap().get_xdg_surface(&surface, &qh, ());
+    let toplevel = xdg.get_toplevel(&qh, ());
+    toplevel.set_app_id("org.marshmallow.blur-window".into());
+    surface.commit();
+    queue.roundtrip(state).unwrap();
+    assert_eq!(state.xdg_configure_size, Some((160, 120)));
+    let effect = state.background_effect_manager.as_ref().unwrap()
+        .get_background_effect(&surface, &qh, ());
+    let region = state.compositor.as_ref().unwrap().create_region(&qh, ());
+    region.add(rect.0, rect.1, rect.2, rect.3);
+    effect.set_blur_region(Some(&region));
+    region.destroy();
+    let (file, buffer) = create_shm_buffer(
+        &comp.runtime_dir, "moving-glass.shm", state.shm.as_ref().unwrap(), &qh,
+        160, 120, wl_shm::Format::Argb8888, [64, 64, 64, 64],
+    );
+    surface.attach(Some(&buffer), 0, 0);
+    surface.damage_buffer(0, 0, 160, 120);
+    surface.commit();
+    queue.roundtrip(state).unwrap();
+    (surface, xdg, toplevel, effect, file, buffer)
+}
+
+fn blur_window_config() -> String {
+    format!("{}{}", blur_config(true), concat!(
+        "shadow_enabled = false\n",
+        "[[window_rule]]\napp_id = \"org.marshmallow.blur-window\"\n",
+        "size = [160, 120]\ncenter = true\n",
+    ))
+}
+
+#[test]
+fn backdrop_blur_follows_scaled_window_during_open() {
+    let config = blur_window_config().replace("window_animation_ms = 0", "window_animation_ms = 500");
+    let comp = Compositor::start_with_config(&["--size", "320x240"], &config);
+    let (mut queue, mut state) = comp.connect();
+    let scene = BlurScene::map(&comp, &mut queue, &mut state);
+    scene.overlay.attach(None, 0, 0);
+    scene.overlay.commit();
+    queue.roundtrip(&mut state).unwrap();
+    let _window = map_blur_window(&comp, &mut queue, &mut state, (0, 30, 160, 30));
+    let pixels = capture_pixels(&comp, &mut queue, &mut state);
+    let mixed = pixels.pixel(159, 100);
+    assert!(mixed[1] > 0 && mixed[1] < 60,
+        "capture must observe an opening window, got {mixed:?}");
+    assert!(mixed[0] > mixed[1] + 8 && mixed[2] < 245,
+        "opening Scaled surface must retain explicit blur, got {mixed:?}");
+    // Scaling about (160,120) moves the local y=30 edge below output y=90.
+    let outside = pixels.pixel(159, 90);
+    assert!(outside[0].abs_diff(outside[1]) <= 2,
+        "the scaled region must leave y=90 sharp, got {outside:?}");
+}
+
+#[test]
+fn backdrop_blur_region_follows_incoming_workspace_glide() {
+    let config = blur_window_config().replacen("window_animation_ms = 0",
+        "window_animation_ms = 0\nworkspace_animation_ms = 600", 1);
+    let comp = Compositor::start_with_config(&["--size", "320x240"], &config);
+    let (mut queue, mut state) = comp.connect();
+    let scene = BlurScene::map(&comp, &mut queue, &mut state);
+    scene.overlay.attach(None, 0, 0);
+    scene.overlay.commit();
+    queue.roundtrip(&mut state).unwrap();
+    let _window = map_blur_window(&comp, &mut queue, &mut state, (80, 0, 80, 120));
+    let switch = |action: &str| {
+        let result = Command::new(env!("CARGO_BIN_EXE_marshmallow-compositor"))
+            .env("XDG_RUNTIME_DIR", &comp.runtime_dir)
+            .env("WAYLAND_DISPLAY", comp.socket.file_name().unwrap())
+            .args(["msg", "action", action]).output().unwrap();
+        assert!(result.status.success());
+        assert!(String::from_utf8_lossy(&result.stdout).contains("\"ok\":true"));
+    };
+    switch("workspace-2");
+    thread::sleep(Duration::from_millis(650));
+    switch("workspace-1");
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        let pixels = capture_pixels(&comp, &mut queue, &mut state);
+        let left = (0..160).find(|x| pixels.pixel(*x, 90)[1] > 8);
+        if let Some(left) = left.filter(|left| (50..76).contains(left)) {
+            let mixed = pixels.pixel(159, 90);
+            assert!(mixed[0] > mixed[1] + 20 && mixed[2] < 245,
+                "local right-half blur must glide left past x=159 with the window (left={left}), got {mixed:?}");
+            break;
+        }
+        assert!(left != Some(80) && Instant::now() < deadline,
+            "capture must observe a displaced incoming window, left={left:?}");
+    }
+}
+
+#[test]
+fn backdrop_blur_layer_samples_lower_rounded_ring_and_shadow() {
+    let config = format!("{}{}", blur_config(true).replace("focus_ring_width = 0", "focus_ring_width = 4"), concat!(
+        "corner_radius = 12\nfocus_ring_gap = 0\nfocus_ring_color = '#00FF00'\n",
+        "shadow_enabled = true\nshadow_radius = 12\nshadow_offset_y = 6\n",
+        "shadow_opacity = 0.8\nshadow_color = '#000000'\n",
+        "[[window_rule]]\napp_id = \"org.marshmallow.blur-window\"\n",
+        "size = [160, 120]\ncenter = true\n",
+    ));
+    let comp = Compositor::start_with_config(&["--size", "320x240"], &config);
+    let (mut queue, mut state) = comp.connect();
+    let scene = BlurScene::map(&comp, &mut queue, &mut state);
+    let window = map_blur_window(&comp, &mut queue, &mut state, (0, 0, 160, 60));
+    window.3.set_blur_region(None);
+    window.0.commit();
+    // Transparent lower content isolates the ring and shadow in the readback.
+    let (_file, buffer) = create_shm_buffer(
+        &comp.runtime_dir, "decoration-window.shm", state.shm.as_ref().unwrap(), &queue.handle(),
+        160, 120, wl_shm::Format::Argb8888, [0, 0, 0, 0],
+    );
+    window.0.attach(Some(&buffer), 0, 0);
+    window.0.damage_buffer(0, 0, 160, 120);
+    window.0.commit();
+    // Extend the overlay to cover both decorations outside the window body.
+    scene._roles[1].set_size(240, 200);
+    let (_glass_file, glass_buffer) = create_shm_buffer(
+        &comp.runtime_dir, "decoration-glass.shm", state.shm.as_ref().unwrap(), &queue.handle(),
+        240, 200, wl_shm::Format::Argb8888, [64, 64, 64, 64],
+    );
+    scene.overlay.attach(Some(&glass_buffer), 0, 0);
+    scene.overlay.damage_buffer(0, 0, 240, 200);
+    scene.overlay.commit();
+    queue.roundtrip(&mut state).unwrap();
+    let sharp = capture_pixels(&comp, &mut queue, &mut state);
+    let effect = scene.effect(&queue, &state);
+    let region = state.compositor.as_ref().unwrap().create_region(&queue.handle(), ());
+    region.add(0, 0, 240, 200);
+    effect.set_blur_region(Some(&region));
+    region.destroy();
+    scene.overlay.commit();
+    queue.roundtrip(&mut state).unwrap();
+    let blurred = capture_pixels(&comp, &mut queue, &mut state);
+    let ring = sharp.pixel(110, 58);
+    assert!(ring[1] > 200, "fixture must contain the lower green rounded ring, got {ring:?}");
+    let spread = blurred.pixel(110, 53);
+    assert!(spread[1] > sharp.pixel(110, 53)[1] + 5,
+        "blur must sample lower Label ring pixels, got {spread:?}");
+    let shadow = sharp.pixel(110, 188);
+    assert!(shadow[2] < 250, "fixture must contain the lower diffuse shadow, got {shadow:?}");
+    let filtered_shadow = blurred.pixel(110, 188);
+    assert!(filtered_shadow[2] < 250 && filtered_shadow != shadow,
+        "blur must filter lower Label shadow pixels, sharp={shadow:?}, blurred={filtered_shadow:?}");
+}
+
 #[test]
 fn ext_background_effect_blurs_real_backdrop_pixels() {
     assert_ext_background_effect_pixels(&[]);
@@ -1607,6 +1759,8 @@ fn window_rule_configures_size_and_focus_ring_renders_pastel_border() {
         "[appearance]\n",
         "focus_ring_width = 4\n",
         "focus_ring_gap = 0\n",
+        // Exercise the legacy solid-color bars; rounded glint is covered above.
+        "corner_radius = 0\n",
         "focus_ring_color = \"#F4B6C2\"\n",
         "[[window_rule]]\n",
         "app_id = \"org.marshmallow.ring\"\n",

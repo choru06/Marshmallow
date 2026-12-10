@@ -199,9 +199,11 @@ class InstallTest(InstallBase):
         expected = {
             "blur_enabled": True, "blur_radius": 12, "blur_passes": 3,
             "blur_noise": 0.02, "blur_saturation": 1.12, "blur_brightness": 1.04,
-            "blur_layer_surfaces": True, "corner_radius": 12,
+            "blur_layer_surfaces": True, "inner_gap": 0, "outer_gap": 0,
+            "corner_radius": 12,
             "shadow_enabled": True, "shadow_radius": 24, "shadow_offset_y": 8,
-            "shadow_opacity": 0.24, "dim_behind_modal": True, "modal_dim_strength": 0.28,
+            "shadow_opacity": 0.24, "shadow_color": "#231820",
+            "dim_behind_modal": True, "modal_dim_strength": 0.28,
         }
         for key, value in expected.items():
             with self.subTest(key=key):
