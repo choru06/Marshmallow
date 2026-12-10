@@ -13,7 +13,7 @@ import stat
 import subprocess
 import sys
 
-from .identity import optional_fingerprint
+from .identity import file_stamp, optional_fingerprint
 
 
 class CompatError(ValueError):
@@ -217,20 +217,33 @@ def checked_prefix(value):
 
 
 def checked_appimage(path):
-    # O_NONBLOCK prevents a replaced FIFO from blocking preflight. No chmod,
-    # extraction, mount, or execution is performed by this check.
+    # Pin metadata before opening file contents; never activate a substituted device.
+    pinned = fd = None
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
-        with os.fdopen(fd, "rb") as stream:
-            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
-                raise CompatError("일반 AppImage 파일이 필요합니다.")
-            header = stream.read(12)
+        pinned = os.open(path, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC)
+        info = os.fstat(pinned)
+        if not stat.S_ISREG(info.st_mode):
+            raise CompatError("일반 AppImage 파일이 필요합니다.")
+        evidence = (str(path), *file_stamp(info))
+        fd = os.open(f"/proc/self/fd/{pinned}", os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+        if file_stamp(os.fstat(fd)) != evidence[1:]:
+            raise CompatError("검사 중 파일이 바뀌었습니다. 다시 선택해 주세요.")
+        header = os.pread(fd, 12, 0)
+        if header[:4] != b"\x7fELF" or header[8:11] not in (b"AI\x01", b"AI\x02"):
+            raise CompatError("AppImage 헤더를 확인하지 못했습니다.")
+        if not os.access(path, os.X_OK):
+            raise CompatError("AppImage 실행 권한이 없습니다. 신뢰하는 파일인지 확인 후 직접 부여해 주세요.")
+        if (file_stamp(os.fstat(fd)) != evidence[1:]
+                or optional_fingerprint(path) != evidence):
+            raise CompatError("검사 중 파일이 바뀌었습니다. 다시 선택해 주세요.")
+        return evidence
     except OSError as exc:
         raise CompatError("AppImage 헤더를 읽을 수 없습니다.") from exc
-    if header[:4] != b"\x7fELF" or header[8:11] not in (b"AI\x01", b"AI\x02"):
-        raise CompatError("AppImage 헤더를 확인하지 못했습니다.")
-    if not os.access(path, os.X_OK):
-        raise CompatError("AppImage 실행 권한이 없습니다. 신뢰하는 파일인지 확인 후 직접 부여해 주세요.")
+    finally:
+        if fd is not None:
+            os.close(fd)
+        if pinned is not None:
+            os.close(pinned)
 
 
 def valid_id(pattern, target):
@@ -500,8 +513,10 @@ def make_plan(engine, target, prefix=None, lookup=shutil.which, *, sysroot=None,
         return guarded_plan(engine, "install", (command("waydroid", lookup), "app", "install", str(path)), target=path)
     if engine == "appimage":
         path = checked_file(target, {".appimage"})
-        checked_appimage(path)
-        return guarded_plan(engine, "launch", (str(path),))
+        evidence = checked_appimage(path)
+        plan = Plan(engine, "launch", (str(path),), identities=((str(path), False, evidence),))
+        validate_plan_identity(plan)
+        return plan
     if engine in FILE_RUNTIME_ARGS:
         suffixes, options = FILE_RUNTIME_ARGS[engine]
         path = checked_file(target, suffixes)
