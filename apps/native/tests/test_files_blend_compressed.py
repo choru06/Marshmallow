@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 from apps.native.files_blend_compressed import CHUNK, _zstd_library, read_blend_thumbnail
 from apps.native.files_preview import file_identity, read_preview
-from test_files_blend_preview import fixture
+from apps.native.tests.test_files_blend_preview import fixture
 
 
 def zstd(data):

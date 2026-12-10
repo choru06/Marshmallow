@@ -82,7 +82,7 @@ Item {
                 objectName: "recipeFace"
                 anchors.fill: parent
                 transform: Translate { x: applyPull.offset.x; y: applyPull.offset.y }
-                radius: 12
+                radius: Math.max(4, Math.min(20, card.theme.radius - 4))
                 readonly property color targetColor: applyButton.strongPress ? card.theme.pressedStrong
                     : applyButton.visualFocus || applyButton.pressed || applyButton.down || applyPull.tracking ? card.theme.pressed
                     : card.chosen ? card.theme.tint : applyButton.hovered ? card.theme.hover : card.theme.card
@@ -218,7 +218,7 @@ Item {
                 width: 40
                 height: 40
                 transform: Translate { x: favoritePull.offset.x; y: favoritePull.offset.y }
-                radius: 10
+                radius: Math.max(4, Math.min(10, card.theme.radius - 6))
                 readonly property color targetColor: favoriteButton.strongPress ? card.theme.pressedStrong
                     : favoriteButton.visualFocus || favoriteButton.pressed || favoriteButton.down || favoritePull.tracking ? card.theme.pressed
                     : card.favorite ? card.theme.tint : favoriteButton.hovered ? card.theme.hover : card.theme.card

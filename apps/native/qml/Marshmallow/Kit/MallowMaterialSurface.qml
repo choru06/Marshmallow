@@ -49,6 +49,7 @@ Rectangle {
     // Opt-in acrylic edge (cards, floating panels): quiet outer hairline plus a
     // 1px top specular rim. Solid and firmer when transparency is reduced.
     property bool glassEdge: false
+    readonly property color glassEdgeInk: theme.ink
     readonly property bool glassEdgeSolid: theme.reduceTransparency === true || theme.highContrast === true
     Rectangle {
         objectName: "mallowSurfaceHairline"
@@ -62,7 +63,7 @@ Rectangle {
         border.width: 1
         border.color: surface.theme.highContrast === true ? surface.theme.accent
             : surface.theme.dark === true ? Qt.rgba(1, 1, 1, surface.glassEdgeSolid ? 0.18 : 0.10)
-            : Qt.rgba(surface.theme.ink.r, surface.theme.ink.g, surface.theme.ink.b, surface.glassEdgeSolid ? 0.18 : 0.09)
+            : Qt.rgba(surface.glassEdgeInk.r, surface.glassEdgeInk.g, surface.glassEdgeInk.b, surface.glassEdgeSolid ? 0.18 : 0.09)
     }
     Rectangle {
         objectName: "mallowSurfaceSpecularRim"
