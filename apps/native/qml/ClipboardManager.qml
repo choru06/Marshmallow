@@ -16,10 +16,14 @@ MallowWindow {
     property string selectedId: ""
     property var rows: []
     property var detail: ({})
+    property int detailGeneration: -1
+    property int detailRequest: 0
+    property int listRequest: 0
     readonly property bool wide: width >= 760
 
     property string committedQuery: ""
-    readonly property string detailKey: !concealed && detail.id === selectedId ? selectedId : ""
+    readonly property string detailKey: !concealed && detailGeneration === host.clipboardGeneration
+        && detail.id === selectedId ? selectedId : ""
     function retainedSelection(rows, selected) {
         return selected && rows.some(row => row.id === selected) ? selected : ""
     }
@@ -27,14 +31,56 @@ MallowWindow {
         return !!pressed && pressed === current
     }
 
+    function clearDetail() {
+        detailRequest += 1
+        detailGeneration = -1
+        if (detail.id) detail = ({})
+    }
+    function updateDetail(row) {
+        if (!row || concealed || selectedId !== row.id || host.clipboardSeconds <= 0) {
+            clearDetail()
+            return
+        }
+        const generation = host.clipboardGeneration
+        // Entry IDs identify immutable captured bytes. Pinning changes only
+        // the row metadata, not the already displayed text or PNG.
+        if (detailGeneration === generation && detail.id === row.id) {
+            if (detail.pinned !== row.pinned)
+                detail = Object.assign({}, detail, {pinned: row.pinned})
+            return
+        }
+        clearDetail()
+        const request = detailRequest
+        const next = host.clipboardDetail(row.id)
+        if (request !== detailRequest || concealed || selectedId !== row.id
+                || generation !== host.clipboardGeneration || host.clipboardSeconds <= 0
+                || next.id !== row.id) return
+        detailGeneration = generation
+        detail = next
+    }
+    function chooseEntry(id) {
+        const row = rows.find(entry => entry.id === id)
+        selectedId = row ? row.id : ""
+        updateDetail(row)
+    }
     function refresh() {
         debounce.stop()
         // History removal is authoritative even while the IME is composing.
         if (!search.inputMethodComposing) committedQuery = search.text
-        rows = concealed ? host.clipboardHiddenRows(kind, pinned)
-                         : host.clipboardRows(committedQuery, kind, pinned, literal)
-        selectedId = retainedSelection(rows, selectedId)
-        detail = selectedId && !concealed ? host.clipboardDetail(selectedId) : ({})
+        const request = ++listRequest
+        const generation = host.clipboardGeneration
+        const hidden = concealed
+        const next = hidden ? host.clipboardHiddenRows(kind, pinned)
+                            : host.clipboardRows(committedQuery, kind, pinned, literal)
+        // The host can publish expiry synchronously during either read.
+        if (request !== listRequest || hidden !== concealed) return
+        if (generation !== host.clipboardGeneration) {
+            rows = []
+            chooseEntry("")
+            return
+        }
+        rows = next
+        chooseEntry(selectedId)
     }
     function validateTransform() {
         if (!transformDialog.entryId) return
@@ -74,8 +120,9 @@ MallowWindow {
         }
         function onHistoryCleared() {
             if (clearUnpinnedDialog.visible) clearUnpinnedDialog.reject()
+            root.listRequest += 1
             root.selectedId = ""
-            root.detail = ({})
+            root.clearDetail()
             root.rows = []
             transformDialog.revoke()
             search.clear()
@@ -253,8 +300,9 @@ MallowWindow {
                     if (root.concealed) {
                         // Replace the content-bearing list before clearing the
                         // search (which may still be composing an IME string).
+                        root.listRequest += 1
                         root.rows = []
-                        root.detail = ({})
+                        root.clearDetail()
                         transformDialog.revoke()
                         search.clear()
                         root.committedQuery = ""
@@ -359,10 +407,7 @@ MallowWindow {
                     primary: root.selectedId === modelData.id
                     text: (modelData.pinned ? "★ " : "") + (root.concealed ? (modelData.kind === "text" ? qsTr("숨긴 텍스트") : qsTr("숨긴 이미지")) : modelData.summary)
                     Accessible.name: (modelData.kind === "image" ? qsTr("이미지") : qsTr("텍스트")) + " · " + text
-                    onClicked: {
-                        root.selectedId = modelData.id
-                        root.detail = root.concealed ? ({}) : root.host.clipboardDetail(modelData.id)
-                    }
+                    onClicked: root.chooseEntry(modelData.id)
                 }
             }
             MallowCard {

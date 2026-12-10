@@ -387,6 +387,64 @@ class QmlTests(unittest.TestCase):
         self.assertFalse(self.item("clipImagePreview").property("imageReady"))
         self.assertFalse(self.warnings, self.warnings)
 
+    def test_clipboard_visible_image_reuses_payload_until_revoked(self):
+        import base64
+        from unittest.mock import patch
+        from PySide6.QtCore import QMimeData
+        from PySide6.QtGui import QImage, QColor
+
+        class FixtureClipboard:
+            def __init__(self):
+                self.mime = QMimeData()
+                image = QImage(512, 512, QImage.Format.Format_ARGB32)
+                image.fill(QColor("red"))
+                self.mime.setImageData(image)
+            def mimeData(self):
+                return self.mime
+
+        now = [0]
+        self.load("clipboard", clipboard=FixtureClipboard(), clipboard_clock=lambda: now[0])
+        self.window.resize(960, 740)
+        QTest.qWait(60)
+        with patch("apps.native.clipboard_host.base64.b64encode", wraps=base64.b64encode) as encode:
+            self.click("clipCapture")
+            self.click("confirmButton")
+            image = self.item("clipImagePreview")
+            self.assertTrue(image.property("imageReady"))
+            source = image.property("source").toString()
+            self.assertTrue(source.startswith("data:image/png"))
+            self.assertEqual(encode.call_count, 1)
+            for _ in range(20):
+                self.window.refresh()
+            self.click("clipKind_image")
+            self.click("clipPin")
+            self.assertEqual(self.item("clipPin").property("text"), "★")
+            self.click("clipPinnedFilter")
+            self.assertEqual(image.property("source").toString(), source)
+            self.assertEqual(encode.call_count, 1)
+            self.click("clipConceal")
+            self.assertEqual(image.property("source").toString(), "")
+            self.assertEqual(self.window.property("detailGeneration"), -1)
+            self.assertEqual(encode.call_count, 1)
+            self.click("clipConceal")
+            self.assertEqual(image.property("source").toString(), source)
+            self.assertEqual(encode.call_count, 2)
+            self.click("clipPinnedFilter")
+            self.click("clipKind_text")
+            self.assertEqual(image.property("source").toString(), "")
+            self.assertEqual(self.window.property("detailGeneration"), -1)
+            self.click("clipKind_image")
+            self.click("clipRow0")
+            self.assertEqual(encode.call_count, 3)
+            now[0] = 900
+            QTest.qWait(600)
+            self.assertEqual(self.window.property("selectedId"), "")
+            self.assertEqual(self.window.property("detailGeneration"), -1)
+            self.assertEqual(image.property("source").toString(), "")
+            self.assertFalse(image.property("imageReady"))
+            self.assertEqual(encode.call_count, 3)
+        self.assertFalse(self.warnings, self.warnings)
+
     def test_clipboard_expiry_and_clear_during_capture_or_transform(self):
         import hashlib
         from unittest.mock import patch
