@@ -13,9 +13,9 @@ class SplitLifetimeTests(unittest.TestCase):
         from PySide6.QtTest import QTest
         probe = test_qml.QmlTests()
         probe.setUpClass()
-        self.addCleanup(probe.doCleanups)
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
+        self.addCleanup(probe.doCleanups)
         root = Path(tmp.name)
         (root / 'match.txt').touch()
         (root / 'other.txt').touch()
