@@ -186,14 +186,17 @@ class DraftIdentityTests(unittest.TestCase):
         with closing(DraftStore(self.path)) as first:
             first.checkpoint('keep', 'original')
             self.replacement(first.lock_path)
-            with closing(DraftStore(self.path)) as second:
-                self.assertEqual(second.claim()['body'], 'original')
-                second.checkpoint('new', 'second')
-                with self.assertRaisesRegex(NotesError, 'unsafe-storage'):
-                    first.checkpoint('keep', 'original')
-                with self.assertRaisesRegex(NotesError, 'unsafe-storage'):
-                    first.checkpoint('stale', 'lost')
-                self.assertEqual(second.snapshot['body'], 'second')
+            # The current window still owns the same database even though
+            # the legacy lock name now points to a different inode.
+            with self.assertRaisesRegex(NotesError, 'draft-in-use'), closing(DraftStore(self.path)):
+                pass
+            with self.assertRaisesRegex(NotesError, 'unsafe-storage'):
+                first.checkpoint('keep', 'original')
+            with self.assertRaisesRegex(NotesError, 'unsafe-storage'):
+                first.checkpoint('stale', 'lost')
+        with closing(DraftStore(self.path)) as store:
+            self.assertEqual(store.claim()['body'], 'original')
+            store.checkpoint('new', 'second')
         with closing(DraftStore(self.path)) as store:
             self.assertEqual(store.claim()['body'], 'second')
 
@@ -313,3 +316,67 @@ class DraftIdentityTests(unittest.TestCase):
             self.assertFalse(any(call.args[1] & os.O_RDWR for call in opened.call_args_list))
         self.assertEqual(len(os.listdir('/proc/self/fd')), before)
         self.assertFalse(self.path.exists())
+
+
+    def test_removed_lock_cannot_admit_a_discard_in_another_process(self):
+        with closing(DraftStore(self.path)) as first:
+            first.checkpoint('keep', 'original')
+            first.lock_path.unlink()
+            code = """from apps.native.notes_drafts import DraftStore
+from apps.native.notes_store import NotesError
+import sys
+try:
+    store = DraftStore(sys.argv[1])
+except NotesError as exc:
+    print(exc.code)
+else:
+    store.discard_pending()
+    store.close()
+    print('discarded')
+"""
+            result = subprocess.run([sys.executable, '-B', '-c', code, str(self.path)],
+                                    capture_output=True, text=True, check=True, timeout=5)
+            self.assertEqual(result.stdout.strip(), 'draft-in-use')
+        with closing(DraftStore(self.path)) as second:
+            self.assertEqual(second.claim()['body'], 'original')
+
+    def test_database_lock_is_specific_to_each_draft(self):
+        with (closing(DraftStore(self.path)) as first,
+              closing(DraftStore(self.path.with_name('second.sqlite3'))) as second):
+            first.checkpoint('one', 'a')
+            second.checkpoint('two', 'b')
+            self.assertEqual(first.snapshot['body'], 'a')
+            self.assertEqual(second.snapshot['body'], 'b')
+
+    def test_database_replaced_while_acquiring_inode_lock(self):
+        from unittest.mock import patch
+        from apps.native import notes_drafts as drafts
+        flock = drafts.fcntl.flock
+        calls = []
+
+        def change(fd, operation):
+            flock(fd, operation)
+            calls.append(fd)
+            if len(calls) == 2:
+                self.replacement(self.path)
+
+        before = len(os.listdir('/proc/self/fd'))
+        with patch.object(drafts.fcntl, 'flock', side_effect=change), \
+                patch.object(drafts.sqlite3, 'connect', wraps=sqlite3.connect) as connect:
+            with self.assertRaisesRegex(NotesError, 'unsafe-storage'), closing(DraftStore(self.path)):
+                pass
+            connect.assert_not_called()
+        self.assertEqual(self.path.stat().st_size, 0)
+        self.assertEqual(len(os.listdir('/proc/self/fd')), before)
+
+    def test_inode_lock_contention_releases_descriptors_without_connecting(self):
+        from unittest.mock import patch
+        from apps.native import notes_drafts as drafts
+        with closing(DraftStore(self.path)) as first:
+            first.lock_path.unlink()
+            before = len(os.listdir('/proc/self/fd'))
+            with patch.object(drafts.sqlite3, 'connect', wraps=sqlite3.connect) as connect:
+                with self.assertRaisesRegex(NotesError, 'draft-in-use'), closing(DraftStore(self.path)):
+                    pass
+                connect.assert_not_called()
+            self.assertEqual(len(os.listdir('/proc/self/fd')), before)
