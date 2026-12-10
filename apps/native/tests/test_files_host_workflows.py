@@ -89,6 +89,62 @@ class FilesHostWorkflowTests(unittest.TestCase):
         self.assertEqual((self.left / 'returned.txt').read_text(), 'scene data')
         self.assertFalse((self.right / 'returned.txt').exists())
 
+    def test_rejected_mutation_is_not_replayed_on_refresh(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Thread
+        from unittest.mock import patch
+        self.host._pool.shutdown(wait=True)
+        self.host._pool = ThreadPoolExecutor(max_workers=1)
+        with patch.object(Thread, 'start', side_effect=RuntimeError('no thread')):
+            self.assertTrue(self.host.mutateEntry(self.host.mutationToken, '', 'rejected'))
+        self.wait_idle()
+        self.assertFalse((self.left / 'rejected').exists())
+        self.assertIn('시작하지 못했습니다', self.host.mutationMessage)
+        self.assertTrue(self.host.mutateEntry(self.host.mutationToken, '', 'accepted'))
+        self.wait_idle()
+        self.assertTrue((self.left / 'accepted').is_dir())
+        self.assertFalse((self.left / 'rejected').exists())
+
+    def test_rejected_split_move_preserves_both_paths(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Thread
+        from unittest.mock import patch
+        self.host.openSplit(str(self.right))
+        self.wait_idle()
+        self.host._pool.shutdown(wait=True)
+        self.host._pool = ThreadPoolExecutor(max_workers=1)
+        token = self.host.prepareBetween(str(self.source), False, True)
+        self.assertTrue(token)
+        with patch.object(Thread, 'start', side_effect=OSError('no resources')):
+            self.assertTrue(self.host.confirmBetween(token))
+        self.wait_idle()
+        self.assertTrue(self.source.exists())
+        self.assertFalse((self.right / self.source.name).exists())
+        self.assertIn('시작하지 못했습니다', self.host.copyMessage)
+        self.assertFalse(self.host.confirmBetween(token))
+        token = self.host.prepareBetween(str(self.source), False, True)
+        self.assertTrue(token)
+        self.assertTrue(self.host.confirmBetween(token))
+        self.wait_idle()
+        self.assertFalse(self.source.exists())
+        self.assertEqual((self.right / self.source.name).read_text(), 'scene data')
+
+    def test_rejected_preview_can_be_requested_again(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Thread
+        from unittest.mock import patch
+        self.host._preview_pool.shutdown(wait=True)
+        self.host._preview_pool = ThreadPoolExecutor(max_workers=1)
+        with patch.object(Thread, 'start', side_effect=RuntimeError('no thread')):
+            self.assertTrue(self.host.requestPreview(str(self.source)))
+        self.wait_idle()
+        self.assertEqual(self.host.preview['kind'], 'error')
+        self.assertIn('시작하지 못했습니다', self.host.preview['message'])
+        self.host.cancelPreview()
+        self.assertTrue(self.host.requestPreview(str(self.source)))
+        self.wait_idle()
+        self.assertNotEqual(self.host.preview['kind'], 'error')
+
     def test_split_approval_is_consumed_and_invalidated_by_filter_changes(self):
         self.host.openSplit(str(self.right))
         self.wait_idle()

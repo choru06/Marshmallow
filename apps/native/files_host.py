@@ -13,6 +13,7 @@ from PySide6.QtGui import QGuiApplication, QDesktopServices
 
 from .host import AppHost
 from .future_delivery import FutureDelivery
+from .worker_submission import WorkerStartError, submit_lane
 from .files import FILTER_CATEGORIES, SORT_ORDERS, scan_directory
 from .files_open import validate_open, verify_open_dispatch
 from .files_open_request import OpenDispatch
@@ -484,7 +485,8 @@ class FilesHost(AppHost):
             return
         self._auto_token = token
         # A slow passive scan must not queue foreground navigation behind it.
-        self._auto_future = self._refresh_pool.submit(scan_directory, token[1])
+        self._refresh_pool, self._auto_future = submit_lane(
+            self._refresh_pool, 'mallow-refresh', scan_directory, token[1])
         self._auto_completion.watch(self._auto_future)
 
     @Slot(str, result=bool)
@@ -668,7 +670,7 @@ class FilesHost(AppHost):
 
         self._last_progress = 0
         self._action = 'split-move' if move else 'split-copy'
-        self._future = self._pool.submit(work)
+        self._future = self._submit_foreground(work)
         self._set_copy_message('파일을 이동하는 중…' if move else '파일을 복사하는 중…')
         self.busyChanged.emit()
         if progress is not None:
@@ -680,7 +682,12 @@ class FilesHost(AppHost):
         move = self._action == 'split-move'
         self._copy_progress = None
         self._copy_cancel.clear()
-        clean, error, refreshed = future.result()
+        try:
+            clean, error, refreshed = future.result()
+        except WorkerStartError:
+            self._set_copy_message('파일 작업을 시작하지 못했습니다. 다시 시도하세요.')
+            self.busyChanged.emit()
+            return
         invalidate_operation_snapshots((*self._tabs.tabs, self._split))
         for tab, snapshot in zip((self._tab, self._split), refreshed):
             if snapshot is not None:
@@ -719,7 +726,7 @@ class FilesHost(AppHost):
         self._invalidate_auto_refresh()
         self._between_approval = None
         self._action = action
-        self._future = self._pool.submit(scan_directory, path)
+        self._future = self._submit_foreground(scan_directory, path)
         self.busyChanged.emit()
         self._completion.watch(self._future)
 
@@ -748,6 +755,14 @@ class FilesHost(AppHost):
                 self._activate_tab()
         self.busyChanged.emit()
 
+    def _submit_foreground(self, work, *args, **kwargs):
+        self._pool, future = submit_lane(self._pool, 'mallow-files', work, *args, **kwargs)
+        return future
+
+    def _submit_preview(self, work, *args, **kwargs):
+        self._preview_pool, future = submit_lane(self._preview_pool, 'mallow-preview', work, *args, **kwargs)
+        return future
+
     def _start(self, path, action='open'):
         if self._closed or self.busy:
             return
@@ -759,7 +774,7 @@ class FilesHost(AppHost):
             self._set_mutation_message('')
         self._mutation_serial += 1
         self._action = action
-        self._future = self._pool.submit(scan_directory, path)
+        self._future = self._submit_foreground(scan_directory, path)
         self._tab.error = ''
         self._tab.refresh_error = ''
         self.snapshotChanged.emit()
@@ -922,7 +937,7 @@ class FilesHost(AppHost):
         self._invalidate_auto_refresh()
         self._open_dispatch.begin(self._tab, path, expected)
         self._action = 'open-file'
-        self._future = self._pool.submit(validate_open, path, expected)
+        self._future = self._submit_foreground(validate_open, path, expected)
         self._set_open_message('파일을 확인하는 중…')
         self.busyChanged.emit()
         self._completion.watch(self._future)
@@ -969,7 +984,7 @@ class FilesHost(AppHost):
         self._compat_plan = None
         self._compat = {'loading': True, 'name': Path(path).name}
         self._action = 'compat-file'
-        self._future = self._pool.submit(inspect_compat, path, expected)
+        self._future = self._submit_foreground(inspect_compat, path, expected)
         self.compatChanged.emit()
         self.busyChanged.emit()
         self._completion.watch(self._future)
@@ -1008,7 +1023,7 @@ class FilesHost(AppHost):
         self._compat = {key: value for key, value in self._compat.items() if key != 'package_readiness'}
         self._compat = dict(self._compat, readinessLoading=True, readinessError='')
         self._action = 'compat-apk-readiness'
-        self._future = self._pool.submit(apk_readiness, self._compat_target, self._compat_expected)
+        self._future = self._submit_foreground(apk_readiness, self._compat_target, self._compat_expected)
         self.compatChanged.emit()
         self.busyChanged.emit()
         self._completion.watch(self._future)
@@ -1036,7 +1051,7 @@ class FilesHost(AppHost):
         self._compat = {key: value for key, value in self._compat.items() if key != 'elf_libraries'}
         self._compat = dict(self._compat, elfLoading=True, elfError='', elfInput=sysroot)
         self._action = 'compat-elf-libraries'
-        self._future = self._pool.submit(elf_library_readiness, self._compat_target,
+        self._future = self._submit_foreground(elf_library_readiness, self._compat_target,
                                          self._compat_expected, sysroot or None)
         self.compatChanged.emit()
         self.busyChanged.emit()
@@ -1070,7 +1085,7 @@ class FilesHost(AppHost):
             return False
         self._compat = dict(self._compat, planning=True, planError='')
         self._action = 'compat-plan'
-        self._future = self._pool.submit(prepare_compat, self._compat_target,
+        self._future = self._submit_foreground(prepare_compat, self._compat_target,
                                          self._compat_expected, engine, prefix or None,
                                          **({"sysroot": sysroot} if sysroot else {}))
         self.compatChanged.emit()
@@ -1192,10 +1207,10 @@ class FilesHost(AppHost):
         directory_id = self._tab.snapshot['directoryIdentity']
         if target:
             self._action = 'rename'
-            self._future = self._pool.submit(rename_entry, directory, directory_id, row['name'], expected, name)
+            self._future = self._submit_foreground(rename_entry, directory, directory_id, row['name'], expected, name)
         else:
             self._action = 'mkdir'
-            self._future = self._pool.submit(create_folder, directory, directory_id, name)
+            self._future = self._submit_foreground(create_folder, directory, directory_id, name)
         self._set_mutation_message('파일 작업 중…')
         self.snapshotChanged.emit()
         self.busyChanged.emit()
@@ -1205,6 +1220,8 @@ class FilesHost(AppHost):
     def _finish_mutation(self, future):
         try:
             future.result()
+        except WorkerStartError:
+            self._set_mutation_message('파일 작업을 시작하지 못했습니다. 다시 시도하세요.')
         except MutationCheckRequired:
             self._set_mutation_message('작업은 실행됐지만 저장 또는 파일 상태를 확인하지 못했습니다. 새로고침 후 결과를 확인하세요.')
         except FileExistsError:
@@ -1242,7 +1259,7 @@ class FilesHost(AppHost):
     def _start_trash(self, action, job, *args):
         self._invalidate_auto_refresh()
         self._action = action
-        self._future = self._pool.submit(job, *args)
+        self._future = self._submit_foreground(job, *args)
         self._trash_message = '휴지통 확인 중…' if action == 'trash-list' else '휴지통 작업 중…'
         self.trashChanged.emit()
         self.busyChanged.emit()
@@ -1436,6 +1453,8 @@ class FilesHost(AppHost):
         restored_id, self._trash_restore_id = self._trash_restore_id, ''
         try:
             result = future.result()
+        except WorkerStartError:
+            self._trash_message = '휴지통 작업을 시작하지 못했습니다. 다시 시도하세요.'
         except FileExistsError:
             self._trash_message = ('원래 위치에 같은 이름이 있습니다. 휴지통 파일을 유지했습니다.'
                                    if action == 'trash-restore' else '휴지통 저장 이름이 충돌했습니다.')
@@ -1691,18 +1710,18 @@ class FilesHost(AppHost):
         self._action = 'move-file' if move else 'copy-' + plan.kind
         destination_id = self._tab.snapshot['directoryIdentity']
         if move:
-            self._future = self._pool.submit(move_file, item.path, item.entry, plan.parent_id,
+            self._future = self._submit_foreground(move_file, item.path, item.entry, plan.parent_id,
                                              self.currentPath, destination_id, self._copy_cancel)
         elif plan.kind == 'folder':
-            self._future = self._pool.submit(copy_folder, item.path, item.entry, self.currentPath,
+            self._future = self._submit_foreground(copy_folder, item.path, item.entry, self.currentPath,
                                              destination_id, self._copy_cancel, self._copy_progress.report)
         elif plan.kind == 'batch':
             batch = tuple(BatchItem(entry.path, entry.expected) for entry in plan.items)
-            self._future = self._pool.submit(copy_batch, batch, self.currentPath, destination_id,
+            self._future = self._submit_foreground(copy_batch, batch, self.currentPath, destination_id,
                                              self._copy_cancel, self._copy_progress.report,
                                              source_directory=plan.parent_id)
         else:
-            self._future = self._pool.submit(copy_file, item.path, item.expected, self.currentPath,
+            self._future = self._submit_foreground(copy_file, item.path, item.expected, self.currentPath,
                                              destination_id, self._copy_cancel, self._copy_progress.update,
                                              source_directory=plan.parent_id)
         self._set_copy_message('파일을 이동하는 중…' if move else
@@ -1728,6 +1747,8 @@ class FilesHost(AppHost):
         self._copy_progress = None
         try:
             clean = future.result()
+        except WorkerStartError:
+            self._set_copy_message('파일 작업을 시작하지 못했습니다. 다시 시도하세요.')
         except CopyCancelled:
             self._set_copy_message('이동을 취소했습니다.' if move else '복사를 취소했습니다. 원본은 그대로입니다.')
         except FileExistsError:
@@ -1771,6 +1792,8 @@ class FilesHost(AppHost):
                 message += ' · 중단 항목 1개'
             if result.status == 'complete':
                 self._last_progress = 100
+        except WorkerStartError:
+            message = '일괄 복사를 시작하지 못했습니다. 다시 선택하고 시도하세요.'
         except (OSError, ValueError, RuntimeError):
             message = '일괄 복사 상태를 확인하지 못했습니다. 대상 폴더를 다시 확인하세요.'
         self._set_copy_message(message)
@@ -1930,7 +1953,7 @@ class FilesHost(AppHost):
         self._preview_request = (path, expected)
         self._preview_cancel = Event()
         self._preview = {'kind': 'loading', 'name': Path(path).name or path}
-        self._preview_future = self._preview_pool.submit(inspect_entry, path, expected, self._preview_cancel)
+        self._preview_future = self._submit_preview(inspect_entry, path, expected, self._preview_cancel)
         self.previewChanged.emit()
         self._preview_completion.watch(self._preview_future)
         return True
@@ -1962,7 +1985,7 @@ class FilesHost(AppHost):
                 except RuntimeError:
                     pass  # QObject was deleted while the worker unwound.
 
-        self._preview_future = self._preview_pool.submit(
+        self._preview_future = self._submit_preview(
             self._preview_cache.load, path, expected, load_preview,
             publish=publish,
             cancelled=self._preview_cancel.is_set)
@@ -2014,7 +2037,7 @@ class FilesHost(AppHost):
         self._preview_cancel = Event()
         source = (self._preview.get('refinedSource', self._preview['source'])
                   if self._preview.get('qualityMode') != 'fast' else self._preview['source'])
-        self._preview_future = self._preview_pool.submit(
+        self._preview_future = self._submit_preview(
             self._preview_cache.load_channel, *self._preview_request, source,
             mode, load_preview_channel, cancelled=self._preview_cancel.is_set)
         self.previewChanged.emit()
@@ -2070,6 +2093,9 @@ class FilesHost(AppHost):
                             self._preview['refinedSource'] = displayed['source']
                     else:
                         self._preview = displayed
+            except WorkerStartError:
+                self._preview = {'kind': 'error', 'name': name,
+                                 'message': '미리보기 작업을 시작하지 못했습니다. 다시 시도하세요.'}
             except (OSError, ValueError, RuntimeError, OverflowError):
                 # Refinement may fail after a valid fast image. Retain it only
                 # while the originally requested file is still readable/current.
