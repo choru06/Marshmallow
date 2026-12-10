@@ -10,6 +10,8 @@ from apps.native.files_preview import file_identity
 
 
 class ScanConsistencyTests(unittest.TestCase):
+    # Fault inject after entry stat, before publication. Forward all scan
+    # classification inputs so the real fast path still executes.
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -27,7 +29,7 @@ class ScanConsistencyTests(unittest.TestCase):
         directory_mtime = self.folder.stat().st_mtime_ns
         changes = []
 
-        def replace(path, mode):
+        def replace(path, *args, **kwargs):
             if not changes:
                 replacement = self.root / 'replacement'
                 replacement.write_bytes(b'new scene')
@@ -35,9 +37,9 @@ class ScanConsistencyTests(unittest.TestCase):
                 (self.folder / 'render2.txt').write_text('render')
                 self.assertNotEqual(self.folder.stat().st_mtime_ns, directory_mtime)
                 changes.append(True)
-            return candidate(path, mode)
+            return candidate(path, *args, **kwargs)
 
-        with patch.object(files, '_scan_hints', side_effect=replace), \
+        with patch.object(files, '_scan_hints', autospec=True, side_effect=replace), \
                 patch.object(files.os, 'scandir', wraps=os.scandir) as scans:
             snapshot = files.scan_directory(str(self.folder))
         self.assertEqual(scans.call_count, 2)
@@ -50,15 +52,15 @@ class ScanConsistencyTests(unittest.TestCase):
         candidate = files._scan_hints
         sequence = []
 
-        def change(path, mode):
+        def change(path, *args, **kwargs):
             # Change directory metadata on each attempt without adding rows.
             if path == str(self.source):
                 stamp = self.folder.stat().st_mtime_ns + 1_000_000_000
                 os.utime(self.folder, ns=(stamp, stamp))
                 sequence.append(stamp)
-            return candidate(path, mode)
+            return candidate(path, *args, **kwargs)
 
-        with patch.object(files, '_scan_hints', side_effect=change), \
+        with patch.object(files, '_scan_hints', autospec=True, side_effect=change), \
                 patch.object(files.os, 'scandir', wraps=os.scandir) as scans:
             with self.assertRaisesRegex(ValueError, 'directory changed during scan'):
                 files.scan_directory(str(self.folder), limit=1)
@@ -69,14 +71,14 @@ class ScanConsistencyTests(unittest.TestCase):
         candidate = files._scan_hints
         retired = self.root / 'retired'
 
-        def replace(path, mode):
+        def replace(path, *args, **kwargs):
             if not retired.exists():
                 self.folder.rename(retired)
                 self.folder.mkdir()
                 (self.folder / 'different.txt').touch()
-            return candidate(path, mode)
+            return candidate(path, *args, **kwargs)
 
-        with patch.object(files, '_scan_hints', side_effect=replace), \
+        with patch.object(files, '_scan_hints', autospec=True, side_effect=replace), \
                 patch.object(files.os, 'scandir', wraps=os.scandir) as scans:
             with self.assertRaises(ValueError):
                 files.scan_directory(str(self.folder))
