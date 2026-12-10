@@ -104,6 +104,7 @@ class Favorites:
                 if version == 1 and objects == [('table', 'favorites', SCHEMA)]:
                     self._check_storage()
                     self.db.execute('COMMIT')
+                    self._check_storage()
                     break
                 if version != 0 or objects:
                     raise ValueError('unsupported-schema')
@@ -112,6 +113,7 @@ class Favorites:
                     self.db.execute('PRAGMA user_version=1')
                 self._check_storage()
                 self.db.execute('COMMIT')
+                self._check_storage()
         except BaseException:
             self.db.close()
             raise
@@ -163,6 +165,8 @@ class Favorites:
                 self.db.execute('DELETE FROM favorites WHERE family=?', (family,))
             self._check_storage()
             self.db.execute('COMMIT')
+            # Report success only for the still-approved storage identity.
+            self._check_storage()
         except BaseException:
             if self.db.in_transaction:
                 self.db.execute('ROLLBACK')
