@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: MIT
 """Copy only an explicitly returned, validated screenshot; never delete the source."""
+import errno
 import os
 import stat
 from pathlib import Path
@@ -343,6 +344,62 @@ class PublicationTests(unittest.TestCase):
                 self.save()
         self.assertEqual(moved.read_bytes(), self.source.read_bytes())
         self.assertEqual(next(self.folder.iterdir()).read_bytes(), b'foreign')
+
+
+class CaptureFaultTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.source = self.root / 'portal.png'
+        self.source.write_bytes(b'fixture screenshot')
+        self.folder = self.root / 'Screenshots'
+        self.folder.mkdir()
+        self.enterContext(patch.object(capture, 'portal_screenshot', return_value=self.source))
+
+    def save(self, cancelled=lambda: False):
+        return capture.save_screenshot(lambda: self.folder, os.fstat, cancelled)
+
+    def test_failed_source_wrapper_closes_both_descriptors(self):
+        before = len(os.listdir('/proc/self/fd'))
+        for _ in range(10):
+            with patch.object(os, 'fdopen', side_effect=OSError(errno.ENOMEM, 'fixture')):
+                with self.assertRaises(OSError):
+                    self.save()
+        self.assertEqual(len(os.listdir('/proc/self/fd')), before)
+        self.assertEqual(list(self.folder.iterdir()), [])
+        self.assertEqual(self.source.read_bytes(), b'fixture screenshot')
+        result = self.save()
+        self.assertEqual(Path(result['path']).read_bytes(), self.source.read_bytes())
+
+    def test_cancel_during_final_directory_check_prevents_publication(self):
+        original = capture.check_directory
+        retired = False
+
+        def check(*args):
+            nonlocal retired
+            original(*args)
+            retired = True
+
+        with patch.object(capture, 'check_directory', side_effect=check):
+            with self.assertRaises(PortalCancelled):
+                self.save(lambda: retired)
+        self.assertEqual(list(self.folder.iterdir()), [])
+        self.assertEqual(self.source.read_bytes(), b'fixture screenshot')
+
+    def test_cancel_after_publication_preserves_completed_file(self):
+        original = os.link
+        retired = False
+
+        def link(*args, **kwargs):
+            nonlocal retired
+            original(*args, **kwargs)
+            retired = True
+
+        with patch.object(os, 'link', side_effect=link):
+            result = self.save(lambda: retired)
+        self.assertEqual(Path(result['path']).read_bytes(), self.source.read_bytes())
+        self.assertEqual(list(self.folder.iterdir()), [Path(result['path'])])
 
 
 if __name__ == '__main__':
