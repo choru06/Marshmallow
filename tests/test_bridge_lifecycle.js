@@ -9,7 +9,7 @@ function fixture(){
     const timer=()=>({running:true,stop(){this.running=false},restart(){this.running=true}});
     const results=[],callbacks=[],signals=[];
     const s={active:true,timedOut:false,completionGate:{busy:false,launching:false},
-        worker:{ticket:1,running:true,processId:0,reply:"",exitDone:false,
+        worker:{ticket:1,running:true,processId:0,signaledPid:0,reply:"",exitDone:false,
             environment:{PAYLOAD:"private"},signal(number){signals.push([this.processId,number]);}},
         launchCheck:timer(),deadline:timer(),drain:timer(),finished(result){results.push(result)},
         Qt:{callLater(callback){callbacks.push(callback)}}};
@@ -105,4 +105,18 @@ test("timeout publication cannot target a replacement request",()=>{
     f.deadline();
     assert.deepEqual(f.signals,[]);
     assert.equal(s.active,true);
+});
+
+test("a late positive PID can notify independently and repeated termination is idempotent",()=>{
+    const f=fixture(),s=f.s;
+    const handler=source.match(/onProcessIdChanged: if \(([^\n]+)\)\s*request\.terminateTimedOut\(worker\.ticket\)/);
+    assert.ok(handler,"production PID notify handler");
+    const notify=new Function("s","with(s){if("+handler[1]+")request.terminateTimedOut(worker.ticket)}");
+    s.worker.running=true;s.timedOut=true;s.worker.processId=0;
+    notify(s);assert.deepEqual(f.signals,[]);
+    s.worker.processId=1234;
+    notify(s);notify(s);f.changed();
+    assert.deepEqual(f.signals,[[1234,9]]);
+    s.worker.exitDone=true;s.worker.processId=2345;
+    notify(s);assert.deepEqual(f.signals,[[1234,9]]);
 });

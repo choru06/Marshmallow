@@ -40,6 +40,7 @@ Scope {
         worker.reply = "";
         worker.outputDone = false;
         worker.exitDone = false;
+        worker.signaledPid = 0;
         const ticket = ++serial;
         worker.ticket = ticket;
         worker.command = launch.command;
@@ -83,6 +84,7 @@ Scope {
         objectName: "bridgeWorker"
         property string reply: ""
         property int ticket: 0
+        property double signaledPid: 0
         property bool outputDone: false
         property bool exitDone: false
         property int resultCode: -1
@@ -96,6 +98,10 @@ Scope {
             }
         }
         onRunningChanged: request.workerStateChanged(worker.ticket)
+        // PID publication has its own notify signal in Quickshell. A late
+        // positive PID may arrive without another running transition.
+        onProcessIdChanged: if (request.timedOut && worker.running && Number.isSafeInteger(worker.processId) && worker.processId > 0)
+            request.terminateTimedOut(worker.ticket)
         onExited: (exitCode, exitStatus) => {
             if (!request.active || worker.exitDone) return;
             worker.resultCode = exitCode;
@@ -128,7 +134,7 @@ Scope {
         // one-shot launch watchdog. Defer so a normal exit can publish its
         // result first; the captured ticket cannot retire another request.
         if (!worker.running) Qt.callLater(() => request.checkLaunch(ticket));
-        // Quickshell also emits runningChanged when the actual PID arrives.
+        // The independent processIdChanged also covers a late PID.
         else if (timedOut) terminateTimedOut(ticket);
     }
     function terminateTimedOut(ticket) {
@@ -140,8 +146,11 @@ Scope {
         // running can describe a QProcess before it has a PID. Never pass
         // zero/invalid PID through signal(), which forwards to Unix kill().
         const pid = worker.processId;
-        if (Number.isSafeInteger(pid) && pid > 0) worker.signal(9);
-        else worker.running = false;
+        if (Number.isSafeInteger(pid) && pid > 0) {
+            if (worker.signaledPid === pid) return;
+            worker.signaledPid = pid;
+            worker.signal(9);
+        } else worker.running = false;
     }
     function expire(ticket) {
         // Ignore an already observed exit and reentrant timeout publication.
