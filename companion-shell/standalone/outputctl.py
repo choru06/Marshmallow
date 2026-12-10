@@ -259,7 +259,21 @@ def matches_settings(state,scale,rotation):
     return abs(state["scale"]-scale)<0.015 and state["rotation"]==rotation
 
 
-def verify(backend,original,scale,rotation):
+class OutputConfirmationConflict(ValueError):
+    """An observation invalidated an already verified output lease."""
+
+
+def verify(backend,original,scale,rotation,*,expected=None):
+    if expected is not None:
+        # Initial application may settle asynchronously; confirmation is
+        # different. Never wait for a changed state to match old consent.
+        try:
+            state=single_output(backend,original["name"])
+        except (OSError,ValueError,KeyError,TypeError,subprocess.SubprocessError) as error:
+            raise OutputConfirmationConflict("output observation unavailable during confirmation; manual recovery required") from error
+        if state!=expected:
+            raise OutputConfirmationConflict("output changed during confirmation; manual recovery required")
+        return state
     for _ in range(4):
         state=single_output(backend,original["name"])
         check_identity(backend,original,state)
@@ -407,11 +421,16 @@ def transact(backend,original,scale,rotation,hypr_format,confirm):
         applied=verify(backend,original,scale,rotation)
         if confirm():
             # The output may have changed while the confirmation was visible.
-            if verify(backend,original,scale,rotation)!=applied:
+            if verify(backend,original,scale,rotation,expected=applied)!=applied:
                 raise ValueError("output changed during confirmation")
             changed=False
             return True
         return False
+    except OutputConfirmationConflict:
+        # An observed retirement must not be reacquired during rollback,
+        # even if another actor restores the previously verified values.
+        changed=False
+        raise
     finally:
         if changed:
             # Do not target a newly attached output or overwrite an observed
