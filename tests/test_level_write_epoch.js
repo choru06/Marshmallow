@@ -9,7 +9,8 @@ const Geometry = new Function(geometry.replace(/^\.pragma library\s*$/m,"")+"\nr
 function fixture() {
     const writes=[];
     let notify=null;
-    const state={Geometry,Qt:{KeypadModifier:8,NoModifier:0,NoButton:0}, targetKey:"A",
+    const state={Geometry,Qt:{KeypadModifier:8,ControlModifier:4,NoModifier:0,NoButton:0,
+        Key_Left:1,Key_Right:2,Key_Up:3,Key_Down:4,Key_Home:5,Key_End:6,Key_PageUp:7,Key_PageDown:9,Key_A:10},mirrored:false, targetKey:"A",
         level:30,value:30,sent:30,unconfirmed:[],held:false,contactActive:false,
         inputEpoch:{},publishingWrite:false,resettingInput:false,
         from:0,to:100,stepSize:5,wheelRemainder:0,wheelChannel:"",wheelDevice:null,
@@ -24,7 +25,7 @@ function fixture() {
             if(notify)notify(key);
         }});
     }
-    for(const name of ["canWrite","canStartInput","cancelGesture","resetTarget","showReported","stepBy","commit","resetWheel","handleWheel"]){
+    for(const name of ["canWrite","canStartInput","cancelGesture","resetTarget","showReported","stepBy","commit","resetWheel","handleWheel","adjustmentKey","handleKeyPress","handleKeyRelease"]){
         const start=source.indexOf("    function "+name+"(");
         if(start<0)continue;
         state[name]=new Function("state","with(state){return ("+source.slice(start,source.indexOf("\n    }",start)+6)+");}")(state);
@@ -73,4 +74,38 @@ test("normal keyboard and wheel write once and deduplicate",()=>{
     assert.deepEqual(f.writes,[["A",35],["A",40]]);
     assert.deepEqual(s.unconfirmed,[35,40]);
     assert.equal(s.echoWait.running,true);
+});
+
+test("native arrows are explicitly owned before value publication and mirrored",()=>{
+    for(const mirrored of [false,true]){
+        const f=fixture(),s=f.state;
+        s.mirrored=mirrored;
+        const key={key:s.Qt.Key_Right,modifiers:0,accepted:false};
+        f.observe(p=>{if(p==="value"){f.observe(null);f.replace(false)}});
+        s.handleKeyPress(key);
+        assert.equal(key.accepted,true);
+        assert.deepEqual(f.writes,[]);
+        assert.equal(s.value,60);
+        s.handleKeyPress(key);
+        assert.deepEqual(f.writes,[["B",mirrored?55:65]]);
+    }
+});
+test("modified adjustment keys and unrelated release cannot alter a pointer contact",()=>{
+    const f=fixture(),s=f.state;
+    const press={key:s.Qt.Key_Right,modifiers:s.Qt.ControlModifier,accepted:false};
+    s.handleKeyPress(press);
+    assert.equal(press.accepted,true);
+    assert.equal(s.value,30);
+    s.contactActive=true;
+    const release={key:s.Qt.Key_A,accepted:false};
+    s.handleKeyRelease(release);
+    assert.equal(release.accepted,true);
+    press.modifiers=0;
+    s.handleKeyPress(press);
+    assert.deepEqual(f.writes,[]);
+    assert.equal(s.value,30);
+    s.contactActive=false;
+    const unrelated={key:s.Qt.Key_A,accepted:false};
+    s.handleKeyRelease(unrelated);
+    assert.equal(unrelated.accepted,false);
 });

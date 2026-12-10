@@ -253,27 +253,43 @@ Slider {
     function clamped(amount) { return Math.max(from, Math.min(to, amount)); }
     // Home and End reach the ends and Page Up/Down take a tenth of the range,
     // like other sliders on the desktop.
-    Keys.onPressed: event => {
-        if ((event.modifiers & ~Qt.KeypadModifier) !== Qt.NoModifier || !canInteractNow()) return;
-        if (contactActive && [Qt.Key_Left, Qt.Key_Right, Qt.Key_Up, Qt.Key_Down,
-                Qt.Key_Home, Qt.Key_End, Qt.Key_PageUp, Qt.Key_PageDown].includes(event.key)) {
-            event.accepted = true;
+    function adjustmentKey(key) {
+        return [Qt.Key_Left, Qt.Key_Right, Qt.Key_Up, Qt.Key_Down,
+                Qt.Key_Home, Qt.Key_End, Qt.Key_PageUp, Qt.Key_PageDown].includes(key);
+    }
+    function handleKeyPress(event) {
+        if (!adjustmentKey(event.key)) return;
+        // Native QQuickSlider fallback can write after valueChanged and
+        // can act on modified arrows. Own these keys before native handling.
+        event.accepted = true;
+        const epoch = inputEpoch;
+        if (contactActive || !canStartInput(epoch)
+                || (event.modifiers & ~Qt.KeypadModifier) !== Qt.NoModifier) return;
+        if (event.key === Qt.Key_Left || event.key === Qt.Key_Right) {
+            const direction = event.key === Qt.Key_Right ? 1 : -1;
+            stepBy(mirrored ? -direction : direction);
+            return;
+        }
+        if (event.key === Qt.Key_Up || event.key === Qt.Key_Down) {
+            stepBy(event.key === Qt.Key_Up ? 1 : -1);
             return;
         }
         if (event.key === Qt.Key_PageUp || event.key === Qt.Key_PageDown) {
             stepBy((event.key === Qt.Key_PageUp ? 1 : -1) * Math.max(1, Math.round((to - from) / 10 / stepSize)));
-            event.accepted = true;
             return;
         }
-        if (event.key !== Qt.Key_Home && event.key !== Qt.Key_End) return;
-        const epoch = inputEpoch;
-        event.accepted = true;
-        if (!canStartInput(epoch)) return;
         resetWheel();
         if (!canStartInput(epoch)) return;
         value = event.key === Qt.Key_Home ? from : to;
         commit(epoch);
     }
+    function handleKeyRelease(event) {
+        // QQuickSlider clears pressed on any key release. A held physical
+        // pointer owns its termination, even for an unrelated key.
+        if (contactActive || adjustmentKey(event.key)) event.accepted = true;
+    }
+    Keys.onPressed: event => bar.handleKeyPress(event)
+    Keys.onReleased: event => bar.handleKeyRelease(event)
     // Precision wheel input is scoped to the current device, axis and
     // WheelHandler session. An angle notch and pixel motion are not additive.
     property int wheelRemainder: 0

@@ -297,6 +297,36 @@ Item {
             compare(bar.awaitingEcho, false);
             compare(bar.value, bar.level);
         }
+        function test_arrow_key_target_replacement_is_not_a_native_write() {
+            bar.targetKey = "first";
+            bar.forceActiveFocus(Qt.TabFocusReason);
+            let changed = false;
+            const replace = () => {
+                if (changed) return;
+                changed = true;
+                bar.targetKey = "second";
+                bar.level = 60;
+            };
+            bar.valueChanged.connect(replace);
+            try {
+                keyClick(Qt.Key_Right);
+            } finally {
+                bar.valueChanged.disconnect(replace);
+            }
+            verify(changed);
+            compare(writes.count, 0);
+            compare(bar.value, 60);
+            keyClick(Qt.Key_Right, Qt.ControlModifier);
+            compare(writes.count, 0);
+            keyClick(Qt.Key_Right);
+            compare(writes.count, 1);
+            compare(writes.signalArguments[0][0], 65);
+            host.LayoutMirroring.enabled = true;
+            tryCompare(bar, "mirrored", true);
+            keyClick(Qt.Key_Right);
+            compare(writes.count, 2);
+            compare(writes.signalArguments[1][0], 60);
+        }
         function test_terminal_write_target_replacement_data() {
             return [{tag:"sent", property:"sent"}, {tag:"echo", property:"echo"}, {tag:"value", property:"value"}];
         }
