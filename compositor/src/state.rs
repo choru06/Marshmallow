@@ -923,6 +923,7 @@ impl State {
                     focused_title,
                     window_count: self.stack.all().count(),
                     output_count: self.outputs().count(),
+                    keyboard_layout: self.active_keyboard_layout_name(),
                 };
                 snap.to_json()
             }

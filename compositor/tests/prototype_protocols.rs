@@ -93,6 +93,7 @@ impl Compositor {
         fs::set_permissions(&runtime_dir, fs::Permissions::from_mode(0o700)).unwrap();
         let socket_name = "wayland-proto";
         let socket = runtime_dir.join(socket_name);
+        let ipc_socket = runtime_dir.join(format!("marshmallow-compositor-{socket_name}.sock"));
         let cfg_dir = runtime_dir.join("marshmallow");
         fs::create_dir_all(&cfg_dir).unwrap();
         fs::write(cfg_dir.join("compositor.toml"), config_toml).unwrap();
@@ -111,7 +112,7 @@ impl Compositor {
         let mut child = cmd.spawn().expect("spawn compositor");
         let deadline = Instant::now() + TIMEOUT;
         while Instant::now() < deadline {
-            if socket.exists() {
+            if socket.exists() && ipc_socket.exists() {
                 return Self { child, runtime_dir, socket };
             }
             if let Some(status) = child.try_wait().unwrap() {

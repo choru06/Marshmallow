@@ -168,6 +168,9 @@ const BTN_RIGHT: u32 = 0x111;
 #[path = "input/touch_tests.rs"]
 mod touch_tests;
 #[cfg(test)]
+#[path = "input/layout_tests.rs"]
+mod layout_tests;
+#[cfg(test)]
 #[path = "input/overview_tests.rs"]
 mod overview_tests;
 #[cfg(test)]
@@ -202,6 +205,22 @@ fn overview_number_action(searching: bool, modifiers: Modifiers, workspace: u8) 
 }
 
 impl State {
+    /// Smithay preserves held modifiers and broadcasts the new layout group.
+    pub fn switch_keyboard_layout(&mut self) {
+        if let Some(keyboard) = self.seat.get_keyboard() {
+            keyboard.with_xkb_state(self, |mut context| context.cycle_next_layout());
+        }
+    }
+
+    // Smithay 0.7 requires mutable compositor data even for read-only XKB access.
+    pub(crate) fn active_keyboard_layout_name(&mut self) -> Option<String> {
+        let keyboard = self.seat.get_keyboard()?;
+        keyboard.with_xkb_state(self, |context| {
+            let xkb = context.xkb().lock().ok()?;
+            Some(xkb.layout_name(xkb.active_layout()).to_owned())
+        })
+    }
+
     pub fn process_input_event<B: InputBackend>(&mut self, event: InputEvent<B>) {
         self.process_input_event_with_touch_location(event, None);
     }
@@ -615,7 +634,7 @@ impl State {
             // Quit always works so a broken client can never trap the user.
             // Bindings marked `allow_when_locked = true` (e.g. media/brightness)
             // remain usable on the lock screen unless a client inhibits shortcuts.
-            let allowed = matches!(binding.action, Action::Quit | Action::ReleasePointer)
+            let allowed = matches!(binding.action, Action::Quit | Action::ReleasePointer | Action::SwitchKeyboardLayout)
                 || (binding.allow_when_locked && !state.seat.keyboard_shortcuts_inhibited())
                 || !(state.lock.is_locked() || state.seat.keyboard_shortcuts_inhibited());
             if !allowed {
@@ -794,6 +813,7 @@ impl State {
             Action::ReloadConfig => self.request_config_reload(),
             Action::ReleasePointer => self.release_pointer_constraint(),
             Action::SwitchVt(vt) => self.request_vt_switch(vt),
+            Action::SwitchKeyboardLayout => self.switch_keyboard_layout(),
             Action::Quit => {
                 info!("quit requested");
                 self.loop_signal.stop();

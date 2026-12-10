@@ -317,13 +317,27 @@ impl InputTracker {
     fn reset(&mut self, state: &mut State) {
         self.generation = self.generation.wrapping_add(1);
         self.devices.clear();
-        let serial = SERIAL_COUNTER.next_serial();
         let time = std::time::Duration::from(state.clock.now()).as_millis() as u32;
-        // Use the same lifecycle recovery as the nested backend. In
-        // particular, cancel modal transactions before synthetic releases.
-        let keys = self.keys.clear();
+        let mut keys = self.keys.clear();
         let buttons = self.buttons.clear();
+        // The seat can also contain virtual-keyboard presses that are not
+        // owned by libinput. Release the union once so no depressed modifier
+        // survives the session boundary, even if device tracking fell behind.
+        if let Some(keyboard) = state.seat.get_keyboard() {
+            for key in keyboard.pressed_keys() {
+                if !keys.contains(&key) { keys.push(key); }
+            }
+        }
+        // A reorder grab commits on its final button release. Retire the
+        // preview first, before common recovery synthesizes that release.
+        state.cancel_strip_reorder();
+        // Common recovery disarms Super taps, snap/Overview selections and
+        // touch/tablet contacts before balancing ordinary client presses.
         state.recover_host_input(&keys, &buttons, time);
+        // Unsetting the seat grabs alone leaves the popup manager's tree
+        // alive. Dismiss it after balancing presses through its original grab.
+        state.dismiss_popup_grab();
+        let serial = SERIAL_COUNTER.next_serial();
         if let Some(pointer) = state.seat.get_pointer() {
             if pointer.is_grabbed() { pointer.unset_grab(state, serial, time); }
         }
@@ -387,7 +401,9 @@ impl InputTracker {
 
 #[cfg(test)]
 mod tests {
-    use super::{Held, InputTracker, KeyState};
+    use super::{Held, InputTracker};
+    use smithay::{backend::input::{ButtonState, KeyState}, input::keyboard::Keycode};
+    use wayland_client::{protocol::{wl_keyboard, wl_pointer}, WEnum};
     use crate::test_support::TestServer;
 
     #[test]
@@ -439,6 +455,134 @@ mod tests {
             server.state.on_key(super_key, KeyState::Released, 2);
             assert!(server.state.seat.get_keyboard().unwrap().pressed_keys().is_empty());
         }
+    }
+
+
+    #[test]
+    fn pause_releases_seat_keys_missing_from_the_physical_tracker() {
+        let mut server = TestServer::new();
+        let mut client = server.connect();
+        let _window = server.window(&mut client, 240, 160);
+        let mut tracker = InputTracker::default();
+        // A seat can also hold keys injected through a virtual keyboard.
+        for code in [37, 64, 133] {
+            server.state.on_key(Keycode::new(code), KeyState::Pressed, 1);
+        }
+        tracker.keys.update("keyboard".into(), Keycode::new(37), true);
+        server.roundtrip(&mut client);
+        client.data.keyboard_keys.clear();
+
+        tracker.reset(&mut server.state);
+        server.roundtrip(&mut client);
+
+        let keyboard = server.state.seat.get_keyboard().unwrap();
+        assert!(keyboard.pressed_keys().is_empty());
+        let modifiers = keyboard.modifier_state();
+        assert!(!modifiers.ctrl && !modifiers.alt && !modifiers.logo);
+        let mut released: Vec<_> = client.data.keyboard_keys.iter().map(|(_, key, state)| {
+            assert_eq!(*state, WEnum::Value(wl_keyboard::KeyState::Released));
+            *key
+        }).collect();
+        released.sort_unstable();
+        assert_eq!(released, [29, 56, 125]);
+        assert!(tracker.keys.clear().is_empty());
+        assert_eq!(tracker.generation, 1);
+    }
+
+    #[test]
+    fn pause_balances_shared_client_buttons_once_and_allows_fresh_presses() {
+        let mut server = TestServer::new();
+        let mut client = server.connect();
+        let window = server.window(&mut client, 240, 160);
+        let mut tracker = InputTracker::default();
+        let left = 0x110;
+        tracker.buttons.update("mouse-a".into(), left, true);
+        tracker.buttons.update("mouse-b".into(), left, true);
+        server.pointer_press(&window.server_surface, left);
+
+        tracker.reset(&mut server.state);
+        tracker.reset(&mut server.state);
+        server.roundtrip(&mut client);
+
+        let states: Vec<_> = client.data.pointer_buttons.iter().map(|(_, _, state)| *state).collect();
+        assert_eq!(states, [WEnum::Value(wl_pointer::ButtonState::Pressed), WEnum::Value(wl_pointer::ButtonState::Released)]);
+        assert!(!server.state.seat.get_pointer().unwrap().is_grabbed());
+        assert!(!tracker.buttons.update("mouse-a".into(), left, false));
+        assert!(tracker.buttons.update("mouse-a".into(), left, true));
+    }
+
+    #[test]
+    fn pause_cancels_strip_reorder_before_releasing_its_button() {
+        let mut server = TestServer::new();
+        let mut client = server.connect();
+        let first = server.window(&mut client, 240, 160);
+        let second = server.window(&mut client, 240, 160);
+        server.state.config.strip_pointer_reorder = true;
+        server.state.config.viewport_animation_ms = 0;
+        server.state.toggle_strip();
+        server.state.refresh_auto_layout();
+        server.roundtrip(&mut client);
+        let before = server.state.stack.layout_candidates().unwrap();
+        let point = server.state.space.element_geometry(&second.window).unwrap().loc.to_f64()
+            + smithay::utils::Point::from((50.0, 50.0));
+        server.pointer_motion(point);
+        server.state.on_key(Keycode::new(133), KeyState::Pressed, 2);
+        server.state.on_key(Keycode::new(50), KeyState::Pressed, 3);
+        server.state.on_pointer_button(0x110, ButtonState::Pressed, 4);
+        assert!(server.state.strip_reorder_drag.is_some());
+        let target = server.state.space.element_geometry(&first.window).unwrap().loc.to_f64()
+            + smithay::utils::Point::from((25.0, 50.0));
+        server.pointer_motion(target);
+        assert!(server.state.strip_reorder_preview().unwrap().geometry.marker.is_some(),
+            "the preview must propose a different slot before pausing");
+        let mut tracker = InputTracker::default();
+        tracker.keys.update("keyboard".into(), Keycode::new(133), true);
+        tracker.keys.update("keyboard".into(), Keycode::new(50), true);
+        tracker.buttons.update("mouse".into(), 0x110, true);
+
+        tracker.reset(&mut server.state);
+
+        assert!(server.state.strip_reorder_drag.is_none());
+        assert_eq!(server.state.stack.layout_candidates().unwrap(), before,
+            "VT pause must cancel the preview instead of committing the drop");
+        assert!(!server.state.seat.get_pointer().unwrap().is_grabbed());
+    }
+
+    #[test]
+    fn pause_dismisses_the_popup_tree_and_clears_both_seat_grabs() {
+        let mut server = TestServer::new();
+        let mut client = server.connect();
+        let parent = server.window(&mut client, 240, 160);
+        let serial = server.pointer_press(&parent.server_surface, 0x110);
+        let qh = client.queue.handle();
+        let wm = client.data.wm_base.as_ref().unwrap();
+        let positioner = wm.create_positioner(&qh, ());
+        positioner.set_size(80, 60);
+        positioner.set_anchor_rect(10, 10, 10, 10);
+        let surface = client.data.compositor.as_ref().unwrap().create_surface(&qh, ());
+        let xdg = wm.get_xdg_surface(&surface, &qh, ());
+        let popup = xdg.get_popup(Some(&parent.xdg), &positioner, &qh, ());
+        popup.grab(client.data.seat.as_ref().unwrap(), serial.into());
+        positioner.destroy();
+        surface.commit();
+        server.roundtrip(&mut client);
+        xdg.ack_configure(client.latest_configure(&xdg));
+        let buffer = server.buffer(&client, 80, 60);
+        surface.attach(Some(&buffer), 0, 0);
+        surface.commit();
+        server.roundtrip(&mut client);
+        assert!(server.state.seat.get_keyboard().unwrap().is_grabbed());
+        assert!(server.state.popup_grab.is_some());
+        let mut tracker = InputTracker::default();
+        tracker.buttons.update("mouse".into(), 0x110, true);
+
+        tracker.reset(&mut server.state);
+        server.roundtrip(&mut client);
+
+        assert!(server.state.popup_grab.is_none());
+        assert!(!server.state.seat.get_keyboard().unwrap().is_grabbed());
+        assert!(!server.state.seat.get_pointer().unwrap().is_grabbed());
+        assert!(client.data.dismissed_popups.contains(&popup));
     }
 
     #[test]

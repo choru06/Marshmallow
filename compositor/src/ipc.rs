@@ -160,6 +160,7 @@ pub struct StatusSnapshot {
     pub focused_title: Option<String>,
     pub window_count: usize,
     pub output_count: usize,
+    pub keyboard_layout: Option<String>,
 }
 
 impl StatusSnapshot {
@@ -168,7 +169,7 @@ impl StatusSnapshot {
             concat!(
                 "{{\"ok\":true,\"version\":{},\"socket\":{},\"backend\":{},",
                 "\"locked\":{},\"workspace\":{},\"focused_app_id\":{},",
-                "\"focused_title\":{},\"window_count\":{},\"output_count\":{}}}"
+                "\"focused_title\":{},\"window_count\":{},\"output_count\":{},\"keyboard_layout\":{}}}"
             ),
             json_escape(&self.version),
             json_escape(&self.socket),
@@ -179,6 +180,7 @@ impl StatusSnapshot {
             optional_json_string(&self.focused_title),
             self.window_count,
             self.output_count,
+            optional_json_string(&self.keyboard_layout),
         )
     }
 }
@@ -709,10 +711,11 @@ mod tests {
             focused_title: None,
             window_count: 3,
             output_count: 1,
+            keyboard_layout: Some("English (US)".into()),
         };
         assert_eq!(
             status.to_json(),
-            r#"{"ok":true,"version":"0.1.0","socket":"wayland-0","backend":"winit","locked":false,"workspace":2,"focused_app_id":"org.test","focused_title":null,"window_count":3,"output_count":1}"#
+            r#"{"ok":true,"version":"0.1.0","socket":"wayland-0","backend":"winit","locked":false,"workspace":2,"focused_app_id":"org.test","focused_title":null,"window_count":3,"output_count":1,"keyboard_layout":"English (US)"}"#
         );
         let mut output = OutputSnapshot {
             name: "DP-1".into(),
