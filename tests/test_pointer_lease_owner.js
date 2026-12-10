@@ -7,7 +7,7 @@ const source = fs.readFileSync(path.join(__dirname,"../companion-shell/PointerPu
 
 // Run the production methods with synchronous property notifications and
 // independent token ledgers for nested scroll owners; no Qt timing claim.
-function fixture(source) {
+function fixture(source, viewsFirst=false) {
     const atomic = source.includes("property var leaseState:");
     const alias = source.match(/readonly property alias holding:\s*pull\.(\w+)/);
     const change = source.match(/^    onLeaseStateChanged: (.+)$/m);
@@ -106,4 +106,24 @@ test("destruction cannot acquire another lease from a notification",()=>{
     f.scope.destroying=true;
     f.callbacks.holding=held=>{if(!held){f.callbacks.holding=null;f.scope.hold()}};
     f.scope.unhold();check(f,0);
+});
+
+test("publication retirement and replacement are consistent in either binding notification order",()=>{
+    for(const viewsFirst of [false,true]){
+        const f=fixture(source,viewsFirst),observed=[];
+        f.scope.hold();check(f,1);
+        f.callbacks.holding=held=>{
+            observed.push(held);
+            if(!held&&observed.length===1)f.scope.hold();
+        };
+        f.scope.unhold();check(f,1);
+        assert.deepEqual(observed,[false,true]);
+        f.callbacks.holding=null;
+        f.scope.unhold();check(f,0);
+        f.callbacks.views=views=>{if(views.length===1){
+            f.callbacks.views=null;f.scope.unhold();f.scope.hold();
+        }};
+        f.scope.hold();check(f,1);
+        f.scope.unhold();check(f,0);
+    }
 });
