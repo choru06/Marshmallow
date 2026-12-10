@@ -12,14 +12,19 @@ function body(marker){
 }
 function harness(){
     const s={initialized:true,presentationActive:true,tracking:false,trackingSuppressed:false,
+        retainingPresentation:false,movement:{running:false},kineticMovement:{running:false},fade:{running:false},
         trackProgress:0,trackVelocity:2,releasePending:false,releaseVelocity:0,shown:false,restingClosed:true,
         entryX:12,entryY:0,entryScale:.9,entryRotation:0,entryFade:.7,exitX:-12,exitY:0,exitScale:.9,exitFade:.7,
         reveal:0,poseX:0,poseY:0,poseScale:1,poseRotation:0,fadeAmount:1,
         anchorX:0,anchorY:0,anchorScale:1,anchorRotation:0,anchorReveal:0,anchorFade:0,
         style:{fade:true},turns:0,stop(){},releaseTurn:{stop(){s.turns=0},restart(){s.turns++}}};
     Object.defineProperty(s,"trackingActive",{get(){return s.tracking&&!s.trackingSuppressed&&s.presentationActive}});
+    const running=new Function("scope","with(scope){return "+source.match(/readonly property bool running: ([^\r\n]+)/)[1]+"}");
+    Object.defineProperty(s,"running",{get(){return running(s)}});
     const run=(m,...args)=>new Function("scope","restartEntry","fresh","with(scope){"+body(m)+"}")(s,...args);
     s.captureAnchor=fresh=>run("function captureAnchor(fresh)",false,fresh);
+    s.retainPresentation=()=>run("function retainPresentation()");
+    s.settlePose=()=>run("function settlePose()");
     s.follow=()=>run("function follow()");s.settle=()=>run("function settle()");s.settle();
     return {s,run};
 }

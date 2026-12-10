@@ -418,6 +418,14 @@ Item {
             const favoriteOrigin = favorite.mapToItem(card,0,0);
             verify(edge.x <= favoriteOrigin.x + 1);
             verify(favorite.width >= 48 && favorite.height >= 48);
+            // Scope controls can leave the card below the clipped viewport.
+            // Reveal it through the same keyboard focus path before readback.
+            card.forceActiveFocus(Qt.TabFocusReason);
+            tryVerify(() => {
+                const origin = card.mapToItem(workspace.viewport,0,0);
+                return origin.y >= 0 && origin.y + card.height <= workspace.viewport.height;
+            });
+            Qt.callLater(() => card.Window.window.update());
             verify(waitForRendering(card));
             const shot = grabImage(card);
             verify(shot.width > 0 && shot.height > 0);

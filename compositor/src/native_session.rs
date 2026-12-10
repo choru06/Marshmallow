@@ -364,7 +364,7 @@ impl InputTracker {
                 let id = device.id();
                 self.devices.retain(|existing| existing.id() != id);
                 let time = std::time::Duration::from(state.clock.now()).as_millis() as u32;
-                for key in self.retire_key_device(state, &id, device.has_capability(smithay::backend::input::DeviceCapability::Keyboard)) {
+                for key in self.retire_key_device(state, &id, Device::has_capability(device, smithay::backend::input::DeviceCapability::Keyboard)) {
                     state.on_key(key, KeyState::Released, time);
                 }
                 state.release_removed_buttons(&self.buttons.remove(&id), time);

@@ -928,7 +928,7 @@ impl State {
         }
     }
 
-    fn on_pointer_motion(&mut self, location: Point<f64, Logical>, time: u32) {
+    pub(crate) fn on_pointer_motion(&mut self, location: Point<f64, Logical>, time: u32) {
         self.dispatch_pointer_motion(location, time, None);
     }
 
