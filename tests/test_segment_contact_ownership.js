@@ -5,7 +5,7 @@ const Geometry=new Function(fs.readFileSync(path.join(__dirname,"../companion-sh
 function fixture(){
     const writes=[],focus=[];
     const s={Geometry,Qt:{TabFocusReason:1},options:[["a","A"],["b","B"],["c","C"]],
-        current:"c",choiceRevision:0,choiceAdmitting:false,choiceDispatching:false,choicePresented:()=>true};
+        current:"c",choiceRevision:0,choiceAdmitting:null,choiceDispatching:false,choicePresented:()=>true};
     const buttons=s.options.map((modelData,index)=>({modelData,index,enabled:true,visible:true,
         choiceArmed:false,heldChoice:null,forceActiveFocus(){focus.push(index)}}));
     s.choices={count:buttons.length,itemAt:i=>buttons[i]};
@@ -54,4 +54,19 @@ test("reentrant dispatch cannot emit a second choice even before settings acknow
 test("ordinary keyboard, direct activation and no-op selection are preserved",()=>{
     const f=fixture();f.s.chooseIndex(1);f.click(0);f.click(2);
     assert.deepEqual(f.writes,["b","a"]);assert.deepEqual(f.focus,[1]);
+});
+
+for(const field of ["choiceArmed","heldChoice"])test("cancel during "+field+" admission cannot re-arm",()=>{
+    const f=fixture(),b=f.buttons[0];let value=b[field],fired=false;
+    Object.defineProperty(b,field,{get(){return value},set(v){value=v;if(v&&!fired){fired=true;f.s.cancelChoice(b)}}});
+    f.press(0);assert.equal(fired,true);assert.equal(b.choiceArmed,false);
+    assert.equal(b.heldChoice,null);assert.deepEqual(f.writes,[]);
+    f.s.chooseIndex(1);assert.deepEqual(f.writes,["b"]);
+});
+test("cancel during admission-state publication cannot re-arm",()=>{
+    const f=fixture(),b=f.buttons[0];let value=f.s.choiceAdmitting,fired=false;
+    Object.defineProperty(f.s,"choiceAdmitting",{get(){return value},set(v){value=v;if(v&&!fired){fired=true;f.s.cancelChoice(b)}}});
+    f.press(0);assert.equal(fired,true);assert.equal(b.choiceArmed,false);
+    assert.equal(b.heldChoice,null);assert.deepEqual(f.writes,[]);
+    f.s.chooseIndex(1);assert.deepEqual(f.writes,["b"]);
 });

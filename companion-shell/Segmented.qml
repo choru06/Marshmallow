@@ -17,7 +17,8 @@ Rectangle {
     property bool paintReady: false
     property real paintedIndex: 0
     property double choiceRevision: 0
-    property bool choiceAdmitting: false
+    // An admission can be canceled synchronously while publishing delegate state.
+    property var choiceAdmitting: null
     property bool choiceDispatching: false
     onPaintActiveChanged: if (!paintActive) choiceRevision += 1
     readonly property bool paintActive: enabled && visible
@@ -130,21 +131,22 @@ Rectangle {
         return false;
     }
     function beginChoice(button) {
-        if (choiceAdmitting || choiceDispatching || anyChoiceArmed()) {
-            // Two physical contacts do not authorize two setting writes.
-            // Retire all existing intents, but keep their release latches.
-            choiceRevision += 1;
-            button.heldChoice = null;
-            button.choiceArmed = true;
-            return;
-        }
-        const intent = captureChoice(button);
-        choiceAdmitting = true;
+        const contested = choiceAdmitting || choiceDispatching || anyChoiceArmed();
+        const intent = contested ? null : captureChoice(button);
+        const previous = choiceAdmitting;
+        const admission = {button, canceled: false, previous};
+        choiceAdmitting = admission;
         try {
-            button.heldChoice = intent;
+            if (contested) {
+                // Retire all existing intents, but keep their release latches.
+                choiceRevision += 1;
+            }
+            if (admission.canceled) return;
             button.choiceArmed = true;
+            if (admission.canceled) return;
+            button.heldChoice = intent;
         } finally {
-            choiceAdmitting = false;
+            choiceAdmitting = previous;
         }
     }
     function acceptChoice(button, intent) {
@@ -168,6 +170,9 @@ Rectangle {
     function cancelChoice(button) {
         // Do not let a synchronous observer treat cancellation as a click.
         if (choiceAdmitting || choiceDispatching) {
+            for (let admission = choiceAdmitting; admission; admission = admission.previous) {
+                if (admission.button === button) admission.canceled = true;
+            }
             choiceRevision += 1;
             button.clearChoice();
             return;
