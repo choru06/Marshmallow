@@ -13,7 +13,7 @@ Scope {
     property int minutes: 0
     property bool screenAvailable: false
     property bool sessionAllowed: true
-    readonly property var launchGate: ({attempt:null})
+    readonly property var launchGate: ({attempt:null,retiring:false})
     onSessionAllowedChanged: if (!sessionAllowed) revoke()
     function revoke() {
         if (launchGate.attempt) launchGate.attempt.retired=true;
@@ -94,8 +94,12 @@ Scope {
     }
     function tickScreen(now) {
         if (!screenRequested || !Number.isFinite(now) || now<lastScreenTick) return;
+        const generation=ticket;
         lastScreenTick=now;
-        if (now>=screenDeadline) releaseScreen("화면 유휴 억제 시간이 끝났습니다.");
+        // Publishing a property can synchronously release this lease and
+        // start another. The old timer sample must not expire the new lease.
+        if (generation===ticket && screenRequested && now>=screenDeadline)
+            releaseScreen("화면 유휴 억제 시간이 끝났습니다.");
     }
     function tickSystem(now) {
         if (mode!=="system" || phase!=="active" || !Number.isFinite(now) || now<lastSystemTick) return;
@@ -201,17 +205,26 @@ Scope {
         }
     }
     function finish(generation) {
-        if (generation!==ticket || worker.running || phase==="idle") return;
-        startup.stop();
-        shutdown.stop();
-        if (phase==="starting" || phase==="active") message="유휴 절전 억제 연결이 종료되었습니다.";
-        else if (message==="유휴 절전 억제를 해제하는 중입니다.") message="유휴 절전 억제를 해제했습니다.";
-        else if (message==="세션 상태가 변경되어 시스템 유휴 억제를 해제합니다.")
-            message="세션 상태가 변경되어 시스템 유휴 억제를 해제했습니다.";
-        mode="";
-        minutes=0;
-        systemDeadline=0;
-        lastSystemTick=0;
+        if (generation!==ticket || worker.running || phase==="idle" || launchGate.retiring) return;
+        const previousPhase=phase;
+        // Keep terminal ownership while notifying observers. A stop() from
+        // messageChanged must not recursively finish and admit a new lease.
+        launchGate.retiring=true;
+        try {
+            phase="stopping";
+            startup.stop();
+            shutdown.stop();
+            if (previousPhase==="starting" || previousPhase==="active") message="유휴 절전 억제 연결이 종료되었습니다.";
+            else if (message==="유휴 절전 억제를 해제하는 중입니다.") message="유휴 절전 억제를 해제했습니다.";
+            else if (message==="세션 상태가 변경되어 시스템 유휴 억제를 해제합니다.")
+                message="세션 상태가 변경되어 시스템 유휴 억제를 해제했습니다.";
+            mode="";
+            minutes=0;
+            systemDeadline=0;
+            lastSystemTick=0;
+        } finally {
+            launchGate.retiring=false;
+        }
         phase="idle";
     }
     Process {

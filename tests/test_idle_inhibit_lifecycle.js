@@ -180,3 +180,60 @@ test("startup and shutdown timeout use the same PID-safe termination path",()=>{
     invoke(shutdown);
     assert.deepEqual(s.worker.kills,[15,9]);
 });
+
+test("an old screen tick cannot expire a replacement lease",()=>{
+    const s=fixture();assert.equal(s.startScreen(60),true);
+    let tick=0,replaced=false;
+    Object.defineProperty(s,"lastScreenTick",{get:()=>tick,set:v=>{
+        tick=v;
+        if(v===3600000 && !replaced){
+            replaced=true;
+            assert.equal(s.stop(),true);
+            assert.equal(s.startScreen(15),true);
+        }
+    }});
+    s.tickScreen(3600000);
+    assert.equal(replaced,true);
+    assert.equal(s.screenRequested,true);
+    assert.equal(s.minutes,15);
+    assert.equal(s.lastScreenTick,0);
+    assert.equal(s.screenDeadline,900000);
+});
+test("system exit retains ownership until all retiring fields are cleared",()=>{
+    const s=fixture();assert.equal(s.start(15),true);
+    s.worker.running=false;
+    let message=s.message,attempted=false,nested;
+    Object.defineProperty(s,"message",{get:()=>message,set:v=>{
+        message=v;
+        if(!attempted && v.includes("연결이 종료")){
+            attempted=true;
+            s.stop();
+            nested=s.start(30);
+        }
+    }});
+    s.finish(s.ticket);
+    assert.equal(attempted,true);
+    assert.equal(nested,false);
+    assert.equal(s.worker.running,false);
+    assert.equal(s.phase,"idle");
+    assert.equal(s.minutes,0);
+    assert.equal(s.start(30),true);
+});
+test("retirement cannot recursively clear a newer request",()=>{
+    const s=fixture();assert.equal(s.start(15),true);
+    s.worker.running=false;
+    let mode=s.mode,attempted=false,nested;
+    Object.defineProperty(s,"mode",{get:()=>mode,set:v=>{
+        mode=v;
+        if(!attempted && v===""){
+            attempted=true;
+            s.finish(s.ticket);
+            nested=s.start(30);
+        }
+    }});
+    s.finish(s.ticket);
+    assert.equal(attempted,true);
+    assert.equal(nested,false);
+    assert.equal(s.phase,"idle");
+    assert.equal(s.worker.running,false);
+});

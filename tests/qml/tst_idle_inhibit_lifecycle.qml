@@ -19,6 +19,46 @@ Item {
             worker().running=false;
             tryCompare(lease,"phase","idle");
         }
+        function test_old_tick_cannot_expire_new_screen_lease() {
+            verify(lease.startScreen(60));
+            let replaced=false;
+            const replaceLease=()=>{
+                if (lease.lastScreenTick!==3600000 || replaced) return;
+                replaced=true;
+                verify(lease.stop());
+                verify(lease.startScreen(15));
+            };
+            lease.lastScreenTickChanged.connect(replaceLease);
+            try {
+                lease.tickScreen(3600000);
+                verify(replaced);
+                verify(lease.screenRequested);
+                compare(lease.minutes,15);
+                compare(lease.lastScreenTick,0);
+                compare(lease.screenDeadline,900000);
+            } finally { lease.lastScreenTickChanged.disconnect(replaceLease); }
+        }
+        function test_exit_notification_cannot_admit_a_nested_lease() {
+            verify(lease.start(15));
+            worker().running=false;
+            let attempted=false, nested=null;
+            const reenter=()=>{
+                if (attempted || !lease.message.includes("연결이 종료")) return;
+                attempted=true;
+                lease.stop();
+                nested=lease.start(30);
+            };
+            lease.messageChanged.connect(reenter);
+            try {
+                lease.finish(lease.ticket);
+                verify(attempted);
+                compare(nested,false);
+                verify(!worker().running);
+                compare(lease.phase,"idle");
+                compare(lease.minutes,0);
+            } finally { lease.messageChanged.disconnect(reenter); }
+            verify(lease.start(30));
+        }
         function test_elapsed_clock_is_reset_per_request_and_expiry_is_exact() {
             const clock=findChild(lease,"idleInhibitElapsedClock");
             verify(clock!==null);
