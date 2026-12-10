@@ -1,10 +1,13 @@
 """Exercise music write/readback ownership without running a multimedia player."""
-from concurrent.futures import Future
+from concurrent.futures import Future, ThreadPoolExecutor
+import threading
 import sqlite3
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
-from apps.native.music_host import MusicHost
+from PySide6.QtCore import QUrl
+
+from apps.native.music_host import MusicHost, MAX_BATCH, MAX_FOLDER_TRACKS
 
 
 class HostHarness:
@@ -33,7 +36,8 @@ class HostHarness:
 
 # Use the actual host methods, not a reimplementation of their control flow.
 for name in ('_message', '_refresh_snapshot', 'refreshMusic', '_finish', 'removeMusic',
-             'saveMusicPlaylist', 'updateMusicPlaylist', 'removeMusicPlaylist'):
+             'saveMusicPlaylist', 'updateMusicPlaylist', 'removeMusicPlaylist',
+             '_start_import', 'importMusic', 'importMusicFolder'):
     if hasattr(MusicHost, name):
         setattr(HostHarness, name, getattr(MusicHost, name))
 
@@ -121,3 +125,66 @@ class MusicHostRefreshTests(unittest.TestCase):
         host._store.snapshot.return_value = ([], [])
         self.assertTrue(host.refreshMusic())
         self.assertFalse(host._refresh_required)
+
+
+class MusicImportStartTests(unittest.TestCase):
+    def setUp(self):
+        self.host = HostHarness()
+        self.host._pool = ThreadPoolExecutor(max_workers=1)
+        self.host._completion = Mock()
+        self.host._store.snapshot.side_effect = None
+        self.host._store.snapshot.return_value = ([], [])
+        self.addCleanup(lambda: self.host._pool.shutdown(wait=True, cancel_futures=True))
+
+    def finish(self):
+        self.host._future.result(timeout=5)
+        self.host._finish()
+
+    def test_batch_start_failure_then_folder_retry(self):
+        host = self.host
+        with patch("apps.native.music_host.inspect_batch") as batch, \
+             patch("apps.native.music_host.inspect_folder", return_value=([{"id": "folder"}], 0)) as folder:
+            with patch.object(threading.Thread, "start", side_effect=RuntimeError("thread start")):
+                self.assertFalse(host.importMusic([QUrl.fromLocalFile("/rejected.mp3")]))
+            self.assertFalse(host.musicBusy)
+            self.assertFalse(host._refresh_required)
+            self.assertIn("다시 시도", host._status)
+            host._completion.watch.assert_not_called()
+            host._store.add.assert_not_called()
+            self.assertTrue(host.importMusicFolder(QUrl.fromLocalFile("/retry")))
+            self.finish()
+            batch.assert_not_called()
+            folder.assert_called_once_with("/retry", cache=host._inspection_cache)
+            host._store.add.assert_called_once_with([{"id": "folder"}], MAX_FOLDER_TRACKS)
+
+    def test_folder_start_failure_then_batch_retry(self):
+        host = self.host
+        with patch("apps.native.music_host.inspect_folder") as folder, \
+             patch("apps.native.music_host.inspect_batch", return_value=([{"id": "batch"}], 0)) as batch:
+            with patch.object(threading.Thread, "start", side_effect=OSError("thread start")):
+                self.assertFalse(host.importMusicFolder(QUrl.fromLocalFile("/rejected")))
+            self.assertEqual(host._import_limit, MAX_BATCH)
+            self.assertTrue(host.importMusic([QUrl.fromLocalFile("/retry.mp3")]))
+            self.finish()
+            folder.assert_not_called()
+            batch.assert_called_once_with(["/retry.mp3"], cache=host._inspection_cache)
+            host._store.add.assert_called_once_with([{"id": "batch"}], MAX_BATCH)
+
+    def test_delivery_registered_before_message(self):
+        host = self.host
+        observed = []
+        def observe():
+            if host.musicBusy:
+                observed.append(host._completion.watch.call_args is not None
+                                and host._completion.watch.call_args.args[0] is host._future)
+        host.musicStateChanged.emit.side_effect = observe
+        with patch("apps.native.music_host.inspect_batch", return_value=([], 0)):
+            self.assertTrue(host.importMusic([QUrl.fromLocalFile("/ok.mp3")]))
+            self.finish()
+        self.assertEqual(observed, [True])
+
+    def test_invalid_path_still_rejected(self):
+        with patch("apps.native.music_host.inspect_batch") as batch:
+            self.assertFalse(self.host.importMusic([QUrl("https://example.invalid/x")]))
+            self.assertFalse(self.host.musicBusy)
+            batch.assert_not_called()
