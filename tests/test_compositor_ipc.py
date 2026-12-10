@@ -201,6 +201,21 @@ class IPCBoundsTests(unittest.TestCase):
                                f'os.write(1, {prefix!r} + b" " * {ipc.MAX_OUTPUT_BYTES-len(prefix)})\n')
         self.assertEqual(reply, {'ok': True})
 
+    def test_non_json_numbers_and_unpaired_surrogates_are_rejected(self):
+        for raw in (b'{"ok":true,"value":NaN}', b'{"ok":true,"value":Infinity}',
+                    b'{"ok":true,"value":-Infinity}', b'{"ok":true,"value":1e9999}',
+                    b'{"ok":true,"value":"\\ud800"}', b'{"ok":true,"\\udfff":1}'):
+            with self.subTest(raw=raw):
+                result = self.run_child(f'os.write(1, {raw!r})\n')
+                self.assertFalse(result['ok'])
+                self.assertIn('invalid JSON', result['error'])
+
+    def test_escaped_quotes_braces_and_surrogate_pairs_remain_valid(self):
+        label = '"\\' + '[{' * 100 + '😀'
+        raw = json.dumps({'ok': True, 'value': label, 'ratio': 1.25}).encode('ascii')
+        result = self.run_child(f'os.write(1, {raw!r})\n')
+        self.assertEqual(result, {'ok': True, 'value': label, 'ratio': 1.25})
+
     def test_closed_pipes_do_not_disable_deadline(self):
         reply = self.run_child('os.close(1)\nos.close(2)\ntime.sleep(10)\n', timeout=1)
         self.assertEqual(reply, {'ok': False, 'error': 'timed out after 1s'})

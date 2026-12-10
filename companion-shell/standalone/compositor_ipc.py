@@ -6,6 +6,7 @@ Talks only through the documented `marshmallow-compositor msg ...` command line
 and its JSON replies; it shares no code with the compositor itself.
 """
 import json
+import math
 import os
 import selectors
 import shutil
@@ -120,6 +121,31 @@ def _check_json_depth(data):
             depth -= 1
 
 
+def _reject_constant(value):
+    raise ValueError("non-JSON numeric constant: " + value)
+
+
+def _finite_float(value):
+    number = float(value)
+    if not math.isfinite(number):
+        raise ValueError("JSON number is not finite")
+    return number
+
+
+def _check_json_strings(value):
+    # Escaped lone surrogates are accepted by Python's decoder but cannot
+    # be emitted as UTF-8. Depth is bounded before parsing.
+    if isinstance(value, str):
+        value.encode("utf-8")
+    elif isinstance(value, dict):
+        for key, item in value.items():
+            key.encode("utf-8")
+            _check_json_strings(item)
+    elif isinstance(value, list):
+        for item in value:
+            _check_json_strings(item)
+
+
 def query(command, *, socket=None, timeout=2.0):
     """Run `marshmallow-compositor msg [--socket NAME] <command...>`.
 
@@ -152,7 +178,10 @@ def query(command, *, socket=None, timeout=2.0):
         return _error("reply too large")
     try:
         _check_json_depth(stdout)
-        reply = json.loads(stdout.decode("utf-8"))
+        reply = json.loads(stdout.decode("utf-8"), parse_constant=_reject_constant,
+                           parse_float=_finite_float)
+        if b"\\u" in stdout:
+            _check_json_strings(reply)
     except (ValueError, RecursionError):
         return _error("invalid JSON reply: " + _decode(stdout).strip())
     if not isinstance(reply, dict):
