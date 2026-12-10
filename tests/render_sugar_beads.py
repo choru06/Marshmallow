@@ -16,7 +16,7 @@ from PySide6.QtCore import QPoint, QPointF, QUrl, Qt, qVersion
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtQuick import QQuickItem, QQuickView
 from PySide6.QtTest import QTest
-from sugar_evidence import EvidenceWarnings, render_scene
+from sugar_evidence import EvidenceWarnings, render_scene, find_visual_item
 from render_sugar_skin import capture, distribution
 
 SCENE = '''
@@ -82,10 +82,7 @@ Rectangle {
 
 
 def target(view, name):
-    item = view.rootObject().findChild(QQuickItem, name)
-    if item is None:
-        raise RuntimeError("missing production dock item: " + name)
-    return item
+    return find_visual_item(view.rootObject(), name)
 
 
 def set_count(view, count):
