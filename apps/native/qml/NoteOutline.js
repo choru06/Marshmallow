@@ -1,5 +1,17 @@
 .pragma library
 
+// Scan only the terminal hash run; an unanchored whitespace run in the
+// old suffix regex retried every interior space (quadratic on long titles).
+function atxTitle(value) {
+    let end = value.length;
+    while (end > 0 && (value[end - 1] === " " || value[end - 1] === "\t")) end--;
+    let start = end;
+    while (start > 0 && value[start - 1] === "#") start--;
+    if (start < end && (start === 0 || value[start - 1] === " " || value[start - 1] === "\t"))
+        return value.slice(0, start).trim();
+    return value.trim();
+}
+
 // Top-level ATX and unambiguous Setext paragraphs. Offsets use UTF-16,
 // like QML TextEdit. Preserve original CR/LF widths; never rewrite the note.
 function headings(source) {
@@ -9,7 +21,11 @@ function headings(source) {
     const lines = source.split(/(\r\n|\r|\n)/);
     for (let i = 0; i < lines.length; i += 2) {
         const line = lines[i], end = offset + line.length;
-        const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+        // Match the suffix without backtracking across a long marker run.
+        // CR/LF were split above; JS dot also excludes U+2028 and U+2029.
+        // Reject those suffixes separately to preserve the original grammar.
+        let marker = /^ {0,3}(`{3,}|~{3,})([\s\S]*)$/.exec(line);
+        if (marker && /[\u2028\u2029]/.test(marker[2])) marker = null;
         let heading = null;
         if (fence) {
             if (marker && marker[1][0] === fence[0] && marker[1].length >= fence.length
@@ -19,10 +35,11 @@ function headings(source) {
             paragraph = null;
             blocked = false;
         } else {
-            const atx = /^ {0,3}(#{1,6})(?:[ \t]+(.*)|$)$/.exec(line);
+            let atx = /^ {0,3}(#{1,6})(?:[ \t]+([\s\S]*)|$)$/.exec(line);
+            if (atx && /[\u2028\u2029]/.test(atx[2] || "")) atx = null;
             const underline = /^ {0,3}(=+|-+)[ \t]*$/.exec(line);
             if (atx) {
-                const title = (atx[2] || "").replace(/(?:^|[ \t]+)#+[ \t]*$/, "").trim();
+                const title = atxTitle(atx[2] || "");
                 if (title) heading = {level: atx[1].length, title, start: offset, end};
                 paragraph = null;
                 blocked = false;

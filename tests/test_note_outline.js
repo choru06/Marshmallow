@@ -54,3 +54,55 @@ test('ATX and Setext share the 256-heading bound', () => {
     assert.equal(result.items.length,256);
     assert.equal(result.items[255].title,'B');
 });
+
+test('ATX titles preserve the original closing-hash and Unicode whitespace semantics', () => {
+    const alphabet = ['a', '#', ' ', '\t', '\u00a0', '\u2028', '\u2029', '😀'];
+    function check(suffix, depth) {
+        const line = '  ## ' + suffix;
+        // The former grammar is safe as an oracle on these short strings.
+        const match = /^ {0,3}(#{1,6})(?:[ \t]+(.*)|$)$/.exec(line);
+        const title = match ? (match[2] || '').replace(/(?:^|[ \t]+)#+[ \t]*$/, '').trim() : '';
+        assert.deepEqual(rows(line), {items:title ? [{level:2,title,start:0,end:line.length}] : [],limited:false});
+        if (depth) for (const ch of alphabet) check(suffix + ch, depth - 1);
+    }
+    check('', 5);
+});
+
+test('Unicode line separators do not open or close Markdown fences', () => {
+    for (const separator of ['\u2028','\u2029']) {
+        for (const marker of ['```','~~~']) {
+            assert.deepEqual(rows(marker+separator+'x\n# visible').items.map(x=>x.title), ['visible']);
+            assert.deepEqual(rows(marker+'\n'+marker+separator+'\n# hidden\n'+marker+'\n# visible').items.map(x=>x.title), ['visible']);
+            assert.deepEqual(rows('# bad'+separator+'x\n# good').items.map(x=>x.title), ['good']);
+        }
+    }
+});
+
+test('long valid notes and malformed heading prefixes cannot stall the UI thread', () => {
+    const {spawnSync} = require('node:child_process');
+    const loader = path.join(__dirname, 'qml_js_loader.js');
+    const modulePath = path.join(__dirname, '../apps/native/qml/NoteOutline.js');
+    // A separate process bounds even a synchronous, non-yielding regression.
+    // Each fixture fits the storage limit. Use a very generous wall budget
+    // rather than asserting a machine-dependent millisecond target.
+    const result = spawnSync(process.execPath, ['-e', `
+        const assert = require('node:assert/strict');
+        const {headings} = require(process.argv[1])(process.argv[2]);
+        const spaces = ' '.repeat(60000);
+        for (let i = 0; i < 3; i++) {
+            const title = 'A' + spaces + 'B';
+            const valid = headings('# ' + title);
+            assert.equal(valid.items.length, 1);
+            assert.equal(valid.items[0].title, title);
+            assert.equal(valid.items[0].end, title.length + 2);
+            const fence = headings('~'.repeat(60000)+'\\u2028x\\n# next');
+            assert.equal(fence.items.length, 1);
+            assert.equal(fence.items[0].title, 'next');
+            const atx = headings('#'+spaces+'\\u2029x\\n# next');
+            assert.equal(atx.items.length, 1);
+            assert.equal(atx.items[0].title, 'next');
+        }
+    `, loader, modulePath], {encoding:'utf8',timeout:5000});
+    assert.equal(result.error, undefined, String(result.error));
+    assert.equal(result.status, 0, result.stderr);
+});
