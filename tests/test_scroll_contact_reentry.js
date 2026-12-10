@@ -17,17 +17,18 @@ function fixture() {
         lockStarted(){scope.signals++} };
     let count=0, locked=false;
     Object.defineProperties(scope, {
-        state: {get(){return state}, set(next){state=next;}},
+        state: {get(){return state}, set(next){const prior=state;state=next;if(scope.changed)scope.changed(prior,next);}},
         count: {get(){return count}, set(next){
             const prior=count; count=next;
-            if (prior!==next && scope.onCount) scope.onCount(prior,next);
+            if (prior!==next) { if(scope.onCount)scope.onCount(prior,next); if(scope.countChanged)scope.countChanged(next); }
         }},
         locked: {get(){return locked}, set(next){
             const prior=locked; locked=next;
-            if (prior!==next && scope.onLocked) scope.onLocked(prior,next);
+            if (prior!==next) { if(scope.onLocked)scope.onLocked(prior,next); if(scope.lockedChanged)scope.lockedChanged(next); }
         }}
     });
-    const names=["publish","acquire","beginHold","release","reset"];
+    Object.defineProperties(scope, {leaseCount:{get:()=>scope.count,set:v=>{scope.count=v}},leaseLocked:{get:()=>scope.locked,set:v=>{scope.locked=v}}});
+    const names=["publishState","acquire","beginHold","release","reset"];
     const functions=names.map(name=>{
         const found=qml.match(new RegExp("^( +)function "+name+"\\([^]*?\\n\\1}","m"));
         assert.ok(found,name); return found[0];
@@ -138,4 +139,42 @@ test("every observable lock state has at least one contact",()=>{
     assert.ok(third>second);
     s.reset();
     check();
+});
+
+test("public count notification can replace an acquisition without a stale locked mirror",()=>{
+    const s=fixture(); let replacement=0;
+    s.countChanged=count=>{
+        if(count===1){s.countChanged=null;s.reset();replacement=s.acquire(false)}
+    };
+    assert.equal(s.acquire(true),0);
+    assert.ok(replacement>0);
+    assert.equal(s.count,1);
+    assert.equal(s.locked,false);
+    assert.equal(s.state.leases[0],replacement);
+    s.release(replacement);
+    assert.equal(s.count,0);
+    assert.equal(s.locked,false);
+});
+test("public locked notification can replace an episode and retain its one announcement",()=>{
+    const s=fixture();let replacement=0;
+    s.lockedChanged=locked=>{
+        if(locked){s.lockedChanged=null;s.reset();replacement=s.acquire(true)}
+    };
+    assert.equal(s.acquire(true),0);
+    assert.equal(s.count,1);
+    assert.equal(s.locked,true);
+    assert.equal(s.signals,1);
+    assert.deepEqual(s.state.leases,[replacement]);
+    s.release(replacement);
+    assert.equal(s.count,0);
+    assert.equal(s.locked,false);
+});
+test("every public release notification obeys locked implies positive count",()=>{
+    const s=fixture();
+    const check=()=>assert.ok(!s.locked||s.count>0);
+    s.countChanged=check;s.lockedChanged=check;
+    const a=s.acquire(true),b=s.acquire(true);
+    s.release(a);s.release(b);
+    assert.equal(s.count,0);
+    assert.equal(s.locked,false);
 });
