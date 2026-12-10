@@ -63,7 +63,8 @@ class PhotoPreviewCropTests(unittest.TestCase):
                 save_copy(expected, path)
                 decoded = read_photo(path)
                 self.assertEqual(host.images.edited.size(), decoded.size())
-                self.assertEqual(host.images.edited.pixelColor(0, 0), decoded.pixelColor(0, 0))
+                rgba8 = QImage.Format.Format_RGBA8888
+                self.assertEqual(host.images.edited.convertToFormat(rgba8), decoded.convertToFormat(rgba8))
             host.undo()
             self.assertEqual(host.images.edited, edit_photo(source, *host._edit()))
             host.redo()

@@ -41,6 +41,7 @@ if [ -z "$backend" ]; then
     elif [ -n "${WAYFIRE_SOCKET:-}" ]; then backend=wayfire
     else
         case ":$(printf %s "${XDG_CURRENT_DESKTOP:-}" | tr "[:upper:]" "[:lower:]"):" in
+            *:marshmallow:*) backend=marshmallow ;;
             *:kde:*|*:plasma:*|*:kwin:*) backend=kwin ;;
             *:labwc:*) backend=labwc ;;
             *) fail '지원하는 Wayland compositor 세션을 감지하지 못했습니다.' ;;
@@ -70,6 +71,9 @@ case "$backend" in
         ;;
     labwc)
         printf "%s\n" 'Labwc foreign-toplevel 프로토콜 확인은 실제 실행 시 수행됩니다.' >&2
+        ;;
+    marshmallow)
+        # The daemon binds the window and workspace protocols on the Wayland socket.
         ;;
     ext-toplevel)
         printf '%s\n' '표준 Wayland 창 목록 전용 모드: 창 제어는 지원하지 않습니다.' >&2

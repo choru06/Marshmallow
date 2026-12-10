@@ -85,7 +85,19 @@ def block(source, pattern):
     raise AssertionError(f"Unclosed production block: {pattern}")
 
 
+def production_property(source, name):
+    # Preserve continuation lines of a production binding (e.g. volumeTarget).
+    matches = re.findall(r"^    (?:readonly )?property [^\n]*\b" + name
+                         + r": [^\n]+(?:\n {8,}[^\n]+)*", source, re.MULTILINE)
+    if len(matches) != 1:
+        raise AssertionError(f"Expected one production property: {name}")
+    return matches[0]
+
+
 def screen_fixture(source):
+    roots = re.findall(r"^[A-Z]\w* \{\n    id: scene$", source, re.MULTILINE)
+    if len(roots) != 1:
+        raise AssertionError("Expected one production screen root")
     imports = []
     for module, alias in (("ActionQueue", "ActionQueue"), ("FavoriteFolderLogic", "Folders")):
         matches = re.findall(r'^import "' + module + r'\.js" as ' + alias + '$', source, re.MULTILINE)
@@ -105,17 +117,11 @@ def screen_fixture(source):
         block(source, r"^    Component\.onDestruction: \{"),
     ])
     declarations = []
-    for name in ("deviceVerbs", "actionQueue", "nativeRadioTokens", "nativeRadioBusy", "sinkSelectionBusy", "volumeTarget", "device", "actionMessage", "pendingSettingTarget",
+    for name in ("deviceVerbs", "actionQueue", "nativeRadioTokens", "nativeRadioBusy", "sinkSelectionBusy", "volumeTarget", "device", "displayedPage", "pendingSettingTarget",
                  "wallpaperPicking", "wallpaperPickerMessage", "filePlacePending",
                  "filePlaceFavorite", "filePlaceMessage", "filePlaceBusy", "wifiSecureJoinReady",
                  "microphoneSelectionBusy", "microphoneTarget", "wifiDisconnecting"):
-        # Preserve continuation lines of the production binding (e.g. volumeTarget).
-        # Do not silently truncate a multiline expression to a different value.
-        matches = re.findall(r"^    (?:readonly )?property [^\n]*\b" + name
-                             + r": [^\n]+(?:\n {8,}[^\n]+)*", source, re.MULTILINE)
-        if len(matches) != 1:
-            raise AssertionError(f"Expected one production property: {name}")
-        declarations.extend(matches)
+        declarations.append(production_property(source, name))
     for name in ("wifiSecureJoinFinished", "wifiOpenJoinFinished", "btPairingReplied"):
         signals = re.findall(r"^    signal " + name + r"\([^\n]+", source, re.MULTILINE)
         if len(signals) != 1:
@@ -126,14 +132,9 @@ def screen_fixture(source):
         if len(matches) != 1:
             raise AssertionError(f"Expected the production {name} handler")
         declarations.extend(matches)
-    return "\n".join(imports) + "\n" + """import QtQuick
-import Quickshell
-Scope {
-    id: scene
+    return "\n".join([*imports, "import QtQuick", "import Quickshell", roots[0]]) + """
     required property var deviceState
     property string helper: "/fixture/bridge.py"
-    property string page: ""
-    property string displayedPage: ""
     // Unused UI dependencies referenced by the extracted lifecycle handlers.
     property QtObject theme: QtObject {
         property bool settingsLoaded: true
@@ -141,11 +142,9 @@ Scope {
         function dismissNotice() {}
     }
     property bool capabilitiesComplete: true
-    property var sheetOwner: null
     property var progressMedia: null
     property bool standaloneMode: false
     property bool standaloneMonitor: false
-    property var taskMonitor: null
     property var sessionActions: []
     property var sessionExtras: null
     property var lockRouter: null
@@ -154,7 +153,6 @@ Scope {
     property var targetScreen: null
     readonly property var liveVolume: audioState && audioState.ready === true && audioState.percent >= 0 ? audioState : null
     property bool countedFocus: false
-    property int sessionExtrasRequest: 0
     property QtObject shellFocus: QtObject { property int count: 0 }
     property int windowRefreshes: 0
     property var notices: []
@@ -217,6 +215,13 @@ QtObject {
             shutil.copy2(ROOT / "companion-shell/standalone" / name, work / name)
         for folder in (work, work.parent):
             shutil.copy2(ROOT / "companion-shell/SystemMetricFeed.js", folder / "SystemMetricFeed.js")
+        # Keep the same QML inheritance as ScreenShell, without creating dock
+        # windows. Each output inherits its own copy of the production state.
+        dock_state = (ROOT / "companion-shell/DockState.qml").read_text(encoding="utf-8")
+        inherited = [production_property(dock_state, name) for name in
+                     ("page", "actionMessage", "sessionExtrasRequest", "sheetOwner", "taskMonitor")]
+        (work / "DockState.qml").write_text(
+            "import Quickshell\nScope {\n" + "\n".join(inherited) + "\n}\n", encoding="utf-8")
         source = (ROOT / "companion-shell/ScreenShell.qml").read_text(encoding="utf-8")
         (work / "ActionScreen.qml").write_text(screen_fixture(source), encoding="utf-8")
         (work / "Harness.qml").write_text("""import QtQml

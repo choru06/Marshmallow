@@ -119,6 +119,7 @@ jobs:
           "$qt_python" -B tests/test_bridge_process.py --require-runtime
           "$qt_python" -B tests/test_screen_actions.py
           "$qt_python" -B tests/test_standalone_monitor.py
+          "$qt_python" -B tests/test_bt_discovery_close.py
           "$qt_python" -X faulthandler -B tests/test_recovery_ui_qml.py -v
           "$qt_python" -B tests/test_update_recovery_lifecycle.py
           find companion-shell -name '*.qml' -print0 | xargs -0 "$RUNNER_TEMP/marshmallow-recovery-qt/bin/pyside6-qmlformat" --ignore-settings > /dev/null

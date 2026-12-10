@@ -5,6 +5,7 @@ QtObject {
     property var command: []
     property var environment: ({})
     property bool running: false
+    property var processId: running ? 1234 : null
     property bool stdinEnabled: false
     property var writes: []
     function write(data) { writes = writes.concat([data]); }
