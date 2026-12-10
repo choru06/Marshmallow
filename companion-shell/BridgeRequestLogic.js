@@ -20,7 +20,8 @@ function copyLaunch(command, environment) {
     }
     if (command.length !== length) return null;
     const copiedEnvironment = {};
-    for (const name of Object.keys(environment)) {
+    const names = Object.keys(environment);
+    for (const name of names) {
         // A previous accessor may delete an own key; never copy its prototype fallback.
         if (!Object.prototype.hasOwnProperty.call(environment, name)) return null;
         const value = environment[name];
@@ -32,6 +33,14 @@ function copyLaunch(command, environment) {
         Object.defineProperty(copiedEnvironment, name, {
             value: value, enumerable: true, configurable: true, writable: true
         });
+    }
+    // Like argv length, the enumerable environment key set must survive
+    // validation. In particular, do not silently lose a newly requested unset.
+    const finalNames = Object.keys(environment);
+    if (finalNames.length !== names.length) return null;
+    for (let i = 0; i < finalNames.length; ++i) {
+        const name = finalNames[i];
+        if (name !== names[i] && !Object.prototype.hasOwnProperty.call(copiedEnvironment, name)) return null;
     }
     return {command: args, environment: copiedEnvironment};
 }
