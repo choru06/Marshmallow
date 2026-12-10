@@ -209,7 +209,19 @@ jobs:
           sudo apt-get update
           sudo apt-get install --no-install-recommends -y libgl1 libegl1 qt6-shader-baker
           python3 -m venv "$RUNNER_TEMP/marshmallow-components-qt"
-          "$RUNNER_TEMP/marshmallow-components-qt/bin/python" -m pip install --disable-pip-version-check PySide6-Essentials==6.12.1
+          # The IME composition suite needs the VirtualKeyboard addon, not
+          # just the qmldir and plugin that can be present in Essentials.
+          "$RUNNER_TEMP/marshmallow-components-qt/bin/python" -m pip install --disable-pip-version-check PySide6==6.12.1
+          "$RUNNER_TEMP/marshmallow-components-qt/bin/python" -B - <<'PY'
+          from pathlib import Path
+          from PySide6 import QtVirtualKeyboard
+          from PySide6.QtCore import QLibraryInfo
+          plugins = Path(QLibraryInfo.path(QLibraryInfo.LibraryPath.PluginsPath))
+          qml = Path(QLibraryInfo.path(QLibraryInfo.LibraryPath.QmlImportsPath))
+          assert (plugins / "platforminputcontexts/libqtvirtualkeyboardplugin.so").is_file()
+          assert (qml / "QtQuick/VirtualKeyboard/qmldir").is_file()
+          assert (qml / "QtQuick/VirtualKeyboard/libqtvkbplugin.so").is_file()
+          PY
           echo "$RUNNER_TEMP/marshmallow-components-qt/bin" >> "$GITHUB_PATH"
       - name: GPU 셰이더 팩 컴파일 / Bake optional GPU shader
         run: |
