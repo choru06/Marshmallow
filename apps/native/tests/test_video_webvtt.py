@@ -12,6 +12,13 @@ def vtt(*blocks):
     return ('WEBVTT\n\n' + '\n\n'.join(blocks)).encode('utf-8')
 
 
+CUE = '00:01.000 --> 00:02.000\n한글 <b>caption</b>'
+
+
+def track(header):
+    return (header + '\n\n' + CUE).encode('utf-8')
+
+
 class WebVttTests(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -79,6 +86,36 @@ class WebVttTests(unittest.TestCase):
         with patch.object(video.os, 'open', side_effect=replace):
             with self.assertRaisesRegex(ValueError, 'changed-file'):
                 video.load_subtitles(path)
+
+    def test_local_caption_metadata_with_bom_and_line_endings(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'captions.VTT'
+            for newline in ('\n', '\r\n', '\r'):
+                for header in ('WEBVTT\nKind: captions\nLanguage: ko-KR',
+                               'WEBVTT exported\nLanguage: en-US\nKind: subtitles',
+                               'WEBVTT\nKind: captions', 'WEBVTT\nLanguage: zh-Hant-TW'):
+                    with self.subTest(header=header, newline=newline):
+                        path.write_bytes(track(header).decode('utf-8').replace('\n', newline).encode('utf-8-sig'))
+                        subs = video.load_subtitles(path)
+                        self.assertEqual([subs.at(t) for t in (999, 1000, 1999, 2000)],
+                                         ['', '한글 caption', '한글 caption', ''])
+
+    def test_rejects_timeline_and_non_caption_metadata(self):
+        for line in ('X-TIMESTAMP-MAP=LOCAL:00:00.000,MPEGTS:90000',
+                     'Kind: chapters', 'Kind: metadata', 'Kind: descriptions',
+                     'Language: ', 'Language: <script>', 'Language: en --> x',
+                     'Language: en\nLanguage: ko', 'Kind: captions\nKind: subtitles',
+                     'Unknown: value', 'Language: ' + 'a' * 1000):
+            with self.subTest(line=line), self.assertRaisesRegex(ValueError, 'subtitle-format'):
+                video.Subtitles(track('WEBVTT\n' + line), webvtt=True)
+
+    def test_does_not_swallow_cue_without_blank_line(self):
+        with self.assertRaisesRegex(ValueError, 'subtitle-format'):
+            video.Subtitles(('WEBVTT\nLanguage: ko\n' + CUE).encode(), webvtt=True)
+
+    def test_header_without_metadata_remains_unchanged(self):
+        for header in ('WEBVTT', 'WEBVTT exported captions'):
+            self.assertEqual(video.Subtitles(track(header), webvtt=True).at(1000), '한글 caption')
 
 
 if __name__ == '__main__':
