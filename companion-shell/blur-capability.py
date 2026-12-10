@@ -11,6 +11,7 @@ UINT = struct.Struct("=I")
 HEADER = struct.Struct("=II")
 PROTOCOL = b"ext_background_effect_manager_v1\0"
 HANDSHAKE_TIMEOUT = 2
+HANDSHAKE_WAIT_SLICE = 0.25
 MAX_GLOBALS = 8192
 FIRST_MANAGER_ID = 4
 MAX_MANAGER_OBJECTS = 64
@@ -32,10 +33,15 @@ def registry_global(payload):
     return name, interface, UINT.unpack_from(payload, end)[0]
 
 
+def handshake_clock():
+    # Linux elapsed time includes suspend; never extend a pending handshake.
+    return time.clock_gettime(time.CLOCK_BOOTTIME)
+
+
 def remaining(deadline):
     if deadline is None:
         return None
-    left = deadline - time.monotonic()
+    left = deadline - handshake_clock()
     if left <= 0:
         raise TimeoutError("Wayland handshake timed out")
     return left
@@ -45,8 +51,17 @@ def events(connection, deadline):
     """Yield complete messages, independent of socket read boundaries."""
     buffer = bytearray()
     while True:
-        connection.settimeout(remaining(deadline()))
-        chunk = connection.recv(65536)
+        budget = remaining(deadline())
+        # Relative socket waits pause during suspend. Only a pending handshake
+        # needs short waits; a settled connection remains entirely event-driven.
+        connection.settimeout(None if budget is None else min(HANDSHAKE_WAIT_SLICE, budget))
+        try:
+            chunk = connection.recv(65536)
+        except TimeoutError:
+            if budget is None:
+                raise
+            continue  # Recheck the elapsed deadline before another wait.
+        remaining(deadline())
         if not chunk:
             break
         buffer.extend(chunk)
@@ -82,7 +97,7 @@ def watch_connection(connection, emit):
     retired_ids = set()
     free_ids = []
     sync_deleted = False
-    registry_deadline = time.monotonic() + HANDSHAKE_TIMEOUT
+    registry_deadline = handshake_clock() + HANDSHAKE_TIMEOUT
     capability_deadline = None
 
     def deadline():
@@ -93,6 +108,7 @@ def watch_connection(connection, emit):
         budget = remaining(deadline())
         connection.settimeout(HANDSHAKE_TIMEOUT if budget is None else budget)
         request(connection, object_id, opcode, payload)
+        remaining(deadline())
 
     def bind_next():
         nonlocal manager_global, manager_id, next_id, capability_deadline
@@ -109,7 +125,7 @@ def watch_connection(connection, emit):
             next_id += 1
         interface = PROTOCOL.ljust((len(PROTOCOL) + 3) & ~3, b"\0")
         args = HEADER.pack(manager_global, len(PROTOCOL)) + interface + HEADER.pack(1, manager_id)
-        capability_deadline = time.monotonic() + HANDSHAKE_TIMEOUT
+        capability_deadline = handshake_clock() + HANDSHAKE_TIMEOUT
         send(2, 0, args)  # wl_registry.bind, version 1
 
     report(False)
@@ -134,6 +150,7 @@ def watch_connection(connection, emit):
             if sender == 3 and opcode == 0:  # wl_callback.done
                 if registry_deadline is None or len(payload) != UINT.size:
                     raise ValueError("Malformed registry sync")
+                remaining(deadline())
                 registry_deadline = None
             elif sender == 2 and opcode == 0:  # wl_registry.global
                 name, interface, version = registry_global(payload)
@@ -160,8 +177,10 @@ def watch_connection(connection, emit):
             elif sender == manager_id:  # manager.capabilities
                 if opcode != 0 or len(payload) != UINT.size:
                     raise ValueError("Malformed blur capabilities")
+                value = bool(UINT.unpack(payload)[0] & 1)
+                remaining(deadline())
                 capability_deadline = None
-                report(bool(UINT.unpack(payload)[0] & 1))
+                report(value)
             elif sender not in retired_ids:
                 raise ValueError("Unexpected Wayland object or opcode")
             # In-flight events of retired managers have no current authority.
