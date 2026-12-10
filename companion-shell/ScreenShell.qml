@@ -1699,7 +1699,7 @@ Scope {
             // One-word verbs ("sinks", "wifi-list") are sent without an empty argument.
             // The bridge still reads "home" as the pair ["home", ""].
             const command = ["python3", helper, verb];
-            if (arg !== undefined && arg !== null && String(arg) !== "") command.push(arg);
+            if (arg !== undefined && arg !== null && arg !== "") command.push(arg);
             else if (verb === "home") command.push("");
             // A rejected BridgeProcess start never emits finished. Retire
             // our lease and notify the caller through the normal failure path.

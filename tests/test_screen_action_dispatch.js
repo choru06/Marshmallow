@@ -22,32 +22,46 @@ function fixture(){
 }
 test("rejected bridge argv releases the shared device write and schedules recovery",()=>{
     const {s,calls,finished,scheduled}=fixture();
-    assert.equal(s.startAction("volume",42),false);
+    const accepted=s.startAction("volume",42);
     assert.deepEqual(calls,[]);assert.deepEqual(finished,[[7,false]]);
+    assert.equal(accepted,false);
     assert.equal(s.action.mutationToken,0);assert.ok(s.actionMessage);assert.ok(scheduled.length);
     assert.equal(s.startAction("volume","42"),true);assert.equal(calls.length,1);
 });
 test("rejected open Wi-Fi join reports a terminal failure without a stranded lease",()=>{
     const {s,finished,notices}=fixture();
-    assert.equal(s.startAction("wifi-join-open",{}),false);
+    const accepted=s.startAction("wifi-join-open",{});
     assert.deepEqual(finished,[[7,false]]);
+    assert.equal(accepted,false);
     assert.equal(s.action.mutationToken,0);assert.equal(notices.length,1);assert.equal(notices[0][0],false);
 });
 test("non-device rejection reports failure without inventing a device lease",()=>{
     const {s,finished,calls}=fixture();
-    assert.equal(s.startAction("close",{}),false);
+    const accepted=s.startAction("close",{});
     assert.deepEqual(finished,[]);assert.deepEqual(calls,[]);assert.ok(s.actionMessage);
+    assert.equal(accepted,false);
 });
 test("publishing the legacy action token cannot overwrite the reserved command",()=>{
     const {s,calls}=fixture();let token=0,nested,armed=true;
     Object.defineProperty(s.action,"mutationToken",{get:()=>token,set:v=>{
         token=v;if(v&&armed){armed=false;nested=s.startAction("brightness","60");}
     }});
-    assert.equal(s.startAction("volume","42"),true);assert.equal(nested,false);
+    const accepted=s.startAction("volume","42");
     assert.deepEqual(calls.map(c=>c.slice(2)),[["volume","42"]]);assert.equal(s.action.verb,"volume");
+    assert.equal(accepted,true);assert.equal(nested,false);
 });
 test("normal device command is not retired until the accepted bridge completion",()=>{
     const {s,calls,finished}=fixture();s.startAction("volume","42");
     assert.deepEqual(calls.map(c=>c.slice(2)),[["volume","42"]]);assert.equal(s.action.mutationToken,7);
     assert.deepEqual(finished,[]);
+});
+
+test("invalid argv is rejected without invoking caller coercion",()=>{
+    const {s,calls,finished}=fixture();
+    let coercions=0;
+    const arg={toString(){coercions++;throw Error("must not coerce argv");}};
+    const accepted=s.startAction("volume",arg);
+    assert.equal(coercions,0);
+    assert.deepEqual(calls,[]);assert.deepEqual(finished,[[7,false]]);
+    assert.equal(s.action.mutationToken,0);assert.equal(accepted,false);
 });
