@@ -6,6 +6,31 @@ const path = require("node:path");
 const root = path.join(__dirname, "..");
 const load = require("./qml_js_loader");
 const catalog = load("ThemeCatalog.js"), schema = load("SettingsSchema.js");
+// Native acrylic must stay inside the contrast envelope used by legacy themes.
+for (const [material, alpha] of [["glass", 0.82], ["translucent", 0.84]]) {
+    assert.ok(Math.abs(catalog.backdropOpacity({opacityPercent: 90}, material) - alpha) < 1e-9);
+    for (const opacityPercent of [82, 84, 90, 94, 96]) {
+      for (const colors of [{}, {colorMode: "accent", customAccent: "#FFFFFF"},
+            {colorMode: "custom", customAccent: "#FFFF00", customTint: "#000000"},
+            {colorMode: "custom", customAccent: "#FFFFFF", customTint: "#FFFFFF"}]) {
+        const options = {material, opacityPercent, ...colors};
+        const effective = catalog.backdropOpacity(options, material);
+        assert.ok(effective >= 0.82 && effective <= 0.84);
+        for (const [file, dark] of [["palettes.json", false], ["dark-palettes.json", true]]) {
+            const palettes = JSON.parse(fs.readFileSync(path.join(root, "source", file), "utf8"));
+            for (const p of Object.values(palettes)) {
+                const base = {paper: p.view, wallpaper: p.window, card: p.card, tint: p.tint,
+                    berry: p.accent, ink: p.ink, secondary: p.muted};
+                const palette = catalog.resolvePalette(base, options, dark);
+                const body = catalog.surfaceTone(palette, material);
+                for (const desktop of ["#000000", "#FFFFFF"])
+                    for (const ink of [palette.ink, palette.secondary, palette.berry])
+                        assert.ok(catalog.contrast(ink, catalog.mix(desktop, body, effective)) >= 4.5);
+            }
+        }
+      }
+    }
+}
 const plain = value => JSON.parse(JSON.stringify(value));
 let assertions = 0;
 function equal(actual, expected, message) { assert.deepEqual(plain(actual), expected, message); assertions++; }

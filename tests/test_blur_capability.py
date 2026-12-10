@@ -2,6 +2,9 @@
 import importlib.util
 from pathlib import Path
 import socket
+import subprocess
+import sys
+import os
 import threading
 import time
 import unittest
@@ -21,6 +24,43 @@ def global_event(name, interface=blur.PROTOCOL, version=1):
 
 
 class BlurTests(unittest.TestCase):
+    def test_capability_bit_zero_and_eof_clear_the_boolean_stream(self):
+        for flags, expected in ((0, [0]), (1, [0, 1, 0]), (2, [0]),
+                                (3, [0, 1, 0]), (0xfffffffe, [0])):
+            with self.subTest(flags=flags):
+                client, server = socket.socketpair()
+                with client, server:
+                    server.sendall(global_event(7) + message(3, 0, blur.UINT.pack(1))
+                                   + message(4, 0, blur.UINT.pack(flags)))
+                    server.shutdown(socket.SHUT_WR)
+                    out = []
+                    blur.watch_connection(client, out.append)
+                    self.assertEqual(out, expected)
+
+    def test_missing_manager_and_missing_capability_at_eof_stay_opaque(self):
+        for packet in (message(3, 0, blur.UINT.pack(1)), global_event(7)):
+            with self.subTest(packet=packet):
+                client, server = socket.socketpair()
+                with client, server:
+                    server.sendall(packet)
+                    server.shutdown(socket.SHUT_WR)
+                    out = []
+                    blur.watch_connection(client, out.append)
+                    self.assertEqual(out, [0])
+
+    def test_cli_closed_stdout_exits_without_traceback(self):
+        env = dict(os.environ)
+        env.pop("XDG_RUNTIME_DIR", None)
+        env.pop("WAYLAND_DISPLAY", None)
+        process = subprocess.Popen([sys.executable, "-B", spec.origin], env=env,
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.addCleanup(process.kill if process.poll() is None else lambda: None)
+        process.stdout.close()
+        with process.stderr:
+            errors = process.stderr.read()
+        self.assertEqual(process.wait(timeout=5), 0, errors.decode())
+        self.assertEqual(errors, b"")
+
     def test_silent_registry_fails_within_deadline(self):
         client, server = socket.socketpair()
         with client, server:
