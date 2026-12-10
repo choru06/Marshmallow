@@ -89,6 +89,7 @@ Item {
     // An opening contact is already subject to policy retirement, even
     // before tracking=true has been published.
     property var startTransaction: null
+    property var sampleTransaction: null
     property bool terminalRevoked: false
     property var primaryPoint: null
     property point origin: Qt.point(0, 0)
@@ -152,30 +153,50 @@ Item {
     function observe(handler, point) {
         if (handler === primaryPoint) update(point);
     }
+    function ownsSample(sample) {
+        return sampleTransaction === sample && !sample.revoked
+            && tracking && !rejected && !finishing && !terminalPreparing;
+    }
     function update(point) {
         if (!tracking || rejected || finishing || terminalPreparing) return;
-        const dx = point.scenePosition.x - origin.x;
-        const dy = point.scenePosition.y - origin.y;
-        if (!Number.isFinite(dx) || !Number.isFinite(dy)) { cancel(); return; }
-        const primary = axis === Qt.Horizontal ? dx : dy;
-        const cross = axis === Qt.Horizontal ? dy : dx;
-        if (!acceptedIntent) {
-            const result = Gesture.intent(primary, cross, direction, dragThreshold);
-            if (result < 0) { cancel(); return; }
-            acceptedIntent = result > 0;
+        const sample = {revoked:false};
+        sampleTransaction = sample;
+        try {
+            if (!ownsSample(sample)) return;
+            const dx = point.scenePosition.x - origin.x;
+            const dy = point.scenePosition.y - origin.y;
+            if (!Number.isFinite(dx) || !Number.isFinite(dy)) { cancel(); return; }
+            const primary = axis === Qt.Horizontal ? dx : dy;
+            const cross = axis === Qt.Horizontal ? dy : dx;
+            if (!acceptedIntent) {
+                const result = Gesture.intent(primary, cross, direction, dragThreshold);
+                if (result < 0) { cancel(); return; }
+                acceptedIntent = result > 0;
+                // Claiming the drag can synchronously deliver a newer sample.
+                if (!ownsSample(sample)) return;
+            }
+            if (primary !== lastPosition) {
+                const now = Date.now();
+                const elapsed = now - lastMoveTime;
+                const delta = primary - lastPosition;
+                // Long pauses and a clock adjustment must not leave a stale fling.
+                speed = Gesture.actionVelocitySample(speed, delta, elapsed);
+                if (!ownsSample(sample)) return;
+                visualSpeed = Gesture.visualVelocitySample(visualSpeed, delta, elapsed, visualSmoothing);
+                if (!ownsSample(sample)) return;
+                lastPosition = primary;
+                if (!ownsSample(sample)) return;
+                lastMoveTime = now;
+                if (!ownsSample(sample)) return;
+                velocityFresh = true;
+                if (!ownsSample(sample)) return;
+                flickFreshness.restart();
+                if (!ownsSample(sample)) return;
+            }
+            displacement = primary;
+        } finally {
+            if (sampleTransaction === sample) sampleTransaction = null;
         }
-        if (primary !== lastPosition) {
-            const now = Date.now();
-            const elapsed = now - lastMoveTime;
-            // Long pauses and a clock adjustment must not leave a stale fling.
-            speed = Gesture.actionVelocitySample(speed, primary - lastPosition, elapsed);
-            visualSpeed = Gesture.visualVelocitySample(visualSpeed, primary - lastPosition, elapsed, visualSmoothing);
-            lastPosition = primary;
-            lastMoveTime = now;
-            velocityFresh = true;
-            flickFreshness.restart();
-        }
-        displacement = primary;
     }
     function finish(handler, point) {
         if (!tracking || finishing || terminalPreparing || handler !== primaryPoint) return;
@@ -232,6 +253,7 @@ Item {
     }
     function cancel() {
         if (startTransaction !== null) startTransaction.revoked = true;
+        if (sampleTransaction !== null) sampleTransaction.revoked = true;
         if (finishing || terminalPreparing) {
             terminalRevoked = true;
             return;

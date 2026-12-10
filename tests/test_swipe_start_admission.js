@@ -7,7 +7,7 @@ function fixture(){
     const callbacks={};
     const s={PointerDevice:{TouchScreen:1,TouchPad:2},pointer:handler,extraPoint:{active:false},
         pressed:true,tracking:false,rejected:false,claimed:false,finishing:false,terminalPreparing:false,
-        terminalRevoked:false,startTransaction:null,acceptedIntent:false,displacement:0,speed:0,visualSpeed:0,
+        terminalRevoked:false,startTransaction:null,sampleTransaction:null,acceptedIntent:false,displacement:0,speed:0,visualSpeed:0,
         inputDevice:"mouse",primaryPoint:null,origin:{x:0,y:0},lastPosition:0,lastMoveTime:0,
         velocityFresh:false,holdReadyDirection:0,lostGrabCheck:timer(),flickFreshness:timer(),holdConfirmation:timer(),
         direction:0,canPresent(){return true},canceled(){}};

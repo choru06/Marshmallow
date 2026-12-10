@@ -162,6 +162,33 @@ Item {
             mouseRelease(area,230,80);
             compare(committed.count,1);
         }
+        function test_sample_publication_cannot_restart_retired_motion() {
+            dragTo(230);
+            verify(swipe.active);
+            let changed=false;
+            const change=()=>{
+                if (changed) return;
+                changed=true;
+                swipe.direction=-1;
+                swipe.direction=0;
+            };
+            swipe.speedChanged.connect(change);
+            try {
+                mouseMove(area,280,80,30,Qt.LeftButton);
+                verify(changed);
+                compare(swipe.speed,0);
+                compare(swipe.visualSpeed,0);
+                compare(swipe.displacement,0);
+                compare(swipe.velocityFresh,false);
+                mouseRelease(area,280,80);
+            } finally { swipe.speedChanged.disconnect(change); }
+            compare(committed.count,0);
+            compare(canceled.count,1);
+            tryCompare(swipe,"tracking",false);
+            dragTo(230);
+            mouseRelease(area,230,80);
+            compare(committed.count,1);
+        }
         function test_release_publication_cannot_reauthorize_changed_policy() {
             dragTo(230);
             verify(swipe.active);
