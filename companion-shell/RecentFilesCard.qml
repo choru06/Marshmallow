@@ -361,7 +361,7 @@ Group {
                 objectName: "recentFilesSearch"
                 theme: card.theme
                 label: "최근 파일 검색"
-                placeholderText: "파일명 또는 폴더명"
+                placeholderText: "파일명·폴더명·초성"
                 maximumLength: 160
                 Keys.onEscapePressed: event => {
                     if (inputMethodComposing || !text.length) { event.accepted = false; return; }
