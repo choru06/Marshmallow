@@ -264,6 +264,11 @@ QtObject {
         self.worker.setProperty("processId", 0)
         self.request.setProperty("timeoutMs", 30)
         self.start()
+        # The fixture binds processId to `running ? 1234 : null`, so the
+        # pre-start assignment is lost as soon as running becomes true.
+        # Re-apply 0 after start to model a process that is running
+        # without a PID yet when the deadline fires.
+        self.worker.setProperty("processId", 0)
         QTest.qWait(80)
         self.assertEqual(variant(self.worker.property("kills")), [])
         self.assertEqual(self.results, [{"ok": False, "error": "timeout"}])
