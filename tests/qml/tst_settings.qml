@@ -43,6 +43,74 @@ TestCase {
         appearance.visible = false;
         appearance.selectedSection = "appearance";
     }
+    function test_reentrant_handoff_preserves_successor_and_terminal_retry() {
+        tryCompare(config, "settingsLoaded", true);
+        let appended = false;
+        const duringHandoff = () => {
+            if (config.pendingOptions && !appended) {
+                appended = true;
+                verify(config.setOption("memo","handoff successor"));
+            }
+        };
+        config.pendingOptionsChanged.connect(duringHandoff);
+        try {
+            verify(config.setOption("flavour","Mint"));
+            verify(appended);
+            compare(store.writeCount,1);
+            compare(JSON.parse(store.pendingText).memo,"");
+            compare(config.editingOptions.memo,"handoff successor");
+            verify(config.queuedOptions !== null);
+        } finally {
+            config.pendingOptionsChanged.disconnect(duringHandoff);
+        }
+        store.finishSave();
+        tryCompare(store,"writeCount",2);
+        compare(JSON.parse(store.pendingText).memo,"handoff successor");
+        store.finishSave();
+        compare(config.memo,"handoff successor");
+        compare(config.flavour,"Mint");
+
+        let fromTerminal = false;
+        const afterSave = snapshot => {
+            if (!fromTerminal) {
+                fromTerminal = true;
+                verify(config.setOption("memo","terminal successor"));
+                compare(store.writeCount,3,"never start FileView inside completion");
+            }
+        };
+        config.optionsSaved.connect(afterSave);
+        try {
+            verify(config.setOption("textScale",1.2));
+            store.finishSave();
+            verify(fromTerminal);
+        } finally {
+            config.optionsSaved.disconnect(afterSave);
+        }
+        tryCompare(store,"writeCount",4);
+        store.finishSave();
+        compare(config.memo,"terminal successor");
+        compare(config.textScale,1.2);
+    }
+    function test_failure_observer_retries_from_durable_snapshot() {
+        tryCompare(config,"settingsLoaded",true);
+        verify(config.setOption("memo","failed draft"));
+        verify(config.setOption("flavour","Mint"));
+        let retried = false;
+        const retry = () => {
+            retried = config.setOption("memo","retry");
+            compare(store.writeCount,1);
+        };
+        config.optionsSaveFailed.connect(retry);
+        try { store.failSave(); }
+        finally { config.optionsSaveFailed.disconnect(retry); }
+        verify(retried);
+        tryCompare(store,"writeCount",2);
+        const value = JSON.parse(store.pendingText);
+        compare(value.memo,"retry");
+        compare(value.flavour,"Strawberry","failed queued appearance cannot leak into retry");
+        store.finishSave();
+        compare(config.memo,"retry");
+    }
     function test_only_selected_font_family_requests_files() {
         tryCompare(config, "settingsLoaded", true);
         const regular = findChild(config, "roundedRegularFont");

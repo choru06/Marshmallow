@@ -386,44 +386,7 @@ Scope {
             else if (config.reloadingRestored) Qt.callLater(() => config.finishRestoredReload("loaded"));
             else if (config.recoveringStore) config.finishStoreRecovery();
         }
-        onSaveFailed: {
-            // FileView caches the attempted text even when the disk write
-            // fails. Reload before retrying, or an identical retry is silently
-            // ignored by native FileView::setText().
-            config.saveStatus = "failed";
-            saveStatusTimer.stop();
-            config.recoveringStore = true;
-            config.failedText = config.pendingText;
-            // A memo written as its sheet closed has no page left to keep it:
-            // keep the newest unsaved text here, so reopening shows and saves it.
-            const attempted = config.queuedOptions || config.pendingOptions;
-            // The editor may already have typed a newer value that has not
-            // reached the settings queue. Only recover the attempted value
-            // when no newer draft is available (an empty string is a draft).
-            if (config.memoDraft === null && attempted && typeof attempted.memo === "string" && attempted.memo !== config.memo)
-                config.memoDraft = attempted.memo;
-            config.pendingOptions = null;
-            config.queuedOptions = null;
-            // A failed optimistic recipe must not replace the last durable
-            // undo target, including when several edits were queued.
-            config.themeUndoRecord = config.durableThemeUndoRecord;
-            config.pendingThemeUndoRecord = null;
-            config.queuedThemeUndoRecord = null;
-            config.coalescedThemeKey = "";
-            themeEditTimer.stop();
-            config.pendingUndoGeneration = 0;
-            config.queuedUndoGeneration = 0;
-            config.pendingMessage = "";
-            config.queuedMessage = "";
-            config.pendingHistoryAction = "change";
-            config.queuedHistoryAction = "change";
-            config.pendingText = "";
-            config.warn("설정을 저장하지 못했습니다. 바꾼 내용은 저장되지 않았고 원래 파일은 그대로입니다. 저장 공간과 설정 폴더의 쓰기 권한을 확인하세요.");
-            config.themeComposition = ThemeDraft.settleSession(config.themeComposition,null);
-            config.optionsSaveFailed();
-            config.settingsSaveFailed();
-            Qt.callLater(config.reloadStoreAfterFailure);
-        }
+        onSaveFailed: config.failSettingsWrite()
         onSaved: config.finishSettingsWrite()
     }
 
@@ -694,6 +657,10 @@ Scope {
         return true;
     }
 
+    // Non-notifying ownership gate: QML property assignments emit signals
+    // synchronously. Only a complete queue handoff may dispatch FileView,
+    // and only one terminal callback may retire the in-flight write.
+    readonly property var writeGate: ({composing:false,transferring:false,completing:false,failing:false})
     property var pendingOptions: null
     property var queuedOptions: null
     property string pendingMessage: ""
@@ -728,7 +695,8 @@ Scope {
     property int queuedUndoGeneration: 0
     readonly property bool optionsSaving: pendingOptions !== null || queuedOptions !== null
     readonly property bool canUndoTheme: settingsWritable && themeUndoRecord !== null
-        && pendingUndoGeneration !== themeUndoRecord.generation && queuedUndoGeneration !== themeUndoRecord.generation
+        && (!pendingOptions || pendingUndoGeneration !== themeUndoRecord.generation)
+        && (!queuedOptions || queuedUndoGeneration !== themeUndoRecord.generation)
         && Object.keys(ThemeCatalog.themeUndoPatch(themeUndoRecord,editingOptions)).length > 0
     // Controls show the newest requested choices while surfaces keep the last
     // successfully saved appearance. This also lets a quick edit be reversed.
@@ -843,76 +811,143 @@ Scope {
         return copyOptions(queuedOptions || pendingOptions || propertyOptions());
     }
     function flushOptions() {
-        if (pendingOptions || !queuedOptions) return;
-        const text = JSON.stringify(queuedOptions, null, 2) + "\n";
-        // Until the reload after a failed write finishes, FileView still caches
-        // the failed text. Only an identical retry has to wait for it; any
-        // other text is a real change for FileView and is written at once.
+        if (writeGate.composing || writeGate.transferring || writeGate.completing || writeGate.failing
+                || pendingOptions || !queuedOptions) return;
+        // Capture the entire queue entry before publishing any notifying
+        // property. An observer may enqueue a newer entry during handoff.
+        const entry = {options:queuedOptions, message:queuedMessage, undo:queuedUndoGeneration,
+            themeUndo:queuedThemeUndoRecord, history:queuedHistoryAction};
+        const text = JSON.stringify(entry.options, null, 2) + "\n";
+        // Until the reload after a failed write finishes, FileView still
+        // caches the failed text. Only an identical retry must wait.
         if (recoveringStore && text === failedText) return;
-        pendingOptions = queuedOptions;
-        pendingMessage = queuedMessage;
-        pendingUndoGeneration = queuedUndoGeneration;
-        pendingThemeUndoRecord = queuedThemeUndoRecord;
-        pendingHistoryAction = queuedHistoryAction;
-        pendingText = text;
-        queuedOptions = null;
-        queuedMessage = "";
-        queuedUndoGeneration = 0;
-        queuedThemeUndoRecord = null;
-        queuedHistoryAction = "change";
-        // Native FileView emits NO completion signal for text equal to its
-        // cache. Outside a failure recovery that cache matches the disk, so
-        // such a write is acknowledged here instead of waiting forever.
-        if (!recoveringStore && pendingText === store.text()) finishSettingsWrite();
-        else store.setText(pendingText);
+        writeGate.transferring = true;
+        try {
+            pendingMessage = entry.message;
+            pendingUndoGeneration = entry.undo;
+            pendingThemeUndoRecord = entry.themeUndo;
+            pendingHistoryAction = entry.history;
+            pendingText = text;
+            pendingOptions = entry.options;
+            // Never erase a successor submitted by a notification above.
+            // Metadata belongs to queuedOptions only while it is non-null.
+            if (queuedOptions === entry.options) queuedOptions = null;
+            // Native FileView emits no completion for an unchanged cache.
+            if (!recoveringStore && text === store.text()) finishSettingsWrite();
+            else store.setText(text);
+        } catch (error) {
+            if (pendingOptions === entry.options) failSettingsWrite();
+            else throw error;
+        } finally {
+            writeGate.transferring = false;
+            if (!pendingOptions && queuedOptions) Qt.callLater(flushOptions);
+        }
     }
     function finishSettingsWrite() {
-        if (!pendingOptions) return;
-        // Commit precisely the snapshot that finished, never a newer pending edit.
+        if (!pendingOptions || writeGate.completing || writeGate.failing) return;
+        // Capture the retiring write before emitting any property changes.
         const saved = pendingOptions;
-        saveStatus = "applied";
-        saveStatusTimer.restart();
         const undoGeneration = pendingUndoGeneration;
-        durableThemeUndoRecord = pendingThemeUndoRecord;
-        pendingThemeUndoRecord = null;
-        // A successful write also refreshes FileView's cache from the disk.
-        recoveringStore = false;
-        failedText = "";
-        const before = Motion.snapshot(config);
-        const after = Motion.snapshot(saved);
-        if (JSON.stringify(before) !== JSON.stringify(after)) {
-            if (pendingHistoryAction === "undo") {
-                undoMotionStack = undoMotionStack.slice(0, -1);
-                redoMotionStack = redoMotionStack.concat([before]).slice(-20);
-            } else if (pendingHistoryAction === "redo") {
-                redoMotionStack = redoMotionStack.slice(0, -1);
-                undoMotionStack = undoMotionStack.concat([before]).slice(-20);
-            } else {
-                undoMotionStack = undoMotionStack.concat([before]).slice(-20);
-                redoMotionStack = [];
+        const message = pendingMessage;
+        const history = pendingHistoryAction;
+        const undoRecord = pendingThemeUndoRecord;
+        writeGate.completing = true;
+        try {
+            saveStatus = "applied";
+            saveStatusTimer.restart();
+            durableThemeUndoRecord = undoRecord;
+            pendingThemeUndoRecord = null;
+            // A successful write also refreshes FileView's cache from the disk.
+            recoveringStore = false;
+            failedText = "";
+            const before = Motion.snapshot(config);
+            const after = Motion.snapshot(saved);
+            if (JSON.stringify(before) !== JSON.stringify(after)) {
+                if (history === "undo") {
+                    undoMotionStack = undoMotionStack.slice(0, -1);
+                    redoMotionStack = redoMotionStack.concat([before]).slice(-20);
+                } else if (history === "redo") {
+                    redoMotionStack = redoMotionStack.slice(0, -1);
+                    undoMotionStack = undoMotionStack.concat([before]).slice(-20);
+                } else {
+                    undoMotionStack = undoMotionStack.concat([before]).slice(-20);
+                    redoMotionStack = [];
+                }
             }
+            // Keep optimistic task models alive until their saved snapshot is installed.
+            applyOptions(saved);
+            savedSnapshot.value = saved;
+            // Clearing pendingOptions publishes the durable/new queued view.
+            // Keep its metadata until the next handoff; a nested setter must
+            // never have its in-flight metadata reset by the retiring callback.
+            pendingOptions = null;
+            // An undo or full customization replacement consumes only the
+            // history attached to that successful write. Older completions must
+            // not clear the history of a newer recipe still in the queue.
+            if (themeUndoRecord && undoGeneration > 0 && undoGeneration === themeUndoRecord.generation)
+                themeUndoRecord = null;
+            if (memoDraft !== null && saved.memo === memoDraft
+                    && (!queuedOptions || queuedOptions.memo === memoDraft)) memoDraft = null;
+            showMessage(message);
+            scheduleBackup();
+            themeComposition = ThemeDraft.settleSession(themeComposition,saved);
+            optionsSaved(saved);
+            settingsCommitted();
+        } finally {
+            writeGate.completing = false;
+            // Never start another FileView operation inside its callback.
+            if (queuedOptions) Qt.callLater(flushOptions);
         }
-        // Keep optimistic task models alive until their saved snapshot is installed.
-        applyOptions(saved);
-        savedSnapshot.value = saved;
-        pendingOptions = null;
-        pendingText = "";
-        pendingUndoGeneration = 0;
-        pendingHistoryAction = "change";
-        // An undo or full customization replacement consumes only the
-        // history attached to that successful write. Older completions must
-        // not clear the history of a newer recipe still in the queue.
-        if (themeUndoRecord && undoGeneration > 0 && undoGeneration === themeUndoRecord.generation)
-            themeUndoRecord = null;
-        if (memoDraft !== null && saved.memo === memoDraft
-                && (!queuedOptions || queuedOptions.memo === memoDraft)) memoDraft = null;
-        showMessage(pendingMessage);
-        scheduleBackup();
-        themeComposition = ThemeDraft.settleSession(themeComposition,saved);
-        optionsSaved(saved);
-        settingsCommitted();
-        // Never start another FileView operation inside its completion callback.
-        if (queuedOptions) Qt.callLater(flushOptions);
+    }
+    function failSettingsWrite() {
+        if (!pendingOptions || writeGate.completing || writeGate.failing) return;
+        writeGate.failing = true;
+        writeGate.completing = true;
+        try {
+            // FileView caches the attempted text even when the disk write
+            // fails. Reload before retrying, or an identical retry is silently
+            // ignored by native FileView::setText().
+            config.saveStatus = "failed";
+            saveStatusTimer.stop();
+            config.recoveringStore = true;
+            config.failedText = config.pendingText;
+            // A memo written as its sheet closed has no page left to keep it:
+            // keep the newest unsaved text here, so reopening shows and saves it.
+            const attempted = config.queuedOptions || config.pendingOptions;
+            // The editor may already have typed a newer value that has not
+            // reached the settings queue. Only recover the attempted value
+            // when no newer draft is available (an empty string is a draft).
+            if (config.memoDraft === null && attempted && typeof attempted.memo === "string" && attempted.memo !== config.memo)
+                config.memoDraft = attempted.memo;
+            config.pendingOptions = null;
+            config.queuedOptions = null;
+            // A failed optimistic recipe must not replace the last durable
+            // undo target, including when several edits were queued.
+            config.themeUndoRecord = config.durableThemeUndoRecord;
+            config.pendingThemeUndoRecord = null;
+            config.queuedThemeUndoRecord = null;
+            config.coalescedThemeKey = "";
+            themeEditTimer.stop();
+            config.pendingUndoGeneration = 0;
+            config.queuedUndoGeneration = 0;
+            config.pendingMessage = "";
+            config.queuedMessage = "";
+            config.pendingHistoryAction = "change";
+            config.queuedHistoryAction = "change";
+            config.pendingText = "";
+            config.warn("설정을 저장하지 못했습니다. 바꾼 내용은 저장되지 않았고 원래 파일은 그대로입니다. 저장 공간과 설정 폴더의 쓰기 권한을 확인하세요.");
+            config.themeComposition = ThemeDraft.settleSession(config.themeComposition,null);
+            // Only after both failed snapshots and their history are retired
+            // may an explicit retry from a terminal observer be accepted.
+            writeGate.failing = false;
+            config.optionsSaveFailed();
+            config.settingsSaveFailed();
+        } finally {
+            writeGate.failing = false;
+            writeGate.completing = false;
+            Qt.callLater(config.reloadStoreAfterFailure);
+            if (queuedOptions) Qt.callLater(flushOptions);
+        }
     }
     function reloadStoreAfterFailure() {
         // FileView caches the attempted text even when the disk write fails.
@@ -926,63 +961,74 @@ Scope {
         if (queuedOptions) Qt.callLater(flushOptions);
     }
     function setOptions(values, message, undoGeneration, historyAction, explicitTheme) {
-        if (!settingsWritable) {
-            warn(problemMessage(settingsProblem));
-            return false;
-        }
-        if (!SettingsSchema.isObject(values)) return false;
-        const inheritedUndo = queuedOptions ? queuedUndoGeneration : pendingOptions ? pendingUndoGeneration : 0;
-        const inheritedAction = queuedOptions ? queuedHistoryAction : pendingOptions ? pendingHistoryAction : "change";
-        const previous = currentOptions();
-        // Patch only top-level options; normalized() constructs new task
-        // rows. Keep the same read-only task snapshot until normalization.
-        const options = copyOptions(previous);
-        values = SettingsSchema.quietOwnershipPatch(previous, SettingsSchema.normalizePatch(values));
-        let recognized = false;
-        for (const key of Object.keys(values)) {
-            if (Object.prototype.hasOwnProperty.call(options, key) && key !== "schemaVersion") {
-                options[key] = values[key];
-                recognized = true;
+        // During rollback there is no valid optimistic base. A nested
+        // caller receives false, never an acknowledgement of a lost patch.
+        if (writeGate.composing || writeGate.failing) return false;
+        writeGate.composing = true;
+        try {
+            if (!settingsWritable) {
+                warn(problemMessage(settingsProblem));
+                return false;
             }
-        }
-        if (!recognized) return false;
-        if (Object.prototype.hasOwnProperty.call(values, "useSystemFont") && !Object.prototype.hasOwnProperty.call(values, "fontChoice"))
-            options.fontChoice = values.useSystemFont === true ? "system" : "suit";
-        const requested = normalized(options);
-        // Unrelated appearance writes must not rebuild focused task delegates.
-        if (SettingsSchema.sameValue(previous.tasks, requested.tasks)) requested.tasks = previous.tasks;
-        if (!savingSettings && SettingsSchema.sameValue(previous, requested)) {
-            if (themeUndoRecord && undoGeneration > 0 && undoGeneration === themeUndoRecord.generation) {
-                themeUndoRecord = null;
-                durableThemeUndoRecord = null;
+            if (!SettingsSchema.isObject(values)) return false;
+            const inheritedUndo = queuedOptions ? queuedUndoGeneration : pendingOptions ? pendingUndoGeneration : 0;
+            const inheritedAction = queuedOptions ? queuedHistoryAction : pendingOptions ? pendingHistoryAction : "change";
+            const previous = currentOptions();
+            // Patch only top-level options; normalized() constructs new task
+            // rows. Keep the same read-only task snapshot until normalization.
+            const options = copyOptions(previous);
+            values = SettingsSchema.quietOwnershipPatch(previous, SettingsSchema.normalizePatch(values));
+            let recognized = false;
+            for (const key of Object.keys(values)) {
+                if (Object.prototype.hasOwnProperty.call(options, key) && key !== "schemaVersion") {
+                    options[key] = values[key];
+                    recognized = true;
+                }
             }
-            showMessage(message || "");
+            if (!recognized) return false;
+            if (Object.prototype.hasOwnProperty.call(values, "useSystemFont") && !Object.prototype.hasOwnProperty.call(values, "fontChoice"))
+                options.fontChoice = values.useSystemFont === true ? "system" : "suit";
+            const requested = normalized(options);
+            // Unrelated appearance writes must not rebuild focused task delegates.
+            if (SettingsSchema.sameValue(previous.tasks, requested.tasks)) requested.tasks = previous.tasks;
+            if (!savingSettings && SettingsSchema.sameValue(previous, requested)) {
+                if (themeUndoRecord && undoGeneration > 0 && undoGeneration === themeUndoRecord.generation) {
+                    themeUndoRecord = null;
+                    durableThemeUndoRecord = null;
+                }
+                showMessage(message || "");
+                return true;
+            }
+            if ((explicitTheme || typeof undoGeneration !== "number")
+                    && !SettingsSchema.sameValue(ThemeCatalog.appearance(previous), ThemeCatalog.appearance(requested))) {
+                const changed = ThemeCatalog.appearanceKeys.filter(key => !SettingsSchema.sameValue(previous[key], requested[key]));
+                const sliders = ["opacityPercent", "surfaceRadius", "surfaceRoundness", "glossStrength", "textureStrength", "decorationStrength", "shadowStrength", "effectStrength"];
+                const sliderKey = !explicitTheme && changed.every(key => sliders.indexOf(key) >= 0)
+                    ? changed.filter(key => key !== "surfaceRadius").join(",") || changed.join(",") : "";
+                if (!sliderKey || sliderKey !== coalescedThemeKey || !themeEditTimer.running || !themeUndoRecord
+                        || !SettingsSchema.sameValue(themeUndoRecord.after, ThemeCatalog.appearance(previous)))
+                    captureThemeUndo(previous,requested);
+                else themeUndoRecord = Object.assign({},themeUndoRecord,{after:ThemeCatalog.appearance(requested)});
+                coalescedThemeKey = sliderKey;
+                if (sliderKey) themeEditTimer.restart(); else themeEditTimer.stop();
+            }
+            // A request that leaves the motion snapshot alone keeps the history
+            // intent (undo/redo) of the write it is composed over.
+            const action = historyAction || (JSON.stringify(Motion.snapshot(previous)) === JSON.stringify(Motion.snapshot(requested))
+                    ? inheritedAction : "change");
+            queuedMessage = message || "";
+            queuedUndoGeneration = typeof undoGeneration === "number" ? undoGeneration : inheritedUndo;
+            queuedThemeUndoRecord = themeUndoRecord && queuedUndoGeneration !== themeUndoRecord.generation ? themeUndoRecord : null;
+            queuedHistoryAction = action;
+            // The entry's metadata is complete. Reentrant observers of this
+            // publication may compose another patch on top of this snapshot.
+            writeGate.composing = false;
+            queuedOptions = requested;
+            flushOptions();
             return true;
+        } finally {
+            writeGate.composing = false;
         }
-        if ((explicitTheme || typeof undoGeneration !== "number")
-                && !SettingsSchema.sameValue(ThemeCatalog.appearance(previous), ThemeCatalog.appearance(requested))) {
-            const changed = ThemeCatalog.appearanceKeys.filter(key => !SettingsSchema.sameValue(previous[key], requested[key]));
-            const sliders = ["opacityPercent", "surfaceRadius", "surfaceRoundness", "glossStrength", "textureStrength", "decorationStrength", "shadowStrength", "effectStrength"];
-            const sliderKey = !explicitTheme && changed.every(key => sliders.indexOf(key) >= 0)
-                ? changed.filter(key => key !== "surfaceRadius").join(",") || changed.join(",") : "";
-            if (!sliderKey || sliderKey !== coalescedThemeKey || !themeEditTimer.running || !themeUndoRecord
-                    || !SettingsSchema.sameValue(themeUndoRecord.after, ThemeCatalog.appearance(previous)))
-                captureThemeUndo(previous,requested);
-            else themeUndoRecord = Object.assign({},themeUndoRecord,{after:ThemeCatalog.appearance(requested)});
-            coalescedThemeKey = sliderKey;
-            if (sliderKey) themeEditTimer.restart(); else themeEditTimer.stop();
-        }
-        // A request that leaves the motion snapshot alone keeps the history
-        // intent (undo/redo) of the write it is composed over.
-        const action = historyAction || (JSON.stringify(Motion.snapshot(previous)) === JSON.stringify(Motion.snapshot(requested))
-                ? inheritedAction : "change");
-        queuedMessage = message || "";
-        queuedUndoGeneration = typeof undoGeneration === "number" ? undoGeneration : inheritedUndo;
-        queuedThemeUndoRecord = themeUndoRecord && queuedUndoGeneration !== themeUndoRecord.generation ? themeUndoRecord : null;
-        queuedHistoryAction = action;
-        queuedOptions = requested;
-        flushOptions();
-        return true;
     }
     function setOption(key, value) {
         const values = {};
