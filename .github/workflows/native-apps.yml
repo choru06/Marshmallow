@@ -102,6 +102,7 @@ jobs:
           python3 -B -m unittest discover -s apps/native/tests -p test_process_tree.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_process_gpu.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_process_gpu_refresh.py -v
+          python3 -B -m unittest discover -s apps/native/tests -p test_process_gpu_startup.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_process_drm.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_process_drm_domain.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_process_nvidia.py -v
