@@ -35,8 +35,8 @@ use crate::state::State;
 
 /// A layer protocol object outlives its mapped buffer and its configure epoch.
 pub(crate) struct LayerEntry {
-    surface: LayerSurface,
-    output: Output,
+    pub(super) surface: LayerSurface,
+    pub(super) output: Output,
     initial_layer: Layer,
     mapped: bool,
     /// Earliest configure that can authorize a buffer in this mapping epoch.

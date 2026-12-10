@@ -76,6 +76,110 @@ fn initial_window_rule_is_one_configure_map_decision() {
     assert_eq!(window_rule_opacity(&next_window), 0.9);
 }
 
+fn pending_bounds(server: &TestServer, client: &TestClient, surface: &WlSurface)
+    -> Option<smithay::utils::Size<i32, smithay::utils::Logical>>
+{
+    let window = server.state.window_for_surface(&server.surface(client, surface)).unwrap();
+    window.toplevel().unwrap().with_pending_state(|state| state.bounds)
+}
+
+#[test]
+fn toplevel_bounds_follow_the_usable_area() {
+    let mut server = TestServer::new();
+    let mut client = server.connect();
+    let qh = client.queue.handle();
+    let surface = client.data.compositor.as_ref().unwrap().create_surface(&qh, ());
+    let xdg = client.data.wm_base.as_ref().unwrap().get_xdg_surface(&surface, &qh, ());
+    let _toplevel = xdg.get_toplevel(&qh, ());
+    surface.commit();
+    server.roundtrip(&mut client);
+    let full = server.state.usable_area().size;
+    assert_eq!(pending_bounds(&server, &client, &surface), Some(full));
+
+    // An exclusive-zone panel shrinks the advertised bounds.
+    let panel = client.data.compositor.as_ref().unwrap().create_surface(&qh, ());
+    let layer = client.data.layer_shell.as_ref().unwrap().get_layer_surface(
+        &panel, client.data.output.as_ref(), Layer::Top, "bounds-panel".into(), &qh, (),
+    );
+    layer.set_size(0, 30);
+    layer.set_anchor(LayerAnchor::Top | LayerAnchor::Left | LayerAnchor::Right);
+    layer.set_exclusive_zone(30);
+    panel.commit();
+    server.roundtrip(&mut client);
+    let (_, serial, width, height) = client.data.layer_configures.last().unwrap();
+    layer.ack_configure(*serial);
+    let buffer = server.buffer(&client, *width as i32, *height as i32);
+    panel.attach(Some(&buffer), 0, 0);
+    panel.commit();
+    server.roundtrip(&mut client);
+    let shrunk = server.state.usable_area().size;
+    assert_eq!(shrunk.h, full.h - 30);
+    assert_eq!(pending_bounds(&server, &client, &surface), Some(shrunk));
+}
+
+#[test]
+fn decoration_mode_follows_appearance_config() {
+    use crate::focus_ring::DecorationPreference;
+    use smithay::{
+        reexports::wayland_protocols::xdg::decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode,
+        wayland::shell::xdg::{decoration::XdgDecorationHandler, ToplevelSurface},
+    };
+    let mut server = TestServer::new();
+    let mut client = server.connect();
+    let qh = client.queue.handle();
+    let surface = client.data.compositor.as_ref().unwrap().create_surface(&qh, ());
+    let xdg = client.data.wm_base.as_ref().unwrap().get_xdg_surface(&surface, &qh, ());
+    let _toplevel = xdg.get_toplevel(&qh, ());
+    surface.commit();
+    server.roundtrip(&mut client);
+    let window = server.state.window_for_surface(&server.surface(&client, &surface)).unwrap();
+    let toplevel = window.toplevel().unwrap().clone();
+    let mode = |toplevel: &ToplevelSurface| toplevel.with_pending_state(|state| state.decoration_mode);
+
+    server.state.new_decoration(toplevel.clone());
+    assert_eq!(mode(&toplevel), Some(Mode::ClientSide));
+    server.state.config.appearance.decoration_mode = DecorationPreference::Server;
+    server.state.new_decoration(toplevel.clone());
+    assert_eq!(mode(&toplevel), Some(Mode::ServerSide));
+
+    // A live reload re-negotiates toplevels that already own a decoration.
+    server.state.config.appearance.decoration_mode = DecorationPreference::Client;
+    server.state.refresh_decoration_modes();
+    assert_eq!(mode(&toplevel), Some(Mode::ClientSide));
+}
+
+#[test]
+fn fractional_scale_uses_the_surfaces_own_output() {
+    use smithay::output::Scale;
+    let mut server = TestServer::new();
+    let extra = crate::backend::headless::virtual_outputs(&server.state.output, &[((640, 480), 60_000)]).unwrap();
+    extra[0].output.change_current_state(None, None, Some(Scale::Integer(2)), None);
+    let secondary_x = extra[0].output.current_location().x;
+    server.state.add_extra_outputs(extra);
+    let mut client = server.connect();
+    let qh = client.queue.handle();
+    let surface = client.data.compositor.as_ref().unwrap().create_surface(&qh, ());
+    let xdg = client.data.wm_base.as_ref().unwrap().get_xdg_surface(&surface, &qh, ());
+    let _toplevel = xdg.get_toplevel(&qh, ());
+    surface.commit();
+    server.roundtrip(&mut client);
+    xdg.ack_configure(client.latest_configure(&xdg));
+    let buffer = server.buffer(&client, 200, 100);
+    xdg.set_window_geometry(0, 0, 200, 100);
+    surface.attach(Some(&buffer), 0, 0);
+    surface.commit();
+    server.roundtrip(&mut client);
+
+    let server_surface = server.surface(&client, &surface);
+    let window = server.state.window_for_surface(&server_surface).unwrap();
+    server.state.space.map_element(window.clone(), (secondary_x + 20, 20), false);
+    assert_eq!(server.state.fractional_scale_for_surface(&server_surface), 2.0);
+
+    let primary_scale = server.state.output.current_scale().fractional_scale();
+    server.state.space.map_element(window, (20, 20), false);
+    assert_eq!(server.state.fractional_scale_for_surface(&server_surface), primary_scale);
+}
+
 struct Popup {
     surface: WlSurface,
     xdg: XdgSurface,

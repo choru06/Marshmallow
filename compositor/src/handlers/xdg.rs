@@ -41,6 +41,9 @@ impl XdgShellHandler for State {
     }
 
     fn new_toplevel(&mut self, surface: ToplevelSurface) {
+        // Advertised with the initial configure so clients never open oversized.
+        let bounds = self.toplevel_bounds();
+        surface.with_pending_state(|state| state.bounds = Some(bounds));
         // Mapped on the first commit with a buffer (see `handle_xdg_commit`).
         self.unmapped.push(Window::new_wayland_window(surface));
     }
@@ -285,6 +288,33 @@ impl State {
         }
     }
 
+    /// Maximum toplevel size sent as `xdg_toplevel.configure_bounds`.
+    fn toplevel_bounds(&self) -> smithay::utils::Size<i32, smithay::utils::Logical> {
+        let size = self.usable_area().size;
+        (size.w.max(1), size.h.max(1)).into()
+    }
+
+    /// Re-advertise `configure_bounds` after the usable output area changed.
+    pub(crate) fn refresh_toplevel_bounds(&mut self) {
+        let bounds = self.toplevel_bounds();
+        let toplevels: Vec<ToplevelSurface> = self
+            .stack
+            .all()
+            .chain(self.unmapped.iter())
+            .filter_map(|window| window.toplevel().cloned())
+            .collect();
+        for toplevel in toplevels {
+            let changed = toplevel.with_pending_state(|state| {
+                let changed = state.bounds != Some(bounds);
+                state.bounds = Some(bounds);
+                changed
+            });
+            if changed && toplevel.is_initial_configure_sent() {
+                toplevel.send_pending_configure();
+            }
+        }
+    }
+
     /// Initial configure, mapping and unmapping of toplevels; popup configure.
     pub fn handle_xdg_commit(&mut self, surface: &WlSurface) {
         let unmapped = self
@@ -377,10 +407,11 @@ fn has_buffer(surface: &WlSurface) -> bool {
 }
 
 impl XdgDecorationHandler for State {
-    // The shell will draw decorations itself in stage 5; until then every
-    // client decorates itself.
+    // `[appearance] decoration_mode` decides the answer; the default keeps
+    // every client decorating itself.
     fn new_decoration(&mut self, toplevel: ToplevelSurface) {
-        toplevel.with_pending_state(|state| state.decoration_mode = Some(DecorationMode::ClientSide));
+        let mode = self.decoration_mode();
+        toplevel.with_pending_state(|state| state.decoration_mode = Some(mode));
     }
 
     fn request_mode(&mut self, toplevel: ToplevelSurface, _mode: DecorationMode) {
@@ -395,6 +426,38 @@ impl XdgDecorationHandler for State {
     }
 }
 delegate_xdg_decoration!(State);
+
+impl State {
+    fn decoration_mode(&self) -> DecorationMode {
+        match self.config.appearance.decoration_mode {
+            crate::focus_ring::DecorationPreference::Client => DecorationMode::ClientSide,
+            crate::focus_ring::DecorationPreference::Server => DecorationMode::ServerSide,
+        }
+    }
+
+    /// Re-negotiate decorations for live toplevels that own a decoration object.
+    pub(crate) fn refresh_decoration_modes(&mut self) {
+        let mode = self.decoration_mode();
+        let toplevels: Vec<ToplevelSurface> = self
+            .stack
+            .all()
+            .chain(self.unmapped.iter())
+            .filter_map(|window| window.toplevel().cloned())
+            .collect();
+        for toplevel in toplevels {
+            let changed = toplevel.with_pending_state(|state| {
+                if state.decoration_mode.is_none() || state.decoration_mode == Some(mode) {
+                    return false;
+                }
+                state.decoration_mode = Some(mode);
+                true
+            });
+            if changed && toplevel.is_initial_configure_sent() {
+                toplevel.send_pending_configure();
+            }
+        }
+    }
+}
 
 #[cfg(test)]
 #[path = "xdg_tests.rs"]

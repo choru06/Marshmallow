@@ -36,6 +36,14 @@ pub const DEFAULT_INACTIVE_OPACITY: f32 = 1.0;
 /// Lowest accepted inactive-window opacity.
 pub const MIN_INACTIVE_OPACITY: f32 = 0.2;
 
+/// Which side draws window decorations when a client negotiates xdg-decoration.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum DecorationPreference {
+    #[default]
+    Client,
+    Server,
+}
+
 /// Validated `[appearance]` settings.
 #[derive(Debug, Clone)]
 pub struct AppearanceConfig {
@@ -51,6 +59,7 @@ pub struct AppearanceConfig {
     pub wallpaper_mode: WallpaperMode,
     pub inner_gap: i32,
     pub outer_gap: i32,
+    pub decoration_mode: DecorationPreference,
 }
 
 impl Default for AppearanceConfig {
@@ -66,6 +75,7 @@ impl Default for AppearanceConfig {
             wallpaper_mode: WallpaperMode::Fill,
             inner_gap: 0,
             outer_gap: 0,
+            decoration_mode: DecorationPreference::Client,
         }
     }
 }
@@ -94,6 +104,7 @@ impl PartialEq for AppearanceConfig {
             && self.wallpaper_mode == other.wallpaper_mode
             && self.inner_gap == other.inner_gap
             && self.outer_gap == other.outer_gap
+            && self.decoration_mode == other.decoration_mode
     }
 }
 impl Eq for AppearanceConfig {}
@@ -112,6 +123,7 @@ pub struct RawAppearanceConfig {
     pub wallpaper_mode: Option<String>,
     pub inner_gap: Option<i32>,
     pub outer_gap: Option<i32>,
+    pub decoration_mode: Option<String>,
 }
 
 /// Parse `#RRGGBB` or `#RRGGBBAA` into straight (non-premultiplied) RGBA.
@@ -150,6 +162,13 @@ pub fn parse_appearance(raw: RawAppearanceConfig) -> Result<AppearanceConfig, St
             "fit" => WallpaperMode::Fit,
             "center" => WallpaperMode::Center,
             _ => return Err("appearance.wallpaper_mode must be fill, fit or center".into()),
+        };
+    }
+    if let Some(mode) = raw.decoration_mode {
+        config.decoration_mode = match mode.to_ascii_lowercase().as_str() {
+            "client" | "csd" => DecorationPreference::Client,
+            "server" | "ssd" => DecorationPreference::Server,
+            _ => return Err("appearance.decoration_mode must be client or server".into()),
         };
     }
     for (name, value, max, target) in [
@@ -340,6 +359,16 @@ mod tests {
             assert!(parse_appearance(RawAppearanceConfig { wallpaper: Some(path.into()), ..Default::default() }).unwrap().wallpaper.is_none());
         }
         assert!(parse_appearance(RawAppearanceConfig { wallpaper_mode: Some("stretch".into()), ..Default::default() }).is_err());
+        let decoration = |s: &str| parse_appearance(RawAppearanceConfig { decoration_mode: Some(s.into()), ..Default::default() });
+        assert_eq!(AppearanceConfig::default().decoration_mode, DecorationPreference::Client);
+        for s in ["client", "csd", "CLIENT"] {
+            assert_eq!(decoration(s).unwrap().decoration_mode, DecorationPreference::Client);
+        }
+        for s in ["server", "ssd", "Server"] {
+            assert_eq!(decoration(s).unwrap().decoration_mode, DecorationPreference::Server);
+        }
+        assert!(decoration("both").is_err());
+        assert!(decoration("").is_err());
     }
 
     #[test]
