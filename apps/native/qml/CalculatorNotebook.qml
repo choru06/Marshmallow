@@ -11,7 +11,7 @@ Dialog {
     title: qsTr("계산 노트")
     modal: true
     // Clicking outside must not dismiss the workspace; don't interrupt an IME.
-    closePolicy: editor.inputMethodComposing ? Popup.NoAutoClose : Popup.CloseOnEscape
+    closePolicy: editor.inputMethodComposing || fileOperationActive ? Popup.NoAutoClose : Popup.CloseOnEscape
     anchors.centerIn: parent
     width: Math.min(1000, parent.width - 16)
     height: Math.min(760, parent.height - 16)
@@ -24,6 +24,12 @@ Dialog {
     ListModel { id: resultModel }
     property string copyStatus: ""
     property bool savingReport: false
+    property double sourceRevision: 0
+    property var fileIntent: null
+    property var replacementIntent: null
+    property bool replacementApproved: false
+    readonly property bool fileOperationActive: fileIntent !== null || replaceDialog.visible
+        || loadDialog.visible || saveDialog.visible
     property string savedSource: ""
     readonly property bool dirty: editor.text !== savedSource
     readonly property bool composing: editor.inputMethodComposing
@@ -87,22 +93,85 @@ Dialog {
         editor.select(start, start + lines[line - 1].length)
     }
 
+    // Authorization belongs to one exact committed source observation. A
+    // text change or IME preedit retires it even if the text later matches.
+    function intentCurrent(intent, kind) {
+        return !!intent && fileIntent === intent && intent.kind === kind
+            && visible && !composing && intent.revision === sourceRevision
+    }
+    function clearFileIntent(intent) {
+        if (fileIntent === intent) fileIntent = null
+    }
+    function rejectFileIntent(intent) {
+        clearFileIntent(intent)
+        if (visible) copyStatus = qsTr("노트가 변경되었습니다. 파일 작업을 다시 선택하세요.")
+        return false
+    }
+    function requestLoad() {
+        if (!visible || composing || fileOperationActive) return false
+        const intent = {kind: "load", revision: sourceRevision}
+        fileIntent = intent
+        if (dirty) {
+            replacementIntent = intent
+            replacementApproved = false
+            replaceDialog.open()
+        } else loadDialog.open()
+        return true
+    }
+    function continueLoad(intent) {
+        if (fileIntent !== intent) return false
+        if (!intentCurrent(intent, "load")) return rejectFileIntent(intent)
+        loadDialog.open()
+        return true
+    }
+    function requestSave(report) {
+        if (!visible || composing || fileOperationActive || !current || calculation.error) return false
+        fileIntent = {kind: report ? "report" : "save", revision: sourceRevision}
+        savingReport = report
+        saveDialog.open()
+        return true
+    }
+    function acceptLoad(url) {
+        const intent = fileIntent
+        if (!intentCurrent(intent, "load")) return rejectFileIntent(intent)
+        const result = host.loadNotebook(url)
+        if (!intentCurrent(intent, "load")) return rejectFileIntent(intent)
+        clearFileIntent(intent)
+        if (!result.ok) { copyStatus = result.error; return false }
+        // A different file is a new reading context, not a typing edit.
+        hasCalculated = false
+        resultModel.clear()
+        editor.text = result.source
+        savedSource = editor.text
+        refresh()
+        copyStatus = qsTr("계산 노트를 열었습니다.")
+        return true
+    }
+    function acceptSave(url) {
+        const intent = fileIntent
+        if (!intent || (intent.kind !== "save" && intent.kind !== "report")
+                || !intentCurrent(intent, intent.kind) || !current || calculation.error)
+            return rejectFileIntent(intent)
+        const report = intent.kind === "report"
+        const source = editor.text
+        const result = host.saveNotebook(url, source, report)
+        if (fileIntent !== intent) return false
+        clearFileIntent(intent)
+        if (!result.ok) { copyStatus = result.error; return false }
+        if (!report) savedSource = source
+        copyStatus = sourceRevision === intent.revision
+            ? qsTr("새 텍스트 파일로 저장했습니다.")
+            : qsTr("선택했던 노트를 저장했습니다. 이후 변경 내용은 남아 있습니다.")
+        return true
+    }
+
     FileDialog {
         id: loadDialog
         title: qsTr("계산 노트 열기")
         nameFilters: [qsTr("텍스트 노트 (*.txt)")]
-        onAccepted: {
-            const result = notebook.host.loadNotebook(selectedFile)
-            if (result.ok) {
-                // A different file is a new reading context, not a typing edit.
-                notebook.hasCalculated = false
-                resultModel.clear()
-                editor.text = result.source
-                notebook.savedSource = editor.text
-                notebook.refresh()
-                notebook.copyStatus = qsTr("계산 노트를 열었습니다.")
-            } else notebook.copyStatus = result.error
-        }
+        onAccepted: notebook.acceptLoad(selectedFile)
+        onRejected: if (notebook.fileIntent && notebook.fileIntent.kind === "load")
+            notebook.clearFileIntent(notebook.fileIntent)
     }
     FileDialog {
         id: saveDialog
@@ -110,23 +179,30 @@ Dialog {
         fileMode: FileDialog.SaveFile
         defaultSuffix: "txt"
         nameFilters: [qsTr("텍스트 노트 (*.txt)")]
-        onAccepted: {
-            const source = editor.text
-            const result = notebook.host.saveNotebook(selectedFile, source, notebook.savingReport)
-            if (result.ok) {
-                if (!notebook.savingReport) notebook.savedSource = source
-                notebook.copyStatus = qsTr("새 텍스트 파일로 저장했습니다.")
-            } else notebook.copyStatus = result.error
-        }
+        onAccepted: notebook.acceptSave(selectedFile)
+        onRejected: if (notebook.fileIntent && notebook.fileIntent.kind !== "load")
+            notebook.clearFileIntent(notebook.fileIntent)
     }
     MallowConfirmDialog {
         id: replaceDialog
         theme: notebook.theme
         width: Math.min(notebook.width - 16, 420)
         title: qsTr("미저장 계산 노트")
-        message: qsTr("저장하지 않은 내용을 다른 노트로 바꿀까요? 기존 파일은 변경하지 않습니다.")
+        message: notebook.intentCurrent(notebook.replacementIntent, "load")
+            ? qsTr("저장하지 않은 내용을 다른 노트로 바꿀까요? 기존 파일은 변경하지 않습니다.")
+            : qsTr("노트가 변경되었습니다. 취소하고 다시 선택하세요.")
         confirmationText: qsTr("다른 노트 열기")
-        onAccepted: loadDialog.open()
+        confirmationEnabled: notebook.intentCurrent(notebook.replacementIntent, "load")
+        onAccepted: notebook.replacementApproved = confirmationEnabled
+        onRejected: notebook.replacementApproved = false
+        onClosed: {
+            const intent = notebook.replacementIntent
+            const approved = notebook.replacementApproved
+            notebook.replacementIntent = null
+            notebook.replacementApproved = false
+            if (approved) Qt.callLater(() => notebook.continueLoad(intent))
+            else notebook.clearFileIntent(intent)
+        }
     }
 
     Timer {
@@ -140,6 +216,9 @@ Dialog {
     }
     onClosed: {
         delay.stop()
+        fileIntent = null
+        replacementIntent = null
+        replacementApproved = false
         returnRequested()
     }
 
@@ -220,8 +299,8 @@ Dialog {
                             placeholderText: qsTr("한 줄에 하나씩 계산하세요.")
                             Accessible.name: qsTr("계산 노트 수식")
                             persistentSelection: true
-                            onTextChanged: notebook.schedule()
-                            onInputMethodComposingChanged: notebook.schedule()
+                            onTextChanged: { notebook.sourceRevision += 1; notebook.schedule() }
+                            onInputMethodComposingChanged: { notebook.sourceRevision += 1; notebook.schedule() }
                             onActiveFocusChanged: if (activeFocus) bodyView.focusControl(editor)
                         }
                     }
@@ -310,25 +389,22 @@ Dialog {
                     objectName: "notebookLoad"
                     text: qsTr("노트 열기")
                     Layout.fillWidth: true
-                    enabled: !editor.inputMethodComposing
-                    onClicked: {
-                        if (notebook.dirty) replaceDialog.open()
-                        else loadDialog.open()
-                    }
+                    enabled: !editor.inputMethodComposing && !notebook.fileOperationActive
+                    onClicked: notebook.requestLoad()
                 }
                 BodyButton {
                     objectName: "notebookSave"
                     text: qsTr("노트 저장")
                     Layout.fillWidth: true
-                    enabled: notebook.current && !notebook.calculation.error
-                    onClicked: { notebook.savingReport = false; saveDialog.open() }
+                    enabled: notebook.current && !notebook.calculation.error && !notebook.fileOperationActive
+                    onClicked: notebook.requestSave(false)
                 }
                 BodyButton {
                     objectName: "notebookReport"
                     text: qsTr("결과 저장")
                     Layout.fillWidth: true
-                    enabled: notebook.current && !notebook.calculation.error
-                    onClicked: { notebook.savingReport = true; saveDialog.open() }
+                    enabled: notebook.current && !notebook.calculation.error && !notebook.fileOperationActive
+                    onClicked: notebook.requestSave(true)
                 }
                 BodyButton {
                     objectName: "notebookCopyReport"
@@ -371,8 +447,8 @@ Dialog {
                 Accessible.name: qsTr("계산기로 돌아가기")
                 Layout.fillWidth: true
                 primary: true
-                enabled: !editor.inputMethodComposing
-                onClicked: notebook.close()
+                enabled: !editor.inputMethodComposing && !notebook.fileOperationActive
+                onClicked: if (!notebook.fileOperationActive) notebook.close()
             }
         }
     }
