@@ -58,7 +58,7 @@ Scope {
     property bool controlBroken: false
     // A stopped Process still owns its result until finishControl consumes
     // it. Non-notifying gates also cover synchronous property observers.
-    readonly property var controlGate: ({launching:false, finishing:false})
+    readonly property var controlGate: ({launching:false, finishing:false, ownedHelper:false})
     function controlPending() {
         return control.running || control.purpose !== "" || controlGate.launching || controlGate.finishing;
     }
@@ -227,6 +227,9 @@ Scope {
     function runControl(kelvin, purpose) {
         if (destroying || controlPending()) return false;
         controlGate.launching = true;
+        // Reconcile cannot start a replacement helper while control is pending.
+        // Capture the original owner before publishing any notifying fields.
+        controlGate.ownedHelper = helper.running;
         try {
             // Even the attach-attempt flag can synchronously call reconcile.
             if (purpose === "attach") attachTried = true;
@@ -242,7 +245,7 @@ Scope {
             if (destroying) return false;
             // Arm before launch; a synchronous exit must not rearm it.
             controlDeadline.restart();
-            if (destroying) return false;
+            if (destroying || (controlGate.ownedHelper && !helper.running)) return false;
             control.running = true;
             return true;
         } finally {
@@ -262,6 +265,9 @@ Scope {
             const ok = control.exitCode === 0;
             const purpose = control.purpose;
             const kelvin = control.kelvin;
+            // A late success from our retired helper is not an external attach.
+            // Its exit path owns the reset and bounded retry, even on failure.
+            if (controlGate.ownedHelper && !helper.running) return;
             if (ok) {
                 if (!helper.running) external = true;
                 applied = kelvin;
@@ -283,9 +289,10 @@ Scope {
             }
         } finally {
             control.purpose = "";
+            controlGate.ownedHelper = false;
             controlGate.finishing = false;
+            Qt.callLater(reconcile);
         }
-        Qt.callLater(reconcile);
     }
     Process {
         id: control

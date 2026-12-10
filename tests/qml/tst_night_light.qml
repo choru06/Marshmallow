@@ -176,6 +176,51 @@ Item {
             compare(state.applied, 0);
         }
 
+        function test_owned_control_result_after_helper_exit_data() {
+            return [
+                {tag: "control_callback_first", retireFirst: false, code: 0},
+                {tag: "helper_callback_first", retireFirst: true, code: 0},
+                {tag: "failed_control", retireFirst: true, code: 1}
+            ];
+        }
+
+        function test_owned_control_result_after_helper_exit(data) {
+            const state = make();
+            answerProbe(state, [true, true, false, false]);
+            const control = proc(state, "nightLightControl");
+            const helper = proc(state, "nightLightHelper");
+            const retry = proc(state, "nightLightRetry");
+            enable();
+            tryCompare(control, "running", true);
+            finish(control, 1);
+            tryCompare(helper, "running", true);
+            tryCompare(state, "phase", "on", 4000);
+            enable({nightLightTemperature: 3000});
+            tryCompare(control, "running", true);
+
+            if (data.retireFirst) {
+                helper.running = false;
+                tryCompare(retry, "running", true);
+                finish(control, data.code);
+            } else {
+                // Both exits are observed before their deferred callbacks.
+                control.exited(data.code, 0);
+                control.running = false;
+                helper.running = false;
+            }
+            tryCompare(retry, "running", true);
+            tryCompare(control, "purpose", "");
+            compare(state.external, false);
+            compare(state.applied, 0);
+            compare(state.failures, 1);
+            verify(state.attachTried);
+            retry.stop();
+            state.reconcile();
+            tryCompare(helper, "running", true);
+            compare(helper.command, ["hyprsunset", "-t", "3000"]);
+            verify(!control.running);
+        }
+
         function test_failed_live_write_restarts_even_at_startup_temperature() {
             const state = make();
             answerProbe(state, [true, true, false, false]);

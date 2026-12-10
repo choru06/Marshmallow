@@ -3,7 +3,7 @@ const fs=require("node:fs"),path=require("node:path"),test=require("node:test"),
 const source=fs.readFileSync(path.join(__dirname,"../companion-shell/standalone/NightLightState.qml"),"utf8");
 function fixture(){
     const calls=[],later=[];
-    const s={helperGate:{pending:false,launching:false,retiring:false,stopSignal:0},controlGate:{launching:false,finishing:false,expired:false},destroying:false,settings:{enabled:true},desired:4000,
+    const s={helperGate:{pending:false,launching:false,retiring:false,stopSignal:0},controlGate:{launching:false,finishing:false,expired:false,ownedHelper:false},destroying:false,settings:{enabled:true},desired:4000,
         supported:true,backend:"hyprsunset",liveAdjust:true,programs:{hyprctl:"hyprctl"},applied:0,
         external:false,attachTried:false,gaveUp:false,failures:0,message:"",phase:"off",helperStopping:false,helperReady:false,
         helper:{running:false},retryTimer:{running:false,stop(){}},
@@ -194,4 +194,48 @@ test("shutdown during control deadline arming cancels the reserved launch",()=>{
     s.reconcile();s.flush();
     assert.deepEqual(s.calls,[]);assert.equal(s.control.purpose,"");
     assert.equal(armed,false);
+});
+
+function ownedLiveControlFixture() {
+    const s=helperFixture();
+    s.backend="hyprsunset";s.liveAdjust=true;s.programs.hyprsunset="hyprsunset";
+    s.attachTried=true;
+    s.reconcile();s.flush();
+    s.helperReady=true;s.applied=4000;s.phase="on";
+    s.desired=3000;
+    return s;
+}
+
+for (const retireFirst of [false,true]) {
+    test("owned helper exit cannot become an external attach (retire first: "+retireFirst+")",()=>{
+        const s=ownedLiveControlFixture();s.reconcile();
+        assert.deepEqual(s.calls,[["helper",4000],["control",3000]]);
+        s.helper.running=false;
+        if(retireFirst)s.helperExited();
+        s.control.exitCode=0;s.control.running=false;s.finishControl();
+        if(!retireFirst)s.helperExited();
+        s.flush();
+        assert.equal(s.external,false);assert.equal(s.applied,0);
+        assert.equal(s.failures,1);assert.equal(s.retryTimer.running,true);
+        s.retryTimer.stop();s.reconcile();
+        assert.deepEqual(s.calls,[["helper",4000],["control",3000],["helper",3000]]);
+    });
+}
+
+test("failed owned control after helper exit preserves the crash retry path",()=>{
+    const s=ownedLiveControlFixture();s.reconcile();
+    s.helper.running=false;s.helperExited();
+    s.control.exitCode=1;s.control.running=false;s.finishControl();s.flush();
+    assert.equal(s.attachTried,true);assert.equal(s.failures,1);
+    s.retryTimer.stop();s.reconcile();
+    assert.deepEqual(s.calls,[["helper",4000],["control",3000],["helper",3000]]);
+});
+
+test("helper exit during control publication cancels dispatch to the retired owner",()=>{
+    const s=ownedLiveControlFixture();
+    during(s.control,"purpose",()=>{s.helper.running=false;s.helperExited()});
+    s.reconcile();s.flush();
+    assert.deepEqual(s.calls,[["helper",4000]]);
+    assert.equal(s.control.purpose,"");assert.equal(s.retryTimer.running,true);
+    assert.equal(s.external,false);assert.equal(s.applied,0);
 });
