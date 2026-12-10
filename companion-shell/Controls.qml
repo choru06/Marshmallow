@@ -517,7 +517,7 @@ Item {
                 focusControl(displayDraftEditable ? "displayDraftScale" : "displayRefresh");
         });
     }
-    readonly property var outputCommand: ["python3","-B",Quickshell.shellPath("standalone/outputctl.py")]
+    readonly property var outputCommand: [Quickshell.env("MARSHMALLOW_DAEMON") || "marshmallow-daemon", "--outputctl"]
     function refreshDisplay() {
         editableOutput = null;
         displayExpectedState = "";

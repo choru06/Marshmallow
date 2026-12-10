@@ -69,6 +69,10 @@ Scope {
     readonly property bool copyingImage: opening && opener.copyImage
     readonly property bool editingImage: opening && opener.editSource !== null
     readonly property string helper: Quickshell.shellPath("capture.py")
+    // The standalone session always exports the Rust daemon, which handles every
+    // capture action. Plasma keeps the Python helper until it is removed.
+    readonly property string daemon: Quickshell.env("MARSHMALLOW_DAEMON") || ""
+    readonly property var actionCommand: daemon ? [daemon, "--capture"] : ["python3", helper]
     property double scheduledAt: 0
     property double lastClockAt: 0
     property bool cancelRequested: false
@@ -232,7 +236,7 @@ Scope {
         }
         if (!available) {
             failedRequest = null;
-            errorMessage = portalMode ? "실행 중인 Screenshot Portal과 PyGObject를 확인하세요."
+            errorMessage = portalMode ? "실행 중인 Screenshot Portal을 확인하세요."
                 : standaloneMode ? "grim과 slurp를 설치한 뒤 다시 시도하세요." : "Spectacle을 설치한 뒤 다시 시도하세요.";
             return false;
         }
@@ -405,9 +409,9 @@ Scope {
         worker.outputDone = false;
         worker.exitDone = false;
         worker.ticket = serial;
-        worker.command = request.mode === "portal" ? ["python3", helper, "capture-portal"]
-            : request.standalone ? ["python3", helper, "capture-wayland", request.mode, request.pointer ? "true" : "false", request.output]
-            : ["python3", helper, "capture", request.mode, request.pointer ? "true" : "false"];
+        worker.command = request.mode === "portal" ? actionCommand.concat(["capture-portal"])
+            : request.standalone ? actionCommand.concat(["capture-wayland", request.mode, request.pointer ? "true" : "false", request.output])
+            : actionCommand.concat(["capture", request.mode, request.pointer ? "true" : "false"]);
         // Phase/command property changes can deliver synchronous signals.
         // Recheck the exact request and output immediately before starting
         // the process, not only when entering beginCapture().
@@ -568,7 +572,7 @@ Scope {
         opener.reply = "";
         opener.outputDone = false;
         opener.exitDone = false;
-        opener.command = ["python3", helper].concat(args);
+        opener.command = actionCommand.concat(args);
         openLaunchCheck.restart();
         openDeadline.restart();
         opener.running = true;

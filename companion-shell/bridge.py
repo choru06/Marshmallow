@@ -2122,8 +2122,16 @@ def capture_available():
     """Check only the selected capture backend, without starting a portal."""
     if (os.environ.get("MARSHMALLOW_STANDALONE") == "1"
             and os.environ.get("MARSHMALLOW_CAPTURE_BACKEND") == "portal"):
-        from portal_picker import screenshot_available
-        return screenshot_available()
+        # The Rust daemon owns portal capture and its version probe (zbus).
+        daemon = os.environ.get("MARSHMALLOW_DAEMON") or "marshmallow-daemon"
+        try:
+            result = subprocess.run([daemon, "--capture", "capture-check"], stdin=subprocess.DEVNULL,
+                                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, timeout=8)
+            reply = json.loads(result.stdout)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return False
+        value = reply.get("value") if isinstance(reply, dict) and reply.get("ok") is True else None
+        return isinstance(value, dict) and value.get("capture") is True
     if os.environ.get("MARSHMALLOW_STANDALONE") == "1" and os.environ.get("MARSHMALLOW_COMPOSITOR") != "kwin":
         return bool(shutil.which("grim") and shutil.which("slurp"))
     return bool(shutil.which("spectacle"))

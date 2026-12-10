@@ -28,7 +28,7 @@ TOOL_FILES = frozenset("""
     DesktopNavigatorLogic.js DesktopNavigatorTool.qml DesktopPaletteLogic.js DesktopPaletteTool.qml GroupProfileLogic.js GroupProfileTool.qml
     WindowSearchLogic.js WindowSearchTool.qml WorkspaceOverviewLogic.js WorkspaceOverviewTool.qml
 """.split())
-CAPTURE_FILES = frozenset("CaptureState.qml CaptureSurface.qml CapturePanel.qml capture.py portal_capture.py".split())
+CAPTURE_FILES = frozenset("CaptureState.qml CaptureSurface.qml CapturePanel.qml capture.py".split())
 REMOTE_FILES = frozenset("RemoteState.qml RemotePanel.qml remote.py".split())
 INTEGRATION_FILES = frozenset("""
     NotificationAction.qml notification-center/NotificationCenter.qml
@@ -130,7 +130,7 @@ def session_tools(kind, locker="", capture_backend=""):
         replacements["capture"] = STANDALONE_CAPTURE
     if capture_backend == "portal":
         # Portal support is an interface capability, not a CLI executable.
-        replacements["capture"] = ("capture", "Screenshot Portal", (), "실행 중인 Screenshot Portal version 2 이상과 PyGObject가 필요합니다.")
+        replacements["capture"] = ("capture", "Screenshot Portal", (), "실행 중인 Screenshot Portal version 2 이상이 필요합니다.")
     excluded = {"dnd", "settings"}
     if kind == "kwin" and locker != "swaylock":
         # Default KWin locking uses the existing ScreenSaver D-Bus service.
@@ -229,7 +229,7 @@ def collect(shell_dir=SHELL_DIR, environ=None):
     # These checks only observe service ownership and do not depend on each
     # other. Keep their existing timeouts, but avoid adding the waits together.
     service_names = [service for _, _, service, _ in services]
-    if portal_capture and module_available("gi"):
+    if portal_capture:
         service_names.append("org.freedesktop.portal.Desktop")
     owners = {}
     if commands["busctl"] and service_names:
@@ -279,8 +279,8 @@ def collect(shell_dir=SHELL_DIR, environ=None):
         if key == "capture" and portal_capture:
             available = owners.get("org.freedesktop.portal.Desktop") is True
             add("feature-capture", "선택 기능", title, "skip" if available else "warn",
-                "Portal 소유자와 PyGObject 확인 · 인터페이스 버전은 capture-check로 확인하세요." if available
-                else "Portal 소유자 또는 PyGObject를 확인하지 못했습니다.", hint)
+                "Portal 소유자 확인 · 인터페이스 버전은 marshmallow-daemon --capture capture-check로 확인하세요."
+                if available else "Portal 소유자를 확인하지 못했습니다.", hint)
             continue
         missing = [name for name in names if not commands[name]]
         add("feature-" + key, "선택 기능", title, "warn" if missing else "pass",

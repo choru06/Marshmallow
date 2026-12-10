@@ -2,6 +2,8 @@
 mod services;
 mod bt_pairing;
 mod auto_lock;
+mod output_control;
+mod capture;
 mod idle;
 mod session_lifecycle;
 mod native_sleep_guard;
@@ -36,6 +38,14 @@ fn reconnect_delays(previous: Duration, stable: bool) -> (Duration, Duration) {
 
 fn run() -> io::Result<u8> {
     let args:Vec<String>=env::args().skip(1).collect();
+    // First: `--gui-confirm` forks, which is only sound before any thread exists.
+    if args.first().is_some_and(|arg| arg == "--outputctl") {
+        return output_control::run(&args[1..]);
+    }
+    // Also first: `open` forks to hand the opener to its own session.
+    if args.first().is_some_and(|arg| arg == "--capture") {
+        return capture::run(&args[1..]);
+    }
     if args.first().is_some_and(|arg| arg == "--audio-spectrum") {
         return audio_spectrum::run().map(|()| 0);
     }
