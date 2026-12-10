@@ -63,6 +63,7 @@ QtObject {
     property var command: []
     property var environment: ({})
     property bool running: false
+    property var processId: running ? 1234 : null
     property QtObject stdout
     property int starts: 0
     property int stops: 0

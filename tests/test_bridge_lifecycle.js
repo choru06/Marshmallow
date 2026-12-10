@@ -109,7 +109,7 @@ test("timeout publication cannot target a replacement request",()=>{
 
 test("a late positive PID can notify independently and repeated termination is idempotent",()=>{
     const f=fixture(),s=f.s;
-    const handler=source.match(/onProcessIdChanged: if \(([^\n]+)\)\s*request\.terminateTimedOut\(worker\.ticket\)/);
+    const handler=source.match(/function onProcessIdChanged\(\) \{\s*if \(([^\n]+)\)\s*request\.terminateTimedOut\(worker\.ticket\)/);
     assert.ok(handler,"production PID notify handler");
     const notify=new Function("s","with(s){if("+handler[1]+")request.terminateTimedOut(worker.ticket)}");
     s.worker.running=true;s.timedOut=true;s.worker.processId=0;

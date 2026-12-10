@@ -79,6 +79,16 @@ Scope {
         finished(result);
     }
 
+    // Minimal Process test doubles may not publish a PID notify signal.
+    Connections {
+        target: worker
+        ignoreUnknownSignals: true
+        function onProcessIdChanged() {
+            if (request.timedOut && worker.running && Number.isSafeInteger(worker.processId) && worker.processId > 0)
+                request.terminateTimedOut(worker.ticket);
+        }
+    }
+
     Process {
         id: worker
         objectName: "bridgeWorker"
@@ -98,10 +108,6 @@ Scope {
             }
         }
         onRunningChanged: request.workerStateChanged(worker.ticket)
-        // PID publication has its own notify signal in Quickshell. A late
-        // positive PID may arrive without another running transition.
-        onProcessIdChanged: if (request.timedOut && worker.running && Number.isSafeInteger(worker.processId) && worker.processId > 0)
-            request.terminateTimedOut(worker.ticket)
         onExited: (exitCode, exitStatus) => {
             if (!request.active || worker.exitDone) return;
             worker.resultCode = exitCode;
