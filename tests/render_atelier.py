@@ -132,6 +132,17 @@ def distribution(values):
                for p in (50, 95, 99)}}
 
 
+def visual_child(root, name):
+    """Repeater delegates are visual children, not necessarily QObject children."""
+    pending = [root]
+    while pending:
+        item = pending.pop()
+        if item.objectName() == name:
+            return item
+        pending.extend(item.childItems())
+    return None
+
+
 def settings_store(root):
     store = root.findChild(QObject, "settingsStore")
     if store is None:
@@ -308,14 +319,19 @@ def main():
                 for backdrop in ("black", "white"):
                     audit.setProperty("backdropSample", backdrop)
                     QTest.qWait(250)
-                    day = root.findChild(QObject, "themeCompareSpecimen_light")
-                    night = root.findChild(QObject, "themeCompareSpecimen_dark")
-                    if day is None or night is None or day.property("dark") or not night.property("dark"):
-                        raise RuntimeError("Day/night specimen mismatch")
-                    panel = day.findChild(QObject, "previewPanel")
+                    day = visual_child(audit, "themeCompareSpecimen_light")
+                    night_sample = visual_child(audit, "themeCompareSpecimen_dark")
+                    if day is None or night_sample is None:
+                        raise RuntimeError(f"Day/night specimens missing from visual tree: day={day is not None}, night={night_sample is not None}")
+                    if day.property("dark") or not night_sample.property("dark"):
+                        raise RuntimeError(f"Day/night specimen mismatch: {day.property('dark')}, {night_sample.property('dark')}")
                     expected_alpha = 1.0 if contrast else 0.82
-                    if abs(panel.property("color").alphaF() - expected_alpha) > 0.005:
-                        raise RuntimeError("Backdrop specimen alpha does not match policy")
+                    for specimen in (day, night_sample):
+                        for name, alpha in (("previewPanel", expected_alpha), ("previewDock", expected_alpha),
+                                            ("previewControl", 1.0), ("previewWidget", 1.0)):
+                            surface = visual_child(specimen, name)
+                            if surface is None or abs(surface.property("color").alphaF() - alpha) > 0.005:
+                                raise RuntimeError(f"Backdrop alpha policy mismatch: {name}, expected {alpha}")
                     capture(view, dest / ("backdrop-" + backdrop + ".png"))
             if store.property("writeCount") != writes_before_comparison:
                 raise RuntimeError("Backdrop comparison must not persist settings")
