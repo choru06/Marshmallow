@@ -30,7 +30,7 @@ Item {
         deviceFactors.touchpadDistance, deviceFactors.touchpadFlick])
     readonly property var effectiveSensitivity: Gesture.deviceSensitivity(
         distanceSensitivity, flickSensitivity, inputDevice, deviceFactors)
-    onDevicePolicyKeyChanged: if (tracking || finishing) cancel()
+    onDevicePolicyKeyChanged: if (tracking || finishing || startTransaction !== null) cancel()
     property int holdDuration: 0
     property int holdReadyDirection: 0
     readonly property int holdCandidate: holdDuration > 0 && tracking && claimed && !rejected
@@ -41,7 +41,7 @@ Item {
         holdReadyDirection = 0;
         if (holdCandidate !== 0) holdConfirmation.restart();
     }
-    onHoldDurationChanged: if (tracking || finishing) cancel()
+    onHoldDurationChanged: if (tracking || finishing || startTransaction !== null) cancel()
     // Select from the raw sample. A change in its sign is part of the same drag.
     readonly property real directionalCommitDistance: positiveCommitDistance > 0 && displacement > 0
         ? positiveCommitDistance : commitDistance
@@ -50,8 +50,8 @@ Item {
     readonly property real effectiveCommitDistance: effectiveThresholds.distance
     readonly property real effectiveMinimumFlickDistance: effectiveThresholds.minimum
     readonly property real effectiveFlickVelocity: effectiveThresholds.velocity
-    onDistanceSensitivityChanged: if (tracking || finishing) cancel()
-    onFlickSensitivityChanged: if (tracking || finishing) cancel()
+    onDistanceSensitivityChanged: if (tracking || finishing || startTransaction !== null) cancel()
+    onFlickSensitivityChanged: if (tracking || finishing || startTransaction !== null) cancel()
     property int acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchScreen | PointerDevice.TouchPad
     readonly property bool pressed: pointer.active || extraPoint.active
     // A canceled passive grab may never deliver UngrabPassive. Retire a
@@ -86,6 +86,9 @@ Item {
     property bool finishing: false
     // Guard final velocity publication without ending the visual drag yet.
     property bool terminalPreparing: false
+    // An opening contact is already subject to policy retirement, even
+    // before tracking=true has been published.
+    property var startTransaction: null
     property bool terminalRevoked: false
     property var primaryPoint: null
     property point origin: Qt.point(0, 0)
@@ -95,7 +98,7 @@ Item {
     property real lastPosition: 0
     property double lastMoveTime: 0
     readonly property var hostWindow: Window.window
-    onHostWindowChanged: if (tracking || finishing) cancel()
+    onHostWindowChanged: if (tracking || finishing || startTransaction !== null) cancel()
     function canPresent() {
         return visible && enabled && (!Window.window
             || (Window.visibility !== Window.Hidden && Window.visibility !== Window.Minimized));
@@ -117,19 +120,34 @@ Item {
     function begin(handler, point) {
         // Qt does not promise which sibling PointHandler gets the first finger.
         // Elect its observer instead of treating one particular handler as extra.
-        if (!canPresent() || finishing || terminalPreparing || tracking || rejected || (pointer.active && extraPoint.active)) {
+        if (!canPresent() || finishing || terminalPreparing || startTransaction !== null
+                || tracking || rejected || (pointer.active && extraPoint.active)) {
             cancel();
             return;
         }
-        lostGrabCheck.stop();
-        clearFeedback();
-        inputDevice = point.device.type === PointerDevice.TouchScreen ? "touch"
-            : point.device.type === PointerDevice.TouchPad ? "touchpad" : "mouse";
-        primaryPoint = handler;
-        origin = point.scenePosition;
-        lastMoveTime = Date.now();
-        tracking = true;
-        rejected = false;
+        const transaction = {revoked:false};
+        startTransaction = transaction;
+        try {
+            if (transaction.revoked) return;
+            lostGrabCheck.stop();
+            clearFeedback();
+            if (transaction.revoked) return;
+            inputDevice = point.device.type === PointerDevice.TouchScreen ? "touch"
+                : point.device.type === PointerDevice.TouchPad ? "touchpad" : "mouse";
+            if (transaction.revoked) return;
+            primaryPoint = handler;
+            if (transaction.revoked) return;
+            origin = point.scenePosition;
+            if (transaction.revoked) return;
+            lastMoveTime = Date.now();
+            if (transaction.revoked) return;
+            if (!canPresent()) { cancel(); return; }
+            tracking = true;
+            // Do not clear rejected here: a trackingChanged observer may
+            // already have cancelled this very contact.
+        } finally {
+            startTransaction = null;
+        }
     }
     function observe(handler, point) {
         if (handler === primaryPoint) update(point);
@@ -213,6 +231,7 @@ Item {
         rejected = false;
     }
     function cancel() {
+        if (startTransaction !== null) startTransaction.revoked = true;
         if (finishing || terminalPreparing) {
             terminalRevoked = true;
             return;
@@ -237,18 +256,18 @@ Item {
     }
     onEnabledChanged: if (!enabled) cancel()
     onVisibleChanged: if (!visible) cancel()
-    onAxisChanged: if (tracking || finishing) cancel()
-    onDirectionChanged: if (tracking || finishing) cancel()
+    onAxisChanged: if (tracking || finishing || startTransaction !== null) cancel()
+    onDirectionChanged: if (tracking || finishing || startTransaction !== null) cancel()
     // Thresholds and accepted devices are part of the active input contract.
     // A layout or accessibility change must not reinterpret a held drag.
-    onCommitDistanceChanged: if (tracking || finishing) cancel()
-    onPositiveCommitDistanceChanged: if (tracking || finishing) cancel()
-    onMinimumFlickDistanceChanged: if (tracking || finishing) cancel()
-    onFlickVelocityChanged: if (tracking || finishing) cancel()
-    onDragThresholdChanged: if (tracking || finishing) cancel()
-    onAcceptedDevicesChanged: if (tracking || finishing) cancel()
-    onWidthChanged: if (tracking || finishing) cancel()
-    onHeightChanged: if (tracking || finishing) cancel()
+    onCommitDistanceChanged: if (tracking || finishing || startTransaction !== null) cancel()
+    onPositiveCommitDistanceChanged: if (tracking || finishing || startTransaction !== null) cancel()
+    onMinimumFlickDistanceChanged: if (tracking || finishing || startTransaction !== null) cancel()
+    onFlickVelocityChanged: if (tracking || finishing || startTransaction !== null) cancel()
+    onDragThresholdChanged: if (tracking || finishing || startTransaction !== null) cancel()
+    onAcceptedDevicesChanged: if (tracking || finishing || startTransaction !== null) cancel()
+    onWidthChanged: if (tracking || finishing || startTransaction !== null) cancel()
+    onHeightChanged: if (tracking || finishing || startTransaction !== null) cancel()
 
     // Owned by the recognizer: a destroyed delegate cannot leave a deferred
     // closure referring to its old pointer handlers or cancel the next press.

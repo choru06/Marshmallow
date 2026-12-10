@@ -134,6 +134,34 @@ Item {
             compare(swipe.translation, 0);
             compare(swipe.pressed, false);
         }
+        function test_start_publication_cannot_revive_retired_contact_data() {
+            return [{tag:"primary",property:"primary"},{tag:"origin",property:"origin"},
+                {tag:"tracking",property:"tracking"}];
+        }
+        function test_start_publication_cannot_revive_retired_contact(data) {
+            const signal = data.property === "primary" ? swipe.primaryPointChanged
+                : data.property === "origin" ? swipe.originChanged : swipe.trackingChanged;
+            let changed=false;
+            const change=()=>{
+                if (changed) return;
+                changed=true;
+                swipe.direction=-1;
+                swipe.direction=0;
+            };
+            signal.connect(change);
+            try {
+                dragTo(230);
+                mouseRelease(area,230,80);
+            } finally { signal.disconnect(change); }
+            verify(changed);
+            compare(committed.count,0);
+            tryCompare(swipe,"tracking",false);
+            compare(swipe.rejected,false);
+            compare(swipe.primaryPoint,null);
+            dragTo(230);
+            mouseRelease(area,230,80);
+            compare(committed.count,1);
+        }
         function test_release_publication_cannot_reauthorize_changed_policy() {
             dragTo(230);
             verify(swipe.active);
