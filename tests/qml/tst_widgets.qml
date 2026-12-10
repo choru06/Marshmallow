@@ -694,6 +694,42 @@ Item {
                 DesktopEntries.applications = original;
             }
         }
+        function test_shortcuts_reentrant_navigation_and_model_replacement() {
+            const original = DesktopEntries.applications;
+            const entries = Array.from({length: 12}, (_, i) => ({
+                id: "handoff-pinned-" + i, name: "Handoff App " + i, keywords: [], categories: []
+            }));
+            DesktopEntries.applications = ({values: original.values.concat(entries)});
+            try {
+                theme.pinnedApps = entries.map(entry => entry.id);
+                showCards(["shortcuts"]);
+                const widget = findChild(board, "widgetShortcuts");
+                tryCompare(widget, "pageCount", 3);
+                let changed = false;
+                const replace = () => {
+                    if (changed) return;
+                    changed = true;
+                    widget.goToPage(0, "");
+                    widget.goToPage(2, entries[11].id);
+                    theme.pinnedApps = entries.slice().reverse().map(entry => entry.id);
+                };
+                widget.pageSnapshotChanged.connect(replace);
+                try {
+                    widget.goToPage(1, "");
+                    tryCompare(widget, "page", 0);
+                    const target = findChild(widget, "widgetApp-" + entries[11].id);
+                    verify(target && target.activeFocus);
+                    compare(widget.entries[0].id, entries[11].id);
+                    compare(widget.requestedPage, widget.page);
+                    verify(!widget.reconciling);
+                } finally {
+                    widget.pageSnapshotChanged.disconnect(replace);
+                }
+            } finally {
+                theme.pinnedApps = [];
+                DesktopEntries.applications = original;
+            }
+        }
         function test_shortcuts_pages_preserve_live_delegate_and_guard_removed_pin() {
             const original = DesktopEntries.applications;
             const entries = Array.from({length: 8}, (_, i) => ({

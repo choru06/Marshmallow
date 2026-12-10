@@ -52,6 +52,13 @@ ColumnLayout {
     readonly property var entries: pageSnapshot.entries
     property bool rowsReady: false
     property bool reconciling: false
+    property var pendingReconcile: null
+    property int publishingPage: -1
+    Timer {
+        id: reconcileTimer
+        interval: 0
+        onTriggered: widget.flushReconcile()
+    }
     property var rowRecords: []
     property int nextRowKey: 0
     ListModel { id: appModel }
@@ -83,24 +90,39 @@ ColumnLayout {
         }
         return false;
     }
-    function reconcile(explicit, destinationId) {
-        if (!rowsReady || reconciling) return;
+    function reconcile(explicit, destinationId, pageRequest) {
+        if (!rowsReady) return;
+        // Model/size changes are level-triggered; a queued explicit request
+        // will already read the latest model. Newer navigation wins.
+        if (explicit || pendingReconcile === null)
+            pendingReconcile = {explicit: explicit, destinationId: destinationId, page: pageRequest};
+        if (!reconciling) flushReconcile();
+    }
+    function flushReconcile() {
+        if (reconciling || pendingReconcile === null) return;
+        reconcileTimer.stop();
         reconciling = true;
+        const request = pendingReconcile;
+        pendingReconcile = null;
         try {
+            const destinationId = request.destinationId;
             const focused = focusedPin();
             const focusedId = focused && focused.modelData ? focused.modelData.id : "";
             const pagerFocused = pager.activeFocus;
             const emptyFocused = openApps.activeFocus;
-            const anchor = !explicit ? (focusedId || (entries.length ? entries[0].id : "")) : "";
+            const anchor = destinationId || (!request.explicit ? (focusedId || (entries.length ? entries[0].id : "")) : "");
             const model = allEntries;
             const anchorIndex = anchor ? model.findIndex(entry => entry.id === anchor) : -1;
-            const layout = ShortcutsNavigation.pageLayout(model.length, compact ? 4 : 6, requestedPage, anchorIndex);
+            const layout = ShortcutsNavigation.pageLayout(model.length, compact ? 4 : 6,
+                request.explicit ? request.page : requestedPage, anchorIndex);
             const pageEntries = model.slice(layout.start, layout.end);
             const next = pageEntries.map(entry => rowRecords.find(value => value.entry === entry)
                 || {key: String(++nextRowKey), entry: entry});
             const keys = next.map(value => value.key);
             pageSnapshot = {size: layout.size, pages: layout.pages, page: layout.page, entries: pageEntries};
+            publishingPage = layout.page;
             requestedPage = layout.page;
+            publishingPage = -1;
             rowRecords = next;
             ListSync.syncKeyed(appModel, "entryKey", keys);
             // Deliberate keyboard navigation wins; otherwise restore only
@@ -114,17 +136,16 @@ ColumnLayout {
                 else if (openApps.visible) openApps.forceActiveFocus(Qt.TabFocusReason);
             }
         } finally {
+            publishingPage = -1;
             reconciling = false;
+            // Never reenter ListModel mutation from a synchronous observer.
+            // One owned, zero-interval timer drains the newest request.
+            if (pendingReconcile !== null) reconcileTimer.start();
         }
     }
     function goToPage(value, destinationId) {
         if (!inputActive) return false;
-        // Suppress the property handler until the explicit destination has
-        // been supplied to the same reconciliation transaction.
-        reconciling = true;
-        requestedPage = value;
-        reconciling = false;
-        reconcile(true, destinationId || "");
+        reconcile(true, destinationId || "", value);
         return true;
     }
     // Arrow keys, Home and End move between pins, turning the page at its edges.
@@ -142,7 +163,7 @@ ColumnLayout {
     }
     onAllEntriesChanged: reconcile(false, "")
     onCompactChanged: reconcile(false, "")
-    onRequestedPageChanged: reconcile(true, "")
+    onRequestedPageChanged: if (requestedPage !== publishingPage) reconcile(true, "", requestedPage)
     Component.onCompleted: {
         rowsReady = true;
         reconcile(false, "");
