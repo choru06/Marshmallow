@@ -19,6 +19,26 @@ fn patch_has_ink(pixels: &[u8], point: Point<f64, Logical>) -> bool {
 }
 
 #[test]
+fn move_grab_renders_override_in_headless_and_restores_client_request() {
+    let mut server = TestServer::new();
+    server.state.config.window_animation_ms = 0;
+    let mut client = server.connect();
+    let window = server.window(&mut client, 300, 200);
+    server.state.space.map_element(window.window.clone(), (0, 0), false);
+    let serial = server.pointer_press(&window.server_surface, 0x110);
+    server.state.cursor_status = CursorImageStatus::Named(CursorIcon::Text);
+    let before = server.screenshot_pixels();
+    window.toplevel._move(client.data.seat.as_ref().unwrap(), serial.into());
+    server.roundtrip(&mut client);
+    assert_eq!(server.state.effective_cursor_status(), CursorImageStatus::Named(CursorIcon::Grabbing));
+    let grabbed = server.screenshot_pixels();
+    assert_ne!(grabbed, before, "headless output must paint the compositor grab cursor");
+    server.pointer_release(0x110);
+    assert_eq!(server.state.effective_cursor_status(), CursorImageStatus::Named(CursorIcon::Text));
+    assert_eq!(server.screenshot_pixels(), before, "release restores the original scene and cursor");
+}
+
+#[test]
 fn confined_named_cursor_renders_at_guest_position_and_pointer_lock_hides_it() {
     let mut server = TestServer::new();
     // Inspect stable scene colors rather than the entering-window transition.

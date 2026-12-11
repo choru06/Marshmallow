@@ -1,0 +1,3 @@
+# Touch ownership notification — live QML reentry
+
+기준 cd6e95371edb592c25500a3e45a91b89a428ec21. 실제 [Qt CI](https://github.com/choru06/Marshmallow/actions/runs/48476645208/job/148913729808)에서 ScrollContactLock의 count/locked와 PointerPull의 holding이 reentrant observer에 의해 binding loop를 발생시켰다. 원자적 JS state 원장과 단조 token/episode를 유지하고, count/locked/holding/lockedViews를 직접 저장한다. 각 public property 쓰기 이후 원장 identity를 확인해 중첩 요청이 생성한 새 상태를 이전 호출이 덮지 않는다. ScrollContactLock은 locked=true 동안 count>0을 유지하는 순서로 알린다. PointerPull은 old lease를 retirement 후 해제하고, 새 owner의 token은 건드리지 않는다. 외부 소비자는 공개 mirror를 읽기 전용으로 취급해야 한다. 실제 QML regression 기존 유지. adapter scroll 7/7 (89 assertions), pointer 7/7 (89 assertions). 실제 Qt CI 재검증 대기.

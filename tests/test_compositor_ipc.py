@@ -5,6 +5,8 @@ import importlib.util
 import io
 import json
 import subprocess
+import sys
+import tempfile
 from pathlib import Path
 import unittest
 from unittest.mock import patch
@@ -24,7 +26,7 @@ def completed(stdout=b"", stderr=b"", code=0):
 
 
 def run_with(result):
-    return patch.object(ipc.subprocess, "run", return_value=result)
+    return patch.object(ipc, "_bounded_run", return_value=result)
 
 
 @contextlib.contextmanager
@@ -35,7 +37,7 @@ def fake_bin():
 
 class FindBinaryTests(unittest.TestCase):
     def test_env_override_wins_then_path_then_local(self):
-        with patch.dict(ipc.os.environ, {"MARSHMALLOW_COMPOSITOR": "/x/mc"}), \
+        with patch.dict(ipc.os.environ, {"MARSHMALLOW_COMPOSITOR": "/x/mc"}, clear=True), \
              patch.object(ipc.os.path, "isfile", return_value=True), \
              patch.object(ipc.os, "access", return_value=True):
             self.assertEqual(ipc.find_compositor_bin(), "/x/mc")
@@ -99,12 +101,12 @@ class QueryTests(unittest.TestCase):
                 self.assertFalse(ipc.status()["ok"])
             with run_with(completed(b"\xff\xfe")):
                 self.assertFalse(ipc.status()["ok"])
-            with patch.object(ipc.subprocess, "run", side_effect=OSError("boom")):
+            with patch.object(ipc, "_bounded_run", side_effect=OSError("boom")):
                 self.assertIn("boom", ipc.status()["error"])
 
     def test_timeout_is_reported(self):
         timeout = subprocess.TimeoutExpired(["x"], 2.0)
-        with fake_bin(), patch.object(ipc.subprocess, "run", side_effect=timeout):
+        with fake_bin(), patch.object(ipc, "_bounded_run", side_effect=timeout):
             reply = ipc.status(timeout=2.0)
         self.assertEqual(reply, {"ok": False, "error": "timed out after 2s"})
 
@@ -116,11 +118,68 @@ class QueryTests(unittest.TestCase):
             with run_with(completed(b"", b"x" * 5000, 1)):
                 self.assertLessEqual(len(ipc.status()["error"]), ipc.MAX_ERROR_CHARS)
 
+    def test_rejects_nonfinite_or_invalid_timeout_without_running(self):
+        with fake_bin(), patch.object(ipc, "_bounded_run") as run:
+            for bad in (None, True, -1, float("inf"), float("nan"), "2", 10**400):
+                self.assertEqual(ipc.status(timeout=bad), {"ok": False, "error": "invalid timeout"})
+        run.assert_not_called()
+
     def test_rejects_malformed_commands_without_running(self):
-        with fake_bin(), patch.object(ipc.subprocess, "run") as run:
+        with fake_bin(), patch.object(ipc, "_bounded_run") as run:
             for bad in ([], "status", ["status", 1]):
                 self.assertFalse(ipc.query(bad)["ok"])
         run.assert_not_called()
+
+
+class RealProcessTests(unittest.TestCase):
+    def query_script(self, script, timeout=2.0):
+        with tempfile.TemporaryDirectory() as folder:
+            binary = Path(folder) / "compositor-fixture"
+            binary.write_text(f"#!{sys.executable}\n" + script, encoding="utf-8")
+            binary.chmod(0o700)
+            real_popen = subprocess.Popen
+            children = []
+
+            def capture(*args, **kwargs):
+                child = real_popen(*args, **kwargs)
+                children.append(child)
+                return child
+
+            with patch.object(ipc, "find_compositor_bin", return_value=str(binary)), \
+                    patch.object(ipc.subprocess, "Popen", side_effect=capture):
+                reply = ipc.status(timeout=timeout)
+            self.assertEqual(len(children), 1)
+            self.assertIsNotNone(children[0].poll(), "owned child must be reaped")
+            return reply
+
+    def test_large_stdout_stops_before_the_child_exits(self):
+        script = (f"import os,time\nos.write(1, b'x' * {ipc.MAX_OUTPUT_BYTES + 1})\n"
+                  "time.sleep(10)\n")
+        self.assertEqual(self.query_script(script, 2), {"ok": False, "error": "reply too large"})
+
+    def test_large_stderr_is_also_bounded_while_running(self):
+        script = (f"import os,time\nos.write(2, b'x' * {ipc.MAX_OUTPUT_BYTES + 1})\n"
+                  "time.sleep(10)\n")
+        self.assertEqual(self.query_script(script, 2), {"ok": False, "error": "error output too large"})
+
+    def test_both_pipes_are_drained_to_exact_limits(self):
+        script = (f"import sys\nn={ipc.MAX_OUTPUT_BYTES}\n"
+                  "sys.stderr.buffer.write(b'x' * n)\nsys.stderr.flush()\n"
+                  "reply=b'{\"ok\":true}'\n"
+                  "sys.stdout.buffer.write(reply + b' ' * (n-len(reply)))\n")
+        self.assertEqual(self.query_script(script), {"ok": True})
+
+    def test_eof_does_not_remove_the_execution_deadline(self):
+        script = "import os,time\nos.close(1)\nos.close(2)\ntime.sleep(10)\n"
+        self.assertEqual(self.query_script(script, 0.2), {"ok": False, "error": "timed out after 0.2s"})
+
+    def test_partial_output_does_not_extend_deadline(self):
+        script = "import os,time\nfor _ in range(200):\n os.write(1,b' ')\n time.sleep(0.025)\n"
+        self.assertEqual(self.query_script(script, 0.2), {"ok": False, "error": "timed out after 0.2s"})
+
+    def test_real_failure_preserves_stderr(self):
+        script = "import sys\nprint('msg: could not connect',file=sys.stderr)\nsys.exit(3)\n"
+        self.assertEqual(self.query_script(script), {"ok": False, "error": "msg: could not connect"})
 
 
 class CliTests(unittest.TestCase):

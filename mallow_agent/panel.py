@@ -20,6 +20,8 @@ TOKEN = re.compile(r"[A-Za-z0-9_-]{32}")
 # so the secret itself never appears here or in the clipboard.
 STORE_COMMAND = 'secret-tool store --label="Marshmallow AI OpenAI" service marshmallow-ai provider openai'
 MODEL_SETTING = "openai/model"
+MASCOT_STYLE_SETTING = "mascot/style"
+MASCOT_COLOR_MODE_SETTING = "mascot/colorMode"
 MESSAGES = {
     "credential-unavailable": "키를 읽을 수 없습니다. Secret Service와 키 등록을 확인하세요.",
     "provider-auth": "인증에 실패했습니다. API 키와 프로젝트 권한을 확인하세요.",
@@ -46,10 +48,14 @@ class AssistantHost(QObject):
 
     def __init__(self, parent=None, settings=None):
         super().__init__(parent)
-        # Holds the model identifier only; never credentials or prompts.
+        # Holds non-secret preferences only; never credentials or prompts.
         self._settings = QSettings("Marshmallow", "mallow-ai") if settings is None else settings
         stored = self._settings.value(MODEL_SETTING, "")
         self._last_model = stored if type(stored) is str and MODEL.fullmatch(stored) else ""
+        style = self._settings.value(MASCOT_STYLE_SETTING, "classic")
+        color_mode = self._settings.value(MASCOT_COLOR_MODE_SETTING, "theme")
+        self._mascot_style = style if type(style) is str and style in ("classic", "sd") else "classic"
+        self._mascot_color_mode = color_mode if type(color_mode) is str and color_mode in ("theme", "default") else "theme"
         self._needs_credential = False
         self.chat_timeout_ms = 45000
         self.chat_grace_ms = 15000
@@ -70,6 +76,7 @@ class AssistantHost(QObject):
         self._kill_timer.setSingleShot(True)
         self._kill_timer.timeout.connect(self._process.kill)
         self._serial = 0
+        self._session_epoch = 0
         self._status = "오프라인 데모 또는 OpenAI 연결을 선택하세요."
         self._ready = False
         self._pending = None
@@ -106,6 +113,32 @@ class AssistantHost(QObject):
     @Property(str, notify=changed)
     def lastModel(self):
         return self._last_model
+
+    @Property(str, notify=changed)
+    def mascotStyle(self):
+        return self._mascot_style
+
+    @Property(str, notify=changed)
+    def mascotColorMode(self):
+        return self._mascot_color_mode
+
+    @Slot(str)
+    def setMascotStyle(self, value):
+        if type(value) is not str or value not in ("classic", "sd") or value == self._mascot_style:
+            return
+        self._mascot_style = value
+        self._settings.setValue(MASCOT_STYLE_SETTING, value)
+        self._settings.sync()
+        self.changed.emit()
+
+    @Slot(str)
+    def setMascotColorMode(self, value):
+        if type(value) is not str or value not in ("theme", "default") or value == self._mascot_color_mode:
+            return
+        self._mascot_color_mode = value
+        self._settings.setValue(MASCOT_COLOR_MODE_SETTING, value)
+        self._settings.sync()
+        self.changed.emit()
 
     @Property(bool, notify=changed)
     def needsCredential(self):
@@ -144,6 +177,7 @@ class AssistantHost(QObject):
         return {**self._theme, **{key: change["after"] for key, change in self.diff.items()}}
 
     def _reset(self):
+        self._session_epoch += 1
         self._timer.stop()
         self._expired = False
         self._ready = False
@@ -165,6 +199,7 @@ class AssistantHost(QObject):
             self.changed.emit()
             return
         self._reset()
+        epoch = self._session_epoch
         self._needs_credential = False
         self._provider = provider
         if provider == "openai":
@@ -179,6 +214,10 @@ class AssistantHost(QObject):
         self._status = "연결 중…"
         self._timer.start(8000)
         self.changed.emit()
+        # Qt observers may synchronously cancel or replace this start.
+        if (epoch != self._session_epoch or not self._starting or self._stopping
+                or self._process.state() != QProcess.ProcessState.NotRunning):
+            return
         self._process.start()
 
     def _started(self):
@@ -198,10 +237,27 @@ class AssistantHost(QObject):
         if len(frame) > MAX_FRAME:
             self._stop("요청 크기가 너무 큽니다.")
             return
-        self._pending = (request_id, op)
+        pending = (request_id, op)
+        self._pending = pending
         self._timer.start(self.chat_timeout_ms if op == "chat" else 8000)
         self.changed.emit()
-        if self._process.write(frame) != len(frame):
+        # The status notification is a reentrant boundary. A retired request
+        # must never be written, including after a new session has started.
+        if self._pending is not pending or self._stopping:
+            return
+        if self._expired:
+            # A nested event loop may exhaust the chat budget before write.
+            # Nothing was dispatched, so no late reply needs draining.
+            self._timer.stop()
+            self._pending = None
+            self._expired = False
+            self._status = "응답 시간이 초과되었습니다. 요청은 전송하지 않았으며 가상 테마는 유지됩니다."
+            self.changed.emit()
+            return
+        if self._process.state() != QProcess.ProcessState.Running:
+            self._stop("세션과 연결할 수 없습니다.")
+            return
+        if self._process.write(frame) != len(frame) and self._pending is pending:
             self._stop("세션에 요청을 전송하지 못했습니다.")
 
     @Slot(str)

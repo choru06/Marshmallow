@@ -99,7 +99,7 @@ TabButton {
                     xScale: pressMotion.scaleX; yScale: pressMotion.scaleY },
             Rotation { origin.x: face.width / 2; origin.y: face.height / 2; angle: pressMotion.rotation }
         ]
-        radius: Math.min(9, width / 2, height / 2)
+        inheritedRadius: 9
         // Preserve the selected marker even when the tab cannot be activated.
         border.width: control.visualFocus ? 2 : !control.enabled && control.checked ? 1 : 0
         border.color: !control.enabled ? control.theme.muted : control.down ? control.contentInk

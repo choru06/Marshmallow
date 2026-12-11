@@ -159,18 +159,37 @@ Item {
     readonly property var unreadTargets: readAvailable && !(searchOpen && searchField.inputMethodComposing)
         ? Policy.unreadActionTargets(history.entries, selectedApp, searchOpen,
             searchOpen ? searchField.text : "", arrivalOrder, readOrder) : []
-    function markSelectionRead(targets) {
-        if (!readAvailable || !targets.length || !Policy.sameClearTargets(targets, unreadTargets)) return;
-        const owner = center;
-        if (markReadButton.activeFocus) {
-            if (searchOpen) searchField.forceActiveFocus(Qt.TabFocusReason);
-            else if (unreadOnly && unreadToggle.visible) unreadToggle.forceActiveFocus(Qt.TabFocusReason);
-            else searchButton.forceActiveFocus(Qt.TabFocusReason);
-        }
-        // Focus changes can synchronously change the query, provider or
-        // visible deliveries. Revalidate against the live selection.
-        if (center !== owner || !readAvailable || !Policy.sameClearTargets(targets, unreadTargets)) return;
-        owner.markRead(targets);
+    // A bulk acknowledgement belongs to one displayed scope, even if a
+    // different scope happens to contain exactly the same deliveries.
+    readonly property var readScope: ({owner:center, app:selectedApp, search:searchOpen,
+        query:searchOpen ? searchField.text : "", unread:unreadOnly,
+        available:visible && readAvailable && !(searchOpen && searchField.inputMethodComposing)})
+    readonly property var readGate: ({active:false})
+    onReadScopeChanged: {
+        if (markReadButton && markReadButton.pressedIntent)
+            markReadButton.pressedIntent = {scope:null, targets:[]};
+    }
+    function readScopeCurrent(expected) {
+        return !!expected && expected===readScope && expected.available
+            && expected.owner===center && expected.app===selectedApp
+            && expected.search===searchOpen && expected.unread===unreadOnly
+            && expected.query===(searchOpen ? searchField.text : "")
+            && visible && readAvailable && !(searchOpen && searchField.inputMethodComposing);
+    }
+    function markSelectionRead(targets, expected) {
+        if (readGate.active || !readScopeCurrent(expected) || !targets.length
+                || !Policy.sameClearTargets(targets, unreadTargets)) return;
+        readGate.active=true;
+        try {
+            if (markReadButton.activeFocus) {
+                if (searchOpen) searchField.forceActiveFocus(Qt.TabFocusReason);
+                else if (unreadOnly && unreadToggle.visible) unreadToggle.forceActiveFocus(Qt.TabFocusReason);
+                else searchButton.forceActiveFocus(Qt.TabFocusReason);
+            }
+            // Focus observers may replace the scope or deliveries synchronously.
+            if (!readScopeCurrent(expected) || !Policy.sameClearTargets(targets, unreadTargets)) return;
+            expected.owner.markRead(targets);
+        } finally { readGate.active=false; }
     }
     function clearScopeCurrent(expected) {
         return !!expected && expected===clearScope && expected.available
@@ -631,15 +650,20 @@ Item {
             text: (page.searchOpen ? "검색 결과 읽음" : "읽음 처리") + " · " + page.unreadTargets.length + "개"
             label: (page.searchOpen ? "검색 결과의 " : page.selectedApp ? "이 앱의 " : "모든 ")
                 + "새 알림 " + page.unreadTargets.length + "개 읽음 처리"
-            // Keep the delivery snapshots from press time. A replacement or
-            // newly matching delivery must not be acknowledged by this click.
-            property var pressedTargets: null
-            onPressed: pressedTargets = page.unreadTargets.slice()
-            onCanceled: pressedTargets = null
+            // Retire a held acknowledgement when its displayed scope changes.
+            property var pressedIntent: null
+            readonly property var activationGate: ({active:false})
+            onPressed: pressedIntent = {scope:page.readScope, targets:page.unreadTargets.slice()}
+            onCanceled: pressedIntent = null
             onClicked: {
-                const targets = pressedTargets === null ? page.unreadTargets.slice() : pressedTargets;
-                pressedTargets = null;
-                page.markSelectionRead(targets);
+                if (activationGate.active) return;
+                activationGate.active=true;
+                try {
+                    const intent = pressedIntent === null
+                        ? {scope:page.readScope, targets:page.unreadTargets.slice()} : pressedIntent;
+                    pressedIntent = null;
+                    page.markSelectionRead(intent.targets,intent.scope);
+                } finally { activationGate.active=false; }
             }
         }
         RowLayout {

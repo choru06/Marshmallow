@@ -469,6 +469,57 @@ Item {
             keyClick(Qt.Key_Space);
             compare(notificationCenter.mutedApps,["메일"]);
         }
+        function test_mark_read_press_retires_when_equivalent_app_scope_changes() {
+            const first=root.note(1);
+            first.appName="메일";
+            notificationCenter.list=[first];
+            notificationCenter.arrivalOrder=({1:1});
+            notificationCenter.readOrder=({});
+            const history=createTemporaryObject(historyComponent,root,{width:320,height:540});
+            verify(!!history);
+            history.selectedApp="메일";
+            const mark=findChild(history,"notificationMarkRead");
+            tryVerify(()=>mark.visible && mark.enabled);
+            waitForRendering(history);
+            mousePress(mark);
+            verify(mark.pressed);
+            history.selectedApp="";
+            history.selectedApp="메일";
+            mouseRelease(mark);
+            verify(notificationCenter.readOrder[1]===undefined);
+            verify(mark.visible);
+            mouseClick(mark);
+            compare(notificationCenter.readOrder[1],1);
+            compare(root.dismissCalls,0);
+            compare(notificationCenter.list.length,1);
+        }
+
+        function test_search_mark_read_press_retires_when_query_matches_same_delivery() {
+            const first=root.note(1);
+            first.appName="메일"; first.summary="회의 PDF";
+            notificationCenter.list=[first];
+            notificationCenter.arrivalOrder=({1:1});
+            notificationCenter.readOrder=({});
+            const history=createTemporaryObject(historyComponent,root,{width:320,height:540});
+            verify(!!history);
+            history.openSearch();
+            const field=findChild(history,"notificationSearch");
+            const mark=findChild(history,"notificationMarkRead");
+            field.text="회의";
+            tryVerify(()=>mark.visible && mark.enabled);
+            waitForRendering(history);
+            mousePress(mark);
+            verify(mark.pressed);
+            field.text="PDF";
+            mouseRelease(mark);
+            verify(notificationCenter.readOrder[1]===undefined);
+            verify(mark.visible);
+            mouseClick(mark);
+            compare(notificationCenter.readOrder[1],1);
+            compare(root.dismissCalls,0);
+            compare(notificationCenter.list.length,1);
+        }
+
         function test_mark_read_keeps_notifications_and_limits_app_scope() {
             const first = root.note(1), second = root.note(2);
             first.appName = "메일";

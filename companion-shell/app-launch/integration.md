@@ -21,7 +21,7 @@ appLauncher.launch(entry, theme.styleApps, theme.flavour)
 
 `entry`는 Quickshell의 `DesktopEntry`, `styleApps`는 불리언입니다. `flavour`에 쓸 수 있는 값은 `Strawberry`, `Cream`, `Lavender`, `Mint`입니다. Quickshell 0.3.2에서 Dolphin의 ID는 `org.kde.dolphin`이고 대응하는 파일명은 `org.kde.dolphin.desktop`입니다. [Quickshell DesktopEntry](https://quickshell.org/docs/v0.3.2/types/Quickshell/DesktopEntry/)
 
-테마 실행 경로는 우선순위가 가장 높은 항목이 `/usr/share/applications`의 원본이고 프로그램이 `/usr/bin`의 해당 실행 파일일 때 사용합니다. 보관함에서 파일 없이 여는 동작이어서 기본 명령 뒤의 `%f`, `%F`, `%u`, `%U`는 빈 파일 목록에 해당합니다. 원래 명령에 다른 인수나 필드 코드가 있거나 실행 도구·스타일 파일이 빠진 경우에는 `entry.execute()`를 호출합니다. 테마 경로는 인수 배열로 전달하며 원래 작업 폴더를 보존합니다. [Desktop Entry 실행 규격](https://specifications.freedesktop.org/desktop-entry/latest/exec-variables.html)
+테마 실행 경로는 우선순위가 가장 높은 항목이 `/usr/share/applications`의 원본이고 프로그램이 `/usr/bin`의 해당 실행 파일일 때 사용합니다. 보관함에서 파일 없이 여는 동작이어서 기본 명령 뒤의 `%f`, `%F`, `%u`, `%U`는 빈 파일 목록에 해당합니다. 원래 명령에 다른 인수나 필드 코드가 있거나 스타일 파일이 빠진 경우에는 `entry.execute()`를 호출합니다. 테마 경로는 인수 배열로 전달하며 원래 작업 폴더를 보존합니다. [Desktop Entry 실행 규격](https://specifications.freedesktop.org/desktop-entry/latest/exec-variables.html)
 
 ## 확인한 동작
 

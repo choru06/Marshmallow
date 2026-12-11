@@ -26,6 +26,9 @@ FocusScope {
     property bool waiting: false
     // Only a response typed for the current prompt may be submitted.
     property int promptRevision: 0
+    // A revision change notifies observers before the old field is cleared.
+    // No action may use that transitional presentation.
+    readonly property var responseGate: ({retiring:0})
 
     // The exit pose may remain visible after the request is retired.
     readonly property bool liveRequest: Logic.dialogShown(shown, flow)
@@ -40,8 +43,11 @@ FocusScope {
         field.clear();
     }
     function retireResponse() {
-        ++promptRevision;
-        clearResponse();
+        ++responseGate.retiring;
+        try {
+            ++promptRevision;
+            clearResponse();
+        } finally { --responseGate.retiring; }
     }
     function promptChanged() {
         retireResponse();
@@ -61,7 +67,7 @@ FocusScope {
             && current.responseVisible === echo && current.isResponseRequired === true;
     }
     function submit() {
-        if (!canSubmit) return false;
+        if (responseGate.retiring || !canSubmit) return false;
         const current = prompt.flow;
         const revision = promptRevision;
         const identity = current.selectedIdentity;
@@ -77,6 +83,7 @@ FocusScope {
         return true;
     }
     function cancel() {
+        if (responseGate.retiring) return;
         const current = prompt.flow;
         const revision = promptRevision;
         clearResponse();
@@ -86,7 +93,7 @@ FocusScope {
         current.cancelAuthenticationRequest();
     }
     function chooseNextIdentity() {
-        if (!liveRequest) return false;
+        if (responseGate.retiring || !liveRequest) return false;
         const current = prompt.flow;
         const revision = promptRevision;
         const next = Logic.nextIdentity(current);
@@ -115,12 +122,19 @@ FocusScope {
         }
     }
 
-    onFlowChanged: {
+    function resetFlow() {
+        retireResponse();
         failures = 0;
         waiting = false;
-        retireResponse();
         if (flow) Qt.callLater(prompt.focusField);
     }
+    function authenticationFailed() {
+        retireResponse();
+        failures += 1;
+        waiting = false;
+        focusField();
+    }
+    onFlowChanged: resetFlow()
     onShownChanged: {
         if (shown) Qt.callLater(prompt.focusField);
         else retireResponse();
@@ -132,10 +146,7 @@ FocusScope {
         target: prompt.flow
         ignoreUnknownSignals: true
         function onAuthenticationFailed() {
-            prompt.failures += 1;
-            prompt.waiting = false;
-            prompt.retireResponse();
-            prompt.focusField();
+            prompt.authenticationFailed();
         }
         // A PAM conversation can replace the challenge without replacing
         // AuthFlow. Clear the field even if the new prompt is still required.

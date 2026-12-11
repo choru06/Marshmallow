@@ -320,7 +320,15 @@ impl State {
             self.tablet_sample::<B, _>(event);
         }
         let Some(contact) = self.tablet_input.active.get_mut(&key) else { return; };
-        if contact.device != id || contact.blocked_until_out || contact.focus.is_none() { return; }
+        if contact.device != id || contact.blocked_until_out { return; }
+        if contact.focus.is_none() {
+            // Match unowned tip-down: a side-button press on the desktop
+            // must not acquire a client when the held tool moves over it.
+            if event.button_state() == ButtonState::Pressed {
+                contact.blocked_until_out = true;
+            }
+            return;
+        }
         let button = event.button();
         let changed = match event.button_state() {
             ButtonState::Pressed => contact.buttons.insert(button),
@@ -583,6 +591,70 @@ mod tests {
             assert!(!server.state.tablet_contact_active());
             server.state.on_pointer_motion((471.0, 141.0).into(), 5);
             assert_eq!(server.state.focused_window().as_ref(), Some(&second.window));
+        }
+    }
+
+    #[test]
+    fn unowned_side_button_cannot_acquire_a_client_before_new_proximity() {
+        use smithay::backend::input::InputEvent;
+        for hover_before_press in [false, true] {
+            let mut server = TestServer::new();
+            let mut client = server.connect();
+            let window = server.window(&mut client, 240, 180);
+            server.state.space.map_element(window.window.clone(), (60, 80), true);
+            let _subscription = subscribe(&mut server, &mut client);
+            let inside = Sample { device: DeviceId("pen"), time: 1, x: 120.0, y: 140.0,
+                pressure: 0.0, in_range: true, down: false };
+            let outside = Sample { x: 760.0, y: 550.0, ..inside };
+            assert!(server.state.hit_test((outside.x, outside.y).into()).is_none());
+            let initial = if hover_before_press { inside } else { outside };
+            server.state.process_input_event::<Backend>(InputEvent::TabletToolProximity { event: initial });
+            server.roundtrip(&mut client);
+            client.data.tablet_events.clear();
+            server.state.process_input_event::<Backend>(InputEvent::TabletToolButton {
+                event: Sample { time: 2, down: true, ..outside }
+            });
+            server.roundtrip(&mut client);
+            assert!(!server.state.tablet_contact_active());
+            assert!(!client.data.tablet_events.iter().any(|e| matches!(e, protocol::Event::Button { .. })));
+            client.data.tablet_events.clear();
+
+            // Neither a held-button duplicate nor a new tip-down may bind
+            // the rejected proximity to the window under the pen.
+            server.state.process_input_event::<Backend>(InputEvent::TabletToolAxis {
+                event: Sample { time: 3, ..inside }
+            });
+            let pressed = Sample { time: 4, down: true, ..inside };
+            server.state.process_input_event::<Backend>(InputEvent::TabletToolButton { event: pressed });
+            server.state.process_input_event::<Backend>(InputEvent::TabletToolTip { event: pressed });
+            server.state.process_input_event::<Backend>(InputEvent::TabletToolButton {
+                event: Sample { time: 5, ..inside }
+            });
+            server.state.process_input_event::<Backend>(InputEvent::TabletToolTip {
+                event: Sample { time: 6, ..inside }
+            });
+            server.roundtrip(&mut client);
+            assert!(!server.state.tablet_contact_active());
+            assert!(!client.data.tablet_events.iter().any(|e| matches!(e,
+                protocol::Event::ProximityIn { .. } | protocol::Event::Button { .. }
+                | protocol::Event::Down { .. } | protocol::Event::Up)));
+
+            server.state.process_input_event::<Backend>(InputEvent::TabletToolProximity {
+                event: Sample { time: 7, in_range: false, ..inside }
+            });
+            server.state.process_input_event::<Backend>(InputEvent::TabletToolProximity {
+                event: Sample { time: 8, ..inside }
+            });
+            server.state.process_input_event::<Backend>(InputEvent::TabletToolButton {
+                event: Sample { time: 9, down: true, ..inside }
+            });
+            server.state.process_input_event::<Backend>(InputEvent::TabletToolButton {
+                event: Sample { time: 10, ..inside }
+            });
+            server.roundtrip(&mut client);
+            assert!(client.data.tablet_events.iter().any(|e| matches!(e,
+                protocol::Event::ProximityIn { surface, .. } if surface == &window.surface)));
+            assert_eq!(client.data.tablet_events.iter().filter(|e| matches!(e, protocol::Event::Button { .. })).count(), 2);
         }
     }
 

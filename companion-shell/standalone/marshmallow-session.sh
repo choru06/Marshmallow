@@ -11,6 +11,7 @@ usage() {
 Usage: marshmallow-session.sh [--nested | --native] [options]
 
   --nested   run the compositor in a window inside the current desktop (safe test; default)
+             keep the host D-Bus/systemd activation environment unchanged
   --native   run on KMS/libinput from a TTY or display manager (prototype)
   --allow-active-takeover
              pass through to the compositor with --native (needs compositor support)
@@ -98,6 +99,28 @@ else
     fi
 fi
 compositor=${MARSHMALLOW_COMPOSITOR_BIN:-marshmallow-compositor}
+if [ -z "${MARSHMALLOW_DAEMON:-}" ]; then
+    shell_dir=${SHELL_START%/*}
+    if [ -n "$SHELL_START" ] && [ -x "$shell_dir/bin/marshmallow-daemon" ]; then
+        MARSHMALLOW_DAEMON=$shell_dir/bin/marshmallow-daemon
+    elif [ -n "$SHELL_START" ] && [ -x "$shell_dir/../build/standalone-rust/release/marshmallow-daemon" ]; then
+        MARSHMALLOW_DAEMON=$shell_dir/../build/standalone-rust/release/marshmallow-daemon
+    else
+        MARSHMALLOW_DAEMON=marshmallow-daemon
+    fi
+fi
+export MARSHMALLOW_DAEMON
+
+resolve_compositor() {
+    location=$(command -v "$1" 2>/dev/null) || return 1
+    [ -f "$location" ] && [ -x "$location" ] || return 1
+    # Preserve the path's components (including symlinks) while making the
+    # selection independent of the working directory of spawned clients.
+    case "$location" in
+        /*) printf '%s\n' "$location" ;;
+        *) printf '%s/%s\n' "$(pwd -P)" "$location" ;;
+    esac
+}
 
 if [ "$check" = 1 ]; then
     ready=0
@@ -109,19 +132,13 @@ if [ "$check" = 1 ]; then
             ready=1
         fi
     }
-    report_required marshmallow-compositor "$compositor"
-    daemon=${MARSHMALLOW_DAEMON:-}
-    if [ -z "$daemon" ]; then
-        shell_dir=${SHELL_START%/*}
-        if [ -n "$SHELL_START" ] && [ -x "$shell_dir/bin/marshmallow-daemon" ]; then
-            daemon=$shell_dir/bin/marshmallow-daemon
-        elif [ -n "$SHELL_START" ] && [ -x "$shell_dir/../build/standalone-rust/release/marshmallow-daemon" ]; then
-            daemon=$shell_dir/../build/standalone-rust/release/marshmallow-daemon
-        else
-            daemon=marshmallow-daemon
-        fi
+    if location=$(resolve_compositor "$compositor"); then
+        printf 'required: marshmallow-compositor: %s\n' "$location"
+    else
+        printf 'required: marshmallow-compositor: missing (%s)\n' "$compositor"
+        ready=1
     fi
-    report_required marshmallow-daemon "$daemon"
+    report_required marshmallow-daemon "$MARSHMALLOW_DAEMON"
     if [ -n "$SHELL_START" ]; then
         printf 'required: shell start.sh: %s\n' "$SHELL_START"
     else
@@ -147,7 +164,8 @@ if [ "$check" = 1 ]; then
 fi
 
 if [ "$dry" = 0 ]; then
-    command -v "$compositor" >/dev/null 2>&1 || { echo "marshmallow-compositor not found (set MARSHMALLOW_COMPOSITOR_BIN)." >&2; exit 1; }
+    compositor=$(resolve_compositor "$compositor") || { echo "marshmallow-compositor not found (set MARSHMALLOW_COMPOSITOR_BIN)." >&2; exit 1; }
+    export MARSHMALLOW_COMPOSITOR_BIN="$compositor"
     [ -n "$SHELL_START" ] || { echo 'Shell launcher not found (set MARSHMALLOW_SHELL_DIR).' >&2; exit 1; }
 fi
 
@@ -173,8 +191,13 @@ shell_quote() {
 
 # Quote the assignment as shell data, including quotes, dollars and backticks in
 # installation paths. The spawn command also stays usable outside this process.
-spawn="SHELL_START=$(shell_quote "$SHELL_START"); "'dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP XDG_SESSION_TYPE DISPLAY '"$cursor_vars"' >/dev/null 2>&1 || true; systemctl --user import-environment WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP XDG_SESSION_TYPE DISPLAY '"$cursor_vars"' >/dev/null 2>&1 || true; sh "$SHELL_START" --run'
+spawn="SHELL_START=$(shell_quote "$SHELL_START"); "
 if [ "$mode" = native ]; then
+    # The user bus and systemd user manager are shared with the host in a
+    # nested session. Publishing its temporary socket there would redirect
+    # host service activation even after the nested compositor exits.
+    # Only the actual login session publishes its activation environment.
+    spawn="$spawn"'dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP XDG_SESSION_TYPE DISPLAY '"$cursor_vars"' >/dev/null 2>&1 || true; systemctl --user import-environment WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP XDG_SESSION_TYPE DISPLAY '"$cursor_vars"' >/dev/null 2>&1 || true; '
     # Native KMS refuses to combine with the config autostart list.
     set -- --backend headless --no-autostart --headless-gles --native-output auto auto \
         --render-node auto --native-gbm --input-auto --native-resume
@@ -183,6 +206,7 @@ if [ "$mode" = native ]; then
 else
     set -- --backend winit
 fi
+spawn="$spawn"'sh "$SHELL_START" --run'
 [ -z "$transform" ] || set -- "$@" --transform "$transform"
 if [ "$xwayland" = 1 ] && command -v xwayland-satellite >/dev/null 2>&1; then
     set -- "$@" --xwayland-satellite

@@ -30,23 +30,6 @@ test("ambiguous deliveries never change their acknowledgement; unique peers rema
     assert.deepEqual(policy.markRead(notes,order,empty,[one]),Object.assign(Object.create(null),{1:1}));
     assert.equal(policy.markUnread(notes,order,read,[one])[1],undefined);
 });
-test("focus transfer cannot dispatch stale bulk acknowledgement to a changed scope or provider",()=>{
-    const start=qml.indexOf("function markSelectionRead(targets) {");
-    const end=qml.indexOf("    function clearSelection",start);
-    assert.ok(start>=0 && end>start);
-    const invoke=new Function("scope","targets","with(scope){"+qml.slice(start,end)+"\nmarkSelectionRead(targets);}");
-    function run(change){
-        let calls=0;
-        const scope={center:{markRead(){calls++}},Policy:policy,readAvailable:true,
-            unreadTargets:[one],markReadButton:{activeFocus:true},searchOpen:true,
-            unreadOnly:false,Qt:{TabFocusReason:1},searchField:{forceActiveFocus(){change(scope)}}};
-        invoke(scope,[one]);return calls;
-    }
-    assert.equal(run(()=>{}),1);
-    assert.equal(run(s=>s.unreadTargets=[two]),0);
-    assert.equal(run(s=>s.center={markRead(){throw Error("new provider used")}}),0);
-    assert.equal(run(s=>s.readAvailable=false),0);
-});
 test("bulk mark unread has linear identity accesses including per-delivery revalidation",()=>{
     for(const size of [100,200]){
         let reads=0;
@@ -197,4 +180,102 @@ test("bulk clear cannot resume after the scope changes and returns during a dism
     n1.dismiss=()=>{first();scope.searchOpen=true;refresh();scope.searchOpen=false;refresh();};
     scope.clearSelection(approved,expected);
     assert.deepEqual(calls,[1]);
+});
+
+function readFixture() {
+    const calls=[],owner={markRead(t){calls.push(["old",t]);}},replacement={markRead(t){calls.push(["new",t]);}};
+    const scope={center:owner,selectedApp:"Mail",visible:true,readAvailable:true,searchOpen:false,unreadOnly:false,
+        unreadTargets:[one],Policy:policy,readGate:{active:false},Qt:{TabFocusReason:1},
+        markReadButton:{activeFocus:false},searchField:{text:"meeting",inputMethodComposing:false,forceActiveFocus(){}},
+        unreadToggle:{visible:true,forceActiveFocus(){}},searchButton:{forceActiveFocus(){}}};
+    const b={page:scope,pressedTargets:null,pressedIntent:null,activationGate:{active:false}};
+    scope.markReadButton=b;b.activeFocus=false;
+    const binding=qml.match(/    readonly property var readScope: (\(\{[\s\S]*?\}\))/);
+    const changed=qml.match(/    onReadScopeChanged: \{([\s\S]*?)\n    \}/);
+    const evaluate=binding&&new Function("s","with(s){return "+binding[1]+";}");
+    const notify=changed&&new Function("s","with(s){"+changed[1]+"}");
+    const refresh=()=>{if(evaluate){scope.readScope=evaluate(scope);notify(scope);}};
+    refresh();
+    const names=["readScopeCurrent","markSelectionRead"].filter(n=>qml.includes("    function "+n+"("));
+    const funcs=names.map(n=>{const start=qml.indexOf("    function "+n+"(");return qml.slice(start,qml.indexOf("\n    }",start)+6);}).join("\n");
+    Object.assign(scope,new Function("s","with(s){"+funcs+";return {"+names.join(",")+"}}")(scope));
+    const button=qml.slice(qml.indexOf('            id: markReadButton'),qml.indexOf('            id: searchButton'));
+    const handler=name=>{
+        const m=button.match(new RegExp("^            on"+name+": (.*)$","m"));
+        assert.ok(m,name);
+        const body=m[1]==="{"?button.slice(m.index+m[0].length,button.indexOf("\n            }",m.index)):m[1];
+        const invoke=new Function("s","with(s){"+body+"}");
+        return ()=>invoke(b);
+    };
+    return {scope,b,calls,owner,replacement,refresh,press:handler("Pressed"),cancel:handler("Canceled"),click:handler("Clicked")};
+}
+test("held bulk acknowledgement cannot transfer to another provider with identical deliveries",()=>{
+    const {scope,calls,replacement,refresh,press,click}=readFixture();
+    press();scope.center=replacement;refresh();click();assert.deepEqual(calls,[]);
+    press();click();assert.deepEqual(calls,[["new",[one]]]);
+});
+test("held bulk acknowledgement cannot transfer from one app to all apps with identical deliveries",()=>{
+    const {scope,calls,refresh,press,click}=readFixture();
+    press();scope.selectedApp="";refresh();click();assert.deepEqual(calls,[]);
+});
+test("held bulk acknowledgement stays retired after the app scope returns",()=>{
+    const {scope,calls,refresh,press,click}=readFixture();
+    press();scope.selectedApp="";refresh();scope.selectedApp="Mail";refresh();click();assert.deepEqual(calls,[]);
+});
+test("search text changes retire held bulk acknowledgement even when both queries match",()=>{
+    const {scope,calls,refresh,press,click}=readFixture();
+    scope.searchOpen=true;refresh();press();scope.searchField.text="mail";refresh();click();assert.deepEqual(calls,[]);
+});
+test("read mode, hidden interval and input composition retire held acknowledgement",()=>{
+    for(const mutate of [s=>s.unreadOnly=true,s=>s.visible=false,s=>s.searchField.inputMethodComposing=true]){
+        const {scope,calls,refresh,press,click}=readFixture();
+        scope.searchOpen=true;refresh();press();mutate(scope);refresh();click();assert.deepEqual(calls,[]);
+    }
+});
+test("focus transfer cannot dispatch stale bulk acknowledgement to a changed scope or provider",()=>{
+    const run=mutate=>{
+        const {scope,b,calls,refresh,click}=readFixture();
+        scope.searchOpen=true;refresh();b.activeFocus=true;
+        scope.searchField.forceActiveFocus=()=>mutate(scope,refresh);
+        click();return calls.length;
+    };
+    assert.equal(run(()=>{}),1);
+    assert.equal(run(s=>s.unreadTargets=[two]),0);
+    assert.equal(run((s,r)=>{s.center={markRead(){throw Error("new provider used")}};r();}),0);
+    assert.equal(run((s,r)=>{s.readAvailable=false;r();}),0);
+});
+test("focus transfer retires acknowledgement when an equivalent scope changes or returns",()=>{
+    for(const mutate of [(s,r)=>{s.selectedApp="";r();},(s,r)=>{s.searchField.text="mail";r();},
+        (s,r)=>{s.selectedApp="";r();s.selectedApp="Mail";r();}]){
+        const {scope,b,calls,refresh,click}=readFixture();
+        scope.searchOpen=true;refresh();b.activeFocus=true;
+        scope.searchField.forceActiveFocus=()=>mutate(scope,refresh);
+        click();assert.deepEqual(calls,[]);
+    }
+});
+test("nested focus or provider callback cannot dispatch bulk acknowledgement twice",()=>{
+    const {scope,b,calls,owner,click}=readFixture();
+    b.activeFocus=true;let nested=false;
+    scope.searchButton.forceActiveFocus=()=>{if(!nested){nested=true;click();}};
+    const original=owner.markRead;let inside=false;
+    owner.markRead=t=>{original(t);if(!inside){inside=true;click();}};
+    click();assert.deepEqual(calls,[["old",[one]]]);
+});
+test("fresh direct activation and unchanged press still acknowledge current deliveries",()=>{
+    const {calls,press,click}=readFixture();
+    press();click();click();assert.deepEqual(calls,[["old",[one]],["old",[one]]]);
+});
+test("held acknowledgement still rejects replacement deliveries",()=>{
+    const {scope,calls,press,click}=readFixture();
+    press();scope.unreadTargets=[two];click();assert.deepEqual(calls,[]);
+});
+test("resetting a held acknowledgement cannot synchronously activate it again",()=>{
+    const {b,calls,press,click}=readFixture();
+    press();
+    const key=qml.includes("property var pressedIntent: null")?"pressedIntent":"pressedTargets";
+    let value=b[key],nested=false;
+    Object.defineProperty(b,key,{get:()=>value,set:next=>{
+        value=next;if(next===null&&!nested){nested=true;click();}
+    }});
+    click();assert.deepEqual(calls,[["old",[one]]]);
 });

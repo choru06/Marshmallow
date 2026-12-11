@@ -194,7 +194,7 @@ Switch {
     }
     background: Rectangle {
         color: control.theme.card
-        radius: Math.min(control.theme.radius, width / 2, height / 2)
+        radius: Math.min(Catalog.roleRadius(control.theme,"control",control.theme.radius), width / 2, height / 2)
         border.width: control.visualFocus ? 2 : 0
         border.color: control.theme.accent
     }
