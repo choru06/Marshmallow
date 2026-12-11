@@ -171,6 +171,7 @@ pub struct State {
     pub output_management: crate::handlers::output_management::OutputManagementState,
     pub output_power: crate::handlers::output_power::OutputPowerState,
     pub gamma_control: crate::handlers::gamma_control::GammaControlState,
+    pub text_input_v1: crate::handlers::text_input_v1::TextInputV1State,
     pub vt_switcher: Option<Box<dyn FnMut(i32) -> Result<(), String>>>,
     pub input_reloader: Option<Box<dyn FnMut(&crate::input_config::InputDeviceConfig)>>,
     pub ipc_server: Option<crate::ipc::IpcServer>,
@@ -199,6 +200,14 @@ pub struct State {
     pub lock: LockState,
     pub lock_epoch: u64,
     pub lock_surface: Option<LockSurface>,
+    /// The lock object that holds the session. Only it may unlock or map
+    /// lock surfaces; another lock is accepted only once its client is gone.
+    pub(crate) lock_owner: Option<
+        smithay::reexports::wayland_protocols::ext::session_lock::v1::server::ext_session_lock_v1::ExtSessionLockV1,
+    >,
+    /// Set while Smithay handles `get_lock_surface` for a lock object that
+    /// does not hold the session, so `new_surface` leaves that surface unused.
+    pub(crate) ignore_lock_surface: bool,
 
     // Input
     pub seat: Seat<State>,
@@ -421,6 +430,7 @@ impl State {
         TabletManagerState::new::<Self>(&dh);
         TextInputManagerState::new::<Self>(&dh);
         InputMethodManagerState::new::<Self, _>(&dh, is_trusted);
+        crate::handlers::text_input_v1::register(&dh);
         VirtualKeyboardManagerState::new::<Self, _>(&dh, is_trusted);
         IdleInhibitManagerState::new::<Self>(&dh);
         SecurityContextState::new::<Self, _>(&dh, is_trusted);
@@ -525,6 +535,7 @@ impl State {
             output_management: crate::handlers::output_management::OutputManagementState::default(),
             output_power: crate::handlers::output_power::OutputPowerState::default(),
             gamma_control,
+            text_input_v1: Default::default(),
             vt_switcher: None,
             input_reloader: None,
             ipc_server: None,
@@ -542,6 +553,8 @@ impl State {
             lock: LockState::Unlocked,
             lock_epoch: 0,
             lock_surface: None,
+            lock_owner: None,
+            ignore_lock_surface: false,
             seat,
             cursor_status: CursorImageStatus::default_named(),
             compositor_cursor_override: None,
@@ -663,6 +676,7 @@ impl State {
         }
         self.extra_outputs.extend(outputs);
         crate::output_config::apply_output_configs(self);
+        crate::handlers::screencopy::prune_outputs(self);
         self.needs_redraw = true;
     }
 
@@ -675,6 +689,7 @@ impl State {
         self.space.unmap_output(output);
         self.rescue_offscreen_windows();
         crate::handlers::output_management::sync_outputs(self);
+        crate::handlers::screencopy::prune_outputs(self);
         self.needs_redraw = true;
     }
 

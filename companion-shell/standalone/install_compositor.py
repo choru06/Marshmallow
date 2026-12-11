@@ -215,6 +215,22 @@ def install_hints(items):
     return hints
 
 
+XWAYLAND_NOTE = ("xwayland-satellite가 없으면 X11 전용 앱이 열리지 않습니다. "
+                 "세션은 시작되지만, 시작할 때마다 로그와 알림으로 안내합니다.")
+
+
+def xwayland_install_lines():
+    """xwayland-satellite가 없을 때 보여 줄 설명과 배포판별 설치 명령. 있으면 빈 목록."""
+    if probe_command("xwayland-satellite"):
+        return []
+    hints = install_hints([{"name": "xwayland-satellite", "ok": False}])
+    lines = [XWAYLAND_NOTE]
+    for distro, label in (("arch", "Arch"), ("fedora", "Fedora"), ("debian", "Ubuntu/Debian")):
+        if distro in hints:
+            lines.append("  %-14s %s" % (label + ":", hints[distro]))
+    return lines
+
+
 def report_dict():
     build, runtime = collect_report()
     required_ok = all(i["ok"] for i in build + runtime if i["required"])
@@ -255,6 +271,8 @@ def cmd_check(args):
         print("필수 항목은 모두 충족했습니다.")
     if missing_rec:
         print("권장 항목 부족(없어도 시작은 가능): " + ", ".join(missing_rec))
+    if "xwayland-satellite" in missing_rec:
+        print("  " + XWAYLAND_NOTE)
     if report["install_hints"]:
         print("\n설치 힌트 (직접 복사해서 실행하세요):")
         for distro, label in (("arch", "Arch"), ("fedora", "Fedora"), ("debian", "Ubuntu/Debian")):
@@ -665,6 +683,9 @@ def cmd_install(args):
     print(portal_note)
     if str(bindir) not in os.environ.get("PATH", "").split(os.pathsep):
         print("\n참고: %s 가 PATH 에 없습니다. 전체 경로로 실행하거나 PATH 에 추가하세요." % bindir)
+    xwayland_lines = xwayland_install_lines()
+    if xwayland_lines:
+        print("\n참고: " + "\n".join(xwayland_lines))
     print("\n다음 단계:")
     print("  1. 안전한 중첩 창 테스트:")
     print("       %s --nested" % session)

@@ -2,10 +2,11 @@
 //! Trusted wlr-output-management subscriptions and atomic configuration plans.
 //!
 //! The registered manager synchronizes observed outputs and accepts logical
-//! position, scale and transform changes. Mode/enable transitions require a
-//! backend transaction that recreates render targets and commits scanout.
-//! Until that is implemented, Test and Apply both reject those transitions
-//! rather than publishing unsupported physical state.
+//! position, scale and transform changes. Native displays also accept any
+//! mode they offer and, except the primary output, being turned off and on;
+//! the backend relights the display before the new state is published. Other
+//! outputs have fixed render targets, so Test and Apply reject mode and
+//! enable changes for them rather than publishing unsupported physical state.
 
 use std::sync::Mutex;
 
@@ -32,7 +33,7 @@ use smithay::{
 };
 
 use crate::{output_config::AdaptiveSyncMode, state::State};
-use validation::{add_plan, validate_plan, validate_fixed_target, Head, ModeSpec, Plan, PlanError};
+use validation::{add_plan, resolve_kms_mode, validate_plan, validate_fixed_target, Head, ModeSpec, Plan, PlanError};
 
 #[derive(Clone, PartialEq)]
 struct Snapshot {
@@ -51,6 +52,8 @@ struct Snapshot {
     scale: f64,
     vrr_capable: bool,
     vrr_enabled: bool,
+    /// A native display: modes and the enabled state can change.
+    reconfigurable: bool,
 }
 
 fn mode_spec(mode: Mode) -> ModeSpec {
@@ -70,6 +73,7 @@ fn snapshots(state: &State) -> Vec<Snapshot> {
             Snapshot {
                 vrr_capable,
                 vrr_enabled,
+                reconfigurable: state.output_reconfigurable(output),
                 output: output.clone(),
                 name: output.name(),
                 description: output.description(),
@@ -644,17 +648,36 @@ fn finish_configuration(
             return;
         }
     }
-    // The current backends allocate their render/scanout targets at
+    // Non-native backends allocate their render/scanout targets at
     // initialization (or host resize), not through this protocol. A logical
     // mode or enabled-state change alone cannot fulfill that hardware
     // request. Test and Apply must reject it before any head is mutated.
+    // Native displays accept any mode they offer.
     if pending.plans.iter().any(|(index, plan)| {
         let row = &current[*index];
-        !validate_fixed_target(row.enabled, row.current, plan)
+        if row.reconfigurable {
+            plan.enabled && resolve_kms_mode(&row.modes, row.current, plan).is_none()
+        } else {
+            !validate_fixed_target(row.enabled, row.current, plan)
+        }
     }) {
         resource.failed();
         return;
     }
+    // Hardware steps for native displays, decided before anything changes.
+    let steps: Vec<HardwareStep> = pending.plans.iter()
+        .filter(|(index, _)| current[*index].reconfigurable)
+        .map(|(index, plan)| {
+            let row = &current[*index];
+            HardwareStep {
+                output: row.output.clone(),
+                was_enabled: row.enabled,
+                enabled: plan.enabled,
+                current: row.current,
+                target: if plan.enabled { resolve_kms_mode(&row.modes, row.current, plan) } else { None },
+            }
+        })
+        .collect();
     if !apply {
         resource.succeeded();
         return;
@@ -662,11 +685,19 @@ fn finish_configuration(
     let plans = pending.plans.clone();
     let outputs = pending.outputs.clone();
     drop(pending);
+    // Relight native displays first: this is the only fallible part. On a
+    // failure, undo what already changed and leave the layout untouched.
+    if let Err(err) = apply_hardware_steps(state, &steps) {
+        tracing::warn!(%err, "output configuration could not be applied");
+        broadcast(state, true);
+        resource.failed();
+        return;
+    }
     // All validation precedes mutation. Smithay's following setters are infallible.
     for (index, plan) in &plans {
         let output = &outputs[*index];
         if !plan.enabled {
-            // Only an already-disabled head can reach this branch.
+            // Already disabled, or turned off by the hardware steps above.
             continue;
         }
         // The selected mode was proven to be the current allocated target.
@@ -730,6 +761,53 @@ fn finish_configuration(
     state.needs_redraw = true;
     broadcast(state, true);
     resource.succeeded();
+}
+
+/// What a configuration asks of one native display.
+struct HardwareStep {
+    output: Output,
+    was_enabled: bool,
+    enabled: bool,
+    current: Option<ModeSpec>,
+    target: Option<ModeSpec>,
+}
+
+/// Turn displays on or off and switch modes. Stops at the first failure and
+/// reverts the steps already taken, newest first.
+fn apply_hardware_steps(state: &mut State, steps: &[HardwareStep]) -> Result<(), String> {
+    enum Done { Enabled(Output, bool), Mode(Output, ModeSpec) }
+    let mut done = Vec::new();
+    let mut result = Ok(());
+    for step in steps {
+        if step.enabled != step.was_enabled {
+            if let Err(err) = state.set_output_enabled(&step.output, step.enabled) {
+                result = Err(err);
+                break;
+            }
+            done.push(Done::Enabled(step.output.clone(), step.was_enabled));
+        }
+        if let (true, Some(target), Some(current)) = (step.enabled, step.target, step.current) {
+            if target != current {
+                if let Err(err) = state.switch_output_mode(&step.output, target) {
+                    result = Err(err);
+                    break;
+                }
+                done.push(Done::Mode(step.output.clone(), current));
+            }
+        }
+    }
+    if result.is_err() {
+        for undo in done.into_iter().rev() {
+            let reverted = match undo {
+                Done::Enabled(output, enabled) => state.set_output_enabled(&output, enabled),
+                Done::Mode(output, mode) => state.switch_output_mode(&output, mode),
+            };
+            if let Err(err) = reverted {
+                tracing::warn!(%err, "reverting an output configuration step failed");
+            }
+        }
+    }
+    result
 }
 
 impl Dispatch<ZwlrOutputConfigurationV1, ConfigurationData> for State {
@@ -1019,6 +1097,21 @@ mod validation {
         plan.mode.map_or(true, |mode| mode == (w,h,r))
     }
 
+    /// The mode a plan asks of a native display: an advertised mode, a custom
+    /// mode equal in size to an advertised one (refresh 0 picks the fastest
+    /// of that size), or the current mode. `None` if it is not offered.
+    pub(super) fn resolve_kms_mode(modes: &[ModeSpec], current: Option<ModeSpec>, plan: &Plan) -> Option<ModeSpec> {
+        if let Some(mode) = plan.mode {
+            return modes.contains(&mode).then_some(mode);
+        }
+        if let Some((width, height, refresh)) = plan.custom_mode {
+            return modes.iter().copied()
+                .filter(|&(w, h, r)| w == width && h == height && (refresh == 0 || r == refresh))
+                .max_by_key(|&(_, _, r)| r);
+        }
+        current
+    }
+
     pub(super) fn validate_plan(
         serial: u32,
         current_serial: u32,
@@ -1139,6 +1232,21 @@ mod validation {
                     assert!(validate_fixed_target(true,current,&logical));
                 }
             }
+        }
+
+        #[test]
+        fn native_display_accepts_only_modes_it_offers() {
+            let modes = [(1920, 1080, 60_000), (1920, 1080, 144_000), (1280, 720, 60_000)];
+            let current = Some((1920, 1080, 60_000));
+            let pick = |plan: Plan| resolve_kms_mode(&modes, current, &plan);
+            assert_eq!(pick(enabled()), current);
+            assert_eq!(pick(Plan { mode: Some((1280, 720, 60_000)), ..enabled() }), Some((1280, 720, 60_000)));
+            assert_eq!(pick(Plan { mode: Some((2560, 1440, 60_000)), ..enabled() }), None);
+            assert_eq!(pick(Plan { custom_mode: Some((1920, 1080, 0)), ..enabled() }), Some((1920, 1080, 144_000)));
+            assert_eq!(pick(Plan { custom_mode: Some((1920, 1080, 60_000)), ..enabled() }), current);
+            assert_eq!(pick(Plan { custom_mode: Some((1920, 1080, 75_000)), ..enabled() }), None);
+            assert_eq!(pick(Plan { custom_mode: Some((800, 600, 0)), ..enabled() }), None);
+            assert_eq!(resolve_kms_mode(&modes, None, &enabled()), None);
         }
 
         #[test]

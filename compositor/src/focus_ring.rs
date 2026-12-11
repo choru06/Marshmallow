@@ -47,21 +47,56 @@ pub const DEFAULT_SHADOW_OPACITY: f32 = 0.24;
 pub const DEFAULT_SHADOW_COLOR: [f32; 4] = [0.137_254_9, 0.094_117_65, 0.125_490_2, 1.0];
 
 /// Which side draws window decorations when a client negotiates xdg-decoration.
+///
+/// `Client`/`Server` are the compositor's preference: they answer a client
+/// that has not asked for a mode (or has unset it), and an explicit
+/// `set_mode` from the client wins. `ForceClient`/`ForceServer` ignore the
+/// client's request. A matching `[[window_rule]] decoration_mode` is always
+/// enforced for that window, whichever spelling it uses.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum DecorationPreference {
     #[default]
     Client,
     Server,
+    ForceClient,
+    ForceServer,
 }
 
 impl DecorationPreference {
-    /// Accepts `client`/`csd` and `server`/`ssd` (ASCII case-insensitive).
+    /// Accepts `client`/`csd`, `server`/`ssd`, `force-client`/`force-csd` and
+    /// `force-server`/`force-ssd` (ASCII case-insensitive, `_` for `-`).
     pub fn parse(value: &str) -> Option<Self> {
-        match value.to_ascii_lowercase().as_str() {
+        match value.to_ascii_lowercase().replace('_', "-").as_str() {
             "client" | "csd" => Some(Self::Client),
             "server" | "ssd" => Some(Self::Server),
+            "force-client" | "force-csd" => Some(Self::ForceClient),
+            "force-server" | "force-ssd" => Some(Self::ForceServer),
             _ => None,
         }
+    }
+
+    /// Whether this preference, taken on its own, picks server-side decorations.
+    pub fn server_side(self) -> bool {
+        matches!(self, Self::Server | Self::ForceServer)
+    }
+
+    /// Whether the client's own request is ignored.
+    pub fn forced(self) -> bool {
+        matches!(self, Self::ForceClient | Self::ForceServer)
+    }
+
+    /// Server-side decorations for one toplevel? `rule` is the matching
+    /// window rule (always enforced), `global` is `[appearance]
+    /// decoration_mode`, and `requested_server` is the client's last
+    /// `set_mode` (`None` before it asks or after `unset_mode`).
+    pub fn resolve_server_side(rule: Option<Self>, global: Self, requested_server: Option<bool>) -> bool {
+        if let Some(rule) = rule {
+            return rule.server_side();
+        }
+        if global.forced() {
+            return global.server_side();
+        }
+        requested_server.unwrap_or_else(|| global.server_side())
     }
 }
 
@@ -294,7 +329,7 @@ pub fn parse_appearance(raw: RawAppearanceConfig) -> Result<AppearanceConfig, St
     }
     if let Some(mode) = raw.decoration_mode {
         config.decoration_mode = DecorationPreference::parse(&mode)
-            .ok_or("appearance.decoration_mode must be client or server")?;
+            .ok_or("appearance.decoration_mode must be client, server, force-client or force-server")?;
     }
     for (name, value, max, target) in [
         ("inner_gap", raw.inner_gap, 32, &mut config.inner_gap),
@@ -706,8 +741,39 @@ mod tests {
         for s in ["server", "ssd", "Server"] {
             assert_eq!(decoration(s).unwrap().decoration_mode, DecorationPreference::Server);
         }
+        for s in ["force-client", "force-csd", "FORCE_CLIENT"] {
+            assert_eq!(decoration(s).unwrap().decoration_mode, DecorationPreference::ForceClient);
+        }
+        for s in ["force-server", "force-ssd", "Force_Server"] {
+            assert_eq!(decoration(s).unwrap().decoration_mode, DecorationPreference::ForceServer);
+        }
         assert!(decoration("both").is_err());
+        assert!(decoration("force").is_err());
         assert!(decoration("").is_err());
+    }
+
+    #[test]
+    fn decoration_policy_honours_client_requests_unless_forced() {
+        use DecorationPreference::{Client, ForceClient, ForceServer, Server};
+        let resolve = DecorationPreference::resolve_server_side;
+        // No request: the global preference answers.
+        assert!(!resolve(None, Client, None));
+        assert!(resolve(None, Server, None));
+        // A client that asks for server-side decorations gets them by default,
+        // and one that draws its own keeps doing so under a server preference.
+        assert!(resolve(None, Client, Some(true)));
+        assert!(!resolve(None, Server, Some(false)));
+        // Forced global modes ignore the request.
+        assert!(!resolve(None, ForceClient, Some(true)));
+        assert!(resolve(None, ForceServer, Some(false)));
+        // A matching window rule is enforced whichever spelling it uses.
+        for (rule, server) in [(Client, false), (ForceClient, false), (Server, true), (ForceServer, true)] {
+            for global in [Client, Server, ForceClient, ForceServer] {
+                for requested in [None, Some(false), Some(true)] {
+                    assert_eq!(resolve(Some(rule), global, requested), server, "{rule:?} {global:?} {requested:?}");
+                }
+            }
+        }
     }
 
     #[test]

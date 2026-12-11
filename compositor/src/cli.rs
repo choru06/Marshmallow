@@ -17,7 +17,9 @@ usage: marshmallow-compositor [options]
   --vkms-output PATH CONNECTOR  experimental headless scanout on unused VKMS only
   --vkms-multi-output PATH A,B[,C]  live Wayland outputs on idle multi-connector VKMS
   --lease-output SOCKET CONNECTOR  explicitly offered host DRM lease, direct GLES scanout
-  --native-output PATH|auto CONNECTOR|auto  libseat native KMS (requires native-session feature)
+  --native-output PATH|auto CONNECTOR|auto  libseat native KMS (requires native-session feature); auto also
+                             lights up every other connected display and displays plugged in later
+  --native-single-output     with --native-output auto, drive only the first connected display
   --native-multi-output PATH|auto A,B[,C]  same-GPU GBM multi-output (requires --native-gbm)
   --native-gbm               allocate scanout buffers using GBM (requires --native-output)
   --native-resume            opt-in VT suspend/resume with fresh KMS buffers
@@ -90,6 +92,7 @@ pub struct Options {
     pub allow_active_takeover: bool,
     /// Opt-in diagnostic refusal of an already active CRTC/plane at first start.
     pub require_idle_output: bool,
+    pub native_single_output: bool,
     pub transform: Option<smithay::utils::Transform>,
     pub xwayland_satellite: bool,
     pub input_devices: Vec<PathBuf>,
@@ -128,6 +131,7 @@ impl Default for Options {
             native_resume: false,
             allow_active_takeover: false,
             require_idle_output: false,
+            native_single_output: false,
             transform: None,
             xwayland_satellite: false,
             input_devices: Vec::new(),
@@ -351,6 +355,7 @@ where
             "--native-resume" => options.native_resume = true,
             "--allow-active-takeover" => options.allow_active_takeover = true,
             "--require-idle-output" => options.require_idle_output = true,
+            "--native-single-output" => options.native_single_output = true,
             "--transform" => {
                 options.transform = Some(crate::input_config::parse_output_transform(&value(&arg)?)?);
             }
@@ -445,8 +450,11 @@ where
     if options.native_gbm && options.native_output.is_none() {
         return Err("--native-gbm requires --native-output".into());
     }
-    if !options.native_multi_connectors.is_empty() && (!options.native_gbm || options.native_resume) {
-        return Err("native multi-output requires --native-gbm and does not yet support --native-resume".into());
+    if !options.native_multi_connectors.is_empty() && !options.native_gbm {
+        return Err("native multi-output requires --native-gbm".into());
+    }
+    if options.native_single_output && (options.native_output.is_none() || !options.native_multi_connectors.is_empty()) {
+        return Err("--native-single-output requires --native-output and conflicts with --native-multi-output".into());
     }
     if options.native_resume && options.native_output.is_none() {
         return Err("--native-resume requires --native-output".into());
@@ -502,6 +510,15 @@ where
     Ok(Command::Run(options))
 }
 
+/// Whether a native session drives displays beyond the primary one: every
+/// display connected at startup and every display plugged in later. Naming
+/// one connector keeps the session on that display; `auto` or an explicit
+/// multi-output list adopts the others unless `--native-single-output`.
+#[cfg_attr(not(feature = "native-session"), allow(dead_code))]
+pub fn adopts_connected_displays(connector: &str, multi_output: bool, single_output: bool) -> bool {
+    !single_output && (multi_output || connector == "auto")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -514,14 +531,17 @@ mod tests {
     }
 
     #[test]
-    fn native_multi_output_requires_gbm_and_disallows_resume() {
+    fn native_multi_output_requires_gbm_and_supports_resume() {
         let args = ["--backend", "headless", "--no-autostart", "--headless-gles", "--render-node", "auto", "--native-multi-output", "auto", "DP-1,HDMI-A-1", "--native-gbm", "--input-auto"];
         let parsed = run(&args).unwrap();
         assert_eq!(parsed.native_multi_connectors, vec!["DP-1", "HDMI-A-1"]);
         assert!(run(&args[..args.len()-2]).is_err());
         let mut resume = args.to_vec();
         resume.push("--native-resume");
-        assert!(run(&resume).is_err());
+        assert!(run(&resume).unwrap().native_resume);
+        let mut single = args.to_vec();
+        single.push("--native-single-output");
+        assert!(run(&single).is_err());
         let mut duplicate = args.to_vec();
         duplicate.extend(["--native-output", "auto", "DP-1"]);
         assert!(run(&duplicate).is_err());
@@ -911,5 +931,17 @@ mod tests {
             parse(["--help"].iter().map(OsString::from)),
             Ok(Command::Help)
         );
+    }
+
+    #[test]
+    fn auto_connector_adopts_every_display_unless_single_output() {
+        assert!(adopts_connected_displays("auto", false, false));
+        assert!(adopts_connected_displays("DP-1", true, false));
+        assert!(!adopts_connected_displays("DP-1", false, false));
+        assert!(!adopts_connected_displays("auto", false, true));
+        let args = ["--backend", "headless", "--no-autostart", "--headless-gles", "--render-node", "auto",
+            "--native-output", "auto", "auto", "--native-gbm", "--input-auto", "--native-resume", "--native-single-output"];
+        assert!(run(&args).unwrap().native_single_output);
+        assert!(run(&["--backend", "headless", "--native-single-output"]).is_err());
     }
 }

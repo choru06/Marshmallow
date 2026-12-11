@@ -30,7 +30,8 @@ pub struct RuleEffect {
     pub pin: Option<bool>,
     /// Compositor-managed frosted backdrop; `Some(false)` suppresses all blur.
     pub blur: Option<bool>,
-    /// Overrides `[appearance] decoration_mode` for the matching window.
+    /// Enforced for the matching window over both `[appearance]
+    /// decoration_mode` and the client's own xdg-decoration request.
     pub decoration_mode: Option<crate::focus_ring::DecorationPreference>,
 }
 
@@ -202,7 +203,7 @@ pub fn parse_window_rules(raw: Vec<RawWindowRule>) -> Result<Vec<WindowRule>, St
                 .as_deref()
                 .map(|mode| {
                     crate::focus_ring::DecorationPreference::parse(mode)
-                        .ok_or_else(|| error("decoration_mode must be client or server"))
+                        .ok_or_else(|| error("decoration_mode must be client, server, force-client or force-server"))
                 })
                 .transpose()?;
             Ok(WindowRule {
@@ -342,7 +343,7 @@ mod tests {
     #[test]
     fn parses_blur_and_decoration_mode_and_rejects_unknown_mode() {
         use crate::focus_ring::DecorationPreference as D;
-        for (text, expected) in [("server", D::Server), ("SSD", D::Server), ("client", D::Client), ("csd", D::Client)] {
+        for (text, expected) in [("server", D::Server), ("SSD", D::Server), ("client", D::Client), ("csd", D::Client), ("force-server", D::ForceServer), ("force-client", D::ForceClient)] {
             let e = effect(
                 RawWindowRule { app_id: Some("kitty".into()), blur: Some(true), decoration_mode: Some(text.into()), ..RawWindowRule::default() },
                 Some("kitty"), None,
@@ -353,7 +354,7 @@ mod tests {
         assert_eq!(effect(RawWindowRule { blur: Some(false), ..valid_raw() }, Some("org.example.Editor"), None).blur, Some(false));
         let error = parse_window_rules(vec![RawWindowRule { decoration_mode: Some("both".into()), ..valid_raw() }])
             .expect_err("unknown mode");
-        assert!(error.contains("window_rule[1]") && error.contains("decoration_mode must be client or server"), "{error}");
+        assert!(error.contains("window_rule[1]") && error.contains("decoration_mode must be client, server, force-client or force-server"), "{error}");
         assert!(parse_window_rules(vec![RawWindowRule { app_id: Some("a".into()), blur: Some(true), ..RawWindowRule::default() }]).is_ok());
         assert!(parse_window_rules(vec![RawWindowRule { app_id: Some("a".into()), decoration_mode: Some("server".into()), ..RawWindowRule::default() }]).is_ok());
     }

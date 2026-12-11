@@ -79,7 +79,8 @@ fn ssd_mode_change_repositions_only_after_acknowledged_commit() {
     server.state.set_maximized(&window.window, true);
     server.roundtrip(&mut client);
     let before = server.state.space.element_location(&window.window);
-    server.state.config.appearance.decoration_mode = DecorationPreference::Client;
+    // The client asked for server-side decorations, so only a forced mode flips it.
+    server.state.config.appearance.decoration_mode = DecorationPreference::ForceClient;
     server.state.refresh_decoration_modes();
     server.roundtrip(&mut client);
     assert!(crate::ssd::window_has_ssd(&window.window, false));
@@ -370,7 +371,7 @@ fn ssd_to_csd_before_first_buffer_releases_reserved_maximized_height() {
     server.roundtrip(&mut client);
     assert_eq!(client.latest_toplevel_size(&toplevel), Some((800, 568)));
 
-    server.state.config.appearance.decoration_mode = DecorationPreference::Client;
+    server.state.config.appearance.decoration_mode = DecorationPreference::ForceClient;
     server.state.refresh_decoration_modes();
     server.roundtrip(&mut client);
     xdg.ack_configure(client.latest_configure(&xdg));
@@ -416,7 +417,7 @@ fn ssd_committed_mode_change_keeps_secondary_output_placement() {
     let mut client = server.connect();
     let window = server.ssd_window(&mut client, 200, 150);
     server.state.space.map_element(window.window.clone(), (900, 132), false);
-    server.state.config.appearance.decoration_mode = DecorationPreference::Client;
+    server.state.config.appearance.decoration_mode = DecorationPreference::ForceClient;
     server.state.refresh_decoration_modes();
     server.roundtrip(&mut client);
     window.xdg.ack_configure(client.latest_configure(&window.xdg));
@@ -1102,11 +1103,141 @@ fn window_rule_decoration_mode_overrides_global_and_follows_reload() {
     assert_eq!(last_decoration_mode(&client, &kitty), Some(WEnum::Value(Mode::ClientSide)));
     assert!(!ssd(&server, &client, &kitty_surface));
 
-    // Reverse direction: global server, rule forces client.
+    // Reverse direction: global server, rule forces client. firefox asked for
+    // client-side decorations, so a plain server preference leaves it alone...
     server.state.config.appearance.decoration_mode = crate::focus_ring::DecorationPreference::Server;
     server.state.config.window_rules = rule("client");
     server.state.refresh_decoration_modes();
     server.roundtrip(&mut client);
     assert_eq!(last_decoration_mode(&client, &kitty), Some(WEnum::Value(Mode::ClientSide)));
+    assert_eq!(last_decoration_mode(&client, &other), Some(WEnum::Value(Mode::ClientSide)));
+    // ...and only a forced server mode overrides its request; the rule still wins for kitty.
+    server.state.config.appearance.decoration_mode = crate::focus_ring::DecorationPreference::ForceServer;
+    server.state.refresh_decoration_modes();
+    server.roundtrip(&mut client);
+    assert_eq!(last_decoration_mode(&client, &kitty), Some(WEnum::Value(Mode::ClientSide)));
     assert_eq!(last_decoration_mode(&client, &other), Some(WEnum::Value(Mode::ServerSide)));
+}
+
+/// Map a toplevel that owns an xdg-decoration object and optionally asks for a mode.
+fn negotiated_decoration_window(
+    server: &mut TestServer,
+    client: &mut crate::test_support::TestClient,
+    request: Option<wayland_protocols::xdg::decoration::zv1::client::zxdg_toplevel_decoration_v1::Mode>,
+) -> (
+    wayland_client::protocol::wl_surface::WlSurface,
+    wayland_protocols::xdg::shell::client::xdg_surface::XdgSurface,
+    wayland_protocols::xdg::decoration::zv1::client::zxdg_toplevel_decoration_v1::ZxdgToplevelDecorationV1,
+) {
+    let qh = client.queue.handle();
+    let surface = client.data.compositor.as_ref().unwrap().create_surface(&qh, ());
+    let xdg = client.data.wm_base.as_ref().unwrap().get_xdg_surface(&surface, &qh, ());
+    let toplevel = xdg.get_toplevel(&qh, ());
+    let decoration = client.data.decoration_manager.as_ref().unwrap().get_toplevel_decoration(&toplevel, &qh, ());
+    if let Some(mode) = request {
+        decoration.set_mode(mode);
+    }
+    surface.commit();
+    server.roundtrip(client);
+    xdg.ack_configure(client.latest_configure(&xdg));
+    let buffer = server.buffer(client, 200, 150);
+    xdg.set_window_geometry(0, 0, 200, 150);
+    surface.attach(Some(&buffer), 0, 0);
+    surface.damage_buffer(0, 0, 200, 150);
+    surface.commit();
+    server.roundtrip(client);
+    std::mem::forget(toplevel);
+    std::mem::forget(buffer);
+    (surface, xdg, decoration)
+}
+
+fn surface_has_ssd(
+    server: &TestServer,
+    client: &crate::test_support::TestClient,
+    surface: &wayland_client::protocol::wl_surface::WlSurface,
+) -> bool {
+    let window = server.state.window_for_surface(&server.surface(client, surface)).unwrap();
+    crate::ssd::window_has_ssd(&window, false)
+}
+
+#[test]
+fn client_decoration_request_wins_over_the_default_preference() {
+    use crate::focus_ring::DecorationPreference;
+    use wayland_client::WEnum;
+    use wayland_protocols::xdg::decoration::zv1::client::zxdg_toplevel_decoration_v1::Mode;
+    let mut server = TestServer::new();
+    assert_eq!(server.state.config.appearance.decoration_mode, DecorationPreference::Client);
+    let mut client = server.connect();
+
+    // An app that does not draw its own frame asks for server-side decorations
+    // and gets the Marshmallow titlebar under the default client preference.
+    let (ssd_surface, _ssd_xdg, ssd) = negotiated_decoration_window(&mut server, &mut client, Some(Mode::ServerSide));
+    assert_eq!(last_decoration_mode(&client, &ssd), Some(WEnum::Value(Mode::ServerSide)));
+    assert!(surface_has_ssd(&server, &client, &ssd_surface));
+    // Without a request the configured preference answers.
+    let (quiet_surface, _quiet_xdg, quiet) = negotiated_decoration_window(&mut server, &mut client, None);
+    assert_eq!(last_decoration_mode(&client, &quiet), Some(WEnum::Value(Mode::ClientSide)));
+    assert!(!surface_has_ssd(&server, &client, &quiet_surface));
+
+    // Under a server preference, an app that draws its own frame keeps it.
+    server.state.config.appearance.decoration_mode = DecorationPreference::Server;
+    let (csd_surface, _csd_xdg, csd) = negotiated_decoration_window(&mut server, &mut client, Some(Mode::ClientSide));
+    assert_eq!(last_decoration_mode(&client, &csd), Some(WEnum::Value(Mode::ClientSide)));
+    assert!(!surface_has_ssd(&server, &client, &csd_surface));
+    // A live reload re-answers windows that never asked, but keeps the requests.
+    server.state.refresh_decoration_modes();
+    server.roundtrip(&mut client);
+    assert_eq!(last_decoration_mode(&client, &quiet), Some(WEnum::Value(Mode::ServerSide)));
+    assert_eq!(last_decoration_mode(&client, &ssd), Some(WEnum::Value(Mode::ServerSide)));
+    assert_eq!(last_decoration_mode(&client, &csd), Some(WEnum::Value(Mode::ClientSide)));
+}
+
+#[test]
+fn mapped_client_can_switch_decoration_mode_and_unset_returns_to_preference() {
+    use wayland_client::WEnum;
+    use wayland_protocols::xdg::decoration::zv1::client::zxdg_toplevel_decoration_v1::Mode;
+    let mut server = TestServer::new();
+    let mut client = server.connect();
+    let (surface, xdg, decoration) = negotiated_decoration_window(&mut server, &mut client, Some(Mode::ClientSide));
+    assert!(!surface_has_ssd(&server, &client, &surface));
+
+    decoration.set_mode(Mode::ServerSide);
+    server.roundtrip(&mut client);
+    assert_eq!(last_decoration_mode(&client, &decoration), Some(WEnum::Value(Mode::ServerSide)));
+    xdg.ack_configure(client.latest_configure(&xdg));
+    surface.commit();
+    server.roundtrip(&mut client);
+    assert!(surface_has_ssd(&server, &client, &surface));
+
+    // unset_mode hands the choice back to the compositor's preference (client).
+    decoration.unset_mode();
+    server.roundtrip(&mut client);
+    assert_eq!(last_decoration_mode(&client, &decoration), Some(WEnum::Value(Mode::ClientSide)));
+    xdg.ack_configure(client.latest_configure(&xdg));
+    surface.commit();
+    server.roundtrip(&mut client);
+    assert!(!surface_has_ssd(&server, &client, &surface));
+}
+
+#[test]
+fn forced_decoration_mode_overrides_requests_and_releasing_it_restores_them() {
+    use crate::focus_ring::DecorationPreference;
+    use wayland_client::WEnum;
+    use wayland_protocols::xdg::decoration::zv1::client::zxdg_toplevel_decoration_v1::Mode;
+    let mut server = TestServer::new();
+    server.state.config.appearance.decoration_mode = DecorationPreference::ForceClient;
+    let mut client = server.connect();
+    let (surface, xdg, decoration) = negotiated_decoration_window(&mut server, &mut client, Some(Mode::ServerSide));
+    assert_eq!(last_decoration_mode(&client, &decoration), Some(WEnum::Value(Mode::ClientSide)));
+    assert!(!surface_has_ssd(&server, &client, &surface));
+
+    // Dropping the force on reload honours the request the client made earlier.
+    server.state.config.appearance.decoration_mode = DecorationPreference::Client;
+    server.state.refresh_decoration_modes();
+    server.roundtrip(&mut client);
+    assert_eq!(last_decoration_mode(&client, &decoration), Some(WEnum::Value(Mode::ServerSide)));
+    xdg.ack_configure(client.latest_configure(&xdg));
+    surface.commit();
+    server.roundtrip(&mut client);
+    assert!(surface_has_ssd(&server, &client, &surface));
 }

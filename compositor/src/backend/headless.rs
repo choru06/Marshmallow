@@ -28,7 +28,7 @@ use smithay::{
     wayland::dmabuf::DmabufFeedbackBuilder,
 };
 
-use super::{kms_recovery::RecoveryBudget, Backend, PendingPresentation};
+use super::{buffer_age::BufferAges, kms_recovery::RecoveryBudget, Backend, PendingPresentation};
 use crate::{drm_probe::{FlipCompletion, VkmsOutput}, render, state::State};
 
 /// The target is declared before the renderer so GPU storage is dropped first.
@@ -41,12 +41,18 @@ enum RenderTarget {
 pub struct HeadlessBackend {
     target: RenderTarget,
     damage_tracker: OutputDamageTracker,
+    /// How old each direct scanout buffer is in `damage_tracker` frames.
+    buffer_ages: BufferAges<2>,
     vkms: Option<VkmsOutput>,
     /// Opt-in software ramp size (`MARSHMALLOW_VIRTUAL_GAMMA`) for non-KMS outputs; the ramp is accepted but never scanned out.
     virtual_gamma: Option<usize>,
     kms_source: Option<RegistrationToken>,
     kms_generation: u64,
     suspended_mode: Option<smithay::reexports::drm::control::Mode>,
+    /// The connector the output was driving when the session paused. Resume
+    /// goes back to the same display even when it was opened with `auto`.
+    #[cfg_attr(not(feature = "native-session"), allow(dead_code))]
+    suspended_connector: Option<String>,
     pub(super) pending_presentation: Option<PendingPresentation>,
     fatal: bool,
     watchdog_armed: bool,
@@ -151,6 +157,17 @@ impl HeadlessBackend {
             RenderTarget::Gles { renderer, .. } | RenderTarget::GlesDirect { renderer, .. } => render::capture_rgba_cached(renderer, scene, gles),
         }
     }
+    /// Bring this backend's retained screencopy target up to date.
+    pub fn capture_screencopy(&mut self, scene: &render::Scene<'_>,
+        pixman: &mut Option<render::screencopy_target::ScreencopyTarget<Image<'static, 'static>>>,
+        gles: &mut Option<render::screencopy_target::ScreencopyTarget<GlesRenderbuffer>>,
+    ) -> Result<(), render::ScreenshotError> {
+        match &mut self.target {
+            RenderTarget::Pixman { renderer, .. } => render::screencopy_target::refresh(renderer, scene, pixman),
+            RenderTarget::Gles { renderer, .. } | RenderTarget::GlesDirect { renderer, .. } =>
+                render::screencopy_target::refresh(renderer, scene, gles),
+        }
+    }
     pub fn is_kms(&self) -> bool {
         self.vkms.is_some() || self.is_suspended()
     }
@@ -202,6 +219,7 @@ impl HeadlessBackend {
         if self.is_suspended() { return Ok(()); }
         let output = self.vkms.as_mut().filter(|output| output.is_native()).ok_or("missing native output")?;
         self.suspended_mode = Some(output.drm_mode());
+        self.suspended_connector = Some(output.connector_name().to_owned());
         // The generation bump also invalidates an armed recovery timer: the
         // resume path builds a fresh output with a full modeset anyway.
         self.kms_generation = self.kms_generation.wrapping_add(1);
@@ -232,6 +250,9 @@ impl HeadlessBackend {
         renderer.cleanup_texture_cache().map_err(|err| err.to_string())?;
         // The CRTC was ours before the VT switch; whatever the other VT left on it
         // (fbcon, a greeter, another compositor) is replaced by a full modeset.
+        // Reopen the connector this output used at pause time, which may differ
+        // from the configured one after a hot-plug fallback.
+        let connector = self.suspended_connector.as_deref().unwrap_or(connector);
         let kms = VkmsOutput::open_native(session, path, connector, gbm.then_some(&mut *renderer), Some(mode), true)?;
         let mut targets = kms.export_targets().map_err(|err| err.to_string())?;
         for target in &mut targets {
@@ -243,8 +264,90 @@ impl HeadlessBackend {
         self.vkms = Some(kms);
         self.kms_source = Some(token);
         self.suspended_mode = None;
+        self.suspended_connector = None;
         self.reset_damage(output);
         Ok(())
+    }
+
+    /// Bring a secondary output back after the primary has resumed. It is
+    /// opened again on the primary's fresh DRM file, with the same display,
+    /// the same mode and its own EGL context, and fresh scanout buffers.
+    #[cfg(feature = "native-session")]
+    pub fn resume_native_extra(&mut self, primary: &HeadlessBackend, output: &Output) -> Result<(), String> {
+        let Some(mode) = self.suspended_mode else { return Ok(()); };
+        let connector = self.suspended_connector.clone().ok_or("suspended output lost its connector name")?;
+        let primary = primary.vkms.as_ref().filter(|kms| kms.is_native()).ok_or("primary output has not resumed")?;
+        let RenderTarget::GlesDirect { images, renderer } = &mut self.target else {
+            return Err("native resume requires direct GLES".into());
+        };
+        renderer.cleanup_texture_cache().map_err(|err| err.to_string())?;
+        let kms = VkmsOutput::open_native_extra(primary, &connector, primary.uses_gbm().then_some(&mut *renderer), Some(mode))?;
+        let mut targets = kms.export_targets().map_err(|err| err.to_string())?;
+        for target in &mut targets {
+            let _binding = renderer.bind(target).map_err(|err| err.to_string())?;
+        }
+        *images = Some(targets);
+        self.vkms = Some(kms);
+        self.suspended_mode = None;
+        self.suspended_connector = None;
+        self.reset_damage(output);
+        Ok(())
+    }
+
+    /// Light this output's display with another mode it offers, keeping the
+    /// EGL context, the wl_output and the DRM event reader. On `Err` the bool
+    /// says whether the output is left without a usable scanout: when the
+    /// previous mode could be restored, the output keeps drawing.
+    #[cfg(feature = "native-session")]
+    pub fn switch_native_mode(&mut self, output: &Output, spec: ((i32, i32), i32)) -> Result<(), (bool, String)> {
+        let kms = self.vkms.as_ref().filter(|kms| kms.is_native()).ok_or((false, "not a native display".to_owned()))?;
+        if kms.mode() == spec { return Ok(()); }
+        if !kms.offered_mode_specs().contains(&spec) {
+            return Err((false, "the display does not offer that mode".into()));
+        }
+        let gbm = kms.uses_gbm();
+        let RenderTarget::GlesDirect { images, renderer } = &mut self.target else {
+            return Err((false, "native output is not a direct GLES target".into()));
+        };
+        renderer.cleanup_texture_cache().map_err(|err| (false, err.to_string()))?;
+        let kms = self.vkms.take().ok_or((false, "missing KMS output".to_owned()))?;
+        // The old scanout buffers are freed with the old KMS state.
+        *images = None;
+        self.pending_presentation = None;
+        let (kms, outcome) = match kms.switch_mode(spec, gbm.then_some(&mut *renderer)) {
+            Ok(kms) => (kms, Ok(())),
+            Err((Some(kms), err)) => (kms, Err(err)),
+            Err((None, err)) => return Err((true, err)),
+        };
+        let targets = kms.export_targets().map_err(|err| err.to_string()).and_then(|mut targets| {
+            for target in &mut targets {
+                let _binding = renderer.bind(target).map_err(|err| err.to_string())?;
+            }
+            Ok(targets)
+        });
+        let (size, refresh) = kms.mode();
+        self.vkms = Some(kms);
+        match targets {
+            Ok(targets) => *images = Some(targets),
+            Err(err) => return Err((true, err)),
+        }
+        if let Some(period) = super::frame_clock::FrameClock::interval_for(refresh) {
+            self.pacer.period = period;
+        }
+        self.recovery_pending = false;
+        self.recovery.record_success();
+        output.change_current_state(Some(Mode { size: size.into(), refresh }), None, None, None);
+        self.reset_damage(output);
+        outcome.map_err(|err| (false, err))
+    }
+
+    /// Kernel connector name of the display this output drives.
+    #[cfg(feature = "native-session")]
+    pub fn connector_name(&self) -> Option<&str> {
+        match &self.vkms {
+            Some(kms) => Some(kms.connector_name()),
+            None => self.suspended_connector.as_deref(),
+        }
     }
 
     #[cfg(feature = "native-session")]
@@ -417,6 +520,7 @@ impl HeadlessBackend {
 
     pub fn reset_damage(&mut self, output: &Output) {
         self.damage_tracker = OutputDamageTracker::from_output(output);
+        self.buffer_ages.invalidate();
     }
 
     pub fn gamma_length(&self) -> Option<usize> {
@@ -453,7 +557,7 @@ impl HeadlessBackend {
                 render_target(renderer, image, &mut self.damage_tracker, self.vkms.as_mut(), scene, force_redraw, true),
             RenderTarget::GlesDirect { renderer, images } => {
                 let vkms = self.vkms.as_mut().ok_or("missing direct scanout output")?;
-                render_direct(renderer, images.as_mut().ok_or("missing direct scanout buffers")?, &mut self.damage_tracker, vkms, scene)
+                render_direct(renderer, images.as_mut().ok_or("missing direct scanout buffers")?, &mut self.damage_tracker, &mut self.buffer_ages, vkms, scene)
             }
         }
     }
@@ -462,18 +566,39 @@ impl HeadlessBackend {
 /// Draw the complete scene directly into the exact KMS back buffer. No
 /// copy_framebuffer, map_texture, channel conversion or CPU buffer mapping.
 /// Buffer age 0 is conservative while the two targets alternate.
+/// Draw into the back scanout buffer and flip to it. The buffer still holds
+/// the frame drawn into it two flips ago, so only the damage since then is
+/// redrawn (buffer age); unknown contents are redrawn in full.
 fn render_direct(
     renderer: &mut GlesRenderer, images: &mut [Dmabuf; 2],
-    tracker: &mut OutputDamageTracker, vkms: &mut VkmsOutput, scene: &render::Scene<'_>,
+    tracker: &mut OutputDamageTracker, ages: &mut BufferAges<2>, vkms: &mut VkmsOutput, scene: &render::Scene<'_>,
 ) -> Result<Option<RenderElementStates>, String> {
     let index = vkms.back_index().map_err(|err| err.to_string())?;
+    let result = draw_direct(renderer, images, tracker, ages, vkms, scene, index);
+    if result.is_err() {
+        // A partly drawn or never flipped buffer no longer matches the
+        // tracker's history.
+        ages.invalidate();
+    }
+    result
+}
+
+fn draw_direct(
+    renderer: &mut GlesRenderer, images: &mut [Dmabuf; 2],
+    tracker: &mut OutputDamageTracker, ages: &mut BufferAges<2>, vkms: &mut VkmsOutput, scene: &render::Scene<'_>,
+    index: usize,
+) -> Result<Option<RenderElementStates>, String> {
     let elements = render::scene_elements(renderer, scene);
     let mut framebuffer = renderer.bind(&mut images[index]).map_err(|err| err.to_string())?;
-    let result = tracker.render_output(renderer, &mut framebuffer, 0, &elements, scene.clear_color())
+    let clear = scene.clear_color();
+    let age = ages.begin(index, [clear.r(), clear.g(), clear.b(), clear.a()]);
+    let result = tracker.render_output(renderer, &mut framebuffer, age, &elements, clear)
         .map_err(|err| format!("{err:?}"))?;
     if result.damage.is_none() {
+        // Nothing was drawn, so the buffer keeps its older contents.
         return Ok(None);
     }
+    ages.drawn(index);
     let states = result.states;
     let sync = result.sync;
     drop(framebuffer);
@@ -545,8 +670,15 @@ fn create_gles(render_node: Option<&Path>) -> Result<GlesRenderer, String> {
         // SAFETY: same exclusive ownership, on Mesa surfaceless platform.
         unsafe { EGLDisplay::new(EGLSurfacelessDisplay) }.map_err(|err| err.to_string())?
     };
-    let context = EGLContext::new(&display).map_err(|err| err.to_string())?;
-    // SAFETY: fresh context, never current on another thread.
+    gles_on_display(&display)
+}
+
+/// A renderer with its own unshared context on a Smithay-owned EGL display.
+#[allow(unsafe_code)]
+fn gles_on_display(display: &EGLDisplay) -> Result<GlesRenderer, String> {
+    let context = EGLContext::new(display).map_err(|err| err.to_string())?;
+    // SAFETY: fresh context, used only on the event-loop thread and never
+    // current on another one.
     unsafe { GlesRenderer::new(context) }.map_err(|err| err.to_string())
 }
 
@@ -589,7 +721,6 @@ pub fn init_multi_vkms(path: &Path, names: &[String]) -> Result<(HeadlessBackend
 /// Physical multi-output uses one seat-owned DRM file and a distinct
 /// EGL context for each output, all on the same EGL display/render node.
 #[cfg(feature = "native-session")]
-#[allow(unsafe_code)]
 pub fn init_multi_native(session: &smithay::backend::session::libseat::LibSeatSession,
     path: &Path, names: &[String], render_node: &Path,
 ) -> Result<(HeadlessBackend, Output, Vec<VirtualOutput>), String> {
@@ -602,10 +733,9 @@ pub fn init_multi_native(session: &smithay::backend::session::libseat::LibSeatSe
     }
     let mut renderers = vec![create_gles(Some(render_node))?];
     for _ in 1..names.len() {
-        let context = EGLContext::new(renderers[0].egl_context().display()).map_err(|err| err.to_string())?;
-        // SAFETY: freshly created unshared context, event-loop thread only.
-        // EGLDisplay is the same Smithay-owned handle for every output.
-        renderers.push(unsafe { GlesRenderer::new(context) }.map_err(|err| err.to_string())?);
+        // Every output uses the same Smithay-owned EGLDisplay handle.
+        let renderer = gles_on_display(renderers[0].egl_context().display())?;
+        renderers.push(renderer);
     }
     let kms = VkmsOutput::open_multi_native(session, path, names, &mut renderers)?;
     let mut outputs = kms.into_iter().zip(renderers).zip(names);
@@ -622,6 +752,25 @@ pub fn init_multi_native(session: &smithay::backend::session::libseat::LibSeatSe
         extra.push(VirtualOutput { output, backend, lock_surface: None, dirty: true, lock_epoch: None });
     }
     Ok((backend, output, extra))
+}
+
+/// A display plugged in while the session runs, or found at startup next to
+/// the primary display. It gets its own EGL context on the primary's EGL
+/// display, so client buffers import the same way on every output.
+#[cfg(feature = "native-session")]
+pub fn init_native_extra(primary: &HeadlessBackend, connector: &str, position: (i32, i32)) -> Result<VirtualOutput, String> {
+    let RenderTarget::GlesDirect { renderer: primary_renderer, .. } = &primary.target else {
+        return Err("additional displays need direct GLES scanout on the primary output".into());
+    };
+    let primary_kms = primary.vkms.as_ref().filter(|kms| kms.is_native())
+        .ok_or("additional displays need an active native primary output")?;
+    // The same Smithay-owned EGLDisplay handle the primary renders with.
+    let mut renderer = gles_on_display(primary_renderer.egl_context().display())?;
+    let kms = VkmsOutput::open_native_extra(primary_kms, connector, primary_kms.uses_gbm().then_some(&mut renderer), None)?;
+    let (size, refresh) = kms.mode();
+    let (backend, output) = init_named_output(size, refresh, Some(kms), true, None, true, Some(renderer), Some(connector.to_owned()))?;
+    output.change_current_state(None, None, None, Some(position.into()));
+    Ok(VirtualOutput { output, backend, lock_surface: None, dirty: true, lock_epoch: None })
 }
 
 pub fn init_leased(socket: &Path, connector: &str, render_node: Option<&Path>) -> Result<(HeadlessBackend, Output), String> {
@@ -656,7 +805,7 @@ fn init_output(size: (i32, i32), refresh: i32, vkms: Option<VkmsOutput>, gles: b
 fn init_named_output(size: (i32, i32), refresh: i32, vkms: Option<VkmsOutput>, gles: bool, render_node: Option<&Path>, direct: bool, prepared_renderer: Option<GlesRenderer>, name: Option<String>) -> Result<(HeadlessBackend, Output), String> {
     let size: Size<i32, Physical> = size.into();
     let buffer_size = size.to_logical(1).to_buffer(1, Transform::Normal);
-    let gbm = prepared_renderer.is_some();
+    let gbm = vkms.as_ref().is_some_and(VkmsOutput::uses_gbm);
     let target = if direct {
         let mut renderer = match prepared_renderer {
             Some(renderer) => renderer,
@@ -701,6 +850,13 @@ fn init_named_output(size: (i32, i32), refresh: i32, vkms: Option<VkmsOutput>, g
             }}.into(),
         },
     );
+    // A native display advertises every mode it offers; output management
+    // can switch between them. Other KMS targets keep their one mode.
+    if let Some(kms) = vkms.as_ref().filter(|kms| kms.is_native()) {
+        for ((width, height), refresh) in kms.offered_mode_specs() {
+            output.add_mode(Mode { size: (width, height).into(), refresh });
+        }
+    }
     output.change_current_state(Some(mode), Some(Transform::Normal), None, Some((0, 0).into()));
     output.set_preferred(mode);
     let damage_tracker = OutputDamageTracker::from_output(&output);
@@ -709,6 +865,7 @@ fn init_named_output(size: (i32, i32), refresh: i32, vkms: Option<VkmsOutput>, g
         HeadlessBackend {
             target,
             damage_tracker,
+            buffer_ages: BufferAges::default(),
             watchdog_armed: false,
             direct_scanout: false,
             pacer: FramePacer::new(refresh),
@@ -717,6 +874,7 @@ fn init_named_output(size: (i32, i32), refresh: i32, vkms: Option<VkmsOutput>, g
             kms_source: None,
             kms_generation: 0,
             suspended_mode: None,
+            suspended_connector: None,
             pending_presentation: None,
             fatal: false,
             recovery: RecoveryBudget::default(),
@@ -892,18 +1050,23 @@ pub fn schedule_virtual_frames(state: &mut State) -> Result<(), String> {
     }
     let pending = matches!(state.lock, crate::state::LockState::Pending(_));
     let epoch = state.lock_epoch;
-    for (index, extra) in state.extra_outputs.iter_mut().enumerate() {
+    for extra in state.extra_outputs.iter_mut() {
         if extra.backend.busy() || extra.backend.failed() || extra.backend.is_suspended() || extra.backend.halted() { continue; }
         let dirty = extra.dirty || (pending && extra.lock_epoch != Some(epoch));
         if let Some(deadline) = extra.backend.pacer.deadline(now, dirty) {
+            // Outputs come and go while a timer is armed, so find this one
+            // by name when it fires instead of by its position in the list.
+            let name = extra.output.name();
             if let Err(err) = handle.insert_source(Timer::from_deadline(deadline), move |_, _, state| {
-                if let Some(extra) = state.extra_outputs.get_mut(index) {
-                    let now = Instant::now();
-                    if let Some(deadline) = extra.backend.pacer.not_before(now) {
-                        return TimeoutAction::ToInstant(deadline);
-                    }
-                    extra.backend.pacer.start(now);
+                let Some(index) = state.extra_outputs.iter().position(|extra| extra.output.name() == name) else {
+                    return TimeoutAction::Drop;
+                };
+                let extra = &mut state.extra_outputs[index];
+                let now = Instant::now();
+                if let Some(deadline) = extra.backend.pacer.not_before(now) {
+                    return TimeoutAction::ToInstant(deadline);
                 }
+                extra.backend.pacer.start(now);
                 if !matches!(&state.backend, Backend::Headless(backend) if backend.failed()) {
                     state.render_virtual(index);
                 }

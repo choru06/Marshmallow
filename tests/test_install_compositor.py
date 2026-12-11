@@ -93,6 +93,32 @@ class CheckTest(unittest.TestCase):
             code, _, _ = run(["check", "--json"])
         self.assertEqual(code, 1)
 
+    def test_missing_xwayland_explains_x11_apps(self):
+        required = {"cargo", "pkg-config", "qs", "python3", "busctl"}
+        with self.patched(command=lambda n: n in required):
+            code, out, _ = run(["check"])
+        self.assertEqual(code, 0)
+        self.assertIn(ic.XWAYLAND_NOTE, out)
+        self.assertIn("sudo pacman -S --needed", out)
+        with self.patched():
+            code, out, _ = run(["check"])
+        self.assertEqual(code, 0)
+        self.assertNotIn(ic.XWAYLAND_NOTE, out)
+
+    def test_xwayland_install_lines(self):
+        with mock.patch.object(ic, "probe_command", lambda name: name != "xwayland-satellite"):
+            lines = ic.xwayland_install_lines()
+        self.assertEqual(lines[0], ic.XWAYLAND_NOTE)
+        self.assertIn("X11 전용 앱이 열리지 않습니다", lines[0])
+        joined = "\n".join(lines)
+        for command in ("sudo pacman -S --needed xwayland-satellite", "sudo dnf install xwayland-satellite",
+                        "sudo apt install xwayland-satellite"):
+            self.assertIn(command, joined)
+        # Only the satellite: other missing tools must not leak into this note.
+        self.assertNotIn("grim", joined)
+        with mock.patch.object(ic, "probe_command", lambda name: True):
+            self.assertEqual(ic.xwayland_install_lines(), [])
+
     def test_missing_recommended_still_passes(self):
         required = {"cargo", "pkg-config", "qs", "python3", "busctl"}
         with self.patched(command=lambda n: n in required):
@@ -280,6 +306,16 @@ class InstallTest(InstallBase):
         self.assertIn("MARSHMALLOW_SHELL_DIR", text)
         self.assertIn("companion-shell", text)
         self.assertIn("marshmallow-compositor", text)
+
+    def test_install_mentions_missing_xwayland_only_when_missing(self):
+        for present in (False, True):
+            with self.subTest(present=present):
+                with mock.patch.object(ic, "probe_command",
+                                       lambda name: present or name != "xwayland-satellite"):
+                    code, out, err = self.install()
+                self.assertEqual(code, 0, err)
+                self.assertEqual(ic.XWAYLAND_NOTE in out, not present)
+                self.assertEqual("sudo dnf install xwayland-satellite" in out, not present)
 
     def test_session_wrapper_exports_daemon_default(self):
         self.install()

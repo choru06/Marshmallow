@@ -23,6 +23,13 @@ Usage: marshmallow-session.sh [--nested | --native] [options]
   --log PATH redirect compositor output to PATH, rotating the old file to PATH.prev
              (native default: $XDG_STATE_HOME/marshmallow/compositor.log,
               or $HOME/.local/state/marshmallow/compositor.log; nested: terminal)
+  --safe-mode
+             with --native, start with built-in default settings, no XWayland and a
+             software cursor (also used automatically after an early start failure)
+  --recovery-status
+             print the recorded native start failures and the next start mode as JSON
+  --reset-recovery
+             forget recorded start failures so the next login uses your settings again
   --check    report required and optional runtime tools, then exit without starting
   --dry-run  print the environment and command, execute nothing
   --help     show this help
@@ -38,6 +45,8 @@ mode=nested
 dry=0
 takeover=0
 check=0
+safe=0
+recovery=
 xwayland=1
 transform=
 log_path=
@@ -47,6 +56,9 @@ while [ "$#" -gt 0 ]; do
         --native) mode=native ;;
         --allow-active-takeover) takeover=1 ;;
         --no-xwayland) xwayland=0 ;;
+        --safe-mode) safe=1 ;;
+        --recovery-status) recovery=status ;;
+        --reset-recovery) recovery=reset ;;
         --transform|--log)
             option=$1
             [ "$#" -ge 2 ] || { printf '%s requires a value.\n' "$option" >&2; exit 2; }
@@ -68,6 +80,10 @@ while [ "$#" -gt 0 ]; do
 done
 if [ "$takeover" = 1 ] && [ "$mode" != native ]; then
     echo '--allow-active-takeover requires --native.' >&2
+    exit 2
+fi
+if [ "$safe" = 1 ] && [ "$mode" != native ]; then
+    echo '--safe-mode requires --native.' >&2
     exit 2
 fi
 
@@ -111,6 +127,16 @@ if [ -z "${MARSHMALLOW_DAEMON:-}" ]; then
     fi
 fi
 export MARSHMALLOW_DAEMON
+# Native starts run through the start-failure guard of the selected shell tree.
+start_guard=
+if [ -n "$SHELL_START" ] && [ -r "${SHELL_START%/*}/standalone/compositor_start_guard.py" ]; then
+    start_guard=${SHELL_START%/*}/standalone/compositor_start_guard.py
+fi
+if [ -n "$recovery" ]; then
+    [ -n "$start_guard" ] || { echo 'Start recovery helper not found (set MARSHMALLOW_SHELL_DIR).' >&2; exit 1; }
+    command -v python3 >/dev/null 2>&1 || { echo 'python3 is required for start recovery.' >&2; exit 1; }
+    exec python3 -B "$start_guard" "$recovery"
+fi
 
 resolve_compositor() {
     location=$(command -v "$1" 2>/dev/null) || return 1
@@ -150,6 +176,8 @@ if [ "$check" = 1 ]; then
     for tool in xwayland-satellite xdg-desktop-portal-wlr wlr-randr grim slurp gammastep wlsunset; do
         if location=$(command -v "$tool" 2>/dev/null); then
             printf 'optional: %s: %s\n' "$tool" "$location"
+        elif [ "$tool" = xwayland-satellite ]; then
+            printf '%s\n' 'optional: xwayland-satellite: missing (X11-only apps will not open; install the xwayland-satellite package)'
         else
             printf 'optional: %s: missing\n' "$tool"
         fi
@@ -175,6 +203,8 @@ export XDG_SESSION_DESKTOP=marshmallow
 export XDG_SESSION_TYPE=wayland
 export MARSHMALLOW_STANDALONE=1
 export MARSHMALLOW_COMPOSITOR=marshmallow
+# Set again below only when this launch has no X11 support; never inherit it.
+unset MARSHMALLOW_XWAYLAND_MISSING
 # Cursor size default (a user-supplied value wins); the theme is propagated only when set.
 XCURSOR_SIZE="${XCURSOR_SIZE:-24}"
 export XCURSOR_SIZE
@@ -220,8 +250,17 @@ else
 fi
 spawn="$spawn"'sh "$SHELL_START" --run'
 [ -z "$transform" ] || set -- "$@" --transform "$transform"
-if [ "$xwayland" = 1 ] && command -v xwayland-satellite >/dev/null 2>&1; then
-    set -- "$@" --xwayland-satellite
+xwayland_state=off
+if [ "$xwayland" = 1 ]; then
+    if command -v xwayland-satellite >/dev/null 2>&1; then
+        xwayland_state=on
+        set -- "$@" --xwayland-satellite
+    else
+        # Say so instead of letting X11-only apps fail silently. The shell
+        # launcher (start.sh --run) turns this into a desktop notification.
+        xwayland_state=missing
+        export MARSHMALLOW_XWAYLAND_MISSING=1
+    fi
 fi
 set -- "$@" --spawn "$spawn"
 
@@ -231,15 +270,40 @@ if [ "$dry" = 1 ]; then
         "XDG_SESSION_TYPE=$XDG_SESSION_TYPE" "MARSHMALLOW_STANDALONE=$MARSHMALLOW_STANDALONE" \
         "MARSHMALLOW_COMPOSITOR=$MARSHMALLOW_COMPOSITOR" "SHELL_START=$SHELL_START"
     printf 'log=%s\n' "${log_path:-terminal}"
+    printf 'xwayland=%s\n' "$xwayland_state"
+    if [ "$mode" = native ] && [ -n "$start_guard" ]; then
+        printf 'recovery=%s\n' "$start_guard"
+    else
+        printf '%s\n' 'recovery=none'
+    fi
+    [ "$safe" = 0 ] || printf '%s\n' 'safe_mode=requested'
     printf 'command: '
     shell_quote "$compositor"
     for arg in "$@"; do printf ' '; shell_quote "$arg"; done
     printf '\n'
     exit 0
 fi
+xwayland_warning='marshmallow-session: xwayland-satellite not found; X11-only apps will not open. Install the xwayland-satellite package, or pass --no-xwayland to silence this.'
+if [ "$mode" = native ] && [ -n "$start_guard" ] && command -v python3 >/dev/null 2>&1; then
+    # The guard records early failures, retries once in safe mode, keeps the
+    # failed start's log and tells the user once the shell is running.
+    case "$log_path" in /*) ;; *) log_path=$(pwd -P)/$log_path ;; esac
+    # The guard rotates the log, so it also writes the missing-XWayland warning.
+    [ "$xwayland_state" = missing ] || xwayland_warning=
+    if [ "$safe" = 1 ]; then
+        exec python3 -B "$start_guard" run --log "$log_path" --note "$xwayland_warning" --safe-mode -- "$compositor" "$@"
+    fi
+    exec python3 -B "$start_guard" run --log "$log_path" --note "$xwayland_warning" -- "$compositor" "$@"
+fi
+if [ "$safe" = 1 ]; then
+    echo 'Safe mode needs python3 and the start recovery helper (set MARSHMALLOW_SHELL_DIR).' >&2
+    exit 1
+fi
 if [ -n "$log_path" ]; then
     mkdir -p -- "$(dirname -- "$log_path")"
     if [ -e "$log_path" ]; then mv -f -- "$log_path" "$log_path.prev"; fi
+    [ "$xwayland_state" != missing ] || printf '%s\n' "$xwayland_warning" >>"$log_path"
     exec "$compositor" "$@" >>"$log_path" 2>&1
 fi
+[ "$xwayland_state" != missing ] || printf '%s\n' "$xwayland_warning" >&2
 exec "$compositor" "$@"

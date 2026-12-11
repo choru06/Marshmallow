@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Experimental native session. Device access is mediated by libseat, not
 //! direct opens of privileged primary DRM or input nodes.
-use std::{cell::RefCell, rc::Rc, collections::{HashMap, HashSet}, hash::Hash, fs::File, os::fd::{AsFd, OwnedFd}, path::{Path, PathBuf}};
+use std::{cell::RefCell, rc::Rc, collections::{BTreeSet, HashMap, HashSet}, hash::Hash, fs::File, os::fd::{AsFd, OwnedFd}, path::{Path, PathBuf}};
 
 use smithay::{
     backend::{
@@ -161,7 +161,9 @@ pub fn register(
     device_id: u64,
     resume: Option<ResumeConfig>,
     controller: Option<crate::controller_device::Config>,
+    hotplug: Rc<RefCell<Hotplug>>,
 ) -> Result<Box<dyn FnMut(&crate::input_config::InputDeviceConfig)>, String> {
+    let resume_hotplug = hotplug.clone();
     let tracker = Rc::new(RefCell::new(InputTracker::default()));
     let reload_tracker = tracker.clone();
     let mut input_token = install_input(handle, session.clone(), input, tracker.clone())?;
@@ -188,7 +190,10 @@ pub fn register(
                     _ => return,
                 };
                 match result {
-                    Ok(()) => tracing::info!("native session suspended"),
+                    Ok(()) => {
+                        state.suspend_native_extras();
+                        tracing::info!("native session suspended");
+                    }
                     Err(err) => state.fail_kms(&err),
                 }
             }
@@ -205,6 +210,8 @@ pub fn register(
                     let source = crate::native_session::input(&session, &config.input_paths, config.input_auto)?;
                     let Backend::Headless(backend) = &mut state.backend else { return Err("missing native backend".into()); };
                     backend.resume_native(&session, &primary, &config.connector, config.gbm, &state.output, &handle)?;
+                    // Secondary outputs share the primary's new DRM file.
+                    state.resume_native_extras();
                     input_token = install_input(&handle, session.clone(), source, tracker.clone())?;
                     controller_token = crate::controller_device::install(&handle, session.clone(), controller.as_ref());
                     // Force a new keyboard focus calculation after clearing grabs.
@@ -216,7 +223,14 @@ pub fn register(
                     Ok(())
                 })();
                 match result {
-                    Ok(()) => tracing::info!("native session resumed with fresh KMS buffers"),
+                    Ok(()) => {
+                        tracing::info!("native session resumed with fresh KMS buffers");
+                        // Displays may have been plugged in or out meanwhile.
+                        state.reconcile_primary_connector();
+                        if !matches!(&state.backend, Backend::Headless(backend) if backend.failed()) {
+                            reconcile_hotplug(state, &mut resume_hotplug.borrow_mut());
+                        }
+                    }
                     Err(err) => state.fail_kms(&err),
                 }
             }
@@ -242,7 +256,7 @@ pub fn register(
                 // the session; the same display coming back turns it on.
                 state.reconcile_primary_connector();
                 if matches!(&state.backend, Backend::Headless(backend) if backend.failed()) { return; }
-                reconcile_hotplug(state);
+                reconcile_hotplug(state, &mut hotplug.borrow_mut());
             }
             _ => {}
         }
@@ -256,44 +270,82 @@ pub fn register(
     Ok(reloader)
 }
 
+/// Which displays this session lights up beyond the primary one.
+pub struct Hotplug {
+    /// Adopt every connected display, at startup and whenever one is
+    /// plugged in. Off when a single connector was named explicitly.
+    adopt_new: bool,
+    /// Displays that failed to come up. They are not tried again until they
+    /// are unplugged, so a GPU without a free CRTC is not asked for a full
+    /// modeset on every udev event.
+    rejected: BTreeSet<String>,
+}
+
+impl Hotplug {
+    pub fn shared(adopt_new: bool) -> Rc<RefCell<Self>> {
+        Rc::new(RefCell::new(Self { adopt_new, rejected: BTreeSet::new() }))
+    }
+}
+
+/// Light up the displays that are already connected when the session
+/// starts, next to the one the primary output took.
+pub fn adopt_connected_displays(state: &mut State, hotplug: &RefCell<Hotplug>) {
+    reconcile_hotplug(state, &mut hotplug.borrow_mut());
+}
+
 /// Re-probe after a connector change: retire disconnected secondary outputs
-/// (rescuing their windows and dropping gamma, power, VRR and cursor state)
-/// and report newly connected connectors, which need a session restart to
-/// be adopted. Nothing here may panic or fail the whole session.
-fn reconcile_hotplug(state: &mut State) {
-    use crate::drm_probe::plan::{diff_connectors, ConnectorSnapshot};
-    let snapshot = |output: &smithay::output::Output, backend: &crate::backend::headless::HeadlessBackend, connected: bool| {
-        ConnectorSnapshot {
-            name: output.name(),
-            connected,
-            crtc: backend.crtc_id(),
-            mode: output.current_mode().map(|mode| {
-                (u16::try_from(mode.size.w).unwrap_or(0), u16::try_from(mode.size.h).unwrap_or(0), u32::try_from(mode.refresh).unwrap_or(0))
-            }),
+/// (rescuing their windows and dropping gamma, power, VRR and cursor state),
+/// then light up newly connected displays when the session adopts them.
+/// Nothing here may panic or fail the whole session: a display that cannot
+/// be driven is skipped and reported.
+fn reconcile_hotplug(state: &mut State, hotplug: &mut Hotplug) {
+    use crate::drm_probe::plan::{forget_unplugged, plan_hotplug, OwnedConnector};
+    let Backend::Headless(primary) = &state.backend else { return };
+    if primary.failed() || primary.is_suspended() { return; }
+    let mut owned = Vec::new();
+    if let Some(name) = primary.connector_name() {
+        owned.push(OwnedConnector { name: name.to_owned(), primary: true, ready: true, crtc: primary.crtc_id() });
+    }
+    for extra in &state.extra_outputs {
+        let name = extra.backend.connector_name().map_or_else(|| extra.output.name(), str::to_owned);
+        owned.push(OwnedConnector {
+            name,
+            primary: false,
+            ready: extra.backend.is_suspended() || extra.backend.check_native_connector().is_ok(),
+            crtc: extra.backend.crtc_id(),
+        });
+    }
+    let connected = match primary.connected_connector_names() {
+        Ok(names) => Some(names),
+        Err(err) => {
+            tracing::warn!(%err, "cannot enumerate connectors after hotplug");
+            None
         }
     };
-    let previous: Vec<ConnectorSnapshot> = state.extra_outputs.iter()
-        .map(|extra| snapshot(&extra.output, &extra.backend, true)).collect();
-    let mut current: Vec<ConnectorSnapshot> = state.extra_outputs.iter()
-        .map(|extra| snapshot(&extra.output, &extra.backend, extra.backend.check_native_connector().is_ok())).collect();
-    if let Backend::Headless(primary) = &state.backend {
-        match primary.connected_connector_names() {
-            Ok(names) => {
-                let owned: Vec<String> = state.outputs().map(|output| output.name()).collect();
-                current.extend(names.into_iter().filter(|name| !owned.contains(name))
-                    .map(|name| ConnectorSnapshot { name, connected: true, crtc: None, mode: None }));
+    if let Some(connected) = &connected {
+        forget_unplugged(&mut hotplug.rejected, connected);
+    }
+    let plan = plan_hotplug(&owned, connected.as_deref(), hotplug.adopt_new, &hotplug.rejected);
+    for name in &plan.retire {
+        let Some(index) = state.extra_outputs.iter().position(|extra| {
+            extra.backend.connector_name().map_or_else(|| extra.output.name() == *name, |connector| connector == name.as_str())
+        }) else { continue };
+        tracing::info!(output = %name, crtcs = ?plan.reclaimed_crtcs, "connector disconnected; removing output");
+        state.retire_extra_output(index);
+    }
+    if !hotplug.adopt_new {
+        if let Some(connected) = &connected {
+            for name in connected.iter().filter(|name| !owned.iter().any(|owned| owned.name == **name)) {
+                tracing::info!(connector = %name, "display connected; not adopted because a single connector was chosen");
             }
-            Err(err) => tracing::warn!(%err, "cannot enumerate connectors after hotplug"),
         }
     }
-    let diff = diff_connectors(&previous, &current);
-    for name in &diff.added {
-        tracing::info!(connector = %name, "new connector detected; restart the session to adopt it");
-    }
-    for name in &diff.removed {
-        let Some(index) = state.extra_outputs.iter().position(|extra| extra.output.name() == *name) else { continue };
-        tracing::info!(output = %name, crtcs = ?diff.reclaimed_crtcs, "connector disconnected; removing output");
-        state.retire_extra_output(index);
+    for name in plan.adopt {
+        if let Err(err) = state.adopt_native_output(&name) {
+            tracing::warn!(connector = %name, %err, "cannot light up the connected display; it stays off until it is plugged in again");
+            hotplug.rejected.insert(name);
+        }
+        if matches!(&state.backend, Backend::Headless(backend) if backend.failed()) { return; }
     }
 }
 
