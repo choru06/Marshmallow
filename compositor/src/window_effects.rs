@@ -23,6 +23,9 @@ use crate::focus_ring::AppearanceConfig;
 const MAX_EDGE: i32 = 4096;
 /// Maximum number of cached buffers.
 pub const CACHE_CAPACITY: usize = 64;
+/// CPU RGBA payload retained by this cache (renderer-side textures and
+/// in-flight render elements have separate ownership).
+const CACHE_BYTE_BUDGET: usize = 256 * 1024 * 1024;
 /// Inactive windows get a flatter, tighter resting shadow.
 pub const INACTIVE_OPACITY_FACTOR: f32 = 0.55;
 pub const INACTIVE_RADIUS_FACTOR: f32 = 0.75;
@@ -370,6 +373,13 @@ struct Entry {
     margin: i32,
 }
 
+impl Entry {
+    fn byte_len(&self) -> usize {
+        // Raster dimensions are positive and bounded by MAX_EDGE.
+        self.size.0 as usize * self.size.1 as usize * 4
+    }
+}
+
 /// Where a cached buffer lands relative to its window rectangle.
 #[derive(Clone, Copy, Debug)]
 pub struct Placement {
@@ -428,15 +438,25 @@ impl WindowEffectsCache {
             }
         } else {
             let raster = make()?;
+            let bytes = raster.pixels.len();
+            if bytes > CACHE_BYTE_BUDGET {
+                return None;
+            }
+            // The slot's previous buffer (older size or parameters) is stale.
+            entries.retain(|e| !(e.key.layer == key.layer && e.key.slot == key.slot));
+            // Evict before copying the new raster into MemoryRenderBuffer.
+            // A count cap alone admits 64 * 64 MiB of RGBA payload.
+            let mut retained_bytes: usize = entries.iter().map(Entry::byte_len).sum();
+            while retained_bytes > CACHE_BYTE_BUDGET - bytes || entries.len() >= CACHE_CAPACITY {
+                let evicted = entries.pop_back()?;
+                retained_bytes -= evicted.byte_len();
+            }
             let buffer = MemoryRenderBuffer::from_slice(
                 &raster.pixels, Fourcc::Abgr8888, (raster.width, raster.height), 1,
                 Transform::Normal, None);
-            // The slot's previous buffer (older size or parameters) is stale.
-            entries.retain(|e| !(e.key.layer == key.layer && e.key.slot == key.slot));
             entries.push_front(Entry {
                 key, buffer, size: (raster.width, raster.height), margin: raster.margin,
             });
-            entries.truncate(CACHE_CAPACITY);
             self.generated.set(self.generated.get() + 1);
         }
         entries.front().map(|e| f(&e.buffer, Placement { raster: e.size, margin: e.margin }))
@@ -723,6 +743,34 @@ mod tests {
         cache.with_shadow(0, 100, 80, &p, 1, true, |_, _| ()).unwrap();
         cache.with_shadow(0, 100, 80, &q, 1, true, |_, _| ()).unwrap();
         assert_eq!(cache.generated(), before + 2);
+    }
+
+    #[test]
+    fn cache_evicts_lru_by_pixel_bytes_before_count_limit() {
+        let cache = WindowEffectsCache::default();
+        // Exercise the actual buffer cache without expensive SDF rasterization.
+        // Each entry is a legal maximum-size RGBA raster (64 MiB).
+        let key = |slot| Key {
+            layer: Layer::Ring, slot, width: MAX_EDGE, height: MAX_EDGE,
+            corner_radius: 0, scale: 1, active: false, params: 0,
+        };
+        let raster = || Some(Raster {
+            pixels: vec![0; MAX_EDGE as usize * MAX_EDGE as usize * 4],
+            width: MAX_EDGE, height: MAX_EDGE, margin: 0,
+        });
+        for slot in 0..4 {
+            cache.get_or_insert(key(slot), raster, |_, _| ()).unwrap();
+        }
+        // Touch slot 0 so slot 1, not slot 0, is the least recently used.
+        cache.get_or_insert(key(0), || panic!("cache hit regenerated"), |_, _| ()).unwrap();
+        cache.get_or_insert(key(4), raster, |_, _| ()).unwrap();
+        let entries = cache.entries.borrow();
+        let bytes: usize = entries.iter().map(|e| e.size.0 as usize * e.size.1 as usize * 4).sum();
+        assert!(bytes <= 256 * 1024 * 1024);
+        assert_eq!(entries.len(), 4);
+        assert!(entries.iter().any(|e| e.key == key(0)));
+        assert!(!entries.iter().any(|e| e.key == key(1)));
+        assert_eq!(cache.generated(), 5);
     }
 
     #[test]
