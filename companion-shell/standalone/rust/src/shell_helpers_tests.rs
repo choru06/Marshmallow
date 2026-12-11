@@ -1,0 +1,201 @@
+// SPDX-License-Identifier: MIT
+use super::*;
+
+#[test]
+fn routes_are_bounded_and_unambiguous() {
+    let parse = |value: Value, ipv6| parse_routes(value.to_string().as_bytes(), ipv6);
+    assert_eq!(parse(json!([{"dst":"default","gateway":"192.168.0.1","dev":"wlan0","metric":600}]), false),
+        Some(vec![json!({"device":"wlan0","gateway":"192.168.0.1","metric":600})]));
+    assert_eq!(parse(json!([{"dst":"default","nexthops":[{"gateway":"fe80::1","dev":"a"},{"dev":"b"},{"dev":"b"}]}]), true),
+        Some(vec![json!({"device":"a","gateway":"fe80::1","metric":null}), json!({"device":"b","gateway":null,"metric":null})]));
+    assert_eq!(parse(json!([]), false), Some(vec![]));
+    for bad in [json!({}), json!([1]), json!([{"dst":"10.0.0.0/8","dev":"a"}]), json!([{"dst":"default","dev":"a","type":"blackhole"}]),
+                json!([{"dst":"default","dev":"a","metric":-1}]), json!([{"dst":"default","dev":"a","gateway":"fe80::1"}]),
+                json!([{"dst":"default","dev":"a","via":{}}]), json!([{"dst":"default","dev":"a","nhid":3}]),
+                json!([{"dst":"default","dev":"a\u{202e}"}]), json!([{"dst":"default","nexthops":[]}]),
+                json!([{"dst":"default","dev":"a","gateway":"0.0.0.0"}])] {
+        assert_eq!(parse(bad.clone(), false), None, "{bad}");
+    }
+}
+
+#[test]
+fn nameservers_are_literal_addresses() {
+    assert_eq!(parse_dns("# c\nnameserver 1.1.1.1 ; x\nsearch lan\nnameserver fe80::1%wlan0\nnameserver 1.1.1.1\n"),
+        Some(vec!["1.1.1.1".into(), "fe80::1%wlan0".into()]));
+    for bad in ["nameserver", "nameserver a", "nameserver 1.1.1.1 2", "nameserver 0.0.0.0", "nameserver 1.1.1.1%a", "nameserver fe80::1%"] {
+        assert_eq!(parse_dns(bad), None, "{bad}");
+    }
+}
+
+#[test]
+fn addresses_skip_loopback_and_unusable_entries() {
+    let link = |extra: Value| json!([
+        {"ifname":"lo","flags":["LOOPBACK","UP"],"addr_info":[]},
+        {"ifname":"wlan0","flags":["UP"],"operstate":"UP","addr_info":[
+            {"family":"inet6","scope":"link","local":"fe80::2","prefixlen":64},
+            {"family":"inet","scope":"global","local":"10.0.0.2","prefixlen":24},
+            {"family":"inet6","scope":"global","local":"2001:db8::1","prefixlen":64,"tentative":true}, extra]}]);
+    let parse = |value: Value| parse_addresses(value.to_string().as_bytes());
+    assert_eq!(parse(link(json!({"family":"link","scope":"x"}))), Some(json!({"interfaces":[{"name":"wlan0","linkState":"up","addresses":[
+        {"family":4,"address":"10.0.0.2","prefix":24},{"family":6,"address":"fe80::2","prefix":64}]}]})));
+    for bad in [json!({"family":"inet","scope":"global","local":"10.0.0.2","prefixlen":33}),
+                json!({"family":"inet","scope":"global","local":"::2","prefixlen":3}), json!({"scope":"global"})] {
+        assert_eq!(parse(link(bad.clone())), None, "{bad}");
+    }
+}
+
+#[test]
+fn literal_folders_and_zones_are_validated() {
+    for bad in ["", "relative", "~", "/a//b", "/a/../b", "/a\\b", "/a\n", "/a\u{202e}"] {
+        assert_eq!(file_folder(bad).unwrap_err().code, "place-invalid", "{bad:?}");
+    }
+    assert_eq!(file_place("root").unwrap_err().code, "place-invalid");
+    for zone in ["UTC", "Asia/Seoul", "Etc/GMT+9", "America/Argentina/Buenos_Aires"] { assert!(valid_zone(zone), "{zone}"); }
+    for zone in ["", "/UTC", "Asia/", "../x", "Asia//Seoul", "한국", "a b", &"a".repeat(129)] { assert!(!valid_zone(zone), "{zone}"); }
+    for (kind, target, expected) in [("zone", "", "UTC"), ("ntp", "yes", "on"), ("clock", "on", "off")] {
+        assert_eq!(time_settings(Some((kind, target, expected))).unwrap_err().code, "time-choice");
+    }
+}
+
+#[test]
+fn a_paste_lease_expires_in_wall_and_boot_time() {
+    let second = Duration::from_secs(1);
+    let lease = Lease::new("10000", 10_500, second).unwrap();
+    assert_eq!(lease.remaining(10_500, second), Some(second));
+    assert_eq!(lease.remaining(11_900, second), Some(Duration::from_millis(100)));
+    for (wall, boot) in [(12_000, second), (9_999, second), (10_600, Duration::from_millis(2500))] {
+        assert_eq!(lease.remaining(wall, boot), None);
+    }
+    for (issued, wall) in [("10000", 12_000), ("10000", 9_999), ("", 0), ("010", 10), ("x", 1), ("99999999999999999", 1)] {
+        assert!(Lease::new(issued, wall, second).is_none(), "{issued}");
+    }
+    assert!(window_uuid("{01234567-89ab-cdef-0123-456789abcdef}") && window_uuid("01234567-89ab-cdef-0123-456789abcdef"));
+    assert!(!window_uuid("") && !window_uuid("01234567-89ab-cdef-0123-456789abcdeg"));
+}
+
+const NAME: &str = "marshmallow-20261207-123456-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.webm";
+
+#[test]
+fn only_private_recordings_of_this_shell_open() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+    for name in [NAME, "marshmallow-native-1760000000-123456789-12-0.webm"] { assert!(recording_name(name)); }
+    for name in ["a.webm", "marshmallow-.webm", "marshmallow-native-1-2-3-4.webm", "marshmallow-20261207-123456-A.webm"] {
+        assert!(!recording_name(name), "{name}");
+    }
+    let root = env::temp_dir().join(format!("mm-recording-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let folder = root.join("Recordings");
+    fs::create_dir_all(&folder).unwrap();
+    let target = folder.join(NAME);
+    let write = |path: &Path, data: &[u8], mode| {
+        fs::write(path, data).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    };
+    let folders = [folder.clone()];
+    let open = |path: &Path| Recording::open(path.to_str().unwrap(), &folders);
+    write(&target, b"\x1a\x45\xdf\xa3test", 0o600);
+    let recording = open(&target).unwrap();
+    assert_eq!(recording.info.size(), 8);
+    // Replaced after it was checked.
+    fs::remove_file(&target).unwrap();
+    write(&target, b"\x1a\x45\xdf\xa3next", 0o600);
+    assert!(recording.recheck().is_err());
+    assert!(open(&folder.join("..").join("Recordings").join(NAME)).is_err());
+    write(&root.join(NAME), b"\x1a\x45\xdf\xa3test", 0o600);
+    assert!(open(&root.join(NAME)).is_err(), "outside");
+    fs::hard_link(&target, root.join("link")).unwrap();
+    assert!(open(&target).is_err(), "hard link");
+    fs::remove_file(root.join("link")).unwrap();
+    write(&target, b"\x1a\x45\xdf\xa3test", 0o644);
+    assert!(open(&target).is_err(), "public");
+    write(&target, b"wrong text", 0o600);
+    assert!(open(&target).is_err(), "magic");
+    fs::remove_file(&target).unwrap();
+    symlink("/dev/null", &target).unwrap();
+    assert!(open(&target).is_err(), "symlink");
+    fs::remove_file(&target).unwrap();
+    assert!(Command::new("mkfifo").args(["-m", "600"]).arg(&target).status().unwrap().success());
+    assert!(open(&target).is_err(), "fifo");
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn only_the_audio_sinks_are_listed() {
+    let status = "PipeWire 'x'\n └─ Clients:\n\nAudio\n ├─ Devices:\n │      40. Card [alsa]\n │  \n ├─ Sinks:\n │  *   52. 내장 스피커 [vol: 0.55 MUTED]\n │      60. USB. DAC\n │  \n ├─ Sources:\n │  *   53. Mic [vol: 1.00]\n\nVideo\n ├─ Sinks:\n │      70. No\n";
+    assert_eq!(parse_sinks(status), json!({"sinks":[{"id":52,"name":"내장 스피커"},{"id":60,"name":"USB. DAC"}],"defaultSink":52}));
+    assert_eq!(parse_sinks(""), json!({"sinks":[],"defaultSink":null}));
+    assert_eq!((percent("0"), percent("100"), percent("101"), percent("-1"), percent("")), (Some(0), Some(100), None, None, None));
+    assert_eq!((fraction(5), fraction(100)), ("0.05".into(), "1.00".into()));
+}
+
+#[test]
+fn a_shortcut_links_the_first_matching_entry_and_never_overwrites() {
+    assert!(launchable("[Desktop Entry]\nType = Application\n[Desktop Action x]\nHidden=true\n"));
+    for bad in ["Type=Application", "[Desktop Entry]\nType=Link", "[Desktop Entry]\nType=Application\nHidden=True"] { assert!(!launchable(bad), "{bad}"); }
+    let root = env::temp_dir().join(format!("mm-shortcut-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let (own, shared, desktop) = (root.join("own"), root.join("shared"), root.join("desktop"));
+    for dir in [own.join("applications"), shared.join("applications"), desktop.clone()] { fs::create_dir_all(dir).unwrap(); }
+    let entry = shared.join("applications/a.desktop");
+    fs::write(&entry, "[Desktop Entry]\nType=Application\n").unwrap();
+    let roots = [own.clone(), shared];
+    let link = |id: &str| desktop_shortcut(id, &roots, &desktop).map_err(|error| error.code);
+    assert!(link("a").is_ok());
+    assert_eq!(fs::read_link(desktop.join("Marshmallow-a.desktop")).unwrap(), entry.canonicalize().unwrap());
+    assert_eq!(link("a.desktop"), Err("shortcut-exists"));
+    // A hidden entry of the user's own wins over the shared one.
+    fs::write(own.join("applications/a.desktop"), "[Desktop Entry]\nType=Application\nHidden=true\n").unwrap();
+    assert_eq!((link("a"), link("b")), (Err("desktop-entry"), Err("desktop-entry")));
+    for bad in ["", "../a", "-a", "a b"] { assert_eq!(shortcut(bad).unwrap_err().code, "shortcut-id", "{bad}"); }
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn only_exact_requests_are_dispatched() {
+    for bad in [&[][..], &["storage", "x"], &["lock"], &["volume", "101"], &["mic", "off"], &["recording", "delete", "/x"], &["time-settings", "zone"], &["file-place"]] {
+        assert!(dispatch(&bad.iter().map(|arg| arg.to_string()).collect::<Vec<_>>()).is_none(), "{bad:?}");
+    }
+}
+
+struct TimeService { zone: String, stuck: bool }
+#[zbus::interface(name = "org.freedesktop.timedate1")]
+impl TimeService {
+    #[zbus(property)]
+    fn timezone(&self) -> String { self.zone.clone() }
+    #[zbus(property, name = "CanNTP")]
+    fn can_ntp(&self) -> bool { false }
+    #[zbus(property, name = "NTP")]
+    fn ntp(&self) -> bool { false }
+    #[zbus(property, name = "NTPSynchronized")]
+    fn synchronized(&self) -> bool { false }
+    fn list_timezones(&self) -> Vec<String> { vec!["UTC".into(), "Asia/Seoul".into()] }
+    fn set_timezone(&mut self, zone: String, interactive: bool) -> zbus::fdo::Result<()> {
+        if interactive { return Err(zbus::fdo::Error::Failed("prompt".into())); }
+        if zone == "Asia/Seoul" && !self.stuck { self.zone = zone; }
+        Ok(())
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "requires a private dbus-daemon executable; explicitly run in CI"]
+async fn private_bus_time_changes_are_confirmed() {
+    for stuck in [false, true] {
+        let bus = super::super::tests::PrivateBus::start();
+        let client = bus.client().await;
+        assert_eq!(clock_soon(&client).await, None, "no service");
+        let server = bus.client().await;
+        server.object_server().at(TIMEDATE_PATH, TimeService { zone: "UTC".into(), stuck }).await.unwrap();
+        server.request_name(TIMEDATE).await.unwrap();
+        assert_eq!(set_clock(&client, "zone", "Asia/Seoul", "Europe/Paris").await.unwrap_err().code, "time-changed");
+        assert_eq!(set_clock(&client, "zone", "Europe/Paris", "UTC").await.unwrap_err().code, "time-choice");
+        assert_eq!(set_clock(&client, "ntp", "on", "off").await.unwrap_err().code, "time-choice");
+        let result = set_clock(&client, "zone", "Asia/Seoul", "UTC").await;
+        if stuck {
+            let error = result.unwrap_err();
+            assert_eq!((error.code, error.value.unwrap()["zone"].as_str()), ("time-unconfirmed", Some("UTC")));
+        } else {
+            assert_eq!(result.unwrap(),
+                json!({"zone":"Asia/Seoul","canNtp":false,"ntp":false,"synchronized":false,"zones":["Asia/Seoul","UTC"]}));
+        }
+    }
+}

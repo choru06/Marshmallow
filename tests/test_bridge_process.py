@@ -53,7 +53,9 @@ class BridgeProcessTests(unittest.TestCase):
         quickshell = imports / "Quickshell"
         io = quickshell / "Io"
         io.mkdir(parents=True)
-        (quickshell / "qmldir").write_text("module Quickshell\nScope 1.0 Scope.qml\n")
+        (quickshell / "qmldir").write_text("module Quickshell\nsingleton Quickshell 1.0 Quickshell.qml\nScope 1.0 Scope.qml\n")
+        (quickshell / "Quickshell.qml").write_text(
+            "pragma Singleton\nimport QtQml\nQtObject { function env(name) { return null; } }\n")
         (quickshell / "Scope.qml").write_text("import QtQml\nQtObject { default property list<QtObject> data }\n")
         (io / "qmldir").write_text("module Quickshell.Io\nProcess 1.0 Process.qml\nStdioCollector 1.0 StdioCollector.qml\n")
         (io / "StdioCollector.qml").write_text(
@@ -63,7 +65,10 @@ QtObject {
     property var command: []
     property var environment: ({})
     property bool running: false
-    property var processId: running ? 1234 : null
+    // Drive the PID from explicit fixture state, not a Python setProperty
+    // override of a live QML binding (which can reevaluate on runningChanged).
+    property var pendingPid: 0
+    property var processId: running ? (deferStart ? pendingPid : 1234) : null
     property bool failStart: false
     property bool deferStart: false
     property bool exitOnStart: false
@@ -260,20 +265,42 @@ QtObject {
         self.assertTrue(self.results[-1]["ok"])
 
     def test_pre_pid_timeout_never_signals_the_process_group(self):
-        self.worker.setProperty("deferStart", True)
-        self.worker.setProperty("processId", 0)
-        self.request.setProperty("timeoutMs", 30)
-        self.start()
-        QTest.qWait(80)
-        self.assertEqual(variant(self.worker.property("kills")), [])
-        self.assertEqual(self.results, [{"ok": False, "error": "timeout"}])
-        self.assertFalse(self.request.property("running"))
-        self.worker.setProperty("processId", 1234)
+        for pid in (0, None):
+            with self.subTest(pid=pid):
+                self.worker.setProperty("deferStart", True)
+                self.worker.setProperty("pendingPid", pid)
+                self.request.setProperty("timeoutMs", 30)
+                self.start()
+                # Assert the fixture actually represents the pre-PID state.
+                self.assertEqual(variant(self.worker.property("processId")), pid)
+                before = len(self.results)
+                QTest.qWait(80)
+                self.assertEqual(variant(self.worker.property("kills")), [])
+                self.assertEqual(self.results[before:], [{"ok": False, "error": "timeout"}])
+                self.assertFalse(self.request.property("running"))
         self.worker.setProperty("deferStart", False)
         self.request.setProperty("timeoutMs", 45000)
         self.start()
+        self.assertEqual(variant(self.worker.property("processId")), 1234)
         self.finish('{"ok":true}')
         self.assertTrue(self.results[-1]["ok"])
+
+    def test_late_pid_notification_terminates_only_once(self):
+        self.worker.setProperty("deferStart", True)
+        self.assertTrue(self.worker.setProperty("pendingPid", 0))
+        self.start()
+        self.assertEqual(variant(self.worker.property("processId")), 0)
+        # Cancellation may already be in flight while the provider still
+        # reports running. Simulate that observation without changing running.
+        self.request.setProperty("timedOut", True)
+        self.assertTrue(self.worker.setProperty("pendingPid", 1234))
+        self.assertEqual(variant(self.worker.property("kills")), [9])
+        call(self.request, "workerStateChanged", self.request.property("serial"))
+        self.assertEqual(variant(self.worker.property("kills")), [9])
+        call(self.worker, "finish", 9, 1)
+        QTest.qWait(20)
+        self.assertEqual(self.results, [{"ok": False, "error": "timeout"}])
+        self.assertFalse(self.request.property("running"))
 
     def test_start_failure_after_watchdog_finishes_without_exit(self):
         self.worker.setProperty("deferStart", True)

@@ -10,15 +10,15 @@ const logic = new Function(logicSource.replace(/^\.pragma library\s*$/m,"") + "\
 const Qt = {NoModifier:0, KeypadModifier:16, ShiftModifier:1, ControlModifier:2, AltModifier:4,
     LeftButton:1, RightButton:2, MiddleButton:4, BackButton:8, ForwardButton:16};
 function fixture() {
-    let observation=logic.fresh(), sources=[], keyState={observation,sources}, notify=null;
+    let observation=logic.fresh(), sources=[], keyState={observation,sources}, notify=null, observe=null;
     const publishedKeys = {};
-    Object.defineProperties(publishedKeys, {
-        observation:{get:()=>observation,set:v=>{observation=v;}},
-        sources:{get:()=>sources,set:v=>{sources=v;if(notify)notify();}}
+    Object.defineProperties(publishedKeys,{
+        observation:{get:()=>observation,set:v=>{const prior=observation; observation=v; if(prior!==v && observe)observe();}},
+        sources:{get:()=>sources,set:v=>{const prior=sources; sources=v; if(prior!==v && notify)notify();}}
     });
     const ctx=vm.createContext({
-        Logic:logic, Qt, testing:true, windowActive:true, testPad:{activeFocus:true},
-        keyGroup:"basic", sessionGeneration:0, touchObservation:logic.freshTouch(), penObservation:[], publishedKeys,
+        Logic:logic, Qt, publishedKeys, testing:true, windowActive:true, testPad:{activeFocus:true},
+        keyGroup:"basic", sessionGeneration:0, touchObservation:logic.freshTouch(), penObservation:[],
         keyId:key=>key===65?"a":key===37?"left":""
     });
     Object.defineProperties(ctx, {
@@ -30,7 +30,7 @@ function fixture() {
         const at=cardSource.indexOf("    function "+name+"(");
         if(at>=0)vm.runInContext(cardSource.slice(at,cardSource.indexOf("\n    }",at)+6),ctx);
     }
-    return {ctx, onPublish(fn){notify=fn;}, key(scan,key,down,repeat=false,modifiers=0){
+    return {ctx, onPublish(fn){notify=fn;}, onObservation(fn){observe=fn;}, key(scan,key,down,repeat=false,modifiers=0){
         const event={nativeScanCode:scan,key,modifiers,isAutoRepeat:repeat,accepted:false};
         ctx.handleKey(event,down);
         return event.accepted;
@@ -81,4 +81,50 @@ test("pointer observations preserve held key identity and clear only held state 
     assert.equal(f.ctx.observation.held.length,0);
     assert.deepEqual(Array.from(f.ctx.observation.seen),["a"]);
     assert.equal(f.ctx.observation.pointer.length,5);
+});
+
+test("reset during observation publication retires the pending source publication",()=>{
+    const f=fixture();
+    f.onObservation(()=>{
+        f.onObservation(null);
+        f.ctx.newSession();
+    });
+    assert.equal(f.key(30,65,true),true);
+    assert.equal(f.ctx.heldKeySources.length,0);
+    assert.equal(f.ctx.observation.held.length,0);
+    assert.equal(f.ctx.observation.seen.length,0);
+    assert.equal(f.key(30,65,false),false);
+    assert.equal(f.key(30,37,true),true);
+    assert.deepEqual(Array.from(f.ctx.observation.held),["left"]);
+});
+test("repeat does not republish the same source or fixed observation",()=>{
+    const f=fixture(); let sources=0,observations=0;
+    f.onPublish(()=>sources++); f.onObservation(()=>observations++);
+    assert.equal(f.key(30,65,true),true);
+    assert.equal(f.key(30,65,true,true),true);
+    assert.equal(f.key(30,65,false,true),true);
+    assert.equal(sources,1);
+    assert.equal(observations,1);
+    assert.equal(f.key(30,65,false),true);
+    assert.equal(sources,2);
+    assert.equal(observations,2);
+});
+
+test("a reset from the observation notification cannot publish the retired source afterward",()=>{
+    const f=fixture();
+    let reset=false;
+    f.onObservation(()=>{
+        if(reset || !f.ctx.observation.held.length) return;
+        reset=true;
+        f.ctx.newSession();
+    });
+    assert.equal(f.key(30,65,true),true);
+    assert.equal(reset,true);
+    assert.equal(f.ctx.heldKeySources.length,0);
+    assert.equal(f.ctx.observation.held.length,0);
+    assert.equal(f.ctx.observation.seen.length,0);
+    assert.equal(f.key(30,65,false),false);
+    f.onObservation(null);
+    assert.equal(f.key(30,65,true),true);
+    assert.equal(f.ctx.heldKeySources.length,1);
 });

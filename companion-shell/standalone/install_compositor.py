@@ -5,15 +5,20 @@
 하위 명령:
   check      빌드·실행 사전 조건 점검 (--json 지원)
   install    빌드(선택) 후 <prefix>/bin 에 설치. sudo 는 절대 자동 실행하지 않습니다.
-  uninstall  설치 매니페스트에 적힌 파일만 제거. 사용자 compositor.toml 은 보존합니다.
+  uninstall  매니페스트와 일치하는 파일만 제거. 설치 후 변경된 파일과 사용자 설정은 보존합니다.
+
+경로만 기록한 구버전 제거 시에는 로컬 빌드 산출물·생성 템플릿으로 확인한 파일만 제거합니다.
+별도 위치에 보관한 원본은 uninstall --build-dir 또는 --compositor-bin/--daemon-bin 으로 지정합니다.
 """
 
 import argparse
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
+import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import secrets
 import shutil
 import stat
 import subprocess
@@ -273,26 +278,6 @@ def config_dir():
     return Path(base) / "marshmallow"
 
 
-def atomic_write(path, data, mode=None):
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(prefix="." + path.name + ".", dir=str(path.parent))
-    try:
-        with os.fdopen(fd, "wb") as handle:
-            handle.write(data)
-            handle.flush()
-            os.fsync(handle.fileno())
-        if mode is not None:
-            os.chmod(tmp, mode)
-        os.replace(tmp, path)
-    except BaseException:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
-        raise
-
-
 def publish_new_config(path, data):
     """Publish a complete starter file only if the name is still absent."""
     path = Path(path)
@@ -318,16 +303,9 @@ def publish_new_config(path, data):
         os.unlink(tmp)
 
 
-def copy_executable(src, dst):
-    atomic_write(dst, Path(src).read_bytes(), 0o755)
-
-
-def session_script_text(prefix):
-    """설치용 세션의 셸·compositor·daemon 경로를 고정하고 사용자 override는 유지."""
-    source = REPO / "companion-shell" / "standalone" / "marshmallow-session.sh"
-    text = source.read_text(encoding="utf-8")
+def session_header(prefix):
     shell_dir = REPO / "companion-shell"
-    header = (
+    return (
         "# --- install_compositor.py 가 추가한 설정 (이미 지정한 값은 유지) ---\n"
         '[ -n "${MARSHMALLOW_SHELL_DIR:-}" ] || MARSHMALLOW_SHELL_DIR=%s\n'
         '[ -n "${MARSHMALLOW_COMPOSITOR_BIN:-}" ] || MARSHMALLOW_COMPOSITOR_BIN=%s\n'
@@ -337,6 +315,13 @@ def session_script_text(prefix):
     ) % (sh_quote(shell_dir.as_posix()),
          sh_quote((Path(prefix) / "bin" / "marshmallow-compositor").as_posix()),
          sh_quote((Path(prefix) / "bin" / "marshmallow-daemon").as_posix()))
+
+
+def session_script_text(prefix):
+    """설치용 세션의 셸·compositor·daemon 경로를 고정하고 사용자 override는 유지."""
+    source = REPO / "companion-shell" / "standalone" / "marshmallow-session.sh"
+    text = source.read_text(encoding="utf-8")
+    header = session_header(prefix)
     base_pattern = re.compile(r"^base=\$\(CDPATH=.*\)$", re.MULTILINE)
     new_base = 'base="$MARSHMALLOW_SHELL_DIR/standalone"'
     if "set -eu" in text and base_pattern.search(text):
@@ -543,29 +528,17 @@ def cmd_install(args):
 
     bindir = prefix / "bin"
     sharedir = prefix / "share" / SHARE_NAME
-    installed = []
+    installed = {
+        bindir / "marshmallow-compositor": (compositor, 0o755),
+        bindir / "marshmallow-daemon": (daemon, 0o755),
+        bindir / "marshmallow-session": (session_text.encode(), 0o755),
+        bindir / "marshmallow-msg": (msg_script_text(prefix).encode(), 0o755),
+        sharedir / DESKTOP_NAME: (desktop_text(prefix).encode(), 0o644),
+        sharedir / PORTALS_NAME: (PORTALS_CONFIG.encode(), 0o644),
+    }
     try:
-        copy_executable(compositor, bindir / "marshmallow-compositor")
-        installed.append(bindir / "marshmallow-compositor")
-        copy_executable(daemon, bindir / "marshmallow-daemon")
-        installed.append(bindir / "marshmallow-daemon")
-        atomic_write(bindir / "marshmallow-session", session_text.encode("utf-8"), 0o755)
-        installed.append(bindir / "marshmallow-session")
-        atomic_write(bindir / "marshmallow-msg", msg_script_text(prefix).encode("utf-8"), 0o755)
-        installed.append(bindir / "marshmallow-msg")
-        atomic_write(sharedir / DESKTOP_NAME, desktop_text(prefix).encode("utf-8"), 0o644)
-        installed.append(sharedir / DESKTOP_NAME)
-        atomic_write(sharedir / PORTALS_NAME, PORTALS_CONFIG.encode("utf-8"), 0o644)
-        installed.append(sharedir / PORTALS_NAME)
-        manifest = {
-            "version": VERSION,
-            "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
-            "prefix": str(prefix),
-            "files": [str(p) for p in installed],
-        }
-        atomic_write(sharedir / MANIFEST_NAME,
-                     (json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode("utf-8"), 0o644)
-    except OSError as error:
+        install_files(prefix, installed)
+    except (OSError, ValueError, RecursionError) as error:
         print("오류: 설치 중 실패: %s" % error, file=sys.stderr)
         return 1
 
@@ -581,14 +554,13 @@ def cmd_install(args):
 
     # 포털 설정: 사용자 파일이 없을 때만 복사. 제거 때도 건드리지 않음.
     portal_user = portal_config_dir() / PORTALS_NAME
-    if portal_user.exists():
-        portal_note = "기존 포털 설정 유지: %s" % portal_user
-    else:
-        try:
-            atomic_write(portal_user, PORTALS_CONFIG.encode("utf-8"), 0o644)
+    try:
+        if publish_new_config(portal_user, PORTALS_CONFIG.encode("utf-8")):
             portal_note = "포털 설정 생성: %s" % portal_user
-        except OSError as error:
-            portal_note = "포털 설정을 만들지 못했습니다 (%s): %s" % (portal_user, error)
+        else:
+            portal_note = "기존 포털 설정 유지: %s" % portal_user
+    except OSError as error:
+        portal_note = "포털 설정을 만들지 못했습니다 (%s): %s" % (portal_user, error)
 
     session = (prefix / "bin" / "marshmallow-session").as_posix()
     desktop = (sharedir / DESKTOP_NAME).as_posix()
@@ -612,7 +584,7 @@ def cmd_install(args):
 
 
 # --------------------------------------------------------------------------
-# 제거
+# 설치 및 제거의 파일 소유권
 # --------------------------------------------------------------------------
 
 def inside(path, root):
@@ -623,7 +595,12 @@ def inside(path, root):
         return False
 
 
-def open_install_dir(stack, name, parent=None, optional=False):
+def open_install_dir(stack, name, parent=None, optional=False, create=False):
+    if create:
+        try:
+            os.mkdir(name, dir_fd=parent)
+        except FileExistsError:
+            pass
     try:
         fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC,
                      dir_fd=parent)
@@ -633,6 +610,19 @@ def open_install_dir(stack, name, parent=None, optional=False):
         raise
     stack.callback(os.close, fd)
     return fd
+
+
+def install_dirs(stack, prefix, create=False):
+    import fcntl  # Only install/uninstall need a POSIX directory lock.
+
+    if create:
+        prefix.mkdir(parents=True, exist_ok=True)
+    root = open_install_dir(stack, prefix)
+    fcntl.flock(root, fcntl.LOCK_EX)
+    share = open_install_dir(stack, "share", root, create=create)
+    directory = open_install_dir(stack, SHARE_NAME, share, create=create)
+    binaries = open_install_dir(stack, "bin", root, create=create, optional=not create)
+    return share, directory, binaries
 
 
 def read_install_manifest(directory):
@@ -650,7 +640,7 @@ def read_install_manifest(directory):
     return json.loads(data)
 
 
-def uninstall_targets(prefix, manifest):
+def manifest_ownership(prefix, manifest):
     allowed = {Path("bin") / name for name in
                ("marshmallow-compositor", "marshmallow-daemon", "marshmallow-session", "marshmallow-msg")}
     allowed.add(Path("share") / SHARE_NAME / DESKTOP_NAME)
@@ -658,15 +648,7 @@ def uninstall_targets(prefix, manifest):
     if not isinstance(manifest, dict) or manifest.get("prefix") != str(prefix):
         raise ValueError("설치 prefix 불일치")
     entries = manifest.get("files")
-    if not isinstance(entries, list) or len(entries) != len(allowed) or not all(isinstance(e, str) for e in entries):
-        # Also reject paths outside prefix before reporting count mismatch.
-        if isinstance(entries, list):
-            for entry in entries:
-                if isinstance(entry, str):
-                    raw = Path(entry)
-                    candidate = raw if raw.is_absolute() else prefix / raw
-                    if ".." in raw.parts or not inside(candidate, prefix):
-                        raise ValueError("prefix 밖의 경로: " + entry)
+    if not isinstance(entries, list) or not all(isinstance(e, str) for e in entries):
         raise ValueError("매니페스트 파일 목록 형식 오류")
     targets = []
     for entry in entries:
@@ -678,7 +660,24 @@ def uninstall_targets(prefix, manifest):
         if target not in allowed or target in targets:
             raise ValueError("설치 대상이 아닌 경로 또는 중복: " + entry)
         targets.append(target)
-    return targets
+    if "format" not in manifest:
+        if (set(manifest) == {"files", "prefix", "timestamp", "version"}
+                and set(targets) in (allowed, allowed - {Path("bin/marshmallow-msg")})):
+            return dict.fromkeys(targets)  # legacy: paths only, no file identities
+        raise ValueError("지원하지 않는 구버전 매니페스트")
+    records = manifest.get("ownership")
+    if (manifest["format"] != 2 or set(targets) != allowed or not isinstance(records, dict)
+            or set(records) != {str(t) for t in targets}):
+        raise ValueError("매니페스트 소유권 목록 오류")
+    for identities in records.values():
+        if (not isinstance(identities, list) or len(identities) not in (1, 2)
+                or not all(isinstance(i, str) and re.fullmatch("[0-9a-f]{64}", i) for i in identities)):
+            raise ValueError("매니페스트 파일 식별 정보 오류")
+    return {t: records[str(t)] for t in targets}
+
+
+def stat_identity(metadata):
+    return (metadata.st_dev, metadata.st_ino, metadata.st_mode, metadata.st_size, metadata.st_mtime_ns)
 
 
 def target_identity(directory, name):
@@ -690,7 +689,170 @@ def target_identity(directory, name):
         return None
     if not (stat.S_ISREG(metadata.st_mode) or stat.S_ISLNK(metadata.st_mode)):
         raise ValueError("일반 파일 또는 링크가 아닌 설치 대상: " + name)
-    return (metadata.st_dev, metadata.st_ino, stat.S_IFMT(metadata.st_mode))
+    return stat_identity(metadata)
+
+
+@contextmanager
+def verified_file(directory, name, identity):
+    fd = os.open(name, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW, dir_fd=directory)
+    with os.fdopen(fd, "rb") as handle:
+        if identity != stat_identity(os.fstat(fd)):
+            raise ValueError("읽기 대상이 바뀌었습니다: " + str(name))
+        yield handle
+        if identity != stat_identity(os.fstat(fd)):
+            raise ValueError("읽는 동안 파일이 바뀌었습니다: " + str(name))
+
+
+def content_digest(directory, name, identity):
+    digest = hashlib.sha256()
+    with verified_file(directory, name, identity) as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def ownership_id(identity, digest):
+    # A separate file with identical bytes is still somebody else's file.
+    return hashlib.sha256(json.dumps([identity, digest]).encode()).hexdigest()
+
+
+def stage_file(stack, directory, name, data, mode):
+    tmp = "." + name + "." + secrets.token_hex(12)
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=directory)
+
+    def cleanup():
+        try:
+            os.unlink(tmp, dir_fd=directory)
+        except FileNotFoundError:  # published by rename
+            pass
+
+    stack.callback(cleanup)
+    with os.fdopen(fd, "wb") as handle:
+        handle.write(data)
+        handle.flush()
+        os.fchmod(fd, mode)
+        os.fsync(fd)
+        return tmp, stat_identity(os.fstat(fd))
+
+
+def publish_file(directory, name, tmp, previous):
+    if previous is None:
+        os.link(tmp, name, src_dir_fd=directory, dst_dir_fd=directory)
+    else:
+        if target_identity(directory, name) != previous:
+            raise ValueError("게시 대상이 바뀌었습니다: " + name)
+        os.replace(tmp, name, src_dir_fd=directory, dst_dir_fd=directory)
+    os.fsync(directory)
+
+
+def install_files(prefix, payloads):
+    with ExitStack() as stack:
+        _, sharedir, bindir = install_dirs(stack, prefix, create=True)
+        previous = target_identity(sharedir, MANIFEST_NAME)
+        owned = manifest_ownership(prefix, read_install_manifest(sharedir)) if previous else {}
+        records = {}
+        staged = []
+        for path, (source, mode) in payloads.items():
+            target = path.relative_to(prefix)
+            directory = bindir if target.parts[0] == "bin" else sharedir
+            current = target_identity(directory, target.name)
+            data = source.read_bytes() if isinstance(source, Path) else source
+            digest = hashlib.sha256(data).hexdigest()
+            identities = []
+            if current is not None:
+                if target not in owned or not stat.S_ISREG(current[2]):
+                    raise ValueError("소유하지 않은 설치 대상: " + str(path))
+                existing = content_digest(directory, target.name, current)
+                old_id = ownership_id(current, existing)
+                matches_payload = existing == digest and stat.S_IMODE(current[2]) == mode
+                if owned[target] is None:  # compare legacy files against supplied originals
+                    authorized = matches_payload
+                else:
+                    authorized = old_id in owned[target]
+                if not authorized:
+                    raise ValueError("기존 설치 파일이 변경되었습니다: " + str(path))
+                identities.append(old_id)
+                if matches_payload:
+                    records[str(target)] = identities
+                    continue
+            tmp, identity = stage_file(stack, directory, target.name, data, mode)
+            identities.append(ownership_id(identity, digest))
+            records[str(target)] = identities
+            staged.append((directory, target.name, tmp, current))
+
+        def write_manifest(records, expected):
+            manifest = {
+                "format": 2,
+                "version": VERSION,
+                "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+                "prefix": str(prefix),
+                "files": [str(p) for p in payloads],
+                "ownership": records,
+            }
+            data = (json.dumps(manifest, ensure_ascii=False, indent=2) + "\n").encode()
+            tmp, identity = stage_file(stack, sharedir, MANIFEST_NAME, data, 0o644)
+            publish_file(sharedir, MANIFEST_NAME, tmp, expected)
+            return identity
+
+        # Record the precise staged inodes before publishing anything. A retry
+        # can recognize either side of an interrupted replacement.
+        journal = write_manifest(records, previous)
+        for directory, name, tmp, current in staged:
+            publish_file(directory, name, tmp, current)
+        if any(len(ids) == 2 for ids in records.values()):
+            write_manifest({key: ids[-1:] for key, ids in records.items()}, journal)
+
+
+# SHA-256 over each released session script with the installed header and
+# base assignment removed. All other bytes, including the prologue, matter.
+LEGACY_SESSION_DIGESTS = {
+    "b05b82e73be801e3b5e91d210196f3bdbe845ef5f1686c2e739d6734bb5d91fe",  # 89803b18
+    "d8a4019e1b54cec16e613f7daf5eca34b385ee87aa2bb1e0d7c4229303367358",  # ab9d80fa
+}
+
+
+def matches_legacy_session(prefix, data):
+    prologue, marker, body = data.partition(b"set -eu\n")
+    header = (session_header(prefix) + 'base="$MARSHMALLOW_SHELL_DIR/standalone"\n').encode()
+    if marker and body.startswith(header):
+        original = prologue + marker + body[len(header):]
+        if hashlib.sha256(original).hexdigest() in LEGACY_SESSION_DIGESTS:
+            return True
+    try:
+        return data == session_script_text(prefix).encode()
+    except (OSError, UnicodeError):
+        return False
+
+
+def matches_legacy_file(prefix, target, directory, identity, args):
+    name = target.name
+    mode = 0o755 if target.parts[0] == "bin" else 0o644
+    if not stat.S_ISREG(identity[2]) or stat.S_IMODE(identity[2]) != mode:
+        return False
+    if name in ("marshmallow-compositor", "marshmallow-daemon"):
+        kind = name.removeprefix("marshmallow-")
+        explicit = args.compositor_bin if kind == "compositor" else args.daemon_bin
+        reference = (Path(explicit).expanduser() if explicit else
+                     Path(args.build_dir).expanduser() / kind / "release" / name)
+        try:
+            ref = stat_identity(reference.lstat())
+            if not stat.S_ISREG(ref[2]) or ref[:2] == identity[:2] or ref[3] != identity[3]:
+                return False
+            expected = content_digest(None, reference, ref)
+        except OSError:
+            return False  # no independent, readable build artifact
+        return content_digest(directory, name, identity) == expected
+
+    # Generated text is small. Never allocate based on an unproven file's size.
+    if identity[3] > 65536:
+        return False
+    with verified_file(directory, name, identity) as handle:
+        data = handle.read(65537)
+    if name == "marshmallow-session":
+        return matches_legacy_session(prefix, data)
+    templates = {"marshmallow-msg": msg_script_text(prefix), DESKTOP_NAME: desktop_text(prefix),
+                 PORTALS_NAME: PORTALS_CONFIG}
+    return data == templates[name].encode()
 
 
 def cmd_uninstall(args):
@@ -699,17 +861,33 @@ def cmd_uninstall(args):
     removed = 0
     try:
         with ExitStack() as stack:
-            root = open_install_dir(stack, prefix)
-            share = open_install_dir(stack, "share", root)
-            manifest_dir = open_install_dir(stack, SHARE_NAME, share)
+            share, manifest_dir, bin_dir = install_dirs(stack, prefix)
+            manifest_id = target_identity(manifest_dir, MANIFEST_NAME)
             manifest = read_install_manifest(manifest_dir)
-            targets = uninstall_targets(prefix, manifest)
-            bin_dir = open_install_dir(stack, "bin", root, optional=True)
+            owned = manifest_ownership(prefix, manifest)
             # Validate every name and inode type before deleting anything.
             approved = []
-            for target in targets:
+            for target, records in owned.items():
                 directory = bin_dir if target.parts[0] == "bin" else manifest_dir
-                approved.append((target, directory, target_identity(directory, target.name)))
+                identity = target_identity(directory, target.name)
+                if identity is None:
+                    continue
+                if records is None:
+                    try:
+                        matches = matches_legacy_file(prefix, target, directory, identity, args)
+                    except PermissionError:
+                        matches = False
+                    preserve_note = "구버전 설치 원본을 확인할 수 없어 보존"
+                else:
+                    matches = (stat.S_ISREG(identity[2]) and
+                               ownership_id(identity, content_digest(directory, target.name, identity)) in records)
+                    preserve_note = "변경된 파일 보존"
+                if matches:
+                    approved.append((target, directory, identity))
+                else:
+                    print("%s: %s" % (preserve_note, prefix / target))
+            if target_identity(manifest_dir, MANIFEST_NAME) != manifest_id:
+                raise ValueError("매니페스트가 바뀌었습니다.")
             for target, directory, identity in approved:
                 current = target_identity(directory, target.name)
                 if current is None:
@@ -720,6 +898,8 @@ def cmd_uninstall(args):
                 removed += 1
                 print("삭제: %s" % (prefix / target))
             # Keep recovery evidence until every listed deletion succeeded.
+            if target_identity(manifest_dir, MANIFEST_NAME) != manifest_id:
+                raise ValueError("매니페스트가 바뀌었습니다.")
             os.unlink(MANIFEST_NAME, dir_fd=manifest_dir)
             print("삭제: %s" % manifest_path)
             try:
@@ -764,6 +944,10 @@ def build_parser():
 
     uninstall = sub.add_parser("uninstall", help="매니페스트에 적힌 파일만 제거")
     uninstall.add_argument("--prefix", default="~/.local")
+    uninstall.add_argument("--build-dir", default=str(REPO / "build" / "compositor-install"),
+                           help="구버전 설치 파일과 비교할 기존 빌드 디렉터리")
+    uninstall.add_argument("--compositor-bin", help="비교할 기존 compositor 빌드 산출물")
+    uninstall.add_argument("--daemon-bin", help="비교할 기존 daemon 빌드 산출물")
     uninstall.set_defaults(func=cmd_uninstall)
     return parser
 

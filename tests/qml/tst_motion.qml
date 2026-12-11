@@ -1160,6 +1160,21 @@ Item {
             tryCompare(driver, "running", false, 1000);
             compare(values[0], 20);
         }
+        function test_kinetic_driver_running_observer_can_cancel_initial_start() {
+            const driver = createTemporaryObject(kineticFactory, root);
+            const recipe = Motion.resolve({}, "sheet");
+            const plan = Motion.kineticPlan(recipe, 10, 0, 0, 120, "exit");
+            const observed = [];
+            driver.runningChanged.connect(() => {
+                observed.push(driver.running);
+                if (driver.running) driver.stop();
+            });
+            driver.start([plan]);
+            compare(observed, [true, false]);
+            verify(!driver.running);
+            compare(driver.plans.length, 0);
+            compare(driver.milliseconds, 0);
+        }
         function test_kinetic_driver_terminal_sample_can_start_latest_plan() {
             const driver = createTemporaryObject(kineticFactory, root);
             const recipe = Motion.resolve({}, "sheet");

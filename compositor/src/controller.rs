@@ -65,6 +65,7 @@ pub(crate) struct Navigation {
     needs_neutral: bool,
     lost: bool,
     frame_open: bool,
+    frame_discarded: bool,
 }
 
 fn normalize(value: i32, min: i32, max: i32) -> f64 {
@@ -131,13 +132,13 @@ impl Navigation {
     pub(crate) fn set_active(&mut self, active: bool) {
         if self.active == active { return; }
         self.active = active;
-        self.current = None;
-        self.repeat_at = None;
-        self.pending = None;
-        self.needs_neutral = !self.direction_is_neutral();
+        self.discard_frame();
     }
 
     pub(crate) fn discard_frame(&mut self) {
+        // A partial SYN frame cannot acquire authority again after a mode,
+        // gate or backlog boundary. Track its remaining physical state only.
+        self.frame_discarded |= self.frame_open;
         self.pending = None;
         self.current = None;
         self.repeat_at = None;
@@ -198,6 +199,10 @@ impl Navigation {
 
     fn report(&mut self, now: u64) -> ResultFrame {
         self.analog = analog_direction(self.stick.0, self.stick.1, self.analog);
+        if std::mem::take(&mut self.frame_discarded) {
+            self.discard_frame();
+            return ResultFrame::Idle;
+        }
         let direction = self.direction();
         if self.needs_neutral && self.direction_is_neutral() { self.needs_neutral = false; }
         if let Some(action) = self.pending.take() {
@@ -327,6 +332,44 @@ mod tests {
         n.event(key(DPAD_RIGHT, 0), 2); report(&mut n, 2);
         n.event(key(DPAD_RIGHT, 1), 3);
         assert_eq!(report(&mut n, 3), ResultFrame::Action(Command::Move(Direction::Right)));
+    }
+
+    #[test]
+    fn revoked_partial_frame_cannot_admit_later_edges_before_report() {
+        for boundary in [0, 1, 2] {
+            let mut n = Navigation::new(Some((-100, 100)));
+            n.set_active(boundary != 1);
+            n.event(abs(ABS_X, 0), 0);
+            match boundary {
+                0 => n.discard_frame(),
+                1 => n.set_active(true),
+                _ => { n.set_active(false); n.set_active(true); }
+            }
+            // These are fresh edges, but still members of the retired frame.
+            n.event(key(BTN_MODE, 1), 1);
+            n.event(key(BTN_SOUTH, 1), 1);
+            n.event(abs(ABS_X, 80), 1);
+            assert_eq!(report(&mut n, 2), ResultFrame::Idle);
+            assert_eq!(n.tick(1000), None);
+            n.event(key(BTN_MODE, 0), 3);
+            n.event(key(BTN_SOUTH, 0), 3);
+            assert_eq!(report(&mut n, 3), ResultFrame::Idle);
+            n.event(abs(ABS_X, 0), 4);
+            assert_eq!(report(&mut n, 4), ResultFrame::Idle);
+            n.event(abs(ABS_X, 80), 5);
+            assert_eq!(report(&mut n, 5), ResultFrame::Action(Command::Move(Direction::Right)));
+            n.event(key(BTN_MODE, 1), 6);
+            assert_eq!(report(&mut n, 6), ResultFrame::Action(Command::Guide));
+        }
+    }
+
+    #[test]
+    fn retired_frame_stays_terminal_on_sync_loss() {
+        let mut n = Navigation::new(None);
+        n.event(key(BTN_MODE, 1), 0);
+        n.discard_frame();
+        assert_eq!(n.event(Event { kind: EV_SYN, code: SYN_DROPPED, value: 0 }, 1), ResultFrame::Lost);
+        assert_eq!(report(&mut n, 2), ResultFrame::Lost);
     }
 
     #[test]

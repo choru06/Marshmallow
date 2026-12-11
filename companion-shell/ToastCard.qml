@@ -1,5 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
+import "ThemeCatalog.js" as Catalog
 import QtQuick.Controls
 import QtQuick.Layouts
 import Quickshell
@@ -439,7 +440,7 @@ FocusScope {
         }
         width: card.width
         height: card.height
-        radius: typeof card.theme.surfaceRoundness === "number" ? card.theme.surfaceRoundness : 20
+        radius: Catalog.roleRadius(card.theme,"panel",typeof card.theme.surfaceRoundness === "number" ? card.theme.surfaceRoundness : 20)
         color: card.floating ? card.theme.paper : card.theme.card
         border.width: swipe.active && !card.moving ? 2 : 0
         border.color: swipe.releaseCandidate !== 0 ? card.theme.berry : card.theme.secondary

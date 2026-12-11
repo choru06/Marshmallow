@@ -18,6 +18,421 @@ use crate::test_support::{TestClient, TestServer};
 const BTN_LEFT: u32 = 0x110;
 
 #[test]
+fn ssd_maximize_and_fullscreen_reserve_only_visible_chrome() {
+    let mut server = TestServer::new();
+    let mut client = server.connect();
+    let window = server.ssd_window(&mut client, 200, 150);
+    server.state.set_maximized(&window.window, true);
+    server.roundtrip(&mut client);
+    assert_eq!(server.state.space.element_location(&window.window), Some((0, 32).into()));
+    assert_eq!(client.latest_toplevel_size(&window.toplevel), Some((800, 568)));
+
+    server.state.set_fullscreen(&window.window, true);
+    server.roundtrip(&mut client);
+    assert_eq!(server.state.space.element_location(&window.window), Some((0, 0).into()));
+    assert_eq!(client.latest_toplevel_size(&window.toplevel), Some((800, 600)));
+    assert!(!crate::ssd::window_has_ssd(&window.window, true));
+
+    server.state.set_fullscreen(&window.window, false);
+    server.roundtrip(&mut client);
+    let origin = server.state.space.element_location(&window.window).unwrap();
+    assert!(origin.y >= 32, "restored titlebar must remain reachable");
+}
+
+#[test]
+fn ssd_initial_floating_titlebar_stays_inside_work_area() {
+    let mut server = TestServer::new();
+    let mut client = server.connect();
+    let window = server.ssd_window(&mut client, 800, 600);
+    assert_eq!(server.state.space.element_location(&window.window).unwrap().y, 32);
+}
+
+#[test]
+fn ssd_auto_tiles_and_viewport_reserve_titlebar_per_window() {
+    let mut server = TestServer::new();
+    let mut client = server.connect();
+    let first = server.ssd_window(&mut client, 160, 120);
+    let second = server.ssd_window(&mut client, 160, 120);
+    server.state.toggle_auto_layout();
+    server.state.refresh_auto_layout();
+    server.roundtrip(&mut client);
+    for window in [&first, &second] {
+        assert_eq!(server.state.space.element_location(&window.window).unwrap().y, 32);
+        assert_eq!(client.latest_toplevel_size(&window.toplevel), Some((400, 568)));
+    }
+    server.state.disable_auto_layout();
+    server.state.toggle_viewport();
+    server.state.refresh_auto_layout();
+    server.roundtrip(&mut client);
+    for window in [&first, &second] {
+        assert_eq!(server.state.space.element_location(&window.window).unwrap().y, 32);
+        assert_eq!(client.latest_toplevel_size(&window.toplevel), Some((400, 568)));
+    }
+}
+
+#[test]
+fn ssd_mode_change_repositions_only_after_acknowledged_commit() {
+    use crate::focus_ring::DecorationPreference;
+    let mut server = TestServer::new();
+    let mut client = server.connect();
+    let window = server.ssd_window(&mut client, 200, 150);
+    server.state.set_maximized(&window.window, true);
+    server.roundtrip(&mut client);
+    let before = server.state.space.element_location(&window.window);
+    server.state.config.appearance.decoration_mode = DecorationPreference::Client;
+    server.state.refresh_decoration_modes();
+    server.roundtrip(&mut client);
+    assert!(crate::ssd::window_has_ssd(&window.window, false));
+    assert_eq!(server.state.space.element_location(&window.window), before);
+    window.xdg.ack_configure(client.latest_configure(&window.xdg));
+    window.surface.commit();
+    server.roundtrip(&mut client);
+    assert!(!crate::ssd::window_has_ssd(&window.window, false));
+    assert_eq!(server.state.space.element_location(&window.window), Some((0, 0).into()));
+    assert_eq!(client.latest_toplevel_size(&window.toplevel), Some((800, 600)));
+}
+
+#[test]
+fn client_side_maximize_retains_exact_original_geometry() {
+    let mut server = TestServer::new();
+    let mut client = server.connect();
+    let window = server.decorated_window(&mut client, 200, 150,
+        wayland_protocols::xdg::decoration::zv1::client::zxdg_toplevel_decoration_v1::Mode::ClientSide);
+    assert!(!crate::ssd::window_has_ssd(&window.window, false));
+    assert_eq!(server.state.space.element_location(&window.window), Some((300, 225).into()));
+    server.state.set_maximized(&window.window, true);
+    server.roundtrip(&mut client);
+    assert_eq!(server.state.space.element_location(&window.window), Some((0, 0).into()));
+    assert_eq!(client.latest_toplevel_size(&window.toplevel), Some((800, 600)));
+    server.state.set_fullscreen(&window.window, true);
+    server.roundtrip(&mut client);
+    assert_eq!(server.state.space.element_location(&window.window), Some((0, 0).into()));
+    assert_eq!(client.latest_toplevel_size(&window.toplevel), Some((800, 600)));
+}
+
+#[test]
+fn ssd_chrome_occludes_clients_and_respects_window_stacking() {
+    let mut server = TestServer::new();
+    let mut client = server.connect();
+    let lower = server.window(&mut client, 400, 300);
+    let upper = server.ssd_window(&mut client, 200, 150);
+    server.state.space.map_element(lower.window.clone(), (100, 100), false);
+    server.state.space.map_element(upper.window.clone(), (100, 132), false);
+    let point = (200.0, 116.0).into();
+    let (window, hit) = server.state.ssd_hit_test(point).expect("titlebar owns input");
+    assert_eq!(window, upper.window);
+    assert_eq!(hit, crate::ssd::SsdHit::Titlebar);
+    assert!(server.state.hit_test(point).is_none(), "chrome blocks touch and axis delivery to the client below");
+
+    server.state.activate_window(&lower.window);
+    assert!(server.state.ssd_hit_test(point).is_none());
+    assert!(matches!(server.state.hit_test(point), Some((crate::shell::Hit::Window(window), _, _)) if window == lower.window));
+}
+
+#[test]
+fn ssd_popup_above_titlebar_keeps_its_input() {
+    let mut server = TestServer::new();
+    let mut client = server.connect();
+    let window = server.ssd_window(&mut client, 300, 200);
+    server.state.space.map_element(window.window.clone(), (100, 132), false);
+    let qh = client.queue.handle();
+    let positioner = client.data.wm_base.as_ref().unwrap().create_positioner(&qh, ());
+    positioner.set_size(120, 80);
+    positioner.set_anchor_rect(100, 0, 1, 1);
+    positioner.set_anchor(Anchor::TopLeft);
+    positioner.set_gravity(Gravity::TopRight);
+    let surface = client.data.compositor.as_ref().unwrap().create_surface(&qh, ());
+    let xdg = client.data.wm_base.as_ref().unwrap().get_xdg_surface(&surface, &qh, ());
+    let role = xdg.get_popup(Some(&window.xdg), &positioner, &qh, ());
+    positioner.destroy();
+    surface.commit();
+    server.roundtrip(&mut client);
+    let menu = Popup { surface, xdg, role };
+    map_popup(&mut server, &mut client, &menu);
+    let point = (220.0, 116.0).into();
+    assert!(server.state.ssd_hit_test(point).is_none(), "popup owns the titlebar pixels it covers");
+    assert_eq!(server.state.hit_test(point).unwrap().1, server.surface(&client, &menu.surface));
+}
+
+#[test]
+fn ssd_maximize_respects_an_exclusive_top_panel() {
+    let mut server = TestServer::new();
+    let mut client = server.connect();
+    let qh = client.queue.handle();
+    let panel = client.data.compositor.as_ref().unwrap().create_surface(&qh, ());
+    let layer = client.data.layer_shell.as_ref().unwrap().get_layer_surface(
+        &panel, client.data.output.as_ref(), Layer::Top, "ssd-panel".into(), &qh, (),
+    );
+    layer.set_size(0, 40);
+    layer.set_anchor(LayerAnchor::Top | LayerAnchor::Left | LayerAnchor::Right);
+    layer.set_exclusive_zone(40);
+    panel.commit();
+    server.roundtrip(&mut client);
+    let (_, serial, width, height) = client.data.layer_configures.last().unwrap();
+    layer.ack_configure(*serial);
+    let buffer = server.buffer(&client, *width as i32, *height as i32);
+    panel.attach(Some(&buffer), 0, 0);
+    panel.commit();
+    server.roundtrip(&mut client);
+    let window = server.ssd_window(&mut client, 200, 150);
+    server.state.set_maximized(&window.window, true);
+    server.roundtrip(&mut client);
+    assert_eq!(server.state.space.element_location(&window.window), Some((0, 72).into()));
+    assert_eq!(client.latest_toplevel_size(&window.toplevel), Some((800, 528)));
+
+    // Panel input still wins even if another SSD titlebar is moved beneath it.
+    server.state.space.map_element(window.window.clone(), (0, 32), false);
+    assert!(server.state.ssd_hit_test((200.0, 16.0).into()).is_none());
+    assert!(matches!(server.state.hit_test((200.0, 16.0).into()), Some((crate::shell::Hit::Layer(_), _, _))));
+}
+
+#[test]
+fn ssd_fullscreen_tree_preserves_dialog_titlebar_input() {
+    let mut server = TestServer::new();
+    let mut client = server.connect();
+    let parent = server.ssd_window(&mut client, 300, 200);
+    server.state.set_fullscreen(&parent.window, true);
+    let dialog = server.ssd_window(&mut client, 200, 150);
+    dialog.toplevel.set_parent(Some(&parent.toplevel));
+    server.roundtrip(&mut client);
+    server.state.space.map_element(dialog.window.clone(), (100, 132), false);
+    assert!(!crate::ssd::window_has_ssd(&parent.window, true));
+    let (window, hit) = server.state.ssd_hit_test((200.0, 116.0).into()).expect("fullscreen dialog titlebar");
+    assert_eq!(window, dialog.window);
+    assert_eq!(hit, crate::ssd::SsdHit::Titlebar);
+}
+
+#[test]
+fn ssd_snap_custom_zone_and_batch_rows_reserve_each_titlebar() {
+    use crate::wm::{batch_layout::BatchLayout, geometry::{SnapSide, SnapZone}};
+    let mut server = TestServer::new();
+    let mut client = server.connect();
+    let first = server.ssd_window(&mut client, 160, 120);
+    let second = server.ssd_window(&mut client, 160, 120);
+    server.state.snap_window(&second.window, SnapSide::Bottom);
+    server.roundtrip(&mut client);
+    assert_eq!(server.state.space.element_location(&second.window), Some((0, 332).into()));
+    assert_eq!(client.latest_toplevel_size(&second.toplevel), Some((800, 268)));
+    server.state.unsnap_window(&second.window);
+    let custom = SnapSide::Zone(SnapZone::new([2500, 2500, 7500, 7500]).unwrap());
+    server.state.snap_window(&second.window, custom);
+    server.roundtrip(&mut client);
+    assert_eq!(server.state.space.element_location(&second.window), Some((200, 182).into()));
+    assert_eq!(client.latest_toplevel_size(&second.toplevel), Some((400, 268)));
+    server.state.unsnap_window(&second.window);
+    server.state.arrange_windows(BatchLayout::Rows);
+    server.roundtrip(&mut client);
+    assert_eq!(server.state.space.element_location(&second.window), Some((0, 32).into()));
+    assert_eq!(server.state.space.element_location(&first.window), Some((0, 332).into()));
+    assert_eq!(client.latest_toplevel_size(&first.toplevel), Some((800, 268)));
+    assert_eq!(client.latest_toplevel_size(&second.toplevel), Some((800, 268)));
+}
+
+#[test]
+fn ssd_client_minimum_height_prevents_impossible_snap() {
+    use crate::wm::geometry::SnapSide;
+    let mut server = TestServer::new();
+    let mut client = server.connect();
+    let window = server.ssd_window(&mut client, 200, 150);
+    // A 300px tile cannot fit 280px of content plus 32px of titlebar.
+    window.toplevel.set_min_size(0, 280);
+    window.surface.commit();
+    server.roundtrip(&mut client);
+    let origin = server.state.space.element_location(&window.window);
+    server.state.snap_window(&window.window, SnapSide::Top);
+    assert!(!server.state.is_snapped(&window.window));
+    assert_eq!(server.state.space.element_location(&window.window), origin);
+}
+
+#[test]
+fn ssd_viewport_hit_testing_uses_visible_offsets_and_clips_parked_tiles() {
+    let mut server = TestServer::new();
+    server.state.config.viewport_animation_ms = 0;
+    let mut client = server.connect();
+    let first = server.ssd_window(&mut client, 160, 120);
+    let _second = server.ssd_window(&mut client, 160, 120);
+    let third = server.ssd_window(&mut client, 160, 120);
+    let fourth = server.ssd_window(&mut client, 160, 120);
+    server.state.toggle_viewport();
+    server.state.refresh_auto_layout();
+    assert!(server.state.space.element_location(&first.window).unwrap().x < 0);
+    assert_eq!(server.state.ssd_hit_test((16.0, 16.0).into()).unwrap().0, third.window);
+    assert_eq!(server.state.ssd_hit_test((416.0, 16.0).into()).unwrap().0, fourth.window);
+    server.state.viewport_slide = crate::wm::animation::ViewportSlide::new(100, 200);
+    assert_eq!(server.state.ssd_hit_test((116.0, 16.0).into()).unwrap().0, third.window);
+    assert_eq!(server.state.ssd_hit_test((516.0, 16.0).into()).unwrap().0, fourth.window);
+    assert!(server.state.ssd_hit_test((-16.0, 16.0).into()).is_none());
+}
+
+#[test]
+fn ssd_snap_assist_uses_frame_hints_and_frame_preview_geometry() {
+    use crate::wm::geometry::SnapSide;
+    let mut server = TestServer::new();
+    let mut client = server.connect();
+    let candidate = server.ssd_window(&mut client, 160, 120);
+    server.state.space.map_element(candidate.window.clone(), (200, 140), false);
+    // 568px of content accepts a 600px frame, including its titlebar.
+    candidate.toplevel.set_max_size(0, 568);
+    candidate.surface.commit();
+    server.roundtrip(&mut client);
+    let anchor = server.ssd_window(&mut client, 160, 120);
+    server.state.snap_window(&anchor.window, SnapSide::Left);
+    server.state.next_snap_assist();
+    let (source, target) = server.state.snap_assist_preview().expect("SSD candidate fits the right frame");
+    assert_eq!(source.loc, (200, 108).into());
+    assert_eq!(source.size, (160, 152).into());
+    assert_eq!(target.loc, (400, 0).into());
+    assert_eq!(target.size, (400, 600).into());
+    server.state.accept_snap_assist();
+    server.roundtrip(&mut client);
+    assert_eq!(server.state.space.element_location(&candidate.window), Some((400, 32).into()));
+    assert_eq!(client.latest_toplevel_size(&candidate.toplevel), Some((400, 568)));
+}
+
+#[test]
+fn ssd_manual_group_uses_frame_limits_before_restoring_members() {
+    use crate::{config::SnapGroupAction, wm::geometry::SnapSide};
+    let mut server = TestServer::new();
+    let mut client = server.connect();
+    let first = server.ssd_window(&mut client, 160, 120);
+    let second = server.ssd_window(&mut client, 160, 120);
+    for window in [&first, &second] {
+        window.toplevel.set_max_size(0, 568);
+        window.surface.commit();
+    }
+    server.roundtrip(&mut client);
+    server.state.snap_window(&first.window, SnapSide::Left);
+    server.state.snap_window(&second.window, SnapSide::Right);
+    assert!(server.state.can_snap_group_action(SnapGroupAction::Create));
+    server.state.snap_group_action(SnapGroupAction::Create);
+    assert_eq!(server.state.snap_groups.group_of(&first.window).unwrap().members.len(), 2);
+    server.state.snap_group_action(SnapGroupAction::Minimize);
+    assert!(server.state.stack.is_minimized(&first.window));
+    assert!(server.state.stack.is_minimized(&second.window));
+    server.state.snap_group_action(SnapGroupAction::Restore);
+    server.roundtrip(&mut client);
+    assert_eq!(server.state.space.element_location(&first.window), Some((0, 32).into()));
+    assert_eq!(server.state.space.element_location(&second.window), Some((400, 32).into()));
+    assert_eq!(client.latest_toplevel_size(&first.toplevel), Some((400, 568)));
+    assert_eq!(client.latest_toplevel_size(&second.toplevel), Some((400, 568)));
+}
+
+#[test]
+fn ssd_output_rescue_recovers_an_invisible_titlebar_above_visible_content() {
+    let mut server = TestServer::new();
+    let mut client = server.connect();
+    let window = server.ssd_window(&mut client, 200, 150);
+    server.state.space.map_element(window.window.clone(), (100, 0), false);
+    server.state.rescue_offscreen_windows();
+    assert_eq!(server.state.space.element_location(&window.window), Some((100, 32).into()));
+    server.state.space.map_element(window.window.clone(), (5000, -5000), false);
+    server.state.rescue_offscreen_windows();
+    assert_eq!(server.state.space.element_location(&window.window), Some((600, 32).into()));
+}
+
+#[test]
+fn ssd_output_move_keeps_titlebar_and_its_pointer_inside_target_output() {
+    let mut server = TestServer::new();
+    let extra = crate::backend::headless::virtual_outputs(&server.state.output, &[((640, 480), 60_000)]).unwrap();
+    extra[0].output.change_current_state(None, None, None, Some((800, 100).into()));
+    server.state.add_extra_outputs(extra);
+    let mut client = server.connect();
+    let window = server.ssd_window(&mut client, 200, 150);
+    server.state.space.map_element(window.window.clone(), (100, 32), false);
+    server.pointer_motion((200.0, 16.0).into());
+    server.state.move_focused_to_output(true);
+    assert_eq!(server.state.space.element_location(&window.window), Some((900, 132).into()));
+    assert_eq!(server.state.seat.get_pointer().unwrap().current_location(), (1000.0, 116.0).into());
+    server.state.move_focused_to_output(false);
+    assert_eq!(server.state.space.element_location(&window.window), Some((100, 32).into()));
+    assert_eq!(server.state.seat.get_pointer().unwrap().current_location(), (200.0, 16.0).into());
+}
+
+#[test]
+fn ssd_to_csd_before_first_buffer_releases_reserved_maximized_height() {
+    use crate::focus_ring::DecorationPreference;
+    use wayland_protocols::xdg::decoration::zv1::client::zxdg_toplevel_decoration_v1::Mode;
+    let mut server = TestServer::new();
+    server.state.config.appearance.decoration_mode = DecorationPreference::Server;
+    let mut client = server.connect();
+    let qh = client.queue.handle();
+    let surface = client.data.compositor.as_ref().unwrap().create_surface(&qh, ());
+    let xdg = client.data.wm_base.as_ref().unwrap().get_xdg_surface(&surface, &qh, ());
+    let toplevel = xdg.get_toplevel(&qh, ());
+    let decoration = client.data.decoration_manager.as_ref().unwrap()
+        .get_toplevel_decoration(&toplevel, &qh, ());
+    decoration.set_mode(Mode::ServerSide);
+    toplevel.set_maximized();
+    surface.commit();
+    server.roundtrip(&mut client);
+    xdg.ack_configure(client.latest_configure(&xdg));
+    surface.commit();
+    server.roundtrip(&mut client);
+    assert_eq!(client.latest_toplevel_size(&toplevel), Some((800, 568)));
+
+    server.state.config.appearance.decoration_mode = DecorationPreference::Client;
+    server.state.refresh_decoration_modes();
+    server.roundtrip(&mut client);
+    xdg.ack_configure(client.latest_configure(&xdg));
+    surface.commit();
+    server.roundtrip(&mut client);
+    assert_eq!(client.latest_toplevel_size(&toplevel), Some((800, 600)));
+    xdg.ack_configure(client.latest_configure(&xdg));
+    let buffer = server.buffer(&client, 800, 600);
+    xdg.set_window_geometry(0, 0, 800, 600);
+    surface.attach(Some(&buffer), 0, 0);
+    surface.commit();
+    server.roundtrip(&mut client);
+    let window = server.state.window_for_surface(&server.surface(&client, &surface)).unwrap();
+    assert!(!crate::ssd::window_has_ssd(&window, false));
+    assert_eq!(server.state.space.element_location(&window), Some((0, 0).into()));
+}
+
+#[test]
+fn ssd_maximize_requests_during_fullscreen_do_not_move_the_client() {
+    let mut server = TestServer::new();
+    let mut client = server.connect();
+    let window = server.ssd_window(&mut client, 200, 150);
+    server.state.set_fullscreen(&window.window, true);
+    server.state.set_maximized(&window.window, true);
+    server.state.set_maximized(&window.window, false);
+    server.roundtrip(&mut client);
+    assert_eq!(server.state.space.element_location(&window.window), Some((0, 0).into()));
+    assert_eq!(client.latest_toplevel_size(&window.toplevel), Some((800, 600)));
+    assert!(crate::shell::window_is_fullscreen(&window.window));
+    server.state.set_maximized(&window.window, true);
+    server.state.set_fullscreen(&window.window, false);
+    server.roundtrip(&mut client);
+    assert_eq!(server.state.space.element_location(&window.window), Some((0, 32).into()));
+    assert_eq!(client.latest_toplevel_size(&window.toplevel), Some((800, 568)));
+}
+
+#[test]
+fn ssd_committed_mode_change_keeps_secondary_output_placement() {
+    use crate::focus_ring::DecorationPreference;
+    let mut server = TestServer::new();
+    let extra = crate::backend::headless::virtual_outputs(&server.state.output, &[((640, 480), 60_000)]).unwrap();
+    server.state.add_extra_outputs(extra);
+    let mut client = server.connect();
+    let window = server.ssd_window(&mut client, 200, 150);
+    server.state.space.map_element(window.window.clone(), (900, 132), false);
+    server.state.config.appearance.decoration_mode = DecorationPreference::Client;
+    server.state.refresh_decoration_modes();
+    server.roundtrip(&mut client);
+    window.xdg.ack_configure(client.latest_configure(&window.xdg));
+    window.surface.commit();
+    server.roundtrip(&mut client);
+    assert_eq!(server.state.space.element_location(&window.window), Some((900, 100).into()));
+    server.state.config.appearance.decoration_mode = DecorationPreference::Server;
+    server.state.refresh_decoration_modes();
+    server.roundtrip(&mut client);
+    window.xdg.ack_configure(client.latest_configure(&window.xdg));
+    window.surface.commit();
+    server.roundtrip(&mut client);
+    assert_eq!(server.state.space.element_location(&window.window), Some((900, 132).into()));
+}
+
+#[test]
 fn initial_configure_advertises_only_supported_wm_capabilities() {
     use wayland_protocols::xdg::shell::client::xdg_toplevel::WmCapabilities;
     let mut server = TestServer::new();
@@ -605,4 +1020,93 @@ fn recreating_popup_role_on_the_same_surface_starts_a_fresh_lifecycle() {
         assert_eq!(smithay::desktop::PopupManager::popups_for_surface(&parent.server_surface).count(), 1);
         server.pointer_release(BTN_LEFT);
     }
+}
+
+fn rule_decoration_window(
+    server: &mut TestServer, client: &mut crate::test_support::TestClient, app_id: &str, late_app_id: bool,
+) -> (
+    wayland_client::protocol::wl_surface::WlSurface,
+    wayland_protocols::xdg::shell::client::xdg_surface::XdgSurface,
+    wayland_protocols::xdg::decoration::zv1::client::zxdg_toplevel_decoration_v1::ZxdgToplevelDecorationV1,
+) {
+    use wayland_protocols::xdg::decoration::zv1::client::zxdg_toplevel_decoration_v1::Mode;
+    let qh = client.queue.handle();
+    let surface = client.data.compositor.as_ref().unwrap().create_surface(&qh, ());
+    let xdg = client.data.wm_base.as_ref().unwrap().get_xdg_surface(&surface, &qh, ());
+    let toplevel = xdg.get_toplevel(&qh, ());
+    let decoration = client.data.decoration_manager.as_ref().unwrap().get_toplevel_decoration(&toplevel, &qh, ());
+    decoration.set_mode(Mode::ClientSide);
+    if !late_app_id {
+        toplevel.set_app_id(app_id.into());
+    }
+    surface.commit();
+    server.roundtrip(client);
+    xdg.ack_configure(client.latest_configure(&xdg));
+    if late_app_id {
+        toplevel.set_app_id(app_id.into());
+        server.roundtrip(client);
+        xdg.ack_configure(client.latest_configure(&xdg));
+    }
+    let buffer = server.buffer(client, 200, 150);
+    xdg.set_window_geometry(0, 0, 200, 150);
+    surface.attach(Some(&buffer), 0, 0);
+    surface.damage_buffer(0, 0, 200, 150);
+    surface.commit();
+    server.roundtrip(client);
+    std::mem::forget(toplevel);
+    std::mem::forget(buffer);
+    (surface, xdg, decoration)
+}
+
+fn last_decoration_mode(
+    client: &crate::test_support::TestClient,
+    decoration: &wayland_protocols::xdg::decoration::zv1::client::zxdg_toplevel_decoration_v1::ZxdgToplevelDecorationV1,
+) -> Option<wayland_client::WEnum<wayland_protocols::xdg::decoration::zv1::client::zxdg_toplevel_decoration_v1::Mode>> {
+    client.data.decoration_configures.iter().rev().find(|(object, _)| object == decoration).map(|(_, mode)| *mode)
+}
+
+#[test]
+fn window_rule_decoration_mode_overrides_global_and_follows_reload() {
+    use crate::window_rules::{parse_window_rules, RawWindowRule};
+    use wayland_client::WEnum;
+    use wayland_protocols::xdg::decoration::zv1::client::zxdg_toplevel_decoration_v1::Mode;
+    let rule = |mode: &str| parse_window_rules(vec![RawWindowRule {
+        app_id: Some("kitty".into()), decoration_mode: Some(mode.into()), ..RawWindowRule::default()
+    }]).unwrap();
+    let mut server = TestServer::new();
+    server.state.config.window_rules = rule("server");
+    let mut client = server.connect();
+
+    let (kitty_surface, kitty_xdg, kitty) = rule_decoration_window(&mut server, &mut client, "kitty", false);
+    let (late_surface, _late_xdg, late) = rule_decoration_window(&mut server, &mut client, "kitty", true);
+    let (other_surface, _other_xdg, other) = rule_decoration_window(&mut server, &mut client, "firefox", false);
+    assert_eq!(last_decoration_mode(&client, &kitty), Some(WEnum::Value(Mode::ServerSide)));
+    assert_eq!(last_decoration_mode(&client, &late), Some(WEnum::Value(Mode::ServerSide)),
+        "an app_id that arrives after new_decoration must renegotiate");
+    assert_eq!(last_decoration_mode(&client, &other), Some(WEnum::Value(Mode::ClientSide)));
+    let ssd = |server: &TestServer, client: &crate::test_support::TestClient, surface| {
+        let window = server.state.window_for_surface(&server.surface(client, surface)).unwrap();
+        crate::ssd::window_has_ssd(&window, false)
+    };
+    assert!(ssd(&server, &client, &kitty_surface));
+    assert!(ssd(&server, &client, &late_surface));
+    assert!(!ssd(&server, &client, &other_surface));
+
+    // Hot reload: dropping the rule returns kitty to the global client mode.
+    server.state.config.window_rules = Vec::new();
+    server.state.refresh_decoration_modes();
+    server.roundtrip(&mut client);
+    kitty_xdg.ack_configure(client.latest_configure(&kitty_xdg));
+    kitty_surface.commit();
+    server.roundtrip(&mut client);
+    assert_eq!(last_decoration_mode(&client, &kitty), Some(WEnum::Value(Mode::ClientSide)));
+    assert!(!ssd(&server, &client, &kitty_surface));
+
+    // Reverse direction: global server, rule forces client.
+    server.state.config.appearance.decoration_mode = crate::focus_ring::DecorationPreference::Server;
+    server.state.config.window_rules = rule("client");
+    server.state.refresh_decoration_modes();
+    server.roundtrip(&mut client);
+    assert_eq!(last_decoration_mode(&client, &kitty), Some(WEnum::Value(Mode::ClientSide)));
+    assert_eq!(last_decoration_mode(&client, &other), Some(WEnum::Value(Mode::ServerSide)));
 }

@@ -3,12 +3,12 @@ const assert=require("node:assert/strict"),test=require("node:test"),fs=require(
 const source=fs.readFileSync(path.join(__dirname,"../companion-shell/RemoteState.qml"),"utf8");
 function fixture(){
     const s={available:true,phase:"idle",errorMessage:"",statusText:"",activeServer:"",activeMonitor:"",activeDpi:0,
-        activeCodec:"",activeBrightness:-1,helper:"/remote.py",sessionLaunchGate:{attempt:null},
-        sessionProcess:{running:false,environment:{},command:[],signals:0,signal(){this.signals++;}},
+        activeCodec:"",activeBrightness:-1,helper:"/remote.py",sessionLaunchGate:{attempt:null,finishing:false},
+        sessionProcess:{running:false,ticket:0,processId:1234,environment:{},command:[],signals:0,signal(){this.signals++;}},
         sessionDrain:{stop(){}},sessionLaunchCheck:{running:false,stop(){this.running=false;},restart(){this.running=true;}},
         hides:0,hideRequested(){s.hides++;}};
     Object.defineProperty(s,"active",{get:()=>s.phase!=="idle"});
-    const names=["connect","disconnect"];
+    const names=["connect","disconnect","sessionCurrent","signalSession","sessionStarted"].filter(n=>source.includes("    function "+n+"("));
     const functions=names.map(n=>{const i=source.indexOf("    function "+n+"(");return source.slice(i,source.indexOf("\n    }",i)+6);}).join("\n");
     Object.assign(s,new Function("s","with(s){"+functions+";return {"+names.join(",")+"};}")(s));
     return s;
@@ -57,4 +57,24 @@ test("immediate client-running still hides fullscreen but immediate cancellation
         assert.equal(s.connect(profile,"secret",true),true);
         assert.equal(s.hides,next==="client-running"?1:0);
     }
+});
+
+test("cancel before PID allocation never signals a process group",()=>{
+    for(const pid of [0,-1,null,undefined,NaN,Infinity,1.5,"1234",2147483648,4294967296]){
+        const s=fixture();assert.equal(s.connect(profile,"secret",false),true);
+        s.sessionProcess.processId=pid;
+        assert.equal(s.disconnect(),true);
+        assert.equal(s.sessionProcess.signals,0);
+        s.sessionProcess.running=true;s.sessionProcess.processId=1234;
+        if(s.sessionStarted)s.sessionStarted();
+        assert.equal(s.sessionProcess.signals,1);
+        assert.deepEqual(s.sessionProcess.environment,{});
+    }
+});
+test("late start of a retired session clears credentials and terminates only its child",()=>{
+    const s=fixture();assert.equal(s.connect(profile,"secret",false),true);
+    s.phase="idle";s.sessionProcess.finishedReported=true;
+    if(s.sessionStarted)s.sessionStarted();
+    assert.equal(s.sessionProcess.signals,1);
+    assert.deepEqual(s.sessionProcess.environment,{});
 });

@@ -1,5 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
+import "ThemeCatalog.js" as Catalog
 import Quickshell
 import "motion.js" as Motion
 import QtQuick.Controls
@@ -271,7 +272,7 @@ FocusScope {
     readonly property real inputWidth: !active ? 0 : sizeHeld ? targetWidth : pill.width
     readonly property real inputHeight: !active ? 0 : sizeHeld ? targetHeight : pill.height
     readonly property real inputRadius: Math.min(roundness, inputHeight / 2)
-    readonly property real roundness: typeof theme.surfaceRoundness === "number" ? theme.surfaceRoundness : 24
+    readonly property real roundness: Catalog.roleRadius(theme,"panel",typeof theme.surfaceRoundness === "number" ? theme.surfaceRoundness : 24)
     readonly property bool blendContents: islandMotion.spatial && islandMotion.fade && islandMotion.resolved.islandContentBlend > 0
     readonly property real blendPhase: Math.max(0, Math.min(1, contentMix))
     // With spatial motion the two layouts trade places by size and position:
@@ -800,8 +801,7 @@ FocusScope {
         property real progress: 0
         property bool sugarFinish: false
         readonly property bool solidTrack: island.theme.highContrast === true || island.theme.reduceTransparency === true
-        readonly property real gloss: Number.isFinite(island.theme.glossStrength)
-            ? Math.max(0, Math.min(100, island.theme.glossStrength)) / 100 : 0.6
+        readonly property real gloss: Catalog.opticalStrength(island.theme, "panel", "glossStrength", 60) / 100
         readonly property var pose: TimerDial.trackGeometry(width, height, progress)
         implicitHeight: 4
         radius: height / 2

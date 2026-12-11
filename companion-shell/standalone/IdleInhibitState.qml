@@ -13,7 +13,7 @@ Scope {
     property int minutes: 0
     property bool screenAvailable: false
     property bool sessionAllowed: true
-    readonly property var launchGate: ({attempt:null})
+    readonly property var launchGate: ({attempt:null,retiring:false})
     onSessionAllowedChanged: if (!sessionAllowed) revoke()
     function revoke() {
         if (launchGate.attempt) launchGate.attempt.retired=true;
@@ -50,7 +50,7 @@ Scope {
             && (kind!=="screen" || screenAvailable);
     }
     function startScreen(duration) {
-        if (busy || launchGate.attempt || !sessionAllowed || !screenAvailable || ![15,30,60].includes(duration)) return false;
+        if (busy || launchGate.attempt || launchGate.retiring || !sessionAllowed || !screenAvailable || ![15,30,60].includes(duration)) return false;
         const attempt={retired:false,kind:"screen"};
         launchGate.attempt=attempt;
         try {
@@ -94,8 +94,12 @@ Scope {
     }
     function tickScreen(now) {
         if (!screenRequested || !Number.isFinite(now) || now<lastScreenTick) return;
+        const generation=ticket;
         lastScreenTick=now;
-        if (now>=screenDeadline) releaseScreen("화면 유휴 억제 시간이 끝났습니다.");
+        // Publishing a property can synchronously release this lease and
+        // start another. The old timer sample must not expire the new lease.
+        if (generation===ticket && screenRequested && now>=screenDeadline)
+            releaseScreen("화면 유휴 억제 시간이 끝났습니다.");
     }
     function tickSystem(now) {
         if (mode!=="system" || phase!=="active" || !Number.isFinite(now) || now<lastSystemTick) return;
@@ -116,7 +120,7 @@ Scope {
     property int ticket: 0
     readonly property bool busy: phase !== "idle" || worker.running
     function start(duration) {
-        if (busy || launchGate.attempt || !sessionAllowed || ![15,30,60].includes(duration)) return false;
+        if (busy || launchGate.attempt || launchGate.retiring || !sessionAllowed || ![15,30,60].includes(duration)) return false;
         const attempt={retired:false,kind:"system"};
         launchGate.attempt=attempt;
         try {
@@ -157,12 +161,30 @@ Scope {
         else worker.running=false;
     }
     function stopSystem(notice) {
-        if (phase==="idle" || phase==="stopping") return false;
-        phase="stopping";
-        startup.stop();
-        message=notice;
-        if (worker.running) { shutdown.restart(); signalWorker(15); }
-        else finish(ticket);
+        return beginSystemStop(notice,true,false);
+    }
+    function beginSystemStop(notice, terminate, lateStart) {
+        if (launchGate.retiring || phase==="stopping" || (phase==="idle" && !lateStart)) return false;
+        const generation=ticket;
+        let awaitExit=false;
+        // Publish the stop and arm its watchdog under the same ownership as
+        // finish(). A synchronous observer must not finish and start another
+        // request while this stack still owns the old worker and timers.
+        launchGate.retiring=true;
+        try {
+            phase="stopping";
+            startup.stop();
+            message=notice;
+            awaitExit=worker.running;
+            if (awaitExit) {
+                shutdown.restart();
+                if (terminate) signalWorker(15);
+            }
+        } finally {
+            launchGate.retiring=false;
+        }
+        // A running worker's runningChanged handler owns deferred completion.
+        if (!awaitExit) finish(generation);
         return true;
     }
     function startedWorker() {
@@ -170,11 +192,19 @@ Scope {
         // Reassert termination once there is a real process to signal.
         if (sessionAllowed && mode==="system" && ["starting","active"].includes(phase)) return;
         if (phase==="idle") {
-            phase="stopping";
-            message="늦게 시작된 유휴 절전 억제 요청을 종료합니다.";
+            beginSystemStop("늦게 시작된 유휴 절전 억제 요청을 종료합니다.",true,true);
+            return;
         }
-        if (!shutdown.running) shutdown.restart();
-        signalWorker(15);
+        if (launchGate.retiring) return;
+        const generation=ticket;
+        launchGate.retiring=true;
+        try {
+            if (!shutdown.running) shutdown.restart();
+            signalWorker(15);
+        } finally {
+            launchGate.retiring=false;
+        }
+        if (!worker.running) finish(generation);
     }
     function accept(line) {
         if (mode!=="system" || phase==="idle" || phase==="stopping") return;
@@ -184,7 +214,9 @@ Scope {
         if (value.state==="active" && phase==="starting" && value.minutes===minutes) {
             const generation=ticket;
             startup.stop();
+            if (!stillStarting(generation,"system")) return;
             elapsedClock.restart();
+            if (!stillStarting(generation,"system")) return;
             lastSystemTick=0;
             if (!stillStarting(generation,"system")) return;
             systemDeadline=lastSystemTick+minutes*60000;
@@ -193,25 +225,31 @@ Scope {
             if (!stillStarting(generation,"system")) return;
             phase="active";
         } else if (["expired","unavailable","cancelled"].includes(value.state)) {
-            startup.stop();
-            phase="stopping";
-            shutdown.restart();
-            message=value.state==="expired"?"유휴 절전 억제가 끝났습니다."
-                :value.state==="unavailable"?"유휴 절전 억제를 사용할 수 없습니다.":"유휴 절전 억제를 해제했습니다.";
+            beginSystemStop(value.state==="expired"?"유휴 절전 억제가 끝났습니다."
+                :value.state==="unavailable"?"유휴 절전 억제를 사용할 수 없습니다.":"유휴 절전 억제를 해제했습니다.",false,false);
         }
     }
     function finish(generation) {
-        if (generation!==ticket || worker.running || phase==="idle") return;
-        startup.stop();
-        shutdown.stop();
-        if (phase==="starting" || phase==="active") message="유휴 절전 억제 연결이 종료되었습니다.";
-        else if (message==="유휴 절전 억제를 해제하는 중입니다.") message="유휴 절전 억제를 해제했습니다.";
-        else if (message==="세션 상태가 변경되어 시스템 유휴 억제를 해제합니다.")
-            message="세션 상태가 변경되어 시스템 유휴 억제를 해제했습니다.";
-        mode="";
-        minutes=0;
-        systemDeadline=0;
-        lastSystemTick=0;
+        if (generation!==ticket || worker.running || phase==="idle" || launchGate.retiring) return;
+        const previousPhase=phase;
+        // Keep terminal ownership while notifying observers. A stop() from
+        // messageChanged must not recursively finish and admit a new lease.
+        launchGate.retiring=true;
+        try {
+            phase="stopping";
+            startup.stop();
+            shutdown.stop();
+            if (previousPhase==="starting" || previousPhase==="active") message="유휴 절전 억제 연결이 종료되었습니다.";
+            else if (message==="유휴 절전 억제를 해제하는 중입니다.") message="유휴 절전 억제를 해제했습니다.";
+            else if (message==="세션 상태가 변경되어 시스템 유휴 억제를 해제합니다.")
+                message="세션 상태가 변경되어 시스템 유휴 억제를 해제했습니다.";
+            mode="";
+            minutes=0;
+            systemDeadline=0;
+            lastSystemTick=0;
+        } finally {
+            launchGate.retiring=false;
+        }
         phase="idle";
     }
     Process {
@@ -227,13 +265,11 @@ Scope {
     }
     Timer {
         id: startup
+        objectName:"idleInhibitStartup"
         interval: 7000
         onTriggered: {
             if (lease.phase!=="starting") return;
-            lease.message="유휴 절전 억제 응답이 없습니다.";
-            lease.phase="stopping";
-            if (worker.running) { shutdown.restart(); lease.signalWorker(15); }
-            else lease.finish(lease.ticket);
+            lease.stopSystem("유휴 절전 억제 응답이 없습니다.");
         }
     }
     Timer {

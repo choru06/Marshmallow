@@ -7,10 +7,10 @@ const History=require("./qml_js_loader.js")("CaptureHistory.js");
 const source=fs.readFileSync(path.join(__dirname,"../companion-shell/RecordingState.qml"),"utf8");
 function fixture(){
     const timer=()=>({running:false,restart(){this.running=true},start(){this.running=true},stop(){this.running=false}});
-    const s={resultBusy:false,resultInfo:null,resultGate:{attempt:null},nativeMode:false,allowed:true,phase:"idle",generation:0,launchGate:{attempt:null},aborting:false,exitSeen:false,
+    const s={resultBusy:false,resultInfo:null,resultGate:{attempt:null},nativeMode:false,allowed:true,phase:"idle",generation:0,launchGate:{attempt:null},stopGate:{manual:false,expired:false},aborting:false,exitSeen:false,
         exitStatus:-1,exitCode:-1,terminal:null,stopReason:"",shutdownArmed:false,elapsed:0,startedAt:0,
         message:"",lastPath:"",recentRecordings:[],History,finishGate:{attempt:null},startup:timer(),preparation:timer(),shutdown:timer(),drain:timer(),
-        worker:{running:false,signals:[],signal(n){this.signals.push(n)}},Quickshell:{shellPath:s=>s}};
+        worker:{running:false,processId:1234,signals:[],signal(n){this.signals.push(n)}},Quickshell:{shellPath:s=>s}};
     Object.defineProperty(s,"busy",{get:()=>s.phase!=="idle"||s.worker.running});
     Object.defineProperty(s,"stoppable",{get:()=>s.busy&&s.phase!=="stopping"&&!s.exitSeen&&s.worker.running});
     const names=[...source.matchAll(/^    function (\w+)\(/gm)].map(x=>x[1]);
@@ -23,6 +23,21 @@ function fixture(){
         if(s.busy)s.abort("revoked");
         s.allowed=true;
     }
+    // Execute the actual QML timer and running-change handlers. Baseline
+    // tests must fail on observable behavior, not missing new method names.
+    s.recording=s;
+    s.trigger=(name,ticket=s[name].ticket)=>{
+        const start=source.indexOf("        id: "+name+"\n");
+        assert.ok(start>=0,name);
+        const block=source.slice(start,source.indexOf("\n    }",start));
+        const body=block.slice(block.indexOf("onTriggered:")+"onTriggered:".length);
+        s[name].running=false;
+        new Function("s","ticket","with(s){"+body+"}")(s,ticket);
+    };
+    s.notifyRunning=()=>{
+        const handler=source.match(/^        onRunningChanged: (.+)$/m);
+        if(handler) new Function("s","with(s){"+handler[1]+"}")(s);
+    };
     return {s,revoke};
 }
 test("transient session revocation before process start never launches",()=>{
@@ -223,4 +238,88 @@ test("shutdown deadline cannot be armed after exit during its ownership publicat
     assert.deepEqual(s.worker.signals,[]);
     s.finish(s.generation);
     assert.equal(s.phase,"idle");
+});
+
+test("recording cancellation and escalation never signal an invalid startup PID",()=>{
+    for(const pid of [0,-1,null,undefined,NaN,Infinity,1.5,"1234",2147483648,4294967296]){
+        for(const action of ["stop","abort","timeout"]){
+            const {s}=fixture();
+            assert.equal(s.start(),true);
+            s.worker.processId=pid;
+            if(action==="stop") assert.equal(s.stop(),true);
+            else if(action==="abort") assert.equal(s.abort("revoked"),true);
+            else {
+                s.phase="stopping";
+                s.armShutdown();
+                s.trigger("shutdown");
+            }
+            assert.deepEqual(s.worker.signals,[],String(pid)+"/"+action);
+            assert.equal(s.worker.running,false);
+            assert.equal(s.phase,"stopping");
+        }
+    }
+});
+test("late started child inherits manual stop or stronger revocation",()=>{
+    for(const revoked of [false,true]){
+        const {s,revoke}=fixture();
+        assert.equal(s.start(),true);
+        s.worker.processId=0;
+        assert.equal(s.stop(),true);
+        assert.deepEqual(s.worker.signals,[]);
+        if(revoked) revoke();
+        s.worker.processId=4321;s.worker.running=true;
+        s.handleStarted();
+        assert.deepEqual(s.worker.signals,[revoked?15:2]);
+        assert.equal(s.phase,"stopping");
+        assert.equal(s.shutdown.running,true);
+    }
+});
+test("late failed start rearms the actual launch watchdog",()=>{
+    const {s}=fixture();
+    assert.equal(s.start(),true);
+    const ticket=s.generation;
+    s.trigger("startup");
+    assert.equal(s.phase,"selecting");
+    s.worker.running=false;
+    s.notifyRunning();
+    assert.equal(s.startup.running,true);
+    s.trigger("startup");
+    assert.equal(s.phase,"idle");
+    assert.equal(s.start(),true);
+    s.trigger("startup",ticket);
+    s.trigger("shutdown",ticket);
+    assert.equal(s.phase,"selecting");
+});
+test("running=false after a spent exit drain rearms bounded completion",()=>{
+    const {s}=fixture();
+    assert.equal(s.start(),true);
+    s.exitSeen=true;s.exitCode=0;s.exitStatus=0;
+    s.drain.ticket=s.generation;
+    s.trigger("drain");
+    assert.equal(s.phase,"selecting");
+    s.worker.running=false;
+    s.notifyRunning();
+    assert.equal(s.drain.running,true);
+    s.trigger("drain");
+    assert.equal(s.phase,"idle");
+});
+
+test("a positive PID manual stop is delivered only once on late started notification",()=>{
+    const {s}=fixture();
+    assert.equal(s.start(),true);
+    assert.equal(s.stop(),true);
+    s.handleStarted();
+    assert.deepEqual(s.worker.signals,[2]);
+});
+test("late PID after expired shutdown receives immediate child-only escalation",()=>{
+    const {s}=fixture();
+    assert.equal(s.start(),true);
+    s.worker.processId=0;
+    assert.equal(s.stop(),true);
+    s.trigger("shutdown");
+    assert.deepEqual(s.worker.signals,[]);
+    s.worker.processId=4321;s.worker.running=true;
+    s.handleStarted();
+    assert.deepEqual(s.worker.signals,[9]);
+    assert.equal(s.aborting,true);
 });

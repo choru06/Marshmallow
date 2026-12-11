@@ -20,7 +20,7 @@ var surfaceRoles = ["panel", "dock", "widget", "control"];
 var profileKeys = [
     "flavour", "appearanceMode", "nightStartHour", "nightEndHour", "material", "opacityPercent",
     "colorMode", "accentMode", "surfaceRadius", "decoration", "surfaceRoundness", "glossStrength", "textureStrength", "decorationStrength", "shadowStrength",
-    "customColorsEnabled", "customAccent", "customTint", "pressColorMode", "customPressColor", "effectLayers", "effectStrength", "surfaceMaterials", "surfaceOptics",
+    "customColorsEnabled", "customAccent", "customTint", "pressColorMode", "customPressColor", "effectLayers", "effectStrength", "surfaceMaterials", "surfaceOptics", "surfaceRadii",
     "styleApps", "appIconMode", "appIconTheme", "appIconOverlay", "dockAutoHide", "touchGesturesEnabled", "fontChoice", "textScale", "highContrast", "reduceTransparency", "animationsEnabled", "reducedMotion", "pressResponse", "motionStrength",
     "speed", "motionDistance", "graphicsQuality", "graphicsOnBattery", "motionSchema", "motionBase", "motionDessert", "motionOverrides",
     "roundedEdges", "edgeRadius", "fades", "desktopWidget", "widgetOrder",
@@ -224,6 +224,16 @@ function normalizeTasks(values) {
     }
     return result;
 }
+// Role curvature follows the same 8..40px base range as the global shape.
+function normalizeSurfaceRadii(value) {
+    const result = {};
+    surfaceRoles.forEach(role => {
+        const n = isObject(value) && own(value,role) ? value[role] : -1;
+        result[role] = typeof n === "number" && Number.isFinite(n) && n >= 0
+            ? Math.round(Math.max(8,Math.min(40,n))) : -1;
+    });
+    return result;
+}
 // Optical channels are independently inherited (-1), disabled (0), or tuned.
 function normalizeSurfaceOptics(value) {
     const result = {};
@@ -352,6 +362,7 @@ function normalize(data, design) {
         graphicsOnBattery: flag(data.graphicsOnBattery, false),
         surfaceMaterials: surfaceOverrides(data.surfaceMaterials),
         surfaceOptics: normalizeSurfaceOptics(data.surfaceOptics),
+        surfaceRadii: normalizeSurfaceRadii(data.surfaceRadii),
         favoriteThemes: favoriteIds(data.favoriteThemes),
         favoriteFolders: Folders.normalizeFolders(data.favoriteFolders),
         styleApps: flag(data.styleApps, false),
@@ -486,7 +497,7 @@ var profileScopeKeys = {
     appearance: ["flavour","appearanceMode","nightStartHour","nightEndHour","material","opacityPercent",
         "colorMode","accentMode","surfaceRadius","decoration","surfaceRoundness","glossStrength","textureStrength",
         "decorationStrength","shadowStrength","customColorsEnabled","customAccent","customTint","pressColorMode",
-        "customPressColor","effectLayers","effectStrength","surfaceMaterials","surfaceOptics","styleApps","roundedEdges","edgeRadius","wallpaperMode"],
+        "customPressColor","effectLayers","effectStrength","surfaceMaterials","surfaceOptics","surfaceRadii","styleApps","roundedEdges","edgeRadius","wallpaperMode"],
     motion: ["pressResponse","motionStrength","speed","motionDistance","motionSchema","motionBase","motionDessert","motionOverrides"],
     layout: ["desktopWidget","widgetOrder","widgetEnabled","widgetPosition","widgetSize","widgetClockFormat","widgetShowMascot",
         "widgetWidth","widgetSpacing","widgetColumnLimit","widgetFlow",
@@ -552,20 +563,19 @@ function profileUndoPatch(before, applied, current) {
             if (changed) result.surfaceOptics = next;
             return;
         }
-        if (group[0] === "surfaceMaterials") {
-            // Each role is independently reversible. Start with the newest
-            // map so a subsequent role edit is never lost to a profile undo.
-            if (!isObject(before.surfaceMaterials) || !isObject(applied.surfaceMaterials) || !isObject(current.surfaceMaterials)) return;
-            var next = clone(current.surfaceMaterials), changed = false;
+        if (group[0] === "surfaceMaterials" || group[0] === "surfaceRadii") {
+            // Each role is independently reversible, including shape.
+            const key = group[0], old = before[key], written = applied[key], latest = current[key];
+            if (!isObject(old) || !isObject(written) || !isObject(latest)) return;
+            var next = clone(latest), changed = false;
             surfaceRoles.forEach(function (role) {
-                if (own(before.surfaceMaterials,role) && own(applied.surfaceMaterials,role) && own(current.surfaceMaterials,role)
-                    && !sameValue(before.surfaceMaterials[role],applied.surfaceMaterials[role])
-                    && sameValue(current.surfaceMaterials[role],applied.surfaceMaterials[role])) {
-                    next[role] = clone(before.surfaceMaterials[role]);
+                if (own(old,role) && own(written,role) && own(latest,role)
+                    && !sameValue(old[role],written[role]) && sameValue(latest[role],written[role])) {
+                    next[role] = clone(old[role]);
                     changed = true;
                 }
             });
-            if (changed) result.surfaceMaterials = next;
+            if (changed) result[key] = next;
             return;
         }
         if (!group.every(function (key) {

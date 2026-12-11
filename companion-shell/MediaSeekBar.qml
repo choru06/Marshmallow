@@ -37,6 +37,9 @@ ColumnLayout {
     readonly property string remainingTime: Format.mediaRemaining(previewPosition, duration)
     readonly property string spokenRemaining: Format.spokenRemaining(previewPosition, duration)
     property bool editing: false
+    // The terminal authorization survives editing=false publication, but
+    // any synchronous presentation/plane change can revoke it.
+    property var terminalEdit: null
     property bool invalidated: false
     property bool movedDuringEdit: false
     property real draftPosition: 0
@@ -76,6 +79,7 @@ ColumnLayout {
         return true;
     }
     function beginEdit() {
+        if (terminalEdit !== null) return false;
         if (editing) return !invalidated && canInteractNow();
         if (!canInteractNow()) return false;
         // A fresh input session immediately takes ownership of the new plane.
@@ -92,22 +96,37 @@ ColumnLayout {
         return true;
     }
     function cancelEdit() {
-        if (!editing) return false;
+        if (terminalEdit !== null) terminalEdit.revoked = true;
+        if (!editing) return terminalEdit !== null;
         // Keep the edit invalid until release so subsequent pointer moves
         // cannot start a new gesture with the same still-held press.
         invalidated = true;
         return true;
     }
     function finishEdit() {
-        if (!editing) return;
-        const commit = Timeline.canCommit(canInteractNow(), invalidated, movedDuringEdit,
-            gestureMedia === media, gestureTrack === currentTrackKey,
-            gestureDuration, duration, draftPosition);
-        const destination = draftPosition;
+        if (!editing || terminalEdit !== null) return;
+        const target = gestureMedia;
         const key = gestureTrack;
-        editing = false;
-        movedDuringEdit = false;
-        if (commit && typeof media.seekTo === "function") media.seekTo(destination, key);
+        const length = gestureDuration;
+        const destination = draftPosition;
+        const commit = Timeline.canCommit(canInteractNow(), invalidated, movedDuringEdit,
+            target === media, key === currentTrackKey, length, duration, destination);
+        const terminal = {revoked:false};
+        terminalEdit = terminal;
+        try {
+            editing = false;
+            movedDuringEdit = false;
+            // These changes can synchronously hide/reopen or replace the
+            // media plane. Never send a seek to a different media object,
+            // including an away-and-back replacement with the same key.
+            if (commit && !terminal.revoked && canInteractNow()
+                    && target === media && key === currentTrackKey
+                    && Timeline.validDestination(length, duration, destination)
+                    && target && typeof target.seekTo === "function")
+                target.seekTo(destination, key);
+        } finally {
+            terminalEdit = null;
+        }
         interacted();
     }
     function resetCoordinatePlane() {

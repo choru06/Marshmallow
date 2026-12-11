@@ -303,6 +303,56 @@ Item {
             verify(prompt.submit());
             compare(flow.submitted, ["1234"]);
         }
+        function test_revision_observer_cannot_submit_old_response_or_act_on_new_challenge() {
+            open(false);
+            const field = find("polkitResponse");
+            field.text = "fixture";
+            let attempted = false, submitted = false, switched = false;
+            const observe = () => {
+                if (attempted) return;
+                attempted = true;
+                submitted = prompt.submit();
+                prompt.cancel();
+                switched = prompt.chooseNextIdentity();
+            };
+            prompt.promptRevisionChanged.connect(observe);
+            try {
+                flow.inputPrompt = "OTP:";
+                verify(attempted);
+                verify(!submitted);
+                verify(!switched);
+                compare(flow.cancelCount, 0);
+                compare(flow.selectedIdentity, userA);
+                compare(flow.submitted, []);
+                compare(field.text, "");
+            } finally { prompt.promptRevisionChanged.disconnect(observe); }
+            field.text = "fresh";
+            verify(prompt.submit());
+            compare(flow.submitted, ["fresh"]);
+        }
+
+        function test_failure_observer_sees_cleared_response() {
+            open(false);
+            const field = find("polkitResponse");
+            field.text = "fixture";
+            let attempted = false, submitted = false;
+            const observe = () => {
+                attempted = true;
+                submitted = prompt.submit();
+            };
+            prompt.failuresChanged.connect(observe);
+            try {
+                flow.authenticationFailed();
+                verify(attempted);
+                verify(!submitted);
+                compare(flow.submitted, []);
+                compare(field.text, "");
+            } finally { prompt.failuresChanged.disconnect(observe); }
+            field.text = "fresh";
+            verify(prompt.submit());
+            compare(flow.submitted, ["fresh"]);
+        }
+
         function test_reentrant_prompt_change_during_clear_does_not_send_old_response() {
             open(false);
             const field = find("polkitResponse");

@@ -28,6 +28,10 @@ pub struct RuleEffect {
     pub opacity: Option<f32>,
     /// Sticky always-on-top; `Some(true)` also implies floating.
     pub pin: Option<bool>,
+    /// Compositor-managed frosted backdrop; `Some(false)` suppresses all blur.
+    pub blur: Option<bool>,
+    /// Overrides `[appearance] decoration_mode` for the matching window.
+    pub decoration_mode: Option<crate::focus_ring::DecorationPreference>,
 }
 
 impl PartialEq for RuleEffect {
@@ -35,6 +39,8 @@ impl PartialEq for RuleEffect {
         self.workspace == other.workspace
             && self.floating == other.floating
             && self.pin == other.pin
+            && self.blur == other.blur
+            && self.decoration_mode == other.decoration_mode
             && self.maximized == other.maximized
             && self.fullscreen == other.fullscreen
             && self.center == other.center
@@ -116,6 +122,8 @@ pub struct RawWindowRule {
     pub size: Option<[i32; 2]>,
     pub opacity: Option<f32>,
     pub pin: Option<bool>,
+    pub blur: Option<bool>,
+    pub decoration_mode: Option<String>,
 }
 
 /// Validate rules atomically, reporting the one-based entry and invalid field.
@@ -157,6 +165,8 @@ pub fn parse_window_rules(raw: Vec<RawWindowRule>) -> Result<Vec<WindowRule>, St
                 && raw.size.is_none()
                 && raw.opacity.is_none()
                 && raw.pin.is_none()
+                && raw.blur.is_none()
+                && raw.decoration_mode.is_none()
             {
                 return Err(error("at least one effect field is required"));
             }
@@ -187,6 +197,14 @@ pub fn parse_window_rules(raw: Vec<RawWindowRule>) -> Result<Vec<WindowRule>, St
             if raw.pin == Some(true) && raw.floating == Some(false) {
                 return Err(error("pin = true conflicts with floating = false"));
             }
+            let decoration_mode = raw
+                .decoration_mode
+                .as_deref()
+                .map(|mode| {
+                    crate::focus_ring::DecorationPreference::parse(mode)
+                        .ok_or_else(|| error("decoration_mode must be client or server"))
+                })
+                .transpose()?;
             Ok(WindowRule {
                 matcher: WindowMatch {
                     app_id: raw.app_id,
@@ -203,6 +221,8 @@ pub fn parse_window_rules(raw: Vec<RawWindowRule>) -> Result<Vec<WindowRule>, St
                     size: raw.size.map(|[width, height]| (width, height)),
                     opacity: raw.opacity,
                     pin: raw.pin,
+                    blur: raw.blur,
+                    decoration_mode,
                 },
             })
         })
@@ -239,6 +259,8 @@ pub fn evaluate_rules(
             effect.size = rule.effect.size.or(effect.size);
             effect.opacity = rule.effect.opacity.or(effect.opacity);
             effect.pin = rule.effect.pin.or(effect.pin);
+            effect.blur = rule.effect.blur.or(effect.blur);
+            effect.decoration_mode = rule.effect.decoration_mode.or(effect.decoration_mode);
         }
     }
     effect
@@ -315,6 +337,41 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn parses_blur_and_decoration_mode_and_rejects_unknown_mode() {
+        use crate::focus_ring::DecorationPreference as D;
+        for (text, expected) in [("server", D::Server), ("SSD", D::Server), ("client", D::Client), ("csd", D::Client)] {
+            let e = effect(
+                RawWindowRule { app_id: Some("kitty".into()), blur: Some(true), decoration_mode: Some(text.into()), ..RawWindowRule::default() },
+                Some("kitty"), None,
+            );
+            assert_eq!(e.blur, Some(true));
+            assert_eq!(e.decoration_mode, Some(expected));
+        }
+        assert_eq!(effect(RawWindowRule { blur: Some(false), ..valid_raw() }, Some("org.example.Editor"), None).blur, Some(false));
+        let error = parse_window_rules(vec![RawWindowRule { decoration_mode: Some("both".into()), ..valid_raw() }])
+            .expect_err("unknown mode");
+        assert!(error.contains("window_rule[1]") && error.contains("decoration_mode must be client or server"), "{error}");
+        assert!(parse_window_rules(vec![RawWindowRule { app_id: Some("a".into()), blur: Some(true), ..RawWindowRule::default() }]).is_ok());
+        assert!(parse_window_rules(vec![RawWindowRule { app_id: Some("a".into()), decoration_mode: Some("server".into()), ..RawWindowRule::default() }]).is_ok());
+    }
+
+    #[test]
+    fn later_rules_override_blur_and_decoration_mode_independently() {
+        use crate::focus_ring::DecorationPreference as D;
+        let rules = parse_window_rules(vec![
+            RawWindowRule { app_id: Some("kitty".into()), blur: Some(true), decoration_mode: Some("server".into()), ..RawWindowRule::default() },
+            RawWindowRule { app_id_contains: Some("KIT".into()), blur: Some(false), ..RawWindowRule::default() },
+            RawWindowRule { title: Some("other".into()), decoration_mode: Some("client".into()), ..RawWindowRule::default() },
+        ]).unwrap();
+        let e = evaluate_rules(&rules, Some("kitty"), Some("t"));
+        assert_eq!((e.blur, e.decoration_mode), (Some(false), Some(D::Server)));
+        let e = evaluate_rules(&rules, Some("kitty"), Some("other"));
+        assert_eq!((e.blur, e.decoration_mode), (Some(false), Some(D::Client)));
+        let e = evaluate_rules(&rules, Some("foot"), None);
+        assert_eq!((e.blur, e.decoration_mode), (None, None));
     }
 
     #[test]
@@ -647,6 +704,8 @@ mod tests {
                 size: Some((640, 480)),
                 opacity: Some(0.6),
                 pin: None,
+                blur: None,
+                decoration_mode: None,
             }
         );
     }
