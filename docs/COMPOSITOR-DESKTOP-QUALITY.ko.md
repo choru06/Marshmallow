@@ -180,6 +180,10 @@ RUSTFLAGS='-D warnings' cargo +1.80.1 test --locked --manifest-path compositor/C
 | 5 | 실제 프레임 일정·explicit sync·VRR·색 관리/HDR | GPU별 지연·프레임 누락·유휴 전력 측정, 출력 프로파일과 SDR/HDR 혼합 |
 | 6 | 터치 제스처·태블릿·접근성 | 실제 멀티터치와 펜, 장치 취소, 키보드만으로 셸 조작, 보조 기술 연동 |
 
+6번의 보조 기술 연동 중 화면 낭독기 키보드 연동(`org.freedesktop.a11y.KeyboardMonitor`)은
+컴포지터 쪽 구현과 자동 시험이 들어갔습니다. 실제 Orca로 음성까지 확인하는 일은 남아
+있습니다. 보안 모델은 [화면 낭독기 키보드 연동](COMPOSITOR-SCREEN-READER.ko.md)을 보세요.
+
 이 순서는 이번 코드 검토에 따른 구현 우선순위입니다. 자세한 제품 단계와 기존
 호환 컴포지터 운용은 [전용 컴포지터 로드맵](COMPOSITOR.ko.md)과
 [독립 세션 안내](STANDALONE.ko.md)를 함께 확인하세요.

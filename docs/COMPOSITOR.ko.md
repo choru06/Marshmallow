@@ -171,6 +171,7 @@ env -u DISPLAY XDG_CURRENT_DESKTOP=marshmallow XDG_RUNTIME_DIR=$RT \
 - **Alt+Tab 창 전환 HUD**와 **프로스트 OSD 알약**(작업 공간·배치·설정 다시 읽기·고정·떠 있음·확대 배율 표시).
 - **제스처:** 터치패드 3·4손가락 스와이프(오버뷰 열기·닫기, 다음·이전 작업 공간; 보기 전환 레이아웃의 3손가락 가로 스와이프는 뷰포트 이동), 클라이언트에는 `pointer-gestures`로 스와이프·핀치·홀드 전달, 터치·태블릿 입력.
 - **핫 코너·화면 확대:** 아래 절.
+- **화면 낭독기 키보드 연동:** Orca가 Wayland에서 쓰는 `org.freedesktop.a11y.KeyboardMonitor`를 네이티브 세션에서 제공하고, Super+Alt+S(`toggle-screen-reader`)로 낭독기를 켜고 끕니다. 기본으로 컴포지터가 실행한 낭독기만 키를 받고, 잠금 중에는 아무 키도 넘기지 않습니다. 보안 모델과 한계는 [COMPOSITOR-SCREEN-READER.ko.md](COMPOSITOR-SCREEN-READER.ko.md).
 - **Night Light:** `zwlr_gamma_control_manager_v1`로 출력별 감마 램프를 받아 적용하고 VT 전환·재개 뒤 다시 적용합니다.
 
 ### 출력·세션·제어
