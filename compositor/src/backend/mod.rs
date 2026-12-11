@@ -41,6 +41,23 @@ pub struct RecordingCapture {
     headless_gles: Option<render::CaptureTarget<GlesRenderbuffer>>,
 }
 
+/// One output's retained screencopy targets; only the backend that renders
+/// that output populates one of them.
+#[derive(Default)]
+pub struct ScreencopyCapture {
+    winit: Option<render::screencopy_target::ScreencopyTarget<GlesRenderbuffer>>,
+    headless: Option<render::screencopy_target::ScreencopyTarget<Image<'static, 'static>>>,
+    headless_gles: Option<render::screencopy_target::ScreencopyTarget<GlesRenderbuffer>>,
+}
+
+impl ScreencopyCapture {
+    pub fn pixels(&self) -> Option<&render::screencopy_target::ScreencopyPixels> {
+        self.winit.as_ref().map(|target| target.pixels())
+            .or_else(|| self.headless.as_ref().map(|target| target.pixels()))
+            .or_else(|| self.headless_gles.as_ref().map(|target| target.pixels()))
+    }
+}
+
 struct PendingPresentation {
     feedback: OutputPresentationFeedback,
     lock_epoch: Option<u64>,
@@ -200,6 +217,9 @@ impl State {
         }
         self.validate_overview();
         self.fanout_redraw();
+        // Screencopy frames waiting for damage see exactly what is about to
+        // be shown; an unchanged scene costs them no rendering.
+        crate::handlers::screencopy::service_waiting(self, 0);
         self.primary_dirty = false;
         let animation_pending = self.advance_overview_animation();
         self.refresh_overview_cursor();
@@ -424,6 +444,7 @@ impl State {
 
     /// Render and complete one secondary output independently of the primary.
     pub fn render_virtual(&mut self, index: usize) {
+        crate::handlers::screencopy::service_waiting(self, index + 1);
         let hw_cursor = self.drive_hw_cursor(index + 1);
         let cursor = self.cursor_surface();
         let pointer = self.seat.get_pointer().map(|p| p.current_location()).unwrap_or_default();
@@ -545,17 +566,35 @@ impl State {
         }
     }
 
-    /// Capture RGBA pixels for a trusted wlr-screencopy request.
-    pub(crate) fn capture_screencopy_rgba(
+    /// Bring a trusted wlr-screencopy target up to date. Only damaged
+    /// elements are repainted, and pixels are read back only when changed.
+    pub(crate) fn refresh_screencopy(
         &mut self,
         output_index: usize,
         overlay_cursor: bool,
-    ) -> Result<render::CapturedFrame, String> {
+        cache: &mut ScreencopyCapture,
+    ) -> Result<(), String> {
         if self.lock.is_locked() {
             return Err("screencopy is disabled while locking or locked".into());
         }
         if output_index == 0 {
-            return self.capture_frame(overlay_cursor).map_err(|err| err.to_string());
+            let cursor = if overlay_cursor { self.cursor_surface() } else { None };
+            let fullscreen = self.top_fullscreen_window();
+            let mut scene = scene!(
+                self,
+                fullscreen.as_ref(),
+                cursor.as_ref().map(|(surface, pos)| (surface, *pos))
+            );
+            if !overlay_cursor {
+                scene.named_cursor = None;
+            }
+            let result = match &mut self.backend {
+                Backend::Winit(backend) => render::screencopy_target::refresh(
+                    backend.renderer(), &scene, &mut cache.winit),
+                Backend::Headless(backend) => backend.capture_screencopy(
+                    &scene, &mut cache.headless, &mut cache.headless_gles),
+            };
+            return result.map_err(|err| err.to_string());
         }
         let cursor = if overlay_cursor { self.cursor_surface() } else { None };
         let named_cursor = if overlay_cursor
@@ -608,7 +647,9 @@ impl State {
             wallpaper: Some(&self.wallpaper_paint),
             focus_ring: Some((&self.focus_ring_paint, &self.config.appearance, focused_window)),
         };
-        extra.backend.capture_rgba(&scene).map_err(|err| err.to_string())
+        extra.backend
+            .capture_screencopy(&scene, &mut cache.headless, &mut cache.headless_gles)
+            .map_err(|err| err.to_string())
     }
 
     /// Read one bounded frame without performing file I/O or compression.

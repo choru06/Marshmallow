@@ -1,11 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! SHM-only screencopy prototype, restricted to trusted clients.
+//! SHM screencopy, restricted to trusted clients.
 //!
-//! Integration: add `State::screencopy: ScreencopyState`, initialize it with
-//! `Default::default()`, and call `register`. The backend must implement
-//! `State::capture_screencopy_rgba(usize, bool) -> Result<CapturedFrame, String>`.
+//! Every output keeps a retained, damage-tracked readback target per cursor
+//! mode (`render::screencopy_target`). `copy` completes from it at once;
+//! `copy_with_damage` waits until that output changed since the same manager
+//! instance last copied it, so a static desktop costs no rendering at all.
+//! Waiting frames are retried when their output is about to be repainted.
+//! Buffers are in the output's buffer orientation (mode size, the output
+//! transform applied), which clients undo using the `wl_output` transform.
 
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use smithay::{
     output::Output,
@@ -24,25 +28,69 @@ use smithay::{
 };
 
 use self::conversion::{
-    physical_region, rgba_to_shm_region, split_timestamp, Lease, PixelFormat, Quota, Region,
+    buffer_region, region_damage, rgba_to_shm_region, split_timestamp, Lease, PixelFormat, Quota, Region,
 };
-use crate::{render::CapturedFrame, state::State};
+use crate::{backend::ScreencopyCapture, render::CapturedFrame, state::State};
 
-/// Server-wide quota, shared by all manager bindings and all clients.
+/// Outputs and cursor modes one manager instance remembers; older entries fall back to full damage.
+const MAX_SEEN_ENTRIES: usize = 16;
+
+/// Server-wide quota, retained targets and frames waiting for damage.
 #[derive(Default)]
 pub struct ScreencopyState {
     quota: Quota,
+    captures: Vec<(Output, bool, ScreencopyCapture)>,
+    waiting: Vec<WaitingFrame>,
+}
+
+/// What each manager instance last received, per output and cursor mode.
+/// Damage is reported relative to it, as the protocol defines.
+#[derive(Default)]
+pub struct ManagerData {
+    seen: Mutex<Vec<(Output, bool, u64)>>,
+}
+
+impl ManagerData {
+    fn seen(&self, output: &Output, overlay_cursor: bool) -> Option<u64> {
+        let seen = self.seen.lock().ok()?;
+        seen.iter()
+            .find(|(entry, cursor, _)| entry == output && *cursor == overlay_cursor)
+            .map(|(_, _, generation)| *generation)
+    }
+
+    fn mark_seen(&self, output: &Output, overlay_cursor: bool, generation: u64) {
+        let Ok(mut seen) = self.seen.lock() else { return };
+        seen.retain(|(entry, cursor, _)| !(entry == output && *cursor == overlay_cursor));
+        if seen.len() >= MAX_SEEN_ENTRIES {
+            seen.remove(0);
+        }
+        seen.push((output.clone(), overlay_cursor, generation));
+    }
 }
 
 struct PendingFrame {
     _lease: Lease,
+    manager: Arc<ManagerData>,
     output: Output,
-    output_index: usize,
     lock_epoch: u64,
     output_size: (i32, i32),
     scale: f64,
+    transform: Transform,
     overlay_cursor: bool,
     region: Region,
+}
+
+struct WaitingFrame {
+    frame: ZwlrScreencopyFrameV1,
+    buffer: WlBuffer,
+    pending: PendingFrame,
+    with_damage: bool,
+}
+
+enum Attempt {
+    Done,
+    Wait,
+    Failed,
 }
 
 /// Resource-local single-use state. Dropping a resource also returns its quota.
@@ -55,19 +103,32 @@ pub fn register(dh: &DisplayHandle) {
     dh.create_global::<State, ZwlrScreencopyManagerV1, _>(3, ());
 }
 
-fn output_at(state: &State, index: usize) -> Option<&Output> {
-    if index == 0 {
-        Some(&state.output)
+fn output_index(state: &State, output: &Output) -> Option<usize> {
+    if output == &state.output {
+        Some(0)
     } else {
         state
             .extra_outputs
-            .get(index - 1)
-            .map(|entry| &entry.output)
+            .iter()
+            .position(|entry| &entry.output == output)
+            .map(|index| index + 1)
     }
+}
+
+/// The advertised buffer is only valid while the output keeps its geometry
+/// and the session stays unlocked in the same lock epoch.
+fn still_valid(state: &State, pending: &PendingFrame) -> bool {
+    !state.lock.is_locked()
+        && pending.lock_epoch == state.lock_epoch
+        && output_index(state, &pending.output).is_some()
+        && pending.output.current_mode().map(|mode| (mode.size.w, mode.size.h)) == Some(pending.output_size)
+        && pending.output.current_scale().fractional_scale() == pending.scale
+        && pending.output.current_transform() == pending.transform
 }
 
 fn prepare_frame(
     state: &State,
+    manager: &Arc<ManagerData>,
     resource: &WlOutput,
     overlay_cursor: bool,
     requested: Option<(i32, i32, i32, i32)>,
@@ -76,33 +137,155 @@ fn prepare_frame(
         return None;
     }
     let output = Output::from_resource(resource)?;
-    let index = if output == state.output {
-        0
-    } else {
-        state
-            .extra_outputs
-            .iter()
-            .position(|entry| entry.output == output)?
-            + 1
-    };
+    output_index(state, &output)?;
     let size = output.current_mode()?.size;
     let scale = output.current_scale().fractional_scale();
-    // The backend readback is top-down and in untransformed mode pixels.
-    // Reject transformed outputs rather than silently cropping the wrong area.
-    if output.current_transform() != Transform::Normal || !scale.is_finite() || scale <= 0.0 {
-        return None;
-    }
-    let region = physical_region((size.w, size.h), scale, requested)?;
+    let transform = output.current_transform();
+    let region = buffer_region((size.w, size.h), transform, scale, requested)?;
     Some(PendingFrame {
         _lease: state.screencopy.quota.acquire()?,
+        manager: manager.clone(),
         output,
-        output_index: index,
         lock_epoch: state.lock_epoch,
         output_size: (size.w, size.h),
         scale,
+        transform,
         overlay_cursor,
         region,
     })
+}
+
+fn take_capture(state: &mut State, output: &Output, overlay_cursor: bool) -> ScreencopyCapture {
+    let captures = &mut state.screencopy.captures;
+    captures
+        .iter()
+        .position(|(entry, cursor, _)| entry == output && *cursor == overlay_cursor)
+        .map(|index| captures.swap_remove(index).2)
+        .unwrap_or_default()
+}
+
+/// Try to complete one frame from its output's retained target.
+fn attempt(state: &mut State, waiting: &WaitingFrame) -> Attempt {
+    let pending = &waiting.pending;
+    if !still_valid(state, pending) {
+        return Attempt::Failed;
+    }
+    let Some(index) = output_index(state, &pending.output) else {
+        return Attempt::Failed;
+    };
+    let mut capture = take_capture(state, &pending.output, pending.overlay_cursor);
+    if let Err(error) = state.refresh_screencopy(index, pending.overlay_cursor, &mut capture) {
+        // The failed target was discarded; the next request starts fresh.
+        tracing::debug!(%error, "screencopy failed");
+        return Attempt::Failed;
+    }
+    let result = complete(state, waiting, &capture);
+    state
+        .screencopy
+        .captures
+        .push((pending.output.clone(), pending.overlay_cursor, capture));
+    result
+}
+
+fn complete(state: &State, waiting: &WaitingFrame, capture: &ScreencopyCapture) -> Attempt {
+    let pending = &waiting.pending;
+    let Some(pixels) = capture.pixels() else {
+        return Attempt::Failed;
+    };
+    let size = pixels.frame().size;
+    if !still_valid(state, pending) || (size.w, size.h) != pending.output_size {
+        return Attempt::Failed;
+    }
+    let seen = pending.manager.seen(&pending.output, pending.overlay_cursor);
+    let damage = if waiting.with_damage {
+        let damage = match pixels.damage_since(seen) {
+            Some(rects) => region_damage(pending.region, &rects),
+            None => vec![(0, 0, pending.region.width as u32, pending.region.height as u32)],
+        };
+        if damage.is_empty() {
+            // Nothing in the requested area changed since this client's
+            // last copy; keep the frame until a repaint brings damage.
+            return Attempt::Wait;
+        }
+        damage
+    } else {
+        Vec::new()
+    };
+    if let Err(error) = write_shm(&waiting.buffer, pixels.frame(), pending.region) {
+        tracing::debug!(%error, "screencopy failed");
+        return Attempt::Failed;
+    }
+    for (x, y, width, height) in damage {
+        waiting.frame.damage(x, y, width, height);
+    }
+    waiting.frame.flags(zwlr_screencopy_frame_v1::Flags::empty());
+    let (hi, lo, nsec) = split_timestamp(state.clock.now().into());
+    waiting.frame.ready(hi, lo, nsec);
+    pending
+        .manager
+        .mark_seen(&pending.output, pending.overlay_cursor, pixels.generation());
+    Attempt::Done
+}
+
+/// Retry frames waiting for damage on the output at `index`, just before it
+/// is repainted. Frames whose output went away or changed fail.
+pub fn service_waiting(state: &mut State, index: usize) {
+    if state.screencopy.waiting.is_empty() {
+        return;
+    }
+    let waiting = std::mem::take(&mut state.screencopy.waiting);
+    let mut keep = Vec::with_capacity(waiting.len());
+    for frame in waiting {
+        if !frame.frame.is_alive() {
+            continue;
+        }
+        let target = still_valid(state, &frame.pending)
+            .then(|| output_index(state, &frame.pending.output))
+            .flatten();
+        if target.is_some_and(|target| target != index) {
+            keep.push(frame);
+            continue;
+        }
+        let result = if target.is_some() { attempt(state, &frame) } else { Attempt::Failed };
+        match result {
+            Attempt::Done => {}
+            Attempt::Wait => keep.push(frame),
+            Attempt::Failed => frame.frame.failed(),
+        }
+    }
+    keep.append(&mut state.screencopy.waiting);
+    state.screencopy.waiting = keep;
+}
+
+/// Drop every retained target and fail every waiting frame. Used when the
+/// session starts locking, so no pre-lock pixels survive.
+pub fn invalidate(state: &mut State) {
+    state.screencopy.captures.clear();
+    for frame in std::mem::take(&mut state.screencopy.waiting) {
+        if frame.frame.is_alive() {
+            frame.frame.failed();
+        }
+    }
+}
+
+/// Forget targets of removed outputs and fail frames that can no longer complete.
+pub fn prune_outputs(state: &mut State) {
+    let outputs: Vec<Output> = state.outputs().cloned().collect();
+    state.screencopy.captures.retain(|(output, _, _)| outputs.contains(output));
+    let waiting = std::mem::take(&mut state.screencopy.waiting);
+    let mut keep = Vec::with_capacity(waiting.len());
+    for frame in waiting {
+        if !frame.frame.is_alive() {
+            continue;
+        }
+        if still_valid(state, &frame.pending) {
+            keep.push(frame);
+        } else {
+            frame.frame.failed();
+        }
+    }
+    keep.append(&mut state.screencopy.waiting);
+    state.screencopy.waiting = keep;
 }
 
 impl GlobalDispatch<ZwlrScreencopyManagerV1, ()> for State {
@@ -118,17 +301,17 @@ impl GlobalDispatch<ZwlrScreencopyManagerV1, ()> for State {
         _: &(),
         init: &mut DataInit<'_, Self>,
     ) {
-        init.init(resource, ());
+        init.init(resource, Arc::new(ManagerData::default()));
     }
 }
 
-impl Dispatch<ZwlrScreencopyManagerV1, ()> for State {
+impl Dispatch<ZwlrScreencopyManagerV1, Arc<ManagerData>> for State {
     fn request(
         state: &mut Self,
         _: &Client,
         _: &ZwlrScreencopyManagerV1,
         request: zwlr_screencopy_manager_v1::Request,
-        _: &(),
+        manager: &Arc<ManagerData>,
         _: &DisplayHandle,
         init: &mut DataInit<'_, Self>,
     ) {
@@ -150,7 +333,7 @@ impl Dispatch<ZwlrScreencopyManagerV1, ()> for State {
             zwlr_screencopy_manager_v1::Request::Destroy => return,
             _ => return,
         };
-        let pending = prepare_frame(state, &output, overlay_cursor != 0, region);
+        let pending = prepare_frame(state, manager, &output, overlay_cursor != 0, region);
         let dimensions = pending.as_ref().map(|pending| pending.region);
         // Even rejected new_ids must be initialized before sending failed.
         let frame = init.init(
@@ -187,7 +370,7 @@ impl Dispatch<ZwlrScreencopyFrameV1, FrameData> for State {
         _: &DisplayHandle,
         _: &mut DataInit<'_, Self>,
     ) {
-        let (buffer, damage) = match request {
+        let (buffer, with_damage) = match request {
             zwlr_screencopy_frame_v1::Request::Copy { buffer } => (buffer, false),
             zwlr_screencopy_frame_v1::Request::CopyWithDamage { buffer } => (buffer, true),
             zwlr_screencopy_frame_v1::Request::Destroy => {
@@ -212,58 +395,32 @@ impl Dispatch<ZwlrScreencopyFrameV1, FrameData> for State {
             );
             return;
         };
-        // Validate identity as well as index: hot-unplug can shift indices.
-        let unchanged = output_at(state, pending.output_index).is_some_and(|output| {
-            output == &pending.output
-                && output.current_mode().map(|mode| (mode.size.w, mode.size.h))
-                    == Some(pending.output_size)
-                && output.current_scale().fractional_scale() == pending.scale
-                && output.current_transform() == Transform::Normal
-        });
+        let waiting = WaitingFrame {
+            frame: frame.clone(),
+            buffer,
+            pending,
+            with_damage,
+        };
         // A pre-lock frame must not become usable again after unlock.
-        if state.lock.is_locked() || pending.lock_epoch != state.lock_epoch || !unchanged {
-            frame.failed();
-            return;
+        match attempt(state, &waiting) {
+            Attempt::Done => {}
+            Attempt::Wait => state.screencopy.waiting.push(waiting),
+            Attempt::Failed => frame.failed(),
         }
-        let result = state
-            .capture_screencopy_rgba(pending.output_index, pending.overlay_cursor)
-            .and_then(|captured| {
-                if state.lock.is_locked()
-                    || pending.lock_epoch != state.lock_epoch
-                    || (captured.size.w, captured.size.h) != pending.output_size
-                {
-                    return Err("output changed or session locked during capture".into());
-                }
-                write_shm(&buffer, &captured, pending.region)
-            });
-        if let Err(error) = result {
-            tracing::debug!(%error, "screencopy failed");
-            frame.failed();
-            return;
-        }
-        if damage {
-            frame.damage(
-                0,
-                0,
-                pending.region.width as u32,
-                pending.region.height as u32,
-            );
-        }
-        frame.flags(zwlr_screencopy_frame_v1::Flags::empty());
-        let (hi, lo, nsec) = split_timestamp(state.clock.now().into());
-        frame.ready(hi, lo, nsec);
     }
 
     fn destroyed(
-        _: &mut Self,
+        state: &mut Self,
         _: smithay::reexports::wayland_server::backend::ClientId,
-        _: &ZwlrScreencopyFrameV1,
+        frame: &ZwlrScreencopyFrameV1,
         data: &FrameData,
     ) {
-        // Also covers disconnects; no maintenance tick is required to prune.
+        // Also covers disconnects; a waiting frame returns its quota at once.
         if let Ok(mut pending) = data.pending.lock() {
             pending.take();
         }
+        let id = frame.id();
+        state.screencopy.waiting.retain(|waiting| waiting.frame.id() != id);
     }
 }
 
@@ -325,6 +482,7 @@ fn write_shm(buffer: &WlBuffer, captured: &CapturedFrame, region: Region) -> Res
 
 // Self-contained pixel/quota logic can be tested without a Wayland runtime.
 mod conversion {
+    use smithay::utils::{Buffer, Physical, Rectangle, Size, Transform};
     use std::{
         sync::{
             atomic::{AtomicUsize, Ordering},
@@ -406,6 +564,44 @@ mod conversion {
         let right = (f64::from(x.checked_add(width)?) * scale).ceil().min(f64::from(size.0));
         let bottom = (f64::from(y.checked_add(height)?) * scale).ceil().min(f64::from(size.1));
         validate_region(size, (left as i32, top as i32, (right - left) as i32, (bottom - top) as i32))
+    }
+
+    /// The requested area in buffer coordinates of the output's readback.
+    ///
+    /// `requested` is in the output's logical (upright) space. It is scaled
+    /// and rounded outwards in upright physical space, then mapped through the
+    /// output transform the same way Smithay maps output space into a buffer.
+    pub(super) fn buffer_region(
+        mode: (i32, i32),
+        transform: Transform,
+        scale: f64,
+        requested: Option<(i32, i32, i32, i32)>,
+    ) -> Option<Region> {
+        let upright = transform.transform_size(Size::<i32, Physical>::from(mode));
+        let physical = physical_region((upright.w, upright.h), scale, requested)?;
+        let rect = Rectangle::<i32, Physical>::new(
+            (physical.x, physical.y).into(),
+            (physical.width, physical.height).into(),
+        )
+        .to_logical(1)
+        .to_buffer(1, transform, &upright.to_logical(1));
+        validate_region(mode, (rect.loc.x, rect.loc.y, rect.size.w, rect.size.h))
+    }
+
+    /// Clip buffer-space damage to `region` and make it region-relative.
+    pub(super) fn region_damage(region: Region, damage: &[Rectangle<i32, Buffer>]) -> Vec<(u32, u32, u32, u32)> {
+        let area = Rectangle::<i32, Buffer>::new((region.x, region.y).into(), (region.width, region.height).into());
+        damage
+            .iter()
+            .filter_map(|rect| rect.intersection(area))
+            .filter(|rect| rect.size.w > 0 && rect.size.h > 0)
+            .map(|rect| (
+                (rect.loc.x - region.x) as u32,
+                (rect.loc.y - region.y) as u32,
+                rect.size.w as u32,
+                rect.size.h as u32,
+            ))
+            .collect()
     }
 
     pub(super) fn rgba_to_shm_region(
@@ -526,6 +722,50 @@ mod conversion {
             assert!(physical_region((8, 6), 2.0, Some((3, 0, 2, 1))).is_none());
             assert_eq!(physical_region((8, 6), 2.0, None),
                 Some(Region { x: 0, y: 0, width: 8, height: 6 }));
+        }
+
+        #[test]
+        fn normal_buffer_regions_match_physical_regions() {
+            for requested in [None, Some((1, 1, 2, 1)), Some((0, 0, 4, 3))] {
+                assert_eq!(buffer_region((8, 6), Transform::Normal, 2.0, requested),
+                    physical_region((8, 6), 2.0, requested));
+            }
+        }
+
+        #[test]
+        fn rotated_regions_map_into_the_mode_sized_buffer() {
+            // A 64x32 mode shown rotated is a 32x64 upright output.
+            for transform in [Transform::_90, Transform::_270, Transform::Flipped90, Transform::Flipped270] {
+                assert_eq!(buffer_region((64, 32), transform, 1.0, None),
+                    Some(Region { x: 0, y: 0, width: 64, height: 32 }), "{transform:?}");
+                // A tall upright region becomes a wide buffer region.
+                let region = buffer_region((64, 32), transform, 1.0, Some((2, 4, 6, 20))).unwrap();
+                assert_eq!((region.width, region.height), (20, 6), "{transform:?}");
+                let expected = Rectangle::<i32, Physical>::new((2, 4).into(), (6, 20).into())
+                    .to_logical(1).to_buffer(1, transform, &Size::from((32, 64)));
+                assert_eq!((region.x, region.y), (expected.loc.x, expected.loc.y), "{transform:?}");
+                // Upright coordinates beyond the rotated width are rejected.
+                assert!(buffer_region((64, 32), transform, 1.0, Some((30, 0, 4, 4))).is_none());
+                assert!(buffer_region((64, 32), transform, 1.0, Some((0, 60, 4, 4))).is_some());
+            }
+            for transform in [Transform::_180, Transform::Flipped, Transform::Flipped180] {
+                let region = buffer_region((64, 32), transform, 2.0, Some((1, 2, 3, 4))).unwrap();
+                assert_eq!((region.width, region.height), (6, 8), "{transform:?}");
+            }
+        }
+
+        #[test]
+        fn damage_is_clipped_to_the_region_and_made_relative() {
+            let region = Region { x: 10, y: 20, width: 30, height: 40 };
+            let rect = |x, y, w, h| Rectangle::<i32, Buffer>::new((x, y).into(), (w, h).into());
+            assert_eq!(region_damage(region, &[
+                rect(0, 0, 5, 5),
+                rect(15, 25, 5, 5),
+                rect(35, 55, 100, 100),
+                rect(0, 0, 1000, 1000),
+            ]), vec![(5, 5, 5, 5), (25, 35, 5, 5), (0, 0, 30, 40)]);
+            assert!(region_damage(region, &[]).is_empty());
+            assert!(region_damage(region, &[rect(40, 20, 5, 5)]).is_empty(), "touching edges are not damage");
         }
 
         #[test]

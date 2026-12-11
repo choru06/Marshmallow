@@ -10,6 +10,7 @@ pub(crate) mod backdrop;
 mod backdrop_origins;
 pub(crate) mod gles_blur;
 pub(crate) mod rounded_clip;
+pub(crate) mod screencopy_target;
 use rounded_clip::ClipRenderer;
 pub use cursor::CursorPaint;
 
