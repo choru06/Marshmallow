@@ -21,7 +21,8 @@ usage: marshmallow-compositor [options]
   --native-multi-output PATH|auto A,B[,C]  same-GPU GBM multi-output (requires --native-gbm)
   --native-gbm               allocate scanout buffers using GBM (requires --native-output)
   --native-resume            opt-in VT suspend/resume with fresh KMS buffers
-  --allow-active-takeover    allow taking over an already active CRTC/fbcon (native only)
+  --allow-active-takeover    accepted for compatibility; native output takes over fbcon/greeter CRTCs by default
+  --require-idle-output      native only: refuse to start if the device already shows something (dedicated test seats)
   --transform TRANSFORM      output transform: normal, 90, 180, 270, flipped[-90|-180|-270]
   --xwayland-satellite       start external xwayland-satellite and propagate DISPLAY
   --input-device PATH        explicit evdev input path for native session (repeatable)
@@ -85,7 +86,10 @@ pub struct Options {
     pub native_multi_connectors: Vec<String>,
     pub native_gbm: bool,
     pub native_resume: bool,
+    /// Explicit `--allow-active-takeover`. Taking over is already the native default.
     pub allow_active_takeover: bool,
+    /// Opt-in diagnostic refusal of an already active CRTC/plane at first start.
+    pub require_idle_output: bool,
     pub transform: Option<smithay::utils::Transform>,
     pub xwayland_satellite: bool,
     pub input_devices: Vec<PathBuf>,
@@ -123,6 +127,7 @@ impl Default for Options {
             native_gbm: false,
             native_resume: false,
             allow_active_takeover: false,
+            require_idle_output: false,
             transform: None,
             xwayland_satellite: false,
             input_devices: Vec::new(),
@@ -141,6 +146,18 @@ impl Default for Options {
             record_for: None,
             record_control: false,
         }
+    }
+}
+
+impl Options {
+    /// libseat grants the DRM device only to the active session, so the
+    /// session owner takes over whatever fbcon, Plymouth or a greeter left
+    /// on the CRTC. `--require-idle-output` keeps the old refusal for
+    /// dedicated diagnostic seats. VT resume always takes over (see
+    /// `HeadlessBackend::resume_native`): the output was ours before the switch.
+    #[cfg_attr(not(feature = "native-session"), allow(dead_code))]
+    pub fn native_takeover(&self) -> bool {
+        !self.require_idle_output
     }
 }
 
@@ -333,6 +350,7 @@ where
             "--native-gbm" => options.native_gbm = true,
             "--native-resume" => options.native_resume = true,
             "--allow-active-takeover" => options.allow_active_takeover = true,
+            "--require-idle-output" => options.require_idle_output = true,
             "--transform" => {
                 options.transform = Some(crate::input_config::parse_output_transform(&value(&arg)?)?);
             }
@@ -435,6 +453,12 @@ where
     }
     if options.allow_active_takeover && options.native_output.is_none() {
         return Err("--allow-active-takeover requires --native-output".into());
+    }
+    if options.require_idle_output && options.native_output.is_none() {
+        return Err("--require-idle-output requires --native-output".into());
+    }
+    if options.require_idle_output && options.allow_active_takeover {
+        return Err("--require-idle-output cannot combine with --allow-active-takeover".into());
     }
     if !options.extra_outputs.is_empty() {
         if options.backend != BackendKind::Headless || options.headless_gles || options.native_output.is_some()
@@ -721,6 +745,24 @@ mod tests {
     #[test]
     fn unknown_option_is_an_error() {
         assert!(run(&["--frobnicate"]).is_err());
+    }
+
+    #[test]
+    fn native_output_takes_over_active_display_unless_idle_is_required() {
+        let base = ["--backend", "headless", "--no-autostart", "--headless-gles", "--render-node", "auto", "--native-output", "auto", "auto", "--native-resume"];
+        // The login launcher's plain arguments must start over fbcon or a greeter.
+        assert!(run(&base).unwrap().native_takeover());
+        let mut explicit = base.to_vec();
+        explicit.push("--allow-active-takeover");
+        assert!(run(&explicit).unwrap().native_takeover());
+        let mut idle = base.to_vec();
+        idle.push("--require-idle-output");
+        assert!(!run(&idle).unwrap().native_takeover());
+        let mut conflict = idle.clone();
+        conflict.push("--allow-active-takeover");
+        assert!(run(&conflict).is_err());
+        assert!(run(&["--require-idle-output"]).is_err());
+        assert!(run(&["--allow-active-takeover"]).is_err());
     }
 
     #[test]

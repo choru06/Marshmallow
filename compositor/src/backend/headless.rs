@@ -214,7 +214,7 @@ impl HeadlessBackend {
 
     #[cfg(feature = "native-session")]
     pub fn resume_native(&mut self, session: &smithay::backend::session::libseat::LibSeatSession,
-        path: &Path, connector: &str, gbm: bool, allow_active_takeover: bool, output: &Output, handle: &LoopHandle<'static, State>) -> Result<(), String> {
+        path: &Path, connector: &str, gbm: bool, output: &Output, handle: &LoopHandle<'static, State>) -> Result<(), String> {
         let Some(mode) = self.suspended_mode else { return Ok(()); };
         let RenderTarget::GlesDirect { images, renderer } = &mut self.target else {
             return Err("native resume requires direct GLES".into());
@@ -222,7 +222,9 @@ impl HeadlessBackend {
         // Keep the existing EGL context (and advertised DMA-BUF formats), but
         // obtain a fresh broker fd and freshly initialized scanout buffers.
         renderer.cleanup_texture_cache().map_err(|err| err.to_string())?;
-        let kms = VkmsOutput::open_native(session, path, connector, gbm.then_some(&mut *renderer), Some(mode), allow_active_takeover)?;
+        // The CRTC was ours before the VT switch; whatever the other VT left on it
+        // (fbcon, a greeter, another compositor) is replaced by a full modeset.
+        let kms = VkmsOutput::open_native(session, path, connector, gbm.then_some(&mut *renderer), Some(mode), true)?;
         let mut targets = kms.export_targets().map_err(|err| err.to_string())?;
         for target in &mut targets {
             let _binding = renderer.bind(target).map_err(|err| err.to_string())?;

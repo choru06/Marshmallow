@@ -14,7 +14,8 @@ Usage: marshmallow-session.sh [--nested | --native] [options]
              keep the host D-Bus/systemd activation environment unchanged
   --native   run on KMS/libinput from a TTY or display manager (prototype)
   --allow-active-takeover
-             pass through to the compositor with --native (needs compositor support)
+             accepted for compatibility with --native; taking over the console
+             or greeter's display is already the compositor's default
   --no-xwayland
              disable automatic xwayland-satellite support
   --transform VALUE
