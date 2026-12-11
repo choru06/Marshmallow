@@ -17,7 +17,7 @@ use std::collections::HashMap;
 
 use serde::Deserialize;
 use smithay::{
-    backend::input::{AbsolutePositionEvent, Device, DeviceCapability, Event, InputBackend},
+    backend::input::{AbsolutePositionEvent, Device, DeviceCapability, InputBackend},
     output::Output,
     utils::{Logical, Point, Rectangle},
 };
