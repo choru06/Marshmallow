@@ -607,11 +607,11 @@ pub fn subscribe_stream(path: &Path, mut on_line: impl FnMut(&str) -> bool) -> R
         if read == 0 {
             return Ok(());
         }
-        if bytes.last() == Some(&b'\n') {
-            bytes.pop();
-        }
-        if bytes.len() >= MAX_RESPONSE_BYTES {
+        if bytes.len() > MAX_RESPONSE_BYTES {
             return Err("event line too large".into());
+        }
+        if bytes.pop() != Some(b'\n') {
+            return Err("incomplete IPC event".into());
         }
         let line = std::str::from_utf8(&bytes)
             .map_err(|_| "IPC event is not valid UTF-8".to_owned())?
@@ -656,6 +656,11 @@ pub fn send_request(path: &Path, request: &IpcRequest) -> Result<String, String>
         .map_err(|error| format!("could not read IPC response: {error}"))?;
     if response.len() > MAX_RESPONSE_BYTES {
         return Err("response too large".into());
+    }
+    // A timed-out writer may close after sending only a prefix. EOF alone
+    // is not a complete response; the server always terminates its frame.
+    if !response.ends_with('\n') {
+        return Err("incomplete IPC response".into());
     }
     let trimmed_length = response.trim_end_matches(['\r', '\n']).len();
     response.truncate(trimmed_length);
@@ -1168,6 +1173,49 @@ mod tests {
         });
         assert!(send_request(&path, &IpcRequest::Status).is_err());
         peer.join().map_err(|_| "peer panicked")??;
+        Ok(())
+    }
+
+    #[test]
+    fn client_rejects_response_closed_before_terminator() -> TestResult {
+        let directory = TestDir::new()?;
+        let path = directory.socket();
+        let listener = UnixListener::bind(&path)?;
+        let peer = thread::spawn(move || -> io::Result<()> {
+            let (mut stream, _) = listener.accept()?;
+            stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+            let mut request = String::new();
+            stream.read_to_string(&mut request)?;
+            assert_eq!(request, "status\n");
+            stream.write_all(b"{\"ok\":true")
+        });
+        let result = send_request(&path, &IpcRequest::Status);
+        peer.join().map_err(|_| "peer panicked")??;
+        assert_eq!(result, Err("incomplete IPC response".into()));
+        Ok(())
+    }
+
+    #[test]
+    fn subscriber_does_not_deliver_a_truncated_event() -> TestResult {
+        let directory = TestDir::new()?;
+        let path = directory.socket();
+        let listener = UnixListener::bind(&path)?;
+        let peer = thread::spawn(move || -> io::Result<()> {
+            let (mut stream, _) = listener.accept()?;
+            stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+            let mut request = String::new();
+            BufReader::new(&mut stream).read_line(&mut request)?;
+            assert_eq!(request, "subscribe\n");
+            stream.write_all(b"{\"ok\":true,\"subscribed\":true}\n{\"event\":")
+        });
+        let mut lines = Vec::new();
+        let result = subscribe_stream(&path, |line| {
+            lines.push(line.to_owned());
+            true
+        });
+        peer.join().map_err(|_| "peer panicked")??;
+        assert_eq!(result, Err("incomplete IPC event".into()));
+        assert_eq!(lines, vec!["{\"ok\":true,\"subscribed\":true}".to_owned()]);
         Ok(())
     }
 
