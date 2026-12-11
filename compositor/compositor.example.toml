@@ -133,6 +133,21 @@ options = "korean:ralt_hangul,korean:rctrl_hanja"
 # repeat_rate = 25
 # repeat_delay: 0..60000 milliseconds; repeat_rate: 0..1000 Hz (0 disables repeat).
 
+# Per-device libinput preferences, applied to native-session devices on
+# connect and on config reload. Unset keys keep the libinput default.
+# [input]
+# natural_scroll = false
+# tap_to_click = true
+# tap_and_drag = true
+# tap_button_map = "left-right-middle" # or "left-middle-right"
+# disable_while_typing = true
+# left_handed = false
+# accel_speed = 0.0 # -1.0..=1.0
+# accel_profile = "adaptive" # or "flat"
+# scroll_method = "two-finger" # or "none", "edge", "on-button-down"
+# click_method = "button-areas" # or "clickfinger"
+# middle_emulation = false
+
 [[binding]]
 keys = "Super+Return"
 action = "spawn"

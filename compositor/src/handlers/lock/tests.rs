@@ -220,6 +220,52 @@ fn session_lock_falls_back_to_black_when_surface_is_destroyed() {
 }
 
 #[test]
+fn session_lock_request_from_dead_locker_never_panics_and_replacement_takes_over() {
+    let mut server = TestServer::new();
+    let mut app = server.connect();
+    let _window = server.window(&mut app, 300, 200);
+    let mut locker = server.connect();
+    // Request the lock but render no frame: the locker dies while Pending.
+    let old_lock = locker
+        .data
+        .lock_manager
+        .as_ref()
+        .unwrap()
+        .lock(&locker.queue.handle(), ());
+    server.roundtrip(&mut locker);
+    assert!(matches!(
+        server.state.lock,
+        crate::state::LockState::Pending(_)
+    ));
+    drop((old_lock, locker));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let dead = match &server.state.lock {
+            crate::state::LockState::Pending(locker) => !locker.ext_session_lock().is_alive(),
+            _ => false,
+        };
+        if dead {
+            break;
+        }
+        assert!(Instant::now() < deadline, "dead locker was not noticed");
+        server.roundtrip(&mut app);
+    }
+    // Confirming the lock must not panic on the dead resource; the session
+    // stays locked (black) until a replacement locker takes over.
+    server.state.render_frame();
+    server.roundtrip(&mut app);
+    assert!(server.state.lock.is_locked());
+    assert!(server
+        .screenshot_pixels()
+        .chunks_exact(4)
+        .all(|pixel| pixel == [0, 0, 0, 255]));
+
+    let mut replacement = server.connect();
+    let new_lock = lock(&mut server, &mut replacement);
+    map_lock_surface(&mut server, &mut replacement, &new_lock);
+}
+
+#[test]
 fn session_lock_survives_disconnect_and_confirms_replacement_on_black() {
     let mut server = TestServer::new();
     let mut app = server.connect();
