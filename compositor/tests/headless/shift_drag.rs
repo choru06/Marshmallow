@@ -110,6 +110,8 @@ fn directional_focus_preserves_geometry_and_respects_shortcut_inhibition() {
     let (compositor, host_window) = start_nested(|runtime, command| {
         let config = runtime.join("compositor.toml");
         fs::write(&config, r#"
+            [appearance]
+            corner_radius = 12
             [keyboard]
             layout = "us"
             [[binding]]
@@ -180,12 +182,16 @@ fn directional_focus_preserves_geometry_and_respects_shortcut_inhibition() {
     });
     assert_eq!(client.keyboard_focus.as_ref(), Some(&right.surface));
 
-    // Both original 300x200 footprints are intact; sample the inside and
-    // outside of their edges in the actual host framebuffer.
-    for (point, color) in [((0, 300), RED), ((299, 499), RED),
-        ((980, 300), GREEN), ((1279, 499), GREEN)] {
+    // Check the exact straight-edge pixels of both 300x200 footprints.
+    // Rounded content intentionally removes their extreme corner pixels.
+    for (point, color) in [
+        ((0, 400), RED), ((299, 400), RED), ((150, 300), RED), ((150, 499), RED),
+        ((980, 400), GREEN), ((1279, 400), GREEN), ((1130, 300), GREEN), ((1130, 499), GREEN),
+    ] {
         wait_pixel(&host_window, point, color, "unchanged directional focus geometry");
     }
+    assert_ne!(pixel(&host_window, (0, 300)), RED, "floating corner must remain clipped");
+    assert_ne!(pixel(&host_window, (1279, 499)), GREEN, "floating corner must remain clipped");
     assert_ne!(pixel(&host_window, (300, 400)), RED);
     assert_ne!(pixel(&host_window, (979, 400)), GREEN);
     assert_ne!(pixel(&host_window, (100, 500)), RED);
@@ -323,12 +329,13 @@ fn shift_drag_uses_the_saved_editor_profile_and_updates_on_the_next_drag() {
     queue.roundtrip(&mut client).expect("draw snapped window");
     wait_pixel(
         &host_window,
-        (768, 230),
+        (768, 420),
         RED,
-        "window starts at its custom zone origin",
+        "window starts at its custom zone left edge",
     );
-    assert_ne!(pixel(&host_window, (767, 230)), RED);
-    assert_ne!(pixel(&host_window, (768, 229)), RED);
+    wait_pixel(&host_window, (1024, 230), RED, "custom zone top edge");
+    assert_ne!(pixel(&host_window, (767, 420)), RED);
+    assert_ne!(pixel(&host_window, (1024, 229)), RED);
 
     let replacement = compositor.runtime_dir.join(".new-profile");
     fs::write(&replacement, "version = 1\n[snap_zones]\ntools = [5500, 2000, 10000, 8500]\n")
@@ -339,7 +346,8 @@ fn shift_drag_uses_the_saved_editor_profile_and_updates_on_the_next_drag() {
     wait_until(&mut queue, &mut client, "live profile apply", |_| {
         fs::read_to_string(&compositor_log).unwrap().contains("editor zone profile applied")
     });
-    assert_eq!(pixel(&host_window, (768, 230)), RED);
+    assert_eq!(pixel(&host_window, (768, 420)), RED);
+    assert_eq!(pixel(&host_window, (1024, 230)), RED);
     assert_ne!(pixel(&host_window, (705, 220)), RED);
 
     client.xdg_configure = None;
@@ -422,16 +430,20 @@ fn floating_anchor_centers_the_window_without_resizing_it() {
         "mousedown", "1", "keyup", "Super_L", "mousemove", "--window", &host_window,
         "400", "500", "mouseup", "1",
     ]);
-    wait_pixel(&host_window, (251, 401), RED, "window moved away from center");
-    assert_ne!(pixel(&host_window, (789, 519)), RED);
+    for point in [(250, 500), (549, 500), (400, 400), (400, 599)] {
+        wait_pixel(&host_window, point, RED, "window moved away from center");
+    }
+    assert_ne!(pixel(&host_window, (789, 420)), RED);
     queue.roundtrip(&mut client).expect("drain move events");
     client.xdg_configure = None;
 
     xdotool(&["key", "Super_L+Control_L+c"]);
-    wait_pixel(&host_window, (490, 320), RED, "window re-centered under the panel");
-    assert_eq!(pixel(&host_window, (789, 519)), RED);
-    assert_ne!(pixel(&host_window, (489, 320)), RED);
-    assert_ne!(pixel(&host_window, (790, 519)), RED);
+    for point in [(490, 420), (789, 420), (640, 320), (640, 519)] {
+        wait_pixel(&host_window, point, RED, "window re-centered under the panel");
+    }
+    for point in [(489, 420), (790, 420), (640, 319), (640, 520)] {
+        assert_ne!(pixel(&host_window, point), RED, "window extent changed at {point:?}");
+    }
     queue.roundtrip(&mut client).expect("check centering events");
     assert!(client.xdg_configure.is_none(), "centering must not configure a new size");
 }
@@ -466,7 +478,9 @@ fn transient_dialog_uses_its_parent_and_the_output_at_first_buffer() {
     client.xdg_configure = None;
 
     xdotool(&["key", "ctrl+alt+End"]);
-    wait_pixel(&host_window, (980, 600), RED, "manual bottom-right anchor");
+    for point in [(980, 700), (1279, 700), (1130, 600), (1130, 799)] {
+        wait_pixel(&host_window, point, RED, "manual bottom-right anchor");
+    }
     queue.roundtrip(&mut client).expect("check anchor configure events");
     assert!(client.xdg_configure.is_none(), "manual placement must keep the size");
 
@@ -484,7 +498,7 @@ fn transient_dialog_uses_its_parent_and_the_output_at_first_buffer() {
     wait_until(&mut queue, &mut client, "nested output resized", |c| {
         c.output_mode == Some((900, 600))
     });
-    wait_pixel(&host_window, (852, 552), RED, "parent still reachable after resize");
+    wait_pixel(&host_window, (876, 576), RED, "parent still reachable after resize");
     xdotool(&["mousemove", "--window", &host_window, "870", "575"]);
     wait_until(&mut queue, &mut client, "pointer enters resized parent's visible corner", |c| {
         c.pointer_focus.as_ref() == Some(&parent.surface)
@@ -500,10 +514,11 @@ fn transient_dialog_uses_its_parent_and_the_output_at_first_buffer() {
     });
     // The visible parent is 48×48 in the bottom-right corner; the dialog is
     // centred on that portion and clamped to the resized work area.
-    wait_pixel(&host_window, (899, 599), GREEN, "dialog clamped to resized output");
-    assert_eq!(pixel(&host_window, (500, 320)), GREEN);
-    assert_ne!(pixel(&host_window, (499, 320)), GREEN);
-    assert_ne!(pixel(&host_window, (500, 319)), GREEN);
+    for point in [(500, 460), (899, 460), (700, 320), (700, 599)] {
+        wait_pixel(&host_window, point, GREEN, "dialog clamped to resized output");
+    }
+    assert_ne!(pixel(&host_window, (499, 460)), GREEN);
+    assert_ne!(pixel(&host_window, (700, 319)), GREEN);
     assert_eq!(pixel(&host_window, (30, 20)), BLUE);
     assert_eq!(client.toplevel_size, Some((0, 0)));
 }
