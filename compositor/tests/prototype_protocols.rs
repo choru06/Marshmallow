@@ -1199,7 +1199,44 @@ fn backdrop_blur_surface_destruction_rejects_late_region_request() {
 
 #[test]
 fn backdrop_blur_lock_rejects_capture_and_retires_prelock_frames() {
-    let comp = Compositor::start_with_setup(&["--size", "320x240"], &blur_config(true),
+    assert_lock_retires_blur(&[]);
+}
+
+#[test]
+#[ignore = "requires surfaceless EGL; run with LIBGL_ALWAYS_SOFTWARE=1 EGL_PLATFORM=surfaceless"]
+fn gles_backdrop_blur_lock_never_exposes_the_desktop_or_its_gpu_cache() {
+    assert_lock_retires_blur(&["--headless-gles"]);
+}
+
+#[test]
+#[ignore = "requires surfaceless EGL; run with LIBGL_ALWAYS_SOFTWARE=1 EGL_PLATFORM=surfaceless"]
+fn gles_shader_blur_boosts_rec709_saturation_of_the_frosted_pixels() {
+    // The same frosted seam rendered at neutral and boosted saturation: only
+    // the GPU grading pass differs, and it must widen the channel spread.
+    let spread = |saturation: &str| {
+        let config = blur_config(true).replace("blur_saturation = 1.0", &format!("blur_saturation = {saturation}"));
+        let comp = Compositor::start_with_config(&["--size", "320x240", "--headless-gles"], &config);
+        let (mut queue, mut state) = comp.connect();
+        let scene = BlurScene::map(&comp, &mut queue, &mut state);
+        let effect = scene.effect(&queue, &state);
+        scene.set_top_region(&effect, &queue, &state);
+        scene.overlay.commit();
+        queue.roundtrip(&mut state).unwrap();
+        let pixels = capture_pixels(&comp, &mut queue, &mut state);
+        let pixel = pixels.pixel(150, 90);
+        let (max, min) = (pixel[..3].iter().max().copied().unwrap(), pixel[..3].iter().min().copied().unwrap());
+        (pixel, i32::from(max) - i32::from(min))
+    };
+    let (neutral, neutral_spread) = spread("1.0");
+    let (boosted, boosted_spread) = spread("1.6");
+    assert!(boosted_spread >= neutral_spread + 25,
+        "saturation 1.6 must widen the channel spread: neutral {neutral:?} ({neutral_spread}), boosted {boosted:?} ({boosted_spread})");
+}
+
+fn assert_lock_retires_blur(renderer_args: &[&str]) {
+    let mut args = vec!["--size", "320x240"];
+    args.extend_from_slice(renderer_args);
+    let comp = Compositor::start_with_setup(&args, &blur_config(true),
         |runtime, command| {
             command.arg("--screenshot").arg(runtime.join("locked.png"))
                 .args(["--screenshot-after", "5"]);

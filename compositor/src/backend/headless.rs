@@ -380,7 +380,7 @@ fn render_target<R, T>(
     vkms: Option<&mut VkmsOutput>, scene: &render::Scene<'_>, force_redraw: bool, rgba_readback: bool,
 ) -> Result<Option<RenderElementStates>, String>
 where
-    R: Renderer + ImportAll + ImportMem + Bind<T> + ExportMem + crate::snapshot::SnapshotRenderer,
+    R: Renderer + ImportAll + ImportMem + crate::render::rounded_clip::ClipRenderer + Bind<T> + ExportMem + crate::snapshot::SnapshotRenderer,
     R::TextureId: Clone + Texture + Send + 'static,
 {
     let elements = render::scene_elements(renderer, scene);
