@@ -3,7 +3,7 @@
 use std::time::{Duration, Instant};
 
 use smithay::{input::keyboard::Keycode, reexports::wayland_server::Resource};
-use wayland_client::protocol::wl_pointer;
+use wayland_client::{protocol::wl_pointer, Proxy};
 use wayland_protocols::{
     ext::session_lock::v1::client::{
         ext_session_lock_surface_v1::ExtSessionLockSurfaceV1, ext_session_lock_v1::ExtSessionLockV1,
@@ -263,4 +263,111 @@ fn session_lock_clears_the_osd_and_never_accepts_desktop_swipes() {
     assert!(server.state.osd.is_none(), "the lock screen never shows desktop OSDs");
     assert!(!server.state.begin_desktop_swipe("pad", 3));
     assert!(server.state.desktop_swipe.is_none());
+}
+
+/// ext_session_lock_v1.error.invalid_unlock
+const INVALID_UNLOCK: u32 = 1;
+
+fn expect_invalid_unlock(server: &mut TestServer, client: &TestClient, lock_id: u32) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let _ = client.connection.flush();
+        server.pump();
+        if let Some(read) = client.connection.prepare_read() {
+            let _ = read.read();
+        }
+        if let Some(error) = client.connection.protocol_error() {
+            assert_eq!(error.object_interface, "ext_session_lock_v1");
+            assert_eq!(error.object_id, lock_id);
+            assert_eq!(error.code, INVALID_UNLOCK);
+            break;
+        }
+        assert!(Instant::now() < deadline, "expected invalid_unlock");
+    }
+}
+
+#[test]
+fn a_second_lock_is_refused_and_cannot_unlock_or_cover_the_session() {
+    let mut server = TestServer::new();
+    let mut app = server.connect();
+    let window = server.window(&mut app, 300, 200);
+    let mut locker = server.connect();
+    let holder = lock(&mut server, &mut locker);
+    let (surface, _role) = map_lock_surface(&mut server, &mut locker, &holder);
+    let server_holder = server.state.lock_owner.clone().expect("lock holder");
+
+    let mut intruder = server.connect();
+    let qh = intruder.queue.handle();
+    let second = intruder.data.lock_manager.as_ref().unwrap().lock(&qh, ());
+    // A client racing `finished` may already have asked for a lock surface.
+    let fake = intruder.data.compositor.as_ref().unwrap().create_surface(&qh, ());
+    let fake_role = second.get_lock_surface(&fake, intruder.data.output.as_ref().unwrap(), &qh, ());
+    server.roundtrip(&mut intruder);
+    assert!(intruder.data.lock_finished, "the second lock gets finished");
+    assert_eq!(server.state.lock_owner.as_ref(), Some(&server_holder));
+    assert!(matches!(server.state.lock, crate::state::LockState::Locked));
+
+    let (_, serial, width, height) = *intruder.data.lock_configures.last().unwrap();
+    fake_role.ack_configure(serial);
+    let buffer = server.buffer_color(&intruder, width as i32, height as i32, 0xff00_ff00);
+    fake.attach(Some(&buffer), 0, 0);
+    fake.commit();
+    server.roundtrip(&mut intruder);
+    server.state.render_frame();
+    server.roundtrip(&mut locker);
+    assert!(!intruder.data.locked, "the refused lock is never confirmed");
+    assert_eq!(server.state.lock_wl_surface(), Some(&server.surface(&locker, &surface)));
+    assert!(intruder.data.keyboard_focus.is_none());
+    assert_eq!(locker.data.keyboard_focus.as_ref(), Some(&surface));
+    assert!(server
+        .screenshot_pixels()
+        .chunks_exact(4)
+        .all(|pixel| pixel == [255, 255, 255, 255]), "only the holder's surface is shown");
+
+    let second_id = second.id().protocol_id();
+    second.unlock_and_destroy();
+    expect_invalid_unlock(&mut server, &intruder, second_id);
+    server.roundtrip(&mut app);
+    server.roundtrip(&mut locker);
+    assert!(server.state.lock.is_locked());
+    assert!(app.data.keyboard_focus.is_none());
+    assert_eq!(locker.data.keyboard_focus.as_ref(), Some(&surface));
+
+    holder.unlock_and_destroy();
+    server.roundtrip(&mut locker);
+    server.roundtrip(&mut app);
+    assert!(!server.state.lock.is_locked());
+    assert_eq!(app.data.keyboard_focus.as_ref(), Some(&window.surface));
+}
+
+#[test]
+fn an_unconfirmed_lock_cannot_unlock_and_a_dead_holder_is_replaced() {
+    let mut server = TestServer::new();
+    let mut app = server.connect();
+    let window = server.window(&mut app, 300, 200);
+    let mut locker = server.connect();
+    let early = locker.data.lock_manager.as_ref().unwrap().lock(&locker.queue.handle(), ());
+    server.roundtrip(&mut locker);
+    assert!(!locker.data.locked);
+    let server_early = server.state.lock_owner.clone().expect("lock holder");
+
+    let early_id = early.id().protocol_id();
+    early.unlock_and_destroy();
+    expect_invalid_unlock(&mut server, &locker, early_id);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while server_early.is_alive() {
+        assert!(Instant::now() < deadline, "the erroring locker was not disconnected");
+        server.pump();
+    }
+    server.roundtrip(&mut app);
+    assert!(server.state.lock.is_locked(), "a lock is never lifted before `locked`");
+    assert!(app.data.keyboard_focus.is_none());
+
+    let mut replacement = server.connect();
+    let new_lock = lock(&mut server, &mut replacement);
+    new_lock.unlock_and_destroy();
+    server.roundtrip(&mut replacement);
+    server.roundtrip(&mut app);
+    assert!(!server.state.lock.is_locked());
+    assert_eq!(app.data.keyboard_focus.as_ref(), Some(&window.surface));
 }

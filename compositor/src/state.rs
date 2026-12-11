@@ -198,6 +198,14 @@ pub struct State {
     pub lock: LockState,
     pub lock_epoch: u64,
     pub lock_surface: Option<LockSurface>,
+    /// The lock object that holds the session. Only it may unlock or map
+    /// lock surfaces; another lock is accepted only once its client is gone.
+    pub(crate) lock_owner: Option<
+        smithay::reexports::wayland_protocols::ext::session_lock::v1::server::ext_session_lock_v1::ExtSessionLockV1,
+    >,
+    /// Set while Smithay handles `get_lock_surface` for a lock object that
+    /// does not hold the session, so `new_surface` leaves that surface unused.
+    pub(crate) ignore_lock_surface: bool,
 
     // Input
     pub seat: Seat<State>,
@@ -531,6 +539,8 @@ impl State {
             lock: LockState::Unlocked,
             lock_epoch: 0,
             lock_surface: None,
+            lock_owner: None,
+            ignore_lock_surface: false,
             seat,
             cursor_status: CursorImageStatus::default_named(),
             compositor_cursor_override: None,
