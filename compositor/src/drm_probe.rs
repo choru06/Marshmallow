@@ -1067,6 +1067,10 @@ impl VrrState {
 pub struct VkmsOutput {
     device: ProbeDevice,
     plan: OutputPlan,
+    /// The connector's kernel name, such as `HDMI-A-1`, even when the
+    /// output was opened with `auto`.
+    #[cfg_attr(not(feature = "native-session"), allow(dead_code))]
+    connector_name: String,
     buffers: [Option<ScanoutBuffer>; 2],
     front: usize,
     disable: Option<AtomicModeReq>,
@@ -1139,8 +1143,9 @@ impl VkmsOutput {
             let mut back = AtomicModeReq::new();
             for plan in plans {
                 let size = (u32::from(plan.candidate.width), u32::from(plan.candidate.height));
+                let connector_name = connector_name(&device.get_connector(plan.connector, false)?);
                 let mut output = Self {
-                    device: ProbeDevice(device.0.try_clone()?), plan,
+                    device: ProbeDevice(device.0.try_clone()?), plan, connector_name,
                     buffers: [None, None], front: 0, disable: None,
                     last_flip: None, extended_sequence: 0, monotonic, pending: None,
                     poisoned: false, parked: false, lease: None, vrr: VrrState::default(), cursor: HwCursor::default(), plane_formats: Vec::new(),
@@ -1205,6 +1210,32 @@ impl VkmsOutput {
         Ok(output)
     }
 
+    /// Light up one more display on the GPU that `primary` already drives.
+    /// The new output shares the primary's DRM file description, so its
+    /// page-flip events arrive on the primary's single reader, and it keeps
+    /// the same libseat device alive. Only idle CRTCs and planes, or the
+    /// connector's own CRTC when no other output uses it, are taken; the
+    /// outputs already lit are never touched. The shared event queue is not
+    /// drained here because it may hold the primary's pending completion.
+    #[cfg(feature = "native-session")]
+    pub fn open_native_extra(primary: &VkmsOutput, name: &str, gbm_renderer: Option<&mut GlesRenderer>,
+        expected_mode: Option<drm::control::Mode>) -> Result<Self, String> {
+        let seat_device = primary.seat_device.clone().ok_or("extra outputs need a native primary output")?;
+        if !seat_device.is_active() {
+            return Err("native session inactive".into());
+        }
+        if name == "auto" || name == primary.connector_name {
+            return Err(format!("connector {name} is already driven by the primary output"));
+        }
+        let file = primary.device.0.try_clone().map_err(|err| err.to_string())?;
+        // Never touches the outputs already lit: the planner refuses a CRTC
+        // that another connector is using, and the takeover cleanup only
+        // detaches planes left on the CRTC chosen for this connector (for
+        // example by fbcon or another VT before a resume).
+        Self::open_device(ProbeDevice(file), name, None, None, true, Some(seat_device), gbm_renderer, expected_mode)
+            .map_err(|err| format!("{name}: {err}"))
+    }
+
     fn open_device(device: ProbeDevice, name: &str, connector_id: Option<u32>, lease: Option<LeaseSession>, allow_active_takeover: bool,
         #[cfg(feature = "native-session")] seat_device: Option<std::rc::Rc<crate::native_session::SeatDevice>>,
         #[cfg(feature = "native-session")] gbm_renderer: Option<&mut GlesRenderer>,
@@ -1230,8 +1261,9 @@ impl VkmsOutput {
         }
         let monotonic = device.get_driver_capability(DriverCapability::MonotonicTimestamp).unwrap_or(0) != 0;
         let size = (u32::from(plan.candidate.width), u32::from(plan.candidate.height));
+        let connector_name = connector_name(&device.get_connector(plan.connector, false)?);
         let mut output = Self {
-            device, plan, buffers: [None, None], front: 0, disable: None,
+            device, plan, connector_name, buffers: [None, None], front: 0, disable: None,
             last_flip: None, extended_sequence: 0, monotonic, pending: None, poisoned: false, parked: false, lease,
             vrr: VrrState::default(), cursor: HwCursor::default(), plane_formats: Vec::new(),
             #[cfg(feature = "native-session")]
@@ -1328,6 +1360,19 @@ impl VkmsOutput {
         // after a successful commit must not leave the output active.
         self.disable = Some(disable);
         self.commit_mode(false, 0)
+    }
+
+    #[cfg(feature = "native-session")]
+    pub fn connector_name(&self) -> &str {
+        &self.connector_name
+    }
+
+    /// Scanout buffers come from GBM rather than dumb buffers.
+    pub fn uses_gbm(&self) -> bool {
+        #[cfg(feature = "native-session")]
+        { self.gbm_allocator.is_some() }
+        #[cfg(not(feature = "native-session"))]
+        { false }
     }
 
     pub fn is_native(&self) -> bool {

@@ -515,6 +515,71 @@ impl State {
         }
     }
 
+    /// Light up a display on the primary's GPU and add it to the right of
+    /// the current layout. Its wl_output appears to clients like any other.
+    #[cfg(feature = "native-session")]
+    pub(crate) fn adopt_native_output(&mut self, connector: &str) -> Result<(), String> {
+        let layout: Vec<(i32, i32, i32)> = self.space.outputs()
+            .filter_map(|output| self.space.output_geometry(output))
+            .map(|geometry| (geometry.loc.x, geometry.loc.y, geometry.size.w))
+            .collect();
+        let position = crate::drm_probe::plan::next_output_position(&layout).ok_or("output layout overflow")?;
+        let Backend::Headless(primary) = &self.backend else { return Err("missing native backend".into()) };
+        let extra = headless::init_native_extra(primary, connector, position)?;
+        info!(output = %connector, x = position.0, y = position.1, "display connected; output added");
+        self.add_extra_outputs(vec![extra]);
+        self.output_layout_changed();
+        Ok(())
+    }
+
+    /// The session is pausing: drop every secondary output's KMS state too.
+    /// An output that cannot be suspended cleanly is removed instead.
+    #[cfg(feature = "native-session")]
+    pub(crate) fn suspend_native_extras(&mut self) {
+        let handle = self.loop_handle.clone();
+        let mut broken = Vec::new();
+        for extra in &mut self.extra_outputs {
+            if let Err(err) = extra.backend.suspend_native(&handle) {
+                warn!(output = %extra.output.name(), %err, "cannot suspend output; removing it");
+                extra.backend.pause_native();
+                broken.push(extra.output.name());
+            }
+        }
+        for name in broken {
+            if let Some(index) = self.extra_outputs.iter().position(|extra| extra.output.name() == name) {
+                self.retire_extra_output(index);
+            }
+        }
+    }
+
+    /// After the primary output resumed, reopen every secondary output on the
+    /// same display and mode. A display that went away or changed its mode
+    /// while the session was paused is removed; the hotplug pass that runs
+    /// next adopts it again with the mode it offers now.
+    #[cfg(feature = "native-session")]
+    pub(crate) fn resume_native_extras(&mut self) {
+        let Backend::Headless(primary) = &self.backend else { return };
+        let mut lost = Vec::new();
+        for extra in &mut self.extra_outputs {
+            if !extra.backend.is_suspended() { continue; }
+            match extra.backend.resume_native_extra(primary, &extra.output) {
+                Ok(()) => {
+                    extra.dirty = true;
+                    info!(output = %extra.output.name(), "output resumed");
+                }
+                Err(err) => {
+                    warn!(output = %extra.output.name(), %err, "output did not come back after the session resumed; removing it");
+                    lost.push(extra.output.name());
+                }
+            }
+        }
+        for name in lost {
+            if let Some(index) = self.extra_outputs.iter().position(|extra| extra.output.name() == name) {
+                self.retire_extra_output(index);
+            }
+        }
+    }
+
     pub(super) fn handle_kms_event(&mut self) {
         if self.extra_outputs.iter().any(|extra| extra.backend.is_kms()) {
             self.handle_multi_kms_events();
