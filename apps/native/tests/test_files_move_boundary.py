@@ -73,6 +73,81 @@ class MoveBoundaryTests(unittest.TestCase):
         self.assertEqual((retired / self.file.name).read_bytes(), b'approved')
         self.assertEqual(list(self.dst.iterdir()), [])
 
+    def test_source_replaced_during_rename_preparation_is_not_moved(self):
+        real_cdll = move.ctypes.CDLL
+        retired = self.src / 'retired'
+
+        def race(*args, **kwargs):
+            library = real_cdll(*args, **kwargs)
+            self.file.rename(retired)
+            self.file.write_bytes(b'foreign')
+            return library
+
+        with patch.object(move.ctypes, 'CDLL', side_effect=race):
+            with self.assertRaises(ValueError) as caught:
+                self.run_move()
+        self.assertNotIsInstance(caught.exception, move.MoveUncertain)
+        self.assertEqual(retired.read_bytes(), b'approved')
+        self.assertEqual(self.file.read_bytes(), b'foreign')
+        self.assertEqual(list(self.dst.iterdir()), [])
+
+    def test_destination_replaced_during_rename_preparation_is_not_mutated(self):
+        real_cdll = move.ctypes.CDLL
+        retired = self.root / 'retired'
+
+        def race(*args, **kwargs):
+            library = real_cdll(*args, **kwargs)
+            self.dst.rename(retired)
+            self.dst.mkdir()
+            return library
+
+        with patch.object(move.ctypes, 'CDLL', side_effect=race):
+            with self.assertRaises(ValueError) as caught:
+                self.run_move()
+        self.assertNotIsInstance(caught.exception, move.MoveUncertain)
+        self.assertEqual(self.file.read_bytes(), b'approved')
+        self.assertEqual(list(retired.iterdir()), [])
+        self.assertEqual(list(self.dst.iterdir()), [])
+
+    def test_source_parent_replaced_during_rename_preparation_is_not_mutated(self):
+        real_cdll = move.ctypes.CDLL
+        retired = self.root / 'retired'
+
+        def race(*args, **kwargs):
+            library = real_cdll(*args, **kwargs)
+            self.src.rename(retired)
+            self.src.mkdir()
+            return library
+
+        with patch.object(move.ctypes, 'CDLL', side_effect=race):
+            with self.assertRaises(ValueError) as caught:
+                self.run_move()
+        self.assertNotIsInstance(caught.exception, move.MoveUncertain)
+        self.assertEqual((retired / self.file.name).read_bytes(), b'approved')
+        self.assertEqual(list(self.src.iterdir()), [])
+        self.assertEqual(list(self.dst.iterdir()), [])
+
+    def test_source_replaced_at_prepared_cancel_checkpoint_is_not_moved(self):
+        original = move.check_cancel
+        retired = self.src / 'retired'
+        calls = 0
+
+        def race(cancel):
+            nonlocal calls
+            calls += 1
+            if calls == 3:
+                self.file.rename(retired)
+                self.file.write_bytes(b'foreign')
+            original(cancel)
+
+        with patch.object(move, 'check_cancel', side_effect=race):
+            with self.assertRaises(ValueError) as caught:
+                self.run_move()
+        self.assertNotIsInstance(caught.exception, move.MoveUncertain)
+        self.assertEqual(retired.read_bytes(), b'approved')
+        self.assertEqual(self.file.read_bytes(), b'foreign')
+        self.assertEqual(list(self.dst.iterdir()), [])
+
     def test_approved_inode_is_pinned_through_both_syncs_and_closed(self):
         original = os.open
         sync = os.fsync
