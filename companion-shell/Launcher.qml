@@ -598,30 +598,42 @@ ColumnLayout {
     property bool recentLoaded: false
     property bool recentFailed: false
     property var recentOperation: null
+    readonly property var recentGate: ({launching:false,resetting:0})
     readonly property bool recentSearchBusy: recentDelay.running || recentRequest.running || recentOperation !== null
     property var openRecentUri: uri => Qt.openUrlExternally(uri)
 
     function resetRecentSearch() {
-        recentGeneration++;
-        recentDelay.stop();
-        recentRows = [];
-        recentLoaded = false;
-        recentFailed = false;
-        recentMessage = "";
-        // recentSearching is a dependent binding and may not have updated yet
-        // when recentQueryChanged runs. Read the authoritative query directly.
-        if (recentQuery === null || stateModel.page !== "apps") return;
-        if (!recentQuery) {
-            recentMessage = "최근 파일 기록에서 파일 이름이나 폴더를 찾습니다.";
-            return;
+        recentGate.resetting++;
+        const generation = recentGeneration + 1;
+        try {
+            recentGeneration = generation;
+            if (recentGeneration !== generation) return;
+            recentDelay.stop();
+            if (recentGeneration !== generation) return;
+            recentRows = [];
+            if (recentGeneration !== generation) return;
+            recentLoaded = false;
+            if (recentGeneration !== generation) return;
+            recentFailed = false;
+            if (recentGeneration !== generation) return;
+            recentMessage = "";
+            if (recentGeneration !== generation) return;
+            // Read the authoritative query: its dependent bindings may lag.
+            if (recentQuery === null || stateModel.page !== "apps") return;
+            if (!recentQuery) {
+                recentMessage = "최근 파일 기록에서 파일 이름이나 폴더를 찾습니다.";
+                return;
+            }
+            if (search.inputMethodComposing) return;
+            recentMessage = "최근 파일을 찾는 중…";
+            if (recentGeneration === generation && !recentRequest.running && !recentOperation) recentDelay.restart();
+        } finally {
+            recentGate.resetting--;
         }
-        if (search.inputMethodComposing) return;
-        recentMessage = "최근 파일을 찾는 중…";
-        if (!recentRequest.running && !recentOperation) recentDelay.restart();
     }
     function startRecentSearch() {
-        if (recentQuery === null || !recentQuery || stateModel.page !== "apps"
-                || search.inputMethodComposing || recentRequest.running || recentOperation) return false;
+        if (!recentQuery || stateModel.page !== "apps" || search.inputMethodComposing
+                || recentRequest.running || recentOperation || recentGate.launching || recentGate.resetting) return false;
         return startRecentOperation({kind:"search",generation:recentGeneration,query:recentQuery, intent:null},
             ["search",recentQuery]);
     }
@@ -636,27 +648,53 @@ ColumnLayout {
             ["resolve-search",intent.id,intent.kind,intent.query]);
     }
     function recentOperationCurrent(op) {
-        return !!op && recentSearching && stateModel.page === "apps" && !search.inputMethodComposing
+        return !!op && recentOperation === op && !!recentQuery && stateModel.page === "apps" && !search.inputMethodComposing
             && op.generation === recentGeneration && op.query === recentQuery
             && (!op.intent || RecentOpen.current(op.intent,recentRows,recentGeneration,recentQuery));
     }
-    function startRecentOperation(op,args) {
-        if (recentOperation || recentRequest.running) return false;
-        recentOperation = op;
-        recentFailed = false;
-        if (op.intent) recentMessage = "파일 위치를 확인하는 중…";
-        if (recentOperationCurrent(op)
-                && recentRequest.start(["python3","-B",Quickshell.shellPath("recent_files.py")].concat(args))) return true;
+    function publishRecentFailure(op,message) {
+        if (!recentOperationCurrent(op)) return;
+        recentFailed = true;
+        if (recentOperationCurrent(op)) recentMessage = message;
+    }
+    function releaseRecentOperation(op) {
+        if (recentOperation !== op) return;
+        // Finish publishing before releasing. Reset may have been called from
+        // any of those notifications while the operation was still busy.
         recentOperation = null;
-        if (recentSearching && recentQuery && stateModel.page === "apps" && !search.inputMethodComposing) {
-            if (op.generation !== recentGeneration || op.query !== recentQuery) recentDelay.restart();
-            else {
-                recentFailed = true;
-                recentMessage = op.intent ? "열기 요청을 시작하지 못했습니다. 다시 검색하세요."
-                    : "검색을 시작하지 못했습니다. 다시 검색하세요.";
-            }
+        // A release observer may already have started/completed the new query.
+        // Restart only if that query still needs a search, not another retry.
+        if (!recentOperation && !recentRequest.running && !recentGate.launching && !recentGate.resetting
+                && !recentLoaded && !recentFailed && !recentDelay.running && recentQuery
+                && stateModel.page === "apps" && !search.inputMethodComposing
+                && (op.generation !== recentGeneration || op.query !== recentQuery)) recentDelay.restart();
+    }
+    function startRecentOperation(op,args) {
+        if (recentOperation || recentRequest.running || recentGate.launching || recentGate.resetting) return false;
+        recentGate.launching = true;
+        let accepted = false;
+        op.dispatched = false;
+        op.finishing = false;
+        op.finished = false;
+        try {
+            recentOperation = op;
+            if (!recentOperationCurrent(op)) return false;
+            recentDelay.stop();
+            if (!recentOperationCurrent(op)) return false;
+            recentFailed = false;
+            if (!recentOperationCurrent(op)) return false;
+            if (op.intent) recentMessage = "파일 위치를 확인하는 중…";
+            if (!recentOperationCurrent(op)) return false;
+            op.dispatched = true;
+            accepted = recentRequest.start(["python3","-B",Quickshell.shellPath("recent_files.py")].concat(args));
+            if (!accepted && !op.finished)
+                publishRecentFailure(op,op.intent ? "열기 요청을 시작하지 못했습니다. 다시 검색하세요."
+                    : "검색을 시작하지 못했습니다. 다시 검색하세요.");
+            return accepted;
+        } finally {
+            recentGate.launching = false;
+            if (!accepted || op.finished) releaseRecentOperation(op);
         }
-        return false;
     }
     Timer {
         id: recentDelay
@@ -671,40 +709,37 @@ ColumnLayout {
     }
     function finishRecentOperation(result) {
         const op = recentOperation;
-        if (!op) return;
+        if (!op || !op.dispatched || op.finishing) return;
+        op.finishing = true;
         try {
-            if (!library.recentSearching || library.stateModel.page !== "apps") return;
-            if (op.generation !== library.recentGeneration || op.query !== library.recentQuery) {
-                if (library.recentQuery && !search.inputMethodComposing) recentDelay.restart();
-                return;
-            }
-            if (!library.recentOperationCurrent(op)) return;
+            if (!recentOperationCurrent(op)) return;
             if (!result.ok || !result.value) {
-                library.recentFailed = true;
-                library.recentMessage = result.message || "최근 파일을 확인하지 못했습니다. 다시 검색하세요.";
+                publishRecentFailure(op,result.message || "최근 파일을 확인하지 못했습니다. 다시 검색하세요.");
                 return;
             }
             if (op.kind === "search") {
                 if (!Logic.validRecentRows(result.value.rows)) {
-                    library.recentFailed = true;
-                    library.recentMessage = "최근 파일 기록을 확인하지 못했습니다. 다시 검색하세요.";
+                    publishRecentFailure(op,"최근 파일 기록을 확인하지 못했습니다. 다시 검색하세요.");
                     return;
                 }
-                library.recentRows = result.value.rows;
-                library.recentLoaded = true;
-                library.recentMessage = library.recentRows.length === 20 ? "최근 파일 · 최대 20개 표시"
-                    : "최근 파일 · " + library.recentRows.length + "개";
+                const rows = result.value.rows;
+                const message = rows.length === 20 ? "최근 파일 · 최대 20개 표시"
+                    : "최근 파일 · " + rows.length + "개";
+                recentRows = rows;
+                if (!recentOperationCurrent(op)) return;
+                recentLoaded = true;
+                if (recentOperationCurrent(op)) recentMessage = message;
             } else if (op.kind === "resolve") {
                 if (!RecentOpen.matches(op.intent.path,result.value.uri)
-                        || !library.recentOperationCurrent(op) || !library.openRecentUri(result.value.uri)) {
-                    library.recentFailed = true;
-                    library.recentMessage = "파일을 열지 못했습니다. 다시 검색하세요.";
+                        || !recentOperationCurrent(op) || !openRecentUri(result.value.uri)) {
+                    publishRecentFailure(op,"파일을 열지 못했습니다. 다시 검색하세요.");
                     return;
                 }
-                if (library.recentOperationCurrent(op)) library.stateModel.page = "";
+                if (recentOperationCurrent(op)) stateModel.page = "";
             }
         } finally {
-            if (library.recentOperation === op) library.recentOperation = null;
+            op.finished = true;
+            if (!recentGate.launching) releaseRecentOperation(op);
         }
     }
     // The scoped search is never started by a binding or typing timer.
