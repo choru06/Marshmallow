@@ -517,7 +517,9 @@ FocusScope {
             // Use a single bounded geometry plan instead of moving delegates
             // between transient GridLayout cells. Text rewraps independently
             // of vertical placement, and the buttons keep their identities.
-            readonly property var slots: Interaction.actionSlots(width,todayButton.implicitWidth,
+            // A hidden child is excluded from ColumnLayout polish. Use its
+            // known fill-width allocation, not its stale/zero actual width.
+            readonly property var slots: Interaction.actionSlots(layout.width,todayButton.implicitWidth,
                 copyButton.implicitWidth,calendar.theme.typeScale.control,8,LayoutMirroring.enabled)
             readonly property int columns: slots.columns
             readonly property bool narrow: columns < 3

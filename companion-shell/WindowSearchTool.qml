@@ -107,21 +107,9 @@ ToolPage {
 
     // Capture the visible action at contact. A replacement, even one which
     // returns to its original values before release, retires that contact.
-    component SearchIntentButton: TouchButton {
-        id: guarded
-        required property string actionIntent
-        property var heldAction: null
-        signal intentAccepted()
-        onPressed: heldAction=Logic.beginAction(actionIntent)
-        onActionIntentChanged: heldAction=Logic.observeAction(heldAction,actionIntent)
-        onEnabledChanged: if (!enabled && heldAction) heldAction=Logic.observeAction(heldAction,"")
-        onCanceled: heldAction=null
-        onClicked: {
-            const allowed=Logic.acceptsAction(heldAction,actionIntent);
-            heldAction=null;
-            if (allowed) intentAccepted();
-        }
-    }
+    // Share the same terminal authorization with desktop navigation.
+    component SearchIntentButton: NavigationIntentButton {}
+
     function choose(operation) {
         if (!active||!visible||bridge.running||field.inputMethodComposing||!selected) return;
         if (operation.startsWith("move-")) {

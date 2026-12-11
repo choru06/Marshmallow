@@ -13,13 +13,19 @@ Scope {
     property var lifecycle: null
     property bool inhibited: false
     property url monitorSource: Quickshell.shellPath("standalone/AutoLockMonitor.qml")
+    // The preflight and request run in the Rust daemon (--auto-lock): one
+    // D-Bus connection instead of a Python helper and a busctl per property.
+    property string executable: Quickshell.env("MARSHMALLOW_DAEMON") || "marshmallow-daemon"
     property bool started: false
     property bool verified: false
     property bool attempted: false
     property bool gracePassed: false
     // Signal handlers can revoke the idle observation during publication
     // of attempted/message. Do not admit a nested or resurrected request.
-    readonly property var dispatchGate: ({intent:null})
+    // The nonce separates policy objects and shell reloads; this token is
+    // request correlation, not an authentication secret.
+    readonly property var dispatchGate: ({intent:null,inFlight:null,serial:0,
+        nonce:"auto-"+Date.now().toString(36)+"-"+Math.random().toString(36).slice(2)})
     property int epoch: 0
     property int probeRetries: 0
     readonly property var probeBackoff: [2000, 5000, 15000]
@@ -55,7 +61,7 @@ Scope {
         verified = false;
         message = qsTr("잠금 도구 확인 중…");
         probe.epoch = epoch;
-        if (probe.start(["python3", "-B", Quickshell.shellPath("bridge.py"), "auto-lock-check"])) return true;
+        if (probe.start([executable, "--auto-lock", "check"])) return true;
         message = qsTr("잠금 도구를 확인하지 못했습니다.");
         scheduleProbeRetry();
         return false;
@@ -73,6 +79,7 @@ Scope {
     }
     function retireLockIntent() {
         if (dispatchGate.intent) dispatchGate.intent.retired = true;
+        if (dispatchGate.inFlight) dispatchGate.inFlight.retired = true;
     }
     function resetInterval() {
         retireLockIntent();
@@ -82,13 +89,46 @@ Scope {
         attempted = false;
         if (watching) grace.restart();
     }
+    function observationCurrent(intent) {
+        return !!intent && !intent.retired && watching && gracePassed && idle && attempted
+            && intent.epoch === epoch && intent.minutes === minutes;
+    }
     function lockIntentCurrent(intent) {
-        return !intent.retired && watching && gracePassed && idle && attempted
-            && intent.epoch === epoch && intent.minutes === minutes && !locking.running;
+        return observationCurrent(intent) && !locking.running;
+    }
+    function authorizeLock(token) {
+        // Invoked by the helper after its session/locker preflight. This
+        // observation is single-use and cannot be resurrected by a later
+        // idle notification or by restoring the same setting.
+        const intent = dispatchGate.inFlight;
+        if (!intent || intent.token !== token || intent.used || !locking.running || !observationCurrent(intent))
+            return "retired";
+        intent.used = true;
+        return "authorized";
+    }
+    function finishLock(result, generation, token) {
+        const intent = dispatchGate.inFlight;
+        if (!intent || intent.token !== token) return;
+        dispatchGate.inFlight = null;
+        if (!started) return;
+        if (generation !== epoch) {
+            if (canProbe) Qt.callLater(policy.refresh);
+            return;
+        }
+        if (intent.retired) {
+            if (message === qsTr("화면 잠금 요청 중…")) message = "";
+            return;
+        }
+        const accepted = result.ok && result.value
+            && ((result.value.requested === true && result.value.alreadyLocked === false)
+                || (result.value.requested === false && result.value.alreadyLocked === true));
+        message = accepted ? qsTr("화면 잠금 요청을 마쳤습니다.")
+            : result.message || qsTr("자동 잠금을 확인하지 못했습니다. 직접 잠그세요.");
     }
     function considerLock() {
-        if (!watching || !gracePassed || !idle || attempted || locking.running || dispatchGate.intent) return false;
-        const intent = {epoch:epoch, minutes:minutes, retired:false};
+        if (!watching || !gracePassed || !idle || attempted || locking.running || dispatchGate.intent || dispatchGate.inFlight) return false;
+        const intent = {epoch:epoch, minutes:minutes, retired:false, used:false,
+            token:dispatchGate.nonce+"-"+(++dispatchGate.serial).toString(36)};
         dispatchGate.intent = intent;
         try {
             // Claim this idle period even if the helper cannot start. Never
@@ -97,12 +137,16 @@ Scope {
             if (!lockIntentCurrent(intent)) return false;
             locking.epoch = intent.epoch;
             if (!lockIntentCurrent(intent)) return false;
+            locking.token = intent.token;
+            if (!lockIntentCurrent(intent)) return false;
             message = qsTr("화면 잠금 요청 중…");
             if (!lockIntentCurrent(intent)) {
                 if (message === qsTr("화면 잠금 요청 중…")) message = "";
                 return false;
             }
-            if (locking.start(["python3", "-B", Quickshell.shellPath("bridge.py"), "auto-lock"])) return true;
+            dispatchGate.inFlight = intent;
+            if (locking.start([executable, "--auto-lock", "lock", intent.token, Quickshell.shellPath("shell.qml")])) return true;
+            if (dispatchGate.inFlight === intent) dispatchGate.inFlight = null;
             message = qsTr("자동 잠금을 시작하지 못했습니다.");
             return false;
         } finally {
@@ -182,17 +226,7 @@ Scope {
         objectName: "autoLockRequest"
         timeoutMs: 45000
         property int epoch: -1
-        onFinished: result => {
-            if (!policy.started) return;
-            if (epoch !== policy.epoch) {
-                if (policy.canProbe) Qt.callLater(policy.refresh);
-                return;
-            }
-            const accepted = result.ok && result.value
-                && ((result.value.requested === true && result.value.alreadyLocked === false)
-                    || (result.value.requested === false && result.value.alreadyLocked === true));
-            policy.message = accepted ? qsTr("화면 잠금 요청을 마쳤습니다.")
-                : result.message || qsTr("자동 잠금을 확인하지 못했습니다. 직접 잠그세요.");
-        }
+        property string token: ""
+        onFinished: result => policy.finishLock(result, epoch, token)
     }
 }

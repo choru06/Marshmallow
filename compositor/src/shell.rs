@@ -30,6 +30,7 @@ use tracing::{debug, info, warn};
 use crate::{
     config::{Action, AppWindowAction},
     group_session::{self, Member, Snapshot},
+    ssd::{window_has_ssd, visual_frame_rect, TITLEBAR_HEIGHT},
     state::State,
     wm::{
         focus::{choose_focus, directional_focus, FocusDirection, FocusInputs, FocusTarget, Interactivity, LayerCandidate, LayerLevel},
@@ -203,6 +204,8 @@ pub(crate) struct ViewportBoundaryDrag {
 /// Compositor-side bookkeeping attached to each window's user data.
 #[derive(Debug, Default)]
 struct WindowExtra {
+    /// Last committed decoration mode reconciled with placement geometry.
+    ssd_mode: bool,
     /// Original floating geometry, preserved across snap/maximize/fullscreen.
     placement: PlacementMemory,
     /// The current snap was created by an explicit workspace arrangement.
@@ -220,6 +223,8 @@ struct WindowExtra {
     initial_rule: Option<crate::window_rules::RuleEffect>,
     /// Per-window opacity set by `[[window_rule]]`.
     rule_opacity: Option<f32>,
+    /// Per-window `[[window_rule]] blur`, refreshed on metadata/config changes.
+    rule_blur: Option<bool>,
     /// Whether `[[window_rule]]` explicitly pinned this window floating.
     rule_floating: bool,
     /// Sticky always-on-top; mirrors the stack's z-order flag.
@@ -251,6 +256,12 @@ pub(crate) fn capture_initial_window_rule(
     effect
 }
 
+/// `Some(true)` asks for compositor-managed blur, `Some(false)` suppresses all
+/// backdrop blur for the window, `None` leaves it to the client protocol.
+pub(crate) fn window_rule_blur(window: &Window) -> Option<bool> {
+    with_extra(window, |extra| extra.rule_blur)
+}
+
 pub(crate) fn window_rule_opacity(window: &Window) -> f32 {
     with_extra(window, |extra| extra.rule_opacity).unwrap_or(1.0)
 }
@@ -271,6 +282,16 @@ fn with_extra<T>(window: &Window, f: impl FnOnce(&mut WindowExtra) -> T) -> T {
         // Unreachable after `insert_if_missing`; fall back to a throwaway value.
         None => f(&mut WindowExtra::default()),
     }
+}
+
+/// Track only committed decoration changes, including before the first buffer.
+pub(crate) fn record_committed_ssd_mode(window: &Window) -> bool {
+    let current = window_has_ssd(window, false);
+    with_extra(window, |extra| {
+        let changed = extra.ssd_mode != current;
+        extra.ssd_mode = current;
+        changed
+    })
 }
 
 /// Geometry for the workspace minimap, without mapping or configuring a
@@ -308,7 +329,11 @@ pub(crate) fn title_and_app_id(window: &Window) -> (String, String) {
     let Some(toplevel) = window.toplevel() else {
         return Default::default();
     };
-    with_states(toplevel.wl_surface(), |states| {
+    surface_title_and_app_id(toplevel.wl_surface())
+}
+
+pub(crate) fn surface_title_and_app_id(surface: &WlSurface) -> (String, String) {
+    with_states(surface, |states| {
         states
             .data_map
             .get::<XdgToplevelSurfaceData>()
@@ -337,6 +362,42 @@ pub(crate) fn window_size_limits(window: &Window) -> SizeLimits {
             SizeLimits { min: current.min_size, max: current.max_size }
         })
     }).unwrap_or_default()
+}
+
+/// Layout planners place the entire frame; client hints exclude SSD chrome.
+pub(crate) fn window_frame_limits(window: &Window) -> SizeLimits {
+    let mut limits = window_size_limits(window);
+    if window_has_ssd(window, false) {
+        limits.min.h = limits.min.h.max(1).saturating_add(TITLEBAR_HEIGHT);
+        if limits.max.h > 0 {
+            limits.max.h = limits.max.h.saturating_add(TITLEBAR_HEIGHT);
+        }
+    }
+    limits
+}
+
+/// Convert a layout frame into client coordinates without changing CSD paths.
+pub(crate) fn ssd_client_rect(
+    window: &Window, mut frame: Rectangle<i32, Logical>, fullscreen: bool,
+) -> Rectangle<i32, Logical> {
+    if window_has_ssd(window, fullscreen) {
+        frame.loc.y = frame.loc.y.saturating_add(TITLEBAR_HEIGHT);
+        frame.size.h = frame.size.h.saturating_sub(TITLEBAR_HEIGHT).max(1);
+    }
+    frame
+}
+
+/// Client-coordinate work area for floating placement and restoration.
+fn floating_client_area(window: &Window, area: Rectangle<i32, Logical>) -> Rectangle<i32, Logical> {
+    ssd_client_rect(window, area, false)
+}
+
+/// Keep the titlebar reachable while retaining the existing CSD move policy.
+pub(crate) fn keep_window_reachable(
+    window: &Window, origin: Point<i32, Logical>, size: smithay::utils::Size<i32, Logical>,
+    area: Rectangle<i32, Logical>,
+) -> Point<i32, Logical> {
+    keep_reachable(origin, size, floating_client_area(window, area))
 }
 
 // Advertise tiled edges so client-side decorations can adapt to the split.
@@ -376,6 +437,12 @@ pub enum Hit {
     Window(Window),
     Layer(WlSurface),
     Lock,
+}
+
+/// Shared occlusion decision for client input and compositor-owned chrome.
+enum RoutedHit {
+    Surface(Hit, WlSurface, Point<f64, Logical>),
+    Ssd(Window, crate::ssd::SsdHit),
 }
 
 impl State {
@@ -491,7 +558,9 @@ impl State {
             || self.closed_animations.len() >= crate::snapshot::MAX_CLOSE_SNAPSHOTS
         { return; }
         let Some(location) = self.space.element_location(window) else { return; };
-        let rect = Rectangle::new(location, window.geometry().size);
+        let client_size = window.geometry().size;
+        let rect = Rectangle::new(location, client_size);
+        let rect = visual_frame_rect(rect, window_has_ssd(window, window_is_fullscreen(window)));
         let output = self.output_geometry();
         // Never capture invisible or off-output content to shrink it back
         // into view. Partially offscreen windows take the immediate path.
@@ -507,9 +576,15 @@ impl State {
             .map_or(1.0, |fade| fade.transition.alpha());
         // At most one prepared capture; release it before allocating a new one.
         self.prepared_close = None;
+        let decoration = window_has_ssd(window, window_is_fullscreen(window)).then_some(crate::snapshot::CloseDecoration {
+            titlebars: &self.ssd_titlebars,
+            appearance: &self.config.appearance,
+            active: self.focused_window().as_ref() == Some(window),
+            hovered: self.ssd_hover.as_ref().filter(|(hovered, _)| hovered == window).map(|(_, button)| *button),
+        });
         let texture = match &mut self.backend {
-            crate::backend::Backend::Winit(backend) => crate::snapshot::CloseTexture::capture_gles(backend.renderer(), window, rect.size),
-            crate::backend::Backend::Headless(backend) => backend.capture_close_texture(window, rect.size),
+            crate::backend::Backend::Winit(backend) => crate::snapshot::CloseTexture::capture_gles(backend.renderer(), window, client_size, decoration),
+            crate::backend::Backend::Headless(backend) => backend.capture_close_texture(window, client_size, decoration),
         };
         let Ok(texture) = texture else { return; };
         self.prepared_close = Some(PreparedClose {
@@ -529,7 +604,10 @@ impl State {
         if !self.prepared_close.as_ref().is_some_and(|p| p.id == id) { return; }
         let Some(mut prepared) = self.prepared_close.take() else { return; };
         if !self.close_context_valid(&prepared) || prepared.captured.elapsed() > PREPARED_CLOSE_TTL
-            || !self.stack.is_visible(window) || self.space.element_location(window) != Some(prepared.frame.rect.loc)
+            || !self.stack.is_visible(window) || self.space.element_location(window).map(|location| {
+                visual_frame_rect(Rectangle::new(location, window.geometry().size),
+                    window_has_ssd(window, window_is_fullscreen(window))).loc
+            }) != Some(prepared.frame.rect.loc)
             || self.closed_animations.len() >= crate::snapshot::MAX_CLOSE_SNAPSHOTS
         { return; }
         let Some(progress) = crate::wm::animation::OpacityTransition::new(0.0, 1.0, self.config.window_animation_ms) else { return; };
@@ -700,8 +778,32 @@ impl State {
         self.needs_redraw = true;
     }
 
+    /// Replace any visible OSD with `kind`. The lock screen never shows one.
+    pub(crate) fn show_osd(&mut self, kind: crate::osd::OsdKind) {
+        if self.lock.is_locked() { return; }
+        self.osd = Some(crate::osd::Osd::new(kind, std::time::Instant::now()));
+        self.needs_redraw = true;
+    }
+
+    pub(crate) fn workspace_osd_kind(&self) -> crate::osd::OsdKind {
+        let count = self.stack.all_with_workspace().map(|(_, workspace)| workspace).max().unwrap_or(1);
+        crate::osd::OsdKind::Workspace { active: self.stack.active_workspace(), count }
+    }
+
+
+    /// Drop an expired OSD and keep frames flowing while one is visible.
+    pub(crate) fn advance_osd(&mut self) {
+        let Some(osd) = self.osd.as_ref() else { return; };
+        if self.lock.is_locked()
+            || osd.opacity(std::time::Instant::now(), self.config.window_animation_ms > 0).is_none() {
+            self.osd = None;
+        }
+        // The final frame removes the capsule; live frames animate the fade.
+        self.needs_redraw = true;
+    }
+
     pub(crate) fn has_active_animations(&self) -> bool {
-        self.workspace_transition.is_some() || !self.window_fades.is_empty()
+        self.workspace_transition.is_some() || self.osd.is_some() || !self.window_fades.is_empty()
             || !self.closed_animations.is_empty()
     }
 
@@ -727,6 +829,7 @@ impl State {
         let parent = self.window_for_surface(&parent_surface)?;
         if !self.stack.is_visible(&parent) || parent == focused { return None; }
         let rect = Rectangle::new(self.space.element_location(&parent)?, parent.geometry().size);
+        let rect = visual_frame_rect(rect, window_has_ssd(&parent, window_is_fullscreen(&parent)));
         let rect = modal_dim_target_geometry(
             self.config.appearance.dim_behind_modal, self.lock.is_locked(), Some(rect))?;
         Some((parent, rect))
@@ -784,7 +887,9 @@ impl State {
                 (!title.is_empty()).then_some(title.as_str()),
             ));
         with_extra(&window, |extra| {
+            extra.ssd_mode = window_has_ssd(&window, false);
             extra.rule_opacity = rule_effect.opacity;
+            extra.rule_blur = rule_effect.blur;
             extra.rule_floating = rule_effect.is_floating();
             extra.pinned = rule_effect.is_pinned();
             extra.floating_before_pin = false;
@@ -794,7 +899,7 @@ impl State {
             .workspace
             .unwrap_or_else(|| self.config.initial_workspace(&app_id, parent_workspace, active));
         let output = self.output_geometry();
-        let usable = self.usable_area();
+        let usable = floating_client_area(&window, self.usable_area());
         let location = if has_state(&window, xdg_toplevel::State::Fullscreen) {
             output.loc
         } else if has_state(&window, xdg_toplevel::State::Maximized) {
@@ -876,6 +981,7 @@ impl State {
 
     /// The client removed its buffer; it may map again later.
     pub fn unmap_window(&mut self, window: &Window) {
+        self.switcher_forget(window);
         let alpha = self.take_window_fade_alpha(window);
         self.start_closed_animation(window, alpha);
         let was_visible = self.stack.is_visible(window);
@@ -911,6 +1017,7 @@ impl State {
     }
 
     pub fn remove_window(&mut self, window: &Window) {
+        self.switcher_forget(window);
         let alpha = self.take_window_fade_alpha(window);
         self.start_closed_animation(window, alpha);
         let was_visible = self.stack.is_visible(window);
@@ -966,7 +1073,32 @@ impl State {
         }
     }
 
+    /// Re-evaluate `[[window_rule]] blur` for every window (config reload).
+    pub(crate) fn refresh_rule_blur(&mut self) {
+        let windows: Vec<Window> = self.stack.all().cloned().collect();
+        for window in windows {
+            self.refresh_window_rule_blur(&window);
+        }
+        self.needs_redraw = true;
+    }
+
+    fn refresh_window_rule_blur(&mut self, window: &Window) {
+        let (title, app_id) = title_and_app_id(window);
+        let blur = crate::window_rules::evaluate_rules(
+            &self.config.window_rules,
+            (!app_id.is_empty()).then_some(app_id.as_str()),
+            (!title.is_empty()).then_some(title.as_str()),
+        )
+        .blur;
+        if with_extra(window, |extra| std::mem::replace(&mut extra.rule_blur, blur)) != blur {
+            self.needs_redraw = true;
+        }
+    }
+
     pub fn refresh_toplevel_info(&mut self, window: &Window) {
+        if self.stack.contains(window) {
+            self.refresh_window_rule_blur(window);
+        }
         let (title, app_id) = title_and_app_id(window);
         self.refresh_overview_metadata(window, &title, &app_id);
         with_extra(window, |extra| {
@@ -1036,6 +1168,8 @@ impl State {
         // Pinned windows are sticky: they travel with the user.
         self.stack.carry_pinned_to_active(from);
         self.finish_workspace_switch(from, workspace, old);
+        let kind = self.workspace_osd_kind();
+        self.show_osd(kind);
         true
     }
 
@@ -1047,6 +1181,7 @@ impl State {
         self.requested_window_focus = None;
         self.clear_window_fades();
         self.clear_drag_snap();
+        self.cancel_switcher();
         let animate = self.config.workspace_animation_ms > 0 && !self.lock.is_locked()
             && self.overview.is_none() && self.overview_exit.is_none();
         let ghosts: Vec<(Window, Rectangle<i32, Logical>)> = if animate {
@@ -1155,6 +1290,87 @@ impl State {
         with_extra(window, |extra| extra.foreign.as_ref().map(|handle| handle.identifier()))
     }
 
+    /// Frosted drop zone for the active drag-snap candidate, if any.
+    pub(crate) fn drop_preview_scene(&self) -> Option<(Window, Rectangle<i32, Logical>)> {
+        if self.lock.is_locked() { return None; }
+        let drag = self.drag_snap.as_ref()?;
+        let (_, rect) = self.drag_snap_candidate(&drag.window)?;
+        Some((drag.window.clone(), rect))
+    }
+
+    /// MRU-ordered windows of the active workspace: visible ones top first,
+    /// then minimized ones most recently minimized first. Dialogs are skipped.
+    pub(crate) fn switcher_entries(&self) -> Vec<crate::switcher::SwitcherEntry> {
+        let workspace = self.stack.active_workspace();
+        let eligible = |window: &&Window| window.toplevel().is_some_and(|toplevel| toplevel.parent().is_none());
+        let entry = |window: &Window, minimized: bool| {
+            let (title, app_id) = title_and_app_id(window);
+            crate::switcher::SwitcherEntry { window: window.clone(), title, app_id, minimized, workspace }
+        };
+        self.stack.visible_bottom_to_top().rev().filter(eligible).map(|window| entry(window, false))
+            .chain(self.stack.minimized_recent_first().filter(eligible).map(|window| entry(window, true)))
+            .collect()
+    }
+
+    /// `CycleWindows` entry point. With Alt/Super held it drives the live
+    /// switcher HUD; otherwise (IPC, scripts) it cycles immediately.
+    pub fn cycle_windows_action(&mut self, reverse: bool) {
+        let held = self.seat.get_keyboard().is_some_and(|keyboard| {
+            let mods = keyboard.modifier_state();
+            mods.alt || mods.logo
+        });
+        if !held || self.lock.is_locked() || self.overview.is_some() || self.overview_exit.is_some() {
+            return self.cycle_windows(reverse);
+        }
+        if let Some(switcher) = self.switcher.as_mut() {
+            switcher.step(reverse);
+            self.needs_redraw = true;
+            return;
+        }
+        if self.focused_window().is_none() { return; }
+        self.switcher = crate::switcher::WindowSwitcher::open_from_entries(self.switcher_entries(), reverse);
+        self.needs_redraw = true;
+    }
+
+    pub fn cancel_switcher(&mut self) {
+        if self.switcher.take().is_some() {
+            self.needs_redraw = true;
+        }
+    }
+
+    /// Focus, raise and unminimize the selected window, then close the HUD.
+    pub fn commit_switcher(&mut self) {
+        let Some(switcher) = self.switcher.take() else { return; };
+        self.needs_redraw = true;
+        // A workspace change cancels the HUD, so this guard is purely defensive.
+        if let Some(entry) = switcher.selected_entry().filter(|entry| entry.workspace == self.stack.active_workspace()) {
+            self.activate_window(&entry.window.clone());
+        }
+    }
+
+    pub(crate) fn switcher_key(&mut self, key: crate::switcher::SwitcherKey) {
+        use crate::switcher::SwitcherKey;
+        match key {
+            SwitcherKey::Cancel => self.cancel_switcher(),
+            SwitcherKey::Confirm => self.commit_switcher(),
+            SwitcherKey::Step(reverse) => {
+                if let Some(switcher) = self.switcher.as_mut() {
+                    switcher.step(reverse);
+                    self.needs_redraw = true;
+                }
+            }
+        }
+    }
+
+    fn switcher_forget(&mut self, window: &Window) {
+        if let Some(switcher) = self.switcher.as_mut() {
+            if !switcher.remove_window(window) {
+                self.switcher = None;
+            }
+            self.needs_redraw = true;
+        }
+    }
+
     /// Switch immediately among visible windows. Never take focus away from
     /// a lock or layer surface, and do not implicitly restore minimized apps.
     pub fn cycle_windows(&mut self, reverse: bool) {
@@ -1253,7 +1469,7 @@ impl State {
             return None;
         }
         let (windows, sides, source) = self.viewport_focus_plan()?;
-        let limits: Vec<_> = windows.iter().map(window_size_limits).collect();
+        let limits: Vec<_> = windows.iter().map(window_frame_limits).collect();
         let weights: Vec<_> = windows.iter().map(|window| with_extra(window, |extra| extra.viewport_weight.unwrap_or(DEFAULT_VIEWPORT_WEIGHT))).collect();
         let (weight, plan) = if self.stack.strip_enabled() {
             viewport_strip_width_change(self.usable_area(), &limits, &weights, &sides, source, self.stack.viewport_columns(), change)?
@@ -1271,7 +1487,7 @@ impl State {
         let (windows, sides, source) = self.viewport_focus_plan()?;
         let area = self.usable_area();
         let columns = self.stack.viewport_columns();
-        let limits: Vec<_> = windows.iter().map(window_size_limits).collect();
+        let limits: Vec<_> = windows.iter().map(window_frame_limits).collect();
         let mut weights: Vec<_> = windows.iter().map(|window| with_extra(window, |extra| extra.viewport_weight.unwrap_or(DEFAULT_VIEWPORT_WEIGHT))).collect();
         if weights[source] == width.weight() { return None; }
         let plan = if self.stack.strip_enabled() {
@@ -1322,7 +1538,7 @@ impl State {
         let (windows, sides, source) = self.viewport_focus_plan()?;
         let index = windows.iter().position(|window| window == hit)?;
         let area = self.usable_area();
-        let limits: Vec<_> = windows.iter().map(window_size_limits).collect();
+        let limits: Vec<_> = windows.iter().map(window_frame_limits).collect();
         let weights: Vec<_> = windows.iter().map(|window| with_extra(window, |extra| extra.viewport_weight.unwrap_or(DEFAULT_VIEWPORT_WEIGHT))).collect();
         let (start_x, plan) = if self.stack.strip_enabled() {
             if index != source { return None; }
@@ -1337,10 +1553,10 @@ impl State {
             windows, limits, sides, plan, start_x, current_x: start_x })
     }
 
-    pub(crate) fn update_viewport_boundary_drag(&mut self, drag: &mut ViewportBoundaryDrag, delta: f64) -> bool {
-        // A pointer grab is intentionally active, so do not call the ordinary
-        // keyboard arrangement guard (which rejects all grabs).
-        if self.lock.is_locked() || self.seat.keyboard_shortcuts_inhibited()
+    pub(crate) fn viewport_boundary_drag_valid(&self, drag: &ViewportBoundaryDrag) -> bool {
+        // The compositor owns this pointer grab; do not use the ordinary
+        // arrangement guard, which rejects all active grabs.
+        !(self.lock.is_locked() || self.seat.keyboard_shortcuts_inhibited()
             || self.overview.is_some() || self.overview_exit.is_some()
             || self.snap_assist.is_some() || self.assist_pointer.active()
             || self.seat.get_keyboard().is_some_and(|keyboard| keyboard.is_grabbed())
@@ -1355,10 +1571,13 @@ impl State {
                 self.space.element_location(window).is_none() || window.toplevel().is_none()
                     || has_state(window, xdg_toplevel::State::Maximized)
                     || has_state(window, xdg_toplevel::State::Fullscreen)
-                    || window_size_limits(window) != drag.limits[index]
+                    || window_frame_limits(window) != drag.limits[index]
                     || with_extra(window, |extra| extra.placement.side()) != Some(drag.sides[index])
-            })
-        { return false; }
+            }))
+    }
+
+    pub(crate) fn update_viewport_boundary_drag(&mut self, drag: &mut ViewportBoundaryDrag, delta: f64) -> bool {
+        if !self.viewport_boundary_drag_valid(drag) { return false; }
         let wanted = f64::from(drag.start_x) + delta;
         let (x, sides) = match &drag.plan {
             BoundaryResizePlan::Page { boundary, plan } => {
@@ -1441,7 +1660,7 @@ impl State {
         {
             return None;
         }
-        let limits: Vec<_> = windows.iter().map(window_size_limits).collect();
+        let limits: Vec<_> = windows.iter().map(window_frame_limits).collect();
         let sides: Vec<_> = windows.iter()
             .map(|window| with_extra(window, |extra| extra.placement.side()))
             .collect::<Option<Vec<_>>>()?;
@@ -1458,7 +1677,7 @@ impl State {
         // focuses another tile before a later explicit reorder.
         if &windows[source] != hit || windows.len() < 2 { return false; }
         let area = self.usable_area();
-        let limits: Vec<_> = windows.iter().map(window_size_limits).collect();
+        let limits: Vec<_> = windows.iter().map(window_frame_limits).collect();
         let weights: Vec<_> = windows.iter().map(|window| with_extra(window, |extra| extra.viewport_weight.unwrap_or(DEFAULT_VIEWPORT_WEIGHT))).collect();
         let columns = self.stack.viewport_columns();
         let Some((before, after)) = strip_scroll_bounds(&sides, area.size.w) else { return false; };
@@ -1475,7 +1694,7 @@ impl State {
         true
     }
 
-    fn strip_reorder_valid(&self, drag: &StripReorderDrag) -> bool {
+    pub(crate) fn strip_reorder_valid(&self, drag: &StripReorderDrag) -> bool {
         !self.lock.is_locked() && !self.seat.keyboard_shortcuts_inhibited()
             && self.overview.is_none() && self.overview_exit.is_none()
             && self.snap_assist.is_none() && !self.assist_pointer.active()
@@ -1491,7 +1710,7 @@ impl State {
                 self.space.element_location(window).is_some() && window.toplevel().is_some()
                     && !has_state(window, xdg_toplevel::State::Maximized)
                     && !has_state(window, xdg_toplevel::State::Fullscreen)
-                    && window_size_limits(window) == drag.limits[index]
+                    && window_frame_limits(window) == drag.limits[index]
                     && with_extra(window, |extra| extra.placement.side()) == Some(drag.sides[index])
             })
     }
@@ -1512,6 +1731,7 @@ impl State {
     pub(crate) fn advance_strip_reorder(&mut self) {
         let Some(mut drag) = self.strip_reorder_drag.take() else { return; };
         if !self.strip_reorder_valid(&drag) {
+            self.set_compositor_cursor_override(None);
             self.needs_redraw = true;
             return;
         }
@@ -1554,6 +1774,7 @@ impl State {
 
     pub(crate) fn cancel_strip_reorder(&mut self) {
         let Some(drag) = self.strip_reorder_drag.take() else { return; };
+        self.set_compositor_cursor_override(None);
         self.needs_redraw = true;
         if self.strip_reorder_valid(&drag) {
             if let Some(origins) = drag.visual_origins() {
@@ -1598,7 +1819,7 @@ impl State {
         let Some(offsets) = strip_settle_offsets(area, &sides, &origins) else { return; };
         if windows.len() != sides.len() { return; }
         let entries: Vec<_> = windows.into_iter().zip(sides).zip(offsets).map(|((window, side), offset)| {
-            let limits = window_size_limits(&window);
+            let limits = window_frame_limits(&window);
             let slide = crate::wm::animation::ViewportSlide::new(offset, self.config.viewport_animation_ms);
             (window, side, limits, slide)
         }).collect();
@@ -1628,9 +1849,9 @@ impl State {
                     window == expected && window.toplevel().is_some()
                         && !has_state(window, xdg_toplevel::State::Maximized)
                         && !has_state(window, xdg_toplevel::State::Fullscreen)
-                        && window_size_limits(window) == *limits
+                        && window_frame_limits(window) == *limits
                         && with_extra(window, |extra| extra.placement.side()) == Some(*side)
-                        && snap_rect(settle.area, *side, *limits).is_some_and(|rect| self.space.element_location(window) == Some(rect.loc))
+                        && snap_rect(settle.area, *side, *limits).is_some_and(|rect| self.space.element_location(window) == Some(ssd_client_rect(window, rect, false).loc))
                 })
             })
     }
@@ -1683,7 +1904,7 @@ impl State {
         if windows.iter().any(|window| window.toplevel().is_none()
             || has_state(window, xdg_toplevel::State::Fullscreen)
             || has_state(window, xdg_toplevel::State::Maximized)) { return None; }
-        let limits: Vec<_> = windows.iter().map(window_size_limits).collect();
+        let limits: Vec<_> = windows.iter().map(window_frame_limits).collect();
         let weights: Vec<_> = windows.iter().map(|window| with_extra(window, |extra| extra.viewport_weight.unwrap_or(DEFAULT_VIEWPORT_WEIGHT))).collect();
         let (target, plan) = if self.stack.strip_enabled() {
             strip_swap_plan(self.usable_area(), &limits, &weights, &sides, source, self.stack.viewport_columns(), direction)?
@@ -1952,7 +2173,8 @@ impl State {
                     self.unsnap_window(&window);
                     continue;
                 }
-                if let Some(rect) = self.tiling_rect(side, window_size_limits(&window)) {
+                if let Some(rect) = self.tiling_rect(side, window_frame_limits(&window)) {
+                    let rect = ssd_client_rect(&window, rect, false);
                     toplevel.with_pending_state(|state| state.size = Some(rect.size));
                     toplevel.send_pending_configure();
                     self.space.map_element(window.clone(), rect.loc, false);
@@ -1972,6 +2194,7 @@ impl State {
             };
             match target {
                 Some(rect) => {
+                    let rect = ssd_client_rect(&window, rect, window_is_fullscreen(&window));
                     toplevel.with_pending_state(|state| state.size = Some(rect.size));
                     toplevel.send_pending_configure();
                     self.space.map_element(window.clone(), rect.loc, false);
@@ -1981,7 +2204,7 @@ impl State {
                         let size = window.geometry().size;
                         let center = (location + Point::from((size.w / 2, size.h / 2))).to_f64();
                         let area = if self.extra_outputs.is_empty() { usable } else { self.usable_area_at(center) };
-                        let clamped = keep_reachable(location, size, area);
+                        let clamped = keep_window_reachable(&window, location, size, area);
                         if clamped != location {
                             self.space.map_element(window.clone(), clamped, false);
                         }
@@ -2010,6 +2233,62 @@ impl State {
         })
     }
 
+    /// Apply decoration changes only after their configure was acknowledged
+    /// and committed. Pending negotiation must never shift a CSD client.
+    pub(crate) fn reconcile_committed_decoration(&mut self, window: &Window) {
+        let ssd = window_has_ssd(window, false);
+        if !record_committed_ssd_mode(window) { return; }
+        with_extra(window, |extra| {
+            // Restore memory uses client coordinates too. Preserve the frame's
+            // origin if its decoration changes while maximized or fullscreen.
+            let side = extra.placement.side();
+            if let Some(mut original) = extra.placement.restore() {
+                original.loc.y = original.loc.y.saturating_add(if ssd { TITLEBAR_HEIGHT } else { -TITLEBAR_HEIGHT });
+                extra.placement.enter(Some(original), side);
+            } else {
+                extra.placement.enter(None, side);
+            }
+        });
+        crate::grabs::clear_resize_tracking(window);
+        self.clear_drag_snap_for(window);
+        self.clear_snap_assist_for(window);
+        let fullscreen = window_is_fullscreen(window);
+        let target = if fullscreen {
+            Some(self.output_geometry())
+        } else if window_is_maximized(window) {
+            Some(ssd_client_rect(window, self.usable_area(), false))
+        } else if let Some(side) = with_extra(window, |extra| extra.placement.side()) {
+            self.tiling_rect(side, window_frame_limits(window))
+                .map(|rect| ssd_client_rect(window, rect, false))
+        } else {
+            self.window_geometry_for_restore(window).map(|mut rect| {
+                let center = (rect.loc + Point::from((rect.size.w / 2, rect.size.h / 2))).to_f64();
+                let area = self.usable_area_at(center);
+                rect.loc.y = rect.loc.y.saturating_add(if ssd { TITLEBAR_HEIGHT } else { -TITLEBAR_HEIGHT });
+                rect.loc = keep_window_reachable(window, rect.loc, rect.size, area);
+                rect
+            })
+        };
+        if let Some(rect) = target {
+            self.move_or_remember(window, rect.loc);
+            if fullscreen || window_is_maximized(window) || self.is_snapped(window) {
+                if let Some(toplevel) = window.toplevel() {
+                    toplevel.with_pending_state(|state| state.size = Some(rect.size));
+                    toplevel.send_pending_configure();
+                }
+            }
+        } else if self.is_snapped(window) {
+            self.unsnap_window(window);
+        }
+        if let Some(toplevel) = window.toplevel() {
+            let bounds = floating_client_area(window, self.usable_area()).size;
+            toplevel.with_pending_state(|state| state.bounds = Some(bounds));
+            toplevel.send_pending_configure();
+        }
+        self.request_auto_layout();
+        self.needs_redraw = true;
+    }
+
     /// Size hints are double-buffered xdg state. Reconcile a mapped window
     /// only after its commit; compatible commits never send a configure.
     /// Hidden windows update their restore memory without being mapped.
@@ -2017,7 +2296,7 @@ impl State {
         let Some(side) = with_extra(window, |extra| extra.placement.side()) else {
             return;
         };
-        if self.tiling_rect(side, window_size_limits(window)).is_some() {
+        if self.tiling_rect(side, window_frame_limits(window)).is_some() {
             return;
         }
         self.clear_snap_assist_for(window);
@@ -2057,7 +2336,7 @@ impl State {
         if !self.can_move_floating(&window) {
             return None;
         }
-        let origin = floating_anchor_origin(self.usable_area(), window.geometry().size, anchor)?;
+        let origin = floating_anchor_origin(floating_client_area(&window, self.usable_area()), window.geometry().size, anchor)?;
         Some((window, origin))
     }
 
@@ -2088,7 +2367,7 @@ impl State {
             return None;
         }
         let current = self.space.element_geometry(&window)?;
-        let area = self.usable_area();
+        let area = floating_client_area(&window, self.usable_area());
         let target = match action {
             Action::NudgeFloating { direction, fine } => nudge(current, area, direction, if fine { 8 } else { 32 })?,
             Action::PresetFloating(preset) => preset_geometry(current, area, preset, window_size_limits(&window))?,
@@ -2158,7 +2437,7 @@ impl State {
                 return None;
             }
         }
-        let limits: Vec<_> = windows.iter().map(window_size_limits).collect();
+        let limits: Vec<_> = windows.iter().map(window_frame_limits).collect();
         let sides = assign_zones(layout, area, &limits)?;
         Some(windows.into_iter().zip(sides).collect())
     }
@@ -2200,6 +2479,7 @@ impl State {
 
     pub fn clear_drag_snap(&mut self) {
         if self.drag_snap.take().is_some() {
+            self.set_compositor_cursor_override(None);
             self.needs_redraw = true;
         }
     }
@@ -2218,7 +2498,7 @@ impl State {
             return None;
         }
         let usable = self.usable_area();
-        let limits = window_size_limits(window);
+        let limits = window_frame_limits(window);
         let custom_mode = self.config.drag_snap_zones && !self.config.snap_zones.is_empty()
             && self.seat.get_keyboard().is_some_and(|keyboard| {
                 let mods = keyboard.modifier_state();
@@ -2247,6 +2527,7 @@ impl State {
         Some(crate::render::StripRenderPreview { geometry, dragged: drag.windows[drag.source].clone(), offsets })
     }
 
+    #[allow(dead_code)]
     pub fn snap_preview_rect(&self) -> Option<Rectangle<i32, Logical>> {
         let drag = self.drag_snap.as_ref()?;
         self.drag_snap_candidate(&drag.window).map(|(_, rect)| rect)
@@ -2270,7 +2551,7 @@ impl State {
         if !self.stack.auto_layout_enabled() || !self.stack.is_visible(window) {
             return;
         }
-        let limits = window_size_limits(window);
+        let limits = window_frame_limits(window);
         let changed = with_extra(window, |extra| {
             extra.auto_layout_limits.replace(limits) != Some(limits)
         });
@@ -2418,7 +2699,7 @@ impl State {
         let Some((windows, sides, source)) = self.viewport_focus_plan() else { return; };
         let area = self.usable_area();
         let Some((target, scroll)) = strip_swipe_target(&sides, area.size.w, source, displacement) else { return; };
-        let limits: Vec<_> = windows.iter().map(window_size_limits).collect();
+        let limits: Vec<_> = windows.iter().map(window_frame_limits).collect();
         let weights: Vec<_> = windows.iter().map(|window| with_extra(window, |extra| extra.viewport_weight.unwrap_or(DEFAULT_VIEWPORT_WEIGHT))).collect();
         // Revalidate the current topology and size hints before committing.
         if viewport_strip_plan(area, &limits, &weights, source, self.stack.viewport_columns(),
@@ -2443,8 +2724,47 @@ impl State {
         if changed { self.sync_space(); }
     }
 
+    /// Reserve a three/four-finger touchpad swipe for the desktop. In a
+    /// viewport layout three fingers stay with `ViewportSwipe` for horizontal
+    /// motion; only vertical Overview applies to them.
+    pub fn begin_desktop_swipe(&mut self, device: &str, fingers: u32) -> bool {
+        self.desktop_swipe = None;
+        if !self.config.touchpad_gestures || self.lock.is_locked() { return false; }
+        let layout_swipe = fingers == 3 && (self.stack.viewport_enabled() || self.stack.strip_enabled());
+        self.desktop_swipe = crate::wm::gesture::DesktopSwipe::new(
+            device.to_owned(), fingers, layout_swipe, self.overview.is_some());
+        self.desktop_swipe.is_some()
+    }
+
+    pub fn desktop_swipe_owns(&self, device: &str) -> bool {
+        self.desktop_swipe.as_ref().is_some_and(|swipe| swipe.owns_device(device))
+    }
+
+    pub fn update_desktop_swipe(&mut self, dx: f64, dy: f64) {
+        if let Some(swipe) = self.desktop_swipe.as_mut() { swipe.update(dx, dy); }
+    }
+
+    pub fn end_desktop_swipe(&mut self, cancelled: bool) {
+        use crate::wm::gesture::{step_workspace, DesktopAction};
+        let Some(swipe) = self.desktop_swipe.take() else { return; };
+        if self.lock.is_locked() { return; }
+        match swipe.action(cancelled) {
+            Some(DesktopAction::OpenOverview) if self.overview.is_none() => self.toggle_overview(),
+            Some(DesktopAction::CloseOverview) if self.overview.is_some() => self.toggle_overview(),
+            Some(action @ (DesktopAction::NextWorkspace | DesktopAction::PreviousWorkspace))
+                if self.overview.is_none() => {
+                let forward = action == DesktopAction::NextWorkspace;
+                if let Some(target) = step_workspace(self.stack.active_workspace(), forward) {
+                    self.switch_workspace(target);
+                }
+            }
+            _ => {}
+        }
+    }
+
     pub fn abort_viewport_swipe(&mut self) {
         if self.viewport_swipe.is_some() { self.end_viewport_swipe(true, 0); }
+        self.desktop_swipe = None;
     }
 
     pub fn viewport_offset(&self) -> i32 {
@@ -2553,7 +2873,7 @@ impl State {
             return;
         }
         let mut limits: Vec<_> = windows.iter().map(|window| {
-            let limits = window_size_limits(window);
+            let limits = window_frame_limits(window);
             with_extra(window, |extra| extra.auto_layout_limits = Some(limits));
             limits
         }).collect();
@@ -2620,7 +2940,7 @@ impl State {
         {
             return None;
         }
-        let limits: Vec<_> = windows.iter().map(window_size_limits).collect();
+        let limits: Vec<_> = windows.iter().map(window_frame_limits).collect();
         let sides = tile_plan(self.usable_area(), &limits, mode)?;
         Some(windows.into_iter().zip(sides).collect())
     }
@@ -2710,7 +3030,8 @@ impl State {
             return false;
         }
         let previous = with_extra(window, |extra| extra.placement.side());
-        let target = self.tiling_rect(side, window_size_limits(window));
+        let target = self.tiling_rect(side, window_frame_limits(window))
+            .map(|rect| ssd_client_rect(window, rect, false));
         let same_geometry = target.is_some_and(|rect| {
             self.space.element_location(window) == Some(rect.loc)
                 && window.toplevel().is_some_and(|toplevel| toplevel.with_pending_state(|state| state.size == Some(rect.size)))
@@ -2767,7 +3088,7 @@ impl State {
     }
 
     fn reachable_restore_rect(&self, window: &Window, rect: Rectangle<i32, Logical>) -> Rectangle<i32, Logical> {
-        let usable = self.usable_area();
+        let usable = floating_client_area(window, self.usable_area());
         let size = fit_size(rect.size, usable);
         let size = window_size_limits(window).clamp(size.w, size.h);
         Rectangle::new(keep_reachable(rect.loc, size, usable), size)
@@ -2843,12 +3164,14 @@ impl State {
             self.auto_layout_dirty = true;
             self.sync_space();
             self.needs_redraw = true;
+            self.show_osd(crate::osd::OsdKind::Floating(true));
         } else if currently_pinned_floating {
             with_extra(&window, |extra| {
                 extra.rule_floating = false;
             });
             self.auto_layout_dirty = true;
             self.needs_redraw = true;
+            self.show_osd(crate::osd::OsdKind::Floating(false));
         }
     }
 
@@ -2893,6 +3216,8 @@ impl State {
         self.auto_layout_dirty = true;
         self.sync_space();
         self.needs_redraw = true;
+        let pinned = is_window_pinned(&window);
+        self.show_osd(crate::osd::OsdKind::Pinned(pinned));
     }
 
     /// Parks the focused window in the scratchpad: floating, unpinned, hidden.
@@ -2970,13 +3295,23 @@ impl State {
             toplevel.send_pending_configure();
             return;
         }
+        if window_has_ssd(window, false) && window_is_fullscreen(window) {
+            // Fullscreen owns the frame until it exits. Remember the requested
+            // maximize flag without consuming the saved floating placement.
+            toplevel.with_pending_state(|state| {
+                if maximized { state.states.set(xdg_toplevel::State::Maximized); }
+                else { state.states.unset(xdg_toplevel::State::Maximized); }
+            });
+            toplevel.send_pending_configure();
+            return;
+        }
         crate::grabs::clear_resize_tracking(window);
         if maximized {
             self.snap_groups.detach(window);
             if self.stack.is_visible(window) && self.stack.viewport_enabled() { self.disable_auto_layout(); }
             else if is_viewport_tile(window) { self.unsnap_window(window); }
             self.clear_drag_snap_for(window);
-            let usable = self.usable_area();
+            let usable = ssd_client_rect(window, self.usable_area(), window_is_fullscreen(window));
             let current = self.window_geometry_for_restore(window);
             with_extra(window, |extra| {
                 extra.batch_arranged = false;
@@ -2990,6 +3325,7 @@ impl State {
             self.move_or_remember(window, usable.loc);
         } else {
             let restore = with_extra(window, |extra| extra.placement.restore())
+                .or_else(|| window_has_ssd(window, false).then(|| self.window_geometry_for_restore(window)).flatten())
                 .map(|rect| self.reachable_restore_rect(window, rect));
             toplevel.with_pending_state(|state| {
                 state.states.unset(xdg_toplevel::State::Maximized);
@@ -3037,8 +3373,16 @@ impl State {
             if self.stack.is_visible(window) {
                 self.stack.raise(window);
             }
+        } else if window_has_ssd(window, false) && window_is_maximized(window) {
+            let rect = ssd_client_rect(window, self.usable_area(), false);
+            toplevel.with_pending_state(|state| {
+                state.states.unset(xdg_toplevel::State::Fullscreen);
+                state.size = Some(rect.size);
+            });
+            self.move_or_remember(window, rect.loc);
         } else {
             let restore = with_extra(window, |extra| extra.placement.restore())
+                .or_else(|| window_has_ssd(window, false).then(|| self.window_geometry_for_restore(window)).flatten())
                 .map(|rect| self.reachable_restore_rect(window, rect));
             toplevel.with_pending_state(|state| {
                 state.states.unset(xdg_toplevel::State::Fullscreen);
@@ -3209,6 +3553,23 @@ impl State {
     /// What is under `point`, honouring the render order (lock screen,
     /// overlay, fullscreen window, top, windows, bottom, background).
     pub fn hit_test(&self, point: Point<f64, Logical>) -> Option<(Hit, WlSurface, Point<f64, Logical>)> {
+        match self.routed_hit_test(point)? {
+            RoutedHit::Surface(hit, surface, origin) => Some((hit, surface, origin)),
+            RoutedHit::Ssd(_, _) => None,
+        }
+    }
+
+    pub(crate) fn ssd_hit_test(&self, point: Point<f64, Logical>) -> Option<(Window, crate::ssd::SsdHit)> {
+        if self.overview.is_some() || self.overview_exit.is_some() || self.lock.is_locked() {
+            return None;
+        }
+        match self.routed_hit_test(point)? {
+            RoutedHit::Ssd(window, hit) => Some((window, hit)),
+            RoutedHit::Surface(_, _, _) => None,
+        }
+    }
+
+    fn routed_hit_test(&self, point: Point<f64, Logical>) -> Option<RoutedHit> {
         let output = self.output_at(point)?;
         let output_loc = self.space.output_geometry(output)?.loc;
         if self.lock.is_locked() {
@@ -3218,7 +3579,7 @@ impl State {
                 self.extra_outputs.iter().find(|extra| &extra.output == output)?.lock_surface.as_ref()
             }?.wl_surface();
             if !surface.is_alive() { return None; }
-            return Some((Hit::Lock, surface.clone(), output_loc.to_f64()));
+            return Some(RoutedHit::Surface(Hit::Lock, surface.clone(), output_loc.to_f64()));
         }
         // Resolve animation validation before taking the output layer-map lock.
         let usable = self.usable_area();
@@ -3231,7 +3592,7 @@ impl State {
             surface
                 .surface_under(point - layer_loc.to_f64(), WindowSurfaceType::ALL)
                 .map(|(hit, offset)| {
-                    (
+                    RoutedHit::Surface(
                         Hit::Layer(surface.wl_surface().clone()),
                         hit,
                         (offset + layer_loc).to_f64(),
@@ -3245,9 +3606,23 @@ impl State {
             let mut location = self.space.element_location(window)?;
             location.x = location.x.checked_add(viewport_render_offset(window, offset))?;
             let render_location = location - window.geometry().loc;
+            let client_hit = |types| {
+                window.surface_under(point - render_location.to_f64(), types)
+                    .map(|(hit, offset)| RoutedHit::Surface(Hit::Window(window.clone()), hit, (offset + render_location).to_f64()))
+            };
+            if window_has_ssd(window, window_is_fullscreen(window)) {
+                // Popups paint above their owning titlebar. The titlebar in
+                // turn owns its pixels even if the root buffer has shadows.
+                if let Some(hit) = client_hit(WindowSurfaceType::POPUP | WindowSurfaceType::SUBSURFACE) { return Some(hit); }
+                let rect = Rectangle::new(location, window.geometry().size);
+                let resize = !window_is_maximized(window) && !self.is_snapped(window);
+                if let Some(hit) = crate::ssd::hit_test(rect, point, resize) {
+                    return Some(RoutedHit::Ssd(window.clone(), hit));
+                }
+            }
             window
                 .surface_under(point - render_location.to_f64(), WindowSurfaceType::ALL)
-                .map(|(hit, offset)| (Hit::Window(window.clone()), hit, (offset + render_location).to_f64()))
+                .map(|(hit, offset)| RoutedHit::Surface(Hit::Window(window.clone()), hit, (offset + render_location).to_f64()))
         };
 
         if let Some(hit) = layer_hit(Layer::Overlay) {
@@ -3298,7 +3673,8 @@ impl State {
     /// Geometry in logical output coordinates, including inactive windows.
     pub(crate) fn overview_geometry(&self, window: &Window) -> Option<Rectangle<i32, Logical>> {
         if let Some(side) = with_extra(window, |extra| extra.placement.side()) {
-            return self.tiling_rect(side, window_size_limits(window));
+            return self.tiling_rect(side, window_frame_limits(window))
+                .map(|rect| ssd_client_rect(window, rect, false));
         }
         overview_window_geometry(&self.space, window)
     }
@@ -3440,7 +3816,7 @@ impl State {
                 return None;
             }
             let side = with_extra(window, |extra| extra.placement.side())?;
-            placements.push((side, window_size_limits(window)));
+            placements.push((side, window_frame_limits(window)));
             members.push(Member { app_id, side });
         }
         if !group_session::fits(self.usable_area(), &placements, &[]) {
@@ -3580,7 +3956,7 @@ impl State {
                     return Err("window-ineligible");
                 }
                 ids.push(State::foreign_identifier(window).ok_or("window-ineligible")?);
-                window_size_limits(window)
+                window_frame_limits(window)
             } else {
                 SizeLimits::default()
             };
@@ -3628,7 +4004,7 @@ impl State {
             {
                 return Err("window-ineligible");
             }
-            placements.push((*side, window_size_limits(window)));
+            placements.push((*side, window_frame_limits(window)));
         }
         if !group_session::fits(
             self.usable_area(),
@@ -3734,7 +4110,7 @@ impl State {
                     {
                         return Err("window-ineligible");
                     }
-                    window_size_limits(window)
+                    window_frame_limits(window)
                 } else {
                     SizeLimits::default()
                 };
@@ -3785,7 +4161,7 @@ impl State {
         // otherwise the active-space refit could detach members immediately.
         if members.iter().any(|w| {
             with_extra(w, |extra| extra.placement.side())
-                .and_then(|side| self.tiling_rect(side, window_size_limits(w)))
+                .and_then(|side| self.tiling_rect(side, window_frame_limits(w)))
                 .is_none()
         }) {
             return false;
@@ -4136,6 +4512,7 @@ mod modal_dim_tests {
         server.state.advance_workspace_transition();
         assert!(server.state.workspace_transition.is_none());
         assert!(server.state.window_fade_scene().workspace.is_none());
+        server.state.osd = None; // the workspace OSD is its own animation
         assert!(!server.state.has_active_animations());
     }
 }

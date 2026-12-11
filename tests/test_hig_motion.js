@@ -307,10 +307,11 @@ test("control disclosures settle offscreen and new widgets enter only after init
 
 test("dock entries and window previews keep stable identity and share presentation motion", () => {
     const qml = name => fs.readFileSync(path.join(__dirname, "../companion-shell", name), "utf8");
-    const dock = qml("ScreenShell.qml");
+    const dock = qml("DockScene.qml");
     assert.match(dock, /id: bubblePose\s+objectName: "dockBubbleTransition"/);
     assert.doesNotMatch(dock, /Behavior on pop\s*\{/);
-    assert.match(dock, /bubble\.height \* \(1 - bubble\.scale\) \+ bubble\.paintLift/);
+    assert.match(dock, /bubbleItemForMask: bubble\b/);
+    assert.match(qml("DockWindow.qml"), /bubbleItemForMask\.height \* \(1 - bubbleItemForMask\.scale\) \+ bubbleItemForMask\.paintLift/);
     assert.match(dock, /id: iconArrival[\s\S]*?animateOnCompleted: dock\.pinnedReady && scene\.dockShown/);
     assert.match(dock, /ListSync\.syncKeyed\(pinnedRows, "appKey"/);
     assert.match(dock, /id: previewArrival[\s\S]*?presentationActive: dock\.bubbleShown && dock\.bubbleMenu/);
@@ -327,7 +328,7 @@ test("confirmation faces share finite complementary effects and dock order follo
     assert.match(common, /effect: style\.fade \? Math\.max\(0, Math\.min\(1, fadeAmount\)\)/);
     assert.match(qml("templates/InlineConfirmBar.qml"), /enabled: bar\.confirming\s+Accessible\.ignored: !bar\.confirming/);
     assert.match(qml("Controls.qml"), /enabled: controls\.confirming\s+Accessible\.ignored: !controls\.confirming/);
-    const dock = qml("ScreenShell.qml");
+    const dock = qml("DockScene.qml");
     assert.match(dock, /const poses = changed \? snapshotIconOrder\(\) : null/);
     assert.match(dock, /transform: Translate \{ x: pinned\.orderOffset \}/);
     assert.match(dock, /Motion\.boundedPoseVelocity\(delta, old\.velocity, lower, upper\)/);
@@ -347,7 +348,8 @@ test("tool geometry follows design tokens and hidden material invalidations defe
     assert.match(qml("ToolResult.qml"), /theme\.surfaceRoundness \?\? theme\.radius \?\? Design\.radius/);
     const material = qml("MaterialDecoration.qml");
     assert.match(material, /if \(visible && available && paintTurn && !paintTurn\.running\) paintTurn\.start\(\)/);
-    assert.match(material, /onEffectLayersChanged: invalidatePaint\(\)/);
+    assert.match(material, /Policy\.channels\(material,decoration,effectLayers,gloss,texture/);
+    assert.match(material, /onPaintKeyChanged: invalidatePaint\(\)/);
     assert.match(material, /paintTurn\.stop\(\);\s+paintDirty = true/);
     const page = qml("ToolPage.qml");
     assert.match(page, /if \(!presentationActive \|\| scroll\.height <= 0\) return/);

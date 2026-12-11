@@ -24,6 +24,25 @@ def render_scene(template, shell_dir):
     return template.replace(SHELL_MARKER, Path(shell_dir).resolve().as_uri())
 
 
+def find_visual_item(root, name):
+    """Search the painted QQuickItem tree, including Repeater delegates.
+
+    QObject ownership and QQuickItem visual parenting are independent.
+    A fixture must not silently select a similarly named nonvisual object
+    or accept an ambiguous delegate identity.
+    """
+    pending = [root] if root is not None else []
+    matches = []
+    while pending:
+        item = pending.pop()
+        if item.objectName() == name:
+            matches.append(item)
+        pending.extend(item.childItems())
+    if len(matches) != 1:
+        raise RuntimeError(f"expected one production visual item {name!r}, found {len(matches)}")
+    return matches[0]
+
+
 class EvidenceWarnings:
     """Keep raw QML diagnostics; reject evidence with a broken live binding."""
     def __init__(self):

@@ -184,7 +184,10 @@ Scope {
     // Sleep guards: lock natively when it is the effective provider; the
     // caller then polls lockState until "secure". Never unlocks.
     function lockForSleep() {
-        if (!nativeEffective) return lockState === "secure" ? "secure" : "unavailable";
+        // A provider change affects future requests, not a live lock. Keep
+        // reporting pending until the compositor confirms or ends it.
+        const state = lockState;
+        if (!nativeEffective) return state === "secure" || state === "pending" ? state : "unavailable";
         if (!controller.locked) {
             try { nativeLock.lock(); } catch (_) {}
         }

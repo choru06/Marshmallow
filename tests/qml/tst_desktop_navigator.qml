@@ -90,6 +90,31 @@ Item {
             compare(toolSpy.count,1);
             compare(toolSpy.signalArguments[0][0],first);
         }
+        function test_reset_observer_cannot_redirect_open_action() {
+            create(navigatorComponent,{active:true,kind:"tools"});
+            toolSpy.target=widget; toolSpy.clear();
+            const open=child("navigatorOpenSelection");
+            widget.selectedIndex=0;
+            const first=widget.selected.key;
+            open.forceActiveFocus(Qt.TabFocusReason);
+            keyPress(Qt.Key_Space);
+            verify(open.armed);
+            let changed=false;
+            const replace=()=>{
+                if (changed || open.armed) return;
+                changed=true;
+                widget.selectedIndex=1;
+                widget.selectedIndex=0;
+            };
+            open.armedChanged.connect(replace);
+            try { keyRelease(Qt.Key_Space); }
+            finally { open.armedChanged.disconnect(replace); }
+            verify(changed);
+            compare(toolSpy.count,0);
+            keyClick(Qt.Key_Return);
+            compare(toolSpy.count,1);
+            compare(toolSpy.signalArguments[0][0],first);
+        }
         function test_local_tools_keep_keyboard_selection() {
             create(navigatorComponent);
             widget.kind="tools";
