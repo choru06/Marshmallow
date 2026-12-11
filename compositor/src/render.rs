@@ -8,6 +8,9 @@
 mod cursor;
 pub(crate) mod backdrop;
 mod backdrop_origins;
+pub(crate) mod gles_blur;
+pub(crate) mod rounded_clip;
+use rounded_clip::ClipRenderer;
 pub use cursor::CursorPaint;
 
 use std::{cell::RefCell, collections::HashMap, fs::File, io::BufWriter, path::Path, time::{Duration, Instant}};
@@ -132,6 +135,8 @@ pub struct Scene<'a> {
     pub(crate) osd: Option<(&'a crate::osd::OsdKind, &'a crate::osd::OsdPaint, f32)>,
     /// Frosted drag-snap drop zone, drawn just beneath the dragged window.
     pub(crate) drop_preview: Option<(Window, Rectangle<i32, Logical>)>,
+    /// Accessibility magnification and the global pointer it is centred on.
+    pub(crate) zoom: Option<(f64, Point<f64, Logical>)>,
 }
 
 impl<'a> Scene<'a> {
@@ -163,7 +168,17 @@ impl<'a> Scene<'a> {
 }
 
 render_elements! {
-    pub SceneElement<R> where R: ImportAll + ImportMem, R::TextureId: 'static;
+    /// The elements a window's root surface can take: only these are clipped.
+    pub ClipInner<R> where R: ImportAll + ImportMem + ClipRenderer, R::TextureId: 'static;
+    Surface=WaylandSurfaceRenderElement<R>,
+    Clipped=CropRenderElement<WaylandSurfaceRenderElement<R>>,
+    Scaled=RescaleRenderElement<WaylandSurfaceRenderElement<R>>,
+    SsdClient=CropRenderElement<RescaleRenderElement<CropRenderElement<WaylandSurfaceRenderElement<R>>>>,
+}
+
+render_elements! {
+    pub SceneElement<R> where R: ImportAll + ImportMem + ClipRenderer, R::TextureId: 'static;
+    Rounded=rounded_clip::RoundedClip<ClipInner<R>>,
     Surface=WaylandSurfaceRenderElement<R>,
     Clipped=CropRenderElement<WaylandSurfaceRenderElement<R>>,
     Scaled=RescaleRenderElement<WaylandSurfaceRenderElement<R>>,
@@ -218,7 +233,7 @@ impl Default for ThumbnailPaint {
     }
 }
 impl ThumbnailPaint {
-    fn elements<R: Renderer + ImportAll + ImportMem>(&self, renderer: &mut R, scene: &Scene<'_>, scale: Scale<f64>)
+    fn elements<R: Renderer + ImportAll + ImportMem + crate::render::rounded_clip::ClipRenderer>(&self, renderer: &mut R, scene: &Scene<'_>, scale: Scale<f64>)
         -> Vec<SceneElement<R>>
     where R::TextureId: Clone + Texture + Send + 'static {
         let mut previous = std::mem::take(&mut *self.ids.borrow_mut());
@@ -355,7 +370,7 @@ impl PreviewPaint {
         Self { candidate: true, ..Self::default() }
     }
 
-    fn elements<R: Renderer + ImportAll + ImportMem>(&self, rect: Rectangle<i32, Logical>, scale: Scale<f64>) -> Vec<SceneElement<R>>
+    fn elements<R: Renderer + ImportAll + ImportMem + crate::render::rounded_clip::ClipRenderer>(&self, rect: Rectangle<i32, Logical>, scale: Scale<f64>) -> Vec<SceneElement<R>>
     where R::TextureId: 'static
     {
         preview_pieces(rect).into_iter().zip(&self.ids).filter_map(|((rect, tone), id)| {
@@ -381,7 +396,7 @@ fn surface_tree<R>(
     scale: Scale<f64>,
 ) -> Vec<Element<R>>
 where
-    R: Renderer + ImportAll + ImportMem,
+    R: Renderer + ImportAll + ImportMem + crate::render::rounded_clip::ClipRenderer,
     R::TextureId: Clone + Texture + Send + 'static,
 {
     render_elements_from_surface_tree(
@@ -396,7 +411,7 @@ where
 
 fn layer_elements<R>(renderer: &mut R, output: &Output, origin: Point<i32, Logical>, layer: Layer, scale: Scale<f64>, alpha: f32) -> Vec<Element<R>>
 where
-    R: Renderer + ImportAll + ImportMem,
+    R: Renderer + ImportAll + ImportMem + crate::render::rounded_clip::ClipRenderer,
     R::TextureId: Clone + Texture + Send + 'static,
 {
     let map = layer_map_for_output(output);
@@ -421,7 +436,7 @@ where
 // lifecycle opacity belong only to the native desktop pass below.
 fn window_elements<R>(renderer: &mut R, space: &Space<Window>, window: &Window, scale: Scale<f64>, alpha: f32) -> Vec<Element<R>>
 where
-    R: Renderer + ImportAll + ImportMem,
+    R: Renderer + ImportAll + ImportMem + crate::render::rounded_clip::ClipRenderer,
     R::TextureId: Clone + Texture + Send + 'static,
 {
     let Some(location) = space.element_location(window) else { return Vec::new(); };
@@ -475,7 +490,7 @@ fn scene_opening_pose(scene: &Scene<'_>, window: &Window, location: Point<i32, L
 
 fn scene_window_elements<R>(renderer: &mut R, scene: &Scene<'_>, window: &Window, scale: Scale<f64>, opacity: f32) -> Vec<SceneElement<R>>
 where
-    R: Renderer + ImportAll + ImportMem,
+    R: Renderer + ImportAll + ImportMem + crate::render::rounded_clip::ClipRenderer + rounded_clip::ClipRenderer,
     R::TextureId: Clone + Texture + Send + 'static,
 {
     use crate::wm::geometry::ViewportClip;
@@ -523,7 +538,7 @@ where
             }
             _ => None,
         };
-        return elements.into_iter().filter_map(|element| {
+        let wrapped: Vec<SceneElement<R>> = elements.into_iter().filter_map(|element| {
             if element.id() == &root_id {
                 // Root-buffer shadows must never cover compositor chrome.
                 // Popups/subsurfaces keep their existing front-to-back order.
@@ -538,8 +553,9 @@ where
                 } else { Some(SceneElement::Scaled(scaled)) }
             }
         }).collect();
+        return round_root(renderer, scene, window, location, scale, wrapped);
     }
-    match clip {
+    let wrapped: Vec<SceneElement<R>> = match clip {
         ViewportClip::Unrestricted => {
             // Opening windows grow from 94% around their own center.
             match scene_opening_pose(scene, window, location, scale) {
@@ -556,14 +572,69 @@ where
                 CropRenderElement::from_element(element, scale, crop).map(SceneElement::Clipped)
             }).collect()
         }
+    };
+    round_root(renderer, scene, window, location, scale, wrapped)
+}
+
+/// Clip the window's root surface to its rounded outline when
+/// `content_clip_applies`. Child surfaces and popups are never clipped; CSD
+/// windows round all four corners, SSD windows only the bottom two (the
+/// titlebar already owns the top pair).
+fn round_root<R>(renderer: &mut R, scene: &Scene<'_>, window: &Window, location: Point<i32, Logical>,
+    scale: Scale<f64>, elements: Vec<SceneElement<R>>) -> Vec<SceneElement<R>>
+where
+    R: Renderer + ImportAll + ImportMem + crate::render::rounded_clip::ClipRenderer + rounded_clip::ClipRenderer,
+    R::TextureId: Clone + Texture + Send + 'static,
+{
+    let Some((_, appearance, _)) = scene.focus_ring.as_ref() else { return elements; };
+    let fullscreen = scene.fullscreen.contains(&window) || crate::shell::window_is_fullscreen(window);
+    let (tiled, maximized) = decoration_states(window);
+    if scene.lock.is_some()
+        || !crate::window_effects::content_clip_applies(appearance, fullscreen, maximized, tiled) {
+        return elements;
     }
+    let Some(root) = window.wl_surface() else { return elements; };
+    let root_id = Id::from_wayland_resource(root.as_ref());
+    if !elements.iter().any(|element| element.id() == &root_id) { return elements; }
+    let Some(mut visible) = preview_physical_rect(Rectangle::new(location, window.geometry().size), scale) else {
+        return elements;
+    };
+    let mut factor = 1.0;
+    if let Some((center, pose)) = scene_opening_pose(scene, window, location, scale) {
+        let at = |value: i32, middle: i32| middle + (f64::from(value - middle) * pose).round() as i32;
+        visible = Rectangle::new((at(visible.loc.x, center.x), at(visible.loc.y, center.y)).into(),
+            ((f64::from(visible.size.w) * pose).round() as i32, (f64::from(visible.size.h) * pose).round() as i32).into());
+        factor = pose;
+    }
+    let radius = (f64::from(appearance.corner_radius) * scale.x * factor).round() as i32;
+    let radii = if crate::ssd::window_has_ssd(window, false) { [0, 0, radius, radius] } else { [radius; 4] };
+    let program = renderer.clip_program();
+    let context = renderer.context_id();
+    let tex_size = smithay::backend::renderer::utils::with_renderer_surface_state(root.as_ref(), |state| {
+        state.texture::<R::TextureId>(context).map(|texture| texture.size())
+    }).flatten().unwrap_or((1, 1).into());
+    elements.into_iter().map(|element| {
+        if element.id() != &root_id { return element; }
+        let inner = match element {
+            SceneElement::Surface(inner) => ClipInner::Surface(inner),
+            SceneElement::Clipped(inner) => ClipInner::Clipped(inner),
+            SceneElement::Scaled(inner) => ClipInner::Scaled(inner),
+            SceneElement::SsdClient(inner) => ClipInner::SsdClient(inner),
+            other => return other,
+        };
+        let geometry = inner.geometry(scale);
+        let spec = rounded_clip::ClipSpec {
+            rect: Rectangle::new(visible.loc - geometry.loc, visible.size), radii, tex_size,
+        };
+        SceneElement::Rounded(rounded_clip::RoundedClip::new(inner, spec, program.clone()))
+    }).collect()
 }
 
 /// Relocate the live surface tree from the unclipped origin before cropping.
 /// Its normal native instance is omitted, keeping one ID per client surface.
 fn strip_ghost_elements<R>(renderer: &mut R, preview: &StripRenderPreview, scale: Scale<f64>) -> Vec<SceneElement<R>>
 where
-    R: Renderer + ImportAll + ImportMem,
+    R: Renderer + ImportAll + ImportMem + crate::render::rounded_clip::ClipRenderer,
     R::TextureId: Clone + Texture + Send + 'static,
 {
     let Some(location) = native_root(preview.geometry.ghost_origin, preview.dragged.geometry().loc, scale) else { return Vec::new(); };
@@ -578,7 +649,7 @@ where
 /// their live surface trees inside the captured bounds below interactive ones.
 fn leaving_window_elements<R>(renderer: &mut R, leaving: &LeavingWindow, scale: Scale<f64>, opacity: f32) -> Vec<SceneElement<R>>
 where
-    R: Renderer + ImportAll + ImportMem,
+    R: Renderer + ImportAll + ImportMem + crate::render::rounded_clip::ClipRenderer,
     R::TextureId: Clone + Texture + Send + 'static,
 {
     if leaving.alpha <= 0.0 { return Vec::new(); }
@@ -611,7 +682,7 @@ impl Default for OverviewPaint {
     }
 }
 
-fn gallery_solid<R: Renderer + ImportAll + ImportMem>(
+fn gallery_solid<R: Renderer + ImportAll + ImportMem + crate::render::rounded_clip::ClipRenderer>(
     elements: &mut Vec<SceneElement<R>>, id: &Id, rect: Rectangle<i32, Logical>,
     scale: Scale<f64>, opacity: f32, color: Color32F,
 ) where R::TextureId: 'static {
@@ -626,7 +697,7 @@ fn append_skin<R>(
     renderer: &mut R, elements: &mut Vec<SceneElement<R>>, paint: &OverviewPaint,
     slot: usize, rect: Rectangle<i32, Logical>, style: crate::overview_skin::Style,
     scale: Scale<f64>, opacity: f32,
-) -> bool where R: Renderer + ImportAll + ImportMem, R::TextureId: Clone + Send + 'static {
+) -> bool where R: Renderer + ImportAll + ImportMem + crate::render::rounded_clip::ClipRenderer, R::TextureId: Clone + Send + 'static {
     if opacity <= 0.0 { return true; }
     let Some(bounds) = style.bounds(rect) else { return false; };
     let Some(physical) = preview_physical_rect(bounds, scale) else { return false; };
@@ -899,7 +970,7 @@ pub fn capture_exit_snapshot(space: &Space<Window>, output: &Output,
 fn append_transformed<R>(
     renderer: &mut R, elements: &mut Vec<SceneElement<R>>, window: &Window,
     transform: WindowTransform, clip: Rectangle<i32, Physical>, scale: Scale<f64>, alpha: f32,
-) where R: Renderer + ImportAll + ImportMem, R::TextureId: Clone + Texture + Send + 'static {
+) where R: Renderer + ImportAll + ImportMem + crate::render::rounded_clip::ClipRenderer, R::TextureId: Clone + Texture + Send + 'static {
     if alpha <= 0.0 { return; }
     let Some(local) = local_window_origin(window.geometry().loc, scale) else { return; };
     for element in window.render_elements::<Element<R>>(renderer, local, scale, alpha) {
@@ -917,7 +988,7 @@ fn append_transformed<R>(
 fn append_thumbnail<R>(
     renderer: &mut R, elements: &mut Vec<SceneElement<R>>, window: &Window,
     target: Rectangle<i32, Logical>, scale: Scale<f64>, reveal: f64, opacity: f32,
-) where R: Renderer + ImportAll + ImportMem, R::TextureId: Clone + Texture + Send + 'static {
+) where R: Renderer + ImportAll + ImportMem + crate::render::rounded_clip::ClipRenderer, R::TextureId: Clone + Texture + Send + 'static {
     if let (Some(transform), Some(clip)) = (fitted_transform(window, target, scale, reveal), preview_physical_rect(target, scale)) {
         append_transformed(renderer, elements, window, transform, clip, scale, opacity);
     }
@@ -926,7 +997,7 @@ fn append_thumbnail<R>(
 fn append_label<R>(
     renderer: &mut R, elements: &mut Vec<SceneElement<R>>, paint: &OverviewPaint,
     slot: usize, text: &str, rect: Rectangle<i32, Logical>, scale: Scale<f64>, opacity: f32,
-) where R: Renderer + ImportAll + ImportMem, R::TextureId: Clone + Send + 'static {
+) where R: Renderer + ImportAll + ImportMem + crate::render::rounded_clip::ClipRenderer, R::TextureId: Clone + Send + 'static {
     if opacity <= 0.0 || rect.size.h < 22 || rect.size.w < 16 { return; }
     let Some(physical) = preview_physical_rect(rect, scale) else { return; };
     let loc = physical.loc.to_f64();
@@ -975,7 +1046,7 @@ fn project_minimap(area: Rectangle<i32, Logical>, frame: Rectangle<i32, Logical>
     Some(Rectangle::new((x, y).into(), (w, h).into()))
 }
 
-fn append_minimap<R: Renderer + ImportAll + ImportMem>(
+fn append_minimap<R: Renderer + ImportAll + ImportMem + crate::render::rounded_clip::ClipRenderer>(
     elements: &mut Vec<SceneElement<R>>, scene: &Scene<'_>, view: &crate::overview::Overview<Window>,
     paint: &OverviewPaint, number: u8, area: Rectangle<i32, Logical>, tab: Rectangle<i32, Logical>, scale: Scale<f64>, opacity: f32,
 ) where R::TextureId: 'static {
@@ -1011,7 +1082,7 @@ fn append_minimap<R: Renderer + ImportAll + ImportMem>(
     }
 }
 
-fn append_card_controls<R: Renderer + ImportAll + ImportMem>(
+fn append_card_controls<R: Renderer + ImportAll + ImportMem + crate::render::rounded_clip::ClipRenderer>(
     renderer: &mut R, elements: &mut Vec<SceneElement<R>>, paint: &OverviewPaint, slot: usize,
     controls: crate::overview::CardControls, minimized: bool, armed: bool, scale: Scale<f64>, opacity: f32,
 ) where R::TextureId: Clone + Send + 'static {
@@ -1056,7 +1127,7 @@ fn overview_elements<R>(
     renderer: &mut R, scene: &Scene<'_>, view: &crate::overview::Overview<Window>,
     paint: &OverviewPaint, scale: Scale<f64>, opacity: f32, furniture_only: bool,
 ) -> Option<(Vec<SceneElement<R>>, Vec<SceneElement<R>>)>
-where R: Renderer + ImportAll + ImportMem, R::TextureId: Clone + Texture + Send + 'static {
+where R: Renderer + ImportAll + ImportMem + crate::render::rounded_clip::ClipRenderer, R::TextureId: Clone + Texture + Send + 'static {
     let area = scene.space.output_geometry(scene.output)?;
     let layout = view.layout(area)?;
     let mut elements = Vec::new();
@@ -1265,10 +1336,28 @@ where R: Renderer + ImportAll + ImportMem, R::TextureId: Clone + Texture + Send 
     Some((elements, cards))
 }
 
-/// Render elements for the whole output, front (topmost) first.
-pub fn scene_elements<R>(renderer: &mut R, scene: &Scene<'_>) -> Vec<RelocateRenderElement<SceneElement<R>>>
+render_elements! {
+    /// What the damage tracker receives: the relocated scene, optionally
+    /// magnified as a whole around the pointer.
+    pub OutputElement<R> where R: ImportAll + ImportMem + ClipRenderer, R::TextureId: 'static;
+    Plain=RelocateRenderElement<SceneElement<R>>,
+    Zoomed=RescaleRenderElement<RelocateRenderElement<SceneElement<R>>>,
+}
+
+/// Output-local physical pivot for a magnified scene: the pointer, clamped
+/// into the output. `None` for 100%, the lock screen or an unusable mode.
+fn zoom_pivot(scene: &Scene<'_>, origin: Point<i32, Logical>, scale: Scale<f64>) -> Option<(f64, Point<i32, Physical>)> {
+    let (factor, pointer) = scene.zoom?;
+    if scene.lock.is_some() || !crate::zoom::is_zoomed(factor) { return None; }
+    let size = scene.output.current_mode()?.size;
+    let local = ((pointer.x - f64::from(origin.x)) * scale.x, (pointer.y - f64::from(origin.y)) * scale.y);
+    let (x, y) = crate::zoom::pivot(local, (size.w, size.h));
+    Some((crate::zoom::clamp(factor), (x, y).into()))
+}
+
+pub fn scene_elements<R>(renderer: &mut R, scene: &Scene<'_>) -> Vec<OutputElement<R>>
 where
-    R: Renderer + ImportAll + ImportMem + crate::snapshot::SnapshotRenderer,
+    R: Renderer + ImportAll + ImportMem + crate::render::rounded_clip::ClipRenderer + crate::snapshot::SnapshotRenderer,
     R::TextureId: Clone + Texture + Send + 'static,
 {
     let scale = Scale::from(scene.output.current_scale().fractional_scale());
@@ -1278,14 +1367,24 @@ where
     let offset: Point<i32, Physical> = (physical.x.saturating_neg(), physical.y.saturating_neg()).into();
     let mut elements = global_scene_elements(renderer, scene, origin);
     backdrop::compose(renderer, scene, &mut elements);
+    let zoom = zoom_pivot(scene, origin, scale);
     elements.into_iter()
+        .map(|element| match (zoom, element) {
+            // The clip outline is element-local and must grow with the magnification.
+            (Some((factor, _)), SceneElement::Rounded(clip)) => SceneElement::Rounded(clip.scaled(factor)),
+            (_, element) => element,
+        })
         .map(|element| RelocateRenderElement::from_element(element, offset, Relocate::Relative))
+        .map(|element| match zoom {
+            Some((factor, pivot)) => OutputElement::Zoomed(RescaleRenderElement::from_element(element, pivot, factor)),
+            None => OutputElement::Plain(element),
+        })
         .collect()
 }
 
 fn global_scene_elements<R>(renderer: &mut R, scene: &Scene<'_>, origin: Point<i32, Logical>) -> Vec<SceneElement<R>>
 where
-    R: Renderer + ImportAll + ImportMem + crate::snapshot::SnapshotRenderer,
+    R: Renderer + ImportAll + ImportMem + crate::render::rounded_clip::ClipRenderer + crate::snapshot::SnapshotRenderer,
     R::TextureId: Clone + Texture + Send + 'static,
 {
     let scale = Scale::from(scene.output.current_scale().fractional_scale());
@@ -1369,12 +1468,14 @@ where
 /// Centered frosted Alt+Tab panel. Records the panel's identity and global
 /// rectangle so the backdrop pass can blur directly behind it.
 fn switcher_elements<R>(renderer: &mut R, scene: &Scene<'_>, scale: Scale<f64>) -> Vec<SceneElement<R>>
-where R: Renderer + ImportAll + ImportMem, R::TextureId: Clone + Send + 'static {
+where R: Renderer + ImportAll + ImportMem + crate::render::rounded_clip::ClipRenderer, R::TextureId: Clone + Send + 'static {
     let Some((switcher, paint)) = scene.switcher else { return Vec::new(); };
     *paint.panel.borrow_mut() = None;
     if scene.lock.is_some() { return Vec::new(); }
-    let Some(area) = scene.space.output_geometry(scene.output) else { return Vec::new(); };
-    let raster_scale = scale.x.ceil().clamp(1.0, 4.0) as i32;
+    let Some(output_area) = scene.space.output_geometry(scene.output) else { return Vec::new(); };
+    let zoom = zoom_logical_pivot(scene);
+    let area = zoom.map_or(output_area, |(factor, pivot)| unzoomed_rect(output_area, factor, pivot));
+    let raster_scale = (scale.x * zoom.map_or(1.0, |(factor, _)| factor)).ceil().clamp(1.0, 4.0) as i32;
     paint.with_hud(switcher, raster_scale, |buffer, geometry| {
         let (w, h) = geometry.size;
         let x = area.loc.x.checked_add(((area.size.w - w) / 2).max(0))?;
@@ -1395,14 +1496,35 @@ where R: Renderer + ImportAll + ImportMem, R::TextureId: Clone + Send + 'static 
 
 /// Bottom-center frosted OSD capsule. Records the capsule's identity and
 /// global rectangle so the backdrop pass can blur directly behind it.
+/// Zoom factor and logical pivot (pointer clamped into the output). The
+/// OSD is part of the magnified scene, so it is placed where the *screen's*
+/// usable bottom edge lands in unzoomed coordinates and scales up with it.
+fn zoom_logical_pivot(scene: &Scene<'_>) -> Option<(f64, Point<f64, Logical>)> {
+    let (factor, pointer) = scene.zoom?;
+    if scene.lock.is_some() || !crate::zoom::is_zoomed(factor) { return None; }
+    let area = scene.space.output_geometry(scene.output)?;
+    let pivot = Point::from((pointer.x.clamp(f64::from(area.loc.x), f64::from(area.loc.x + area.size.w)),
+        pointer.y.clamp(f64::from(area.loc.y), f64::from(area.loc.y + area.size.h))));
+    Some((crate::zoom::clamp(factor), pivot))
+}
+
+/// Preimage of a screen rectangle under the magnification.
+fn unzoomed_rect(rect: Rectangle<i32, Logical>, factor: f64, pivot: Point<f64, Logical>) -> Rectangle<i32, Logical> {
+    let at = |value: i32, middle: f64| (middle + (f64::from(value) - middle) / factor).round() as i32;
+    Rectangle::new((at(rect.loc.x, pivot.x), at(rect.loc.y, pivot.y)).into(),
+        (((f64::from(rect.size.w) / factor).round() as i32).max(1), ((f64::from(rect.size.h) / factor).round() as i32).max(1)).into())
+}
+
 fn osd_elements<R>(renderer: &mut R, scene: &Scene<'_>, scale: Scale<f64>) -> Vec<SceneElement<R>>
-where R: Renderer + ImportAll + ImportMem, R::TextureId: Clone + Send + 'static {
+where R: Renderer + ImportAll + ImportMem + crate::render::rounded_clip::ClipRenderer, R::TextureId: Clone + Send + 'static {
     let Some((kind, paint, opacity)) = scene.osd else { return Vec::new(); };
     *paint.pill.borrow_mut() = None;
     if scene.lock.is_some() || !(opacity > 0.0) { return Vec::new(); }
-    let raster_scale = scale.x.ceil().clamp(1.0, 4.0) as i32;
+    let zoom = zoom_logical_pivot(scene);
+    let usable = zoom.map_or(scene.usable, |(factor, pivot)| unzoomed_rect(scene.usable, factor, pivot));
+    let raster_scale = (scale.x * zoom.map_or(1.0, |(factor, _)| factor)).ceil().clamp(1.0, 4.0) as i32;
     paint.with_osd(kind, raster_scale, |buffer, geometry| {
-        let (x, y) = crate::osd::buffer_origin(scene.usable, &geometry)?;
+        let (x, y) = crate::osd::buffer_origin(usable, &geometry)?;
         let (w, h) = geometry.size;
         let bounds = Rectangle::new((x, y).into(), (w, h).into());
         let physical = preview_physical_rect(bounds, scale)?;
@@ -1421,7 +1543,7 @@ where R: Renderer + ImportAll + ImportMem, R::TextureId: Clone + Send + 'static 
 /// Frosted lavender drop zone inset from the snap target.
 fn drop_preview_element<R>(renderer: &mut R, scene: &Scene<'_>, target: Rectangle<i32, Logical>,
     scale: Scale<f64>, opacity: f32) -> Option<SceneElement<R>>
-where R: Renderer + ImportAll + ImportMem, R::TextureId: Clone + Send + 'static {
+where R: Renderer + ImportAll + ImportMem + crate::render::rounded_clip::ClipRenderer, R::TextureId: Clone + Send + 'static {
     let (paint, appearance, _) = scene.focus_ring.as_ref()?;
     let inset = 6.min(target.size.w / 4).min(target.size.h / 4).max(0);
     let rect = Rectangle::new((target.loc.x.checked_add(inset)?, target.loc.y.checked_add(inset)?).into(),
@@ -1429,8 +1551,10 @@ where R: Renderer + ImportAll + ImportMem, R::TextureId: Clone + Send + 'static 
     if rect.size.w <= 0 || rect.size.h <= 0 { return None; }
     let radius = appearance.corner_radius.max(12);
     let raster_scale = scale.x.ceil().clamp(1.0, 4.0) as i32;
-    paint.effects.with_drop_preview(rect.size.w, rect.size.h, radius, raster_scale,
-        |buffer, placement| effect_element(renderer, buffer, placement, rect, scale, opacity)).flatten()
+    let element = paint.effects.with_drop_preview(rect.size.w, rect.size.h, radius, raster_scale,
+        |buffer, placement| effect_element(renderer, buffer, placement, rect, scale, opacity)).flatten()?;
+    *paint.effects.drop_panel.borrow_mut() = Some((RenderElementInfo::id(&element).clone(), rect));
+    Some(element)
 }
 
 /// Anti-aliased rounded focus ring (with a liquid-glass glint when active).
@@ -1439,7 +1563,7 @@ fn rounded_ring_element<R>(
     renderer: &mut R, paint: &crate::focus_ring::FocusRingPaint, rect: Rectangle<i32, Logical>,
     scale: Scale<f64>, opacity: f32, appearance: &crate::focus_ring::AppearanceConfig,
     active: bool, slot: usize,
-) -> Option<SceneElement<R>> where R: Renderer + ImportAll + ImportMem, R::TextureId: Clone + Send + 'static {
+) -> Option<SceneElement<R>> where R: Renderer + ImportAll + ImportMem + crate::render::rounded_clip::ClipRenderer, R::TextureId: Clone + Send + 'static {
     if !(opacity > 0.0) || (!active && slot >= crate::focus_ring::MAX_INACTIVE_SLOTS) { return None; }
     let color = if active { appearance.focus_ring_color } else { appearance.inactive_border_color };
     let raster_scale = scale.x.ceil().clamp(1.0, 4.0) as i32;
@@ -1456,7 +1580,7 @@ fn shadow_element<R>(
     renderer: &mut R, paint: &crate::focus_ring::FocusRingPaint, rect: Rectangle<i32, Logical>,
     scale: Scale<f64>, opacity: f32, appearance: &crate::focus_ring::AppearanceConfig,
     active: bool, slot: usize,
-) -> Option<SceneElement<R>> where R: Renderer + ImportAll + ImportMem, R::TextureId: Clone + Send + 'static {
+) -> Option<SceneElement<R>> where R: Renderer + ImportAll + ImportMem + crate::render::rounded_clip::ClipRenderer, R::TextureId: Clone + Send + 'static {
     if !(opacity > 0.0) || (!active && slot >= crate::focus_ring::MAX_INACTIVE_SLOTS) { return None; }
     let params = crate::window_effects::ShadowParams::from_config(appearance)?;
     let raster_scale = scale.x.ceil().clamp(1.0, 4.0) as i32;
@@ -1471,7 +1595,7 @@ fn effect_element<R>(
     renderer: &mut R, buffer: &smithay::backend::renderer::element::memory::MemoryRenderBuffer,
     placement: crate::window_effects::Placement, rect: Rectangle<i32, Logical>,
     scale: Scale<f64>, opacity: f32,
-) -> Option<SceneElement<R>> where R: Renderer + ImportAll + ImportMem, R::TextureId: Clone + Send + 'static {
+) -> Option<SceneElement<R>> where R: Renderer + ImportAll + ImportMem + crate::render::rounded_clip::ClipRenderer, R::TextureId: Clone + Send + 'static {
     let m = placement.margin;
     let bounds = Rectangle::new(
         (rect.loc.x.checked_sub(m)?, rect.loc.y.checked_sub(m)?).into(),
@@ -1495,7 +1619,7 @@ fn append_ssd_titlebar<R>(
     client: Rectangle<i32, Logical>, scale: Scale<f64>, alpha: f32, entering: f32,
     clip: Option<Rectangle<i32, Physical>>, active: bool, hover: bool,
     client_pose: Option<Rectangle<i32, Physical>>,
-) where R: Renderer + ImportAll + ImportMem, R::TextureId: Clone + Send + 'static {
+) where R: Renderer + ImportAll + ImportMem + crate::render::rounded_clip::ClipRenderer, R::TextureId: Clone + Send + 'static {
     if alpha <= 0.0 || scene.lock.is_some()
         || !crate::ssd::window_has_ssd(window, crate::shell::window_is_fullscreen(window)) { return; }
     let Some(paint) = scene.ssd_titlebars else { return; };
@@ -1551,7 +1675,7 @@ fn decoration_states(window: &Window) -> (bool, bool) {
 
 fn append_live_titlebar<R>(renderer: &mut R, elements: &mut Vec<SceneElement<R>>, scene: &Scene<'_>,
     window: &Window, scale: Scale<f64>, opacity: f32, client_pose: Option<Rectangle<i32, Physical>>)
-where R: Renderer + ImportAll + ImportMem, R::TextureId: Clone + Send + 'static {
+where R: Renderer + ImportAll + ImportMem + crate::render::rounded_clip::ClipRenderer, R::TextureId: Clone + Send + 'static {
     use crate::wm::geometry::ViewportClip;
     let Some(offset) = scene_window_offset(scene, window) else { return; };
     let clip = crate::shell::viewport_clip(window, scene.usable, offset);
@@ -1584,7 +1708,7 @@ where R: Renderer + ImportAll + ImportMem, R::TextureId: Clone + Send + 'static 
 
 fn append_window_and_chrome<R>(renderer: &mut R, elements: &mut Vec<SceneElement<R>>, scene: &Scene<'_>,
     window: &Window, scale: Scale<f64>, opacity: f32, mut surfaces: Vec<SceneElement<R>>)
-where R: Renderer + ImportAll + ImportMem, R::TextureId: Clone + Send + 'static {
+where R: Renderer + ImportAll + ImportMem + crate::render::rounded_clip::ClipRenderer, R::TextureId: Clone + Send + 'static {
     let root_id = window.wl_surface().map(|root| Id::from_wayland_resource(root.as_ref()));
     let root = surfaces.iter().position(|element| root_id.as_ref() == Some(element.id()));
     let client_pose = root.map(|index| surfaces[index].geometry(scale));
@@ -1600,7 +1724,7 @@ where R: Renderer + ImportAll + ImportMem, R::TextureId: Clone + Send + 'static 
 fn append_native_scene<R>(
     renderer: &mut R, elements: &mut Vec<SceneElement<R>>, scene: &Scene<'_>,
     scale: Scale<f64>, opacity: f32, omit: impl Fn(&Window) -> bool,
-) where R: Renderer + ImportAll + ImportMem + crate::snapshot::SnapshotRenderer, R::TextureId: Clone + Texture + Send + 'static {
+) where R: Renderer + ImportAll + ImportMem + crate::render::rounded_clip::ClipRenderer + crate::snapshot::SnapshotRenderer, R::TextureId: Clone + Texture + Send + 'static {
     let output = scene.output;
     let origin = scene.space.output_geometry(output)
         .map(|geometry| geometry.loc).unwrap_or_else(|| output.current_location());
@@ -1988,7 +2112,7 @@ pub struct CaptureTarget<T> {
 /// One-shot captures never share pixels or damage history with a recording.
 pub fn capture_rgba<R, T>(renderer: &mut R, scene: &Scene<'_>) -> Result<CapturedFrame, ScreenshotError>
 where
-    R: Renderer + ImportAll + ImportMem + crate::snapshot::SnapshotRenderer + Offscreen<T> + ExportMem,
+    R: Renderer + ImportAll + ImportMem + crate::render::rounded_clip::ClipRenderer + crate::snapshot::SnapshotRenderer + Offscreen<T> + ExportMem,
     R::TextureId: Clone + Texture + Send + 'static,
 {
     capture_rgba_inner::<R, T>(renderer, scene, &mut None, true)?
@@ -2001,7 +2125,7 @@ pub fn capture_rgba_cached<R, T>(
     renderer: &mut R, scene: &Scene<'_>, cache: &mut Option<CaptureTarget<T>>,
 ) -> Result<Option<CapturedFrame>, ScreenshotError>
 where
-    R: Renderer + ImportAll + ImportMem + crate::snapshot::SnapshotRenderer + Offscreen<T> + ExportMem,
+    R: Renderer + ImportAll + ImportMem + crate::render::rounded_clip::ClipRenderer + crate::snapshot::SnapshotRenderer + Offscreen<T> + ExportMem,
     R::TextureId: Clone + Texture + Send + 'static,
 {
     capture_rgba_inner(renderer, scene, cache, false)
@@ -2011,7 +2135,7 @@ fn capture_rgba_inner<R, T>(
     renderer: &mut R, scene: &Scene<'_>, cache: &mut Option<CaptureTarget<T>>, allow_locked: bool,
 ) -> Result<Option<CapturedFrame>, ScreenshotError>
 where
-    R: Renderer + ImportAll + ImportMem + crate::snapshot::SnapshotRenderer + Offscreen<T> + ExportMem,
+    R: Renderer + ImportAll + ImportMem + crate::render::rounded_clip::ClipRenderer + crate::snapshot::SnapshotRenderer + Offscreen<T> + ExportMem,
     R::TextureId: Clone + Texture + Send + 'static,
 {
     let previous = cache.take();
@@ -2100,7 +2224,7 @@ impl CapturedFrame {
 /// Renders the scene into an offscreen buffer and writes it as an RGBA PNG.
 pub fn capture_png<R, T>(renderer: &mut R, scene: &Scene<'_>, path: &Path) -> Result<Size<i32, Physical>, ScreenshotError>
 where
-    R: Renderer + ImportAll + ImportMem + crate::snapshot::SnapshotRenderer + Offscreen<T> + ExportMem,
+    R: Renderer + ImportAll + ImportMem + crate::render::rounded_clip::ClipRenderer + crate::snapshot::SnapshotRenderer + Offscreen<T> + ExportMem,
     R::TextureId: Clone + Texture + Send + 'static,
 {
     let render_err = |err: &dyn std::fmt::Display| ScreenshotError::Render(err.to_string());
@@ -2187,7 +2311,7 @@ mod tests {
             dnd_icon: None, previews: [None, None], assist_cards: vec![], thumbnail_paint: &thumbnails,
             overview: None, overview_exit: None, wallpaper: None,
             focus_ring: Some((&paint, &appearance, Some(ssd.window.clone()))),
-            ssd_titlebars: Some(&titlebars), ssd_hover: None, switcher: None, osd: None, drop_preview: None,
+            ssd_titlebars: Some(&titlebars), ssd_hover: None, switcher: None, osd: None, drop_preview: None, zoom: None,
         };
         let scale = Scale::from(1.0);
         let stable = global_scene_elements(backend.renderer(), &scene, (0, 0).into());
@@ -2211,7 +2335,7 @@ mod tests {
         scene.window_fades.entering.push((ssd.window.clone(), 0.5));
         let opening = global_scene_elements(backend.renderer(), &scene, (0, 0).into());
         let bar = opening.iter().find(|e| matches!(e, SceneElement::Titlebar(_))).unwrap();
-        let surface = opening.iter().find(|e| matches!(e, SceneElement::SsdClient(_))).unwrap();
+        let surface = opening.iter().find(|e| matches!(e, SceneElement::SsdClient(_) | SceneElement::Rounded(_))).unwrap();
         assert_eq!(bar.alpha(), 0.5);
         assert_eq!(bar.geometry(scale).loc.y + bar.geometry(scale).size.h, surface.geometry(scale).loc.y,
             "opening chrome must meet the scaled client without a seam");
@@ -2223,7 +2347,7 @@ mod tests {
                 let mut elements = Vec::new();
                 append_window_and_chrome(backend.renderer(), &mut elements, &scene, &ssd.window, scale, 1.0, surfaces);
                 let bar = elements.iter().find(|e| matches!(e, SceneElement::Titlebar(_))).unwrap().geometry(scale);
-                let client = elements.iter().find(|e| matches!(e, SceneElement::SsdClient(_))).unwrap().geometry(scale);
+                let client = elements.iter().find(|e| matches!(e, SceneElement::SsdClient(_) | SceneElement::Rounded(_))).unwrap().geometry(scale);
                 assert_eq!(bar.loc.y + bar.size.h, client.loc.y, "scale {factor}, alpha {alpha}");
                 assert_eq!(bar.loc.x, client.loc.x, "scale {factor}, alpha {alpha}");
             }
@@ -2300,7 +2424,7 @@ mod tests {
             lock: None, cursor: None, named_cursor: None, cursor_paint: &cursor, cursor_size: 24, cursor_theme: None,
             dnd_icon: None, previews: [None, None], assist_cards: vec![], thumbnail_paint: &thumbnails,
             overview: None, overview_exit: None, wallpaper: None, focus_ring: None,
-            ssd_titlebars: Some(&titlebars), ssd_hover: None, switcher: None, osd: None, drop_preview: None,
+            ssd_titlebars: Some(&titlebars), ssd_hover: None, switcher: None, osd: None, drop_preview: None, zoom: None,
         };
         let frame = capture_rgba::<_, smithay::reexports::pixman::Image<'static, 'static>>(
             backend.renderer(), &scene).unwrap();
@@ -2331,7 +2455,7 @@ mod tests {
             dnd_icon: None, previews: [None, None], assist_cards: vec![], thumbnail_paint: &thumbnails,
             overview: None, overview_exit: None, wallpaper: None,
             focus_ring: Some((&paint, &appearance, Some(window.window.clone()))),
-            ssd_titlebars: None, ssd_hover: None, switcher: None, osd: None, drop_preview: None,
+            ssd_titlebars: None, ssd_hover: None, switcher: None, osd: None, drop_preview: None, zoom: None,
         };
         scene.window_fades.leaving.push(LeavingWindow {
             window: window.window.clone(), rect, alpha: 0.5, dx: -40,
@@ -2358,7 +2482,7 @@ mod tests {
         assert!(opening.iter().all(|e| !matches!(e, SceneElement::Label(_))), "zero opacity hides decorations");
         scene.window_fades.entering[0].1 = 0.5;
         let opening = global_scene_elements(backend.renderer(), &scene, (0, 0).into());
-        let surface = opening.iter().find(|e| matches!(e, SceneElement::Scaled(_))).unwrap();
+        let surface = opening.iter().find(|e| matches!(e, SceneElement::Scaled(_) | SceneElement::Rounded(_))).unwrap();
         let ring = opening.iter().find(|e| matches!(e, SceneElement::Label(_))).unwrap();
         assert_eq!(ring.geometry(scale).size.w - surface.geometry(scale).size.w, 4,
             "opening ring follows scaled window bounds with a two-pixel rim");
@@ -2378,6 +2502,184 @@ mod tests {
         assert!(dimmed.rgba[center] < undimmed.rgba[center], "parent interior must still dim");
         scene.lock = Some(None);
         assert!(global_scene_elements(backend.renderer(), &scene, (0, 0).into()).is_empty());
+    }
+
+    /// Capture one frame of `windows` (bottom to top) on a pixman 800x600 head.
+    fn capture_windows(server: &crate::test_support::TestServer, backend: &mut crate::backend::headless::HeadlessBackend,
+        appearance: &crate::focus_ring::AppearanceConfig, windows: &[&Window], fullscreen: Vec<&Window>,
+        ssd: bool, drop_preview: Option<(Window, Rectangle<i32, Logical>)>) -> CapturedFrame {
+        capture_windows_with(server, backend, &crate::focus_ring::FocusRingPaint::default(), appearance,
+            windows, fullscreen, ssd, drop_preview)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn capture_windows_with(server: &crate::test_support::TestServer, backend: &mut crate::backend::headless::HeadlessBackend,
+        paint: &crate::focus_ring::FocusRingPaint,
+        appearance: &crate::focus_ring::AppearanceConfig, windows: &[&Window], fullscreen: Vec<&Window>,
+        ssd: bool, drop_preview: Option<(Window, Rectangle<i32, Logical>)>) -> CapturedFrame {
+        let cursor = CursorPaint::default();
+        let thumbnails = ThumbnailPaint::default();
+        let titlebars = crate::ssd::Titlebars::default();
+        let scene = Scene {
+            usable: Rectangle::from_size((800, 600).into()), viewport_offset: 0,
+            strip_settle_offsets: vec![], strip_preview: None, window_fades: Default::default(), close_frames: vec![],
+            output: &server.state.output, space: &server.state.space, windows: windows.to_vec(), fullscreen,
+            lock: None, cursor: None, named_cursor: None, cursor_paint: &cursor, cursor_size: 24, cursor_theme: None,
+            dnd_icon: None, previews: [None, None], assist_cards: vec![], thumbnail_paint: &thumbnails,
+            overview: None, overview_exit: None, wallpaper: None,
+            focus_ring: Some((paint, appearance, windows.last().map(|window| (*window).clone()))),
+            ssd_titlebars: ssd.then_some(&titlebars), ssd_hover: None, switcher: None, osd: None, drop_preview, zoom: None,
+        };
+        backend.capture_rgba(&scene).unwrap()
+    }
+
+    fn solid_window(server: &mut crate::test_support::TestServer, client: &mut crate::test_support::TestClient,
+        ssd: bool, size: (i32, i32), argb: u32, at: (i32, i32)) -> crate::test_support::TestWindow {
+        let window = if ssd { server.ssd_window(client, size.0, size.1) } else { server.window(client, size.0, size.1) };
+        let buffer = server.buffer_color(client, size.0, size.1, argb);
+        window.surface.attach(Some(&buffer), 0, 0);
+        window.surface.damage_buffer(0, 0, size.0, size.1);
+        window.surface.commit();
+        server.roundtrip(client);
+        server.state.space.map_element(window.window.clone(), at, false);
+        window
+    }
+
+    fn rounded_appearance(radius: i32) -> crate::focus_ring::AppearanceConfig {
+        crate::focus_ring::AppearanceConfig {
+            corner_radius: radius, focus_ring_width: 0, shadow_enabled: false, inactive_opacity: 1.0,
+            ..Default::default()
+        }
+    }
+
+    fn pixel_at(frame: &CapturedFrame, x: usize, y: usize) -> [u8; 4] {
+        let i = (y * 800 + x) * 4;
+        [frame.rgba[i], frame.rgba[i + 1], frame.rgba[i + 2], frame.rgba[i + 3]]
+    }
+
+    #[test]
+    fn ringless_window_content_is_clipped_to_the_corner_radius() { ringless_clip(false); }
+
+    #[test]
+    #[ignore = "requires surfaceless EGL; run with LIBGL_ALWAYS_SOFTWARE=1 EGL_PLATFORM=surfaceless"]
+    fn gles_ringless_window_content_is_clipped_by_the_shader() {
+        ringless_clip(true);
+    }
+
+    fn ringless_clip(gles: bool) {
+        let mut server = crate::test_support::TestServer::new();
+        let mut client = server.connect();
+        let window = solid_window(&mut server, &mut client, false, (100, 80), 0xff_ff_00_00, (100, 100));
+        let (mut backend, _) = crate::backend::headless::init_with_renderer((800, 600), 60_000, gles, None).unwrap();
+        let appearance = rounded_appearance(16);
+        let frame = capture_windows(&server, &mut backend, &appearance, &[&window.window], vec![], false, None);
+        let background = pixel_at(&frame, 20, 20);
+        assert_ne!(background, [255, 0, 0, 255]);
+        for (x, y) in [(100, 100), (199, 100), (100, 179), (199, 179)] {
+            assert_eq!(pixel_at(&frame, x, y), background, "extreme corner ({x},{y}) shows the background");
+        }
+        for (x, y) in [(150, 140), (116, 116), (100, 140), (150, 100), (183, 163)] {
+            assert_eq!(pixel_at(&frame, x, y), [255, 0, 0, 255], "interior ({x},{y}) keeps the window colour");
+        }
+        // 0.26px outside the arc: the shader anti-aliases the rim, pixman cuts it.
+        let rim = pixel_at(&frame, 104, 104);
+        if gles {
+            assert!(rim[0] > background[0] + 20 && rim[0] < 235, "GLES rim is anti-aliased, got {rim:?}");
+        } else {
+            assert_eq!(rim, background, "pixman clips the rim to the background");
+        }
+        // Unclipped fast paths: square corners, fullscreen and maximized-like policy.
+        let square = rounded_appearance(0);
+        let frame = capture_windows(&server, &mut backend, &square, &[&window.window], vec![], false, None);
+        assert_eq!(pixel_at(&frame, 100, 100), [255, 0, 0, 255], "corner_radius = 0 never clips");
+        let frame = capture_windows(&server, &mut backend, &appearance, &[&window.window], vec![&window.window], false, None);
+        assert_eq!(pixel_at(&frame, 100, 100), [255, 0, 0, 255], "fullscreen windows stay square");
+    }
+
+    #[test]
+    fn ssd_window_rounds_all_four_outer_corners_without_a_ring() { ssd_corners(false); }
+
+    #[test]
+    #[ignore = "requires surfaceless EGL; run with LIBGL_ALWAYS_SOFTWARE=1 EGL_PLATFORM=surfaceless"]
+    fn gles_ssd_window_rounds_all_four_outer_corners_without_a_ring() { ssd_corners(true); }
+
+    fn ssd_corners(gles: bool) {
+        let mut server = crate::test_support::TestServer::new();
+        let mut client = server.connect();
+        let window = solid_window(&mut server, &mut client, true, (100, 80), 0xff_ff_00_00, (100, 100));
+        let (mut backend, _) = crate::backend::headless::init_with_renderer((800, 600), 60_000, gles, None).unwrap();
+        let appearance = rounded_appearance(16);
+        let frame = capture_windows(&server, &mut backend, &appearance, &[&window.window], vec![], true, None);
+        let background = pixel_at(&frame, 20, 20);
+        // Top corners belong to the 32px titlebar, bottom corners to the client.
+        for (x, y) in [(100, 68), (199, 68), (100, 179), (199, 179)] {
+            assert_eq!(pixel_at(&frame, x, y), background, "outer corner ({x},{y}) is rounded");
+        }
+        assert_eq!(pixel_at(&frame, 150, 140), [255, 0, 0, 255]);
+        assert_eq!(pixel_at(&frame, 100, 140), [255, 0, 0, 255], "straight client edge stays square");
+    }
+
+    #[test]
+    fn drag_snap_drop_preview_blurs_the_desktop_beneath_it() { drop_preview_blur(false); }
+
+    #[test]
+    #[ignore = "requires surfaceless EGL; run with LIBGL_ALWAYS_SOFTWARE=1 EGL_PLATFORM=surfaceless"]
+    fn gles_drag_snap_drop_preview_blurs_the_desktop_beneath_it() { drop_preview_blur(true); }
+
+    fn drop_preview_blur(gles: bool) {
+        let mut server = crate::test_support::TestServer::new();
+        let mut client = server.connect();
+        let red = solid_window(&mut server, &mut client, false, (100, 100), 0xff_ff_00_00, (100, 100));
+        let blue = solid_window(&mut server, &mut client, false, (100, 100), 0xff_00_00_ff, (200, 100));
+        let dragged = solid_window(&mut server, &mut client, false, (60, 40), 0xff_ff_ff_ff, (600, 400));
+        let (mut backend, _) = crate::backend::headless::init_with_renderer((800, 600), 60_000, gles, None).unwrap();
+        let target = Rectangle::new((150, 110).into(), (100, 80).into());
+        let windows = [&red.window, &blue.window, &dragged.window];
+        let mut appearance = rounded_appearance(0);
+        appearance.blur_enabled = false;
+        let sharp = capture_windows(&server, &mut backend, &appearance, &windows, vec![], false,
+            Some((dragged.window.clone(), target)));
+        appearance.blur_enabled = true;
+        appearance.blur_radius = 12;
+        appearance.blur_passes = 3;
+        appearance.blur_noise = 0.0;
+        let frosted = capture_windows(&server, &mut backend, &appearance, &windows, vec![], false,
+            Some((dragged.window.clone(), target)));
+        // Two pixels left of the red/blue seam, inside the inset drop zone.
+        let (sharp, frosted) = (pixel_at(&sharp, 198, 150), pixel_at(&frosted, 198, 150));
+        assert!(frosted[2] > sharp[2] + 40, "blue must bleed across the seam: sharp {sharp:?}, frosted {frosted:?}");
+        assert!(frosted[0] < sharp[0], "red recedes near the seam: sharp {sharp:?}, frosted {frosted:?}");
+        #[cfg(test)]
+        if gles {
+            assert!(super::gles_blur::BLUR_RUNS.with(std::cell::Cell::get) > 0,
+                "the GLES drop zone must be frosted by the GPU shader chain, not the CPU fallback");
+        }
+        // Far from the seam the glass is still flat red-tinted lavender.
+        assert_eq!(pixel_at(&capture_windows(&server, &mut backend, &appearance, &windows, vec![], false, None), 198, 150),
+            [255, 0, 0, 255], "no preview, no blur");
+    }
+
+    #[test]
+    #[ignore = "requires surfaceless EGL; run with LIBGL_ALWAYS_SOFTWARE=1 EGL_PLATFORM=surfaceless"]
+    fn gles_static_frames_reuse_the_blurred_texture_without_gpu_passes() {
+        let mut server = crate::test_support::TestServer::new();
+        let mut client = server.connect();
+        let red = solid_window(&mut server, &mut client, false, (100, 100), 0xff_ff_00_00, (100, 100));
+        let blue = solid_window(&mut server, &mut client, false, (100, 100), 0xff_00_00_ff, (200, 100));
+        let dragged = solid_window(&mut server, &mut client, false, (60, 40), 0xff_ff_ff_ff, (600, 400));
+        let (mut backend, _) = crate::backend::headless::init_with_renderer((800, 600), 60_000, true, None).unwrap();
+        let target = Rectangle::new((150, 110).into(), (100, 80).into());
+        let windows = [&red.window, &blue.window, &dragged.window];
+        let appearance = rounded_appearance(0);
+        let paint = crate::focus_ring::FocusRingPaint::default();
+        let runs = || super::gles_blur::BLUR_RUNS.with(std::cell::Cell::get);
+        let first = capture_windows_with(&server, &mut backend, &paint, &appearance, &windows, vec![], false,
+            Some((dragged.window.clone(), target)));
+        assert_eq!(runs(), 1, "the first frame runs one blur chain");
+        let second = capture_windows_with(&server, &mut backend, &paint, &appearance, &windows, vec![], false,
+            Some((dragged.window.clone(), target)));
+        assert_eq!(runs(), 1, "an unchanged backdrop executes zero GPU blur passes");
+        assert_eq!(first.rgba, second.rgba);
     }
 
     #[test]
@@ -2407,7 +2709,7 @@ mod tests {
             cursor_paint: &cursor_paint, cursor_size: 32, cursor_theme: None, dnd_icon: None, previews: [None, None], assist_cards: vec![],
             thumbnail_paint: &thumbnails, overview: None, overview_exit: None,
             focus_ring: None, wallpaper: None,
-            ssd_titlebars: None, ssd_hover: None, switcher: None, osd: None, drop_preview: None,
+            ssd_titlebars: None, ssd_hover: None, switcher: None, osd: None, drop_preview: None, zoom: None,
         };
         let frame = capture_rgba::<_, smithay::reexports::pixman::Image<'static, 'static>>(backend.renderer(), &scene).unwrap();
         let pixel = |x: usize, y: usize| &frame.rgba[(y * 100 + x) * 4..][..4];
@@ -2444,7 +2746,7 @@ mod tests {
             cursor_paint: &cursor_paint, cursor_size: 32, cursor_theme: None, dnd_icon: None, previews: [None, None], assist_cards: vec![],
             thumbnail_paint: &thumbnails, overview: None, overview_exit: None,
             focus_ring: None, wallpaper: None,
-            ssd_titlebars: None, ssd_hover: None, switcher: None, osd: None, drop_preview: None,
+            ssd_titlebars: None, ssd_hover: None, switcher: None, osd: None, drop_preview: None, zoom: None,
         };
         let with_cursor = scene_elements(backend.renderer(), &scene);
         assert!(with_cursor.iter().any(|element| element.geometry(Scale::from(1.0)).size == (32, 32).into()));
@@ -2481,7 +2783,7 @@ mod tests {
             dnd_icon: None, previews: [None, None], assist_cards: vec![],
             thumbnail_paint: &thumbnail_paint, overview: None, overview_exit: None,
             focus_ring: None, wallpaper: None,
-            ssd_titlebars: None, ssd_hover: None, switcher: None, osd: None, drop_preview: None,
+            ssd_titlebars: None, ssd_hover: None, switcher: None, osd: None, drop_preview: None, zoom: None,
         };
         let mut cache = None;
         let first = capture_rgba_cached::<_, smithay::reexports::pixman::Image<'static, 'static>>(
@@ -3013,5 +3315,182 @@ mod tests {
                 assert_eq!(pieces.iter().map(|(r, _)| r.size.w * r.size.h).sum::<i32>(), w * h);
             }
         }
+    }
+
+    /// One 800x600 pixman capture with the given zoom, lock and open state.
+    fn capture_with_zoom(server: &crate::test_support::TestServer, backend: &mut crate::backend::headless::HeadlessBackend,
+        window: &Window, zoom: Option<(f64, Point<f64, Logical>)>, lock: bool, radius: i32) -> CapturedFrame {
+        let cursor = CursorPaint::default();
+        let thumbnails = ThumbnailPaint::default();
+        let paint = crate::focus_ring::FocusRingPaint::default();
+        let appearance = rounded_appearance(radius);
+        let scene = Scene {
+            usable: Rectangle::from_size((800, 600).into()), viewport_offset: 0,
+            strip_settle_offsets: vec![], strip_preview: None, window_fades: Default::default(), close_frames: vec![],
+            output: &server.state.output, space: &server.state.space, windows: vec![window], fullscreen: vec![],
+            lock: lock.then_some(None), cursor: None, named_cursor: None, cursor_paint: &cursor, cursor_size: 24,
+            cursor_theme: None, dnd_icon: None, previews: [None, None], assist_cards: vec![],
+            thumbnail_paint: &thumbnails, overview: None, overview_exit: None, wallpaper: None,
+            focus_ring: Some((&paint, &appearance, Some(window.clone()))),
+            ssd_titlebars: None, ssd_hover: None, switcher: None, osd: None, drop_preview: None, zoom,
+        };
+        backend.capture_rgba(&scene).unwrap()
+    }
+
+    #[test]
+    fn zoomed_frame_magnifies_around_the_pointer_and_stays_inside_the_output() {
+        let mut server = crate::test_support::TestServer::new();
+        let mut client = server.connect();
+        let window = solid_window(&mut server, &mut client, false, (100, 80), 0xff_ff_00_00, (100, 100));
+        let (mut backend, _) = crate::backend::headless::init((800, 600), 60_000).unwrap();
+        let red = [255, 0, 0, 255];
+        let plain = capture_with_zoom(&server, &mut backend, &window.window, None, false, 0);
+        let background = pixel_at(&plain, 20, 20);
+        assert_eq!(pixel_at(&plain, 150, 140), red);
+        assert_eq!(pixel_at(&plain, 60, 70), background);
+
+        // Pointer inside the window: the hotspot stays put and the window doubles around it.
+        let zoomed = capture_with_zoom(&server, &mut backend, &window.window, Some((2.0, (150.0, 140.0).into())), false, 0);
+        assert_eq!(pixel_at(&zoomed, 150, 140), red, "pivot keeps its content");
+        for (x, y) in [(60, 70), (240, 210), (52, 62), (248, 218)] {
+            assert_eq!(pixel_at(&zoomed, x, y), red, "magnified interior ({x},{y})");
+        }
+        for (x, y) in [(40, 70), (60, 50), (256, 150), (150, 225)] {
+            assert_eq!(pixel_at(&zoomed, x, y), background, "outside the magnified window ({x},{y})");
+        }
+
+        // Pointer in the top-left corner: the viewport clamps to the origin, no bars.
+        let corner = capture_with_zoom(&server, &mut backend, &window.window, Some((2.0, (0.0, 0.0).into())), false, 0);
+        assert_eq!(pixel_at(&corner, 300, 250), red);
+        assert_eq!(pixel_at(&corner, 150, 150), background, "unzoomed position no longer shows the window");
+        assert!(corner.rgba.chunks_exact(4).all(|px| px[3] == 255), "every pixel stays opaque");
+
+        // Far outside the output still clamps to an edge pivot.
+        let clamped = capture_with_zoom(&server, &mut backend, &window.window, Some((4.0, (9000.0, -40.0).into())), false, 0);
+        assert!(clamped.rgba.chunks_exact(4).all(|px| px[3] == 255));
+    }
+
+    #[test]
+    fn lock_bypasses_zoom_and_unit_factor_is_not_zoomed() {
+        let server = crate::test_support::TestServer::new();
+        let cursor = CursorPaint::default();
+        let thumbnails = ThumbnailPaint::default();
+        let mut scene = Scene {
+            usable: Rectangle::from_size((800, 600).into()), viewport_offset: 0,
+            strip_settle_offsets: vec![], strip_preview: None, window_fades: Default::default(), close_frames: vec![],
+            output: &server.state.output, space: &server.state.space, windows: vec![], fullscreen: vec![],
+            lock: None, cursor: None, named_cursor: None, cursor_paint: &cursor, cursor_size: 24,
+            cursor_theme: None, dnd_icon: None, previews: [None, None], assist_cards: vec![],
+            thumbnail_paint: &thumbnails, overview: None, overview_exit: None, wallpaper: None,
+            focus_ring: None, ssd_titlebars: None, ssd_hover: None, switcher: None, osd: None,
+            drop_preview: None, zoom: Some((2.0, (400.0, 300.0).into())),
+        };
+        let origin: Point<i32, Logical> = (0, 0).into();
+        let (factor, pivot) = zoom_pivot(&scene, origin, Scale::from(1.0)).expect("zoomed");
+        assert_eq!((factor, pivot), (2.0, (400, 300).into()));
+        scene.lock = Some(None);
+        assert!(zoom_pivot(&scene, origin, Scale::from(1.0)).is_none(), "lock screen is never magnified");
+        scene.lock = None;
+        scene.zoom = Some((1.0, (400.0, 300.0).into()));
+        assert!(zoom_pivot(&scene, origin, Scale::from(1.0)).is_none());
+        scene.zoom = Some((f64::NAN, (400.0, 300.0).into()));
+        assert!(zoom_pivot(&scene, origin, Scale::from(1.0)).is_none());
+        // Fractional output scale keeps the pivot in output-local physical pixels.
+        scene.zoom = Some((2.0, (100.0, 50.0).into()));
+        let (_, pivot) = zoom_pivot(&scene, (20, 10).into(), Scale::from(1.5)).unwrap();
+        assert_eq!(pivot, (120, 60).into());
+    }
+
+    #[test]
+    fn opening_ring_shadow_titlebar_and_client_share_one_scaled_pose() {
+        let mut server = crate::test_support::TestServer::new();
+        let mut client = server.connect();
+        let ssd = server.ssd_window(&mut client, 200, 140);
+        server.state.space.map_element(ssd.window.clone(), (300, 200), false);
+        let (mut backend, _) = crate::backend::headless::init((800, 600), 60_000).unwrap();
+        let cursor = CursorPaint::default();
+        let thumbnails = ThumbnailPaint::default();
+        let titlebars = crate::ssd::Titlebars::default();
+        let paint = crate::focus_ring::FocusRingPaint::default();
+        let appearance = crate::focus_ring::AppearanceConfig::default();
+        let mut scene = Scene {
+            usable: Rectangle::from_size((800, 600).into()), viewport_offset: 0,
+            strip_settle_offsets: vec![], strip_preview: None, window_fades: Default::default(), close_frames: vec![],
+            output: &server.state.output, space: &server.state.space, windows: vec![&ssd.window], fullscreen: vec![],
+            lock: None, cursor: None, named_cursor: None, cursor_paint: &cursor, cursor_size: 24, cursor_theme: None,
+            dnd_icon: None, previews: [None, None], assist_cards: vec![], thumbnail_paint: &thumbnails,
+            overview: None, overview_exit: None, wallpaper: None,
+            focus_ring: Some((&paint, &appearance, Some(ssd.window.clone()))),
+            ssd_titlebars: Some(&titlebars), ssd_hover: None, switcher: None, osd: None, drop_preview: None, zoom: None,
+        };
+        let scale = Scale::from(1.0);
+        let center = |r: Rectangle<i32, Physical>| (r.loc.x * 2 + r.size.w, r.loc.y * 2 + r.size.h);
+        let mut previous_width = 0;
+        for alpha in [0.3, 0.6, 0.9, 1.0] {
+            scene.window_fades.entering = if alpha < 1.0 { vec![(ssd.window.clone(), alpha)] } else { vec![] };
+            let elements = global_scene_elements(backend.renderer(), &scene, (0, 0).into());
+            let bar = elements.iter().find(|e| matches!(e, SceneElement::Titlebar(_))).unwrap().geometry(scale);
+            let client = elements.iter().find(|e| matches!(e, SceneElement::SsdClient(_) | SceneElement::Rounded(_)))
+                .unwrap().geometry(scale);
+            let frame = bar.merge(client);
+            let labels: Vec<_> = elements.iter().filter(|e| matches!(e, SceneElement::Label(_))).collect();
+            assert!(labels.len() >= 2, "ring and shadow are present at alpha {alpha}");
+            for label in labels {
+                let (cx, cy) = center(label.geometry(scale));
+                let (fx, fy) = center(frame);
+                assert!((cx - fx).abs() <= 3 && (cy - fy).abs() <= 3,
+                    "decoration centre {cx},{cy} vs frame {fx},{fy} at alpha {alpha}");
+                assert!(label.geometry(scale).size.w > frame.size.w, "effect buffers wrap the scaled frame");
+                assert!(label.geometry(scale).size.w - frame.size.w < 160, "no full-size decoration around a shrunk window");
+            }
+            assert!(frame.size.w >= previous_width, "the pose only grows while opening");
+            previous_width = frame.size.w;
+        }
+        assert_eq!(previous_width, 200, "settled window is exactly full size");
+    }
+
+    #[test]
+    fn zoomed_hud_placement_inverts_the_magnification() {
+        let area: Rectangle<i32, Logical> = Rectangle::new((0, 0).into(), (800, 600).into());
+        assert_eq!(unzoomed_rect(area, 2.0, (0.0, 0.0).into()), Rectangle::new((0, 0).into(), (400, 300).into()));
+        assert_eq!(unzoomed_rect(area, 2.0, (800.0, 600.0).into()), Rectangle::new((400, 300).into(), (400, 300).into()));
+        for pivot in [(0.0, 0.0), (123.0, 456.0), (800.0, 600.0)] {
+            for factor in [1.25, 2.0, 4.0] {
+                let q = unzoomed_rect(area, factor, pivot.into());
+                // Forward map of the preimage returns the screen rectangle (within rounding).
+                let forward = |v: i32, p: f64| p + (f64::from(v) - p) * factor;
+                assert!((forward(q.loc.x, pivot.0)).abs() <= factor + 1.0);
+                assert!((forward(q.loc.x + q.size.w, pivot.0) - 800.0).abs() <= factor + 1.0);
+                assert!((forward(q.loc.y + q.size.h, pivot.1) - 600.0).abs() <= factor + 1.0);
+            }
+        }
+    }
+
+    #[test]
+    fn zoomed_rounded_corners_scale_with_the_window() { zoomed_rounded(false); }
+
+    #[test]
+    #[ignore = "requires surfaceless EGL; run with LIBGL_ALWAYS_SOFTWARE=1 EGL_PLATFORM=surfaceless"]
+    fn gles_zoomed_rounded_corners_scale_with_the_window() { zoomed_rounded(true); }
+
+    fn zoomed_rounded(gles: bool) {
+        let mut server = crate::test_support::TestServer::new();
+        let mut client = server.connect();
+        let window = solid_window(&mut server, &mut client, false, (100, 80), 0xff_ff_00_00, (100, 100));
+        let (mut backend, _) = crate::backend::headless::init_with_renderer((800, 600), 60_000, gles, None).unwrap();
+        let red = [255, 0, 0, 255];
+        // Zoomed 2x about (150,140) the window covers x 50..250, y 60..220.
+        let frame = capture_with_zoom(&server, &mut backend, &window.window,
+            Some((2.0, (150.0, 140.0).into())), false, 16);
+        let background = pixel_at(&frame, 20, 20);
+        for (x, y) in [(50, 60), (249, 60), (50, 219), (249, 219)] {
+            assert_eq!(pixel_at(&frame, x, y), background, "zoomed corner ({x},{y}) is rounded away");
+        }
+        // The unscaled window's corner pixel now lies well inside the magnified window.
+        for (x, y) in [(150, 140), (149, 139), (66, 76), (234, 204), (150, 62), (52, 140)] {
+            assert_eq!(pixel_at(&frame, x, y), red, "interior ({x},{y}) keeps its colour");
+        }
+        // The arc radius doubled: 20px along the edge is still cut at 2x radius 16 -> 32.
+        assert_eq!(pixel_at(&frame, 52, 62), background);
     }
 }

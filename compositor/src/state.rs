@@ -136,6 +136,14 @@ pub struct State {
     // Window model
     pub output: Output,
     pub extra_outputs: Vec<crate::backend::headless::VirtualOutput>,
+    /// wl_output globals of secondary outputs, kept so hotplug can retire them.
+    pub(crate) output_globals: std::collections::HashMap<String, smithay::reexports::wayland_server::backend::GlobalId>,
+    /// Runtime adaptive-sync choices (wlr-output-management) keyed by output name.
+    pub adaptive_sync_overrides: std::collections::HashMap<String, crate::output_config::AdaptiveSyncMode>,
+    /// Outputs whose VRR toggle failed; never retried.
+    pub(crate) vrr_failed: std::collections::HashSet<String>,
+    /// Decoded cursor images per output slot (0 = primary), keyed by request.
+    pub(crate) hw_cursor_images: std::collections::HashMap<usize, (u64, Option<crate::xcursor::XCursorImage>)>,
     pub primary_lock_epoch: Option<u64>,
     pub space: Space<Window>,
     pub stack: Stack<Window>,
@@ -243,6 +251,11 @@ pub struct State {
     /// Transient frosted OSD capsule (workspace, layout, reload, pin, floating).
     pub osd: Option<crate::osd::Osd>,
     pub osd_paint: crate::osd::OsdPaint,
+    pub hot_corner: crate::hot_corner::HotCorner,
+    /// Physical pointer buttons currently held, for the hot corner.
+    pub(crate) buttons_down: Vec<u32>,
+    /// Accessibility magnification, `1.0..=4.0`; runtime-only, bypassed while locked.
+    pub zoom_factor: f64,
     pub overview: Option<crate::overview::Overview<Window>>,
     /// Invalidates physical navigation ownership on another input or modal lifecycle.
     pub(crate) overview_input_epoch: u64,
@@ -473,6 +486,10 @@ impl State {
             config_reload,
             output,
             extra_outputs: Vec::new(),
+            output_globals: Default::default(),
+            adaptive_sync_overrides: Default::default(),
+            vrr_failed: Default::default(),
+            hw_cursor_images: Default::default(),
             primary_lock_epoch: None,
             space,
             stack,
@@ -554,6 +571,9 @@ impl State {
             switcher_paint: crate::switcher::SwitcherPaint::default(),
             osd: None,
             osd_paint: crate::osd::OsdPaint::default(),
+            hot_corner: crate::hot_corner::HotCorner::default(),
+            buttons_down: Vec::new(),
+            zoom_factor: 1.0,
             overview: None,
             overview_input_epoch: 0,
             overview_exit: None,
@@ -628,7 +648,8 @@ impl State {
     /// Publish additional outputs after initialization and before dispatching clients.
     pub fn add_extra_outputs(&mut self, outputs: Vec<crate::backend::headless::VirtualOutput>) {
         for extra in &outputs {
-            let _global = extra.output.create_global::<Self>(&self.display_handle);
+            let global = extra.output.create_global::<Self>(&self.display_handle);
+            self.output_globals.insert(extra.output.name(), global);
             self.space.map_output(&extra.output, extra.output.current_location());
         }
         self.extra_outputs.extend(outputs);
@@ -721,6 +742,7 @@ impl State {
         self.refresh_workspace_subscribers();
         self.prune_membership_subscribers();
         self.apply_pending_gamma();
+        self.refresh_adaptive_sync();
         crate::handlers::output_management::sync_outputs(self);
         self.sync_ipc_events();
         if let Err(err) = self.display_handle.flush_clients() {
@@ -1043,6 +1065,9 @@ impl State {
                             primary: index == 0,
                             gamma_size: self.gamma_output_size(output).unwrap_or(0),
                             gamma_active: self.gamma_control.is_active(&output.name()),
+                            vrr_capable: self.output_vrr(output).0,
+                            vrr_enabled: self.output_vrr(output).1,
+                            direct_scanout: self.output_backend(output).is_some_and(|backend| backend.direct_scanout),
                         }
                     })
                     .collect();

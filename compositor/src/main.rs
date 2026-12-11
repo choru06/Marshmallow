@@ -46,6 +46,8 @@ mod spawn;
 mod state;
 mod switcher;
 mod osd;
+mod hot_corner;
+mod zoom;
 mod ssd;
 mod touch;
 mod wm;
