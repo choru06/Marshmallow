@@ -96,6 +96,11 @@ def settings_lock(runtime, *, exclusive):
     root = os.open(runtime, DIR_FLAGS)
     try:
         _private(root)
+        # The private runtime directory is stable for the login lifetime.
+        # Lock its inode too: deleting/recreating the child lock directory
+        # must not let an offline writer overlap an already guarded shell.
+        # Retain the child lock for compatibility with older launchers.
+        _lock(root, exclusive)
         try:
             os.mkdir('mm-settings-session', mode=0o700, dir_fd=root)
         except FileExistsError:
@@ -104,6 +109,12 @@ def settings_lock(runtime, *, exclusive):
         try:
             _private(fd)
             _lock(fd, exclusive)
+            _private(root)
+            _private(fd)
+            if (not os.path.samestat(os.fstat(root), runtime.lstat())
+                    or not os.path.samestat(os.fstat(fd), os.stat(
+                        'mm-settings-session', dir_fd=root, follow_symlinks=False))):
+                raise ValueError('settings lock changed')
             yield
         finally:
             os.close(fd)
