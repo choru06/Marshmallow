@@ -60,6 +60,31 @@ test("Marshmallow window supports advertised controls without inferring workspac
         ["minimize", "maximize", "fullscreen"]);
 });
 
+test("Marshmallow window keeps its workspace membership and move target when the daemon joins it", () => {
+    const memberCaps = [...nativeSnapshot.capabilities, "window-workspace-membership", "window-move-workspace-ref"];
+    const result = decode({...nativeSnapshot, capabilities: memberCaps,
+        windows: [{...nativeWindow, workspaceRef: "marshmallow:1"}]});
+    assert.ok(result);
+    const [win] = result.windows;
+    assert.equal(win.workspaceRef, "marshmallow:1");
+    assert.equal(context.canMoveToWorkspace(win, result.workspaces, "marshmallow:2", result.capabilities), true);
+    assert.equal(context.canMoveToWorkspace(win, result.workspaces, "marshmallow:1", result.capabilities), false);
+    assert.deepEqual(Array.from(context.workspaceDestinationRows(win, result.workspaces, result.capabilities), row => row.id),
+        ["marshmallow:2", "marshmallow:3", "marshmallow:4", "marshmallow:5", "marshmallow:6", "marshmallow:7", "marshmallow:8", "marshmallow:9"]);
+    assert.deepEqual(Array.from(context.workspaceFilterRows(result.windows, "marshmallow:1"), row => row.id), ["marshmallow:1"]);
+    assert.equal(context.workspaceLabel(win, result.workspaces), "1");
+});
+
+test("Marshmallow membership without a workspace on every window is dropped instead of guessed", () => {
+    const memberCaps = [...nativeSnapshot.capabilities, "window-workspace-membership", "window-move-workspace-ref"];
+    const result = decode({...nativeSnapshot, capabilities: memberCaps, windows: [nativeWindow]});
+    assert.ok(result);
+    assert.equal(result.windows[0].workspaceRef, undefined);
+    assert.ok(!result.capabilities.includes("window-workspace-membership"));
+    assert.ok(!result.capabilities.includes("window-move-workspace-ref"));
+    assert.equal(context.canMoveToWorkspace(result.windows[0], result.workspaces, "marshmallow:2", result.capabilities), false);
+});
+
 test("Marshmallow window IDs are positive u64 and malformed workspace data only disables workspace actions", () => {
     const record = {...nativeSnapshot, windows: [{...nativeWindow, id: "marshmallow:18446744073709551615"}]};
     const result = decode({...record, workspaces: record.workspaces.slice(1)});

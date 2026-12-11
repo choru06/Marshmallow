@@ -5,6 +5,7 @@ use crate::{
     ext_workspace::{self, Group, Handle, Manager as WorkspaceManager, Published, Row},
     invalid,
     wayland_outputs::{self, OutputState},
+    window_workspace::{self, Manager as MembershipManager},
     WindowBackend,
 };
 use serde_json::{json, Value};
@@ -23,6 +24,10 @@ use wayland_client::{
 use wayland_protocols::ext::workspace::v1::client::{
     ext_workspace_group_handle_v1 as wg, ext_workspace_handle_v1 as wh,
     ext_workspace_manager_v1 as wm,
+};
+use wayland_protocols::ext::foreign_toplevel_list::v1::client::{
+    ext_foreign_toplevel_handle_v1 as list_handle,
+    ext_foreign_toplevel_list_v1 as list,
 };
 use wayland_protocols_wlr::foreign_toplevel::v1::client::{
     zwlr_foreign_toplevel_handle_v1 as handle, zwlr_foreign_toplevel_manager_v1 as manager,
@@ -69,6 +74,8 @@ struct Shared {
     manager_version: u32,
     displays: Option<Vec<Value>>,
     workspaces: Option<Published>,
+    joined: Option<BTreeMap<u64, (String, u8)>>,
+    moves: Option<MoveAuthority>,
 }
 
 struct State {
@@ -83,6 +90,11 @@ struct State {
     workspace_members: BTreeSet<u32>,
     workspace_published: Option<Published>,
     workspace_failed: bool,
+    list_manager: Option<(u32, list::ExtForeignToplevelListV1)>,
+    list_entries: BTreeMap<u32, ListEntry>,
+    list_failed: bool,
+    membership_manager: Option<(u32, MembershipManager)>,
+    membership_feed: window_workspace::Feed,
 }
 
 impl State {
@@ -99,6 +111,22 @@ impl State {
             workspace_members: BTreeSet::new(),
             workspace_published: None,
             workspace_failed: false,
+            list_manager: None,
+            list_entries: BTreeMap::new(),
+            list_failed: false,
+            membership_manager: None,
+            membership_feed: window_workspace::Feed::default(),
+        }
+    }
+
+    fn retire_membership(&mut self) {
+        self.membership_feed = window_workspace::Feed::default();
+        if let Some((_, manager)) = self.membership_manager.take() {
+            // Global removal does not destroy previously bound objects.
+            // Release the server subscription before accepting a replacement.
+            if manager.is_alive() {
+                manager.destroy();
+            }
         }
     }
 
@@ -158,6 +186,22 @@ impl Dispatch<wl_registry::WlRegistry, ()> for State {
                     s.workspace_manager =
                         Some((name, r.bind::<WorkspaceManager, _, _>(name, 1, q, ())));
                 }
+                "ext_foreign_toplevel_list_v1"
+                    if s.list_manager.is_none() && version >= 1 =>
+                {
+                    s.list_manager = Some((
+                        name,
+                        r.bind::<list::ExtForeignToplevelListV1, _, _>(name, 1, q, ()),
+                    ));
+                }
+                "marshmallow_window_workspace_manager_v1"
+                    if s.membership_manager.is_none() && version >= 1 =>
+                {
+                    s.membership_manager = Some((
+                        name,
+                        r.bind::<MembershipManager, _, _>(name, 1, q, ()),
+                    ));
+                }
                 "wl_output" if version >= 4 => {
                     s.outputs.insert(
                         name,
@@ -179,6 +223,18 @@ impl Dispatch<wl_registry::WlRegistry, ()> for State {
                 if s.manager.as_ref().is_some_and(|(id, _)| *id == name) {
                     s.manager = None;
                     s.windows.clear();
+                }
+                if s.list_manager.as_ref().is_some_and(|(id, _)| *id == name) {
+                    s.list_manager = None;
+                    s.list_entries.clear();
+                    s.list_failed = true;
+                }
+                if s
+                    .membership_manager
+                    .as_ref()
+                    .is_some_and(|(id, _)| *id == name)
+                {
+                    s.retire_membership();
                 }
                 if s.workspace_manager
                     .as_ref()
@@ -266,6 +322,117 @@ impl Dispatch<manager::ZwlrForeignToplevelManagerV1, ()> for State {
         manager::ZwlrForeignToplevelManagerV1,
         [0 => (handle::ZwlrForeignToplevelHandleV1, ())]
     );
+}
+
+impl Dispatch<list::ExtForeignToplevelListV1, ()> for State {
+    fn event(
+        s: &mut Self,
+        _: &list::ExtForeignToplevelListV1,
+        e: list::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match e {
+            list::Event::Toplevel { toplevel } => {
+                let id = toplevel.id().protocol_id();
+                if s.list_entries.len() >= MAX_WINDOWS || s.list_entries.contains_key(&id) {
+                    s.list_failed = true;
+                    return;
+                }
+                s.list_entries.insert(id, ListEntry::new());
+            }
+            list::Event::Finished => {
+                s.list_manager = None;
+                s.list_entries.clear();
+                s.list_failed = true;
+            }
+            _ => (),
+        }
+    }
+    wayland_client::event_created_child!(
+        State,
+        list::ExtForeignToplevelListV1,
+        [0 => (list_handle::ExtForeignToplevelHandleV1, ())]
+    );
+}
+
+impl Dispatch<list_handle::ExtForeignToplevelHandleV1, ()> for State {
+    fn event(
+        s: &mut Self,
+        proxy: &list_handle::ExtForeignToplevelHandleV1,
+        e: list_handle::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        let id = proxy.id().protocol_id();
+        if matches!(e, list_handle::Event::Closed) {
+            s.list_entries.remove(&id);
+            proxy.destroy();
+            return;
+        }
+        let Some(entry) = s.list_entries.get_mut(&id) else {
+            return;
+        };
+        match e {
+            list_handle::Event::Title { title } => {
+                entry.pending.title =
+                    title.chars().filter(|c| !c.is_control()).take(512).collect();
+            }
+            list_handle::Event::AppId { app_id } => {
+                entry.pending.app =
+                    app_id.chars().filter(|c| !c.is_control()).take(256).collect();
+            }
+            list_handle::Event::Identifier { identifier } => {
+                if !valid_identifier(&identifier)
+                    || entry
+                        .pending
+                        .identifier
+                        .as_ref()
+                        .is_some_and(|old| old != &identifier)
+                {
+                    s.list_failed = true;
+                } else {
+                    entry.pending.identifier = Some(identifier);
+                }
+            }
+            list_handle::Event::Done => {
+                if entry.done().is_err() {
+                    s.list_failed = true;
+                }
+            }
+            _ => (),
+        }
+    }
+}
+
+impl Dispatch<MembershipManager, ()> for State {
+    fn event(
+        s: &mut Self,
+        proxy: &MembershipManager,
+        event: window_workspace::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if !s
+            .membership_manager
+            .as_ref()
+            .is_some_and(|(_, manager)| manager == proxy)
+        {
+            return;
+        }
+        match event {
+            window_workspace::Event::Begin { available, can_move } => {
+                s.membership_feed.begin(available, can_move);
+            }
+            window_workspace::Event::Member { identifier, workspace } => {
+                s.membership_feed.member(identifier, workspace);
+            }
+            window_workspace::Event::Done => s.membership_feed.done(),
+        }
+    }
 }
 
 impl Dispatch<handle::ZwlrForeignToplevelHandleV1, ()> for State {
@@ -524,6 +691,98 @@ fn validate_action(verb: &str, id: &str, workspace: Option<i64>) -> io::Result<(
     }
 }
 
+#[derive(Clone, Default)]
+struct ListData {
+    app: String,
+    title: String,
+    identifier: Option<String>,
+}
+
+struct ListEntry {
+    pending: ListData,
+    current: Option<ListData>,
+}
+
+impl ListEntry {
+    fn new() -> Self {
+        Self {
+            pending: ListData::default(),
+            current: None,
+        }
+    }
+
+    fn done(&mut self) -> io::Result<()> {
+        if !self
+            .pending
+            .identifier
+            .as_deref()
+            .is_some_and(valid_identifier)
+        {
+            return Err(invalid());
+        }
+        self.current = Some(self.pending.clone());
+        Ok(())
+    }
+}
+
+fn valid_identifier(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 32 && id.bytes().all(|b| (0x20..=0x7e).contains(&b))
+}
+
+/// Join wlr-foreign-toplevel windows to ext-foreign-toplevel-list
+/// identifiers and membership rows.
+///
+/// wlr-foreign-toplevel-management carries no stable window identifier,
+/// so the join key is the (app_id, title) pair the compositor reports
+/// identically on both protocols. All three inventories must agree
+/// exactly — same count, unique pairs, unique identifiers, and every
+/// identifier covered by a membership row — otherwise membership stays
+/// unavailable rather than guessing a window's workspace.
+fn join_membership(
+    windows: &[(u64, String, String)],
+    listed: &[(String, String, String)],
+    membership: &window_workspace::Membership,
+) -> Option<BTreeMap<u64, (String, u8)>> {
+    if windows.len() != listed.len() || listed.len() != membership.rows.len() {
+        return None;
+    }
+    let mut identifiers = BTreeSet::new();
+    let mut by_identity: BTreeMap<(String, String), &str> = BTreeMap::new();
+    for (identifier, app, title) in listed {
+        if !identifiers.insert(identifier.as_str()) {
+            return None;
+        }
+        if by_identity
+            .insert((app.clone(), title.clone()), identifier)
+            .is_some()
+        {
+            return None;
+        }
+    }
+    let mut joined = BTreeMap::new();
+    let mut seen_windows = BTreeSet::new();
+    for (serial, app, title) in windows {
+        // Two windows sharing one (app_id, title) pair can never be told
+        // apart across the two protocols.
+        if !seen_windows.insert((app, title)) {
+            return None;
+        }
+        let identifier = by_identity.get(&(app.clone(), title.clone()))?;
+        let workspace = membership.rows.get(*identifier)?;
+        joined.insert(*serial, (identifier.to_string(), *workspace));
+    }
+    if joined.len() != windows.len() {
+        return None;
+    }
+    Some(joined)
+}
+
+struct MoveAuthority {
+    manager: MembershipManager,
+    connection: Connection,
+    targets: BTreeMap<u64, (String, u8)>,
+}
+
 pub struct MarshmallowBackend {
     shared: Arc<Mutex<Shared>>,
     serial: Arc<AtomicU64>,
@@ -579,6 +838,55 @@ impl Feed {
             .map(|(_, p)| p.version())
             .unwrap_or(0);
         shared.workspaces = self.state.workspace_published.clone();
+        // The foreign identifier only arrives over
+        // ext-foreign-toplevel-list-v1, while window actions use the wlr
+        // handles. Join the three inventories strictly; any disagreement
+        // leaves membership unavailable instead of guessing.
+        let membership = self.state.membership_feed.current.clone();
+        let joined = if self.state.list_failed {
+            None
+        } else {
+            membership.as_ref().and_then(|membership| {
+                let windows: Vec<_> = self
+                    .state
+                    .windows
+                    .values()
+                    .filter_map(|w| {
+                        w.current
+                            .as_ref()
+                            .map(|d| (w.serial, d.app.clone(), d.title.clone()))
+                    })
+                    .collect();
+                let listed: Vec<_> = self
+                    .state
+                    .list_entries
+                    .values()
+                    .filter_map(|entry| {
+                        entry.current.as_ref().and_then(|d| {
+                            Some((
+                                d.identifier.clone()?,
+                                d.app.clone(),
+                                d.title.clone(),
+                            ))
+                        })
+                    })
+                    .collect();
+                join_membership(&windows, &listed, membership)
+            })
+        };
+        shared.moves = match (&joined, &membership) {
+            (Some(targets), Some(membership)) if membership.can_move => self
+                .state
+                .membership_manager
+                .as_ref()
+                .map(|(_, manager)| MoveAuthority {
+                    manager: manager.clone(),
+                    connection: self.connection.clone(),
+                    targets: targets.clone(),
+                }),
+            _ => None,
+        };
+        shared.joined = joined;
         Ok(())
     }
 }
@@ -667,7 +975,7 @@ impl WindowBackend for MarshmallowBackend {
                 } else {
                     None
                 };
-                Some(json!({
+                let mut row = json!({
                     "id": format!("marshmallow:{}", w.serial),
                     "appId": app,
                     "title": d.title,
@@ -678,7 +986,15 @@ impl WindowBackend for MarshmallowBackend {
                     "minimizable": true,
                     "maximized": d.maximized,
                     "fullscreen": d.fullscreen,
-                }))
+                });
+                if let Some((_, number)) = s
+                    .joined
+                    .as_ref()
+                    .and_then(|joined| joined.get(&w.serial))
+                {
+                    row["workspaceRef"] = json!(format!("marshmallow:{number}"));
+                }
+                Some(row)
             })
             .collect();
         let mut caps = vec![
@@ -694,6 +1010,12 @@ impl WindowBackend for MarshmallowBackend {
         }
         if s.seats.len() == 1 {
             caps.push("window-focus");
+        }
+        if s.joined.is_some() {
+            caps.push("window-workspace-membership");
+            if s.moves.is_some() {
+                caps.push("window-move-workspace-ref");
+            }
         }
         let outputs: BTreeSet<_> = s.outputs.values().collect();
         let mut result = json!({
@@ -759,6 +1081,24 @@ impl WindowBackend for MarshmallowBackend {
         let workspaces = s.workspaces.as_ref().ok_or_else(invalid)?;
         workspaces.focus(id)
     }
+
+    fn move_to_workspace_checked(&self, id: &str, source: Option<&str>, destination: &str) -> io::Result<()> {
+        let serial = parse_id(id).ok_or_else(invalid)?;
+        let s = self.shared.lock().map_err(|_| invalid())?;
+        let authority = s.moves.as_ref().ok_or_else(invalid)?;
+        let (identifier, number) = authority.targets.get(&serial).ok_or_else(invalid)?;
+        if source.and_then(ext_workspace::number) != Some(*number) {
+            return Err(invalid());
+        }
+        let destination = ext_workspace::number(destination).ok_or_else(invalid)?;
+        window_workspace::move_window(
+            &authority.manager,
+            &authority.connection,
+            identifier,
+            *number,
+            destination,
+        )
+    }
 }
 
 #[cfg(test)]
@@ -803,6 +1143,88 @@ mod tests {
             (false, false, false, false)
         );
         assert_eq!(window_state(&[]), (false, false, false, false));
+    }
+
+    #[test]
+    fn membership_join_requires_all_three_inventories_to_agree() {
+        let membership = |rows: &[(&str, u8)]| window_workspace::Membership {
+            rows: rows
+                .iter()
+                .map(|(id, workspace)| (id.to_string(), *workspace))
+                .collect(),
+            can_move: true,
+        };
+        let windows = vec![
+            (1, "editor".to_string(), "Notes".to_string()),
+            (2, "browser".to_string(), "Web".to_string()),
+        ];
+        let listed = vec![
+            ("aaa".to_string(), "editor".to_string(), "Notes".to_string()),
+            ("bbb".to_string(), "browser".to_string(), "Web".to_string()),
+        ];
+        let joined = join_membership(
+            &windows,
+            &listed,
+            &membership(&[("aaa", 1), ("bbb", 2)]),
+        )
+        .unwrap();
+        assert_eq!(joined[&1], ("aaa".to_string(), 1));
+        assert_eq!(joined[&2], ("bbb".to_string(), 2));
+        // Empty inventories join to an empty membership.
+        assert_eq!(
+            join_membership(&[], &[], &membership(&[])),
+            Some(BTreeMap::new())
+        );
+        // Any count mismatch, duplicate identity, or uncovered identifier
+        // leaves membership unavailable instead of guessing.
+        assert!(
+            join_membership(&windows[..1], &listed, &membership(&[("aaa", 1), ("bbb", 2)]))
+                .is_none()
+        );
+        assert!(
+            join_membership(&windows, &listed[..1], &membership(&[("aaa", 1)])).is_none()
+        );
+        assert!(join_membership(&windows, &listed, &membership(&[("aaa", 1)])).is_none());
+        assert!(
+            join_membership(
+                &windows,
+                &listed,
+                &membership(&[("aaa", 1), ("bbb", 2), ("ccc", 3)])
+            )
+            .is_none()
+        );
+        let duplicate_identity = vec![
+            ("aaa".to_string(), "editor".to_string(), "Notes".to_string()),
+            ("bbb".to_string(), "editor".to_string(), "Notes".to_string()),
+        ];
+        assert!(
+            join_membership(&windows, &duplicate_identity, &membership(&[("aaa", 1), ("bbb", 2)]))
+                .is_none()
+        );
+        let duplicate_identifier = vec![
+            ("aaa".to_string(), "editor".to_string(), "Notes".to_string()),
+            ("aaa".to_string(), "browser".to_string(), "Web".to_string()),
+        ];
+        assert!(
+            join_membership(&windows, &duplicate_identifier, &membership(&[("aaa", 1)]))
+                .is_none()
+        );
+        let swapped_titles = vec![
+            ("aaa".to_string(), "editor".to_string(), "Web".to_string()),
+            ("bbb".to_string(), "browser".to_string(), "Notes".to_string()),
+        ];
+        assert!(
+            join_membership(&windows, &swapped_titles, &membership(&[("aaa", 1), ("bbb", 2)]))
+                .is_none()
+        );
+        // Two windows with the same app and title can never be told apart.
+        let twins = vec![
+            (1, "editor".to_string(), "Notes".to_string()),
+            (2, "editor".to_string(), "Notes".to_string()),
+        ];
+        assert!(
+            join_membership(&twins, &listed, &membership(&[("aaa", 1), ("bbb", 2)])).is_none()
+        );
     }
 
     #[test]

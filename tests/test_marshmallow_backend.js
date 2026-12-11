@@ -52,6 +52,10 @@ test("headless Rust window records drive workspace focus and window maximization
         await once(child, "spawn");
         return child;
     }
+    // Window moves need the explicit compositor opt-in; the membership
+    // snapshot itself is published regardless of it.
+    fs.mkdirSync(path.join(dir, "marshmallow"), {recursive: true});
+    fs.writeFileSync(path.join(dir, "marshmallow", "compositor.toml"), "workspace_window_control = true\n");
     const server = await start(compositor, ["--backend", "headless", "--no-autostart", "--socket", socket], "ignore");
     while (!fs.existsSync(path.join(dir, socket))) {
         assert.equal(server.exitCode, null, "headless compositor exited before binding the socket");
@@ -84,16 +88,25 @@ test("headless Rust window records drive workspace focus and window maximization
         "window.show()",
         "app.exec()",
     ].join("\n")], ["ignore", "ignore", "inherit"]);
-    const one = await nextSnapshot(s => s.activeAppId === "Contract.Editor");
+    const one = await nextSnapshot(s => s.windows.length === 1 && s.windows[0].workspaceRef === "marshmallow:1");
     assert.equal(one.windows.length, 1);
+    assert.equal(one.activeAppId, "Contract.Editor");
     const [win] = one.windows;
-    assert.equal(win.workspaceRef, undefined);
+    assert.equal(win.workspaceRef, "marshmallow:1");
+    assert.ok(one.capabilities.includes("window-workspace-membership"));
+    assert.ok(one.capabilities.includes("window-move-workspace-ref"));
+    assert.ok(logic.canMoveToWorkspace(win, one.workspaces, "marshmallow:2", one.capabilities));
     const target = logic.layoutTarget(win, "maximize", one.capabilities);
     assert.ok(target);
     worker.stdin.write(JSON.stringify({version: 1, requestId: 1, sessionEpoch: one.sessionEpoch,
         verb: target.verb, targets: [{id: target.id, appId: target.appId}]}) + "\n");
     await nextSnapshot(s => s.windows.some(w => w.id === win.id && w.maximized));
     worker.stdin.write(JSON.stringify({version: 1, requestId: 2, sessionEpoch: one.sessionEpoch,
+        verb: "move-workspace-ref", targets: [{id: win.id, appId: win.appId}],
+        workspaceRef: "marshmallow:2", sourceWorkspaceRef: "marshmallow:1"}) + "\n");
+    const moved = await nextSnapshot(s => s.windows.some(w => w.id === win.id && w.workspaceRef === "marshmallow:2"));
+    assert.equal(moved.windows.find(w => w.id === win.id).workspaceRef, "marshmallow:2");
+    worker.stdin.write(JSON.stringify({version: 1, requestId: 3, sessionEpoch: moved.sessionEpoch,
         verb: "focus-workspace", targets: [], workspaceRef: "marshmallow:2"}) + "\n");
     await nextSnapshot(s => s.workspaces?.some(ws => ws.id === "marshmallow:2" && ws.focused));
 });

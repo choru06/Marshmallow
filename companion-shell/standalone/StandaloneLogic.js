@@ -41,7 +41,7 @@ function decodeValue(v) {
         const idPattern = windowIdPatterns[backend];
         const ext = backend === "ext-toplevel";
         const usesSerial = ext || backend === "marshmallow";
-        const membership = ext && capabilities.includes("window-workspace-membership");
+        const membership = (ext || backend === "marshmallow") && capabilities.includes("window-workspace-membership");
         const workspaceIds = workspaceRows ? new Set(workspaceRows.map(ws=>ws.id)) : null;
         const stateFlags = ["minimized", "minimizable", "maximized", "fullscreen", "maximizable", "fullscreenable"];
         const forbiddenExt = ["minimized","minimizable","maximized","fullscreen","maximizable","fullscreenable","closeable","geometry","urgent"];
