@@ -1658,7 +1658,8 @@ impl VkmsOutput {
 
     /// The hardware cursor is used only on native seat-owned outputs.
     pub(crate) fn hw_cursor_caps(&self) -> Option<CursorPlaneCaps> {
-        (self.is_native() && !self.cursor.failed && self.session_active()).then_some(self.cursor.caps)
+        (self.is_native() && !self.cursor.failed && !self.poisoned
+            && self.session_active() && self.cursor.caps.usable()).then_some(self.cursor.caps)
     }
 
     /// Upload (when `key` changed) and place an ARGB8888 image. Any error
@@ -1677,7 +1678,7 @@ impl VkmsOutput {
     fn show_hw_cursor_inner(
         &mut self, key: u64, pixels: &[u8], size: (u32, u32), hotspot: (u32, u32), position: (i32, i32),
     ) -> io::Result<()> {
-        if self.cursor.failed || self.poisoned || !self.session_active() || !self.cursor.caps.has_cursor_plane {
+        if self.cursor.failed || self.poisoned || !self.session_active() || !self.cursor.caps.usable() {
             return Err(io::Error::new(io::ErrorKind::Unsupported, "hardware cursor unavailable"));
         }
         let plane = (self.cursor.caps.max_width, self.cursor.caps.max_height);
