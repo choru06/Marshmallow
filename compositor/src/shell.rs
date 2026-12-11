@@ -231,6 +231,9 @@ struct WindowExtra {
     /// configure (bounds, maximized or fullscreen size) and its placement
     /// use the same output. Cleared once the window is on screen.
     placement_output: Option<smithay::output::Output>,
+    /// Output a keyboard or drag snap tiles on. `None` means the primary
+    /// output, as used by workspace arrangements and the scrolling layout.
+    snap_output: Option<smithay::output::Output>,
     /// Sticky always-on-top; mirrors the stack's z-order flag.
     pinned: bool,
     /// `rule_floating` as it was before the window was pinned.
@@ -2122,9 +2125,11 @@ impl State {
     /// Layer surfaces changed: exclusive zones and focus may have changed too.
     pub fn layers_changed(&mut self) {
         let usable = self.usable_area();
-        if usable != self.usable_area {
+        let extra = self.extra_usable_areas();
+        if usable != self.usable_area || extra != self.extra_usable_areas {
             self.clear_snap_assist();
             self.usable_area = usable;
+            self.extra_usable_areas = extra;
             self.refresh_toplevel_bounds();
             self.refit_windows();
             self.rescue_offscreen_windows();
@@ -2153,6 +2158,7 @@ impl State {
             }
         }
         self.usable_area = self.usable_area();
+        self.extra_usable_areas = self.extra_usable_areas();
         self.refresh_toplevel_bounds();
         self.refit_windows();
         self.rescue_offscreen_windows();
@@ -2160,8 +2166,17 @@ impl State {
         self.needs_redraw = true;
     }
 
-    fn tiling_rect(&self, side: SnapSide, limits: SizeLimits) -> Option<Rectangle<i32, Logical>> {
-        crate::wm::geometry::snap_rect_with_gaps(self.usable_area(), side, limits,
+    /// Snap geometry of `window` on the output its snap belongs to.
+    fn tiling_rect(&self, window: &Window, side: SnapSide) -> Option<Rectangle<i32, Logical>> {
+        self.tiling_rect_on(&self.snap_output_of(window), window, side)
+    }
+
+    /// Snap geometry of `window` for `side` on `output`. The scrolling
+    /// layout always uses the primary output.
+    fn tiling_rect_on(&self, output: &smithay::output::Output, window: &Window, side: SnapSide)
+        -> Option<Rectangle<i32, Logical>>
+    {
+        crate::wm::geometry::snap_rect_with_gaps(self.snap_area_on(output, side), side, window_frame_limits(window),
             self.config.appearance.inner_gap, self.config.appearance.outer_gap)
     }
 
@@ -2170,8 +2185,6 @@ impl State {
     /// Re-applies maximized/fullscreen geometry and keeps floating windows reachable.
     fn refit_windows(&mut self) {
         self.cancel_viewport_slide();
-        let usable = self.usable_area;
-        let output = self.output_geometry();
         let windows: Vec<Window> = self.stack.visible_bottom_to_top().cloned().collect();
         for window in windows {
             let Some(toplevel) = window.toplevel() else {
@@ -2183,7 +2196,7 @@ impl State {
                     self.unsnap_window(&window);
                     continue;
                 }
-                if let Some(rect) = self.tiling_rect(side, window_frame_limits(&window)) {
+                if let Some(rect) = self.tiling_rect(&window, side) {
                     let rect = ssd_client_rect(&window, rect, false);
                     toplevel.with_pending_state(|state| state.size = Some(rect.size));
                     toplevel.send_pending_configure();
@@ -2196,9 +2209,9 @@ impl State {
                 continue;
             }
             let target = if has_state(&window, xdg_toplevel::State::Fullscreen) {
-                Some(output)
+                Some(self.window_output_geometry(&window))
             } else if has_state(&window, xdg_toplevel::State::Maximized) {
-                Some(usable)
+                Some(self.window_usable_area(&window))
             } else {
                 None
             };
@@ -2213,7 +2226,7 @@ impl State {
                     if let Some(location) = self.space.element_location(&window) {
                         let size = window.geometry().size;
                         let center = (location + Point::from((size.w / 2, size.h / 2))).to_f64();
-                        let area = if self.extra_outputs.is_empty() { usable } else { self.usable_area_at(center) };
+                        let area = if self.extra_outputs.is_empty() { self.usable_area() } else { self.usable_area_at(center) };
                         let clamped = keep_window_reachable(&window, location, size, area);
                         if clamped != location {
                             self.space.map_element(window.clone(), clamped, false);
@@ -2264,11 +2277,11 @@ impl State {
         self.clear_snap_assist_for(window);
         let fullscreen = window_is_fullscreen(window);
         let target = if fullscreen {
-            Some(self.output_geometry())
+            Some(self.window_output_geometry(window))
         } else if window_is_maximized(window) {
-            Some(ssd_client_rect(window, self.usable_area(), false))
+            Some(ssd_client_rect(window, self.window_usable_area(window), false))
         } else if let Some(side) = with_extra(window, |extra| extra.placement.side()) {
-            self.tiling_rect(side, window_frame_limits(window))
+            self.tiling_rect(window, side)
                 .map(|rect| ssd_client_rect(window, rect, false))
         } else {
             self.window_geometry_for_restore(window).map(|mut rect| {
@@ -2291,7 +2304,7 @@ impl State {
             self.unsnap_window(window);
         }
         if let Some(toplevel) = window.toplevel() {
-            let bounds = floating_client_area(window, self.usable_area()).size;
+            let bounds = floating_client_area(window, self.window_usable_area(window)).size;
             toplevel.with_pending_state(|state| state.bounds = Some(bounds));
             toplevel.send_pending_configure();
         }
@@ -2306,7 +2319,7 @@ impl State {
         let Some(side) = with_extra(window, |extra| extra.placement.side()) else {
             return;
         };
-        if self.tiling_rect(side, window_frame_limits(window)).is_some() {
+        if self.tiling_rect(window, side).is_some() {
             return;
         }
         self.clear_snap_assist_for(window);
@@ -2346,7 +2359,7 @@ impl State {
         if !self.can_move_floating(&window) {
             return None;
         }
-        let origin = floating_anchor_origin(floating_client_area(&window, self.usable_area()), window.geometry().size, anchor)?;
+        let origin = floating_anchor_origin(floating_client_area(&window, self.window_usable_area(&window)), window.geometry().size, anchor)?;
         Some((window, origin))
     }
 
@@ -2377,7 +2390,7 @@ impl State {
             return None;
         }
         let current = self.space.element_geometry(&window)?;
-        let area = floating_client_area(&window, self.usable_area());
+        let area = floating_client_area(&window, self.window_usable_area(&window));
         let target = match action {
             Action::NudgeFloating { direction, fine } => nudge(current, area, direction, if fine { 8 } else { 32 })?,
             Action::PresetFloating(preset) => preset_geometry(current, area, preset, window_size_limits(&window))?,
@@ -2507,7 +2520,8 @@ impl State {
         {
             return None;
         }
-        let usable = self.usable_area();
+        let output = self.drag_snap_output();
+        let usable = self.output_usable_area(&output);
         let limits = window_frame_limits(window);
         let custom_mode = self.config.drag_snap_zones && !self.config.snap_zones.is_empty()
             && self.seat.get_keyboard().is_some_and(|keyboard| {
@@ -2523,7 +2537,7 @@ impl State {
             return drag_zone_target(usable, drag.start, drag.pointer,
                 self.config.snap_zones.values().copied(), limits);
         }
-        drag_snap_target(self.output_geometry(), usable, drag.start, drag.pointer, limits)
+        drag_snap_target(self.output_rect(&output), usable, drag.start, drag.pointer, limits)
     }
 
     pub(crate) fn strip_reorder_preview(&self) -> Option<crate::render::StripRenderPreview> {
@@ -2987,19 +3001,26 @@ impl State {
         self.refresh_workspace_pointer();
     }
 
+    /// Keyboard snap on the output the window is on.
     pub fn snap_window(&mut self, window: &Window, side: SnapSide) {
-        self.snap_window_with_assist(window, side, None);
+        let output = self.window_output(window);
+        self.snap_window_with_assist(window, side, None, &output);
     }
 
-    pub fn snap_window_from_drag(&mut self, window: &Window, side: SnapSide, original: Rectangle<i32, Logical>) {
+    /// Drop snap on `output`, the output under the pointer at the drop.
+    pub fn snap_window_from_drag(&mut self, window: &Window, side: SnapSide, original: Rectangle<i32, Logical>,
+        output: &smithay::output::Output)
+    {
         if self.can_move_floating(window) && self.focused_window().as_ref() == Some(window) {
-            self.snap_window_with_assist(window, side, Some(original));
+            self.snap_window_with_assist(window, side, Some(original), output);
         }
     }
 
-    fn snap_window_with_assist(&mut self, window: &Window, side: SnapSide, original: Option<Rectangle<i32, Logical>>) {
+    fn snap_window_with_assist(&mut self, window: &Window, side: SnapSide, original: Option<Rectangle<i32, Logical>>,
+        output: &smithay::output::Output)
+    {
         self.clear_snap_assist();
-        self.apply_snap(window, side, original);
+        self.apply_snap_on(window, side, original, Some(output));
         if self.config.auto_snap_assist
             && with_extra(window, |extra| extra.placement.side()) == Some(side)
             && self.focused_window().as_ref() == Some(window)
@@ -3022,7 +3043,13 @@ impl State {
     /// Compatibility path for individual snaps and Snap Assist. A toggled-off
     /// snap reports false, so callers cannot link a now-floating window.
     fn apply_snap(&mut self, window: &Window, side: SnapSide, original: Option<Rectangle<i32, Logical>>) -> bool {
-        let changed = self.apply_snap_placement(window, side, original, true);
+        self.apply_snap_on(window, side, original, None)
+    }
+
+    fn apply_snap_on(&mut self, window: &Window, side: SnapSide, original: Option<Rectangle<i32, Logical>>,
+        output: Option<&smithay::output::Output>) -> bool
+    {
+        let changed = self.apply_snap_placement_on(window, side, original, true, output);
         if changed {
             self.disable_auto_layout();
             self.sync_space();
@@ -3033,13 +3060,27 @@ impl State {
     /// Batch callers synchronize once after all placements. The result denotes
     /// a geometry change, including a toggle off, rather than snap ownership.
     fn apply_snap_placement(&mut self, window: &Window, side: SnapSide, original: Option<Rectangle<i32, Logical>>, toggle_same: bool) -> bool {
+        self.apply_snap_placement_on(window, side, original, toggle_same, None)
+    }
+
+    /// `output` is where a keyboard or drag snap tiles; `None` keeps the
+    /// primary output used by workspace arrangements.
+    fn apply_snap_placement_on(&mut self, window: &Window, side: SnapSide, original: Option<Rectangle<i32, Logical>>,
+        toggle_same: bool, output: Option<&smithay::output::Output>) -> bool
+    {
         if self.lock.is_locked() || !self.stack.is_visible(window)
             || has_state(window, xdg_toplevel::State::Fullscreen)
         {
             return false;
         }
+        let snap_output = output
+            .filter(|output| **output != self.output && !matches!(side, SnapSide::Viewport(_)))
+            .cloned();
+        let target_output = snap_output.clone().unwrap_or_else(|| self.output.clone());
         let previous = with_extra(window, |extra| extra.placement.side());
-        let target = self.tiling_rect(side, window_frame_limits(window))
+        let same_output = previous.is_none() || self.snap_output_of(window) == target_output;
+        let previous = previous.filter(|_| same_output);
+        let target = self.tiling_rect_on(&target_output, window, side)
             .map(|rect| ssd_client_rect(window, rect, false));
         let same_geometry = target.is_some_and(|rect| {
             self.space.element_location(window) == Some(rect.loc)
@@ -3072,6 +3113,7 @@ impl State {
                 // restore memory and resize tracking unchanged.
                 with_extra(window, |extra| {
                     extra.placement.enter(None, Some(side));
+                    extra.snap_output = None;
                     extra.batch_arranged = false;
                 });
                 self.move_or_remember(window, rect.loc);
@@ -3081,6 +3123,7 @@ impl State {
         let current = original.or_else(|| self.window_geometry_for_restore(window));
         with_extra(window, |extra| {
             extra.placement.enter(current, Some(side));
+            extra.snap_output = if matches!(side, SnapSide::Viewport(_)) { None } else { snap_output };
             // An individual snap (including Snap Assist) supersedes the batch.
             extra.batch_arranged = false;
         });
@@ -3097,7 +3140,8 @@ impl State {
     }
 
     fn reachable_restore_rect(&self, window: &Window, rect: Rectangle<i32, Logical>) -> Rectangle<i32, Logical> {
-        let usable = floating_client_area(window, self.usable_area());
+        let output = self.output_for_rect(rect).unwrap_or_else(|| self.output.clone());
+        let usable = floating_client_area(window, self.output_usable_area(&output));
         let size = fit_size(rect.size, usable);
         let size = window_size_limits(window).clamp(size.w, size.h);
         Rectangle::new(keep_reachable(rect.loc, size, usable), size)
@@ -3320,7 +3364,7 @@ impl State {
             if self.stack.is_visible(window) && self.stack.viewport_enabled() { self.disable_auto_layout(); }
             else if is_viewport_tile(window) { self.unsnap_window(window); }
             self.clear_drag_snap_for(window);
-            let usable = ssd_client_rect(window, self.usable_area(), window_is_fullscreen(window));
+            let usable = ssd_client_rect(window, self.window_usable_area(window), window_is_fullscreen(window));
             let current = self.window_geometry_for_restore(window);
             with_extra(window, |extra| {
                 extra.batch_arranged = false;
@@ -3350,10 +3394,27 @@ impl State {
     }
 
     pub fn set_fullscreen(&mut self, window: &Window, fullscreen: bool) {
+        self.set_fullscreen_on(window, fullscreen, None);
+    }
+
+    /// Fullscreen on `output` when given (xdg-shell and foreign-toplevel may
+    /// name one), else on the output the window is on.
+    pub fn set_fullscreen_on(&mut self, window: &Window, fullscreen: bool, output: Option<&smithay::output::Output>) {
         let Some(toplevel) = window.toplevel() else {
             return;
         };
+        let requested = output.filter(|output| self.space.output_geometry(output).is_some()).cloned();
         if fullscreen == has_state(window, xdg_toplevel::State::Fullscreen) {
+            // An already fullscreen window may ask for another output.
+            if let Some(output) = requested.filter(|output| fullscreen && *output != self.window_output(window)) {
+                let rect = self.output_rect(&output);
+                toplevel.with_pending_state(|state| state.size = Some(rect.size));
+                self.move_or_remember(window, rect.loc);
+                toplevel.send_pending_configure();
+                self.sync_space();
+                self.update_focus();
+                return;
+            }
             toplevel.send_pending_configure();
             return;
         }
@@ -3363,7 +3424,7 @@ impl State {
             if self.stack.is_visible(window) && self.stack.viewport_enabled() { self.disable_auto_layout(); }
             else if is_viewport_tile(window) { self.unsnap_window(window); }
             self.clear_drag_snap_for(window);
-            let output = self.output_geometry();
+            let output = self.output_rect(&requested.unwrap_or_else(|| self.window_output(window)));
             let current = self.window_geometry_for_restore(window);
             let was_maximized = has_state(window, xdg_toplevel::State::Maximized);
             with_extra(window, |extra| {
@@ -3383,7 +3444,7 @@ impl State {
                 self.stack.raise(window);
             }
         } else if window_has_ssd(window, false) && window_is_maximized(window) {
-            let rect = ssd_client_rect(window, self.usable_area(), false);
+            let rect = ssd_client_rect(window, self.window_usable_area(window), false);
             toplevel.with_pending_state(|state| {
                 state.states.unset(xdg_toplevel::State::Fullscreen);
                 state.size = Some(rect.size);
@@ -3637,7 +3698,7 @@ impl State {
         if let Some(hit) = layer_hit(Layer::Overlay) {
             return Some(hit);
         }
-        let fullscreen = if output == &self.output { self.top_fullscreen_window() } else { None };
+        let fullscreen = self.fullscreen_window_on(output);
         let fullscreen_windows = fullscreen.as_ref()
             .map_or_else(Vec::new, |root| self.stack.visible_transient_tree(root));
         if let Some(hit) = fullscreen_windows.iter().rev().find_map(|window| window_hit(window)) {
@@ -3682,7 +3743,7 @@ impl State {
     /// Geometry in logical output coordinates, including inactive windows.
     pub(crate) fn overview_geometry(&self, window: &Window) -> Option<Rectangle<i32, Logical>> {
         if let Some(side) = with_extra(window, |extra| extra.placement.side()) {
-            return self.tiling_rect(side, window_frame_limits(window))
+            return self.tiling_rect(window, side)
                 .map(|rect| ssd_client_rect(window, rect, false));
         }
         overview_window_geometry(&self.space, window)
@@ -4170,7 +4231,7 @@ impl State {
         // otherwise the active-space refit could detach members immediately.
         if members.iter().any(|w| {
             with_extra(w, |extra| extra.placement.side())
-                .and_then(|side| self.tiling_rect(side, window_frame_limits(w)))
+                .and_then(|side| self.tiling_rect(w, side))
                 .is_none()
         }) {
             return false;

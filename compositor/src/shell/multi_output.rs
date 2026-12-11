@@ -8,6 +8,7 @@ use smithay::{
 };
 
 use super::{has_state, ssd_client_rect, with_extra, Window};
+use crate::wm::geometry::SnapSide;
 use crate::ssd::{titlebar_rect, visual_frame_rect, window_has_ssd};
 use crate::state::State;
 
@@ -171,6 +172,12 @@ impl State {
         output
     }
 
+    /// Open a window that is not on screen yet on `output`, for a client
+    /// that asked for fullscreen on a given output before its first map.
+    pub(crate) fn remember_window_output(&self, window: &Window, output: &Output) {
+        with_extra(window, |extra| extra.placement_output = Some(output.clone()));
+    }
+
     /// The output chosen for a window that is about to be shown. Uses the
     /// remembered choice while that output still exists.
     pub(crate) fn placement_output_for(&self, window: &Window) -> Output {
@@ -182,6 +189,64 @@ impl State {
     /// Forget the creation-time output once the window is on screen.
     pub(crate) fn forget_new_window_output(&self, window: &Window) {
         with_extra(window, |extra| extra.placement_output = None);
+    }
+
+    /// Usable areas of the extra outputs, in `extra_outputs` order, to
+    /// notice exclusive-zone changes on any output.
+    pub(crate) fn extra_usable_areas(&self) -> Vec<Rectangle<i32, Logical>> {
+        self.extra_outputs.iter().map(|extra| self.output_usable_area(&extra.output)).collect()
+    }
+
+    /// The output a snapped window tiles on. Workspace arrangements and the
+    /// scrolling layout use the primary output; a keyboard or drag snap
+    /// keeps the output it was made on, or follows the window when that
+    /// output is gone.
+    pub(crate) fn snap_output_of(&self, window: &Window) -> Output {
+        match with_extra(window, |extra| extra.snap_output.clone()) {
+            None => self.output.clone(),
+            Some(output) if self.is_mapped_output(&output) => output,
+            Some(_) => self.window_output(window),
+        }
+    }
+
+    /// Area a snap on `output` divides. The scrolling layout is laid out on
+    /// the primary output only.
+    pub(crate) fn snap_area_on(&self, output: &Output, side: SnapSide) -> Rectangle<i32, Logical> {
+        if matches!(side, SnapSide::Viewport(_)) {
+            self.usable_area()
+        } else {
+            self.output_usable_area(output)
+        }
+    }
+
+    /// The output a drag snap lands on: the one under the pointer, else the
+    /// output of the dragged window.
+    pub(crate) fn drag_snap_output(&self) -> Output {
+        let Some(drag) = self.drag_snap.as_ref() else {
+            return self.output.clone();
+        };
+        self.output_at(drag.pointer)
+            .cloned()
+            .unwrap_or_else(|| self.window_output(&drag.window))
+    }
+
+    /// The fullscreen window shown on `output`: the topmost window on that
+    /// output, or one of its visible ancestors, when it is fullscreen there.
+    /// Always-on-top pins never mask a fullscreen window beneath them. With
+    /// one output this is `top_fullscreen_window`.
+    pub(crate) fn fullscreen_window_on(&self, output: &Output) -> Option<Window> {
+        let on_output = |window: &&Window| self.window_output(window) == *output;
+        let top = self
+            .stack
+            .visible_bottom_to_top()
+            .rev()
+            .filter(on_output)
+            .find(|window| !self.stack.is_pinned(window))
+            .or_else(|| self.stack.visible_bottom_to_top().rev().find(on_output))?;
+        std::iter::once(top)
+            .chain(self.stack.ancestors(top).take_while(|ancestor| self.stack.is_visible(ancestor)))
+            .find(|window| has_state(window, xdg_toplevel::State::Fullscreen) && on_output(window))
+            .cloned()
     }
 
     /// Mapped outputs in a stable left-to-right, top-to-bottom, name order.

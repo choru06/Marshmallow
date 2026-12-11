@@ -412,7 +412,10 @@ impl Dispatch<ZwlrForeignToplevelHandleV1, HandleData> for State {
             handle::Request::UnsetMinimized => state.restore(&window),
             handle::Request::SetMaximized => state.set_maximized(&window, true),
             handle::Request::UnsetMaximized => state.set_maximized(&window, false),
-            handle::Request::SetFullscreen { output: _ } => state.set_fullscreen(&window, true),
+            handle::Request::SetFullscreen { output } => {
+                let output = output.as_ref().and_then(smithay::output::Output::from_resource);
+                state.set_fullscreen_on(&window, true, output.as_ref());
+            }
             handle::Request::UnsetFullscreen => state.set_fullscreen(&window, false),
             handle::Request::Close => {
                 if let Some(toplevel) = window.toplevel() {

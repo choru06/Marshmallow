@@ -195,6 +195,8 @@ pub struct State {
     pub requested_layer: Option<WlSurface>,
     /// Usable area at the last layout pass, to detect exclusive-zone changes.
     pub usable_area: Rectangle<i32, Logical>,
+    /// Usable areas of the extra outputs at the last layout pass.
+    pub(crate) extra_usable_areas: Vec<Rectangle<i32, Logical>>,
 
     // Session lock
     pub lock: LockState,
@@ -541,6 +543,7 @@ impl State {
             requested_window_focus: None,
             requested_layer: None,
             usable_area,
+            extra_usable_areas: Vec::new(),
             lock: LockState::Unlocked,
             lock_epoch: 0,
             lock_surface: None,

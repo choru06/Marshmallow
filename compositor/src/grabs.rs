@@ -285,11 +285,14 @@ impl MoveGrab {
         state.sync_space();
     }
 
-    fn finish(&mut self, state: &mut State, location: Point<f64, Logical>) -> Option<crate::wm::geometry::SnapSide> {
+    /// The snap to apply on release and the output it lands on.
+    fn finish(&mut self, state: &mut State, location: Point<f64, Logical>)
+        -> Option<(crate::wm::geometry::SnapSide, smithay::output::Output)>
+    {
         let target = if self.canceled {
             None
         } else {
-            state.drag_snap_candidate(&self.window).map(|(side, _)| side)
+            state.drag_snap_candidate(&self.window).map(|(side, _)| (side, state.drag_snap_output()))
         };
         // A modifier-only change may leave a custom zone without pointer motion.
         if target.is_none() && !self.canceled && self.has_motion
@@ -308,7 +311,9 @@ impl MoveGrab {
     fn move_origin(&self, state: &State, pointer: Point<f64, Logical>) -> Point<i32, Logical> {
         let delta = pointer - self.start.location;
         let wanted = (self.initial_location.to_f64() + delta).to_i32_round();
-        let area = state.usable_area();
+        // Keep the window reachable on the output under the pointer, so it
+        // can be dragged from one output to another.
+        let area = state.usable_area_at(pointer);
         let raw = crate::shell::keep_window_reachable(&self.window, wanted, self.original.size, area);
         let distance = state.config.window_magnet_distance;
         // An explicit custom-zone gesture (including gaps between zones) or
@@ -359,8 +364,8 @@ impl PointerGrab<State> for MoveGrab {
             // button release. The normal motion path remains floating.
             state.clear_drag_snap();
             handle.unset_grab(self, state, event.serial, event.time, false);
-            if let Some(side) = target {
-                state.snap_window_from_drag(&window, side, original);
+            if let Some((side, output)) = target {
+                state.snap_window_from_drag(&window, side, original, &output);
             }
             restore_pointer_focus(state, handle, &self.window, event.serial, event.time);
         }
@@ -716,9 +721,10 @@ impl State {
             false
         };
         if restored {
-            let restored = restore_drag_origin(rendered, original.size, start.location, self.usable_area());
+            let area = self.usable_area_at(start.location);
+            let restored = restore_drag_origin(rendered, original.size, start.location, area);
             let location = if crate::ssd::window_has_ssd(&window, false) {
-                crate::shell::keep_window_reachable(&window, restored, original.size, self.usable_area())
+                crate::shell::keep_window_reachable(&window, restored, original.size, area)
             } else { restored };
             self.space.map_element(window.clone(), location, true);
         }

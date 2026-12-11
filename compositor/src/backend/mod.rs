@@ -239,7 +239,7 @@ impl State {
         let animation_pending = self.advance_overview_animation();
         self.refresh_overview_cursor();
         let cursor = self.cursor_surface();
-        let fullscreen = self.top_fullscreen_window();
+        let fullscreen = self.fullscreen_window_on(&self.output);
         let pointer_location = self
             .seat
             .get_pointer()
@@ -836,6 +836,7 @@ impl State {
         let window_fades = self.window_fade_scene();
         let close_frames = self.close_animation_frames();
         let focused_window = self.focused_window();
+        let fullscreen = self.extra_outputs.get(index).and_then(|extra| self.fullscreen_window_on(&extra.output));
         let Some(extra) = self.extra_outputs.get_mut(index) else { return };
         if extra.backend.busy() || extra.backend.failed() || extra.backend.is_suspended() || extra.backend.halted()
             || (!extra.dirty && !(pending && extra.lock_epoch != Some(epoch))) { return; }
@@ -848,7 +849,7 @@ impl State {
             output: &extra.output,
             space: &self.space,
             windows: self.stack.visible_bottom_to_top().collect(),
-            fullscreen: Vec::new(),
+            fullscreen: fullscreen.as_ref().map_or_else(Vec::new, |root| self.stack.visible_transient_tree(root)),
             lock: locked.then_some(extra.lock_surface.as_ref()),
             cursor: cursor.as_ref().map(|(surface, pos)| (surface, *pos)),
             named_cursor,
@@ -918,6 +919,7 @@ impl State {
         let window_fades = self.window_fade_scene();
         let close_frames = self.close_animation_frames();
         let focused_window = self.focused_window();
+        let fullscreen = self.extra_outputs.get(index).and_then(|extra| self.fullscreen_window_on(&extra.output));
         let Some(extra) = self.extra_outputs.get_mut(index) else { return };
         let scene = Scene {
             ssd_titlebars: Some(&self.ssd_titlebars),
@@ -925,7 +927,8 @@ impl State {
             usable, viewport_offset, strip_settle_offsets, window_fades, close_frames,
             strip_preview: None,
             output: &extra.output, space: &self.space,
-            windows: self.stack.visible_bottom_to_top().collect(), fullscreen: Vec::new(),
+            windows: self.stack.visible_bottom_to_top().collect(),
+            fullscreen: fullscreen.as_ref().map_or_else(Vec::new, |root| self.stack.visible_transient_tree(root)),
             lock: self.lock.is_locked().then_some(extra.lock_surface.as_ref()),
             cursor: cursor.as_ref().map(|(surface, pos)| (surface, *pos)), named_cursor,
             cursor_paint: &self.constraint_cursor_paint, cursor_size: self.config.cursor.software_size(), cursor_theme: self.config.cursor.theme.as_deref().or(self.inherited_cursor_theme.as_deref()), dnd_icon: None, previews: [None, None], switcher: None, osd: None, drop_preview: None, zoom: None,
@@ -954,7 +957,7 @@ impl State {
         }
         if output_index == 0 {
             let cursor = if overlay_cursor { self.cursor_surface() } else { None };
-            let fullscreen = self.top_fullscreen_window();
+            let fullscreen = self.fullscreen_window_on(&self.output);
             let mut scene = scene!(
                 self,
                 fullscreen.as_ref(),
@@ -992,6 +995,8 @@ impl State {
         let window_fades = self.window_fade_scene();
         let close_frames = self.close_animation_frames();
         let focused_window = self.focused_window();
+        let fullscreen = self.extra_outputs.get(output_index - 1)
+            .and_then(|extra| self.fullscreen_window_on(&extra.output));
         let Some(extra) = self.extra_outputs.get_mut(output_index - 1) else {
             return Err("unknown screencopy output index".into());
         };
@@ -1007,7 +1012,7 @@ impl State {
             output: &extra.output,
             space: &self.space,
             windows: self.stack.visible_bottom_to_top().collect(),
-            fullscreen: Vec::new(),
+            fullscreen: fullscreen.as_ref().map_or_else(Vec::new, |root| self.stack.visible_transient_tree(root)),
             lock: None,
             cursor: cursor.as_ref().map(|(surface, pos)| (surface, *pos)),
             named_cursor,
@@ -1030,7 +1035,7 @@ impl State {
     /// Read one bounded frame without performing file I/O or compression.
     fn capture_frame(&mut self, include_cursor: bool) -> Result<render::CapturedFrame, render::ScreenshotError> {
         let cursor = if include_cursor { self.cursor_surface() } else { None };
-        let fullscreen = self.top_fullscreen_window();
+        let fullscreen = self.fullscreen_window_on(&self.output);
         let mut scene = scene!(
             self,
             fullscreen.as_ref(),
@@ -1054,7 +1059,7 @@ impl State {
             self.clear_recording_capture();
             return Err(render::ScreenshotError::Render("capture is disabled while locking or locked".into()));
         }
-        let fullscreen = self.top_fullscreen_window();
+        let fullscreen = self.fullscreen_window_on(&self.output);
         let mut scene = scene!(self, fullscreen.as_ref(), None);
         scene.named_cursor = None;
         match &mut self.backend {

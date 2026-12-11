@@ -11,6 +11,7 @@ use smithay::{
         find_popup_root_surface, PopupKeyboardGrab, PopupKind, PopupManager, PopupPointerGrab, Window,
     },
     input::{pointer::Focus, Seat},
+    output::Output,
     reexports::{
         wayland_protocols::xdg::{
             decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode as DecorationMode,
@@ -219,12 +220,18 @@ impl XdgShellHandler for State {
         }
     }
 
-    fn fullscreen_request(&mut self, surface: ToplevelSurface, _output: Option<WlOutput>) {
-        // Stage 0 has exactly one output, so the requested output is irrelevant.
+    fn fullscreen_request(&mut self, surface: ToplevelSurface, output: Option<WlOutput>) {
+        // A client may name the output; an unknown or unmapped one is ignored.
+        let output = output.as_ref().and_then(Output::from_resource)
+            .filter(|output| self.space.output_geometry(output).is_some());
         match self.window_for_surface(surface.wl_surface()) {
-            Some(window) if self.stack.contains(&window) => self.set_fullscreen(&window, true),
+            Some(window) if self.stack.contains(&window) => self.set_fullscreen_on(&window, true, output.as_ref()),
             _ => {
-                let size = self.window_for_surface(surface.wl_surface())
+                let window = self.window_for_surface(surface.wl_surface());
+                if let (Some(window), Some(output)) = (&window, &output) {
+                    self.remember_window_output(window, output);
+                }
+                let size = window
                     .map_or_else(|| self.output_geometry().size, |window| self.window_output_geometry(&window).size);
                 surface.with_pending_state(|state| {
                     state.states.set(xdg_toplevel::State::Fullscreen);
