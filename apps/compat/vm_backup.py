@@ -273,12 +273,16 @@ def write_manifest(fd, req, *, before_publish=None):
     # Atomic visibility of a complete manifest, never replace. Keep the
     # written inode pinned through publication, cleanup and directory sync.
     temporary = MANIFEST_TEMP
-    child = os.open(temporary, WRITE_FLAGS, 0o600, dir_fd=fd)
+    # Read back the bounded manifest on the same inode: link/unlink change
+    # ctime legitimately, which otherwise hides same-size, same-mtime edits.
+    flags = (WRITE_FLAGS & ~os.O_WRONLY) | os.O_RDWR
+    child = os.open(temporary, flags, 0o600, dir_fd=fd)
     try:
+        os.fchmod(child, 0o600)
         with os.fdopen(child, "wb", closefd=False) as stream:
             stream.write(raw)
             stream.flush()
-            written = file_stamp(os.fstat(child))
+            written = _copied_stamp(os.fstat(child))
             os.fsync(child)
         if before_publish is not None:
             before_publish()
@@ -289,6 +293,8 @@ def write_manifest(fd, req, *, before_publish=None):
         os.link(f"/proc/self/fd/{child}", MANIFEST, dst_dir_fd=fd, follow_symlinks=True)
         linked = os.fstat(child)
         if (linked.st_nlink != 2 or file_stamp(linked)[:-1] != written[:-1]
+                or os.pread(child, len(raw) + 1, 0) != raw
+                or file_stamp(os.fstat(child)) != file_stamp(linked)
                 or file_stamp(os.stat(temporary, dir_fd=fd, follow_symlinks=False)) != file_stamp(linked)):
             raise CompatError("공개 중 백업 manifest가 변경되었습니다.")
         os.unlink(temporary, dir_fd=fd)
@@ -297,7 +303,8 @@ def write_manifest(fd, req, *, before_publish=None):
         if receipt.st_nlink != 1 or file_stamp(receipt)[:-1] != written[:-1]:
             raise CompatError("공개된 백업 manifest가 변경되었습니다.")
         os.fsync(fd)
-        if (file_stamp(os.fstat(child)) != file_stamp(receipt)
+        if (os.pread(child, len(raw) + 1, 0) != raw
+                or _copied_stamp(os.fstat(child)) != file_stamp(receipt)
                 or file_stamp(os.stat(MANIFEST, dir_fd=fd, follow_symlinks=False)) != file_stamp(receipt)):
             raise CompatError("공개된 백업 manifest가 변경되었습니다.")
     finally:

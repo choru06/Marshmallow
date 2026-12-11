@@ -73,6 +73,53 @@ class ManifestPublicationTests(unittest.TestCase):
         self.assertEqual(self.manifest.read_bytes(), self.foreign)
         self.assertEqual(json.loads((self.root / 'approved').read_bytes())['request']['disk'], 'disk.raw')
 
+    def change_manifest_preserving_mtime(self):
+        info = self.manifest.stat()
+        raw = self.manifest.read_bytes()
+        changed = raw.replace(b'disk.raw', b'evil.raw')
+        self.assertNotEqual(changed, raw)
+        self.assertEqual(len(changed), len(raw))
+        self.manifest.write_bytes(changed)
+        os.utime(self.manifest, ns=(info.st_atime_ns, info.st_mtime_ns))
+        return changed
+
+    def test_same_size_edit_during_link_is_not_success(self):
+        link = os.link
+        changed = []
+
+        def publish(*args, **kwargs):
+            link(*args, **kwargs)
+            changed.append(self.change_manifest_preserving_mtime())
+
+        with patch.object(vm_backup.os, 'link', side_effect=publish):
+            with self.assertRaises(CompatError):
+                self.write()
+        self.assertEqual(self.manifest.read_bytes(), changed[0])
+        self.assertEqual(self.stage.read_bytes(), changed[0])
+
+    def test_same_size_edit_during_unlink_is_not_success(self):
+        unlink = os.unlink
+        changed = []
+
+        def cleanup(*args, **kwargs):
+            unlink(*args, **kwargs)
+            changed.append(self.change_manifest_preserving_mtime())
+
+        with patch.object(vm_backup.os, 'unlink', side_effect=cleanup):
+            with self.assertRaises(CompatError):
+                self.write()
+        self.assertEqual(self.manifest.read_bytes(), changed[0])
+        self.assertFalse(self.stage.exists())
+
+    def test_restrictive_umask_still_publishes_private_readable_manifest(self):
+        previous = os.umask(0o777)
+        try:
+            self.write()
+        finally:
+            os.umask(previous)
+        self.assertEqual(stat.S_IMODE(self.manifest.stat().st_mode), 0o600)
+        self.assertEqual(json.loads(self.manifest.read_bytes())['request']['disk'], 'disk.raw')
+
     def test_normal_publication_and_collision(self):
         self.write()
         raw = self.manifest.read_bytes()
