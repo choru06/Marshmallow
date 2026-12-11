@@ -208,12 +208,28 @@ Scope {
     property double helperStarted: 0
     // A stopped helper still owns its exit until the deferred callback
     // consumes it. Keep reservation/retirement non-notifying.
-    readonly property var helperGate: ({pending:false,launching:false,retiring:false,stopSignal:0})
+    readonly property var helperGate: ({pending:false,launching:false,retiring:false,stopSignal:0,
+        started:false,startExpired:false,settling:false,role:"",program:""})
     function helperPending() {
-        return helperGate.launching || helperGate.retiring || (helperGate.pending && !helper.running);
+        return helperGate.launching || helperGate.retiring || helperGate.settling
+            || (helperGate.pending && !helper.running);
     }
     function reconcile() {
-        if (destroying || helperPending()) return;
+        if (destroying) return;
+        // A deferred PostReloadHook request has no QProcess yet. Retire it
+        // when its intent changes rather than allowing the old filter to start.
+        if (helperGate.pending && !helperGate.started && !helper.running
+                && !helperGate.launching && !helperGate.retiring && !helperStopping
+                && (!supported || desired !== helperTemperature
+                    || backend !== helperGate.role || programs[backend] !== helperGate.program)) {
+            helperGate.stopSignal = 15;
+            helperStopping = true;
+            settle.stop();
+            helper.running = false;
+            Qt.callLater(helperExited);
+            return;
+        }
+        if (helperPending()) return;
         if (!settings.enabled) {
             retryTimer.stop();
             gaveUp = false;
@@ -406,9 +422,16 @@ Scope {
             helperReady = false;
             helperStopping = false;
             helperGate.stopSignal = 0;
+            helperGate.started = false;
+            helperGate.startExpired = false;
+            helperGate.role = role;
+            helperGate.program = program;
             helperStarted = Date.now();
             phase = "starting";
             helper.command = command;
+            // QProcess can exist before its started signal. Bound startup
+            // separately from the post-start stability interval.
+            settle.interval = 8000;
             settle.restart();
             // A synchronous observer may disable or change the filter.
             if (destroying || !supported || desired !== kelvin || backend !== role || programs[role] !== program) {
@@ -421,10 +444,9 @@ Scope {
             helper.running = true;
         } finally {
             helperGate.launching = false;
-            if (dispatched) {
-                if (!helper.running) Qt.callLater(helperExited);
-                else Qt.callLater(reconcile);
-            }
+            // running=false can also be a deferred PostReloadHook launch.
+            // The actual exit signal or the bounded startup deadline owns retirement.
+            if (dispatched && helper.running) Qt.callLater(reconcile);
         }
     }
     function stopHelper() {
@@ -444,8 +466,48 @@ Scope {
         signalProcess(helper, 9);
     }
     function helperStartedProcess() {
-        if (destroying || helperStopping)
-            signalProcess(helper, helperGate.stopSignal || 15);
+        if (destroying || helperStopping || helperGate.startExpired) {
+            signalProcess(helper, helperGate.startExpired ? 9 : helperGate.stopSignal || 15);
+            return;
+        }
+        if (!helperGate.pending || helperGate.retiring || helperGate.started || !helper.running) return;
+        if (!supported || desired === 0 || backend !== helperGate.role
+                || programs[backend] !== helperGate.program) { stopHelper(); return; }
+        helperGate.started = true;
+        helperStarted = Date.now();
+        if (destroying || helperStopping || !helper.running || !helperGate.pending) return;
+        settle.interval = 1500;
+        if (!destroying && !helperStopping && helper.running && helperGate.pending) settle.restart();
+    }
+    function settleHelper() {
+        if (destroying || helperStopping || helperGate.retiring || helperGate.settling
+                || !helperGate.pending || helperGate.startExpired || helperReady) return;
+        if (!helperGate.started) {
+            // The startup deadline expired, not the stability interval.
+            // Cancel a pending launch and kill a late started child safely.
+            helperGate.startExpired = true;
+            settle.stop();
+            if (helper.running) signalProcess(helper, 9);
+            else helper.running = false;
+            if (!helper.running) Qt.callLater(helperExited);
+            return;
+        }
+        const current = () => !destroying && !helperStopping && helper.running
+            && helperGate.pending && helperGate.started && !helperGate.retiring;
+        if (!current()) return;
+        helperGate.settling = true;
+        try {
+            applied = helperTemperature;
+            if (!current()) return;
+            phase = "on";
+            if (!current()) return;
+            if (!gaveUp) message = "";
+            if (!current()) return;
+            helperReady = true;
+        } finally {
+            helperGate.settling = false;
+            if (!destroying) Qt.callLater(reconcile);
+        }
     }
     function helperExited() {
         if (helper.running || !helperGate.pending || helperGate.launching || helperGate.retiring) return;
@@ -459,6 +521,8 @@ Scope {
             applied = 0;
             helperStopping = false;
             helperGate.stopSignal = 0;
+            helperGate.started = false;
+            helperGate.startExpired = false;
             if (destroying) return;
             if (expected || desired === 0) {
                 if (desired === 0) phase = "off";
@@ -493,18 +557,12 @@ Scope {
         onStarted: night.helperStartedProcess()
         onRunningChanged: if (!running) Qt.callLater(night.helperExited)
     }
-    // A helper that stays up this long has taken the display.
+    // Bound startup, then wait the full stability interval after started.
     Timer {
         id: settle
+        objectName: "nightLightSettle"
         interval: 1500
-        onTriggered: {
-            if (!helper.running) return;
-            night.helperReady = true;
-            night.applied = night.helperTemperature;
-            night.phase = "on";
-            if (!night.gaveUp) night.message = "";
-            night.reconcile();
-        }
+        onTriggered: night.settleHelper()
     }
     Timer {
         id: stopDeadline
@@ -549,6 +607,7 @@ Scope {
         settle.stop();
         if (identity) runDetached(identity);
         if (helper.running) signalProcess(helper, 15);
+        else helper.running = false; // cancel a deferred targetRunning request
         applied = 0;
         phase = "off";
     }

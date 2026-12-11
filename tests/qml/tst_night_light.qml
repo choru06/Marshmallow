@@ -253,6 +253,7 @@ Item {
             tryCompare(control, "running", true);
             finish(control, 1);
             tryCompare(helper, "running", true);
+            helper.started();
             tryCompare(state, "phase", "on", 4000);
             let reverted = false;
             let launches = 0;
@@ -296,6 +297,7 @@ Item {
             tryCompare(helper, "running", true);
             compare(helper.command, ["hyprsunset", "-t", "4000"]);
             compare(state.phase, "starting");
+            helper.started();
             tryCompare(state, "phase", "on", 4000);
             compare(state.applied, 4000);
             verify(!state.external);
@@ -333,6 +335,7 @@ Item {
             tryCompare(control, "running", true);
             finish(control, 1);
             tryCompare(helper, "running", true);
+            helper.started();
             tryCompare(state, "phase", "on", 4000);
             enable({nightLightTemperature: 3000});
             tryCompare(control, "running", true);
@@ -370,6 +373,7 @@ Item {
             tryCompare(control, "running", true);
             finish(control, 1);
             tryCompare(helper, "running", true);
+            helper.started();
             tryCompare(state, "phase", "on", 4000);
             state.failures = 4;
             const retire = () => {
@@ -406,6 +410,7 @@ Item {
             tryCompare(control, "running", true);
             finish(control, 1);
             tryCompare(helper, "running", true);
+            helper.started();
             tryCompare(state, "phase", "on", 4000);
             compare(state.applied, 4000);
             enable({nightLightTemperature: 3000});
@@ -423,6 +428,7 @@ Item {
             helper.running = false;
             tryCompare(helper, "running", true);
             compare(helper.command, ["hyprsunset", "-t", "4000"]);
+            helper.started();
             tryCompare(state, "phase", "on", 4000);
             compare(state.applied, 4000);
             compare(state.failures, 0);
@@ -534,6 +540,7 @@ Item {
             tryCompare(helper, "running", true);
             compare(helper.command, ["gammastep", "-m", "wayland", "-l", "0:0", "-t", "3500:3500", "-r"]);
             verify(!proc(state, "nightLightControl").running, "hyprctl is Hyprland-only");
+            helper.started();
             tryCompare(state, "phase", "on", 4000);
             config.applyOptions(config.normalized({nightLightEnabled: true, nightLightTemperature: 2800}));
             tryCompare(helper, "sentSignals", [15]);
@@ -617,6 +624,50 @@ Item {
             compare(helper.sentSignals,[9]);
             helper.running=false;
             state.shutdown();
+        }
+
+        function test_delayed_helper_start_owns_the_entire_stability_interval() {
+            const state = make({compositor: "niri", autoProbe: false,
+                installed: ({hyprsunset:false, hyprctl:false, gammastep:true, wlsunset:false})});
+            const helper = proc(state, "nightLightHelper");
+            const settle = proc(state, "nightLightSettle");
+            enable();
+            tryCompare(helper, "running", true);
+            compare(settle.interval, 8000);
+            // A QProcess may be Starting while running is already true.
+            wait(1700);
+            verify(!state.helperReady);
+            compare(state.applied, 0);
+            compare(state.phase, "starting");
+            helper.started();
+            compare(settle.interval, 1500);
+            verify(!state.helperReady);
+            tryCompare(state, "phase", "on", 4000);
+            compare(state.applied, 4000);
+            verify(state.helperReady);
+        }
+
+        function test_helper_start_timeout_never_claims_filter_and_kills_late_child() {
+            const state = make({compositor: "niri", autoProbe: false,
+                installed: ({hyprsunset:false, hyprctl:false, gammastep:true, wlsunset:false})});
+            const helper = proc(state, "nightLightHelper");
+            const retry = proc(state, "nightLightRetry");
+            enable();
+            tryCompare(helper, "running", true);
+            helper.processId = 0;
+            state.settleHelper();
+            verify(!state.helperReady);
+            compare(state.applied, 0);
+            compare(helper.sentSignals, []);
+            // Model a QProcess that starts before termination is observed.
+            helper.running = true;
+            helper.processId = 1234;
+            helper.started();
+            compare(helper.sentSignals, [9]);
+            helper.running = false;
+            tryCompare(retry, "running", true);
+            compare(state.failures, 1);
+            verify(!state.helperReady);
         }
 
         function test_crashing_helper_backs_off_then_gives_up_visibly() {
