@@ -51,6 +51,7 @@ compositor/
 - 최대화는 사용 가능 영역을 채우고, bar·dock의 exclusive zone이 바뀌면 다시 맞춥니다. 전체화면은 출력 전체이며 top 레이어 위에 그립니다. 최소화하면 Space에서 빼고 스택에 남깁니다. 활성화 요청(xdg-activation)이나 `restore-minimized`로 되돌립니다.
 - 키보드 포커스 우선순위: 잠금 중에는 잠금 화면만 → top·overlay의 `exclusive` 레이어(위쪽 층·최근 것 우선) → 사용자가 누른 `on_demand` 레이어 → 사용자가 고른 전면 창 가족의 창(없으면 맨 위 창). bottom·background의 exclusive는 포커스를 빼앗지 않습니다.
 - 잠금: `ext-session-lock`을 받으면 다음 프레임부터 잠금 화면(없으면 검은 화면)만 그린 뒤 `locked`를 보냅니다. 잠금 클라이언트가 죽어도 잠금은 유지됩니다. 잠금 중 키 바인딩은 `quit`만 동작합니다.
+- 잠금은 한 번에 잠금 객체 하나만 가집니다. 그 객체의 클라이언트가 살아 있는 동안 들어온 두 번째 잠금은 `finished`로 거절하고, 거절된 객체가 만든 잠금 표면은 그리지도 포커스를 주지도 않습니다. 잠금 해제(`unlock_and_destroy`)는 잠금을 가진 객체가 `locked`를 받은 뒤에만 받으며, 그 밖의 해제 요청은 `invalid_unlock` 오류로 끊고 잠금을 유지합니다. 원래 잠금 클라이언트가 끝난 뒤에만 새 잠금 클라이언트가 이어받을 수 있습니다.
 - 샌드박스(security-context) 클라이언트는 layer-shell·session-lock·데이터 제어·입력기·가상 키보드·외부 창 목록 전역을 볼 수 없습니다.
 
 ## 실제로 광고하는 프로토콜

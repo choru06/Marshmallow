@@ -404,6 +404,7 @@ pub(crate) struct TestClientState {
     pub registry_interfaces: Vec<String>,
     pub lock_manager: Option<ExtSessionLockManagerV1>,
     pub locked: bool,
+    pub lock_finished: bool,
     pub lock_configures: Vec<(ExtSessionLockSurfaceV1, u32, u32, u32)>,
     pub keyboard_repeat: Option<(i32, i32)>,
     pub keymap_events: usize,
@@ -594,8 +595,10 @@ impl Dispatch<ZwlrLayerSurfaceV1, ()> for TestClientState {
 impl Dispatch<ExtSessionLockV1, ()> for TestClientState {
     fn event(state: &mut Self, _: &ExtSessionLockV1, event: ext_session_lock_v1::Event,
              _: &(), _: &Connection, _: &QueueHandle<Self>) {
-        if let ext_session_lock_v1::Event::Locked = event {
-            state.locked = true;
+        match event {
+            ext_session_lock_v1::Event::Locked => state.locked = true,
+            ext_session_lock_v1::Event::Finished => state.lock_finished = true,
+            _ => {}
         }
     }
 }

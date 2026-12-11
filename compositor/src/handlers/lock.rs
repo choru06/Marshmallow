@@ -2,20 +2,34 @@
 //! ext-session-lock: the Marshmallow lock screen (`LockScreen.qml`).
 //!
 //! While locked only the lock surface is rendered, receives input and holds
-//! keyboard focus. If the locking client dies the session stays locked, as
-//! the protocol requires; a new lock client can take over.
+//! keyboard focus. One lock object holds the session at a time: a second
+//! lock gets `finished`, and only the holder may map lock surfaces or unlock,
+//! after `locked` was sent. If the holding client dies the session stays
+//! locked, as the protocol requires, and a new lock client can take over.
 
 use smithay::{
-    delegate_session_lock,
     desktop::PopupUngrabStrategy,
     input::pointer::{CursorImageStatus, MotionEvent},
-    reexports::wayland_server::{protocol::{wl_output::WlOutput, wl_surface::WlSurface}, Resource},
+    reexports::{
+        wayland_protocols::ext::session_lock::v1::server::{
+            ext_session_lock_manager_v1::ExtSessionLockManagerV1,
+            ext_session_lock_surface_v1::ExtSessionLockSurfaceV1,
+            ext_session_lock_v1::{self, ExtSessionLockV1},
+        },
+        wayland_server::{
+            backend::ClientId,
+            delegate_dispatch, delegate_global_dispatch,
+            protocol::{wl_output::WlOutput, wl_surface::WlSurface},
+            Client, DataInit, Dispatch, DisplayHandle, Resource,
+        },
+    },
     utils::SERIAL_COUNTER,
     wayland::session_lock::{
-        LockSurface, SessionLockHandler, SessionLockManagerState, SessionLocker,
+        ExtLockSurfaceUserData, LockSurface, SessionLockHandler, SessionLockManagerGlobalData,
+        SessionLockManagerState, SessionLockState, SessionLocker,
     },
 };
-use tracing::info;
+use tracing::{info, warn};
 
 use crate::state::{LockState, State};
 
@@ -25,7 +39,18 @@ impl SessionLockHandler for State {
     }
 
     fn lock(&mut self, confirmation: SessionLocker) {
+        if self.lock.is_locked()
+            && self.lock_owner.as_ref().is_some_and(|owner| owner.is_alive())
+        {
+            // Smithay does not refuse a second lock. Replacing a live holder
+            // would let any client lock and immediately unlock the session;
+            // dropping the locker sends `finished` instead.
+            warn!("session lock refused: another lock client holds the session");
+            drop(confirmation);
+            return;
+        }
         info!("session lock requested");
+        self.lock_owner = Some(confirmation.ext_session_lock().clone());
         self.invalidate_activation_tokens();
         // `locked` is sent by `render_frame` once a locked frame is shown.
         self.clear_drag_snap();
@@ -57,6 +82,7 @@ impl SessionLockHandler for State {
 
     fn unlock(&mut self) {
         info!("session unlocked");
+        self.lock_owner = None;
         self.invalidate_activation_tokens();
         self.lock_epoch = self.lock_epoch.wrapping_add(1);
         self.lock = LockState::Unlocked;
@@ -74,6 +100,19 @@ impl SessionLockHandler for State {
     }
 
     fn new_surface(&mut self, surface: LockSurface, wl_output: WlOutput) {
+        if self.ignore_lock_surface {
+            // Configure the surface so a client that raced the `finished`
+            // event stays valid, but never show or focus it.
+            let output = smithay::output::Output::from_resource(&wl_output);
+            let size = output
+                .and_then(|output| self.space.output_geometry(&output))
+                .map_or_else(|| self.output_geometry().size, |geometry| geometry.size);
+            surface.with_pending_state(|state| {
+                state.size = Some((size.w.max(1) as u32, size.h.max(1) as u32).into());
+            });
+            surface.send_configure();
+            return;
+        }
         let Some(output) = smithay::output::Output::from_resource(&wl_output) else { return };
         if output == self.output {
             self.configure_lock_surface(&surface);
@@ -93,7 +132,59 @@ impl SessionLockHandler for State {
         self.refresh_workspace_pointer();
     }
 }
-delegate_session_lock!(State);
+
+// `delegate_session_lock!` without its `ext_session_lock_v1` dispatch, which
+// is wrapped below.
+delegate_global_dispatch!(State: [ExtSessionLockManagerV1: SessionLockManagerGlobalData] => SessionLockManagerState);
+delegate_dispatch!(State: [ExtSessionLockManagerV1: ()] => SessionLockManagerState);
+delegate_dispatch!(State: [ExtSessionLockSurfaceV1: ExtLockSurfaceUserData] => SessionLockManagerState);
+
+/// Smithay 0.7 runs `unlock` for `unlock_and_destroy` from any lock object,
+/// even after posting `invalid_unlock`, and maps lock surfaces from any lock
+/// object. Both are gated on the lock object that holds the session.
+impl Dispatch<ExtSessionLockV1, SessionLockState> for State {
+    fn request(
+        state: &mut Self,
+        client: &Client,
+        lock: &ExtSessionLockV1,
+        request: ext_session_lock_v1::Request,
+        data: &SessionLockState,
+        dh: &DisplayHandle,
+        data_init: &mut DataInit<'_, Self>,
+    ) {
+        let holder = state.lock_owner.as_ref() == Some(lock);
+        match &request {
+            ext_session_lock_v1::Request::UnlockAndDestroy
+                if !(holder && matches!(state.lock, LockState::Locked)) =>
+            {
+                warn!("refused unlock from a lock object that does not hold a confirmed lock");
+                lock.post_error(
+                    ext_session_lock_v1::Error::InvalidUnlock,
+                    "This lock object does not hold a confirmed session lock.",
+                );
+                return;
+            }
+            ext_session_lock_v1::Request::GetLockSurface { .. } if !holder => {
+                state.ignore_lock_surface = true;
+                <SessionLockManagerState as Dispatch<ExtSessionLockV1, SessionLockState, State>>::request(
+                    state, client, lock, request, data, dh, data_init,
+                );
+                state.ignore_lock_surface = false;
+                return;
+            }
+            _ => {}
+        }
+        <SessionLockManagerState as Dispatch<ExtSessionLockV1, SessionLockState, State>>::request(
+            state, client, lock, request, data, dh, data_init,
+        );
+    }
+
+    fn destroyed(state: &mut Self, client: ClientId, lock: &ExtSessionLockV1, data: &SessionLockState) {
+        <SessionLockManagerState as Dispatch<ExtSessionLockV1, SessionLockState, State>>::destroyed(
+            state, client, lock, data,
+        );
+    }
+}
 
 impl State {
     pub(super) fn cancel_session_input(&mut self) {

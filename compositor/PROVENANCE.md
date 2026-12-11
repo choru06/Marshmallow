@@ -32,7 +32,7 @@
 | --- | --- |
 | `src/wm/focus.rs` | wlr-layer-shell-unstable-v1 XML의 `keyboard_interactivity` 설명(top·overlay의 exclusive, on_demand), ext-session-lock-v1 XML |
 | `src/wm/stack.rs`, `src/wm/geometry.rs` | 마시멜로의 떠 있는 창 규칙(이 문서와 docs/COMPOSITOR.ko.md) |
-| `src/handlers/lock.rs`, `src/backend/mod.rs`의 `locked` 시점 | ext-session-lock-v1 XML(`locked`는 일반 내용이 더 보이지 않을 때 보냄, 잠금 클라이언트가 죽어도 잠금 유지) |
+| `src/handlers/lock.rs`, `src/backend/mod.rs`의 `locked` 시점 | ext-session-lock-v1 XML(`locked`는 일반 내용이 더 보이지 않을 때 보냄, 잠금 클라이언트가 죽어도 잠금 유지, 다른 잠금 객체가 있으면 `finished`, `locked` 전 해제는 `invalid_unlock`). `ext_session_lock_v1` 요청을 잠금 소유자 기준으로 거르는 래퍼는 Smithay 0.7.0 `wayland/session_lock`의 동작(두 번째 잠금을 막지 않고, `invalid_unlock`을 보낸 뒤에도 `unlock`을 호출함)을 읽고 독자 작성했으며, 나머지 요청은 Smithay 구현에 그대로 넘깁니다. |
 | `src/shell.rs`, `src/config.rs`, `src/cli.rs`, `src/spawn.rs`, `src/backend/headless.rs`, `tests/headless.rs` | 위 규칙과 Smithay 0.7 API 문서 |
 | `src/wm/geometry.rs`, `src/shell.rs`, `src/config.rs`, `src/input.rs` (자유 창 위치 정렬) | [Apple 창 배치 단축키 공식 문서](https://support.apple.com/en-gb/guide/mac-help/mchl9674d0b0/26/mac/26)의 중앙 정렬 동작을 참고해 마시멜로의 기존 논리 좌표·사용 영역·포커스 규칙 위에서 독자 작성. 외부 구현 코드를 읽거나 복사하지 않음. |
 | `src/wm/geometry.rs`, `src/config.rs` (사용자 정의 스냅 영역) | 마시멜로의 기존 스냅 정책 및 상대 좌표 명세. [Microsoft PowerToys FancyZones 공개 사용 문서](https://learn.microsoft.com/en-us/windows/powertoys/fancyzones)의 사용자 지정 영역 개념을 참고; 외부 코드 복사 없음. |
