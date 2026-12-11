@@ -20,6 +20,7 @@ SETTINGS = 'marshmallow-touch.json'
 FOLDER = 'marshmallow-settings-snapshots'
 LIMIT = 4 * 1024 * 1024
 MAX_SNAPSHOTS = 32
+MAX_DIRECTORY_ENTRIES = 256
 NAME = re.compile(r'snap-[0-9a-f]{32}\.json')
 SCHEMA = 5
 GROUPS = {
@@ -263,11 +264,11 @@ class Store:
         finally:
             os.close(folder)
 
-    def _list(self, folder):
+    def _list(self, folder, *, reserve_entries=0):
         rows = []
         with os.scandir(folder) as entries:
             for index, entry in enumerate(entries):
-                if index >= 256:
+                if index >= MAX_DIRECTORY_ENTRIES - reserve_entries:
                     raise ValueError('snapshot directory entry limit reached')
                 if not NAME.fullmatch(entry.name):
                     continue
@@ -281,12 +282,20 @@ class Store:
         with self._folder() as folder:
             return [] if folder is None else self._list(folder)
 
+    def _check_archive_capacity(self, folder, *, reserve_entries=0, reserve_snapshots=0):
+        if len(self._list(folder, reserve_entries=reserve_entries)) > MAX_SNAPSHOTS - reserve_snapshots:
+            raise ValueError('snapshot limit reached; archive copies manually before retrying')
+
     def _archive(self, raw):
         with self._folder(create=True) as folder:
-            if len(self._list(folder)) >= MAX_SNAPSHOTS:
-                raise ValueError('snapshot limit reached; archive copies manually before retrying')
+            # Reserve both names: the stage and its published hard link can
+            # coexist after a crash. Even that state must remain listable.
+            self._check_archive_capacity(folder, reserve_entries=2, reserve_snapshots=1)
             name = 'snap-' + uuid.uuid4().hex + '.json'
             with _stage(folder, raw) as (temp, fd, written, remove):
+                # The stage already occupies one slot. Recheck before linking
+                # in case a writer outside our settings lock added entries.
+                self._check_archive_capacity(folder, reserve_entries=1, reserve_snapshots=1)
                 self._verify_folder(folder)
                 _verify_stage(folder, temp, fd, written)
                 # Use the existing pinned-inode publication pattern. The
@@ -296,6 +305,7 @@ class Store:
                     remove()
                 finally:
                     receipt = _sync_published(folder, name, fd, written)
+                self._check_archive_capacity(folder)
                 self._verify_folder(folder)
                 info = os.fstat(folder)
                 return name, (info.st_dev, info.st_ino), receipt
@@ -305,6 +315,7 @@ class Store:
         with self._folder() as folder:
             if folder is None:
                 raise ValueError('rollback snapshot disappeared')
+            self._check_archive_capacity(folder)
             info = os.fstat(folder)
             if ((info.st_dev, info.st_ino) != folder_id
                     or _stamp(os.stat(name, dir_fd=folder, follow_symlinks=False)) != receipt):

@@ -103,7 +103,7 @@ Ubuntu/Debian 빌드 의존성: `libseat-dev libinput-dev` (기존 compositor �
 cargo build --locked --features native-session --manifest-path compositor/Cargo.toml
 ```
 
-**전용 활성 VT/테스트 장치에서만 실행하십시오.** 현재 사용 중인 그래픽 세션이나 장치의 활성 CRTC/plane/connector는 변경하지 않고 거부합니다. 이 제한으로 fbcon 등이 이미 출력에 연결된 일반 VT에서도 시작을 거부할 수 있습니다. 세션 관리자의 정상적인 장치 접근 권한이 필요하며 root 실행이나 DRM master 강제 획득을 권장하지 않습니다.
+**활성 출력 인계:** libseat는 현재 활성 세션에만 DRM 장치를 넘기므로, 장치를 연 세션 소유자가 fbcon·Plymouth·로그인 매니저가 켜 둔 CRTC를 넘겨받는 것이 기본 동작입니다. 일반 TTY나 로그인 매니저에서 별도 옵션 없이 시작하며, 이때 같은 CRTC에 남은 이전 커서·오버레이 plane은 떼어 내고 primary plane 회전은 0도로 되돌리는 전체 modeset을 한 번의 Atomic commit으로 적용합니다. 다른 CRTC에서 쓰이는 connector와 plane은 건드리지 않습니다. 전용 테스트 seat에서 예전처럼 활성 CRTC/plane/connector가 있으면 거부하려면 `--require-idle-output`을 붙입니다(`--allow-active-takeover`와 함께 쓸 수 없음). `--allow-active-takeover`는 이전 실행 명령과의 호환을 위해 그대로 받지만 이제 기본값과 같습니다. 세션 관리자의 정상적인 장치 접근 권한이 필요하며 root 실행이나 DRM master 강제 획득을 권장하지 않습니다.
 
 ```sh
 marshmallow-compositor --backend headless --no-autostart --headless-gles \
@@ -157,9 +157,23 @@ marshmallow-compositor --backend headless --no-autostart --headless-gles \
 - `--render-node auto`: 선택된 primary GPU의 sibling render node를 선택합니다.
 - `--input-auto`: libinput의 Udev 모드로 현재 seat의 입력 장치를 자동 탐색하고 연결/분리를 처리합니다. `--input-device`와 함께 사용할 수 없습니다.
 - 물리 장치별 키/버튼 소유권을 추적하여 같은 키를 여러 키보드가 누르는 경우 최초 press 및 최종 release만 Wayland에 전달합니다. 분리 시 해당 장치의 남은 키/버튼을 release하고 터치 장치 분리 시 현재 터치 시퀀스를 취소합니다.
-- 선택된 DRM 장치의 제거 또는 커넥터 연결/모드 상실은 안전 종료로 처리합니다. 다른 GPU의 Udev 이벤트는 무시합니다. 현재는 실행 중 출력 추가, 모드 재협상, 자동 재연결 및 VT 복귀를 지원하지 않습니다.
+- 선택된 DRM 장치의 제거는 안전 종료로 처리합니다. 커넥터 분리나 모드 상실은 세션을 끝내지 않고 그 출력만 멈춥니다(아래 "KMS 오류 복구"). 다른 GPU의 Udev 이벤트는 무시합니다. 현재는 실행 중 출력 추가와 모드 재협상을 지원하지 않습니다.
 
 실제 테스트에서는 두 키보드에서 동일한 modifier 키를 누른 후 하나를 제거하고 나머지 키를 놓는 경우, 마우스 버튼 누름 중 분리, 터치 중 분리, 다른 GPU 변경, 선택된 모니터 분리를 확인하십시오. CI의 입력 소유권 단위 테스트는 실제 evdev/Udev 하드웨어 시험을 대체하지 않습니다.
+
+### KMS 오류 복구
+
+네이티브 세션(`--native-output`)에서는 한 번의 KMS 오류로 세션 전체를 끝내지 않습니다. 오류가 난 출력만 멈추고 다시 시도합니다.
+
+- **렌더링·page flip 오류:** 해당 출력의 대기 중 flip을 버리고 damage를 초기화한 뒤 50ms부터 두 배씩, 최대 2초 간격으로 다시 시도합니다. 같은 출력에서 8번 다시 시도해도 계속 실패하면(9번째 실패) primary 출력은 세션을 안전 종료하고, 추가 출력은 그 출력만 제거합니다. 성공한 프레임이 하나라도 나오면 실패 횟수를 0으로 되돌립니다.
+- **EBUSY·EAGAIN·EINTR:** 커널이 잠시 거절한 것으로 보고 출력을 오류 상태로 표시하지 않은 채 같은 버퍼로 다시 시도합니다. 다른 errno는 출력을 오류 상태로 표시하고, 다음 시도에서 현재 front buffer로 nonblocking modeset(`ALLOW_MODESET`)을 다시 제출합니다.
+- **3초 flip watchdog:** 완료 이벤트가 오지 않은 flip은 버리고 위와 같은 재시도로 넘깁니다. 늦게 도착한 이전 완료 이벤트는 무시하며, presentation sequence는 재설정 뒤에도 뒤로 가지 않습니다.
+- **primary 커넥터 분리:** 출력을 disable하고 렌더링을 멈춘 채 세션을 유지합니다. 대기 중인 session lock은 화면 없이 확정되므로 잠금 요청이 멈추지 않습니다. 같은 커넥터가 원래 모드로 다시 연결되면 modeset 후 감마를 다시 적용하고 화면을 다시 그립니다.
+- **추가 출력의 커넥터 분리 또는 반복 실패:** 해당 `wl_output`만 제거하고 나머지 출력은 계속 동작합니다.
+
+아직 종료되는 경우: DRM 장치(GPU) 제거, DRM lease 취소, DRM 이벤트 읽기 실패, 8번 연속 복구 실패(대략 7초), primary 화면이 빠진 상태에서의 VT 복귀입니다. 원래 모드를 지원하지 않는 화면이 다시 연결되면 재시작 전까지 출력이 멈춘 채로 남습니다. primary 출력이 멈춰 있는 동안 창과 잠금 화면을 다른 출력으로 옮기지 않습니다.
+
+실기기 체크리스트: 실행 중 모니터 케이블 분리 후 재연결, 분리된 동안 Wayland client 유지와 잠금 요청, 다중 출력에서 한 화면 분리, 드라이버 리셋이나 GPU 부하로 flip 지연을 일으킨 뒤 화면 복구를 확인하십시오. CI의 단위 테스트는 재시도 간격·errno 분류·커넥터 판단·presentation sequence 계산만 검사하며 실제 DRM 복구를 검증하지 않습니다.
 
 ## 실험적 VT suspend/resume
 
@@ -172,7 +186,7 @@ marshmallow-compositor --backend headless --no-autostart --headless-gles \
 
 Pause 시 입력 event source 제거, 장치별 키/버튼 해제, pointer/keyboard/touch grab 취소, pending presentation discard, 기존 DRM event source 및 scanout buffer 폐기를 수행합니다. libseat가 이미 권한을 회수했으므로 이전 KMS fd에 disable이나 commit을 제출하지 않습니다. Wayland socket, surface/창/lock 상태 및 EGL context는 유지합니다. 일시 정지 중 렌더링/스크린샷 및 물리 입력 전달을 중지합니다.
 
-Activate 시 동일한 seat 및 장치 경로/ID와 기존 DRM mode를 다시 검증하고 fresh libseat fd, 새 scanout buffer 및 DRM event source를 생성합니다. 기존 KMS 정책과 동일하게 활성 출력이 남아 있으면 거부하므로 fbcon 또는 다른 compositor가 모니터를 사용하면 복구에 실패할 수 있습니다. GBM은 검은색 초기화 및 Atomic TEST_ONLY, dumb buffer는 초기 black fill을 수행합니다. 이전 event source 세대의 completion을 무시하며 새 프레임이 표시될 때만 pending session lock을 확정합니다. 새 입력 context와 damage tracker를 생성하고 현재 Wayland scene을 다시 합성합니다. 복구 실패/장치 제거 시 안전 종료하며 GPU/mode 변경, 멀티 출력, 자동 재연결은 지원하지 않습니다.
+Activate 시 동일한 seat 및 장치 경로/ID와 기존 DRM mode를 다시 검증하고 fresh libseat fd, 새 scanout buffer 및 DRM event source를 생성합니다. VT를 떠난 동안 fbcon이나 다른 세션·compositor가 같은 CRTC를 썼더라도 `--require-idle-output` 여부와 상관없이 항상 넘겨받아 전체 modeset을 다시 합니다. 원래 쓰던 출력이므로 복귀에서는 유휴 검사를 하지 않습니다. 같은 connector의 mode가 바뀌었으면 기존과 같이 복구를 거부합니다. GBM은 검은색 초기화 및 Atomic TEST_ONLY, dumb buffer는 초기 black fill을 수행합니다. 이전 event source 세대의 completion을 무시하며 새 프레임이 표시될 때만 pending session lock을 확정합니다. 새 입력 context와 damage tracker를 생성하고 현재 Wayland scene을 다시 합성합니다. 복구 실패/장치 제거 시 안전 종료하며 GPU/mode 변경, 멀티 출력, 자동 재연결은 지원하지 않습니다.
 
 실기기 체크리스트: 전용 VT에서 Wayland client를 실행하고 VT 전환 후 복귀, 동일 socket/client 지속, pause 중 frame callback/presentation 중단, 키/버튼을 누른 상태로 전환 후 고착 여부, lock 상태 유지, 여러 번 전환, pause 중 GPU 제거 및 모드 변경 시 실패 종료를 확인하십시오. 단위 테스트는 입력 초기화와 CLI 경계를 검사하며 실제 VT 전환을 검증하지 않습니다.
 
@@ -257,7 +271,7 @@ marshmallow-compositor --backend headless --no-autostart --headless-gles \
 
 2~8개 connector의 CRTC/primary plane을 중복 없이 할당하고, 각 출력의 XRGB8888 GBM modifier를 협상합니다. 두 framebuffer를 GPU로 검은색 초기화하고 출력별 TEST_ONLY 후 전체 front/back 조합의 Atomic TEST_ONLY를 수행합니다. 모두 성공할 때만 하나의 blocking modeset을 제출합니다. 다른 modifier 조합을 전체적으로 탐색하지는 않습니다. 각 출력은 같은 EGL display의 별도 EGL context, GBM scanout target, damage tracker, frame pacer를 사용합니다. 각 화면의 DMA-BUF 합성 및 GPU input fence 경로는 기존 single-output 구현을 재사용합니다. CPU framebuffer upload는 수행하지 않습니다. 클라이언트 DMA-BUF import는 모든 GLES 출력에서 검증합니다.
 
-모든 출력은 하나의 libseat 장치 guard를 공유하며 같은 DRM event stream에서 CRTC별 완료를 처리합니다. render node는 반드시 KMS primary의 sibling이어야 합니다. 기존 활성 CRTC/plane/connector는 건드리지 않으며, 권한 회수 또는 GPU 제거 시 모든 출력에서 KMS disable/commit을 막고 종료합니다. connector/mode 상실 시에도 전체 세션을 종료합니다. 다중 출력 `--native-resume`은 명시적으로 거부합니다. 단일 출력의 opt-in resume 동작은 유지됩니다.
+모든 출력은 하나의 libseat 장치 guard를 공유하며 같은 DRM event stream에서 CRTC별 완료를 처리합니다. render node는 반드시 KMS primary의 sibling이어야 합니다. 기존 활성 CRTC/plane/connector는 건드리지 않으며, 권한 회수 또는 GPU 제거 시 모든 출력에서 KMS disable/commit을 막고 종료합니다. connector/mode 상실이나 반복된 flip 실패가 생긴 출력은 그 출력만 제거하고 세션은 유지합니다("KMS 오류 복구" 참고). 다중 출력 `--native-resume`은 명시적으로 거부합니다. 단일 출력의 opt-in resume 동작은 유지됩니다.
 
 ```sh
 MARSHMALLOW_TEST_NATIVE_DEVICE=/dev/dri/card0 \

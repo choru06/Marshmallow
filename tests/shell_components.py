@@ -132,7 +132,7 @@ def run_suite(command, suite, env, cases=(), native_backtrace=False):
             # Real pre-edit (input-method composition) events, without a keyboard window.
             if not virtual_keyboard_available(env):
                 print(f"[{suite.stem[4:]}]\nSKIP: Qt Virtual Keyboard is not installed")
-                return not cases
+                return not (cases or native_backtrace)
             env = dict(env, QT_IM_MODULE="qtvirtualkeyboard", QT_VIRTUALKEYBOARD_DESKTOP_DISABLE="1")
         invocation = [*command, "-input", str(source), "-import", str(imports), *cases]
         if native_backtrace:
@@ -178,12 +178,12 @@ def main():
     parser.add_argument("--case", action="append", default=[], metavar="TestCase::test_function",
                         help="Run named functions in exactly one --suite; repeat for multiple cases.")
     parser.add_argument("--native-backtrace", action="store_true",
-                        help="Run a targeted case under gdb; never masks the test result.")
+                        help="Run one suite or selected cases under gdb; never masks the test result.")
     args = parser.parse_args()
     if args.case and (not args.suite or len(args.suite) != 1 or not all(map(valid_case, args.case))):
         parser.error("--case requires exactly one --suite and TestCase::test_function names")
-    if args.native_backtrace and (not args.case or not shutil.which("gdb")):
-        parser.error("--native-backtrace requires --case and gdb")
+    if args.native_backtrace and (not args.suite or len(args.suite) != 1 or not shutil.which("gdb")):
+        parser.error("--native-backtrace requires exactly one --suite and gdb")
     env = dict(os.environ, QT_QPA_PLATFORM="offscreen", QT_QUICK_BACKEND="software")
     command = runner_command(env)
     if not command:

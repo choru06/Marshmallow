@@ -10,6 +10,7 @@
 mod frame_clock;
 mod output_features;
 pub mod headless;
+pub(crate) mod kms_recovery;
 pub mod winit;
 
 use std::{fs, path::{Path, PathBuf}, thread, time::Duration};
@@ -48,6 +49,14 @@ struct PendingPresentation {
 
 impl Drop for PendingPresentation {
     fn drop(&mut self) { self.feedback.discarded(); }
+}
+
+/// The output a KMS fault belongs to. Secondary outputs are named rather
+/// than indexed because retiring one shifts the indices of the others.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum KmsTarget {
+    Primary,
+    Extra(String),
 }
 
 fn confirms_lock(submitted: Option<u64>, current: u64) -> bool {
@@ -118,7 +127,12 @@ impl Backend {
 macro_rules! scene {
     ($state:expr, $fullscreen:expr, $cursor:expr) => {{
         let assist = $state.snap_assist_scene();
-        let target = assist.map(|(_, target, _)| target);
+        // Ordinary drag-snap still needs the white outline preview: the
+        // frosted drop zone (drop_preview) is inset 6px from the target, so
+        // without this the exact snap border is invisible. 156f371 dropped
+        // the fallback when it added the frosted preview, which broke the
+        // nested shift_drag pixel tests (EDGE_OUTLINE expects white).
+        let target = assist.map(|(_, target, _)| target).or_else(|| $state.snap_preview_rect());
         Scene {
             ssd_titlebars: Some(&$state.ssd_titlebars),
             ssd_hover: $state.ssd_hover.clone(),
@@ -195,7 +209,7 @@ impl State {
 
     /// Renders one frame (if anything is damaged) and delivers frame callbacks.
     pub fn render_frame(&mut self) {
-        if matches!(&self.backend, Backend::Headless(backend) if backend.busy() || backend.failed() || backend.is_suspended()) {
+        if matches!(&self.backend, Backend::Headless(backend) if backend.busy() || backend.failed() || backend.is_suspended() || backend.halted()) {
             return;
         }
         self.validate_overview();
@@ -240,7 +254,8 @@ impl State {
         if let Err(err) = &result {
             warn!(%err, "rendering failed");
             if matches!(&self.backend, Backend::Headless(backend) if backend.is_kms()) {
-                self.fail_kms(err);
+                // Only this output pauses; it re-commits its mode and redraws.
+                self.kms_fault(KmsTarget::Primary, err);
                 return;
             }
             if let Backend::Headless(backend) = &mut self.backend {
@@ -347,10 +362,175 @@ impl State {
         self.loop_signal.stop();
     }
 
+    /// One output's scanout failed. Pause that output, and retry after a
+    /// growing delay with a fresh modeset if the fault left it unusable.
+    /// The session ends only when the primary output keeps failing without
+    /// presenting a frame in between; a failing secondary output is removed.
+    /// A revoked DRM lease belongs to the host compositor and still ends.
+    pub(crate) fn kms_fault(&mut self, target: KmsTarget, error: &str) {
+        let decision = match &target {
+            KmsTarget::Primary => match &mut self.backend {
+                Backend::Headless(backend) if backend.failed() => return,
+                Backend::Headless(backend) if !backend.is_leased() => {
+                    backend.pending_presentation = None;
+                    Some((backend.recovery.record_failure(), backend.recovery.failures(), backend.kms_generation()))
+                }
+                _ => None,
+            },
+            KmsTarget::Extra(name) => {
+                let Some(extra) = self.extra_outputs.iter_mut().find(|extra| extra.output.name() == *name) else { return };
+                extra.backend.pending_presentation = None;
+                Some((extra.backend.recovery.record_failure(), extra.backend.recovery.failures(), extra.backend.kms_generation()))
+            }
+        };
+        let Some((decision, attempt, generation)) = decision else {
+            self.fail_kms(error);
+            return;
+        };
+        match decision {
+            kms_recovery::Recovery::GiveUp => match target {
+                KmsTarget::Primary => self.fail_kms(&format!("{error} (recovery failed {} times in a row)", kms_recovery::MAX_ATTEMPTS)),
+                KmsTarget::Extra(name) => {
+                    warn!(output = %name, %error, "KMS output keeps failing; removing it");
+                    if let Some(index) = self.extra_outputs.iter().position(|extra| extra.output.name() == name) {
+                        self.retire_extra_output(index);
+                    }
+                }
+            },
+            kms_recovery::Recovery::RetryAfter(delay) => {
+                warn!(output = ?target, %error, attempt, ?delay, "KMS scanout fault; pausing the output and retrying");
+                self.set_recovery_pending(&target, true);
+                let retry = target.clone();
+                let timer = smithay::reexports::calloop::timer::Timer::from_duration(delay);
+                let inserted = self.loop_handle.clone().insert_source(timer, move |_, _, state| {
+                    state.retry_kms(&retry, generation);
+                    smithay::reexports::calloop::timer::TimeoutAction::Drop
+                });
+                if let Err(err) = inserted {
+                    self.fail_kms(&format!("{error}; cannot schedule KMS recovery: {err}"));
+                }
+            }
+        }
+    }
+
+    fn set_recovery_pending(&mut self, target: &KmsTarget, pending: bool) {
+        match target {
+            KmsTarget::Primary => if let Backend::Headless(backend) = &mut self.backend { backend.recovery_pending = pending; },
+            KmsTarget::Extra(name) => if let Some(extra) = self.extra_outputs.iter_mut().find(|extra| extra.output.name() == *name) {
+                extra.backend.recovery_pending = pending;
+            },
+        }
+    }
+
+    fn retry_kms(&mut self, target: &KmsTarget, generation: u64) {
+        if matches!(&self.backend, Backend::Headless(backend) if backend.failed()) { return; }
+        let result = match target {
+            KmsTarget::Primary => {
+                let Backend::Headless(backend) = &mut self.backend else { return };
+                // A VT switch in between rebuilt the output from scratch.
+                if backend.kms_generation() != generation || backend.is_suspended() { return; }
+                backend.recovery_pending = false;
+                if backend.parked() { return; }
+                backend.recover_kms(&self.output)
+            }
+            KmsTarget::Extra(name) => {
+                let Some(extra) = self.extra_outputs.iter_mut().find(|extra| extra.output.name() == *name) else { return };
+                extra.backend.recovery_pending = false;
+                if extra.backend.is_suspended() || extra.backend.parked() { return; }
+                let result = extra.backend.recover_kms(&extra.output);
+                extra.dirty = true;
+                result
+            }
+        };
+        match result {
+            Ok(()) => {
+                info!(output = ?target, "KMS output recovered; redrawing");
+                if *target == KmsTarget::Primary {
+                    self.primary_dirty = true;
+                    self.needs_redraw = true;
+                }
+            }
+            Err(err) => self.kms_fault(target.clone(), &err),
+        }
+    }
+
+    /// Remove a secondary output: move its windows, drop its global and its
+    /// gamma, VRR and cursor state, and turn its CRTC off.
+    pub(crate) fn retire_extra_output(&mut self, index: usize) {
+        if index >= self.extra_outputs.len() { return; }
+        let extra = self.extra_outputs.remove(index);
+        let name = extra.output.name();
+        self.handle_output_removed(&extra.output);
+        if let Some(global) = self.output_globals.remove(&name) {
+            self.display_handle.remove_global::<State>(global);
+        }
+        self.adaptive_sync_overrides.remove(&name);
+        self.vrr_failed.remove(&name);
+        // Dropping disables the CRTC and frees its cursor and framebuffers.
+        drop(extra);
+        // Output slots shifted; decoded cursor images are re-resolved lazily.
+        self.hw_cursor_images.clear();
+        self.needs_redraw = true;
+    }
+
+    /// The primary display was unplugged, lost its mode or came back.
+    /// Unplugging parks the output (CRTC off, nothing drawn) instead of
+    /// ending the session; plugging the same display back re-commits its
+    /// mode. A display without the original mode stays parked until the
+    /// session is restarted, because the scanout buffers keep their size.
+    #[cfg(feature = "native-session")]
+    pub(crate) fn reconcile_primary_connector(&mut self) {
+        use crate::backend::kms_recovery::{connector_action, ConnectorAction};
+        let Backend::Headless(backend) = &mut self.backend else { return };
+        let ready = match backend.native_connector_ready() {
+            Ok(ready) => ready,
+            Err(err) => {
+                warn!(%err, "cannot query the primary connector after a hotplug event");
+                return;
+            }
+        };
+        match connector_action(backend.parked(), ready) {
+            ConnectorAction::Keep => {
+                if backend.parked() {
+                    info!(output = %self.output.name(), "primary display still missing or without its original mode; output stays off");
+                }
+            }
+            ConnectorAction::Park => {
+                warn!(output = %self.output.name(), "primary display disconnected; turning the output off and keeping the session");
+                backend.park_kms();
+                if matches!(self.lock, LockState::Pending(_)) {
+                    let epoch = Some(self.lock_epoch);
+                    self.confirm_lock(epoch);
+                }
+            }
+            ConnectorAction::Unpark => match backend.unpark_kms(&self.output) {
+                Ok(()) => {
+                    info!(output = %self.output.name(), "primary display reconnected");
+                    self.reapply_gamma_after_resume();
+                    self.primary_dirty = true;
+                    self.needs_redraw = true;
+                }
+                Err(err) => self.kms_fault(KmsTarget::Primary, &err),
+            },
+        }
+    }
+
     pub(super) fn handle_kms_event(&mut self) {
         if self.extra_outputs.iter().any(|extra| extra.backend.is_kms()) {
             self.handle_multi_kms_events();
             return;
+        }
+        let discarded = match &self.backend {
+            // Drain the level-triggered fd: a late completion of a flip
+            // abandoned before a recovery or a park belongs to no frame.
+            Backend::Headless(backend) if backend.halted() && !backend.failed() && !backend.is_suspended() =>
+                Some(backend.read_flip_events()),
+            _ => None,
+        };
+        match discarded {
+            Some(Err(err)) => { self.fail_kms(&err); return; }
+            Some(Ok(_)) => return,
+            None => {}
         }
         let result = match &mut self.backend {
             Backend::Headless(backend) if !backend.failed() && !backend.is_suspended() => backend.receive_completion()
@@ -364,14 +544,15 @@ impl State {
                 pending.feedback.presented::<_, Monotonic>(
                     time, self.presentation_refresh(), completion.sequence, wp_presentation_feedback::Kind::Vsync,
                 );
+                if let Backend::Headless(backend) = &mut self.backend { backend.recovery.record_success(); }
                 self.confirm_lock(pending.lock_epoch);
                 if self.primary_dirty || self.needs_redraw {
                     self.render_frame();
                 }
             }
-            Ok(Some((_, None))) => self.fail_kms("completion without submitted presentation"),
+            Ok(Some((_, None))) => self.kms_fault(KmsTarget::Primary, "completion without submitted presentation"),
             Ok(None) => {}
-            Err(err) => self.fail_kms(&err),
+            Err(err) => self.kms_fault(KmsTarget::Primary, &err),
         }
     }
 
@@ -389,12 +570,15 @@ impl State {
         };
         for event in events {
             let primary = matches!(&self.backend, Backend::Headless(backend) if backend.matches_crtc(&event));
-            let result = if primary {
+            let (target, result) = if primary {
                 let Backend::Headless(backend) = &mut self.backend else { return };
-                backend.complete_event(&event).map(|completion| completion.map(|completion| (completion, backend.pending_presentation.take())))
+                if backend.halted() { continue; }
+                (KmsTarget::Primary, backend.complete_event(&event).map(|completion| completion.map(|completion| (completion, backend.pending_presentation.take()))))
             } else {
                 let Some(extra) = self.extra_outputs.iter_mut().find(|extra| extra.backend.matches_crtc(&event)) else { continue };
-                extra.backend.complete_event(&event).map(|completion| completion.map(|completion| (completion, extra.backend.pending_presentation.take())))
+                if extra.backend.halted() { continue; }
+                (KmsTarget::Extra(extra.output.name()),
+                    extra.backend.complete_event(&event).map(|completion| completion.map(|completion| (completion, extra.backend.pending_presentation.take()))))
             };
             match result {
                 Ok(Some((completion, Some(mut pending)))) => {
@@ -405,18 +589,23 @@ impl State {
                     };
                     pending.feedback.presented::<_, Monotonic>(time, refresh, completion.sequence, wp_presentation_feedback::Kind::Vsync);
                     if primary {
+                        if let Backend::Headless(backend) = &mut self.backend { backend.recovery.record_success(); }
                         self.confirm_lock(pending.lock_epoch);
-                    } else if confirms_lock(pending.lock_epoch, self.lock_epoch) {
+                    } else {
+                        let confirms = confirms_lock(pending.lock_epoch, self.lock_epoch);
                         if let Some(extra) = self.extra_outputs.iter_mut().find(|extra| extra.backend.matches_crtc(&event)) {
-                            extra.lock_epoch = pending.lock_epoch;
+                            extra.backend.recovery.record_success();
+                            if confirms { extra.lock_epoch = pending.lock_epoch; }
                         }
-                        self.finish_multi_lock();
+                        if confirms { self.finish_multi_lock(); }
                     }
                 }
-                Ok(Some((_, None))) => { self.fail_kms("completion without submitted presentation"); return; }
+                // One output's bad completion must not stop the others.
+                Ok(Some((_, None))) => self.kms_fault(target, "completion without submitted presentation"),
                 Ok(None) => {}
-                Err(err) => { self.fail_kms(&err); return; }
+                Err(err) => self.kms_fault(target, &err),
             }
+            if matches!(&self.backend, Backend::Headless(backend) if backend.failed()) { return; }
         }
         // The main dispatch callback schedules only ready dirty outputs.
         // Do not immediately submit another flip from this event callback.
@@ -442,7 +631,7 @@ impl State {
         let close_frames = self.close_animation_frames();
         let focused_window = self.focused_window();
         let Some(extra) = self.extra_outputs.get_mut(index) else { return };
-        if extra.backend.busy() || extra.backend.failed() || extra.backend.is_suspended()
+        if extra.backend.busy() || extra.backend.failed() || extra.backend.is_suspended() || extra.backend.halted()
             || (!extra.dirty && !(pending && extra.lock_epoch != Some(epoch))) { return; }
         extra.dirty = false;
         let scene = Scene {
@@ -488,7 +677,8 @@ impl State {
             }
             Err(err) => {
                 if extra.backend.is_kms() {
-                    self.fail_kms(&err);
+                    let name = extra.output.name();
+                    self.kms_fault(KmsTarget::Extra(name), &err);
                     return;
                 }
                 // A transient virtual pixman/GLES failure is local to this

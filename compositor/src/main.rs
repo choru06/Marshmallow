@@ -270,7 +270,7 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
                     let (path, render, monitor, device_id) = native_session::discover(&session, path, render)?;
                     let input = native_session::input(&session, &options.input_devices, options.input_auto)?;
                     let (backend, output) = if options.native_multi_connectors.is_empty() {
-                        backend::headless::init_native(&session, &path, connector, Some(&render), options.native_gbm, options.allow_active_takeover)?
+                        backend::headless::init_native(&session, &path, connector, Some(&render), options.native_gbm, options.native_takeover())?
                     } else {
                         let (backend, output, extra) = backend::headless::init_multi_native(&session, &path, &options.native_multi_connectors, &render)?;
                         multi_outputs = extra;
@@ -278,7 +278,6 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
                     };
                     let resume = options.native_resume.then(|| native_session::ResumeConfig {
                         primary: path, render, connector: connector.clone(), gbm: options.native_gbm,
-                        allow_active_takeover: options.allow_active_takeover,
                         input_paths: options.input_devices.clone(), input_auto: options.input_auto,
                     });
                     native_events = Some((session, notifier, input, monitor, device_id, resume));

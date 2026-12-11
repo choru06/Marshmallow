@@ -56,7 +56,7 @@ Item {
             compare(prober.command.slice(4), ["hyprsunset", "hyprctl", "gammastep", "wlsunset"]);
             prober.stdout.text = JSON.stringify(flags) + "\n";
             prober.stdout.streamFinished();
-            prober.running = false;
+            finish(prober, 0);
         }
         function finish(process, code) {
             process.exited(code, 0);
@@ -90,8 +90,42 @@ Item {
             const prober = proc(broken, "nightLightProbe");
             prober.stdout.text = "not json";
             prober.stdout.streamFinished();
+            finish(prober, 0);
             compare(broken.installed, null);
             verify(broken.detailText.indexOf("확인하지 못했") >= 0);
+        }
+
+        function test_probe_timeout_retires_late_output_before_retry() {
+            const state = make();
+            const prober = proc(state, "nightLightProbe");
+            verify(prober.running);
+            verify(!state.probe());
+            state.probeTimedOut();
+            compare(state.installed, null);
+            compare(prober.sentSignals, [9]);
+            verify(!state.probe());
+            prober.stdout.text = "[true,true,false,false]";
+            prober.stdout.streamFinished();
+            finish(prober, 0);
+            compare(state.installed, null);
+            verify(state.probe());
+            answerProbe(state, [false, false, true, false]);
+            compare(state.backend, "gammastep");
+        }
+
+        function test_probe_output_requires_successful_exit() {
+            const state = make();
+            const prober = proc(state, "nightLightProbe");
+            prober.stdout.text = "[true,true,false,false]";
+            prober.stdout.streamFinished();
+            verify(state.choice.pending);
+            verify(!state.probe());
+            finish(prober, 1);
+            compare(state.installed, null);
+            verify(!state.supported);
+            verify(state.probe());
+            answerProbe(state, [true, true, false, false]);
+            compare(state.backend, "hyprsunset");
         }
 
         function test_plasma_and_kwin_are_left_alone() {
@@ -128,6 +162,127 @@ Item {
             verify(!helper.running);
         }
 
+        function test_shutdown_during_control_publication_does_not_launch() {
+            const state = make();
+            answerProbe(state, [true, true, false, false]);
+            const control = proc(state, "nightLightControl");
+            const cancel = () => { if (control.purpose !== "") state.shutdown(); };
+            control.purposeChanged.connect(cancel);
+            enable();
+            tryVerify(() => state.destroying);
+            wait(0);
+            control.purposeChanged.disconnect(cancel);
+            verify(!control.running);
+            compare(control.purpose, "");
+            compare(state.applied, 0);
+            compare(root.detachedCommands, []);
+        }
+
+        function test_control_launch_observer_can_disable_before_dispatch() {
+            const state = make();
+            answerProbe(state, [true, true, false, false]);
+            const control = proc(state, "nightLightControl");
+            const helper = proc(state, "nightLightHelper");
+            let cancelled = false;
+            let launches = 0;
+            const record = () => { if (control.running) ++launches; };
+            const cancel = () => {
+                if (control.purpose !== "attach" || cancelled) return;
+                cancelled = true;
+                config.applyOptions(config.normalized({nightLightEnabled: false}));
+                state.reconcile();
+            };
+            control.runningChanged.connect(record);
+            control.purposeChanged.connect(cancel);
+            try {
+                enable();
+                tryVerify(() => cancelled);
+                tryCompare(state, "phase", "off");
+                wait(0);
+                compare(launches, 0);
+                verify(!control.running);
+                verify(!helper.running);
+                verify(!state.attachTried);
+                compare(control.purpose, "");
+                compare(state.applied, 0);
+            } finally {
+                control.purposeChanged.disconnect(cancel);
+                control.runningChanged.disconnect(record);
+            }
+        }
+
+        function test_control_launch_observer_can_retarget_external_attach() {
+            const state = make();
+            answerProbe(state, [true, true, false, false]);
+            const control = proc(state, "nightLightControl");
+            const helper = proc(state, "nightLightHelper");
+            let retargeted = false;
+            const launched = [];
+            const record = () => { if (control.running) launched.push(control.command.slice()); };
+            const retarget = () => {
+                if (control.purpose !== "attach" || retargeted) return;
+                retargeted = true;
+                enable({nightLightTemperature: 3000});
+                state.reconcile();
+            };
+            control.runningChanged.connect(record);
+            control.purposeChanged.connect(retarget);
+            try {
+                enable();
+                tryVerify(() => retargeted);
+                tryCompare(control, "running", true);
+                compare(launched, [["hyprctl", "hyprsunset", "temperature", "3000"]]);
+                compare(control.purpose, "attach");
+                verify(!helper.running);
+                finish(control, 0);
+                compare(state.applied, 3000);
+                verify(state.external);
+                verify(!helper.running);
+            } finally {
+                control.purposeChanged.disconnect(retarget);
+                control.runningChanged.disconnect(record);
+            }
+        }
+
+        function test_cancelled_live_write_does_not_retire_owned_helper() {
+            const state = make();
+            answerProbe(state, [true, true, false, false]);
+            const control = proc(state, "nightLightControl");
+            const helper = proc(state, "nightLightHelper");
+            enable();
+            tryCompare(control, "running", true);
+            finish(control, 1);
+            tryCompare(helper, "running", true);
+            tryCompare(state, "phase", "on", 4000);
+            let reverted = false;
+            let launches = 0;
+            const record = () => { if (control.running) ++launches; };
+            const revert = () => {
+                if (control.purpose !== "set" || reverted) return;
+                reverted = true;
+                enable();
+                state.reconcile();
+            };
+            control.runningChanged.connect(record);
+            control.purposeChanged.connect(revert);
+            try {
+                enable({nightLightTemperature: 3000});
+                tryVerify(() => reverted);
+                tryCompare(control, "purpose", "");
+                wait(0);
+                compare(launches, 0);
+                verify(!control.running);
+                verify(helper.running);
+                compare(helper.sentSignals, []);
+                verify(!state.controlBroken);
+                compare(state.applied, 4000);
+                compare(state.phase, "on");
+            } finally {
+                control.purposeChanged.disconnect(revert);
+                control.runningChanged.disconnect(record);
+            }
+        }
+
         function test_own_hyprsunset_starts_adjusts_and_stops() {
             const state = make();
             answerProbe(state, [true, true, false, false]);
@@ -158,6 +313,88 @@ Item {
             helper.running = false;
             tryCompare(state, "phase", "off");
             compare(state.applied, 0);
+        }
+
+        function test_owned_control_result_after_helper_exit_data() {
+            return [
+                {tag: "control_callback_first", retireFirst: false, code: 0},
+                {tag: "helper_callback_first", retireFirst: true, code: 0},
+                {tag: "failed_control", retireFirst: true, code: 1}
+            ];
+        }
+
+        function test_owned_control_result_after_helper_exit(data) {
+            const state = make();
+            answerProbe(state, [true, true, false, false]);
+            const control = proc(state, "nightLightControl");
+            const helper = proc(state, "nightLightHelper");
+            const retry = proc(state, "nightLightRetry");
+            enable();
+            tryCompare(control, "running", true);
+            finish(control, 1);
+            tryCompare(helper, "running", true);
+            tryCompare(state, "phase", "on", 4000);
+            enable({nightLightTemperature: 3000});
+            tryCompare(control, "running", true);
+
+            if (data.retireFirst) {
+                helper.running = false;
+                tryCompare(retry, "running", true);
+                finish(control, data.code);
+            } else {
+                // Both exits are observed before their deferred callbacks.
+                control.exited(data.code, 0);
+                control.running = false;
+                helper.running = false;
+            }
+            tryCompare(retry, "running", true);
+            tryCompare(control, "purpose", "");
+            compare(state.external, false);
+            compare(state.applied, 0);
+            compare(state.failures, 1);
+            verify(state.attachTried);
+            retry.stop();
+            state.reconcile();
+            tryCompare(helper, "running", true);
+            compare(helper.command, ["hyprsunset", "-t", "3000"]);
+            verify(!control.running);
+        }
+
+        function test_terminal_helper_crash_during_control_publication_keeps_failure_visible() {
+            const state = make();
+            answerProbe(state, [true, true, false, false]);
+            const control = proc(state, "nightLightControl");
+            const helper = proc(state, "nightLightHelper");
+            const retry = proc(state, "nightLightRetry");
+            enable();
+            tryCompare(control, "running", true);
+            finish(control, 1);
+            tryCompare(helper, "running", true);
+            tryCompare(state, "phase", "on", 4000);
+            state.failures = 4;
+            const retire = () => {
+                if (control.purpose === "set") {
+                    helper.running = false;
+                    state.helperExited();
+                }
+            };
+            control.purposeChanged.connect(retire);
+            try {
+                enable({nightLightTemperature: 3000});
+                state.reconcile();
+                tryVerify(() => state.gaveUp);
+                tryCompare(control, "purpose", "");
+                compare(state.failures, 5);
+                compare(state.phase, "failed");
+                compare(state.statusText, "도우미 오류");
+                verify(!retry.running);
+                verify(!helper.running);
+                verify(!control.running);
+                compare(state.applied, 0);
+                verify(!state.external);
+            } finally {
+                control.purposeChanged.disconnect(retire);
+            }
         }
 
         function test_failed_live_write_restarts_even_at_startup_temperature() {
@@ -236,6 +473,42 @@ Item {
             compare(state.applied, 0);
         }
 
+        function test_shutdown_before_external_control_completion_resets_filter() {
+            const state = make();
+            answerProbe(state, [true, true, false, false]);
+            const control = proc(state, "nightLightControl");
+            enable();
+            tryCompare(control, "running", true);
+            control.exited(0, 0);
+            control.running = false;
+            // The queued finishControl has not yet published external/applied.
+            compare(state.applied, 0);
+            state.shutdown();
+            wait(0);
+            compare(root.detachedCommands, [["hyprctl", "hyprsunset", "identity"]]);
+            compare(state.applied, 0);
+            compare(state.phase, "off");
+            compare(control.purpose, "");
+        }
+
+        function test_shutdown_during_external_control_publication_resets_filter() {
+            const state = make();
+            answerProbe(state, [true, true, false, false]);
+            const control = proc(state, "nightLightControl");
+            enable();
+            tryCompare(control, "running", true);
+            const close = () => { if (state.external) state.shutdown(); };
+            state.externalChanged.connect(close);
+            try {
+                finish(control, 0);
+                verify(state.destroying);
+                compare(root.detachedCommands, [["hyprctl", "hyprsunset", "identity"]]);
+                compare(state.applied, 0);
+                compare(state.phase, "off");
+                compare(control.purpose, "");
+            } finally { state.externalChanged.disconnect(close); }
+        }
+
         function test_turning_off_an_external_hyprsunset_sends_identity() {
             const state = make();
             answerProbe(state, [true, true, false, false]);
@@ -308,6 +581,42 @@ Item {
                 verify(!helper.running);
                 compare(helper.sentSignals.length, 0);
             } finally { state.phaseChanged.disconnect(cancel); }
+        }
+
+        function test_pre_pid_helper_cancel_and_control_timeout_never_signal_group() {
+            const state = make({compositor: "niri", autoProbe: false,
+                installed: ({hyprsunset:false, hyprctl:false, gammastep:true, wlsunset:false})});
+            enable();
+            const helper=proc(state,"nightLightHelper");
+            tryCompare(helper,"running",true);
+            helper.processId=0;
+            state.stopHelper();
+            compare(helper.sentSignals,[]);
+            verify(!helper.running);
+            state.shutdown();
+            const other=make({autoProbe:false,
+                installed: ({hyprsunset:true, hyprctl:true, gammastep:false, wlsunset:false})});
+            const control=proc(other,"nightLightControl");
+            tryCompare(control,"running",true);
+            control.processId=0;
+            other.controlTimedOut();
+            compare(control.sentSignals,[]);
+            verify(!control.running);
+            other.shutdown();
+        }
+
+        function test_late_started_helper_uses_reserved_stop_signal() {
+            const state=make({compositor:"niri",autoProbe:false,
+                installed:({hyprsunset:false,hyprctl:false,gammastep:true,wlsunset:false})});
+            enable();
+            const helper=proc(state,"nightLightHelper");
+            tryCompare(helper,"running",true);
+            state.helperStopping=true;
+            state.helperGate.stopSignal=9;
+            helper.started();
+            compare(helper.sentSignals,[9]);
+            helper.running=false;
+            state.shutdown();
         }
 
         function test_crashing_helper_backs_off_then_gives_up_visibly() {

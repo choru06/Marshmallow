@@ -12,11 +12,42 @@ use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+use rustix::time::{clock_gettime, ClockId};
 
 pub const MAX_REQUEST_BYTES: usize = 4096;
 pub const MAX_RESPONSE_BYTES: usize = 262_144;
 /// Upper bound on concurrently streaming `subscribe` clients.
 pub const MAX_SUBSCRIBERS: usize = 16;
+const MAX_PENDING_CLIENTS: usize = 16;
+const IO_TIMEOUT: Duration = Duration::from_millis(150);
+pub(crate) const POLL_INTERVAL: Duration = Duration::from_millis(10);
+
+fn ipc_clock() -> Duration {
+    let boot = clock_gettime(ClockId::Boottime);
+    Duration::new(boot.tv_sec as u64, boot.tv_nsec as u32)
+}
+
+enum ClientPhase {
+    Reading(Vec<u8>),
+    Writing { bytes: Vec<u8>, sent: usize },
+}
+
+struct PendingClient {
+    stream: UnixStream,
+    phase: ClientPhase,
+    deadline: Duration,
+}
+
+impl PendingClient {
+    fn new(stream: UnixStream) -> io::Result<Self> {
+        stream.set_nonblocking(true)?;
+        Ok(Self {
+            stream,
+            phase: ClientPhase::Reading(Vec::new()),
+            deadline: ipc_clock() + IO_TIMEOUT,
+        })
+    }
+}
 
 /// Derive an IPC socket path without allowing display names to escape the directory.
 pub fn socket_path_for(runtime_dir: &Path, wayland_socket: &str) -> Result<PathBuf, String> {
@@ -346,6 +377,7 @@ pub struct IpcServer {
     listener: UnixListener,
     path: PathBuf,
     subscribers: RefCell<Vec<UnixStream>>,
+    pending: RefCell<Vec<PendingClient>>,
 }
 
 impl IpcServer {
@@ -386,7 +418,7 @@ impl IpcServer {
         }
         let listener = UnixListener::bind(&path)?;
         // Own the path before fallible setup so Drop also cleans up setup failures.
-        let server = Self { listener, path, subscribers: RefCell::new(Vec::new()) };
+        let server = Self { listener, path, subscribers: RefCell::new(Vec::new()), pending: RefCell::new(Vec::new()) };
         fs::set_permissions(&server.path, Permissions::from_mode(0o600))?;
         server.listener.set_nonblocking(true)?;
         Ok(server)
@@ -400,23 +432,32 @@ impl IpcServer {
         &self.listener
     }
 
-    /// Service at most `max_clients` connections, returning the number accepted.
-    /// Each client is synchronous and has 150 ms read/write syscall timeouts;
-    /// callers should keep the batch small and the handler quick in an event loop.
+    /// Advance each pending peer once and accept at most max_clients new peers.
+    /// All stream I/O is nonblocking; the caller must keep handlers quick.
     pub fn accept_pending(
         &self,
         max_clients: usize,
         mut handle: impl FnMut(IpcRequest) -> String,
     ) -> usize {
+        let mut retained = Vec::new();
+        for peer in self.pending.take() {
+            if let Some(peer) = self.advance(peer, &mut handle) {
+                retained.push(peer);
+            }
+        }
         let mut accepted = 0;
         for _ in 0..max_clients {
             match self.listener.accept() {
-                Ok((mut stream, _)) => {
+                Ok((stream, _)) => {
                     accepted += 1;
-                    // A disconnected or timed-out client must not stop the batch.
-                    let full = self.subscribers.borrow().len() >= MAX_SUBSCRIBERS;
-                    if let Ok(true) = serve_client(&mut stream, &mut handle, full) {
-                        self.subscribers.borrow_mut().push(stream);
+                    if retained.len() >= MAX_PENDING_CLIENTS {
+                        // Drain the listener without exceeding our descriptor budget.
+                        continue;
+                    }
+                    if let Ok(peer) = PendingClient::new(stream) {
+                        if let Some(peer) = self.advance(peer, &mut handle) {
+                            retained.push(peer);
+                        }
                     }
                 }
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
@@ -424,7 +465,73 @@ impl IpcServer {
                 Err(_) => break,
             }
         }
+        let _ = self.pending.replace(retained);
         accepted
+    }
+
+    pub(crate) fn has_pending(&self) -> bool {
+        !self.pending.borrow().is_empty()
+    }
+
+    pub(crate) fn clear_pending(&self) {
+        self.pending.borrow_mut().clear();
+    }
+
+    fn advance(
+        &self,
+        mut peer: PendingClient,
+        handle: &mut impl FnMut(IpcRequest) -> String,
+    ) -> Option<PendingClient> {
+        if ipc_clock() >= peer.deadline {
+            return None;
+        }
+        if let ClientPhase::Reading(bytes) = &mut peer.phase {
+            let request = match read_request(&mut peer.stream, bytes) {
+                Ok(Some(request)) => request,
+                Ok(None) => return Some(peer),
+                Err(_) => return None,
+            };
+            // A partial frame must not extend its original deadline.
+            if ipc_clock() >= peer.deadline {
+                return None;
+            }
+            if matches!(&request, Ok(IpcRequest::Subscribe))
+                && self.subscribers.borrow().len() < MAX_SUBSCRIBERS
+            {
+                let ack = b"{\"ok\":true,\"subscribed\":true}\n";
+                // Never register a subscriber that received only part of its ack.
+                if peer.stream.write(ack).is_ok_and(|n| n == ack.len()) {
+                    self.subscribers.borrow_mut().push(peer.stream);
+                }
+                return None;
+            }
+            let mut response = match request {
+                Ok(IpcRequest::Subscribe) => json_error("too many subscribers"),
+                Ok(request) => handle(request),
+                Err(error) => json_error(&error),
+            };
+            if response.len().saturating_add(1) > MAX_RESPONSE_BYTES {
+                response = json_error("response too large");
+            }
+            response.push('\n');
+            peer.phase = ClientPhase::Writing { bytes: response.into_bytes(), sent: 0 };
+            // The response gets its own bounded write window. The handler is
+            // never called again for this connection.
+            peer.deadline = ipc_clock() + IO_TIMEOUT;
+        }
+        let keep = match &mut peer.phase {
+            ClientPhase::Writing { bytes, sent } => match peer.stream.write(&bytes[*sent..]) {
+                Ok(0) => false,
+                Ok(n) => {
+                    *sent += n;
+                    *sent < bytes.len()
+                }
+                Err(error) if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted) => true,
+                Err(_) => false,
+            },
+            ClientPhase::Reading(_) => false,
+        };
+        keep.then_some(peer)
     }
 
     /// Number of live subscriber streams (closed ones are pruned on the next broadcast).
@@ -452,52 +559,34 @@ impl Drop for IpcServer {
     }
 }
 
-fn read_request(stream: &mut UnixStream) -> Result<IpcRequest, String> {
-    // The extra byte distinguishes a full request from an oversized unterminated one.
-    let mut reader = BufReader::new(stream.take(MAX_REQUEST_BYTES as u64 + 1));
-    let mut bytes = Vec::new();
-    reader
-        .read_until(b'\n', &mut bytes)
-        .map_err(|error| format!("could not read request: {error}"))?;
-    if bytes.last() == Some(&b'\n') {
-        bytes.pop();
-    }
-    if bytes.len() > MAX_REQUEST_BYTES {
-        return Err("request too large".into());
-    }
-    let line = std::str::from_utf8(&bytes).map_err(|_| "request must be valid UTF-8".to_owned())?;
-    parse_request(line)
-}
-
-fn serve_client(
+fn read_request(
     stream: &mut UnixStream,
-    handle: &mut impl FnMut(IpcRequest) -> String,
-    subscribers_full: bool,
-) -> io::Result<bool> {
-    stream.set_nonblocking(false)?;
-    stream.set_read_timeout(Some(Duration::from_millis(150)))?;
-    stream.set_write_timeout(Some(Duration::from_millis(150)))?;
-    let request = read_request(stream);
-    if matches!(request, Ok(IpcRequest::Subscribe)) && !subscribers_full {
-        stream.write_all(b"{\"ok\":true,\"subscribed\":true}\n")?;
-        stream.flush()?;
-        // Streams must never stall the compositor event loop on a slow reader.
-        stream.set_nonblocking(true)?;
-        return Ok(true);
-    }
-    let mut response = match request {
-        Ok(IpcRequest::Subscribe) => json_error("too many subscribers"),
-        Ok(request) => handle(request),
-        Err(error) => json_error(&error),
+    bytes: &mut Vec<u8>,
+) -> io::Result<Option<Result<IpcRequest, String>>> {
+    // The sentinel detects an oversized unterminated frame. One read per
+    // dispatch avoids spinning even if a peer continuously sends data.
+    let mut chunk = [0u8; MAX_REQUEST_BYTES + 1];
+    let count = match stream.read(&mut chunk[..MAX_REQUEST_BYTES + 1 - bytes.len()]) {
+        Ok(count) => count,
+        Err(error) if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted) => return Ok(None),
+        Err(error) => return Err(error),
     };
-    // The response limit includes the terminating newline.
-    if response.len().saturating_add(1) > MAX_RESPONSE_BYTES {
-        response = json_error("response too large");
-    }
-    stream.write_all(response.as_bytes())?;
-    stream.write_all(b"\n")?;
-    stream.flush()?;
-    Ok(false)
+    bytes.extend_from_slice(&chunk[..count]);
+    let frame = if let Some(end) = bytes.iter().position(|&byte| byte == b'\n') {
+        &bytes[..end]
+    } else if bytes.len() > MAX_REQUEST_BYTES {
+        return Ok(Some(Err("request too large".into())));
+    } else if count == 0 {
+        // Preserve the original EOF-terminated request behavior.
+        bytes.as_slice()
+    } else {
+        return Ok(None);
+    };
+    Ok(Some(
+        std::str::from_utf8(frame)
+            .map_err(|_| "request must be valid UTF-8".to_owned())
+            .and_then(parse_request),
+    ))
 }
 
 /// Subscribe and invoke `on_line` for each NDJSON line (acknowledgement first)
@@ -525,11 +614,11 @@ pub fn subscribe_stream(path: &Path, mut on_line: impl FnMut(&str) -> bool) -> R
         if read == 0 {
             return Ok(());
         }
-        if bytes.last() == Some(&b'\n') {
-            bytes.pop();
-        }
-        if bytes.len() >= MAX_RESPONSE_BYTES {
+        if bytes.len() > MAX_RESPONSE_BYTES {
             return Err("event line too large".into());
+        }
+        if bytes.pop() != Some(b'\n') {
+            return Err("incomplete IPC event".into());
         }
         let line = std::str::from_utf8(&bytes)
             .map_err(|_| "IPC event is not valid UTF-8".to_owned())?
@@ -574,6 +663,11 @@ pub fn send_request(path: &Path, request: &IpcRequest) -> Result<String, String>
         .map_err(|error| format!("could not read IPC response: {error}"))?;
     if response.len() > MAX_RESPONSE_BYTES {
         return Err("response too large".into());
+    }
+    // A timed-out writer may close after sending only a prefix. EOF alone
+    // is not a complete response; the server always terminates its frame.
+    if !response.ends_with('\n') {
+        return Err("incomplete IPC response".into());
     }
     let trimmed_length = response.trim_end_matches(['\r', '\n']).len();
     response.truncate(trimmed_length);
@@ -624,11 +718,13 @@ mod tests {
 
     fn serve_one(server: &IpcServer, mut handle: impl FnMut(IpcRequest) -> String) {
         let deadline = Instant::now() + Duration::from_secs(3);
+        let mut accepted = false;
         loop {
-            if server.accept_pending(1, &mut handle) == 1 {
+            accepted |= server.accept_pending(usize::from(!accepted), &mut handle) == 1;
+            if accepted && !server.has_pending() {
                 return;
             }
-            assert!(Instant::now() < deadline, "client did not connect");
+            assert!(Instant::now() < deadline, "client did not finish");
             thread::sleep(Duration::from_millis(1));
         }
     }
@@ -876,6 +972,104 @@ mod tests {
     }
 
     #[test]
+    fn partial_request_does_not_block_or_retire_a_ready_peer() -> TestResult {
+        let directory = TestDir::new()?;
+        let server = IpcServer::bind(directory.socket())?;
+        let mut slow = UnixStream::connect(server.path())?;
+        slow.set_read_timeout(Some(Duration::from_secs(2)))?;
+        slow.write_all(b"sta")?;
+        let mut fast = UnixStream::connect(server.path())?;
+        fast.set_read_timeout(Some(Duration::from_secs(2)))?;
+        fast.write_all(b"status\n")?;
+        let mut dispatched = 0;
+        assert_eq!(server.accept_pending(2, |request| {
+            assert_eq!(request, IpcRequest::Status);
+            dispatched += 1;
+            json_ok_message("ready")
+        }), 2);
+        assert_eq!(dispatched, 1);
+        let mut response = String::new();
+        fast.read_to_string(&mut response)?;
+        assert_eq!(response, "{\"ok\":true,\"message\":\"ready\"}\n");
+
+        // The first peer still owns its incomplete frame. Completing it
+        // must not require another connection or block the next event-loop turn.
+        slow.write_all(b"tus\n")?;
+        server.accept_pending(0, |request| {
+            assert_eq!(request, IpcRequest::Status);
+            dispatched += 1;
+            json_ok_message("ready")
+        });
+        assert_eq!(dispatched, 2);
+        response.clear();
+        slow.read_to_string(&mut response)?;
+        assert_eq!(response, "{\"ok\":true,\"message\":\"ready\"}\n");
+        Ok(())
+    }
+
+    #[test]
+    fn incomplete_frames_expire_and_release_the_pending_budget() -> TestResult {
+        let directory = TestDir::new()?;
+        let server = IpcServer::bind(directory.socket())?;
+        let mut clients = Vec::new();
+        for _ in 0..MAX_PENDING_CLIENTS + 2 {
+            let mut client = UnixStream::connect(server.path())?;
+            client.write_all(b"sta")?;
+            assert_eq!(server.accept_pending(1, |_| panic!("incomplete frame dispatched")), 1);
+            clients.push(client);
+        }
+        assert_eq!(server.pending.borrow().len(), MAX_PENDING_CLIENTS);
+        for peer in server.pending.borrow_mut().iter_mut() {
+            peer.deadline = Duration::ZERO;
+        }
+        clients[0].write_all(b"tus\n")?;
+        server.accept_pending(0, |_| panic!("expired frame dispatched"));
+        assert!(!server.has_pending());
+        let mut ready = UnixStream::connect(server.path())?;
+        ready.set_read_timeout(Some(Duration::from_secs(2)))?;
+        ready.write_all(b"status\n")?;
+        assert_eq!(server.accept_pending(1, |_| json_ok_message("ready")), 1);
+        let mut response = String::new();
+        ready.read_to_string(&mut response)?;
+        assert_eq!(response, "{\"ok\":true,\"message\":\"ready\"}\n");
+        Ok(())
+    }
+
+    #[test]
+    fn large_response_resumes_without_dispatching_handler_twice() -> TestResult {
+        let directory = TestDir::new()?;
+        let server = IpcServer::bind(directory.socket())?;
+        let mut client = UnixStream::connect(server.path())?;
+        client.write_all(b"status\n")?;
+        client.set_nonblocking(true)?;
+        let response = "x".repeat(MAX_RESPONSE_BYTES - 1);
+        let mut calls = 0;
+        assert_eq!(server.accept_pending(1, |_| {
+            calls += 1;
+            response.clone()
+        }), 1);
+        assert_eq!(calls, 1);
+        let mut received = Vec::new();
+        let mut chunk = [0; 16384];
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            match client.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(n) => received.extend_from_slice(&chunk[..n]),
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => (),
+                Err(error) => return Err(error.into()),
+            }
+            server.accept_pending(0, |_| panic!("request dispatched twice"));
+            assert!(Instant::now() < deadline, "response did not finish");
+        }
+        assert_eq!(received.len(), MAX_RESPONSE_BYTES);
+        assert_eq!(&received[..received.len() - 1], response.as_bytes());
+        assert_eq!(received.last(), Some(&b'\n'));
+        assert!(!server.has_pending());
+        Ok(())
+    }
+
+    #[test]
     fn accept_pending_respects_the_client_batch_limit() -> TestResult {
         let directory = TestDir::new()?;
         let server = IpcServer::bind(directory.socket())?;
@@ -989,6 +1183,49 @@ mod tests {
         });
         assert!(send_request(&path, &IpcRequest::Status).is_err());
         peer.join().map_err(|_| "peer panicked")??;
+        Ok(())
+    }
+
+    #[test]
+    fn client_rejects_response_closed_before_terminator() -> TestResult {
+        let directory = TestDir::new()?;
+        let path = directory.socket();
+        let listener = UnixListener::bind(&path)?;
+        let peer = thread::spawn(move || -> io::Result<()> {
+            let (mut stream, _) = listener.accept()?;
+            stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+            let mut request = String::new();
+            stream.read_to_string(&mut request)?;
+            assert_eq!(request, "status\n");
+            stream.write_all(b"{\"ok\":true")
+        });
+        let result = send_request(&path, &IpcRequest::Status);
+        peer.join().map_err(|_| "peer panicked")??;
+        assert_eq!(result, Err("incomplete IPC response".into()));
+        Ok(())
+    }
+
+    #[test]
+    fn subscriber_does_not_deliver_a_truncated_event() -> TestResult {
+        let directory = TestDir::new()?;
+        let path = directory.socket();
+        let listener = UnixListener::bind(&path)?;
+        let peer = thread::spawn(move || -> io::Result<()> {
+            let (mut stream, _) = listener.accept()?;
+            stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+            let mut request = String::new();
+            BufReader::new(&mut stream).read_line(&mut request)?;
+            assert_eq!(request, "subscribe\n");
+            stream.write_all(b"{\"ok\":true,\"subscribed\":true}\n{\"event\":")
+        });
+        let mut lines = Vec::new();
+        let result = subscribe_stream(&path, |line| {
+            lines.push(line.to_owned());
+            true
+        });
+        peer.join().map_err(|_| "peer panicked")??;
+        assert_eq!(result, Err("incomplete IPC event".into()));
+        assert_eq!(lines, vec!["{\"ok\":true,\"subscribed\":true}".to_owned()]);
         Ok(())
     }
 

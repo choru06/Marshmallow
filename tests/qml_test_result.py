@@ -38,3 +38,65 @@ def inspect_result(returncode, output, cases=()):
         if not any(pattern.match(line) for line in lines):
             failures.append(f"Requested test did not report PASS: {case}")
     return failures
+
+
+def segfault_suites(output, allowed):
+    """Identify suite-level native crashes from the runner's own verdicts."""
+    current = None
+    crashed = []
+    for line in output.splitlines():
+        heading = re.fullmatch(r"\[([A-Za-z0-9_]+)\]", line)
+        if heading:
+            current = heading.group(1)
+        elif (line == "FAIL: Qt Quick Test terminated by SIGSEGV (exit -11)."
+              and current in allowed and current not in crashed):
+            crashed.append(current)
+    return crashed
+
+
+# Only these suites run in the Qt 6.10 compatibility lane. Do not infer a
+# target from the last PASS, or pass arbitrary log text to the test runner.
+CRASH_SUITES = {"accessibility": "ShellAccessibility", "controls": "ControlCenterActions"}
+CRASH_SIGNAL = re.compile(r"^Received signal \d+ \(SIG(?:SEGV|ABRT|BUS|ILL|FPE)\)(?:,|$)", re.ASCII)
+CRASH_FUNCTION = re.compile(r"\s*(\w+::test_\w+) function time: \d+ms, total time: \d+ms\s*", re.ASCII)
+
+
+def crash_target(output):
+    """Find a reported fatal-signal case in a known compatibility suite."""
+    suite = None
+    signal_seen = False
+    for line in output.splitlines():
+        if re.fullmatch(r"\[[a-z_]+\]", line):
+            suite = line[1:-1]
+            signal_seen = False
+        elif signal_seen:
+            match = CRASH_FUNCTION.fullmatch(line)
+            if match:
+                case = match.group(1)
+                if valid_case(case) and case.split("::", 1)[0] == CRASH_SUITES.get(suite):
+                    return suite, case
+            signal_seen = False
+        else:
+            signal_seen = bool(CRASH_SIGNAL.match(line))
+    return None
+
+
+if __name__ == "__main__":
+    import argparse
+    from pathlib import Path
+
+    parser = argparse.ArgumentParser(description="List allowed Qt suites that ended in SIGSEGV, or select one crashed case.")
+    parser.add_argument("log", type=Path)
+    parser.add_argument("suites", nargs="*")
+    parser.add_argument("--target", action="store_true", help="print 'suite case' for the reported fatal-signal case")
+    args = parser.parse_args()
+    text = args.log.read_text(encoding="utf-8", errors="replace")
+    if args.target:
+        target = crash_target(text)
+        if target:
+            print(*target)
+    else:
+        if not args.suites:
+            parser.error("suites are required unless --target is given")
+        for suite in segfault_suites(text, args.suites):
+            print(suite)

@@ -28,7 +28,7 @@ use smithay::{
     wayland::dmabuf::DmabufFeedbackBuilder,
 };
 
-use super::{Backend, PendingPresentation};
+use super::{kms_recovery::RecoveryBudget, Backend, PendingPresentation};
 use crate::{drm_probe::{FlipCompletion, VkmsOutput}, render, state::State};
 
 /// The target is declared before the renderer so GPU storage is dropped first.
@@ -50,6 +50,10 @@ pub struct HeadlessBackend {
     pub(super) pending_presentation: Option<PendingPresentation>,
     fatal: bool,
     watchdog_armed: bool,
+    /// Consecutive scanout faults since the last presented frame.
+    pub(super) recovery: RecoveryBudget,
+    /// A recovery timer is armed; nothing is drawn until it fires.
+    pub(super) recovery_pending: bool,
     pacer: FramePacer,
     /// Last frame's direct-scanout planner verdict (telemetry only).
     pub(crate) direct_scanout: bool,
@@ -92,7 +96,7 @@ impl FramePacer {
 impl HeadlessBackend {
     /// Schedule a single demand-driven frame; KMS completion releases a busy output.
     pub fn schedule_redraw(&mut self, handle: &LoopHandle<'static, State>) {
-        if self.failed() || self.is_suspended() || self.busy() { return; }
+        if self.failed() || self.is_suspended() || self.busy() || self.halted() { return; }
         let Some(deadline) = self.pacer.deadline(Instant::now(), true) else { return };
         if let Err(err) = handle.insert_source(Timer::from_deadline(deadline), |_, _, state| {
             let Backend::Headless(backend) = &mut state.backend else { return TimeoutAction::Drop };
@@ -198,7 +202,11 @@ impl HeadlessBackend {
         if self.is_suspended() { return Ok(()); }
         let output = self.vkms.as_mut().filter(|output| output.is_native()).ok_or("missing native output")?;
         self.suspended_mode = Some(output.drm_mode());
+        // The generation bump also invalidates an armed recovery timer: the
+        // resume path builds a fresh output with a full modeset anyway.
         self.kms_generation = self.kms_generation.wrapping_add(1);
+        self.recovery_pending = false;
+        self.recovery.record_success();
         if let Some(token) = self.kms_source.take() { handle.remove(token); }
         self.pending_presentation = None;
         // Pause has already been acknowledged by Smithay/libseat. Do not
@@ -214,7 +222,7 @@ impl HeadlessBackend {
 
     #[cfg(feature = "native-session")]
     pub fn resume_native(&mut self, session: &smithay::backend::session::libseat::LibSeatSession,
-        path: &Path, connector: &str, gbm: bool, allow_active_takeover: bool, output: &Output, handle: &LoopHandle<'static, State>) -> Result<(), String> {
+        path: &Path, connector: &str, gbm: bool, output: &Output, handle: &LoopHandle<'static, State>) -> Result<(), String> {
         let Some(mode) = self.suspended_mode else { return Ok(()); };
         let RenderTarget::GlesDirect { images, renderer } = &mut self.target else {
             return Err("native resume requires direct GLES".into());
@@ -222,7 +230,9 @@ impl HeadlessBackend {
         // Keep the existing EGL context (and advertised DMA-BUF formats), but
         // obtain a fresh broker fd and freshly initialized scanout buffers.
         renderer.cleanup_texture_cache().map_err(|err| err.to_string())?;
-        let kms = VkmsOutput::open_native(session, path, connector, gbm.then_some(&mut *renderer), Some(mode), allow_active_takeover)?;
+        // The CRTC was ours before the VT switch; whatever the other VT left on it
+        // (fbcon, a greeter, another compositor) is replaced by a full modeset.
+        let kms = VkmsOutput::open_native(session, path, connector, gbm.then_some(&mut *renderer), Some(mode), true)?;
         let mut targets = kms.export_targets().map_err(|err| err.to_string())?;
         for target in &mut targets {
             let _binding = renderer.bind(target).map_err(|err| err.to_string())?;
@@ -292,6 +302,59 @@ impl HeadlessBackend {
         if let Some(output) = &mut self.vkms {
             output.hide_hw_cursor();
         }
+    }
+
+    /// Parked (display unplugged) or waiting for a recovery retry. Input and
+    /// clients keep running; only this output stops drawing.
+    pub fn halted(&self) -> bool {
+        self.recovery_pending || self.parked()
+    }
+
+    pub fn parked(&self) -> bool {
+        self.vkms.as_ref().is_some_and(VkmsOutput::is_parked)
+    }
+
+    pub(super) fn kms_generation(&self) -> u64 {
+        self.kms_generation
+    }
+
+    /// A flip did not complete in time: drop it so the retry re-commits the mode.
+    pub(super) fn abandon_flip(&mut self) {
+        self.pending_presentation = None;
+        if let Some(output) = &mut self.vkms { output.abandon_flip(); }
+    }
+
+    /// Re-commit the mode when the last fault left the output unusable, and
+    /// redraw everything into buffers whose contents are no longer tracked.
+    pub(super) fn recover_kms(&mut self, output: &Output) -> Result<(), String> {
+        let vkms = self.vkms.as_mut().ok_or("missing KMS output")?;
+        if vkms.is_poisoned() {
+            vkms.reactivate().map_err(|err| err.to_string())?;
+        }
+        self.pending_presentation = None;
+        self.reset_damage(output);
+        Ok(())
+    }
+
+    /// The display came back: turn the CRTC on again with the same mode.
+    #[cfg(feature = "native-session")]
+    pub(super) fn unpark_kms(&mut self, output: &Output) -> Result<(), String> {
+        self.vkms.as_mut().ok_or("missing KMS output")?.reactivate().map_err(|err| err.to_string())?;
+        self.recovery.record_success();
+        self.reset_damage(output);
+        Ok(())
+    }
+
+    #[cfg(feature = "native-session")]
+    pub(super) fn park_kms(&mut self) {
+        self.pending_presentation = None;
+        self.recovery.record_success();
+        if let Some(output) = &mut self.vkms { output.park(); }
+    }
+
+    #[cfg(feature = "native-session")]
+    pub(super) fn native_connector_ready(&self) -> Result<bool, String> {
+        self.vkms.as_ref().ok_or("missing KMS output")?.native_connector_ready()
     }
 
     pub fn mark_failed(&mut self) {
@@ -656,6 +719,8 @@ fn init_named_output(size: (i32, i32), refresh: i32, vkms: Option<VkmsOutput>, g
             suspended_mode: None,
             pending_presentation: None,
             fatal: false,
+            recovery: RecoveryBudget::default(),
+            recovery_pending: false,
         },
         output,
     ))
@@ -755,9 +820,25 @@ pub(super) fn ensure_watchdog(state: &mut State) -> Result<(), String> {
     backend.watchdog_armed = true;
     let handle = state.loop_handle.clone();
     if let Err(err) = handle.insert_source(Timer::from_duration(Duration::from_millis(100)), |_, _, state| {
-        if matches!(&state.backend, Backend::Headless(backend) if backend.timed_out())
-            || state.extra_outputs.iter().any(|extra| extra.backend.timed_out()) {
-            state.fail_kms("page flip completion timed out");
+        // A flip that never completes only stalls its own output: abandon
+        // it and let the recovery path re-commit the mode after a backoff.
+        let mut stalled = Vec::new();
+        if let Backend::Headless(backend) = &mut state.backend {
+            if backend.timed_out() {
+                backend.abandon_flip();
+                stalled.push(super::KmsTarget::Primary);
+            }
+        }
+        for extra in &mut state.extra_outputs {
+            if extra.backend.timed_out() {
+                extra.backend.abandon_flip();
+                stalled.push(super::KmsTarget::Extra(extra.output.name()));
+            }
+        }
+        for target in stalled {
+            state.kms_fault(target, "page flip completion timed out");
+        }
+        if matches!(&state.backend, Backend::Headless(backend) if backend.failed()) {
             return TimeoutAction::Drop;
         }
         let busy = matches!(&state.backend, Backend::Headless(backend) if backend.busy())
@@ -781,7 +862,16 @@ pub fn schedule_virtual_frames(state: &mut State) -> Result<(), String> {
     let now = Instant::now();
     let Backend::Headless(backend) = &mut state.backend else { return Ok(()); };
     if backend.failed() || backend.is_suspended() { return Ok(()); }
-    if !backend.busy() {
+    if backend.parked() {
+        // A dark CRTC shows nothing, so a pending lock is already satisfied
+        // on this output; the secondary outputs confirm their own frames.
+        if matches!(state.lock, crate::state::LockState::Pending(_)) {
+            let epoch = Some(state.lock_epoch);
+            state.confirm_lock(epoch);
+        }
+    }
+    let Backend::Headless(backend) = &mut state.backend else { return Ok(()); };
+    if !backend.busy() && !backend.halted() {
         if let Some(deadline) = backend.pacer.deadline(now, state.primary_dirty) {
             if let Err(err) = handle.insert_source(Timer::from_deadline(deadline), |_, _, state| {
                 let Backend::Headless(backend) = &mut state.backend else { return TimeoutAction::Drop; };
@@ -803,7 +893,7 @@ pub fn schedule_virtual_frames(state: &mut State) -> Result<(), String> {
     let pending = matches!(state.lock, crate::state::LockState::Pending(_));
     let epoch = state.lock_epoch;
     for (index, extra) in state.extra_outputs.iter_mut().enumerate() {
-        if extra.backend.busy() || extra.backend.failed() || extra.backend.is_suspended() { continue; }
+        if extra.backend.busy() || extra.backend.failed() || extra.backend.is_suspended() || extra.backend.halted() { continue; }
         let dirty = extra.dirty || (pending && extra.lock_epoch != Some(epoch));
         if let Some(deadline) = extra.backend.pacer.deadline(now, dirty) {
             if let Err(err) = handle.insert_source(Timer::from_deadline(deadline), move |_, _, state| {

@@ -60,6 +60,7 @@ jobs:
           python3 -B tests/test_qml_test_result.py
           python3 -B tests/test_sugar_evidence.py
           python3 -B tests/test_blur_capability.py
+          python3 -B tests/test_session_entry_ime.py
           python3 -B tests/test_blur_lifecycle.py
           python3 -B tests/test_session_extras.py
           python3 -B tests/test_snap_zone_profile.py
@@ -208,7 +209,24 @@ jobs:
           sudo apt-get update
           sudo apt-get install --no-install-recommends -y libgl1 libegl1 qt6-shader-baker
           python3 -m venv "$RUNNER_TEMP/marshmallow-components-qt"
-          "$RUNNER_TEMP/marshmallow-components-qt/bin/python" -m pip install --disable-pip-version-check PySide6-Essentials==6.12.1
+          # The IME composition suite needs the VirtualKeyboard addon, not
+          # just the qmldir and plugin that can be present in Essentials.
+          "$RUNNER_TEMP/marshmallow-components-qt/bin/python" -m pip install --disable-pip-version-check PySide6==6.12.1
+          "$RUNNER_TEMP/marshmallow-components-qt/bin/python" -B - <<'PY'
+          from ctypes import CDLL
+          from pathlib import Path
+          from PySide6.QtCore import QLibraryInfo
+          plugins = Path(QLibraryInfo.path(QLibraryInfo.LibraryPath.PluginsPath))
+          qml = Path(QLibraryInfo.path(QLibraryInfo.LibraryPath.QmlImportsPath))
+          context = plugins / "platforminputcontexts/libqtvirtualkeyboardplugin.so"
+          keyboard = qml / "QtQuick/VirtualKeyboard/libqtvkbplugin.so"
+          assert (qml / "QtQuick/VirtualKeyboard/qmldir").is_file()
+          # QtVirtualKeyboard is a native/QML module, not necessarily a Python binding.
+          # Check the actual dynamic linker boundary, including transitive libraries.
+          for plugin in (context, keyboard):
+              assert plugin.is_file(), plugin
+              CDLL(str(plugin))
+          PY
           echo "$RUNNER_TEMP/marshmallow-components-qt/bin" >> "$GITHUB_PATH"
       - name: GPU 셰이더 팩 컴파일 / Bake optional GPU shader
         run: |
@@ -263,27 +281,46 @@ jobs:
           python3 -m venv "$qt_environment"
           "$qt_environment/bin/python" -m pip install --disable-pip-version-check PySide6-Essentials==6.10.2
           "$qt_environment/bin/python" -B tests/shell_components.py --require-runtime --suite accessibility --suite controls 2>&1 | tee "$RUNNER_TEMP/mm-qt610.log"
-      - name: Qt 6.10 블루투스 크래시 재현 / Isolate Bluetooth crash
+      - name: Qt 6.10 크래시 스택 수집 / Diagnose native suite crash
         if: failure()
-        timeout-minutes: 4
+        timeout-minutes: 5
         shell: bash
         run: |
           log="$RUNNER_TEMP/mm-qt610.log"
-          if ! test -f "$log" || ! grep -q 'ControlCenterActions::test_bluetooth_battery_is_optional_and_does_not_change_actions function time:' "$log"; then
-            echo "Known Bluetooth crash not observed; no targeted diagnostic needed."
+          if ! test -f "$log"; then
+            echo "No Qt compatibility log available."
             exit 0
           fi
           python="$RUNNER_TEMP/marshmallow-qt610/bin/python"
+          suites=$("$python" -B tests/qml_test_result.py "$log" accessibility controls)
+          if test -z "$suites"; then
+            echo "No native SIGSEGV observed; no backtrace needed."
+            exit 0
+          fi
           if ! command -v gdb >/dev/null; then
             sudo apt-get install --no-install-recommends -y gdb
           fi
-          case_name=ControlCenterActions::test_bluetooth_battery_is_optional_and_does_not_change_actions
+          # Rerun the entire crashed suite: a preceding test may own the stale object.
           # The original compatibility step remains failed regardless of diagnostics.
           set +e
-          "$python" -B tests/shell_components.py --require-runtime --suite controls --case "$case_name" --native-backtrace
-          echo "Isolated native result: $?"
-          QV4_FORCE_INTERPRETER=1 "$python" -B tests/shell_components.py --require-runtime --suite controls --case "$case_name" --native-backtrace
-          echo "Isolated interpreter result: $?"
+          while IFS= read -r suite; do
+            echo "Collecting native stack for $suite"
+            timeout --kill-after=5s 90s "$python" -B tests/shell_components.py --require-runtime --suite "$suite" --native-backtrace
+            echo "Native suite result: $?"
+            QV4_FORCE_INTERPRETER=1 timeout --kill-after=5s 90s "$python" -B tests/shell_components.py --require-runtime --suite "$suite" --native-backtrace
+            echo "Interpreter suite result: $?"
+          done <<< "$suites"
+          # Also isolate the reported case when the log names one; a pass here
+          # with a failing full-suite rerun points at stale state from earlier cases.
+          target=$("$python" -B tests/qml_test_result.py "$log" --target)
+          if test -n "$target"; then
+            read -r suite case_name <<< "$target"
+            echo "Isolating $suite / $case_name"
+            timeout --kill-after=5s 90s "$python" -B tests/shell_components.py --require-runtime --suite "$suite" --case "$case_name" --native-backtrace
+            echo "Isolated native result: $?"
+            QV4_FORCE_INTERPRETER=1 timeout --kill-after=5s 90s "$python" -B tests/shell_components.py --require-runtime --suite "$suite" --case "$case_name" --native-backtrace
+            echo "Isolated interpreter result: $?"
+          fi
 
   shader-pixels:
     runs-on: ubuntu-24.04

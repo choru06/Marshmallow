@@ -3,6 +3,7 @@
 """Exercise the audio workers' elapsed-time limits without real audio devices."""
 import importlib.util
 import os
+import sys
 from pathlib import Path
 import unittest
 from unittest.mock import Mock, patch
@@ -87,18 +88,45 @@ class AudioSuspendTests(unittest.TestCase):
         child = Mock()
         child.stdout.fileno.return_value = 9
         events = []
+        def ready(fds, *_):
+            # Admission checks watch only the control pipe. Return PCM
+            # readiness only when the capture loop is watching its fd.
+            return ([9], [], []) if 9 in fds else ([], [], [])
         def peak(_):
             now[0] = 11.0
             return 50
         with patch('time.clock_gettime', side_effect=lambda _: now[0]), \
              patch('time.monotonic', side_effect=lambda: now[0]), \
-             patch.object(meter.subprocess, 'Popen', return_value=child), \
-             patch.object(meter.select, 'select', side_effect=[([], [], []), ([9], [], [])]), \
+             patch.object(meter.subprocess, 'Popen', return_value=child) as launch, \
+             patch.object(meter.select, 'select', side_effect=ready), \
              patch.object(meter.os, 'read', return_value=bytes(meter.BLOCK)), \
-             patch.object(meter, 'peak_percent', side_effect=peak):
+             patch.object(meter, 'peak_percent', side_effect=peak) as calculate:
             self.assertEqual(meter.measure(['pw-record'], 0, events.append), 'no-samples')
+            launch.assert_called_once()
+            calculate.assert_called_once()
         self.assertEqual(events, [])
         child.kill.assert_called_once_with()
+
+    def test_stop_during_pcm_processing_does_not_publish_peak(self):
+        # Real control pipe, select and recorder subprocess; synthetic PCM
+        # avoids touching a physical microphone. Inject stop during processing.
+        r, w = os.pipe()
+        events = []
+        original_peak = meter.peak_percent
+        def peak(block):
+            result = original_peak(block)
+            os.write(w, b'stop')
+            return result
+        argv = [sys.executable, '-I', '-S', '-c',
+                f'import os, time; os.write(1, bytes({meter.BLOCK})); time.sleep(10)']
+        try:
+            with patch.object(meter, 'peak_percent', side_effect=peak) as calculate:
+                self.assertEqual(meter.measure(argv, r, events.append, duration=3), 'stopped')
+                calculate.assert_called_once()
+            self.assertEqual(events, [])
+        finally:
+            os.close(r)
+            os.close(w)
 
     def test_expired_speaker_does_not_start_player(self):
         now = [0.0]
