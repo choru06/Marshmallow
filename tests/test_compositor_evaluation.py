@@ -67,6 +67,51 @@ class EvaluationTests(unittest.TestCase):
             evaluation.evaluate(data)
 
 
+    def test_template_includes_the_dedicated_compositor(self):
+        data = evaluation.template()
+        self.assertEqual(data["schema"], 2)
+        self.assertEqual(list(data["candidates"]), [*evaluation.LEGACY_CANDIDATES, "marshmallow"])
+        result = evaluation.evaluate(data)
+        self.assertEqual(result["schema"], 2)
+        self.assertEqual(result["candidates"]["marshmallow"]["status"], "incomplete")
+
+    def test_dedicated_compositor_is_ranked_and_cannot_be_left_out(self):
+        data = evaluation.template()
+        data["context"] = dict.fromkeys(evaluation.CONTEXT, "fixture")
+        data["baseline"] = {"version": "fixture", "samples": samples()}
+        for name in evaluation.CANDIDATES:
+            item = data["candidates"][name]
+            item["version"] = "fixture"
+            item["samples"] = samples()
+            item["gates"] = {gate: {"status": "pass", "evidence": "fixture"} for gate in evaluation.GATES}
+            item["ratings"] = {key: {"score": 3, "evidence": "fixture"} for key in evaluation.WEIGHTS}
+        data["candidates"]["marshmallow"]["ratings"]["touch"]["score"] = 5
+        result = evaluation.evaluate(data)
+        self.assertTrue(result["selectionReady"])
+        self.assertEqual(result["eligibleRanking"][0], {"backend": "marshmallow", "score": 70.0})
+        # A pending gate on the dedicated compositor blocks the selection
+        # instead of silently dropping it.
+        data["candidates"]["marshmallow"]["gates"]["ime_apps"]["status"] = "not-run"
+        result = evaluation.evaluate(data)
+        self.assertFalse(result["selectionReady"])
+        self.assertEqual(result["candidates"]["marshmallow"]["pendingGates"], ["ime_apps"])
+        del data["candidates"]["marshmallow"]
+        with self.assertRaisesRegex(ValueError, "marshmallow"):
+            evaluation.evaluate(data)
+
+    def test_schema_one_evidence_keeps_the_five_transitional_candidates(self):
+        legacy = evaluation.template()
+        legacy["schema"] = 1
+        del legacy["candidates"]["marshmallow"]
+        result = evaluation.evaluate(legacy)
+        self.assertEqual(result["schema"], 1)
+        self.assertEqual(list(result["candidates"]), list(evaluation.LEGACY_CANDIDATES))
+        legacy["candidates"]["marshmallow"] = evaluation.template()["candidates"]["marshmallow"]
+        with self.assertRaises(ValueError):
+            evaluation.evaluate(legacy)
+        with self.assertRaises(ValueError):
+            evaluation.evaluate({**evaluation.template(), "schema": 3})
+
     def test_schema_must_be_an_integer_not_a_boolean_or_float(self):
         for schema in (True, 1.0, "1"):
             with self.subTest(schema=schema), self.assertRaises(ValueError):
@@ -90,7 +135,7 @@ class EvaluationTests(unittest.TestCase):
     def test_cli_rejects_ambiguous_and_nonfinite_json(self):
         valid = json.dumps(evaluation.template())
         malformed = [
-            valid.replace('"schema": 1', '"schema": 2, "schema": 1', 1),
+            valid.replace('"schema": 2', '"schema": 1, "schema": 2', 1),
             valid.replace('"machine": ""', '"machine": "one", "machine": "two"', 1),
             valid.replace('"machine": ""', r'"machine": "one", "\u006dachine": "two"', 1),
             *(valid[:-1] + ', "extra": ' + token + '}'

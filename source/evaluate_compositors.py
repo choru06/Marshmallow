@@ -11,7 +11,11 @@ from pathlib import Path
 import statistics
 import sys
 
-CANDIDATES = ("kwin", "wayfire", "hyprland", "niri", "labwc")
+# Schema 1 evidence predates the dedicated compositor and keeps its five
+# transitional candidates. Schema 2 adds marshmallow-compositor as "marshmallow".
+LEGACY_CANDIDATES = ("kwin", "wayfire", "hyprland", "niri", "labwc")
+CANDIDATES = LEGACY_CANDIDATES + ("marshmallow",)
+SCHEMA = 2
 GATES = ("touch_gestures", "rotation_scaling_hotplug", "ime_apps",
          "lock_resume_portal", "window_layout_focus", "notifications_capture_accessibility")
 WEIGHTS = {"touch": 25, "compatibility": 25, "responsiveness": 20,
@@ -21,8 +25,12 @@ METRICS = ("idleCpuPercent", "pssKiB", "frameP95Ms", "frameP99Ms",
 CONTEXT = ("machine", "kernel", "gpuDriver", "display", "workload", "shellRevision")
 
 
+def candidates_for(schema):
+    return LEGACY_CANDIDATES if schema == 1 else CANDIDATES
+
+
 def template():
-    return {"schema": 1, "context": dict.fromkeys(CONTEXT, ""),
+    return {"schema": SCHEMA, "context": dict.fromkeys(CONTEXT, ""),
             "baseline": {"version": "", "samples": []},
             "candidates": {
                 name: {"version": "", "gates": {gate: {"status": "not-run", "evidence": ""} for gate in GATES},
@@ -104,8 +112,10 @@ def measurement_summary(samples):
 
 
 def evaluate(data):
-    if not isinstance(data, dict) or type(data.get("schema")) is not int or data["schema"] != 1:
+    if not isinstance(data, dict) or type(data.get("schema")) is not int or data["schema"] not in (1, SCHEMA):
         raise ValueError("unsupported evidence schema")
+    schema = data["schema"]
+    names = candidates_for(schema)
     context = data.get("context")
     if not isinstance(context, dict):
         raise ValueError("missing comparison context")
@@ -116,10 +126,11 @@ def evaluate(data):
     baseline_result = measurement_summary(baseline.get("samples"))
     baseline_ready = nonempty(baseline.get("version")) and baseline_result["complete"]
     candidates = data.get("candidates")
-    if not isinstance(candidates, dict) or set(candidates) != set(CANDIDATES):
-        raise ValueError("evidence must include exactly the five candidates")
+    if not isinstance(candidates, dict) or set(candidates) != set(names):
+        raise ValueError("schema " + str(schema) + " evidence must include exactly these candidates: "
+                         + ", ".join(names))
     results = {}
-    for name in CANDIDATES:
+    for name in names:
         item = candidates[name]
         if not isinstance(item, dict):
             raise ValueError("invalid candidate: " + name)
@@ -161,7 +172,7 @@ def evaluate(data):
     # gate failure can eliminate it without forcing an unsafe benchmark.
     selection_ready = context_ready and baseline_ready and bool(ranked) and all(
         row["status"] in ("eligible", "failed-gate") for row in results.values())
-    return {"schema": 1, "contextReady": context_ready, "baselineReady": baseline_ready,
+    return {"schema": schema, "contextReady": context_ready, "baselineReady": baseline_ready,
             "baseline": baseline_result, "candidates": results, "eligibleRanking": ranked,
             "selectionReady": selection_ready, "note": "Ranking is evidence-based input to a manual decision, not an automatic selection."}
 

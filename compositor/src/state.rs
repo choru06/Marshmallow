@@ -174,6 +174,8 @@ pub struct State {
     pub vt_switcher: Option<Box<dyn FnMut(i32) -> Result<(), String>>>,
     pub input_reloader: Option<Box<dyn FnMut(&crate::input_config::InputDeviceConfig)>>,
     pub ipc_server: Option<crate::ipc::IpcServer>,
+    /// Per-output render and presentation times for the `stats` request.
+    pub(crate) frame_stats: crate::frame_stats::FrameStats,
     ipc_poll_scheduled: bool,
     /// Last state published to IPC subscribers, so each transition fires once.
     ipc_last: Option<IpcStateKey>,
@@ -519,6 +521,7 @@ impl State {
             vt_switcher: None,
             input_reloader: None,
             ipc_server: None,
+            frame_stats: crate::frame_stats::FrameStats::new(std::time::Duration::from(clock.now())),
             ipc_poll_scheduled: false,
             ipc_last: None,
             xwayland: None,
@@ -661,6 +664,7 @@ impl State {
     /// stranded windows back onto the remaining outputs.
     pub(crate) fn handle_output_removed(&mut self, output: &Output) {
         let name = output.name();
+        self.frame_stats.remove(&name);
         self.output_power.output_removed(&name);
         self.gamma_control.output_removed(&name);
         self.space.unmap_output(output);
@@ -1140,6 +1144,17 @@ impl State {
                     })
                     .collect();
                 workspaces_to_json(&workspaces)
+            }
+            IpcRequest::Stats => {
+                let outputs: Vec<(String, i32)> = self
+                    .outputs()
+                    .map(|output| (output.name(), output.current_mode().map_or(0, |mode| mode.refresh)))
+                    .collect();
+                self.frame_stats.to_json(&outputs, std::time::Duration::from(self.clock.now()))
+            }
+            IpcRequest::StatsReset => {
+                self.frame_stats.reset(std::time::Duration::from(self.clock.now()));
+                json_ok_message("frame statistics reset")
             }
             // Normally intercepted by the IPC server; only reached if called directly.
             IpcRequest::Subscribe => json_ok_message("subscribe requires a streaming connection"),
