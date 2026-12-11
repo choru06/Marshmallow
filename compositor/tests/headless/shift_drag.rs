@@ -61,6 +61,30 @@ fn wait_pixel(host_window: &str, point: (u32, u32), expected: [u8; 3], change: &
     }
 }
 
+/// Probe the exact four straight edges, not the extreme corner pixels:
+/// rounded client clipping deliberately leaves those corners transparent.
+/// Every visible edge has an adjacent outside probe, detecting a one-pixel
+/// move or size change without depending on the configured corner radius.
+fn wait_rect_edges(host_window: &str, (x, y, w, h): (u32, u32, u32, u32),
+    output: (u32, u32), color: [u8; 3], change: &str) {
+    let right = x + w;
+    let bottom = y + h;
+    assert!(w > 0 && h > 0 && right <= output.0 && bottom <= output.1);
+    let (cx, cy) = (x + w / 2, y + h / 2);
+    for point in [(x, cy), (right - 1, cy), (cx, y), (cx, bottom - 1)] {
+        wait_pixel(host_window, point, color, change);
+    }
+    let mut outside = Vec::with_capacity(4);
+    if x > 0 { outside.push((x - 1, cy)); }
+    if y > 0 { outside.push((cx, y - 1)); }
+    if right < output.0 { outside.push((right, cy)); }
+    if bottom < output.1 { outside.push((cx, bottom)); }
+    for point in outside {
+        assert_ne!(pixel(host_window, point), color,
+            "{change}: window extends outside the expected footprint at {point:?}");
+    }
+}
+
 fn start_nested(setup: impl FnOnce(&Path, &mut Command)) -> (Compositor, String) {
     let compositor = Compositor::start_with(&["--backend", "winit"], |runtime, command| {
         command.env("LIBGL_ALWAYS_SOFTWARE", "1");
@@ -182,14 +206,10 @@ fn directional_focus_preserves_geometry_and_respects_shortcut_inhibition() {
 
     // Both original 300x200 footprints are intact; sample the inside and
     // outside of their edges in the actual host framebuffer.
-    for (point, color) in [((0, 300), RED), ((299, 499), RED),
-        ((980, 300), GREEN), ((1279, 499), GREEN)] {
-        wait_pixel(&host_window, point, color, "unchanged directional focus geometry");
-    }
-    assert_ne!(pixel(&host_window, (300, 400)), RED);
-    assert_ne!(pixel(&host_window, (979, 400)), GREEN);
-    assert_ne!(pixel(&host_window, (100, 500)), RED);
-    assert_ne!(pixel(&host_window, (1100, 299)), GREEN);
+    wait_rect_edges(&host_window, (0, 300, 300, 200), (1280, 800), RED,
+        "unchanged left directional focus geometry");
+    wait_rect_edges(&host_window, (980, 300, 300, 200), (1280, 800), GREEN,
+        "unchanged right directional focus geometry");
 }
 
 fn prepare_drag(
@@ -422,16 +442,15 @@ fn floating_anchor_centers_the_window_without_resizing_it() {
         "mousedown", "1", "keyup", "Super_L", "mousemove", "--window", &host_window,
         "400", "500", "mouseup", "1",
     ]);
-    wait_pixel(&host_window, (251, 401), RED, "window moved away from center");
+    wait_rect_edges(&host_window, (250, 400, 300, 200), (1280, 800), RED,
+        "window moved away from center");
     assert_ne!(pixel(&host_window, (789, 519)), RED);
     queue.roundtrip(&mut client).expect("drain move events");
     client.xdg_configure = None;
 
     xdotool(&["key", "Super_L+Control_L+c"]);
-    wait_pixel(&host_window, (490, 320), RED, "window re-centered under the panel");
-    assert_eq!(pixel(&host_window, (789, 519)), RED);
-    assert_ne!(pixel(&host_window, (489, 320)), RED);
-    assert_ne!(pixel(&host_window, (790, 519)), RED);
+    wait_rect_edges(&host_window, (490, 320, 300, 200), (1280, 800), RED,
+        "window re-centered under the panel");
     queue.roundtrip(&mut client).expect("check centering events");
     assert!(client.xdg_configure.is_none(), "centering must not configure a new size");
 }
@@ -466,7 +485,8 @@ fn transient_dialog_uses_its_parent_and_the_output_at_first_buffer() {
     client.xdg_configure = None;
 
     xdotool(&["key", "ctrl+alt+End"]);
-    wait_pixel(&host_window, (980, 600), RED, "manual bottom-right anchor");
+    wait_rect_edges(&host_window, (980, 600, 300, 200), (1280, 800), RED,
+        "manual bottom-right anchor");
     queue.roundtrip(&mut client).expect("check anchor configure events");
     assert!(client.xdg_configure.is_none(), "manual placement must keep the size");
 
@@ -484,7 +504,9 @@ fn transient_dialog_uses_its_parent_and_the_output_at_first_buffer() {
     wait_until(&mut queue, &mut client, "nested output resized", |c| {
         c.output_mode == Some((900, 600))
     });
-    wait_pixel(&host_window, (852, 552), RED, "parent still reachable after resize");
+    // Only the 48x48 intersection with the resized output is visible.
+    wait_rect_edges(&host_window, (852, 552, 48, 48), (900, 600), RED,
+        "parent still reachable after resize");
     xdotool(&["mousemove", "--window", &host_window, "870", "575"]);
     wait_until(&mut queue, &mut client, "pointer enters resized parent's visible corner", |c| {
         c.pointer_focus.as_ref() == Some(&parent.surface)
@@ -500,10 +522,8 @@ fn transient_dialog_uses_its_parent_and_the_output_at_first_buffer() {
     });
     // The visible parent is 48×48 in the bottom-right corner; the dialog is
     // centred on that portion and clamped to the resized work area.
-    wait_pixel(&host_window, (899, 599), GREEN, "dialog clamped to resized output");
-    assert_eq!(pixel(&host_window, (500, 320)), GREEN);
-    assert_ne!(pixel(&host_window, (499, 320)), GREEN);
-    assert_ne!(pixel(&host_window, (500, 319)), GREEN);
+    wait_rect_edges(&host_window, (500, 320, 400, 280), (900, 600), GREEN,
+        "dialog clamped to resized output");
     assert_eq!(pixel(&host_window, (30, 20)), BLUE);
     assert_eq!(client.toplevel_size, Some((0, 0)));
 }
