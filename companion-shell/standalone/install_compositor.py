@@ -23,7 +23,6 @@ import shutil
 import stat
 import subprocess
 import sys
-import tempfile
 import time
 
 sys.dont_write_bytecode = True
@@ -279,28 +278,75 @@ def config_dir():
 
 
 def publish_new_config(path, data):
-    """Publish a complete starter file only if the name is still absent."""
+    """Publish a verified starter file without replacing an existing name."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(prefix="." + path.name + ".", dir=path.parent)
+    # Keep the directory and staging inode open through publication. Existing
+    # user-selected configuration-directory symlinks remain supported.
+    tmp = "." + path.name + "." + secrets.token_hex(12)
+    directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    fd = None
+    identity = None
+
+    def check_directory():
+        if not os.path.samestat(os.fstat(directory), os.stat(path.parent)):
+            raise OSError("configuration directory changed")
+
+    def stamp(info):
+        return (info.st_dev, info.st_ino, info.st_mode, info.st_uid, info.st_gid,
+                info.st_size, info.st_mtime_ns, info.st_ctime_ns, info.st_nlink)
+
+    def named_stamp(name):
+        return stamp(os.stat(name, dir_fd=directory, follow_symlinks=False))
+
     try:
-        with os.fdopen(fd, "wb") as handle:
-            fd = None  # handle owns it, including exceptional exit
+        check_directory()
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+                     0o600, dir_fd=directory)
+        identity = os.fstat(fd)
+        with os.fdopen(fd, "wb", closefd=False) as handle:
             handle.write(data)
             handle.flush()
-            os.fsync(handle.fileno())
-        os.chmod(tmp, 0o644)
+            os.fchmod(fd, 0o644)
+            written = stamp(os.fstat(fd))
+            os.fsync(fd)
+        check_directory()
+        if (written[-1] != 1 or stat.S_IMODE(written[2]) != 0o644
+                or written[3] != os.geteuid() or written[5] != len(data)
+                or written != stamp(os.fstat(fd)) or written != named_stamp(tmp)):
+            raise OSError("staged configuration changed")
         try:
-            # An atomic no-replace publication on the same filesystem.
-            # A concurrent creator or even a dangling symlink wins.
-            os.link(tmp, path)
+            # Publish the pinned inode, not a potentially replaced name.
+            os.link(f"/proc/self/fd/{fd}", path.name, dst_dir_fd=directory, follow_symlinks=True)
         except FileExistsError:
+            check_directory()
             return False
+        linked = stamp(os.fstat(fd))
+        if linked[:-2] != written[:-2] or linked[-1] != 2 or named_stamp(tmp) != linked:
+            raise OSError("published configuration changed")
+        os.unlink(tmp, dir_fd=directory)
+        identity = None  # Never retire this staging name a second time.
+        receipt = stamp(os.fstat(fd))
+        if receipt[:-2] != written[:-2] or receipt[-1] != 1:
+            raise OSError("published configuration changed")
+        os.fsync(directory)
+        check_directory()
+        if stamp(os.fstat(fd)) != receipt or named_stamp(path.name) != receipt:
+            raise OSError("published configuration changed")
         return True
     finally:
-        if fd is not None:
-            os.close(fd)
-        os.unlink(tmp)
+        try:
+            if identity is not None:
+                try:
+                    current = os.stat(tmp, dir_fd=directory, follow_symlinks=False)
+                    if os.path.samestat(identity, current):
+                        os.unlink(tmp, dir_fd=directory)
+                except FileNotFoundError:
+                    pass
+        finally:
+            if fd is not None:
+                os.close(fd)
+            os.close(directory)
 
 
 def session_header(prefix):
