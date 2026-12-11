@@ -150,6 +150,17 @@ impl State {
         if let Some(output) = parent.and_then(|parent| self.known_window_output(&parent)) {
             return output;
         }
+        self.focused_output_except(Some(window))
+    }
+
+    /// The output the user is working on: the one under the pointer, else
+    /// the one holding the focused window, else the primary output. Surfaces
+    /// that leave the choice to the compositor open here.
+    pub(crate) fn focused_output(&self) -> Output {
+        self.focused_output_except(None)
+    }
+
+    fn focused_output_except(&self, window: Option<&Window>) -> Output {
         let pointer_output = self
             .seat
             .get_pointer()
@@ -159,7 +170,7 @@ impl State {
             return output;
         }
         self.focused_window()
-            .filter(|focused| focused != window)
+            .filter(|focused| Some(focused) != window)
             .and_then(|focused| self.known_window_output(&focused))
             .unwrap_or_else(|| self.output.clone())
     }

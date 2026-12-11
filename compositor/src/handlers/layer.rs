@@ -55,8 +55,10 @@ impl WlrLayerShellHandler for State {
         layer: Layer,
         namespace: String,
     ) {
+        // A surface that names no output opens where the user is working,
+        // as the protocol suggests, not always on the primary output.
         let output = wl_output.as_ref().and_then(Output::from_resource)
-            .unwrap_or_else(|| self.output.clone());
+            .unwrap_or_else(|| self.focused_output());
         if has_buffer(surface.wl_surface()) || has_pending_buffer(surface.wl_surface()) {
             surface.shell_surface().post_error(
                 zwlr_layer_surface_v1::Error::InvalidSurfaceState,

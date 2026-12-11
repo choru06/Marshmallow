@@ -423,3 +423,69 @@ fn dragging_onto_another_output_edge_snaps_on_that_output() {
     assert_eq!(location(&server, &window), target.loc);
     assert_eq!(pending_size(&window), Some(target.size));
 }
+
+mod layer_output {
+    use smithay::{desktop::{layer_map_for_output, WindowSurfaceType}, output::Output};
+    use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::Layer;
+
+    use super::two_outputs;
+    use crate::test_support::TestServer;
+
+    fn map_layer_without_output(server: &mut TestServer) -> Vec<Output> {
+        let mut shell = server.connect();
+        let qh = shell.queue.handle();
+        let root = shell.data.compositor.as_ref().unwrap().create_surface(&qh, ());
+        let layer = shell.data.layer_shell.as_ref().unwrap().get_layer_surface(
+            &root, None, Layer::Top, "no-output".into(), &qh, (),
+        );
+        layer.set_size(100, 30);
+        root.commit();
+        server.roundtrip(&mut shell);
+        let (_, serial, width, height) = shell.data.layer_configures.last().unwrap();
+        layer.ack_configure(*serial);
+        let buffer = server.buffer(&shell, *width as i32, *height as i32);
+        root.attach(Some(&buffer), 0, 0);
+        root.commit();
+        server.roundtrip(&mut shell);
+        let server_root = server.surface(&shell, &root);
+        let mut outputs = vec![server.state.output.clone()];
+        outputs.extend(server.state.extra_outputs.iter().map(|extra| extra.output.clone()));
+        outputs
+            .into_iter()
+            .filter(|output| {
+                layer_map_for_output(output)
+                    .layer_for_surface(&server_root, WindowSurfaceType::TOPLEVEL)
+                    .is_some()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_layer_surface_without_an_output_opens_under_the_pointer() {
+        let mut server = two_outputs();
+        let extra = server.state.extra_outputs[0].output.clone();
+        server.pointer_motion((1000.0, 200.0).into());
+        assert_eq!(map_layer_without_output(&mut server), vec![extra]);
+    }
+
+    #[test]
+    fn a_layer_surface_without_an_output_stays_on_the_primary_output_by_default() {
+        let mut server = two_outputs();
+        let primary = server.state.output.clone();
+        server.pointer_motion((100.0, 100.0).into());
+        assert_eq!(map_layer_without_output(&mut server), vec![primary]);
+    }
+
+    #[test]
+    fn a_layer_surface_without_an_output_follows_the_focused_window_when_the_pointer_is_off_screen() {
+        let mut server = two_outputs();
+        let extra = server.state.extra_outputs[0].output.clone();
+        let mut client = server.connect();
+        let window = server.window(&mut client, 200, 150);
+        super::place(&mut server, &window, 1000, 100);
+        server.state.activate_window(&window.window);
+        server.pointer_motion((-500.0, -500.0).into());
+        assert_eq!(server.state.focused_window().as_ref(), Some(&window.window));
+        assert_eq!(map_layer_without_output(&mut server), vec![extra]);
+    }
+}
