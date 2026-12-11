@@ -2527,7 +2527,6 @@ impl State {
         Some(crate::render::StripRenderPreview { geometry, dragged: drag.windows[drag.source].clone(), offsets })
     }
 
-    #[allow(dead_code)]
     pub fn snap_preview_rect(&self) -> Option<Rectangle<i32, Logical>> {
         let drag = self.drag_snap.as_ref()?;
         self.drag_snap_candidate(&drag.window).map(|(_, rect)| rect)

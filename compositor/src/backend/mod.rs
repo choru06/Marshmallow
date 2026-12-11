@@ -118,7 +118,12 @@ impl Backend {
 macro_rules! scene {
     ($state:expr, $fullscreen:expr, $cursor:expr) => {{
         let assist = $state.snap_assist_scene();
-        let target = assist.map(|(_, target, _)| target);
+        // Ordinary drag-snap still needs the white outline preview: the
+        // frosted drop zone (drop_preview) is inset 6px from the target, so
+        // without this the exact snap border is invisible. 156f371 dropped
+        // the fallback when it added the frosted preview, which broke the
+        // nested shift_drag pixel tests (EDGE_OUTLINE expects white).
+        let target = assist.map(|(_, target, _)| target).or_else(|| $state.snap_preview_rect());
         Scene {
             ssd_titlebars: Some(&$state.ssd_titlebars),
             ssd_hover: $state.ssd_hover.clone(),
