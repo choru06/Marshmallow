@@ -990,7 +990,11 @@ DockState {
     function deviceActionBlocked(verb) {
         if (!deviceVerbs.includes(verb)) return false;
         const scope = nativeMutationScope(verb);
-        if (scope === "audio") return !deviceState.canBeginScopedMutation(scope);
+        if (scope === "audio") {
+            const gate = audioConfirm.gate;
+            return gate.launching || gate.finishing || !!gate.lease || !!audioConfirm.token
+                || !deviceState.canBeginScopedMutation(scope);
+        }
         if (scope) return !deviceState.canBeginScopedMutation(scope) || taskMonitor.radioBusyFor(verb);
         if (standaloneMonitor && taskMonitor.windowRecoveryPending) return true;
         return deviceState.mutationBusy || (standaloneMonitor && taskMonitor.radioBusy);
@@ -1197,6 +1201,8 @@ DockState {
         // PipeWire writes are independently confirmed; do not wait for a
         // native D-Bus radio request on this or another output.
         const audioIntent = audioAuthority(verb);
+        // Reject synchronous reentry, but queue a fresh gesture while an earlier receipt is pending.
+        if (audioIntent && (audioConfirm.gate.launching || audioConfirm.gate.finishing)) return false;
         if (audioIntent && !action.running && actionQueue.length === 0 && !deviceActionBlocked(verb))
             return startNativeAudio(verb,arg,audioIntent);
         if (nativeRadio(verb) && !action.running && !action.mutationToken && actionQueue.length === 0 && !deviceActionBlocked(verb))

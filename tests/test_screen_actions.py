@@ -822,6 +822,24 @@ QtObject {
         call(replacement, "finishMutation", token, {"ok": True, "value": {"sound": FULL["sound"]}})
         self.a.setProperty("deviceState", self.state)
 
+        # A fresh gesture must wait for the original receipt even when the
+        # replacement DeviceState has no active mutation of its own.
+        self.assertTrue(call(self.a, "runAction", "volume", "72"))
+        self.a.setProperty("deviceState", replacement)
+        self.assertFalse(replacement.property("mutationBusy"))
+        call(self.a, "runAction", "volume", "80")
+        self.assertEqual([row[:2] for row in value(self.a, "actionQueue")], [["volume", "80"]])
+        call(self.a, "nextAction")
+        self.assertEqual([row[:2] for row in value(self.a, "actionQueue")], [["volume", "80"]])
+        self.assertEqual(self.audio.property("writes"), 3)
+        QTest.qWait(440)
+        self.assertEqual(self.audio.property("writes"), 4)
+        self.assertEqual(value(self.a, "actionQueue"), [])
+        self.assertFalse(self.state.property("mutationBusy"))
+        self.assertFalse(replacement.property("mutationBusy"))
+        self.assertEqual(value(replacement, "value")["sound"]["value"], 80)
+        self.a.setProperty("deviceState", self.state)
+
     def test_native_volume_holds_lease_until_observed_without_cli(self):
         self.enable_native_radios()
         self.a.setProperty("audioState",self.audio)

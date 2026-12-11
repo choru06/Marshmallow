@@ -192,3 +192,34 @@ test("audio completion retires only once and blocks synchronous replacement admi
     assert.deepEqual(oldResults,[[1,true]]);assert.deepEqual(newResults,[]);
     assert.equal(token,0);
 });
+
+test("queued native audio remains queued while the original issuer still owns confirmation",()=>{
+    const {s,replacement,writes,oldResults,newResults}=leaseFixture();
+    assert.equal(s.runAction("volume","50"),true);
+    s.action.running=true;s.runAction("volume","70");s.action.running=false;
+    s.deviceState=replacement;s.nextAction();
+    assert.equal(s.actionQueue.length,1);assert.equal(writes.length,1);
+    s.finishNativeAudio({ok:false});s.nextAction();
+    assert.equal(s.actionQueue.length,0);assert.equal(writes.length,2);
+    assert.equal(writes[1][2],"70");
+    assert.deepEqual(oldResults,[[1,false]]);assert.deepEqual(newResults,[]);
+});
+test("fresh native audio intent queues while old issuer confirmation is pending",()=>{
+    const {s,replacement,writes}=leaseFixture();
+    assert.equal(s.runAction("volume","50"),true);
+    s.deviceState=replacement;s.runAction("volume","70");
+    assert.equal(s.actionQueue.length,1);assert.equal(writes.length,1);
+    s.finishNativeAudio({ok:false});s.nextAction();
+    assert.equal(s.actionQueue.length,0);assert.equal(writes.length,2);
+    assert.equal(writes[1][2],"70");
+});
+test("local audio gate blocks only the audio lane across issuer replacement",()=>{
+    const {s,replacement}=leaseFixture();
+    assert.equal(s.runAction("volume","50"),true);
+    s.deviceState=replacement;s.standaloneMonitor=true;
+    s.taskMonitor={canRadio:verb=>verb==="brightness",radioBusyFor:()=>false};
+    assert.equal(s.deviceActionBlocked("volume"),true);
+    assert.equal(s.deviceActionBlocked("brightness"),false);
+    s.finishNativeAudio({ok:false});
+    assert.equal(s.deviceActionBlocked("volume"),false);
+});
