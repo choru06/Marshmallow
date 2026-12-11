@@ -18,15 +18,28 @@ MAX_OUTPUT_BYTES = 262_144
 MAX_ERROR_CHARS = 300
 MAX_JSON_DEPTH = 64
 WAIT_SLICE = 0.25
+REAP_TIMEOUT = 0.25
 BIN_NAME = "marshmallow-compositor"
 QUERIES = ("status", "outputs", "windows", "workspaces", "reload")
 
 
 def find_compositor_bin():
     """Return the compositor executable path, or None when it cannot be found."""
+    # The session launcher and installed wrapper publish the selected binary
+    # separately from MARSHMALLOW_COMPOSITOR, which names the backend.
+    override = os.environ.get("MARSHMALLOW_COMPOSITOR_BIN")
+    if override:
+        selected = shutil.which(override)
+        # An explicitly selected executable must not silently fall back to a
+        # potentially incompatible installed compositor.
+        if selected is None:
+            return None
+        return selected if os.path.isabs(selected) else os.path.join(os.getcwd(), selected)
+    # Retain compatibility with the old explicit path override, but never
+    # execute a bare backend label such as "marshmallow" from the current dir.
     override = os.environ.get("MARSHMALLOW_COMPOSITOR")
-    if override and os.path.isfile(override) and os.access(override, os.X_OK):
-        return override
+    if override and os.sep in override and os.path.isfile(override) and os.access(override, os.X_OK):
+        return override if os.path.isabs(override) else os.path.join(os.getcwd(), override)
     found = shutil.which(BIN_NAME)
     if found:
         return found
@@ -47,12 +60,12 @@ def _decode(data):
     return data.decode("utf-8", "replace") if isinstance(data, bytes) else (data or "")
 
 
-class _OutputLimitExceeded(ValueError):
+class _OutputLimit(ValueError):
     pass
 
 
-def _capture(argv, *, timeout):
-    """Drain both pipes without ever buffering an unbounded response."""
+def _bounded_run(argv, *, timeout):
+    """Read both pipes under independent byte caps and one execution deadline."""
     deadline = time.clock_gettime(time.CLOCK_BOOTTIME) + timeout
 
     def remaining():
@@ -61,31 +74,34 @@ def _capture(argv, *, timeout):
             raise subprocess.TimeoutExpired(argv, timeout)
         return left
 
-    process = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                               stdin=subprocess.DEVNULL)
-    stdout, stderr = bytearray(), bytearray()
+    # Popen's context manager performs an unbounded wait on exit.
+    child = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE, bufsize=0)
     try:
-        with selectors.DefaultSelector() as selector:
-            selector.register(process.stdout, selectors.EVENT_READ, (stdout, "reply too large"))
-            selector.register(process.stderr, selectors.EVENT_READ, (stderr, "error output too large"))
-            while selector.get_map():
-                ready = selector.select(min(WAIT_SLICE, remaining()))
+        stdout, stderr = bytearray(), bytearray()
+        with selectors.DefaultSelector() as ready:
+            ready.register(child.stdout, selectors.EVENT_READ, (stdout, "reply too large"))
+            ready.register(child.stderr, selectors.EVENT_READ, (stderr, "error output too large"))
+            while ready.get_map():
+                # Relative selector waits may not count suspended time.
+                events = ready.select(min(remaining(), WAIT_SLICE))
                 remaining()
-                for key, _ in ready:
-                    remaining()
-                    buffer, message = key.data
-                    # Read at most one byte beyond the limit to distinguish
-                    # an exact-size stream from an oversized one.
+                for key, _ in events:
+                    buffer, error = key.data
+                    # Read at most one byte beyond the limit: an exact-cap
+                    # reply may be followed by EOF and is still legal.
                     chunk = os.read(key.fd, min(65536, MAX_OUTPUT_BYTES + 1 - len(buffer)))
+                    remaining()
                     if not chunk:
-                        selector.unregister(key.fileobj)
+                        ready.unregister(key.fileobj)
                         continue
                     if len(buffer) + len(chunk) > MAX_OUTPUT_BYTES:
-                        raise _OutputLimitExceeded(message)
+                        raise _OutputLimit(error)
                     buffer.extend(chunk)
+        # EOF does not imply exit. The same deadline owns the final wait.
         while True:
             try:
-                code = process.wait(timeout=min(WAIT_SLICE, remaining()))
+                code = child.wait(timeout=min(remaining(), WAIT_SLICE))
             except subprocess.TimeoutExpired:
                 remaining()
                 continue
@@ -93,22 +109,23 @@ def _capture(argv, *, timeout):
             break
         return subprocess.CompletedProcess(argv, code, bytes(stdout), bytes(stderr))
     finally:
-        # Do not wait for EOF from descendants or use communicate() again.
-        # Signal only the short-lived IPC client we launched, never the compositor.
-        process.stdout.close()
-        process.stderr.close()
-        if process.poll() is None:
-            process.kill()
+        # Only terminate the child we started; never signal a process group.
+        # Do not let a kernel-blocked child hide the original failure.
+        try:
+            child.stdout.close()
+        finally:
             try:
-                process.wait(timeout=0.25)
-            except subprocess.TimeoutExpired:
-                # A kernel-blocked child cannot be reaped synchronously.
-                pass
+                child.stderr.close()
+            finally:
+                if child.poll() is None:
+                    try:
+                        child.kill()
+                        child.wait(timeout=REAP_TIMEOUT)
+                    except (OSError, subprocess.TimeoutExpired):
+                        pass
 
 
 def _check_json_depth(data):
-    # Most replies need only the cheap structural-byte count. For larger
-    # counts, ignore delimiters inside JSON strings, including escaped quotes.
     if data.count(b"[") + data.count(b"{") <= MAX_JSON_DEPTH:
         return
     depth = 0
@@ -142,9 +159,17 @@ def _finite_float(value):
     return number
 
 
+def _unique_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate JSON field")
+        result[key] = value
+    return result
+
+
 def _check_json_strings(value):
-    # Escaped lone surrogates are accepted by Python's decoder but cannot
-    # be emitted as UTF-8. Depth is bounded before parsing.
+    # Escaped lone surrogates cannot be emitted as UTF-8. Depth is bounded.
     if isinstance(value, str):
         value.encode("utf-8")
     elif isinstance(value, dict):
@@ -165,6 +190,14 @@ def query(command, *, socket=None, timeout=2.0):
         isinstance(part, str) for part in command
     ):
         return _error("command must be a non-empty list of strings")
+    if type(timeout) not in (int, float) or not 0 <= timeout < float("inf"):
+        return _error("invalid timeout")
+    try:
+        timeout = float(timeout)
+    except OverflowError:
+        return _error("invalid timeout")
+    if timeout == float("inf"):
+        return _error("invalid timeout")
     binary = find_compositor_bin()
     if binary is None:
         return _error("marshmallow-compositor executable not found")
@@ -173,8 +206,8 @@ def query(command, *, socket=None, timeout=2.0):
         argv += ["--socket", str(socket)]
     argv += list(command)
     try:
-        result = _capture(argv, timeout=timeout)
-    except _OutputLimitExceeded as err:
+        result = _bounded_run(argv, timeout=timeout)
+    except _OutputLimit as err:
         return _error(err)
     except subprocess.TimeoutExpired:
         return _error(f"timed out after {timeout:g}s")
@@ -189,7 +222,7 @@ def query(command, *, socket=None, timeout=2.0):
     try:
         _check_json_depth(stdout)
         reply = json.loads(stdout.decode("utf-8"), parse_constant=_reject_constant,
-                           parse_float=_finite_float)
+                           parse_float=_finite_float, object_pairs_hook=_unique_object)
         if b"\\u" in stdout:
             _check_json_strings(reply)
     except (ValueError, RecursionError):

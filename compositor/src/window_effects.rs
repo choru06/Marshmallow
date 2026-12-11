@@ -271,6 +271,50 @@ fn render_modal_scrim_rgba(win_w: i32, win_h: i32, radius: i32, color: [f32; 4],
     Some(Raster { pixels, width: rw, height: rh, margin: 0 })
 }
 
+/// Marshmallow frosted pastel drop-zone: translucent lavender-cream glass, a
+/// crisp 2px lavender border and a faint inner top specular sheen.
+pub fn render_drop_preview_rgba(w: i32, h: i32, radius: i32, scale: i32) -> Option<Raster> {
+    let (rw, rh) = raster_dims(i64::from(w), i64::from(h), scale)?;
+    let (dx, dy) = (w as f32 / rw as f32, h as f32 / rh as f32);
+    let aa = dx.max(dy);
+    let (hw, hh) = (w as f32 * 0.5, h as f32 * 0.5);
+    let r = radius.max(0) as f32;
+    let fill = [0.95, 0.90, 0.98, 0.30];
+    let border = [0.69, 0.56, 0.85, 0.85];
+    let border_w = 2.0_f32;
+    let mut pixels = vec![0u8; rw as usize * rh as usize * 4];
+    for row in 0..rh {
+        let ly = (row as f32 + 0.5) * dy;
+        for col in 0..rw {
+            let d = rounded_rect_sdf((col as f32 + 0.5) * dx - hw, ly - hh, hw, hh, r);
+            let outer = coverage(d, aa);
+            if outer <= 0.0 { continue; }
+            // 1 on the border band, 0 in the interior.
+            let band = outer * (1.0 - coverage(d + border_w, aa));
+            let sheen = (1.0 - ly / (r.max(10.0) * 1.6)).clamp(0.0, 1.0);
+            let sheen = 0.22 * sheen * sheen * (1.0 - band);
+            // Premultiplied "over": border above the glass fill.
+            let fa = fill[3] * outer * (1.0 - band);
+            let ba = border[3] * band;
+            let mut a = ba + fa * (1.0 - ba);
+            let mut rgb = [0.0_f32; 3];
+            for c in 0..3 {
+                rgb[c] = border[c] * ba + fill[c] * fa * (1.0 - ba);
+            }
+            let sa = sheen * outer;
+            for c in rgb.iter_mut() { *c = *c * (1.0 - sa) + sa; }
+            a = a * (1.0 - sa) + sa;
+            let i = (row as usize * rw as usize + col as usize) * 4;
+            let a8 = (a.clamp(0.0, 1.0) * 255.0).round() as u8;
+            pixels[i] = ((rgb[0].clamp(0.0, 1.0) * 255.0).round() as u8).min(a8);
+            pixels[i + 1] = ((rgb[1].clamp(0.0, 1.0) * 255.0).round() as u8).min(a8);
+            pixels[i + 2] = ((rgb[2].clamp(0.0, 1.0) * 255.0).round() as u8).min(a8);
+            pixels[i + 3] = a8;
+        }
+    }
+    Some(Raster { pixels, width: rw, height: rh, margin: 0 })
+}
+
 struct Fnv(u64);
 
 impl Fnv {
@@ -290,6 +334,7 @@ enum Layer {
     Shadow,
     Ring,
     ModalScrim,
+    DropPreview,
 }
 
 /// Quantised identity of a generated buffer. `slot` keeps buffers of
@@ -341,6 +386,17 @@ impl WindowEffectsCache {
         let key = Key { layer: Layer::ModalScrim, slot: 0, width: win_w, height: win_h,
             corner_radius: radius, scale, active: false, params: hash.0 };
         self.get_or_insert(key, || render_modal_scrim_rgba(win_w, win_h, radius, color, scale), f)
+    }
+
+    /// Frosted drag-snap drop preview, cached by (w, h, radius, scale).
+    pub fn with_drop_preview<T>(
+        &self, w: i32, h: i32, radius: i32, scale: i32,
+        f: impl FnOnce(&MemoryRenderBuffer, Placement) -> T,
+    ) -> Option<T> {
+        let scale = scale.clamp(1, 4);
+        let key = Key { layer: Layer::DropPreview, slot: 0, width: w, height: h,
+            corner_radius: radius, scale, active: false, params: 0 };
+        self.get_or_insert(key, || render_drop_preview_rgba(w, h, radius, scale), f)
     }
 
     fn get_or_insert<T>(

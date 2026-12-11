@@ -1,0 +1,3 @@
+# Input observation notification — live Qt reentry
+
+기준 cd6e95371edb592c25500a3e45a91b89a428ec21. 최신 [Qt CI](https://github.com/choru06/Marshmallow/actions/runs/48476645208/job/148913729808)의 InputContactDiagnostics::test_key_source_repeat_and_reset_handoff에서 heldKeySources binding loop와 stale 상태 실패가 발생했다. private keyState snapshot을 먼저 commit하고 observation/heldKeySources는 직접 저장하는 notification mirror로 변경한다. 각 발행 후 최신 snapshot identity를 확인해 중첩 reset이 이전 source를 되살리지 않도록 한다. 외부는 mirror를 읽기 전용으로 사용해야 한다. 기존 입력 수집 범위/개인정보/물리 source/repeat 정책 유지. JS 함수 adapter 3/4→4/4 (35 assertions). 기존 Qt test 및 observationChanged 재진입 회귀 추가. Qt CI 재검증 대기.

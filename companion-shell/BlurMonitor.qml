@@ -12,7 +12,8 @@ Process {
     property int restarts: 0
     property double startedAt: 0
     readonly property var backoff: [1000, 2000, 5000, 10000, 30000]
-    command: ["python3", Quickshell.shellPath("blur-capability.py")]
+    readonly property string daemon: Quickshell.env("MARSHMALLOW_DAEMON") || ""
+    command: daemon ? [daemon, "--blur-watch"] : ["python3", Quickshell.shellPath("blur-capability.py")]
     function follow() {
         if (wanted && !running) {
             startedAt = Date.now();

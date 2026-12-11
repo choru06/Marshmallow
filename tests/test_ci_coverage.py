@@ -3,8 +3,9 @@
 """Every test file runs in CI, and the helpers keep to the Python 3.9 grammar doctor.py promises."""
 import ast
 import fnmatch
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
+import shlex
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -25,10 +26,20 @@ def workflow_paths():
     return paths
 
 
+def native_test_commands(source):
+    # The workflow uses literal shell blocks. Only count test invocations
+    # in run steps, not paths mentioned in triggers, comments or diagnostics.
+    for block in re.findall(r"^        run: \|\n((?:          .*\n)+)", source, re.MULTILINE):
+        for line in block.splitlines():
+            command = line.strip()
+            if command.startswith(("node --test ", "python3 -B ", '"$RUNNER_TEMP/')):
+                yield shlex.split(command)
+
+
 class CoverageTests(unittest.TestCase):
     def test_every_test_file_runs_in_a_workflow(self):
         patterns = workflow_paths()
-        files = sorted(str(path.relative_to(ROOT)) for pattern in ("test_*.py", "test_*.js", "shell_*.py", "verify.py")
+        files = sorted(path.relative_to(ROOT).as_posix() for pattern in ("test_*.py", "test_*.js", "shell_*.py", "verify.py")
                        for path in (ROOT / "tests").glob(pattern))
         self.assertTrue(files)
         missing = [name for name in files if name not in LOCAL_ONLY
@@ -36,6 +47,38 @@ class CoverageTests(unittest.TestCase):
         self.assertEqual(missing, [], "add these to a workflow or to LOCAL_ONLY with a reason")
         for name in LOCAL_ONLY:
             self.assertTrue((ROOT / name).is_file(), name)
+
+    def test_native_workflow_discovers_and_triggers_on_its_tests(self):
+        source = (WORKFLOWS / "native-apps.yml").read_text(encoding="utf-8")
+        native = ROOT / "apps/native/tests"
+        expected = {path for suffix in ("py", "js") for path in native.glob(f"test_*.{suffix}")}
+        selected = set()
+        for command in native_test_commands(source):
+            args = command[2:]
+            if command[:2] == ["node", "--test"]:
+                for pattern in args:
+                    selected.update(ROOT.glob(pattern))
+            elif command[1:2] == ["-B"]:
+                if args[:3] == ["-m", "unittest", "discover"] and "-k" not in args:
+                    directory = ROOT / args[args.index("-s") + 1]
+                    selected.update(directory.glob(args[args.index("-p") + 1]))
+                elif args and args[0].startswith("tests/"):
+                    selected.add(ROOT / args[0])
+
+        with self.subTest(contract="full module execution"):
+            self.assertEqual(sorted(p.name for p in expected - selected), [])
+        paths = {p.relative_to(ROOT).as_posix() for p in selected | expected}
+        for event in ("push", "pull_request"):
+            block = re.search(rf"^  {event}:\n((?:    .*\n)+)", source, re.MULTILINE).group(1)
+            filters = re.findall(r"^      - '([^']+)'$", block, re.MULTILINE)
+            covered = set()
+            for pattern in filters:
+                if pattern.endswith("/**"):
+                    covered.update(p for p in paths if p.startswith(pattern[:-2]))
+                else:
+                    covered.update(p for p in paths if PurePosixPath("/" + p).match("/" + pattern))
+            with self.subTest(event=event):
+                self.assertEqual(sorted(paths - covered), [])
 
     def test_primary_ci_uses_pr_lane_and_preserves_main_tag_manual_checks(self):
         # The checked-in event block is intentionally simple YAML; no new

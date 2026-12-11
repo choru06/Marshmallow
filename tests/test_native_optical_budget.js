@@ -5,7 +5,8 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 const qml = fs.readFileSync(path.join(__dirname,"../apps/native/qml/Marshmallow/Kit/MallowMaterialSurface.qml"),"utf8");
-const ctx=vm.createContext({});
+const Policy = require("./qml_js_loader")("MaterialFinishPolicy.js");
+const ctx=vm.createContext({Policy});
 for(const name of ["strength","finishContributes"]){
     const m=qml.match(new RegExp("^( +)function "+name+"\\([^]*?\\n\\1}","m"));
     assert.ok(m,name);vm.runInContext(m[0],ctx);
@@ -17,8 +18,8 @@ test("native raster is allocated only for a visible material contribution",()=>{
     for(const ornaments of [0,.4])for(const layers of [[],["sugar"]])
     for(const effects of [0,.55])for(const width of [0,99,100,200])
     for(const height of [0,71,72,150]){
-        const expected=(["glass","marshmallow"].includes(material)&&(gloss>0||texture>0))
-            ||(decorative&&((width>=100&&height>=72&&ornament!=="none"&&ornaments>0)||(layers.length>0&&effects>0)));
+        const expected=width>0 && height>0 && ((["glass","marshmallow"].includes(material)&&(gloss>0||texture>0))
+            ||(decorative&&((width>=100&&height>=72&&ornament!=="none"&&ornaments>0)||(layers.length>0&&effects>0))));
         assert.equal(ctx.finishContributes(material,decorative,gloss,texture,ornament,ornaments,layers,effects,width,height),expected);
     }
 });

@@ -136,7 +136,7 @@ https://fcitx-im.org/wiki/Using_Fcitx_5_on_Wayland
 
 ## 배율·회전 실험 도구
 
-독립 세션에서 `python3 -B companion-shell/standalone/outputctl.py`로 활성 출력의 배율/회전을 조회한다. `--output eDP-1 --scale 1.25 --rotation 90`은 기본적으로 실행 계획만 출력한다. 새 관리형 단일 활성 출력 세션에서만 `--apply`를 추가해 시험할 수 있으며 터미널에서 15초 내 KEEP 확인을 받지 못하면 안전하게 원복 가능한 경우 이전 상태로 되돌린다. KWin=kscreen-doctor, Wayfire/Labwc=wlr-randr(프로토콜 지원 필요), Niri=niri msg output, Hyprland=버전별 Lua/hyprlang monitor rule이다. 지원되는 도구와 응답 형식이 필요하다. Hyprland는 생성된 기본 프로필에 한해 현재 모드/위치를 보존하며 추가 사용자 monitor rule은 보존을 보장하지 않는다. 자동 회전, touchscreen 좌표 매핑, 멀티 출력 적용 및 그래픽 UI는 아직 후속이다. 강제 프로세스 종료나 연결 손실 시 원복을 보장할 수 없으므로 복구 TTY를 확보한다.
+독립 세션에서 `marshmallow-daemon --outputctl`로 활성 출력의 배율/회전을 조회한다. `--output eDP-1 --scale 1.25 --rotation 90`은 기본적으로 실행 계획만 출력한다. 새 관리형 단일 활성 출력 세션에서만 `--apply`를 추가해 시험할 수 있으며 터미널에서 15초 내 KEEP 확인을 받지 못하면 안전하게 원복 가능한 경우 이전 상태로 되돌린다. KWin=kscreen-doctor, Wayfire/Labwc=wlr-randr(프로토콜 지원 필요), Niri=niri msg output, Hyprland=버전별 Lua/hyprlang monitor rule이다. 지원되는 도구와 응답 형식이 필요하다. Hyprland는 생성된 기본 프로필에 한해 현재 모드/위치를 보존하며 추가 사용자 monitor rule은 보존을 보장하지 않는다. 자동 회전, touchscreen 좌표 매핑, 멀티 출력 적용 및 그래픽 UI는 아직 후속이다. 강제 프로세스 종료나 연결 손실 시 원복을 보장할 수 없으므로 복구 TTY를 확보한다.
 
 확인 대기 중 다른 도구가 배율·회전을 변경했거나 Hyprland의 모드·위치 또는 출력 식별자가 바뀌면 관측된 외부 변경을 덮어쓰지 않도록 자동 원복을 거절하고 오류를 반환한다. 이미 원래 상태로 돌아왔다면 추가 쓰기를 하지 않는다. Niri의 두 단계 명령이 도중에 실패한 경우에는 관측 상태가 요청한 변경 또는 첫 단계의 배율 변경과 일치할 때만 원복을 시도한다. 상태 관측과 쓰기는 원자적이지 않으며 관측되지 않은 동시 변경까지 방지하지는 못한다. 원복 거절 시에는 현재 상태를 확인하고 복구 TTY에서 수동 복구한다.
 

@@ -15,7 +15,7 @@ class ReaderTransportFallback(unittest.TestCase):
     def test_fallback(self):
         first, second, secured = Mock(), Mock(), Mock()
         first.connect.side_effect = OSError('unreachable')
-        with patch.object(network.socket, 'getaddrinfo', return_value=[A, B]), \
+        with patch.object(network, '_lookup', return_value=[A, B]), \
                 patch.object(network.socket, 'socket', side_effect=[first, second]), \
                 patch.object(network.ssl, 'create_default_context') as context:
             context.return_value.wrap_socket.return_value = secured
@@ -28,7 +28,7 @@ class ReaderTransportFallback(unittest.TestCase):
 
     def test_tls_never_fallback(self):
         first = Mock()
-        with patch.object(network.socket, 'getaddrinfo', return_value=[A, B]), \
+        with patch.object(network, '_lookup', return_value=[A, B]), \
                 patch.object(network.socket, 'socket', return_value=first) as sockets, \
                 patch.object(network.ssl, 'create_default_context') as context:
             context.return_value.wrap_socket.side_effect = ssl.SSLCertVerificationError('bad cert')
@@ -39,12 +39,12 @@ class ReaderTransportFallback(unittest.TestCase):
             first.close.assert_called_once()
 
     def test_mixed_rejected(self):
-        with patch.object(network.socket, 'getaddrinfo', return_value=[A, (2, 1, 6, '', ('127.0.0.1', 443))]):
+        with patch.object(network, '_lookup', return_value=[A, (2, 1, 6, '', ('127.0.0.1', 443))]):
             with self.assertRaisesRegex(ValueError, 'non-public'):
                 network.resolve('example.org')
 
     def test_dedup(self):
-        with patch.object(network.socket, 'getaddrinfo', return_value=[A, A, B]):
+        with patch.object(network, '_lookup', return_value=[A, A, B]):
             self.assertEqual(network.resolve('example.org'), (A, B))
 
     def test_tcp_fallback_shares_budget_and_preserves_stage_deadline(self):

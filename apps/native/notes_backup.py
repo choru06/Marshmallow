@@ -174,10 +174,10 @@ def import_notes(store, path):
                 conflicts += 1
         db.executemany("INSERT INTO notes (id,title,body,revision,updated,trashed,pinned,tags) VALUES (?,?,?,?,?,?,?,?)",
                        (tuple(row[key] for key in FIELDS) for row in missing))
-        store._check_storage()
-        db.execute("COMMIT")
+        store._commit_write()
         return {"added": len(missing), "skipped": len(rows) - len(missing),
                 "conflicts": conflicts}
     except BaseException:
-        db.execute("ROLLBACK")
+        if db.in_transaction:
+            db.execute("ROLLBACK")
         raise

@@ -1,11 +1,12 @@
 """Cancellation at the worker / Qt delivery boundary."""
 from concurrent.futures import Future
 from pathlib import Path
-from threading import Event
+from threading import Event, Thread
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from PySide6.QtCore import QCoreApplication
+from PySide6.QtCore import QCoreApplication, QUrl
 
 from apps.native import planning_backup_host as host
 from apps.native.planning_backup import PlanningCancelled
@@ -64,3 +65,68 @@ class PlanningBackupHostTests(unittest.TestCase):
         self.assertIn('1개 추가', adapter.status)
         self.assertIn('동일 1개', adapter.status)
         self.assertIn('충돌 2개 (기존 항목 유지)', adapter.status)
+
+    def test_rejected_restore_cannot_run_after_next_inspection(self):
+        adapter = host.PlanningBackupHost('tasks', Path('/fixture/store.sqlite3'))
+        self.addCleanup(adapter.close)
+        adapter._preview = (Path('/fixture/backup.jsonl'), {'count': 1, 'sha256': 'fixture'})
+        with TemporaryDirectory() as directory:
+            marker = Path(directory) / 'restored'
+
+            def work(kind, store_path, action, path, expected, cancel):
+                if action == 'restore':
+                    marker.write_text('unexpected restore')
+                    return {'added': 1, 'skipped': 0, 'conflicts': 0}
+                return {'count': 2, 'sha256': 'next'}
+
+            with patch.object(host, '_work', side_effect=work) as worker:
+                with patch.object(Thread, 'start', side_effect=RuntimeError('no thread')):
+                    self.assertFalse(adapter.restoreInspected())
+                self.assertFalse(adapter.busy)
+                self.assertIsNone(adapter._job)
+                self.assertEqual(adapter.preview, {})
+                self.assertIn('시작하지 못했습니다', adapter.status)
+                self.assertFalse(adapter.restoreInspected())
+                worker.assert_not_called()
+                self.assertTrue(adapter.inspectFile(QUrl.fromLocalFile('/fixture/next.jsonl')))
+                adapter._future.result(timeout=5)
+                adapter._finish()
+                self.assertEqual(adapter.preview, {'name': 'next.jsonl', 'count': 2})
+                self.assertEqual(worker.call_count, 1)
+                self.assertFalse(marker.exists())
+
+    def test_export_startup_error_is_not_reported_as_invalid_path(self):
+        adapter = host.PlanningBackupHost('tasks', Path('/fixture/store.sqlite3'))
+        self.addCleanup(adapter.close)
+        url = QUrl.fromLocalFile('/fixture/export.jsonl')
+        with patch.object(host, '_work', return_value=3) as worker:
+            with patch.object(Thread, 'start', side_effect=OSError('no thread')):
+                for _ in range(4):
+                    self.assertFalse(adapter.exportFile(url))
+                    self.assertFalse(adapter.busy)
+                    self.assertIsNone(adapter._job)
+                    self.assertIn('시작하지 못했습니다', adapter.status)
+            worker.assert_not_called()
+            self.assertTrue(adapter.exportFile(url))
+            adapter._future.result(timeout=5)
+            adapter._finish()
+            self.assertIn('3개 항목', adapter.status)
+            worker.assert_called_once()
+
+    def test_delivery_registered_before_busy_notification(self):
+        adapter = host.PlanningBackupHost('tasks', Path('/fixture/store.sqlite3'))
+        self.addCleanup(adapter.close)
+        observations = []
+
+        def close_on_busy():
+            if adapter.busy:
+                observations.append(adapter._completion._future is adapter._future)
+                adapter.close()
+
+        adapter.changed.connect(close_on_busy)
+        with patch.object(host, '_work', return_value={'count': 1}):
+            self.assertTrue(adapter.inspectFile(QUrl.fromLocalFile('/fixture/backup.jsonl')))
+        self.assertEqual(observations, [True])
+        self.assertFalse(adapter.busy)
+        self.assertFalse(adapter.available)
+        self.assertIsNone(adapter._completion._future)

@@ -87,6 +87,43 @@ Item {
             compare(writes.count,1);
             fuzzyCompare(row.value,1.05,0.0001);
         }
+        function test_key_publication_cannot_write_a_retargeted_setting() {
+            const s = slider()
+            s.forceActiveFocus(Qt.TabFocusReason)
+            let changed = false
+            const replace = () => {
+                if (changed) return
+                changed = true
+                row.keyName = "second"
+                row.keyName = "first"
+            }
+            s.valueChanged.connect(replace)
+            try { keyClick(Qt.Key_Right) }
+            finally { s.valueChanged.disconnect(replace) }
+            verify(changed)
+            compare(writes.count, 0)
+            fuzzyCompare(s.value, 1, 0.0001)
+            keyClick(Qt.Key_Right)
+            compare(writes.count, 1)
+        }
+        function test_terminal_publication_cannot_write_a_retargeted_setting() {
+            const s = begin()
+            let changed = false
+            const replace = () => {
+                if (changed || s.releasePending) return
+                changed = true
+                row.keyName = "second"
+                row.keyName = "first"
+            }
+            s.releasePendingChanged.connect(replace)
+            try { finish(s) }
+            finally { s.releasePendingChanged.disconnect(replace) }
+            verify(changed)
+            compare(writes.count, 0)
+            fuzzyCompare(s.value, 1, 0.0001)
+            mouseClick(s, s.width * 0.8, s.height / 2)
+            tryCompare(writes, "count", 1)
+        }
         function test_endpoints_do_not_round_away_maximum() {
             row.maximum = 1.03
             const s = slider()

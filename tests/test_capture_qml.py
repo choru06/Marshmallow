@@ -52,6 +52,9 @@ def call(obj, method, *args):
 
 
 class CaptureFixture(unittest.TestCase):
+    # The standalone session exports the Rust daemon; Plasma does not.
+    DAEMON = ""
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="mm-capture-qt-")
         self.addCleanup(self.temp.cleanup)
@@ -67,8 +70,9 @@ QtObject {
     property string clipboardText: ""
     function shellPath(path) { return ROOT + "/" + path; }
     function iconPath(name, fallback) { return ""; }
+    function env(name) { return name === "MARSHMALLOW_DAEMON" ? __DAEMON__ : ""; }
 }
-'''.replace("ROOT", json.dumps(str(SHELL))))
+'''.replace("ROOT", json.dumps(str(SHELL))).replace("__DAEMON__", json.dumps(self.DAEMON)))
         (io / "qmldir").write_text("module Quickshell.Io\nProcess 1.0 Process.qml\nStdioCollector 1.0 StdioCollector.qml\nFileView 1.0 FileView.qml\n"
                                   "singleton TestFileStore 1.0 TestFileStore.qml\nsingleton FileViewError 1.0 FileViewError.qml\n")
         for name in ("FileView.qml", "TestFileStore.qml", "FileViewError.qml"):
@@ -79,11 +83,14 @@ QtObject {
     property var command: []
     property var environment: ({})
     property bool running: false
+    property bool pidReady: true
+    property var processId: running ? (pidReady ? 1234 : 0) : null
     property bool failStart: false
     property QtObject stdout
     property int starts: 0
     property var kills: []
     signal exited(int code, int status)
+    signal started()
     onRunningChanged: if (running) { starts++; if (failStart) running = false; }
     function output(payload) { stdout.text = payload; stdout.streamFinished(); }
     function finish(code, status) { running = false; exited(code, status); }
@@ -334,6 +341,50 @@ class CaptureStateTests(CaptureFixture):
         self.start_capture()
         self.complete()
         self.assertEqual(self.state.property("errorMessage"), "")
+
+    def test_pending_pid_cancel_and_opener_timeout_do_not_signal_group(self):
+        self.worker.setProperty("pidReady", False)
+        self.start_capture()
+        self.assertTrue(call(self.state, "cancel"))
+        self.assertEqual(variant(self.worker.property("kills")), [])
+        # Simulate QProcess still alive during startup cancellation.
+        self.worker.setProperty("running", True)
+        self.timer("captureCancellation")
+        self.assertEqual(variant(self.worker.property("kills")), [])
+        self.worker.setProperty("pidReady", True)
+        self.worker.setProperty("running", True)
+        QMetaObject.invokeMethod(self.worker, "started")
+        self.assertEqual(variant(self.worker.property("kills")), [9])
+        self.complete(raw="", code=137, status=1)
+        self.start_capture()
+        self.complete()
+        self.opener.setProperty("pidReady", False)
+        self.assertTrue(call(self.state, "openLastFile"))
+        self.timer("captureOpenDeadline")
+        self.assertEqual(variant(self.opener.property("kills")), [])
+        self.opener.setProperty("pidReady", True)
+        self.opener.setProperty("running", True)
+        QMetaObject.invokeMethod(self.opener, "started")
+        self.assertEqual(variant(self.opener.property("kills")), [9])
+        call(self.opener, "finish", 137, 1)
+        QTest.qWait(5)
+        self.assertFalse(self.state.property("opening"))
+
+    def test_late_failed_capture_and_opener_rearm_launch_watchdogs(self):
+        self.start_capture()
+        self.timer("captureLaunchCheck")
+        self.worker.setProperty("running", False)
+        self.assertTrue(self.state.findChild(QObject, "captureLaunchCheck").property("running"))
+        self.timer("captureLaunchCheck")
+        self.assertFalse(self.state.property("busy"))
+        self.start_capture()
+        self.complete()
+        self.assertTrue(call(self.state, "openLastFile"))
+        self.timer("captureOpenLaunchCheck")
+        self.opener.setProperty("running", False)
+        self.assertTrue(self.state.findChild(QObject, "captureOpenLaunchCheck").property("running"))
+        self.timer("captureOpenLaunchCheck")
+        self.assertFalse(self.state.property("opening"))
 
     def test_failed_start_releases_busy_and_can_retry(self):
         self.worker.setProperty("failStart", True)
@@ -643,6 +694,29 @@ class CaptureStateTests(CaptureFixture):
         self.assertTrue(call(self.state, "openLastFolder"))
         call(self.opener, "complete", '{"ok":true}', 0, 0)
         QTest.qWait(5)
+
+
+class DaemonCaptureTests(CaptureFixture):
+    DAEMON = "/opt/marshmallow/bin/marshmallow-daemon"
+
+    def test_standalone_capture_and_result_actions_use_the_daemon(self):
+        self.state.setProperty("standaloneMode", True)
+        self.state.setProperty("outputName", "DP-2")
+        self.assertTrue(call(self.state, "startForOutput", "current", 0, False, "DP-2"))
+        self.timer("captureSettle")
+        self.assertEqual(variant(self.worker.property("command")),
+                         [self.DAEMON, "--capture", "capture-wayland", "current", "false", "DP-2"])
+        self.complete()
+        self.assertTrue(call(self.state, "openLastFile"))
+        self.assertEqual(variant(self.opener.property("command")),
+                         [self.DAEMON, "--capture", "open-path", "file", IMAGE["path"]])
+
+    def test_portal_capture_uses_the_daemon(self):
+        self.state.setProperty("portalMode", True)
+        self.start_capture("portal")
+        self.assertEqual(variant(self.worker.property("command")),
+                         [self.DAEMON, "--capture", "capture-portal"])
+        self.complete()
 
 
 class CaptureSurfaceTests(CaptureFixture):
@@ -1379,6 +1453,27 @@ QtObject {
         call(self.state, "cancel")
         QTest.qWait(30)
         self.assertFalse(self.button("captureRetry").isVisible())
+
+
+class DaemonCapturePanelTests(CapturePanelTests):
+    """The panel fixture with the standalone daemon; only its own test runs."""
+    DAEMON = "/opt/marshmallow/bin/marshmallow-daemon"
+
+    def test_recheck_asks_the_daemon(self):
+        self.state.setProperty("available", False)
+        QTest.qWait(30)
+        worker = self.recheck_worker()
+        self.click("captureRecheck")
+        self.assertEqual(variant(worker.property("command")), [self.DAEMON, "--capture", "capture-check"])
+        call(worker, "complete", '{"ok":true,"value":{"capture":true}}', 0, 0)
+        QTest.qWait(30)
+        self.assertTrue(self.state.property("available"))
+
+
+# unittest skips non-callable attributes: do not rerun the inherited panel tests.
+for _name in dir(CapturePanelTests):
+    if _name.startswith("test_") and _name not in vars(DaemonCapturePanelTests):
+        setattr(DaemonCapturePanelTests, _name, None)
 
 
 if __name__ == "__main__":

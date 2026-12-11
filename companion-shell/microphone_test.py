@@ -76,8 +76,6 @@ def measure(argv, control_fd, emit, *, duration=DURATION):
     if select.select([control_fd], [], [], 0)[0]:
         return "stopped"
     with capture_timer(deadline) as timer:
-        if audio_clock() >= deadline:
-            return "no-samples"
         return _measure(argv, control_fd, emit, deadline, timer)
 
 
@@ -90,9 +88,17 @@ def _measure(argv, control_fd, emit, deadline, timer):
         if libc.prctl(1, signal.SIGKILL, 0, 0, 0) != 0 or os.getppid() != parent:
             os._exit(125)
 
+    env = {**os.environ, "LC_ALL": "C"}
+    # Preparation may span a stop, control-pipe EOF, or system suspend.
+    # Revalidate admission at dispatch, not only before preparing the recorder.
+    if select.select([control_fd], [], [], 0)[0]:
+        return "stopped"
+    if audio_clock() >= deadline:
+        return "no-samples"
+
     process = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                stderr=subprocess.DEVNULL, preexec_fn=parent_death,
-                               env={**os.environ, "LC_ALL": "C"})
+                               env=env)
     received = 0
     buffer = bytearray()
     try:

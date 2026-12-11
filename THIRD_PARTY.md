@@ -67,7 +67,7 @@ KDE Plasma, KWin, KSvg, Qt와 Quickshell은 시스템이 제공하는 실행·�
 
 ## 독립 세션 Rust 데몬 의존성 (`companion-shell/standalone/rust/`)
 
-MIT 라이선스의 `marshmallow-daemon`은 `companion-shell/standalone/rust/Cargo.toml`과 `Cargo.lock`에 고정된 다음 Rust 크레이트를 직접 의존성으로 사용합니다(세부 전이 의존성·원문 라이선스는 `Cargo.lock` 기준): `serde_json`, `zbus`, `tokio`, `futures-util`, `wayland-client`, `wayland-scanner`, `wayland-backend`, `wayland-protocols`, `wayland-protocols-plasma`, `wayland-protocols-wlr`.
+MIT 라이선스의 `marshmallow-daemon`은 `companion-shell/standalone/rust/Cargo.toml`과 `Cargo.lock`에 고정된 다음 Rust 크레이트를 직접 의존성으로 사용합니다(세부 전이 의존성·원문 라이선스는 `Cargo.lock` 기준): `serde_json`, `zbus`, `tokio`, `futures-util`, `wayland-client`, `wayland-scanner`, `wayland-backend`, `wayland-protocols`, `wayland-protocols-plasma`, `wayland-protocols-wlr`, `png`, `image`, `roxmltree`, `unicode-normalization`, `caseless`, `flate2`, `ruzstd`.
 
 ## 마시멜로 컴포지터 · Marshmallow compositor (GPL-3.0-or-later)
 
@@ -80,7 +80,7 @@ https://github.com/nothings/stb/blob/5c205738c191bcb0abc65c4febfa9bd25ff35234/st
 
 ## CAM16/HCT color science
 
-`companion-shell/cam16_hct.py` adapts the CAM16 equations, default viewing conditions and sRGB matrices from [Material Color Utilities](https://github.com/material-foundation/material-color-utilities) (Copyright 2021 Google LLC, Apache-2.0). The Python gamut solver uses bounded Newton/chroma searches rather than the upstream boundary solver. [Bundled Apache-2.0 license](companion-shell/colorize/LICENSE.txt).
+`companion-shell/cam16_hct.py` adapts the CAM16 equations, default viewing conditions and sRGB matrices from [Material Color Utilities](https://github.com/material-foundation/material-color-utilities) (Copyright 2021 Google LLC, Apache-2.0). The Python gamut solver uses bounded Newton/chroma searches rather than the upstream boundary solver. `companion-shell/standalone/rust/src/cam16.rs` is the same adaptation in Rust, also Apache-2.0. [Bundled Apache-2.0 license](companion-shell/colorize/LICENSE.txt).
 
 ## Bézier 역산 · BezierEasing
 

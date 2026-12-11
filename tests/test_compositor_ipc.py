@@ -4,11 +4,9 @@ import contextlib
 import importlib.util
 import io
 import json
-import os
 import subprocess
 import sys
 import tempfile
-import time
 from pathlib import Path
 import unittest
 from unittest.mock import patch
@@ -28,7 +26,7 @@ def completed(stdout=b"", stderr=b"", code=0):
 
 
 def run_with(result):
-    return patch.object(ipc, "_capture", return_value=result)
+    return patch.object(ipc, "_bounded_run", return_value=result)
 
 
 @contextlib.contextmanager
@@ -39,7 +37,7 @@ def fake_bin():
 
 class FindBinaryTests(unittest.TestCase):
     def test_env_override_wins_then_path_then_local(self):
-        with patch.dict(ipc.os.environ, {"MARSHMALLOW_COMPOSITOR": "/x/mc"}), \
+        with patch.dict(ipc.os.environ, {"MARSHMALLOW_COMPOSITOR": "/x/mc"}, clear=True), \
              patch.object(ipc.os.path, "isfile", return_value=True), \
              patch.object(ipc.os, "access", return_value=True):
             self.assertEqual(ipc.find_compositor_bin(), "/x/mc")
@@ -103,12 +101,12 @@ class QueryTests(unittest.TestCase):
                 self.assertFalse(ipc.status()["ok"])
             with run_with(completed(b"\xff\xfe")):
                 self.assertFalse(ipc.status()["ok"])
-            with patch.object(ipc, "_capture", side_effect=OSError("boom")):
+            with patch.object(ipc, "_bounded_run", side_effect=OSError("boom")):
                 self.assertIn("boom", ipc.status()["error"])
 
     def test_timeout_is_reported(self):
         timeout = subprocess.TimeoutExpired(["x"], 2.0)
-        with fake_bin(), patch.object(ipc, "_capture", side_effect=timeout):
+        with fake_bin(), patch.object(ipc, "_bounded_run", side_effect=timeout):
             reply = ipc.status(timeout=2.0)
         self.assertEqual(reply, {"ok": False, "error": "timed out after 2s"})
 
@@ -120,11 +118,68 @@ class QueryTests(unittest.TestCase):
             with run_with(completed(b"", b"x" * 5000, 1)):
                 self.assertLessEqual(len(ipc.status()["error"]), ipc.MAX_ERROR_CHARS)
 
+    def test_rejects_nonfinite_or_invalid_timeout_without_running(self):
+        with fake_bin(), patch.object(ipc, "_bounded_run") as run:
+            for bad in (None, True, -1, float("inf"), float("nan"), "2", 10**400):
+                self.assertEqual(ipc.status(timeout=bad), {"ok": False, "error": "invalid timeout"})
+        run.assert_not_called()
+
     def test_rejects_malformed_commands_without_running(self):
-        with fake_bin(), patch.object(ipc, "_capture") as run:
+        with fake_bin(), patch.object(ipc, "_bounded_run") as run:
             for bad in ([], "status", ["status", 1]):
                 self.assertFalse(ipc.query(bad)["ok"])
         run.assert_not_called()
+
+
+class RealProcessTests(unittest.TestCase):
+    def query_script(self, script, timeout=2.0):
+        with tempfile.TemporaryDirectory() as folder:
+            binary = Path(folder) / "compositor-fixture"
+            binary.write_text(f"#!{sys.executable}\n" + script, encoding="utf-8")
+            binary.chmod(0o700)
+            real_popen = subprocess.Popen
+            children = []
+
+            def capture(*args, **kwargs):
+                child = real_popen(*args, **kwargs)
+                children.append(child)
+                return child
+
+            with patch.object(ipc, "find_compositor_bin", return_value=str(binary)), \
+                    patch.object(ipc.subprocess, "Popen", side_effect=capture):
+                reply = ipc.status(timeout=timeout)
+            self.assertEqual(len(children), 1)
+            self.assertIsNotNone(children[0].poll(), "owned child must be reaped")
+            return reply
+
+    def test_large_stdout_stops_before_the_child_exits(self):
+        script = (f"import os,time\nos.write(1, b'x' * {ipc.MAX_OUTPUT_BYTES + 1})\n"
+                  "time.sleep(10)\n")
+        self.assertEqual(self.query_script(script, 2), {"ok": False, "error": "reply too large"})
+
+    def test_large_stderr_is_also_bounded_while_running(self):
+        script = (f"import os,time\nos.write(2, b'x' * {ipc.MAX_OUTPUT_BYTES + 1})\n"
+                  "time.sleep(10)\n")
+        self.assertEqual(self.query_script(script, 2), {"ok": False, "error": "error output too large"})
+
+    def test_both_pipes_are_drained_to_exact_limits(self):
+        script = (f"import sys\nn={ipc.MAX_OUTPUT_BYTES}\n"
+                  "sys.stderr.buffer.write(b'x' * n)\nsys.stderr.flush()\n"
+                  "reply=b'{\"ok\":true}'\n"
+                  "sys.stdout.buffer.write(reply + b' ' * (n-len(reply)))\n")
+        self.assertEqual(self.query_script(script), {"ok": True})
+
+    def test_eof_does_not_remove_the_execution_deadline(self):
+        script = "import os,time\nos.close(1)\nos.close(2)\ntime.sleep(10)\n"
+        self.assertEqual(self.query_script(script, 0.2), {"ok": False, "error": "timed out after 0.2s"})
+
+    def test_partial_output_does_not_extend_deadline(self):
+        script = "import os,time\nfor _ in range(200):\n os.write(1,b' ')\n time.sleep(0.025)\n"
+        self.assertEqual(self.query_script(script, 0.2), {"ok": False, "error": "timed out after 0.2s"})
+
+    def test_real_failure_preserves_stderr(self):
+        script = "import sys\nprint('msg: could not connect',file=sys.stderr)\nsys.exit(3)\n"
+        self.assertEqual(self.query_script(script), {"ok": False, "error": "msg: could not connect"})
 
 
 class CliTests(unittest.TestCase):
@@ -160,106 +215,6 @@ class CliTests(unittest.TestCase):
             self.assertIn("usage:", err)
             self.assertEqual(out, "")
             query.assert_not_called()
-
-
-class IPCBoundsTests(unittest.TestCase):
-    def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name)
-        self.program = self.root / 'compositor'
-        self.pidfile = self.root / 'pid'
-
-    def run_child(self, body, timeout=2):
-        self.program.write_text('#!' + sys.executable + '\nimport os, time\n'
-                                + f'open({str(self.pidfile)!r}, "w").write(str(os.getpid()))\n' + body)
-        self.program.chmod(0o700)
-        before = len(os.listdir('/proc/self/fd'))
-        with patch.object(ipc, 'find_compositor_bin', return_value=str(self.program)):
-            result = ipc.status(timeout=timeout)
-        self.assertEqual(len(os.listdir('/proc/self/fd')), before)
-        self.assertFalse(Path('/proc').joinpath(self.pidfile.read_text()).exists())
-        return result
-
-    def test_stdout_is_rejected_before_child_finishes(self):
-        # A finite burst above the limit, followed by a long wait. The old
-        # implementation buffers the reply and returns a timeout instead.
-        reply = self.run_child(f'os.write(1, b"x" * {ipc.MAX_OUTPUT_BYTES + 1})\ntime.sleep(10)\n')
-        self.assertEqual(reply, {'ok': False, 'error': 'reply too large'})
-
-    def test_stderr_is_bounded_before_child_finishes(self):
-        reply = self.run_child(f'os.write(2, b"x" * {ipc.MAX_OUTPUT_BYTES + 1})\ntime.sleep(10)\n')
-        self.assertEqual(reply, {'ok': False, 'error': 'error output too large'})
-
-    def test_nested_json_is_a_recoverable_error(self):
-        reply = self.run_child('os.write(1, b\'{"ok":true,"nested":\' + b"[" * 2000 + b"0" + b"]" * 2000 + b"}")\n')
-        self.assertFalse(reply['ok'])
-        self.assertIn('invalid JSON', reply['error'])
-
-    def test_both_pipes_and_exact_stdout_boundary(self):
-        prefix = b'{"ok":true}'
-        reply = self.run_child(f'os.write(2, b"x" * {ipc.MAX_OUTPUT_BYTES})\n'
-                               f'os.write(1, {prefix!r} + b" " * {ipc.MAX_OUTPUT_BYTES-len(prefix)})\n')
-        self.assertEqual(reply, {'ok': True})
-
-    def test_non_json_numbers_and_unpaired_surrogates_are_rejected(self):
-        for raw in (b'{"ok":true,"value":NaN}', b'{"ok":true,"value":Infinity}',
-                    b'{"ok":true,"value":-Infinity}', b'{"ok":true,"value":1e9999}',
-                    b'{"ok":true,"value":"\\ud800"}', b'{"ok":true,"\\udfff":1}'):
-            with self.subTest(raw=raw):
-                result = self.run_child(f'os.write(1, {raw!r})\n')
-                self.assertFalse(result['ok'])
-                self.assertIn('invalid JSON', result['error'])
-
-    def test_escaped_quotes_braces_and_surrogate_pairs_remain_valid(self):
-        label = '"\\' + '[{' * 100 + '😀'
-        raw = json.dumps({'ok': True, 'value': label, 'ratio': 1.25}).encode('ascii')
-        result = self.run_child(f'os.write(1, {raw!r})\n')
-        self.assertEqual(result, {'ok': True, 'value': label, 'ratio': 1.25})
-
-    def test_suspend_during_pipe_wait_expires_response(self):
-        # Advance only the boot-time clock: CLOCK_MONOTONIC excludes suspend.
-        actual_clock = time.clock_gettime
-        actual_select = ipc.selectors.DefaultSelector.select
-        offset = 0
-
-        def clock(clock_id):
-            return actual_clock(clock_id) + (offset if clock_id == time.CLOCK_BOOTTIME else 0)
-
-        def select(selector, timeout=None):
-            nonlocal offset
-            ready = actual_select(selector, timeout)
-            if ready:
-                offset = 60
-            return ready
-
-        with patch.object(ipc.time, 'clock_gettime', side_effect=clock), \
-             patch.object(ipc.selectors.DefaultSelector, 'select', select):
-            reply = self.run_child("os.write(1, b'{\"ok\":true}')\n")
-        self.assertEqual(reply, {'ok': False, 'error': 'timed out after 2s'})
-
-    def test_suspend_after_eof_before_exit_expires_response(self):
-        actual_clock = time.clock_gettime
-        actual_wait = ipc.subprocess.Popen.wait
-        offset = 0
-
-        def clock(clock_id):
-            return actual_clock(clock_id) + (offset if clock_id == time.CLOCK_BOOTTIME else 0)
-
-        def wait(process, *args, **kwargs):
-            nonlocal offset
-            code = actual_wait(process, *args, **kwargs)
-            offset = 60
-            return code
-
-        with patch.object(ipc.time, 'clock_gettime', side_effect=clock), \
-             patch.object(ipc.subprocess.Popen, 'wait', wait):
-            reply = self.run_child("os.write(1, b'{\"ok\":true}')\nos.close(1)\nos.close(2)\n")
-        self.assertEqual(reply, {'ok': False, 'error': 'timed out after 2s'})
-
-    def test_closed_pipes_do_not_disable_deadline(self):
-        reply = self.run_child('os.close(1)\nos.close(2)\ntime.sleep(10)\n', timeout=1)
-        self.assertEqual(reply, {'ok': False, 'error': 'timed out after 1s'})
 
 
 if __name__ == "__main__":

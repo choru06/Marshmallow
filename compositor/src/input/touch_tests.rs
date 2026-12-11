@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use smithay::backend::input::{
     AbsolutePositionEvent, Device, DeviceCapability, Event, InputBackend, InputEvent,
     TouchCancelEvent, TouchDownEvent, TouchEvent, TouchFrameEvent, TouchMotionEvent,
-    TouchSlot, TouchUpEvent, UnusedEvent,
+    TouchSlot, TouchUpEvent, UnusedEvent, PointerMotionAbsoluteEvent,
 };
 use wayland_client::protocol::{wl_buffer::WlBuffer, wl_surface::WlSurface, wl_touch};
 use wayland_protocols_wlr::layer_shell::v1::client::{
@@ -57,6 +57,37 @@ fn sample(slot: u32, x: f64, y: f64, time: u32) -> TouchSample {
 
 fn frame(server: &mut TestServer) {
     send(server, InputEvent::TouchFrame { event: sample(0, 0.0, 0.0, 20) });
+}
+
+#[test]
+fn native_absolute_pointer_matches_touch_coordinates_for_every_output_transform() {
+    use smithay::utils::Transform;
+    use crate::output_config::{apply_output_configs, OutputConfig};
+    let mut server = TestServer::new();
+    for scale in [1.0, 1.25, 2.0] {
+        for transform in [Transform::Normal, Transform::_90, Transform::_180, Transform::_270,
+            Transform::Flipped, Transform::Flipped90, Transform::Flipped180, Transform::Flipped270] {
+            server.state.config.outputs = vec![OutputConfig {
+                name: server.state.output.name(),
+                scale: Some(scale),
+                transform: Some(transform),
+                position: Some((-120, 80)),
+                mode: None,
+            }];
+            apply_output_configs(&mut server.state);
+            assert_eq!(server.state.output.current_transform(), transform);
+            let output = server.state.output_geometry();
+            let event = sample(0, 160.0, 420.0, 1);
+            let expected = server.state.map_direct_input::<TouchBackend, _>(&event);
+            // An asymmetric interior point distinguishes all nonidentity
+            // transforms from the previous unrotated pointer mapping.
+            let unrotated = event.position_transformed(output.size) + output.loc.to_f64();
+            if transform != Transform::Normal { assert_ne!(expected, unrotated); }
+            send(&mut server, InputEvent::PointerMotionAbsolute { event });
+            let pointer = server.state.seat.get_pointer().unwrap();
+            assert_eq!(pointer.current_location(), expected, "{transform:?} scale={scale}");
+        }
+    }
 }
 
 #[test]
@@ -196,6 +227,101 @@ fn invalid_client_motion_cancels_using_last_real_samples_and_drains_until_lift()
     frame(&mut server);
     server.roundtrip(&mut client);
     assert!(client.data.touch_events.iter().any(|event| matches!(event, wl_touch::Event::Down { .. })));
+}
+
+#[test]
+fn malformed_new_down_drains_overview_until_every_contact_lifts() {
+    for malformed_first in [false, true] {
+        let mut server = TestServer::new();
+        let mut app = server.connect();
+        let window = server.window(&mut app, 240, 160);
+        server.state.toggle_overview();
+        let layout = server.state.overview.as_ref().unwrap().layout(server.state.output_geometry()).unwrap();
+        let card = layout.cards[0].1;
+        let x = f64::from(card.loc.x + card.size.w - 104);
+        let y = f64::from(card.loc.y + 6);
+        if malformed_first {
+            send(&mut server, InputEvent::TouchDown { event: sample(1, f64::NAN, y, 1) });
+            send(&mut server, InputEvent::TouchDown { event: sample(0, x, y, 2) });
+        } else {
+            send(&mut server, InputEvent::TouchDown { event: sample(0, x, y, 1) });
+            send(&mut server, InputEvent::TouchDown { event: sample(1, f64::NAN, y, 2) });
+        }
+        send(&mut server, InputEvent::TouchUp { event: sample(0, x, y, 3) });
+        send(&mut server, InputEvent::TouchDown { event: sample(2, x, y, 4) });
+        send(&mut server, InputEvent::TouchUp { event: sample(1, x, y, 5) });
+        send(&mut server, InputEvent::TouchUp { event: sample(2, x, y, 6) });
+        assert!(!server.state.stack.is_minimized(&window.window));
+        send(&mut server, InputEvent::TouchDown { event: sample(0, x, y, 7) });
+        send(&mut server, InputEvent::TouchUp { event: sample(0, x, y, 8) });
+        assert!(server.state.stack.is_minimized(&window.window));
+        frame(&mut server);
+        server.roundtrip(&mut app);
+        assert!(app.data.touch_events.is_empty());
+    }
+}
+
+#[test]
+fn malformed_duplicate_down_does_not_cancel_overview_selection() {
+    let mut server = TestServer::new();
+    let mut app = server.connect();
+    let window = server.window(&mut app, 240, 160);
+    server.state.toggle_overview();
+    let layout = server.state.overview.as_ref().unwrap().layout(server.state.output_geometry()).unwrap();
+    let card = layout.cards[0].1;
+    let x = f64::from(card.loc.x + card.size.w - 104);
+    let y = f64::from(card.loc.y + 6);
+    send(&mut server, InputEvent::TouchDown { event: sample(0, x, y, 1) });
+    send(&mut server, InputEvent::TouchDown { event: sample(0, f64::NAN, y, 2) });
+    send(&mut server, InputEvent::TouchUp { event: sample(0, x, y, 3) });
+    assert!(server.state.stack.is_minimized(&window.window));
+}
+
+#[test]
+fn malformed_new_down_cancels_client_touch_once_and_drains_later_contacts() {
+    let mut server = TestServer::new();
+    let mut client = server.connect();
+    let window = server.window(&mut client, 800, 600);
+    completed_contacts(&mut server, &mut client, &window.surface);
+    send(&mut server, InputEvent::TouchDown { event: sample(2, f64::INFINITY, 40.0, 21) });
+    server.roundtrip(&mut client);
+    assert_last_samples_then_cancel(&client);
+    client.data.touch_events.clear();
+    for slot in [0, 1] {
+        send(&mut server, InputEvent::TouchUp { event: sample(slot, 0.0, 0.0, 22) });
+    }
+    send(&mut server, InputEvent::TouchDown { event: sample(3, 300.0, 40.0, 23) });
+    send(&mut server, InputEvent::TouchUp { event: sample(2, 0.0, 0.0, 24) });
+    send(&mut server, InputEvent::TouchMotion { event: sample(3, 330.0, 50.0, 25) });
+    send(&mut server, InputEvent::TouchUp { event: sample(3, 0.0, 0.0, 26) });
+    frame(&mut server);
+    server.roundtrip(&mut client);
+    assert!(client.data.touch_events.is_empty());
+    assert!(!server.state.touch_input.has_contacts());
+    send(&mut server, InputEvent::TouchDown { event: sample(0, 100.0, 100.0, 27) });
+    frame(&mut server);
+    server.roundtrip(&mut client);
+    assert!(client.data.touch_events.iter().any(|event| matches!(event, wl_touch::Event::Down { .. })));
+}
+
+#[test]
+fn malformed_new_down_cancels_snap_assist_pick() {
+    let mut server = TestServer::new();
+    let mut app = server.connect();
+    let candidate = server.window(&mut app, 240, 160);
+    let anchor = server.window(&mut app, 240, 160);
+    server.state.snap_window(&anchor.window, SnapSide::Left);
+    server.state.next_snap_assist();
+    send(&mut server, InputEvent::TouchDown { event: sample(0, 600.0, 300.0, 1) });
+    assert!(server.state.assist_touch.active());
+    send(&mut server, InputEvent::TouchDown { event: sample(1, 600.0, f64::NAN, 2) });
+    send(&mut server, InputEvent::TouchUp { event: sample(0, 600.0, 300.0, 3) });
+    send(&mut server, InputEvent::TouchUp { event: sample(1, 600.0, 300.0, 4) });
+    assert!(!server.state.is_snapped(&candidate.window));
+    assert!(!server.state.assist_touch.active());
+    send(&mut server, InputEvent::TouchDown { event: sample(0, 600.0, 300.0, 5) });
+    send(&mut server, InputEvent::TouchUp { event: sample(0, 600.0, 300.0, 6) });
+    assert!(server.state.is_snapped(&candidate.window));
 }
 
 #[test]
@@ -1010,6 +1136,7 @@ impl AbsolutePositionEvent<TouchBackend> for TouchSample {
     fn x_transformed(&self, width: i32) -> f64 { self.x * f64::from(width) / 800.0 }
     fn y_transformed(&self, height: i32) -> f64 { self.y * f64::from(height) / 600.0 }
 }
+impl PointerMotionAbsoluteEvent<TouchBackend> for TouchSample {}
 impl TouchDownEvent<TouchBackend> for TouchSample {}
 impl TouchMotionEvent<TouchBackend> for TouchSample {}
 impl TouchUpEvent<TouchBackend> for TouchSample {}
@@ -1024,7 +1151,7 @@ impl InputBackend for TouchBackend {
     type PointerAxisEvent = UnusedEvent;
     type PointerButtonEvent = UnusedEvent;
     type PointerMotionEvent = UnusedEvent;
-    type PointerMotionAbsoluteEvent = UnusedEvent;
+    type PointerMotionAbsoluteEvent = TouchSample;
     type GestureSwipeBeginEvent = UnusedEvent;
     type GestureSwipeUpdateEvent = UnusedEvent;
     type GestureSwipeEndEvent = UnusedEvent;
