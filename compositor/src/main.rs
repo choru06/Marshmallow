@@ -393,6 +393,11 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
             }
             Err(err) => warn!(%err, "cannot start xwayland-satellite"),
         }
+    } else {
+        info!(
+            "XWayland is off: X11-only apps cannot open \
+             (pass --xwayland-satellite or set [xwayland] enabled = true)"
+        );
     }
 
     state.start_ipc();

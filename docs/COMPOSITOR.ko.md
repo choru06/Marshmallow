@@ -164,6 +164,38 @@ env -u DISPLAY XDG_CURRENT_DESKTOP=marshmallow XDG_RUNTIME_DIR=$RT \
     --spawn "sleep 8; kitty -o remember_window_size=no"
 ```
 
+### X11 앱 (xwayland-satellite)
+
+X11 전용 앱은 외부 [`xwayland-satellite`](https://github.com/Supreeeme/xwayland-satellite)가 컴포지터에 일반 Wayland 클라이언트로 붙어 처리합니다. 컴포지터는 이 프로세스를 감독(`src/xwayland.rs`: 빈 디스플레이 번호 선택, 지수 백오프 재시작)할 뿐이며, 설정 기본값은 꺼짐입니다. 세션 래퍼(`marshmallow-session.sh`)와 프로필 로그인 스크립트(`session_profile.py`의 `login.sh`)는 시작할 때 `xwayland-satellite`가 PATH에 있으면 `--xwayland-satellite`를 붙입니다.
+
+설치되어 있지 않으면 세션은 그대로 시작하지만, 조용히 넘어가지 않고 다음처럼 알립니다.
+
+| 위치 | 안내 |
+| --- | --- |
+| 세션 로그 | 래퍼·`login.sh`가 `xwayland-satellite not found; X11-only apps will not open…`을 남깁니다. 컴포지터 설정으로 켰는데 실행 파일이 없으면 컴포지터도 같은 뜻의 경고를, 꺼져 있으면 정보 로그를 남깁니다. |
+| 바탕화면 알림 | 래퍼가 `MARSHMALLOW_XWAYLAND_MISSING=1`을 넘기면 `standalone/start.sh --run`이 `standalone/xwayland_notice.py`를 뒤에서 실행합니다. 셸의 알림 서비스(`org.freedesktop.Notifications`)가 뜰 때까지 최대 90초 기다린 뒤 "X11 앱을 열 수 없어요" 알림 하나와 이 배포판의 설치 명령을 보냅니다. 버스 이름 확인에는 서비스를 깨우지 않는 `NameHasOwner`만 씁니다. 셸 시작을 늦추지 않으며, 알림 서비스가 없으면 로그만 남습니다. |
+| 사전 점검 | `marshmallow-session --check`와 `install_compositor.py check`는 없을 때 X11 전용 앱이 열리지 않는다는 설명을, `install_compositor.py install`은 배포판별 설치 명령을 함께 보여 줍니다. |
+
+X11 지원을 일부러 끄려면 `marshmallow-session --no-xwayland`로 시작하세요. 이때는 로그나 알림을 보내지 않습니다.
+
+| 배포판 | 설치 명령 | 확인한 범위 |
+| --- | --- | --- |
+| Arch 계열 | `sudo pacman -S --needed xwayland-satellite` | Arch 공식 extra 저장소에 0.8.2 있음 |
+| Fedora | `sudo dnf install xwayland-satellite` | Fedora 43 이상 공식 저장소에 0.8.3 있음 |
+| openSUSE | `sudo zypper install xwayland-satellite` | 공식 저장소 포함 여부를 확인하지 못함 |
+| Ubuntu/Debian | `sudo apt install xwayland-satellite` | 배포판 저장소 포함 여부를 확인하지 못함. 패키지가 없으면 아래처럼 소스에서 빌드 |
+
+소스에서 빌드할 때에는 Xwayland 23.1 이상과 xcb, xcb-util-cursor가 실행에 필요하고, 빌드에는 cargo와 clang이 필요합니다(업스트림 README 기준). `cargo build --release`로 만든 실행 파일을 PATH에 두면 다음 로그인부터 자동으로 쓰입니다. 설치 후에는 세션에 다시 로그인해야 합니다. 실행 중인 세션에는 X11 지원이 붙지 않습니다.
+
+#### 검토 메모: Smithay 내장 XWayland 경로
+
+Smithay 0.7의 `xwayland` 기능(`XWayland` 실행, `X11Wm`)과 anvil `shell/x11.rs`(MIT)를 쓰면 외부 `xwayland-satellite` 없이 X11 창을 직접 관리할 수 있습니다. 이 PR에서는 구현하지 않고 다음만 기록합니다.
+
+- **얻는 것:** 외부 프로세스 감독이 사라지고, X11 창의 위치·포커스·스택·스냅을 기존 창 관리 규칙에 직접 연결할 수 있습니다.
+- **그대로 남는 것:** 내장 경로도 시스템의 `Xwayland` 실행 파일을 띄우므로, 그 파일이 없을 때의 안내는 여전히 필요합니다. 이번에 만든 로그·알림 경로를 그 검사로 바꾸면 됩니다.
+- **비용과 위험:** ICCCM/EWMH 처리, X11 팝업·전체 화면·드래그앤드롭·클립보드 연결을 새로 검증해야 하고, `wm::focus`·`wm::stack`의 `WlSurface` 중심 포커스 모델을 X11 창까지 넓혀야 합니다. anvil 코드를 가져오면 [PROVENANCE.md](../compositor/PROVENANCE.md)에 기록해야 합니다.
+- **판단:** 지금은 외부 `xwayland-satellite`를 유지하고, 3단계(XWayland)에서 실제 앱 호환성 시험(파일 선택창, 드래그앤드롭, 게임 전체 화면)을 마련한 뒤 다시 비교합니다.
+
 ## 현재 구현 현황
 
 `main`의 코드 기준으로 구현되어 있는 항목입니다. 구현 여부이지 실기기 검증 여부가 아닙니다(검증 범위는 다음 절).
