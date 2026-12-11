@@ -340,7 +340,7 @@ class PngPreviewTests(unittest.TestCase):
             for width, out_width, height, accelerated in ((512, 256, 2, True),
                     (1024, 256, 4, True), (2048, 256, 8, True),
                     (2051, 256, 8, False), (4096, 256, 16, False),
-                    (512, 128, 4, False), (1024, 256, 1, False)):
+                    (512, 128, 4, False), (1024, 256, 1, True)):
                 for opacity in ('mixed', 'binary', 'opaque', 'transparent') if alpha else ('opaque',):
                     rows = [rng.randbytes(width * channels) for _ in range(height)]
                     if alpha and opacity != 'mixed':
@@ -375,7 +375,7 @@ class PngPreviewTests(unittest.TestCase):
                         # oracle. Assert which optimized path actually ran.
                         uniform_expected = accelerated and (not alpha or opacity in ('opaque', 'transparent'))
                         binary_expected = accelerated and alpha and opacity in ('mixed', 'binary')
-                        planar_expected = accelerated and alpha and opacity == 'mixed'
+                        planar_expected = accelerated and height > 1 and alpha and opacity == 'mixed'
                         self.assertEqual(uniform.call_count, int(uniform_expected))
                         self.assertEqual(binary.call_count, int(binary_expected))
                         self.assertEqual(planes.call_count, int(planar_expected))

@@ -1,8 +1,9 @@
 """Synchronous observer reentry at the disk worker publication boundary."""
-from concurrent.futures import Future
+from concurrent.futures import Future, ThreadPoolExecutor
 import importlib.util
 from pathlib import Path
 import sys
+from threading import Thread
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
@@ -68,6 +69,7 @@ class DiskHostTransactionTests(unittest.TestCase):
                                      'apps.native.future_delivery': SimpleNamespace(FutureDelivery=Delivery),
                                      'apps.native.disk_scan': SimpleNamespace(scan=lambda *a, **kw: None)}):
             spec.loader.exec_module(module)
+        self.module = module
         self.pool = Mock()
         self.pool.submit.side_effect = lambda *a, **kw: Future()
         with patch.object(module, 'ThreadPoolExecutor', return_value=self.pool):
@@ -128,6 +130,29 @@ class DiskHostTransactionTests(unittest.TestCase):
         self.pool.submit.side_effect = lambda *a, **kw: Future()
         self.assertTrue(self.host.refreshDisk())
         self.assertEqual(self.host.diskStatus, '분석 중: /first')
+
+    def test_thread_start_failure_cannot_leave_a_scan_for_the_next_request(self):
+        # CPython queues work before attempting to start its first thread.
+        # A real pool retains that work even if Thread.start raises.
+        self.host._pool = ThreadPoolExecutor(max_workers=1)
+        scanned = []
+
+        def scan(path, cancelled, progress):
+            scanned.append(path)
+            progress(99 if path == '/rejected' else 3)
+            return result(path)
+
+        with patch.object(self.module, 'scan', side_effect=scan):
+            with patch.object(Thread, 'start', side_effect=RuntimeError("can't start new thread")):
+                self.assertFalse(self.host._start('/rejected'))
+            self.assertFalse(self.host.diskBusy)
+            self.assertFalse(self.host._poll.active)
+            self.assertTrue(self.host._start('/accepted'))
+            self.host._future.result(timeout=3)
+            self.host._finish()
+        self.assertEqual(scanned, ['/accepted'])
+        self.assertEqual(self.host.diskResult['path'], '/accepted')
+        self.assertEqual(self.host.diskEntries, 3)
 
     def test_worker_failure_releases_ownership_before_retry_notification(self):
         self.assertTrue(self.host._start('/first'))

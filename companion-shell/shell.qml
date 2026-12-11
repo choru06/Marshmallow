@@ -525,6 +525,11 @@ ShellRoot {
         // only ever the compositor's confirmation of the Marshmallow lock.
         // There is deliberately no unlock request here.
         function lockState(): string { return lockRouter.lockState; }
+        // Revalidate only the currently dispatched idle observation. A
+        // missing policy, reload or retired token never authorizes a lock.
+        function autoLockAuthorized(token: string): string {
+            return automaticLock.item ? automaticLock.item.authorizeLock(token) : "retired";
+        }
         function lockForSleep(): string {
             if (idleChoice.item) idleChoice.item.revoke();
             return lockRouter.lockForSleep();

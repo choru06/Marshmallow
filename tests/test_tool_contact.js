@@ -10,15 +10,16 @@ const lock=fs.readFileSync(path.join(root,"ScrollContactLock.qml"),"utf8");
 const source=fs.readFileSync(path.join(root,"ScrollContactLogic.js"),"utf8").replace(/^\.pragma library\s*$/m,"");
 const Logic=new Function(source+"\nreturn {fresh,acquire,begin,release,clear};")();
 function fixture(){
-    const s={state:Logic.fresh(),presentationActive:true,dragging:false,revealPending:false,
+    const s={state:Logic.fresh(),leaseCount:0,leaseLocked:false,presentationActive:true,dragging:false,revealPending:false,
         followFocus:true,alignTallOnReveal:true,requests:0,cancels:0,Logic,
         delay:{running:false,restart(){this.running=true},stop(){this.running=false}},
         revealAfterLayout(){s.requests++},lockStarted(){s.cancels++}};
     Object.defineProperty(s,"interactionLocks",{get(){return s.state.leases.length}});
     Object.defineProperty(s,"interactionLocked",{get(){return s.interactionLocks>0}});
-    Object.defineProperty(s,"locked",{get(){return s.state.locked}});
+    Object.defineProperty(s,"locked",{get(){return s.leaseLocked}});
+    Object.defineProperty(s,"count",{get(){return s.leaseCount}});
     const ctx=vm.createContext(s);
-    for(const name of ["acquire","beginHold","release","reset"]){
+    for(const name of ["publishState","acquire","beginHold","release","reset"]){
         const m=lock.match(new RegExp("^( +)function "+name+"\\([^]*?\\n\\1}","m"));
         assert.ok(m,name);vm.runInContext(m[0],ctx);
     }

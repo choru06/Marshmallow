@@ -29,7 +29,7 @@ QtObject {
     property int restoreGeneration: 0
     // No property notifications while reserving a dispatch. A signal from
     // queue/owner publication may stop the transaction synchronously.
-    readonly property var dispatchGate: ({advancing:false, finishing:false, candidate:null, starting:null})
+    readonly property var dispatchGate: ({advancing:false, finishing:false, candidate:null, starting:null, observing:false})
     property bool acknowledged: false
     property int confirmed: 0
     property int total: 0
@@ -40,7 +40,7 @@ QtObject {
     readonly property bool canRestore: !busy && !backend.actionBusy && preset!==null && Logic.plan(preset,backend.snapshot)!==null
     readonly property int savedCount: summary.saved
     function publicationBusy() {
-        return !!dispatchGate.starting || dispatchGate.advancing || dispatchGate.finishing;
+        return !!dispatchGate.starting || dispatchGate.advancing || dispatchGate.finishing || dispatchGate.observing;
     }
     function selectSlot(index) {
         if (publicationBusy() || busy || !Logic.validSlot(index)) return false;
@@ -204,8 +204,9 @@ QtObject {
         }
         if (step==="done") {
             confirmed++;
+            if (!dispatchCurrent(candidate)) return;
             message="작업 공간 복원 중 · " + confirmed + "/" + total;
-            scheduleAdvance();
+            if (dispatchCurrent(candidate)) scheduleAdvance();
             return;
         }
         if (backend.actionBusy) { finish("다른 창 작업 중이라 복원을 중단했어요."); return; }
@@ -230,15 +231,38 @@ QtObject {
         if (!candidate.backend.moveToWorkspace(entry.id,entry.workspaceRef,owner,expected) && busy && pendingOwner===owner)
             finish("이동을 시작하지 못했어요. 현재 배치를 확인하세요.");
     }
+    function ownsPending(owner,generation) {
+        return busy && generation===restoreGeneration && !!owner && pendingOwner===owner && !!pendingEntry;
+    }
+    function acknowledge(owner,verb,ok,text) {
+        const generation=restoreGeneration;
+        if (verb!=="move-workspace-ref" || !ownsPending(owner,generation) || acknowledged) return;
+        if (!ok) { finish(text || "이동을 완료하지 못했어요."); return; }
+        acknowledged=true;
+        // An acknowledgement observer may stop or observe arrival immediately.
+        // Do not arm a timer for a move that no longer owns the request.
+        if (!ownsPending(owner,generation) || !acknowledged) return;
+        observationDeadline.restart();
+        if (ownsPending(owner,generation) && acknowledged) observe();
+    }
     function observe() {
-        if (!busy || !pendingEntry || !acknowledged || !Logic.observed(pendingEntry,backend.snapshot)) return;
-        observationDeadline.stop();
-        pendingEntry=null;
-        pendingOwner=null;
-        acknowledged=false;
-        confirmed++;
-        message="작업 공간 복원 중 · " + confirmed + "/" + total;
-        scheduleAdvance();
+        if (dispatchGate.observing || !busy || !pendingEntry || !acknowledged || !Logic.observed(pendingEntry,backend.snapshot)) return;
+        const generation=restoreGeneration;
+        dispatchGate.observing=true;
+        try {
+            observationDeadline.stop();
+            if (!busy || generation!==restoreGeneration) return;
+            pendingEntry=null;
+            if (!busy || generation!==restoreGeneration) return;
+            pendingOwner=null;
+            if (!busy || generation!==restoreGeneration) return;
+            acknowledged=false;
+            if (!busy || generation!==restoreGeneration) return;
+            confirmed++;
+            if (!busy || generation!==restoreGeneration) return;
+            message="작업 공간 복원 중 · " + confirmed + "/" + total;
+            if (busy && generation===restoreGeneration) scheduleAdvance();
+        } finally { dispatchGate.observing=false; }
     }
     readonly property Timer observationDeadline: Timer {
         interval: 5000
@@ -248,11 +272,7 @@ QtObject {
         target: state.backend
         function onSnapshotChanged() { state.checkSnapshot(); }
         function onActionFinished(owner,verb,ok,message) {
-            if (owner!==state.pendingOwner || verb!=="move-workspace-ref" || !state.busy || !state.pendingEntry || state.acknowledged) return;
-            if (!ok) { state.finish(message || "이동을 완료하지 못했어요."); return; }
-            state.acknowledged=true;
-            state.observationDeadline.restart();
-            state.observe();
+            state.acknowledge(owner,verb,ok,message);
         }
     }
 }

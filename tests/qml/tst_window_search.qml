@@ -113,6 +113,40 @@ Item {
             tryCompare(bridge,"serial",serial+1);
             compare(worker.command[6],"2");
         }
+        function test_confirmation_reset_observer_cannot_redirect_destination() {
+            create(windowSearchComponent,{active:true});
+            const bridge=child("windowSearchBridge");
+            tryCompare(bridge,"running",true);
+            const worker=findChild(bridge,"bridgeWorker");
+            worker.stdout.text=JSON.stringify({ok:true,epoch:"0123456789abcdef",active:1,query:"",scope:0,filter:"all",page:0,total:1,
+                windows:[{id:"1111111111111111",workspace:3,title:"Blender",app:"blender",hidden:false,group:"",groupSize:0,groupVisible:false}]});
+            worker.stdout.streamFinished(); worker.running=false; worker.exited(0,0);
+            tryCompare(bridge,"running",false);
+            widget.choose("move-window");
+            tryCompare(child("windowSearchDestination"),"activeFocus",true);
+            widget.destination=2;
+            const confirm=child("windowSearchConfirm");
+            tryCompare(confirm,"enabled",true);
+            confirm.forceActiveFocus();
+            const serial=bridge.serial;
+            keyPress(Qt.Key_Space);
+            verify(confirm.armed);
+            let changed=false;
+            const replace=()=>{
+                if (changed || confirm.armed) return;
+                changed=true;
+                widget.destination=4;
+                widget.destination=2;
+            };
+            confirm.armedChanged.connect(replace);
+            try { keyRelease(Qt.Key_Space); }
+            finally { confirm.armedChanged.disconnect(replace); }
+            verify(changed);
+            compare(bridge.serial,serial);
+            keyClick(Qt.Key_Space);
+            tryCompare(bridge,"serial",serial+1);
+            compare(worker.command[6],"2");
+        }
         function test_unicode_query_reaches_request_unchanged_data() {
             return [{tag:"feff",query:" \ufeff "}, {tag:"astral-limit",query:"😀".repeat(128)}];
         }

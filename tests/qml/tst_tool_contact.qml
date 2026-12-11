@@ -33,11 +33,17 @@ Item {
         dragging: false
         property bool replaceOnAcquire: false
         property bool replaceOnBegin: false
+        property bool replaceOnRelease: false
         property var replacement: 0
-        onCountChanged: if (replaceOnAcquire && count===1) {
-            replaceOnAcquire=false;
-            reset();
-            replacement=acquire(false);
+        onCountChanged: {
+            if (replaceOnAcquire && count===1) {
+                replaceOnAcquire=false;
+                reset();
+                replacement=acquire(false);
+            } else if (replaceOnRelease && count===0) {
+                replaceOnRelease=false;
+                replacement=acquire(true);
+            }
         }
         onLockedChanged: if (replaceOnBegin && locked) {
             replaceOnBegin=false;
@@ -76,6 +82,23 @@ Item {
             compare(lockStarts.count,1);
             reentryLock.release(reentryLock.replacement);
             compare(reentryLock.count,0);
+        }
+        function test_release_observer_keeps_new_episode() {
+            reentryLock.reset();
+            lockStarts.clear();
+            const first = reentryLock.acquire(true);
+            verify(first > 0);
+            reentryLock.replaceOnRelease = true;
+            reentryLock.release(first);
+            verify(reentryLock.replacement > first);
+            compare(reentryLock.count,1);
+            verify(reentryLock.locked);
+            compare(lockStarts.count,2);
+            reentryLock.release(first);
+            compare(reentryLock.count,1);
+            reentryLock.release(reentryLock.replacement);
+            compare(reentryLock.count,0);
+            verify(!reentryLock.locked);
         }
         function test_real_press_uses_existing_pointer_pull_lock() {
             mousePress(button, 20, 20);

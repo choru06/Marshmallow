@@ -204,7 +204,7 @@ class BundleManifestTests(unittest.TestCase):
         referenced = {name for name in referenced if not name.endswith("/marshmallow-daemon")}
         # Python helpers that reach outside companion-shell.
         referenced.update({"../native-notifications/desktop_history.py", "../source/palettes.json",
-                           "../source/dark-palettes.json", "../apps/gtk3/gtk.css.in", "../apps/run_app.py",
+                           "../source/dark-palettes.json", "../apps/gtk3/gtk.css.in",
                            *(f"../apps/styles/{flavour}{dark}.qss" for flavour in
                              ("Strawberry", "Cream", "Lavender", "Mint") for dark in ("", "Dark"))})
         self.assertIn("../apps/lab/cli.py", referenced)

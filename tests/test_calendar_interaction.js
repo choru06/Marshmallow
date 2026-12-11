@@ -70,3 +70,24 @@ test("date action slots are bounded without a layout polish or recreated control
         }
     }
 });
+
+
+test("calendar action geometry follows the current panel before a hidden row is polished",()=>{
+    const qml=fs.readFileSync(path.join(__dirname,"../companion-shell/CalendarWidget.qml"),"utf8");
+    const binding=qml.match(/readonly property var slots: ([\s\S]*?)\n\s*readonly property int columns:/);
+    assert.ok(binding,"actual selection action binding exists");
+    const plan=new Function("width","layout","calendar","todayButton","copyButton","LayoutMirroring","Interaction",
+        "return "+binding[1]);
+    for(const panelWidth of [48,96,104,180,240,300,330,600])
+    for(const staleWidth of [0,48,180,330,600])
+    for(const font of [15,24,36])
+    for(const rtl of [false,true]){
+        const today={implicitWidth:Math.max(48,font*2+28)},copy={implicitWidth:Math.max(48,font*2+28)};
+        const actual=plan(staleWidth,{width:panelWidth},{width:panelWidth,theme:{typeScale:{control:font}}},
+            today,copy,{enabled:rtl},G);
+        const expected=G.actionSlots(panelWidth,today.implicitWidth,copy.implicitWidth,font,8,rtl);
+        assert.deepEqual(actual,expected);
+        assert.ok(actual.todayWidth>=48 && actual.copyWidth>=48);
+        assert.ok(actual.todayX+actual.todayWidth<=panelWidth+1e-9 && actual.copyX+actual.copyWidth<=panelWidth+1e-9);
+    }
+});

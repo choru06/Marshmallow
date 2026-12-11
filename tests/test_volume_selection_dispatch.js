@@ -50,8 +50,7 @@ function screenFixture(){
     const provider=()=>({sink:{id:1},source:{id:2},sinkEpoch:0,sourceEpoch:0,sinkReady:true,sourceReady:true,micPercent:45,
         requestSound(verb,arg){writes.push([this,verb,arg]);return {level:50};}});
     const a=provider();
-    const s={actionDispatchGate:{launching:false,finishing:false},
-        audioState:a,standaloneMode:true,standaloneMonitor:false,actionQueue:[],actionMessage:"",
+    const s={actionDispatchGate:{launching:false,finishing:false},audioState:a,standaloneMode:true,standaloneMonitor:false,actionQueue:[],actionMessage:"",
         sinkSelectionBusy:false,microphoneSelectionBusy:false,nativeRadioBusy:false,
         deviceVerbs:["volume","sound","mic-volume","brightness"],helper:"fixture",
         Qt:{callLater(){}},ActionQueue:AQ,

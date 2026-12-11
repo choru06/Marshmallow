@@ -151,8 +151,14 @@ Scope {
     property bool helperReady: false
     property bool helperStopping: false
     property double helperStarted: 0
+    // A stopped helper still owns its exit until the deferred callback
+    // consumes it. Keep reservation/retirement non-notifying.
+    readonly property var helperGate: ({pending:false,launching:false,retiring:false})
+    function helperPending() {
+        return helperGate.launching || helperGate.retiring || (helperGate.pending && !helper.running);
+    }
     function reconcile() {
-        if (destroying) return;
+        if (destroying || helperPending()) return;
         if (!settings.enabled) {
             retryTimer.stop();
             gaveUp = false;
@@ -276,52 +282,82 @@ Scope {
 
     // ---- Helper process ---------------------------------------------------------------
     function startHelper(kelvin) {
-        const command = Logic.helperCommand(backend, programs[backend], kelvin);
-        if (!command) {
-            giveUp("야간 모드 도우미 실행 명령을 만들 수 없습니다. 프로그램 경로를 확인하세요.");
-            return;
+        if (destroying || helper.running || helperGate.pending || helperPending()) return;
+        const role = backend, program = programs[role];
+        helperGate.launching = true;
+        let dispatched = false;
+        try {
+            const command = Logic.helperCommand(role, program, kelvin);
+            if (!command) {
+                giveUp("야간 모드 도우미 실행 명령을 만들 수 없습니다. 프로그램 경로를 확인하세요.");
+                return;
+            }
+            helperTemperature = kelvin;
+            helperReady = false;
+            helperStopping = false;
+            helperStarted = Date.now();
+            phase = "starting";
+            helper.command = command;
+            settle.restart();
+            // A synchronous observer may disable or change the filter.
+            if (destroying || !supported || desired !== kelvin || backend !== role || programs[role] !== program) {
+                settle.stop();
+                Qt.callLater(reconcile);
+                return;
+            }
+            helperGate.pending = true;
+            dispatched = true;
+            helper.running = true;
+        } finally {
+            helperGate.launching = false;
+            if (dispatched) {
+                if (!helper.running) Qt.callLater(helperExited);
+                else Qt.callLater(reconcile);
+            }
         }
-        helperTemperature = kelvin;
-        helperReady = false;
-        helperStopping = false;
-        helperStarted = Date.now();
-        phase = "starting";
-        helper.command = command;
-        helper.running = true;
-        settle.restart();
     }
     function stopHelper() {
-        if (!helper.running) return;
+        if (!helper.running || helperStopping) return;
         helperStopping = true;
         settle.stop();
-        helper.signal(15);
+        // Reserve the deadline before signalling: synchronous retirement
+        // must be able to stop it, not leave it armed for the next child.
+        if (!helper.running || !helperStopping) return;
         stopDeadline.restart();
+        if (helper.running && helperStopping) helper.signal(15);
     }
     function helperExited() {
-        if (helper.running) return;
-        settle.stop();
-        stopDeadline.stop();
-        helperReady = false;
-        // The compositor resets gamma/CTM when the helper's client goes away.
-        applied = 0;
-        const expected = helperStopping;
-        helperStopping = false;
-        if (destroying) return;
-        if (expected || desired === 0) {
-            if (desired === 0) phase = "off";
-            Qt.callLater(reconcile);
-            return;
+        if (helper.running || !helperGate.pending || helperGate.launching || helperGate.retiring) return;
+        helperGate.retiring = true;
+        try {
+            const expected = helperStopping;
+            settle.stop();
+            stopDeadline.stop();
+            helperReady = false;
+            // The compositor resets gamma/CTM when the helper's client goes away.
+            applied = 0;
+            helperStopping = false;
+            if (destroying) return;
+            if (expected || desired === 0) {
+                if (desired === 0) phase = "off";
+                return;
+            }
+            // Unexpected: restart a few times with growing pauses, then stop visibly.
+            failures = Date.now() - helperStarted > 30000 ? 1 : failures + 1;
+            if (failures > Logic.maxRestarts) {
+                giveUp("야간 모드 도우미(" + backend + ")가 계속 종료되어 멈췄습니다. 설치 상태와 컴포지터 지원을 확인한 뒤 다시 시도하세요.");
+                return;
+            }
+            phase = "starting";
+            message = "야간 모드 도우미가 종료되어 다시 시작합니다…";
+            retryTimer.interval = Logic.restartDelay(failures);
+            retryTimer.restart();
+        } finally {
+            helperGate.pending = false;
+            helperGate.retiring = false;
+            // Reconcile the newest settings only after all old fields retire.
+            if (!destroying) Qt.callLater(reconcile);
         }
-        // Unexpected: restart a few times with growing pauses, then stop visibly.
-        failures = Date.now() - helperStarted > 30000 ? 1 : failures + 1;
-        if (failures > Logic.maxRestarts) {
-            giveUp("야간 모드 도우미(" + backend + ")가 계속 종료되어 멈췄습니다. 설치 상태와 컴포지터 지원을 확인한 뒤 다시 시도하세요.");
-            return;
-        }
-        phase = "starting";
-        message = "야간 모드 도우미가 종료되어 다시 시작합니다…";
-        retryTimer.interval = Logic.restartDelay(failures);
-        retryTimer.restart();
     }
     function giveUp(text) {
         gaveUp = true;

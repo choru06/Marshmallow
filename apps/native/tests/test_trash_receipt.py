@@ -38,9 +38,17 @@ class TrashReceiptTests(unittest.TestCase):
                             else:
                                 target = next((store.path / 'files').iterdir())
                             before = target.stat()
-                            time.sleep(.002)
-                            target.write_bytes(b'other')
-                            os.utime(target, ns=(before.st_atime_ns, before.st_mtime_ns))
+                            # Filesystems need not advance ctime within 2 ms.
+                            # Establish the real edit this receipt must reject.
+                            deadline = time.monotonic() + 1
+                            while True:
+                                target.write_bytes(b'other')
+                                os.utime(target, ns=(before.st_atime_ns, before.st_mtime_ns))
+                                if target.stat().st_ctime_ns != before.st_ctime_ns:
+                                    break
+                                self.assertLess(time.monotonic(), deadline,
+                                                'filesystem did not publish a new ctime')
+                                time.sleep(.01)
                             self.assertEqual(entry_identity(target.stat())[:-1], entry_identity(before)[:-1])
                             self.assertNotEqual(target.stat().st_ctime_ns, before.st_ctime_ns)
                             edited.append(target)

@@ -1,0 +1,6 @@
+{
+  "baseline": "fc1e289798784de1ff458c098e5d2c5982f6cb7c",
+  "candidate": "1f2aa7bcbb18ba40d9f44a0302ae754793d8e788",
+  "settings_fixture": "custom-theme",
+  "reason": "Isolate merged PR #1778 initial theme snapshot reuse with a saved high-contrast palette and timeline motion."
+}

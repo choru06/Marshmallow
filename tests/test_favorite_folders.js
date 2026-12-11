@@ -58,8 +58,8 @@ test('favorite namespace searches only saved literal paths, ranks names before p
     assert.deepEqual(plain(favoriteMatches(paths,null)),[]);
     assert.equal(paths.length,5);
 });
-test('favorite URI must decode to exactly the selected path', () => {
-    assert.equal(acceptedUri('file:///home/작업%20%23%25','/home/작업 #%'),true);
+test('favorite URI must encode exactly the selected path', () => {
+    assert.equal(acceptedUri('file:///home/%EC%9E%91%EC%97%85%20%23%25','/home/작업 #%'),true);
     assert.equal(acceptedUri('file:///','/'),true);
     for (const uri of ['file:///home/other','file://remote/home/Work','file:///home/Work?x','file:///home/Work#x','file:///home/%ZZ','file:///home/work'])
         assert.equal(acceptedUri(uri,'/home/Work'),false);
@@ -109,6 +109,10 @@ test('launcher favorite opening revalidates membership and the exact reply befor
     assert.equal(closed,1);
     api.openFavoriteFolder(folder);
     api.reply({ok:true,value:{uri:'file:///mnt/other'}});
+    api.openFavoriteFolder(folder);
+    api.reply({ok:true,value:{uri:uri.replace('/mnt/', '/mnt%2F')}});
+    assert.deepEqual(opened,[uri]);
+    assert.equal(closed,1);
     api.openFavoriteFolder(folder);
     state.theme.favoriteFolders=[];
     api.reply(reply);
@@ -176,4 +180,35 @@ test('favorite folder reorder rejects changed snapshots and malformed lists with
         assert.equal(moveFolder(rows,old,rows[1],-1),null);
     for(const bad of [[rows[0],rows[0],rows[1]],[rows[0]+'/',rows[1]],['invalid',rows[1]],Array.from({length:21},(_,i)=>'/folder/'+i)])
         assert.equal(moveFolder(bad,bad.slice(),bad[1],-1),null);
+});
+
+
+test('favorite URI rejects encoded separators and noncanonical escapes', () => {
+    for (const uri of ['file:///home%2FWork', 'file:///home%2fWork', 'file:///home/%57ork'])
+        assert.equal(acceptedUri(uri, '/home/Work'), false, uri);
+    assert.equal(acceptedUri('file:///home/Work', '/home/Work'), true);
+});
+
+test('favorite URI rejects raw backslashes and trailing whitespace', () => {
+    assert.equal(acceptedUri('file:///a\\b', '/a\\b'), false);
+    assert.equal(acceptedUri('file:///a%5Cb', '/a\\b'), true);
+    assert.equal(acceptedUri('file:///a/trailing ', '/a/trailing '), false);
+    assert.equal(acceptedUri('file:///a/trailing%20', '/a/trailing '), true);
+});
+
+test('favorite URI requires canonical UTF-8 and reserved-character encoding', () => {
+    const cases = [
+        ['/a/작업 #?%', 'file:///a/%EC%9E%91%EC%97%85%20%23%3F%25', 'file:///a/작업%20%23%3F%25'],
+        ['/a/!\'()*~.blend', 'file:///a/%21%27%28%29%2A~.blend', 'file:///a/!\'()*~.blend'],
+        ['/a/😀', 'file:///a/%F0%9F%98%80', 'file:///a/%f0%9f%98%80']
+    ];
+    for (const [path, uri, other] of cases) {
+        assert.equal(acceptedUri(uri, path), true);
+        assert.equal(acceptedUri(other, path), false);
+    }
+    assert.equal(acceptedUri('file:///a/%252F', '/a/%2F'), true);
+    assert.equal(acceptedUri('file:///a/%2F', '/a/%2F'), false);
+    assert.equal(acceptedUri('file:///a/Cafe%CC%81', '/a/Cafe\u0301'), true);
+    assert.equal(acceptedUri('file:///a/Caf%C3%A9', '/a/Cafe\u0301'), false);
+    assert.equal(acceptedUri('file:///a/b', '/a/b/'), false);
 });

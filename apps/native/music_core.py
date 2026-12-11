@@ -47,10 +47,15 @@ def fingerprint(info):
     return ':'.join(str(v) for v in (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns))
 
 
-def _validate_observation(row):
-    path = Path(row['path'])
+def _track_path(value):
+    path = Path(value)
     if not path.is_absolute() or path.suffix.lower() not in SUFFIXES:
         raise ValueError('file-type')
+    return path
+
+
+def _validate_observation(row):
+    path = _track_path(row['path'])
     if fingerprint(path.lstat()) != row['identity']:
         raise ValueError('changed-file')
 
@@ -147,9 +152,7 @@ class InspectionCache:
 
 
 def inspect_track(value, *, cache=None, _artwork=None):
-    path = Path(value)
-    if not path.is_absolute() or path.suffix.lower() not in SUFFIXES:
-        raise ValueError('file-type')
+    path = _track_path(value)
     before = fingerprint(path.lstat())
     pinned = os.open(path, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC)
     try:
@@ -380,7 +383,7 @@ class MusicLibrary:
             raise ValueError('missing-track')
         if row['path'] is None or row['identity'] is None:
             raise ValueError('invalid-track')
-        path = Path(row['path'])
+        path = _track_path(row['path'])
         observed = fingerprint(path.lstat())
         # Older databases stored four fields. Preserve playback compatibility
         # without silently upgrading metadata; reimport establishes ctime.
