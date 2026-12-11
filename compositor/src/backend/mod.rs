@@ -12,6 +12,7 @@ mod frame_clock;
 mod output_features;
 pub mod headless;
 pub(crate) mod kms_recovery;
+mod primary_output;
 pub mod winit;
 
 use std::{fs, path::{Path, PathBuf}, thread, time::Duration};
@@ -34,6 +35,8 @@ use crate::{
     render::{self, Scene},
     state::{LockState, State},
 };
+
+pub(crate) use primary_output::PrimaryOff;
 
 /// Session-local recording buffers; only the active backend populates one.
 #[derive(Default)]
@@ -364,7 +367,11 @@ impl State {
     }
 
     fn finish_multi_lock(&mut self) {
-        if self.primary_lock_epoch == Some(self.lock_epoch)
+        // A primary display that left the layout is dark and shows nothing,
+        // like a secondary display turned off below.
+        let primary_dark = self.space.output_geometry(&self.output).is_none()
+            && matches!(&self.backend, Backend::Headless(backend) if backend.parked());
+        if (self.primary_lock_epoch == Some(self.lock_epoch) || primary_dark)
             // A secondary display turned off through output management shows
             // nothing at all, so it never has to present the locked frame.
             && self.extra_outputs.iter().all(|extra| extra.lock_epoch == Some(self.lock_epoch) || extra.backend.parked())
@@ -494,6 +501,8 @@ impl State {
         // Output slots shifted; decoded cursor images are re-resolved lazily.
         self.hw_cursor_images.clear();
         self.needs_redraw = true;
+        // The last display left while the lid kept the panel off.
+        self.apply_lid_policy();
     }
 
     /// The primary display was unplugged, lost its mode or came back.
@@ -514,24 +523,31 @@ impl State {
         };
         match connector_action(backend.parked(), ready) {
             ConnectorAction::Keep => {
-                if backend.parked() {
+                if backend.parked() && !self.primary_off.requested {
                     info!(output = %self.output.name(), "primary display still missing or without its original mode; output stays off");
                 }
             }
             ConnectorAction::Park => {
                 warn!(output = %self.output.name(), "primary display disconnected; turning the output off and keeping the session");
                 backend.park_kms();
+                // Another output, if there is one, takes over its windows
+                // and the primary role.
+                self.primary_display_lost();
                 if matches!(self.lock, LockState::Pending(_)) {
                     let epoch = Some(self.lock_epoch);
                     self.confirm_lock(epoch);
                 }
             }
+            // Turned off through output management or by the lid: the
+            // display being there is no reason to turn it on.
+            ConnectorAction::Unpark if self.primary_off.requested => {}
             ConnectorAction::Unpark => match backend.unpark_kms(&self.output) {
                 Ok(()) => {
                     info!(output = %self.output.name(), "primary display reconnected");
                     self.reapply_gamma_after_resume();
                     self.primary_dirty = true;
                     self.needs_redraw = true;
+                    self.primary_display_returned();
                 }
                 Err(err) => self.kms_fault(KmsTarget::Primary, &err),
             },
@@ -550,8 +566,17 @@ impl State {
         let Backend::Headless(primary) = &self.backend else { return Err("missing native backend".into()) };
         let extra = headless::init_native_extra(primary, connector, position)?;
         info!(output = %connector, x = position.0, y = position.1, "display connected; output added");
+        let output = extra.output.clone();
         self.add_extra_outputs(vec![extra]);
+        // Windows moved off this display when it was unplugged go back.
+        self.return_to_output(&output);
+        // A primary display that is still dark leaves the layout now that
+        // another output can take over.
+        if matches!(&self.backend, Backend::Headless(backend) if backend.parked()) {
+            self.primary_display_lost();
+        }
         self.output_layout_changed();
+        self.apply_lid_policy();
         Ok(())
     }
 
@@ -581,6 +606,10 @@ impl State {
     /// next adopts it again with the mode it offers now.
     #[cfg(feature = "native-session")]
     pub(crate) fn resume_native_extras(&mut self) {
+        // A primary display turned off before the pause stays off.
+        if self.primary_off.requested && self.space.output_geometry(&self.output).is_none() {
+            if let Backend::Headless(primary) = &mut self.backend { primary.park_kms(); }
+        }
         let Backend::Headless(primary) = &self.backend else { return };
         let mut lost = Vec::new();
         for extra in &mut self.extra_outputs {
@@ -680,14 +709,18 @@ impl State {
         }
     }
 
-    /// Turn a secondary native display on or off without removing its
-    /// wl_output: off means the CRTC is off and the output leaves the layout
-    /// (windows move to the remaining outputs); on lights it again with the
-    /// same mode and puts it back at its last position. The primary output
-    /// cannot be turned off.
+    /// Turn a native display on or off without removing its wl_output: off
+    /// means the CRTC is off and the output leaves the layout (its windows
+    /// move to the remaining outputs); on lights it again with the same mode,
+    /// puts it back at its last position and brings its windows back. The
+    /// primary output can be turned off while another output is in the
+    /// layout; that output then takes the primary role.
     pub(crate) fn set_output_enabled(&mut self, output: &smithay::output::Output, enabled: bool) -> Result<(), String> {
+        if *output == self.output {
+            return self.set_primary_enabled(enabled);
+        }
         let index = self.extra_outputs.iter().position(|extra| extra.output == *output)
-            .ok_or("the primary output cannot be turned on or off")?;
+            .ok_or("unknown output")?;
         let mapped = self.space.outputs().any(|mapped| mapped == output);
         if mapped == enabled { return Ok(()); }
         #[cfg(not(feature = "native-session"))]
@@ -704,13 +737,11 @@ impl State {
                     extra.backend.unpark_kms(&extra.output)?;
                 }
                 extra.dirty = true;
-                let location = extra.output.current_location();
-                self.space.map_output(output, location);
+                self.return_output_to_layout(output);
                 info!(output = %output.name(), "display turned on");
             } else {
                 extra.backend.park_kms();
-                self.space.unmap_output(output);
-                self.rescue_offscreen_windows();
+                self.take_output_out_of_layout(output);
                 info!(output = %output.name(), "display turned off");
                 self.finish_multi_lock();
             }
@@ -837,6 +868,17 @@ impl State {
         let close_frames = self.close_animation_frames();
         let focused_window = self.focused_window();
         let fullscreen = self.extra_outputs.get(index).and_then(|extra| self.fullscreen_window_on(&extra.output));
+        // While the primary display is out of the layout, the output that
+        // took its role shows the window switcher and on-screen messages.
+        let hosts_overlays = self.space.output_geometry(&self.output).is_none()
+            && self.extra_outputs.get(index).is_some_and(|extra| extra.output == self.layout_primary());
+        let switcher = self.switcher.as_ref()
+            .filter(|_| hosts_overlays && !locked && self.overview.is_none())
+            .map(|switcher| (switcher, &self.switcher_paint));
+        let osd = self.osd.as_ref().filter(|_| hosts_overlays && !locked).and_then(|osd| {
+            osd.opacity(std::time::Instant::now(), self.config.window_animation_ms > 0)
+                .map(|opacity| (&osd.kind, &self.osd_paint, opacity))
+        });
         let Some(extra) = self.extra_outputs.get_mut(index) else { return };
         if extra.backend.busy() || extra.backend.failed() || extra.backend.is_suspended() || extra.backend.halted()
             || (!extra.dirty && !(pending && extra.lock_epoch != Some(epoch))) { return; }
@@ -856,7 +898,7 @@ impl State {
             cursor_paint: &self.constraint_cursor_paint,
             cursor_size: self.config.cursor.software_size(), cursor_theme: self.config.cursor.theme.as_deref().or(self.inherited_cursor_theme.as_deref()),
             dnd_icon: self.dnd_icon.as_ref().map(|icon| (icon, pointer.to_i32_round())),
-            previews: [None, None], switcher: None, osd: None, drop_preview: None, zoom: None,
+            previews: [None, None], switcher, osd, drop_preview: None, zoom: None,
             assist_cards: Vec::new(),
             thumbnail_paint: &self.assist_thumbnail_paint,
             overview: self.overview.as_ref().map(|view| (view, &self.overview_paint)),

@@ -9,6 +9,7 @@ use smithay::{
         AbsolutePositionEvent, Axis, AxisSource, ButtonState, Device, DeviceCapability, Event, InputBackend, InputEvent,
         GestureBeginEvent, GestureEndEvent, GestureSwipeUpdateEvent, GesturePinchUpdateEvent,
         KeyState, KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent, PointerMotionEvent, TouchEvent,
+        Switch, SwitchState, SwitchToggleEvent,
     },
     input::{
         keyboard::FilterResult,
@@ -620,7 +621,13 @@ impl State {
             InputEvent::TouchCancel { event } => {
                 if self.physical_touches.cancel_device(&event.device().id()) { self.cancel_physical_touch(); }
             }
-            // Switches retain the existing stage-0 routing policy.
+            // A closed laptop lid hands the primary role to another display.
+            InputEvent::SwitchToggle { event } => {
+                if event.switch() == Some(Switch::Lid) {
+                    self.set_lid_closed(event.state() == SwitchState::On);
+                }
+            }
+            // Other switches retain the existing stage-0 routing policy.
             _ => {}
         }
     }

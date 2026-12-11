@@ -12,11 +12,11 @@ use crate::wm::geometry::SnapSide;
 use crate::ssd::{titlebar_rect, visual_frame_rect, window_has_ssd};
 use crate::state::State;
 
-fn center_of(rect: Rectangle<i32, Logical>) -> Point<i32, Logical> {
+pub(super) fn center_of(rect: Rectangle<i32, Logical>) -> Point<i32, Logical> {
     rect.loc + Point::from((rect.size.w / 2, rect.size.h / 2))
 }
 
-fn contains(rect: &Rectangle<i32, Logical>, point: Point<f64, Logical>) -> bool {
+pub(super) fn contains(rect: &Rectangle<i32, Logical>, point: Point<f64, Logical>) -> bool {
     point.x >= f64::from(rect.loc.x)
         && point.y >= f64::from(rect.loc.y)
         && point.x < f64::from(rect.loc.x) + f64::from(rect.size.w)
@@ -24,7 +24,7 @@ fn contains(rect: &Rectangle<i32, Logical>, point: Point<f64, Logical>) -> bool 
 }
 
 /// Squared distance from `point` to `rect` (zero inside it).
-fn distance_sq(rect: &Rectangle<i32, Logical>, point: Point<i32, Logical>) -> i64 {
+pub(super) fn distance_sq(rect: &Rectangle<i32, Logical>, point: Point<i32, Logical>) -> i64 {
     let dx = (rect.loc.x - point.x).max(point.x - (rect.loc.x + rect.size.w - 1)).max(0);
     let dy = (rect.loc.y - point.y).max(point.y - (rect.loc.y + rect.size.h - 1)).max(0);
     i64::from(dx) * i64::from(dx) + i64::from(dy) * i64::from(dy)
@@ -32,7 +32,7 @@ fn distance_sq(rect: &Rectangle<i32, Logical>, point: Point<i32, Logical>) -> i6
 
 /// Put a window origin inside `area`, keeping the whole window visible when it
 /// fits and pinning its top-left corner otherwise.
-fn clamp_into(
+pub(super) fn clamp_into(
     location: Point<i32, Logical>,
     size: Size<i32, Logical>,
     area: Rectangle<i32, Logical>,
@@ -43,7 +43,7 @@ fn clamp_into(
 }
 
 /// Area of overlap between two rectangles, zero when they do not touch.
-fn overlap_area(a: Rectangle<i32, Logical>, b: Rectangle<i32, Logical>) -> i64 {
+pub(super) fn overlap_area(a: Rectangle<i32, Logical>, b: Rectangle<i32, Logical>) -> i64 {
     a.intersection(b).map_or(0, |rect| i64::from(rect.size.w.max(0)) * i64::from(rect.size.h.max(0)))
 }
 
@@ -63,13 +63,13 @@ impl State {
 
     /// Usable (non-exclusive) area of one output in global coordinates,
     /// falling back to the whole output when panels leave nothing.
-    fn usable_area_of(&self, output: &Output) -> Rectangle<i32, Logical> {
+    pub(super) fn usable_area_of(&self, output: &Output) -> Rectangle<i32, Logical> {
         let geometry = self.output_rect(output);
         let zone = self.output_usable_area(output);
         if zone.size.w <= 0 || zone.size.h <= 0 { geometry } else { zone }
     }
 
-    fn is_mapped_output(&self, output: &Output) -> bool {
+    pub(super) fn is_mapped_output(&self, output: &Output) -> bool {
         self.space.output_geometry(output).is_some()
     }
 
@@ -111,7 +111,7 @@ impl State {
         if self.unmapped.contains(window) {
             return self.new_window_output(window);
         }
-        self.output.clone()
+        self.layout_primary()
     }
 
     /// The output a window is on, was hidden on, or was assigned when it was
@@ -172,7 +172,7 @@ impl State {
         self.focused_window()
             .filter(|focused| Some(focused) != window)
             .and_then(|focused| self.known_window_output(&focused))
-            .unwrap_or_else(|| self.output.clone())
+            .unwrap_or_else(|| self.layout_primary())
     }
 
     /// Choose and remember the output a window that is not on screen yet
@@ -214,7 +214,7 @@ impl State {
     /// output is gone.
     pub(crate) fn snap_output_of(&self, window: &Window) -> Output {
         match with_extra(window, |extra| extra.snap_output.clone()) {
-            None => self.output.clone(),
+            None => self.layout_primary(),
             Some(output) if self.is_mapped_output(&output) => output,
             Some(_) => self.window_output(window),
         }
@@ -234,7 +234,7 @@ impl State {
     /// output of the dragged window.
     pub(crate) fn drag_snap_output(&self) -> Output {
         let Some(drag) = self.drag_snap.as_ref() else {
-            return self.output.clone();
+            return self.layout_primary();
         };
         self.output_at(drag.pointer)
             .cloned()

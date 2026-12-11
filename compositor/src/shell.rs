@@ -44,6 +44,7 @@ use crate::{
 
 pub(crate) mod snap_assist;
 mod multi_output;
+mod output_evacuation;
 mod snap_groups;
 mod transient;
 
@@ -234,6 +235,9 @@ struct WindowExtra {
     /// Output a keyboard or drag snap tiles on. `None` means the primary
     /// output, as used by workspace arrangements and the scrolling layout.
     snap_output: Option<smithay::output::Output>,
+    /// Where the window was before its output left the layout, so it can
+    /// go back when that output returns.
+    output_home: Option<output_evacuation::OutputHome>,
     /// Sticky always-on-top; mirrors the stack's z-order flag.
     pinned: bool,
     /// `rule_floating` as it was before the window was pinned.
@@ -453,8 +457,10 @@ enum RoutedHit {
 }
 
 impl State {
+    /// Geometry of the output that holds the primary role, see
+    /// [`State::layout_primary`].
     pub fn output_geometry(&self) -> Rectangle<i32, Logical> {
-        self.space.output_geometry(&self.output).unwrap_or_default()
+        self.space.output_geometry(&self.layout_primary()).unwrap_or_default()
     }
 
     pub fn output_at(&self, point: Point<f64, Logical>) -> Option<&smithay::output::Output> {
@@ -466,7 +472,8 @@ impl State {
     }
 
     pub fn usable_area_at(&self, point: Point<f64, Logical>) -> Rectangle<i32, Logical> {
-        let output = self.output_at(point).unwrap_or(&self.output);
+        let primary = self.layout_primary();
+        let output = self.output_at(point).unwrap_or(&primary);
         let mut zone = layer_map_for_output(output).non_exclusive_zone();
         zone.loc += self.space.output_geometry(output).unwrap_or_default().loc;
         zone
@@ -475,7 +482,7 @@ impl State {
     /// Primary output area left after layer-shell exclusive zones.
     /// Per-window placement uses `window_usable_area` instead.
     pub fn usable_area(&self) -> Rectangle<i32, Logical> {
-        self.output_usable_area(&self.output)
+        self.output_usable_area(&self.layout_primary())
     }
 
     pub fn window_for_surface(&self, surface: &WlSurface) -> Option<Window> {
@@ -544,7 +551,7 @@ impl State {
             && self.stack.active_workspace() == prepared.workspace
             && self.output_geometry() == prepared.output
             && self.usable_area() == prepared.usable
-            && self.output.current_scale().fractional_scale() == prepared.scale
+            && self.layout_primary().current_scale().fractional_scale() == prepared.scale
     }
 
     /// Capture only explicit compositor closes or a root's null-buffer commit,
@@ -577,7 +584,7 @@ impl State {
         { return; }
         let workspace = self.stack.active_workspace();
         let usable = self.usable_area();
-        let scale = self.output.current_scale().fractional_scale();
+        let scale = self.layout_primary().current_scale().fractional_scale();
         let alpha = self.window_fades.iter().find(|fade| &fade.window == window && self.window_fade_valid(fade))
             .map_or(1.0, |fade| fade.transition.alpha());
         // At most one prepared capture; release it before allocating a new one.
@@ -3074,9 +3081,9 @@ impl State {
             return false;
         }
         let snap_output = output
-            .filter(|output| **output != self.output && !matches!(side, SnapSide::Viewport(_)))
+            .filter(|output| **output != self.layout_primary() && !matches!(side, SnapSide::Viewport(_)))
             .cloned();
-        let target_output = snap_output.clone().unwrap_or_else(|| self.output.clone());
+        let target_output = snap_output.clone().unwrap_or_else(|| self.layout_primary());
         let previous = with_extra(window, |extra| extra.placement.side());
         let same_output = previous.is_none() || self.snap_output_of(window) == target_output;
         let previous = previous.filter(|_| same_output);
@@ -3140,7 +3147,7 @@ impl State {
     }
 
     fn reachable_restore_rect(&self, window: &Window, rect: Rectangle<i32, Logical>) -> Rectangle<i32, Logical> {
-        let output = self.output_for_rect(rect).unwrap_or_else(|| self.output.clone());
+        let output = self.output_for_rect(rect).unwrap_or_else(|| self.layout_primary());
         let usable = floating_client_area(window, self.output_usable_area(&output));
         let size = fit_size(rect.size, usable);
         let size = window_size_limits(window).clamp(size.w, size.h);
@@ -4321,6 +4328,9 @@ mod transient_tests;
 
 #[cfg(test)]
 mod multi_output_tests;
+
+#[cfg(test)]
+mod output_evacuation_tests;
 
 #[cfg(test)]
 mod viewport_integration_tests {

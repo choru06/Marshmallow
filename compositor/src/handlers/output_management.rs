@@ -3,8 +3,9 @@
 //!
 //! The registered manager synchronizes observed outputs and accepts logical
 //! position, scale and transform changes. Native displays also accept any
-//! mode they offer and, except the primary output, being turned off and on;
-//! the backend relights the display before the new state is published. Other
+//! mode they offer and being turned off and on, the primary output included
+//! while another output stays on; the backend relights the display before the
+//! new state is published. Other
 //! outputs have fixed render targets, so Test and Apply reject mode and
 //! enable changes for them rather than publishing unsupported physical state.
 
@@ -665,7 +666,7 @@ fn finish_configuration(
         return;
     }
     // Hardware steps for native displays, decided before anything changes.
-    let steps: Vec<HardwareStep> = pending.plans.iter()
+    let mut steps: Vec<HardwareStep> = pending.plans.iter()
         .filter(|(index, _)| current[*index].reconfigurable)
         .map(|(index, plan)| {
             let row = &current[*index];
@@ -678,6 +679,9 @@ fn finish_configuration(
             }
         })
         .collect();
+    // Light displays before turning others off, so the output that takes over
+    // the primary role is already in the layout when the primary goes dark.
+    steps.sort_by_key(|step| !step.enabled);
     if !apply {
         resource.succeeded();
         return;
@@ -737,7 +741,7 @@ fn finish_configuration(
             .fold(None::<f64>, |max, scale| {
                 Some(max.map_or(scale, |max| max.max(scale)))
             })
-            .unwrap_or_else(|| state.output.current_scale().fractional_scale());
+            .unwrap_or_else(|| state.layout_primary().current_scale().fractional_scale());
         window.with_surfaces(|_, data| {
             with_fractional_scale(data, |fractional| fractional.set_preferred_scale(scale));
         });
@@ -751,10 +755,11 @@ fn finish_configuration(
         }
     }
     // Pending and unmapped top-levels use the primary output until first map.
+    let primary_scale = state.layout_primary().current_scale().fractional_scale();
     for window in &state.unmapped {
         window.with_surfaces(|_, data| {
             with_fractional_scale(data, |fractional| {
-                fractional.set_preferred_scale(state.output.current_scale().fractional_scale());
+                fractional.set_preferred_scale(primary_scale);
             });
         });
     }
@@ -1132,11 +1137,8 @@ mod validation {
             }
             seen[*index] = true;
             if !plan.enabled {
-                // State::output owns the primary backend. No safe backend/seat
-                // promotion exists yet, even with a mapped secondary output.
-                if *index == 0 {
-                    return Err(PlanError::Invalid);
-                }
+                // The primary display may go dark too: the layout hands its
+                // role to an output that stays on (see output_evacuation).
                 continue;
             }
             enabled += 1;
@@ -1282,13 +1284,23 @@ mod validation {
         }
 
         #[test]
-        fn primary_disable_is_fail_closed_without_backend_promotion() {
+        fn primary_disable_is_accepted_while_another_output_stays_on() {
             assert_eq!(
                 validate_plan(
                     1,
                     1,
                     &[head(), head()],
                     &[(0, Plan::default()), (1, enabled())]
+                ),
+                Ok(())
+            );
+            // Turning every output off at once is still refused.
+            assert_eq!(
+                validate_plan(
+                    1,
+                    1,
+                    &[head(), head()],
+                    &[(0, Plan::default()), (1, Plan::default())]
                 ),
                 Err(PlanError::Invalid)
             );

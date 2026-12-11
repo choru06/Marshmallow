@@ -41,6 +41,11 @@ pub(crate) struct LayerEntry {
     mapped: bool,
     /// Earliest configure that can authorize a buffer in this mapping epoch.
     first_configure: Option<Serial>,
+    /// The client named this output. Such a surface stays with its output;
+    /// one that named none follows the layout when its output goes away.
+    named_output: bool,
+    /// Name of the output this surface was moved off, while it is away.
+    home: Option<String>,
 }
 
 impl WlrLayerShellHandler for State {
@@ -73,6 +78,8 @@ impl WlrLayerShellHandler for State {
             initial_layer: layer,
             mapped: false,
             first_configure: None,
+            named_output: wl_output.is_some(),
+            home: None,
         });
     }
 
@@ -181,6 +188,35 @@ impl State {
         self.refresh_workspace_pointer();
     }
 
+    /// `from` left the layout: surfaces that named no output move to `to`
+    /// and remember where they came from. Surfaces that named `from` stay
+    /// with it and are hidden while it is away.
+    pub(crate) fn move_layer_surfaces(&mut self, from: &Output, to: &Output) {
+        if from == to { return; }
+        let mut moved = false;
+        for entry in self.layer_surfaces.iter_mut().filter(|entry| entry.output == *from && !entry.named_output) {
+            if move_layer_entry(entry, to) {
+                if entry.home.is_none() { entry.home = Some(from.name()); }
+                moved = true;
+            }
+        }
+        if moved { self.layers_changed(); }
+    }
+
+    /// `output` joined the layout again: surfaces that were moved off it
+    /// go back.
+    pub(crate) fn return_layer_surfaces(&mut self, output: &Output) {
+        let name = output.name();
+        let mut moved = false;
+        for entry in self.layer_surfaces.iter_mut().filter(|entry| entry.home.as_deref() == Some(name.as_str())) {
+            entry.home = None;
+            if entry.output != *output && move_layer_entry(entry, output) {
+                moved = true;
+            }
+        }
+        if moved { self.layers_changed(); }
+    }
+
     /// Covers wl_surface destruction even while its layer protocol object lives.
     pub(crate) fn remove_layer_surface(&mut self, surface: &WlSurface) {
         let Some(index) = self.layer_surfaces.iter().position(|entry| entry.surface.wl_surface() == surface) else {
@@ -240,6 +276,24 @@ impl State {
             let _ = PopupManager::dismiss_popup(surface, &popup);
         }
     }
+}
+
+/// Put one layer surface on another output's layer map. A mapped surface
+/// is mapped there right away; arranging it sends the new size.
+/// Returns false, leaving the surface where it was, when it cannot move.
+fn move_layer_entry(entry: &mut LayerEntry, to: &Output) -> bool {
+    if entry.mapped {
+        layer_map_for_output(&entry.output).unmap_layer(&entry.surface);
+        if let Err(err) = layer_map_for_output(to).map_layer(&entry.surface) {
+            warn!(%err, "cannot move layer surface to another output");
+            if let Err(err) = layer_map_for_output(&entry.output).map_layer(&entry.surface) {
+                warn!(%err, "cannot put layer surface back on its output");
+            }
+            return false;
+        }
+    }
+    entry.output = to.clone();
+    true
 }
 
 fn has_buffer(surface: &WlSurface) -> bool {
