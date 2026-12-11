@@ -111,6 +111,35 @@ fn wait_pixel_matching(
     }
 }
 
+/// Check one window's exact footprint with rounded corners: every straight
+/// edge reaches its last pixel, the neighbouring pixels outside (unless off
+/// the output) belong to something else, and all four corners are clipped.
+fn verify_rounded_footprint(
+    host_window: &str,
+    (x, y, width, height): (u32, u32, u32, u32),
+    (output_width, output_height): (u32, u32),
+    color: [u8; 3],
+    change: &str,
+) {
+    let (right, bottom) = (x + width - 1, y + height - 1);
+    let (cx, cy) = (x + width / 2, y + height / 2);
+    for point in [(x, cy), (right, cy), (cx, y), (cx, bottom)] {
+        wait_pixel(host_window, point, color, change);
+    }
+    let outside = [
+        x.checked_sub(1).map(|px| (px, cy)),
+        (right + 1 < output_width).then_some((right + 1, cy)),
+        y.checked_sub(1).map(|py| (cx, py)),
+        (bottom + 1 < output_height).then_some((cx, bottom + 1)),
+    ];
+    for point in outside.into_iter().flatten() {
+        assert_ne!(pixel(host_window, point), color, "{change}: outside at {point:?}");
+    }
+    for point in [(x, y), (right, y), (x, bottom), (right, bottom)] {
+        assert_ne!(pixel(host_window, point), color, "{change}: unclipped corner at {point:?}");
+    }
+}
+
 fn start_nested(setup: impl FnOnce(&Path, &mut Command)) -> (Compositor, String) {
     let compositor = Compositor::start_with(&["--backend", "winit"], |runtime, command| {
         command.env("LIBGL_ALWAYS_SOFTWARE", "1");
@@ -454,6 +483,41 @@ fn floating_anchor_centers_the_window_without_resizing_it() {
     assert_ne!(pixel(&host_window, (790, 519)), RED);
     queue.roundtrip(&mut client).expect("check centering events");
     assert!(client.xdg_configure.is_none(), "centering must not configure a new size");
+}
+
+// The other placement tests turn rounding off; this one keeps it on, so an
+// exact placement must also clip the client's corners on screen.
+#[test]
+#[ignore = "requires a private 1280x800x24 Xvfb, xdotool and ImageMagick import"]
+fn floating_placement_is_exact_with_rounded_corners() {
+    let (compositor, host_window) = start_nested(|runtime, command| {
+        let config = runtime.join("compositor.toml");
+        let body = placement_config(r#"
+            [keyboard]
+            layout = "us"
+            [[binding]]
+            keys = "Ctrl+Alt+Home"
+            action = "place-floating-left"
+        "#).replace("corner_radius = 0", "corner_radius = 12");
+        fs::write(&config, body).expect("write rounded placement configuration");
+        command.arg("--config").arg(config);
+    });
+    let (_connection, mut queue, mut client) = compositor.connect();
+    prepare_drag(&mut queue, &mut client, &host_window);
+    client.xdg_configure = None;
+
+    xdotool(&["key", "Super_L+Control_L+c"]);
+    verify_rounded_footprint(
+        &host_window, (490, 320, 300, 200), (1280, 800), RED,
+        "rounded window centered under the panel",
+    );
+    xdotool(&["key", "ctrl+alt+Home"]);
+    verify_rounded_footprint(
+        &host_window, (0, 320, 300, 200), (1280, 800), RED,
+        "rounded window at the output's left edge",
+    );
+    queue.roundtrip(&mut client).expect("check placement events");
+    assert!(client.xdg_configure.is_none(), "placement must not configure a new size");
 }
 
 #[test]
