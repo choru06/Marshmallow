@@ -2,7 +2,7 @@
 
 ## AI 코딩 도구 / AI coding tools
 
-Codex·Claude Code·Antigravity가 함께 사용하는 프로젝트 스킬은 [스킬 안내](.agents/README.ko.md)에 있습니다. Qt/QML·모션·Rust·디버깅·검증 스킬 12개를 고정 버전으로 관리합니다. 프로젝트 기준은 [AGENTS.md](AGENTS.md)를 따르며, 스킬 파일과 연결 경로는 `python3 -B .agents/verify_skills.py`로 검사할 수 있습니다.
+Codex·Claude Code·Antigravity가 함께 사용하는 프로젝트 스킬은 [스킬 안내](.agents/README.ko.md)에 있습니다. Qt/QML·디자인·모션·Rust·디버깅·검증 스킬 13개를 고정 버전으로 관리합니다. 프로젝트 기준은 [AGENTS.md](AGENTS.md)를 따르며, 스킬 파일과 연결 경로는 `python3 -B .agents/verify_skills.py`로 검사할 수 있습니다.
 
 ## 로컬 검사 / Local checks
 

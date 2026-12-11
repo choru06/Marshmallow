@@ -19,6 +19,7 @@
 | QML 지연·렌더링·메모리 분석 | `qt-qml-profiler` |
 | 모션 원칙(스프링·중단·재질·움직임 줄이기) | `apple-design` |
 | 모션 감사·개선 계획 / 모션 변경 검토 | `improve-animations` / `review-animations` |
+| 상투적인 AI풍 화면 점검·다듬기(HIG 우선, 디저트 재질·모션 유지) | `unslop` |
 | Rust 데몬 작성·검토 | `rust-best-practices` |
 | 버그·테스트 실패 원인 조사 | `systematic-debugging` |
 | 동작 변경의 재현 테스트와 구현 | `test-driven-development` |
