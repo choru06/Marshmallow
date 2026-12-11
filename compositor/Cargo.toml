@@ -32,6 +32,11 @@ wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["env-filter", "fmt", "ansi"] }
+# org.freedesktop.a11y.KeyboardMonitor for screen readers (same D-Bus stack
+# as companion-shell/standalone/rust: zbus 4.4 on a private tokio runtime).
+zbus = { version = "4.4", default-features = false, features = ["tokio"] }
+tokio = { version = "1.37", default-features = false, features = ["rt", "sync", "macros", "time"] }
+futures-util = { version = "0.3.30", default-features = false, features = ["std"] }
 
 [dependencies.smithay]
 version = "0.7.0"

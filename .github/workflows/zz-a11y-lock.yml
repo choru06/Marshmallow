@@ -1,0 +1,30 @@
+name: zz a11y lock (temporary)
+on:
+  push:
+    branches: [tmp/a11y-lock]
+permissions:
+  contents: read
+jobs:
+  lock:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      - name: Resolve only the new dependencies (MSRV-aware)
+        run: |
+          cd compositor
+          CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS=fallback cargo metadata --format-version 1 > /dev/null
+          git diff --stat
+          git diff -- Cargo.lock
+      - uses: actions/upload-artifact@v4
+        with:
+          name: compositor-lock
+          path: compositor/Cargo.lock
+      - name: Install system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libwayland-dev libxkbcommon-dev libpixman-1-dev libegl-dev xkb-data \
+            libseat-dev libinput-dev libudev-dev libgbm-dev
+      - run: rustup toolchain install 1.80.1 --profile minimal
+      - run: cargo +1.80.1 build --locked --manifest-path compositor/Cargo.toml
