@@ -222,6 +222,11 @@ pub struct State {
     /// Key codes whose press was consumed by a compositor binding; their
     /// release must not reach clients either.
     pub suppressed_keys: Vec<smithay::input::keyboard::Keycode>,
+    /// Screen-reader keyboard monitor state, shared with the D-Bus thread.
+    pub a11y: Arc<crate::a11y_keyboard::Shared>,
+    /// `org.freedesktop.a11y.Manager` service; only on native sessions.
+    pub a11y_bus: Option<crate::a11y_dbus::A11yBus>,
+    pub screen_reader: crate::screen_reader::ScreenReader,
     // Focus loss can discard a release at the host. Keep tombstones for
     // consumed contacts until their next release or a fresh press.
     pub discarded_overview_buttons: Vec<u32>,
@@ -472,7 +477,11 @@ impl State {
         let stack = Stack::with_auto_layout(config.auto_layout_workspaces, config.viewport_workspaces, config.strip_workspaces, config.viewport_columns);
         info!(socket = ?socket_name, "listening");
 
+        let a11y = crate::a11y_keyboard::Shared::new(config.accessibility.keyboard_monitor.clone());
         let mut state = Self {
+            a11y,
+            a11y_bus: None,
+            screen_reader: crate::screen_reader::ScreenReader::default(),
             display_handle: dh,
             loop_handle,
             loop_signal,
