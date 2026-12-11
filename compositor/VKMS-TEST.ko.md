@@ -173,7 +173,7 @@ marshmallow-compositor --backend headless --no-autostart --headless-gles \
 
 아직 종료되는 경우: DRM 장치(GPU) 제거, DRM lease 취소, DRM 이벤트 읽기 실패, 8번 연속 복구 실패(대략 7초), primary 화면이 빠진 상태에서의 VT 복귀입니다. 원래 모드를 지원하지 않는 화면이 다시 연결되면 재시작 전까지 출력이 멈춘 채로 남습니다. primary 출력이 멈춰 있는 동안 창과 잠금 화면을 다른 출력으로 옮기지 않습니다.
 
-실기기 체크리스트: 실행 중 모니터 케이블 분리 후 재연결, 분리된 동안 Wayland client 유지와 잠금 요청, 다중 출력에서 한 화면 분리, 드라이버 리셋이나 GPU 부하로 flip 지연을 일으킨 뒤 화면 복구를 확인하십시오. CI의 단위 테스트는 재시도 간격·errno 분류·커넥터 판단·presentation sequence 계산만 검사하며 실제 DRM 복구를 검증하지 않습니다.
+실기기 체크리스트: 실행 중 모니터 케이블 분리 후 재연결, 분리된 동안 Wayland client 유지와 잠금 요청, 다중 출력에서 한 화면 분리, 드라이버 리셋이나 GPU 부하로 flip 지연을 일으킨 뒤 화면 복구를 확인하십시오. CI의 단위 테스트는 재시도 간격·errno 분류·커넥터 판단·presentation sequence 계산을 검사하고, 아래 "CI: QEMU 게스트 네이티브 세션 시험"이 primary 커넥터 분리·재연결을 실제 KMS 장치에서 확인합니다. flip 실패·watchdog 복구와 실제 모니터 케이블은 여전히 실기기 시험이 필요합니다.
 
 ## 실험적 VT suspend/resume
 
@@ -188,11 +188,29 @@ Pause 시 입력 event source 제거, 장치별 키/버튼 해제, pointer/keybo
 
 Activate 시 동일한 seat 및 장치 경로/ID와 기존 DRM mode를 다시 검증하고 fresh libseat fd, 새 scanout buffer 및 DRM event source를 생성합니다. VT를 떠난 동안 fbcon이나 다른 세션·compositor가 같은 CRTC를 썼더라도 `--require-idle-output` 여부와 상관없이 항상 넘겨받아 전체 modeset을 다시 합니다. 원래 쓰던 출력이므로 복귀에서는 유휴 검사를 하지 않습니다. 같은 connector의 mode가 바뀌었으면 기존과 같이 복구를 거부합니다. GBM은 검은색 초기화 및 Atomic TEST_ONLY, dumb buffer는 초기 black fill을 수행합니다. 이전 event source 세대의 completion을 무시하며 새 프레임이 표시될 때만 pending session lock을 확정합니다. 새 입력 context와 damage tracker를 생성하고 현재 Wayland scene을 다시 합성합니다. 복구 실패/장치 제거 시 안전 종료하며 GPU/mode 변경, 멀티 출력, 자동 재연결은 지원하지 않습니다.
 
-실기기 체크리스트: 전용 VT에서 Wayland client를 실행하고 VT 전환 후 복귀, 동일 socket/client 지속, pause 중 frame callback/presentation 중단, 키/버튼을 누른 상태로 전환 후 고착 여부, lock 상태 유지, 여러 번 전환, pause 중 GPU 제거 및 모드 변경 시 실패 종료를 확인하십시오. 단위 테스트는 입력 초기화와 CLI 경계를 검사하며 실제 VT 전환을 검증하지 않습니다.
+실기기 체크리스트: 전용 VT에서 Wayland client를 실행하고 VT 전환 후 복귀, 동일 socket/client 지속, pause 중 frame callback/presentation 중단, 키/버튼을 누른 상태로 전환 후 고착 여부, lock 상태 유지, 여러 번 전환, pause 중 GPU 제거 및 모드 변경 시 실패 종료를 확인하십시오. 단위 테스트는 입력 초기화와 CLI 경계를 검사하고, 실제 VT 전환은 아래 QEMU 게스트 시험이 확인합니다. 입력 장치 고착과 실제 GPU 드라이버별 동작은 실기기 시험이 필요합니다.
 
 ### 복귀 시 DRM 이벤트 경계 보강
 
 libseat가 이전 kernel open file description을 재사용할 수 있으므로 새로운 fd 번호만으로 event queue가 비어 있다고 가정하지 않습니다. blocking 초기 modeset 뒤, DRM source 등록 및 첫 새 flip 이전에 남은 event bytes를 nonblocking drain합니다. EOF/권한 오류 또는 64회 내 idle 도달 실패는 안전 종료합니다. 일반 page flip event stream의 EOF도 오류로 처리합니다. EGL cache cleanup은 비활성 pause가 아닌 활성 resume 시점으로 이동합니다. 이 보강은 stale event queue를 제거하지만 실제 libseat/DRM 드라이버별 이벤트 순서는 여전히 실기기 시험이 필요합니다.
+
+## CI: QEMU 게스트 네이티브 세션 시험
+
+`.github/workflows/compositor.yml`의 `native-session-vm` 작업은 러너 커널을 virtme-ng(QEMU/KVM)로 띄운 게스트에서 `tests/multi_output.rs`의 `native_session_survives_vt_switches_lock_and_hotplug`를 실행합니다. 게스트에는 `virtio-vga-gl`(virgl, 호스트는 `egl-headless`)이 붙어 KMS 노드와 짝이 맞는 render node가 생기고, fbcon이 CRTC를 켜 둔 상태에서 seatd와 실제 VT 전환을 씁니다.
+
+시험 순서는 다음과 같습니다. fbcon이 켜 둔 CRTC를 넘겨받아 시작해 프레임 표시, VT 왕복 두 번(떠나 있는 동안 표시 없음, 복귀 뒤 다시 표시), VT가 떠나 있을 때 요청한 잠금이 복귀 뒤에만 확정되는지, 잠금 중 VT 왕복 뒤 잠금 유지, primary 커넥터 분리(세션 유지·표시 없음·화면 없이 잠금 확정) 뒤 재연결과 다시 표시, 마지막 VT 왕복입니다. presentation sequence가 뒤로 가지 않는지도 봅니다. VT를 떠날 때마다 fbcon이 자기 framebuffer로 CRTC를 되찾았는지 debugfs로 확인하므로, 복귀할 때마다 CRTC 넘겨받기 경로를 지납니다.
+
+호스티드 러너에서도 VKMS와 vgem 모듈은 올라가지만, vgem render node는 Mesa EGL 장치로 잡히지 않아 `--native-output`이 요구하는 EGL render node를 만들 수 없습니다. 그래서 VKMS 대신 QEMU 게스트의 virtio-gpu를 씁니다. 커넥터 분리·재연결은 sysfs `status`를 `off`/`detect`로 강제한 뒤 change uevent를 보내는 방식이라 실제 케이블의 HPD와는 다릅니다. virtio-gpu는 처음 만든 모드 목록(1280x800 75Hz 대체 모드)을 한 번 분리된 뒤에야 EDID 모드(1280x800 60Hz)로 바꾸므로, 스크립트가 컴포지터 시작 전에 한 번 분리·재연결해 목록을 맞춥니다.
+
+로컬에서는 KVM과 virtme-ng, QEMU OpenGL 표시 모듈, 호스트 render node가 있으면 같은 스크립트를 쓸 수 있습니다.
+
+```sh
+bin=$(cargo test --features native-session --manifest-path compositor/Cargo.toml --test multi_output \
+  --no-run --message-format=json | jq -r 'select(.target.name == "multi_output" and .executable != null) | .executable')
+bash compositor/tests/native-session-vm.sh host "$bin" /tmp/native-session-vm
+```
+
+실제 장치에서 직접 돌릴 때는 전용 VT에서 `MARSHMALLOW_TEST_NATIVE_DEVICE`, `MARSHMALLOW_TEST_NATIVE_CONNECTOR`, `MARSHMALLOW_TEST_RENDER_NODE`와 `vt-away`/`vt-back`/`unplug`/`replug` 인자를 받는 `MARSHMALLOW_TEST_NATIVE_CONTROL` 도구를 지정하고 `--ignored`로 실행합니다.
 
 ## 멀티 출력 KMS 토폴로지 및 동시 출력 검증
 
