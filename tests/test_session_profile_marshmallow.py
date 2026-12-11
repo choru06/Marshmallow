@@ -123,9 +123,12 @@ class MarshmallowProfileTests(unittest.TestCase):
             # Stop at the supervisor boundary; never start a compositor.
             tool("python3", "#!" + sys.executable + "\nimport json, os, sys\n"
                  "print(json.dumps({'argv': sys.argv[1:], 'bus': os.environ.get('DBUS_SESSION_BUS_ADDRESS'), "
-                 "'backend': os.environ.get('MARSHMALLOW_COMPOSITOR')}))\n")
+                 "'backend': os.environ.get('MARSHMALLOW_COMPOSITOR'), "
+                 "'xwayland_missing': os.environ.get('MARSHMALLOW_XWAYLAND_MISSING')}))\n")
             env = {**os.environ, "PATH": str(tools), "MARSHMALLOW_DAEMON": str(tools / "marshmallow-daemon"),
-                   "DBUS_SESSION_BUS_ADDRESS": "inherited-test"}
+                   "DBUS_SESSION_BUS_ADDRESS": "inherited-test",
+                   # A stale value from the parent must never survive login.
+                   "MARSHMALLOW_XWAYLAND_MISSING": "1"}
             for name in ("WAYLAND_DISPLAY", "DISPLAY", "WAYLAND_SOCKET"):
                 env.pop(name, None)
             for policy in ("inherit", "private"):
@@ -144,6 +147,9 @@ class MarshmallowProfileTests(unittest.TestCase):
                         self.assertIn("--allow-active-takeover", args)
                         self.assertEqual(args[args.index("--spawn") + 1], str(dest / "shell.sh"))
                         self.assertEqual("--xwayland-satellite" in args, installed)
+                        # Missing satellite is said out loud and handed to start.sh.
+                        self.assertEqual(data["xwayland_missing"], None if installed else "1")
+                        self.assertEqual("X11-only apps will not open" in result.stderr, not installed)
                 (tools / "xwayland-satellite").unlink()
 
 
@@ -200,6 +206,55 @@ class MarshmallowLauncherTests(unittest.TestCase):
                     self.assertNotIn("systemctl --user import-environment", spawn)
                 self.assertIn("--run", spawn)
         self.assertFalse((self.root / "state").exists(), "dry-run must not create logs")
+
+    def test_xwayland_state_in_dry_run(self):
+        for installed, flags, state in ((False, (), "missing"), (False, ("--no-xwayland",), "off"),
+                                        (True, (), "on"), (True, ("--no-xwayland",), "off")):
+            with self.subTest(installed=installed, flags=flags):
+                if installed:
+                    self.tool("xwayland-satellite")
+                result = self.launch("--nested", *flags, "--dry-run")
+                command = self.command(result)
+                self.assertIn("xwayland=" + state, result.stdout.splitlines())
+                self.assertEqual("--xwayland-satellite" in command, state == "on")
+                self.assertNotIn("X11-only", result.stderr, "dry-run only reports the state")
+
+    def test_missing_xwayland_is_logged_and_handed_to_the_shell(self):
+        (self.tools / "sh").symlink_to(shutil.which("sh"))
+        shell = self.root / "shell"
+        shell.mkdir()
+        child = self.root / "child-env"
+        (shell / "start.sh").write_text('printf "%s\\n" "${MARSHMALLOW_XWAYLAND_MISSING-unset}" > '
+                                        + shlex.quote(str(child)) + '\n')
+        self.env.update(MARSHMALLOW_SHELL_DIR=str(shell), MARSHMALLOW_XWAYLAND_MISSING="stale")
+        self.tool("marshmallow-compositor", '''while [ "$#" -gt 0 ]; do
+    if [ "$1" = --spawn ]; then
+        shift
+        exec sh -c "$1"
+    fi
+    shift
+done
+exit 2
+''')
+        for name in ("dbus-update-activation-environment", "systemctl"):
+            self.tool(name)
+        warning = "xwayland-satellite not found; X11-only apps will not open"
+        log = self.root / "state/marshmallow/compositor.log"
+        for installed, flags, expected in ((False, ("--nested",), "1"), (False, ("--nested", "--no-xwayland"), "unset"),
+                                           (False, ("--native",), "1"), (True, ("--nested",), "unset")):
+            with self.subTest(installed=installed, flags=flags):
+                if installed:
+                    self.tool("xwayland-satellite")
+                child.unlink(missing_ok=True)
+                result = self.launch(*flags)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(child.read_text().strip(), expected)
+                if "--native" in flags:
+                    # The native session logs to a file; the warning goes there.
+                    self.assertIn(warning, log.read_text())
+                    self.assertNotIn(warning, result.stderr)
+                else:
+                    self.assertEqual(warning in result.stderr, expected == "1")
 
     def test_cursor_environment_default_and_propagation(self):
         script = (STANDALONE / "marshmallow-session.sh").read_text(encoding="utf-8")
@@ -293,6 +348,7 @@ exit 2
                      "xwayland-satellite", "xdg-desktop-portal-wlr", "wlr-randr", "grim", "slurp",
                      "gammastep", "wlsunset"):
             self.assertIn(tool, result.stdout + result.stderr)
+        self.assertIn("optional: xwayland-satellite: missing (X11-only apps will not open", result.stdout)
         marker = self.root / "started"
         self.tool("marshmallow-compositor", "touch " + shlex.quote(str(marker)) + "\n")
         for name in ("marshmallow-daemon", "qs", "python3", "busctl"):
