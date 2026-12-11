@@ -93,7 +93,7 @@ class AudioSuspendTests(unittest.TestCase):
         with patch('time.clock_gettime', side_effect=lambda _: now[0]), \
              patch('time.monotonic', side_effect=lambda: now[0]), \
              patch.object(meter.subprocess, 'Popen', return_value=child), \
-             patch.object(meter.select, 'select', side_effect=[([], [], []), ([9], [], [])]), \
+             patch.object(meter.select, 'select', side_effect=[([], [], []), ([], [], []), ([9], [], [])]), \
              patch.object(meter.os, 'read', return_value=bytes(meter.BLOCK)), \
              patch.object(meter, 'peak_percent', side_effect=peak):
             self.assertEqual(meter.measure(['pw-record'], 0, events.append), 'no-samples')
