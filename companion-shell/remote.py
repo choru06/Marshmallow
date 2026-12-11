@@ -15,6 +15,7 @@ import json
 import os
 from pathlib import Path
 import re
+import select
 import shutil
 import signal
 import stat
@@ -531,12 +532,25 @@ def secret_credentials(server):
     return "", ""
 
 
+def validate_password(password):
+    # FreeRDP reads credentials from a newly created, empty stdin pipe.
+    # Bound the UTF-8 record (including its newline) to PIPE_BUF: the sole
+    # writer can deliver it even if the child has not started reading yet.
+    # A larger blocking write would prevent the stop/brightness cleanup loop.
+    try:
+        if len(password) >= select.PIPE_BUF or len(password.encode("utf-8")) >= select.PIPE_BUF:
+            raise ValueError("password too long")
+    except (UnicodeError, ValueError):
+        raise RemoteError("invalid-password", "비밀번호가 너무 길거나 인코딩할 수 없습니다.") from None
+
+
 def secret_store(server, username, password):
     tool = shutil.which("secret-tool")
     if not tool:
         raise RemoteError("no-keyring", "비밀번호 저장에 secret-tool(libsecret)이 필요합니다.")
     if not username or not password:
         raise RemoteError("missing-credentials", "Windows 사용자 이름과 비밀번호를 입력하세요.")
+    validate_password(password)
     # A single keyring write prevents a new username from becoming paired
     # with an old password if the second of two writes fails.
     subprocess.run(
@@ -788,6 +802,8 @@ def cmd_save_profile():
     save_password = bool(body.get("savePassword", False))
     if save_password and password and not profile["username"]:
         raise RemoteError("missing-credentials", "Windows 사용자 이름과 비밀번호를 입력하세요.")
+    if save_password and password:
+        validate_password(password)
     with profile_transaction():
         profiles = load_profiles()
         if not PROFILE_ID_RE.match(str(raw_profile.get("id", "")).strip()):
@@ -932,6 +948,7 @@ def cmd_connect():
         return cancelled()
     if not username or not password:
         raise RemoteError("missing-credentials", "Windows 사용자 이름과 비밀번호를 입력하세요.")
+    validate_password(password)
     if save_password:
         try:
             secret_store(profile["server"], username, password)

@@ -836,5 +836,124 @@ class RemoteDeletionTests(unittest.TestCase):
         self.assertEqual(self.items, set())
 
 
+class RemotePasswordPipeTests(unittest.TestCase):
+    def test_oversized_or_unencodable_credentials_never_reach_network_or_keyring(self):
+        import select
+        profile = {"server": "pc.local", "username": "tester", "hdrCompensate": False}
+        for password in ("x" * select.PIPE_BUF, "가" * (select.PIPE_BUF // 3 + 1), "\ud800"):
+            for stored in (False, True):
+                with self.subTest(stored=stored, length=len(password)), \
+                     patch.object(remote, "STOP_REQUESTED", False), \
+                     patch.object(remote.shutil, "which", return_value="/fake/client"), \
+                     patch.object(remote, "read_stdin_json", return_value={
+                         "profile": profile, "password": "" if stored else password, "savePassword": True}), \
+                     patch.object(remote, "secret_credentials", return_value=("tester", password)), \
+                     patch.object(remote, "secret_store") as save, \
+                     patch.object(remote, "require_reachable", side_effect=AssertionError("network dispatched")) as reach, \
+                     patch.object(remote, "detect_monitors") as detect, \
+                     patch.object(remote.subprocess, "Popen") as spawn:
+                    with self.assertRaises(remote.RemoteError) as caught:
+                        remote.cmd_connect()
+                    self.assertEqual(caught.exception.code, "invalid-password")
+                    save.assert_not_called()
+                    reach.assert_not_called()
+                    detect.assert_not_called()
+                    spawn.assert_not_called()
+
+    def test_invalid_saved_password_does_not_modify_profile(self):
+        import select
+        password = "x" * select.PIPE_BUF
+        body = {"profile": {"server": "pc.local", "username": "tester"},
+                "password": password, "savePassword": True}
+        with patch.object(remote, "read_stdin_json", return_value=body), \
+             patch.object(remote, "profile_transaction") as transaction, \
+             patch.object(remote, "secret_store") as save:
+            with self.assertRaises(remote.RemoteError) as caught:
+                remote.cmd_save_profile()
+            self.assertEqual(caught.exception.code, "invalid-password")
+            transaction.assert_not_called()
+            save.assert_not_called()
+    def test_invalid_password_never_reaches_direct_keyring_store(self):
+        import select
+        password = "x" * select.PIPE_BUF
+        with patch.object(remote.shutil, "which", return_value="/fake/keyring"), \
+             patch.object(remote.subprocess, "run") as run:
+            with self.assertRaises(remote.RemoteError) as caught:
+                remote.secret_store("pc.local", "tester", password)
+            self.assertEqual(caught.exception.code, "invalid-password")
+            run.assert_not_called()
+
+    def test_maximum_utf8_record_delivered_to_real_child(self):
+        import select
+        count, remainder = divmod(select.PIPE_BUF - 1, 3)
+        password = "가" * count + "x" * remainder
+        body = {"profile": {"server": "pc.local", "username": "tester", "hdrCompensate": False},
+                "password": password}
+        original = subprocess.Popen
+        with tempfile.TemporaryDirectory() as tmp:
+            receipt = Path(tmp) / "receipt"
+            children = []
+
+            def spawn(*args, **kwargs):
+                child = original([sys.executable, "-c",
+                    "import sys; from pathlib import Path; Path(sys.argv[1]).write_bytes(sys.stdin.buffer.read())",
+                    str(receipt)], **kwargs)
+                children.append(child)
+                return child
+
+            try:
+                with patch.object(remote, "STOP_REQUESTED", False), \
+                     patch.object(remote.shutil, "which", return_value="/fake/client"), \
+                     patch.object(remote, "read_stdin_json", return_value=body), \
+                     patch.object(remote, "require_reachable"), \
+                     patch.object(remote, "detect_monitors", return_value=[]), \
+                     patch.object(remote.subprocess, "Popen", side_effect=spawn), \
+                     patch.object(remote, "emit"):
+                    self.assertEqual(remote.cmd_connect(), 0)
+                self.assertEqual(receipt.read_bytes(), (password + "\n").encode("utf-8"))
+            finally:
+                for child in children:
+                    if child.poll() is None:
+                        child.kill()
+                        child.wait(timeout=2)
+
+    def test_maximum_record_does_not_block_stop_with_unread_pipe(self):
+        import select
+        body = {"profile": {"server": "pc.local", "username": "tester", "hdrCompensate": False},
+                "password": "x" * (select.PIPE_BUF - 1)}
+        original = subprocess.Popen
+        children = []
+        timers = []
+
+        def spawn(*args, **kwargs):
+            child = original([sys.executable, "-c", "import time; time.sleep(30)"], **kwargs)
+            children.append(child)
+            timer = threading.Timer(.05, lambda: setattr(remote, "STOP_REQUESTED", True))
+            timers.append(timer)
+            timer.start()
+            return child
+
+        try:
+            with patch.object(remote, "STOP_REQUESTED", False), \
+                 patch.object(remote.shutil, "which", return_value="/fake/client"), \
+                 patch.object(remote, "read_stdin_json", return_value=body), \
+                 patch.object(remote, "require_reachable"), \
+                 patch.object(remote, "detect_monitors", return_value=[]), \
+                 patch.object(remote.subprocess, "Popen", side_effect=spawn), \
+                 patch.object(remote, "emit"):
+                self.assertEqual(remote.cmd_connect(), 0)
+                self.assertTrue(remote.STOP_REQUESTED)
+            self.assertEqual(len(children), 1)
+            self.assertIsNotNone(children[0].poll())
+        finally:
+            for timer in timers:
+                timer.cancel()
+                timer.join(timeout=2)
+            for child in children:
+                if child.poll() is None:
+                    child.kill()
+                    child.wait(timeout=2)
+
+
 if __name__ == "__main__":
     unittest.main()
