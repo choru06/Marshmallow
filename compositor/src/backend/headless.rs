@@ -168,6 +168,41 @@ impl HeadlessBackend {
                 render::screencopy_target::refresh(renderer, scene, gles),
         }
     }
+    /// Read the retained screencopy target back for an SHM client.
+    pub fn screencopy_read_back(&mut self,
+        pixman: &mut Option<render::screencopy_target::ScreencopyTarget<Image<'static, 'static>>>,
+        gles: &mut Option<render::screencopy_target::ScreencopyTarget<GlesRenderbuffer>>,
+    ) -> Result<(), render::ScreenshotError> {
+        match &mut self.target {
+            RenderTarget::Pixman { renderer, .. } => render::screencopy_target::read_back(renderer, pixman),
+            RenderTarget::Gles { renderer, .. } | RenderTarget::GlesDirect { renderer, .. } =>
+                render::screencopy_target::read_back(renderer, gles),
+        }
+    }
+
+    /// Copy part of the retained screencopy target into a client dmabuf.
+    pub fn screencopy_blit(&mut self,
+        gles: &mut Option<render::screencopy_target::ScreencopyTarget<GlesRenderbuffer>>,
+        dmabuf: &mut Dmabuf,
+        region: smithay::utils::Rectangle<i32, smithay::utils::Buffer>,
+    ) -> Result<(), render::ScreenshotError> {
+        match &mut self.target {
+            RenderTarget::Pixman { .. } =>
+                Err(render::ScreenshotError::Render("dmabuf capture needs the GLES renderer".into())),
+            RenderTarget::Gles { renderer, .. } | RenderTarget::GlesDirect { renderer, .. } =>
+                render::screencopy_target::blit_to_dmabuf(renderer, gles, dmabuf, region),
+        }
+    }
+
+    /// Dmabuf formats capture clients may use; empty for pixman.
+    pub fn dmabuf_capture_info(&self) -> render::screencopy_target::DmabufCaptureInfo {
+        match &self.target {
+            RenderTarget::Pixman { .. } => Default::default(),
+            RenderTarget::Gles { renderer, .. } | RenderTarget::GlesDirect { renderer, .. } =>
+                render::screencopy_target::dmabuf_capture_info(renderer),
+        }
+    }
+
     pub fn is_kms(&self) -> bool {
         self.vkms.is_some() || self.is_suspended()
     }

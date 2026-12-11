@@ -29,5 +29,16 @@
 ## 후속으로 남긴 것
 
 - 스캔아웃 버퍼를 직접 재사용하거나 손상 영역만 읽는 부분 readback. 지금은 변경이 있을 때 버퍼 전체를 읽습니다. GLES 부분 읽기의 행 방향을 실기기로 확인한 뒤 진행하는 것이 안전합니다.
-- dmabuf 버퍼(`linux_dmabuf` 이벤트)로 GPU 안에서 복사하기. headless에는 dmabuf 전역이 없고, 렌더 경로는 다중 모니터 작업이 함께 바꾸고 있어 이번에는 SHM만 다룹니다.
+- ~~dmabuf 버퍼(`linux_dmabuf` 이벤트)로 GPU 안에서 복사하기.~~ 아래 "dmabuf 버퍼"에서 다뤘습니다.
 - `ext-image-copy-capture-v1`(창 단위 캡처 포함)은 새 프로토콜 범위가 커서 별도 작업으로 남깁니다.
+
+## dmabuf 버퍼 (후속)
+
+화면 공유 후속 작업의 첫 단계입니다. 포털이 SHM 버퍼만 받을 수 있으면 프레임마다 GPU→CPU 읽기와 CPU 변환이 일어났습니다.
+
+- **그리기와 읽기 분리:** 유지되는 대상(`render/screencopy_target.rs`)은 이제 손상된 요소만 다시 그리고 세대를 올릴 뿐 읽지 않습니다. SHM 클라이언트가 실제로 복사를 요청할 때 `read_back`이 그 세대를 한 번만 읽고, 같은 세대를 다른 SHM 클라이언트가 요청하면 이미 읽은 픽셀을 씁니다. 장면이 다시 그려지면 읽은 픽셀은 버립니다.
+- **dmabuf 제공:** 버전 3 프레임에는 SHM `buffer` 이벤트 다음, `buffer_done` 전에 `linux_dmabuf(format, width, height)`를 보냅니다. 형식은 렌더러가 그릴 수 있는(`Bind<Dmabuf>`) `ARGB8888`, `XRGB8888` 중 있는 것만, 이 순서로 보냅니다. GLES 렌더러(winit, GLES headless, KMS 출력)만 제공하고 pixman은 보내지 않습니다. SHM `buffer` 이벤트는 항상 보내므로 dmabuf를 못 쓰는 클라이언트는 그대로 SHM을 씁니다.
+- **dmabuf 복사:** 클라이언트 버퍼가 dmabuf이면 크기가 광고한 영역과 같고 형식이 광고한 것 중 하나일 때만 받습니다. 아니면 `failed`입니다. 유지 대상에서 요청 영역을 `glBlitFramebuffer`로 클라이언트 dmabuf에 복사하고, GPU가 끝낼 때까지 기다린 뒤 `ready`를 보냅니다. 두 버퍼 모두 메모리상 위에서 아래 순서라 뒤집지 않으며 `y_invert` 플래그도 보내지 않습니다. 수정자(modifier)는 클라이언트가 고르고, 렌더러가 가져오지 못하면 프레임이 실패합니다.
+- **유지한 방어:** 잠금, 잠금 세대, 출력 변경, 할당량, 신뢰된 클라이언트 제한은 SHM과 같은 경로를 지납니다. 잠금 중에는 그리기도 복사도 하지 않습니다.
+
+검증: 형식 선택(렌더러가 못 그리는 형식 제외, 수정자 중복 제거, 순서 고정), dmabuf 크기·형식 검사 단위 테스트, pixman에서 그리기만으로는 읽지 않고 같은 세대는 한 번만 읽는지, pixman headless 프로토콜 테스트에서 `linux_dmabuf`를 보내지 않는지(SHM 대체 경로). 확인하지 못한 것: 실제 GPU에서의 dmabuf 복사 결과, xdg-desktop-portal-wlr·OBS·브라우저가 dmabuf를 고르는지, 복사 시간. CI에는 dmabuf를 만들 GPU 장치가 없습니다.
