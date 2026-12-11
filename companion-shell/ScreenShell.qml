@@ -222,7 +222,8 @@ DockState {
     property bool filePlacePending: false
     property string filePlaceFavorite: ""
     property string filePlaceMessage: ""
-    readonly property bool filePlaceBusy: filePlaceRequest.running
+    property bool filePlaceReserved: false
+    readonly property bool filePlaceBusy: filePlaceReserved || filePlaceRequest.running
     // The bridge can publish running=false before finished. Reserve ownership
     // without a QML notification and hold it through terminal publication.
     readonly property var filePlaceGate: ({current:null, launching:false, clearing:false})
@@ -235,7 +236,14 @@ DockState {
             filePlacePending = false;
             filePlaceFavorite = "";
             filePlaceMessage = "";
-        } finally { filePlaceGate.clearing = false; }
+        } finally {
+            filePlaceGate.clearing = false;
+            releaseFilePlaceBusy();
+        }
+    }
+    function releaseFilePlaceBusy() {
+        if (!filePlaceGate.current && !filePlaceGate.launching && !filePlaceGate.clearing)
+            filePlaceReserved = false;
     }
     function hasFavoriteFolder(path) {
         return theme.settingsLoaded === true && typeof path === "string" && !!path
@@ -252,7 +260,8 @@ DockState {
         const op = filePlaceGate.current;
         if (!op || op.cancelled || !op.favorite || hasFavoriteFolder(op.favorite)) return;
         cancelFilePlace();
-        filePlaceMessage = qsTr("즐겨찾는 폴더를 다시 확인하세요.");
+        if (filePlaceGate.current === op)
+            filePlaceMessage = qsTr("즐겨찾는 폴더를 다시 확인하세요.");
     }
     function startFilePlace(favorite, args) {
         if (page !== "apps" || filePlaceBusy || filePlaceGate.current || filePlaceGate.launching
@@ -262,6 +271,8 @@ DockState {
         filePlaceGate.launching = true;
         let accepted = false;
         try {
+            filePlaceReserved = true;
+            if (!filePlaceCurrent(op)) return false;
             filePlacePending = true;
             if (!filePlaceCurrent(op)) return false;
             filePlaceFavorite = favorite;
@@ -279,6 +290,7 @@ DockState {
                 filePlaceGate.current = null;
             }
             filePlaceGate.launching = false;
+            releaseFilePlaceBusy();
         }
     }
     function openFavoriteFolder(path) {
@@ -329,6 +341,7 @@ DockState {
                 scene.filePlacePending = false;
                 scene.filePlaceFavorite = "";
                 scene.filePlaceGate.current = null;
+                scene.releaseFilePlaceBusy();
             }
         }
     }
