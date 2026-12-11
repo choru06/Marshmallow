@@ -280,27 +280,35 @@ jobs:
           python3 -m venv "$qt_environment"
           "$qt_environment/bin/python" -m pip install --disable-pip-version-check PySide6-Essentials==6.10.2
           "$qt_environment/bin/python" -B tests/shell_components.py --require-runtime --suite accessibility --suite controls 2>&1 | tee "$RUNNER_TEMP/mm-qt610.log"
-      - name: Qt 6.10 블루투스 크래시 재현 / Isolate Bluetooth crash
+      - name: Qt 6.10 크래시 스택 수집 / Diagnose native suite crash
         if: failure()
-        timeout-minutes: 4
+        timeout-minutes: 5
         shell: bash
         run: |
           log="$RUNNER_TEMP/mm-qt610.log"
-          if ! test -f "$log" || ! grep -q 'ControlCenterActions::test_bluetooth_battery_is_optional_and_does_not_change_actions function time:' "$log"; then
-            echo "Known Bluetooth crash not observed; no targeted diagnostic needed."
+          if ! test -f "$log"; then
+            echo "No Qt compatibility log available."
             exit 0
           fi
           python="$RUNNER_TEMP/marshmallow-qt610/bin/python"
+          suites=$("$python" -B tests/qml_test_result.py "$log" accessibility controls)
+          if test -z "$suites"; then
+            echo "No native SIGSEGV observed; no backtrace needed."
+            exit 0
+          fi
           if ! command -v gdb >/dev/null; then
             sudo apt-get install --no-install-recommends -y gdb
           fi
-          case_name=ControlCenterActions::test_bluetooth_battery_is_optional_and_does_not_change_actions
+          # Rerun the entire crashed suite: a preceding test may own the stale object.
           # The original compatibility step remains failed regardless of diagnostics.
           set +e
-          "$python" -B tests/shell_components.py --require-runtime --suite controls --case "$case_name" --native-backtrace
-          echo "Isolated native result: $?"
-          QV4_FORCE_INTERPRETER=1 "$python" -B tests/shell_components.py --require-runtime --suite controls --case "$case_name" --native-backtrace
-          echo "Isolated interpreter result: $?"
+          while IFS= read -r suite; do
+            echo "Collecting native stack for $suite"
+            timeout --kill-after=5s 90s "$python" -B tests/shell_components.py --require-runtime --suite "$suite" --native-backtrace
+            echo "Native suite result: $?"
+            QV4_FORCE_INTERPRETER=1 timeout --kill-after=5s 90s "$python" -B tests/shell_components.py --require-runtime --suite "$suite" --native-backtrace
+            echo "Interpreter suite result: $?"
+          done <<< "$suites"
 
   shader-pixels:
     runs-on: ubuntu-24.04
