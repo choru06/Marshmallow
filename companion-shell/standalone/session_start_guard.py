@@ -30,6 +30,17 @@ DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 STOP_CODES = {0, -signal.SIGHUP, -signal.SIGINT, -signal.SIGTERM, 129, 130, 143}
 
 
+class GuardBusy(BlockingIOError):
+    """Only a nonblocking guard lock acquisition conflicted."""
+
+
+def _lock(fd, exclusive):
+    try:
+        fcntl.flock(fd, (fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH) | fcntl.LOCK_NB)
+    except BlockingIOError as error:
+        raise GuardBusy(*error.args) from error
+
+
 def session_key(display):
     path = Path(display)
     info = path.lstat()
@@ -68,7 +79,7 @@ def session_directory(runtime, key, *, create=False):
             return
         try:
             _private(directory)
-            fcntl.flock(directory, (fcntl.LOCK_EX if create else fcntl.LOCK_SH) | fcntl.LOCK_NB)
+            _lock(directory, create)
             yield directory
         finally:
             os.close(directory)
@@ -92,7 +103,7 @@ def settings_lock(runtime, *, exclusive):
         fd = os.open('mm-settings-session', DIR_FLAGS, dir_fd=root)
         try:
             _private(fd)
-            fcntl.flock(fd, (fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH) | fcntl.LOCK_NB)
+            _lock(fd, exclusive)
             yield
         finally:
             os.close(fd)
@@ -190,16 +201,19 @@ def _load_record(directory, now):
         if _current_stamp(directory) != expected:
             raise ValueError('startup failure record changed')
         fd = os.open(f'/proc/self/fd/{pinned}', os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
-        with os.fdopen(fd, 'rb') as stream:
-            if _stamp(os.fstat(stream.fileno())) != expected:
-                raise ValueError('startup failure record changed')
-            raw = stream.read(MAX_RECORD + 1)
-            if len(raw) > MAX_RECORD:
-                raise ValueError('oversized startup failure record')
-            failures = _decode_record(raw, now)
-            if (_stamp(os.fstat(stream.fileno())) != expected
-                    or _current_stamp(directory) != expected):
-                raise ValueError('startup failure record changed')
+        try:
+            with os.fdopen(fd, 'rb', closefd=False) as stream:
+                if _stamp(os.fstat(stream.fileno())) != expected:
+                    raise ValueError('startup failure record changed')
+                raw = stream.read(MAX_RECORD + 1)
+                if len(raw) > MAX_RECORD:
+                    raise ValueError('oversized startup failure record')
+                failures = _decode_record(raw, now)
+                if (_stamp(os.fstat(stream.fileno())) != expected
+                        or _current_stamp(directory) != expected):
+                    raise ValueError('startup failure record changed')
+        finally:
+            os.close(fd)
         return failures, expected
     finally:
         os.close(pinned)
@@ -255,7 +269,7 @@ def status(runtime, key):
                 return 'ready', 0
             failures = _load(directory, _now())
             return ('blocked' if len(failures) >= LIMIT else 'ready', len(failures))
-    except BlockingIOError:
+    except GuardBusy:
         return 'active', None
 
 
@@ -338,7 +352,7 @@ def run(runtime, key, command, *, retry=False):
             if len(failures) >= LIMIT:
                 print('반복 시작 실패를 감지했습니다. 다음 일반 시작을 제한합니다.', file=sys.stderr)
             return code if code >= 0 else 128 - code
-    except BlockingIOError:
+    except GuardBusy:
         print('이 Wayland 세션의 셸 실행 또는 점검이 이미 진행 중입니다.', file=sys.stderr)
         return BUSY
 
