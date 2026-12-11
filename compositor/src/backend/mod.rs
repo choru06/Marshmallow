@@ -8,6 +8,7 @@
 //! the methods on [`Backend`] and to [`State::render_frame`].
 
 mod frame_clock;
+mod output_features;
 pub mod headless;
 pub mod winit;
 
@@ -211,6 +212,9 @@ impl State {
 
         let pending_lock = matches!(self.lock, LockState::Pending(_)) && self.primary_lock_epoch != Some(self.lock_epoch);
         let lock_epoch = pending_lock.then_some(self.lock_epoch);
+        // A visible hardware cursor replaces the software element entirely.
+        let hw_cursor = self.drive_hw_cursor(0);
+        let mut verdict = false;
         let result = {
             let mut scene = scene!(
                 self,
@@ -218,11 +222,18 @@ impl State {
                 cursor.as_ref().map(|(surface, pos)| (surface, *pos))
             );
             scene.dnd_icon = self.dnd_icon.as_ref().map(|icon| (icon, pointer_location));
+            if hw_cursor { scene.named_cursor = None; }
+            if let Backend::Headless(backend) = &self.backend {
+                if backend.is_native() {
+                    verdict = output_features::direct_scanout_verdict(&scene, backend.plane_formats()).is_some();
+                }
+            }
             match &mut self.backend {
                 Backend::Winit(backend) => backend.render(&scene, pending_lock),
                 Backend::Headless(backend) => backend.render(&scene, pending_lock),
             }
         };
+        if let Backend::Headless(backend) = &mut self.backend { backend.direct_scanout = verdict; }
         let time = Duration::from(self.clock.now());
         let frame_rendered = matches!(&result, Ok(Some(_)));
         if let Err(err) = &result {
@@ -252,6 +263,7 @@ impl State {
             let mut scene = scene!(self, fullscreen.as_ref(),
                 cursor.as_ref().map(|(surface, pos)| (surface, *pos)));
             scene.dnd_icon = self.dnd_icon.as_ref().map(|icon| (icon, pointer_location));
+            if hw_cursor { scene.named_cursor = None; }
             let feedback = if let Ok(Some(states)) = &result {
                 render::update_primary_outputs(&scene, states);
                 Some(render::take_presentation_feedback(&scene, states))
@@ -411,9 +423,10 @@ impl State {
 
     /// Render and complete one secondary output independently of the primary.
     pub fn render_virtual(&mut self, index: usize) {
+        let hw_cursor = self.drive_hw_cursor(index + 1);
         let cursor = self.cursor_surface();
         let pointer = self.seat.get_pointer().map(|p| p.current_location()).unwrap_or_default();
-        let named_cursor = if !self.pointer_locked() && (self.software_named_cursor()
+        let named_cursor = if !hw_cursor && !self.pointer_locked() && (self.software_named_cursor()
             || self.extra_outputs.get(index).is_some_and(|extra| extra.backend.is_native())) {
             match self.effective_cursor_status() { CursorImageStatus::Named(icon) => Some((icon, pointer)), _ => None }
         } else { None };
@@ -454,6 +467,9 @@ impl State {
             wallpaper: Some(&self.wallpaper_paint),
             focus_ring: Some((&self.focus_ring_paint, &self.config.appearance, focused_window)),
         };
+        if extra.backend.is_native() {
+            extra.backend.direct_scanout = output_features::direct_scanout_verdict(&scene, extra.backend.plane_formats()).is_some();
+        }
         match extra.backend.render(&scene, pending && extra.lock_epoch != Some(epoch)) {
             Ok(Some(states)) => {
                 render::update_primary_outputs(&scene, &states);
