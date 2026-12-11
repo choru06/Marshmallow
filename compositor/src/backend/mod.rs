@@ -365,7 +365,9 @@ impl State {
 
     fn finish_multi_lock(&mut self) {
         if self.primary_lock_epoch == Some(self.lock_epoch)
-            && self.extra_outputs.iter().all(|extra| extra.lock_epoch == Some(self.lock_epoch))
+            // A secondary display turned off through output management shows
+            // nothing at all, so it never has to present the locked frame.
+            && self.extra_outputs.iter().all(|extra| extra.lock_epoch == Some(self.lock_epoch) || extra.backend.parked())
             && matches!(self.lock, LockState::Pending(_)) {
             if let LockState::Pending(locker) = std::mem::replace(&mut self.lock, LockState::Locked) {
                 locker.lock();
@@ -587,6 +589,10 @@ impl State {
                 Ok(()) => {
                     extra.dirty = true;
                     info!(output = %extra.output.name(), "output resumed");
+                    // Turned off through output management before the pause.
+                    if !self.space.outputs().any(|mapped| *mapped == extra.output) {
+                        extra.backend.park_kms();
+                    }
                 }
                 Err(err) => {
                     warn!(output = %extra.output.name(), %err, "output did not come back after the session resumed; removing it");
@@ -598,6 +604,119 @@ impl State {
             if let Some(index) = self.extra_outputs.iter().position(|extra| extra.output.name() == name) {
                 self.retire_extra_output(index);
             }
+        }
+    }
+
+    /// Whether output management may change this output's display mode and
+    /// turn it on or off: true for native displays.
+    pub(crate) fn output_reconfigurable(&self, output: &smithay::output::Output) -> bool {
+        #[cfg(feature = "native-session")]
+        {
+            if *output == self.output {
+                return matches!(&self.backend, Backend::Headless(backend) if backend.is_native());
+            }
+            self.extra_outputs.iter().any(|extra| extra.output == *output && extra.backend.is_native())
+        }
+        #[cfg(not(feature = "native-session"))]
+        {
+            let _ = output;
+            false
+        }
+    }
+
+    /// Light a native display with another mode it offers, given as
+    /// `(width, height, refresh in mHz)`. When the new mode fails and the old
+    /// one is restored, the output keeps drawing; a secondary output that is
+    /// left without scanout is removed, and the primary goes through the
+    /// usual KMS fault recovery.
+    pub(crate) fn switch_output_mode(&mut self, output: &smithay::output::Output, mode: (i32, i32, i32)) -> Result<(), String> {
+        #[cfg(not(feature = "native-session"))]
+        {
+            let _ = (output, mode);
+            Err("display modes can only change in a native session".into())
+        }
+        #[cfg(feature = "native-session")]
+        {
+            let spec = ((mode.0, mode.1), mode.2);
+            if *output == self.output {
+                let Backend::Headless(backend) = &mut self.backend else { return Err("missing native backend".into()) };
+                if backend.is_suspended() { return Err("the session is paused".into()); }
+                let result = backend.switch_native_mode(output, spec);
+                self.primary_dirty = true;
+                self.needs_redraw = true;
+                match result {
+                    Ok(()) => {
+                        info!(output = %output.name(), width = mode.0, height = mode.1, refresh = mode.2, "display mode changed");
+                        self.reapply_gamma_after_resume();
+                    }
+                    Err((broken, err)) => {
+                        if broken { self.kms_fault(KmsTarget::Primary, &err); }
+                        return Err(err);
+                    }
+                }
+            } else {
+                let index = self.extra_outputs.iter().position(|extra| extra.output == *output).ok_or("unknown output")?;
+                let extra = &mut self.extra_outputs[index];
+                if extra.backend.is_suspended() { return Err("the session is paused".into()); }
+                let result = extra.backend.switch_native_mode(&extra.output, spec);
+                extra.dirty = true;
+                match result {
+                    Ok(()) => {
+                        info!(output = %output.name(), width = mode.0, height = mode.1, refresh = mode.2, "display mode changed");
+                        self.reapply_gamma_after_resume();
+                    }
+                    Err((broken, err)) => {
+                        if broken {
+                            warn!(output = %output.name(), %err, "display lost its scanout while changing mode; removing it");
+                            self.retire_extra_output(index);
+                        }
+                        return Err(err);
+                    }
+                }
+            }
+            self.output_layout_changed();
+            self.needs_redraw = true;
+            Ok(())
+        }
+    }
+
+    /// Turn a secondary native display on or off without removing its
+    /// wl_output: off means the CRTC is off and the output leaves the layout
+    /// (windows move to the remaining outputs); on lights it again with the
+    /// same mode and puts it back at its last position. The primary output
+    /// cannot be turned off.
+    pub(crate) fn set_output_enabled(&mut self, output: &smithay::output::Output, enabled: bool) -> Result<(), String> {
+        let index = self.extra_outputs.iter().position(|extra| extra.output == *output)
+            .ok_or("the primary output cannot be turned on or off")?;
+        let mapped = self.space.outputs().any(|mapped| mapped == output);
+        if mapped == enabled { return Ok(()); }
+        #[cfg(not(feature = "native-session"))]
+        {
+            let _ = index;
+            Err("displays can only be turned on or off in a native session".into())
+        }
+        #[cfg(feature = "native-session")]
+        {
+            let extra = &mut self.extra_outputs[index];
+            if extra.backend.is_suspended() { return Err("the session is paused".into()); }
+            if enabled {
+                if extra.backend.parked() {
+                    extra.backend.unpark_kms(&extra.output)?;
+                }
+                extra.dirty = true;
+                let location = extra.output.current_location();
+                self.space.map_output(output, location);
+                info!(output = %output.name(), "display turned on");
+            } else {
+                extra.backend.park_kms();
+                self.space.unmap_output(output);
+                self.rescue_offscreen_windows();
+                info!(output = %output.name(), "display turned off");
+                self.finish_multi_lock();
+            }
+            self.output_layout_changed();
+            self.needs_redraw = true;
+            Ok(())
         }
     }
 

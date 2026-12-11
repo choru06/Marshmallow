@@ -294,6 +294,53 @@ impl HeadlessBackend {
         Ok(())
     }
 
+    /// Light this output's display with another mode it offers, keeping the
+    /// EGL context, the wl_output and the DRM event reader. On `Err` the bool
+    /// says whether the output is left without a usable scanout: when the
+    /// previous mode could be restored, the output keeps drawing.
+    #[cfg(feature = "native-session")]
+    pub fn switch_native_mode(&mut self, output: &Output, spec: ((i32, i32), i32)) -> Result<(), (bool, String)> {
+        let kms = self.vkms.as_ref().filter(|kms| kms.is_native()).ok_or((false, "not a native display".to_owned()))?;
+        if kms.mode() == spec { return Ok(()); }
+        if !kms.offered_mode_specs().contains(&spec) {
+            return Err((false, "the display does not offer that mode".into()));
+        }
+        let gbm = kms.uses_gbm();
+        let RenderTarget::GlesDirect { images, renderer } = &mut self.target else {
+            return Err((false, "native output is not a direct GLES target".into()));
+        };
+        renderer.cleanup_texture_cache().map_err(|err| (false, err.to_string()))?;
+        let kms = self.vkms.take().ok_or((false, "missing KMS output".to_owned()))?;
+        // The old scanout buffers are freed with the old KMS state.
+        *images = None;
+        self.pending_presentation = None;
+        let (kms, outcome) = match kms.switch_mode(spec, gbm.then_some(&mut *renderer)) {
+            Ok(kms) => (kms, Ok(())),
+            Err((Some(kms), err)) => (kms, Err(err)),
+            Err((None, err)) => return Err((true, err)),
+        };
+        let targets = kms.export_targets().map_err(|err| err.to_string()).and_then(|mut targets| {
+            for target in &mut targets {
+                let _binding = renderer.bind(target).map_err(|err| err.to_string())?;
+            }
+            Ok(targets)
+        });
+        let (size, refresh) = kms.mode();
+        self.vkms = Some(kms);
+        match targets {
+            Ok(targets) => *images = Some(targets),
+            Err(err) => return Err((true, err)),
+        }
+        if let Some(period) = super::frame_clock::FrameClock::interval_for(refresh) {
+            self.pacer.period = period;
+        }
+        self.recovery_pending = false;
+        self.recovery.record_success();
+        output.change_current_state(Some(Mode { size: size.into(), refresh }), None, None, None);
+        self.reset_damage(output);
+        outcome.map_err(|err| (false, err))
+    }
+
     /// Kernel connector name of the display this output drives.
     #[cfg(feature = "native-session")]
     pub fn connector_name(&self) -> Option<&str> {
@@ -801,6 +848,13 @@ fn init_named_output(size: (i32, i32), refresh: i32, vkms: Option<VkmsOutput>, g
             }}.into(),
         },
     );
+    // A native display advertises every mode it offers; output management
+    // can switch between them. Other KMS targets keep their one mode.
+    if let Some(kms) = vkms.as_ref().filter(|kms| kms.is_native()) {
+        for ((width, height), refresh) in kms.offered_mode_specs() {
+            output.add_mode(Mode { size: (width, height).into(), refresh });
+        }
+    }
     output.change_current_state(Some(mode), Some(Transform::Normal), None, Some((0, 0).into()));
     output.set_preferred(mode);
     let damage_tracker = OutputDamageTracker::from_output(&output);

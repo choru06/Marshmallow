@@ -101,6 +101,36 @@ fn connector_name(info: &connector::Info) -> String {
     format!("{}-{}", info.interface().as_str(), info.interface_id())
 }
 
+/// Largest framebuffer any mode may need; bounds allocations for malformed EDIDs.
+const MAX_MODE_PIXELS: u64 = 64 * 1024 * 1024;
+
+/// `((width, height), refresh in mHz)`, the form `VkmsOutput::mode` reports.
+fn mode_spec(candidate: &ModeCandidate) -> ((i32, i32), i32) {
+    ((i32::from(candidate.width), i32::from(candidate.height)), candidate.refresh as i32)
+}
+
+/// The progressive modes a display offers that this backend can drive, one
+/// per size and refresh rate, in the kernel's order.
+fn offered_modes(info: &connector::Info) -> Vec<Mode> {
+    let mut specs = Vec::new();
+    let mut modes = Vec::new();
+    for mode in info.modes() {
+        let Some(candidate) = ModeCandidate::from_drm(mode) else { continue };
+        if candidate.interlace || candidate.width == 0 || candidate.height == 0 || candidate.refresh == 0
+            || i32::try_from(candidate.refresh).is_err()
+            || u64::from(candidate.width) * u64::from(candidate.height) > MAX_MODE_PIXELS
+        {
+            continue;
+        }
+        let spec = mode_spec(&candidate);
+        if !specs.contains(&spec) {
+            specs.push(spec);
+            modes.push(*mode);
+        }
+    }
+    modes
+}
+
 impl ModeCandidate {
     fn from_drm(mode: &Mode) -> Option<Self> {
         let (width, height) = mode.size();
@@ -263,7 +293,7 @@ fn check_atomic(path: &Path, name: &str, verify: bool) -> io::Result<()> {
     }
     // Per-file capability negotiation; no explicit DRM master acquisition.
     device.set_client_capability(ClientCapability::Atomic, true)?;
-    let OutputPlan { connector, crtc, plane, mode, candidate, .. } = select_output(&device, name, verify, None)?;
+    let OutputPlan { connector, crtc, plane, mode, candidate, .. } = select_output(&device, name, verify, None, None)?;
     let size = (u32::from(candidate.width), u32::from(candidate.height));
     let mut buffer = device.create_dumb_buffer(size, DrmFourcc::Xrgb8888, 32)?;
     if verify {
@@ -417,7 +447,9 @@ fn planes_to_detach<P: Copy + PartialEq, C: Copy + PartialEq>(crtc: C, primary: 
         .collect()
 }
 
-fn select_output(device: &ProbeDevice, name: &str, verify: bool, connector_id: Option<u32>) -> io::Result<OutputPlan> {
+/// `wanted` picks that exact display mode (a resume or a requested mode
+/// change) instead of the default policy, and fails if it is not offered.
+fn select_output(device: &ProbeDevice, name: &str, verify: bool, connector_id: Option<u32>, wanted: Option<&Mode>) -> io::Result<OutputPlan> {
     let resources = device.resource_handles()?;
     if verify {
         // Do not overwrite an existing virtual desktop, even on VKMS.
@@ -473,13 +505,17 @@ fn select_output(device: &ProbeDevice, name: &str, verify: bool, connector_id: O
         ModeCandidate::from_drm(mode).map(|candidate| (mode, candidate))
     }).collect();
     let candidates: Vec<_> = valid_modes.iter().map(|(_, candidate)| *candidate).collect();
-    let index = choose_mode(&candidates).ok_or_else(|| invalid("no valid display mode"))?;
+    let index = match wanted {
+        Some(wanted) => valid_modes.iter().position(|(mode, _)| **mode == *wanted)
+            .ok_or_else(|| invalid("requested display mode is not offered"))?,
+        None => choose_mode(&candidates).ok_or_else(|| invalid("no valid display mode"))?,
+    };
     let (mode, candidate) = valid_modes[index];
     if i32::try_from(candidate.refresh).is_err() {
         return Err(invalid("mode refresh exceeds signed Wayland range"));
     }
     // Limit memory allocated by this diagnostic even for malformed EDIDs.
-    if u64::from(candidate.width) * u64::from(candidate.height) > 64 * 1024 * 1024 {
+    if u64::from(candidate.width) * u64::from(candidate.height) > MAX_MODE_PIXELS {
         return Err(invalid("test framebuffer exceeds the 64-megapixel diagnostic limit"));
     }
 
@@ -1071,6 +1107,8 @@ pub struct VkmsOutput {
     /// output was opened with `auto`.
     #[cfg_attr(not(feature = "native-session"), allow(dead_code))]
     connector_name: String,
+    /// Display modes that can be requested through output management.
+    offered_modes: Vec<Mode>,
     buffers: [Option<ScanoutBuffer>; 2],
     front: usize,
     disable: Option<AtomicModeReq>,
@@ -1143,9 +1181,11 @@ impl VkmsOutput {
             let mut back = AtomicModeReq::new();
             for plan in plans {
                 let size = (u32::from(plan.candidate.width), u32::from(plan.candidate.height));
-                let connector_name = connector_name(&device.get_connector(plan.connector, false)?);
+                let info = device.get_connector(plan.connector, false)?;
+                let connector_name = connector_name(&info);
+                let offered_modes = offered_modes(&info);
                 let mut output = Self {
-                    device: ProbeDevice(device.0.try_clone()?), plan, connector_name,
+                    device: ProbeDevice(device.0.try_clone()?), plan, connector_name, offered_modes,
                     buffers: [None, None], front: 0, disable: None,
                     last_flip: None, extended_sequence: 0, monotonic, pending: None,
                     poisoned: false, parked: false, lease: None, vrr: VrrState::default(), cursor: HwCursor::default(), plane_formats: Vec::new(),
@@ -1241,7 +1281,11 @@ impl VkmsOutput {
         #[cfg(feature = "native-session")] gbm_renderer: Option<&mut GlesRenderer>,
         #[cfg(feature = "native-session")] expected_mode: Option<drm::control::Mode>) -> io::Result<Self> {
         device.set_client_capability(ClientCapability::Atomic, true)?;
-        let plan = select_output(&device, name, !allow_active_takeover, connector_id)?;
+        #[cfg(feature = "native-session")]
+        let wanted = expected_mode.as_ref();
+        #[cfg(not(feature = "native-session"))]
+        let wanted: Option<&Mode> = None;
+        let plan = select_output(&device, name, !allow_active_takeover, connector_id, wanted)?;
         #[cfg(feature = "native-session")]
         if expected_mode.is_some_and(|mode| mode != plan.mode) {
             return Err(invalid("native resume requires unchanged display mode"));
@@ -1261,9 +1305,11 @@ impl VkmsOutput {
         }
         let monotonic = device.get_driver_capability(DriverCapability::MonotonicTimestamp).unwrap_or(0) != 0;
         let size = (u32::from(plan.candidate.width), u32::from(plan.candidate.height));
-        let connector_name = connector_name(&device.get_connector(plan.connector, false)?);
+        let info = device.get_connector(plan.connector, false)?;
+        let connector_name = connector_name(&info);
+        let offered_modes = offered_modes(&info);
         let mut output = Self {
-            device, plan, connector_name, buffers: [None, None], front: 0, disable: None,
+            device, plan, connector_name, offered_modes, buffers: [None, None], front: 0, disable: None,
             last_flip: None, extended_sequence: 0, monotonic, pending: None, poisoned: false, parked: false, lease,
             vrr: VrrState::default(), cursor: HwCursor::default(), plane_formats: Vec::new(),
             #[cfg(feature = "native-session")]
@@ -1365,6 +1411,47 @@ impl VkmsOutput {
     #[cfg(feature = "native-session")]
     pub fn connector_name(&self) -> &str {
         &self.connector_name
+    }
+
+    /// Display modes this connector offers, as `((width, height), refresh in mHz)`.
+    pub fn offered_mode_specs(&self) -> Vec<((i32, i32), i32)> {
+        self.offered_modes.iter().filter_map(ModeCandidate::from_drm).map(|candidate| mode_spec(&candidate)).collect()
+    }
+
+    /// Light the same display with another of its modes. The output is turned
+    /// off and opened again on the same DRM file, so page flips keep arriving
+    /// on the existing reader. If the new mode cannot be lit, the old one is
+    /// restored when possible; the error then carries the restored output.
+    #[cfg(feature = "native-session")]
+    pub fn switch_mode(self, spec: ((i32, i32), i32), mut gbm_renderer: Option<&mut GlesRenderer>) -> Result<Self, (Option<Self>, String)> {
+        if !self.is_native() {
+            return Err((Some(self), "only native outputs can change their display mode".into()));
+        }
+        let Some(wanted) = self.offered_modes.iter().copied()
+            .find(|mode| ModeCandidate::from_drm(mode).is_some_and(|candidate| mode_spec(&candidate) == spec))
+        else {
+            return Err((Some(self), "the display does not offer that mode".into()));
+        };
+        let original = self.plan.mode;
+        let name = self.connector_name.clone();
+        let seat_device = self.seat_device.clone();
+        let files = self.device.0.try_clone().and_then(|file| Ok((file, self.device.0.try_clone()?)));
+        let (file, fallback) = match files {
+            Ok(files) => files,
+            Err(err) => return Err((Some(self), err.to_string())),
+        };
+        // Dropping turns the CRTC off and frees the old scanout buffers.
+        drop(self);
+        match Self::open_device(ProbeDevice(file), &name, None, None, true, seat_device.clone(), gbm_renderer.as_deref_mut(), Some(wanted)) {
+            Ok(output) => Ok(output),
+            Err(err) => {
+                let restored = Self::open_device(ProbeDevice(fallback), &name, None, None, true, seat_device, gbm_renderer, Some(original));
+                if let Err(restore) = &restored {
+                    tracing::error!(output = %name, %restore, "restoring the previous display mode failed");
+                }
+                Err((restored.ok(), format!("{name}: {err}")))
+            }
+        }
     }
 
     /// Scanout buffers come from GBM rather than dumb buffers.

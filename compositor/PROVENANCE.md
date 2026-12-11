@@ -41,6 +41,7 @@
 | `src/handlers/text_input_v1.rs`, `src/handlers/text_input_v1_tests.rs` | text-input-unstable-v1·text-input-unstable-v3·input-method-unstable-v2 프로토콜 설명. Smithay v0.7.0(`a166cf4c`, MIT)의 `src/wayland/input_method/`, `src/wayland/text_input/` 소스는 공개 API와 serial·인스턴스 수명을 확인하려고 읽었으며 코드를 복사하지 않음. 다른 컴포지터의 text-input v1 구현은 보지 않음. |
 | `src/backend/buffer_age.rs`, `src/backend/headless.rs`의 direct scanout buffer age | Smithay 0.7 `OutputDamageTracker::render_output`의 `age` 인자 문서와 EGL_EXT_buffer_age의 buffer age 정의, 공개 기술 연구 66의 모델을 바탕으로 독자 작성. 외부 compositor 코드를 읽거나 복사하지 않음. |
 | `src/drm_probe/plan.rs`의 `plan_hotplug`·`forget_unplugged`·`next_output_position`, `src/drm_probe.rs`의 `open_native_extra`, `src/backend/{mod,headless}.rs`·`src/native_session.rs`·`src/cli.rs`의 실행 중 모니터 추가와 다중 출력 VT 복귀 | Linux DRM KMS UAPI 문서(connector·CRTC·plane 관계, atomic commit, DRM file description별 이벤트 큐)와 Smithay 0.7 API 문서(`EGLContext::new`, `GlesRenderer::new`, `UdevEvent`). Smithay anvil `udev.rs` 등 다른 컴포지터 코드는 참고하지 않았습니다. |
+| `src/drm_probe.rs`의 `offered_modes`·`VkmsOutput::switch_mode`, `src/backend/headless.rs`의 `switch_native_mode`, `src/backend/mod.rs`의 `switch_output_mode`·`set_output_enabled`, `src/handlers/output_management.rs`의 native 모드 변경·끄기 | wlr-output-management-unstable-v1 프로토콜 XML, Linux DRM KMS UAPI 문서, Smithay 0.7 `Output` API 문서와 마시멜로의 기존 `drm_probe.rs`·KMS 복구 경로를 바탕으로 독자 작성. 외부 compositor 코드를 읽거나 복사하지 않음. |
 
 ## 입력·수명·설정 개선의 근거
 
