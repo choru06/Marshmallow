@@ -670,8 +670,15 @@ fn create_gles(render_node: Option<&Path>) -> Result<GlesRenderer, String> {
         // SAFETY: same exclusive ownership, on Mesa surfaceless platform.
         unsafe { EGLDisplay::new(EGLSurfacelessDisplay) }.map_err(|err| err.to_string())?
     };
-    let context = EGLContext::new(&display).map_err(|err| err.to_string())?;
-    // SAFETY: fresh context, never current on another thread.
+    gles_on_display(&display)
+}
+
+/// A renderer with its own unshared context on a Smithay-owned EGL display.
+#[allow(unsafe_code)]
+fn gles_on_display(display: &EGLDisplay) -> Result<GlesRenderer, String> {
+    let context = EGLContext::new(display).map_err(|err| err.to_string())?;
+    // SAFETY: fresh context, used only on the event-loop thread and never
+    // current on another one.
     unsafe { GlesRenderer::new(context) }.map_err(|err| err.to_string())
 }
 
@@ -714,7 +721,6 @@ pub fn init_multi_vkms(path: &Path, names: &[String]) -> Result<(HeadlessBackend
 /// Physical multi-output uses one seat-owned DRM file and a distinct
 /// EGL context for each output, all on the same EGL display/render node.
 #[cfg(feature = "native-session")]
-#[allow(unsafe_code)]
 pub fn init_multi_native(session: &smithay::backend::session::libseat::LibSeatSession,
     path: &Path, names: &[String], render_node: &Path,
 ) -> Result<(HeadlessBackend, Output, Vec<VirtualOutput>), String> {
@@ -727,10 +733,9 @@ pub fn init_multi_native(session: &smithay::backend::session::libseat::LibSeatSe
     }
     let mut renderers = vec![create_gles(Some(render_node))?];
     for _ in 1..names.len() {
-        let context = EGLContext::new(renderers[0].egl_context().display()).map_err(|err| err.to_string())?;
-        // SAFETY: freshly created unshared context, event-loop thread only.
-        // EGLDisplay is the same Smithay-owned handle for every output.
-        renderers.push(unsafe { GlesRenderer::new(context) }.map_err(|err| err.to_string())?);
+        // Every output uses the same Smithay-owned EGLDisplay handle.
+        let renderer = gles_on_display(renderers[0].egl_context().display())?;
+        renderers.push(renderer);
     }
     let kms = VkmsOutput::open_multi_native(session, path, names, &mut renderers)?;
     let mut outputs = kms.into_iter().zip(renderers).zip(names);
@@ -753,17 +758,14 @@ pub fn init_multi_native(session: &smithay::backend::session::libseat::LibSeatSe
 /// the primary display. It gets its own EGL context on the primary's EGL
 /// display, so client buffers import the same way on every output.
 #[cfg(feature = "native-session")]
-#[allow(unsafe_code)]
 pub fn init_native_extra(primary: &HeadlessBackend, connector: &str, position: (i32, i32)) -> Result<VirtualOutput, String> {
     let RenderTarget::GlesDirect { renderer: primary_renderer, .. } = &primary.target else {
         return Err("additional displays need direct GLES scanout on the primary output".into());
     };
     let primary_kms = primary.vkms.as_ref().filter(|kms| kms.is_native())
         .ok_or("additional displays need an active native primary output")?;
-    let context = EGLContext::new(primary_renderer.egl_context().display()).map_err(|err| err.to_string())?;
-    // SAFETY: freshly created unshared context, event-loop thread only.
-    // EGLDisplay is the same Smithay-owned handle the primary renders with.
-    let mut renderer = unsafe { GlesRenderer::new(context) }.map_err(|err| err.to_string())?;
+    // The same Smithay-owned EGLDisplay handle the primary renders with.
+    let mut renderer = gles_on_display(primary_renderer.egl_context().display())?;
     let kms = VkmsOutput::open_native_extra(primary_kms, connector, primary_kms.uses_gbm().then_some(&mut renderer), None)?;
     let (size, refresh) = kms.mode();
     let (backend, output) = init_named_output(size, refresh, Some(kms), true, None, true, Some(renderer), Some(connector.to_owned()))?;
