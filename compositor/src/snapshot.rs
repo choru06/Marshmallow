@@ -70,7 +70,7 @@ pub fn close_rect(rect: Rectangle<i32, Logical>, progress: f32) -> Option<Rectan
 fn capture_target<R, T>(renderer: &mut R, window: &Window, size: Size<i32, Logical>,
     decoration: Option<CloseDecoration<'_>>) -> Result<T, String>
 where
-    R: Renderer + ImportAll + ImportMem + Offscreen<T>,
+    R: Renderer + ImportAll + ImportMem + crate::render::rounded_clip::ClipRenderer + Offscreen<T>,
     R::TextureId: Clone + Texture + Send + 'static,
 {
     let decoration = decoration.filter(|_| crate::ssd::window_has_ssd(window, crate::shell::window_is_fullscreen(window)));

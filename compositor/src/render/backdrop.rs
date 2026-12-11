@@ -2,6 +2,7 @@
 //! Private offscreen readback and per-surface frosted backdrop composition.
 
 use std::{
+    any::Any,
     cell::RefCell,
     sync::{Arc, Mutex, Weak},
 };
@@ -13,13 +14,14 @@ use smithay::{
             damage::OutputDamageTracker,
             element::{
                 memory::{MemoryRenderBuffer, MemoryRenderBufferRenderElement},
+                texture::TextureRenderElement,
                 utils::{Relocate, RelocateRenderElement},
                 AsRenderElements, Element, Id, Kind, RenderElement,
             },
-            gles::{GlesRenderbuffer, GlesRenderer},
+            gles::{GlesRenderbuffer, GlesRenderer, GlesTexture},
             pixman::PixmanRenderer,
             utils::CommitCounter,
-            Color32F, ExportMem, ImportAll, ImportMem, Offscreen, Renderer, Texture,
+            Color32F, ErasedContextId, ExportMem, ImportAll, ImportMem, Offscreen, Renderer, Texture,
         },
     },
     desktop::{layer_map_for_output, PopupManager},
@@ -29,44 +31,60 @@ use smithay::{
 };
 
 use super::backdrop_origins::{region_in_physical, rescaled_region_in_physical, surface_origins};
-use super::{Scene, SceneElement};
+use super::{gles_blur::GpuBlurJob, rounded_clip::ClipRenderer, Scene, SceneElement};
 use crate::{
     backdrop_blur::{blur_region, clip_region_alpha, BlurParams, ClipRect},
     handlers::background_effect,
 };
 
-/// A readback raster already has physical dimensions. Keeping those dimensions
+/// CPU-blurred raster or GPU-blurred texture; both are placed at exact physical geometry.
+#[allow(clippy::large_enum_variant)]
+pub enum BackdropInner<R: Renderer> {
+    Raster(MemoryRenderBufferRenderElement<R>),
+    Texture(TextureRenderElement<R::TextureId>),
+}
+
+macro_rules! inner {
+    ($owner:expr, $e:ident => $body:expr) => {
+        match &$owner.element {
+            BackdropInner::Raster($e) => $body,
+            BackdropInner::Texture($e) => $body,
+        }
+    };
+}
+
+/// A blurred raster already has physical dimensions. Keeping those dimensions
 /// exact avoids rounding twice at fractional (including sub-unit) scales.
 pub struct BackdropElement<R: Renderer> {
-    element: MemoryRenderBufferRenderElement<R>,
+    element: BackdropInner<R>,
     geometry: Rectangle<i32, Physical>,
 }
 
 impl<R: Renderer> Element for BackdropElement<R> {
     fn id(&self) -> &Id {
-        self.element.id()
+        inner!(self, e => e.id())
     }
     fn current_commit(&self) -> CommitCounter {
-        self.element.current_commit()
+        inner!(self, e => e.current_commit())
     }
     fn src(&self) -> Rectangle<f64, Buffer> {
-        self.element.src()
+        inner!(self, e => e.src())
     }
     fn geometry(&self, _: Scale<f64>) -> Rectangle<i32, Physical> {
         self.geometry
     }
     fn transform(&self) -> Transform {
-        self.element.transform()
+        inner!(self, e => e.transform())
     }
     fn alpha(&self) -> f32 {
-        self.element.alpha()
+        inner!(self, e => e.alpha())
     }
     fn damage_since(
         &self,
         _: Scale<f64>,
         commit: Option<CommitCounter>,
     ) -> smithay::backend::renderer::utils::DamageSet<i32, Physical> {
-        self.element.damage_since(Scale::from(1.0), commit)
+        inner!(self, e => e.damage_since(Scale::from(1.0), commit))
     }
 }
 
@@ -82,13 +100,30 @@ where
         damage: &[Rectangle<i32, Physical>],
         opaque: &[Rectangle<i32, Physical>],
     ) -> Result<(), R::Error> {
-        self.element.draw(frame, src, dst, damage, opaque)
+        match &self.element {
+            BackdropInner::Raster(element) => RenderElement::<R>::draw(element, frame, src, dst, damage, opaque),
+            BackdropInner::Texture(element) => RenderElement::<R>::draw(element, frame, src, dst, damage, opaque),
+        }
     }
 }
 
 /// Concrete offscreen targets stay behind this trait, so the same scene path
 /// serves pixman, nested GLES and DRM GLES without adding backend type plumbing.
-pub trait BackdropRenderer: Renderer {
+pub trait BackdropRenderer: Renderer + ClipRenderer {
+    /// GPU-resident blur of `below` (and an optional alpha `silhouette`). `None`
+    /// selects the CPU path: pixman, or a GLES driver without custom shaders.
+    fn gpu_blur<E: RenderElement<Self>>(
+        &mut self,
+        _job: &GpuBlurJob,
+        _below: &[E],
+        _silhouette: Option<&E>,
+    ) -> Option<Self::TextureId>
+    where
+        Self: Sized,
+    {
+        None
+    }
+
     fn read_backdrop<E: RenderElement<Self>>(
         &mut self,
         size: Size<i32, Physical>,
@@ -155,6 +190,21 @@ impl BackdropRenderer for PixmanRenderer {
 }
 
 impl BackdropRenderer for GlesRenderer {
+    fn gpu_blur<E: RenderElement<Self>>(
+        &mut self,
+        job: &GpuBlurJob,
+        below: &[E],
+        silhouette: Option<&E>,
+    ) -> Option<GlesTexture> {
+        match super::gles_blur::blur(self, job, below, silhouette) {
+            Ok(texture) => texture,
+            Err(error) => {
+                tracing::warn!(%error, "GPU backdrop blur failed; falling back to the CPU path");
+                None
+            }
+        }
+    }
+
     fn read_backdrop<E: RenderElement<Self>>(
         &mut self,
         size: Size<i32, Physical>,
@@ -202,11 +252,113 @@ struct Key {
     clear: [f32; 4],
     below: Vec<Stamp>,
     silhouette: Option<Stamp>,
+    /// GPU textures are only valid inside the GL context that made them.
+    context: ErasedContextId,
+    /// Corner radii of the frosted outline (GPU path only; zero on the CPU path).
+    radii: [i32; 4],
+}
+
+/// Stored blur result: CPU raster or a type-erased GPU texture with a stable element id.
+enum Output {
+    Raster(MemoryRenderBuffer),
+    Texture(Box<dyn Any + Send>, Id),
+}
+
+/// A cache hit or a fresh result, typed for the renderer in use.
+enum Blurred<R: Renderer> {
+    Raster(MemoryRenderBuffer),
+    Texture(R::TextureId, Id),
+}
+
+impl Output {
+    fn typed<R: Renderer>(&self) -> Option<Blurred<R>>
+    where
+        R::TextureId: Clone + 'static,
+    {
+        match self {
+            Self::Raster(buffer) => Some(Blurred::Raster(buffer.clone())),
+            Self::Texture(texture, id) => texture
+                .downcast_ref::<R::TextureId>()
+                .map(|texture| Blurred::Texture(texture.clone(), id.clone())),
+        }
+    }
+
+    fn store<R: Renderer>(blurred: &Blurred<R>) -> Self
+    where
+        R::TextureId: Clone + Send + 'static,
+    {
+        match blurred {
+            Blurred::Raster(buffer) => Self::Raster(buffer.clone()),
+            Blurred::Texture(texture, id) => Self::Texture(Box::new(texture.clone()), id.clone()),
+        }
+    }
 }
 
 struct Cached {
     key: Key,
-    buffer: MemoryRenderBuffer,
+    output: Output,
+}
+
+fn backdrop_element<R>(
+    renderer: &mut R,
+    crop: Rectangle<i32, Physical>,
+    blurred: Blurred<R>,
+    alpha: f32,
+) -> Option<SceneElement<R>>
+where
+    R: Renderer + ImportAll + ImportMem + crate::render::rounded_clip::ClipRenderer,
+    R::TextureId: Clone + Texture + Send + 'static,
+{
+    let element = match blurred {
+        Blurred::Raster(buffer) => BackdropInner::Raster(
+            MemoryRenderBufferRenderElement::from_buffer(
+                renderer,
+                crop.loc.to_f64(),
+                &buffer,
+                Some(alpha),
+                None,
+                None,
+                Kind::Unspecified,
+            )
+            .ok()?,
+        ),
+        Blurred::Texture(texture, id) => BackdropInner::Texture(TextureRenderElement::from_static_texture(
+            id,
+            renderer.context_id(),
+            crop.loc.to_f64(),
+            texture,
+            1,
+            Transform::Normal,
+            Some(alpha),
+            None,
+            None,
+            None,
+            Kind::Unspecified,
+        )),
+    };
+    Some(SceneElement::Backdrop(BackdropElement { element, geometry: crop }))
+}
+
+/// Frosted outline for the GPU path: the single region, rounded when it is a
+/// whole clipped window. Multi-rect regions stay on the CPU path.
+fn gpu_job(
+    crop: Rectangle<i32, Physical>,
+    regions: &[Rectangle<i32, Physical>],
+    radii: [i32; 4],
+    factor: f64,
+    clear: Color32F,
+    params: BlurParams,
+) -> Option<GpuBlurJob> {
+    let [region] = regions else { return None };
+    let region = region.intersection(crop)?;
+    Some(GpuBlurJob {
+        size: crop.size,
+        scale: factor,
+        clear,
+        params,
+        rect: Rectangle::new(region.loc - crop.loc, region.size),
+        radii: radii.map(|radius| radius as f32),
+    })
 }
 
 /// Single-entry cache for the Alt+Tab HUD's frosted backdrop.
@@ -331,7 +483,7 @@ fn padded_crop(
 
 fn candidates<R>(renderer: &mut R, scene: &Scene<'_>, scale: Scale<f64>) -> Vec<(Id, Candidate)>
 where
-    R: Renderer + ImportAll + ImportMem,
+    R: Renderer + ImportAll + ImportMem + crate::render::rounded_clip::ClipRenderer,
     R::TextureId: Clone + Texture + Send + 'static,
 {
     let automatic = scene
@@ -477,14 +629,14 @@ where
 /// surface. Compositor-owned titlebars and depth effects never request blur.
 fn surface_regions<R>(element: &SceneElement<R>, candidate: &Candidate, scale: Scale<f64>,
     output: Rectangle<i32, Physical>) -> Option<Vec<Rectangle<i32, Physical>>>
-where R: Renderer + ImportAll + ImportMem, R::TextureId: 'static {
+where R: Renderer + ImportAll + ImportMem + crate::render::rounded_clip::ClipRenderer, R::TextureId: 'static {
     if !matches!(element, SceneElement::Surface(_) | SceneElement::Clipped(_) | SceneElement::Scaled(_)
-        | SceneElement::SsdClient(_) | SceneElement::SsdOverlay(_)) { return None; }
+        | SceneElement::SsdClient(_) | SceneElement::SsdOverlay(_) | SceneElement::Rounded(_)) { return None; }
     let visible = element.geometry(scale);
     Some(if let Some(rects) = &candidate.rects {
         rects.iter().filter_map(|rect| {
             let rect = match (element, candidate.opening) {
-                (SceneElement::Scaled(_) | SceneElement::SsdClient(_) | SceneElement::SsdOverlay(_), Some((center, factor))) =>
+                (SceneElement::Scaled(_) | SceneElement::SsdClient(_) | SceneElement::SsdOverlay(_) | SceneElement::Rounded(_), Some((center, factor))) =>
                     rescaled_region_in_physical(*rect, candidate.origin, scale, center, factor),
                 _ => region_in_physical(*rect, candidate.origin, scale),
             }?;
@@ -497,7 +649,7 @@ where R: Renderer + ImportAll + ImportMem, R::TextureId: 'static {
 /// suffix only: never the requesting surface, higher windows, or the cursor.
 pub(super) fn compose<R>(renderer: &mut R, scene: &Scene<'_>, elements: &mut Vec<SceneElement<R>>)
 where
-    R: Renderer + ImportAll + ImportMem + BackdropRenderer,
+    R: Renderer + ImportAll + ImportMem + crate::render::rounded_clip::ClipRenderer + BackdropRenderer,
     R::TextureId: Clone + Texture + Send + 'static,
 {
     // This guard precedes surface inspection, cached pixels and readback. Locked
@@ -505,9 +657,11 @@ where
     if scene.lock.is_some() {
         return;
     }
-    let Some((_, appearance, _)) = scene.focus_ring.as_ref() else {
+    let Some((paint, appearance, _)) = scene.focus_ring.as_ref() else {
         return;
     };
+    // Consumed every frame so a stale drop zone can never frost a later scene.
+    let drop_panel = paint.effects.drop_panel.borrow_mut().take();
     if !appearance.blur_enabled {
         return;
     }
@@ -564,6 +718,19 @@ where
             })
             .collect();
         let color = scene.clear_color();
+        // A clipped window frosts exactly its rounded content: the outline is
+        // only applied when the single blur region is the whole clip rectangle.
+        let radii = match (&elements[index], regions.as_slice()) {
+            (SceneElement::Rounded(clip), [region]) => {
+                let origin = visible.loc + clip.spec().rect.loc;
+                if Rectangle::new(origin, clip.spec().rect.size) == *region {
+                    clip.spec().clamped_radii()
+                } else {
+                    [0; 4]
+                }
+            }
+            _ => [0; 4],
+        };
         let key = Key {
             crop,
             regions,
@@ -571,6 +738,8 @@ where
             params,
             clear: [color.r(), color.g(), color.b(), color.a()],
             below,
+            context: renderer.context_id().erased(),
+            radii,
             silhouette: candidate.rects.is_none().then(|| Stamp {
                 id: elements[index].id().clone(),
                 commit: elements[index].current_commit(),
@@ -588,9 +757,13 @@ where
             let mut cache = handle.lock().ok()?;
             if let Some(index) = cache.0.iter().position(|entry| entry.key == key) {
                 let cached = cache.0.remove(index);
-                let buffer = cached.buffer.clone();
+                let blurred = cached.output.typed::<R>();
                 cache.0.push(cached);
-                return Some((handle.clone(), buffer));
+                if let Some(blurred) = blurred {
+                    return Some((handle.clone(), blurred));
+                }
+                // A texture from another renderer type: rebuild below.
+                cache.0.pop();
             }
             let offset: Point<i32, Physical> =
                 (crop.loc.x.checked_neg()?, crop.loc.y.checked_neg()?).into();
@@ -600,6 +773,22 @@ where
                     RelocateRenderElement::from_element(element, offset, Relocate::Relative)
                 })
                 .collect();
+            // GPU path: the backdrop never leaves the GPU. Static frames hit
+            // the cache above and run no shader pass at all.
+            let gpu = gpu_job(crop, &key.regions, key.radii, factor, color, params).and_then(|job| {
+                let surface = key.silhouette.is_some().then(|| {
+                    RelocateRenderElement::from_element(&elements[index], offset, Relocate::Relative)
+                });
+                renderer.gpu_blur(&job, &relocated, surface.as_ref())
+            });
+            if let Some(texture) = gpu {
+                let blurred = Blurred::<R>::Texture(texture, Id::new());
+                if cache.0.len() >= 2 {
+                    cache.0.remove(0);
+                }
+                cache.0.push(Cached { output: Output::store(&blurred), key });
+                return Some((handle.clone(), blurred));
+            }
             let width = crop.size.w as usize;
             let height = crop.size.h as usize;
             // Automatic shell policy follows the client's actual silhouette:
@@ -671,31 +860,20 @@ where
             if cache.0.len() >= 2 {
                 cache.0.remove(0);
             }
-            cache.0.push(Cached {
-                key,
-                buffer: buffer.clone(),
-            });
-            Some((handle.clone(), buffer))
+            let blurred = Blurred::<R>::Raster(buffer);
+            cache.0.push(Cached { output: Output::store(&blurred), key });
+            Some((handle.clone(), blurred))
         });
-        if let Some((cache, buffer)) = buffer {
+        if let Some((cache, blurred)) = buffer {
             trim_caches(&cache, CACHE_BUDGET);
-            if let Ok(element) = MemoryRenderBufferRenderElement::from_buffer(
-                renderer,
-                crop.loc.to_f64(),
-                &buffer,
-                Some(elements[index].alpha()),
-                None,
-                None,
-                Kind::Unspecified,
-            ) {
-                let element = BackdropElement {
-                    element,
-                    geometry: crop,
-                };
-                elements.insert(index + 1, SceneElement::Backdrop(element));
+            if let Some(element) = backdrop_element(renderer, crop, blurred, elements[index].alpha()) {
+                elements.insert(index + 1, element);
             }
         }
     }
+    // The drag-snap drop zone frosts the desktop beneath its lavender glass.
+    compose_hud(renderer, scene, elements, drop_panel, &paint.effects.drop_blur,
+        appearance.corner_radius.max(12), 1.0, factor, scale, output, params);
     if let Some((_, paint)) = scene.switcher.as_ref() {
         let panel = paint.panel.borrow().clone();
         compose_hud(renderer, scene, elements, panel, &paint.blur, crate::switcher::PANEL_RADIUS, 1.0, factor, scale, output, params);
@@ -722,7 +900,7 @@ fn compose_hud<R>(
     output: Rectangle<i32, Physical>,
     params: BlurParams,
 ) where
-    R: Renderer + ImportAll + ImportMem + BackdropRenderer,
+    R: Renderer + ImportAll + ImportMem + crate::render::rounded_clip::ClipRenderer + BackdropRenderer,
     R::TextureId: Clone + Texture + Send + 'static,
 {
     let Some((id, rect)) = panel else { return; };
@@ -746,6 +924,7 @@ fn compose_hud<R>(
         })
         .collect();
     let color = scene.clear_color();
+    let hud_radius = (f64::from(panel_radius) * factor).round() as i32;
     let key = Key {
         crop,
         regions: vec![full],
@@ -754,10 +933,13 @@ fn compose_hud<R>(
         clear: [color.r(), color.g(), color.b(), color.a()],
         below,
         silhouette: None,
+        context: renderer.context_id().erased(),
+        radii: [hud_radius; 4],
     };
     let mut cache = blur.0.borrow_mut();
-    let buffer = match cache.as_ref().filter(|cached| cached.key == key) {
-        Some(cached) => cached.buffer.clone(),
+    let hit = cache.as_ref().filter(|cached| cached.key == key).and_then(|cached| cached.output.typed::<R>());
+    let blurred = match hit {
+        Some(blurred) => blurred,
         None => {
             let Some(offset) = crop.loc.x.checked_neg().zip(crop.loc.y.checked_neg()) else { return; };
             let offset: Point<i32, Physical> = offset.into();
@@ -765,6 +947,13 @@ fn compose_hud<R>(
                 .iter()
                 .map(|element| RelocateRenderElement::from_element(element, offset, Relocate::Relative))
                 .collect();
+            let gpu = gpu_job(crop, &key.regions, key.radii, factor, color, params)
+                .and_then(|job| renderer.gpu_blur(&job, &relocated, None));
+            if let Some(texture) = gpu {
+                let blurred = Blurred::<R>::Texture(texture, Id::new());
+                *cache = Some(Cached { output: Output::store(&blurred), key });
+                blurred
+            } else {
             let (width, height) = (crop.size.w as usize, crop.size.h as usize);
             let Ok(rgba) = renderer.read_backdrop(crop.size, factor, &relocated, color) else { return; };
             let mut pixels = blur_region(&rgba, width, height, params);
@@ -791,14 +980,15 @@ fn compose_hud<R>(
             }
             let buffer = MemoryRenderBuffer::from_slice(
                 &pixels, Fourcc::Abgr8888, (crop.size.w, crop.size.h), 1, Transform::Normal, None);
-            *cache = Some(Cached { key, buffer: buffer.clone() });
-            buffer
+            let blurred = Blurred::<R>::Raster(buffer);
+            *cache = Some(Cached { output: Output::store(&blurred), key });
+            blurred
+            }
         }
     };
-    if let Ok(element) = MemoryRenderBufferRenderElement::from_buffer(
-        renderer, crop.loc.to_f64(), &buffer, Some(opacity), None, None, Kind::Unspecified,
-    ) {
-        elements.insert(index + 1, SceneElement::Backdrop(BackdropElement { element, geometry: crop }));
+    drop(cache);
+    if let Some(element) = backdrop_element(renderer, crop, blurred, opacity) {
+        elements.insert(index + 1, element);
     }
 }
 
@@ -867,16 +1057,18 @@ mod tests {
             None,
         );
         let element = BackdropElement {
-            element: MemoryRenderBufferRenderElement::from_buffer(
-                &mut renderer,
-                geometry.loc.to_f64(),
-                &buffer,
-                None,
-                None,
-                None,
-                Kind::Unspecified,
-            )
-            .unwrap(),
+            element: BackdropInner::Raster(
+                MemoryRenderBufferRenderElement::from_buffer(
+                    &mut renderer,
+                    geometry.loc.to_f64(),
+                    &buffer,
+                    None,
+                    None,
+                    None,
+                    Kind::Unspecified,
+                )
+                .unwrap(),
+            ),
             geometry,
         };
         for scale in [0.5, 0.75, 1.0, 1.25, 1.5, 2.0] {
@@ -985,11 +1177,12 @@ mod tests {
                     .lock()
                     .unwrap();
                 let cached = cache.0.last().unwrap();
+                let Output::Raster(buffer) = &cached.output else { panic!("pixman caches rasters") };
                 let mut renderer = PixmanRenderer::new().unwrap();
                 MemoryRenderBufferRenderElement::from_buffer(
                     &mut renderer,
                     (0.0, 0.0),
-                    &cached.buffer,
+                    buffer,
                     None,
                     None,
                     None,

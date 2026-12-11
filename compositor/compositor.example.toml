@@ -249,3 +249,12 @@ action = "quit"
 # opacity = 0.85
 # blur = true
 # decoration_mode = "server"
+
+# Per-output preferences (exact connector name first, then name = "*").
+# adaptive_sync: "off" (default), "on" (always variable refresh) or
+# "fullscreen" (only while a fullscreen window is on top and the session is
+# unlocked). It has an effect only on native KMS outputs whose connector
+# advertises `vrr_capable`; other outputs ignore it.
+# [[output]]
+# name = "DP-1"
+# adaptive_sync = "fullscreen"

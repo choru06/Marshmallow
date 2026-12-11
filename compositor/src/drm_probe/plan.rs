@@ -99,9 +99,86 @@ pub(super) fn choose_mode(modes: &[ModeCandidate]) -> Option<usize> {
     best.map(|(index, _)| index)
 }
 
+/// Effective variable-refresh state. A locked session never keeps VRR active
+/// in `Fullscreen` mode; `On` is an explicit user choice and ignores it.
+pub(crate) fn effective_vrr(
+    mode: crate::output_config::AdaptiveSyncMode,
+    vrr_capable: bool,
+    fullscreen_active: bool,
+    locked: bool,
+) -> bool {
+    use crate::output_config::AdaptiveSyncMode::{Fullscreen, Off, On};
+    vrr_capable
+        && match mode {
+            Off => false,
+            On => true,
+            Fullscreen => fullscreen_active && !locked,
+        }
+}
+
+/// A connector as seen by one hotplug re-probe.
+#[cfg_attr(not(feature = "native-session"), allow(dead_code))]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ConnectorSnapshot {
+    pub(crate) name: String,
+    pub(crate) connected: bool,
+    pub(crate) crtc: Option<u32>,
+    /// Active mode as width, height and refresh in millihertz.
+    pub(crate) mode: Option<(u16, u16, u32)>,
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+#[cfg_attr(not(feature = "native-session"), allow(dead_code))]
+pub(crate) struct HotplugDiff {
+    pub(crate) added: Vec<String>,
+    pub(crate) removed: Vec<String>,
+    /// Still connected, but mode or CRTC changed.
+    pub(crate) reconfigured: Vec<String>,
+    pub(crate) kept: Vec<String>,
+    /// CRTCs freed by removed connectors and not claimed by a surviving one.
+    pub(crate) reclaimed_crtcs: Vec<u32>,
+}
+
+/// Compare two probes. Names are unique per snapshot; the result is sorted
+/// so callers and tests are deterministic.
+#[cfg_attr(not(feature = "native-session"), allow(dead_code))]
+pub(crate) fn diff_connectors(previous: &[ConnectorSnapshot], current: &[ConnectorSnapshot]) -> HotplugDiff {
+    let find = |list: &'_ [ConnectorSnapshot], name: &str| -> Option<ConnectorSnapshot> {
+        list.iter().find(|connector| connector.name == name && connector.connected).cloned()
+    };
+    let mut diff = HotplugDiff::default();
+    for old in previous.iter().filter(|connector| connector.connected) {
+        match find(current, &old.name) {
+            None => diff.removed.push(old.name.clone()),
+            Some(new) if new.mode != old.mode || new.crtc != old.crtc => diff.reconfigured.push(old.name.clone()),
+            Some(_) => diff.kept.push(old.name.clone()),
+        }
+    }
+    for new in current.iter().filter(|connector| connector.connected) {
+        if find(previous, &new.name).is_none() {
+            diff.added.push(new.name.clone());
+        }
+    }
+    for old in previous.iter().filter(|connector| diff.removed.contains(&connector.name)) {
+        if let Some(crtc) = old.crtc {
+            let claimed = current.iter().any(|connector| connector.connected && connector.crtc == Some(crtc));
+            if !claimed && !diff.reclaimed_crtcs.contains(&crtc) {
+                diff.reclaimed_crtcs.push(crtc);
+            }
+        }
+    }
+    diff.added.sort();
+    diff.removed.sort();
+    diff.reconfigured.sort();
+    diff.kept.sort();
+    diff.reclaimed_crtcs.sort_unstable();
+    diff
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::output_config::AdaptiveSyncMode;
 
     #[test]
     fn fractional_refresh_is_not_rounded_to_integer_hz() {
@@ -191,5 +268,74 @@ mod tests {
         );
         assert_eq!(assign_crtcs(&[vec![0]], 0), vec![None]);
         assert!(assign_crtcs(&[], 2).is_empty());
+    }
+
+    #[test]
+    fn vrr_policy_follows_mode_capability_fullscreen_and_lock() {
+        use AdaptiveSyncMode::{Fullscreen, Off, On};
+        for (mode, capable, fullscreen, locked, expected) in [
+            (Off, true, true, false, false),
+            (On, true, false, false, true),
+            (On, true, false, true, true),
+            (On, false, true, false, false),
+            (Fullscreen, true, true, false, true),
+            (Fullscreen, true, false, false, false),
+            (Fullscreen, true, true, true, false),
+            (Fullscreen, false, true, false, false),
+        ] {
+            assert_eq!(effective_vrr(mode, capable, fullscreen, locked), expected,
+                "{mode:?} capable={capable} fullscreen={fullscreen} locked={locked}");
+        }
+    }
+
+    fn connector(name: &str, connected: bool, crtc: Option<u32>, refresh: u32) -> ConnectorSnapshot {
+        ConnectorSnapshot { name: name.into(), connected, crtc, mode: connected.then_some((1920, 1080, refresh)) }
+    }
+
+    #[test]
+    fn hotplug_diff_reports_added_removed_kept_and_reconfigured() {
+        let before = [
+            connector("DP-1", true, Some(10), 60_000),
+            connector("HDMI-A-1", true, Some(11), 60_000),
+            connector("DP-2", true, Some(12), 60_000),
+            connector("eDP-1", false, None, 0),
+        ];
+        let after = [
+            connector("DP-1", true, Some(10), 60_000),
+            connector("HDMI-A-1", true, Some(11), 144_000),
+            connector("DP-2", false, None, 0),
+            connector("DP-3", true, Some(12), 60_000),
+        ];
+        let diff = diff_connectors(&before, &after);
+        assert_eq!(diff.kept, ["DP-1"]);
+        assert_eq!(diff.reconfigured, ["HDMI-A-1"]);
+        assert_eq!(diff.removed, ["DP-2"]);
+        assert_eq!(diff.added, ["DP-3"]);
+        // DP-3 immediately reuses CRTC 12, so nothing is stranded.
+        assert!(diff.reclaimed_crtcs.is_empty());
+    }
+
+    #[test]
+    fn removed_connector_frees_its_crtc_unless_reused() {
+        let before = [connector("DP-1", true, Some(10), 60_000), connector("DP-2", true, Some(11), 60_000)];
+        let after = [connector("DP-1", true, Some(10), 60_000)];
+        assert_eq!(diff_connectors(&before, &after).reclaimed_crtcs, [11]);
+        let moved = [connector("DP-1", true, Some(11), 60_000)];
+        let diff = diff_connectors(&before, &moved);
+        assert_eq!(diff.reconfigured, ["DP-1"]);
+        assert_eq!(diff.removed, ["DP-2"]);
+        assert!(diff.reclaimed_crtcs.is_empty());
+        let gone = diff_connectors(&before, &[]);
+        assert_eq!(gone.removed, ["DP-1", "DP-2"]);
+        assert_eq!(gone.reclaimed_crtcs, [10, 11]);
+    }
+
+    #[test]
+    fn identical_probes_and_disconnected_noise_produce_an_empty_diff() {
+        let probe = [connector("DP-1", true, Some(10), 60_000), connector("DP-9", false, None, 0)];
+        let diff = diff_connectors(&probe, &probe);
+        assert_eq!(diff.kept, ["DP-1"]);
+        assert!(diff.added.is_empty() && diff.removed.is_empty() && diff.reconfigured.is_empty());
+        assert_eq!(diff_connectors(&[], &[]), HotplugDiff::default());
     }
 }

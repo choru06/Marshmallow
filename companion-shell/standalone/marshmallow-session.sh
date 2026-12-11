@@ -183,6 +183,17 @@ if [ -n "${XCURSOR_THEME:-}" ]; then
     cursor_vars="$cursor_vars XCURSOR_THEME"
 fi
 
+# Input method for Wayland and XWayland clients. Only when fcitx5 is installed,
+# and a user-supplied value always wins.
+im_vars=
+if command -v fcitx5 >/dev/null 2>&1; then
+    GTK_IM_MODULE="${GTK_IM_MODULE:-fcitx}"
+    QT_IM_MODULE="${QT_IM_MODULE:-fcitx}"
+    XMODIFIERS="${XMODIFIERS:-@im=fcitx}"
+    export GTK_IM_MODULE QT_IM_MODULE XMODIFIERS
+    im_vars=' GTK_IM_MODULE QT_IM_MODULE XMODIFIERS'
+fi
+
 shell_quote() {
     printf "'"
     printf '%s' "$1" | sed "s/'/'\\\\''/g"
@@ -197,7 +208,7 @@ if [ "$mode" = native ]; then
     # nested session. Publishing its temporary socket there would redirect
     # host service activation even after the nested compositor exits.
     # Only the actual login session publishes its activation environment.
-    spawn="$spawn"'dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP XDG_SESSION_TYPE DISPLAY '"$cursor_vars"' >/dev/null 2>&1 || true; systemctl --user import-environment WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP XDG_SESSION_TYPE DISPLAY '"$cursor_vars"' >/dev/null 2>&1 || true; '
+    spawn="$spawn"'dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP XDG_SESSION_TYPE DISPLAY '"$cursor_vars$im_vars"' >/dev/null 2>&1 || true; systemctl --user import-environment WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP XDG_SESSION_TYPE DISPLAY '"$cursor_vars$im_vars"' >/dev/null 2>&1 || true; '
     # Native KMS refuses to combine with the config autostart list.
     set -- --backend headless --no-autostart --headless-gles --native-output auto auto \
         --render-node auto --native-gbm --input-auto --native-resume
