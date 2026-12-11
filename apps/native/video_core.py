@@ -131,7 +131,15 @@ def _vtt_cues(text):
     # Consume one run of whitespace-only separator lines, but leave the
     # next block's leading indentation untouched. A flat character class
     # avoids a repeated-group backtracking stack on long blank runs.
-    blocks = re.split(r'\n[ \t]*\n[ \t\n]*(?<=\n)', text.rstrip('\n'), maxsplit=MAX_CUES * 2 + 1)
+    # Strip only the final line break and trailing blank separator lines.
+    # Keep horizontal whitespace on the last nonblank caption line; rstrip
+    # of the entire caption would alter its text. The bounded suffix scan
+    # avoids treating exporter padding as an empty cue or a huge cue body.
+    last_content = len(text.rstrip(' \t\n'))
+    end = text.find('\n', last_content)
+    if end != -1:
+        text = text[:end]
+    blocks = re.split(r'\n[ \t]*\n[ \t\n]*(?<=\n)', text, maxsplit=MAX_CUES * 2 + 1)
     if len(blocks) > MAX_CUES * 2 + 1:
         raise ValueError('subtitle-limit')
     _validate_vtt_header(blocks[0])
