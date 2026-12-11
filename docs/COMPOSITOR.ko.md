@@ -67,7 +67,7 @@ compositor/
 | 클립보드 | `wl_data_device_manager` 3, `zwp_primary_selection_device_manager_v1` 1, `zwlr_data_control_manager_v1` 2, `ext_data_control_manager_v1` 1 |
 | 표시 | `wp_viewporter` 1, `wp_fractional_scale_manager_v1` 1, `wp_presentation` 2, `wp_single_pixel_buffer_manager_v1` 1, `wp_alpha_modifier_v1` 1, `wp_content_type_manager_v1` 1, `wp_cursor_shape_manager_v1` 2 |
 | 포인터 | `zwp_relative_pointer_manager_v1` 1, `zwp_pointer_constraints_v1` 1(위치 잠금·영역 제한, [동작·검증 범위](COMPOSITOR-RUNTIME-QUALITY.ko.md)) |
-| 입력기 | `zwp_text_input_manager_v3` 1, `zwp_input_method_manager_v2` 1, `zwp_virtual_keyboard_manager_v1` 1, `zwp_keyboard_shortcuts_inhibit_manager_v1` 1 |
+| 입력기 | `zwp_text_input_manager_v3` 1, `zwp_text_input_manager_v1` 1([Chrome·Electron용 연결](COMPOSITOR-TEXT-INPUT-V1.ko.md)), `zwp_input_method_manager_v2` 1, `zwp_virtual_keyboard_manager_v1` 1, `zwp_keyboard_shortcuts_inhibit_manager_v1` 1 |
 | 작업 공간 | `ext_workspace_manager_v1` 1, `marshmallow_window_workspace_manager_v1` 1 |
 | 세션 | `ext_session_lock_manager_v1` 1, `ext_idle_notifier_v1` 2, `zwp_idle_inhibit_manager_v1` 1, `ext_foreign_toplevel_list_v1` 1, `wp_security_context_manager_v1` 1 |
 | 입력 장치 | `zwp_pointer_gestures_v1` 3(스와이프·핀치·홀드, [`client_gestures.rs`](../compositor/src/client_gestures.rs)), `zwp_tablet_manager_v2` 1 |
@@ -181,7 +181,7 @@ env -u DISPLAY XDG_CURRENT_DESKTOP=marshmallow XDG_RUNTIME_DIR=$RT \
 - **하드웨어 커서 plane:** 가능한 출력에서 커서를 plane에 올리고, 확대·포인터 제한·변환·`MARSHMALLOW_SOFTWARE_CURSOR`일 때는 소프트웨어 커서로 돌아갑니다.
 - **직접 스캔아웃 계획기:** 잠금·오버뷰·HUD·애니메이션·확대 중이거나 전체화면 창 조건이 맞지 않으면 합성 사유를 돌려주는 판정 로직. 현재는 **판정 결과를 IPC 텔레메트리로만 노출**하며 KMS 클라이언트 버퍼 직접 커밋은 연결하지 않았습니다(합성이 유일한 표시 경로).
 - **IPC:** 사용자 런타임 디렉터리의 JSON 요청/응답 소켓(`status`·`outputs`·`windows`·`workspaces`·`reload`·`action`)과 줄 단위 JSON(NDJSON) `subscribe` 스트림.
-- **입력기:** `text-input-v3`·`input-method-v2`·가상 키보드와 세션 검증.
+- **입력기:** `text-input-v3`·`input-method-v2`·가상 키보드와 세션 검증. Chrome·Electron이 쓰는 `text-input-v1`은 `input-method-v2`(fcitx5)에 연결합니다([동작과 확인 방법](COMPOSITOR-TEXT-INPUT-V1.ko.md)).
 
 ### 핫 코너와 화면 확대
 
