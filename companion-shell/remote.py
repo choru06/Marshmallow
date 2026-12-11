@@ -885,124 +885,7 @@ def require_reachable(server, timeout=5):
                           "원격 PC에 연결하지 못했습니다. 주소·포트와 네트워크를 확인하세요.") from error
 
 
-def cmd_connect():
-    executable = shutil.which("sdl-freerdp3")
-    if not executable:
-        raise RemoteError("unavailable", "FreeRDP 3(sdl-freerdp3)을 설치한 뒤 다시 시도하세요.")
-    body = read_stdin_json()
-    profile = sanitize_profile(body.get("profile", body))
-    password = str(body.get("password", ""))
-    save_password = bool(body.get("savePassword", False))
-    username = profile["username"]
-    if not password:
-        saved_user, saved_password = secret_credentials(profile["server"])
-        if username and username == saved_user:
-            password = saved_password
-    if not username or not password:
-        raise RemoteError("missing-credentials", "Windows 사용자 이름과 비밀번호를 입력하세요.")
-    if save_password:
-        try:
-            secret_store(profile["server"], username, password)
-        except (RemoteError, subprocess.SubprocessError):
-            pass
-
-    require_reachable(profile["server"])
-
-    monitors = detect_monitors()
-    target = choose_monitor(monitors, profile["monitor"])
-    cmd, dpi = build_freerdp_command(executable, profile, target)
-    cmd.extend([f"/u:{username}", "/d:", "/from-stdin"])
-
-    env = dict(os.environ)
-    env["SDL_VIDEODRIVER"] = "wayland"
-    env.pop("SDL_ALLOW_ALT_TAB_WHILE_GRABBED", None)
-
-    original_brightness = None
-    applied_brightness = None
-    target_output = target["output"] if target else ""
-    if (profile["hdrCompensate"] and target and target.get("hdr") != "enabled"
-            and target.get("brightness") is not None):
-        wanted_brightness = int(profile["hdrBrightness"])
-        original_brightness = apply_brightness(target, wanted_brightness)
-        if original_brightness is not None:
-            applied_brightness = wanted_brightness
-
-    process = None
-    stderr_chunks = deque(maxlen=16)
-    stderr_reader = None
-    brightness_restore_status = "not-applied"
-    try:
-        emit({
-            "event": "connecting",
-            "server": profile["server"],
-            "monitor": target["label"] if target else "",
-            "output": target_output,
-            "dpi": dpi,
-            "codec": profile["codec"],
-            "brightnessApplied": applied_brightness,
-            "originalBrightness": original_brightness,
-        })
-        process = subprocess.Popen(
-            cmd,
-            stdin=subprocess.PIPE,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.PIPE,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            env=env,
-            start_new_session=True,
-        )
-        if process.stderr is not None:
-            stderr_reader = threading.Thread(target=drain_stderr,
-                                             args=(process.stderr, stderr_chunks), daemon=True)
-            stderr_reader.start()
-        try:
-            process.stdin.write(password + "\n")
-            process.stdin.flush()
-        except BrokenPipeError:
-            pass
-        finally:
-            try:
-                process.stdin.close()
-            except OSError:
-                pass
-
-        started_at = time.monotonic()
-        announced_running = False
-        while True:
-            if STOP_REQUESTED:
-                stop_child(process)
-                break
-            code = process.poll()
-            if code is not None:
-                break
-            # A live process can still be waiting on the first certificate
-            # or authentication. This event reports liveness, never readiness.
-            if not announced_running and (time.monotonic() - started_at) >= 1.5:
-                announced_running = True
-                emit({
-                    "event": "client-running",
-                    "server": profile["server"],
-                    "monitor": target["label"] if target else "",
-                    "dpi": dpi,
-                    "codec": profile["codec"],
-                    "brightnessApplied": applied_brightness,
-                })
-            time.sleep(0.15)
-
-        exit_code = process.wait(timeout=2) if process.poll() is None else process.returncode
-    finally:
-        try:
-            stop_child(process)
-        finally:
-            if original_brightness is not None and target_output:
-                brightness_restore_status = restore_brightness(target, original_brightness, applied_brightness)
-            if stderr_reader is not None:
-                # A descendant might retain the pipe; cleanup must stay bounded.
-                stderr_reader.join(timeout=2)
-
-    stderr_text = "".join(stderr_chunks.copy())
+def finish_connection(exit_code, stderr_text, original_brightness, brightness_restore_status):
     if STOP_REQUESTED:
         ok, code, message = True, "disconnected", "원격 연결을 종료했습니다."
     else:
@@ -1023,6 +906,150 @@ def cmd_connect():
         "brightnessRestoreStatus": brightness_restore_status,
     })
     return 0 if ok else 1
+
+
+def cmd_connect():
+    def cancelled():
+        return finish_connection(-1, "", None, "not-applied")
+
+    if STOP_REQUESTED:
+        return cancelled()
+    executable = shutil.which("sdl-freerdp3")
+    if not executable:
+        raise RemoteError("unavailable", "FreeRDP 3(sdl-freerdp3)을 설치한 뒤 다시 시도하세요.")
+    body = read_stdin_json()
+    if STOP_REQUESTED:
+        return cancelled()
+    profile = sanitize_profile(body.get("profile", body))
+    password = str(body.get("password", ""))
+    save_password = bool(body.get("savePassword", False))
+    username = profile["username"]
+    if not password:
+        saved_user, saved_password = secret_credentials(profile["server"])
+        if username and username == saved_user:
+            password = saved_password
+    if STOP_REQUESTED:
+        return cancelled()
+    if not username or not password:
+        raise RemoteError("missing-credentials", "Windows 사용자 이름과 비밀번호를 입력하세요.")
+    if save_password:
+        try:
+            secret_store(profile["server"], username, password)
+        except (RemoteError, subprocess.SubprocessError):
+            pass
+
+    if STOP_REQUESTED:
+        return cancelled()
+    require_reachable(profile["server"])
+    if STOP_REQUESTED:
+        return cancelled()
+
+    monitors = detect_monitors()
+    if STOP_REQUESTED:
+        return cancelled()
+    target = choose_monitor(monitors, profile["monitor"])
+    cmd, dpi = build_freerdp_command(executable, profile, target)
+    cmd.extend([f"/u:{username}", "/d:", "/from-stdin"])
+
+    env = dict(os.environ)
+    env["SDL_VIDEODRIVER"] = "wayland"
+    env.pop("SDL_ALLOW_ALT_TAB_WHILE_GRABBED", None)
+
+    if STOP_REQUESTED:
+        return cancelled()
+    original_brightness = None
+    applied_brightness = None
+    target_output = target["output"] if target else ""
+
+    process = None
+    stderr_chunks = deque(maxlen=16)
+    stderr_reader = None
+    brightness_restore_status = "not-applied"
+    exit_code = -1
+    try:
+        if (profile["hdrCompensate"] and target and target.get("hdr") != "enabled"
+                and target.get("brightness") is not None):
+            wanted_brightness = int(profile["hdrBrightness"])
+            original_brightness = apply_brightness(target, wanted_brightness)
+            if original_brightness is not None:
+                applied_brightness = wanted_brightness
+        if not STOP_REQUESTED:
+            emit({
+                "event": "connecting",
+                "server": profile["server"],
+                "monitor": target["label"] if target else "",
+                "output": target_output,
+                "dpi": dpi,
+                "codec": profile["codec"],
+                "brightnessApplied": applied_brightness,
+                "originalBrightness": original_brightness,
+            })
+        # Cancellation can arrive while the connecting event is written.
+        if not STOP_REQUESTED:
+            process = subprocess.Popen(
+                cmd,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                env=env,
+                start_new_session=True,
+            )
+            if process.stderr is not None:
+                stderr_reader = threading.Thread(target=drain_stderr,
+                                                 args=(process.stderr, stderr_chunks), daemon=True)
+                stderr_reader.start()
+            try:
+                # A stop observed during Popen must not send credentials.
+                if not STOP_REQUESTED:
+                    process.stdin.write(password + "\n")
+                    process.stdin.flush()
+            except BrokenPipeError:
+                pass
+            finally:
+                try:
+                    process.stdin.close()
+                except OSError:
+                    pass
+
+            started_at = time.monotonic()
+            announced_running = False
+            while True:
+                if STOP_REQUESTED:
+                    stop_child(process)
+                    break
+                code = process.poll()
+                if code is not None:
+                    break
+                # A live process can still be waiting on the first certificate
+                # or authentication. This event reports liveness, never readiness.
+                if not announced_running and (time.monotonic() - started_at) >= 1.5:
+                    announced_running = True
+                    emit({
+                        "event": "client-running",
+                        "server": profile["server"],
+                        "monitor": target["label"] if target else "",
+                        "dpi": dpi,
+                        "codec": profile["codec"],
+                        "brightnessApplied": applied_brightness,
+                    })
+                time.sleep(0.15)
+
+            exit_code = process.wait(timeout=2) if process.poll() is None else process.returncode
+    finally:
+        try:
+            stop_child(process)
+        finally:
+            if original_brightness is not None and target_output:
+                brightness_restore_status = restore_brightness(target, original_brightness, applied_brightness)
+            if stderr_reader is not None:
+                # A descendant might retain the pipe; cleanup must stay bounded.
+                stderr_reader.join(timeout=2)
+
+    stderr_text = "".join(stderr_chunks.copy())
+    return finish_connection(exit_code, stderr_text, original_brightness, brightness_restore_status)
 
 
 def handle_stop(_signum, _frame):

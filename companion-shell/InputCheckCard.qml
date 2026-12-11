@@ -34,10 +34,11 @@ ColumnLayout {
         const next = {observation: nextObservation, sources: nextSources};
         keyState = next;
         if (keyState !== next) return;
-        // Alias notifications allow a synchronous reset without reentering a binding.
-        publishedKeys.observation = nextObservation;
+        if (publishedKeys.observation !== next.observation)
+            publishedKeys.observation = next.observation;
         if (keyState !== next) return;
-        publishedKeys.sources = nextSources;
+        if (publishedKeys.sources !== next.sources)
+            publishedKeys.sources = next.sources;
     }
     property var touchObservation: Logic.freshTouch()
     property var penObservation: []

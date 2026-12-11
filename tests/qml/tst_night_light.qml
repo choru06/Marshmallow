@@ -271,6 +271,45 @@ Item {
             compare(state.failures, 0);
         }
 
+        function test_exited_helper_is_not_restarted_before_retirement() {
+            const state = make({compositor: "niri", autoProbe: false,
+                installed: ({hyprsunset: false, hyprctl: false, gammastep: true, wlsunset: false})});
+            const helper = proc(state, "nightLightHelper");
+            const retry = proc(state, "nightLightRetry");
+            enable();
+            tryCompare(helper, "running", true);
+            helper.running = false;
+            state.reconcile();
+            verify(!helper.running);
+            tryCompare(retry, "running", true);
+            compare(state.failures, 1);
+            verify(!helper.running);
+            state.helperExited();
+            compare(state.failures, 1);
+        }
+
+        function test_helper_launch_observer_can_disable_filter_before_dispatch() {
+            const state = make({compositor: "niri", autoProbe: false,
+                installed: ({hyprsunset: false, hyprctl: false, gammastep: true, wlsunset: false})});
+            const helper = proc(state, "nightLightHelper");
+            let cancelled = false;
+            const cancel = () => {
+                if (state.phase === "starting" && !cancelled) {
+                    cancelled = true;
+                    config.applyOptions(config.normalized({nightLightEnabled: false}));
+                    state.reconcile();
+                }
+            };
+            state.phaseChanged.connect(cancel);
+            try {
+                enable();
+                tryVerify(() => cancelled);
+                tryCompare(state, "phase", "off");
+                verify(!helper.running);
+                compare(helper.sentSignals.length, 0);
+            } finally { state.phaseChanged.disconnect(cancel); }
+        }
+
         function test_crashing_helper_backs_off_then_gives_up_visibly() {
             const state = make({compositor: "wayfire"});
             answerProbe(state, [false, false, false, true]);

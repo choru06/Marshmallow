@@ -81,21 +81,33 @@ function porePlan(length, radius, band, side, detailed) {
     const span = length - 2 * margin;
     const pores = [];
     for (let i = 0; i < plan.count; ++i) {
-        // Reversed binary digits give nested midpoint subdivisions.
-        let n = i + 1, u = 0, bit = 0.5;
-        while (n > 0) { u += (n & 1) * bit; n >>= 1; bit *= 0.5; }
-        // Stable side/index seed; never hash the changing dimensions.
-        let seed = Math.imul(i + 1 + (side + 1) * 41, 0x9e3779b1) >>> 0;
-        seed = Math.imul(seed ^ (seed >>> 16), 0x85ebca6b) >>> 0;
-        seed = (seed ^ (seed >>> 13)) >>> 0;
-        const size = (seed & 255) / 255;
-        const depth = ((seed >>> 8) & 255) / 255;
-        const shape = ((seed >>> 16) & 255) / 255;
-        const jitter = ((seed >>> 24) & 255) / 255;
-        u += (jitter - 0.5) * 0.006;
-        const width = 0.72 + 0.9 * size;
-        pores.push({u: u, along: margin + span * u, depth: band * (0.29 + 0.43 * depth),
-            width: width, height: width * (0.70 + 0.28 * shape), softness: 0.75 + 0.25 * shape});
+        const seed = poreSeed(side, i);
+        pores.push({u:seed.u, along:margin + span * seed.u, depth:band * seed.depth,
+            width:seed.width, height:seed.height, softness:seed.softness});
     }
     return pores;
+}
+
+// Four sides and at most 18 pores per side. Cache only material-space
+// coefficients, not dimensions or returned mutable geometry.
+var poreSeeds = [];
+function poreSeed(side, i) {
+    const index = side * 18 + i;
+    const cached = poreSeeds[index];
+    if (cached !== undefined) return cached;
+    // Reversed binary digits give nested midpoint subdivisions.
+    let n = i + 1, u = 0, bit = 0.5;
+    while (n > 0) { u += (n & 1) * bit; n >>= 1; bit *= 0.5; }
+    // Stable side/index seed; never hash the changing dimensions.
+    let seed = Math.imul(i + 1 + (side + 1) * 41, 0x9e3779b1) >>> 0;
+    seed = Math.imul(seed ^ (seed >>> 16), 0x85ebca6b) >>> 0;
+    seed = (seed ^ (seed >>> 13)) >>> 0;
+    const size = (seed & 255) / 255;
+    const depth = ((seed >>> 8) & 255) / 255;
+    const shape = ((seed >>> 16) & 255) / 255;
+    const jitter = ((seed >>> 24) & 255) / 255;
+    u += (jitter - 0.5) * 0.006;
+    const width = 0.72 + 0.9 * size;
+    return poreSeeds[index] = {u, depth:0.29 + 0.43 * depth, width,
+        height:width * (0.70 + 0.28 * shape), softness:0.75 + 0.25 * shape};
 }

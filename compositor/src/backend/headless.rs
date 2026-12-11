@@ -42,6 +42,8 @@ pub struct HeadlessBackend {
     target: RenderTarget,
     damage_tracker: OutputDamageTracker,
     vkms: Option<VkmsOutput>,
+    /// Opt-in software ramp size (`MARSHMALLOW_VIRTUAL_GAMMA`) for non-KMS outputs; the ramp is accepted but never scanned out.
+    virtual_gamma: Option<usize>,
     kms_source: Option<RegistrationToken>,
     kms_generation: u64,
     suspended_mode: Option<smithay::reexports::drm::control::Mode>,
@@ -49,6 +51,8 @@ pub struct HeadlessBackend {
     fatal: bool,
     watchdog_armed: bool,
     pacer: FramePacer,
+    /// Last frame's direct-scanout planner verdict (telemetry only).
+    pub(crate) direct_scanout: bool,
 }
 
 /// Independent demand-driven clock. A clean output has no timer armed.
@@ -118,11 +122,12 @@ impl HeadlessBackend {
     /// Preserve close snapshots in storage owned by the active renderer.
     pub fn capture_close_texture(&mut self, window: &smithay::desktop::Window,
         size: smithay::utils::Size<i32, smithay::utils::Logical>,
+        decoration: Option<crate::snapshot::CloseDecoration<'_>>,
     ) -> Result<crate::snapshot::CloseTexture, String> {
         match &mut self.target {
-            RenderTarget::Pixman { renderer, .. } => crate::snapshot::CloseTexture::capture_pixman(renderer, window, size),
+            RenderTarget::Pixman { renderer, .. } => crate::snapshot::CloseTexture::capture_pixman(renderer, window, size, decoration),
             RenderTarget::Gles { renderer, .. } | RenderTarget::GlesDirect { renderer, .. } =>
-                crate::snapshot::CloseTexture::capture_gles(renderer, window, size),
+                crate::snapshot::CloseTexture::capture_gles(renderer, window, size, decoration),
         }
     }
 
@@ -238,6 +243,16 @@ impl HeadlessBackend {
     }
 
     #[cfg(feature = "native-session")]
+    pub fn crtc_id(&self) -> Option<u32> {
+        self.vkms.as_ref().map(|output| output.crtc().into())
+    }
+
+    #[cfg(feature = "native-session")]
+    pub fn connected_connector_names(&self) -> Result<Vec<String>, String> {
+        self.vkms.as_ref().ok_or("missing KMS output")?.connected_connector_names()
+    }
+
+    #[cfg(feature = "native-session")]
     pub fn pause_native(&mut self) {
         if let Some(output) = &mut self.vkms {
             output.pause_native();
@@ -246,6 +261,37 @@ impl HeadlessBackend {
 
     pub fn is_leased(&self) -> bool {
         self.vkms.as_ref().is_some_and(VkmsOutput::is_leased)
+    }
+
+    pub(crate) fn plane_formats(&self) -> &[(u32, u64)] {
+        self.vkms.as_ref().map_or(&[], VkmsOutput::plane_formats)
+    }
+
+    pub fn vrr_capable(&self) -> bool {
+        self.vkms.as_ref().is_some_and(VkmsOutput::vrr_capable)
+    }
+
+    pub fn vrr_enabled(&self) -> bool {
+        self.vkms.as_ref().is_some_and(VkmsOutput::vrr_enabled)
+    }
+
+    pub fn set_vrr(&mut self, on: bool) -> Result<(), String> {
+        self.vkms.as_mut().ok_or("backend has no KMS output")?.set_vrr(on).map_err(|err| err.to_string())
+    }
+
+    pub(crate) fn hw_cursor_caps(&self) -> Option<crate::drm_probe::cursor_plane::CursorPlaneCaps> {
+        self.vkms.as_ref().and_then(VkmsOutput::hw_cursor_caps)
+    }
+
+    pub(crate) fn show_hw_cursor(&mut self, key: u64, pixels: &[u8], size: (u32, u32), hotspot: (u32, u32), position: (i32, i32)) -> Result<(), String> {
+        self.vkms.as_mut().ok_or("backend has no KMS output")?
+            .show_hw_cursor(key, pixels, size, hotspot, position).map_err(|err| err.to_string())
+    }
+
+    pub(crate) fn hide_hw_cursor(&mut self) {
+        if let Some(output) = &mut self.vkms {
+            output.hide_hw_cursor();
+        }
     }
 
     pub fn mark_failed(&mut self) {
@@ -311,12 +357,16 @@ impl HeadlessBackend {
     }
 
     pub fn gamma_length(&self) -> Option<usize> {
-        self.vkms.as_ref().and_then(|output| output.gamma_length())
+        match &self.vkms {
+            Some(output) => output.gamma_length(),
+            None => self.virtual_gamma,
+        }
     }
 
     pub fn set_gamma(&self, red: &[u16], green: &[u16], blue: &[u16]) -> Result<(), String> {
         match &self.vkms {
             Some(output) => output.set_gamma(red, green, blue).map_err(|err| err.to_string()),
+            None if self.virtual_gamma.is_some() => Ok(()),
             None => Err("backend has no gamma-capable scanout".into()),
         }
     }
@@ -373,7 +423,7 @@ fn render_target<R, T>(
     vkms: Option<&mut VkmsOutput>, scene: &render::Scene<'_>, force_redraw: bool, rgba_readback: bool,
 ) -> Result<Option<RenderElementStates>, String>
 where
-    R: Renderer + ImportAll + ImportMem + Bind<T> + ExportMem + crate::snapshot::SnapshotRenderer,
+    R: Renderer + ImportAll + ImportMem + crate::render::rounded_clip::ClipRenderer + Bind<T> + ExportMem + crate::snapshot::SnapshotRenderer,
     R::TextureId: Clone + Texture + Send + 'static,
 {
     let elements = render::scene_elements(renderer, scene);
@@ -526,6 +576,15 @@ pub fn init_native(session: &smithay::backend::session::libseat::LibSeatSession,
     init_output(size, refresh, Some(output), true, render_node, true, renderer)
 }
 
+/// Parses `MARSHMALLOW_VIRTUAL_GAMMA=<size>`; only supported ramp sizes count.
+fn virtual_gamma_from_env() -> Option<usize> {
+    std::env::var("MARSHMALLOW_VIRTUAL_GAMMA")
+        .ok()?
+        .parse::<usize>()
+        .ok()
+        .filter(|&size| crate::handlers::gamma_control::supported_size(size))
+}
+
 fn init_output(size: (i32, i32), refresh: i32, vkms: Option<VkmsOutput>, gles: bool, render_node: Option<&Path>, direct: bool, prepared_renderer: Option<GlesRenderer>) -> Result<(HeadlessBackend, Output), String> {
     init_named_output(size, refresh, vkms, gles, render_node, direct, prepared_renderer, None)
 }
@@ -582,12 +641,15 @@ fn init_named_output(size: (i32, i32), refresh: i32, vkms: Option<VkmsOutput>, g
     output.change_current_state(Some(mode), Some(Transform::Normal), None, Some((0, 0).into()));
     output.set_preferred(mode);
     let damage_tracker = OutputDamageTracker::from_output(&output);
+    let vkms_is_none = vkms.is_none();
     Ok((
         HeadlessBackend {
             target,
             damage_tracker,
             watchdog_armed: false,
+            direct_scanout: false,
             pacer: FramePacer::new(refresh),
+            virtual_gamma: if vkms_is_none { virtual_gamma_from_env() } else { None },
             vkms,
             kms_source: None,
             kms_generation: 0,

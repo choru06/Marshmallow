@@ -5,11 +5,10 @@ import os
 from pathlib import Path
 import re
 import sys
-import time
 
 from .catalog import Catalog
 from .core import CompatError, execute, validate_plan_identity
-from .gui_model import APPROVAL_SECONDS, plan_digest
+from .gui_model import APPROVAL_SECONDS, approval_clock, plan_digest
 
 ROOT = Path(__file__).resolve().parents[2]
 DIGEST = re.compile(r"[0-9a-f]{64}")
@@ -26,14 +25,14 @@ def check_deadline(raw, clock):
         raise CompatError("실행 승인 시간 형식이 올바르지 않습니다.")
     deadline = float(raw)
     now = clock()
-    # Same-host monotonic clock. Allow only the original lease window;
+    # Same-host boot clock, including suspend. Allow only the original lease window;
     # this is not an authorization token against same-user CLI invocation.
     if not now < deadline <= now + APPROVAL_SECONDS + 0.001:
         raise CompatError("실행 승인이 만료되었거나 유효하지 않습니다.")
     return deadline
 
 
-def launch(app_id, digest, deadline, *, catalog=None, executor=execute, clock=time.monotonic):
+def launch(app_id, digest, deadline, *, catalog=None, executor=execute, clock=approval_clock):
     check_user()
     Catalog.filename(app_id)
     if not isinstance(digest, str) or not DIGEST.fullmatch(digest):

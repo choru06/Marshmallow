@@ -94,6 +94,23 @@ class MusicHost(AppHost):
     def refreshMusic(self):
         return self._refresh_snapshot()
 
+    def _start_import(self, inspect, target, limit, message):
+        try:
+            future = self._pool.submit(inspect, target, cache=self._inspection_cache)
+        except (OSError, RuntimeError):
+            # A failed Thread.start() can leave its work in the executor.
+            # Never let a later import run a rejected inspection.
+            self._pool.shutdown(wait=False, cancel_futures=True)
+            self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='mallow-music')
+            self._inspection_cache.clear()
+            self._message('음악 정보를 읽기 시작하지 못했습니다. 다시 시도하세요.')
+            return False
+        self._import_limit = limit
+        self._future = future
+        self._completion.watch(future)
+        self._message(message)
+        return True
+
     @Slot('QVariantList', result=bool)
     def importMusic(self, urls):
         if self._store is None or self.musicBusy or self._refresh_required:
@@ -110,21 +127,13 @@ class MusicHost(AppHost):
         except (TypeError, ValueError):
             self._message('로컬 음악 파일을 한 번에 32개까지 선택하세요.')
             return False
-        self._import_limit = MAX_BATCH
-        self._future = self._pool.submit(inspect_batch, paths, cache=self._inspection_cache)
-        self._message('음악 정보를 읽는 중…')
-        self._completion.watch(self._future)
-        return True
+        return self._start_import(inspect_batch, paths, MAX_BATCH, '음악 정보를 읽는 중…')
 
     @Slot(QUrl, result=bool)
     def importMusicFolder(self, url):
         if self._store is None or self.musicBusy or self._refresh_required or not url.isLocalFile() or url.host() or url.hasQuery() or url.hasFragment():
             return False
-        self._import_limit = MAX_FOLDER_TRACKS
-        self._future = self._pool.submit(inspect_folder, url.toLocalFile(), cache=self._inspection_cache)
-        self._message('폴더 음악 정보를 읽는 중…')
-        self._completion.watch(self._future)
-        return True
+        return self._start_import(inspect_folder, url.toLocalFile(), MAX_FOLDER_TRACKS, '폴더 음악 정보를 읽는 중…')
 
     def _finish(self):
         if self._future is None or not self._future.done():

@@ -97,6 +97,30 @@ def _source(path, expected, directory=False):
         os.close(fd)
 
 
+def _check_stage_root(stage, name, staged_root):
+    if directory_identity(os.stat(name, dir_fd=stage, follow_symlinks=False)) != directory_identity(os.fstat(staged_root)):
+        raise ValueError('staging output changed')
+
+
+def _remove_staged_output(stage, name, staged_root):
+    # Never pass either replaceable root name to recursive deletion. The
+    # pinned output directory is the only tree owned by this extraction.
+    _check_stage_root(stage, name, staged_root)
+    listing = os.open('.', FLAGS, dir_fd=staged_root)
+    try:
+        with os.scandir(listing) as entries:
+            for entry in entries:
+                _check_stage_root(stage, name, staged_root)
+                if entry.is_dir(follow_symlinks=False):
+                    shutil.rmtree(entry.name, dir_fd=staged_root)
+                else:
+                    os.unlink(entry.name, dir_fd=staged_root)
+    finally:
+        os.close(listing)
+    _check_stage_root(stage, name, staged_root)
+    os.rmdir(name, dir_fd=stage)
+
+
 def _publish(destination, destination_id, name, cancel, build, *, before_publish):
     _component(name)
     if not os.path.isabs(destination):
@@ -121,10 +145,14 @@ def _publish(destination, destination_id, name, cancel, build, *, before_publish
         try:
             stage = os.open(stage_path, FLAGS)
             stage_id = directory_identity(os.fstat(stage))
-            build(f'/proc/self/fd/{stage}/{name}')
+            os.mkdir(name, 0o700, dir_fd=stage)
+            staged_root = os.open(name, FLAGS, dir_fd=stage)
+            # Keep writes anchored to the output we created, not a name
+            # that can be replaced while the archive is being extracted.
+            build(f'/proc/self/fd/{staged_root}/.')
             # The ZIP path limit counts member paths, not the new output root.
             # Use the same limits as extraction when observing the staged tree.
-            staged_root = os.open(name, FLAGS, dir_fd=stage)
+            _check_stage_root(stage, name, staged_root)
             before = entry_identity(os.fstat(staged_root))
             manifest = _plan(staged_root, before, destination_id, cancel,
                              max_entries=MAX_ENTRIES + 1, max_depth=MAX_DEPTH + 2)
@@ -148,12 +176,13 @@ def _publish(destination, destination_id, name, cancel, build, *, before_publish
             try:
                 if stage_id is None or directory_identity(os.lstat(stage_path)) != stage_id:
                     raise ValueError('staging changed')
-                if published:
-                    # The moved tree is gone. Never recursively delete a new
-                    # file that appeared in staging after publication.
-                    os.rmdir(stage_path)
-                else:
-                    shutil.rmtree(stage_path)
+                if not published and staged_root is not None:
+                    _remove_staged_output(stage, name, staged_root)
+                # Never recursively delete the stage name, even on failure.
+                # A foreign entry or a replaced stage remains for inspection.
+                if directory_identity(os.lstat(stage_path)) != stage_id:
+                    raise ValueError('staging changed')
+                os.rmdir(stage_path)
             except (OSError, ValueError):
                 if not published:
                     raise OSError('ZIP staging cleanup failed')
@@ -494,7 +523,6 @@ def extract_zip(source, expected, destination, destination_id, name, cancel, pro
             with zipfile.ZipFile(stream) as archive:
                 entries, directories, total = _extract_plan(archive, count, cancel=cancel)
                 check_cancel(cancel)
-                os.mkdir(target, 0o700)
                 for parts in directories:
                     check_cancel(cancel)
                     os.mkdir(os.path.join(target, *parts), 0o700)

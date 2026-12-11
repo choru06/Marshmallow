@@ -152,6 +152,9 @@ def occurs_on(first, last, repeat, target):
 _QUICK_DATE = re.compile(
     r'(오늘|내일|모레|[0-9]{4}-[0-9]{2}-[0-9]{2}|'
     r'(?:(이번|다음)\s*주\s*)?([월화수목금토일])요일)\s+(.+)')
+_QUICK_MONTH_DAY = re.compile(
+    r'(?:(?P<year>[0-9]{4})년\s*)?(?P<month>[0-9]{1,2})월\s*'
+    r'(?P<day>[0-9]{1,2})일\s+(?P<rest>.+)')
 _QUICK_CLOCK = re.compile(r'(?:(오전|오후)\s*([0-9]{1,2})시(?:\s*([0-9]{1,2})분)?|([0-9]{1,2}):([0-9]{2}))')
 _QUICK_RANGE = re.compile(r'\s*[-–~〜～]\s*')
 
@@ -170,29 +173,55 @@ def _quick_minutes(clock):
     return h * 60 + m
 
 
+def _quick_month_day(base, year, month, day):
+    month, day = int(month), int(day)
+    try:
+        # A leap-year reference rejects impossible month/day pairs without
+        # treating February 29 as invalid just because this year is not leap.
+        date(2000, month, day)
+        if year is not None:
+            return civil(f'{year}-{month:02}-{day:02}')
+    except ValueError as error:
+        raise ValueError('invalid-date') from error
+    for candidate_year in range(base.year, MAX_DATE.year + 1):
+        try:
+            candidate = date(candidate_year, month, day)
+        except ValueError:
+            continue  # Only February 29 can be missing after validation.
+        if base <= candidate <= MAX_DATE:
+            return candidate
+    raise ValueError('invalid-date')
+
+
 def parse_quick_event(value, today):
     """Resolve a civil date and optional same-day time range; never write.
 
-    Bare weekdays include today; explicit weeks start on Monday, like the grid.
+    Bare weekdays and month/day dates include today; explicit weeks start
+    on Monday, like the grid. An explicit year never rolls forward.
     """
     base = civil(today)
     value = _text(value, 256, True).strip()
     match = _QUICK_DATE.fullmatch(value)
-    if not match:
-        raise ValueError('quick-format')
-    day, week, weekday, rest = match.groups()
-    offset = {'오늘': 0, '내일': 1, '모레': 2}
-    if weekday:
-        delta = '월화수목금토일'.index(weekday) - base.weekday()
-        if week == '다음':
-            delta += 7
-        elif week is None:
-            delta %= 7
-        day = (base + timedelta(days=delta)).isoformat()
-    elif day in offset:
-        day = (base + timedelta(days=offset[day])).isoformat()
+    if match:
+        day, week, weekday, rest = match.groups()
+        offset = {'오늘': 0, '내일': 1, '모레': 2}
+        if weekday:
+            delta = '월화수목금토일'.index(weekday) - base.weekday()
+            if week == '다음':
+                delta += 7
+            elif week is None:
+                delta %= 7
+            day = (base + timedelta(days=delta)).isoformat()
+        elif day in offset:
+            day = (base + timedelta(days=offset[day])).isoformat()
+        else:
+            day = civil(day).isoformat()
     else:
-        day = civil(day).isoformat()
+        match = _QUICK_MONTH_DAY.fullmatch(value)
+        if not match:
+            raise ValueError('quick-format')
+        day = _quick_month_day(base, match['year'], match['month'], match['day']).isoformat()
+        rest = match['rest']
     civil(day)
     clock = _QUICK_CLOCK.match(rest)
     if clock:

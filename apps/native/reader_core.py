@@ -443,6 +443,13 @@ class ReaderStore:
         return {row['feed']: row['count'] for row in self._read_rows(
             'SELECT feed,count(*) AS count FROM articles WHERE unread=1 GROUP BY feed')}
 
+    def feed_snapshot(self):
+        """Feed metadata and unread badges from the same SQLite observation."""
+        return [dict(row) for row in self._read_rows(
+            'SELECT f.id,f.title,(SELECT count(*) FROM articles '
+            'WHERE feed=f.id AND unread=1) AS unread FROM feeds AS f '
+            'ORDER BY f.title,f.id LIMIT ?', (MAX_FEEDS,))]
+
     def matching_unread_ids(self, feed='', mode='all', query='', body_search=False, oldest=False):
         where, args, order = self._article_filter(feed, mode, query, body_search, oldest)
         sql = (f'SELECT id FROM articles WHERE {where} AND unread=1 '

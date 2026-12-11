@@ -21,6 +21,7 @@ Item {
         id: autoLockFixture
         Standalone.AutoLockState {
             monitorSource: Qt.resolvedUrl("AutoLockMonitorFixture.qml")
+            executable: "fixture-daemon"
         }
     }
     Component { id: nightLightComponent; Standalone.NightLightState { theme: config; standalone: true; compositor: "niri" } }
@@ -87,7 +88,8 @@ Item {
             secureJoins = secureJoins.concat([{network: network, password: password}]);
             return secureJoinAccepts;
         }
-        // Standalone Bluetooth pairing stand-in: records requests only.
+        // Standalone Bluetooth pairing stand-in: records screen intents.
+        property int btReleases: 0
         property bool btPairingAvailable: false
         property var btPairing: null
         property bool btPairingOwned: false
@@ -96,6 +98,9 @@ Item {
         function btPairingAction(verb, arg) {
             btRequests = btRequests.concat([{verb: verb, arg: arg === undefined ? null : arg}]);
             return true;
+        }
+        function releaseBtSession() {
+            btReleases++;
         }
         function openPage(name) { page = name; }
         function openNotifications() {}
@@ -229,6 +234,7 @@ Item {
             scene.device = null;
             const fresh = createTemporaryObject(freshControlsFactory, root, {width: 300});
             verify(fresh !== null);
+            fresh.buildDisclosures();
             const toggle = findChild(fresh, "networkInfoToggle");
             const card = findChild(fresh, "networkInfoCard");
             const request = findChild(card, "networkInfoRequest");
@@ -295,6 +301,7 @@ Item {
             scene.device = null;
             const fresh = createTemporaryObject(freshControlsFactory, root, {width: 300});
             verify(fresh !== null);
+            fresh.buildDisclosures();
             const card = findChild(fresh, "networkInfoCard");
             const routing = findChild(card, "networkRoutingCard");
             const addressRequest = findChild(card, "networkInfoRequest");
@@ -348,6 +355,7 @@ Item {
             scene.device = null;
             const fresh = createTemporaryObject(freshControlsFactory, root, {width: 300});
             verify(fresh !== null);
+            fresh.buildDisclosures();
             const card = findChild(fresh, "networkInfoCard");
             const check = findChild(card, "networkConnectivityCard");
             const request = findChild(check, "networkConnectivityRequest");
@@ -396,6 +404,7 @@ Item {
             scene.standaloneMode = true;
             scene.device = null;
             const fresh = createTemporaryObject(freshControlsFactory,root,{width:300});
+            fresh.buildDisclosures();
             const card = findChild(fresh,"networkInfoCard");
             const routing = findChild(card,"networkRoutingCard");
             const check = findChild(card,"networkConnectivityCard");
@@ -456,6 +465,7 @@ Item {
             scene.device = null;
             const fresh = createTemporaryObject(freshControlsFactory, root, {width: 300});
             verify(fresh !== null);
+            fresh.buildDisclosures();
             const card = findChild(fresh, "networkInfoCard");
             const routing = findChild(card, "networkRoutingCard");
             const check = findChild(card, "networkConnectivityCard");
@@ -581,6 +591,45 @@ Item {
             controls.recentFilesExpanded = false;
             controls.favoriteFoldersExpanded = false;
         }
+        function test_closed_disclosures_build_on_first_open_and_are_kept_data() {
+            return ["network", "accessibility", "timer", "favorites", "recent", "info", "more"].map(tag => ({tag: tag}));
+        }
+        function test_closed_disclosures_build_on_first_open_and_are_kept(data) {
+            scene.standaloneMode = true;
+            const open = {
+                network: ["networkInfoCard", (sheet, on) => { sheet.networkInfoExpanded = on; }],
+                accessibility: ["quickHighContrast", (sheet, on) => { sheet.accessibilityExpanded = on; }],
+                timer: ["focusStart", (sheet, on) => { findChild(sheet, "timerCard").optionsOpen = on; }],
+                favorites: ["favoriteFoldersCard", (sheet, on) => { sheet.favoriteFoldersExpanded = on; }],
+                // The recent list can add favorites, so it needs that card too.
+                recent: ["favoriteFoldersCard", (sheet, on) => { sheet.recentFilesExpanded = on; }],
+                info: ["homeStorageGroup", (sheet, on) => { sheet.infoExpanded = on; }],
+                more: ["secondaryShortcuts", (sheet, on) => { sheet.moreExpanded = on; }]
+            }[data.tag];
+            const fresh = createTemporaryObject(freshControlsFactory, root);
+            verify(fresh !== null);
+            wait(0);
+            compare(findChild(fresh, open[0]), null, "closed content is not built with the sheet");
+            open[1](fresh, true);
+            const built = findChild(fresh, open[0]);
+            verify(built !== null, "opening builds it at once");
+            open[1](fresh, false);
+            wait(0);
+            compare(findChild(fresh, open[0]), built, "closing keeps it");
+            open[1](fresh, true);
+            compare(findChild(fresh, open[0]), built);
+        }
+        function test_focus_route_builds_and_opens_a_closed_disclosure() {
+            scene.standaloneMode = true;
+            const fresh = createTemporaryObject(freshControlsFactory, root);
+            verify(fresh !== null);
+            wait(0);
+            compare(findChild(fresh, "externalStorageRefresh"), null);
+            verify(fresh.focusControl("externalStorageRefresh"));
+            verify(fresh.infoExpanded);
+            verify(findChild(fresh, "externalStorageRefresh").activeFocus);
+            verify(!fresh.focusControl("noSuchControl"));
+        }
         function test_closed_device_lists_defer_first_construction() {
             scene.standaloneMode = true;
             scene.device = {wifi: {enabled: true, name: "Home"}, wifiList: [{name: "Home", active: true}],
@@ -650,6 +699,7 @@ Item {
             idleLease.sessionAllowed=true;
             const idleWorker=findChild(idleLease,"idleInhibitWorker");
             idleWorker.running=false;
+            idleWorker.pidReady=true;
             idleLease.finish(idleLease.ticket);
             scene.standaloneDisplays = [];
             scene.standaloneScreens = [];
@@ -1230,6 +1280,36 @@ Item {
             tryCompare(face, "finishEnabled", true, 1000);
             // Reduced motion keeps static decoration but no extra animation.
             compare(face.scale, 1);
+        }
+        function test_candy_finish_follows_only_control_optics() {
+            config.applyOptions(config.normalized({animationsEnabled: false, glossStrength: 60,
+                textureStrength: 45, graphicsQuality: "balanced", graphicsOnBattery: false}));
+            scene.device = {wifi: {enabled: true, name: "우리 집", state: "connected"}};
+            controls.forceActiveFocus(Qt.OtherFocusReason);
+            const tile = button("wifiToggle"), face = tile.background;
+            tryVerify(() => !tile.visualFocus && face.finishEnabled);
+            const before = Qt.size(tile.width, tile.height);
+            const inherited = JSON.stringify(face.finishProfile);
+            const optics = config.currentOptions().surfaceOptics;
+            optics.panel.glossStrength = 0;
+            optics.panel.textureStrength = 0;
+            config.surfaceOptics = optics;
+            compare(JSON.stringify(face.finishProfile), inherited);
+            config.surfaceOptics = Object.assign({}, optics, {control:{glossStrength:0, textureStrength:100}});
+            tryCompare(face, "finishEnabled", true);
+            compare(face.finishProfile.light, 0);
+            verify(face.finishProfile.shade > 0);
+            config.surfaceOptics = Object.assign({}, optics, {control:{glossStrength:100, textureStrength:0}});
+            verify(face.finishProfile.light > 0);
+            compare(face.finishProfile.shade, 0);
+            config.surfaceOptics = Object.assign({}, optics, {control:{glossStrength:0, textureStrength:0}});
+            tryCompare(face, "finishEnabled", false);
+            compare(face.color, config.berry);
+            config.surfaceOptics = Object.assign({}, optics, {control:{glossStrength:-1, textureStrength:-1}});
+            tryCompare(face, "finishEnabled", true);
+            compare(JSON.stringify(face.finishProfile), inherited);
+            compare(Qt.size(tile.width, tile.height), before);
+            verify(findChild(tile, "tileCandyCheck").visible);
         }
         function test_wifi_status_names_each_state() {
             const cases = [
@@ -1940,22 +2020,41 @@ Item {
             compare(findChild(controls, "btPairingMessage").text, "블루투스가 꺼져 있습니다.");
             activate("bluetoothSettings");
         }
-        function test_bluetooth_closing_the_list_stops_what_this_screen_started() {
+        function test_bluetooth_close_before_discovery_state_releases_the_session() {
             openBluetooth(true);
             activate("btDiscover");
-            scene.btPairing = btState({discovering: true, nearby: [btKeyboard]});
+            compare(scene.btRequests, [{verb: "discover-start", arg: null}]);
+            const releases = scene.btReleases;
             activate("bluetoothSettings");
-            compare(scene.btRequests.length, 1, "another screen's discovery is left alone");
-            scene.btPairingOwned = true;
-            openBluetooth(true);
-            activate("bluetoothSettings");
-            compare(scene.btRequests[1], {verb: "discover-stop", arg: null});
+            compare(scene.btReleases, releases + 1);
+        }
+        function test_bluetooth_hiding_the_sheet_releases_the_pairing_prompt() {
             openBluetooth(true);
             scene.btPairing = btState({pairing: {address: btKeyboard.address, name: "키보드", phase: "confirm", passkey: "123456"}});
+            const releases = scene.btReleases;
             controls.visible = false;
-            compare(scene.btRequests[2], {verb: "cancel", arg: null}, "an unanswered prompt is cancelled with the sheet");
+            compare(scene.btReleases, releases + 1);
             controls.visible = true;
-            verify(findChild(controls, "btNearby_" + btKeyboard.address) === null, "the nearby list starts closed again");
+            verify(findChild(controls, "btNearby_" + btKeyboard.address) === null);
+        }
+        function test_bluetooth_destroying_an_open_sheet_releases_pending_discovery_data() {
+            return [{tag: "destroy", removeDevice: false},
+                    {tag: "device disappears during deferred deletion", removeDevice: true}];
+        }
+        function test_bluetooth_destroying_an_open_sheet_releases_pending_discovery(data) {
+            scene.device = {bluetooth: {enabled: true}, btDevices: []};
+            scene.btPairingAvailable = true;
+            const name = "closingBluetoothSheet";
+            const sheet = createTemporaryObject(freshControlsFactory, root, {objectName: name});
+            verify(sheet);
+            findChild(sheet, "bluetoothSettings").clicked();
+            sheet.toggleBtDiscovery();
+            compare(scene.btRequests, [{verb: "discover-start", arg: null}]);
+            const releases = scene.btReleases;
+            sheet.destroy();
+            if (data.removeDevice) scene.device = null;
+            tryVerify(() => findChild(root, name) === null);
+            compare(scene.btReleases, releases + 1);
         }
         function test_forgetting_a_paired_device_asks_first() {
             openBluetooth(true);
@@ -2398,6 +2497,27 @@ Item {
             idleLease.sessionAllowed=true;
             verify(!idleLease.busy);
             verify(!worker.running);
+        }
+        function test_idle_inhibit_pre_pid_revocation_never_signals_process_group() {
+            const worker=findChild(idleLease,"idleInhibitWorker");
+            worker.pidReady=false;
+            const before=worker.sentSignals.length;
+            verify(idleLease.start(15));
+            compare(worker.processId,0);
+            idleLease.sessionAllowed=false;
+            compare(worker.sentSignals.length,before);
+            verify(!worker.running);
+            tryCompare(idleLease,"phase","idle");
+            idleLease.sessionAllowed=true;
+            worker.pidReady=true;
+            verify(idleLease.start(15));
+            compare(worker.processId,1234);
+            idleLease.sessionAllowed=false;
+            compare(worker.sentSignals.length,before+1);
+            compare(worker.sentSignals.slice(-1)[0],15);
+            compare(idleLease.phase,"stopping");
+            worker.running=false;
+            tryCompare(idleLease,"phase","idle");
         }
         function test_idle_inhibit_revocation_during_start_reasserts_stop() {
             const worker=findChild(idleLease,"idleInhibitWorker");
@@ -3187,7 +3307,10 @@ Item {
             verify(!request.running,"old idle cannot immediately lock");
             grace.triggered();
             tryVerify(() => request.running);
-            compare(findChild(request,"bridgeWorker").command.slice(-1),["auto-lock"]);
+            const lockCommand = findChild(request,"bridgeWorker").command;
+            compare(lockCommand.length,5);
+            compare(lockCommand.slice(0,3),["fixture-daemon","--auto-lock","lock"]);
+            verify(lockCommand[3].startsWith("auto-"));
             finishRequest(request,{requested:true,alreadyLocked:false});
             verify(!policy.considerLock(),"same idle period never retries");
             monitor.isIdle = false;
@@ -4211,6 +4334,7 @@ Item {
             verify(button("audioOutput_4").visible);
         }
         function test_cards_follow_the_roundness_setting() {
+            controls.buildDisclosures();
             scene.device = {wifi: {enabled: true, name: "연결됨"}};
             scene.calendarOpen = true;
             for (const roundness of [8, 24, 40]) {

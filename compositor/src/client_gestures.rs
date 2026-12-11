@@ -31,11 +31,15 @@ impl State {
         if !(1..=10).contains(&fingers) || (kind != Kind::Hold && fingers < 2) { return; }
         self.super_tap_armed = None;
         if self.viewport_swipe.as_ref().is_some_and(|swipe| !swipe.owns_device(&device))
+            || self.desktop_swipe.as_ref().is_some_and(|swipe| !swipe.owns_device(&device))
             || self.client_gesture.as_ref().is_some_and(|gesture| gesture.device != device) {
             return;
         }
         self.cancel_client_gesture(time);
         self.abort_viewport_swipe();
+        // Overview owns the pointer, but a downward swipe may still close it.
+        if kind == Kind::Swipe && self.overview.is_some() && self.desktop_gesture_allowed()
+            && self.begin_desktop_swipe(&device, fingers) { return; }
         if self.lock.is_locked() || self.overview.is_some() || self.snap_assist.is_some()
             || self.assist_pointer.active() || self.assist_touch.active()
             || self.touch_input.has_contacts() || !self.overview_buttons.is_empty()
@@ -46,7 +50,11 @@ impl State {
         // Once reserved, no part of it is delivered to the application.
         if kind == Kind::Swipe && !self.tablet_contact_active() {
             self.begin_viewport_swipe(device.clone(), fingers, time);
-            if self.viewport_swipe.is_some() { return; }
+            let viewport = self.viewport_swipe.is_some();
+            // A viewport swipe keeps horizontal motion; the desktop swipe
+            // rides along for the vertical Overview gesture.
+            let desktop = self.begin_desktop_swipe(&device, fingers);
+            if viewport || desktop { return; }
         }
         let (Some(surface), Some(enter)) = (pointer.current_focus(), pointer.last_enter()) else { return; };
         self.client_gesture = Some(ClientGesture { device, surface, kind, enter });
@@ -56,6 +64,16 @@ impl State {
             Kind::Pinch => pointer.gesture_pinch_begin(self, &GesturePinchBeginEvent { serial, time, fingers }),
             Kind::Hold => pointer.gesture_hold_begin(self, &GestureHoldBeginEvent { serial, time, fingers }),
         }
+    }
+
+    /// Compositor-owned desktop swipes never start over an unrelated modal
+    /// interaction or while a pointer grab, constraint or other input owns focus.
+    fn desktop_gesture_allowed(&self) -> bool {
+        if self.lock.is_locked() || self.snap_assist.is_some() || self.assist_pointer.active()
+            || self.assist_touch.active() || self.touch_input.has_contacts()
+            || !self.overview_buttons.is_empty() || !self.overview_touches.is_empty()
+            || self.tablet_contact_active() { return false; }
+        self.seat.get_pointer().is_some_and(|pointer| !pointer.is_grabbed()) && !self.pointer_locked()
     }
 
     pub(crate) fn validate_client_gesture(&mut self, time: u32) {
@@ -403,5 +421,114 @@ mod tests {
         assert!(server.state.client_gesture.is_some());
         server.state.recover_host_input(&[], &[], 9);
         assert!(server.state.client_gesture.is_none());
+    }
+
+    /// One complete touchpad swipe: begin, six equal updates, end.
+    fn touchpad_swipe(server: &mut TestServer, pad: Pad, fingers: u32, dx: f64, dy: f64, cancelled: bool) {
+        let mut send = |event: InputEvent<Backend>| server.state.process_input_event(event);
+        send(InputEvent::GestureSwipeBegin { event: Sample { fingers, ..sample(pad, 100) } });
+        for step in 1..=6 {
+            send(InputEvent::GestureSwipeUpdate { event: Sample {
+                fingers, x: dx / 6.0, y: dy / 6.0, ..sample(pad, 100 + step * 8) } });
+        }
+        send(InputEvent::GestureSwipeEnd { event: Sample { fingers, cancelled, ..sample(pad, 160) } });
+    }
+
+    #[test]
+    fn three_and_four_finger_swipes_switch_workspaces_and_show_the_osd_without_reaching_clients() {
+        let mut server = TestServer::new();
+        let mut client = server.connect();
+        let window = server.window(&mut client, 300, 200);
+        let _objects = subscribe(&mut server, &mut client);
+        focus(&mut server, &window.server_surface);
+        let pad = Pad("pad");
+        assert_eq!(server.state.stack.active_workspace(), 1);
+        touchpad_swipe(&mut server, pad, 3, -120.0, 6.0, false);
+        assert_eq!(server.state.stack.active_workspace(), 2, "swipe left goes to the next workspace");
+        assert!(matches!(server.state.osd.as_ref().map(|osd| &osd.kind),
+            Some(crate::osd::OsdKind::Workspace { active: 2, .. })));
+        touchpad_swipe(&mut server, pad, 4, 120.0, -6.0, false);
+        assert_eq!(server.state.stack.active_workspace(), 1, "swipe right goes back");
+        assert!(matches!(server.state.osd.as_ref().map(|osd| &osd.kind),
+            Some(crate::osd::OsdKind::Workspace { active: 1, .. })));
+        // Workspace 1 is the lower edge: another rightward swipe stays put.
+        touchpad_swipe(&mut server, pad, 3, 120.0, 0.0, false);
+        assert_eq!(server.state.stack.active_workspace(), 1);
+        server.roundtrip(&mut client);
+        assert!(client.data.swipe_events.is_empty(), "desktop-owned swipes never reach clients");
+    }
+
+    #[test]
+    fn short_cancelled_and_disabled_swipes_do_nothing_and_disabled_swipes_forward() {
+        let mut server = TestServer::new();
+        let mut client = server.connect();
+        let window = server.window(&mut client, 300, 200);
+        let _objects = subscribe(&mut server, &mut client);
+        focus(&mut server, &window.server_surface);
+        let pad = Pad("pad");
+        touchpad_swipe(&mut server, pad, 3, -30.0, 0.0, false);
+        touchpad_swipe(&mut server, pad, 3, -150.0, 0.0, true);
+        assert_eq!(server.state.stack.active_workspace(), 1);
+        assert!(server.state.osd.is_none());
+        server.state.config.touchpad_gestures = false;
+        touchpad_swipe(&mut server, pad, 3, -150.0, 0.0, false);
+        assert_eq!(server.state.stack.active_workspace(), 1, "disabled gestures never switch");
+        server.roundtrip(&mut client);
+        assert!(matches!(client.data.swipe_events.first(), Some(swipe::Event::Begin { fingers: 3, .. })),
+            "disabled gestures are forwarded to the focused client: {:?}", client.data.swipe_events);
+        assert!(matches!(client.data.swipe_events.last(), Some(swipe::Event::End { cancelled: 0, .. })));
+    }
+
+    #[test]
+    fn two_finger_swipes_still_reach_clients_with_desktop_gestures_enabled() {
+        let mut server = TestServer::new();
+        let mut client = server.connect();
+        let window = server.window(&mut client, 300, 200);
+        let _objects = subscribe(&mut server, &mut client);
+        focus(&mut server, &window.server_surface);
+        touchpad_swipe(&mut server, Pad("pad"), 2, -150.0, 0.0, false);
+        assert_eq!(server.state.stack.active_workspace(), 1);
+        server.roundtrip(&mut client);
+        assert!(matches!(client.data.swipe_events.first(), Some(swipe::Event::Begin { fingers: 2, .. })));
+    }
+
+    #[test]
+    fn three_finger_swipe_up_opens_overview_and_down_closes_it() {
+        let mut server = TestServer::new();
+        let mut client = server.connect();
+        let window = server.window(&mut client, 300, 200);
+        focus(&mut server, &window.server_surface);
+        let pad = Pad("pad");
+        touchpad_swipe(&mut server, pad, 3, 4.0, 120.0, false);
+        assert!(server.state.overview.is_none(), "downward swipe does not open Overview");
+        touchpad_swipe(&mut server, pad, 3, 4.0, -120.0, false);
+        assert!(server.state.overview.is_some(), "swipe up opens Overview");
+        assert!(server.state.osd.is_none(), "opening Overview is not a workspace change");
+        touchpad_swipe(&mut server, pad, 3, 0.0, -120.0, false);
+        assert!(server.state.overview.is_some(), "swipe up while open changes nothing");
+        touchpad_swipe(&mut server, pad, 3, 0.0, 120.0, true);
+        assert!(server.state.overview.is_some(), "cancelled swipe changes nothing");
+        touchpad_swipe(&mut server, pad, 3, 0.0, 120.0, false);
+        assert!(server.state.overview.is_none(), "swipe down closes Overview");
+    }
+
+    #[test]
+    fn viewport_layouts_keep_three_finger_horizontal_swipes_for_the_viewport() {
+        let mut server = TestServer::new();
+        let mut client = server.connect();
+        let window = server.window(&mut client, 300, 200);
+        let _second = server.window(&mut client, 300, 200);
+        focus(&mut server, &window.server_surface);
+        server.state.stack.enable_viewport();
+        assert!(server.state.stack.viewport_enabled());
+        let pad = Pad("pad");
+        touchpad_swipe(&mut server, pad, 3, -240.0, 0.0, false);
+        assert_eq!(server.state.stack.active_workspace(), 1, "three-finger horizontal belongs to the viewport");
+        touchpad_swipe(&mut server, pad, 4, -240.0, 0.0, false);
+        assert_eq!(server.state.stack.active_workspace(), 2, "four fingers still switch workspaces");
+        server.state.switch_workspace(1);
+        server.state.stack.enable_viewport();
+        touchpad_swipe(&mut server, pad, 3, 2.0, -120.0, false);
+        assert!(server.state.overview.is_some(), "three-finger vertical still opens Overview");
     }
 }

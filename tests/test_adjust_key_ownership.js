@@ -8,6 +8,7 @@ const Qt={Key_Left:1,Key_Right:2,Key_Up:3,Key_Down:4,Key_Home:5,Key_End:6,Key_Pa
     NoModifier:0,ShiftModifier:1,KeypadModifier:2,ControlModifier:4};
 function fixture(pointer){
     const scope={Qt,pressed:pointer,pointerArmed:pointer,releasePending:false,pointerInvalidated:false,
+        editEpoch:{},keyWriting:false,terminalWriting:false,
         value:1.75,writes:0,commit(){scope.writes++},row:{keyTarget(key,mods,value){
             if(mods&Qt.ControlModifier)return NaN;
             if(key===Qt.Key_Right)return value+0.05;

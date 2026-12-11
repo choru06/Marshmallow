@@ -34,6 +34,7 @@ class ArchiveHost(AppHost):
         self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='mallow-archive')
         self._future = None
         self._kind = ''
+        self._closed = False
         self._cancel = Event()
         self._lock = Lock()
         self._progress = (0, 0)
@@ -64,12 +65,11 @@ class ArchiveHost(AppHost):
 
     @Slot(result=bool)
     def verifyArchive(self):
-        if self.archiveBusy or self._mode != 'extract' or self._expected is None:
+        if self._closed or self.archiveBusy or self._mode != 'extract' or self._expected is None:
             return False
         source, expected = self._source, self._expected
         self._verified = False
-        self._start('verify', lambda: verify_zip(source, expected, self._cancel, self._report))
-        return True
+        return self._start('verify', lambda: verify_zip(source, expected, self._cancel, self._report))
 
     @Property(str, notify=archiveChanged)
     def archiveStatus(self):
@@ -81,7 +81,8 @@ class ArchiveHost(AppHost):
 
     @Property(bool, notify=archiveChanged)
     def archiveReady(self):
-        return self._expected is not None and self._destination_id is not None and not self.archiveBusy
+        return (not self._closed and self._expected is not None
+                and self._destination_id is not None and not self.archiveBusy)
 
     @Property(float, notify=archiveChanged)
     def archiveProgress(self):
@@ -94,9 +95,13 @@ class ArchiveHost(AppHost):
         with self._lock:
             return self._progress[1] > 0
 
-    def _message(self, value):
+    def _message(self, value, *, catalog_changed=False):
+        # Commit state before either synchronous observer can start a new job.
         self._status = value
-        self.archiveChanged.emit()
+        if catalog_changed:
+            self.archiveCatalogChanged.emit()
+        if not self._closed:
+            self.archiveChanged.emit()
 
     def _reset_source(self):
         had_catalog = bool(self._catalog)
@@ -104,41 +109,39 @@ class ArchiveHost(AppHost):
         self._expected = None
         self._catalog = {}
         self._verified = False
-        if had_catalog:
-            self.archiveCatalogChanged.emit()
+        return had_catalog
 
     @Slot(str)
     def setArchiveMode(self, mode):
-        if self.archiveBusy or mode not in ('create', 'extract') or mode == self._mode:
+        if self._closed or self.archiveBusy or mode not in ('create', 'extract') or mode == self._mode:
             return
         self._mode = mode
-        self._reset_source()
-        self._message('')
+        self._message('', catalog_changed=self._reset_source())
 
     @Slot(QUrl, result=bool)
     def chooseArchiveSource(self, url):
-        if self.archiveBusy:
+        if self._closed or self.archiveBusy:
             return False
-        self._reset_source()
+        catalog_changed = self._reset_source()
         try:
             source = local(url)
             expected = capture(source, False if self._mode == 'extract' else None)
             if self._mode == 'extract' and Path(source).suffix.lower() != '.zip':
                 raise ValueError('ZIP required')
         except (OSError, ValueError):
-            self._message('지원하는 로컬 파일 또는 폴더를 선택하세요.')
+            self._message('지원하는 로컬 파일 또는 폴더를 선택하세요.', catalog_changed=catalog_changed)
             return False
         self._source = source
         if self._mode == 'create':
             self._expected = expected
-            self._message('')
-        else:
-            self._start('inspect', lambda: (expected, inspect_zip(source, expected, self._cancel)))
-        return True
+            self._message('', catalog_changed=catalog_changed)
+            return True
+        return self._start('inspect', lambda: (expected, inspect_zip(source, expected, self._cancel)),
+                           catalog_changed=catalog_changed)
 
     @Slot(QUrl, result=bool)
     def chooseArchiveDestination(self, url):
-        if self.archiveBusy:
+        if self._closed or self.archiveBusy:
             return False
         self._destination = ''
         self._destination_id = None
@@ -156,14 +159,27 @@ class ArchiveHost(AppHost):
         with self._lock:
             self._progress = (done, total)
 
-    def _start(self, kind, work):
+    def _start(self, kind, work, *, catalog_changed=False):
+        if self._closed or self.archiveBusy:
+            return False
         self._cancel.clear()
         self._report(0, 0)
-        self._kind = kind
-        self._future = self._pool.submit(work)
-        self._message('ZIP 목록 검사 중…' if kind == 'inspect' else 'ZIP 데이터 및 CRC 검사 중…' if kind == 'verify' else '작업 중… 완성된 결과만 공개합니다.')
+        try:
+            future = self._pool.submit(work)
+        except (OSError, RuntimeError):
+            # A rejected submission can already be queued. Never let a later
+            # request execute an archive creation/extraction the user saw fail.
+            self._cancel.set()
+            self._pool.shutdown(wait=False, cancel_futures=True)
+            self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='mallow-archive')
+            self._message('압축 작업을 시작하지 못했습니다. 다시 시도하세요.', catalog_changed=catalog_changed)
+            return False
+        self._kind, self._future = kind, future
         self._poll.start()
-        self._completion.watch(self._future)
+        self._completion.watch(future)
+        self._message('ZIP 목록 검사 중…' if kind == 'inspect' else 'ZIP 데이터 및 CRC 검사 중…' if kind == 'verify' else '작업 중… 완성된 결과만 공개합니다.',
+                      catalog_changed=catalog_changed)
+        return True
 
     @Slot(str, bool, result=bool)
     def runArchive(self, name, stored):
@@ -178,9 +194,8 @@ class ArchiveHost(AppHost):
         source, expected = self._source, self._expected
         destination, dest_id = self._destination, self._destination_id
         args = (source, expected, destination, dest_id, name, self._cancel, self._report)
-        self._start('operation', lambda: create_zip(*args, compression=zipfile.ZIP_STORED if stored else zipfile.ZIP_DEFLATED)
-                    if create else extract_zip(*args))
-        return True
+        return self._start('operation', lambda: create_zip(*args, compression=zipfile.ZIP_STORED if stored else zipfile.ZIP_DEFLATED)
+                           if create else extract_zip(*args))
 
     @Slot()
     def cancelArchive(self):
@@ -193,17 +208,21 @@ class ArchiveHost(AppHost):
             self.archiveChanged.emit()
 
     def _finish(self):
-        if self._future is None or not self._future.done():
+        if self._closed or self._future is None or not self._future.done():
             return
         self._poll.stop()
         future, self._future = self._future, None
+        kind, self._kind = self._kind, ''
         try:
             value = future.result()
-            if self._kind == 'inspect':
+            # Read-only results must not authorize extraction or claim a
+            # verified CRC after cancellation; committed writes still count.
+            if kind in ('inspect', 'verify') and self._cancel.is_set():
+                raise CopyCancelled('cancelled')
+            if kind == 'inspect':
                 self._expected, self._catalog = value
-                self.archiveCatalogChanged.emit()
-                self._message('목록 검사 완료 · 실제 데이터 무결성은 해제할 때 확인합니다.')
-            elif self._kind == 'verify':
+                self._message('목록 검사 완료 · 실제 데이터 무결성은 해제할 때 확인합니다.', catalog_changed=True)
+            elif kind == 'verify':
                 self._verified = True
                 self._message(f'{value}개 항목 검사 완료 · 파일을 추출하지 않았습니다.')
             else:
@@ -216,8 +235,12 @@ class ArchiveHost(AppHost):
             self._message('작업 실패 · 경로, 권한, 원본 변경, ZIP 형식 및 용량 한도를 확인하세요. 자동 재시도하지 마세요.')
 
     def close_archive(self):
+        if self._closed:
+            return
+        self._closed = True
         self._completion.close()
         self._poll.stop()
         self._cancel.set()
         self._pool.shutdown(wait=True, cancel_futures=True)
         self._future = None
+        self._kind = ''
