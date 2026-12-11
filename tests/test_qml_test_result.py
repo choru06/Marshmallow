@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
 import unittest
-from qml_test_result import inspect_result, valid_case
+from qml_test_result import crash_target, inspect_result, valid_case
 
 
 class QuickTestResultTests(unittest.TestCase):
@@ -39,6 +39,47 @@ class QuickTestResultTests(unittest.TestCase):
         self.assertTrue(valid_case(self.CASE))
         for case in ("--help", "test_case", "Test::initTestCase", "Test::test_a; echo hi", "A::test_a\nB::test_b"):
             self.assertFalse(valid_case(case))
+
+
+class QuickTestCrashTargetTests(unittest.TestCase):
+    SIGNAL = "Received signal 11 (SIGSEGV), code 1, at instruction address 0x123, accessing address 0x0\n"
+    CURRENT = "ControlCenterActions::test_bluetooth_pairing_hidden_without_daemon_capability"
+    PREVIOUS = QuickTestResultTests.CASE
+
+    def crash(self, case):
+        return self.SIGNAL + "         " + case + " function time: 0ms, total time: 1306ms\n"
+
+    def test_current_crash_not_previous_pass_is_targeted(self):
+        output = ("[accessibility]\n" + QuickTestResultTests.TOTALS + "[controls]\n" +
+                  QuickTestResultTests.PASS + self.crash(self.CURRENT))
+        self.assertEqual(crash_target(output), ("controls", self.CURRENT))
+
+    def test_previous_crash_and_accessibility_are_supported(self):
+        self.assertEqual(crash_target("[controls]\n" + self.crash(self.PREVIOUS)),
+                         ("controls", self.PREVIOUS))
+        case = "ShellAccessibility::test_keyboard_focus_ring_tracks_high_contrast"
+        self.assertEqual(crash_target("[accessibility]\n" + self.crash(case)), ("accessibility", case))
+
+    def test_last_identified_crash_survives_later_suite_output(self):
+        output = ("[controls]\n" + self.crash(self.PREVIOUS) + "[controls]\n" +
+                  self.crash(self.CURRENT) + "[accessibility]\n" + QuickTestResultTests.TOTALS)
+        self.assertEqual(crash_target(output), ("controls", self.CURRENT))
+
+    def test_ordinary_failure_and_unattributed_crash_never_guess(self):
+        for output in (QuickTestResultTests.PASS + self.crash(self.CURRENT),
+                       "[controls]\nFAIL!  : " + self.CURRENT + "()\n",
+                       "[controls]\n" + self.SIGNAL + "unrelated output\n" + self.crash(self.CURRENT).splitlines()[1],
+                       "[controls]\n" + QuickTestResultTests.PASS + self.SIGNAL + "[accessibility]\n" + self.crash(self.CURRENT).splitlines()[1],
+                       "[other]\n" + self.crash(self.CURRENT)):
+            with self.subTest(output=output):
+                self.assertIsNone(crash_target(output))
+
+    def test_malformed_or_option_selectors_are_never_dispatched(self):
+        for case in ("--help", "ControlCenterActions::cleanupTestCase",
+                     "ControlCenterActions::test_x;echo", "ControlCenterActions::test_x $(id)",
+                     "ControlCenterActions::test_한글"):
+            with self.subTest(case=case):
+                self.assertIsNone(crash_target("[controls]\n" + self.crash(case)))
 
 
 if __name__ == "__main__":

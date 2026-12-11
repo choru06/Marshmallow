@@ -263,26 +263,32 @@ jobs:
           python3 -m venv "$qt_environment"
           "$qt_environment/bin/python" -m pip install --disable-pip-version-check PySide6-Essentials==6.10.2
           "$qt_environment/bin/python" -B tests/shell_components.py --require-runtime --suite accessibility --suite controls 2>&1 | tee "$RUNNER_TEMP/mm-qt610.log"
-      - name: Qt 6.10 블루투스 크래시 재현 / Isolate Bluetooth crash
+      - name: Qt 6.10 네이티브 크래시 재현 / Isolate reported native crash
         if: failure()
-        timeout-minutes: 4
+        timeout-minutes: 5
         shell: bash
         run: |
           log="$RUNNER_TEMP/mm-qt610.log"
-          if ! test -f "$log" || ! grep -q 'ControlCenterActions::test_bluetooth_battery_is_optional_and_does_not_change_actions function time:' "$log"; then
-            echo "Known Bluetooth crash not observed; no targeted diagnostic needed."
+          python="$RUNNER_TEMP/marshmallow-qt610/bin/python"
+          if ! test -s "$log" || ! test -x "$python"; then
+            echo "No Qt compatibility log or interpreter available for diagnostics."
             exit 0
           fi
-          python="$RUNNER_TEMP/marshmallow-qt610/bin/python"
+          target=$("$python" -B tests/qml_test_result.py "$log")
+          if [ -z "$target" ]; then
+            echo "No attributed native Qt crash found; no targeted diagnostic needed."
+            exit 0
+          fi
+          read -r suite case_name <<< "$target"
+          echo "Isolating $suite / $case_name"
           if ! command -v gdb >/dev/null; then
             sudo apt-get install --no-install-recommends -y gdb
           fi
-          case_name=ControlCenterActions::test_bluetooth_battery_is_optional_and_does_not_change_actions
           # The original compatibility step remains failed regardless of diagnostics.
           set +e
-          "$python" -B tests/shell_components.py --require-runtime --suite controls --case "$case_name" --native-backtrace
+          "$python" -B tests/shell_components.py --require-runtime --suite "$suite" --case "$case_name" --native-backtrace
           echo "Isolated native result: $?"
-          QV4_FORCE_INTERPRETER=1 "$python" -B tests/shell_components.py --require-runtime --suite controls --case "$case_name" --native-backtrace
+          QV4_FORCE_INTERPRETER=1 "$python" -B tests/shell_components.py --require-runtime --suite "$suite" --case "$case_name" --native-backtrace
           echo "Isolated interpreter result: $?"
 
   shader-pixels:
