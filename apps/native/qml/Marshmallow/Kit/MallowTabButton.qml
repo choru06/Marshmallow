@@ -99,7 +99,7 @@ TabButton {
                     xScale: pressMotion.scaleX; yScale: pressMotion.scaleY },
             Rotation { origin.x: face.width / 2; origin.y: face.height / 2; angle: pressMotion.rotation }
         ]
-        radius: Math.min(control.theme.radius, width / 2, height / 2)
+        inheritedRadius: 9
         // Preserve the selected marker even when the tab cannot be activated.
         border.width: control.visualFocus ? 2 : !control.enabled && control.checked ? 1 : 0
         border.color: !control.enabled ? control.theme.muted : control.down ? control.contentInk
@@ -108,6 +108,20 @@ TabButton {
             theme: control.theme
             motion: pressMotion
             corner: parent.radius
+        }
+        // Raised-glass top rim on the active tab.
+        Rectangle {
+            objectName: "mallowTabSpecular"
+            anchors.top: parent.top
+            anchors.topMargin: 1
+            anchors.horizontalCenter: parent.horizontalCenter
+            width: Math.max(0, parent.width - 2 * Math.max(2, parent.radius * 0.7))
+            height: 1
+            color: control.theme.dark === true ? Qt.rgba(1, 1, 1, 0.14) : Qt.rgba(1, 1, 1, 0.5)
+            visible: control.checked && control.enabled && !control.down
+                && control.theme.reduceTransparency !== true && control.theme.highContrast !== true
+            enabled: false
+            Accessible.ignored: true
         }
         Rectangle {
             objectName: "mallowTabSeal"
@@ -119,6 +133,9 @@ TabButton {
             // Same contrast-checked foreground as the label. A disabled
             // selected tab remains distinguishable from other disabled tabs.
             color: control.contentInk
+            // The filled active tab already marks selection; the bar stays in
+            // the tree (state contract) but is not painted.
+            opacity: 0
             visible: control.checked && width >= 4 && height >= 2
             enabled: false
             Accessible.ignored: true

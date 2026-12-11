@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 .pragma library
+.import "RecentOpenLogic.js" as RecentOpen
 
 var limit = 20;
 
@@ -87,11 +88,11 @@ function favoriteMatches(values, query) {
     return direct.concat(parent);
 }
 
-// The helper resolves the canonical saved path, not an arbitrary URI.
+// The helper returns pathlib.Path.as_uri(), just as the recent-file helper
+// does. Compare that canonical encoding before handing it to the desktop
+// opener; decoding alone would also accept escaped separators or raw spaces.
 function acceptedUri(uri, path) {
-    if (!path || folderPath(path) !== path || typeof uri !== "string"
-            || !uri.startsWith("file:///") || /[?#\x00-\x1f]/.test(uri)) return false;
-    try { return decodeURIComponent(uri.slice(7)) === path; } catch (_) { return false; }
+    return !!path && folderPath(path) === path && RecentOpen.matches(path, uri);
 }
 
 

@@ -1,4 +1,5 @@
 import QtQuick
+import "ThemeCatalog.js" as Catalog
 import QtQuick.Layouts
 
 // Rows that belong together share one quiet card and are separated by a hairline.
@@ -8,7 +9,7 @@ MaterialSurface {
     default property alias rows: column.data
     Layout.fillWidth: true
     implicitHeight: column.implicitHeight
-    radius: Math.min(typeof theme.surfaceRoundness === "number" ? theme.surfaceRoundness : theme.radius,
+    radius: Math.min(Catalog.roleRadius(theme,"panel",typeof theme.surfaceRoundness === "number" ? theme.surfaceRoundness : theme.radius),
                      width / 2, height / 2)
     decorative: false
     color: theme.card

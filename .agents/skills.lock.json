@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "reviewed_on": "2026-12-05",
+  "reviewed_on": "2026-12-10",
   "review_timezone": "Asia/Seoul",
   "canonical_root": ".agents/skills",
   "alias_roots": [
@@ -30,6 +30,14 @@
       "stars": 139,
       "pushed_at": "2026-12-03T23:21:57Z",
       "default_branch_commit_at": "2026-12-03T23:21:43Z",
+      "license": "MIT"
+    },
+    "emil": {
+      "repository": "emilkowalski/skills",
+      "revision": "5feb47473c2b4f0b160c7d82f5361e0669e6864f",
+      "stars": 64206,
+      "pushed_at": "2026-12-09T22:41:41Z",
+      "default_branch_commit_at": "2026-12-09T22:41:41Z",
       "license": "MIT"
     }
   },
@@ -343,6 +351,127 @@
           "upstream_path": "skills/rust-best-practices/references/chapter_09.md",
           "upstream_sha256": "bdd59af111d402e4385c77e26fa6d53fc113e40ef678a9cf7aaff221e5c21917",
           "sha256": "032d7f5e3593574ac09313506ded54aa662af768f08b84de7fc3f47ee996a758"
+        }
+      }
+    },
+    "apple-design": {
+      "source": "emil",
+      "upstream_path": "skills/apple-design",
+      "upstream_url": "https://github.com/emilkowalski/skills/tree/5feb47473c2b4f0b160c7d82f5361e0669e6864f/skills/apple-design",
+      "last_change_commit": "5feb47473c2b4f0b160c7d82f5361e0669e6864f",
+      "last_changed_at": "2026-12-09T22:41:41Z",
+      "adaptations": [
+        "Bundle the upstream root MIT license as LICENSE.txt."
+      ],
+      "files": {
+        "LICENSE.txt": {
+          "upstream_path": "LICENSE",
+          "upstream_sha256": "4ff5bdb7887ec1435c9cab0e8d1a7caee704d894d65c2a008ccc68b1cc2f260b",
+          "sha256": "4ff5bdb7887ec1435c9cab0e8d1a7caee704d894d65c2a008ccc68b1cc2f260b"
+        },
+        "SKILL.md": {
+          "upstream_path": "skills/apple-design/SKILL.md",
+          "upstream_sha256": "6be1c6ff92c14e4d254c31ef92ef135b6f2c57552b463779ef4136fbdb2f07b8",
+          "sha256": "6be1c6ff92c14e4d254c31ef92ef135b6f2c57552b463779ef4136fbdb2f07b8"
+        }
+      }
+    },
+    "improve-animations": {
+      "source": "emil",
+      "upstream_path": "skills/improve-animations",
+      "upstream_url": "https://github.com/emilkowalski/skills/tree/5feb47473c2b4f0b160c7d82f5361e0669e6864f/skills/improve-animations",
+      "last_change_commit": "5feb47473c2b4f0b160c7d82f5361e0669e6864f",
+      "last_changed_at": "2026-12-09T22:41:41Z",
+      "adaptations": [
+        "Bundle the upstream root MIT license as LICENSE.txt."
+      ],
+      "files": {
+        "AUDIT.md": {
+          "upstream_path": "skills/improve-animations/AUDIT.md",
+          "upstream_sha256": "90312d201cd8ce7dc8add4147570cd47cdb6c901e9980951d9f7b4851b738524",
+          "sha256": "90312d201cd8ce7dc8add4147570cd47cdb6c901e9980951d9f7b4851b738524"
+        },
+        "LICENSE.txt": {
+          "upstream_path": "LICENSE",
+          "upstream_sha256": "4ff5bdb7887ec1435c9cab0e8d1a7caee704d894d65c2a008ccc68b1cc2f260b",
+          "sha256": "4ff5bdb7887ec1435c9cab0e8d1a7caee704d894d65c2a008ccc68b1cc2f260b"
+        },
+        "PLAN-TEMPLATE.md": {
+          "upstream_path": "skills/improve-animations/PLAN-TEMPLATE.md",
+          "upstream_sha256": "e25250c49937e183cca5bc42a057d9f5407a0cacd30d0aad1a4b6d59d7b2a844",
+          "sha256": "e25250c49937e183cca5bc42a057d9f5407a0cacd30d0aad1a4b6d59d7b2a844"
+        },
+        "SKILL.md": {
+          "upstream_path": "skills/improve-animations/SKILL.md",
+          "upstream_sha256": "711100587cd5afcc84104cd449f95e36773fd9a678df03f0295c109c27ec5b75",
+          "sha256": "711100587cd5afcc84104cd449f95e36773fd9a678df03f0295c109c27ec5b75"
+        }
+      }
+    },
+    "qt-qml-review": {
+      "source": "qt",
+      "upstream_path": "skills/qt-qml-review",
+      "upstream_url": "https://github.com/TheQtCompanyRnD/agent-skills/tree/6b14b705c2cda548cf7d40d0473320ffea5bb642/skills/qt-qml-review",
+      "last_change_commit": "c498f6c624a9e9ace78fcb2639c0c4cd8ce6d00e",
+      "last_changed_at": "2026-10-16T13:23:14Z",
+      "adaptations": [],
+      "files": {
+        "LICENSE.txt": {
+          "upstream_path": "skills/qt-qml-review/LICENSE.txt",
+          "upstream_sha256": "886cf7a2a54af4903496fe19ad022766525b7612d8b1adfd59dac7e90a483604",
+          "sha256": "886cf7a2a54af4903496fe19ad022766525b7612d8b1adfd59dac7e90a483604"
+        },
+        "SKILL.md": {
+          "upstream_path": "skills/qt-qml-review/SKILL.md",
+          "upstream_sha256": "c88ccaae48eff046582f582291ff420dde47b85bd4eeb52436c9b47aba96382c",
+          "sha256": "c88ccaae48eff046582f582291ff420dde47b85bd4eeb52436c9b47aba96382c"
+        },
+        "platforms/windsurf.md": {
+          "upstream_path": "skills/qt-qml-review/platforms/windsurf.md",
+          "upstream_sha256": "d57c46842379136004eb5aa2f76749dee751d7eaa9e766b51e085eb6a3a65ff4",
+          "sha256": "d57c46842379136004eb5aa2f76749dee751d7eaa9e766b51e085eb6a3a65ff4"
+        },
+        "references/agent-rules.md": {
+          "upstream_path": "skills/qt-qml-review/references/agent-rules.md",
+          "upstream_sha256": "19c2f4cd5e6e4473360d22ced0c0f0e0739ba143205c8a0ded0fee370b713778",
+          "sha256": "19c2f4cd5e6e4473360d22ced0c0f0e0739ba143205c8a0ded0fee370b713778"
+        },
+        "references/lint-scripts/qt_qml_lint.py": {
+          "upstream_path": "skills/qt-qml-review/references/lint-scripts/qt_qml_lint.py",
+          "upstream_sha256": "beaac8c7047211963d59b8121d5144708bee9cf7e6f5c53b111a38d99ac5e336",
+          "sha256": "beaac8c7047211963d59b8121d5144708bee9cf7e6f5c53b111a38d99ac5e336"
+        },
+        "references/qt-qml-review-checklist.md": {
+          "upstream_path": "skills/qt-qml-review/references/qt-qml-review-checklist.md",
+          "upstream_sha256": "3af238df9b983e3c4c71676c35d0bfeb61208d68cd15a3908d71b42e59951ae1",
+          "sha256": "3af238df9b983e3c4c71676c35d0bfeb61208d68cd15a3908d71b42e59951ae1"
+        }
+      }
+    },
+    "review-animations": {
+      "source": "emil",
+      "upstream_path": "skills/review-animations",
+      "upstream_url": "https://github.com/emilkowalski/skills/tree/5feb47473c2b4f0b160c7d82f5361e0669e6864f/skills/review-animations",
+      "last_change_commit": "0f2e23b32bb1265e84cff8d3e75785fec953fb1b",
+      "last_changed_at": "2026-11-13T17:46:26Z",
+      "adaptations": [
+        "Bundle the upstream root MIT license as LICENSE.txt."
+      ],
+      "files": {
+        "LICENSE.txt": {
+          "upstream_path": "LICENSE",
+          "upstream_sha256": "4ff5bdb7887ec1435c9cab0e8d1a7caee704d894d65c2a008ccc68b1cc2f260b",
+          "sha256": "4ff5bdb7887ec1435c9cab0e8d1a7caee704d894d65c2a008ccc68b1cc2f260b"
+        },
+        "SKILL.md": {
+          "upstream_path": "skills/review-animations/SKILL.md",
+          "upstream_sha256": "9ceb5072ce5d5e51b07efa60817c66d06fc6492b7900b44dff5ff0f8f7bcf188",
+          "sha256": "9ceb5072ce5d5e51b07efa60817c66d06fc6492b7900b44dff5ff0f8f7bcf188"
+        },
+        "STANDARDS.md": {
+          "upstream_path": "skills/review-animations/STANDARDS.md",
+          "upstream_sha256": "2d2c28e9fe98dd55a879bafa1684827c812eb31f6b63fe578141d3978ddc664e",
+          "sha256": "2d2c28e9fe98dd55a879bafa1684827c812eb31f6b63fe578141d3978ddc664e"
         }
       }
     }

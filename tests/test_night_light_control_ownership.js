@@ -3,7 +3,7 @@ const fs=require("node:fs"),path=require("node:path"),test=require("node:test"),
 const source=fs.readFileSync(path.join(__dirname,"../companion-shell/standalone/NightLightState.qml"),"utf8");
 function fixture(){
     const calls=[],later=[];
-    const s={controlGate:{launching:false,finishing:false},destroying:false,settings:{enabled:true},desired:4000,
+    const s={helperGate:{pending:false,launching:false,retiring:false},controlGate:{launching:false,finishing:false},destroying:false,settings:{enabled:true},desired:4000,
         supported:true,backend:"hyprsunset",liveAdjust:true,programs:{hyprctl:"hyprctl"},applied:0,
         external:false,attachTried:false,gaveUp:false,failures:0,message:"",phase:"off",helperStopping:false,helperReady:false,
         helper:{running:false},retryTimer:{running:false,stop(){}},
@@ -15,7 +15,7 @@ function fixture(){
         stopHelper(){calls.push(["stop"]);this.helperStopping=true;}};
     let running=false;
     Object.defineProperty(s.control,"running",{get:()=>running,set:v=>{running=v;if(v)calls.push(["control",s.control.kelvin]);}});
-    const names=["controlPending","reconcile","runControl","finishControl"].filter(n=>source.includes("    function "+n+"("));
+    const names=["controlPending","reconcile","runControl","finishControl","helperPending"].filter(n=>source.includes("    function "+n+"("));
     const fns=names.map(n=>{const i=source.indexOf("    function "+n+"(");return source.slice(i,source.indexOf("\n    }",i)+6);}).join("\n");
     Object.assign(s,new Function("s","with(s){"+fns+";return {"+names.join(",")+"}}")(s));
     s.calls=calls;s.flush=()=>{let count=0;while(later.length){if(++count>30)throw Error("unbounded callback loop");later.shift()();}};
@@ -67,4 +67,64 @@ test("publishing attachTried cannot start a helper before attach reservation",()
     const s=fixture();during(s,"attachTried",()=>s.reconcile());s.reconcile();
     assert.deepEqual(s.calls,[["control",4000]]);
     assert.equal(s.control.purpose,"attach");
+});
+
+function helperFixture(){
+    const s=fixture();
+    s.backend="gammastep";s.liveAdjust=false;s.programs.gammastep="gammastep";
+    s.helperTemperature=0;s.helperStarted=0;s.helperReady=false;
+    const timer=()=>({running:false,interval:0,restart(){this.running=true},stop(){this.running=false}});
+    s.settle=timer();s.stopDeadline=timer();s.retryTimer=timer();
+    s.Logic.helperCommand=(_role,_program,k)=>["gammastep",String(k)];
+    s.Logic.maxRestarts=4;s.Logic.restartDelay=n=>2000*2**(n-1);
+    let running=false;
+    s.helper={command:[],signal(n){s.calls.push(["signal",n]);}};
+    Object.defineProperty(s.helper,"running",{get:()=>running,set:v=>{running=v;if(v)s.calls.push(["helper",Number(s.helper.command[1])]);}});
+    const names=["helperPending","startHelper","stopHelper","helperExited","giveUp"].filter(n=>source.includes("    function "+n+"("));
+    const fns=names.map(n=>{const i=source.indexOf("    function "+n+"(");return source.slice(i,source.indexOf("\n    }",i)+6);}).join("\n");
+    Object.assign(s,new Function("s","with(s){"+fns+";return {"+names.join(",")+"}}")(s));
+    return s;
+}
+test("an exited helper must retire before reconcile can dispatch another",()=>{
+    const s=helperFixture();s.reconcile();
+    s.helper.running=false;s.reconcile();
+    assert.deepEqual(s.calls,[["helper",4000]]);
+    s.helperExited();s.flush();
+    assert.equal(s.failures,1);assert.equal(s.retryTimer.running,true);
+    assert.equal(s.helper.running,false);
+});
+test("retirement observers cannot bypass the crash backoff",()=>{
+    const s=helperFixture();s.reconcile();
+    s.helper.running=false;s.applied=4000;
+    during(s,"applied",()=>s.reconcile());
+    s.helperExited();s.flush();
+    assert.deepEqual(s.calls,[["helper",4000]]);
+    assert.equal(s.failures,1);assert.equal(s.retryTimer.running,true);
+});
+test("launch publication cannot start two helpers",()=>{
+    const s=helperFixture();during(s,"phase",()=>s.reconcile());s.reconcile();
+    assert.deepEqual(s.calls,[["helper",4000]]);
+});
+test("disable during helper launch does not dispatch a stale filter",()=>{
+    const s=helperFixture();during(s,"phase",()=>{s.settings={enabled:false};s.desired=0;s.reconcile()});s.reconcile();s.flush();
+    assert.deepEqual(s.calls,[]);
+    assert.equal(s.helper.running,false);assert.equal(s.phase,"off");
+});
+test("synchronous stop completion cannot rearm an old stop deadline",()=>{
+    const s=helperFixture();s.reconcile();s.desired=0;
+    s.helper.signal=n=>{s.calls.push(["signal",n]);s.helper.running=false;s.helperExited()};
+    s.stopHelper();s.flush();
+    assert.equal(s.stopDeadline.running,false);assert.equal(s.helper.running,false);
+    assert.deepEqual(s.calls,[["helper",4000],["signal",15]]);
+});
+test("duplicate exit callbacks do not consume another crash budget",()=>{
+    const s=helperFixture();s.reconcile();s.helper.running=false;s.helperExited();s.helperExited();
+    assert.equal(s.failures,1);assert.equal(s.retryTimer.running,true);
+});
+test("expected helper stop preserves the retry budget and restarts with the current temperature",()=>{
+    const s=helperFixture();s.reconcile();s.helperReady=true;s.desired=3000;
+    s.reconcile();assert.equal(s.helperStopping,true);
+    s.helper.running=false;s.helperExited();s.flush();
+    assert.deepEqual(s.calls,[["helper",4000],["signal",15],["helper",3000]]);
+    assert.equal(s.failures,0);assert.equal(s.retryTimer.running,false);
 });

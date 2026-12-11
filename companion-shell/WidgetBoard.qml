@@ -1,9 +1,11 @@
 pragma ComponentBehavior: Bound
 import QtQuick
+import "ThemeCatalog.js" as Catalog
 import QtQuick.Layouts
 import "WidgetLayout.js" as WidgetLayout
 import "motion.js" as Motion
 import "Format.js" as Format
+import "icons/Fluent.js" as Fluent
 
 // The board also works off screen, independently of the Wayland window around it.
 FocusScope {
@@ -273,6 +275,7 @@ FocusScope {
     // track/player it began on, even when MPRIS changes underneath it.
     component WidgetTransportButton: TouchButton {
         id: transport
+        curve: 12
         required property string transportCommand
         MediaActionGuard {
             control: transport
@@ -292,26 +295,42 @@ FocusScope {
         // of the same gear repeated on every card.
         readonly property bool showSettings: board.shownIds.length > 0 && board.shownIds[0] === widgetId
         default property alias contents: body.data
-        readonly property int inset: board.compact ? 12 : 14
+        readonly property int inset: 16
         implicitHeight: body.implicitHeight + 2 * inset
         // Measure both header variants independently of which card currently
         // owns the settings action. The planner must not feed back on itself.
         readonly property real heightWithoutSettings: implicitHeight - header.implicitHeight + headerTitle.implicitHeight
         readonly property real heightWithSettings: implicitHeight - header.implicitHeight
             + Math.max(headerTitle.implicitHeight, settingsButton.implicitHeight)
-        radius: typeof board.theme.surfaceRoundness === "number" ? board.theme.surfaceRoundness : 24
-        // DesktopWidgets has no compositor blur region; keep its text bed opaque.
-        color: typeof board.theme.surfaceColor === "function"
-               ? board.theme.surfaceColor(false, "widget") : board.shell.panelColor
-        border.color: board.theme.stroke
-        border.width: 1
+        radius: Catalog.roleRadius(board.theme,"widget",16)
+        readonly property color milk: typeof board.theme.surfaceColor === "function"
+            ? board.theme.surfaceColor(false, "widget") : board.theme.card
+        color: Qt.rgba(milk.r, milk.g, milk.b,
+            board.theme.reduceTransparency === true || board.theme.highContrast === true ? 1 : board.theme.isDark ? 0.78 : 0.82)
+        border.color: board.theme.highContrast === true ? board.theme.ink
+            : Qt.rgba(board.theme.ink.r, board.theme.ink.g, board.theme.ink.b, 0.10)
+        border.width: board.theme.highContrast === true ? 2 : 1
+        // Scene-graph hairline: no extra blur pass or animated raster.
+        Rectangle {
+            parent: frame
+            anchors.top: parent.top
+            anchors.topMargin: 1
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.leftMargin: frame.radius
+            anchors.rightMargin: frame.radius
+            height: 1
+            color: Qt.rgba(1, 1, 1, board.theme.isDark ? 0.16 : 0.64)
+            visible: board.theme.highContrast !== true && board.theme.reduceTransparency !== true
+            Accessible.ignored: true
+        }
         ColumnLayout {
             id: body
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.top: parent.top
             anchors.margins: frame.inset
-            spacing: board.compact ? 8 : 10
+            spacing: 8
             RowLayout {
                 id: header
                 Layout.fillWidth: true
@@ -333,9 +352,24 @@ FocusScope {
                     Layout.preferredWidth: 48
                     baseHeight: 48
                     plain: true
-                    curve: 24
+                    curve: 12
                     symbol: "configure"
                     label: "위젯 설정"
+                    contentItem: Item {
+                        transform: Translate {
+                            x: settingsButton.background.contentOffsetX
+                            y: settingsButton.background.contentOffset
+                        }
+                        ShellGlyph {
+                            anchors.centerIn: parent
+                            width: 20
+                            height: 20
+                            theme: board.theme
+                            source: Fluent.urlFor("configure")
+                            tone: board.theme.muted || board.theme.secondary
+                            opacity: settingsButton.hovered || settingsButton.visualFocus || board.theme.highContrast === true ? 1 : 0.52
+                        }
+                    }
                     onClicked: board.openWidgetSettings("")
                 }
             }
@@ -589,7 +623,7 @@ FocusScope {
                 spacing: 12
                 ColumnLayout {
                     Layout.fillWidth: true
-                    spacing: 6
+                    spacing: 8
                     Label {
                         objectName: "widgetTime"
                         text: Qt.locale("ko_KR").toString(board.shell.clock.date, board.theme.widgetClockFormat === "12h" ? "AP h:mm" : "HH:mm")
@@ -641,6 +675,7 @@ FocusScope {
                 theme: board.theme
                 Layout.fillWidth: true
                 baseHeight: 48
+                curve: 12
                 plain: true
                 text: "달력"
                 onClicked: board.openCalendar()
@@ -694,14 +729,15 @@ FocusScope {
                 visible: board.timer.active
                 Layout.fillWidth: true
                 columns: width >= 320 ? 4 : 2
-                columnSpacing: 6
-                rowSpacing: 6
+                columnSpacing: 8
+                rowSpacing: 8
                 TouchButton {
                     id: widgetPause
                     objectName: "widgetTimerPause"
                     theme: board.theme
                     Layout.fillWidth: true
                     baseHeight: 48
+                    curve: 12
                     strong: true
                     symbol: board.timer.paused ? "play" : "pause"
                     text: board.timer.paused ? "계속" : "일시 정지"
@@ -714,6 +750,7 @@ FocusScope {
                     Layout.fillWidth: true
                     Layout.preferredWidth: 66
                     baseHeight: 48
+                    curve: 12
                     plain: true
                     text: "−1분"
                     label: "타이머 1분 빼기"
@@ -727,6 +764,7 @@ FocusScope {
                     Layout.fillWidth: true
                     Layout.preferredWidth: 66
                     baseHeight: 48
+                    curve: 12
                     plain: true
                     text: "+1분"
                     label: "타이머 1분 더하기"
@@ -738,6 +776,7 @@ FocusScope {
                     Layout.fillWidth: true
                     Layout.preferredWidth: 48
                     baseHeight: 48
+                    curve: 12
                     plain: true
                     symbol: "window-close"
                     label: "타이머 취소"
@@ -747,13 +786,14 @@ FocusScope {
             RowLayout {
                 visible: board.timer.finished
                 Layout.fillWidth: true
-                spacing: 6
+                spacing: 8
                 TouchButton {
                     objectName: "widgetTimerRepeat"
                     theme: board.theme
                     visible: board.timer.finished && board.timer.canRepeat === true
                     Layout.fillWidth: true
                     baseHeight: 48
+                    curve: 12
                     strong: true
                     text: "다시"
                     label: visible ? board.clock(board.timer.total) + " 타이머 다시 시작" : text
@@ -771,6 +811,7 @@ FocusScope {
                     theme: board.theme
                     Layout.fillWidth: true
                     baseHeight: 48
+                    curve: 12
                     strong: board.timer.canRepeat !== true
                     plain: board.timer.canRepeat === true
                     text: "휴식 " + board.theme.breakMinutes + "분"
@@ -780,6 +821,7 @@ FocusScope {
                     theme: board.theme
                     Layout.preferredWidth: board.timer.canRepeat === true ? 48 : 72
                     baseHeight: 48
+                    curve: 12
                     plain: true
                     text: "확인"
                     label: "타이머 완료 확인"
@@ -789,7 +831,7 @@ FocusScope {
             RowLayout {
                 visible: !board.timer.active && !board.timer.finished
                 Layout.fillWidth: true
-                spacing: 6
+                spacing: 8
                 Repeater {
                     model: [5, 10]
                     TouchButton {
@@ -797,6 +839,7 @@ FocusScope {
                         theme: board.theme
                         Layout.preferredWidth: 58
                         baseHeight: 48
+                        curve: 12
                         plain: true
                         text: modelData + "분"
                         label: modelData + "분 타이머 시작"
@@ -808,6 +851,7 @@ FocusScope {
                     theme: board.theme
                     Layout.fillWidth: true
                     baseHeight: 48
+                    curve: 12
                     strong: true
                     text: "집중 " + board.theme.focusMinutes + "분"
                     label: board.theme.focusMinutes + "분 집중 시작"
@@ -833,6 +877,7 @@ FocusScope {
                 theme: board.theme
                 Layout.fillWidth: true
                 baseHeight: 48
+                curve: 12
                 plain: true
                 symbol: "edit"
                 text: board.theme.memo.trim() ? "편집" : "메모 쓰기"
@@ -870,6 +915,7 @@ FocusScope {
                     theme: board.theme
                     Layout.fillWidth: true
                     baseHeight: 48
+                    curve: 12
                     plain: true
                     symbol: "skip-back"
                     label: "이전 곡"
@@ -881,6 +927,7 @@ FocusScope {
                     theme: board.theme
                     Layout.fillWidth: true
                     baseHeight: 48
+                    curve: 12
                     strong: true
                     symbol: board.media && board.media.playing ? "pause" : "play"
                     label: board.media && board.media.playing ? "일시 정지" : "재생"
@@ -892,6 +939,7 @@ FocusScope {
                     theme: board.theme
                     Layout.fillWidth: true
                     baseHeight: 48
+                    curve: 12
                     plain: true
                     symbol: "skip-next"
                     label: "다음 곡"

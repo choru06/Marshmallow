@@ -26,7 +26,8 @@ class Harness:
     def __init__(self):
         self._store = Mock()
         self._store.feeds.return_value = [dict(id='a', title='A', url=A), dict(id='b', title='B', url=B)]
-        self._store.unread_counts.return_value = {'a': 1}
+        self._store.feed_snapshot.return_value = [dict(id='a', title='A', unread=1),
+                                                   dict(id='b', title='B', unread=0)]
         self._store.merge.return_value = 'a'
         self._feeds = []
         self._future = self._job = self._batch = None
@@ -34,6 +35,7 @@ class Harness:
         self._batch_readback_failed = 0
         self._batch_cancelled = False
         self._status = ''
+        self._local_readback_failed = False
         self._pool = Mock()
         self._pool.submit.side_effect = lambda *_: finished()
         self._completion = Mock()
@@ -176,7 +178,7 @@ class ReaderHostHandoffTests(unittest.TestCase):
                 if batch:
                     host._store.feeds.return_value = host._store.feeds.return_value[:1]
                 self.assertTrue(host.refreshAllReader() if batch else host.subscribeReader(A))
-                host._store.unread_counts.side_effect = sqlite3.OperationalError('fixture readback failure')
+                host._store.feed_snapshot.side_effect = sqlite3.OperationalError('fixture readback failure')
                 host._finish()
                 self.assertFalse(host.readerBusy)
                 host._store.merge.assert_called_once()

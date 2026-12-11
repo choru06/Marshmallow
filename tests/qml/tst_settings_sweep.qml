@@ -113,6 +113,31 @@ Item {
             mode.chooseIndex(2);
             compare(config.editingOptions.appearanceMode, "dark");
         }
+        function test_hero_actions_fit_narrow_and_large_type() {
+            config.applyOptions(config.normalized({appearanceMode: "light", textScale: 1.3,
+                animationsEnabled: false, reducedMotion: true, highContrast: true}));
+            config.applyThemeRecipe("custard-pudding"); flush();
+            config.applyThemeRecipe("vanilla-souffle"); flush();
+            for (const width of [760, 390, 300]) {
+                workspace.viewport.width = width;
+                wait(50);
+                const undo = control("undoTheme");
+                const save = control("saveThemeCombination");
+                const actions = control("themeHeroActions");
+                verify(undo.enabled);
+                verify(undo.label.indexOf("되돌리기") >= 0);
+                for (const action of [undo, save]) {
+                    verify(action.width >= 48 && action.height >= 48);
+                    const origin = action.mapToItem(actions, 0, 0);
+                    verify(origin.x >= -1 && origin.x + action.width <= actions.width + 1);
+                    compare(truncatedLabels(action).join(" | "), "");
+                }
+                if (undo.text !== undo.label) {
+                    verify(control("themeUndoTarget").visible);
+                    compare(control("themeUndoTarget").text, undo.label);
+                }
+            }
+        }
         function test_evening_hours_live_next_to_the_mode() {
             const hours = findChild(workspace.appearance, "nightStartHourSlider");
             verify(hours !== null);
@@ -216,7 +241,11 @@ Item {
             wait(20);
             compare(control("widgetOverflowNote").visible, false);
             // Reported by a screen's desktop board; runtime only, never saved.
-            config.reportWidgetOverflow("DP-1", ["weather", "tasks"]);
+            const owner = config.allocateWidgetLayoutOwner();
+            const report = {width:1000,height:600,columns:1,compact:false,autoCompact:false,
+                cards:[{id:"clock",x:0,y:0,width:368,height:150}],omitted:["weather","tasks"]};
+            const writes = store.writeCount;
+            config.reportWidgetLayout("DP-1",report,owner);
             wait(20);
             const note = control("widgetOverflowNote");
             compare(note.visible, true);
@@ -225,10 +254,13 @@ Item {
             compare(control("widgetToggle_weather").note, "자리 없음");
             compare(control("widgetToggle_clock").note, "");
             verify(!("widgetOverflow" in config.currentOptions()), "the overflow is not a setting");
-            config.reportWidgetOverflow("DP-1", []);
+            config.releaseWidgetLayout("DP-1",owner);
+            // A delayed report from the retired board must not bring the warning back.
+            config.reportWidgetLayout("DP-1",report,owner);
             wait(20);
             compare(control("widgetOverflowNote").visible, false);
             compare(control("widgetToggle_weather").note, "");
+            compare(store.writeCount,writes);
         }
         function test_widget_rows_survive_unrelated_edits() {
             workspace.appearance.selectedSection = "widgets";
@@ -250,7 +282,7 @@ Item {
         function test_save_look_inline() {
             const trigger = control("saveThemeCombination");
             const field = control("inlineProfileName");
-            compare(trigger.text, "이 모습 저장");
+            compare(trigger.text, "꾸밈 저장");
             verify(!field.visible);
             mouseClick(trigger);
             compare(workspace.appearance.selectedSection, "appearance");

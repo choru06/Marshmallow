@@ -1,5 +1,6 @@
 """Read-only host resource counters and optional AMDGPU sysfs metrics."""
 from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 import os
 import re
 import time
@@ -177,6 +178,28 @@ def _optional_gpu_read(reader, *args):
         return None
 
 
+def _submit_gpu_read(pool, reader, *args):
+    # submit() can enqueue work before failing to start another thread.
+    # Existing workers must not run that unowned provider invocation.
+    gate = Event()
+    accepted = False
+
+    def observe():
+        gate.wait()
+        if accepted:
+            return _optional_gpu_read(reader, *args)
+
+    try:
+        future = pool.submit(observe)
+    except (OSError, RuntimeError):
+        return None
+    else:
+        accepted = True
+        return future
+    finally:
+        gate.set()
+
+
 def _gpu_inventory_stamp(card):
     # The clock may be under the DRM card rather than its PCI device. Both
     # identities, including the driver link, must survive the observation.
@@ -269,9 +292,16 @@ def read_gpus(root=Path('/sys/class/drm'), *, nvidia=False, intel=False):
     jobs = len(intel_targets) + bool(nvidia_targets)
     if jobs > 1:
         with ThreadPoolExecutor(max_workers=jobs, thread_name_prefix='mallow-gpu-detail') as pool:
-            nvidia_future = pool.submit(_optional_gpu_read, query_nvidia) if nvidia_targets else None
-            pending = [(target, pool.submit(_optional_gpu_read, query_intel, root, target[1], target[2]))
-                       for target in intel_targets]
+            nvidia_future = _submit_gpu_read(pool, query_nvidia) if nvidia_targets else None
+            pending = []
+            # Stop starting more workers on resource exhaustion. Join every
+            # accepted job and retain direct metrics for unsampled devices.
+            if not nvidia_targets or nvidia_future is not None:
+                for target in intel_targets:
+                    future = _submit_gpu_read(pool, query_intel, root, target[1], target[2])
+                    if future is None:
+                        break
+                    pending.append((target, future))
             nvidia_rows = nvidia_future.result() if nvidia_future is not None else None
             intel_rows = [(target, future.result()) for target, future in pending]
         # Apply all observations after all readers have finished, so a slow
@@ -344,7 +374,13 @@ class ProcessResourceSampler:
             # after the initial scan. Keep the CPU baseline on this worker
             # and join the GPU reader even if the first observation fails.
             with ThreadPoolExecutor(max_workers=1, thread_name_prefix='mallow-gpu-sample') as pool:
-                gpu = pool.submit(read_gpus, nvidia=nvidia, intel=intel)
+                try:
+                    gpu = pool.submit(read_gpus, nvidia=nvidia, intel=intel)
+                except (OSError, RuntimeError):
+                    # Cancel any queued but unowned job. Continue with cheap
+                    # direct sysfs inventory, not synchronous vendor queries.
+                    pool.shutdown(wait=True, cancel_futures=True)
+                    return self._sample(baseline, nvidia=False, intel=False)
                 return self._sample(baseline, nvidia=nvidia, intel=intel, gpu_future=gpu)
         return self._sample(baseline, nvidia=nvidia, intel=intel)
 

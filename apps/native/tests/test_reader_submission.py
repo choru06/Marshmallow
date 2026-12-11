@@ -20,7 +20,7 @@ class Harness:
         self._store = Mock()
         self._store.feeds.return_value = [dict(id='a', title='A', url=A),
                                           dict(id='b', title='B', url=B)]
-        self._store.unread_counts.return_value = {}
+        self._store.feed_snapshot.return_value = []
         self._store.merge.return_value = 'b'
         self._feeds = []
         self._future = self._job = self._batch = None
@@ -28,6 +28,7 @@ class Harness:
         self._batch_readback_failed = 0
         self._batch_cancelled = False
         self._status = ''
+        self._local_readback_failed = False
         self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='reader-fixture')
         self._completion = Mock()
         self.calls = []

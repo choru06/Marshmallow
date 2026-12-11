@@ -43,6 +43,7 @@ Scope {
     property bool onBatteryPower: false
     readonly property string effectiveGraphicsQuality: graphicsOnBattery && onBatteryPower ? "simple" : graphicsQuality
     property var surfaceOptics: SettingsSchema.normalizeSurfaceOptics({})
+    property var surfaceRadii: SettingsSchema.normalizeSurfaceRadii({})
     property var surfaceMaterials: ({panel: "inherit", dock: "inherit", widget: "inherit", control: "inherit"})
     property var favoriteThemes: []
     // Private local paths, excluded from appearance profiles.
@@ -316,7 +317,17 @@ Scope {
         const selected = ThemeCatalog.effectiveMaterial(materialOptions, role);
         const body = ThemeCatalog.rgb(ThemeCatalog.surfaceTone(palette, selected));
         return Qt.rgba(body[0] / 255, body[1] / 255, body[2] / 255,
-            ThemeCatalog.isTranslucent(selected) && blurAvailable ? translucentOpacity : 1);
+            ThemeCatalog.surfaceAlpha(selected, {opacityPercent: opacityPercent, reduceTransparency: reduceTransparency}, blurAvailable));
+    }
+    // Preserve surfaceColor's stored-opacity contract for existing consumers.
+    // Only native blur hosts use the lighter acrylic fill; fallback RGB/alpha
+    // remain exactly the same as the legacy opaque material.
+    function backdropColor(blurAvailable, role) {
+        const fallback = surfaceColor(false, role);
+        if (!blurAvailable) return fallback;
+        const selected = ThemeCatalog.effectiveMaterial(materialOptions, role);
+        return Qt.rgba(fallback.r, fallback.g, fallback.b, ThemeCatalog.backdropOpacity(
+            {opacityPercent: opacityPercent, reduceTransparency: reduceTransparency, highContrast: highContrast}, selected));
     }
     readonly property color card: palette.card
     readonly property color ink: palette.ink

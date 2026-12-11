@@ -6,6 +6,8 @@
 // `state.rs` (MIT); see PROVENANCE.md.
 
 mod cursor;
+pub(crate) mod backdrop;
+mod backdrop_origins;
 pub use cursor::CursorPaint;
 
 use std::{cell::RefCell, collections::HashMap, fs::File, io::BufWriter, path::Path, time::{Duration, Instant}};
@@ -41,6 +43,7 @@ use smithay::{
     utils::{Buffer, Logical, Physical, Point, Rectangle, Scale, Size, Transform},
     wayland::{
         fractional_scale::with_fractional_scale, session_lock::LockSurface,
+        seat::WaylandFocus,
         shell::wlr_layer::Layer,
     },
 };
@@ -63,12 +66,31 @@ pub(crate) struct StripRenderPreview {
 pub(crate) struct WindowFadeScene {
     pub entering: Vec<(Window, f32)>,
     pub leaving: Vec<LeavingWindow>,
+    pub workspace: Option<WorkspaceScene>,
+    pub modal_dim: Option<ModalDimScene>,
 }
 
 pub(crate) struct LeavingWindow {
     pub window: Window,
     pub rect: Rectangle<i32, Logical>,
     pub alpha: f32,
+    /// Horizontal workspace-glide displacement in logical pixels.
+    pub dx: i32,
+}
+
+/// Pose of the live windows of the workspace being entered.
+pub(crate) struct WorkspaceScene {
+    pub incoming_dx: i32,
+    pub incoming_alpha: f32,
+}
+
+/// Scrim drawn over the parent's visual frame (including negotiated SSD).
+pub(crate) struct ModalDimScene {
+    pub parent: Window,
+    pub rect: Rectangle<i32, Logical>,
+    pub id: Id,
+    pub commit: CommitCounter,
+    pub color: [f32; 4],
 }
 
 pub struct Scene<'a> {
@@ -92,6 +114,7 @@ pub struct Scene<'a> {
     pub named_cursor: Option<(CursorIcon, Point<f64, Logical>)>,
     pub cursor_paint: &'a CursorPaint,
     pub cursor_size: i32,
+    pub cursor_theme: Option<&'a str>,
     pub dnd_icon: Option<(&'a WlSurface, Point<i32, Logical>)>,
     pub previews: [Option<(Rectangle<i32, Logical>, &'a PreviewPaint)>; 2],
     pub assist_cards: Vec<crate::wm::snap_assist::Card<Window>>,
@@ -101,6 +124,14 @@ pub struct Scene<'a> {
     pub(crate) strip_preview: Option<(StripRenderPreview, &'a PreviewPaint, &'a PreviewPaint)>,
     pub(crate) wallpaper: Option<&'a crate::wallpaper::WallpaperPaint>,
     pub(crate) focus_ring: Option<(&'a crate::focus_ring::FocusRingPaint, &'a crate::focus_ring::AppearanceConfig, Option<Window>)>,
+    pub(crate) ssd_titlebars: Option<&'a crate::ssd::Titlebars>,
+    pub(crate) ssd_hover: Option<(Window, crate::ssd::SsdButton)>,
+    /// Live Alt+Tab HUD, drawn above windows and Top layers.
+    pub(crate) switcher: Option<(&'a crate::switcher::WindowSwitcher, &'a crate::switcher::SwitcherPaint)>,
+    /// Frosted OSD capsule with its current fade opacity, above windows and below the cursor.
+    pub(crate) osd: Option<(&'a crate::osd::OsdKind, &'a crate::osd::OsdPaint, f32)>,
+    /// Frosted drag-snap drop zone, drawn just beneath the dragged window.
+    pub(crate) drop_preview: Option<(Window, Rectangle<i32, Logical>)>,
 }
 
 impl<'a> Scene<'a> {
@@ -135,8 +166,13 @@ render_elements! {
     pub SceneElement<R> where R: ImportAll + ImportMem, R::TextureId: 'static;
     Surface=WaylandSurfaceRenderElement<R>,
     Clipped=CropRenderElement<WaylandSurfaceRenderElement<R>>,
+    Scaled=RescaleRenderElement<WaylandSurfaceRenderElement<R>>,
     Preview=SolidColorRenderElement,
     Label=MemoryRenderBufferRenderElement<R>,
+    Titlebar=CropRenderElement<RelocateRenderElement<RescaleRenderElement<MemoryRenderBufferRenderElement<R>>>>,
+    SsdClient=CropRenderElement<RescaleRenderElement<CropRenderElement<WaylandSurfaceRenderElement<R>>>>,
+    SsdOverlay=CropRenderElement<RescaleRenderElement<WaylandSurfaceRenderElement<R>>>,
+    Backdrop=backdrop::BackdropElement<R>,
     Thumbnail=CropRenderElement<RelocateRenderElement<RescaleRenderElement<WaylandSurfaceRenderElement<R>>>>,
     AssistThumbnail=ThumbnailElement<R>,
     Snapshot=TextureRenderElement<R::TextureId>,
@@ -401,6 +437,42 @@ fn scene_window_offset(scene: &Scene<'_>, window: &Window) -> Option<i32> {
     scene.viewport_offset.checked_add(extra)
 }
 
+/// Displacement and opacity of a window on the workspace being entered.
+/// Pinned windows travel with the user and never glide.
+fn incoming_glide(scene: &Scene<'_>, window: &Window) -> (i32, f32) {
+    match &scene.window_fades.workspace {
+        Some(glide) if !crate::shell::is_window_pinned(window) => (glide.incoming_dx, glide.incoming_alpha),
+        _ => (0, 1.0),
+    }
+}
+
+/// Decorations use the same centred opening pose as the live surface tree.
+fn opening_rect(rect: Rectangle<i32, Logical>, alpha: f32) -> Option<Rectangle<i32, Logical>> {
+    let factor = f64::from(crate::wm::animation::open_scale(alpha));
+    let w = (f64::from(rect.size.w) * factor).round().max(1.0) as i32;
+    let h = (f64::from(rect.size.h) * factor).round().max(1.0) as i32;
+    Some(Rectangle::new((rect.loc.x.checked_add((rect.size.w - w) / 2)?,
+        rect.loc.y.checked_add((rect.size.h - h) / 2)?).into(), (w, h).into()))
+}
+
+/// Shared physical pivot for client trees and their explicit backdrop regions.
+fn scene_opening_pose(scene: &Scene<'_>, window: &Window, location: Point<i32, Logical>, scale: Scale<f64>)
+    -> Option<(Point<i32, Physical>, f64)>
+{
+    let offset = scene_window_offset(scene, window)?;
+    if crate::shell::viewport_clip(window, scene.usable, offset) != crate::wm::geometry::ViewportClip::Unrestricted {
+        return None;
+    }
+    let factor = scene.window_fades.entering.iter().find(|(candidate, _)| candidate == window)
+        .map(|(_, alpha)| crate::wm::animation::open_scale(*alpha))
+        .filter(|factor| *factor < 1.0)?;
+    let frame = crate::ssd::visual_frame_rect(Rectangle::new(location, window.geometry().size),
+        crate::ssd::window_has_ssd(window, crate::shell::window_is_fullscreen(window)));
+    let center = checked_physical_point((frame.loc.x.checked_add(frame.size.w / 2)?,
+        frame.loc.y.checked_add(frame.size.h / 2)?).into(), scale)?;
+    Some((center, f64::from(factor)))
+}
+
 fn scene_window_elements<R>(renderer: &mut R, scene: &Scene<'_>, window: &Window, scale: Scale<f64>, opacity: f32) -> Vec<SceneElement<R>>
 where
     R: Renderer + ImportAll + ImportMem,
@@ -411,7 +483,10 @@ where
     let clip = crate::shell::viewport_clip(window, scene.usable, offset);
     if clip == ViewportClip::Hidden { return Vec::new(); }
     let Some(mut location) = scene.space.element_location(window) else { return Vec::new(); };
-    let Some(x) = location.x.checked_add(crate::shell::viewport_render_offset(window, offset)) else { return Vec::new(); };
+    let (glide_dx, glide_alpha) = incoming_glide(scene, window);
+    let Some(x) = location.x
+        .checked_add(crate::shell::viewport_render_offset(window, offset))
+        .and_then(|x| x.checked_add(glide_dx)) else { return Vec::new(); };
     location.x = x;
     let Some(render_location) = native_root(location, window.geometry().loc, scale) else { return Vec::new(); };
     let inactive_dim = if scene.lock.is_none()
@@ -426,16 +501,56 @@ where
     } else {
         1.0
     };
+    let entering = scene.window_fades.entering.iter()
+        .find(|(candidate, _)| candidate == window).map(|(_, alpha)| *alpha);
     let alpha = opacity
         * inactive_dim
+        * glide_alpha
         * crate::shell::window_rule_opacity(window)
-        * scene.window_fades.entering.iter()
-            .find(|(candidate, _)| candidate == window).map_or(1.0, |(_, alpha)| *alpha);
+        * entering.unwrap_or(1.0);
     let elements = window.render_elements::<Element<R>>(renderer, render_location, scale, alpha);
+    if crate::ssd::window_has_ssd(window, crate::shell::window_is_fullscreen(window)) {
+        let client = Rectangle::new(location, window.geometry().size);
+        let Some(client_crop) = preview_physical_rect(client, scale) else { return Vec::new(); };
+        let Some(root) = window.wl_surface() else { return Vec::new(); };
+        let root_id = Id::from_wayland_resource(root.as_ref());
+        let (center, factor) = scene_opening_pose(scene, window, location, scale).unwrap_or((Point::default(), 1.0));
+        let viewport_crop = match clip {
+            ViewportClip::Cell(rect) => {
+                let Some(x) = rect.loc.x.checked_add(glide_dx) else { return Vec::new(); };
+                let Some(rect) = preview_physical_rect(Rectangle::new((x, rect.loc.y).into(), rect.size), scale) else { return Vec::new(); };
+                Some(rect)
+            }
+            _ => None,
+        };
+        return elements.into_iter().filter_map(|element| {
+            if element.id() == &root_id {
+                // Root-buffer shadows must never cover compositor chrome.
+                // Popups/subsurfaces keep their existing front-to-back order.
+                let cropped = CropRenderElement::from_element(element, scale, client_crop)?;
+                let scaled = RescaleRenderElement::from_element(cropped, center, factor);
+                let crop = viewport_crop.unwrap_or_else(|| scaled.geometry(scale));
+                CropRenderElement::from_element(scaled, scale, crop).map(SceneElement::SsdClient)
+            } else {
+                let scaled = RescaleRenderElement::from_element(element, center, factor);
+                if let Some(crop) = viewport_crop {
+                    CropRenderElement::from_element(scaled, scale, crop).map(SceneElement::SsdOverlay)
+                } else { Some(SceneElement::Scaled(scaled)) }
+            }
+        }).collect();
+    }
     match clip {
-        ViewportClip::Unrestricted => elements.into_iter().map(SceneElement::Surface).collect(),
+        ViewportClip::Unrestricted => {
+            // Opening windows grow from 94% around their own center.
+            match scene_opening_pose(scene, window, location, scale) {
+                Some((center, factor)) => elements.into_iter().map(|element|
+                    SceneElement::Scaled(RescaleRenderElement::from_element(element, center, factor))).collect(),
+                _ => elements.into_iter().map(SceneElement::Surface).collect(),
+            }
+        }
         ViewportClip::Hidden => Vec::new(),
         ViewportClip::Cell(rect) => {
+            let rect = Rectangle::new((rect.loc.x.saturating_add(glide_dx), rect.loc.y).into(), rect.size);
             let Some(crop) = preview_physical_rect(rect, scale) else { return Vec::new(); };
             elements.into_iter().filter_map(|element| {
                 CropRenderElement::from_element(element, scale, crop).map(SceneElement::Clipped)
@@ -467,8 +582,9 @@ where
     R::TextureId: Clone + Texture + Send + 'static,
 {
     if leaving.alpha <= 0.0 { return Vec::new(); }
-    let Some(location) = native_root(leaving.rect.loc, leaving.window.geometry().loc, scale) else { return Vec::new(); };
-    let Some(crop) = preview_physical_rect(leaving.rect, scale) else { return Vec::new(); };
+    let rect = Rectangle::new((leaving.rect.loc.x.saturating_add(leaving.dx), leaving.rect.loc.y).into(), leaving.rect.size);
+    let Some(location) = native_root(rect.loc, leaving.window.geometry().loc, scale) else { return Vec::new(); };
+    let Some(crop) = preview_physical_rect(rect, scale) else { return Vec::new(); };
     leaving.window.render_elements::<Element<R>>(renderer, location, scale, leaving.alpha * opacity)
         .into_iter().filter_map(|element| CropRenderElement::from_element(element, scale, crop).map(SceneElement::Clipped))
         .collect()
@@ -1160,7 +1276,9 @@ where
         .map(|geometry| geometry.loc).unwrap_or_else(|| scene.output.current_location());
     let physical: Point<i32, Physical> = origin.to_physical_precise_round(scale);
     let offset: Point<i32, Physical> = (physical.x.saturating_neg(), physical.y.saturating_neg()).into();
-    global_scene_elements(renderer, scene, origin).into_iter()
+    let mut elements = global_scene_elements(renderer, scene, origin);
+    backdrop::compose(renderer, scene, &mut elements);
+    elements.into_iter()
         .map(|element| RelocateRenderElement::from_element(element, offset, Relocate::Relative))
         .collect()
 }
@@ -1179,7 +1297,7 @@ where
         // is allowed on this branch.
         if let Some(lock_surface) = lock_surface {
             if let Some((icon, location)) = scene.named_cursor {
-                if let Ok(element) = scene.cursor_paint.element_sized(renderer, icon, location, scale, scene.cursor_size) {
+                if let Ok(element) = scene.cursor_paint.element_themed(renderer, icon, location, scale, scene.cursor_size, scene.cursor_theme) {
                     elements.push(SceneElement::Label(element));
                 }
             }
@@ -1198,7 +1316,7 @@ where
 
     if scene.overview.is_none() {
         if let Some((icon, location)) = scene.named_cursor {
-            if let Ok(element) = scene.cursor_paint.element_sized(renderer, icon, location, scale, scene.cursor_size) {
+            if let Ok(element) = scene.cursor_paint.element_themed(renderer, icon, location, scale, scene.cursor_size, scene.cursor_theme) {
                 elements.push(SceneElement::Label(element));
             }
         }
@@ -1242,8 +1360,239 @@ where
             return elements;
         }
     }
+    elements.extend(switcher_elements(renderer, scene, scale));
+    elements.extend(osd_elements(renderer, scene, scale));
     append_native_scene(renderer, &mut elements, scene, scale, 1.0, |_| false);
     elements
+}
+
+/// Centered frosted Alt+Tab panel. Records the panel's identity and global
+/// rectangle so the backdrop pass can blur directly behind it.
+fn switcher_elements<R>(renderer: &mut R, scene: &Scene<'_>, scale: Scale<f64>) -> Vec<SceneElement<R>>
+where R: Renderer + ImportAll + ImportMem, R::TextureId: Clone + Send + 'static {
+    let Some((switcher, paint)) = scene.switcher else { return Vec::new(); };
+    *paint.panel.borrow_mut() = None;
+    if scene.lock.is_some() { return Vec::new(); }
+    let Some(area) = scene.space.output_geometry(scene.output) else { return Vec::new(); };
+    let raster_scale = scale.x.ceil().clamp(1.0, 4.0) as i32;
+    paint.with_hud(switcher, raster_scale, |buffer, geometry| {
+        let (w, h) = geometry.size;
+        let x = area.loc.x.checked_add(((area.size.w - w) / 2).max(0))?;
+        let y = area.loc.y.checked_add(((area.size.h - h) / 2).max(0))?;
+        let bounds = Rectangle::new((x, y).into(), (w, h).into());
+        let physical = preview_physical_rect(bounds, scale)?;
+        let (rw, rh) = geometry.raster;
+        let element = MemoryRenderBufferRenderElement::from_buffer(
+            renderer, physical.loc.to_f64(), buffer, Some(1.0),
+            Some(Rectangle::from_size((f64::from(rw), f64::from(rh)).into())), Some(bounds.size),
+            Kind::Unspecified).ok()?;
+        let id = RenderElementInfo::id(&element).clone();
+        let panel = Rectangle::new((x + geometry.panel.loc.x, y + geometry.panel.loc.y).into(), geometry.panel.size);
+        *paint.panel.borrow_mut() = Some((id, panel));
+        Some(SceneElement::Label(element))
+    }).flatten().into_iter().collect()
+}
+
+/// Bottom-center frosted OSD capsule. Records the capsule's identity and
+/// global rectangle so the backdrop pass can blur directly behind it.
+fn osd_elements<R>(renderer: &mut R, scene: &Scene<'_>, scale: Scale<f64>) -> Vec<SceneElement<R>>
+where R: Renderer + ImportAll + ImportMem, R::TextureId: Clone + Send + 'static {
+    let Some((kind, paint, opacity)) = scene.osd else { return Vec::new(); };
+    *paint.pill.borrow_mut() = None;
+    if scene.lock.is_some() || !(opacity > 0.0) { return Vec::new(); }
+    let raster_scale = scale.x.ceil().clamp(1.0, 4.0) as i32;
+    paint.with_osd(kind, raster_scale, |buffer, geometry| {
+        let (x, y) = crate::osd::buffer_origin(scene.usable, &geometry)?;
+        let (w, h) = geometry.size;
+        let bounds = Rectangle::new((x, y).into(), (w, h).into());
+        let physical = preview_physical_rect(bounds, scale)?;
+        let (rw, rh) = geometry.raster;
+        let element = MemoryRenderBufferRenderElement::from_buffer(
+            renderer, physical.loc.to_f64(), buffer, Some(opacity.clamp(0.0, 1.0)),
+            Some(Rectangle::from_size((f64::from(rw), f64::from(rh)).into())), Some(bounds.size),
+            Kind::Unspecified).ok()?;
+        let id = RenderElementInfo::id(&element).clone();
+        let pill = Rectangle::new((x + geometry.panel.loc.x, y + geometry.panel.loc.y).into(), geometry.panel.size);
+        *paint.pill.borrow_mut() = Some((id, pill));
+        Some(SceneElement::Label(element))
+    }).flatten().into_iter().collect()
+}
+
+/// Frosted lavender drop zone inset from the snap target.
+fn drop_preview_element<R>(renderer: &mut R, scene: &Scene<'_>, target: Rectangle<i32, Logical>,
+    scale: Scale<f64>, opacity: f32) -> Option<SceneElement<R>>
+where R: Renderer + ImportAll + ImportMem, R::TextureId: Clone + Send + 'static {
+    let (paint, appearance, _) = scene.focus_ring.as_ref()?;
+    let inset = 6.min(target.size.w / 4).min(target.size.h / 4).max(0);
+    let rect = Rectangle::new((target.loc.x.checked_add(inset)?, target.loc.y.checked_add(inset)?).into(),
+        (target.size.w - 2 * inset, target.size.h - 2 * inset).into());
+    if rect.size.w <= 0 || rect.size.h <= 0 { return None; }
+    let radius = appearance.corner_radius.max(12);
+    let raster_scale = scale.x.ceil().clamp(1.0, 4.0) as i32;
+    paint.effects.with_drop_preview(rect.size.w, rect.size.h, radius, raster_scale,
+        |buffer, placement| effect_element(renderer, buffer, placement, rect, scale, opacity)).flatten()
+}
+
+/// Anti-aliased rounded focus ring (with a liquid-glass glint when active).
+#[allow(clippy::too_many_arguments)]
+fn rounded_ring_element<R>(
+    renderer: &mut R, paint: &crate::focus_ring::FocusRingPaint, rect: Rectangle<i32, Logical>,
+    scale: Scale<f64>, opacity: f32, appearance: &crate::focus_ring::AppearanceConfig,
+    active: bool, slot: usize,
+) -> Option<SceneElement<R>> where R: Renderer + ImportAll + ImportMem, R::TextureId: Clone + Send + 'static {
+    if !(opacity > 0.0) || (!active && slot >= crate::focus_ring::MAX_INACTIVE_SLOTS) { return None; }
+    let color = if active { appearance.focus_ring_color } else { appearance.inactive_border_color };
+    let raster_scale = scale.x.ceil().clamp(1.0, 4.0) as i32;
+    paint.effects.with_ring(
+        slot, rect.size.w, rect.size.h, appearance.corner_radius, appearance.focus_ring_width,
+        appearance.focus_ring_gap, color, raster_scale, active,
+        |buffer, placement| effect_element(renderer, buffer, placement, rect, scale, opacity),
+    ).flatten()
+}
+
+/// Soft multi-layer drop shadow beneath a window.
+#[allow(clippy::too_many_arguments)]
+fn shadow_element<R>(
+    renderer: &mut R, paint: &crate::focus_ring::FocusRingPaint, rect: Rectangle<i32, Logical>,
+    scale: Scale<f64>, opacity: f32, appearance: &crate::focus_ring::AppearanceConfig,
+    active: bool, slot: usize,
+) -> Option<SceneElement<R>> where R: Renderer + ImportAll + ImportMem, R::TextureId: Clone + Send + 'static {
+    if !(opacity > 0.0) || (!active && slot >= crate::focus_ring::MAX_INACTIVE_SLOTS) { return None; }
+    let params = crate::window_effects::ShadowParams::from_config(appearance)?;
+    let raster_scale = scale.x.ceil().clamp(1.0, 4.0) as i32;
+    paint.effects.with_shadow(
+        slot, rect.size.w, rect.size.h, &params, raster_scale, active,
+        |buffer, placement| effect_element(renderer, buffer, placement, rect, scale, opacity),
+    ).flatten()
+}
+
+/// Place a padded effect buffer around the window rectangle.
+fn effect_element<R>(
+    renderer: &mut R, buffer: &smithay::backend::renderer::element::memory::MemoryRenderBuffer,
+    placement: crate::window_effects::Placement, rect: Rectangle<i32, Logical>,
+    scale: Scale<f64>, opacity: f32,
+) -> Option<SceneElement<R>> where R: Renderer + ImportAll + ImportMem, R::TextureId: Clone + Send + 'static {
+    let m = placement.margin;
+    let bounds = Rectangle::new(
+        (rect.loc.x.checked_sub(m)?, rect.loc.y.checked_sub(m)?).into(),
+        (rect.size.w.checked_add(2 * m)?, rect.size.h.checked_add(2 * m)?).into(),
+    );
+    bounds.loc.x.checked_add(bounds.size.w)?;
+    bounds.loc.y.checked_add(bounds.size.h)?;
+    let physical = preview_physical_rect(bounds, scale)?;
+    let (w, h) = placement.raster;
+    MemoryRenderBufferRenderElement::from_buffer(
+        renderer, physical.loc.to_f64(), buffer, Some(opacity.min(1.0)),
+        Some(Rectangle::from_size((f64::from(w), f64::from(h)).into())), Some(bounds.size),
+        Kind::Unspecified,
+    ).ok().map(SceneElement::Label)
+}
+
+/// Chrome shares the client's physical opening pivot and lifecycle opacity.
+#[allow(clippy::too_many_arguments)]
+fn append_ssd_titlebar<R>(
+    renderer: &mut R, elements: &mut Vec<SceneElement<R>>, scene: &Scene<'_>, window: &Window,
+    client: Rectangle<i32, Logical>, scale: Scale<f64>, alpha: f32, entering: f32,
+    clip: Option<Rectangle<i32, Physical>>, active: bool, hover: bool,
+    client_pose: Option<Rectangle<i32, Physical>>,
+) where R: Renderer + ImportAll + ImportMem, R::TextureId: Clone + Send + 'static {
+    if alpha <= 0.0 || scene.lock.is_some()
+        || !crate::ssd::window_has_ssd(window, crate::shell::window_is_fullscreen(window)) { return; }
+    let Some(paint) = scene.ssd_titlebars else { return; };
+    let Some(surface) = window.wl_surface() else { return; };
+    use std::hash::{Hash, Hasher};
+    let mut hash = std::collections::hash_map::DefaultHasher::new();
+    surface.id().hash(&mut hash);
+    let slot = hash.finish() as usize;
+    let fallback = crate::focus_ring::AppearanceConfig::default();
+    let appearance = scene.focus_ring.as_ref().map_or(&fallback, |(_, appearance, _)| *appearance);
+    let (tiled, maximized) = decoration_states(window);
+    let radius = if maximized || (tiled && appearance.inner_gap == 0 && appearance.outer_gap == 0) {
+        0
+    } else { appearance.corner_radius };
+    let title = crate::shell::title_and_app_id(window).0;
+    let hovered = scene.ssd_hover.as_ref().filter(|(candidate, _)| hover && candidate == window)
+        .map(|(_, button)| *button);
+    let rect = crate::ssd::titlebar_rect(client);
+    let Some(location) = checked_physical_point(rect.loc, scale) else { return; };
+    let frame = crate::ssd::visual_frame_rect(client, true);
+    let Some(center) = frame.loc.x.checked_add(frame.size.w / 2)
+        .zip(frame.loc.y.checked_add(frame.size.h / 2))
+        .and_then(|point| checked_physical_point(point.into(), scale)) else { return; };
+    let raster_scale = scale.x.ceil().clamp(1.0, 4.0) as i32;
+    if let Some(Ok(element)) = paint.with_buffer(slot, &title, rect.size.w, raster_scale,
+        radius, active, maximized, hovered, |buffer|
+            MemoryRenderBufferRenderElement::from_buffer(renderer, location.to_f64(), buffer, Some(alpha),
+                None, Some(rect.size), Kind::Unspecified)) {
+        let scaled = RescaleRenderElement::from_element(element, center,
+            f64::from(crate::wm::animation::open_scale(entering)));
+        let geometry = scaled.geometry(scale);
+        let offset: Point<i32, Physical> = client_pose.and_then(|client| {
+            Some((client.loc.x.checked_sub(geometry.loc.x)?,
+                client.loc.y.checked_sub(geometry.loc.y.checked_add(geometry.size.h)?)?).into())
+        }).unwrap_or_default();
+        let moved = RelocateRenderElement::from_element(scaled, offset, Relocate::Relative);
+        let bounds = clip.unwrap_or_else(|| moved.geometry(scale));
+        if let Some(element) = CropRenderElement::from_element(moved, scale, bounds) {
+            elements.push(SceneElement::Titlebar(element));
+        }
+    }
+}
+
+fn decoration_states(window: &Window) -> (bool, bool) {
+    use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::State;
+    window.toplevel().map_or((false, false), |toplevel| {
+        let states = toplevel.current_state().states;
+        (states.contains(State::TiledLeft) || states.contains(State::TiledRight)
+            || states.contains(State::TiledTop) || states.contains(State::TiledBottom),
+            states.contains(State::Maximized))
+    })
+}
+
+fn append_live_titlebar<R>(renderer: &mut R, elements: &mut Vec<SceneElement<R>>, scene: &Scene<'_>,
+    window: &Window, scale: Scale<f64>, opacity: f32, client_pose: Option<Rectangle<i32, Physical>>)
+where R: Renderer + ImportAll + ImportMem, R::TextureId: Clone + Send + 'static {
+    use crate::wm::geometry::ViewportClip;
+    let Some(offset) = scene_window_offset(scene, window) else { return; };
+    let clip = crate::shell::viewport_clip(window, scene.usable, offset);
+    if clip == ViewportClip::Hidden { return; }
+    let Some(mut location) = scene.space.element_location(window) else { return; };
+    let (dx, glide_alpha) = incoming_glide(scene, window);
+    let Some(x) = location.x.checked_add(crate::shell::viewport_render_offset(window, offset))
+        .and_then(|x| x.checked_add(dx)) else { return; };
+    location.x = x;
+    let crop = match clip {
+        ViewportClip::Cell(rect) => {
+            let Some(x) = rect.loc.x.checked_add(dx) else { return; };
+            let Some(rect) = preview_physical_rect(Rectangle::new((x, rect.loc.y).into(), rect.size), scale) else { return; };
+            Some(rect)
+        }
+        _ => None,
+    };
+    let active = scene.focus_ring.as_ref().is_some_and(|(_, _, focused)| focused.as_ref() == Some(window));
+    let inactive = if !active && scene.overview.is_none() && !scene.fullscreen.contains(&window) {
+        scene.focus_ring.as_ref().map_or(1.0, |(_, appearance, _)| appearance.inactive_opacity)
+    } else { 1.0 };
+    let entering = scene.window_fades.entering.iter().find(|(candidate, _)| candidate == window)
+        .map_or(1.0, |(_, alpha)| *alpha);
+    let opening = if clip == ViewportClip::Unrestricted { entering } else { 1.0 };
+    append_ssd_titlebar(renderer, elements, scene, window, Rectangle::new(location, window.geometry().size),
+        scale, opacity * inactive * glide_alpha * entering * crate::shell::window_rule_opacity(window),
+        opening, crop, active, scene.overview.is_none() && scene.overview_exit.is_none(),
+        client_pose.filter(|_| clip == ViewportClip::Unrestricted));
+}
+
+fn append_window_and_chrome<R>(renderer: &mut R, elements: &mut Vec<SceneElement<R>>, scene: &Scene<'_>,
+    window: &Window, scale: Scale<f64>, opacity: f32, mut surfaces: Vec<SceneElement<R>>)
+where R: Renderer + ImportAll + ImportMem, R::TextureId: Clone + Send + 'static {
+    let root_id = window.wl_surface().map(|root| Id::from_wayland_resource(root.as_ref()));
+    let root = surfaces.iter().position(|element| root_id.as_ref() == Some(element.id()));
+    let client_pose = root.map(|index| surfaces[index].geometry(scale));
+    if let Some(index) = root {
+        elements.extend(surfaces.drain(..index));
+    }
+    append_live_titlebar(renderer, elements, scene, window, scale, opacity, client_pose);
+    elements.extend(surfaces);
 }
 
 /// Draw the rest of the live desktop once. Background layers remain
@@ -1258,7 +1607,8 @@ fn append_native_scene<R>(
     if opacity > 0.0 {
         elements.extend(layer_elements(renderer, output, origin, Layer::Overlay, scale, opacity).into_iter().map(SceneElement::Surface));
         for window in scene.fullscreen.iter().rev().filter(|window| !omit(window)) {
-            elements.extend(scene_window_elements(renderer, scene, window, scale, opacity));
+            let surfaces = scene_window_elements(renderer, scene, window, scale, opacity);
+            append_window_and_chrome(renderer, elements, scene, window, scale, opacity, surfaces);
         }
         elements.extend(layer_elements(renderer, output, origin, Layer::Top, scale, opacity).into_iter().map(SceneElement::Surface));
         // Snap Assist and drag previews sit below shell layers and fullscreen.
@@ -1285,55 +1635,139 @@ fn append_native_scene<R>(
         for window in scene.windows.iter().rev() {
             if !scene.fullscreen.contains(window) && !omit(window)
                 && !scene.strip_preview.as_ref().is_some_and(|(preview, _, _)| &preview.dragged == *window) {
-                elements.extend(scene_window_elements(renderer, scene, window, scale, opacity));
+                let surfaces = scene_window_elements(renderer, scene, window, scale, opacity);
+                // Front-to-back: focus ring, window surfaces, drop shadow.
+                let mut ring = Vec::new();
+                let mut shadow = Vec::new();
+                if let Some(dim) = scene.window_fades.modal_dim.as_ref().filter(|dim| &dim.parent == *window) {
+                    // Front-to-back order: this lands over the parent and
+                    // under any window already pushed (the modal dialog).
+                    let (dx, alpha) = incoming_glide(scene, window);
+                    let dim_rect = dim.rect.loc.x.checked_add(dx)
+                        .map(|x| Rectangle::new((x, dim.rect.loc.y).into(), dim.rect.size));
+                    if let Some(rect) = dim_rect {
+                        let [r, g, b, a] = dim.color;
+                        let rounded = scene.focus_ring.as_ref().and_then(|(paint, appearance, _)| {
+                            paint.effects.with_modal_scrim(rect.size.w, rect.size.h, appearance.corner_radius,
+                                [r, g, b, 1.0], scale.x.ceil().clamp(1.0, 4.0) as i32,
+                                |buffer, placement| effect_element(renderer, buffer, placement, rect, scale,
+                                    a * opacity * alpha)).flatten()
+                        });
+                        if let Some(element) = rounded {
+                            elements.push(element);
+                        } else if let Some(rect) = preview_physical_rect(rect, scale) {
+                            elements.push(SolidColorRenderElement::new(dim.id.clone(), rect, dim.commit,
+                                Color32F::new(r, g, b, 1.0) * (a * opacity * alpha), Kind::Unspecified).into());
+                        }
+                    }
+                }
+
                 if show_rings {
-                    let is_flush_tiled = window.toplevel().is_some_and(|toplevel| {
-                        let states = toplevel.current_state().states;
-                        states.contains(smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::State::TiledLeft)
-                            || states.contains(smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::State::TiledRight)
-                            || states.contains(smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::State::TiledTop)
-                            || states.contains(smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::State::TiledBottom)
-                    });
-                    if !is_flush_tiled {
-                        if let Some((paint, appearance, ref focused)) = scene.focus_ring {
+                    let (tiled, maximized) = decoration_states(window);
+                    if let Some((paint, appearance, ref focused)) = scene.focus_ring {
+                        let wants_shadow = crate::window_effects::shadow_applies(appearance, false, maximized, tiled);
+                        if !tiled || wants_shadow {
                             if let (Some(offset), Some(mut location)) = (scene_window_offset(scene, window), scene.space.element_location(window)) {
                                 if matches!(crate::shell::viewport_clip(window, scene.usable, offset), crate::wm::geometry::ViewportClip::Unrestricted) {
-                                    if let Some(x) = location.x.checked_add(crate::shell::viewport_render_offset(window, offset)) {
+                                    let (glide_dx, glide_alpha) = incoming_glide(scene, window);
+                                    if let Some(x) = location.x.checked_add(crate::shell::viewport_render_offset(window, offset))
+                                        .and_then(|x| x.checked_add(glide_dx)) {
                                         location.x = x;
-                                        let rect = Rectangle::new(location, window.geometry().size);
+                                        let base_rect = crate::ssd::visual_frame_rect(Rectangle::new(location, window.geometry().size),
+                                            crate::ssd::window_has_ssd(window, crate::shell::window_is_fullscreen(window)));
+                                        let entering = scene.window_fades.entering.iter()
+                                            .find(|(candidate, _)| candidate == *window).map_or(1.0, |(_, a)| *a);
+                                        let Some(rect) = opening_rect(base_rect, entering) else { continue; };
                                         let active = focused.as_ref() == Some(*window);
                                         let slot = if active { 0 } else {
                                             let current = inactive_slot;
                                             inactive_slot = inactive_slot.saturating_add(1);
                                             current
                                         };
-                                        let ring_alpha = opacity * scene.window_fades.entering.iter()
-                                            .find(|(candidate, _)| candidate == *window).map_or(1.0, |(_, a)| *a);
-                                        elements.extend(
-                                            crate::focus_ring::build_ring_elements(
-                                                paint, rect, scale, ring_alpha, appearance, active, slot,
-                                            )
-                                            .into_iter()
-                                            .map(SceneElement::Preview),
-                                        );
+                                        let ring_alpha = opacity * glide_alpha * entering
+                                            * crate::shell::window_rule_opacity(window)
+                                            * if active { 1.0 } else { appearance.inactive_opacity };
+                                        if !tiled {
+                                            if crate::window_effects::rounded_ring_applies(appearance) {
+                                                ring.extend(rounded_ring_element(
+                                                    renderer, paint, rect, scale, ring_alpha, appearance, active, slot));
+                                            } else {
+                                                ring.extend(
+                                                    crate::focus_ring::build_ring_elements(
+                                                        paint, rect, scale, ring_alpha, appearance, active, slot,
+                                                    )
+                                                    .into_iter()
+                                                    .map(SceneElement::Preview),
+                                                );
+                                            }
+                                        }
+                                        if wants_shadow {
+                                            shadow.extend(shadow_element(
+                                                renderer, paint, rect, scale, ring_alpha, appearance, active, slot));
+                                        }
                                     }
                                 }
                             }
                         }
                     }
                 }
+                elements.extend(ring);
+                append_window_and_chrome(renderer, elements, scene, window, scale, opacity, surfaces);
+                elements.extend(shadow);
+                if let Some((_, target)) = scene.drop_preview.as_ref().filter(|(dragged, _)| dragged == *window) {
+                    if scene.lock.is_none() {
+                        elements.extend(drop_preview_element(renderer, scene, *target, scale, opacity));
+                    }
+                }
             }
         }
         if scene.fullscreen.is_empty() {
-            for frame in scene.close_frames.iter().rev() {
+            for (index, frame) in scene.close_frames.iter().rev().enumerate() {
                 let faded = crate::snapshot::CloseFrame { alpha: frame.alpha * opacity, ..frame.clone() };
+                // Separate cache slots keep closing snapshots independent of
+                // the newly focused live window's effect identities.
+                let slot = crate::focus_ring::MAX_INACTIVE_SLOTS + index + 1;
+                if show_rings {
+                    if let Some((paint, appearance, _)) = scene.focus_ring.as_ref() {
+                        elements.extend(rounded_ring_element(renderer, paint, frame.rect, scale,
+                            faded.alpha, appearance, true, slot));
+                    }
+                }
                 if let Some(element) = renderer.close_element(&faded, scale) {
                     elements.push(SceneElement::Snapshot(element));
+                }
+                if show_rings {
+                    if let Some((paint, appearance, _)) = scene.focus_ring.as_ref() {
+                        elements.extend(shadow_element(renderer, paint, frame.rect, scale,
+                            faded.alpha, appearance, true, slot));
+                    }
                 }
             }
             for leaving in scene.window_fades.leaving.iter().rev() {
                 if !scene.windows.contains(&&leaving.window) && !omit(&leaving.window) {
+                    let client_rect = leaving.rect.loc.x.checked_add(leaving.dx)
+                        .map(|x| Rectangle::new((x, leaving.rect.loc.y).into(), leaving.rect.size));
+                    let rect = client_rect.map(|rect| crate::ssd::visual_frame_rect(rect,
+                        crate::ssd::window_has_ssd(&leaving.window, crate::shell::window_is_fullscreen(&leaving.window))));
+                    let slot = inactive_slot;
+                    inactive_slot = inactive_slot.saturating_add(1);
+                    if show_rings {
+                        if let (Some(rect), Some((paint, appearance, _))) = (rect, scene.focus_ring.as_ref()) {
+                            elements.extend(rounded_ring_element(renderer, paint, rect, scale,
+                                leaving.alpha * opacity, appearance, false, slot));
+                        }
+                    }
                     elements.extend(leaving_window_elements(renderer, leaving, scale, opacity));
+                    if let Some(client) = client_rect {
+                        append_ssd_titlebar(renderer, elements, scene, &leaving.window, client, scale,
+                            leaving.alpha * opacity, 1.0, None, false, false, None);
+                    }
+                    if show_rings {
+                        if let (Some(rect), Some((paint, appearance, _))) = (rect, scene.focus_ring.as_ref()) {
+                            elements.extend(shadow_element(renderer, paint, rect, scale,
+                                leaving.alpha * opacity, appearance, false, slot));
+                        }
+                    }
                 }
             }
         }
@@ -1730,6 +2164,223 @@ mod tests {
     use super::*;
 
     #[test]
+    fn ssd_titlebar_tracks_opening_workspace_and_minimize_without_decorating_csd() {
+        let mut server = crate::test_support::TestServer::new();
+        let mut client = server.connect();
+        let csd = server.window(&mut client, 180, 120);
+        let ssd = server.ssd_window(&mut client, 180, 120);
+        assert!(crate::ssd::window_has_ssd(&ssd.window, false));
+        server.state.space.map_element(ssd.window.clone(), (100, 100), false);
+        server.state.space.map_element(csd.window.clone(), (400, 100), false);
+        let (mut backend, _) = crate::backend::headless::init((800, 600), 60_000).unwrap();
+        let cursor = CursorPaint::default();
+        let thumbnails = ThumbnailPaint::default();
+        let titlebars = crate::ssd::Titlebars::default();
+        let paint = crate::focus_ring::FocusRingPaint::default();
+        let appearance = crate::focus_ring::AppearanceConfig::default();
+        let mut scene = Scene {
+            usable: Rectangle::from_size((800, 600).into()), viewport_offset: 0,
+            strip_settle_offsets: vec![], strip_preview: None, window_fades: Default::default(), close_frames: vec![],
+            output: &server.state.output, space: &server.state.space,
+            windows: vec![&csd.window, &ssd.window], fullscreen: vec![],
+            lock: None, cursor: None, named_cursor: None, cursor_paint: &cursor, cursor_size: 24, cursor_theme: None,
+            dnd_icon: None, previews: [None, None], assist_cards: vec![], thumbnail_paint: &thumbnails,
+            overview: None, overview_exit: None, wallpaper: None,
+            focus_ring: Some((&paint, &appearance, Some(ssd.window.clone()))),
+            ssd_titlebars: Some(&titlebars), ssd_hover: None, switcher: None, osd: None, drop_preview: None,
+        };
+        let scale = Scale::from(1.0);
+        let stable = global_scene_elements(backend.renderer(), &scene, (0, 0).into());
+        let bars: Vec<_> = stable.iter().filter(|e| matches!(e, SceneElement::Titlebar(_))).collect();
+        assert_eq!(bars.len(), 1, "CSD must never acquire compositor chrome");
+        assert_eq!(bars[0].geometry(scale), Rectangle::new((100, 68).into(), (180, 32).into()));
+        let undimmed = capture_rgba::<_, smithay::reexports::pixman::Image<'static, 'static>>(
+            backend.renderer(), &scene).unwrap();
+        scene.window_fades.modal_dim = Some(ModalDimScene {
+            parent: ssd.window.clone(), rect: Rectangle::new((100, 68).into(), (180, 152).into()),
+            id: Id::new(), commit: CommitCounter::default(), color: [0.08, 0.05, 0.09, 0.4],
+        });
+        let dimmed = capture_rgba::<_, smithay::reexports::pixman::Image<'static, 'static>>(
+            backend.renderer(), &scene).unwrap();
+        for (x, y) in [(190, 84), (190, 150)] {
+            let pixel = (y * 800 + x) * 4;
+            assert!(dimmed.rgba[pixel] < undimmed.rgba[pixel], "modal scrim covers chrome and client");
+        }
+        scene.window_fades.modal_dim = None;
+
+        scene.window_fades.entering.push((ssd.window.clone(), 0.5));
+        let opening = global_scene_elements(backend.renderer(), &scene, (0, 0).into());
+        let bar = opening.iter().find(|e| matches!(e, SceneElement::Titlebar(_))).unwrap();
+        let surface = opening.iter().find(|e| matches!(e, SceneElement::SsdClient(_))).unwrap();
+        assert_eq!(bar.alpha(), 0.5);
+        assert_eq!(bar.geometry(scale).loc.y + bar.geometry(scale).size.h, surface.geometry(scale).loc.y,
+            "opening chrome must meet the scaled client without a seam");
+        for factor in [1.0, 1.25, 1.5, 1.75, 2.0] {
+            for alpha in [0.1, 0.5, 0.9, 0.999] {
+                scene.window_fades.entering[0].1 = alpha;
+                let scale = Scale::from(factor);
+                let surfaces = scene_window_elements(backend.renderer(), &scene, &ssd.window, scale, 1.0);
+                let mut elements = Vec::new();
+                append_window_and_chrome(backend.renderer(), &mut elements, &scene, &ssd.window, scale, 1.0, surfaces);
+                let bar = elements.iter().find(|e| matches!(e, SceneElement::Titlebar(_))).unwrap().geometry(scale);
+                let client = elements.iter().find(|e| matches!(e, SceneElement::SsdClient(_))).unwrap().geometry(scale);
+                assert_eq!(bar.loc.y + bar.size.h, client.loc.y, "scale {factor}, alpha {alpha}");
+                assert_eq!(bar.loc.x, client.loc.x, "scale {factor}, alpha {alpha}");
+            }
+        }
+
+        scene.window_fades.entering.clear();
+        scene.window_fades.workspace = Some(WorkspaceScene { incoming_dx: 40, incoming_alpha: 0.7 });
+        let sliding = global_scene_elements(backend.renderer(), &scene, (0, 0).into());
+        let bar = sliding.iter().find(|e| matches!(e, SceneElement::Titlebar(_))).unwrap();
+        assert_eq!(bar.geometry(scale).loc, (140, 68).into());
+        assert_eq!(bar.alpha(), 0.7);
+
+        scene.windows.clear();
+        scene.window_fades = WindowFadeScene::default();
+        scene.window_fades.leaving.push(LeavingWindow {
+            window: ssd.window.clone(), rect: Rectangle::new((100, 100).into(), (180, 120).into()),
+            alpha: 0.4, dx: -40,
+        });
+        let leaving = global_scene_elements(backend.renderer(), &scene, (0, 0).into());
+        let bar = leaving.iter().find(|e| matches!(e, SceneElement::Titlebar(_))).unwrap();
+        assert_eq!(bar.geometry(scale).loc, (60, 68).into());
+        assert_eq!(bar.alpha(), 0.4);
+        scene.lock = Some(None);
+        assert!(global_scene_elements(backend.renderer(), &scene, (0, 0).into()).is_empty());
+    }
+
+    #[test]
+    fn ssd_chrome_covers_root_buffer_extents_but_popups_stay_above_it() {
+        use wayland_protocols::xdg::shell::client::xdg_positioner::{Anchor, Gravity};
+        let mut server = crate::test_support::TestServer::new();
+        let mut client = server.connect();
+        let ssd = server.ssd_window(&mut client, 200, 160);
+        let csd = server.window(&mut client, 200, 160);
+        let red = server.buffer_color(&client, 200, 160, 0xff_ff_00_00);
+        for window in [&ssd, &csd] {
+            window.xdg.set_window_geometry(10, 50, 180, 100);
+            window.surface.attach(Some(&red), 0, 0);
+            window.surface.damage_buffer(0, 0, 200, 160);
+            window.surface.commit();
+        }
+        server.roundtrip(&mut client);
+        let qh = client.queue.handle();
+        let positioner = client.data.wm_base.as_ref().unwrap().create_positioner(&qh, ());
+        positioner.set_size(30, 30);
+        positioner.set_anchor_rect(80, 0, 1, 1);
+        positioner.set_anchor(Anchor::BottomRight);
+        positioner.set_gravity(Gravity::BottomRight);
+        positioner.set_offset(0, -20);
+        let popup_surface = client.data.compositor.as_ref().unwrap().create_surface(&qh, ());
+        let popup_xdg = client.data.wm_base.as_ref().unwrap().get_xdg_surface(&popup_surface, &qh, ());
+        let popup = popup_xdg.get_popup(Some(&ssd.xdg), &positioner, &qh, ());
+        popup_surface.commit();
+        server.roundtrip(&mut client);
+        popup_xdg.ack_configure(client.latest_configure(&popup_xdg));
+        let green = server.buffer_color(&client, 30, 30, 0xff_00_ff_00);
+        popup_xdg.set_window_geometry(0, 0, 30, 30);
+        popup_surface.attach(Some(&green), 0, 0);
+        popup_surface.commit();
+        server.roundtrip(&mut client);
+        server.state.space.map_element(ssd.window.clone(), (100, 100), false);
+        server.state.space.map_element(csd.window.clone(), (400, 100), false);
+        let (_, (popup_x, popup_y, _, _)) = client.data.popup_configures.iter().rev()
+            .find(|(role, _)| role == &popup).unwrap();
+        assert!((-32..0).contains(&(popup_y + 5)), "popup must overlap titlebar in this fixture");
+        let (mut backend, _) = crate::backend::headless::init((800, 600), 60_000).unwrap();
+        let cursor = CursorPaint::default();
+        let thumbnails = ThumbnailPaint::default();
+        let titlebars = crate::ssd::Titlebars::default();
+        let scene = Scene {
+            usable: Rectangle::from_size((800, 600).into()), viewport_offset: 0,
+            strip_settle_offsets: vec![], strip_preview: None, window_fades: Default::default(), close_frames: vec![],
+            output: &server.state.output, space: &server.state.space,
+            windows: vec![&csd.window, &ssd.window], fullscreen: vec![],
+            lock: None, cursor: None, named_cursor: None, cursor_paint: &cursor, cursor_size: 24, cursor_theme: None,
+            dnd_icon: None, previews: [None, None], assist_cards: vec![], thumbnail_paint: &thumbnails,
+            overview: None, overview_exit: None, wallpaper: None, focus_ring: None,
+            ssd_titlebars: Some(&titlebars), ssd_hover: None, switcher: None, osd: None, drop_preview: None,
+        };
+        let frame = capture_rgba::<_, smithay::reexports::pixman::Image<'static, 'static>>(
+            backend.renderer(), &scene).unwrap();
+        let at = |x: usize, y: usize| &frame.rgba[(y * 800 + x) * 4..][..4];
+        assert_ne!(at(130, 75), &[255, 0, 0, 255], "root overflow cannot cover SSD");
+        assert_eq!(at(430, 75), &[255, 0, 0, 255], "CSD root extents remain untouched");
+        assert_eq!(at((105 + popup_x) as usize, (105 + popup_y) as usize), &[0, 255, 0, 255],
+            "popup stays above chrome");
+    }
+
+    #[test]
+    fn lifecycle_effects_follow_open_close_and_workspace_poses() {
+        let mut server = crate::test_support::TestServer::new();
+        let mut client = server.connect();
+        let window = server.window(&mut client, 100, 80);
+        server.state.space.map_element(window.window.clone(), (100, 100), false);
+        let (mut backend, _) = crate::backend::headless::init((800, 600), 60_000).unwrap();
+        let cursor = CursorPaint::default();
+        let thumbnails = ThumbnailPaint::default();
+        let paint = crate::focus_ring::FocusRingPaint::default();
+        let appearance = crate::focus_ring::AppearanceConfig::default();
+        let rect = Rectangle::new((100, 100).into(), (100, 80).into());
+        let mut scene = Scene {
+            usable: Rectangle::from_size((800, 600).into()), viewport_offset: 0,
+            strip_settle_offsets: vec![], strip_preview: None, window_fades: Default::default(), close_frames: vec![],
+            output: &server.state.output, space: &server.state.space, windows: vec![], fullscreen: vec![],
+            lock: None, cursor: None, named_cursor: None, cursor_paint: &cursor, cursor_size: 24, cursor_theme: None,
+            dnd_icon: None, previews: [None, None], assist_cards: vec![], thumbnail_paint: &thumbnails,
+            overview: None, overview_exit: None, wallpaper: None,
+            focus_ring: Some((&paint, &appearance, Some(window.window.clone()))),
+            ssd_titlebars: None, ssd_hover: None, switcher: None, osd: None, drop_preview: None,
+        };
+        scene.window_fades.leaving.push(LeavingWindow {
+            window: window.window.clone(), rect, alpha: 0.5, dx: -40,
+        });
+        let scale = Scale::from(1.0);
+        let outgoing = global_scene_elements(backend.renderer(), &scene, (0, 0).into());
+        let labels: Vec<_> = outgoing.iter().filter(|e| matches!(e, SceneElement::Label(_))).collect();
+        assert_eq!(labels.len(), 2, "outgoing workspace retains ring and shadow");
+        assert!(labels.iter().all(|e| e.alpha() == 0.5));
+        assert!(labels.iter().all(|e| e.geometry(scale).loc.x < 60));
+
+        scene.window_fades = WindowFadeScene::default();
+        let texture = crate::snapshot::CloseTexture::capture_pixman(backend.renderer(), &window.window, rect.size, None).unwrap();
+        scene.close_frames.push(crate::snapshot::CloseFrame { texture, rect, alpha: 0.4 });
+        let closing = global_scene_elements(backend.renderer(), &scene, (0, 0).into());
+        let labels: Vec<_> = closing.iter().filter(|e| matches!(e, SceneElement::Label(_))).collect();
+        assert_eq!(labels.len(), 2, "closed snapshot retains fading ring and shadow");
+        assert!(labels.iter().all(|e| e.alpha() == 0.4));
+
+        scene.close_frames.clear();
+        scene.windows.push(&window.window);
+        scene.window_fades.entering.push((window.window.clone(), 0.0));
+        let opening = global_scene_elements(backend.renderer(), &scene, (0, 0).into());
+        assert!(opening.iter().all(|e| !matches!(e, SceneElement::Label(_))), "zero opacity hides decorations");
+        scene.window_fades.entering[0].1 = 0.5;
+        let opening = global_scene_elements(backend.renderer(), &scene, (0, 0).into());
+        let surface = opening.iter().find(|e| matches!(e, SceneElement::Scaled(_))).unwrap();
+        let ring = opening.iter().find(|e| matches!(e, SceneElement::Label(_))).unwrap();
+        assert_eq!(ring.geometry(scale).size.w - surface.geometry(scale).size.w, 4,
+            "opening ring follows scaled window bounds with a two-pixel rim");
+        scene.window_fades = WindowFadeScene::default();
+        let undimmed = capture_rgba::<_, smithay::reexports::pixman::Image<'static, 'static>>(
+            backend.renderer(), &scene).unwrap();
+        scene.window_fades.modal_dim = Some(ModalDimScene {
+            parent: window.window.clone(), rect, id: Id::new(), commit: CommitCounter::default(),
+            color: [0.08, 0.05, 0.09, 0.28],
+        });
+        let dimmed = capture_rgba::<_, smithay::reexports::pixman::Image<'static, 'static>>(
+            backend.renderer(), &scene).unwrap();
+        let corner = (100 * 800 + 100) * 4;
+        let center = (140 * 800 + 150) * 4;
+        assert_eq!(&dimmed.rgba[corner..corner + 4], &undimmed.rgba[corner..corner + 4],
+            "modal dimming must preserve the parent's rounded corner cutout");
+        assert!(dimmed.rgba[center] < undimmed.rgba[center], "parent interior must still dim");
+        scene.lock = Some(None);
+        assert!(global_scene_elements(backend.renderer(), &scene, (0, 0).into()).is_empty());
+    }
+
+    #[test]
     fn secondary_output_composites_global_window_and_cursor_in_local_pixels() {
         let mut server = crate::test_support::TestServer::new();
         let mut client = server.connect();
@@ -1753,9 +2404,10 @@ mod tests {
             strip_settle_offsets: vec![], strip_preview: None, window_fades: Default::default(), close_frames: vec![],
             output: &output, space: &server.state.space, windows: vec![&window.window], fullscreen: vec![],
             lock: None, cursor: Some((&cursor, (870, -80).into())), named_cursor: None,
-            cursor_paint: &cursor_paint, cursor_size: 32, dnd_icon: None, previews: [None, None], assist_cards: vec![],
+            cursor_paint: &cursor_paint, cursor_size: 32, cursor_theme: None, dnd_icon: None, previews: [None, None], assist_cards: vec![],
             thumbnail_paint: &thumbnails, overview: None, overview_exit: None,
             focus_ring: None, wallpaper: None,
+            ssd_titlebars: None, ssd_hover: None, switcher: None, osd: None, drop_preview: None,
         };
         let frame = capture_rgba::<_, smithay::reexports::pixman::Image<'static, 'static>>(backend.renderer(), &scene).unwrap();
         let pixel = |x: usize, y: usize| &frame.rgba[(y * 100 + x) * 4..][..4];
@@ -1789,9 +2441,10 @@ mod tests {
             strip_settle_offsets: vec![], strip_preview: None, window_fades: Default::default(), close_frames: vec![],
             output: &server.state.output, space: &server.state.space, windows: vec![], fullscreen: vec![],
             lock: Some(Some(lock_surface)), cursor: None, named_cursor: Some((CursorIcon::Default, (50.0, 50.0).into())),
-            cursor_paint: &cursor_paint, cursor_size: 32, dnd_icon: None, previews: [None, None], assist_cards: vec![],
+            cursor_paint: &cursor_paint, cursor_size: 32, cursor_theme: None, dnd_icon: None, previews: [None, None], assist_cards: vec![],
             thumbnail_paint: &thumbnails, overview: None, overview_exit: None,
             focus_ring: None, wallpaper: None,
+            ssd_titlebars: None, ssd_hover: None, switcher: None, osd: None, drop_preview: None,
         };
         let with_cursor = scene_elements(backend.renderer(), &scene);
         assert!(with_cursor.iter().any(|element| element.geometry(Scale::from(1.0)).size == (32, 32).into()));
@@ -1824,10 +2477,11 @@ mod tests {
             usable: Rectangle::from_size((64, 64).into()), viewport_offset: 0,
             strip_settle_offsets: vec![], strip_preview: None, window_fades: Default::default(), close_frames: vec![],
             output: &output, space: &space, windows: vec![], fullscreen: vec![],
-            lock: None, cursor: None, named_cursor: None, cursor_paint: &cursor_paint, cursor_size: 32,
+            lock: None, cursor: None, named_cursor: None, cursor_paint: &cursor_paint, cursor_size: 32, cursor_theme: None,
             dnd_icon: None, previews: [None, None], assist_cards: vec![],
             thumbnail_paint: &thumbnail_paint, overview: None, overview_exit: None,
             focus_ring: None, wallpaper: None,
+            ssd_titlebars: None, ssd_hover: None, switcher: None, osd: None, drop_preview: None,
         };
         let mut cache = None;
         let first = capture_rgba_cached::<_, smithay::reexports::pixman::Image<'static, 'static>>(

@@ -474,6 +474,7 @@ class ProbeTests(unittest.TestCase):
 
 class ProbeConcurrencyTests(unittest.TestCase):
     def report(self, owner, *, backend="kwin", portal=True, gi=True, busctl=True):
+        # gi is irrelevant to capture: the daemon owns the portal probe.
         env = {"MARSHMALLOW_STANDALONE": "1", "MARSHMALLOW_COMPOSITOR": backend,
                "MARSHMALLOW_CAPTURE_BACKEND": "portal" if portal else ""}
         with patch.object(doctor, "required_files", return_value=[]), \
@@ -512,6 +513,8 @@ class ProbeConcurrencyTests(unittest.TestCase):
     def test_no_unneeded_bus_probes(self):
         owner = lambda *_: True
         _, calls = self.report(owner, gi=False)
+        self.assertCountEqual(calls, ["org.kde.KWin", "org.freedesktop.ScreenSaver", "org.freedesktop.portal.Desktop"])
+        _, calls = self.report(owner, portal=False)
         self.assertCountEqual(calls, ["org.kde.KWin", "org.freedesktop.ScreenSaver"])
         report, calls = self.report(owner, busctl=False)
         self.assertEqual(calls, [])

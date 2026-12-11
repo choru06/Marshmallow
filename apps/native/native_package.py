@@ -29,7 +29,7 @@ REQUIRED = COMPAT_RUNTIME | REQUIRED_QML | frozenset({
     'apps/native/diagnostic.py',
     'apps/native/bundle_guard.py',
     'apps/native/host.py', 'apps/native/theme_reload.py', 'apps/native/shared_js.py', 'apps/native/process_host.py', 'apps/native/native_package.py',
-    'apps/native/future_delivery.py',
+    'apps/native/future_delivery.py', 'apps/native/worker_submission.py',
     'apps/native/files_properties.py', 'apps/native/qml/FilesPropertiesDialog.qml',
     'apps/native/files_zip.py', 'apps/native/files_png_box.py', 'apps/native/files_png_preview.py',
     'apps/native/music_core.py', 'apps/native/music_host.py',

@@ -13,6 +13,12 @@ Item {
     // specimen opts into the actual motion resolver.
     property bool motionSpecimen: false
     property string specimenDessert: ""
+    // The normal gallery retains its designed backdrop. Audit modes explicitly
+    // select either the opaque fallback or a deterministic black/white stage.
+    property string backdropSample: "styled"
+    readonly property bool simulatedBackdrop: backdropSample === "black" || backdropSample === "white"
+    readonly property color backdropColor: backdropSample === "black" ? "#000000"
+        : backdropSample === "white" ? "#FFFFFF" : sample.wallpaper
     readonly property bool requestedDark: values.appearanceMode === "dark" ? true
                                 : values.appearanceMode === "light" ? false : theme.isDark
     // Match Config's light fallback when the dark palette is unavailable.
@@ -23,7 +29,13 @@ Item {
     }
     readonly property var previewOptions: Policy.options(values, theme.highContrast, theme.reduceTransparency)
     readonly property var samplePalette: ThemeCatalog.resolvePalette(basePalette, previewOptions, dark)
-    function colorForMaterial(material) { return ThemeCatalog.surfaceTone(samplePalette, material); }
+    function colorForMaterial(material, allowAlpha) {
+        const body = ThemeCatalog.rgb(ThemeCatalog.surfaceTone(samplePalette, material));
+        // A normal gallery specimen has its own smooth backdrop.
+        const alpha = ThemeCatalog.surfaceAlpha(material, previewOptions,
+            allowAlpha === undefined ? !previewOptions.highContrast : allowAlpha);
+        return Qt.rgba(body[0] / 255, body[1] / 255, body[2] / 255, alpha);
+    }
     function materialForRole(role) { return ThemeCatalog.effectiveMaterial(previewOptions, role); }
     readonly property alias sampleTheme: sample
     // Semantic colors and their specimen update atomically. The live
@@ -58,6 +70,7 @@ Item {
         readonly property string decoration: preview.values.decoration || "none"
         readonly property var surfaceMaterials: preview.values.surfaceMaterials || {}
         readonly property var surfaceOptics: preview.values.surfaceOptics || ({})
+        readonly property var surfaceRadii: preview.values.surfaceRadii || ({})
         readonly property var effectLayers: preview.values.effectLayers || []
         readonly property int effectStrength: preview.values.effectStrength === undefined ? 55 : preview.values.effectStrength
         readonly property string pressResponse: preview.values.pressResponse || "classic"
@@ -88,44 +101,41 @@ Item {
         function duration(ms) { return motionEnabled ? Math.round(Math.max(0, ms) / Math.max(0.5, speed)) : 0; }
         function fontAxes(weight) { return preview.theme.fontAxes(weight); }
         function materialForRole(role) { return preview.materialForRole(role); }
-        // Preview samples use the same opaque fallback as a surface without blur.
-        function surfaceColor(blurAvailable, role) { return preview.colorForMaterial(preview.materialForRole(role)); }
+        // Audit samples mirror the shell's panel/dock backdrop policy; the
+        // normal styled specimen keeps the gallery's controlled gradient.
+        function surfaceColor(blurAvailable, role) {
+            const selected = preview.materialForRole(role);
+            if (preview.backdropSample === "styled") return preview.colorForMaterial(selected);
+            const fallback = preview.colorForMaterial(selected, false);
+            if (!preview.simulatedBackdrop || blurAvailable !== true
+                || (role !== "panel" && role !== "dock")) return fallback;
+            return Qt.rgba(fallback.r, fallback.g, fallback.b,
+                ThemeCatalog.backdropOpacity(preview.previewOptions, selected));
+        }
     }
 
     Rectangle {
         anchors.fill: parent
-        radius: preview.compact ? 14 : 20
-        color: sample.wallpaper
-    }
-    Rectangle {
-        width: parent.width * 0.66
-        height: width
-        radius: width / 2
-        x: parent.width * 0.56
-        y: -height * 0.62
-        color: sample.tint
-        opacity: 0.72
-    }
-    Rectangle {
-        width: parent.width * 0.60
-        height: width
-        radius: width / 2
-        x: -width * 0.42
-        y: parent.height * 0.54
-        color: sample.paper
-        opacity: 0.34
+        radius: preview.compact ? 10 : 14
+        gradient: Gradient {
+            orientation: Gradient.Horizontal
+            GradientStop { position: 0; color: preview.backdropColor }
+            GradientStop { position: 0.46; color: preview.simulatedBackdrop ? preview.backdropColor : Qt.tint(sample.wallpaper, Qt.rgba(sample.tint.r, sample.tint.g, sample.tint.b, 0.65)) }
+            GradientStop { position: 1; color: preview.simulatedBackdrop ? preview.backdropColor : Qt.tint(sample.wallpaper, Qt.rgba(sample.berry.r, sample.berry.g, sample.berry.b, 0.22)) }
+        }
+        Accessible.ignored: true
     }
     MaterialSurface {
         id: specimen
         objectName: "previewPanel"
-        x: preview.compact ? 11 : 16
-        y: preview.compact ? 14 : 24
+        x: preview.compact ? 8 : 12
+        y: preview.compact ? 10 : 16
         width: parent.width - 2 * x
-        height: preview.compact ? 76 : 94
+        height: preview.compact ? 76 : Math.min(108, preview.height - 64)
         theme: sample
         surfaceRole: "panel"
-        radius: Math.min(sample.surfaceRoundness, height / 2)
-        color: sample.surfaceColor(false, "panel")
+        radius: Math.min(width / 2, height / 2, ThemeCatalog.roleRadius(sample,"panel",Math.min(sample.surfaceRoundness, preview.compact ? 10 : 14)))
+        color: sample.surfaceColor(preview.simulatedBackdrop, "panel")
         SurfaceShadow {
             objectName: "previewSurfaceShadow"
             theme: sample
@@ -136,70 +146,94 @@ Item {
             x: preview.compact ? 12 : 16
             y: preview.compact ? 11 : 15
             width: parent.width - (preview.compact ? 61 : 91)
-            text: preview.compact ? "09:41" : "포근한 하루"
+            text: "09:41"
             color: sample.ink
             font.family: preview.theme.fontFamily
-            font.variableAxes: preview.theme.fontAxes(Font.Bold)
-            font.weight: Font.Bold
-            font.pixelSize: preview.compact ? 15 : 19
+            font.variableAxes: preview.theme.fontAxes(Font.DemiBold)
+            font.weight: Font.DemiBold
+            font.pixelSize: preview.compact ? 17 : 24
             elide: Text.ElideRight
         }
         MaterialSurface {
+            id: controlSpecimen
             objectName: "previewControl"
             x: preview.compact ? 12 : 16
-            y: preview.compact ? 40 : 52
-            width: preview.compact ? Math.min(54, parent.width * 0.38) : Math.min(94, parent.width * 0.43)
-            height: preview.compact ? 23 : 28
+            y: preview.compact ? 42 : specimen.height - 32
+            width: Math.min(preview.compact ? 56 : 72, parent.width * 0.43)
+            height: preview.compact ? 23 : 24
             theme: sample
             surfaceRole: "control"
             decorative: false
-            radius: Math.min(sample.surfaceRoundness, height / 2)
+            radius: Math.min(width / 2, height / 2, ThemeCatalog.roleRadius(sample,"control",Math.min(sample.surfaceRoundness, 8)))
             color: sample.surfaceColor(false, "control")
             border.width: 1
             border.color: sample.stroke
             Text {
                 anchors.centerIn: parent
-                text: preview.compact ? "♥" : "좋아요  ♥"
-                color: sample.berry
+                text: qsTr("소리")
+                color: sample.ink
                 font.family: preview.theme.fontFamily
-                font.pixelSize: preview.compact ? 10 : 11
+                font.pixelSize: preview.compact ? 11 : 13
             }
         }
-        // A tiny, static face lets the recipe read as a friendly object at a glance.
+        Rectangle {
+            anchors.right: parent.right
+            anchors.rightMargin: preview.compact ? 12 : 16
+            y: controlSpecimen.y
+            width: controlSpecimen.width
+            height: controlSpecimen.height
+            radius: controlSpecimen.radius
+            color: sample.berry
+            Text {
+                anchors.centerIn: parent
+                text: qsTr("적용")
+                color: sample.paper
+                font.family: preview.theme.fontFamily
+                font.pixelSize: preview.compact ? 11 : 13
+            }
+        }
+        Text {
+            visible: !preview.compact
+            x: 16
+            y: 40
+            width: parent.width - 86
+            text: qsTr("연결됨")
+            color: sample.secondary
+            font.family: preview.theme.fontFamily
+            font.pixelSize: 11
+            elide: Text.ElideRight
+        }
+        // A network status tile also exposes the independently chosen widget finish.
         MaterialSurface {
             id: widgetSpecimen
             objectName: "previewWidget"
             anchors.right: parent.right
             anchors.rightMargin: preview.compact ? 10 : 14
-            anchors.verticalCenter: parent.verticalCenter
+            y: preview.compact ? 8 : 12
             width: preview.compact ? 32 : 50
-            height: preview.compact ? 32 : 46
+            height: preview.compact ? 32 : 36
             theme: sample
             surfaceRole: "widget"
             decorative: false
-            radius: height * 0.36
+            radius: Math.min(width / 2, height / 2, ThemeCatalog.roleRadius(sample,"widget",8))
             color: sample.surfaceColor(false, "widget")
             border.width: 1
             border.color: sample.stroke
-            Repeater {
-                model: [0.32, 0.68]
-                Rectangle {
-                    required property real modelData
-                    x: widgetSpecimen.width * modelData - width / 2
-                    y: widgetSpecimen.height * 0.4
-                    width: preview.compact ? 3 : 4
-                    height: preview.compact ? 4 : 5
-                    radius: width / 2
-                    color: sample.ink
+            Row {
+                anchors.centerIn: parent
+                height: 14
+                spacing: 3
+                Repeater {
+                    model: 3
+                    Rectangle {
+                        required property int index
+                        width: preview.compact ? 3 : 4
+                        height: 6 + index * 4
+                        y: 14 - height
+                        radius: 1.5
+                        color: sample.berry
+                    }
                 }
-            }
-            Rectangle {
-                anchors.horizontalCenter: parent.horizontalCenter
-                y: parent.height * 0.65
-                width: preview.compact ? 5 : 8
-                height: 2
-                radius: 1
-                color: sample.ink
             }
         }
     }
@@ -212,8 +246,8 @@ Item {
         height: preview.compact ? 14 : 28
         theme: sample
         surfaceRole: "dock"
-        color: sample.surfaceColor(false, "dock")
-        radius: height / 2
+        color: sample.surfaceColor(preview.simulatedBackdrop, "dock")
+        radius: Math.min(height / 2, ThemeCatalog.roleRadius(sample,"dock",height) * (preview.compact ? 0.5 : 1))
         decorative: false
         SurfaceShadow {
             theme: sample

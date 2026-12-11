@@ -5,6 +5,10 @@ QtObject {
     property var command: []
     property var environment: ({})
     property bool running: false
+    // Keep the same PID contract as the common Process fixture: this file
+    // overlays it in prepare_imports(), including the controls suite.
+    property bool pidReady: true
+    property var processId: running ? (pidReady ? 1234 : 0) : null
     property bool stdinEnabled: false
     property var writes: []
     function write(data) { writes = writes.concat([data]); }

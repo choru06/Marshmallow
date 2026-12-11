@@ -217,11 +217,11 @@ class BoxSampler:
                 if all(row == row[:size] * copies for row in rows):
                     period = candidate
                     break
-        # Large, equal-width strips benefit from moving the row gather out
-        # of the per-pixel loop. Restrict the transpose to common 1–8x bins;
-        # small/repeated/fractional bins keep the original allocation pattern.
+        # Equal-width integer lanes also apply to a single effective row
+        # after repeated-row collapse. Keep the same 1–8x bin limit;
+        # only multirow weighted fallback needs a channel transpose.
         planes = None
-        if (period >= 256 and len(rows) > 1 and self.width % period == 0
+        if (period >= 256 and self.width % period == 0
                 and self.width // period <= 8):
             bin_width = self.width // period
             if not self.alpha or _uniform_alpha(rows, bpp):
@@ -229,8 +229,9 @@ class BoxSampler:
             binary = _reduce_binary_strip(rows, period, bin_width, bpp)
             if binary is not None:
                 return binary
-            count = bin_width * len(rows)
-            planes = _bin_planes(rows, period, bin_width, bpp)
+            if len(rows) > 1:
+                count = bin_width * len(rows)
+                planes = _bin_planes(rows, period, bin_width, bpp)
         result = bytearray(period * bpp)
         for i in range(period):
             if planes is None:

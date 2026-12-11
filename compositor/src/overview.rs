@@ -975,6 +975,7 @@ impl State {
                 let time = std::time::Duration::from(self.clock.now()).as_millis() as u32;
                 self.cancel_client_gesture(time);
                 self.cancel_all_tablets(time);
+                self.cancel_ssd_interaction();
                 self.abandon_snap_assist();
                 for index in 0..view.entries.len() {
                     let (title, app_id) = crate::shell::title_and_app_id(&view.entries[index].window);
@@ -984,6 +985,7 @@ impl State {
                 self.overview = Some(view);
                 self.overview_input_epoch = self.overview_input_epoch.wrapping_add(1);
                 self.clear_drag_snap();
+                self.cancel_switcher();
                 // Virtual keyboard events can bypass process_input_event;
                 // remove actual client keyboard focus while the modal owns it.
                 if let Some(keyboard) = self.seat.get_keyboard() {

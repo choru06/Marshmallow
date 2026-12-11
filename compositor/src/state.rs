@@ -147,10 +147,15 @@ pub struct State {
     pub(crate) window_fades: Vec<crate::shell::WindowFade>,
     pub(crate) prepared_close: Option<crate::shell::PreparedClose>,
     pub(crate) closed_animations: Vec<crate::shell::ClosedAnimation>,
+    pub(crate) workspace_transition: Option<crate::shell::WorkspaceTransition>,
+    pub(crate) modal_dim: crate::shell::ModalDim,
     pub viewport_swipe: Option<crate::wm::gesture::ViewportSwipe>,
+    pub desktop_swipe: Option<crate::wm::gesture::DesktopSwipe>,
     pub viewport_slide: Option<crate::wm::animation::ViewportSlide>,
     pub(crate) viewport_slide_clock: crate::wm::animation::AnimationClock,
     pub workspace_subscribers: Vec<crate::handlers::workspace::Subscription>,
+    pub(crate) background_effect_global: Option<smithay::reexports::wayland_server::backend::GlobalId>,
+    pub(crate) background_effect_managers: Vec<crate::handlers::background_effect::Manager>,
     pub membership_subscribers: Vec<crate::handlers::window_workspace::Manager>,
     pub(crate) membership_publication: Option<crate::handlers::window_workspace::Publication>,
     pub screencopy: crate::handlers::screencopy::ScreencopyState,
@@ -189,6 +194,17 @@ pub struct State {
     // Input
     pub seat: Seat<State>,
     pub cursor_status: CursorImageStatus,
+    pub compositor_cursor_override: Option<smithay::input::pointer::CursorIcon>,
+    pub(crate) ssd_titlebars: crate::ssd::Titlebars,
+    pub(crate) ssd_hover: Option<(Window, crate::ssd::SsdButton)>,
+    pub(crate) ssd_hover_cursor: Option<smithay::input::pointer::CursorIcon>,
+    pub(crate) ssd_pressed_button: Option<(Window, crate::ssd::SsdButton)>,
+    pub(crate) ssd_pending_move: Option<(Window, smithay::utils::Point<f64, Logical>)>,
+    /// Consumed SSD presses retain ownership until their physical releases.
+    pub(crate) ssd_buttons: Vec<u32>,
+    pub(crate) last_titlebar_click: Option<(Window, std::time::Instant)>,
+    /// Captured once so an unset config theme follows the session environment.
+    pub(crate) inherited_cursor_theme: Option<String>,
     pub(crate) constraint_cursor_paint: crate::render::CursorPaint,
     pub(crate) wallpaper_paint: crate::wallpaper::WallpaperPaint,
     pub(crate) focus_ring_paint: crate::focus_ring::FocusRingPaint,
@@ -220,6 +236,12 @@ pub struct State {
     pub recording_control: Option<crate::recording_control::Control>,
     pub drag_snap: Option<crate::grabs::DragSnap>,
     pub snap_preview_paint: crate::render::PreviewPaint,
+    /// Live Alt+Tab window switcher HUD, `Some` while the chord is held.
+    pub switcher: Option<crate::switcher::WindowSwitcher>,
+    pub switcher_paint: crate::switcher::SwitcherPaint,
+    /// Transient frosted OSD capsule (workspace, layout, reload, pin, floating).
+    pub osd: Option<crate::osd::Osd>,
+    pub osd_paint: crate::osd::OsdPaint,
     pub overview: Option<crate::overview::Overview<Window>>,
     /// Invalidates physical navigation ownership on another input or modal lifecycle.
     pub(crate) overview_input_epoch: u64,
@@ -410,6 +432,8 @@ impl State {
 
         let _global = output.create_global::<Self>(&dh);
         dh.create_global::<Self, crate::handlers::window_workspace::Manager, _>(1, ());
+        let background_effect_global = config.appearance.blur_enabled.then(||
+            dh.create_global::<Self, crate::handlers::background_effect::Manager, _>(1, ()));
         dh.create_global::<Self, smithay::reexports::wayland_protocols::ext::workspace::v1::server::ext_workspace_manager_v1::ExtWorkspaceManagerV1, _>(1, ());
         crate::handlers::screencopy::register(&dh);
         crate::handlers::foreign_toplevel::register(&dh);
@@ -434,7 +458,7 @@ impl State {
         let stack = Stack::with_auto_layout(config.auto_layout_workspaces, config.viewport_workspaces, config.strip_workspaces, config.viewport_columns);
         info!(socket = ?socket_name, "listening");
 
-        Ok(Self {
+        let mut state = Self {
             display_handle: dh,
             loop_handle,
             loop_signal,
@@ -458,10 +482,15 @@ impl State {
             window_fades: Vec::new(),
             prepared_close: None,
             closed_animations: Vec::new(),
+            workspace_transition: None,
+            modal_dim: crate::shell::ModalDim::new(),
             viewport_swipe: None,
+            desktop_swipe: None,
             viewport_slide: None,
             viewport_slide_clock: crate::wm::animation::AnimationClock::new(std::time::Instant::now()),
             workspace_subscribers: Vec::new(),
+            background_effect_global,
+            background_effect_managers: Vec::new(),
             membership_subscribers: Vec::new(),
             membership_publication: None,
             screencopy: crate::handlers::screencopy::ScreencopyState::default(),
@@ -487,6 +516,15 @@ impl State {
             lock_surface: None,
             seat,
             cursor_status: CursorImageStatus::default_named(),
+            compositor_cursor_override: None,
+            ssd_titlebars: Default::default(),
+            ssd_hover: None,
+            ssd_hover_cursor: None,
+            ssd_pressed_button: None,
+            ssd_pending_move: None,
+            ssd_buttons: Vec::new(),
+            last_titlebar_click: None,
+            inherited_cursor_theme: std::env::var("XCURSOR_THEME").ok().filter(|theme| !theme.is_empty()),
             constraint_cursor_paint: Default::default(),
             focus_ring_paint: Default::default(),
             wallpaper_paint: Default::default(),
@@ -510,6 +548,10 @@ impl State {
             recording_control: None,
             drag_snap: None,
             snap_preview_paint: crate::render::PreviewPaint::default(),
+            switcher: None,
+            switcher_paint: crate::switcher::SwitcherPaint::default(),
+            osd: None,
+            osd_paint: crate::osd::OsdPaint::default(),
             overview: None,
             overview_input_epoch: 0,
             overview_exit: None,
@@ -549,7 +591,9 @@ impl State {
             session_lock_state,
             foreign_toplevel_state,
             idle_notifier_state,
-        })
+        };
+        state.update_pointer_cursor();
+        Ok(state)
     }
 
     pub(crate) fn poll_zone_profile(&mut self) {
@@ -646,6 +690,7 @@ impl State {
         self.refresh_popup_constraints();
         self.refresh_interactive_grabs();
         self.refresh_pointer_constraints();
+        self.refresh_ssd_hover();
         if self.client_gesture.is_some() {
             let time = std::time::Duration::from(self.clock.now()).as_millis() as u32;
             self.validate_client_gesture(time);
@@ -666,6 +711,11 @@ impl State {
         self.advance_viewport_slide();
         self.advance_window_fades();
         self.advance_closed_animations();
+        self.advance_workspace_transition();
+        self.advance_modal_dim();
+        self.advance_osd();
+        // Keep frames flowing until every time-based motion has settled.
+        if self.has_active_animations() { self.needs_redraw = true; }
         self.refresh_workspace_subscribers();
         self.prune_membership_subscribers();
         self.apply_pending_gamma();
@@ -677,6 +727,7 @@ impl State {
     }
 
     pub fn request_vt_switch(&mut self, vt: u8) {
+        self.cancel_switcher();
         if !(1..=12).contains(&vt) {
             warn!(vt, "ignoring out-of-range VT switch request");
             return;
@@ -723,7 +774,25 @@ impl State {
             .filter(|&size| crate::handlers::gamma_control::supported_size(size))
     }
 
+    #[cfg(feature = "native-session")]
+    /// Resume after a VT switch/suspend: re-read ramp sizes, then reprogram every active ramp.
+    pub(crate) fn reapply_gamma_after_resume(&mut self) {
+        let sizes: Vec<(String, Option<usize>)> = self
+            .outputs()
+            .map(|output| (output.name(), self.gamma_output_size(output)))
+            .collect();
+        for (name, size) in sizes {
+            self.gamma_control.set_output_gamma_size(&name, size.unwrap_or(0));
+        }
+        self.gamma_control.reapply_all();
+        self.needs_redraw = true;
+    }
+
     pub(crate) fn apply_pending_gamma(&mut self) {
+        // KMS is unreachable while the session is paused; keep the queue for resume.
+        if matches!(&self.backend, Backend::Headless(backend) if backend.is_suspended()) {
+            return;
+        }
         let updates = self.gamma_control.take_dirty_outputs();
         if updates.is_empty() {
             return;
@@ -947,6 +1016,8 @@ impl State {
                             scale: output.current_scale().fractional_scale(),
                             transform: format!("{:?}", output.current_transform()),
                             primary: index == 0,
+                            gamma_size: self.gamma_output_size(output).unwrap_or(0),
+                            gamma_active: self.gamma_control.is_active(&output.name()),
                         }
                     })
                     .collect();

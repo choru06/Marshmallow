@@ -308,6 +308,61 @@ Item {
             verify(recording.start());
             finish(1,0);
         }
+        function test_starting_pid_zero_is_never_signalled_and_late_child_is_drained() {
+            const w=worker();
+            w.processId=0;
+            try {
+                verify(recording.start());
+                const before=w.sentSignals.length;
+                verify(recording.stop());
+                compare(w.sentSignals.length,before);
+                compare(recording.phase,"stopping");
+                w.processId=4321;
+                w.running=true;
+                w.started();
+                compare(w.sentSignals.slice(-1)[0],2);
+                recording.allowed=false;
+                compare(w.sentSignals.slice(-1)[0],15);
+                finish(1,0);
+            } finally { w.processId=Qt.binding(()=>w.running ? 1234 : null); }
+        }
+        function test_expired_shutdown_reaches_late_positive_pid() {
+            const w=worker();
+            w.processId=0;
+            try {
+                verify(recording.start());
+                const before=w.sentSignals.length;
+                verify(recording.stop());
+                findChild(recording,"recordingShutdown").triggered();
+                compare(w.sentSignals.length,before);
+                w.processId=4321;
+                w.running=true;
+                w.started();
+                compare(w.sentSignals.slice(-1)[0],9);
+                finish(1,0);
+            } finally { w.processId=Qt.binding(()=>w.running ? 1234 : null); }
+        }
+        function test_late_failed_start_rearms_watchdog() {
+            verify(recording.start());
+            const startup=findChild(recording,"recordingStartup");
+            startup.stop();
+            startup.triggered();
+            compare(recording.phase,"selecting");
+            worker().running=false;
+            verify(startup.running);
+            tryCompare(recording,"phase","idle",2000);
+            verify(recording.start());
+            finish(1,0);
+        }
+        function test_running_false_after_drain_releases_recording() {
+            verify(recording.start());
+            const w=worker();
+            w.exited(1,0);
+            wait(600);
+            compare(recording.phase,"selecting");
+            w.running=false;
+            tryCompare(recording,"phase","idle",2000);
+        }
         function test_progress_stop_and_exit_before_success() {
             verify(recording.start());
             verify(!recording.start());

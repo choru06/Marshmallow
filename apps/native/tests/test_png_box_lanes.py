@@ -37,7 +37,7 @@ class BoxLaneTests(unittest.TestCase):
     def test_rounding_all_possible_sums(self):
         # Exhaust every sum for every permitted count, including ties and
         # maximum values; the reciprocal must never cross a quotient boundary.
-        for count in {w*h for w in range(1,9) for h in range(2,17)}:
+        for count in {w*h for w in range(1,9) for h in range(1,17)}:
             reciprocal = ((1<<24)+count-1)//count
             for total in range(255*count+1):
                 rounded = total+count//2
@@ -72,6 +72,22 @@ class BoxLaneTests(unittest.TestCase):
                               for i in range(256*width*channels) for c in (i%channels,)) for _ in range(height)]
                 # Direct helper test; do not let repeated strips bypass lanes.
                 self.assertEqual(box._reduce_uniform_strip(rows,256,width,channels),scalar(rows,256,width,channels))
+
+    def test_repeated_rows_keep_uniform_lane_reduction(self):
+        rng = random.Random(314)
+        for channels in range(1, 5):
+            for width in range(2, 9):
+                for alpha in ((0, 127, 255) if channels in (2, 4) else (None,)):
+                    row, = strip(rng, 256, width, 1, channels, alpha)
+                    sampler = box.BoxSampler(256 * width, 8, 256, 2, channels, alpha is not None)
+                    expected = scalar([row] * 4, 256, width, channels)
+                    with patch.object(box, '_reduce_uniform_strip', wraps=box._reduce_uniform_strip) as fast:
+                        for _ in range(2):
+                            for _ in range(3):
+                                self.assertIsNone(sampler.push(row))
+                            self.assertEqual(sampler.push(row), expected)
+                        self.assertEqual(fast.call_count, 1)
+                        self.assertEqual(len(fast.call_args.args[0]), 1)
 
 
 if __name__ == '__main__':

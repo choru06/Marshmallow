@@ -29,6 +29,15 @@ Rectangle {
     readonly property bool finishRequested: finishPresentationActive
         && FinishPolicy.raster(finishQuality, theme.highContrast, preserveContentColor,
             color.a, finish, decorative ? ornament : "none", activeEffects.length)
+    // The structural recipe keeps an existing raster alive. A new raster
+    // needs an actual visible contribution, not merely a selected material.
+    readonly property real effectiveGloss: setting(glossOverride,"glossStrength",60) / 100
+    readonly property real effectiveTexture: setting(textureOverride,"textureStrength",45) / 100
+    readonly property real effectiveOrnaments: setting(decorationStrengthOverride,"decorationStrength",40) / 100
+    readonly property real effectiveEffects: setting(effectStrengthOverride,"effectStrength",55) / 100
+    readonly property bool firstFinishRequested: finishRequested && FinishPolicy.contributes(FinishPolicy.channels(
+        finish, decorative ? ornament : "none", activeEffects, effectiveGloss, effectiveTexture,
+        effectiveOrnaments,effectiveEffects,width,height))
     // Explicit opt-in only for actual dock and sheet surfaces. Never capture
     // the compositor or change the rectangle, content, or input bounds.
     property real glassStrength: 0
@@ -65,10 +74,41 @@ Rectangle {
         const value = overrideValue >= 0 ? overrideValue : Catalog.opticalStrength(theme,surfaceRole,key,fallback);
         return typeof value === "number" && isFinite(value) ? Math.max(0, Math.min(100, value)) : fallback;
     }
-    radius: theme.surfaceRoundness !== undefined ? theme.surfaceRoundness : theme.radius
+    radius: Catalog.roleRadius(theme,surfaceRole,theme.surfaceRoundness !== undefined ? theme.surfaceRoundness : theme.radius)
     color: theme.card
     antialiasing: radius > 0
 
+    // Opt-in acrylic edge for floating panels and cards: a quiet outer hairline
+    // and a 1px top specular rim. Both are paint-only children. Reduced
+    // transparency gets a firmer solid hairline; high contrast a real outline.
+    property bool glassEdge: false
+    readonly property bool glassEdgeSolid: theme.reduceTransparency === true || theme.highContrast === true
+    Rectangle {
+        objectName: "surfaceHairline"
+        anchors.fill: parent
+        radius: surface.radius
+        color: "transparent"
+        antialiasing: true
+        enabled: false
+        Accessible.ignored: true
+        visible: surface.glassEdge && width > 2 && height > 2
+        border.width: surface.theme.highContrast === true ? 2 : 1
+        border.color: surface.theme.highContrast === true ? (surface.theme.stroke || surface.theme.berry)
+            : surface.theme.isDark ? Qt.rgba(1, 1, 1, surface.glassEdgeSolid ? 0.18 : 0.10)
+            : Qt.rgba(surface.theme.ink.r, surface.theme.ink.g, surface.theme.ink.b, surface.glassEdgeSolid ? 0.18 : 0.09)
+    }
+    Rectangle {
+        objectName: "surfaceSpecularRim"
+        anchors.top: parent.top
+        anchors.topMargin: 1
+        anchors.horizontalCenter: parent.horizontalCenter
+        width: Math.max(0, parent.width - 2 * Math.max(2, surface.radius * 0.7))
+        height: 1
+        enabled: false
+        Accessible.ignored: true
+        visible: surface.glassEdge && !surface.glassEdgeSolid && width > 4
+        color: surface.theme.isDark ? Qt.rgba(1, 1, 1, 0.12) : Qt.rgba(1, 1, 1, 0.65)
+    }
     Loader {
         objectName: "surfaceGlassShader"
         anchors.fill: parent
@@ -91,14 +131,14 @@ Rectangle {
     // same update stack. First use is an owned, cancellable next-turn action.
     function queueFirstFinish() {
         if (!finishLoader || !firstFinishTurn) return;
-        if (finishLoader.active || !finishRequested) {
+        if (finishLoader.active || !firstFinishRequested) {
             firstFinishTurn.stop();
             return;
         }
         if (!firstFinishTurn.running) firstFinishTurn.start();
     }
     function createFirstFinish() {
-        if (finishRequested && !finishLoader.active) finishLoader.active = true;
+        if (firstFinishRequested && !finishLoader.active) finishLoader.active = true;
     }
     Timer {
         id: firstFinishTurn
@@ -111,7 +151,7 @@ Rectangle {
         active: false
         visible: surface.finishRequested
         // Keep the first raster across hover, visibility and policy changes.
-        readonly property bool requested: surface.finishRequested
+        readonly property bool requested: surface.firstFinishRequested
         onRequestedChanged: surface.queueFirstFinish()
         Component.onCompleted: surface.queueFirstFinish()
         // No Loader size: the raster owns its throttled/held geometry.
@@ -126,11 +166,11 @@ Rectangle {
             material: surface.finish
             decoration: surface.decorative ? surface.ornament : "none"
             effectLayers: surface.activeEffects
-            effectStrength: surface.setting(surface.effectStrengthOverride, "effectStrength", 55) / 100
-            gloss: surface.setting(surface.glossOverride, "glossStrength", 60) / 100
-            texture: surface.setting(surface.textureOverride, "textureStrength", 45) / 100
+            effectStrength: surface.effectiveEffects
+            gloss: surface.effectiveGloss
+            texture: surface.effectiveTexture
             // Fallbacks are Config's defaults (SettingsSchema).
-            ornaments: surface.setting(surface.decorationStrengthOverride, "decorationStrength", 40) / 100
+            ornaments: surface.effectiveOrnaments
         }
     }
 }

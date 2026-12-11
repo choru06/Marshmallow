@@ -261,7 +261,11 @@ class ReleaseTests(unittest.TestCase):
                         if path.suffix == ".png":
                             self.assertEqual(png_image(path), png_image(original))
                         else:
-                            self.assertEqual(path.read_bytes(), original.read_bytes())
+                            # Git may check out text with CRLF on Windows even
+                            # when this verifier runs in WSL. Compare the full
+                            # generated text with universal newline handling.
+                            self.assertEqual(path.read_text(encoding="utf-8"),
+                                             original.read_text(encoding="utf-8"))
 
     def test_install_lifecycle(self):
         share = self.share

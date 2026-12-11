@@ -136,3 +136,97 @@ class TestFutureDelivery(unittest.TestCase):
                 self.assertEqual(host.preview, {'name': 'backup.jsonl', 'count': 3})
             finally:
                 host.close()
+
+    def test_compat_rejected_mutation_cannot_run_after_retry(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        from apps.native.host import make_host, dispose_native_host
+
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            host = make_host("compat", compat_store=object())
+            try:
+                rejected, accepted = root / "rejected", root / "accepted"
+                def work(path):
+                    path.touch()
+                    return {"apps": [], "invalid_count": 0}
+                for error in (RuntimeError("thread"), OSError("thread")):
+                    with patch.object(threading.Thread, "start", side_effect=error):
+                        self.assertFalse(host._submit("refresh", work, rejected))
+                    self.assertFalse(host.busy)
+                    self.assertIn("다시 시도", host.status)
+                self.assertTrue(host._submit("refresh", work, accepted))
+                host._future.result(timeout=5)
+                host._finish()
+                self.assertTrue(accepted.exists())
+                self.assertFalse(rejected.exists())
+                self.assertFalse(host.busy)
+            finally:
+                dispose_native_host(host)
+
+    def test_compat_plan_identity_is_published_before_close_observer(self):
+        from unittest.mock import patch
+        from apps.native.host import make_host, dispose_native_host
+
+        host = make_host("compat", compat_store=object())
+        try:
+            host._apps = [{"id": "fixture-app"}]
+            seen = []
+            def changed():
+                seen.append((host._plan_id, host._completion._future is host._future, host.busy))
+                host.closeCenter()
+            host.changed.connect(changed)
+            with patch("apps.native.compat_host.prepare_app", return_value=object()):
+                self.assertTrue(host.prepareLaunch("fixture-app"))
+            self.assertEqual(seen, [("fixture-app", True, True)])
+            self.assertEqual(host._plan_id, "")
+            self.assertFalse(host.prepareLaunch("fixture-app"))
+        finally:
+            dispose_native_host(host)
+
+    def test_compat_failed_intent_notification_cannot_clear_new_retry(self):
+        from unittest.mock import patch
+        from apps.native.host import make_host, dispose_native_host
+
+        host = make_host("compat", compat_store=object())
+        try:
+            original = threading.Thread.start
+            seen = []
+            def changed():
+                if "다시 시도" in host.status:
+                    seen.append(host._waydroid_wanted)
+                    with patch.object(threading.Thread, "start", original):
+                        self.assertTrue(host.checkWaydroid())
+                elif host.busy:
+                    seen.append(host._waydroid_wanted)
+            host.changed.connect(changed)
+            with patch("apps.compat.package_readiness.readiness", return_value={"fixture": True}):
+                with patch.object(threading.Thread, "start", side_effect=RuntimeError("thread")):
+                    self.assertFalse(host.checkWaydroid())
+                self.assertEqual(seen, [False, True])
+                self.assertTrue(host._waydroid_wanted)
+                host._future.result(timeout=5)
+                host._finish()
+                self.assertEqual(host.waydroidReadiness, {"fixture": True})
+                self.assertFalse(host._waydroid_wanted)
+        finally:
+            dispose_native_host(host)
+
+    def test_compat_rejected_plan_has_no_identity_and_can_retry(self):
+        from unittest.mock import patch
+        from apps.native.host import make_host, dispose_native_host
+
+        host = make_host("compat", compat_store=object())
+        try:
+            host._apps = [{"id": "fixture-app"}]
+            with patch("apps.native.compat_host.prepare_app", return_value=object()):
+                with patch.object(threading.Thread, "start", side_effect=RuntimeError("thread")):
+                    self.assertFalse(host.prepareLaunch("fixture-app"))
+                self.assertEqual(host._plan_id, "")
+                self.assertFalse(host.busy)
+                self.assertTrue(host.prepareLaunch("fixture-app"))
+                host._future.result(timeout=5)
+                self.assertEqual(host._plan_id, "fixture-app")
+        finally:
+            dispose_native_host(host)

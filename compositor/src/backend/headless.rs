@@ -42,6 +42,8 @@ pub struct HeadlessBackend {
     target: RenderTarget,
     damage_tracker: OutputDamageTracker,
     vkms: Option<VkmsOutput>,
+    /// Opt-in software ramp size (`MARSHMALLOW_VIRTUAL_GAMMA`) for non-KMS outputs; the ramp is accepted but never scanned out.
+    virtual_gamma: Option<usize>,
     kms_source: Option<RegistrationToken>,
     kms_generation: u64,
     suspended_mode: Option<smithay::reexports::drm::control::Mode>,
@@ -118,11 +120,12 @@ impl HeadlessBackend {
     /// Preserve close snapshots in storage owned by the active renderer.
     pub fn capture_close_texture(&mut self, window: &smithay::desktop::Window,
         size: smithay::utils::Size<i32, smithay::utils::Logical>,
+        decoration: Option<crate::snapshot::CloseDecoration<'_>>,
     ) -> Result<crate::snapshot::CloseTexture, String> {
         match &mut self.target {
-            RenderTarget::Pixman { renderer, .. } => crate::snapshot::CloseTexture::capture_pixman(renderer, window, size),
+            RenderTarget::Pixman { renderer, .. } => crate::snapshot::CloseTexture::capture_pixman(renderer, window, size, decoration),
             RenderTarget::Gles { renderer, .. } | RenderTarget::GlesDirect { renderer, .. } =>
-                crate::snapshot::CloseTexture::capture_gles(renderer, window, size),
+                crate::snapshot::CloseTexture::capture_gles(renderer, window, size, decoration),
         }
     }
 
@@ -311,12 +314,16 @@ impl HeadlessBackend {
     }
 
     pub fn gamma_length(&self) -> Option<usize> {
-        self.vkms.as_ref().and_then(|output| output.gamma_length())
+        match &self.vkms {
+            Some(output) => output.gamma_length(),
+            None => self.virtual_gamma,
+        }
     }
 
     pub fn set_gamma(&self, red: &[u16], green: &[u16], blue: &[u16]) -> Result<(), String> {
         match &self.vkms {
             Some(output) => output.set_gamma(red, green, blue).map_err(|err| err.to_string()),
+            None if self.virtual_gamma.is_some() => Ok(()),
             None => Err("backend has no gamma-capable scanout".into()),
         }
     }
@@ -526,6 +533,15 @@ pub fn init_native(session: &smithay::backend::session::libseat::LibSeatSession,
     init_output(size, refresh, Some(output), true, render_node, true, renderer)
 }
 
+/// Parses `MARSHMALLOW_VIRTUAL_GAMMA=<size>`; only supported ramp sizes count.
+fn virtual_gamma_from_env() -> Option<usize> {
+    std::env::var("MARSHMALLOW_VIRTUAL_GAMMA")
+        .ok()?
+        .parse::<usize>()
+        .ok()
+        .filter(|&size| crate::handlers::gamma_control::supported_size(size))
+}
+
 fn init_output(size: (i32, i32), refresh: i32, vkms: Option<VkmsOutput>, gles: bool, render_node: Option<&Path>, direct: bool, prepared_renderer: Option<GlesRenderer>) -> Result<(HeadlessBackend, Output), String> {
     init_named_output(size, refresh, vkms, gles, render_node, direct, prepared_renderer, None)
 }
@@ -582,12 +598,14 @@ fn init_named_output(size: (i32, i32), refresh: i32, vkms: Option<VkmsOutput>, g
     output.change_current_state(Some(mode), Some(Transform::Normal), None, Some((0, 0).into()));
     output.set_preferred(mode);
     let damage_tracker = OutputDamageTracker::from_output(&output);
+    let vkms_is_none = vkms.is_none();
     Ok((
         HeadlessBackend {
             target,
             damage_tracker,
             watchdog_armed: false,
             pacer: FramePacer::new(refresh),
+            virtual_gamma: if vkms_is_none { virtual_gamma_from_env() } else { None },
             vkms,
             kms_source: None,
             kms_generation: 0,

@@ -54,28 +54,21 @@ MallowWindow {
         clip: true
         ColumnLayout {
             width: scroll.availableWidth
-            spacing: 12
+            spacing: 16
             MallowLabel {
                 theme: root.theme
                 heading: true
                 text: "MallowKit"
                 Layout.fillWidth: true
-                Layout.margins: 12
-            }
-            MallowLabel {
-                theme: root.theme
-                text: qsTr("공통 모양과 입력을 시험해 보세요.")
-                Layout.fillWidth: true
-                Layout.leftMargin: 12
-                Layout.rightMargin: 12
+                Layout.margins: 16
             }
             MallowTabBar {
                 id: tabs
                 objectName: "galleryTabBar"
                 theme: root.theme
                 Layout.fillWidth: true
-                Layout.leftMargin: 12
-                Layout.rightMargin: 12
+                Layout.leftMargin: 16
+                Layout.rightMargin: 16
                 MallowTabButton {
                     objectName: "tabControls"
                     theme: root.theme
@@ -90,8 +83,8 @@ MallowWindow {
             Item {
                 id: pageStack
                 Layout.fillWidth: true
-                Layout.leftMargin: 12
-                Layout.rightMargin: 12
+                Layout.leftMargin: 16
+                Layout.rightMargin: 16
                 // Both real page trees stay alive. Reserve the larger page
                 // while either transition runs, then shrink the scroll extent.
                 implicitHeight: Math.max(controlsPage.visible ? controlsPage.implicitHeight : 0,
@@ -146,13 +139,14 @@ MallowWindow {
                         }
                     }
                     MallowCard {
+                        objectName: "sampleRoleCard"
                         theme: root.theme
                         Layout.fillWidth: true
-                        implicitHeight: samples.implicitHeight + 24
+                        implicitHeight: samples.implicitHeight + 32
                         ColumnLayout {
                             id: samples
                             anchors.fill: parent
-                            anchors.margins: 12
+                            anchors.margins: 16
                             MallowLabel { theme: root.theme; heading: true; text: qsTr("컨트롤"); Layout.fillWidth: true }
                             MallowField {
                                 theme: root.theme
@@ -231,11 +225,11 @@ MallowWindow {
                     MallowCard {
                         theme: root.theme
                         Layout.fillWidth: true
-                        implicitHeight: dialogSamples.implicitHeight + 24
+                        implicitHeight: dialogSamples.implicitHeight + 32
                         ColumnLayout {
                             id: dialogSamples
                             anchors.fill: parent
-                            anchors.margins: 12
+                            anchors.margins: 16
                             MallowLabel {
                                 theme: root.theme
                                 heading: true
@@ -254,7 +248,7 @@ MallowWindow {
                     }
                 }
             }
-            Item { Layout.preferredHeight: 12 }
+            Item { Layout.preferredHeight: 16 }
         }
     }
 }

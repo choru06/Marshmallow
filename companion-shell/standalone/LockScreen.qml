@@ -41,7 +41,9 @@ Scope {
 
     Process {
         id: probe
-        command: ["python3", "-B", Quickshell.shellPath("standalone/lock_capability.py")]
+        readonly property string daemon: Quickshell.env("MARSHMALLOW_DAEMON") || ""
+        command: daemon ? [daemon, "--lock-capability"]
+            : ["python3", "-B", Quickshell.shellPath("standalone/lock_capability.py")]
         running: true
         stdout: StdioCollector {
             onStreamFinished: {

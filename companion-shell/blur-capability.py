@@ -3,6 +3,7 @@
 import os
 import socket
 import struct
+import sys
 import time
 
 
@@ -179,7 +180,15 @@ def watch():
 
 if __name__ == "__main__":
     try:
-        watch()
-    except (KeyError, OSError, ValueError, struct.error):
-        # stdout is a simple boolean stream; the consumer also clears on exit.
-        print(0, flush=True)
+        try:
+            watch()
+        except BrokenPipeError:
+            raise
+        except (KeyError, OSError, ValueError, struct.error):
+            # stdout is a simple boolean stream; the consumer also clears on exit.
+            print(0, flush=True)
+    except BrokenPipeError:
+        # The shell stopped consuming. Avoid both another write and the Python
+        # shutdown flush retrying the broken descriptor.
+        with open(os.devnull, "w") as sink:
+            os.dup2(sink.fileno(), sys.stdout.fileno())

@@ -117,6 +117,21 @@ class StandaloneInstallTests(unittest.TestCase):
         self.assertEqual(kwinrc.read_text(), "user-owned configuration\n")
         self.assertFalse(self.calls.exists())
 
+    def test_installed_remover_keeps_its_product_and_default_data_root(self):
+        other = self.root / "other-data"
+        self.cli("install", "--data-home", str(other), "--apply")
+        other_plasma = session.Layout(other, self.config)
+        receipt = other_plasma.receipt.read_bytes()
+        self.build()
+        self.cli("install", "--standalone", "--apply")
+        self.env["XDG_DATA_HOME"] = str(other)
+        preview = self.cli("remove", installed=True)
+        self.assertIn(str(self.standalone.bundle), preview.stdout)
+        self.cli("remove", "--apply", installed=True)
+        self.assertFalse(self.standalone.receipt.exists())
+        self.assertEqual(other_plasma.receipt.read_bytes(), receipt)
+        self.assertTrue(other_plasma.bundle.is_dir())
+
     def test_native_package_and_managed_launcher_lifecycle(self):
         self.build()
         self.cli("install", "--standalone")
