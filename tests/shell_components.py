@@ -11,7 +11,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from qml_fixtures import prepare_imports
+from qml_fixtures import prepare_imports, rebase_shell_path
 from qml_test_result import inspect_result, valid_case
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -73,6 +73,8 @@ def prepare_component(suite, work):
         # The production scene is a Quickshell Scope. Give it a visual parent
         # for the offscreen DockWindow while keeping the other suites isolated.
         imports = shutil.copytree(imports, work / "imports")
+        # The copied singleton no longer lives under the checkout.
+        rebase_shell_path(imports, SHELL)
         shutil.copy2(QML_TESTS / "dock-imports/Scope.qml", imports / "Quickshell/Scope.qml")
     if name == "toast_stack":
         from toast_stack_fixture import prepare_toast_stack_fixture
