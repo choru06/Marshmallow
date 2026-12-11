@@ -654,3 +654,45 @@ Overview, 입력 grab, 단축키 억제 중에는 실행하지 않습니다. 대
 소유권은 팝업과 서브서피스를 포함한 실제 창이나 레이어의 표면 트리로 판단합니다.
 같은 앱의 다른 독립 창을 숨겨도 기존 제스처는 이어집니다. 창을 옮긴 뒤
 따라가는 동작으로 터치 대상이 계속 보이는 경우에도 제스처를 유지합니다.
+
+## 네이티브 세션 시작 실패 복구와 안전 모드
+
+로그인 화면에서 Marshmallow를 고르면 `marshmallow-session --native`가 컴포지터를
+바로 실행하지 않고 `companion-shell/standalone/compositor_start_guard.py`를 거쳐
+실행합니다. 컴포지터가 일찍 멈춰도 검은 화면이나 아무 안내 없는 로그인 반복에
+갇히지 않게 하는 장치입니다. 사용자 설정 파일은 바꾸거나 지우지 않습니다.
+
+- **일찍 멈춘 시작(30초 이내, 정상 종료·로그아웃·세션 종료 신호 제외):** 같은
+  로그인 안에서 한 번 **안전 모드**로 다시 시작합니다. 안전 모드는 사용자의
+  `compositor.toml` 대신 내장 기본값(빈 `safe-mode.toml`, 그래서 스냅 영역 프로필과
+  스냅 그룹 복원도 쓰지 않음), XWayland 끔, `MARSHMALLOW_SOFTWARE_CURSOR=1`(하드웨어
+  커서 plane 끔)이고, 컴포지터가 `--native-single-output`을 제공하면 화면 하나만
+  씁니다. 렌더 경로(GBM, 렌더 노드)와 `--transform`, `--spawn`은 그대로입니다.
+- **연속 실패:** 평소 모드가 연달아 2번 일찍 멈추면 그 뒤 24시간 동안은 처음부터
+  안전 모드로 시작합니다. 24시간이 지나거나 `marshmallow-session --reset-recovery`를
+  실행하면 다시 평소 모드를 시도합니다. 한 번이라도 평소 모드가 정상으로 끝나면
+  기록을 지웁니다.
+- **안전 모드도 실패:** 컴포지터의 종료 상태로 끝나 로그인 화면으로 돌아갑니다.
+  다음에 시작에 성공한 로그인에서 무엇이 실패했는지 알려 줍니다.
+- **오래 쓰다가 갑자기 끝난 세션:** 안전 모드를 강제하지 않고, 다음 로그인에서 한 번
+  알려 줍니다.
+- **로그 보존:** 실패한 시작의 로그 끝부분(최대 4 MiB)을
+  `$XDG_STATE_HOME/marshmallow/compositor.failed-normal.log`와
+  `compositor.failed-safe.log`에 따로 남겨, 다음 시작의 `compositor.log` →
+  `compositor.log.prev` 회전으로 사라지지 않게 합니다.
+- **알림:** 셸의 알림 서비스(`org.freedesktop.Notifications`)가 뜨면 최대 120초 안에
+  데스크톱 알림을 한 번 보냅니다. 서비스가 없으면 로그에만 남습니다. 서비스를
+  새로 활성화하지 않습니다.
+- **기록:** `$XDG_STATE_HOME/marshmallow/session-recovery.json`(0600). 상태 디렉터리를
+  쓸 수 없으면 기록 없이 예전과 같이 바로 시작합니다. `python3`나 도우미 파일이 없을
+  때도 예전 방식으로 바로 실행합니다.
+
+직접 쓰는 옵션: `marshmallow-session --native --safe-mode`(TTY에서 안전 모드로 시작),
+`--recovery-status`(다음 시작 방식과 기록을 JSON으로 출력), `--reset-recovery`.
+
+아직 하지 않은 것: 로그인 화면 목록의 별도 "Marshmallow (안전 모드)" 항목, 셸이
+안전 모드임을 화면에 계속 표시하는 것, 그리고 네이티브 경로가 강제하는
+`--no-autostart` 때문에 `compositor.toml`의 `autostart`가 실제 로그인 세션에서
+실행되지 않는 문제(셸의 자동 시작으로 넘길지 결정이 필요합니다). 실기기에서
+실패를 일으켜 본 검증은 없고, 가짜 컴포지터로 만든 단위·통합 테스트
+(`tests/test_compositor_start_guard.py`)로만 확인했습니다.

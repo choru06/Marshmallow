@@ -101,6 +101,7 @@ for file in DdayWidget.qml DdayText.js HabitWidget.qml HabitProgress.js Shortcut
             MascotExpression.js MediaPickerLogic.js MediaTimeline.js NetworkObservation.js NotificationPresentation.js PaletteSelection.js PolicySaveIntent.js \
             PreviewPolicy.js RowCapsule.js SegmentGeometry.js SettingIntent.js StatusChipLogic.js TextureMath.js TimerProgressDial.qml ToastGeometry.js ToolWell.qml \
             icons/check.svg standalone/SwitcherCandyFrame.js standalone/WallpaperComposition.js standalone/WallpaperPuff.qml \
+            standalone/compositor_start_guard.py \
             ../apps/__init__.py ../apps/lab/__init__.py ../apps/lab/cli.py ../apps/lab/catalog.py ../apps/lab/file_io.py \
             ../apps/lab/icon_renderer.py ../apps/lab/manager.py ../apps/lab/storage.py ../apps/lab/theme_adapter.py \
             ../apps/gtk3/gtk.css.in ../source/palettes.json ../source/dark-palettes.json \
