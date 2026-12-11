@@ -183,6 +183,32 @@ class GuardTests(unittest.TestCase):
                 self.fail('symlink acquired')
         self.assertEqual(target.read_text(), 'untouched')
 
+    def test_singleton_lock_survives_replaced_file(self):
+        path = self.root / 'sleep-guard.lock'
+        for rename in (False, True):
+            with self.subTest(rename=rename):
+                with guard.singleton(path):
+                    if rename:
+                        path.rename(self.root / 'retired.lock')
+                    else:
+                        path.unlink()
+                    path.touch(mode=0o600)
+                    with self.assertRaises(BlockingIOError):
+                        with guard.singleton(path):
+                            self.fail('replacement lock admitted a duplicate watcher')
+                with guard.singleton(path):
+                    pass  # Exclusion is released when the watcher exits.
+
+    def test_singleton_rejects_non_private_directory(self):
+        self.root.chmod(0o755)
+        try:
+            with self.assertRaises(ValueError):
+                with guard.singleton(self.root / 'sleep-guard.lock'):
+                    self.fail('non-private directory admitted')
+            self.assertFalse((self.root / 'sleep-guard.lock').exists())
+        finally:
+            self.root.chmod(0o700)
+
     def test_ready_descriptor_lives_until_confirmation_and_closes_afterward(self):
         child = Mock()
         child.poll.return_value = None

@@ -94,15 +94,41 @@ def watcher_command(executable, python, helper):
 
 @contextmanager
 def singleton(path):
-    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK, 0o600)
+    path = Path(path)
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+    directory = os.open(path.parent, flags)
     try:
-        info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1 or info.st_mode & 0o077:
-            raise ValueError('Invalid guard lock')
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        yield
+        def check_directory():
+            opened = os.fstat(directory)
+            named = path.parent.lstat()
+            if (not stat.S_ISDIR(named.st_mode) or not os.path.samestat(opened, named)
+                    or opened.st_uid != os.getuid() or opened.st_mode & 0o077
+                    or named.st_uid != os.getuid() or named.st_mode & 0o077):
+                raise ValueError('Invalid guard directory')
+
+        check_directory()
+        # Keep the session directory locked for the watcher's entire lifetime.
+        # A removed/replaced lock file must not admit a second watcher.
+        fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        check_directory()
+        # Retain the file lock for older guard instances and reject unsafe files.
+        fd = os.open(path.name, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK,
+                     0o600, dir_fd=directory)
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1 or info.st_mode & 0o077:
+                raise ValueError('Invalid guard lock')
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            check_directory()
+            named = os.stat(path.name, dir_fd=directory, follow_symlinks=False)
+            if (not os.path.samestat(os.fstat(fd), named) or not stat.S_ISREG(named.st_mode)
+                    or named.st_uid != os.getuid() or named.st_nlink != 1 or named.st_mode & 0o077):
+                raise ValueError('Invalid guard lock')
+            yield
+        finally:
+            os.close(fd)
     finally:
-        os.close(fd)
+        os.close(directory)
 
 
 def lock_before_deadline(executable, deadline):
