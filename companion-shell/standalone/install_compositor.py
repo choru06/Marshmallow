@@ -623,7 +623,7 @@ def cmd_install(args):
     print("  1. 안전한 중첩 창 테스트:")
     print("       %s --nested" % session)
     print("  2. 실기기 TTY 테스트: Ctrl+Alt+F3 로그인 후")
-    print("       %s --native --allow-active-takeover" % session)
+    print("       %s --native" % session)
     print("     (비상 종료: Super+Shift+E)")
     print("  3. 로그인 매니저(SDDM/GDM/greetd) 등록 - 자동 실행하지 않습니다. 직접 실행하세요:")
     print("       sudo install -Dm644 %s %s" % (desktop, WAYLAND_SESSION_DESKTOP))

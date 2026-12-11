@@ -269,7 +269,9 @@ class InstallTest(InstallBase):
         self.assertIn("ScreenCast=wlr", (share / "marshmallow-portals.conf").read_text(encoding="utf-8"))
         self.assertFalse(any("compositor.toml" in f for f in manifest["files"]))
         self.assertIn("--nested", out)
-        self.assertIn("--allow-active-takeover", out)
+        # Taking over the console's display is the compositor default.
+        self.assertIn("marshmallow-session --native\n", out)
+        self.assertNotIn("--allow-active-takeover", out)
         self.assertIn("sudo install -Dm644", out)
 
     def test_session_wrapper_pins_shell_dir(self):

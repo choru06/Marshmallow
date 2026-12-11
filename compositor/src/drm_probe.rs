@@ -263,7 +263,7 @@ fn check_atomic(path: &Path, name: &str, verify: bool) -> io::Result<()> {
     }
     // Per-file capability negotiation; no explicit DRM master acquisition.
     device.set_client_capability(ClientCapability::Atomic, true)?;
-    let OutputPlan { connector, crtc, plane, mode, candidate } = select_output(&device, name, verify, None)?;
+    let OutputPlan { connector, crtc, plane, mode, candidate, .. } = select_output(&device, name, verify, None)?;
     let size = (u32::from(candidate.width), u32::from(candidate.height));
     let mut buffer = device.create_dumb_buffer(size, DrmFourcc::Xrgb8888, 32)?;
     if verify {
@@ -399,6 +399,22 @@ struct OutputPlan {
     plane: plane::Handle,
     mode: drm::control::Mode,
     candidate: ModeCandidate,
+    /// Takeover only: the previous DRM master's state that a plain modeset
+    /// would keep (cursor/overlay planes on our CRTC, primary rotation).
+    takeover: Option<TakeoverCleanup>,
+}
+
+struct TakeoverCleanup {
+    detach_planes: Vec<plane::Handle>,
+}
+
+/// Planes other than `primary` still attached to `crtc`, for example a
+/// cursor or overlay left by fbcon, a greeter or a compositor on another VT.
+fn planes_to_detach<P: Copy + PartialEq, C: Copy + PartialEq>(crtc: C, primary: P, planes: &[(P, Option<C>)]) -> Vec<P> {
+    planes.iter()
+        .filter(|(plane, owner)| *plane != primary && *owner == Some(crtc))
+        .map(|(plane, _)| *plane)
+        .collect()
 }
 
 fn select_output(device: &ProbeDevice, name: &str, verify: bool, connector_id: Option<u32>) -> io::Result<OutputPlan> {
@@ -498,7 +514,18 @@ fn select_output(device: &ProbeDevice, name: &str, verify: bool, connector_id: O
         }
     }
     let plane = primary.ok_or_else(|| invalid("no compatible XRGB8888 primary plane"))?;
-    Ok(OutputPlan { connector: info.handle(), crtc, plane, mode: *mode, candidate })
+    // `verify` already refused any active plane, so only a takeover can
+    // inherit planes from the previous master.
+    let takeover = if verify {
+        None
+    } else {
+        let mut owners = Vec::new();
+        for handle in device.plane_handles()? {
+            owners.push((handle, device.get_plane(handle)?.crtc()));
+        }
+        Some(TakeoverCleanup { detach_planes: planes_to_detach(crtc, plane, &owners) })
+    };
+    Ok(OutputPlan { connector: info.handle(), crtc, plane, mode: *mode, candidate, takeover })
 
 }
 
@@ -633,7 +660,7 @@ fn plan_multi(device: &ProbeDevice, names: &[String]) -> io::Result<Vec<OutputPl
     let paths = assign_output_paths(&connector_crtcs, &crtc_planes, primary.len())
         .ok_or_else(|| invalid("no disjoint connector/CRTC/primary plane assignment"))?;
     Ok(modes.into_iter().zip(paths).map(|((connector,mode,candidate),(r,p))|
-        OutputPlan { connector, crtc: resources.crtcs()[r], plane: primary[p], mode, candidate }).collect())
+        OutputPlan { connector, crtc: resources.crtcs()[r], plane: primary[p], mode, candidate, takeover: None }).collect())
 }
 
 /// Simultaneous TEST_ONLY for the complete set, including shared driver
@@ -812,6 +839,21 @@ fn append_modeset(
     }
     for name in ["CRTC_X", "CRTC_Y"] {
         add_property(device, request, plane, name, property::Value::SignedRange(0))?;
+    }
+    Ok(())
+}
+
+/// Detach inherited planes and reset the primary plane's rotation in the
+/// same modeset, so a takeover starts from a known state rather than a
+/// cursor or rotation that the previous DRM master left behind.
+fn append_takeover_cleanup(device: &ProbeDevice, request: &mut AtomicModeReq, primary: plane::Handle, takeover: &TakeoverCleanup) -> io::Result<()> {
+    for &plane in &takeover.detach_planes {
+        add_property(device, request, plane, "FB_ID", property::Value::Framebuffer(None))?;
+        add_property(device, request, plane, "CRTC_ID", property::Value::CRTC(None))?;
+    }
+    // Optional property; the raw value 1 is DRM_MODE_ROTATE_0.
+    if let Ok(rotation) = property_handle(device, primary, "rotation") {
+        request.add_property(primary, rotation, property::Value::UnsignedRange(1));
     }
     Ok(())
 }
@@ -1256,7 +1298,10 @@ impl VkmsOutput {
         let blob = self.device.create_property_blob(&self.plan.mode)?;
         let blob_id = blob.as_blob().ok_or_else(|| invalid("invalid mode blob"))?;
         let result: io::Result<()> = (|| {
-            let request = modeset_request(&self.device, self.plan.connector, self.plan.crtc, self.plan.plane, size, fb, blob)?;
+            let mut request = modeset_request(&self.device, self.plan.connector, self.plan.crtc, self.plan.plane, size, fb, blob)?;
+            if let Some(takeover) = &self.plan.takeover {
+                append_takeover_cleanup(&self.device, &mut request, self.plan.plane, takeover)?;
+            }
             let flags = if test_only { AtomicCommitFlags::TEST_ONLY | AtomicCommitFlags::ALLOW_MODESET } else { AtomicCommitFlags::ALLOW_MODESET };
             self.device.atomic_commit(flags, request)
         })();
@@ -1781,6 +1826,19 @@ mod tests {
         assert_eq!(choose_mode(&[invalid, high_refresh]), Some(1));
         assert_eq!(choose_mode(&[invalid]), None);
         assert_eq!(choose_mode(&[ModeCandidate { preferred: false, ..native }, high_refresh]), Some(1));
+    }
+
+    #[test]
+    fn takeover_detaches_only_inherited_planes_on_the_chosen_crtc() {
+        // (plane, owning CRTC): 10 primary on CRTC 1, 11 cursor on CRTC 1,
+        // 12 overlay idle, 20 primary on CRTC 2, 21 cursor on CRTC 2.
+        let planes = [(10, Some(1)), (11, Some(1)), (12, None), (20, Some(2)), (21, Some(2))];
+        assert_eq!(planes_to_detach(1, 10, &planes), vec![11]);
+        // Never detach the primary we scan out from, nor another CRTC's planes.
+        assert_eq!(planes_to_detach(2, 20, &planes), vec![21]);
+        assert!(planes_to_detach(3, 30, &planes).is_empty());
+        // A primary chosen from elsewhere still clears the old primary on our CRTC.
+        assert_eq!(planes_to_detach(1, 12, &planes), vec![10, 11]);
     }
 
     #[test]
