@@ -146,7 +146,10 @@ impl State {
         }
         let scale = output.current_scale().fractional_scale();
         let size = (f64::from(self.config.cursor.software_size()) * scale.clamp(1.0, 4.0)).round() as u32;
-        let size = size.clamp(8, caps.max_width.min(caps.max_height));
+        let Some(size) = caps.preferred_size(size) else {
+            self.hide_hw_cursor(slot);
+            return false;
+        };
         let theme = self.config.cursor.theme.clone().or_else(|| self.inherited_cursor_theme.clone());
         let key = {
             let mut hasher = std::collections::hash_map::DefaultHasher::new();

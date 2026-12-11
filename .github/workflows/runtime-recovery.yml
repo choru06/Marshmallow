@@ -73,6 +73,7 @@ jobs:
           python3 -B tests/test_session_profile_marshmallow.py
           python3 -B tests/test_install_compositor.py
           python3 -B tests/test_starter_config_publication.py
+          python3 -B tests/test_xwayland_notice.py
           python3 -B tests/test_compositor_ipc.py
           python3 -B tests/test_compositor_ipc_recovery.py
           python3 -B tests/test_compositor_binary_identity.py
@@ -87,6 +88,7 @@ jobs:
           python3 -B tests/test_session_start_guard.py
           python3 -B tests/test_settings_lock_identity.py
           python3 -B tests/test_session_start_guard_boot.py
+          python3 -B tests/test_compositor_start_guard.py
           python3 -B tests/test_start_guard_launcher.py
           python3 -B tests/test_marshmallow_launch_boundary.py
           python3 -B tests/test_recovery_ui_model.py

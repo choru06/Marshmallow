@@ -425,7 +425,13 @@ export MARSHMALLOW_DAEMON="$daemon"
     if backend == "marshmallow":
         # Probe at login: installing/removing satellite after generation must
         # take effect without regenerating this profile. Keep argv boundaries.
-        login += "set --\nif command -v xwayland-satellite >/dev/null 2>&1; then\n    set -- --xwayland-satellite\nfi\n"
+        # Without it X11-only apps cannot open: log it, and let the shell
+        # launcher (start.sh --run) show a desktop notification.
+        login += ("set --\nunset MARSHMALLOW_XWAYLAND_MISSING\n"
+                  "if command -v xwayland-satellite >/dev/null 2>&1; then\n    set -- --xwayland-satellite\n"
+                  "else\n    export MARSHMALLOW_XWAYLAND_MISSING=1\n"
+                  "    echo 'xwayland-satellite not found; X11-only apps will not open. "
+                  "Install the xwayland-satellite package.' >&2\nfi\n")
         command += ' "$@"'
     private_bus = ("command -v dbus-run-session >/dev/null || { echo 'Missing dbus-run-session.' >&2; exit 1; }\n"
                    "unset DBUS_SESSION_BUS_ADDRESS DBUS_SESSION_BUS_PID DBUS_SESSION_BUS_WINDOWID DBUS_STARTER_ADDRESS DBUS_STARTER_BUS_TYPE\n"

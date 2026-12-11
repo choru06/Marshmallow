@@ -60,7 +60,7 @@ marshmallow-compositor --backend headless --no-autostart \
 
 이 모드는 VKMS KMS framebuffer에 연결된 두 linear XRGB8888 dumb buffer 자체를 PRIME DMA-BUF로 export하고 EGLImage/GLES renderbuffer로 bind합니다. 일반 프레임 제출 경로에 GPU readback, CPU 채널 변환 또는 CPU framebuffer 복사가 없습니다. 초기 black buffer 준비에는 CPU mapping이 사용됩니다. 두 target 모두 초기화 시 bind를 검사하고, 지원되지 않는 드라이버는 오류로 종료합니다. 자동 readback fallback은 없습니다.
 
-GLES render fence를 export할 수 있고 plane에 IN_FENCE_FD가 있으면 atomic commit에 fence를 전달합니다. 그렇지 않으면 sync point를 CPU에서 기다립니다. 해당 fallback은 GPU 완료 대기로 이벤트 루프가 잠시 차단될 수 있습니다. Page flip completion 전에는 두 scanout buffer를 재사용하지 않습니다. 보수적으로 매 dirty frame을 age 0으로 합성합니다.
+GLES render fence를 export할 수 있고 plane에 IN_FENCE_FD가 있으면 atomic commit에 fence를 전달합니다. 그렇지 않으면 sync point를 CPU에서 기다립니다. 해당 fallback은 GPU 완료 대기로 이벤트 루프가 잠시 차단될 수 있습니다. Page flip completion 전에는 두 scanout buffer를 재사용하지 않습니다. 각 buffer가 몇 프레임 전에 그려졌는지(buffer age)를 기록해 Smithay damage tracker에 넘기므로, 바뀐 영역만 다시 그립니다. 처음 쓰는 buffer, damage tracker를 새로 만든 뒤(VT 복귀, KMS 오류 복구, 화면 재연결), 그리기·제출에 실패한 프레임 뒤, clear 색이 바뀐 프레임(잠금, 외형 변경)은 age 0으로 전체를 다시 그립니다. damage가 없어 아무것도 그리지 않은 프레임도 세므로 age는 실제보다 클 수만 있고, 그 경우 조금 더 넓게 다시 그릴 뿐입니다. 실기기에서 부분 갱신 화면이 깨지지 않는지와 GPU 사용량 변화는 확인하지 않았습니다.
 
 ```sh
 MARSHMALLOW_TEST_VKMS_DEVICE=/dev/dri/card1 \
@@ -157,7 +157,7 @@ marshmallow-compositor --backend headless --no-autostart --headless-gles \
 - `--render-node auto`: 선택된 primary GPU의 sibling render node를 선택합니다.
 - `--input-auto`: libinput의 Udev 모드로 현재 seat의 입력 장치를 자동 탐색하고 연결/분리를 처리합니다. `--input-device`와 함께 사용할 수 없습니다.
 - 물리 장치별 키/버튼 소유권을 추적하여 같은 키를 여러 키보드가 누르는 경우 최초 press 및 최종 release만 Wayland에 전달합니다. 분리 시 해당 장치의 남은 키/버튼을 release하고 터치 장치 분리 시 현재 터치 시퀀스를 취소합니다.
-- 선택된 DRM 장치의 제거는 안전 종료로 처리합니다. 커넥터 분리나 모드 상실은 세션을 끝내지 않고 그 출력만 멈춥니다(아래 "KMS 오류 복구"). 다른 GPU의 Udev 이벤트는 무시합니다. 현재는 실행 중 출력 추가와 모드 재협상을 지원하지 않습니다.
+- 선택된 DRM 장치의 제거는 안전 종료로 처리합니다. 커넥터 분리나 모드 상실은 세션을 끝내지 않고 그 출력만 멈춥니다(아래 "KMS 오류 복구"). 다른 GPU의 Udev 이벤트는 무시합니다. 실행 중 연결된 모니터는 같은 GPU에 남는 CRTC가 있으면 새 출력으로 추가합니다(아래 "실행 중 모니터 연결·분리").
 
 실제 테스트에서는 두 키보드에서 동일한 modifier 키를 누른 후 하나를 제거하고 나머지 키를 놓는 경우, 마우스 버튼 누름 중 분리, 터치 중 분리, 다른 GPU 변경, 선택된 모니터 분리를 확인하십시오. CI의 입력 소유권 단위 테스트는 실제 evdev/Udev 하드웨어 시험을 대체하지 않습니다.
 
@@ -175,6 +175,28 @@ marshmallow-compositor --backend headless --no-autostart --headless-gles \
 
 실기기 체크리스트: 실행 중 모니터 케이블 분리 후 재연결, 분리된 동안 Wayland client 유지와 잠금 요청, 다중 출력에서 한 화면 분리, 드라이버 리셋이나 GPU 부하로 flip 지연을 일으킨 뒤 화면 복구를 확인하십시오. CI의 단위 테스트는 재시도 간격·errno 분류·커넥터 판단·presentation sequence 계산만 검사하며 실제 DRM 복구를 검증하지 않습니다.
 
+### 실행 중 모니터 연결·분리
+
+`--native-output PATH auto`로 시작하면 첫 번째로 연결된 화면을 primary 출력으로 쓰고, 시작 직후 같은 GPU에 연결된 나머지 화면도 모두 켭니다. 실행 중에 꽂은 화면도 같은 방식으로 추가합니다. `--native-multi-output`으로 시작한 세션도 나중에 꽂은 화면을 추가합니다. connector 이름을 하나만 지정했거나 `--native-single-output`을 주면 예전처럼 그 화면 하나만 쓰고, 새 화면은 로그만 남깁니다.
+
+- **추가:** udev `Changed` 이벤트마다 connector를 다시 읽습니다. 아직 쓰지 않는 연결된 connector마다 비어 있는 CRTC와 primary plane을 고르고, primary 출력과 같은 DRM file description을 복제해 modeset합니다. 그래서 page flip 완료는 기존 하나의 reader가 CRTC별로 나눠 처리하고, 이미 켜진 화면의 CRTC·plane은 건드리지 않습니다. 새 출력은 primary와 같은 EGL display 위의 별도 EGL context를 쓰며, primary가 GBM이면 GBM, 아니면 dumb buffer로 scanout buffer를 만듭니다. `wl_output` 이름은 커넥터 이름(`HDMI-A-1` 등)이고, 가장 오른쪽 출력 바로 오른쪽에 위쪽을 맞춰 배치한 뒤 출력 설정의 위치·배율을 적용합니다. primary 출력 이름은 계속 `NATIVE-1`입니다.
+- **실패한 화면:** 남는 CRTC가 없거나 modeset이 거부된 화면은 경고만 남기고 켜지 않습니다. 같은 화면을 뽑았다가 다시 꽂을 때까지는 다시 시도하지 않습니다.
+- **분리·모드 변경:** 추가 출력의 화면이 빠지면 그 `wl_output`만 제거하고 창은 남은 출력으로 옮깁니다. 연결은 되어 있지만 원래 모드를 더 이상 제공하지 않으면 출력을 제거한 뒤 지금 제공하는 모드로 다시 추가합니다. primary 출력은 위 "KMS 오류 복구"처럼 멈췄다가 같은 모드로 돌아오면 다시 켭니다.
+- **잠금 중 연결:** 잠금 상태에서 추가된 출력은 잠금 클라이언트가 그 출력의 잠금 화면을 만들기 전까지 잠금 색으로만 그립니다. 대기 중인 잠금 요청은 새 출력의 첫 프레임까지 확정되지 않습니다.
+
+실기기 체크리스트: `auto`로 두 화면이 모두 켜지는지, 실행 중 HDMI/DP를 꽂고 뽑을 때 클라이언트의 `wl_output` 추가·제거와 창 이동, 같은 화면을 다른 해상도로 다시 연결, CRTC보다 많은 화면 연결, 잠금 중 연결을 확인하십시오. CI 단위 테스트는 추가·제거할 connector 결정, 재시도 억제, 새 출력 위치 계산과 CLI 정책만 검사합니다. 실제 modeset, 다른 화면이 켜져 있는 동안의 blocking modeset 지연, 드라이버별 공유 자원(대역폭·클럭) 제약은 실기기에서만 확인할 수 있습니다.
+
+### 출력 관리로 모드 바꾸기·화면 끄기
+
+native 출력(`--native-output`, `--native-multi-output`, 실행 중 추가된 화면)은 커넥터가 제공하는 progressive mode를 모두 `wl_output`과 `wlr-output-management` head에 알립니다. 크기·주사율이 같은 mode는 하나만 알립니다. `wlr-randr`, kanshi 같은 출력 관리 클라이언트로 다음을 바꿀 수 있습니다.
+
+- **모드·주사율:** 알린 mode 가운데 하나, 또는 크기가 같은 custom mode(주사율 0이면 그 크기에서 가장 빠른 것)를 고르면 그 화면만 끈 뒤 같은 DRM file에서 새 mode로 다시 켭니다. EGL context와 `wl_output`은 그대로이고 scanout buffer만 새로 만듭니다. 새 mode가 실패하면 이전 mode로 되돌리고 설정 요청은 `failed`로 끝납니다. 되돌리기마저 실패하면 추가 출력은 제거하고, primary 출력은 위 "KMS 오류 복구"로 넘깁니다. 알리지 않은 mode는 Test 단계에서 거부합니다.
+- **끄기·켜기:** 추가 출력은 끌 수 있습니다. CRTC를 끄고 레이아웃에서 빼서 창을 남은 출력으로 옮기지만 `wl_output`과 head는 남겨 다시 켤 수 있게 합니다. 꺼진 화면은 잠금 확정을 기다리게 하지 않고, VT 복귀 뒤에도 꺼진 채로 둡니다. primary 출력은 끌 수 없습니다.
+- 여러 head를 한 번에 바꾸다 하나가 실패하면 앞서 바꾼 것을 역순으로 되돌립니다.
+- VT 복귀는 pause 직전에 쓰던 mode를 그 화면이 아직 제공하면 그 mode로 엽니다. 사용자가 바꾼 mode도 유지됩니다.
+
+실기기 체크리스트: `wlr-randr --output HDMI-A-1 --mode 1280x720@60`과 원래 mode로 되돌리기, 주사율만 바꾸기, 추가 출력 `--off`/`--on`, 꺼진 동안 잠금, mode를 바꾼 뒤 VT 전환과 복귀, GBM과 dumb buffer 양쪽을 확인하십시오. CI 단위 테스트는 요청한 mode를 고르는 규칙만 검사하며 실제 modeset은 검증하지 않습니다.
+
 ## 실험적 VT suspend/resume
 
 기존 기본 정책(세션 pause 시 종료)은 유지됩니다. 전용 활성 VT에서만 `--native-resume`을 명시적으로 추가하여 시험하십시오.
@@ -186,7 +208,7 @@ marshmallow-compositor --backend headless --no-autostart --headless-gles \
 
 Pause 시 입력 event source 제거, 장치별 키/버튼 해제, pointer/keyboard/touch grab 취소, pending presentation discard, 기존 DRM event source 및 scanout buffer 폐기를 수행합니다. libseat가 이미 권한을 회수했으므로 이전 KMS fd에 disable이나 commit을 제출하지 않습니다. Wayland socket, surface/창/lock 상태 및 EGL context는 유지합니다. 일시 정지 중 렌더링/스크린샷 및 물리 입력 전달을 중지합니다.
 
-Activate 시 동일한 seat 및 장치 경로/ID와 기존 DRM mode를 다시 검증하고 fresh libseat fd, 새 scanout buffer 및 DRM event source를 생성합니다. VT를 떠난 동안 fbcon이나 다른 세션·compositor가 같은 CRTC를 썼더라도 `--require-idle-output` 여부와 상관없이 항상 넘겨받아 전체 modeset을 다시 합니다. 원래 쓰던 출력이므로 복귀에서는 유휴 검사를 하지 않습니다. 같은 connector의 mode가 바뀌었으면 기존과 같이 복구를 거부합니다. GBM은 검은색 초기화 및 Atomic TEST_ONLY, dumb buffer는 초기 black fill을 수행합니다. 이전 event source 세대의 completion을 무시하며 새 프레임이 표시될 때만 pending session lock을 확정합니다. 새 입력 context와 damage tracker를 생성하고 현재 Wayland scene을 다시 합성합니다. 복구 실패/장치 제거 시 안전 종료하며 GPU/mode 변경, 멀티 출력, 자동 재연결은 지원하지 않습니다.
+Activate 시 동일한 seat 및 장치 경로/ID와 기존 DRM mode를 다시 검증하고 fresh libseat fd, 새 scanout buffer 및 DRM event source를 생성합니다. VT를 떠난 동안 fbcon이나 다른 세션·compositor가 같은 CRTC를 썼더라도 `--require-idle-output` 여부와 상관없이 항상 넘겨받아 전체 modeset을 다시 합니다. 원래 쓰던 출력이므로 복귀에서는 유휴 검사를 하지 않습니다. 같은 connector가 pause 직전 mode를 더 이상 제공하지 않으면 복구를 거부합니다. GBM은 검은색 초기화 및 Atomic TEST_ONLY, dumb buffer는 초기 black fill을 수행합니다. 이전 event source 세대의 completion을 무시하며 새 프레임이 표시될 때만 pending session lock을 확정합니다. 새 입력 context와 damage tracker를 생성하고 현재 Wayland scene을 다시 합성합니다. 복구 실패/장치 제거 시 안전 종료하며 primary 화면의 GPU/mode 변경은 지원하지 않습니다. primary는 `auto`로 시작했더라도 pause 직전에 쓰던 connector로 돌아갑니다. 추가 출력은 primary가 복귀한 뒤 새 DRM file에서 같은 connector·같은 mode로 다시 열고(역시 넘겨받기), 그 사이 빠졌거나 모드가 바뀐 화면은 제거한 다음 아래 "실행 중 모니터 연결·분리" 규칙으로 다시 추가합니다.
 
 실기기 체크리스트: 전용 VT에서 Wayland client를 실행하고 VT 전환 후 복귀, 동일 socket/client 지속, pause 중 frame callback/presentation 중단, 키/버튼을 누른 상태로 전환 후 고착 여부, lock 상태 유지, 여러 번 전환, pause 중 GPU 제거 및 모드 변경 시 실패 종료를 확인하십시오. 단위 테스트는 입력 초기화와 CLI 경계를 검사하며 실제 VT 전환을 검증하지 않습니다.
 
@@ -271,7 +293,7 @@ marshmallow-compositor --backend headless --no-autostart --headless-gles \
 
 2~8개 connector의 CRTC/primary plane을 중복 없이 할당하고, 각 출력의 XRGB8888 GBM modifier를 협상합니다. 두 framebuffer를 GPU로 검은색 초기화하고 출력별 TEST_ONLY 후 전체 front/back 조합의 Atomic TEST_ONLY를 수행합니다. 모두 성공할 때만 하나의 blocking modeset을 제출합니다. 다른 modifier 조합을 전체적으로 탐색하지는 않습니다. 각 출력은 같은 EGL display의 별도 EGL context, GBM scanout target, damage tracker, frame pacer를 사용합니다. 각 화면의 DMA-BUF 합성 및 GPU input fence 경로는 기존 single-output 구현을 재사용합니다. CPU framebuffer upload는 수행하지 않습니다. 클라이언트 DMA-BUF import는 모든 GLES 출력에서 검증합니다.
 
-모든 출력은 하나의 libseat 장치 guard를 공유하며 같은 DRM event stream에서 CRTC별 완료를 처리합니다. render node는 반드시 KMS primary의 sibling이어야 합니다. 기존 활성 CRTC/plane/connector는 건드리지 않으며, 권한 회수 또는 GPU 제거 시 모든 출력에서 KMS disable/commit을 막고 종료합니다. connector/mode 상실이나 반복된 flip 실패가 생긴 출력은 그 출력만 제거하고 세션은 유지합니다("KMS 오류 복구" 참고). 다중 출력 `--native-resume`은 명시적으로 거부합니다. 단일 출력의 opt-in resume 동작은 유지됩니다.
+모든 출력은 하나의 libseat 장치 guard를 공유하며 같은 DRM event stream에서 CRTC별 완료를 처리합니다. render node는 반드시 KMS primary의 sibling이어야 합니다. 기존 활성 CRTC/plane/connector는 건드리지 않으며, 권한 회수 또는 GPU 제거 시 모든 출력에서 KMS disable/commit을 막고 종료합니다. connector/mode 상실이나 반복된 flip 실패가 생긴 출력은 그 출력만 제거하고 세션은 유지합니다("KMS 오류 복구" 참고). `--native-resume`과 함께 쓸 수 있으며, 복귀 순서는 위 "실험적 VT suspend/resume"을 따릅니다.
 
 ```sh
 MARSHMALLOW_TEST_NATIVE_DEVICE=/dev/dri/card0 \
@@ -281,4 +303,4 @@ cargo test --locked --features native-session --manifest-path compositor/Cargo.t
   multi_native_gbm_outputs_present_independently_and_lock -- --ignored --exact
 ```
 
-테스트는 두 Wayland output의 layer surface, 개별 frame/presentation 완료 및 lock 확정을 검증합니다. 실제 GPU와 VT, 물리 색상 및 방향, modifier 호환성, 독립 주사율의 장기 성능 및 DMA-BUF 클라이언트의 복수 context 동작은 별도 실기기 시험이 필요합니다. 다중 GPU, 자동 모드 변경/재연결, multi-output VT 복귀, direct client scanout 및 VRR/HDR은 미지원입니다.
+테스트는 두 Wayland output의 layer surface, 개별 frame/presentation 완료 및 lock 확정을 검증합니다. 실제 GPU와 VT, 물리 색상 및 방향, modifier 호환성, 독립 주사율의 장기 성능 및 DMA-BUF 클라이언트의 복수 context 동작은 별도 실기기 시험이 필요합니다. 다중 GPU, direct client scanout 및 VRR/HDR은 미지원입니다. 다중 출력 VT 복귀, 실행 중 모니터 추가, 출력 관리 프로토콜을 통한 모드 변경과 화면 끄기는 구현되었지만 실기기에서 검증하지 않았습니다.

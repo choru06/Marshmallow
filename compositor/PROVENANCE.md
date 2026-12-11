@@ -11,7 +11,7 @@
 | `src/state.rs` | `smallvil/src/state.rs`, `anvil/src/state.rs` (`AnvilState::init`) | 소켓·디스플레이 이벤트 소스 등록, 전역 생성 순서, `ClientState`/보안 컨텍스트 클라이언트 데이터 | 백엔드 제네릭 제거(열거형 백엔드), 특권 전역에 `is_trusted` 필터, `unwrap`/`expect` 제거, 키보드 xkb 설정을 설정 파일에서 읽음 |
 | `src/handlers/mod.rs` | `smallvil/src/handlers/mod.rs`, `anvil/src/state.rs` | Seat·데이터 장치·기본 선택·데이터 제어·입력기·키보드 단축키 억제·보안 컨텍스트 핸들러 구성 | 포커스를 `WlSurface` 하나로 단순화, 커서 상태를 백엔드에 전달, 유휴 억제·외부 창 목록·벨·아이콘·태그 핸들러 추가 |
 | `src/handlers/compositor.rs` | `smallvil/src/handlers/compositor.rs`, `anvil/src/shell/mod.rs` (`new_surface`, `commit`) | 커밋 처리 순서, dmabuf 준비 전 커밋을 막는 pre-commit 훅 | syncobj 경로 제거, 알 수 없는 클라이언트 데이터에 `panic!` 대신 대체값, 커밋 분기를 창·레이어·크기 조절 처리기로 분리 |
-| `src/handlers/xdg.rs` | `smallvil/src/handlers/xdg_shell.rs`, `anvil/src/shell/xdg.rs` (`grab`, `unconstrain_popup`), `anvil/src/state.rs` (활성화·장식) | 팝업 grab 절차, 팝업 위치 제한, 활성화 토큰 유효성 검사, 장식 모드 처리 | 첫 버퍼 커밋 시 매핑(스택·배치 규칙), 최대화·전체화면·최소화 요청을 `shell.rs`로 위임, 레이어 팝업도 같은 제한, 장식은 항상 클라이언트 측 |
+| `src/handlers/xdg.rs` | `smallvil/src/handlers/xdg_shell.rs`, `anvil/src/shell/xdg.rs` (`grab`, `unconstrain_popup`), `anvil/src/state.rs` (활성화·장식) | 팝업 grab 절차, 팝업 위치 제한, 활성화 토큰 유효성 검사, 장식 모드 처리 | 첫 버퍼 커밋 시 매핑(스택·배치 규칙), 최대화·전체화면·최소화 요청을 `shell.rs`로 위임, 레이어 팝업도 같은 제한, 장식은 앱 요청을 따르되 창 규칙·`force-*` 설정이 우선(요청이 없으면 설정 기본값) |
 | `src/handlers/layer.rs` | `anvil/src/shell/mod.rs` (레이어 커밋), `anvil/src/state.rs` | 커밋 시 `arrange` 후 최초 configure | 사용 가능 영역 변경 감지와 포커스 재계산을 연결 |
 | `src/grabs.rs` | `smallvil/src/grabs/move_grab.rs`, `smallvil/src/grabs/resize_grab.rs` | 이동·크기 조절 포인터 grab, 위·왼쪽 모서리 크기 조절 뒤 원점 보정 상태 | 계산을 `wm::geometry`로 옮기고 음수 크기를 만들지 않게 함, 이동 시 제목줄이 사용 영역 밖으로 나가지 않게 제한, 최대화된 창을 끌면 복원, `unwrap` 제거, 반복 메서드는 매크로로 |
 | `src/input.rs` | `smallvil/src/input.rs`, `anvil/src/input_handler.rs` | 키 입력 필터와 눌림 억제, 스크롤 프레임 구성, 포인터 처리 | 설정 기반 키 바인딩, 잠금·단축키 억제 중 동작 제한, Super+끌기, 터치 처리, 레이어·잠금 화면 적중 시험 |
@@ -32,11 +32,16 @@
 | --- | --- |
 | `src/wm/focus.rs` | wlr-layer-shell-unstable-v1 XML의 `keyboard_interactivity` 설명(top·overlay의 exclusive, on_demand), ext-session-lock-v1 XML |
 | `src/wm/stack.rs`, `src/wm/geometry.rs` | 마시멜로의 떠 있는 창 규칙(이 문서와 docs/COMPOSITOR.ko.md) |
-| `src/handlers/lock.rs`, `src/backend/mod.rs`의 `locked` 시점 | ext-session-lock-v1 XML(`locked`는 일반 내용이 더 보이지 않을 때 보냄, 잠금 클라이언트가 죽어도 잠금 유지) |
+| `src/handlers/screencopy.rs`, `src/render/screencopy_target.rs` (손상 대기·회전 출력) | wlr-screencopy-unstable-v1 XML(`copy_with_damage`는 손상이 생길 때까지 기다리고, `damage`는 같은 매니저의 직전 copy 이후 변경을 버퍼 좌표로 보냄), Smithay 0.7 API 문서의 `OutputDamageTracker`·`Rectangle::to_buffer` |
+| `src/handlers/lock.rs`, `src/backend/mod.rs`의 `locked` 시점 | ext-session-lock-v1 XML(`locked`는 일반 내용이 더 보이지 않을 때 보냄, 잠금 클라이언트가 죽어도 잠금 유지, 다른 잠금 객체가 있으면 `finished`, `locked` 전 해제는 `invalid_unlock`). `ext_session_lock_v1` 요청을 잠금 소유자 기준으로 거르는 래퍼는 Smithay 0.7.0 `wayland/session_lock`의 동작(두 번째 잠금을 막지 않고, `invalid_unlock`을 보낸 뒤에도 `unlock`을 호출함)을 읽고 독자 작성했으며, 나머지 요청은 Smithay 구현에 그대로 넘깁니다. |
 | `src/shell.rs`, `src/config.rs`, `src/cli.rs`, `src/spawn.rs`, `src/backend/headless.rs`, `tests/headless.rs` | 위 규칙과 Smithay 0.7 API 문서 |
 | `src/wm/geometry.rs`, `src/shell.rs`, `src/config.rs`, `src/input.rs` (자유 창 위치 정렬) | [Apple 창 배치 단축키 공식 문서](https://support.apple.com/en-gb/guide/mac-help/mchl9674d0b0/26/mac/26)의 중앙 정렬 동작을 참고해 마시멜로의 기존 논리 좌표·사용 영역·포커스 규칙 위에서 독자 작성. 외부 구현 코드를 읽거나 복사하지 않음. |
 | `src/wm/geometry.rs`, `src/config.rs` (사용자 정의 스냅 영역) | 마시멜로의 기존 스냅 정책 및 상대 좌표 명세. [Microsoft PowerToys FancyZones 공개 사용 문서](https://learn.microsoft.com/en-us/windows/powertoys/fancyzones)의 사용자 지정 영역 개념을 참고; 외부 코드 복사 없음. |
 | `src/backend/kms_recovery.rs`, `src/backend/{mod,headless}.rs`·`src/drm_probe.rs`·`src/native_session.rs`의 KMS 오류 복구 | Linux DRM atomic modesetting UAPI 문서(`DRM_MODE_ATOMIC_NONBLOCK`, `DRM_MODE_ATOMIC_ALLOW_MODESET`, errno 의미)와 마시멜로의 기존 `drm_probe.rs` commit 경로를 바탕으로 독자 작성. 외부 compositor 코드를 읽거나 복사하지 않음. |
+| `src/handlers/text_input_v1.rs`, `src/handlers/text_input_v1_tests.rs` | text-input-unstable-v1·text-input-unstable-v3·input-method-unstable-v2 프로토콜 설명. Smithay v0.7.0(`a166cf4c`, MIT)의 `src/wayland/input_method/`, `src/wayland/text_input/` 소스는 공개 API와 serial·인스턴스 수명을 확인하려고 읽었으며 코드를 복사하지 않음. 다른 컴포지터의 text-input v1 구현은 보지 않음. |
+| `src/backend/buffer_age.rs`, `src/backend/headless.rs`의 direct scanout buffer age | Smithay 0.7 `OutputDamageTracker::render_output`의 `age` 인자 문서와 EGL_EXT_buffer_age의 buffer age 정의, 공개 기술 연구 66의 모델을 바탕으로 독자 작성. 외부 compositor 코드를 읽거나 복사하지 않음. |
+| `src/drm_probe/plan.rs`의 `plan_hotplug`·`forget_unplugged`·`next_output_position`, `src/drm_probe.rs`의 `open_native_extra`, `src/backend/{mod,headless}.rs`·`src/native_session.rs`·`src/cli.rs`의 실행 중 모니터 추가와 다중 출력 VT 복귀 | Linux DRM KMS UAPI 문서(connector·CRTC·plane 관계, atomic commit, DRM file description별 이벤트 큐)와 Smithay 0.7 API 문서(`EGLContext::new`, `GlesRenderer::new`, `UdevEvent`). Smithay anvil `udev.rs` 등 다른 컴포지터 코드는 참고하지 않았습니다. |
+| `src/drm_probe.rs`의 `offered_modes`·`VkmsOutput::switch_mode`, `src/backend/headless.rs`의 `switch_native_mode`, `src/backend/mod.rs`의 `switch_output_mode`·`set_output_enabled`, `src/handlers/output_management.rs`의 native 모드 변경·끄기 | wlr-output-management-unstable-v1 프로토콜 XML, Linux DRM KMS UAPI 문서, Smithay 0.7 `Output` API 문서와 마시멜로의 기존 `drm_probe.rs`·KMS 복구 경로를 바탕으로 독자 작성. 외부 compositor 코드를 읽거나 복사하지 않음. |
 
 ## 입력·수명·설정 개선의 근거
 

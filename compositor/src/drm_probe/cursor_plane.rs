@@ -1,7 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Pure hardware-cursor eligibility and image placement; no KMS I/O.
 
-/// Driver cursor limits. A missing cursor plane means software cursor only.
+// The software Xcursor decoder also caps images at 512x512. Larger plane
+// buffers would add memory cost without improving the supported images.
+const MAX_CURSOR_DIMENSION: u32 = 512;
+const MIN_CURSOR_DIMENSION: u32 = 8;
+
+/// Driver cursor limits. A missing or unusable cursor plane means software cursor only.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct CursorPlaneCaps {
     pub(crate) has_cursor_plane: bool,
@@ -13,9 +18,28 @@ impl CursorPlaneCaps {
     /// Drivers that omit the capability use the historical 64x64 limit.
     pub(crate) fn from_capabilities(has_plane: bool, width: Option<u64>, height: Option<u64>) -> Self {
         let dimension = |value: Option<u64>| {
-            value.and_then(|value| u32::try_from(value).ok()).filter(|&value| value > 0).unwrap_or(64)
+            let value = u32::try_from(value.unwrap_or(64)).ok()?;
+            (MIN_CURSOR_DIMENSION..=MAX_CURSOR_DIMENSION).contains(&value).then_some(value)
         };
-        Self { has_cursor_plane: has_plane, max_width: dimension(width), max_height: dimension(height) }
+        let (width, height) = (dimension(width), dimension(height));
+        // Do not manufacture valid capabilities from an explicitly invalid
+        // report. The driver may require its exact cursor-buffer dimensions.
+        Self {
+            has_cursor_plane: has_plane && width.is_some() && height.is_some(),
+            max_width: width.unwrap_or(64),
+            max_height: height.unwrap_or(64),
+        }
+    }
+
+    pub(crate) fn usable(self) -> bool {
+        self.has_cursor_plane
+            && (MIN_CURSOR_DIMENSION..=MAX_CURSOR_DIMENSION).contains(&self.max_width)
+            && (MIN_CURSOR_DIMENSION..=MAX_CURSOR_DIMENSION).contains(&self.max_height)
+    }
+
+    pub(crate) fn preferred_size(self, requested: u32) -> Option<u32> {
+        self.usable().then(|| requested.clamp(
+            MIN_CURSOR_DIMENSION, self.max_width.min(self.max_height)))
     }
 }
 
@@ -31,7 +55,7 @@ pub(crate) struct CursorRequest {
 }
 
 pub(crate) fn can_use_hardware_cursor(caps: CursorPlaneCaps, request: CursorRequest) -> bool {
-    caps.has_cursor_plane
+    caps.usable()
         && !request.forced_software
         && !request.transformed
         && !request.confined_or_zoomed
@@ -58,6 +82,9 @@ pub(crate) fn pad_cursor_image(
     size: (u32, u32),
     plane: (u32, u32),
 ) -> Option<Vec<u8>> {
+    if plane.0 > MAX_CURSOR_DIMENSION || plane.1 > MAX_CURSOR_DIMENSION {
+        return None;
+    }
     let (width, height) = (usize::try_from(size.0).ok()?, usize::try_from(size.1).ok()?);
     let (plane_w, plane_h) = (usize::try_from(plane.0).ok()?, usize::try_from(plane.1).ok()?);
     if width == 0 || height == 0 || width > plane_w || height > plane_h
@@ -65,7 +92,10 @@ pub(crate) fn pad_cursor_image(
     {
         return None;
     }
-    let mut padded = vec![0u8; plane_w.checked_mul(plane_h)?.checked_mul(4)?];
+    let length = plane_w.checked_mul(plane_h)?.checked_mul(4)?;
+    let mut padded = Vec::new();
+    padded.try_reserve_exact(length).ok()?;
+    padded.resize(length, 0);
     for (source, target) in pixels.chunks_exact(width * 4).zip(padded.chunks_exact_mut(plane_w * 4)) {
         target[..width * 4].copy_from_slice(source);
     }
@@ -100,8 +130,34 @@ mod tests {
         assert_eq!((default.max_width, default.max_height), (64, 64));
         let zero = CursorPlaneCaps::from_capabilities(true, Some(0), Some(u64::MAX));
         assert_eq!((zero.max_width, zero.max_height), (64, 64));
+        assert!(!zero.usable());
         let big = CursorPlaneCaps::from_capabilities(true, Some(256), Some(128));
         assert_eq!((big.max_width, big.max_height), (256, 128));
+    }
+
+    #[test]
+    fn invalid_explicit_limits_disable_hardware_cursor_without_clamping_panic() {
+        for dimension in [0, 1, 7, 513, u64::from(u32::MAX), u64::MAX] {
+            for (width, height) in [(dimension, 64), (64, dimension)] {
+                let caps = CursorPlaneCaps::from_capabilities(true, Some(width), Some(height));
+                assert!(!caps.usable(), "{width}x{height}");
+                assert_eq!(caps.preferred_size(24), None);
+                assert!(!can_use_hardware_cursor(caps, REQUEST));
+            }
+        }
+        assert_eq!(CursorPlaneCaps::from_capabilities(false, None, None).preferred_size(24), None);
+        assert_eq!(CursorPlaneCaps::from_capabilities(true, None, None).preferred_size(128), Some(64));
+        assert_eq!(CursorPlaneCaps::from_capabilities(true, Some(8), Some(16)).preferred_size(1), Some(8));
+        assert_eq!(CursorPlaneCaps::from_capabilities(true, Some(512), Some(512)).preferred_size(1024), Some(512));
+    }
+
+    #[test]
+    fn padding_rejects_oversized_plane_before_allocating() {
+        let pixel = [0xff; 4];
+        assert!(pad_cursor_image(&pixel, (1, 1), (513, 64)).is_none());
+        assert!(pad_cursor_image(&pixel, (1, 1), (64, 513)).is_none());
+        assert!(pad_cursor_image(&pixel, (1, 1), (u32::MAX, u32::MAX)).is_none());
+        assert_eq!(pad_cursor_image(&pixel, (1, 1), (512, 512)).map(|buffer| buffer.len()), Some(1024 * 1024));
     }
 
     #[test]

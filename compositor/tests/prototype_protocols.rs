@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Black-box protocol tests for stage 1-5 prototypes:
-//! - wlr-screencopy-unstable-v1 (real SHM pixel readback + lock rejection)
+//! - wlr-screencopy-unstable-v1 (real SHM pixel readback + lock rejection,
+//!   copy_with_damage waiting for damage, rotated outputs)
 //! - wlr-foreign-toplevel-management-v1 (window metadata + minimize/maximize/close control)
 //! - --transform 90 output transform propagation
 
@@ -195,6 +196,7 @@ struct ScreencopyResult {
     buffer_done: bool,
     ready: bool,
     failed: bool,
+    damage: Vec<(u32, u32, u32, u32)>,
 }
 
 #[derive(Default)]
@@ -572,6 +574,7 @@ impl Dispatch<ZwlrScreencopyFrameV1, ()> for ClientState {
                 }
             }
             sc_frame::Event::BufferDone => state.screencopy.buffer_done = true,
+            sc_frame::Event::Damage { x, y, width, height } => state.screencopy.damage.push((x, y, width, height)),
             sc_frame::Event::Ready { .. } => state.screencopy.ready = true,
             sc_frame::Event::Failed => state.screencopy.failed = true,
             _ => {}
@@ -1800,6 +1803,165 @@ fn screencopy_reads_real_window_pixels_and_blocks_while_locked() {
     assert!(state.screencopy.ready, "a fresh post-unlock capture works");
     assert!(!state.screencopy.failed);
     fresh_frame.destroy();
+}
+
+/// Map a 160x120 window filled with one ARGB8888 colour (little-endian BGRA).
+fn map_solid_window(
+    comp: &Compositor, queue: &mut wayland_client::EventQueue<ClientState>, state: &mut ClientState,
+    bgra: [u8; 4],
+) -> (WlSurface, Vec<(File, WlBuffer)>) {
+    let qh = queue.handle();
+    let surface = state.compositor.as_ref().unwrap().create_surface(&qh, ());
+    let xdg = state.wm_base.as_ref().unwrap().get_xdg_surface(&surface, &qh, ());
+    let toplevel = xdg.get_toplevel(&qh, ());
+    toplevel.set_title("CaptureBox".into());
+    toplevel.set_app_id("capture.box".into());
+    surface.commit();
+    queue.roundtrip(state).unwrap();
+    assert!(state.xdg_configured);
+    let buffer = create_shm_buffer(&comp.runtime_dir, "box.shm", state.shm.as_ref().unwrap(), &qh,
+        160, 120, wl_shm::Format::Argb8888, bgra);
+    surface.attach(Some(&buffer.1), 0, 0);
+    surface.damage_buffer(0, 0, 160, 120);
+    surface.commit();
+    queue.roundtrip(state).unwrap();
+    (surface, vec![buffer])
+}
+
+fn wait_for_capture(queue: &mut wayland_client::EventQueue<ClientState>, state: &mut ClientState) {
+    let deadline = Instant::now() + TIMEOUT;
+    while !state.screencopy.ready && !state.screencopy.failed && Instant::now() < deadline {
+        queue.roundtrip(state).unwrap();
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn read_pixels(file: &mut File) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    file.seek(SeekFrom::Start(0)).unwrap();
+    file.read_to_end(&mut bytes).unwrap();
+    bytes
+}
+
+#[test]
+fn screencopy_with_damage_waits_for_a_change_and_reports_where() {
+    let comp = Compositor::start(&["--size", "320x240"]);
+    let (mut queue, mut state) = comp.connect();
+    let qh = queue.handle();
+    let (surface, mut buffers) = map_solid_window(&comp, &mut queue, &mut state, [0, 0, 255, 255]);
+    let manager = state.screencopy_manager.clone().expect("screencopy global advertised");
+    let output = state.output.clone().unwrap();
+
+    // The first copy_with_damage of a manager instance reports everything.
+    let first = manager.capture_output(0, &output, &qh, ());
+    queue.roundtrip(&mut state).unwrap();
+    let (format, width, height, _) = state.screencopy.buffer_info.expect("buffer event");
+    let (mut file, buffer) = create_shm_buffer(&comp.runtime_dir, "cap.shm", state.shm.as_ref().unwrap(), &qh,
+        width as i32, height as i32, format, [0, 0, 0, 0]);
+    first.copy_with_damage(&buffer);
+    wait_for_capture(&mut queue, &mut state);
+    assert!(state.screencopy.ready && !state.screencopy.failed, "first damage copy completes at once");
+    assert_eq!(state.screencopy.damage, vec![(0, 0, width, height)]);
+    let center = ((height / 2 * width + width / 2) * 4) as usize;
+    assert_eq!(&read_pixels(&mut file)[center..center + 4], &[0, 0, 255, 255]);
+    first.destroy();
+
+    // Nothing changed: the next copy_with_damage stays pending.
+    state.screencopy = ScreencopyResult::default();
+    let second = manager.capture_output(0, &output, &qh, ());
+    queue.roundtrip(&mut state).unwrap();
+    second.copy_with_damage(&buffer);
+    for _ in 0..10 {
+        queue.roundtrip(&mut state).unwrap();
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert!(!state.screencopy.ready && !state.screencopy.failed,
+        "copy_with_damage must wait while the output is unchanged");
+
+    // Repainting the window completes it with damage covering the window.
+    let blue = create_shm_buffer(&comp.runtime_dir, "blue.shm", state.shm.as_ref().unwrap(), &qh,
+        160, 120, wl_shm::Format::Argb8888, [255, 0, 0, 255]);
+    surface.attach(Some(&blue.1), 0, 0);
+    surface.damage_buffer(0, 0, 160, 120);
+    surface.commit();
+    buffers.push(blue);
+    wait_for_capture(&mut queue, &mut state);
+    assert!(state.screencopy.ready && !state.screencopy.failed, "a repaint completes the waiting frame");
+    assert!(!state.screencopy.damage.is_empty());
+    for &(x, y, w, h) in &state.screencopy.damage {
+        assert!(w > 0 && h > 0 && x + w <= width && y + h <= height, "damage {x},{y} {w}x{h} outside output");
+    }
+    let (cx, cy) = (width / 2, height / 2);
+    assert!(state.screencopy.damage.iter().any(|&(x, y, w, h)| (x..x + w).contains(&cx) && (y..y + h).contains(&cy)),
+        "damage {:?} must cover the repainted window", state.screencopy.damage);
+    assert_eq!(&read_pixels(&mut file)[center..center + 4], &[255, 0, 0, 255]);
+    second.destroy();
+
+    // A plain copy still completes immediately on an unchanged output.
+    state.screencopy = ScreencopyResult::default();
+    let third = manager.capture_output(0, &output, &qh, ());
+    queue.roundtrip(&mut state).unwrap();
+    third.copy(&buffer);
+    wait_for_capture(&mut queue, &mut state);
+    assert!(state.screencopy.ready && !state.screencopy.failed);
+    assert!(state.screencopy.damage.is_empty(), "plain copy sends no damage events");
+    third.destroy();
+
+    // A waiting frame fails once the session starts locking.
+    state.screencopy = ScreencopyResult::default();
+    let waiting = manager.capture_output(0, &output, &qh, ());
+    queue.roundtrip(&mut state).unwrap();
+    waiting.copy_with_damage(&buffer);
+    queue.roundtrip(&mut state).unwrap();
+    assert!(!state.screencopy.ready && !state.screencopy.failed);
+    let lock = state.lock_manager.as_ref().unwrap().lock(&qh, ());
+    wait_for_capture(&mut queue, &mut state);
+    assert!(state.screencopy.failed && !state.screencopy.ready, "locking fails frames waiting for damage");
+    waiting.destroy();
+    let deadline = Instant::now() + TIMEOUT;
+    while !state.locked && Instant::now() < deadline {
+        queue.roundtrip(&mut state).unwrap();
+        thread::sleep(Duration::from_millis(20));
+    }
+    lock.unlock_and_destroy();
+    queue.roundtrip(&mut state).unwrap();
+}
+
+#[test]
+fn screencopy_reads_rotated_outputs_in_buffer_orientation() {
+    let comp = Compositor::start(&["--size", "320x240", "--transform", "90"]);
+    let (mut queue, mut state) = comp.connect();
+    let qh = queue.handle();
+    assert_eq!(state.output_transform, Some(wl_output::Transform::_90));
+    let (_surface, _buffers) = map_solid_window(&comp, &mut queue, &mut state, [0, 0, 255, 255]);
+    let manager = state.screencopy_manager.clone().expect("screencopy global advertised");
+    let output = state.output.clone().unwrap();
+
+    let frame = manager.capture_output(0, &output, &qh, ());
+    queue.roundtrip(&mut state).unwrap();
+    assert!(!state.screencopy.failed, "rotated outputs can be captured");
+    let (format, width, height, stride) = state.screencopy.buffer_info.expect("buffer event");
+    // The buffer keeps the mode size; clients apply the wl_output transform.
+    assert_eq!((width, height, stride), (320, 240, 320 * 4));
+    let (mut file, buffer) = create_shm_buffer(&comp.runtime_dir, "rot.shm", state.shm.as_ref().unwrap(), &qh,
+        width as i32, height as i32, format, [7, 7, 7, 7]);
+    frame.copy(&buffer);
+    wait_for_capture(&mut queue, &mut state);
+    assert!(state.screencopy.ready && !state.screencopy.failed);
+    let pixels = read_pixels(&mut file);
+    let red = pixels.chunks_exact(4).filter(|pixel| *pixel == [0, 0, 255, 255]).count();
+    assert!(red > 0, "the mapped window must be visible in the rotated capture");
+    assert!(!pixels.chunks_exact(4).any(|pixel| pixel == [7, 7, 7, 7]), "every pixel is written");
+    frame.destroy();
+
+    // A logical region of the upright 240x320 output maps to a rotated buffer.
+    state.screencopy = ScreencopyResult::default();
+    let region = manager.capture_output_region(0, &output, 10, 20, 30, 100, &qh, ());
+    queue.roundtrip(&mut state).unwrap();
+    assert!(!state.screencopy.failed);
+    let (_, width, height, _) = state.screencopy.buffer_info.expect("region buffer event");
+    assert_eq!((width, height), (100, 30));
+    region.destroy();
 }
 
 #[test]

@@ -274,7 +274,7 @@ Plasma의 `org.marshmallow.lockscreen` 디자인(팔레트 그림, 시계·날�
 
 1. Ctrl+Alt+F3 등으로 다른 TTY에 같은 사용자로 로그인한다.
 2. `loginctl list-sessions`로 그래픽 세션 ID를 확인하고 `loginctl unlock-session <ID>`를 실행한다. 셸과 Rust 데몬이 살아 있으면 logind의 Unlock 신호를 받아 마시멜로 잠금을 해제한다(신호는 고정한 logind 소유자의 이 세션 객체에서 온 것만 받는다). KDE·GNOME 잠금 화면과 같은 방식이며, 같은 사용자 권한의 프로그램도 이 방법으로 해제할 수 있다는 점은 그 잠금 화면들과 같다.
-3. 셸이 이미 죽어 잠금 표면이 없다면 Unlock 신호를 받을 주체가 없다. compositor가 새 잠금 클라이언트를 허용하는 경우 그 Wayland 디스플레이에 swaylock을 실행해(`WAYLAND_DISPLAY=wayland-1 swaylock`, 이름은 `ls $XDG_RUNTIME_DIR`로 확인) 비밀번호로 해제한다. Hyprland는 먼저 `hyprctl --instance 0 keyword misc:allow_session_lock_restore 1`이 필요할 수 있다. 그래도 안 되면 `loginctl terminate-session <ID>`로 세션을 끝내고 다시 로그인한다(저장하지 않은 작업은 잃는다).
+3. 셸이 이미 죽어 잠금 표면이 없다면 Unlock 신호를 받을 주체가 없다. compositor가 새 잠금 클라이언트를 허용하는 경우(`marshmallow-compositor`는 원래 잠금 클라이언트가 끝난 뒤에만 허용한다) 그 Wayland 디스플레이에 swaylock을 실행해(`WAYLAND_DISPLAY=wayland-1 swaylock`, 이름은 `ls $XDG_RUNTIME_DIR`로 확인) 비밀번호로 해제한다. Hyprland는 먼저 `hyprctl --instance 0 keyword misc:allow_session_lock_restore 1`이 필요할 수 있다. 그래도 안 되면 `loginctl terminate-session <ID>`로 세션을 끝내고 다시 로그인한다(저장하지 않은 작업은 잃는다).
 4. 다시 로그인한 뒤 잠금 방식을 ‘기본 잠금(swaylock)’으로 되돌리거나, 설정 파일(`~/.config/marshmallow-touch.json`)의 `"lockProvider"`를 `"swaylock"`으로 바꾼다.
 
 검증 범위: 판단 로직과 화면 동작은 `tests/qml/tst_lock_screen.qml`(WlSessionLock·PamContext 대역), `tests/test_standalone_logic.js`, `tests/test_native_lock.py`, `tests/test_sleep_guard.py`로 검사한다. 실제 compositor의 잠금 확인, 실제 PAM 인증(비밀번호·faillock·지문 등 추가 질문), 다중 출력·핫플러그, 절전 복귀, 가상 키보드는 실기기에서 확인해야 한다.

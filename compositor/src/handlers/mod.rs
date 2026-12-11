@@ -13,6 +13,7 @@ mod activation;
 pub(crate) mod layer;
 mod lock;
 mod popup;
+pub(crate) mod text_input_v1;
 mod xdg;
 
 use std::{os::fd::OwnedFd, sync::Arc};
@@ -21,7 +22,7 @@ use smithay::{
     delegate_alpha_modifier, delegate_content_type, delegate_cursor_shape, delegate_data_control,
     delegate_data_device, delegate_ext_data_control, delegate_foreign_toplevel_list,
     delegate_fractional_scale, delegate_idle_inhibit, delegate_idle_notify,
-    delegate_input_method_manager, delegate_keyboard_shortcuts_inhibit, delegate_output,
+    delegate_keyboard_shortcuts_inhibit, delegate_output,
     delegate_presentation, delegate_primary_selection, delegate_relative_pointer, delegate_pointer_gestures, delegate_seat, delegate_security_context,
     delegate_single_pixel_buffer, delegate_text_input_manager, delegate_viewporter,
     delegate_virtual_keyboard_manager, delegate_xdg_foreign, delegate_xdg_system_bell,
@@ -84,6 +85,7 @@ impl SeatHandler for State {
         let client = focused.and_then(|surface| dh.get_client(surface.id()).ok());
         set_data_device_focus(dh, seat, client.clone());
         set_primary_focus(dh, seat, client);
+        self.text_input_v1_focus_changed(focused);
     }
 
     fn cursor_image(&mut self, _seat: &Seat<Self>, image: CursorImageStatus) {
@@ -209,6 +211,7 @@ delegate_fractional_scale!(State);
 
 impl InputMethodHandler for State {
     fn new_popup(&mut self, surface: ImePopupSurface) {
+        self.remember_input_method_popup(&surface);
         if let Err(err) = self.popups.track_popup(PopupKind::from(surface)) {
             warn!(%err, "cannot track input-method popup");
         }
@@ -228,7 +231,7 @@ impl InputMethodHandler for State {
         self.surface_geometry(parent).unwrap_or_default()
     }
 }
-delegate_input_method_manager!(State);
+// text_input_v1 wraps the input-method dispatch to bridge text-input v1.
 
 impl KeyboardShortcutsInhibitHandler for State {
     fn keyboard_shortcuts_inhibit_state(&mut self) -> &mut KeyboardShortcutsInhibitState {

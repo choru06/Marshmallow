@@ -7,6 +7,7 @@
 //! libseat session) next to these; the rest of the compositor only talks to
 //! the methods on [`Backend`] and to [`State::render_frame`].
 
+mod buffer_age;
 mod frame_clock;
 mod output_features;
 pub mod headless;
@@ -40,6 +41,23 @@ pub struct RecordingCapture {
     winit: Option<render::CaptureTarget<GlesRenderbuffer>>,
     headless: Option<render::CaptureTarget<Image<'static, 'static>>>,
     headless_gles: Option<render::CaptureTarget<GlesRenderbuffer>>,
+}
+
+/// One output's retained screencopy targets; only the backend that renders
+/// that output populates one of them.
+#[derive(Default)]
+pub struct ScreencopyCapture {
+    winit: Option<render::screencopy_target::ScreencopyTarget<GlesRenderbuffer>>,
+    headless: Option<render::screencopy_target::ScreencopyTarget<Image<'static, 'static>>>,
+    headless_gles: Option<render::screencopy_target::ScreencopyTarget<GlesRenderbuffer>>,
+}
+
+impl ScreencopyCapture {
+    pub fn pixels(&self) -> Option<&render::screencopy_target::ScreencopyPixels> {
+        self.winit.as_ref().map(|target| target.pixels())
+            .or_else(|| self.headless.as_ref().map(|target| target.pixels()))
+            .or_else(|| self.headless_gles.as_ref().map(|target| target.pixels()))
+    }
 }
 
 struct PendingPresentation {
@@ -214,6 +232,9 @@ impl State {
         }
         self.validate_overview();
         self.fanout_redraw();
+        // Screencopy frames waiting for damage see exactly what is about to
+        // be shown; an unchanged scene costs them no rendering.
+        crate::handlers::screencopy::service_waiting(self, 0);
         self.primary_dirty = false;
         let animation_pending = self.advance_overview_animation();
         self.refresh_overview_cursor();
@@ -344,7 +365,9 @@ impl State {
 
     fn finish_multi_lock(&mut self) {
         if self.primary_lock_epoch == Some(self.lock_epoch)
-            && self.extra_outputs.iter().all(|extra| extra.lock_epoch == Some(self.lock_epoch))
+            // A secondary display turned off through output management shows
+            // nothing at all, so it never has to present the locked frame.
+            && self.extra_outputs.iter().all(|extra| extra.lock_epoch == Some(self.lock_epoch) || extra.backend.parked())
             && matches!(self.lock, LockState::Pending(_)) {
             if let LockState::Pending(locker) = std::mem::replace(&mut self.lock, LockState::Locked) {
                 locker.lock();
@@ -515,6 +538,188 @@ impl State {
         }
     }
 
+    /// Light up a display on the primary's GPU and add it to the right of
+    /// the current layout. Its wl_output appears to clients like any other.
+    #[cfg(feature = "native-session")]
+    pub(crate) fn adopt_native_output(&mut self, connector: &str) -> Result<(), String> {
+        let layout: Vec<(i32, i32, i32)> = self.space.outputs()
+            .filter_map(|output| self.space.output_geometry(output))
+            .map(|geometry| (geometry.loc.x, geometry.loc.y, geometry.size.w))
+            .collect();
+        let position = crate::drm_probe::plan::next_output_position(&layout).ok_or("output layout overflow")?;
+        let Backend::Headless(primary) = &self.backend else { return Err("missing native backend".into()) };
+        let extra = headless::init_native_extra(primary, connector, position)?;
+        info!(output = %connector, x = position.0, y = position.1, "display connected; output added");
+        self.add_extra_outputs(vec![extra]);
+        self.output_layout_changed();
+        Ok(())
+    }
+
+    /// The session is pausing: drop every secondary output's KMS state too.
+    /// An output that cannot be suspended cleanly is removed instead.
+    #[cfg(feature = "native-session")]
+    pub(crate) fn suspend_native_extras(&mut self) {
+        let handle = self.loop_handle.clone();
+        let mut broken = Vec::new();
+        for extra in &mut self.extra_outputs {
+            if let Err(err) = extra.backend.suspend_native(&handle) {
+                warn!(output = %extra.output.name(), %err, "cannot suspend output; removing it");
+                extra.backend.pause_native();
+                broken.push(extra.output.name());
+            }
+        }
+        for name in broken {
+            if let Some(index) = self.extra_outputs.iter().position(|extra| extra.output.name() == name) {
+                self.retire_extra_output(index);
+            }
+        }
+    }
+
+    /// After the primary output resumed, reopen every secondary output on the
+    /// same display and mode. A display that went away or changed its mode
+    /// while the session was paused is removed; the hotplug pass that runs
+    /// next adopts it again with the mode it offers now.
+    #[cfg(feature = "native-session")]
+    pub(crate) fn resume_native_extras(&mut self) {
+        let Backend::Headless(primary) = &self.backend else { return };
+        let mut lost = Vec::new();
+        for extra in &mut self.extra_outputs {
+            if !extra.backend.is_suspended() { continue; }
+            match extra.backend.resume_native_extra(primary, &extra.output) {
+                Ok(()) => {
+                    extra.dirty = true;
+                    info!(output = %extra.output.name(), "output resumed");
+                    // Turned off through output management before the pause.
+                    if !self.space.outputs().any(|mapped| *mapped == extra.output) {
+                        extra.backend.park_kms();
+                    }
+                }
+                Err(err) => {
+                    warn!(output = %extra.output.name(), %err, "output did not come back after the session resumed; removing it");
+                    lost.push(extra.output.name());
+                }
+            }
+        }
+        for name in lost {
+            if let Some(index) = self.extra_outputs.iter().position(|extra| extra.output.name() == name) {
+                self.retire_extra_output(index);
+            }
+        }
+    }
+
+    /// Whether output management may change this output's display mode and
+    /// turn it on or off: true for native displays.
+    pub(crate) fn output_reconfigurable(&self, output: &smithay::output::Output) -> bool {
+        #[cfg(feature = "native-session")]
+        {
+            if *output == self.output {
+                return matches!(&self.backend, Backend::Headless(backend) if backend.is_native());
+            }
+            self.extra_outputs.iter().any(|extra| extra.output == *output && extra.backend.is_native())
+        }
+        #[cfg(not(feature = "native-session"))]
+        {
+            let _ = output;
+            false
+        }
+    }
+
+    /// Light a native display with another mode it offers, given as
+    /// `(width, height, refresh in mHz)`. When the new mode fails and the old
+    /// one is restored, the output keeps drawing; a secondary output that is
+    /// left without scanout is removed, and the primary goes through the
+    /// usual KMS fault recovery.
+    pub(crate) fn switch_output_mode(&mut self, output: &smithay::output::Output, mode: (i32, i32, i32)) -> Result<(), String> {
+        #[cfg(not(feature = "native-session"))]
+        {
+            let _ = (output, mode);
+            Err("display modes can only change in a native session".into())
+        }
+        #[cfg(feature = "native-session")]
+        {
+            let spec = ((mode.0, mode.1), mode.2);
+            if *output == self.output {
+                let Backend::Headless(backend) = &mut self.backend else { return Err("missing native backend".into()) };
+                if backend.is_suspended() { return Err("the session is paused".into()); }
+                let result = backend.switch_native_mode(output, spec);
+                self.primary_dirty = true;
+                self.needs_redraw = true;
+                match result {
+                    Ok(()) => {
+                        info!(output = %output.name(), width = mode.0, height = mode.1, refresh = mode.2, "display mode changed");
+                        self.reapply_gamma_after_resume();
+                    }
+                    Err((broken, err)) => {
+                        if broken { self.kms_fault(KmsTarget::Primary, &err); }
+                        return Err(err);
+                    }
+                }
+            } else {
+                let index = self.extra_outputs.iter().position(|extra| extra.output == *output).ok_or("unknown output")?;
+                let extra = &mut self.extra_outputs[index];
+                if extra.backend.is_suspended() { return Err("the session is paused".into()); }
+                let result = extra.backend.switch_native_mode(&extra.output, spec);
+                extra.dirty = true;
+                match result {
+                    Ok(()) => {
+                        info!(output = %output.name(), width = mode.0, height = mode.1, refresh = mode.2, "display mode changed");
+                        self.reapply_gamma_after_resume();
+                    }
+                    Err((broken, err)) => {
+                        if broken {
+                            warn!(output = %output.name(), %err, "display lost its scanout while changing mode; removing it");
+                            self.retire_extra_output(index);
+                        }
+                        return Err(err);
+                    }
+                }
+            }
+            self.output_layout_changed();
+            self.needs_redraw = true;
+            Ok(())
+        }
+    }
+
+    /// Turn a secondary native display on or off without removing its
+    /// wl_output: off means the CRTC is off and the output leaves the layout
+    /// (windows move to the remaining outputs); on lights it again with the
+    /// same mode and puts it back at its last position. The primary output
+    /// cannot be turned off.
+    pub(crate) fn set_output_enabled(&mut self, output: &smithay::output::Output, enabled: bool) -> Result<(), String> {
+        let index = self.extra_outputs.iter().position(|extra| extra.output == *output)
+            .ok_or("the primary output cannot be turned on or off")?;
+        let mapped = self.space.outputs().any(|mapped| mapped == output);
+        if mapped == enabled { return Ok(()); }
+        #[cfg(not(feature = "native-session"))]
+        {
+            let _ = index;
+            Err("displays can only be turned on or off in a native session".into())
+        }
+        #[cfg(feature = "native-session")]
+        {
+            let extra = &mut self.extra_outputs[index];
+            if extra.backend.is_suspended() { return Err("the session is paused".into()); }
+            if enabled {
+                if extra.backend.parked() {
+                    extra.backend.unpark_kms(&extra.output)?;
+                }
+                extra.dirty = true;
+                let location = extra.output.current_location();
+                self.space.map_output(output, location);
+                info!(output = %output.name(), "display turned on");
+            } else {
+                extra.backend.park_kms();
+                self.space.unmap_output(output);
+                self.rescue_offscreen_windows();
+                info!(output = %output.name(), "display turned off");
+                self.finish_multi_lock();
+            }
+            self.output_layout_changed();
+            self.needs_redraw = true;
+            Ok(())
+        }
+    }
+
     pub(super) fn handle_kms_event(&mut self) {
         if self.extra_outputs.iter().any(|extra| extra.backend.is_kms()) {
             self.handle_multi_kms_events();
@@ -613,6 +818,7 @@ impl State {
 
     /// Render and complete one secondary output independently of the primary.
     pub fn render_virtual(&mut self, index: usize) {
+        crate::handlers::screencopy::service_waiting(self, index + 1);
         let hw_cursor = self.drive_hw_cursor(index + 1);
         let cursor = self.cursor_surface();
         let pointer = self.seat.get_pointer().map(|p| p.current_location()).unwrap_or_default();
@@ -735,17 +941,35 @@ impl State {
         }
     }
 
-    /// Capture RGBA pixels for a trusted wlr-screencopy request.
-    pub(crate) fn capture_screencopy_rgba(
+    /// Bring a trusted wlr-screencopy target up to date. Only damaged
+    /// elements are repainted, and pixels are read back only when changed.
+    pub(crate) fn refresh_screencopy(
         &mut self,
         output_index: usize,
         overlay_cursor: bool,
-    ) -> Result<render::CapturedFrame, String> {
+        cache: &mut ScreencopyCapture,
+    ) -> Result<(), String> {
         if self.lock.is_locked() {
             return Err("screencopy is disabled while locking or locked".into());
         }
         if output_index == 0 {
-            return self.capture_frame(overlay_cursor).map_err(|err| err.to_string());
+            let cursor = if overlay_cursor { self.cursor_surface() } else { None };
+            let fullscreen = self.top_fullscreen_window();
+            let mut scene = scene!(
+                self,
+                fullscreen.as_ref(),
+                cursor.as_ref().map(|(surface, pos)| (surface, *pos))
+            );
+            if !overlay_cursor {
+                scene.named_cursor = None;
+            }
+            let result = match &mut self.backend {
+                Backend::Winit(backend) => render::screencopy_target::refresh(
+                    backend.renderer(), &scene, &mut cache.winit),
+                Backend::Headless(backend) => backend.capture_screencopy(
+                    &scene, &mut cache.headless, &mut cache.headless_gles),
+            };
+            return result.map_err(|err| err.to_string());
         }
         let cursor = if overlay_cursor { self.cursor_surface() } else { None };
         let named_cursor = if overlay_cursor
@@ -798,7 +1022,9 @@ impl State {
             wallpaper: Some(&self.wallpaper_paint),
             focus_ring: Some((&self.focus_ring_paint, &self.config.appearance, focused_window)),
         };
-        extra.backend.capture_rgba(&scene).map_err(|err| err.to_string())
+        extra.backend
+            .capture_screencopy(&scene, &mut cache.headless, &mut cache.headless_gles)
+            .map_err(|err| err.to_string())
     }
 
     /// Read one bounded frame without performing file I/O or compression.

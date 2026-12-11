@@ -136,6 +136,20 @@ pub fn find_free_display() -> Option<u32> {
     find_free_display_in(Path::new(X11_SOCKET_DIR), Path::new(X11_LOCK_DIR))
 }
 
+/// Explains a failed launch. A missing binary is the common case on a fresh
+/// install, so it names the package and the consequence instead of a bare
+/// `No such file or directory`.
+pub fn launch_error(binary: &str, err: &std::io::Error) -> String {
+    if err.kind() == std::io::ErrorKind::NotFound {
+        format!(
+            "{binary} not found; X11-only apps will not open until the \
+             xwayland-satellite package is installed"
+        )
+    } else {
+        format!("cannot launch {binary}: {err}")
+    }
+}
+
 /// Pure restart bookkeeping; callers supply all durations.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RestartPolicy {
@@ -269,7 +283,7 @@ impl XWaylandSupervisor {
         };
         let child = build_command(&config.binary, &args, socket_name)
             .spawn()
-            .map_err(|err| format!("cannot launch {}: {err}", config.binary))?;
+            .map_err(|err| launch_error(&config.binary, &err))?;
         Ok((child, display))
     }
 
@@ -555,7 +569,20 @@ mod tests {
             display: Some(9),
             max_restarts: 1,
         };
-        assert!(XWaylandSupervisor::start(config, "wayland-9".into()).is_err());
+        let err = XWaylandSupervisor::start(config, "wayland-9".into()).err().unwrap_or_default();
+        assert!(err.contains("not found"), "{err}");
+        assert!(err.contains("X11-only apps will not open"), "{err}");
+        assert!(err.contains("xwayland-satellite package"), "{err}");
+    }
+
+    #[test]
+    fn launch_error_explains_missing_binary_only() {
+        let missing = std::io::Error::from(std::io::ErrorKind::NotFound);
+        assert!(launch_error("xwayland-satellite", &missing).contains("X11-only apps will not open"));
+        let denied = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        let text = launch_error("xwayland-satellite", &denied);
+        assert!(text.starts_with("cannot launch xwayland-satellite: "), "{text}");
+        assert!(!text.contains("X11-only"), "{text}");
     }
 
     fn sh_supervisor(script: &str, max_restarts: u32) -> XWaylandSupervisor {

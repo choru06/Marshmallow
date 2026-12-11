@@ -122,4 +122,13 @@ if [ "$mode" = --check ]; then
 fi
 action=run
 [ "$mode" != --retry ] || action=retry
+# The Marshmallow session launchers export this when XWayland was requested
+# but xwayland-satellite is missing. Post one notice once the shell's
+# notification service is up, so X11-only apps do not fail silently. The
+# helper runs in the background and never delays the shell.
+if [ "$action" = run ] && [ "${MARSHMALLOW_XWAYLAND_MISSING:-}" = 1 ] \
+        && [ -r "$base/standalone/xwayland_notice.py" ]; then
+    python3 -B "$base/standalone/xwayland_notice.py" </dev/null >/dev/null &
+fi
+unset MARSHMALLOW_XWAYLAND_MISSING
 exec python3 -B "$base/standalone/session_start_guard.py" "$action" "$display"

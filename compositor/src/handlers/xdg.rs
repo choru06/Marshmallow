@@ -20,6 +20,7 @@ use smithay::{
     },
     utils::Serial,
     wayland::{
+        compositor::with_states,
         seat::WaylandFocus,
         shell::xdg::{
             decoration::XdgDecorationHandler, PopupSurface, PositionerState, ToplevelSurface,
@@ -27,6 +28,8 @@ use smithay::{
         },
     },
 };
+use std::sync::Mutex;
+
 use tracing::warn;
 
 use crate::{
@@ -449,41 +452,66 @@ fn has_buffer(surface: &WlSurface) -> bool {
     with_renderer_surface_state(surface, |state| state.buffer().is_some()).unwrap_or(false)
 }
 
+/// The mode a client last asked for with `zxdg_toplevel_decoration_v1.set_mode`.
+/// `None` until it asks, and again after `unset_mode` or a fresh decoration object.
+#[derive(Default)]
+struct RequestedDecoration(Mutex<Option<DecorationMode>>);
+
+fn set_requested_decoration(toplevel: &ToplevelSurface, mode: Option<DecorationMode>) {
+    with_states(toplevel.wl_surface(), |states| {
+        states.data_map.insert_if_missing_threadsafe(RequestedDecoration::default);
+        if let Some(requested) = states.data_map.get::<RequestedDecoration>() {
+            *requested.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = mode;
+        }
+    });
+}
+
+fn requested_decoration(toplevel: &ToplevelSurface) -> Option<DecorationMode> {
+    with_states(toplevel.wl_surface(), |states| {
+        states.data_map.get::<RequestedDecoration>()
+            .and_then(|requested| *requested.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner()))
+    })
+}
+
 impl XdgDecorationHandler for State {
-    // `[appearance] decoration_mode` decides the answer; the default keeps
-    // every client decorating itself.
+    // The client's request wins unless `[appearance] decoration_mode` forces a
+    // mode or a `[[window_rule]]` matches; with no request the configured
+    // preference (client-side by default) answers.
     fn new_decoration(&mut self, toplevel: ToplevelSurface) {
+        set_requested_decoration(&toplevel, None);
         let mode = self.decoration_mode_for_toplevel(&toplevel);
         toplevel.with_pending_state(|state| state.decoration_mode = Some(mode));
     }
 
-    fn request_mode(&mut self, toplevel: ToplevelSurface, _mode: DecorationMode) {
-        self.new_decoration(toplevel.clone());
-        if toplevel.is_initial_configure_sent() {
-            toplevel.send_pending_configure();
-        }
+    fn request_mode(&mut self, toplevel: ToplevelSurface, mode: DecorationMode) {
+        set_requested_decoration(&toplevel, Some(mode));
+        self.answer_decoration(&toplevel);
     }
 
     fn unset_mode(&mut self, toplevel: ToplevelSurface) {
-        self.request_mode(toplevel, DecorationMode::ClientSide);
+        set_requested_decoration(&toplevel, None);
+        self.answer_decoration(&toplevel);
     }
 }
 delegate_xdg_decoration!(State);
 
 impl State {
-    fn decoration_mode(&self) -> DecorationMode {
-        Self::preference_mode(self.config.appearance.decoration_mode)
-    }
-
-    fn preference_mode(preference: crate::focus_ring::DecorationPreference) -> DecorationMode {
-        match preference {
-            crate::focus_ring::DecorationPreference::Client => DecorationMode::ClientSide,
-            crate::focus_ring::DecorationPreference::Server => DecorationMode::ServerSide,
+    /// Recompute the mode after `set_mode`/`unset_mode` and send it once the
+    /// initial configure is out (before that, the initial configure carries it).
+    fn answer_decoration(&mut self, toplevel: &ToplevelSurface) {
+        let mode = self.decoration_mode_for_toplevel(toplevel);
+        toplevel.with_pending_state(|state| state.decoration_mode = Some(mode));
+        if toplevel.is_initial_configure_sent() {
+            toplevel.send_pending_configure();
         }
     }
 
-    /// A matching `[[window_rule]] decoration_mode` wins over the global
-    /// `[appearance] decoration_mode`.
+    fn preference_mode(server_side: bool) -> DecorationMode {
+        if server_side { DecorationMode::ServerSide } else { DecorationMode::ClientSide }
+    }
+
+    /// A matching `[[window_rule]] decoration_mode` is enforced; otherwise the
+    /// client's request wins unless `[appearance] decoration_mode` is forced.
     pub(crate) fn decoration_mode_for_toplevel(&self, toplevel: &ToplevelSurface) -> DecorationMode {
         let (title, app_id) = crate::shell::surface_title_and_app_id(toplevel.wl_surface());
         let effect = crate::window_rules::evaluate_rules(
@@ -491,9 +519,12 @@ impl State {
             (!app_id.is_empty()).then_some(app_id.as_str()),
             (!title.is_empty()).then_some(title.as_str()),
         );
-        effect
-            .decoration_mode
-            .map_or_else(|| self.decoration_mode(), Self::preference_mode)
+        let requested = requested_decoration(toplevel).map(|mode| mode == DecorationMode::ServerSide);
+        Self::preference_mode(crate::focus_ring::DecorationPreference::resolve_server_side(
+            effect.decoration_mode,
+            self.config.appearance.decoration_mode,
+            requested,
+        ))
     }
 
     /// Re-evaluate one toplevel that already negotiated xdg-decoration (its
