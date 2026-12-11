@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: MIT
 import fcntl
+import json
+import stat
 import os
 from pathlib import Path
 import tempfile
@@ -43,6 +45,11 @@ class Store:
         if not self.present:
             raise CompatError('removed')
         return {'engine': 'wine'}
+
+    def _snapshot(self, fd, app_id):
+        if not os.path.samestat(os.fstat(fd), self.root.lstat()):
+            raise CompatError('registry changed')
+        return self.read(fd, app_id), None
 
     def plan(self, app_id):
         self.filename(app_id)
@@ -150,6 +157,196 @@ class ExperienceTests(unittest.TestCase):
         finally:
             os.close(fd)
         self.assertEqual(self.history.view(APP)['runs'], [])
+
+
+class ExperienceIdentityTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.registry = self.root / 'registry'
+        self.registry.mkdir(mode=0o700)
+        self.store = Store(self.registry)
+        self.history = History(self.store)
+        self.directory = self.registry / '.experience'
+        self.path = self.directory / (APP + '.json')
+        self.retired = self.root / 'retired'
+        root = patch('apps.compat.experience.os.geteuid', return_value=1000)
+        root.start()
+        self.addCleanup(root.stop)
+
+    def add(self, code=0):
+        return self.history.append(APP, plan_digest(self.store.current), code, 123)
+
+    def inject(self, operation, mutation, *, directory=False):
+        original = os.fsync
+        fired = []
+
+        def sync(fd):
+            original(fd)
+            info = os.fstat(fd)
+            if not fired and (os.path.samestat(info, self.directory.stat()) if directory
+                              else stat.S_ISREG(info.st_mode)):
+                fired.append(True)
+                mutation()
+
+        before = len(os.listdir('/proc/self/fd'))
+        with patch.object(os, 'fsync', side_effect=sync):
+            with self.assertRaises(CompatError):
+                operation()
+        self.assertEqual(fired, [True])
+        self.assertEqual(len(os.listdir('/proc/self/fd')), before)
+
+    def test_removed_directory_during_creation_never_uses_working_directory(self):
+        original = os.fsync
+        fired = []
+        def sync(fd):
+            original(fd)
+            if not fired and os.path.samestat(os.fstat(fd), self.registry.stat()):
+                fired.append(True)
+                self.directory.rmdir()
+        cwd = Path.cwd()
+        try:
+            os.chdir(self.root)
+            with patch.object(os, 'fsync', side_effect=sync):
+                with self.assertRaises(CompatError):
+                    self.add()
+            self.assertEqual(fired, [True])
+            self.assertFalse((self.root / self.path.name).exists())
+            self.assertEqual(list(self.root.glob('.tmp-*')), [])
+        finally:
+            os.chdir(cwd)
+
+    def test_replaced_stage_is_preserved(self):
+        self.add()
+        raw = self.path.read_bytes()
+        stage = []
+        def replace_stage():
+            stage.append(next(self.directory.glob('.tmp-*')))
+            stage[0].rename(self.retired)
+            stage[0].write_bytes(b'foreign')
+        self.inject(lambda: self.add(7), replace_stage)
+        self.assertEqual(stage[0].read_bytes(), b'foreign')
+        self.assertEqual(self.path.read_bytes(), raw)
+
+    def test_mutated_stage_is_not_published(self):
+        self.add()
+        raw = self.path.read_bytes()
+        self.inject(lambda: self.add(7), lambda: next(self.directory.glob('.tmp-*')).write_bytes(b'foreign'))
+        self.assertEqual(self.path.read_bytes(), raw)
+        self.assertEqual(list(self.directory.glob('.tmp-*')), [])
+
+    def test_old_record_replacement_is_not_overwritten(self):
+        run = self.add()
+        raw = self.path.read_bytes()
+        def replace_record():
+            self.path.rename(self.retired)
+            self.path.write_bytes(b'foreign')
+            self.path.chmod(0o600)
+        self.inject(lambda: self.history.rate(APP, run['id'], 'works'), replace_record)
+        self.assertEqual(self.path.read_bytes(), b'foreign')
+        self.assertEqual(self.retired.read_bytes(), raw)
+
+    def test_old_record_in_place_change_is_not_overwritten(self):
+        self.add()
+        self.inject(lambda: self.add(7), lambda: self.path.write_bytes(b'foreign'))
+        self.assertEqual(self.path.read_bytes(), b'foreign')
+
+    def test_first_record_late_collision_is_preserved(self):
+        self.directory.mkdir(mode=0o700)
+        def collide():
+            self.path.write_bytes(b'foreign')
+            self.path.chmod(0o600)
+        self.inject(self.add, collide)
+        self.assertEqual(self.path.read_bytes(), b'foreign')
+
+    def test_collision_at_initial_link_is_preserved(self):
+        self.directory.mkdir(mode=0o700)
+        original = os.link
+        fired = []
+        def collide(*args, **kwargs):
+            fired.append(True)
+            self.path.write_bytes(b'foreign')
+            self.path.chmod(0o600)
+            return original(*args, **kwargs)
+        with patch.object(os, 'link', side_effect=collide), self.assertRaises(CompatError):
+            self.add()
+        self.assertEqual(fired, [True])
+        self.assertEqual(self.path.read_bytes(), b'foreign')
+        self.assertEqual(list(self.directory.glob('.tmp-*')), [])
+
+    def test_recorded_execute_preserves_exit_when_history_folder_disappears(self):
+        original = os.fsync
+        fired = []
+        def sync(fd):
+            original(fd)
+            if not fired and os.path.samestat(os.fstat(fd), self.registry.stat()):
+                fired.append(True)
+                self.directory.rmdir()
+        cwd = Path.cwd()
+        try:
+            os.chdir(self.root)
+            with patch.object(os, 'fsync', side_effect=sync):
+                self.assertEqual(recorded_execute(self.store, APP, self.store.current, lambda _: 7), 7)
+            self.assertEqual(fired, [True])
+            self.assertFalse((self.root / self.path.name).exists())
+        finally:
+            os.chdir(cwd)
+
+    def test_replaced_experience_folder_is_not_written(self):
+        self.add()
+        raw = self.path.read_bytes()
+        def replace_directory():
+            self.directory.rename(self.retired)
+            self.directory.mkdir(mode=0o700)
+        self.inject(lambda: self.add(7), replace_directory)
+        self.assertFalse(self.path.exists())
+        self.assertEqual((self.retired / self.path.name).read_bytes(), raw)
+        self.assertEqual(list(self.retired.glob('.tmp-*')), [])
+
+    def test_replaced_registry_is_not_written(self):
+        self.add()
+        raw = self.path.read_bytes()
+        def replace_registry():
+            self.registry.rename(self.retired)
+            self.registry.mkdir(mode=0o700)
+        self.inject(lambda: self.add(7), replace_registry)
+        self.assertEqual((self.retired / '.experience' / self.path.name).read_bytes(), raw)
+        self.assertFalse(self.directory.exists())
+
+    def test_final_name_replacement_is_not_success(self):
+        self.add()
+        def replace_record():
+            self.path.rename(self.retired)
+            self.path.write_bytes(b'foreign')
+            self.path.chmod(0o600)
+        self.inject(lambda: self.add(7), replace_record, directory=True)
+        self.assertEqual(self.path.read_bytes(), b'foreign')
+
+    def test_clear_recreated_record_is_not_success(self):
+        self.add()
+        def recreate():
+            self.path.write_bytes(b'foreign')
+            self.path.chmod(0o600)
+        self.inject(lambda: self.history.clear(APP), recreate, directory=True)
+        self.assertEqual(self.path.read_bytes(), b'foreign')
+
+    def test_read_replaced_during_parse_is_not_success(self):
+        self.add()
+        original = json.loads
+        fired = []
+        def load(*args, **kwargs):
+            result = original(*args, **kwargs)
+            if not fired:
+                fired.append(True)
+                self.path.rename(self.retired)
+                self.path.write_bytes(b'foreign')
+                self.path.chmod(0o600)
+            return result
+        with patch.object(json, 'loads', side_effect=load), self.assertRaises(CompatError):
+            self.history.view(APP)
+        self.assertEqual(fired, [True])
+        self.assertEqual(self.path.read_bytes(), b'foreign')
 
 
 if __name__ == '__main__':
