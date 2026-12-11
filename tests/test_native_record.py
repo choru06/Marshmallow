@@ -232,5 +232,83 @@ class NativeRecordDeadlineTests(unittest.TestCase):
         self.exercise("normal")
 
 
+class NativeRecordAdmissionTests(unittest.TestCase):
+    def exercise(self, boundary, reason):
+        read, write = os.pipe()
+        now = [0.0]
+        aborted = False
+        timeouts = 0
+        receives = 0
+        events = []
+        client, server = socket.socketpair()
+        target = {"request": 1, "receive": 2, "stop": 3}[boundary]
+        before = len(os.listdir('/proc/self/fd'))
+
+        class Peer:
+            def fileno(self):
+                return client.fileno()
+
+            def settimeout(self, value):
+                nonlocal timeouts, aborted, write
+                client.settimeout(value)
+                timeouts += 1
+                if timeouts == target:
+                    if reason == "deadline":
+                        now[0] = 105.0
+                    elif reason == "abort":
+                        aborted = True
+                    else:
+                        os.close(write)
+                        write = None
+
+            def sendall(self, data):
+                client.sendall(data)
+
+            def recv(self, size):
+                nonlocal receives
+                receives += 1
+                return client.recv(size)
+
+        try:
+            with client, server:
+                # The actual socket is readable for the first event. Retire
+                # only after the caller configured the selected I/O operation.
+                server.sendall(b"selecting\n")
+                message = "Recording timed out" if reason == "deadline" else "Shell disconnected"
+                with patch.object(native.time, "clock_gettime", side_effect=lambda _: now[0]):
+                    with self.assertRaisesRegex(ValueError, message):
+                        native.proxy(Peer(), read, lambda: boundary == "stop",
+                                     lambda: aborted, lambda phase, **_: events.append(phase))
+                self.assertEqual(timeouts, target)
+                client.shutdown(socket.SHUT_WR)
+                server.settimeout(1)
+                commands = bytearray()
+                while chunk := server.recv(32):
+                    commands.extend(chunk)
+                self.assertEqual(bytes(commands), b"" if boundary == "request" else b"R")
+                self.assertEqual(receives, 1 if boundary == "stop" else 0)
+                self.assertEqual(events, ["selecting"] if boundary == "stop" else [])
+        finally:
+            os.close(read)
+            if write is not None:
+                os.close(write)
+        self.assertEqual(len(os.listdir('/proc/self/fd')), before - 4)
+
+    def test_request_not_sent_after_retirement_during_timeout_setup(self):
+        for reason in ("deadline", "abort", "parent"):
+            with self.subTest(reason=reason):
+                self.exercise("request", reason)
+
+    def test_stop_not_sent_after_retirement_during_timeout_setup(self):
+        for reason in ("deadline", "abort", "parent"):
+            with self.subTest(reason=reason):
+                self.exercise("stop", reason)
+
+    def test_receive_not_attempted_after_retirement_during_timeout_setup(self):
+        for reason in ("deadline", "abort", "parent"):
+            with self.subTest(reason=reason):
+                self.exercise("receive", reason)
+
+
 if __name__ == "__main__":
     unittest.main()

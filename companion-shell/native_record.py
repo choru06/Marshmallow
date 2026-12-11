@@ -59,12 +59,18 @@ def proxy(peer, parent_fd, stopped, aborted, emit):
             raise ValueError("Recording timed out")
         return remaining
 
-    peer.settimeout(min(2, current()))
+    def arm_io():
+        peer.settimeout(min(2, current()))
+        # Timeout setup can cross the elapsed deadline or receive a stop
+        # signal. Revalidate immediately before entering socket I/O.
+        current()
+
+    arm_io()
     peer.sendall(b"R")
     while True:
         current()
         if stopped() and not sent_stop and phase != "request":
-            peer.settimeout(min(2, current()))
+            arm_io()
             peer.sendall(b"S")
             sent_stop = True
         readable, _, _ = select.select([parent_fd, peer], [], [], min(0.1, current()))
@@ -73,7 +79,7 @@ def proxy(peer, parent_fd, stopped, aborted, emit):
         current()
         if peer not in readable:
             continue
-        peer.settimeout(min(2, current()))
+        arm_io()
         data = peer.recv(MAX_LINE)
         current()
         if not data:
