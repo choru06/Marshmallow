@@ -29,7 +29,9 @@ use smithay::{
             Bind, BlitFrame, ExportMem, Frame, ImportAll, ImportMem, Offscreen, Renderer, Texture, TextureFilter,
         },
     },
-    utils::{Buffer, Logical, Physical, Rectangle, Size, Transform},
+    backend::renderer::element::{surface::WaylandSurfaceRenderElement, AsRenderElements},
+    desktop::Window,
+    utils::{Buffer, Logical, Physical, Point, Rectangle, Scale, Size, Transform},
 };
 
 use super::{rgba_byte_len, scene_elements, CapturedFrame, Scene, ScreenshotError};
@@ -187,7 +189,6 @@ where
     R::TextureId: Clone + Texture + Send + 'static,
 {
     let previous = cache.take();
-    let render_err = |err: &dyn std::fmt::Display| ScreenshotError::Render(err.to_string());
     if scene.lock.is_some() {
         return Err(ScreenshotError::Render("screencopy is disabled while locking or locked".into()));
     }
@@ -199,6 +200,68 @@ where
     rgba_byte_len(size.w, size.h)?;
     let scale = output.current_scale().fractional_scale();
     let transform = output.current_transform();
+    let elements = scene_elements(renderer, scene);
+    render_retained(renderer, previous, size, scale, transform, &elements, scene.clear_color(), cache)
+}
+
+/// Bring a retained target up to date with a toplevel window alone, drawn
+/// at `scale` with its geometry at the origin. Popups and subsurfaces
+/// outside the geometry are cut off; decorations the compositor draws are
+/// not included. Like [`refresh`], failures discard the target.
+pub fn refresh_window<R, T>(
+    renderer: &mut R,
+    window: &Window,
+    scale: f64,
+    cache: &mut Option<ScreencopyTarget<T>>,
+) -> Result<(), ScreenshotError>
+where
+    R: Renderer + ImportAll + Offscreen<T>,
+    R::TextureId: Clone + Texture + Send + 'static,
+{
+    let previous = cache.take();
+    let (size, location) = window_capture_layout(window.geometry(), scale)
+        .ok_or_else(|| ScreenshotError::Render("window has no capturable size".into()))?;
+    rgba_byte_len(size.w, size.h)?;
+    let elements = window.render_elements::<WaylandSurfaceRenderElement<R>>(renderer, location, Scale::from(scale), 1.0);
+    let clear = smithay::backend::renderer::Color32F::new(0.0, 0.0, 0.0, 0.0);
+    render_retained(renderer, previous, size, scale, Transform::Normal, &elements, clear, cache)
+}
+
+/// Buffer size of a window capture and where the window's surface origin
+/// lands in it: the geometry, scaled and rounded up, starts at (0, 0).
+pub(crate) fn window_capture_layout(
+    geometry: Rectangle<i32, Logical>,
+    scale: f64,
+) -> Option<(Size<i32, Physical>, Point<i32, Physical>)> {
+    if !scale.is_finite() || scale <= 0.0 || geometry.size.w <= 0 || geometry.size.h <= 0 {
+        return None;
+    }
+    let size: Size<i32, Physical> = geometry.size.to_f64().to_physical(scale).to_i32_ceil();
+    let location: Point<i32, Physical> = Point::<f64, Logical>::from((-f64::from(geometry.loc.x), -f64::from(geometry.loc.y)))
+        .to_physical(scale)
+        .to_i32_round();
+    (size.w > 0 && size.h > 0).then_some((size, location))
+}
+
+/// Render `elements` into the retained target `previous` if it still has
+/// the same size, scale and transform, or into a fresh one, and record the
+/// damage as a new generation.
+#[allow(clippy::too_many_arguments)]
+fn render_retained<R, T, E>(
+    renderer: &mut R,
+    previous: Option<ScreencopyTarget<T>>,
+    size: Size<i32, Physical>,
+    scale: f64,
+    transform: Transform,
+    elements: &[E],
+    clear: smithay::backend::renderer::Color32F,
+    cache: &mut Option<ScreencopyTarget<T>>,
+) -> Result<(), ScreenshotError>
+where
+    R: Renderer + Offscreen<T>,
+    E: smithay::backend::renderer::element::RenderElement<R>,
+{
+    let render_err = |err: &dyn std::fmt::Display| ScreenshotError::Render(err.to_string());
     let buffer_size = size.to_logical(1).to_buffer(1, Transform::Normal);
     let (mut target, mut tracker, retained) = match previous {
         Some(previous) if previous.size == size && previous.scale == scale && previous.transform == transform =>
@@ -210,11 +273,10 @@ where
         ),
     };
     let age = if retained.is_some() { 1 } else { 0 };
-    let elements = scene_elements(renderer, scene);
     let damage = {
         let mut framebuffer = renderer.bind(&mut target).map_err(|err| render_err(&err))?;
         let damage: Option<Vec<Rectangle<i32, Physical>>> = tracker
-            .render_output(renderer, &mut framebuffer, age, &elements, scene.clear_color())
+            .render_output(renderer, &mut framebuffer, age, elements, clear)
             .map_err(|err| render_err(&format!("{err:?}")))?
             .damage
             .map(|damage| damage.to_vec());
@@ -572,5 +634,22 @@ mod tests {
         let both = capture_formats([(Fourcc::Xrgb8888, linear), (Fourcc::Argb8888, linear)].into_iter());
         assert_eq!(both.iter().map(|(code, _)| *code).collect::<Vec<_>>(), CAPTURE_DMABUF_FORMATS.to_vec(),
             "the preferred order does not depend on the renderer's order");
+    }
+
+    #[test]
+    fn window_capture_layout_puts_the_geometry_at_the_origin() {
+        let geometry = Rectangle::new((12, 8).into(), (160, 120).into());
+        let (size, location) = window_capture_layout(geometry, 1.0).unwrap();
+        assert_eq!((size.w, size.h), (160, 120));
+        assert_eq!((location.x, location.y), (-12, -8));
+
+        // Fractional scales round the size up so no window pixel is lost.
+        let (size, location) = window_capture_layout(Rectangle::new((3, 0).into(), (101, 51).into()), 1.5).unwrap();
+        assert_eq!((size.w, size.h), (152, 77));
+        assert_eq!((location.x, location.y), (-5, 0));
+
+        assert!(window_capture_layout(Rectangle::new((0, 0).into(), (0, 10).into()), 1.0).is_none());
+        assert!(window_capture_layout(geometry, 0.0).is_none());
+        assert!(window_capture_layout(geometry, f64::NAN).is_none());
     }
 }

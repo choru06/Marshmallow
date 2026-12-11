@@ -745,6 +745,7 @@ impl State {
         }
         self.refresh_wlr_foreign_toplevels();
         self.foreign_toplevel_state.cleanup_closed_handles();
+        crate::handlers::image_copy_capture::prune_closed(self);
         self.refresh_idle_inhibition();
         self.refresh_auto_layout();
         self.advance_strip_reorder();

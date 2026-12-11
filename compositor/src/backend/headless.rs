@@ -168,6 +168,17 @@ impl HeadlessBackend {
                 render::screencopy_target::refresh(renderer, scene, gles),
         }
     }
+    /// Bring a retained capture of one toplevel window up to date.
+    pub fn capture_toplevel(&mut self, window: &smithay::desktop::Window, scale: f64,
+        pixman: &mut Option<render::screencopy_target::ScreencopyTarget<Image<'static, 'static>>>,
+        gles: &mut Option<render::screencopy_target::ScreencopyTarget<GlesRenderbuffer>>,
+    ) -> Result<(), render::ScreenshotError> {
+        match &mut self.target {
+            RenderTarget::Pixman { renderer, .. } => render::screencopy_target::refresh_window(renderer, window, scale, pixman),
+            RenderTarget::Gles { renderer, .. } | RenderTarget::GlesDirect { renderer, .. } =>
+                render::screencopy_target::refresh_window(renderer, window, scale, gles),
+        }
+    }
     /// Read the retained screencopy target back for an SHM client.
     pub fn screencopy_read_back(&mut self,
         pixman: &mut Option<render::screencopy_target::ScreencopyTarget<Image<'static, 'static>>>,

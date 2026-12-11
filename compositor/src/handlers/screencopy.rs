@@ -333,6 +333,7 @@ pub fn service_waiting(state: &mut State, index: usize) {
 /// Drop every retained target and fail every waiting frame. Used when the
 /// session starts locking, so no pre-lock pixels survive.
 pub fn invalidate(state: &mut State) {
+    super::image_copy_capture::invalidate(state);
     state.screencopy.captures.clear();
     for frame in std::mem::take(&mut state.screencopy.waiting) {
         if frame.frame.is_alive() {

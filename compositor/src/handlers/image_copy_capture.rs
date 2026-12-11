@@ -1,24 +1,29 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! ext-image-copy-capture-v1 with ext-image-capture-source-v1 output sources,
-//! restricted to trusted clients like wlr-screencopy.
+//! ext-image-copy-capture-v1 with ext-image-capture-source-v1 output and
+//! toplevel sources, restricted to trusted clients like wlr-screencopy.
 //!
 //! This is the capture API that xdg-desktop-portal backends move to. A
-//! session captures one output; frames come from the same retained,
-//! damage-tracked targets as wlr-screencopy, so both protocols share the
-//! rendering, the read-back and the server-wide quota.
+//! session captures one output or one window. Output frames come from the
+//! same retained, damage-tracked targets as wlr-screencopy, so both
+//! protocols share the rendering, the read-back and the server-wide quota.
+//! Window frames come from a retained target per window that holds the
+//! window's own surfaces only: no other window, layer, cursor or
+//! compositor decoration, and nothing outside the window geometry.
 //!
 //! - The first frame of a session completes at once. Later frames wait until
 //!   the output changed since the session's previous frame, so a static
 //!   desktop costs nothing and clients are paced by real changes.
-//! - Buffers are in the output's buffer orientation (mode size); the frame's
-//!   `transform` event carries the output transform.
+//! - Output buffers are in the output's buffer orientation (mode size); the
+//!   frame's `transform` event carries the output transform. Window buffers
+//!   are upright, the window geometry at the scale of the output it is on.
 //! - SHM buffers may be ARGB8888 or XRGB8888 with any stride that holds a
 //!   row. Dmabufs are offered when the output renders with GLES and EGL names
 //!   a render node; they are filled by a GPU blit without a read-back.
 //! - Nothing is captured while the session is locking or locked. Frames
 //!   asked for meanwhile wait and complete with post-unlock content.
-//! - A session stops when its output goes away. A changed mode resends the
-//!   buffer constraints and fails a frame whose buffer no longer fits.
+//! - A session stops when its output goes away or its window closes. A
+//!   changed mode or window size resends the buffer constraints and fails a
+//!   frame whose buffer no longer fits.
 //! - Cursor sessions are not offered as content: their capture session is
 //!   stopped at once. `paint_cursors` paints the cursor into output frames.
 
@@ -27,7 +32,11 @@ use smithay::{
     output::Output,
     reexports::{
         wayland_protocols::ext::{
+            foreign_toplevel_list::v1::server::ext_foreign_toplevel_handle_v1::ExtForeignToplevelHandleV1,
             image_capture_source::v1::server::{
+                ext_foreign_toplevel_image_capture_source_manager_v1::{
+                    self, ExtForeignToplevelImageCaptureSourceManagerV1,
+                },
                 ext_image_capture_source_v1::{self, ExtImageCaptureSourceV1},
                 ext_output_image_capture_source_manager_v1::{self, ExtOutputImageCaptureSourceManagerV1},
             },
@@ -44,25 +53,67 @@ use smithay::{
             Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource,
         },
     },
-    wayland::{dmabuf::get_dmabuf, shm::with_buffer_contents},
+    desktop::Window,
+    utils::{Buffer, Rectangle, Transform},
+    wayland::{dmabuf::get_dmabuf, foreign_toplevel_list::ForeignToplevelHandle, shm::with_buffer_contents},
 };
 use std::sync::Mutex;
 
 use super::screencopy::{self, split_timestamp, validate_region, Lease, ShmStride};
-use crate::state::State;
+use crate::{backend::ScreencopyCapture, render::screencopy_target::window_capture_layout, state::State};
 
-/// Register the output source manager and the capture manager. Sandboxed
-/// clients see neither.
+/// Register the source managers and the capture manager. Sandboxed clients
+/// see none of them.
 pub fn register(dh: &DisplayHandle) {
     dh.create_global::<State, ExtOutputImageCaptureSourceManagerV1, _>(1, ());
+    dh.create_global::<State, ExtForeignToplevelImageCaptureSourceManagerV1, _>(1, ());
     dh.create_global::<State, ExtImageCopyCaptureManagerV1, _>(1, ());
 }
 
 /// What an `ext_image_capture_source_v1` captures. `None` in [`SourceData`]
-/// means the source was made from an output that no longer exists.
+/// means the source was made from an output or window that no longer exists.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum CaptureSource {
     Output(Output),
+    /// The ext-foreign-toplevel-list identifier of a window.
+    Toplevel(String),
+}
+
+/// Where a source's frames come from right now.
+enum Resolved {
+    Output { output: Output, index: usize },
+    Toplevel { id: String, window: Window, index: usize, scale: f64 },
+}
+
+impl Resolved {
+    fn index(&self) -> usize {
+        match self {
+            Self::Output { index, .. } | Self::Toplevel { index, .. } => *index,
+        }
+    }
+}
+
+fn find_window(state: &State, id: &str) -> Option<Window> {
+    state.stack.all().find(|window| State::foreign_identifier(window).as_deref() == Some(id)).cloned()
+}
+
+/// A window is drawn with the renderer, and at the scale, of the first
+/// output it is on; windows on no output use the primary output.
+fn resolve(state: &State, source: &CaptureSource) -> Option<Resolved> {
+    match source {
+        CaptureSource::Output(output) => {
+            let index = screencopy::output_index(state, output)?;
+            Some(Resolved::Output { output: output.clone(), index })
+        }
+        CaptureSource::Toplevel(id) => {
+            let window = find_window(state, id)?;
+            let output = state.space.outputs_for_element(&window).into_iter().next()
+                .unwrap_or_else(|| state.output.clone());
+            let index = screencopy::output_index(state, &output)?;
+            let scale = output.current_scale().fractional_scale();
+            Some(Resolved::Toplevel { id: id.clone(), window, index, scale })
+        }
+    }
 }
 
 pub struct SourceData(Option<CaptureSource>);
@@ -71,6 +122,9 @@ pub struct SourceData(Option<CaptureSource>);
 #[derive(Default)]
 pub struct ImageCopyCaptureState {
     sessions: Vec<Session>,
+    /// Retained window targets by toplevel identifier and the index of the
+    /// output whose renderer drew them.
+    toplevel_captures: Vec<(String, usize, ScreencopyCapture)>,
 }
 
 /// Buffer constraints the session advertised last.
@@ -83,7 +137,7 @@ struct Constraints {
 
 struct Session {
     resource: ExtImageCopyCaptureSessionV1,
-    output: Output,
+    source: CaptureSource,
     paint_cursors: bool,
     constraints: Constraints,
     /// Generation of the session's previous frame; `None` before the first.
@@ -132,12 +186,14 @@ enum Attempt {
     Stop,
 }
 
-fn constraints(state: &mut State, output: &Output) -> Option<Constraints> {
-    let index = screencopy::output_index(state, output)?;
-    let size = output.current_mode()?.size;
+fn constraints(state: &mut State, resolved: &Resolved) -> Option<Constraints> {
+    let size = match resolved {
+        Resolved::Output { output, .. } => output.current_mode()?.size,
+        Resolved::Toplevel { window, scale, .. } => window_capture_layout(window.geometry(), *scale)?.0,
+    };
     // Same size limit as wlr-screencopy read-backs.
     validate_region((size.w, size.h), (0, 0, size.w, size.h))?;
-    let info = state.screencopy_dmabuf_info(index);
+    let info = state.screencopy_dmabuf_info(resolved.index());
     let dmabuf = match info.device {
         Some(device) if !info.formats.is_empty() => Some((device, info.formats)),
         _ => None,
@@ -210,9 +266,9 @@ fn stop_session(state: &mut State, position: usize) {
 fn attempt(state: &mut State, position: usize) {
     let Some(session) = state.image_copy_capture.sessions.get_mut(position) else { return };
     let Some(waiting) = session.waiting.take() else { return };
-    let (output, paint_cursors, seen, advertised) =
-        (session.output.clone(), session.paint_cursors, session.seen, session.constraints.clone());
-    let result = try_capture(state, &output, paint_cursors, seen, &advertised, &waiting);
+    let (source, paint_cursors, seen, advertised) =
+        (session.source.clone(), session.paint_cursors, session.seen, session.constraints.clone());
+    let result = try_capture(state, &source, paint_cursors, seen, &advertised, &waiting);
     let Some(session) = state.image_copy_capture.sessions.get_mut(position) else { return };
     match result {
         Attempt::Done(generation) => {
@@ -236,7 +292,7 @@ fn attempt(state: &mut State, position: usize) {
 
 fn try_capture(
     state: &mut State,
-    output: &Output,
+    source: &CaptureSource,
     paint_cursors: bool,
     seen: Option<u64>,
     advertised: &Constraints,
@@ -249,7 +305,10 @@ fn try_capture(
         // Pre-lock targets are gone; the frame completes after unlock.
         return Attempt::Wait;
     }
-    let Some(current) = constraints(state, output) else {
+    let Some(resolved) = resolve(state, source) else {
+        return Attempt::Stop;
+    };
+    let Some(current) = constraints(state, &resolved) else {
         return Attempt::Stop;
     };
     if &current != advertised {
@@ -258,7 +317,7 @@ fn try_capture(
     let Some(region) = validate_region(current.size, (0, 0, current.size.0, current.size.1)) else {
         return Attempt::Stop;
     };
-    let delivered = screencopy::with_refreshed_capture(state, output, paint_cursors, |state, index, capture| {
+    let deliver = |state: &mut State, index: usize, capture: &mut ScreencopyCapture| {
         let Some(pixels) = capture.pixels() else {
             return Err("no screencopy target".to_string());
         };
@@ -272,8 +331,18 @@ fn try_capture(
             return Ok(None);
         }
         screencopy::deliver_buffer(state, index, capture, &waiting.buffer, waiting.dmabuf.as_ref(), region, ShmStride::AtLeastRow)?;
-        Ok(Some((generation, damage)))
-    });
+        Ok::<_, String>(Some((generation, damage)))
+    };
+    let (delivered, transform) = match &resolved {
+        Resolved::Output { output, .. } => (
+            screencopy::with_refreshed_capture(state, output, paint_cursors, deliver),
+            output.current_transform(),
+        ),
+        Resolved::Toplevel { id, window, index, scale } => (
+            with_toplevel_capture(state, id, *index, window, *scale, deliver),
+            Transform::Normal,
+        ),
+    };
     let (generation, damage) = match delivered {
         Ok(Ok(Some(result))) => result,
         Ok(Ok(None)) => return Attempt::Wait,
@@ -283,7 +352,7 @@ fn try_capture(
         }
     };
     let frame = &waiting.frame;
-    frame.transform(output.current_transform().into());
+    frame.transform(transform.into());
     match damage {
         Some(rects) => {
             for rect in rects {
@@ -298,6 +367,32 @@ fn try_capture(
     Attempt::Done(Some(generation))
 }
 
+type Delivered = Option<(u64, Option<Vec<Rectangle<i32, Buffer>>>)>;
+
+/// Like [`screencopy::with_refreshed_capture`], for a window's own target.
+/// A target drawn by another output's renderer is dropped, not reused.
+fn with_toplevel_capture(
+    state: &mut State,
+    id: &str,
+    index: usize,
+    window: &Window,
+    scale: f64,
+    use_target: impl FnOnce(&mut State, usize, &mut ScreencopyCapture) -> Result<Delivered, String>,
+) -> Result<Result<Delivered, String>, String> {
+    let captures = &mut state.image_copy_capture.toplevel_captures;
+    let mut capture = captures
+        .iter()
+        .position(|(entry, _, _)| entry == id)
+        .map(|position| captures.swap_remove(position))
+        .filter(|(_, drawn_by, _)| *drawn_by == index)
+        .map(|(_, _, capture)| capture)
+        .unwrap_or_default();
+    state.refresh_toplevel_capture(index, window, scale, &mut capture)?;
+    let result = use_target(state, index, &mut capture);
+    state.image_copy_capture.toplevel_captures.push((id.to_owned(), index, capture));
+    Ok(result)
+}
+
 /// Retry frames of sessions on the output at `index`, just before it is
 /// repainted. Called from wlr-screencopy's hook of the same name.
 pub fn service_waiting(state: &mut State, index: usize) {
@@ -308,7 +403,7 @@ pub fn service_waiting(state: &mut State, index: usize) {
         if session.waiting.is_none() {
             continue;
         }
-        match screencopy::output_index(state, &session.output) {
+        match resolve(state, &session.source).map(|resolved| resolved.index()) {
             Some(target) if target != index => {}
             Some(_) => attempt(state, position),
             None => stop_session(state, position),
@@ -316,17 +411,38 @@ pub fn service_waiting(state: &mut State, index: usize) {
     }
 }
 
-/// Stop sessions whose output was removed.
+/// Drop every retained window target, when the session starts locking.
+pub fn invalidate(state: &mut State) {
+    state.image_copy_capture.toplevel_captures.clear();
+}
+
+/// Stop window sessions whose window closed. Cheap when nobody captures a
+/// window; called from every state refresh.
+pub fn prune_closed(state: &mut State) {
+    let captures = &state.image_copy_capture;
+    let any_window = !captures.toplevel_captures.is_empty()
+        || captures.sessions.iter().any(|session| matches!(session.source, CaptureSource::Toplevel(_)));
+    if any_window {
+        prune_outputs(state);
+    }
+}
+
+/// Stop sessions whose output was removed or whose window closed, and drop
+/// window targets nobody captures any more.
 pub fn prune_outputs(state: &mut State) {
     let mut position = state.image_copy_capture.sessions.len();
     while position > 0 {
         position -= 1;
         let gone = state.image_copy_capture.sessions.get(position)
-            .is_some_and(|session| screencopy::output_index(state, &session.output).is_none());
+            .is_some_and(|session| resolve(state, &session.source).is_none());
         if gone {
             stop_session(state, position);
         }
     }
+    let ImageCopyCaptureState { sessions, toplevel_captures } = &mut state.image_copy_capture;
+    toplevel_captures.retain(|(id, _, _)| {
+        sessions.iter().any(|session| matches!(&session.source, CaptureSource::Toplevel(live) if live == id))
+    });
 }
 
 impl GlobalDispatch<ExtOutputImageCaptureSourceManagerV1, ()> for State {
@@ -361,6 +477,47 @@ impl Dispatch<ExtOutputImageCaptureSourceManagerV1, ()> for State {
             init.init(source, SourceData(output));
         }
     }
+}
+
+impl GlobalDispatch<ExtForeignToplevelImageCaptureSourceManagerV1, ()> for State {
+    fn can_view(client: Client, _: &()) -> bool {
+        crate::state::is_trusted(&client)
+    }
+
+    fn bind(
+        _: &mut Self,
+        _: &DisplayHandle,
+        _: &Client,
+        resource: New<ExtForeignToplevelImageCaptureSourceManagerV1>,
+        _: &(),
+        init: &mut DataInit<'_, Self>,
+    ) {
+        init.init(resource, ());
+    }
+}
+
+impl Dispatch<ExtForeignToplevelImageCaptureSourceManagerV1, ()> for State {
+    fn request(
+        _: &mut Self,
+        _: &Client,
+        _: &ExtForeignToplevelImageCaptureSourceManagerV1,
+        request: ext_foreign_toplevel_image_capture_source_manager_v1::Request,
+        _: &(),
+        _: &DisplayHandle,
+        init: &mut DataInit<'_, Self>,
+    ) {
+        if let ext_foreign_toplevel_image_capture_source_manager_v1::Request::CreateSource { source, toplevel_handle } =
+            request
+        {
+            init.init(source, SourceData(toplevel_source(&toplevel_handle)));
+        }
+    }
+}
+
+/// A closed or foreign handle makes a source whose sessions stop at once.
+fn toplevel_source(handle: &ExtForeignToplevelHandleV1) -> Option<CaptureSource> {
+    let handle = ForeignToplevelHandle::from_resource(handle)?;
+    (!handle.is_closed()).then(|| CaptureSource::Toplevel(handle.identifier()))
 }
 
 impl Dispatch<ExtImageCaptureSourceV1, SourceData> for State {
@@ -427,19 +584,20 @@ fn source_of(source: &ExtImageCaptureSourceV1) -> Option<CaptureSource> {
 }
 
 fn start_session(state: &mut State, resource: ExtImageCopyCaptureSessionV1, source: Option<CaptureSource>, paint_cursors: bool) {
-    let started = source.and_then(|CaptureSource::Output(output)| {
-        let constraints = constraints(state, &output)?;
+    let started = source.and_then(|source| {
+        let resolved = resolve(state, &source)?;
+        let constraints = constraints(state, &resolved)?;
         let lease = screencopy::acquire_lease(state)?;
-        Some((output, constraints, lease))
+        Some((source, constraints, lease))
     });
-    let Some((output, constraints, lease)) = started else {
+    let Some((source, constraints, lease)) = started else {
         resource.stopped();
         return;
     };
     send_constraints(&resource, &constraints);
     state.image_copy_capture.sessions.push(Session {
         resource,
-        output,
+        source,
         paint_cursors,
         constraints,
         seen: None,

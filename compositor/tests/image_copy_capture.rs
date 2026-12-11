@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Black-box tests for ext-image-copy-capture-v1 with ext-image-capture-source-v1
-//! output sources: real SHM pixels, pacing by damage, buffer constraints,
-//! lock behaviour, cursor sessions and the trusted-client filter.
+//! output and toplevel sources: real SHM pixels, pacing by damage, buffer
+//! constraints, lock behaviour, window-only content, cursor sessions and the
+//! trusted-client filter.
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
@@ -39,7 +40,12 @@ use wayland_client::{
 };
 use wayland_protocols::{
     ext::{
+        foreign_toplevel_list::v1::client::{
+            ext_foreign_toplevel_handle_v1::{self, ExtForeignToplevelHandleV1},
+            ext_foreign_toplevel_list_v1::{self, ExtForeignToplevelListV1},
+        },
         image_capture_source::v1::client::{
+            ext_foreign_toplevel_image_capture_source_manager_v1::ExtForeignToplevelImageCaptureSourceManagerV1,
             ext_image_capture_source_v1::ExtImageCaptureSourceV1,
             ext_output_image_capture_source_manager_v1::ExtOutputImageCaptureSourceManagerV1,
         },
@@ -173,6 +179,10 @@ struct ClientState {
     lock_manager: Option<ExtSessionLockManagerV1>,
     security_context_manager: Option<WpSecurityContextManagerV1>,
     source_manager: Option<ExtOutputImageCaptureSourceManagerV1>,
+    toplevel_source_manager: Option<ExtForeignToplevelImageCaptureSourceManagerV1>,
+    toplevel_list: Option<ExtForeignToplevelListV1>,
+    /// Toplevel handles with the app id they announced.
+    toplevels: Vec<(ExtForeignToplevelHandleV1, Option<String>)>,
     capture_manager: Option<ExtImageCopyCaptureManagerV1>,
     xdg_configured: bool,
     locked: bool,
@@ -199,6 +209,9 @@ impl Dispatch<WlRegistry, ()> for ClientState {
                 "wp_security_context_manager_v1" => state.security_context_manager = Some(registry.bind(name, 1, qh, ())),
                 "ext_output_image_capture_source_manager_v1" => state.source_manager = Some(registry.bind(name, 1, qh, ())),
                 "ext_image_copy_capture_manager_v1" => state.capture_manager = Some(registry.bind(name, 1, qh, ())),
+                "ext_foreign_toplevel_image_capture_source_manager_v1" =>
+                    state.toplevel_source_manager = Some(registry.bind(name, 1, qh, ())),
+                "ext_foreign_toplevel_list_v1" => state.toplevel_list = Some(registry.bind(name, 1, qh, ())),
                 _ => {}
             }
         }
@@ -218,6 +231,49 @@ delegate_noop!(ClientState: ignore ExtSessionLockManagerV1);
 delegate_noop!(ClientState: ignore WpSecurityContextManagerV1);
 delegate_noop!(ClientState: ignore WpSecurityContextV1);
 delegate_noop!(ClientState: ignore ExtOutputImageCaptureSourceManagerV1);
+delegate_noop!(ClientState: ignore ExtForeignToplevelImageCaptureSourceManagerV1);
+
+impl Dispatch<ExtForeignToplevelListV1, ()> for ClientState {
+    fn event(
+        _: &mut Self,
+        _: &ExtForeignToplevelListV1,
+        _: ext_foreign_toplevel_list_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+
+    wayland_client::event_created_child!(ClientState, ExtForeignToplevelListV1, [
+        ext_foreign_toplevel_list_v1::EVT_TOPLEVEL_OPCODE => (ExtForeignToplevelHandleV1, ()),
+    ]);
+}
+
+impl Dispatch<ExtForeignToplevelHandleV1, ()> for ClientState {
+    fn event(
+        state: &mut Self,
+        handle: &ExtForeignToplevelHandleV1,
+        event: ext_foreign_toplevel_handle_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        let position = match state.toplevels.iter().position(|(known, _)| known == handle) {
+            Some(position) => position,
+            None => {
+                state.toplevels.push((handle.clone(), None));
+                state.toplevels.len() - 1
+            }
+        };
+        match event {
+            ext_foreign_toplevel_handle_v1::Event::AppId { app_id } => state.toplevels[position].1 = Some(app_id),
+            ext_foreign_toplevel_handle_v1::Event::Closed => {
+                state.toplevels.remove(position);
+            }
+            _ => {}
+        }
+    }
+}
 delegate_noop!(ClientState: ignore ExtImageCaptureSourceV1);
 delegate_noop!(ClientState: ignore ExtImageCopyCaptureManagerV1);
 delegate_noop!(ClientState: ignore ExtImageCopyCaptureCursorSessionV1);
@@ -327,26 +383,32 @@ fn read_all(file: &mut File) -> Vec<u8> {
     bytes
 }
 
-/// Map a 160x120 window of one colour; the compositor centers it.
-fn map_window(comp: &Compositor, queue: &mut EventQueue<ClientState>, state: &mut ClientState, bgra: [u8; 4])
-    -> (WlSurface, Vec<(File, WlBuffer)>)
-{
+/// Map a 160x120 window of one colour; the compositor places it. `name`
+/// keeps each window's SHM file apart.
+fn map_window(
+    comp: &Compositor,
+    queue: &mut EventQueue<ClientState>,
+    state: &mut ClientState,
+    name: &str,
+    bgra: [u8; 4],
+) -> (WlSurface, XdgToplevel, Vec<(File, WlBuffer)>) {
     let qh = queue.handle();
     let surface = state.compositor.as_ref().unwrap().create_surface(&qh, ());
     let xdg = state.wm_base.as_ref().unwrap().get_xdg_surface(&surface, &qh, ());
     let toplevel = xdg.get_toplevel(&qh, ());
     toplevel.set_title("CaptureBox".into());
-    toplevel.set_app_id("capture.box".into());
+    toplevel.set_app_id(name.into());
+    state.xdg_configured = false;
     surface.commit();
     queue.roundtrip(state).unwrap();
     assert!(state.xdg_configured);
-    let buffer = shm_buffer(&comp.runtime_dir, "window.shm", state, &qh, (160, 120, 640),
+    let buffer = shm_buffer(&comp.runtime_dir, &format!("{name}.shm"), state, &qh, (160, 120, 640),
         wl_shm::Format::Argb8888, bgra);
     surface.attach(Some(&buffer.1), 0, 0);
     surface.damage_buffer(0, 0, 160, 120);
     surface.commit();
     queue.roundtrip(state).unwrap();
-    (surface, vec![buffer])
+    (surface, toplevel, vec![buffer])
 }
 
 fn output_session(queue: &mut EventQueue<ClientState>, state: &mut ClientState, options: manager_v1::Options)
@@ -393,7 +455,7 @@ fn output_session_copies_pixels_then_waits_for_damage() {
     let comp = Compositor::start(&["--size", "320x240"]);
     let (mut queue, mut state) = comp.connect();
     let qh = queue.handle();
-    let (surface, mut buffers) = map_window(&comp, &mut queue, &mut state, [0, 0, 255, 255]);
+    let (surface, _toplevel, mut buffers) = map_window(&comp, &mut queue, &mut state, "capture.box", [0, 0, 255, 255]);
 
     let session = output_session(&mut queue, &mut state, manager_v1::Options::empty());
     assert_eq!(state.session.buffer_size, Some((320, 240)));
@@ -444,7 +506,7 @@ fn frames_reject_mismatched_buffers_and_wait_out_a_lock() {
     let comp = Compositor::start(&["--size", "320x240"]);
     let (mut queue, mut state) = comp.connect();
     let qh = queue.handle();
-    let _window = map_window(&comp, &mut queue, &mut state, [0, 0, 255, 255]);
+    let _window = map_window(&comp, &mut queue, &mut state, "capture.box", [0, 0, 255, 255]);
     let session = output_session(&mut queue, &mut state, manager_v1::Options::PaintCursors);
     assert_eq!(state.session.buffer_size, Some((320, 240)));
 
@@ -483,6 +545,82 @@ fn frames_reject_mismatched_buffers_and_wait_out_a_lock() {
 }
 
 #[test]
+fn toplevel_session_captures_only_its_window_and_stops_when_it_closes() {
+    let comp = Compositor::start(&["--size", "320x240"]);
+    let (mut queue, mut state) = comp.connect();
+    let qh = queue.handle();
+    assert!(state.toplevel_list.is_some(), "the toplevel list is advertised");
+    let (surface, toplevel, mut buffers) = map_window(&comp, &mut queue, &mut state, "capture.red", [0, 0, 255, 255]);
+    queue.roundtrip(&mut state).unwrap();
+    let handle = state.toplevels.iter()
+        .find(|(_, app_id)| app_id.as_deref() == Some("capture.red"))
+        .map(|(handle, _)| handle.clone())
+        .expect("the window has a toplevel handle");
+
+    let source = state.toplevel_source_manager.as_ref().expect("toplevel source manager advertised")
+        .create_source(&handle, &qh, ());
+    let session = state.capture_manager.as_ref().unwrap()
+        .create_session(&source, manager_v1::Options::PaintCursors, &qh, ());
+    source.destroy();
+    queue.roundtrip(&mut state).unwrap();
+    assert_eq!(state.session.buffer_size, Some((160, 120)), "the buffer is the window geometry, not the output");
+    assert_eq!(state.session.done, 1);
+    assert!(!state.session.stopped);
+
+    let (mut file, buffer) = shm_buffer(&comp.runtime_dir, "window-capture.shm", &state, &qh, (160, 120, 640),
+        wl_shm::Format::Argb8888, [0, 0, 0, 0]);
+    let first = capture(&session, &buffer, &qh);
+    wait_for_frame(&mut queue, &mut state);
+    assert!(state.session.ready, "the first window frame completes at once: {:?}", state.session.failed);
+    assert_eq!(state.session.transform, Some(wl_output::Transform::Normal));
+    assert_eq!(state.session.damage, vec![(0, 0, 160, 120)]);
+    assert!(read_all(&mut file).chunks_exact(4).all(|pixel| pixel == [0, 0, 255, 255]),
+        "every pixel is the window's own, with no wallpaper, decoration or cursor");
+    first.destroy();
+
+    // Another window, even one stacked on top, neither shows up in the
+    // capture nor wakes it.
+    state.session.reset_frame();
+    let second = capture(&session, &buffer, &qh);
+    let _cover = map_window(&comp, &mut queue, &mut state, "capture.green", [0, 255, 0, 255]);
+    assert_stays_pending(&mut queue, &mut state, "other windows do not damage a window capture");
+
+    // The window's own repaint completes the frame.
+    let blue = shm_buffer(&comp.runtime_dir, "red-to-blue.shm", &state, &qh, (160, 120, 640),
+        wl_shm::Format::Argb8888, [255, 0, 0, 255]);
+    surface.attach(Some(&blue.1), 0, 0);
+    surface.damage_buffer(0, 0, 160, 120);
+    surface.commit();
+    buffers.push(blue);
+    wait_for_frame(&mut queue, &mut state);
+    assert!(state.session.ready, "the window's repaint completes the frame: {:?}", state.session.failed);
+    assert!(read_all(&mut file).chunks_exact(4).all(|pixel| pixel == [255, 0, 0, 255]));
+    second.destroy();
+
+    // Closing the window stops the session and fails a waiting frame.
+    state.session.reset_frame();
+    let _third = capture(&session, &buffer, &qh);
+    queue.roundtrip(&mut state).unwrap();
+    toplevel.destroy();
+    surface.destroy();
+    let deadline = Instant::now() + TIMEOUT;
+    while !state.session.stopped && Instant::now() < deadline {
+        queue.roundtrip(&mut state).unwrap();
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert!(state.session.stopped, "closing the window stops the session");
+    assert_eq!(state.session.failed, Some(WEnum::Value(frame_v1::FailureReason::Stopped)));
+
+    // A source made from a closed handle stops its session at once.
+    state.session = SessionRecord::default();
+    let source = state.toplevel_source_manager.as_ref().unwrap().create_source(&handle, &qh, ());
+    let _stopped = state.capture_manager.as_ref().unwrap()
+        .create_session(&source, manager_v1::Options::empty(), &qh, ());
+    queue.roundtrip(&mut state).unwrap();
+    assert!(state.session.stopped && state.session.done == 0, "a closed window cannot be captured");
+}
+
+#[test]
 fn a_second_frame_before_destroying_the_first_is_a_protocol_error() {
     let comp = Compositor::start(&["--size", "320x240"]);
     let (mut queue, mut state) = comp.connect();
@@ -516,6 +654,6 @@ fn cursor_sessions_stop_and_sandboxed_clients_see_no_capture_globals() {
     queue.roundtrip(&mut state).unwrap();
     let (_sandbox_queue, sandbox) = comp.connect_at(&address);
     assert!(sandbox.output.is_some(), "the sandboxed connection works");
-    assert!(sandbox.source_manager.is_none() && sandbox.capture_manager.is_none(),
-        "sandboxed clients must not see capture globals");
+    assert!(sandbox.source_manager.is_none() && sandbox.toplevel_source_manager.is_none()
+        && sandbox.capture_manager.is_none(), "sandboxed clients must not see capture globals");
 }

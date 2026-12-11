@@ -1038,6 +1038,35 @@ impl State {
             .map_err(|err| err.to_string())
     }
 
+    /// Bring a retained capture of one toplevel window up to date, using the
+    /// renderer of the output at `output_index`. The session lock is checked
+    /// like for output captures; nothing is drawn while locked.
+    pub(crate) fn refresh_toplevel_capture(
+        &mut self,
+        output_index: usize,
+        window: &smithay::desktop::Window,
+        scale: f64,
+        cache: &mut ScreencopyCapture,
+    ) -> Result<(), String> {
+        if self.lock.is_locked() {
+            return Err("capture is disabled while locking or locked".into());
+        }
+        let result = if output_index == 0 {
+            match &mut self.backend {
+                Backend::Winit(backend) =>
+                    render::screencopy_target::refresh_window(backend.renderer(), window, scale, &mut cache.winit),
+                Backend::Headless(backend) =>
+                    backend.capture_toplevel(window, scale, &mut cache.headless, &mut cache.headless_gles),
+            }
+        } else {
+            let Some(extra) = self.extra_outputs.get_mut(output_index - 1) else {
+                return Err("unknown capture output index".into());
+            };
+            extra.backend.capture_toplevel(window, scale, &mut cache.headless, &mut cache.headless_gles)
+        };
+        result.map_err(|err| err.to_string())
+    }
+
     /// Hand a refreshed screencopy target to its client: read it back for
     /// SHM, or blit `region` of it into a dmabuf on the GPU.
     pub(crate) fn deliver_screencopy(
