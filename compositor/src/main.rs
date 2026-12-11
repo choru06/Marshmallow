@@ -45,6 +45,7 @@ mod backdrop_blur;
 mod spawn;
 mod state;
 mod switcher;
+mod osd;
 mod ssd;
 mod touch;
 mod wm;

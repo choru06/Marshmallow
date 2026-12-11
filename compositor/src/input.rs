@@ -373,8 +373,12 @@ impl State {
 
     /// Smithay preserves held modifiers and broadcasts the new layout group.
     pub fn switch_keyboard_layout(&mut self) {
+        let before = self.active_keyboard_layout_name();
         if let Some(keyboard) = self.seat.get_keyboard() {
             keyboard.with_xkb_state(self, |mut context| context.cycle_next_layout());
+        }
+        if let Some(after) = self.active_keyboard_layout_name().filter(|name| Some(name) != before.as_ref()) {
+            self.show_osd(crate::osd::OsdKind::Layout(after));
         }
     }
 
@@ -489,18 +493,24 @@ impl State {
             }
             InputEvent::GestureSwipeBegin { event } => self.begin_input_gesture(Kind::Swipe, event.device().id(), event.fingers(), event.time_msec()),
             InputEvent::GestureSwipeUpdate { event } => {
-                if self.viewport_swipe.as_ref().is_some_and(|swipe| swipe.owns_device(&event.device().id())) {
+                let id = event.device().id();
+                let desktop = self.desktop_swipe_owns(&id);
+                if desktop { self.update_desktop_swipe(event.delta_x(), event.delta_y()); }
+                if self.viewport_swipe.as_ref().is_some_and(|swipe| swipe.owns_device(&id)) {
                     self.update_viewport_swipe(event.delta_x(), event.delta_y(), event.time_msec());
-                } else {
+                } else if !desktop {
                     self.update_client_swipe(&event.device().id(), event.delta_x(), event.delta_y(), event.time_msec());
                 }
             }
             InputEvent::GestureSwipeEnd { event } => {
-                if self.viewport_swipe.as_ref().is_some_and(|swipe| swipe.owns_device(&event.device().id())) {
+                let id = event.device().id();
+                let desktop = self.desktop_swipe_owns(&id);
+                if self.viewport_swipe.as_ref().is_some_and(|swipe| swipe.owns_device(&id)) {
                     self.end_viewport_swipe(event.cancelled(), event.time_msec());
-                } else {
-                    self.end_client_gesture(Kind::Swipe, &event.device().id(), event.cancelled(), event.time_msec());
+                } else if !desktop {
+                    self.end_client_gesture(Kind::Swipe, &id, event.cancelled(), event.time_msec());
                 }
+                if desktop { self.end_desktop_swipe(event.cancelled()); }
             }
             InputEvent::GesturePinchBegin { event } => self.begin_input_gesture(Kind::Pinch, event.device().id(), event.fingers(), event.time_msec()),
             InputEvent::GesturePinchUpdate { event } => self.update_client_pinch(&event.device().id(),
@@ -531,6 +541,7 @@ impl State {
                 }
                 self.overview_scroll.remove_device(&device.id());
                 if device.has_capability(DeviceCapability::TabletTool) { self.remove_tablet(&device, time); }
+                if self.desktop_swipe_owns(&device.id()) { self.desktop_swipe = None; }
                 if self.viewport_swipe.as_ref().is_some_and(|swipe| swipe.owns_device(&device.id())) {
                     self.abort_viewport_swipe();
                 }

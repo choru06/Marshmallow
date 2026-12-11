@@ -138,6 +138,7 @@ impl State {
             Ok(()) => {
                 info!("config reloaded; autostart remains startup-only");
                 self.emit_ipc_event(crate::ipc::IpcEvent::ConfigReloaded);
+                self.show_osd(crate::osd::OsdKind::Reload);
             }
             Err(err) => {
                 if let Some(monitor) = &mut self.zone_profile_monitor {

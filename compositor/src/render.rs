@@ -128,6 +128,8 @@ pub struct Scene<'a> {
     pub(crate) ssd_hover: Option<(Window, crate::ssd::SsdButton)>,
     /// Live Alt+Tab HUD, drawn above windows and Top layers.
     pub(crate) switcher: Option<(&'a crate::switcher::WindowSwitcher, &'a crate::switcher::SwitcherPaint)>,
+    /// Frosted OSD capsule with its current fade opacity, above windows and below the cursor.
+    pub(crate) osd: Option<(&'a crate::osd::OsdKind, &'a crate::osd::OsdPaint, f32)>,
     /// Frosted drag-snap drop zone, drawn just beneath the dragged window.
     pub(crate) drop_preview: Option<(Window, Rectangle<i32, Logical>)>,
 }
@@ -1359,6 +1361,7 @@ where
         }
     }
     elements.extend(switcher_elements(renderer, scene, scale));
+    elements.extend(osd_elements(renderer, scene, scale));
     append_native_scene(renderer, &mut elements, scene, scale, 1.0, |_| false);
     elements
 }
@@ -1386,6 +1389,31 @@ where R: Renderer + ImportAll + ImportMem, R::TextureId: Clone + Send + 'static 
         let id = RenderElementInfo::id(&element).clone();
         let panel = Rectangle::new((x + geometry.panel.loc.x, y + geometry.panel.loc.y).into(), geometry.panel.size);
         *paint.panel.borrow_mut() = Some((id, panel));
+        Some(SceneElement::Label(element))
+    }).flatten().into_iter().collect()
+}
+
+/// Bottom-center frosted OSD capsule. Records the capsule's identity and
+/// global rectangle so the backdrop pass can blur directly behind it.
+fn osd_elements<R>(renderer: &mut R, scene: &Scene<'_>, scale: Scale<f64>) -> Vec<SceneElement<R>>
+where R: Renderer + ImportAll + ImportMem, R::TextureId: Clone + Send + 'static {
+    let Some((kind, paint, opacity)) = scene.osd else { return Vec::new(); };
+    *paint.pill.borrow_mut() = None;
+    if scene.lock.is_some() || !(opacity > 0.0) { return Vec::new(); }
+    let raster_scale = scale.x.ceil().clamp(1.0, 4.0) as i32;
+    paint.with_osd(kind, raster_scale, |buffer, geometry| {
+        let (x, y) = crate::osd::buffer_origin(scene.usable, &geometry)?;
+        let (w, h) = geometry.size;
+        let bounds = Rectangle::new((x, y).into(), (w, h).into());
+        let physical = preview_physical_rect(bounds, scale)?;
+        let (rw, rh) = geometry.raster;
+        let element = MemoryRenderBufferRenderElement::from_buffer(
+            renderer, physical.loc.to_f64(), buffer, Some(opacity.clamp(0.0, 1.0)),
+            Some(Rectangle::from_size((f64::from(rw), f64::from(rh)).into())), Some(bounds.size),
+            Kind::Unspecified).ok()?;
+        let id = RenderElementInfo::id(&element).clone();
+        let pill = Rectangle::new((x + geometry.panel.loc.x, y + geometry.panel.loc.y).into(), geometry.panel.size);
+        *paint.pill.borrow_mut() = Some((id, pill));
         Some(SceneElement::Label(element))
     }).flatten().into_iter().collect()
 }
@@ -2159,7 +2187,7 @@ mod tests {
             dnd_icon: None, previews: [None, None], assist_cards: vec![], thumbnail_paint: &thumbnails,
             overview: None, overview_exit: None, wallpaper: None,
             focus_ring: Some((&paint, &appearance, Some(ssd.window.clone()))),
-            ssd_titlebars: Some(&titlebars), ssd_hover: None, switcher: None, drop_preview: None,
+            ssd_titlebars: Some(&titlebars), ssd_hover: None, switcher: None, osd: None, drop_preview: None,
         };
         let scale = Scale::from(1.0);
         let stable = global_scene_elements(backend.renderer(), &scene, (0, 0).into());
@@ -2272,7 +2300,7 @@ mod tests {
             lock: None, cursor: None, named_cursor: None, cursor_paint: &cursor, cursor_size: 24, cursor_theme: None,
             dnd_icon: None, previews: [None, None], assist_cards: vec![], thumbnail_paint: &thumbnails,
             overview: None, overview_exit: None, wallpaper: None, focus_ring: None,
-            ssd_titlebars: Some(&titlebars), ssd_hover: None, switcher: None, drop_preview: None,
+            ssd_titlebars: Some(&titlebars), ssd_hover: None, switcher: None, osd: None, drop_preview: None,
         };
         let frame = capture_rgba::<_, smithay::reexports::pixman::Image<'static, 'static>>(
             backend.renderer(), &scene).unwrap();
@@ -2303,7 +2331,7 @@ mod tests {
             dnd_icon: None, previews: [None, None], assist_cards: vec![], thumbnail_paint: &thumbnails,
             overview: None, overview_exit: None, wallpaper: None,
             focus_ring: Some((&paint, &appearance, Some(window.window.clone()))),
-            ssd_titlebars: None, ssd_hover: None, switcher: None, drop_preview: None,
+            ssd_titlebars: None, ssd_hover: None, switcher: None, osd: None, drop_preview: None,
         };
         scene.window_fades.leaving.push(LeavingWindow {
             window: window.window.clone(), rect, alpha: 0.5, dx: -40,
@@ -2379,7 +2407,7 @@ mod tests {
             cursor_paint: &cursor_paint, cursor_size: 32, cursor_theme: None, dnd_icon: None, previews: [None, None], assist_cards: vec![],
             thumbnail_paint: &thumbnails, overview: None, overview_exit: None,
             focus_ring: None, wallpaper: None,
-            ssd_titlebars: None, ssd_hover: None, switcher: None, drop_preview: None,
+            ssd_titlebars: None, ssd_hover: None, switcher: None, osd: None, drop_preview: None,
         };
         let frame = capture_rgba::<_, smithay::reexports::pixman::Image<'static, 'static>>(backend.renderer(), &scene).unwrap();
         let pixel = |x: usize, y: usize| &frame.rgba[(y * 100 + x) * 4..][..4];
@@ -2416,7 +2444,7 @@ mod tests {
             cursor_paint: &cursor_paint, cursor_size: 32, cursor_theme: None, dnd_icon: None, previews: [None, None], assist_cards: vec![],
             thumbnail_paint: &thumbnails, overview: None, overview_exit: None,
             focus_ring: None, wallpaper: None,
-            ssd_titlebars: None, ssd_hover: None, switcher: None, drop_preview: None,
+            ssd_titlebars: None, ssd_hover: None, switcher: None, osd: None, drop_preview: None,
         };
         let with_cursor = scene_elements(backend.renderer(), &scene);
         assert!(with_cursor.iter().any(|element| element.geometry(Scale::from(1.0)).size == (32, 32).into()));
@@ -2453,7 +2481,7 @@ mod tests {
             dnd_icon: None, previews: [None, None], assist_cards: vec![],
             thumbnail_paint: &thumbnail_paint, overview: None, overview_exit: None,
             focus_ring: None, wallpaper: None,
-            ssd_titlebars: None, ssd_hover: None, switcher: None, drop_preview: None,
+            ssd_titlebars: None, ssd_hover: None, switcher: None, osd: None, drop_preview: None,
         };
         let mut cache = None;
         let first = capture_rgba_cached::<_, smithay::reexports::pixman::Image<'static, 'static>>(

@@ -101,6 +101,16 @@ pub(crate) fn centered_text_rgba(text: &str, width: i32, scale: i32, cache: &mut
     raster_layout(text, width, scale, cache, true)
 }
 
+
+/// Logical advance width of `text` at the compositor HUD text size, using the
+/// same codepoint fallback and 192-character bound as the rasterizer.
+pub(crate) fn measure_text(text: &str) -> Option<f32> {
+    let font = font()?;
+    Some(text.chars().take(192).map(|ch| {
+        let ch = if font.lookup_glyph_index(ch) == 0 { '?' } else { ch };
+        font.metrics(ch, 15.0).advance_width
+    }).sum())
+}
 /// One glyph rasterized at `px` pixels and centered in a `size`x`size` square
 /// of premultiplied white coverage (all four channels carry the coverage).
 pub(crate) fn monogram_rgba(ch: char, px: f32, size: i32) -> Option<Vec<u8>> {

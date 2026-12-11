@@ -213,6 +213,11 @@ struct Cached {
 #[derive(Default)]
 pub struct HudBlurCache(RefCell<Option<Cached>>);
 
+#[cfg(test)]
+impl HudBlurCache {
+    pub(crate) fn is_populated(&self) -> bool { self.0.borrow().is_some() }
+}
+
 /// Surface-owned storage is freed on wl_surface destruction. A small LRU also
 /// bounds multi-output/config variants; no client buffers are retained here.
 #[derive(Default)]
@@ -692,7 +697,12 @@ where
         }
     }
     if let Some((_, paint)) = scene.switcher.as_ref() {
-        compose_hud(renderer, scene, elements, paint, factor, scale, output, params);
+        let panel = paint.panel.borrow().clone();
+        compose_hud(renderer, scene, elements, panel, &paint.blur, crate::switcher::PANEL_RADIUS, 1.0, factor, scale, output, params);
+    }
+    if let Some((_, paint, opacity)) = scene.osd.as_ref() {
+        let pill = paint.pill.borrow().clone();
+        compose_hud(renderer, scene, elements, pill, &paint.blur, crate::osd::RADIUS, *opacity, factor, scale, output, params);
     }
 }
 
@@ -703,7 +713,10 @@ fn compose_hud<R>(
     renderer: &mut R,
     scene: &Scene<'_>,
     elements: &mut Vec<SceneElement<R>>,
-    paint: &crate::switcher::SwitcherPaint,
+    panel: Option<(Id, Rectangle<i32, Logical>)>,
+    blur: &HudBlurCache,
+    panel_radius: i32,
+    opacity: f32,
     factor: f64,
     scale: Scale<f64>,
     output: Rectangle<i32, Physical>,
@@ -712,7 +725,7 @@ fn compose_hud<R>(
     R: Renderer + ImportAll + ImportMem + BackdropRenderer,
     R::TextureId: Clone + Texture + Send + 'static,
 {
-    let Some((id, rect)) = paint.panel.borrow().clone() else { return; };
+    let Some((id, rect)) = panel else { return; };
     let Some(index) = elements.iter().position(|element| element.id() == &id) else { return; };
     let Some(full) = super::preview_physical_rect(rect, scale) else { return; };
     let Some(bounds) = full.intersection(output) else { return; };
@@ -742,7 +755,7 @@ fn compose_hud<R>(
         below,
         silhouette: None,
     };
-    let mut cache = paint.blur.0.borrow_mut();
+    let mut cache = blur.0.borrow_mut();
     let buffer = match cache.as_ref().filter(|cached| cached.key == key) {
         Some(cached) => cached.buffer.clone(),
         None => {
@@ -763,7 +776,7 @@ fn compose_hud<R>(
                 f64::from(full.loc.y) + f64::from(full.size.h) / 2.0,
             );
             let (hw, hh) = (f64::from(full.size.w) / 2.0, f64::from(full.size.h) / 2.0);
-            let radius = f64::from(crate::switcher::PANEL_RADIUS) * factor;
+            let radius = f64::from(panel_radius) * factor;
             for (i, pixel) in pixels.chunks_exact_mut(4).enumerate() {
                 let x = f64::from(crop.loc.x) + (i % width) as f64 + 0.5;
                 let y = f64::from(crop.loc.y) + (i / width) as f64 + 0.5;
@@ -783,7 +796,7 @@ fn compose_hud<R>(
         }
     };
     if let Ok(element) = MemoryRenderBufferRenderElement::from_buffer(
-        renderer, crop.loc.to_f64(), &buffer, Some(1.0), None, None, Kind::Unspecified,
+        renderer, crop.loc.to_f64(), &buffer, Some(opacity), None, None, Kind::Unspecified,
     ) {
         elements.insert(index + 1, SceneElement::Backdrop(BackdropElement { element, geometry: crop }));
     }
@@ -812,7 +825,7 @@ mod tests {
             strip_settle_offsets: vec![], strip_preview: None, close_frames: vec![],
             window_fades: Default::default(), windows: vec![&window.window], fullscreen: vec![],
             lock: None, cursor: None, named_cursor: None, cursor_paint: &cursor,
-            cursor_size: 24, cursor_theme: None, dnd_icon: None, previews: [None, None], switcher: None, drop_preview: None,
+            cursor_size: 24, cursor_theme: None, dnd_icon: None, previews: [None, None], switcher: None, osd: None, drop_preview: None,
             assist_cards: vec![], thumbnail_paint: &thumbnails, overview: None, overview_exit: None,
             wallpaper: None, focus_ring: None, ssd_titlebars: Some(&titlebars), ssd_hover: None,
         };

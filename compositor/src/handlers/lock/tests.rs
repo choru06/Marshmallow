@@ -249,3 +249,18 @@ fn session_lock_survives_disconnect_and_confirms_replacement_on_black() {
     let new_lock = lock(&mut server, &mut replacement);
     map_lock_surface(&mut server, &mut replacement, &new_lock);
 }
+
+#[test]
+fn session_lock_clears_the_osd_and_never_accepts_desktop_swipes() {
+    let mut server = TestServer::new();
+    let mut locker = server.connect();
+    server.state.show_osd(crate::osd::OsdKind::Reload);
+    assert!(server.state.begin_desktop_swipe("pad", 3));
+    let _lock = lock(&mut server, &mut locker);
+    assert!(server.state.osd.is_none(), "the lock clears the OSD immediately");
+    assert!(server.state.desktop_swipe.is_none(), "a swipe in flight is abandoned");
+    server.state.show_osd(crate::osd::OsdKind::Pinned(true));
+    assert!(server.state.osd.is_none(), "the lock screen never shows desktop OSDs");
+    assert!(!server.state.begin_desktop_swipe("pad", 3));
+    assert!(server.state.desktop_swipe.is_none());
+}

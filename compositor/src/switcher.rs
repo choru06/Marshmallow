@@ -134,7 +134,7 @@ pub struct HudRaster {
     pub geometry: HudGeometry,
 }
 
-fn hex(rgb: u32) -> [f32; 3] {
+pub(crate) fn hex(rgb: u32) -> [f32; 3] {
     [(rgb >> 16 & 0xff) as f32 / 255.0, (rgb >> 8 & 0xff) as f32 / 255.0, (rgb & 0xff) as f32 / 255.0]
 }
 
@@ -173,17 +173,17 @@ fn monogram_char(entry_title: &str, app_id: &str) -> char {
 }
 
 /// Premultiplied float canvas addressed in logical coordinates.
-struct Canvas {
+pub(crate) struct Canvas {
     w: i32,
     h: i32,
     scale: f32,
     px: Vec<[f32; 4]>,
 }
 
-type Rect = (f32, f32, f32, f32);
+pub(crate) type Rect = (f32, f32, f32, f32);
 
 impl Canvas {
-    fn new(logical_w: i32, logical_h: i32, scale: i32) -> Self {
+    pub(crate) fn new(logical_w: i32, logical_h: i32, scale: i32) -> Self {
         let (w, h) = (logical_w * scale, logical_h * scale);
         Self { w, h, scale: scale as f32, px: vec![[0.0; 4]; (w * h) as usize] }
     }
@@ -222,12 +222,12 @@ impl Canvas {
         }
     }
 
-    fn fill(&mut self, rect: Rect, radius: f32, rgb: [f32; 3], alpha: f32) {
+    pub(crate) fn fill(&mut self, rect: Rect, radius: f32, rgb: [f32; 3], alpha: f32) {
         let aa = 1.0 / self.scale;
         self.shape(rect, radius, 1.0, |_, _, d| Some((rgb, alpha * coverage(d, aa))));
     }
 
-    fn ring(&mut self, rect: Rect, radius: f32, thickness: f32, rgb: [f32; 3], alpha: f32) {
+    pub(crate) fn ring(&mut self, rect: Rect, radius: f32, thickness: f32, rgb: [f32; 3], alpha: f32) {
         let aa = 1.0 / self.scale;
         self.shape(rect, radius, 1.0, |_, _, d| {
             Some((rgb, alpha * coverage(d, aa) * (1.0 - coverage(d + thickness, aa))))
@@ -235,7 +235,7 @@ impl Canvas {
     }
 
     /// Soft shadow of `rect` shifted down by `offset`, hidden under `rect` itself.
-    fn shadow(&mut self, rect: Rect, radius: f32, blur: f32, offset: f32, rgb: [f32; 3], alpha: f32) {
+    pub(crate) fn shadow(&mut self, rect: Rect, radius: f32, blur: f32, offset: f32, rgb: [f32; 3], alpha: f32) {
         let aa = 1.0 / self.scale;
         let (rx, ry, rw, rh) = rect;
         let (cx, cy, hw, hh) = (rx + rw / 2.0, ry + rh / 2.0, rw / 2.0, rh / 2.0);
@@ -248,7 +248,7 @@ impl Canvas {
     }
 
     /// Thin bright highlight hugging the top edge of the shape.
-    fn top_specular(&mut self, rect: Rect, radius: f32, alpha: f32) {
+    pub(crate) fn top_specular(&mut self, rect: Rect, radius: f32, alpha: f32) {
         let aa = 1.0 / self.scale;
         let top = rect.1;
         let reach = radius * 1.6;
@@ -260,7 +260,7 @@ impl Canvas {
     }
 
     /// Tint a premultiplied-white coverage mask (physical pixels) onto the canvas.
-    fn mask(&mut self, mask: &[u8], mw: i32, mh: i32, origin: (f32, f32), rgb: [f32; 3], alpha: f32) {
+    pub(crate) fn mask(&mut self, mask: &[u8], mw: i32, mh: i32, origin: (f32, f32), rgb: [f32; 3], alpha: f32) {
         let ox = (origin.0 * self.scale).round() as i32;
         let oy = (origin.1 * self.scale).round() as i32;
         for y in 0..mh {
@@ -273,7 +273,7 @@ impl Canvas {
         }
     }
 
-    fn into_pixels(self) -> Vec<u8> {
+    pub(crate) fn into_pixels(self) -> Vec<u8> {
         let mut out = Vec::with_capacity(self.px.len() * 4);
         for p in self.px {
             let a = (p[3].clamp(0.0, 1.0) * 255.0).round() as u8;

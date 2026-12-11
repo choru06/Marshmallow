@@ -111,6 +111,8 @@ window_animation_ms = 160
 workspace_animation_ms = 220
 # Three-finger horizontal swipe in page and continuous strip modes; velocity-based settling.
 viewport_swipe = true
+# Three/four-finger touchpad swipes: left/right switch workspaces, three-finger up/down opens/closes Overview.
+touchpad_gestures = true
 # Super+right-button drag: page divider or focused strip tile left/right edge (precision widths).
 viewport_boundary_resize = true
 # Super+Shift+left-button drag reorders the focused strip tile on release.

@@ -390,6 +390,8 @@ pub struct Config {
     /// Directional workspace-switch glide; clamped to `0..=MAX_WORKSPACE_ANIMATION_MS`, 0 is instant.
     pub workspace_animation_ms: u64,
     pub viewport_swipe: bool,
+    /// Three/four-finger touchpad swipes switch workspaces and toggle Overview.
+    pub touchpad_gestures: bool,
     pub viewport_boundary_resize: bool,
     pub strip_pointer_reorder: bool,
     /// Commands started once the compositor socket is ready (argv form).
@@ -440,6 +442,7 @@ impl Default for Config {
             window_animation_ms: DEFAULT_WINDOW_ANIMATION_MS,
             workspace_animation_ms: DEFAULT_WORKSPACE_ANIMATION_MS,
             viewport_swipe: true,
+            touchpad_gestures: true,
             viewport_boundary_resize: true,
             strip_pointer_reorder: true,
             autostart: Vec::new(),
@@ -524,6 +527,8 @@ struct RawConfig {
     workspace_animation_ms: u64,
     #[serde(default = "default_true")]
     viewport_swipe: bool,
+    #[serde(default = "default_true")]
+    touchpad_gestures: bool,
     #[serde(default = "default_true")]
     viewport_boundary_resize: bool,
     #[serde(default = "default_true")]
@@ -811,6 +816,7 @@ pub fn parse(text: &str) -> Result<Config, ConfigError> {
         window_animation_ms: raw.window_animation_ms,
         workspace_animation_ms: raw.workspace_animation_ms.min(MAX_WORKSPACE_ANIMATION_MS),
         viewport_swipe: raw.viewport_swipe,
+        touchpad_gestures: raw.touchpad_gestures,
         viewport_boundary_resize: raw.viewport_boundary_resize,
         strip_pointer_reorder: raw.strip_pointer_reorder,
         autostart,
@@ -1889,6 +1895,13 @@ action = "snap-group-move-to-workspace-3""#,
         assert!(parse("").unwrap().viewport_boundary_resize);
         assert!(!parse("viewport_boundary_resize = false").unwrap().viewport_boundary_resize);
         assert!(parse("viewport_boundary_resize = 1").is_err());
+    }
+
+    #[test]
+    fn touchpad_gestures_default_on_and_reject_non_boolean() {
+        assert!(parse("").unwrap().touchpad_gestures);
+        assert!(!parse("touchpad_gestures = false").unwrap().touchpad_gestures);
+        assert!(parse("touchpad_gestures = 1").is_err());
     }
 
     #[test]

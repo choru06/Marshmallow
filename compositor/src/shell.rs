@@ -778,8 +778,32 @@ impl State {
         self.needs_redraw = true;
     }
 
+    /// Replace any visible OSD with `kind`. The lock screen never shows one.
+    pub(crate) fn show_osd(&mut self, kind: crate::osd::OsdKind) {
+        if self.lock.is_locked() { return; }
+        self.osd = Some(crate::osd::Osd::new(kind, std::time::Instant::now()));
+        self.needs_redraw = true;
+    }
+
+    pub(crate) fn workspace_osd_kind(&self) -> crate::osd::OsdKind {
+        let count = self.stack.all_with_workspace().map(|(_, workspace)| workspace).max().unwrap_or(1);
+        crate::osd::OsdKind::Workspace { active: self.stack.active_workspace(), count }
+    }
+
+
+    /// Drop an expired OSD and keep frames flowing while one is visible.
+    pub(crate) fn advance_osd(&mut self) {
+        let Some(osd) = self.osd.as_ref() else { return; };
+        if self.lock.is_locked()
+            || osd.opacity(std::time::Instant::now(), self.config.window_animation_ms > 0).is_none() {
+            self.osd = None;
+        }
+        // The final frame removes the capsule; live frames animate the fade.
+        self.needs_redraw = true;
+    }
+
     pub(crate) fn has_active_animations(&self) -> bool {
-        self.workspace_transition.is_some() || !self.window_fades.is_empty()
+        self.workspace_transition.is_some() || self.osd.is_some() || !self.window_fades.is_empty()
             || !self.closed_animations.is_empty()
     }
 
@@ -1144,6 +1168,8 @@ impl State {
         // Pinned windows are sticky: they travel with the user.
         self.stack.carry_pinned_to_active(from);
         self.finish_workspace_switch(from, workspace, old);
+        let kind = self.workspace_osd_kind();
+        self.show_osd(kind);
         true
     }
 
@@ -2698,8 +2724,47 @@ impl State {
         if changed { self.sync_space(); }
     }
 
+    /// Reserve a three/four-finger touchpad swipe for the desktop. In a
+    /// viewport layout three fingers stay with `ViewportSwipe` for horizontal
+    /// motion; only vertical Overview applies to them.
+    pub fn begin_desktop_swipe(&mut self, device: &str, fingers: u32) -> bool {
+        self.desktop_swipe = None;
+        if !self.config.touchpad_gestures || self.lock.is_locked() { return false; }
+        let layout_swipe = fingers == 3 && (self.stack.viewport_enabled() || self.stack.strip_enabled());
+        self.desktop_swipe = crate::wm::gesture::DesktopSwipe::new(
+            device.to_owned(), fingers, layout_swipe, self.overview.is_some());
+        self.desktop_swipe.is_some()
+    }
+
+    pub fn desktop_swipe_owns(&self, device: &str) -> bool {
+        self.desktop_swipe.as_ref().is_some_and(|swipe| swipe.owns_device(device))
+    }
+
+    pub fn update_desktop_swipe(&mut self, dx: f64, dy: f64) {
+        if let Some(swipe) = self.desktop_swipe.as_mut() { swipe.update(dx, dy); }
+    }
+
+    pub fn end_desktop_swipe(&mut self, cancelled: bool) {
+        use crate::wm::gesture::{step_workspace, DesktopAction};
+        let Some(swipe) = self.desktop_swipe.take() else { return; };
+        if self.lock.is_locked() { return; }
+        match swipe.action(cancelled) {
+            Some(DesktopAction::OpenOverview) if self.overview.is_none() => self.toggle_overview(),
+            Some(DesktopAction::CloseOverview) if self.overview.is_some() => self.toggle_overview(),
+            Some(action @ (DesktopAction::NextWorkspace | DesktopAction::PreviousWorkspace))
+                if self.overview.is_none() => {
+                let forward = action == DesktopAction::NextWorkspace;
+                if let Some(target) = step_workspace(self.stack.active_workspace(), forward) {
+                    self.switch_workspace(target);
+                }
+            }
+            _ => {}
+        }
+    }
+
     pub fn abort_viewport_swipe(&mut self) {
         if self.viewport_swipe.is_some() { self.end_viewport_swipe(true, 0); }
+        self.desktop_swipe = None;
     }
 
     pub fn viewport_offset(&self) -> i32 {
@@ -3099,12 +3164,14 @@ impl State {
             self.auto_layout_dirty = true;
             self.sync_space();
             self.needs_redraw = true;
+            self.show_osd(crate::osd::OsdKind::Floating(true));
         } else if currently_pinned_floating {
             with_extra(&window, |extra| {
                 extra.rule_floating = false;
             });
             self.auto_layout_dirty = true;
             self.needs_redraw = true;
+            self.show_osd(crate::osd::OsdKind::Floating(false));
         }
     }
 
@@ -3149,6 +3216,8 @@ impl State {
         self.auto_layout_dirty = true;
         self.sync_space();
         self.needs_redraw = true;
+        let pinned = is_window_pinned(&window);
+        self.show_osd(crate::osd::OsdKind::Pinned(pinned));
     }
 
     /// Parks the focused window in the scratchpad: floating, unpinned, hidden.
@@ -4443,6 +4512,7 @@ mod modal_dim_tests {
         server.state.advance_workspace_transition();
         assert!(server.state.workspace_transition.is_none());
         assert!(server.state.window_fade_scene().workspace.is_none());
+        server.state.osd = None; // the workspace OSD is its own animation
         assert!(!server.state.has_active_animations());
     }
 }

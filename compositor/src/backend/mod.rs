@@ -121,6 +121,10 @@ macro_rules! scene {
         Scene {
             ssd_titlebars: Some(&$state.ssd_titlebars),
             ssd_hover: $state.ssd_hover.clone(),
+            osd: $state.osd.as_ref().filter(|_| !$state.lock.is_locked()).and_then(|osd| {
+                osd.opacity(std::time::Instant::now(), $state.config.window_animation_ms > 0)
+                    .map(|opacity| (&osd.kind, &$state.osd_paint, opacity))
+            }),
             switcher: $state.switcher.as_ref()
                 .filter(|_| !$state.lock.is_locked() && $state.overview.is_none())
                 .map(|switcher| (switcher, &$state.switcher_paint)),
@@ -442,7 +446,7 @@ impl State {
             cursor_paint: &self.constraint_cursor_paint,
             cursor_size: self.config.cursor.software_size(), cursor_theme: self.config.cursor.theme.as_deref().or(self.inherited_cursor_theme.as_deref()),
             dnd_icon: self.dnd_icon.as_ref().map(|icon| (icon, pointer.to_i32_round())),
-            previews: [None, None], switcher: None, drop_preview: None,
+            previews: [None, None], switcher: None, osd: None, drop_preview: None,
             assist_cards: Vec::new(),
             thumbnail_paint: &self.assist_thumbnail_paint,
             overview: self.overview.as_ref().map(|view| (view, &self.overview_paint)),
@@ -511,7 +515,7 @@ impl State {
             windows: self.stack.visible_bottom_to_top().collect(), fullscreen: Vec::new(),
             lock: self.lock.is_locked().then_some(extra.lock_surface.as_ref()),
             cursor: cursor.as_ref().map(|(surface, pos)| (surface, *pos)), named_cursor,
-            cursor_paint: &self.constraint_cursor_paint, cursor_size: self.config.cursor.software_size(), cursor_theme: self.config.cursor.theme.as_deref().or(self.inherited_cursor_theme.as_deref()), dnd_icon: None, previews: [None, None], switcher: None, drop_preview: None,
+            cursor_paint: &self.constraint_cursor_paint, cursor_size: self.config.cursor.software_size(), cursor_theme: self.config.cursor.theme.as_deref().or(self.inherited_cursor_theme.as_deref()), dnd_icon: None, previews: [None, None], switcher: None, osd: None, drop_preview: None,
             assist_cards: Vec::new(), thumbnail_paint: &self.assist_thumbnail_paint,
             overview: self.overview.as_ref().map(|view| (view, &self.overview_paint)),
             overview_exit: self.overview_exit.as_ref().map(|exit| (exit, &self.overview_paint)),
@@ -579,7 +583,7 @@ impl State {
             cursor_paint: &self.constraint_cursor_paint,
             cursor_size: self.config.cursor.software_size(), cursor_theme: self.config.cursor.theme.as_deref().or(self.inherited_cursor_theme.as_deref()),
             dnd_icon: None,
-            previews: [None, None], switcher: None, drop_preview: None,
+            previews: [None, None], switcher: None, osd: None, drop_preview: None,
             assist_cards: Vec::new(),
             thumbnail_paint: &self.assist_thumbnail_paint,
             overview: self.overview.as_ref().map(|view| (view, &self.overview_paint)),

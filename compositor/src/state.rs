@@ -150,6 +150,7 @@ pub struct State {
     pub(crate) workspace_transition: Option<crate::shell::WorkspaceTransition>,
     pub(crate) modal_dim: crate::shell::ModalDim,
     pub viewport_swipe: Option<crate::wm::gesture::ViewportSwipe>,
+    pub desktop_swipe: Option<crate::wm::gesture::DesktopSwipe>,
     pub viewport_slide: Option<crate::wm::animation::ViewportSlide>,
     pub(crate) viewport_slide_clock: crate::wm::animation::AnimationClock,
     pub workspace_subscribers: Vec<crate::handlers::workspace::Subscription>,
@@ -238,6 +239,9 @@ pub struct State {
     /// Live Alt+Tab window switcher HUD, `Some` while the chord is held.
     pub switcher: Option<crate::switcher::WindowSwitcher>,
     pub switcher_paint: crate::switcher::SwitcherPaint,
+    /// Transient frosted OSD capsule (workspace, layout, reload, pin, floating).
+    pub osd: Option<crate::osd::Osd>,
+    pub osd_paint: crate::osd::OsdPaint,
     pub overview: Option<crate::overview::Overview<Window>>,
     /// Invalidates physical navigation ownership on another input or modal lifecycle.
     pub(crate) overview_input_epoch: u64,
@@ -481,6 +485,7 @@ impl State {
             workspace_transition: None,
             modal_dim: crate::shell::ModalDim::new(),
             viewport_swipe: None,
+            desktop_swipe: None,
             viewport_slide: None,
             viewport_slide_clock: crate::wm::animation::AnimationClock::new(std::time::Instant::now()),
             workspace_subscribers: Vec::new(),
@@ -545,6 +550,8 @@ impl State {
             snap_preview_paint: crate::render::PreviewPaint::default(),
             switcher: None,
             switcher_paint: crate::switcher::SwitcherPaint::default(),
+            osd: None,
+            osd_paint: crate::osd::OsdPaint::default(),
             overview: None,
             overview_input_epoch: 0,
             overview_exit: None,
@@ -706,6 +713,7 @@ impl State {
         self.advance_closed_animations();
         self.advance_workspace_transition();
         self.advance_modal_dim();
+        self.advance_osd();
         // Keep frames flowing until every time-based motion has settled.
         if self.has_active_animations() { self.needs_redraw = true; }
         self.refresh_workspace_subscribers();
