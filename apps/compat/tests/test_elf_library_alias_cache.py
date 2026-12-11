@@ -44,7 +44,12 @@ class AliasCacheTests(unittest.TestCase):
             item = original(path)
             calls.append(Path(path))
             if Path(path) == self.lib and calls.count(self.lib) == 1:
+                before = self.lib.stat()
                 self.lib.write_bytes(fixture(['libDifferent.so']))
+                # A same-size rewrite can share the original filesystem clock
+                # tick. Establish the changed fingerprint this case exercises.
+                os.utime(self.lib, ns=(before.st_atime_ns, before.st_mtime_ns + 1_000_000_000))
+                self.assertNotEqual(self.lib.stat().st_mtime_ns, before.st_mtime_ns)
             return item
         with patch.object(libs, 'read_object', side_effect=read):
             with self.assertRaises(CompatError):

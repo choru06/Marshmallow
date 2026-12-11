@@ -8,7 +8,7 @@ const source = fs.readFileSync(path.join(__dirname, "../companion-shell/ToolResu
 function fixture() {
     const snapshot = {value:"12.5 cm", detail:"길이", label:"복사", payload:"12.5"};
     const s = {copySnapshot:snapshot,copyRevision:0,copyHeld:false,copyInvalidated:false,
-        copyDispatching:false,copyNeedsRetry:false,heldCopy:null,writes:[],
+        copyDispatching:false,copyAdmission:null,copyNeedsRetry:false,heldCopy:null,writes:[],
         copyRequested(v){s.writes.push(v)}};
     const ctx=vm.createContext(s);
     for(const name of ["sameCopy","beginCopy","cancelCopy","finishCopy"]){

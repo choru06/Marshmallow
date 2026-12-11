@@ -50,3 +50,24 @@ test("staged motion specimen preserves independent timing and policy without pri
         assert.equal(current.motionOverrides.stretch,1.5);
     }
 });
+
+test("backdrop alpha matches surface policy and contrast endpoints without affecting opaque fallback",()=>{
+    const C=load("ThemeCatalog.js");
+    for(const material of C.materials.map(m=>m.id))
+    for(const opacityPercent of [undefined,NaN,0,82,90,96,100])
+    for(const reduceTransparency of [true,false])
+    for(const highContrast of [true,false]) {
+        const values={material,opacityPercent,reduceTransparency,highContrast};
+        const expected= !reduceTransparency && C.isTranslucent(material)
+            ? (Number.isFinite(opacityPercent)?Math.min(96,Math.max(82,opacityPercent))/100:0.9):1;
+        assert.equal(C.surfaceAlpha(material,values,true),expected);
+        assert.equal(C.surfaceAlpha(material,values,false),1);
+        assert.equal(C.surfaceAlpha(material,values,undefined),1);
+        const base={paper:"#F6E8EC",wallpaper:"#C5C1CF",card:"#FFFFFF",tint:"#F8D9DC",berry:"#934962",ink:"#302129",secondary:"#644B56"};
+        const grounds=C.staticTextBackgrounds(base,values),tone=C.surfaceTone(base,material);
+        if(expected<1) {
+            assert.ok(grounds.includes(C.mix("#000000",tone,expected)));
+            assert.ok(grounds.includes(C.mix("#FFFFFF",tone,expected)));
+        }
+    }
+});

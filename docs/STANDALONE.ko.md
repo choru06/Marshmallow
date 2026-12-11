@@ -281,7 +281,7 @@ Plasma의 `org.marshmallow.lockscreen` 디자인(팔레트 그림, 시계·날�
 
 ## XDG Screenshot Portal 실험 모드
 
-독립 세션에서 `MARSHMALLOW_CAPTURE_BACKEND=portal sh companion-shell/standalone/start.sh --run`으로 시작하면 Spectacle 또는 grim/slurp 대신 XDG Screenshot Portal(version 2 이상)의 대화형 캡처를 사용한다. 실행 중인 Portal과 Python PyGObject(Gio)가 필요하며 자동 활성화하지 않는다. 제어 센터의 캡처 화면에서 시스템 캡처 창을 선택한다. Portal의 interactive는 힌트이며 실제 범위·포인터 선택 지원은 backend에 따라 다르다. 기존 full/current/region/window 요청은 Portal 모드에서 거절하며 기존 단축키의 의미를 바꾸지 않는다. 명시적으로 `qs ipc --path /absolute/path/to/companion-shell/shell.qml call marshmallow capture portal`로 호출할 수 있다. 기존 모드를 쓰려면 환경변수를 해제하고 다시 시작한다. 취소/거절/실패 시 다른 도구로 자동 재시도하지 않는다. 반환된 단일 로컬 PNG를 최대 256 MiB로 제한하여 기존 비공개 캡처 저장 위치에 복사하고 Portal 원본은 수정하거나 삭제하지 않는다. 실제 GUI 및 backend별 캡처 동작은 실기기에서 검증해야 한다.
+독립 세션에서 `MARSHMALLOW_CAPTURE_BACKEND=portal sh companion-shell/standalone/start.sh --run`으로 시작하면 Spectacle 또는 grim/slurp 대신 XDG Screenshot Portal(version 2 이상)의 대화형 캡처를 사용한다. 실행 중인 Portal이 필요하며 자동 활성화하지 않는다. 사용 가능 여부 확인(`capture-check`), 캡처 요청과 복사는 모두 `marshmallow-daemon --capture`가 zbus로 맡으므로 PyGObject는 필요하지 않다. 제어 센터의 캡처 화면에서 시스템 캡처 창을 선택한다. Portal의 interactive는 힌트이며 실제 범위·포인터 선택 지원은 backend에 따라 다르다. 기존 full/current/region/window 요청은 Portal 모드에서 거절하며 기존 단축키의 의미를 바꾸지 않는다. 명시적으로 `qs ipc --path /absolute/path/to/companion-shell/shell.qml call marshmallow capture portal`로 호출할 수 있다. 기존 모드를 쓰려면 환경변수를 해제하고 다시 시작한다. 취소/거절/실패 시 다른 도구로 자동 재시도하지 않는다. 반환된 단일 로컬 PNG를 최대 256 MiB로 제한하여 기존 비공개 캡처 저장 위치에 복사하고 Portal 원본은 수정하거나 삭제하지 않는다. 실제 GUI 및 backend별 캡처 동작은 실기기에서 검증해야 한다.
 
 참고: https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.Screenshot.html
 

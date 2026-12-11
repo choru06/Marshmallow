@@ -168,9 +168,17 @@ Item {
                     return;
                 }
                 event.accepted = true;
-                if (ownsPointer() || Math.abs(target-value)<=0.0001) return;
-                value=target;
-                commit();
+                if (ownsPointer() || keyWriting || terminalWriting || Math.abs(target-value)<=0.0001) return;
+                const epoch = editEpoch;
+                keyWriting = true;
+                try {
+                    if (epoch !== editEpoch || ownsPointer()) return;
+                    value=target;
+                    if (epoch === editEpoch && !ownsPointer()) commit(epoch);
+                    else row.reconcile();
+                } finally {
+                    keyWriting = false;
+                }
             }
             function handleKeyRelease(event) {
                 // QQuickSlider::keyReleaseEvent unconditionally clears
@@ -184,6 +192,11 @@ Item {
             // A visibility or enabled change can cancel the press while its
             // binding is still evaluating. Defer pointer release processing;
             // keyboard moves remain synchronous.
+            // Invalidate writes even when no pointer is currently armed:
+            // an idle keyboard adjustment still publishes valueChanged.
+            property var editEpoch: ({})
+            property bool keyWriting: false
+            property bool terminalWriting: false
             property bool pointerArmed: false
             property bool releasePending: false
             // Cancelled contacts remain invalid until release. A queued
@@ -202,6 +215,7 @@ Item {
                 }
             }
             function cancelPointer() {
+                editEpoch = {};
                 if (!pointerArmed && !releasePending && !pressed && !pointerInvalidated) return;
                 pointerInvalidated = true;
                 pointerArmed = false;
@@ -218,17 +232,24 @@ Item {
                 pointerContract = "";
             }
             function finishRelease() {
-                if (!releasePending || releaseEpoch !== contactEpoch) return;
-                releasePending = false;
-                releaseEpoch = -1;
+                if (!releasePending || releaseEpoch !== contactEpoch || terminalWriting) return;
+                const epoch = editEpoch;
                 const valid = pointerContract === row.editContract;
-                pointerContract = "";
-                if (!pressed && !pointerArmed && !pointerInvalidated) {
-                    if (valid) commit();
-                    else row.reconcile();
+                terminalWriting = true;
+                try {
+                    releasePending = false;
+                    releaseEpoch = -1;
+                    pointerContract = "";
+                    if (!pressed && !pointerArmed && !pointerInvalidated) {
+                        if (valid && epoch === editEpoch) commit(epoch);
+                        else row.reconcile();
+                    }
+                } finally {
+                    terminalWriting = false;
                 }
             }
-            function commit() {
+            function commit(expectedEpoch) {
+                if (expectedEpoch !== undefined && expectedEpoch !== editEpoch) return;
                 if (row.syncingValue || pointerInvalidated || !Number.isFinite(row.value)) return;
                 if (!row.presentationActive || !Number.isFinite(value)) {
                     reconcileTimer.restart();
@@ -242,6 +263,7 @@ Item {
             }
             onPressedChanged: {
                 if (pressed) {
+                    editEpoch = {};
                     terminalTimer.stop();
                     reconcileTimer.stop();
                     contactEpoch += 1;
@@ -260,7 +282,8 @@ Item {
                 }
             }
             onActiveFocusChanged: if (!activeFocus) cancelPointer()
-            onMoved: if (!pressed && !pointerArmed && !releasePending && !pointerInvalidated) commit()
+            onMoved: if (!keyWriting && !terminalWriting && !pressed && !pointerArmed
+                    && !releasePending && !pointerInvalidated) commit(editEpoch)
             // Passive observation distinguishes a canceled Qt grab from a
             // normal release. It cannot steal the slider's own grab.
             PointHandler {

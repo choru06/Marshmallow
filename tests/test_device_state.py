@@ -51,7 +51,7 @@ class DeviceStateTests(unittest.TestCase):
         io.mkdir(parents=True)
         (quickshell / "qmldir").write_text("module Quickshell\nsingleton Quickshell 1.0 Quickshell.qml\nScope 1.0 Scope.qml\n")
         (quickshell / "Quickshell.qml").write_text(
-            'pragma Singleton\nimport QtQml\nQtObject { function shellPath(path) { return "/fixture/" + path; } }\n')
+            'pragma Singleton\nimport QtQml\nQtObject { function shellPath(path) { return "/fixture/" + path; } function env(name) { return ""; } }\n')
         (quickshell / "Scope.qml").write_text(
             'import QtQml\nQtObject { id: scope; default property list<QtObject> data; '
             'function callJson(method, payload) { return scope[method].apply(scope, JSON.parse(payload)); } }\n')
@@ -63,6 +63,7 @@ QtObject {
     property var command: []
     property var environment: ({})
     property bool running: false
+    property var processId: running ? 1234 : null
     property QtObject stdout
     property int starts: 0
     property int stops: 0
@@ -451,6 +452,25 @@ Shell.DeviceState {
         self.assertEqual(value(self.reader,"command")[-3:],["status-live","wifi","sound"])
         self.complete({**FULL,"wifi":None,"sound":None})
         self.assertEqual(value(self.state,"displayValue")["sound"]["value"],55)
+
+    def test_only_the_standalone_session_reads_through_the_daemon(self):
+        self.initialize()
+        self.state.setProperty("daemon", "/fixture/daemon")
+        # Plasma keeps the Python helper even if a daemon is configured.
+        call(self.state, "refresh", True)
+        self.assertEqual(value(self.reader, "command"), ["python3", "/fixture/bridge.py", "status"])
+        self.complete(FULL)
+        self.state.setProperty("standaloneMode", True)
+        call(self.state, "refresh", True)
+        self.assertEqual(value(self.reader, "command"), ["/fixture/daemon", "--device-status", "status"])
+        self.complete(FULL)
+        call(self.state, "refresh", False)
+        self.assertEqual(value(self.reader, "command"), ["/fixture/daemon", "--device-status", "glance"])
+        self.complete({"wifi": FULL["wifi"], "dnd": None})
+        self.state.setProperty("eventFields", {"wifi": {"enabled": True, "name": "fixture"}})
+        QTest.qWait(10)
+        call(self.state, "refresh", True)
+        self.assertEqual(value(self.reader, "command"), ["/fixture/daemon", "--device-status", "status", "wifi"])
 
     def test_live_radio_overlay_and_fallback_read(self):
         self.initialize()

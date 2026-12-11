@@ -5,19 +5,51 @@ on:
     tags: ['**']
     paths:
       - 'protocols/marshmallow-window-workspace-v1.xml'
+      - 'protocols/marshmallow-group-control-v1.xml'
+      - 'compositor/**'
+      - 'data/kwin/tabbox/org.marshmallow.switcher/contents/fonts/NanumSquareRoundR.ttf'
       - 'companion-shell/standalone/**'
+      - 'tests/qml_js_loader.js'
+      - 'tests/test_marshmallow_backend.js'
       - 'tests/test_standalone_logic.js'
       - '.github/workflows/standalone-rust.yml'
   pull_request:
     paths:
       - 'protocols/marshmallow-window-workspace-v1.xml'
+      - 'protocols/marshmallow-group-control-v1.xml'
+      - 'compositor/**'
+      - 'data/kwin/tabbox/org.marshmallow.switcher/contents/fonts/NanumSquareRoundR.ttf'
       - 'companion-shell/standalone/**'
+      - 'tests/qml_js_loader.js'
+      - 'tests/test_marshmallow_backend.js'
       - 'tests/test_standalone_logic.js'
       - '.github/workflows/standalone-rust.yml'
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
+  headless-window-contract:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      - name: Install headless Wayland and Qt client dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y pkg-config libwayland-dev libxkbcommon-dev libpixman-1-dev libegl-dev xkb-data libgl1 libegl1 libxkbcommon-x11-0 python3-venv
+          python3 -m venv "$RUNNER_TEMP/window-contract-qt"
+          "$RUNNER_TEMP/window-contract-qt/bin/python" -m pip install --disable-pip-version-check PySide6-Essentials==6.12.1
+          echo "$RUNNER_TEMP/window-contract-qt/bin" >> "$GITHUB_PATH"
+      - name: Build the compositor and window daemon
+        run: |
+          cargo build --locked --manifest-path compositor/Cargo.toml --bin marshmallow-compositor
+          cargo build --locked --manifest-path companion-shell/standalone/rust/Cargo.toml --bin marshmallow-daemon
+      - name: Verify live Rust window records and workspace commands
+        env:
+          MARSHMALLOW_REQUIRE_HEADLESS: '1'
+        run: |
+          python3 -c 'from PySide6.QtWidgets import QApplication, QLabel'
+          node --test tests/test_marshmallow_backend.js
   protocol:
     runs-on: ubuntu-24.04
     timeout-minutes: 15

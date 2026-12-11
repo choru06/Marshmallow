@@ -1,0 +1,273 @@
+// SPDX-License-Identifier: MIT
+//! Session verbs of `--helper`: lock, lock and suspend, log out, restart and
+//! power off, and what the control center may offer. KWin keeps bridge.py.
+//! Nothing suspends unless the lock is confirmed, immediately before the request.
+use super::{shell_helpers::{on_bus, refusal, which, Refusal, Reply}, LOGIN_MANAGER, LOGIN_PATH};
+use crate::{auto_lock::{local_session, locker_plan, managed_endpoint, managed_ready, managed_request, swaylock, timed, Context, Plan}, capture};
+use serde_json::{json, Value};
+use std::{env, ffi::CString, fs::{File, OpenOptions}, io, os::{fd::{AsRawFd, FromRawFd}, unix::{fs::{FileExt, MetadataExt, OpenOptionsExt},
+          process::CommandExt}}, path::{Path, PathBuf}, process::{Child, Command, Stdio}, thread, time::{Duration, Instant}};
+use zbus::{Connection, Proxy};
+
+const NO_LOCKER: Refusal = refusal("lock-unavailable", "이 세션에서 사용할 수 있는 잠금 도구를 찾지 못했습니다.");
+const NO_LOCK: Refusal = refusal("lock-unconfirmed", "잠금 요청을 확인하지 못했습니다. 컴포지터 및 잠금 도구를 확인하세요.");
+const NO_SUSPEND: Refusal = refusal("suspend-unavailable", "현재 세션에서 절전 권한을 확인하지 못했습니다.");
+const SUSPEND_CHANGED: Refusal = refusal("suspend-unavailable", "잠금 이후 세션 또는 절전 권한이 변경되었습니다.");
+const SUSPEND_FAILED: Refusal = refusal("suspend-unconfirmed", "절전 요청을 확인하지 못했습니다. 잠금은 유지될 수 있습니다.");
+const NO_POWER: Refusal = refusal("power-unavailable", "현재 로컬 세션에서 전원 제어 권한을 확인하지 못했습니다.");
+const NO_LOGOUT: Refusal = refusal("session-unsupported", "독립 세션 종료 기능을 사용할 수 없습니다.");
+
+fn variable(name: &str) -> String { env::var(name).unwrap_or_default() }
+
+fn control() -> (PathBuf, PathBuf) {
+    (variable("XDG_RUNTIME_DIR").into(), variable("MARSHMALLOW_SESSION_CONTROL").into())
+}
+
+fn managed() -> bool { let (runtime, endpoint) = control(); managed_ready(&runtime, &endpoint) }
+
+fn locker() -> Option<PathBuf> {
+    let plan = locker_plan(&variable("WAYLAND_DISPLAY"), &variable("MARSHMALLOW_LOCKER"), &variable("MARSHMALLOW_COMPOSITOR"));
+    if plan == Some(Plan::Swaylock) { which("swaylock") } else { None }
+}
+
+/// `#rrggbb` without its hash.
+fn color(value: &str) -> Option<&str> {
+    let value = value.strip_prefix('#').unwrap_or(value);
+    (value.len() == 6 && value.bytes().all(|byte| byte.is_ascii_hexdigit())).then_some(value)
+}
+
+/// Whether logind lets this session do it without asking for a password.
+async fn can(conn: &Connection, context: &Context, method: &str) -> bool {
+    let asked = timed(async {
+        let manager = Proxy::new(conn, context.owner.as_str(), LOGIN_PATH, LOGIN_MANAGER).await?;
+        manager.call::<_, _, String>(format!("Can{method}"), &()).await
+    }).await;
+    asked.is_ok_and(|reply| reply == "yes")
+}
+
+/// The caller's session if logind allows `method` in it.
+async fn allowed(conn: &Connection, method: &str) -> Option<Context> {
+    let context = timed(local_session(conn)).await.ok().flatten()?;
+    can(conn, &context, method).await.then_some(context)
+}
+
+/// Ask logind once, never interactively.
+async fn request(conn: &Connection, context: &Context, method: &'static str) -> zbus::Result<()> {
+    let manager = Proxy::new(conn, context.owner.as_str(), LOGIN_PATH, LOGIN_MANAGER).await?;
+    tokio::time::timeout(Duration::from_secs(10), manager.call(method, &(false,))).await
+        .unwrap_or_else(|_| Err(zbus::Error::Failure("no reply".into())))
+}
+
+fn power(method: &'static str) -> Reply<Value> {
+    on_bus(Duration::from_secs(25), async {
+        let conn = Connection::system().await?;
+        let Some(context) = allowed(&conn, method).await else { return Ok(Err(NO_POWER)) };
+        Ok(request(&conn, &context, method).await.map(|()| Value::Null)
+            .map_err(|_| refusal("power-unconfirmed", "전원 요청을 확인하지 못했습니다. 잠시 후 다시 시도하세요.")))
+    }).unwrap_or(Err(NO_POWER))
+}
+
+fn logout() -> Reply<Value> {
+    let (runtime, endpoint) = control();
+    if managed_request(&runtime, &endpoint, "logout", b"accepted\n") { Ok(Value::Null) } else { Err(NO_LOGOUT) }
+}
+
+fn lock(background: &str, ring: &str) -> Reply<Value> {
+    let (background, ring) = color(background).zip(color(ring)).ok_or(NO_LOCK)?;
+    let locker = locker().ok_or(NO_LOCKER)?;
+    swaylock(&locker, background, ring).map(|()| Value::Null).map_err(|_| NO_LOCK)
+}
+
+/// One suspend transaction at a time, beside the supervisor socket.
+fn suspend_guard() -> Option<File> {
+    let (runtime, endpoint) = control();
+    let endpoint = managed_endpoint(&runtime, &endpoint)?;
+    let file = OpenOptions::new().read(true).write(true).create(true).truncate(false).mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(endpoint.parent()?.join("suspend.lock")).ok()?;
+    let info = file.metadata().ok()?;
+    // SAFETY: no arguments; then an owned descriptor.
+    let uid = unsafe { libc::getuid() };
+    if !info.is_file() || info.uid() != uid || info.nlink() != 1 || info.mode() & 0o077 != 0 { return None; }
+    (unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0).then_some(file)
+}
+
+/// An unlinked file, not a pipe: a late write must not kill a locker that may
+/// already hold the screen.
+fn ready_file() -> io::Result<File> {
+    let name = CString::new("mm-lock-ready")?;
+    // SAFETY: a valid C string; the new descriptor is owned below. It stays
+    // inheritable, for the locker.
+    let fd = unsafe { libc::memfd_create(name.as_ptr(), 0) };
+    if fd < 0 { return Err(io::Error::last_os_error()); }
+    // SAFETY: just created and owned by nobody else.
+    Ok(unsafe { File::from_raw_fd(fd) })
+}
+
+/// Lock in the foreground and wait for the compositor's confirmation. The
+/// child is returned so that its life can be checked, and is never stopped:
+/// an uncertain locker may already have locked the session.
+fn start_locker(executable: &Path, background: &str, ring: &str, limit: Duration) -> Reply<Child> {
+    const UNREADY: Refusal = refusal("lock-unconfirmed", "잠금 도구의 준비 신호를 확인하지 못했습니다.");
+    let (background, ring) = color(background).zip(color(ring)).ok_or(UNREADY)?;
+    let ready = ready_file().map_err(|_| UNREADY)?;
+    let mut command = Command::new(executable);
+    // No user config: it could daemonize or move the readiness descriptor.
+    command.args(["--config", "/dev/null", "--ready-fd", &ready.as_raw_fd().to_string(), "--color", background, "--ring-color", ring])
+        .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    // SAFETY: setsid is async-signal-safe and touches no parent state.
+    unsafe {
+        command.pre_exec(|| if libc::setsid() == -1 { Err(io::Error::last_os_error()) } else { Ok(()) });
+    }
+    let mut child = command.spawn().map_err(|_| UNREADY)?;
+    let deadline = Instant::now() + limit;
+    loop {
+        if !alive(&mut child) { return Err(refusal("lock-unconfirmed", "잠금 도구가 준비 신호를 보내기 전에 종료했습니다.")); }
+        let mut signal = [0; 2];
+        match ready.read_at(&mut signal, 0) {
+            Ok(0) => (),
+            Ok(1) if signal[0] == b'\n' && alive(&mut child) => return Ok(child),
+            _ => return Err(refusal("lock-unconfirmed", "잠금 준비 신호를 확인하지 못했습니다.")),
+        }
+        if Instant::now() >= deadline {
+            return Err(refusal("lock-unconfirmed", "잠금 준비 시간이 초과되었습니다. 잠금은 유지될 수 있습니다."));
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn alive(child: &mut Child) -> bool { matches!(child.try_wait(), Ok(None)) }
+
+/// The shell's own lock screen: only a compositor-confirmed lock is "secure".
+fn shell_locked(shell: &Path) -> bool {
+    let Some(qs) = which("qs") else { return false };
+    let mut command = Command::new(qs);
+    command.args(["ipc", "--path"]).arg(shell).args(["call", "marshmallow", "lockState"]).stdin(Stdio::null());
+    matches!(super::shell_helpers::run_tool(command, Duration::from_secs(3), 4096),
+        Some((0, raw)) if String::from_utf8_lossy(&raw).trim() == "secure")
+}
+
+/// Suspend only after `secure` confirmed a lock; it is asked once more at the end.
+fn suspend(mut secure: impl FnMut() -> Reply<()>, mut still_secure: impl FnMut() -> Reply<()>) -> Reply<Value> {
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|_| SUSPEND_FAILED)?;
+    let conn = runtime.block_on(timed(Connection::system())).map_err(|_| NO_SUSPEND)?;
+    let context = runtime.block_on(allowed(&conn, "Suspend")).ok_or(NO_SUSPEND)?;
+    let _guard = suspend_guard().ok_or(SUSPEND_FAILED)?;
+    secure()?;
+    if !managed() || runtime.block_on(allowed(&conn, "Suspend")).as_ref() != Some(&context) { return Err(SUSPEND_CHANGED); }
+    still_secure()?;
+    runtime.block_on(request(&conn, &context, "Suspend")).map(|()| Value::Null).map_err(|_| SUSPEND_FAILED)
+}
+
+fn lock_and_suspend(background: &str, ring: &str) -> Reply<Value> {
+    let locker = locker().filter(|_| managed()).ok_or(refusal("suspend-unavailable", "관리 세션과 지원되는 잠금 도구가 필요합니다."))?;
+    let child = std::cell::RefCell::new(None);
+    suspend(|| {
+        *child.borrow_mut() = Some(start_locker(&locker, background, ring, Duration::from_secs(8))?);
+        Ok(())
+    }, || {
+        if child.borrow_mut().as_mut().is_some_and(alive) { Ok(()) }
+        else { Err(refusal("suspend-unconfirmed", "절전 직전에 잠금 도구가 종료되었습니다.")) }
+    })
+}
+
+/// After the shell locked itself (LockRouter.qml).
+fn suspend_locked(shell: &Path) -> Reply<Value> {
+    if !managed() { return Err(refusal("suspend-unavailable", "관리 세션에서만 잠금 후 절전할 수 있습니다.")); }
+    let confirm = |failed: Refusal| if shell_locked(shell) { Ok(()) } else { Err(failed) };
+    suspend(|| confirm(refusal("suspend-unconfirmed", "잠금 상태를 확인하지 못해 절전하지 않았습니다.")),
+            || confirm(refusal("suspend-unconfirmed", "절전 직전에 잠금 상태를 확인하지 못했습니다.")))
+}
+
+/// What can be offered now; every action checks again when chosen.
+fn capabilities() -> Value {
+    let (managed, capture, powers) = thread::scope(|scope| {
+        let managed = scope.spawn(managed);
+        let capture = scope.spawn(capture::available);
+        let powers = on_bus(Duration::from_secs(9), async {
+            let conn = Connection::system().await?;
+            let Some(context) = timed(local_session(&conn)).await.ok().flatten() else { return Ok([false; 3]) };
+            let (suspend, reboot, off) = tokio::join!(can(&conn, &context, "Suspend"), can(&conn, &context, "Reboot"), can(&conn, &context, "PowerOff"));
+            Ok([suspend, reboot, off])
+        }).unwrap_or([false; 3]);
+        (managed.join().unwrap_or(false), capture.join().unwrap_or(false), powers)
+    });
+    offer(managed, capture, powers, locker().is_some())
+}
+
+fn offer(managed: bool, capture: bool, [suspend, reboot, off]: [bool; 3], locker: bool) -> Value {
+    // Suspending needs the managed session's guard.
+    let suspend = suspend && managed;
+    let session: Vec<&str> = [("lock", locker), ("logout", managed), ("suspend", suspend && locker), ("reboot", reboot), ("poweroff", off)]
+        .into_iter().filter_map(|(name, offered)| offered.then_some(name)).collect();
+    json!({"shortcuts": [], "homeAction": "", "session": session, "nativeSuspend": suspend, "capture": capture, "modules": [],
+           "pairing": false, "notifications": false, "windowState": false, "pending": []})
+}
+
+pub(super) fn dispatch(args: &[&str]) -> Option<Reply<Value>> {
+    const PAPER: &str = "f9eef1";
+    const BERRY: &str = "a64368";
+    if env::var("MARSHMALLOW_STANDALONE").as_deref() != Ok("1") || variable("MARSHMALLOW_COMPOSITOR") == "kwin" { return None; }
+    Some(match args {
+        ["capabilities"] => Ok(capabilities()),
+        ["session", "lock"] => lock(PAPER, BERRY),
+        ["session", "lock", background, ring] => lock(background, ring),
+        ["session", "suspend"] => lock_and_suspend(PAPER, BERRY),
+        ["session", "suspend", background, ring] => lock_and_suspend(background, ring),
+        ["session", "suspend-locked", shell] => suspend_locked(Path::new(shell)),
+        ["session", "logout"] => logout(),
+        ["session", "reboot"] => power("Reboot"),
+        ["session", "poweroff"] => power("PowerOff"),
+        _ => return None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{fs, os::unix::fs::PermissionsExt};
+
+    #[test]
+    fn only_possible_actions_are_offered() {
+        let all = offer(true, true, [true; 3], true);
+        assert_eq!(all["session"], json!(["lock", "logout", "suspend", "reboot", "poweroff"]));
+        assert_eq!((&all["nativeSuspend"], &all["capture"], &all["pending"]), (&json!(true), &json!(true), &json!([])));
+        // The shell's own lock can suspend without swaylock.
+        let native = offer(true, false, [true, false, false], false);
+        assert_eq!((&native["session"], &native["nativeSuspend"]), (&json!(["logout"]), &json!(true)));
+        let unmanaged = offer(false, false, [true; 3], true);
+        assert_eq!((&unmanaged["session"], &unmanaged["nativeSuspend"]), (&json!(["lock", "reboot", "poweroff"]), &json!(false)));
+    }
+
+    #[test]
+    fn colors_are_six_hex_digits() {
+        assert_eq!(color("#f9eef1"), Some("f9eef1"));
+        for bad in ["", "#", "fff", "#ff00ff00", "--color", "gggggg"] { assert_eq!(color(bad), None, "{bad}"); }
+    }
+
+    /// Stands in for swaylock: `$4` is the readiness descriptor.
+    fn script(name: &str, body: &str) -> PathBuf {
+        let path = env::temp_dir().join(format!("mm-locker-{name}-{}", std::process::id()));
+        fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+    fn start(name: &str, body: &str) -> Reply<Child> {
+        let path = script(name, body);
+        let result = start_locker(&path, "f9eef1", "#a64368", Duration::from_secs(1));
+        fs::remove_file(path).unwrap();
+        result
+    }
+
+    #[test]
+    fn a_locker_counts_only_once_it_reports_the_lock_and_still_runs() {
+        let mut child = start("ready", "eval \"echo >/proc/self/fd/$4\"; exec sleep 5").unwrap();
+        assert!(alive(&mut child));
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert!(!alive(&mut child));
+        for (name, body) in [("dead", "exit 0"), ("wrong", "eval \"echo no >/proc/self/fd/$4\"; exec sleep 2"), ("silent", "exec sleep 2")] {
+            assert_eq!(start(name, body).unwrap_err().code, "lock-unconfirmed", "{name}");
+        }
+        assert!(start_locker(Path::new("/missing"), "f9eef1", "a64368", Duration::from_secs(1)).is_err());
+    }
+}

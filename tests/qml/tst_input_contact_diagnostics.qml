@@ -63,6 +63,28 @@ Item {
                 card.heldKeySourcesChanged.disconnect(handoff);
             }
         }
+        function test_observation_reset_retires_pending_source_publication() {
+            let reset=false;
+            const handoff=()=>{
+                if (reset || card.observation.held.length===0) return;
+                reset=true;
+                card.newSession();
+            };
+            card.observationChanged.connect(handoff);
+            try {
+                const event={nativeScanCode:30,key:Qt.Key_A,modifiers:Qt.NoModifier,isAutoRepeat:false,accepted:false};
+                card.handleKey(event,true);
+                verify(event.accepted);
+                verify(reset);
+                compare(card.heldKeySources.length,0);
+                compare(card.observation.held.length,0);
+                compare(card.observation.seen.length,0);
+                card.handleKey(event,false);
+                verify(!event.accepted);
+            } finally {
+                card.observationChanged.disconnect(handoff);
+            }
+        }
         function test_mouse_is_not_touch_and_touch_is_not_mouse() {
             const pad=part("inputCheckTouchPad");
             mouseClick(pad,30,30);

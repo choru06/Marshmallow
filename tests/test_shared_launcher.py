@@ -117,6 +117,43 @@ def stop_shells(path):
                     self.assertIn('배포 파일을 읽을 수 없습니다: standalone/SwitcherLayout.js', result.stderr)
                     self.assertEqual(calls, [], 'must fail before invoking qs or the bridge')
 
+    def test_daemon_resolution_matches_preflight_and_child_environment(self):
+        built = self.shell.parent / 'build/standalone-rust/release/marshmallow-daemon'
+        on_path = self.tools / 'marshmallow-daemon'
+        override = self.root / 'explicit daemon'
+        for path in (built, override):
+            self.script(path, 'exit 0\n')
+        self.script(self.tools / 'qs', 'printf "qs:%s:%s\\n" "$1" "$MARSHMALLOW_DAEMON" >> "$LOG"\n')
+        # Explicit selection wins. Otherwise use the bundle, source build,
+        # and PATH in the same order as standalone/start.sh and --check.
+        for supplied, expected, remove in (
+                (str(override), override, None),
+                (os.path.relpath(override), override, None),
+                ('', self.daemon, None),
+                ('', built, self.daemon),
+                ('', on_path, built)):
+            if remove is not None:
+                remove.unlink()
+            if expected == on_path:
+                self.script(on_path, 'exit 0\n')
+            for mode in ('--check', '--run'):
+                with self.subTest(mode=mode, expected=expected):
+                    result, calls = self.launch(mode, MARSHMALLOW_DAEMON=supplied)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    arg = '--version' if mode == '--check' else '--no-duplicate'
+                    self.assertEqual(calls, ['qs:' + arg + ':' + str(expected)])
+                    if mode == '--check':
+                        self.assertIn(str(expected), result.stdout)
+
+    def test_explicit_missing_daemon_does_not_fall_back(self):
+        for path in (self.root / 'missing', self.daemon.parent):
+            for mode in ('--check', '--run'):
+                with self.subTest(mode=mode, path=path):
+                    result, calls = self.launch(mode, MARSHMALLOW_DAEMON=str(path))
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn('Rust', result.stderr)
+                    self.assertEqual(calls, [])
+
     def test_standalone_preflight_requires_daemon(self):
         self.daemon.unlink()
         result, calls = self.launch('--check')

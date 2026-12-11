@@ -47,6 +47,46 @@ function fixture() {
         seeWindows(ids) { state.visibleAppIds = ids; api.pruneWindowWaits(now); }};
 }
 
+// The helpers a themed launch checks, with Quickshell and the file system replaced.
+function styledFixture(overrides = {}) {
+    const native = "/usr/bin/dolphin";
+    const desktop = "/usr/share/applications/org.kde.dolphin.desktop";
+    const state = Object.assign({
+        dark: false, files: {
+            ["file://" + desktop]: "[Desktop Entry]\nType=Application\nExec=dolphin %u\n",
+            "/shell/../apps/styles/Mint.qss": "QWidget {}", "/shell/../apps/styles/MintDark.qss": "QWidget {}"
+        },
+        readFile: path => state.files[path] || "",
+        StandardPaths: {ApplicationsLocation: 0,
+            findExecutable: name => name === "dolphin" ? "file://" + native : "", locate: () => "file://" + desktop},
+        Quickshell: {shellPath: path => "/shell/" + path}
+    }, overrides);
+    const functions = ["usesNativeExec", "isBaseCommand", "styledCommand"].map(name => {
+        const start = source.indexOf("    function " + name + "(");
+        return source.slice(start, source.indexOf("\n    }", start) + 6)
+            .replace(/: (var|bool|string|DesktopEntry)(?=[,)\s])/g, "");
+    });
+    const styled = new Function("state", "with (state) {\n" + functions.join("\n") + "\nreturn styledCommand; }")(state);
+    return {state, run: (flavour = "Mint") => styled({id: "org.kde.dolphin", runInTerminal: false,
+        command: ["dolphin"], execString: "dolphin %u"}, flavour)};
+}
+
+test("a themed app starts directly, without a Python helper", () => {
+    assert.deepEqual(styledFixture().run(), ["/usr/bin/dolphin", "-stylesheet", "/shell/../apps/styles/Mint.qss"]);
+    assert.deepEqual(styledFixture({dark: true}).run(),
+        ["/usr/bin/dolphin", "-stylesheet", "/shell/../apps/styles/MintDark.qss"]);
+});
+
+test("a themed launch falls back to the original entry when its style or program is not the expected one", () => {
+    const missing = styledFixture();
+    delete missing.state.files["/shell/../apps/styles/Mint.qss"];
+    assert.equal(missing.run(), null);
+    assert.equal(styledFixture().run("Unknown"), null);
+    const personal = styledFixture();
+    personal.state.StandardPaths.findExecutable = () => "file:///home/me/bin/dolphin";
+    assert.equal(personal.run(), null);
+});
+
 test("same desktop ID cannot queue another launch while active or waiting", () => {
     const f = fixture();
     f.click("a"); f.click("a"); f.click("b"); f.click("b");

@@ -314,6 +314,54 @@ Item {
             wait(20);
             compare(fixture.requests.length,1);
         }
+        function test_arrival_publication_cancel_does_not_advance() {
+            verify(preset.restore());
+            fixture.ack(true);
+            let nested=null, stopped=false;
+            const cancel=()=>{
+                if (!preset.pendingEntry && !stopped) {
+                    stopped=true;
+                    preset.stop();
+                    fixture.snapshot=root.snapshot("niri:2","niri:1");
+                    nested=preset.restore();
+                }
+            };
+            preset.pendingEntryChanged.connect(cancel);
+            try {
+                fixture.snapshot=root.snapshot("niri:1","niri:1");
+                verify(stopped);
+                compare(nested,false);
+                verify(!preset.busy);
+                verify(preset.message.includes("중단"));
+                wait(20);
+                compare(fixture.requests.length,1);
+            } finally { preset.pendingEntryChanged.disconnect(cancel); }
+            verify(preset.restore());
+            compare(fixture.requests.length,2);
+        }
+        function test_acknowledgement_observer_cancels_or_observes_before_deadline() {
+            verify(preset.restore());
+            const cancel=()=>{ if (preset.acknowledged) preset.stop(); };
+            preset.acknowledgedChanged.connect(cancel);
+            try {
+                fixture.ack(true);
+                verify(!preset.busy);
+                verify(!preset.observationDeadline.running);
+                verify(preset.message.includes("중단"));
+            } finally { preset.acknowledgedChanged.disconnect(cancel); }
+            verify(preset.restore());
+            const arrive=()=>{
+                if (preset.acknowledged) fixture.snapshot=root.snapshot("niri:1","niri:1");
+            };
+            preset.acknowledgedChanged.connect(arrive);
+            try {
+                fixture.ack(true);
+                compare(preset.pendingOwner,null);
+                compare(preset.confirmed,1);
+                verify(!preset.observationDeadline.running);
+                tryVerify(()=>fixture.requests.length===3);
+            } finally { preset.acknowledgedChanged.disconnect(arrive); }
+        }
         function test_ack_without_observation_times_out() {
             preset.observationDeadline.interval=30;
             verify(preset.restore());

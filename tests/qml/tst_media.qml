@@ -863,6 +863,37 @@ Item {
             compare(first.position, 0);
             compare(first.positionWrites, 1);
         }
+        function test_seek_terminal_publication_retires_restored_plane_data() {
+            return [{tag:"editing"}, {tag:"moved"}];
+        }
+        function test_seek_terminal_publication_retires_restored_plane(data) {
+            const slider = progress.slider;
+            mousePress(slider, sliderX(0.125), slider.height / 2);
+            mouseMove(slider, sliderX(0.75), slider.height / 2);
+            verify(progress.editing && progress.movedDuringEdit);
+            let revoked = false;
+            const change = () => {
+                if (revoked) return;
+                revoked = true;
+                first.length = 120;
+                first.length = 240;
+                verify(!progress.beginEdit());
+            };
+            const signal = data.tag === "editing" ? progress.editingChanged : progress.movedDuringEditChanged;
+            signal.connect(change);
+            try {
+                mouseRelease(slider, sliderX(0.75), slider.height / 2);
+            } finally {
+                signal.disconnect(change);
+            }
+            verify(revoked);
+            compare(first.positionWrites, 0);
+            compare(progress.editing, false);
+            compare(progress.terminalEdit, null);
+            verify(progress.jumpTo(80));
+            compare(first.position, 80);
+            compare(first.positionWrites, 1);
+        }
         function test_same_track_duration_change_discards_in_progress_seek() {
             const slider = progress.slider;
             const key = media.trackKey;

@@ -1,4 +1,5 @@
 """The startup harness rejects incomplete/misordered observations."""
+import json
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -9,7 +10,7 @@ from benchmark_native_startup import PHASES, validate_sample, percentiles, summa
 class StartupBenchmarkTests(unittest.TestCase):
     def record(self):
         return {'app': 'files', 'mode': 'offscreen-software', 'qt': '6.12.1',
-                'verified': True, 'timestamps_ns': dict(zip(PHASES, (11, 12, 13, 14, 15, 16, 17)))}
+                'verified': True, 'settings_fixture': 'absent', 'settings_verified': False, 'timestamps_ns': dict(zip(PHASES, (11, 12, 13, 14, 15, 16, 17)))}
 
     def test_data_may_follow_or_precede_first_frame(self):
         for first, data in [(12, 13), (13, 12)]:
@@ -50,6 +51,28 @@ class StartupBenchmarkTests(unittest.TestCase):
             summarize([first, second])
 
 
+    def test_configured_sample_requires_verified_theme_and_separate_cohort(self):
+        row = self.record()
+        row['settings_fixture'] = 'custom-theme'
+        with self.assertRaisesRegex(ValueError, 'settings fixture'):
+            validate_sample(row, 10)
+        row['settings_verified'] = True
+        configured = validate_sample(row, 10)
+        with self.assertRaises(ValueError):
+            summarize([validate_sample(self.record(), 10), configured])
+
+    def test_configured_theme_contract(self):
+        theme = dict(flavour='Mint', dark=True, radius=24, fontChoice='rounded',
+                     highContrast=True, paletteSource='shared', motionAvailable=True,
+                     reducedMotion=False, fontFamily='fixture',
+                     pageMotionSettings={'reducedMotion': False,
+                                         'motionOverrides': harness.CUSTOM_SHELL_SETTINGS['motionOverrides']})
+        harness.verify_theme_fixture(theme)
+        for key in ('paletteSource', 'motionAvailable', 'fontFamily', 'pageMotionSettings'):
+            with self.assertRaises(ValueError):
+                harness.verify_theme_fixture({**theme, key: None if key != 'pageMotionSettings' else {}})
+
+
 class ProfileModeTests(unittest.TestCase):
     def test_fresh_and_primed_profiles_are_separate_and_cleaned(self):
         seen = []
@@ -84,6 +107,26 @@ class ProfileModeTests(unittest.TestCase):
                 sample_launch(Path('.'), 'calculator', 'primed', prime)
             launch.assert_called_once()
         self.assertEqual(prime, [])
+
+    def test_configured_profiles_are_private_and_primed_without_rewriting(self):
+        seen, prime = [], []
+        def observe(root, app, env):
+            self.assertEqual(env['MM_STARTUP_SETTINGS_FIXTURE'], 'custom-theme')
+            path = Path(env['XDG_CONFIG_HOME']) / 'marshmallow-touch.json'
+            self.assertEqual(json.loads(path.read_text()), harness.CUSTOM_SHELL_SETTINGS)
+            seen.append(path)
+            return {'fixture': str(path)}
+        with patch.object(harness, 'launch', side_effect=observe):
+            sample_launch(Path('.'), 'calculator', 'fresh', prime, 'custom-theme')
+            self.assertEqual(prime, [])
+            sample_launch(Path('.'), 'calculator', 'primed', prime, 'custom-theme')
+        self.assertEqual(len(prime), 1)
+        self.assertEqual(seen[1], seen[2])
+        self.assertNotEqual(seen[0], seen[1])
+        self.assertTrue(all(not path.exists() for path in seen))
+        with harness.profile_environment('calculator') as env:
+            self.assertFalse((Path(env['XDG_CONFIG_HOME']) / 'marshmallow-touch.json').exists())
+
 
     def test_compare_does_not_fabricate_missing_p99(self):
         baseline = {'files': {'ready_frame': dict(count=2, p50=10, p95=20, p99=None)}}
