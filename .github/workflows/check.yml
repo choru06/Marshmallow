@@ -274,6 +274,14 @@ jobs:
           persist-credentials: false
       - name: Qt 6.10 셸 호환성 / Qt 6.10 shell compatibility
         shell: bash
+        env:
+          # Qt 6.10's QV4 JIT crashes in GC stack scanning partway through the
+          # controls suite (SIGSEGV in MemoryManager::collectFromJSStack, still
+          # present in 6.10.3, the last 6.10 release). Every test still runs;
+          # only the JIT is off here. The shell-components job keeps JIT
+          # coverage on PySide6 6.12.1, and the step below still collects a
+          # native-JIT backtrace if this lane ever crashes.
+          QV4_FORCE_INTERPRETER: "1"
         run: |
           sudo apt-get update
           sudo apt-get install --no-install-recommends -y libgl1 libegl1
