@@ -143,7 +143,8 @@ Scope {
     Process {
         id: worker
         objectName: "imeWorker"
-        command: ["python3", "-B", Quickshell.shellPath("kimpanel_bridge.py")]
+        readonly property string daemon: Quickshell.env("MARSHMALLOW_DAEMON") || ""
+        command: daemon ? [daemon, "--kimpanel"] : ["python3", "-B", Quickshell.shellPath("kimpanel_bridge.py")]
         stdinEnabled: true
         stdout: SplitParser {
             onRead: line => {

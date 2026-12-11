@@ -2,11 +2,11 @@
 //! One-shot shell helpers: `--helper VERB ARGS...` prints one JSON reply.
 //! Verbs and replies match bridge.py (and recording_result.py, session_extras.py)
 //! which they replace in the standalone session. See BridgeRequestLogic.js.
-use super::{device_status, favorite_folders, file_preview, recent_files, session_actions, snap_zones, storage, unique_owner, NM, NM_PATH};
+use super::{app_icons, device_status, favorite_folders, file_preview, recent_files, session_actions, snap_zones, storage, unique_owner, wifi_nearby, NM, NM_PATH};
 use crate::{auto_lock::boottime, capture::{file_uri, hand_off, resolve, wait_child, which_in, Waited}};
 use serde_json::{json, Value};
 use std::{collections::{BTreeSet, HashMap}, env, fs::{self, File, OpenOptions}, future::Future, io::{self, Read},
-          net::IpAddr, os::{fd::AsRawFd, unix::{ffi::OsStrExt, fs::{FileExt, MetadataExt, OpenOptionsExt}}},
+          net::IpAddr, os::{fd::AsRawFd, unix::{ffi::OsStrExt, fs::{FileExt, MetadataExt, OpenOptionsExt}, process::CommandExt}},
           path::{Path, PathBuf}, process::{Child, Command, Stdio}, thread, time::{Duration, Instant, SystemTime}};
 use tokio::time::timeout;
 use zbus::{Connection, Proxy, zvariant::OwnedValue};
@@ -72,7 +72,7 @@ pub(super) fn run_tool(mut command: Command, limit: Duration, max: usize) -> Opt
 
 pub(super) fn which(name: &str) -> Option<PathBuf> { which_in(env::var_os("PATH").as_deref(), name) }
 
-fn tool(name: &str, args: &[&str], limit: Duration, max: usize) -> Option<(i32, Vec<u8>)> {
+pub(super) fn tool(name: &str, args: &[&str], limit: Duration, max: usize) -> Option<(i32, Vec<u8>)> {
     let mut command = Command::new(which(name)?);
     command.args(args).stdin(Stdio::null());
     run_tool(command, limit, max)
@@ -731,6 +731,33 @@ fn set_mic(mute: &str) -> Reply<Value> {
     Ok(json!({"mic": mic()}))
 }
 
+// ---- app appearance --------------------------------------------------------------
+
+/// Nothing has been customized: no state file, or an empty one. Anything else
+/// is left to the app lab, which validates it.
+fn no_overrides(data: &Path) -> bool {
+    let Ok(folder) = data.canonicalize().map(|data| data.join("marshmallow")) else { return !data.exists() };
+    let lab = folder.join("app-lab");
+    if [&folder, &lab].into_iter().any(|path| fs::symlink_metadata(path).is_ok_and(|info| !info.is_dir())) { return false; }
+    match OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(lab.join("state.json")) {
+        Err(error) => error.kind() == io::ErrorKind::NotFound,
+        Ok(file) => {
+            let mut raw = Vec::new();
+            file.metadata().is_ok_and(|info| info.is_file()) && file.take(4096).read_to_end(&mut raw).is_ok()
+                && serde_json::from_slice::<Value>(&raw).is_ok_and(|state| state == json!({"version": 1, "icons": {}, "profiles": {}}))
+        }
+    }
+}
+
+fn app_overrides(lab: &str, emit: fn(&Value) -> io::Result<()>) -> io::Result<u8> {
+    let data = env::var_os("XDG_DATA_HOME").map(PathBuf::from).filter(|path| path.is_absolute())
+        .or_else(|| home().map(|home| home.join(".local/share")));
+    if data.is_some_and(|data| no_overrides(&data)) {
+        return emit(&json!({"ok": true, "icons": {}, "profiles": {}})).map(|()| 0);
+    }
+    Err(Command::new("python3").arg(lab).args(["--request", r#"{"op":"overrides"}"#]).exec())
+}
+
 // ---- dispatch ------------------------------------------------------------------
 
 /// None for anything that is not exactly one known request.
@@ -766,6 +793,7 @@ fn dispatch(args: &[String]) -> Option<Reply<Value>> {
         ["network-addresses"] => network_addresses(),
         ["network-routing"] => Ok(network_routing()),
         ["network-connectivity-check"] => Ok(connectivity_check()),
+        ["wifi-nearby"] => wifi_nearby::scan(),
         ["time-settings"] => time_settings(None),
         ["time-settings", kind, target, expected] => time_settings(Some((kind, target, expected))),
         ["recording", kind @ ("inspect" | "play"), path] => recording(kind, path),
@@ -777,6 +805,14 @@ fn dispatch(args: &[String]) -> Option<Reply<Value>> {
 pub fn run(args: &[String], emit: fn(&Value) -> io::Result<()>) -> io::Result<u8> {
     if let Some(("snap-zones", rest)) = args.split_first().map(|(verb, rest)| (verb.as_str(), rest)) {
         return emit(&snap_zones::run(&rest.iter().map(String::as_str).collect::<Vec<_>>())).map(|()| 0);
+    }
+    let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    match words[..] {
+        ["icons", ref rest @ ..] => return match app_icons::run(rest) { Some(value) => emit(&value).map(|()| 0), None => Ok(2) },
+        ["app-overrides", lab] => return app_overrides(lab, emit),
+        // Whether each program is installed.
+        ["which", ref names @ ..] => return emit(&names.iter().map(|name| which(name).is_some()).collect()).map(|()| 0),
+        _ => (),
     }
     // The wallpaper picker reads a bare path; 127 means that nothing can ask.
     if args == ["pick-wallpaper"] {

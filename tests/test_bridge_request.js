@@ -133,7 +133,7 @@ test("the standalone daemon replaces only ported Python helpers", () => {
     assert.deepEqual(native([...script("snap_zone_profile.py"), "slot-read", "everyday"]),
         ["/opt/daemon", "--helper", "snap-zones", "slot-read", "everyday"]);
     for (const [file, prefix, verb] of [["recent_files.py", ["recent"], "list"], ["favorite_folders.py", ["folders"], "validate"],
-            ["session_extras.py", [], "palette-pick"]])
+            ["session_extras.py", [], "palette-pick"], ["originals.py", ["icons"], "--bridge-catalogue"], ["bridge.py", [], "wifi-nearby"]])
         assert.deepEqual(native([...script(file), verb]), ["/opt/daemon", "--helper", ...prefix, verb]);
     assert.deepEqual(native([...script("bridge.py"), "session", "suspend-locked"]),
         ["/opt/daemon", "--helper", "session", "suspend-locked", "/opt/shell/shell.qml"]);
@@ -141,6 +141,9 @@ test("the standalone daemon replaces only ported Python helpers", () => {
         assert.deepEqual(native([...script("bridge.py"), ...verb]), ["/opt/daemon", "--helper", ...verb]);
         assert.deepEqual(native([...script("bridge.py"), ...verb], "/opt/daemon", "kwin"), [...script("bridge.py"), ...verb]);
     }
+    const lab = ["python3", "/opt/apps/lab/cli.py", "--request"];
+    assert.deepEqual(native([...lab, '{"op":"overrides"}']), ["/opt/daemon", "--helper", "app-overrides", "/opt/apps/lab/cli.py"]);
+    assert.deepEqual(native([...lab, '{"op":"list"}']), [...lab, '{"op":"list"}']);
     for (const command of [[...script("bridge.py"), "magnifier"], [...script("other.py"), "storage"],
                            script("bridge.py"), ["gio", "bridge.py", "storage"], [...script("bridge.py"), "toString"]])
         assert.deepEqual(native(command), command);

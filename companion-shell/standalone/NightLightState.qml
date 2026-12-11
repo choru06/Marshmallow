@@ -120,7 +120,7 @@ Scope {
     // ---- Probe -------------------------------------------------------------------
     function probe() {
         if (!standalone || compositor === "kwin") return false;
-        const command = Logic.probeCommand(programs);
+        const command = Logic.probeCommand(programs, Quickshell.env("MARSHMALLOW_DAEMON") || "");
         if (!command) { installed = null; return false; }
         installed = undefined;
         prober.running = false;
