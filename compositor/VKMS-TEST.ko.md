@@ -157,9 +157,23 @@ marshmallow-compositor --backend headless --no-autostart --headless-gles \
 - `--render-node auto`: 선택된 primary GPU의 sibling render node를 선택합니다.
 - `--input-auto`: libinput의 Udev 모드로 현재 seat의 입력 장치를 자동 탐색하고 연결/분리를 처리합니다. `--input-device`와 함께 사용할 수 없습니다.
 - 물리 장치별 키/버튼 소유권을 추적하여 같은 키를 여러 키보드가 누르는 경우 최초 press 및 최종 release만 Wayland에 전달합니다. 분리 시 해당 장치의 남은 키/버튼을 release하고 터치 장치 분리 시 현재 터치 시퀀스를 취소합니다.
-- 선택된 DRM 장치의 제거 또는 커넥터 연결/모드 상실은 안전 종료로 처리합니다. 다른 GPU의 Udev 이벤트는 무시합니다. 현재는 실행 중 출력 추가, 모드 재협상, 자동 재연결 및 VT 복귀를 지원하지 않습니다.
+- 선택된 DRM 장치의 제거는 안전 종료로 처리합니다. 커넥터 분리나 모드 상실은 세션을 끝내지 않고 그 출력만 멈춥니다(아래 "KMS 오류 복구"). 다른 GPU의 Udev 이벤트는 무시합니다. 현재는 실행 중 출력 추가와 모드 재협상을 지원하지 않습니다.
 
 실제 테스트에서는 두 키보드에서 동일한 modifier 키를 누른 후 하나를 제거하고 나머지 키를 놓는 경우, 마우스 버튼 누름 중 분리, 터치 중 분리, 다른 GPU 변경, 선택된 모니터 분리를 확인하십시오. CI의 입력 소유권 단위 테스트는 실제 evdev/Udev 하드웨어 시험을 대체하지 않습니다.
+
+### KMS 오류 복구
+
+네이티브 세션(`--native-output`)에서는 한 번의 KMS 오류로 세션 전체를 끝내지 않습니다. 오류가 난 출력만 멈추고 다시 시도합니다.
+
+- **렌더링·page flip 오류:** 해당 출력의 대기 중 flip을 버리고 damage를 초기화한 뒤 50ms부터 두 배씩, 최대 2초 간격으로 다시 시도합니다. 같은 출력에서 8번 다시 시도해도 계속 실패하면(9번째 실패) primary 출력은 세션을 안전 종료하고, 추가 출력은 그 출력만 제거합니다. 성공한 프레임이 하나라도 나오면 실패 횟수를 0으로 되돌립니다.
+- **EBUSY·EAGAIN·EINTR:** 커널이 잠시 거절한 것으로 보고 출력을 오류 상태로 표시하지 않은 채 같은 버퍼로 다시 시도합니다. 다른 errno는 출력을 오류 상태로 표시하고, 다음 시도에서 현재 front buffer로 nonblocking modeset(`ALLOW_MODESET`)을 다시 제출합니다.
+- **3초 flip watchdog:** 완료 이벤트가 오지 않은 flip은 버리고 위와 같은 재시도로 넘깁니다. 늦게 도착한 이전 완료 이벤트는 무시하며, presentation sequence는 재설정 뒤에도 뒤로 가지 않습니다.
+- **primary 커넥터 분리:** 출력을 disable하고 렌더링을 멈춘 채 세션을 유지합니다. 대기 중인 session lock은 화면 없이 확정되므로 잠금 요청이 멈추지 않습니다. 같은 커넥터가 원래 모드로 다시 연결되면 modeset 후 감마를 다시 적용하고 화면을 다시 그립니다.
+- **추가 출력의 커넥터 분리 또는 반복 실패:** 해당 `wl_output`만 제거하고 나머지 출력은 계속 동작합니다.
+
+아직 종료되는 경우: DRM 장치(GPU) 제거, DRM lease 취소, DRM 이벤트 읽기 실패, 8번 연속 복구 실패(대략 7초), primary 화면이 빠진 상태에서의 VT 복귀입니다. 원래 모드를 지원하지 않는 화면이 다시 연결되면 재시작 전까지 출력이 멈춘 채로 남습니다. primary 출력이 멈춰 있는 동안 창과 잠금 화면을 다른 출력으로 옮기지 않습니다.
+
+실기기 체크리스트: 실행 중 모니터 케이블 분리 후 재연결, 분리된 동안 Wayland client 유지와 잠금 요청, 다중 출력에서 한 화면 분리, 드라이버 리셋이나 GPU 부하로 flip 지연을 일으킨 뒤 화면 복구를 확인하십시오. CI의 단위 테스트는 재시도 간격·errno 분류·커넥터 판단·presentation sequence 계산만 검사하며 실제 DRM 복구를 검증하지 않습니다.
 
 ## 실험적 VT suspend/resume
 
@@ -257,7 +271,7 @@ marshmallow-compositor --backend headless --no-autostart --headless-gles \
 
 2~8개 connector의 CRTC/primary plane을 중복 없이 할당하고, 각 출력의 XRGB8888 GBM modifier를 협상합니다. 두 framebuffer를 GPU로 검은색 초기화하고 출력별 TEST_ONLY 후 전체 front/back 조합의 Atomic TEST_ONLY를 수행합니다. 모두 성공할 때만 하나의 blocking modeset을 제출합니다. 다른 modifier 조합을 전체적으로 탐색하지는 않습니다. 각 출력은 같은 EGL display의 별도 EGL context, GBM scanout target, damage tracker, frame pacer를 사용합니다. 각 화면의 DMA-BUF 합성 및 GPU input fence 경로는 기존 single-output 구현을 재사용합니다. CPU framebuffer upload는 수행하지 않습니다. 클라이언트 DMA-BUF import는 모든 GLES 출력에서 검증합니다.
 
-모든 출력은 하나의 libseat 장치 guard를 공유하며 같은 DRM event stream에서 CRTC별 완료를 처리합니다. render node는 반드시 KMS primary의 sibling이어야 합니다. 기존 활성 CRTC/plane/connector는 건드리지 않으며, 권한 회수 또는 GPU 제거 시 모든 출력에서 KMS disable/commit을 막고 종료합니다. connector/mode 상실 시에도 전체 세션을 종료합니다. 다중 출력 `--native-resume`은 명시적으로 거부합니다. 단일 출력의 opt-in resume 동작은 유지됩니다.
+모든 출력은 하나의 libseat 장치 guard를 공유하며 같은 DRM event stream에서 CRTC별 완료를 처리합니다. render node는 반드시 KMS primary의 sibling이어야 합니다. 기존 활성 CRTC/plane/connector는 건드리지 않으며, 권한 회수 또는 GPU 제거 시 모든 출력에서 KMS disable/commit을 막고 종료합니다. connector/mode 상실이나 반복된 flip 실패가 생긴 출력은 그 출력만 제거하고 세션은 유지합니다("KMS 오류 복구" 참고). 다중 출력 `--native-resume`은 명시적으로 거부합니다. 단일 출력의 opt-in resume 동작은 유지됩니다.
 
 ```sh
 MARSHMALLOW_TEST_NATIVE_DEVICE=/dev/dri/card0 \

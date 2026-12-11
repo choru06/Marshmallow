@@ -239,15 +239,10 @@ pub fn register(
                 // Revalidate on activation instead of querying a paused device.
                 if matches!(&state.backend, Backend::Headless(backend) if backend.is_suspended()) { return; }
                 // The primary output owns the seat's event queue and has no
-                // promotion path: losing it ends the session as before.
-                let result = match &mut state.backend {
-                    Backend::Headless(backend) => backend.check_native_connector(),
-                    _ => return,
-                };
-                if let Err(err) = result {
-                    state.fail_kms(&err);
-                    return;
-                }
+                // promotion path. Losing its display turns it off but keeps
+                // the session; the same display coming back turns it on.
+                state.reconcile_primary_connector();
+                if matches!(&state.backend, Backend::Headless(backend) if backend.failed()) { return; }
                 reconcile_hotplug(state);
             }
             _ => {}
@@ -298,21 +293,8 @@ fn reconcile_hotplug(state: &mut State) {
     }
     for name in &diff.removed {
         let Some(index) = state.extra_outputs.iter().position(|extra| extra.output.name() == *name) else { continue };
-        let extra = state.extra_outputs.remove(index);
         tracing::info!(output = %name, crtcs = ?diff.reclaimed_crtcs, "connector disconnected; removing output");
-        state.handle_output_removed(&extra.output);
-        if let Some(global) = state.output_globals.remove(name) {
-            state.display_handle.remove_global::<State>(global);
-        }
-        state.adaptive_sync_overrides.remove(name);
-        state.vrr_failed.remove(name);
-        // Dropping disables the CRTC and frees its cursor and framebuffers.
-        drop(extra);
-    }
-    if !diff.removed.is_empty() {
-        // Output slots shifted; decoded cursor images are re-resolved lazily.
-        state.hw_cursor_images.clear();
-        state.needs_redraw = true;
+        state.retire_extra_output(index);
     }
 }
 
