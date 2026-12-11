@@ -60,7 +60,7 @@ marshmallow-compositor --backend headless --no-autostart \
 
 이 모드는 VKMS KMS framebuffer에 연결된 두 linear XRGB8888 dumb buffer 자체를 PRIME DMA-BUF로 export하고 EGLImage/GLES renderbuffer로 bind합니다. 일반 프레임 제출 경로에 GPU readback, CPU 채널 변환 또는 CPU framebuffer 복사가 없습니다. 초기 black buffer 준비에는 CPU mapping이 사용됩니다. 두 target 모두 초기화 시 bind를 검사하고, 지원되지 않는 드라이버는 오류로 종료합니다. 자동 readback fallback은 없습니다.
 
-GLES render fence를 export할 수 있고 plane에 IN_FENCE_FD가 있으면 atomic commit에 fence를 전달합니다. 그렇지 않으면 sync point를 CPU에서 기다립니다. 해당 fallback은 GPU 완료 대기로 이벤트 루프가 잠시 차단될 수 있습니다. Page flip completion 전에는 두 scanout buffer를 재사용하지 않습니다. 보수적으로 매 dirty frame을 age 0으로 합성합니다.
+GLES render fence를 export할 수 있고 plane에 IN_FENCE_FD가 있으면 atomic commit에 fence를 전달합니다. 그렇지 않으면 sync point를 CPU에서 기다립니다. 해당 fallback은 GPU 완료 대기로 이벤트 루프가 잠시 차단될 수 있습니다. Page flip completion 전에는 두 scanout buffer를 재사용하지 않습니다. 각 buffer가 몇 프레임 전에 그려졌는지(buffer age)를 기록해 Smithay damage tracker에 넘기므로, 바뀐 영역만 다시 그립니다. 처음 쓰는 buffer, damage tracker를 새로 만든 뒤(VT 복귀, KMS 오류 복구, 화면 재연결), 그리기·제출에 실패한 프레임 뒤, clear 색이 바뀐 프레임(잠금, 외형 변경)은 age 0으로 전체를 다시 그립니다. damage가 없어 아무것도 그리지 않은 프레임도 세므로 age는 실제보다 클 수만 있고, 그 경우 조금 더 넓게 다시 그릴 뿐입니다. 실기기에서 부분 갱신 화면이 깨지지 않는지와 GPU 사용량 변화는 확인하지 않았습니다.
 
 ```sh
 MARSHMALLOW_TEST_VKMS_DEVICE=/dev/dri/card1 \
