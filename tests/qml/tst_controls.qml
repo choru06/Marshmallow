@@ -4033,6 +4033,9 @@ Item {
             const prober = findChild(state, "nightLightProbe");
             prober.stdout.text = JSON.stringify(found) + "\n";
             prober.stdout.streamFinished();
+            prober.exited(0, 0);
+            prober.running = false;
+            wait(0);
             return state;
         }
         function test_night_light_tile_switches_the_shared_state_by_keyboard_and_pointer() {
