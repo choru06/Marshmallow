@@ -1201,17 +1201,24 @@ fn held_touch_is_cancelled_when_its_output_goes_away_and_the_next_contact_uses_t
     send(&mut server, InputEvent::TouchDown { event: sample(0, 137.5, 200.0, 1) });
     frame(&mut server);
     server.roundtrip(&mut app);
-    assert!(app.data.touch_events.iter().any(|event| matches!(event,
-        wl_touch::Event::Down { surface, .. } if surface == &target.surface)));
+    let down = app.data.touch_events.iter().find_map(|event| match event {
+        wl_touch::Event::Down { surface, time, x, y, .. } if surface == &target.surface => Some((*time, *x, *y)),
+        _ => None,
+    }).expect("down on the window of the mapped output");
     app.data.touch_events.clear();
 
     server.state.space.unmap_output(&output);
     send(&mut server, InputEvent::TouchMotion { event: sample(0, 140.0, 80.0, 2) });
     frame(&mut server);
     server.roundtrip(&mut app);
-    assert!(app.data.touch_events.iter().any(|event| matches!(event, wl_touch::Event::Cancel)));
-    assert!(!app.data.touch_events.iter().any(|event| matches!(event, wl_touch::Event::Motion { .. })),
-        "a stroke must not continue on another output");
+    // Cancellation replays the contact's last real sample (the down); the new
+    // sample, now placed on the primary output, is never sent.
+    let motions: Vec<_> = app.data.touch_events.iter().filter_map(|event| match event {
+        wl_touch::Event::Motion { time, x, y, .. } => Some((*time, *x, *y)),
+        _ => None,
+    }).collect();
+    assert!(motions.iter().all(|motion| *motion == down), "a stroke must not continue on another output: {motions:?}");
+    assert!(matches!(app.data.touch_events.last(), Some(wl_touch::Event::Cancel)));
     app.data.touch_events.clear();
 
     send(&mut server, InputEvent::TouchUp { event: sample(0, 0.0, 0.0, 3) });
