@@ -7,6 +7,7 @@
 //! libseat session) next to these; the rest of the compositor only talks to
 //! the methods on [`Backend`] and to [`State::render_frame`].
 
+mod buffer_age;
 mod frame_clock;
 mod output_features;
 pub mod headless;

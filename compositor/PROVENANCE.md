@@ -39,6 +39,7 @@
 | `src/wm/geometry.rs`, `src/config.rs` (사용자 정의 스냅 영역) | 마시멜로의 기존 스냅 정책 및 상대 좌표 명세. [Microsoft PowerToys FancyZones 공개 사용 문서](https://learn.microsoft.com/en-us/windows/powertoys/fancyzones)의 사용자 지정 영역 개념을 참고; 외부 코드 복사 없음. |
 | `src/backend/kms_recovery.rs`, `src/backend/{mod,headless}.rs`·`src/drm_probe.rs`·`src/native_session.rs`의 KMS 오류 복구 | Linux DRM atomic modesetting UAPI 문서(`DRM_MODE_ATOMIC_NONBLOCK`, `DRM_MODE_ATOMIC_ALLOW_MODESET`, errno 의미)와 마시멜로의 기존 `drm_probe.rs` commit 경로를 바탕으로 독자 작성. 외부 compositor 코드를 읽거나 복사하지 않음. |
 | `src/handlers/text_input_v1.rs`, `src/handlers/text_input_v1_tests.rs` | text-input-unstable-v1·text-input-unstable-v3·input-method-unstable-v2 프로토콜 설명. Smithay v0.7.0(`a166cf4c`, MIT)의 `src/wayland/input_method/`, `src/wayland/text_input/` 소스는 공개 API와 serial·인스턴스 수명을 확인하려고 읽었으며 코드를 복사하지 않음. 다른 컴포지터의 text-input v1 구현은 보지 않음. |
+| `src/backend/buffer_age.rs`, `src/backend/headless.rs`의 direct scanout buffer age | Smithay 0.7 `OutputDamageTracker::render_output`의 `age` 인자 문서와 EGL_EXT_buffer_age의 buffer age 정의, 공개 기술 연구 66의 모델을 바탕으로 독자 작성. 외부 compositor 코드를 읽거나 복사하지 않음. |
 
 ## 입력·수명·설정 개선의 근거
 

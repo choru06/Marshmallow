@@ -45,3 +45,7 @@ DMG-01: 실제 Smithay damage tracker가 요구하는 age 의미를 고정 버�
 DMG-02: rect union 및 clipping, old/new moving bounds, translucent shadow/blur sampling neighborhood, occlusion/cursor/subsurface/viewport, fractional scale와 transform 포함. blur·refraction은 sampling dependency만큼 damage 확대.
 DMG-03: 잠금 전 buffer 재사용 시 이전 사용자 화면을 노출하지 않도록 lock/renderer/output generation 변경 후 full redraw 및 actual presentation 확인. pending buffer 또는 encoder lease를 가진 buffer를 write하지 않는다.
 DMG-04: 실제 #444/#460/#471 통합 renderer의 full/partial A/B pixel reference, scene changes/resize/mode/revoke, p95/p99 CPU/GPU stage, fill/bytes 및 실제 present. 독립 model은 제품 최적화 효과를 확정하지 않는다.
+
+## 적용 (2026-12-11)
+
+direct GLES 경로가 buffer age를 쓰도록 바뀌었다(`compositor/src/backend/buffer_age.rs`). damage tracker 호출마다 번호를 매기고 buffer별 마지막으로 그린 번호와의 차이를 age로 넘긴다. damage 없는 호출도 세므로 age는 과대 추정만 가능하다. tracker 교체, 그리기·제출 실패, clear 색 변경 때는 age 0. DMG-02·DMG-04의 실기기 pixel A/B와 성능 측정은 아직 하지 않았다.

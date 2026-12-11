@@ -28,7 +28,7 @@ use smithay::{
     wayland::dmabuf::DmabufFeedbackBuilder,
 };
 
-use super::{kms_recovery::RecoveryBudget, Backend, PendingPresentation};
+use super::{buffer_age::BufferAges, kms_recovery::RecoveryBudget, Backend, PendingPresentation};
 use crate::{drm_probe::{FlipCompletion, VkmsOutput}, render, state::State};
 
 /// The target is declared before the renderer so GPU storage is dropped first.
@@ -41,6 +41,8 @@ enum RenderTarget {
 pub struct HeadlessBackend {
     target: RenderTarget,
     damage_tracker: OutputDamageTracker,
+    /// How old each direct scanout buffer is in `damage_tracker` frames.
+    buffer_ages: BufferAges<2>,
     vkms: Option<VkmsOutput>,
     /// Opt-in software ramp size (`MARSHMALLOW_VIRTUAL_GAMMA`) for non-KMS outputs; the ramp is accepted but never scanned out.
     virtual_gamma: Option<usize>,
@@ -428,6 +430,7 @@ impl HeadlessBackend {
 
     pub fn reset_damage(&mut self, output: &Output) {
         self.damage_tracker = OutputDamageTracker::from_output(output);
+        self.buffer_ages.invalidate();
     }
 
     pub fn gamma_length(&self) -> Option<usize> {
@@ -464,7 +467,7 @@ impl HeadlessBackend {
                 render_target(renderer, image, &mut self.damage_tracker, self.vkms.as_mut(), scene, force_redraw, true),
             RenderTarget::GlesDirect { renderer, images } => {
                 let vkms = self.vkms.as_mut().ok_or("missing direct scanout output")?;
-                render_direct(renderer, images.as_mut().ok_or("missing direct scanout buffers")?, &mut self.damage_tracker, vkms, scene)
+                render_direct(renderer, images.as_mut().ok_or("missing direct scanout buffers")?, &mut self.damage_tracker, &mut self.buffer_ages, vkms, scene)
             }
         }
     }
@@ -473,18 +476,39 @@ impl HeadlessBackend {
 /// Draw the complete scene directly into the exact KMS back buffer. No
 /// copy_framebuffer, map_texture, channel conversion or CPU buffer mapping.
 /// Buffer age 0 is conservative while the two targets alternate.
+/// Draw into the back scanout buffer and flip to it. The buffer still holds
+/// the frame drawn into it two flips ago, so only the damage since then is
+/// redrawn (buffer age); unknown contents are redrawn in full.
 fn render_direct(
     renderer: &mut GlesRenderer, images: &mut [Dmabuf; 2],
-    tracker: &mut OutputDamageTracker, vkms: &mut VkmsOutput, scene: &render::Scene<'_>,
+    tracker: &mut OutputDamageTracker, ages: &mut BufferAges<2>, vkms: &mut VkmsOutput, scene: &render::Scene<'_>,
 ) -> Result<Option<RenderElementStates>, String> {
     let index = vkms.back_index().map_err(|err| err.to_string())?;
+    let result = draw_direct(renderer, images, tracker, ages, vkms, scene, index);
+    if result.is_err() {
+        // A partly drawn or never flipped buffer no longer matches the
+        // tracker's history.
+        ages.invalidate();
+    }
+    result
+}
+
+fn draw_direct(
+    renderer: &mut GlesRenderer, images: &mut [Dmabuf; 2],
+    tracker: &mut OutputDamageTracker, ages: &mut BufferAges<2>, vkms: &mut VkmsOutput, scene: &render::Scene<'_>,
+    index: usize,
+) -> Result<Option<RenderElementStates>, String> {
     let elements = render::scene_elements(renderer, scene);
     let mut framebuffer = renderer.bind(&mut images[index]).map_err(|err| err.to_string())?;
-    let result = tracker.render_output(renderer, &mut framebuffer, 0, &elements, scene.clear_color())
+    let clear = scene.clear_color();
+    let age = ages.begin(index, [clear.r(), clear.g(), clear.b(), clear.a()]);
+    let result = tracker.render_output(renderer, &mut framebuffer, age, &elements, clear)
         .map_err(|err| format!("{err:?}"))?;
     if result.damage.is_none() {
+        // Nothing was drawn, so the buffer keeps its older contents.
         return Ok(None);
     }
+    ages.drawn(index);
     let states = result.states;
     let sync = result.sync;
     drop(framebuffer);
@@ -720,6 +744,7 @@ fn init_named_output(size: (i32, i32), refresh: i32, vkms: Option<VkmsOutput>, g
         HeadlessBackend {
             target,
             damage_tracker,
+            buffer_ages: BufferAges::default(),
             watchdog_armed: false,
             direct_scanout: false,
             pacer: FramePacer::new(refresh),
