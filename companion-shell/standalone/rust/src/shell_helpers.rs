@@ -50,15 +50,27 @@ fn collect(child: &mut Child, deadline: Duration, max: usize) -> io::Result<Opti
             count => raw.extend_from_slice(&chunk[..count]),
         }
     }
-    let left = deadline.saturating_sub(boottime());
-    Ok(match wait_child(child, Instant::now() + left, false)? {
-        Waited::Exited(code) => Some((code, raw)),
-        _ => None,
-    })
+    Ok(collect_exit(child, deadline, boottime)?.map(|code| (code, raw)))
+}
+
+/// EOF is not child completion. Keep the boot-time deadline through the
+/// final wait, even if the machine suspends after the pipe is closed.
+fn collect_exit(child: &mut Child, deadline: Duration, mut clock: impl FnMut() -> Duration) -> io::Result<Option<i32>> {
+    loop {
+        let remaining = deadline.saturating_sub(clock());
+        if remaining.is_zero() { return Ok(None); }
+        let slice = remaining.min(Duration::from_millis(50));
+        match wait_child(child, Instant::now() + slice, false)? {
+            Waited::Exited(code) => return Ok((clock() < deadline).then_some(code)),
+            Waited::Expired => continue,
+            Waited::Cancelled => return Ok(None),
+        }
+    }
 }
 
 /// The exit code and whole output, or None if it did not finish in time.
 pub(super) fn run_tool(mut command: Command, limit: Duration, max: usize) -> Option<(i32, Vec<u8>)> {
+    if limit.is_zero() { return None; }
     let deadline = boottime() + limit;
     let mut child = command.env("LC_ALL", "C").stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
     let result = collect(&mut child, deadline, max).ok().flatten();
