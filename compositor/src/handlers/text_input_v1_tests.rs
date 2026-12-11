@@ -344,6 +344,10 @@ fn text_input_v1_composes_korean_through_input_method_v2() {
     let window = server.window(&mut app, 240, 120);
     server.roundtrip(&mut app);
     assert_eq!(app.data.keyboard_focus.as_ref(), Some(&window.surface));
+    // Smithay deactivates the input method when keyboard focus moves to the
+    // new window; only the events from here on belong to the v1 session.
+    im.roundtrip(&mut server);
+    im.take_events();
 
     let globals = app_globals(&mut server, &mut app);
     let manager = globals.v1.expect("zwp_text_input_manager_v1 is advertised");
