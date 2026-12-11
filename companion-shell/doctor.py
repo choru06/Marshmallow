@@ -46,8 +46,7 @@ FILE_GROUPS = (
     ("tools", "빠른 도구 파일", lambda name: name in TOOL_FILES),
     ("capture", "화면 캡처 파일", lambda name: name in CAPTURE_FILES),
     ("remote", "원격 데스크톱 파일", lambda name: name in REMOTE_FILES),
-    ("app-styles", "앱 테마 파일", lambda name: name.startswith(("../apps/styles/", "../apps/gtk3/", "../source/"))
-     or name == "../apps/run_app.py"),
+    ("app-styles", "앱 테마 파일", lambda name: name.startswith(("../apps/styles/", "../apps/gtk3/", "../source/"))),
     ("app-lab", "앱 꾸미기 실험실 파일", lambda name: name.startswith(("AppLab", "../apps/"))),
     ("weather", "날씨 파일", lambda name: name.startswith(("weather/", "Weather"))),
     ("integration", "세션 연결 파일", lambda name: name in INTEGRATION_FILES),

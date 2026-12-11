@@ -9,6 +9,8 @@ import "SessionExtrasLogic.js" as Logic
 Scope {
     id: extras
     readonly property string helper: Quickshell.shellPath("session_extras.py")
+    // Set in the standalone session, whose daemon watches without Python.
+    property string daemon: Quickshell.env("MARSHMALLOW_DAEMON") || ""
     property var clipboardHistory: ({pinned: [], recent: []})
     readonly property var pinnedHistory: clipboardHistory.pinned
     readonly property var history: pinnedHistory.concat(clipboardHistory.recent)
@@ -174,7 +176,8 @@ Scope {
             if (!recordingIntentCurrent(intent)) return false;
             recordingDeadline = intent.minutes > 0 ? now + intent.minutes * 60000 : 0;
             if (!recordingIntentCurrent(intent)) return false;
-            clipboardWatcher.command = ["python3", "-B", helper, "clipboard-watch", String(intent.minutes)];
+            clipboardWatcher.command = daemon ? [daemon, "--clipboard-watch", String(intent.minutes)]
+                : ["python3", "-B", helper, "clipboard-watch", String(intent.minutes)];
             if (!recordingIntentCurrent(intent)) return false;
             // Arm before dispatch. A synchronous exit or cancellation must
             // never be followed by another timer or a new process launch.

@@ -29,6 +29,28 @@ use service_reads::ServiceReads;
 #[path = "service_actions.rs"]
 mod service_actions;
 use service_actions::ServiceActions;
+#[path = "device_status.rs"]
+mod device_status;
+pub use device_status::run as run_status;
+#[path = "storage.rs"]
+mod storage;
+#[path = "shell_helpers.rs"]
+mod shell_helpers;
+pub use shell_helpers::run as run_helper;
+#[path = "session_actions.rs"]
+mod session_actions;
+#[path = "snap_zones.rs"]
+mod snap_zones;
+#[path = "cam16.rs"]
+mod cam16;
+#[path = "file_preview.rs"]
+mod file_preview;
+#[path = "file_search.rs"]
+mod file_search;
+#[path = "recent_files.rs"]
+mod recent_files;
+#[path = "favorite_folders.rs"]
+mod favorite_folders;
 const LOGIN: &str = "org.freedesktop.login1";
 const LOGIN_PATH: &str = "/org/freedesktop/login1";
 const LOGIN_MANAGER: &str = "org.freedesktop.login1.Manager";
@@ -1239,7 +1261,7 @@ pub fn run(publish: fn(&Value) -> io::Result<()>,mut requests:mpsc::Receiver<Rad
 mod wifi_join_tests;
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use futures_util::FutureExt;
 

@@ -233,6 +233,67 @@ fn owner_loss_wrong_handle_and_malformed_response_fail_and_close() {
     }
 }
 
+struct FakeChooser {
+    results: Vec<&'static str>,
+    filters: Arc<Mutex<Vec<String>>>,
+}
+
+#[zbus::interface(name = "org.freedesktop.portal.FileChooser")]
+impl FakeChooser {
+    async fn open_file(
+        &self,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(connection)] conn: &Connection,
+        parent: String,
+        title: String,
+        options: HashMap<String, OwnedValue>,
+    ) -> zbus::fdo::Result<OwnedObjectPath> {
+        let Some(Variant::Str(token)) = options.get("handle_token").map(|value| &**value) else { panic!("no token") };
+        let sender = header.sender().map(|sender| sender.to_string()).unwrap_or_default();
+        let path = format!("{DESKTOP}/request/{}/{token}", sender.trim_start_matches(':').replace('.', "_"));
+        self.filters.lock().unwrap().push(format!("{parent}|{title}|{}", options["filters"].value_signature()));
+        let results = HashMap::from([("uris", Variant::from(self.results.clone()))]);
+        conn.emit_signal(Some(sender.as_str()), path.as_str(), REQUEST, "Response", &(0u32, results)).await?;
+        Ok(OwnedObjectPath::try_from(path).map_err(zbus::Error::from)?)
+    }
+
+    #[zbus(property, name = "version")]
+    async fn version(&self) -> u32 {
+        1
+    }
+}
+
+#[test]
+fn exactly_one_local_picture_can_be_chosen() {
+    let Some(bus) = private_bus() else { return };
+    assert_eq!(outcome(request_image(Some(&bus.address), "사진", false, NOW)), "unavailable");
+    for (results, expected) in [(vec!["file:///a%20b.png"], "/a b.png"), (vec![], "capture-failed"),
+                                (vec!["file:///a", "file:///b"], "capture-failed"), (vec!["https://a/b.png"], "capture-failed")] {
+        let filters = Arc::new(Mutex::new(Vec::new()));
+        let fake = FakeChooser { results, filters: filters.clone() };
+        let address = bus.address.clone();
+        let (ready, started) = mpsc::channel();
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let thread = thread::spawn(move || {
+            tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async move {
+                let conn = zbus::connection::Builder::address(address.as_str()).unwrap()
+                    .name(PORTAL).unwrap().serve_at(DESKTOP, fake).unwrap().build().await.unwrap();
+                ready.send(()).unwrap();
+                let _ = stopped.await;
+                drop(conn);
+            });
+        });
+        started.recv_timeout(Duration::from_secs(5)).expect("fake portal started");
+        assert_eq!(outcome(request_image(Some(&bus.address), "사진", false, NOW)), expected);
+        assert_eq!(*filters.lock().unwrap(), ["|사진|a(sa(us))"]);
+        let _ = stop.send(());
+        thread.join().unwrap();
+    }
+    let patterns = image_patterns(false);
+    assert!(["*.png", "*.PNG", "*.JpEg", "*.webp"].iter().all(|glob| patterns.iter().any(|known| known == glob)));
+    assert_eq!((patterns.len(), image_patterns(true).len()), (64, 72));
+}
+
 #[test]
 fn remote_or_malformed_result_uris_are_rejected() {
     let Some(bus) = private_bus() else { return };

@@ -103,7 +103,7 @@ for file in DdayWidget.qml DdayText.js HabitWidget.qml HabitProgress.js Shortcut
             icons/check.svg standalone/SwitcherCandyFrame.js standalone/WallpaperComposition.js standalone/WallpaperPuff.qml \
             ../apps/__init__.py ../apps/lab/__init__.py ../apps/lab/cli.py ../apps/lab/catalog.py ../apps/lab/file_io.py \
             ../apps/lab/icon_renderer.py ../apps/lab/manager.py ../apps/lab/storage.py ../apps/lab/theme_adapter.py \
-            ../apps/run_app.py ../apps/gtk3/gtk.css.in ../source/palettes.json ../source/dark-palettes.json \
+            ../apps/gtk3/gtk.css.in ../source/palettes.json ../source/dark-palettes.json \
             ../apps/styles/Strawberry.qss ../apps/styles/StrawberryDark.qss ../apps/styles/Cream.qss ../apps/styles/CreamDark.qss \
             ../apps/styles/Lavender.qss ../apps/styles/LavenderDark.qss ../apps/styles/Mint.qss ../apps/styles/MintDark.qss \
             ../art/Strawberry-Portrait.svg ../art/Strawberry-Landscape.svg ../art/Cream-Portrait.svg ../art/Cream-Landscape.svg \

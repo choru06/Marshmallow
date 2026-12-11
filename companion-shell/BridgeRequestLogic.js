@@ -4,7 +4,7 @@
 // Quickshell Process accepts literal string argv and a JSON environment map
 // of string values or null (unset). Never coerce arbitrary JS/QML values or
 // retain mutable caller-owned containers across a process launch.
-function copyLaunch(command, environment) {
+function copyLaunch(command, environment, daemon, compositor) {
     if (!Array.isArray(command)) return null;
     const length = command.length;
     if (!Number.isSafeInteger(length) || length <= 0 || length > 0xffffffff || !environment
@@ -42,5 +42,40 @@ function copyLaunch(command, environment) {
         const name = finalNames[i];
         if (name !== names[i] && !Object.prototype.hasOwnProperty.call(copiedEnvironment, name)) return null;
     }
-    return {command: args, environment: copiedEnvironment};
+    return {command: nativeCommand(args, daemon, compositor), environment: copiedEnvironment};
+}
+
+// Helpers the standalone daemon answers itself (marshmallow-daemon --helper)
+// with the same JSON reply, so no Python interpreter is started.
+const nativeHelpers = {
+    "bridge.py": ["storage", "storage-breakdown", "open-storage-group",
+        "external-storage", "open-external-storage", "mount-external-storage", "unmount-external-storage",
+        "open-trash", "open-file-manager", "file-place", "file-folder",
+        "network-addresses", "network-routing", "network-connectivity-check", "time-settings",
+        "sinks", "set-sink", "sound", "volume", "mic", "mic-volume", "desktop-shortcut",
+        "capabilities", "session"],
+    "snap_zone_profile.py": ["read", "save", "slots", "slot-read", "slot-save"],
+    "session_extras.py": ["paste-key", "palette-pick", "palette-file"],
+    "recent_files.py": ["list", "list-properties", "preview", "reveal", "properties", "resolve", "search", "resolve-search"],
+    "favorite_folders.py": ["open-result", "search-all-open", "copy-result", "preview-result", "search-all", "search",
+        "resolve-result", "validate", "resolve"],
+    "recording_result.py": ["inspect", "play"]
+};
+const helperPrefix = {"snap_zone_profile.py": ["snap-zones"], "recording_result.py": ["recording"],
+    "recent_files.py": ["recent"], "favorite_folders.py": ["folders"]};
+function nativeCommand(command, daemon, compositor) {
+    if (!daemon || command[0] !== "python3") return command;
+    const at = command[1] === "-B" ? 2 : 1;
+    if (command.length < at + 2) return command;
+    const script = command[at].slice(command[at].lastIndexOf("/") + 1);
+    if (!Object.prototype.hasOwnProperty.call(nativeHelpers, script)
+            || !nativeHelpers[script].includes(command[at + 1])) return command;
+    const verb = command[at + 1];
+    // KWin's own screen locker is still reached through bridge.py.
+    if (compositor === "kwin" && (verb === "capabilities" || verb === "session")) return command;
+    const native = [daemon, "--helper"].concat(helperPrefix[script] || [], command.slice(at + 1));
+    // This one asks the running shell whether its lock screen is up.
+    if (verb === "session" && command[at + 2] === "suspend-locked")
+        native.push(command[at].slice(0, -script.length) + "shell.qml");
+    return native;
 }

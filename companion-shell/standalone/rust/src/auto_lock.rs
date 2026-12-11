@@ -181,6 +181,11 @@ fn peer_uid(stream: &UnixStream) -> io::Result<libc::uid_t> {
 
 /// `probe` → `ready` from the session supervisor, within one second in total.
 pub(crate) fn managed_ready(runtime: &Path, endpoint: &Path) -> bool {
+    managed_request(runtime, endpoint, "probe", b"ready\n")
+}
+
+/// Whether the supervisor gave exactly the `expected` reply.
+pub(crate) fn managed_request(runtime: &Path, endpoint: &Path, command: &str, expected: &[u8]) -> bool {
     let Some(path) = managed_endpoint(runtime, endpoint) else { return false; };
     let exchange = || -> io::Result<Vec<u8>> {
         let expires = Instant::now() + MANAGED_LIMIT;
@@ -196,7 +201,7 @@ pub(crate) fn managed_ready(runtime: &Path, endpoint: &Path) -> bool {
             return Err(io::Error::new(io::ErrorKind::PermissionDenied, "foreign supervisor"));
         }
         stream.set_write_timeout(Some(MANAGED_LIMIT))?;
-        stream.write_all(b"probe\n")?;
+        stream.write_all(format!("{command}\n").as_bytes())?;
         let mut reply = Vec::new();
         while reply.len() < 32 && !reply.contains(&b'\n') {
             let remaining = expires.saturating_duration_since(Instant::now());
@@ -209,7 +214,7 @@ pub(crate) fn managed_ready(runtime: &Path, endpoint: &Path) -> bool {
         }
         Ok(reply)
     };
-    exchange().is_ok_and(|reply| reply == b"ready\n")
+    exchange().is_ok_and(|reply| reply == expected)
 }
 
 pub(crate) fn boottime() -> Duration {
@@ -228,7 +233,7 @@ fn executable(name: &str) -> Option<PathBuf> {
     })
 }
 
-async fn timed<T>(future: impl std::future::Future<Output = zbus::Result<T>>) -> zbus::Result<T> {
+pub(crate) async fn timed<T>(future: impl std::future::Future<Output = zbus::Result<T>>) -> zbus::Result<T> {
     tokio::time::timeout(QUERY_LIMIT, future).await
         .unwrap_or_else(|_| Err(zbus::Error::Failure("D-Bus request timed out".into())))
 }
@@ -253,7 +258,7 @@ impl Live {
 }
 
 /// The active, local session this process belongs to, on one logind owner.
-async fn local_session(system: &Connection) -> zbus::Result<Option<Context>> {
+pub(crate) async fn local_session(system: &Connection) -> zbus::Result<Option<Context>> {
     let name = owner(system).await?;
     let path = session_path(system, &name).await?;
     let (active, remote) = tokio::join!(
@@ -321,9 +326,9 @@ impl Live {
 
 /// swaylock --daemonize returns only after the compositor locks. Its output
 /// is never piped: the detached locker could inherit those descriptors.
-fn swaylock(path: &Path) -> Result<(), Failure> {
+pub(crate) fn swaylock(path: &Path, background: &str, ring: &str) -> Result<(), Failure> {
     let mut command = Command::new(path);
-    command.args(["--daemonize", "--color", SWAYLOCK_COLOR, "--ring-color", SWAYLOCK_RING])
+    command.args(["--daemonize", "--color", background, "--ring-color", ring])
         .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     // SAFETY: setsid is async-signal-safe and touches no parent state.
     unsafe {
@@ -408,7 +413,7 @@ impl Host for Live {
             Locker::Kwin(name) => self.kwin_lock(name, context, token, deadline),
             Locker::Swaylock(path) => {
                 authorize_dispatch(self, token, deadline)?;
-                swaylock(path)
+                swaylock(path, SWAYLOCK_COLOR, SWAYLOCK_RING)
             }
         }
     }

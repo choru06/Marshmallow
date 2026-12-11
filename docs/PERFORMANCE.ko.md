@@ -925,3 +925,106 @@ handle_token, boottime 기준 90초 기한, 취소·시간 초과·잘못된 응
 `grim`의 몫이라 더 줄이려면 IPC 스크린샷으로 바꿔야 한다. 단위 테스트 34개(대역 도구)와
 실제 프로세스 테스트 2개(가짜 `spectacle`에 SIGTERM, 가짜 `grim` 게시)로 확인했다.
 실제 `slurp`·`wl-copy`·`xdg-open`, 실기기는 확인하지 않았다.
+
+### 클립보드 감시를 Rust 데몬으로 이전 (2026-12-11)
+
+클립보드 기록을 켰을 때의 감시(`session_extras.py clipboard-watch`)와 복사할 때마다 실행되는
+작업(`clipboard_event.py`)을 `marshmallow-daemon --clipboard-watch <분>`과
+`--clipboard-event`(`clipboard.rs`)로 옮겼다. 32KiB·2초 제한, `data` 이외 상태를 읽지 않는 규칙,
+절전 시간을 포함하는 만료, 정지 신호와 셸 종료 때의 정리는 그대로다. 추가로 데몬이
+강제 종료되어도 `wl-paste`가 남지 않는다. `SessionExtras.qml`은 `MARSHMALLOW_DAEMON`이 있는
+독립 세션에서만 데몬을 쓰고, Plasma는 제거 전까지 Python을 그대로 쓴다.
+
+WSL2, release 빌드, 680바이트 복사 100회를 두 번 잰 값이다. 감시 쪽은 가짜 `wl-paste`로 20회 쟀다.
+
+| 항목 | Python | 데몬 |
+| --- | --- | --- |
+| 복사 1회 p50 | 21.6–22.5 ms | 1.0–1.1 ms |
+| 복사 1회 p95 | 26.8–33.9 ms | 1.4 ms |
+| 감시 시작부터 `ready`까지 p50 | 37.8 ms | 1.4 ms |
+| 감시 프로세스 PSS | 12.8 MB | 2.0 MB |
+
+빈 프로세스 실행이 0.62 ms이다. 실제 `wl-paste`, 실제 절전, 실기기는 확인하지 않았다.
+
+### 제어 센터 상태 조회를 Rust 데몬으로 이전 (2026-12-11)
+
+제어 센터가 열려 있을 때 8초마다, 닫혀 있을 때 최대 60초마다 실행되던 `bridge.py status`·`glance`를
+`marshmallow-daemon --device-status status|glance [이미 실시간으로 받는 항목...]`(`device_status.rs`)으로
+옮겼다. Wi-Fi·블루투스·알림 소유자는 D-Bus로, 밝기는 `/sys`에서 직접 읽어 `nmcli`,
+`bluetoothctl`, `busctl`을 실행하지 않는다. 스피커·마이크 음량만 `wpctl`을 쓴다. 항목 이름과 응답
+형식은 같고, 읽지 못한 항목은 전과 같이 `null`(마이크는 `available: false`)이다. 커널 백라이트가
+없을 때의 `brightnessctl` 재시도는 같은 `/sys`를 읽으므로 뺐다. `DeviceState.qml`은 독립 세션에서만
+데몬을 쓰고, Plasma와 쓰기 동작은 `bridge.py`를 그대로 쓴다.
+
+WSL2, release 빌드, 리눅스 파일시스템, 가짜 `wpctl`로 60회씩 두 번 잰 값이다. `nmcli`와
+`bluetoothctl`은 없어서 Python 쪽에 이 도구들의 실행 시간이 들어 있지 않다.
+
+| 조회 | Python p50 | 데몬 p50 | Python CPU | 데몬 CPU |
+| --- | --- | --- | --- | --- |
+| 제어 센터 열림, 실시간 항목 제외 | 145–146 ms | 2.5 ms | 62 ms | 2.3 ms |
+| 제어 센터 열림, 전체 | 115–124 ms | 2.7 ms | 77–78 ms | 3.4 ms |
+| 닫힘(`glance`) | 134–144 ms | 2.3–2.5 ms | 54–56 ms | 1.9–2.0 ms |
+
+실제 NetworkManager·BlueZ·PipeWire와 실기기에서는 확인하지 않았다.
+
+### 테마 앱 실행에서 Python 단계 제거 (2026-12-11)
+
+"지원 앱에도 테마 사용"을 켜고 Dolphin, Gwenview, Okular, Konsole을 열 때 거치던 `apps/run_app.py`를
+빼고 `AppLauncher.qml`이 `앱 -stylesheet 스타일파일`을 바로 실행한다. 이 도우미가 하던 실행 파일·스타일
+확인은 `AppLauncher.qml`이 이미 하므로 데몬도 거치지 않으며, Plasma에서도 같은 경로를 쓴다.
+`run_app.py`는 사용자가 터미널에서 직접 쓰는 명령으로 남긴다.
+
+앱 시작 전에 추가되던 시간은 WSL2, 리눅스 파일시스템, 100회 두 번 기준으로 p50 15 ms였다(프로세스 실행만 0.4 ms). 실제 Qt 앱과
+실기기에서는 확인하지 않았다.
+
+### 셸 도우미를 Rust 데몬으로 이전 (2026-12-11)
+
+독립 세션에서 `BridgeProcess.qml`이 실행하던 Python 명령 중 옮긴 것은 `marshmallow-daemon --helper`가 같은
+JSON으로 답한다. 바꿔 실행할 명령은 `BridgeRequestLogic.js`의 `nativeHelpers` 한곳에서 정하므로 호출하는
+QML은 그대로다. `MARSHMALLOW_DAEMON`이 없는 Plasma에서는 기존 Python을 쓰고, 독립 세션이라도
+컴포지터가 KWin이면 `capabilities`와 `session`만 Python을 쓴다.
+
+옮긴 기능: 저장 공간·폴더별 용량·이동식 장치, 파일 위치·휴지통, 네트워크 주소·경로·연결 확인, 시간 설정,
+소리·마이크, 바탕 화면 바로가기, 기능 확인, 잠금·절전·로그아웃·전원, 창 배치 프로필, 녹화 파일 확인,
+자동 붙여넣기. 잠금 화면 지원 확인(`--lock-capability`)과 배경 흐림 감시(`--blur-watch`)도 데몬이 맡는다.
+
+WSL2에서 20회 평균(프로세스 시작부터 종료까지, 저장소는 `/mnt/d`):
+
+| 명령 | Python | Rust |
+| --- | ---: | ---: |
+| `storage` | 67.1 ms | 0.8 ms |
+| `storage-breakdown` | 141.6 ms | 98.8 ms |
+| `network-addresses` | 69.8 ms | 1.8 ms |
+| `time-settings` | 75.9 ms | 11.9 ms |
+| `capabilities` | 71.3 ms | 2.7 ms |
+| 창 배치 읽기 | 29.6 ms | 0.8 ms |
+| 잠금 지원 확인 | 22.8 ms | 1.1 ms |
+
+`capabilities`는 PATH에서 `/mnt/c`를 뺀 값이다. 넣으면 없는 도구를 Windows 폴더까지 찾느라 둘 다 150 ms를 넘었다.
+`time-settings`의 Python 값은 독립 세션 환경 변수가 없어 바로 거절한 시간이라 실제 조회보다 짧다.
+Python 스크립트를 `/mnt/d`에서 읽어 리눅스 파일시스템보다 불리하다. WSL에는 컴포지터, UDisks, NetworkManager,
+PipeWire, 잠금 도구가 없어 실제 잠금·절전·전원·마운트·음량 변경과 흐림 전환은 확인하지 않았다.
+
+### 최근 파일·즐겨찾는 폴더·색 추천을 Rust 데몬으로 이전 (2026-12-11)
+
+독립 세션에서 `recent_files.py`, `favorite_folders.py`, 색 추천(`session_extras.py palette-*`)과 바탕화면 사진
+고르기(`portal_picker.py wallpaper`)도 `marshmallow-daemon --helper`가 맡는다. Plasma는 기존 Python을 쓴다.
+독립 세션의 이미지 미리보기와 색 추천에는 이제 Pillow가 필요 없다.
+
+추가한 크레이트는 `image`, `roxmltree`, `unicode-normalization`, `caseless`, `flate2`, `ruzstd`다. 1.80.1에서 빌드되는
+버전으로 고정했고 릴리스 실행 파일은 10.7 MB에서 12.3 MB로 커졌다.
+
+WSL2에서 20회 평균(프로세스 시작부터 종료까지, 리눅스 파일시스템의 작은 시험 폴더):
+
+| 명령 | Python | Rust |
+| --- | ---: | ---: |
+| 최근 파일 목록 | 26.1 ms | 1.0 ms |
+| 최근 파일 검색 | 26.1 ms | 1.0 ms |
+| 즐겨찾는 폴더 검색 | 35.6 ms | 1.1 ms |
+| 폴더 확인 | 19.3 ms | 0.7 ms |
+| 사진 미리보기(3000×1500 PNG) | 83.0 ms | 33.2 ms |
+| 색 추천(2000×3000 JPEG) | 53.9 ms | 25.3 ms |
+
+같은 파일로 두 구현의 결과를 비교했다. 미리보기 사진의 픽셀 차이는 평균 0.51/255 이하다. 추천 색은 축소
+방식이 달라 값이 1~3 다를 수 있다. 팔레트 GIF는 Python이 점 단위로 건너뛰며 줄이던 것을 Rust가 섞어 줄여 순서와 색이 더 다르다.
+시험하지 않은 범위: 실제 파일 선택 창(가짜 Portal로만 확인), Zenity, 파일 관리자에서 파일 선택, PDF 변환(WSL에 Poppler 없음).

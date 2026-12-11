@@ -318,7 +318,7 @@ pub(crate) fn folder_from(reply: &str, home: &Path) -> PathBuf {
 }
 
 /// `Path.resolve()`: follow symlinks in the existing part of the path.
-fn resolve(path: &Path) -> PathBuf {
+pub(crate) fn resolve(path: &Path) -> PathBuf {
     let mut existing = path.to_path_buf();
     let mut rest = Vec::new();
     loop {
@@ -954,6 +954,11 @@ pub(crate) fn capture_check(tools: &mut dyn Tools) -> Value {
     json!({"capture": available})
 }
 
+/// The same answer for the control center's capability list.
+pub(crate) fn available() -> bool {
+    capture_check(&mut Live { folder: None })["capture"] == true
+}
+
 pub(crate) fn dispatch(tools: &mut dyn Tools, args: &[String]) -> Outcome<Value> {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     match args.as_slice() {
@@ -1278,6 +1283,7 @@ pub fn run(args: &[String]) -> io::Result<u8> {
 
 #[path = "capture_portal.rs"]
 mod portal;
+pub(crate) use portal::{image_patterns, local_uri, request_image, REQUEST_TIMEOUT as PORTAL_TIMEOUT};
 
 #[cfg(test)]
 #[path = "capture_tests.rs"]

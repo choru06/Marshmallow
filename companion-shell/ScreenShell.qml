@@ -789,7 +789,8 @@ DockState {
         // Independent sessions use the same explicit portal request as the
         // palette picker. Keep the legacy Plasma chooser unchanged.
         command: scene.standaloneMode
-            ? ["python3", "-B", Quickshell.shellPath("portal_picker.py"), "wallpaper"]
+            ? (Quickshell.env("MARSHMALLOW_DAEMON") ? [Quickshell.env("MARSHMALLOW_DAEMON"), "--helper", "pick-wallpaper"]
+                : ["python3", "-B", Quickshell.shellPath("portal_picker.py"), "wallpaper"])
             : ["sh", "-c",
             "if [ \"${MARSHMALLOW_STANDALONE:-}\" != 1 ] && command -v kdialog >/dev/null 2>&1; then exec kdialog --title '바탕화면 사진' --getopenfilename \"$HOME\" "
             + "'image/png image/jpeg image/webp image/gif image/bmp image/svg+xml'; fi; "

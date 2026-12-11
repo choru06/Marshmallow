@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! `--capture capture-portal`: one interactive XDG Screenshot request, then a
-//! private copy published like any other capture.
+//! private copy published like any other capture. The same request also lets
+//! the user choose one picture (`request_image`).
 //!
 //! Replaces `companion-shell/portal_capture.py` and the screenshot part of
 //! `portal_picker.py`. No service activation, never a retried request; the
@@ -19,6 +20,7 @@ use zbus::{
 const PORTAL: &str = "org.freedesktop.portal.Desktop";
 const DESKTOP: &str = "/org/freedesktop/portal/desktop";
 const SCREENSHOT: &str = "org.freedesktop.portal.Screenshot";
+const CHOOSER: &str = "org.freedesktop.portal.FileChooser";
 const REQUEST: &str = "org.freedesktop.portal.Request";
 const BUS: &str = "org.freedesktop.DBus";
 const BUS_PATH: &str = "/org/freedesktop/DBus";
@@ -312,18 +314,45 @@ fn integer(value: &Variant<'_>) -> Option<i64> {
     }
 }
 
+/// What the user is asked for.
+#[derive(Clone, Copy)]
+enum Ask<'a> {
+    Screenshot,
+    /// One picture: the window title, and whether SVG is a picture too.
+    Image(&'a str, bool),
+}
+
+impl Ask<'_> {
+    fn interface(self) -> &'static str {
+        if matches!(self, Self::Screenshot) { SCREENSHOT } else { CHOOSER }
+    }
+    fn version(self) -> i64 {
+        // Screenshot 2 added the interactive option; never fall back to a silent capture.
+        if matches!(self, Self::Screenshot) { 2 } else { 1 }
+    }
+}
+
+/// Literal upper and lower case globs: both portals and Zenity match case.
+pub(crate) fn image_patterns(svg: bool) -> Vec<String> {
+    ["png", "jpg", "jpeg", "webp", "bmp", "gif", "svg"].into_iter().filter(|name| svg || *name != "svg").flat_map(|name| {
+        (0..1u32 << name.len()).map(move |upper| {
+            let cased = name.chars().enumerate().map(|(at, c)| if upper >> at & 1 == 1 { c.to_ascii_uppercase() } else { c });
+            format!("*.{}", cased.collect::<String>())
+        })
+    }).collect()
+}
+
 /// Pin the running owner, not the well-known name that may be reassigned.
 /// Probe the interface before asking the user for anything.
-async fn probe(conn: &Connection) -> Result<(String, String), Stop> {
+async fn probe(conn: &Connection, ask: Ask<'_>) -> Result<(String, String), Stop> {
     let owner = portal_owner(conn).await.map_err(|_| Stop::Unavailable)?;
     let sender = conn.unique_name().map(|name| name.to_string()).unwrap_or_default();
     if !unique_name(&owner) || !unique_name(&sender) {
         return Err(Stop::Unavailable);
     }
-    let version: OwnedValue = call(conn, &owner, DESKTOP, "org.freedesktop.DBus.Properties", "Get", &(SCREENSHOT, "version"), CALL_TIMEOUT)
+    let version: OwnedValue = call(conn, &owner, DESKTOP, "org.freedesktop.DBus.Properties", "Get", &(ask.interface(), "version"), CALL_TIMEOUT)
         .await.map_err(|_| Stop::Unavailable)?;
-    // Version 2 added the interactive option; never fall back to a silent capture.
-    if integer(&version).map_or(true, |version| version < 2) {
+    if integer(&version).map_or(true, |version| version < ask.version()) {
         return Err(Stop::Unavailable);
     }
     Ok((owner, sender))
@@ -331,20 +360,28 @@ async fn probe(conn: &Connection) -> Result<(String, String), Stop> {
 
 type Response = (u32, HashMap<String, OwnedValue>);
 
-fn parse(response: &Response) -> Result<PathBuf, Stop> {
+fn parse(ask: Ask<'_>, response: &Response) -> Result<PathBuf, Stop> {
     match response.0 {
         0 => {}
         1 => return Err(Stop::Cancelled),
         _ => return Err(Stop::Failed),
     }
-    let uri = response.1.get("uri").and_then(|value| match &**value {
+    let text = |value: &Variant<'_>| match value {
         Variant::Str(uri) => Some(uri.as_str().to_owned()),
         _ => None,
-    });
+    };
+    let uri = match ask {
+        Ask::Screenshot => response.1.get("uri").and_then(|value| text(value)),
+        Ask::Image(..) => response.1.get("uris").and_then(|value| match &**value {
+            Variant::Array(uris) if uris.len() == 1 => text(uris.first()?),
+            _ => None,
+        }),
+    };
     uri.as_deref().and_then(local_uri).ok_or(Stop::Failed)
 }
 
 struct Request<'a> {
+    ask: Ask<'a>,
     conn: &'a Connection,
     owner: &'a str,
     path: &'a str,
@@ -359,8 +396,19 @@ impl Request<'_> {
 
     /// Submit once and wait for one valid `Response` from the pinned owner.
     async fn run(&self, token: &str, owners: &mut MessageStream, responses: &mut MessageStream, valid: &mut bool) -> Result<PathBuf, Stop> {
-        let options = HashMap::from([("interactive", Variant::from(true)), ("handle_token", Variant::from(token))]);
-        let handle: OwnedObjectPath = call(self.conn, self.owner, DESKTOP, SCREENSHOT, "Screenshot", &("", options), CALL_TIMEOUT).await?;
+        let mut options = HashMap::from([("handle_token", Variant::from(token))]);
+        let interface = self.ask.interface();
+        let handle: OwnedObjectPath = match self.ask {
+            Ask::Screenshot => {
+                options.insert("interactive", Variant::from(true));
+                call(self.conn, self.owner, DESKTOP, interface, "Screenshot", &("", options), CALL_TIMEOUT).await?
+            }
+            Ask::Image(title, svg) => {
+                let globs: Vec<(u32, String)> = image_patterns(svg).into_iter().map(|glob| (0, glob)).collect();
+                options.extend([("multiple", Variant::from(false)), ("modal", Variant::from(false)), ("filters", Variant::from(vec![("Images", globs)]))]);
+                call(self.conn, self.owner, DESKTOP, interface, "OpenFile", &("", title, options), CALL_TIMEOUT * 2).await?
+            }
+        };
         if (self.cancelled)() {
             return Err(Stop::Cancelled);
         }
@@ -423,14 +471,14 @@ impl Request<'_> {
         if self.expired() {
             return Err(Stop::Failed);
         }
-        parse(&response)
+        parse(self.ask, &response)
     }
 }
 
-async fn screenshot(address: &str, cancelled: &dyn Fn() -> bool, timeout: Duration) -> Result<PathBuf, Stop> {
+async fn submit(address: &str, ask: Ask<'_>, cancelled: &dyn Fn() -> bool, timeout: Duration) -> Result<PathBuf, Stop> {
     let builder = zbus::connection::Builder::address(address).map_err(|_| Stop::Unavailable)?;
     let conn = timed(CALL_TIMEOUT, builder.build()).await.map_err(|_| Stop::Unavailable)?;
-    let (owner, sender) = probe(&conn).await?;
+    let (owner, sender) = probe(&conn, ask).await?;
     if cancelled() {
         return Err(Stop::Cancelled);
     }
@@ -451,7 +499,7 @@ async fn screenshot(address: &str, cancelled: &dyn Fn() -> bool, timeout: Durati
         return Err(Stop::Cancelled);
     }
     let deadline = crate::auto_lock::boottime() + timeout;
-    let request = Request { conn: &conn, owner: &owner, path: &path, cancelled, deadline };
+    let request = Request { ask, conn: &conn, owner: &owner, path: &path, cancelled, deadline };
     let mut valid = false;
     let result = request.run(&token, &mut owners, &mut responses, &mut valid).await;
     if !valid {
@@ -469,15 +517,24 @@ pub(crate) fn screenshot_available(address: Option<&str>) -> bool {
     runtime.block_on(async {
         let Ok(builder) = zbus::connection::Builder::address(address) else { return false };
         let Ok(conn) = timed(CALL_TIMEOUT, builder.build()).await else { return false };
-        probe(&conn).await.is_ok()
+        probe(&conn, Ask::Screenshot).await.is_ok()
     })
 }
 
 /// One interactive screenshot through the portal on `address`: the result path.
 pub(crate) fn request_screenshot(address: Option<&str>, cancelled: &dyn Fn() -> bool, timeout: Duration) -> Outcome<PathBuf> {
+    request(address, Ask::Screenshot, cancelled, timeout)
+}
+
+/// Let the user choose one picture through the portal on `address`.
+pub(crate) fn request_image(address: Option<&str>, title: &str, svg: bool, timeout: Duration) -> Outcome<PathBuf> {
+    request(address, Ask::Image(title, svg), &|| false, timeout)
+}
+
+fn request(address: Option<&str>, ask: Ask<'_>, cancelled: &dyn Fn() -> bool, timeout: Duration) -> Outcome<PathBuf> {
     let address = address.filter(|address| !address.is_empty()).ok_or_else(unavailable)?;
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|_| unavailable())?;
-    match runtime.block_on(screenshot(address, cancelled, timeout)) {
+    match runtime.block_on(submit(address, ask, cancelled, timeout)) {
         Ok(path) => Ok(path),
         Err(Stop::Unavailable) => Err(unavailable()),
         Err(Stop::Cancelled) => Err(Fail::Cancelled),
