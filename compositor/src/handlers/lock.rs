@@ -60,6 +60,7 @@ impl SessionLockHandler for State {
         self.clear_window_fades();
         self.lock = LockState::Pending(confirmation);
         self.clear_recording_capture();
+        crate::handlers::screencopy::invalidate(self);
         if let Some(recording) = self.recording.as_mut() {
             recording.abort();
         }

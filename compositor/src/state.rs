@@ -667,6 +667,7 @@ impl State {
         }
         self.extra_outputs.extend(outputs);
         crate::output_config::apply_output_configs(self);
+        crate::handlers::screencopy::prune_outputs(self);
         self.needs_redraw = true;
     }
 
@@ -679,6 +680,7 @@ impl State {
         self.space.unmap_output(output);
         self.rescue_offscreen_windows();
         crate::handlers::output_management::sync_outputs(self);
+        crate::handlers::screencopy::prune_outputs(self);
         self.needs_redraw = true;
     }
 

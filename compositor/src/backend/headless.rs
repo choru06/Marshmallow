@@ -151,6 +151,17 @@ impl HeadlessBackend {
             RenderTarget::Gles { renderer, .. } | RenderTarget::GlesDirect { renderer, .. } => render::capture_rgba_cached(renderer, scene, gles),
         }
     }
+    /// Bring this backend's retained screencopy target up to date.
+    pub fn capture_screencopy(&mut self, scene: &render::Scene<'_>,
+        pixman: &mut Option<render::screencopy_target::ScreencopyTarget<Image<'static, 'static>>>,
+        gles: &mut Option<render::screencopy_target::ScreencopyTarget<GlesRenderbuffer>>,
+    ) -> Result<(), render::ScreenshotError> {
+        match &mut self.target {
+            RenderTarget::Pixman { renderer, .. } => render::screencopy_target::refresh(renderer, scene, pixman),
+            RenderTarget::Gles { renderer, .. } | RenderTarget::GlesDirect { renderer, .. } =>
+                render::screencopy_target::refresh(renderer, scene, gles),
+        }
+    }
     pub fn is_kms(&self) -> bool {
         self.vkms.is_some() || self.is_suspended()
     }
