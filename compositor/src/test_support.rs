@@ -237,7 +237,8 @@ impl TestServer {
             zxdg_toplevel_decoration_v1::Mode::ClientSide => (DecorationPreference::Client, ServerMode::ClientSide),
             _ => panic!("unsupported test decoration mode"),
         };
-        // The compositor's policy chooses the configured mode, not the request.
+        // The request alone decides under a plain preference; matching the
+        // preference keeps this helper valid when a test forced the other mode.
         let previous_preference = self.state.config.appearance.decoration_mode;
         self.state.config.appearance.decoration_mode = preference;
         let qh = client.queue.handle();

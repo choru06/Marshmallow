@@ -36,12 +36,19 @@ compositor/
   src/render.rs               렌더러 제네릭 장면 구성, 프레임 콜백, PNG 캡처
   src/backend/mod.rs          Backend 열거형, render_frame, take_screenshot
   src/backend/winit.rs        중첩 창, GLES, dmabuf
-  src/backend/headless.rs     창 없음, pixman CPU 렌더링, 요청 기반 프레임 시계
+  src/backend/headless.rs     창 없음: pixman 또는 GLES 렌더, VKMS·DRM lease·네이티브 KMS 스캔아웃 대상, 요청 기반 프레임 시계
+  src/backend/kms_recovery.rs KMS 오류 뒤 출력별 재시도 간격과 포기 판단 (순수, 테스트)
+  src/native_session.rs       native-session 기능: libseat로 장치 열기, udev·libinput, VT 일시 정지·재개
+  src/drm_probe.rs, drm_probe/ DRM 토폴로지 조회, atomic modeset·page flip, 커서 plane
+  src/gbm_scanout.rs          GBM 스캔아웃 버퍼와 EGL/KMS modifier 협상
+  src/ssd.rs                  서버 측 장식(제목 막대·테두리) 그리기와 적중 시험
+  src/xwayland.rs             외부 xwayland-satellite 프로세스 감독
+  src/ipc.rs                  사용자 런타임 디렉터리의 JSON 요청/응답·구독 소켓
   src/spawn.rs                자식 프로세스 실행 (WAYLAND_DISPLAY 지정)
   tests/headless.rs           실제 Wayland 클라이언트로 하는 블랙박스 프로토콜 시험
 ```
 
-**백엔드 경계.** 나머지 코드는 `Backend`의 `seat_name`·`schedule_redraw`·`update_cursor`와 `State::render_frame`·`take_screenshot`만 씁니다. 장면 구성(`render::scene_elements`)과 캡처는 `Renderer + ImportAll (+ Offscreen + ExportMem)`에 대해 제네릭이라 GLES와 pixman이 같은 코드를 씁니다. 1단계의 `Backend::Udev`는 출력마다 DRM 컴포지터·손상 추적기를 갖고 vblank마다 `render_frame`을 출력별로 부르는 형태로 추가합니다.
+**백엔드 경계.** 나머지 코드는 `Backend`의 `seat_name`·`schedule_redraw`·`update_cursor`와 `State::render_frame`·`take_screenshot`만 씁니다. 장면 구성(`render::scene_elements`)과 캡처는 `Renderer + ImportAll (+ Offscreen + ExportMem)`에 대해 제네릭이라 GLES와 pixman이 같은 코드를 씁니다. 실제 DRM/KMS 세션은 별도 `Udev` 변형을 두지 않고 `Backend::Headless`의 KMS 스캔아웃 대상으로 구현되어 있습니다(`--native-output`, `native-session` 기능). `native_session.rs`가 libseat로 DRM·입력 장치를 열고 udev 핫플러그와 VT 일시 정지·재개를 연결하며, atomic 커밋과 page flip은 `drm_probe.rs`, 스캔아웃 버퍼는 `gbm_scanout.rs`, 오류 뒤 재시도 정책은 `backend/kms_recovery.rs`에 있습니다. Smithay의 `DrmCompositor`는 쓰지 않습니다.
 
 **창 관리.** 쌓임 순서의 기준은 `wm::Stack`이고 Smithay `Space`는 매번 이 순서로 다시 맞춥니다. 렌더·적중 시험 순서는 같습니다: 커서 → (잠금 중이면 잠금 화면만) → overlay 레이어 → 전면 창 가족의 전체화면 루트와 보이는 자식 창 → top 레이어 → 나머지 창들 → bottom → background.
 
@@ -57,20 +64,20 @@ compositor/
 
 아래는 현재 코드가 등록하는 전역과 버전입니다. 초기 `wayland-info` 실측의 36개 전역은
 [0단계 검증 기록](#검증-기록-0단계)에 남겨 두며, 이후 추가된 전역까지 같은 실행에서
-확인한 것으로 계산하지 않습니다. headless 모드에는 `zwp_linux_dmabuf_v1`이 없습니다.
+확인한 것으로 계산하지 않습니다. Pixman headless에는 `zwp_linux_dmabuf_v1`이 없습니다.
 
 | 범주 | 전역 |
 | --- | --- |
-| 기본 | `wl_compositor` 5, `wl_subcompositor` 1, `wl_shm` 2, `wl_output` 4, `zxdg_output_manager_v1` 3, `wl_seat` 9(키보드·포인터·터치), `zwp_linux_dmabuf_v1` 5(winit만, 기본 피드백 포함) |
-| 셸 | `xdg_wm_base` 6(팝업 grab 포함), `zxdg_decoration_manager_v1` 1(기본은 클라이언트 장식, `decoration_mode`·`[[window_rule]]`로 서버 장식 선택), `zwlr_layer_shell_v1` 4, `xdg_activation_v1` 1, `zxdg_exporter_v2`/`zxdg_importer_v2` 1, `xdg_toplevel_icon_manager_v1` 1, `xdg_toplevel_tag_manager_v1` 1, `xdg_system_bell_v1` 1 |
+| 기본 | `wl_compositor` 5, `wl_subcompositor` 1, `wl_shm` 2, `wl_output` 4, `zxdg_output_manager_v1` 3, `wl_seat` 9(키보드·포인터·터치), `zwp_linux_dmabuf_v1` 5(winit와 GLES headless·네이티브 KMS, 렌더 노드를 찾으면 기본 피드백 포함) |
+| 셸 | `xdg_wm_base` 6(팝업 grab 포함), `zxdg_decoration_manager_v1` 1(앱이 요청한 모드를 따름, 요청이 없으면 `decoration_mode` 기본값인 클라이언트 장식, [창 장식](#창-장식-모드-협상) 참고), `zwlr_layer_shell_v1` 4, `xdg_activation_v1` 1, `zxdg_exporter_v2`/`zxdg_importer_v2` 1, `xdg_toplevel_icon_manager_v1` 1, `xdg_toplevel_tag_manager_v1` 1, `xdg_system_bell_v1` 1 |
 | 클립보드 | `wl_data_device_manager` 3, `zwp_primary_selection_device_manager_v1` 1, `zwlr_data_control_manager_v1` 2, `ext_data_control_manager_v1` 1 |
 | 표시 | `wp_viewporter` 1, `wp_fractional_scale_manager_v1` 1, `wp_presentation` 2, `wp_single_pixel_buffer_manager_v1` 1, `wp_alpha_modifier_v1` 1, `wp_content_type_manager_v1` 1, `wp_cursor_shape_manager_v1` 2 |
 | 포인터 | `zwp_relative_pointer_manager_v1` 1, `zwp_pointer_constraints_v1` 1(위치 잠금·영역 제한, [동작·검증 범위](COMPOSITOR-RUNTIME-QUALITY.ko.md)) |
 | 입력기 | `zwp_text_input_manager_v3` 1, `zwp_input_method_manager_v2` 1, `zwp_virtual_keyboard_manager_v1` 1, `zwp_keyboard_shortcuts_inhibit_manager_v1` 1 |
-| 작업 공간 | `ext_workspace_manager_v1` 1, `marshmallow_window_workspace_manager_v1` 1 |
+| 작업 공간 | `ext_workspace_manager_v1` 1, `marshmallow_window_workspace_manager_v1` 1, `marshmallow_group_control_v1` 5(`snap_group_session`·`snap_group_control`을 켜고 `--config` 없이 실행했을 때만) |
 | 세션 | `ext_session_lock_manager_v1` 1, `ext_idle_notifier_v1` 2, `zwp_idle_inhibit_manager_v1` 1, `ext_foreign_toplevel_list_v1` 1, `wp_security_context_manager_v1` 1 |
 | 입력 장치 | `zwp_pointer_gestures_v1` 3(스와이프·핀치·홀드, [`client_gestures.rs`](../compositor/src/client_gestures.rs)), `zwp_tablet_manager_v2` 1 |
-| 화면·출력 | `ext_background_effect_manager_v1` 1(`[appearance] blur_enabled`가 켜져 있을 때만), `zwlr_screencopy_manager_v1` 3, `zwlr_gamma_control_manager_v1` 1(Night Light), `zwlr_output_manager_v1` 4(모드·배율·변환·위치·VRR `adaptive_sync`), `zwlr_output_power_manager_v1` 1, `zwlr_foreign_toplevel_manager_v1` 3 |
+| 화면·출력 | `ext_background_effect_manager_v1` 1(`[appearance] blur_enabled`가 켜져 있을 때만), `zwlr_screencopy_manager_v1` 3, `zwlr_gamma_control_manager_v1` 1(Night Light), `zwlr_output_manager_v1` 4(모드·배율·변환·위치·VRR `adaptive_sync`), `zwlr_output_power_manager_v1` 1(DPMS 전환을 지원하는 KMS 스캔아웃 출력에서만, winit에는 없음), `zwlr_foreign_toplevel_manager_v1` 3 |
 
 **광고하지 않는 것:** `fifo`·`commit-timing`(장벽 신호 처리 전에는 클라이언트를 멈출 수 있음), `linux-drm-syncobj`(DRM 필요), `ext-image-copy-capture`. XWayland는 컴포지터 내장이 아니라 선택 사항인 외부 `xwayland-satellite` 프로세스를 감독하는 방식이며(`--xwayland-satellite` 또는 `[xwayland]` 설정, 기본 꺼짐), X11 클라이언트는 이 프로세스가 일반 Wayland 클라이언트로 접속해 제공합니다.
 
@@ -128,7 +135,7 @@ $B --backend headless --exit-after 5 \
    --screenshot /tmp/shot.png --screenshot-after 3 # 창 없이 PNG만
 ```
 
-옵션: `--backend winit|headless`, `--config PATH`, `--socket NAME`, `--size WxH`, `--spawn CMD`(반복, `sh -c`), `--no-autostart`, `--exit-after 초`, `--screenshot PATH`, `--screenshot-after 초`(기본 3). 로그는 표준 오류로 나가며 기본 필터는 `warn,marshmallow_compositor=info`, `RUST_LOG`로 바꿉니다. 자식 프로세스는 이 컴포지터의 `WAYLAND_DISPLAY`를 받고 `DISPLAY`는 지워집니다.
+네이티브 KMS·VKMS·DRM lease 옵션을 포함한 전체 목록은 `marshmallow-compositor --help`에 있고 VKMS 시험 절차는 [VKMS-TEST.ko.md](../compositor/VKMS-TEST.ko.md)에 있습니다. 자주 쓰는 옵션: `--backend winit|headless`, `--config PATH`, `--socket NAME`, `--size WxH`, `--spawn CMD`(반복, `sh -c`), `--no-autostart`, `--exit-after 초`, `--screenshot PATH`, `--screenshot-after 초`(기본 3). 로그는 표준 오류로 나가며 기본 필터는 `warn,marshmallow_compositor=info`, `RUST_LOG`로 바꿉니다. 자식 프로세스는 이 컴포지터의 `WAYLAND_DISPLAY`를 받고 `DISPLAY`는 지워집니다.
 
 설정은 `$XDG_CONFIG_HOME/marshmallow/compositor.toml`입니다([예시](../compositor/compositor.example.toml)). 기본 바인딩은 Super+Q 닫기, Super+Shift+E 종료, Super+Return kitty, Super+M 최소화, Super+Shift+M 복원, Super+Up 최대화 전환, Super+F 전체화면 전환, Alt+Tab 다음 창, Alt+Shift+Tab 이전 창 전환, Super+D 바탕 화면 보기/복원, Super+Left/Right 좌우 화면 분할, Super+Down 일반 창 복원입니다. 창 전환은 0단계에서 별도 미리보기 없이 보이는 부모·자식 창 가족의 쌓임 순서를 순환합니다. 최소화된 창은 복원하지 않으며 잠금·단축키 억제·레이어 포커스 중에는 창을 변경하지 않습니다. `cycle-windows`와 `cycle-windows-reverse` 동작을 사용자 키 조합에 지정할 수 있습니다. Super+D는 현재 보이는 창을 한꺼번에 숨기고 다시 누르면 그때 숨긴 창만 기존 쌓임 순서로 복원합니다. 원래 최소화된 창, 닫힌 창, 따로 복원하거나 다시 최소화한 창은 일괄 복원하지 않으며 새로 연 창은 유지합니다. 잠금·단축키 억제·포인터/키보드 grab(이동·크기 조절·팝업 메뉴) 중에는 동작하지 않습니다. `toggle-desktop` 동작으로 키를 변경할 수 있습니다. 좌우 스냅은 독·상단바 영역을 뺀 공간을 정확히 반으로 나누며 홀수 폭은 오른쪽에 1px 더 배정합니다. 같은 방향을 다시 누르거나 Super+Down으로 이전 일반 창 크기·위치를 복원하고, 반대 방향은 기존 복원 위치를 유지한 채 이동합니다. 최대화와 전체화면 진입 시 스냅을 해제하며 전체화면 중에는 스냅하지 않습니다. 스냅 창은 드래그하면 일반 창으로 돌아오고 크기 조절은 복원 후 가능합니다. 앱의 최소/최대 크기가 반쪽과 맞지 않으면 스냅하지 않으며 출력 변경 시 맞지 않게 된 창은 일반 창으로 복원합니다. `snap-left`, `snap-right`, `restore-floating`으로 사용자 키를 지정할 수 있습니다.
 
@@ -164,7 +171,7 @@ env -u DISPLAY XDG_CURRENT_DESKTOP=marshmallow XDG_RUNTIME_DIR=$RT \
 
 - **배경 블러:** `ext-background-effect` 영역, 창 규칙 `blur = true`, 반투명 셸 표면 자동 블러. Pixman(CPU)에서는 CPU 프로스트 백드롭 블러, GLES에서는 GPU 듀얼 커와세(dual-Kawase) 블러 패스를 씁니다. 정지 프레임은 블러 텍스처를 재사용합니다.
 - **창 모양:** 클라이언트 콘텐츠를 모서리 반경에 맞게 실제로 잘라 냅니다(GLES는 안티앨리어싱 셰이더, Pixman은 모서리 픽셀 제거). 부드러운 다층 그림자와 둥근 포커스 링을 그립니다.
-- **서버 측 장식(SSD):** 마시멜로 파스텔 제목 막대(닫기·최대화·최소화 버튼), 6 px 테두리 크기 조절, 제목 막대 이중 클릭 최대화.
+- **서버 측 장식(SSD):** 마시멜로 파스텔 제목 막대(닫기·최대화·최소화 버튼), 6 px 테두리 크기 조절, 제목 막대 이중 클릭 최대화. 어느 창에 그릴지는 아래 [창 장식 모드 협상](#창-장식-모드-협상)을 따릅니다.
 - **창 열림 모션:** 새 창은 0.94→1.0 배율과 투명도로 중앙 기준 열립니다. 제목 막대·포커스 링·그림자는 클라이언트와 같은 중심·같은 배율 자세를 따릅니다. `window_animation_ms = 0`이면 즉시 나타납니다.
 - **커서:** XCursor 테마 로더와 이동·크기 조절 등 grab 중 실시간 커서 모양.
 - **드래그 스냅:** 가장자리·모서리로 끌 때 프로스트 글라스 드롭 미리보기, 스냅 어시스트·스냅 그룹.
@@ -175,7 +182,9 @@ env -u DISPLAY XDG_CURRENT_DESKTOP=marshmallow XDG_RUNTIME_DIR=$RT \
 
 ### 출력·세션·제어
 
-- **DRM/KMS 세션:** `native-session` 기능으로 libseat·libinput·GBM·udev 경로, 다중 출력, 핫플러그 정리, DRM lease, VKMS 기반 시험 경로.
+- **DRM/KMS 세션:** `native-session` 기능으로 libseat·libinput·GBM·udev 경로, 다중 출력(`--native-multi-output`로 커넥터를 지정, 아직 `--native-resume`과 함께 쓸 수 없음), 핫플러그 정리, DRM lease, VKMS 기반 시험 경로. 로그인 경로 `marshmallow-session --native`는 `--native-output auto auto --native-gbm --input-auto --native-resume`으로 시작합니다.
+- **화면 인계와 VT 복귀:** 세션 소유자는 fbcon·Plymouth·로그인 관리자가 켜 둔 CRTC와 plane을 기본으로 넘겨받습니다. VT 복귀도 항상 넘겨받으며, 인계 modeset은 같은 atomic 커밋에서 남은 커서·오버레이 plane을 떼고 primary plane 회전을 초기화합니다. `--require-idle-output`은 전용 시험 장치에서 예전처럼 거부하고, `--allow-active-takeover`는 호환용으로만 남아 있습니다.
+- **KMS 오류 복구:** 렌더 실패, flip 거절, 3초 flip watchdog, 커넥터 분리 하나로 세션을 끝내지 않습니다. 오류가 난 출력만 멈추고 50 ms부터 최대 2초까지 늘어나는 간격으로 modeset을 다시 적용합니다. `EBUSY`·`EAGAIN`·`EINTR`은 일시적 거절로 보고 오류로 세지 않습니다. primary 화면이 분리되면 CRTC를 끄고 세션을 유지하다가 같은 모드로 다시 연결되면 되살리고, 추가 출력은 분리되거나 계속 실패하면 그 출력만 제거합니다. 프레임 하나 없이 9번 연속 실패한 primary 출력, GPU 제거, lease 취소는 지금도 세션을 끝냅니다.
 - **VRR:** 출력별 `adaptive_sync`(`off`·`on`·`fullscreen`), `wlr-output-management`와 IPC에 반영.
 - **하드웨어 커서 plane:** 가능한 출력에서 커서를 plane에 올리고, 확대·포인터 제한·변환·`MARSHMALLOW_SOFTWARE_CURSOR`일 때는 소프트웨어 커서로 돌아갑니다.
 - **직접 스캔아웃 계획기:** 잠금·오버뷰·HUD·애니메이션·확대 중이거나 전체화면 창 조건이 맞지 않으면 합성 사유를 돌려주는 판정 로직. 현재는 **판정 결과를 IPC 텔레메트리로만 노출**하며 KMS 클라이언트 버퍼 직접 커밋은 연결하지 않았습니다(합성이 유일한 표시 경로).
@@ -186,6 +195,17 @@ env -u DISPLAY XDG_CURRENT_DESKTOP=marshmallow XDG_RUNTIME_DIR=$RT \
 
 - **핫 코너(`hot_corner_overview`, 기본 켜짐):** 포인터가 출력 왼쪽 위 4×4 px 구역에 **밖에서 들어올 때** 오버뷰를 토글합니다. 24 px 넘게 벗어나야 다시 장전되고, 600 ms 재발동 대기 시간이 있습니다. 설정이 꺼져 있거나 세션이 잠겼거나, 포인터 버튼을 누르고 있거나 포인터 grab 중이거나, 그 출력에 전체화면 창이 있거나, Alt+Tab HUD가 열려 있거나, 드래그 스냅 미리보기 중이면 동작하지 않고 장전도 해제됩니다.
 - **화면 확대(접근성):** `zoom-in`·`zoom-out`·`zoom-reset`, 기본 단축키 Super+Alt+`=`/`-`/`0`(Super+`-`는 스크래치패드가 쓰므로 피했습니다). 배율은 1.0~4.0을 0.25 단위로 움직이고 변경할 때마다 `Zoom 150%` 같은 OSD가 뜹니다. 렌더러가 완성된 장면을 포인터 위치를 고정점으로 확대하므로 포인터 핫스폿은 화면에서 움직이지 않고 시야가 출력 밖으로 나가지 않습니다(검은 띠 없음). OSD·Alt+Tab HUD는 확대된 화면 안에 보이도록 배치됩니다. 세션 잠금 중에는 배율을 무시하고(잠금 화면은 항상 100%) 확대 단축키도 동작하지 않으며, 확대 중에는 하드웨어 커서 plane과 직접 스캔아웃 판정이 꺼집니다. 한계: 확대는 포인터가 있는 **주 출력**에만 적용되며, 사용자 스크린샷은 보이는 대로(확대된 상태로) 저장됩니다. 배율은 런타임 상태이며 설정 파일에는 저장하지 않습니다.
+
+### 창 장식 모드 협상
+
+`zxdg_decoration_manager_v1`을 쓰는 앱에는 다음 순서로 장식 모드를 정합니다. xdg-decoration을 쓰지 않는 앱은 프로토콜상 스스로 장식을 그리므로 서버 장식을 받지 않습니다.
+
+1. 창에 맞는 `[[window_rule]] decoration_mode`가 있으면 그 값을 강제합니다. 사용자가 그 앱을 직접 지정한 것이므로 앱의 요청보다 우선합니다.
+2. `[appearance] decoration_mode`가 `force-client` 또는 `force-server`이면 앱의 요청과 상관없이 그 모드를 씁니다.
+3. 앱이 `set_mode`로 모드를 요청했으면 그 모드를 따릅니다. 장식을 그리지 않는 앱이 서버 장식을 요청하면 기본 설정에서도 마시멜로 제목 막대를 받고, 스스로 그리는 앱은 `server` 설정에서도 자기 장식을 유지합니다.
+4. 요청이 없거나 `unset_mode`를 보냈으면 `[appearance] decoration_mode`의 `client`(기본값) 또는 `server`를 씁니다.
+
+설정을 다시 읽으면 열린 창에도 다시 적용하며, 앱이 앞서 요청한 모드는 기억합니다. **바뀐 의미:** 예전에는 `[appearance] decoration_mode = "client"`/`"server"`가 앱 요청을 무시하고 모든 창에 강제됐습니다. 이전처럼 강제하려면 `force-client`/`force-server`를 씁니다. 창 규칙의 `client`/`server`는 예전과 같이 강제이며 `force-` 표기도 받습니다.
 
 ## 검증 현황과 한계
 
@@ -225,6 +245,8 @@ AGENTS.md의 원칙대로 실행한 검사와 확인하지 못한 범위를 구�
 
 ## 단계별 계획
 
+처음 세운 단계별 계획과 참고 출처입니다. 현재는 1~5단계의 기능 대부분이 코드에 있고(네이티브 DRM/KMS 세션, 제스처·태블릿, 외부 `xwayland-satellite` 감독, screencopy, 셸 통합), 남은 일은 주로 실기기 검증입니다. 실제 상태는 [현재 구현 현황](#현재-구현-현황)과 [검증 현황과 한계](#검증-현황과-한계)를 기준으로 봅니다.
+
 | 단계 | 내용 | 주로 참고·이식할 곳 |
 | --- | --- | --- |
 | 1 | DRM/KMS·libinput·libseat 세션, 다중 출력·핫플러그, 분수 배율, 출력 설정 | Smithay anvil `udev.rs`(MIT), niri의 tty·출력 관리(GPL-3.0-or-later), cosmic-comp의 kms(GPL-3.0), wlroots 출력 상태 처리(MIT, 개념) |
@@ -238,7 +260,7 @@ KWin은 파일별로 GPL-2.0-or-later인 것만, labwc(GPL-2.0-only)는 클린�
 
 ## 1단계의 주요 위험
 
-1. **DRM 출력 관리와 렌더 루프 재구성.** 다중 출력·핫플러그·VRR 코드는 들어와 있지만 실기기에서 검증하지 못했습니다. 중첩 winit은 60 Hz 요청 기반 페이싱과 유효한 EGL 버퍼 나이를 이용합니다. 실제 DRM에는 출력별 vblank 일정, 손상 추적, 다중 GPU·modifier 협상, 핫플러그 시 창·레이어·잠금 화면 재배치가 필요하며, 잘못되면 화면 찢김·멈춤이 실기기에서만 드러납니다.
+1. **DRM 출력 관리와 렌더 루프 재구성.** 다중 출력·핫플러그·VRR·KMS 오류 복구 코드는 들어와 있지만 실기기에서 검증하지 못했습니다. 중첩 winit은 60 Hz 요청 기반 페이싱과 유효한 EGL 버퍼 나이를 이용합니다. 실제 DRM에는 출력별 vblank 일정, 손상 추적, 다중 GPU·modifier 협상, 핫플러그 시 창·레이어·잠금 화면 재배치가 필요하며, 잘못되면 화면 찢김·멈춤이 실기기에서만 드러납니다.
 2. **세션·VT 전환과 잠금의 안전성.** libseat 일시 정지·재개 중 장치 재열기, 잠금 상태에서의 VT 전환, 잠금 클라이언트 사망 시 처리가 실제 보안 경계가 됩니다. 중첩 환경에서는 시험할 수 없어 별도 가상 머신·실기기 시험 경로가 필요합니다.
 3. **입력 장치와 분수 배율.** libinput의 상대 이동·제스처·터치·태블릿 경로에서 기존 포인터 제약의 수명, 제스처 충돌, 좌표 변환(회전·배율 1.25 등)과 Qt 셸의 분수 배율 렌더 품질을 함께 검증해야 합니다. 한글 입력기와 키 반복·단축키 억제의 상호작용도 실제 키보드로 확인해야 합니다.
 
