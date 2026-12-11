@@ -38,3 +38,29 @@ def inspect_result(returncode, output, cases=()):
         if not any(pattern.match(line) for line in lines):
             failures.append(f"Requested test did not report PASS: {case}")
     return failures
+
+
+def segfault_suites(output, allowed):
+    """Identify suite-level native crashes from the runner's own verdicts."""
+    current = None
+    crashed = []
+    for line in output.splitlines():
+        heading = re.fullmatch(r"\[([A-Za-z0-9_]+)\]", line)
+        if heading:
+            current = heading.group(1)
+        elif (line == "FAIL: Qt Quick Test terminated by SIGSEGV (exit -11)."
+              and current in allowed and current not in crashed):
+            crashed.append(current)
+    return crashed
+
+
+if __name__ == "__main__":
+    import argparse
+    from pathlib import Path
+
+    parser = argparse.ArgumentParser(description="List allowed Qt suites that ended in SIGSEGV.")
+    parser.add_argument("log", type=Path)
+    parser.add_argument("suites", nargs="+")
+    args = parser.parse_args()
+    for suite in segfault_suites(args.log.read_text(encoding="utf-8", errors="replace"), args.suites):
+        print(suite)

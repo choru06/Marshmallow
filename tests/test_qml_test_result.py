@@ -1,6 +1,15 @@
 # SPDX-License-Identifier: MIT
+import contextlib
+import io
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
 import unittest
-from qml_test_result import inspect_result, valid_case
+from unittest.mock import patch
+
+import shell_components
+from qml_test_result import inspect_result, valid_case, segfault_suites
 
 
 class QuickTestResultTests(unittest.TestCase):
@@ -39,6 +48,69 @@ class QuickTestResultTests(unittest.TestCase):
         self.assertTrue(valid_case(self.CASE))
         for case in ("--help", "test_case", "Test::initTestCase", "Test::test_a; echo hi", "A::test_a\nB::test_b"):
             self.assertFalse(valid_case(case))
+
+
+class NativeCrashDiagnosticsTests(unittest.TestCase):
+    FAILURE = "FAIL: Qt Quick Test terminated by SIGSEGV (exit -11)."
+
+    def test_select_crashed_suite_not_a_hardcoded_case(self):
+        for case in ("test_custom_timer_seconds_and_invalid_input",
+                     "test_display_confirmation_keyboard_defaults_to_revert_and_restores_focus",
+                     "test_bluetooth_battery_is_optional_and_does_not_change_actions"):
+            with self.subTest(case=case):
+                output = ("[accessibility]\nTotals: 27 passed, 0 failed\n[controls]\n"
+                          "Received signal 11 (SIGSEGV)\n"
+                          f" ControlCenterActions::{case} function time: 12ms\n{self.FAILURE}\n")
+                self.assertEqual(segfault_suites(output, ("accessibility", "controls")), ["controls"])
+
+    def test_only_allowed_crashed_suites_and_no_duplicates(self):
+        output = (f"{self.FAILURE}\n[unknown]\n{self.FAILURE}\n"
+                  f"[controls]\n{self.FAILURE}\n{self.FAILURE}\n"
+                  f"[accessibility]\n{self.FAILURE}\n")
+        self.assertEqual(segfault_suites(output, ("accessibility", "controls")),
+                         ["controls", "accessibility"])
+        self.assertEqual(segfault_suites("[controls]\nFAIL: ordinary assertion\n", ("controls",)), [])
+
+    def test_full_suite_backtrace_retains_failure_status(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            suite = root / "tst_controls.qml"
+            suite.touch()
+            with patch.object(shell_components, "QML_TESTS", root), \
+                 patch.object(shell_components, "runner_command", return_value=["qt-runner"]), \
+                 patch.object(shell_components.shutil, "which", return_value="/usr/bin/gdb"), \
+                 patch.object(shell_components, "run_suite", return_value=False) as run, \
+                 patch.object(sys, "argv", ["shell_components.py", "--suite", "controls", "--native-backtrace"]), \
+                 contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(shell_components.main(), 1)
+                run.assert_called_once()
+                self.assertEqual(run.call_args.args[1], suite)
+                self.assertEqual(run.call_args.args[3:], ([], True))
+
+    def test_backtrace_requires_one_explicit_suite_and_gdb(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "tst_controls.qml").touch()
+            (root / "tst_accessibility.qml").touch()
+            for args, gdb in (([], "/usr/bin/gdb"),
+                              (["--suite", "controls", "--suite", "accessibility"], "/usr/bin/gdb"),
+                              (["--suite", "controls"], None)):
+                with self.subTest(args=args, gdb=gdb), \
+                     patch.object(shell_components, "QML_TESTS", root), \
+                     patch.object(shell_components.shutil, "which", return_value=gdb), \
+                     patch.object(sys, "argv", ["shell_components.py", "--native-backtrace", *args]), \
+                     contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as error:
+                    shell_components.main()
+                self.assertEqual(error.exception.code, 2)
+
+    def test_crash_log_cli(self):
+        with tempfile.TemporaryDirectory() as folder:
+            log = Path(folder) / "qt.log"
+            log.write_text(f"[controls]\n{self.FAILURE}\n")
+            result = subprocess.run([sys.executable, "-B", str(Path(__file__).with_name("qml_test_result.py")),
+                                     str(log), "accessibility", "controls"],
+                                    capture_output=True, text=True, check=True)
+            self.assertEqual(result.stdout, "controls\n")
 
 
 if __name__ == "__main__":
