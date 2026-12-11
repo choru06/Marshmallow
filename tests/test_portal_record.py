@@ -389,5 +389,181 @@ class RecordingPublicationTests(unittest.TestCase):
         self.assertEqual(results[0].read_bytes(), self.VIDEO)
 
 
+class RecordingRetirementTests(unittest.TestCase):
+    def test_inflight_request_cancellation_observes_session_retirement(self):
+        for method in ('CreateSession', 'SelectSources', 'Start'):
+            for reason in ('session-closed', 'owner-lost', 'connection-closed', 'parent-eof', 'user-stop'):
+                with self.subTest(method=method, reason=reason):
+                    connection, gio, glib = Mock(), Mock(), Mock()
+                    glib.Error = RuntimeError
+                    glib.Variant.side_effect = lambda _, value: value
+                    glib.MainContext.default.return_value.pending.return_value = False
+                    connection.is_closed.return_value = False
+                    subscriptions = []
+                    connection.signal_subscribe.side_effect = lambda *args: subscriptions.append(args) or len(subscriptions)
+                    call = Mock()
+                    requests = []
+                    stopped = False
+                    read, write = os.pipe()
+                    try:
+                        def parent_alive():
+                            return record.shell_alive(read)
+
+                        def request(_conn, _gio, _glib, interface, minimum, action, signature,
+                                    prefix, options, parser, cancelled, *, pinned):
+                            nonlocal stopped, write
+                            requests.append(action)
+                            self.assertFalse(cancelled())
+                            if action == method:
+                                if reason == 'session-closed':
+                                    _, _, _, session, _, _, callback, _ = subscriptions[0]
+                                    callback(connection, ':1.7', session, record.SESSION, 'Closed', None, None)
+                                elif reason == 'owner-lost':
+                                    callback = subscriptions[1][6]
+                                    callback(connection, record.BUS, record.BUS_PATH, record.BUS, 'NameOwnerChanged',
+                                             Mock(unpack=lambda: (record.PORTAL, ':1.7', ':1.8')), None)
+                                elif reason == 'connection-closed':
+                                    connection.is_closed.return_value = True
+                                elif reason == 'parent-eof':
+                                    os.close(write)
+                                    write = None
+                                else:
+                                    stopped = True
+                                # The real request_portal poll and final guard call
+                                # this predicate. If false, the request stays live.
+                                self.assertTrue(cancelled(), 'retired request still eligible to wait')
+                                raise record.PortalCancelled()
+                            if action == 'CreateSession':
+                                return {'session_handle': subscriptions[0][3]}
+                            if action == 'SelectSources':
+                                return {}
+                            self.fail('unexpected Start')
+
+                        with patch.object(record, 'probe_interface', return_value=(':1.7', ':1.42')), \
+                                patch.object(record, 'dbus_call', return_value=call), \
+                                patch.object(record, 'request_portal', side_effect=request), \
+                                patch.object(record, 'save_video') as save:
+                            with self.assertRaises(record.PortalCancelled):
+                                record.record_session(connection, gio, glib, 'gst', 'probe', lambda: stopped,
+                                                      parent_alive=parent_alive)
+                            save.assert_not_called()
+                            connection.call_with_unix_fd_list_sync.assert_not_called()
+                        self.assertEqual(requests[-1], method)
+                        self.assertEqual(connection.signal_unsubscribe.call_count, 2)
+                        self.assertEqual(call.call_args.args[2:4], (record.SESSION, 'Close'))
+                    finally:
+                        os.close(read)
+                        if write is not None:
+                            os.close(write)
+
+    def test_retirement_during_final_portal_probe_prevents_remote_dispatch(self):
+        for reason in ('session-closed', 'connection-closed', 'user-stop'):
+            with self.subTest(reason=reason):
+                connection, gio, glib = Mock(), Mock(), Mock()
+                glib.Error = RuntimeError
+                glib.Variant.side_effect = lambda _, value: value
+                glib.MainContext.default.return_value.pending.return_value = False
+                connection.is_closed.return_value = False
+                subscriptions = []
+                connection.signal_subscribe.side_effect = lambda *args: subscriptions.append(args) or len(subscriptions)
+                stopped = False
+                probes = 0
+                call = Mock()
+
+                def probe(*args):
+                    nonlocal stopped, probes
+                    probes += 1
+                    if probes == 2:
+                        if reason == 'session-closed':
+                            _, _, _, session, _, _, callback, _ = subscriptions[0]
+                            callback(connection, ':1.7', session, record.SESSION, 'Closed', None, None)
+                        elif reason == 'connection-closed':
+                            connection.is_closed.return_value = True
+                        else:
+                            stopped = True
+                    return (':1.7', ':1.42')
+
+                def request(_conn, _gio, _glib, interface, minimum, action, signature,
+                            prefix, options, parser, cancelled, *, pinned):
+                    if action == 'CreateSession':
+                        return {'session_handle': subscriptions[0][3]}
+                    if action == 'SelectSources':
+                        return {}
+                    return parser((0, {'streams': [(42, {})]}))
+
+                connection.call_with_unix_fd_list_sync.side_effect = AssertionError('retired remote dispatched')
+                with patch.object(record, 'probe_interface', side_effect=probe), \
+                        patch.object(record, 'dbus_call', return_value=call), \
+                        patch.object(record, 'request_portal', side_effect=request), \
+                        patch.object(record, 'save_video') as save:
+                    with self.assertRaises(ValueError):
+                        record.record_session(connection, gio, glib, 'gst', 'probe', lambda: stopped)
+                    connection.call_with_unix_fd_list_sync.assert_not_called()
+                    save.assert_not_called()
+                self.assertEqual(connection.signal_unsubscribe.call_count, 2)
+                self.assertEqual(call.call_args.args[2:4], (record.SESSION, 'Close'))
+
+    def test_retirement_during_post_remote_probe_closes_descriptor(self):
+        for reason in ('session-closed', 'connection-closed', 'user-stop'):
+            with self.subTest(reason=reason):
+                connection, gio, glib = Mock(), Mock(), Mock()
+                glib.Error = RuntimeError
+                glib.Variant.side_effect = lambda _, value: value
+                glib.MainContext.default.return_value.pending.return_value = False
+                connection.is_closed.return_value = False
+                subscriptions = []
+                connection.signal_subscribe.side_effect = lambda *args: subscriptions.append(args) or len(subscriptions)
+                stopped = False
+                probes = 0
+                call = Mock()
+                progress = Mock()
+                read, write = os.pipe()
+                descriptors = Mock()
+                descriptors.get_length.return_value = 1
+                descriptors.get.return_value = read
+                connection.call_with_unix_fd_list_sync.return_value = (Mock(unpack=lambda: (0,)), descriptors)
+                try:
+                    def probe(*args):
+                        nonlocal stopped, probes
+                        probes += 1
+                        if probes == 3:
+                            if reason == 'session-closed':
+                                _, _, _, session, _, _, callback, _ = subscriptions[0]
+                                callback(connection, ':1.7', session, record.SESSION, 'Closed', None, None)
+                            elif reason == 'connection-closed':
+                                connection.is_closed.return_value = True
+                            else:
+                                stopped = True
+                        return (':1.7', ':1.42')
+
+                    def request(_conn, _gio, _glib, interface, minimum, action, signature,
+                                prefix, options, parser, cancelled, *, pinned):
+                        if action == 'CreateSession':
+                            return {'session_handle': subscriptions[0][3]}
+                        if action == 'SelectSources':
+                            return {}
+                        return parser((0, {'streams': [(42, {})]}))
+
+                    with patch.object(record, 'probe_interface', side_effect=probe), \
+                            patch.object(record, 'dbus_call', return_value=call), \
+                            patch.object(record, 'request_portal', side_effect=request), \
+                            patch.object(record, 'save_video', side_effect=AssertionError('retired save dispatched')) as save:
+                        with self.assertRaises(ValueError):
+                            record.record_session(connection, gio, glib, 'gst', 'probe', lambda: stopped,
+                                                  progress=progress)
+                        progress.assert_not_called()
+                        save.assert_not_called()
+                    with self.assertRaises(OSError):
+                        os.fstat(read)
+                    self.assertEqual(connection.signal_unsubscribe.call_count, 2)
+                    self.assertEqual(call.call_args.args[2:4], (record.SESSION, 'Close'))
+                finally:
+                    os.close(write)
+                    try:
+                        os.close(read)
+                    except OSError:
+                        pass
+
+
 if __name__ == '__main__':
     unittest.main()

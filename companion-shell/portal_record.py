@@ -267,19 +267,22 @@ def record_session(connection, Gio, GLib, executable, probe, stopped, *, progres
             if service == PORTAL and old == owner and new != owner:
                 lost = True
 
+    def retired():
+        return lost or not parent_alive() or connection.is_closed()
+
     def alive():
         context = GLib.MainContext.default()
         for _ in range(64):
             if not context.pending():
                 break
             context.iteration(False)
-        return parent_alive() and not lost and not connection.is_closed()
+        return not retired()
 
     def request(method, signature, prefix, options, parser=response_dict):
         if not alive():
             raise ValueError('Portal session ended')
         return request_portal(connection, Gio, GLib, SCREENCAST, 1, method, signature,
-                              prefix, options, parser, lambda: stopped() or not parent_alive(), pinned=identity)
+                              prefix, options, parser, lambda: stopped() or retired(), pinned=identity)
 
     try:
         subscriptions.append(connection.signal_subscribe(owner, SESSION, 'Closed', session, None,
@@ -297,6 +300,11 @@ def record_session(connection, Gio, GLib, executable, probe, stopped, *, progres
             raise PortalCancelled()
         if not alive() or probe_interface(connection, Gio, GLib, SCREENCAST, 1) != identity:
             raise ValueError('Portal changed')
+        # The synchronous owner probe can itself span a session retirement.
+        if stopped():
+            raise PortalCancelled()
+        if not alive():
+            raise ValueError('Portal session ended')
         value, descriptors = connection.call_with_unix_fd_list_sync(
             owner, DESKTOP, SCREENCAST, 'OpenPipeWireRemote', GLib.Variant('(oa{sv})', (session, {})),
             GLib.VariantType('(h)'), Gio.DBusCallFlags.NO_AUTO_START, 2000, None, None)
@@ -308,6 +316,10 @@ def record_session(connection, Gio, GLib, executable, probe, stopped, *, progres
             raise PortalCancelled()
         if not alive() or probe_interface(connection, Gio, GLib, SCREENCAST, 1) != identity:
             raise ValueError('Portal changed')
+        if stopped():
+            raise PortalCancelled()
+        if not alive():
+            raise ValueError('Portal session ended')
         progress('connecting')
         return save_video(recording_folder(), lambda fd: encode_video(executable, probe, node, remote, fd, stopped, alive,
                                                                         progress=progress), alive=alive)
