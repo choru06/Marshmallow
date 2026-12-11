@@ -129,6 +129,10 @@ def _measure(argv, control_fd, emit, deadline, timer):
             if len(buffer) == BLOCK:
                 peak = peak_percent(buffer)
                 buffer.clear()
+                # Stop/EOF can arrive while computing the peak. Do not
+                # publish a result from a capture that was already cancelled.
+                if select.select([control_fd], [], [], 0)[0]:
+                    return "stopped"
                 if audio_clock() >= deadline:
                     return "finished" if received else "no-samples"
                 received += 1
