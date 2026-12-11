@@ -178,12 +178,12 @@ def main():
     parser.add_argument("--case", action="append", default=[], metavar="TestCase::test_function",
                         help="Run named functions in exactly one --suite; repeat for multiple cases.")
     parser.add_argument("--native-backtrace", action="store_true",
-                        help="Run a targeted case under gdb; never masks the test result.")
+                        help="Run an explicit suite or selected cases under gdb; never masks the test result.")
     args = parser.parse_args()
     if args.case and (not args.suite or len(args.suite) != 1 or not all(map(valid_case, args.case))):
         parser.error("--case requires exactly one --suite and TestCase::test_function names")
-    if args.native_backtrace and (not args.case or not shutil.which("gdb")):
-        parser.error("--native-backtrace requires --case and gdb")
+    if args.native_backtrace and (not args.suite or len(args.suite) != 1 or not shutil.which("gdb")):
+        parser.error("--native-backtrace requires exactly one --suite and gdb")
     env = dict(os.environ, QT_QPA_PLATFORM="offscreen", QT_QUICK_BACKEND="software")
     command = runner_command(env)
     if not command:
