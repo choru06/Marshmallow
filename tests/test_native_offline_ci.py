@@ -50,7 +50,7 @@ class OfflineContractsTests(unittest.TestCase):
 
     def test_early_and_middle_failures_do_not_skip_later_commands(self):
         for failures in (['test_app_catalog.py'], ['test_files*.py'],
-                         ['test_app_catalog.py', 'test_video_webvtt.py']):
+                         ['test_app_catalog.py', 'test_video_webvtt*.py']):
             with self.subTest(failures=failures):
                 result = self.run_contracts(failures)
                 self.assertNotEqual(result.returncode, 0)
@@ -69,16 +69,17 @@ class OfflineContractsTests(unittest.TestCase):
 
     def test_qt_prerequisite_contracts_are_independently_gated(self):
         condition = "if: ${{ !cancelled() && steps.qt_runtime.outcome == 'success' }}"
-        for name, command in (
-                ('Qt BLEND thumbnail contracts', 'test_qt_files_blend_thumbnail_fast.py'),
-                ('Qt file manager contracts', 'test_files*.py'),
-                ('Qt queued completion contracts', 'test_future_delivery_qt.py'),
-                ('Qt queued completion benchmark', 'benchmark_future_delivery --samples 100')):
+        for name, command, count in (
+                ('Qt BLEND thumbnail contracts', 'test_qt_files_blend_thumbnail_fast.py', 1),
+                ('Qt file manager contracts', 'test_files*.py', 1),
+                # Future delivery plus the archive-host and process-refresh Qt contracts.
+                ('Qt queued completion contracts', 'test_future_delivery_qt.py', 3),
+                ('Qt queued completion benchmark', 'benchmark_future_delivery --samples 100', 1)):
             with self.subTest(name=name):
                 block = step(self.source, name)
                 self.assertIn(condition, block)
                 self.assertIn(command, block)
-                self.assertEqual(block.count('"$RUNNER_TEMP/mallowkit-qt/bin/python"'), 1)
+                self.assertEqual(block.count('"$RUNNER_TEMP/mallowkit-qt/bin/python"'), count)
 
 
 if __name__ == '__main__':

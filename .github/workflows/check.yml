@@ -60,6 +60,7 @@ jobs:
           python3 -B tests/test_qml_test_result.py
           python3 -B tests/test_sugar_evidence.py
           python3 -B tests/test_blur_capability.py
+          python3 -B tests/test_session_entry_ime.py
           python3 -B tests/test_blur_lifecycle.py
           python3 -B tests/test_session_extras.py
           python3 -B tests/test_snap_zone_profile.py
