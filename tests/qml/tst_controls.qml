@@ -234,6 +234,7 @@ Item {
             scene.device = null;
             const fresh = createTemporaryObject(freshControlsFactory, root, {width: 300});
             verify(fresh !== null);
+            fresh.buildDisclosures();
             const toggle = findChild(fresh, "networkInfoToggle");
             const card = findChild(fresh, "networkInfoCard");
             const request = findChild(card, "networkInfoRequest");
@@ -300,6 +301,7 @@ Item {
             scene.device = null;
             const fresh = createTemporaryObject(freshControlsFactory, root, {width: 300});
             verify(fresh !== null);
+            fresh.buildDisclosures();
             const card = findChild(fresh, "networkInfoCard");
             const routing = findChild(card, "networkRoutingCard");
             const addressRequest = findChild(card, "networkInfoRequest");
@@ -353,6 +355,7 @@ Item {
             scene.device = null;
             const fresh = createTemporaryObject(freshControlsFactory, root, {width: 300});
             verify(fresh !== null);
+            fresh.buildDisclosures();
             const card = findChild(fresh, "networkInfoCard");
             const check = findChild(card, "networkConnectivityCard");
             const request = findChild(check, "networkConnectivityRequest");
@@ -401,6 +404,7 @@ Item {
             scene.standaloneMode = true;
             scene.device = null;
             const fresh = createTemporaryObject(freshControlsFactory,root,{width:300});
+            fresh.buildDisclosures();
             const card = findChild(fresh,"networkInfoCard");
             const routing = findChild(card,"networkRoutingCard");
             const check = findChild(card,"networkConnectivityCard");
@@ -461,6 +465,7 @@ Item {
             scene.device = null;
             const fresh = createTemporaryObject(freshControlsFactory, root, {width: 300});
             verify(fresh !== null);
+            fresh.buildDisclosures();
             const card = findChild(fresh, "networkInfoCard");
             const routing = findChild(card, "networkRoutingCard");
             const check = findChild(card, "networkConnectivityCard");
@@ -585,6 +590,45 @@ Item {
             verify(findChild(controls,"favoriteFoldersMessage").text.includes("추가했습니다"));
             controls.recentFilesExpanded = false;
             controls.favoriteFoldersExpanded = false;
+        }
+        function test_closed_disclosures_build_on_first_open_and_are_kept_data() {
+            return ["network", "accessibility", "timer", "favorites", "recent", "info", "more"].map(tag => ({tag: tag}));
+        }
+        function test_closed_disclosures_build_on_first_open_and_are_kept(data) {
+            scene.standaloneMode = true;
+            const open = {
+                network: ["networkInfoCard", (sheet, on) => { sheet.networkInfoExpanded = on; }],
+                accessibility: ["quickHighContrast", (sheet, on) => { sheet.accessibilityExpanded = on; }],
+                timer: ["focusStart", (sheet, on) => { findChild(sheet, "timerCard").optionsOpen = on; }],
+                favorites: ["favoriteFoldersCard", (sheet, on) => { sheet.favoriteFoldersExpanded = on; }],
+                // The recent list can add favorites, so it needs that card too.
+                recent: ["favoriteFoldersCard", (sheet, on) => { sheet.recentFilesExpanded = on; }],
+                info: ["homeStorageGroup", (sheet, on) => { sheet.infoExpanded = on; }],
+                more: ["secondaryShortcuts", (sheet, on) => { sheet.moreExpanded = on; }]
+            }[data.tag];
+            const fresh = createTemporaryObject(freshControlsFactory, root);
+            verify(fresh !== null);
+            wait(0);
+            compare(findChild(fresh, open[0]), null, "closed content is not built with the sheet");
+            open[1](fresh, true);
+            const built = findChild(fresh, open[0]);
+            verify(built !== null, "opening builds it at once");
+            open[1](fresh, false);
+            wait(0);
+            compare(findChild(fresh, open[0]), built, "closing keeps it");
+            open[1](fresh, true);
+            compare(findChild(fresh, open[0]), built);
+        }
+        function test_focus_route_builds_and_opens_a_closed_disclosure() {
+            scene.standaloneMode = true;
+            const fresh = createTemporaryObject(freshControlsFactory, root);
+            verify(fresh !== null);
+            wait(0);
+            compare(findChild(fresh, "externalStorageRefresh"), null);
+            verify(fresh.focusControl("externalStorageRefresh"));
+            verify(fresh.infoExpanded);
+            verify(findChild(fresh, "externalStorageRefresh").activeFocus);
+            verify(!fresh.focusControl("noSuchControl"));
         }
         function test_closed_device_lists_defer_first_construction() {
             scene.standaloneMode = true;
@@ -4290,6 +4334,7 @@ Item {
             verify(button("audioOutput_4").visible);
         }
         function test_cards_follow_the_roundness_setting() {
+            controls.buildDisclosures();
             scene.device = {wifi: {enabled: true, name: "연결됨"}};
             scene.calendarOpen = true;
             for (const roundness of [8, 24, 40]) {

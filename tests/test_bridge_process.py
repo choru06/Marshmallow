@@ -53,7 +53,9 @@ class BridgeProcessTests(unittest.TestCase):
         quickshell = imports / "Quickshell"
         io = quickshell / "Io"
         io.mkdir(parents=True)
-        (quickshell / "qmldir").write_text("module Quickshell\nScope 1.0 Scope.qml\n")
+        (quickshell / "qmldir").write_text("module Quickshell\nsingleton Quickshell 1.0 Quickshell.qml\nScope 1.0 Scope.qml\n")
+        (quickshell / "Quickshell.qml").write_text(
+            "pragma Singleton\nimport QtQml\nQtObject { function env(name) { return null; } }\n")
         (quickshell / "Scope.qml").write_text("import QtQml\nQtObject { default property list<QtObject> data }\n")
         (io / "qmldir").write_text("module Quickshell.Io\nProcess 1.0 Process.qml\nStdioCollector 1.0 StdioCollector.qml\n")
         (io / "StdioCollector.qml").write_text(
