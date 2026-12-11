@@ -75,7 +75,7 @@ impl<const N: usize> BufferAges<N> {
 
 #[cfg(test)]
 mod tests {
-    use super::{BufferAges, PLUM};
+    use super::BufferAges;
 
     #[test]
     fn fresh_buffers_are_drawn_in_full() {
@@ -90,11 +90,11 @@ mod tests {
     fn alternating_buffers_are_two_frames_old() {
         let mut ages = BufferAges::<2>::default();
         for index in [1, 0] {
-            ages.begin(index);
+            ages.next(index);
             ages.drawn(index);
         }
         for index in [1, 0, 1, 0] {
-            assert_eq!(ages.begin(index), 2);
+            assert_eq!(ages.next(index), 2);
             ages.drawn(index);
         }
     }
