@@ -85,7 +85,11 @@ fn locked_session_reports_nothing_and_grabs_nothing() {
 #[test]
 fn a_full_keyboard_grab_cannot_take_the_quit_shortcut() {
     let (mut server, mut signals) = monitored_server();
-    server.state.a11y.monitor().set_grab_all(READER, true).unwrap();
+    {
+        let mut monitor = server.state.a11y.monitor();
+        monitor.set_watched(READER, true).unwrap();
+        monitor.set_grab_all(READER, true).unwrap();
+    }
     for key in [SUPER_L, SHIFT_L, KEY_E] {
         server.state.on_key(Keycode::from(key), KeyState::Pressed, 10);
     }
@@ -93,7 +97,7 @@ fn a_full_keyboard_grab_cannot_take_the_quit_shortcut() {
         server.state.suppressed_keys.contains(&Keycode::from(KEY_E)),
         "the compositor, not the reader, consumed Super+Shift+E"
     );
-    assert!(drain(&mut signals).iter().any(|d| d.event.keycode == KEY_E as u16), "the reader is still told");
+    assert!(drain(&mut signals).iter().any(|d| d.event.keycode == KEY_E as u16), "a watching reader is still told");
     for key in [KEY_E, SHIFT_L, SUPER_L] {
         server.state.on_key(Keycode::from(key), KeyState::Released, 11);
     }
