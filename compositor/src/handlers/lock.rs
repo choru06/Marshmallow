@@ -101,8 +101,16 @@ impl SessionLockHandler for State {
 
     fn new_surface(&mut self, surface: LockSurface, wl_output: WlOutput) {
         if self.ignore_lock_surface {
-            // The surface keeps its role and configure so a client that raced
-            // the `finished` event stays valid, but it is never shown or focused.
+            // Configure the surface so a client that raced the `finished`
+            // event stays valid, but never show or focus it.
+            let output = smithay::output::Output::from_resource(&wl_output);
+            let size = output
+                .and_then(|output| self.space.output_geometry(&output))
+                .map_or_else(|| self.output_geometry().size, |geometry| geometry.size);
+            surface.with_pending_state(|state| {
+                state.size = Some((size.w.max(1) as u32, size.h.max(1) as u32).into());
+            });
+            surface.send_configure();
             return;
         }
         let Some(output) = smithay::output::Output::from_resource(&wl_output) else { return };

@@ -277,8 +277,13 @@ fn expect_invalid_unlock(server: &mut TestServer, client: &TestClient, lock_id: 
             let _ = read.read();
         }
         if let Some(error) = client.connection.protocol_error() {
-            assert_eq!(error.object_interface, "ext_session_lock_v1");
-            assert_eq!(error.object_id, lock_id);
+            // unlock_and_destroy is a destructor, so the client may already
+            // have forgotten the object the error names.
+            assert!(
+                (error.object_interface == "ext_session_lock_v1" && error.object_id == lock_id)
+                    || (error.object_interface.is_empty() && error.object_id == 0),
+                "unexpected protocol error {error:?}",
+            );
             assert_eq!(error.code, INVALID_UNLOCK);
             break;
         }
