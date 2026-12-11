@@ -114,5 +114,41 @@ class ArchiveStageOwnershipTests(unittest.TestCase):
         self.assertEqual((self.dest / 'unpacked' / 'partial' / 'data').read_bytes(), b'approved')
 
 
+    def replace_before_open(self, output, build):
+        real_open = os.open
+        replaced = []
+
+        def substitute(path, flags, *args, **kwargs):
+            match = (path == 'unpacked' and kwargs.get('dir_fd') is not None) if output else (
+                isinstance(path, str) and Path(path).name.startswith('.mallow-zip-'))
+            if match and not replaced:
+                target = self.stage() / 'unpacked' if output else self.stage()
+                self.swap(target)
+                replaced.append(target)
+            return real_open(path, flags, *args, **kwargs)
+
+        with patch.object(m.os, 'open', side_effect=substitute):
+            with self.assertRaises((ValueError, OSError, CopyCancelled)):
+                self.publish(build)
+        self.assertEqual(len(replaced), 1)
+        self.assertEqual((replaced[0] / 'keep').read_bytes(), b'user data')
+        self.assertEqual(list(replaced[0].iterdir()), [replaced[0] / 'keep'])
+        self.assertEqual(list(self.displaced.iterdir()), [])
+        self.assertFalse((self.dest / 'unpacked').exists())
+
+    def test_stage_replaced_before_open_is_not_adopted(self):
+        self.replace_before_open(False, self.build)
+
+    def test_output_replaced_before_open_is_not_published(self):
+        self.replace_before_open(True, self.build)
+
+    def test_output_replaced_before_open_is_not_deleted_on_failure(self):
+        def build(target):
+            self.build(target)
+            raise CopyCancelled('fixture')
+
+        self.replace_before_open(True, build)
+
+
 if __name__ == '__main__':
     unittest.main()
