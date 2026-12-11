@@ -866,6 +866,42 @@ mod tests {
     }
 
     #[test]
+    fn partial_request_does_not_block_or_retire_a_ready_peer() -> TestResult {
+        let directory = TestDir::new()?;
+        let server = IpcServer::bind(directory.socket())?;
+        let mut slow = UnixStream::connect(server.path())?;
+        slow.set_read_timeout(Some(Duration::from_secs(2)))?;
+        slow.write_all(b"sta")?;
+        let mut fast = UnixStream::connect(server.path())?;
+        fast.set_read_timeout(Some(Duration::from_secs(2)))?;
+        fast.write_all(b"status\n")?;
+        let mut dispatched = 0;
+        assert_eq!(server.accept_pending(2, |request| {
+            assert_eq!(request, IpcRequest::Status);
+            dispatched += 1;
+            json_ok_message("ready")
+        }), 2);
+        assert_eq!(dispatched, 1);
+        let mut response = String::new();
+        fast.read_to_string(&mut response)?;
+        assert_eq!(response, "{\"ok\":true,\"message\":\"ready\"}\n");
+
+        // The first peer still owns its incomplete frame. Completing it
+        // must not require another connection or block the next event-loop turn.
+        slow.write_all(b"tus\n")?;
+        server.accept_pending(0, |request| {
+            assert_eq!(request, IpcRequest::Status);
+            dispatched += 1;
+            json_ok_message("ready")
+        });
+        assert_eq!(dispatched, 2);
+        response.clear();
+        slow.read_to_string(&mut response)?;
+        assert_eq!(response, "{\"ok\":true,\"message\":\"ready\"}\n");
+        Ok(())
+    }
+
+    #[test]
     fn accept_pending_respects_the_client_batch_limit() -> TestResult {
         let directory = TestDir::new()?;
         let server = IpcServer::bind(directory.socket())?;
