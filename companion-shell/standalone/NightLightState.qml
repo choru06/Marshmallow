@@ -58,7 +58,7 @@ Scope {
     property bool controlBroken: false
     // A stopped Process still owns its result until finishControl consumes
     // it. Non-notifying gates also cover synchronous property observers.
-    readonly property var controlGate: ({launching:false, finishing:false})
+    readonly property var controlGate: ({launching:false, finishing:false, ownedHelper:false, dispatched:false})
     function controlPending() {
         return control.running || control.purpose !== "" || controlGate.launching || controlGate.finishing;
     }
@@ -118,31 +118,86 @@ Scope {
     }
 
     // ---- Probe -------------------------------------------------------------------
+    // One process owns its stdout and exit until both have been retired.
+    // In Quickshell streamFinished precedes exited and runningChanged.
+    readonly property var probeGate: ({active:false,launching:false,expired:false,
+        finishing:false,output:"",exitOk:false})
     function probe() {
-        if (!standalone || compositor === "kwin") return false;
+        if (destroying || !standalone || compositor === "kwin" || probeGate.active || prober.running) return false;
         const command = Logic.probeCommand(programs);
         if (!command) { installed = null; return false; }
-        installed = undefined;
-        prober.running = false;
-        prober.command = command;
-        prober.running = true;
-        probeDeadline.restart();
-        return true;
+        probeGate.active = true;
+        probeGate.launching = true;
+        probeGate.expired = false;
+        probeGate.output = "";
+        probeGate.exitOk = false;
+        let dispatched = false;
+        try {
+            installed = undefined;
+            prober.command = command;
+            if (destroying || probeGate.expired) return false;
+            // Arm before dispatch, including the pre-postReload startup window.
+            probeDeadline.restart();
+            if (destroying || probeGate.expired) return false;
+            dispatched = true;
+            prober.running = true;
+            return true;
+        } finally {
+            probeGate.launching = false;
+            if (!dispatched) {
+                probeDeadline.stop();
+                probeGate.active = false;
+            }
+        }
     }
-    function finishProbe(text) {
+    function probeOutput(text) {
+        if (probeGate.active && !probeGate.expired) probeGate.output = text;
+    }
+    function probeExited(code, status) {
+        if (probeGate.active && !probeGate.expired) probeGate.exitOk = code === 0 && status === 0;
+    }
+    function finishProbe() {
+        if (!probeGate.active || probeGate.launching || probeGate.finishing || prober.running) return;
+        probeGate.finishing = true;
+        try {
+            probeDeadline.stop();
+            if (!destroying && !probeGate.expired)
+                installed = probeGate.exitOk ? Logic.parseProbe(probeGate.output) : null;
+        } finally {
+            probeGate.output = "";
+            probeGate.active = false;
+            probeGate.finishing = false;
+        }
+    }
+    function stopProbe() {
+        if (!probeGate.active || probeGate.expired) return;
+        probeGate.expired = true;
         probeDeadline.stop();
-        const found = Logic.parseProbe(text);
-        installed = found ? found : null;
+        // Cancel an unstarted request too; signal() must never see PID 0.
+        if (prober.running) signalProcess(prober, 9);
+        else prober.running = false;
+        if (!prober.running) Qt.callLater(finishProbe);
+    }
+    function probeTimedOut() {
+        if (!probeGate.active || probeGate.expired) return;
+        stopProbe();
+        if (!destroying) installed = null;
+    }
+    function probeStarted() {
+        if (destroying || probeGate.expired) signalProcess(prober, 9);
     }
     Process {
         id: prober
         objectName: "nightLightProbe"
-        stdout: StdioCollector { onStreamFinished: night.finishProbe(text) }
+        stdout: StdioCollector { onStreamFinished: night.probeOutput(text) }
+        onExited: (exitCode, exitStatus) => night.probeExited(exitCode, exitStatus)
+        onStarted: night.probeStarted()
+        onRunningChanged: if (!running) Qt.callLater(night.finishProbe)
     }
     Timer {
         id: probeDeadline
         interval: 8000
-        onTriggered: if (night.installed === undefined) { prober.running = false; night.installed = null; }
+        onTriggered: night.probeTimedOut()
     }
     Component.onCompleted: if (autoProbe && standalone && compositor !== "kwin") probe()
 
@@ -153,7 +208,7 @@ Scope {
     property double helperStarted: 0
     // A stopped helper still owns its exit until the deferred callback
     // consumes it. Keep reservation/retirement non-notifying.
-    readonly property var helperGate: ({pending:false,launching:false,retiring:false})
+    readonly property var helperGate: ({pending:false,launching:false,retiring:false,stopSignal:0})
     function helperPending() {
         return helperGate.launching || helperGate.retiring || (helperGate.pending && !helper.running);
     }
@@ -207,26 +262,74 @@ Scope {
     }
 
     // ---- hyprctl ------------------------------------------------------------------
+    // Quickshell's signal() calls kill(processId(), number). A starting
+    // QProcess can report PID 0, which would signal the whole process group.
+    // Request termination through QProcess until a child PID is available.
+    function signalProcess(process, number) {
+        if (!process.running) return;
+        const pid = process.processId;
+        if (Number.isSafeInteger(pid) && pid > 0 && pid <= 2147483647) process.signal(number);
+        else process.running = false;
+    }
+    function controlTimedOut() {
+        if (!control.running) { finishControl(); return; }
+        controlGate.expired = true;
+        signalProcess(control, 9);
+    }
+    function controlStarted() {
+        if (controlGate.expired) signalProcess(control, 9);
+    }
     function runControl(kelvin, purpose) {
         if (destroying || controlPending()) return false;
         controlGate.launching = true;
+        // Reconcile cannot start a replacement helper while control is pending.
+        // Capture the original owner and intent before publishing notifying fields.
+        const ownedHelper = helper.running;
+        const wasExternal = external;
+        const wasAttachTried = attachTried;
+        const role = backend, program = programs.hyprctl;
+        controlGate.ownedHelper = ownedHelper;
+        let dispatched = false, reconsider = false;
+        const current = () => !destroying && desired === kelvin && backend === role
+            && programs.hyprctl === program && helper.running === ownedHelper
+            && external === wasExternal
+            && (kelvin === 0 || (supported && liveAdjust && !helperStopping && !gaveUp));
         try {
             // Even the attach-attempt flag can synchronously call reconcile.
             if (purpose === "attach") attachTried = true;
-            const command = Logic.hyprctlCommand(programs.hyprctl, kelvin);
+            const command = Logic.hyprctlCommand(program, kelvin);
             if (!command) return false;
             control.purpose = purpose;
             control.kelvin = kelvin;
             control.exitCode = -1;
+            controlGate.expired = false;
             control.command = command;
+            // A canceled intent is not a failed write. In particular, do not
+            // retire a healthy helper or consume an unattempted external attach.
+            if (!current()) { reconsider = true; return false; }
             if (kelvin !== 0 && phase !== "on") phase = "starting";
+            if (!current()) { reconsider = true; return false; }
             // Arm before launch; a synchronous exit must not rearm it.
             controlDeadline.restart();
+            if (!current()) { reconsider = true; return false; }
+            dispatched = true;
+            controlGate.dispatched = true;
             control.running = true;
             return true;
         } finally {
+            if (!dispatched || (destroying && !control.running)) {
+                controlDeadline.stop();
+                control.purpose = "";
+                controlGate.ownedHelper = false;
+                controlGate.dispatched = false;
+                if (purpose === "attach" && reconsider && !destroying)
+                    attachTried = wasAttachTried;
+            }
             controlGate.launching = false;
-            if (!control.running) Qt.callLater(finishControl);
+            if (!destroying) {
+                if (dispatched && !control.running) Qt.callLater(finishControl);
+                else if (reconsider) Qt.callLater(reconcile);
+            }
         }
     }
     function finishControl() {
@@ -234,14 +337,20 @@ Scope {
         controlGate.finishing = true;
         try {
             controlDeadline.stop();
+            if (destroying) return;
             const ok = control.exitCode === 0;
             const purpose = control.purpose;
             const kelvin = control.kelvin;
+            // A late success from our retired helper is not an external attach.
+            // Its exit path owns the reset and bounded retry, even on failure.
+            if (controlGate.ownedHelper && !helper.running) return;
             if (ok) {
                 if (!helper.running) external = true;
+                if (destroying) return;
                 applied = kelvin;
+                if (destroying) return;
                 phase = kelvin ? "on" : "off";
-                if (!gaveUp) message = "";
+                if (!destroying && !gaveUp) message = "";
             } else if (helper.running) {
                 // A failed live write leaves its effect uncertain. The
                 // startup temperature is not proof of the current filter:
@@ -249,18 +358,21 @@ Scope {
                 // Retire this owned helper even if its startup value equals
                 // desired; the next helper starts from a known temperature.
                 controlBroken = true;
-                if (!helperStopping) stopHelper();
+                if (!destroying && !helperStopping) stopHelper();
             } else if (purpose !== "attach") {
                 // The other hyprsunset went away; its filter went with it.
                 external = false;
+                if (destroying) return;
                 applied = 0;
-                attachTried = false;
+                if (!destroying) attachTried = false;
             }
         } finally {
             control.purpose = "";
+            controlGate.ownedHelper = false;
+            controlGate.dispatched = false;
             controlGate.finishing = false;
+            if (!destroying) Qt.callLater(reconcile);
         }
-        Qt.callLater(reconcile);
     }
     Process {
         id: control
@@ -268,16 +380,14 @@ Scope {
         property string purpose: ""
         property int kelvin: 0
         property int exitCode: -1
+        onStarted: night.controlStarted()
         onExited: (exitCode, exitStatus) => control.exitCode = exitStatus === 0 ? exitCode : -1
         onRunningChanged: if (!running) Qt.callLater(night.finishControl)
     }
     Timer {
         id: controlDeadline
         interval: 5000
-        onTriggered: {
-            if (control.running) control.signal(9);
-            else night.finishControl();
-        }
+        onTriggered: night.controlTimedOut()
     }
 
     // ---- Helper process ---------------------------------------------------------------
@@ -295,6 +405,7 @@ Scope {
             helperTemperature = kelvin;
             helperReady = false;
             helperStopping = false;
+            helperGate.stopSignal = 0;
             helperStarted = Date.now();
             phase = "starting";
             helper.command = command;
@@ -318,13 +429,23 @@ Scope {
     }
     function stopHelper() {
         if (!helper.running || helperStopping) return;
+        helperGate.stopSignal = 15;
         helperStopping = true;
         settle.stop();
         // Reserve the deadline before signalling: synchronous retirement
         // must be able to stop it, not leave it armed for the next child.
         if (!helper.running || !helperStopping) return;
         stopDeadline.restart();
-        if (helper.running && helperStopping) helper.signal(15);
+        if (helper.running && helperStopping) signalProcess(helper, helperGate.stopSignal);
+    }
+    function helperTimedOut() {
+        if (!helper.running || !helperStopping) return;
+        helperGate.stopSignal = 9;
+        signalProcess(helper, 9);
+    }
+    function helperStartedProcess() {
+        if (destroying || helperStopping)
+            signalProcess(helper, helperGate.stopSignal || 15);
     }
     function helperExited() {
         if (helper.running || !helperGate.pending || helperGate.launching || helperGate.retiring) return;
@@ -337,6 +458,7 @@ Scope {
             // The compositor resets gamma/CTM when the helper's client goes away.
             applied = 0;
             helperStopping = false;
+            helperGate.stopSignal = 0;
             if (destroying) return;
             if (expected || desired === 0) {
                 if (desired === 0) phase = "off";
@@ -368,6 +490,7 @@ Scope {
     Process {
         id: helper
         objectName: "nightLightHelper"
+        onStarted: night.helperStartedProcess()
         onRunningChanged: if (!running) Qt.callLater(night.helperExited)
     }
     // A helper that stays up this long has taken the display.
@@ -386,7 +509,7 @@ Scope {
     Timer {
         id: stopDeadline
         interval: 2000
-        onTriggered: if (helper.running) helper.signal(9)
+        onTriggered: night.helperTimedOut()
     }
     Timer {
         id: retryTimer
@@ -411,14 +534,23 @@ Scope {
     property var runDetached: command => Quickshell.execDetached(command)
     function shutdown() {
         if (destroying) return;
+        // A successful external control may have exited before its deferred
+        // completion publishes applied/external. Capture that result before
+        // notifying destruction; a synchronous observer may retire it.
+        const completedExternal = backend === "hyprsunset" && choice.liveAdjust
+            && controlGate.dispatched && !controlGate.ownedHelper && !control.running
+            && control.purpose !== "" && control.exitCode === 0;
+        const reset = backend === "hyprsunset" && choice.liveAdjust
+            && (completedExternal ? control.kelvin !== 0 : (external || helper.running) && applied !== 0);
+        const identity = reset ? Logic.hyprctlCommand(programs.hyprctl, 0) : null;
         destroying = true;
+        stopProbe();
         retryTimer.stop();
         settle.stop();
-        const identity = Logic.hyprctlCommand(programs.hyprctl, 0);
-        if (backend === "hyprsunset" && choice.liveAdjust && identity && (external || helper.running) && applied !== 0)
-            runDetached(identity);
-        if (helper.running) helper.signal(15);
+        if (identity) runDetached(identity);
+        if (helper.running) signalProcess(helper, 15);
         applied = 0;
+        phase = "off";
     }
     Component.onDestruction: shutdown()
 }
