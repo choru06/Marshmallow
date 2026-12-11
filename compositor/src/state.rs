@@ -298,6 +298,9 @@ pub struct State {
     pub dmabuf_state: DmabufState,
     /// Only the GLES backend can import dmabufs; headless has no global.
     pub dmabuf_global: Option<DmabufGlobal>,
+    /// Explicit sync; only when a GLES renderer's render node supports
+    /// timeline syncobjs (`handlers/drm_syncobj.rs`).
+    pub drm_syncobj_state: Option<smithay::wayland::drm_syncobj::DrmSyncobjState>,
     pub seat_state: SeatState<State>,
     pub data_device_state: DataDeviceState,
     pub primary_selection_state: PrimarySelectionState,
@@ -615,6 +618,7 @@ impl State {
             shm_state,
             dmabuf_state: DmabufState::new(),
             dmabuf_global: None,
+            drm_syncobj_state: None,
             seat_state,
             data_device_state,
             primary_selection_state,

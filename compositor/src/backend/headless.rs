@@ -931,6 +931,9 @@ fn register_with_handle(state: &mut State, handle: &LoopHandle<'static, State>) 
     let Backend::Headless(backend) = &mut state.backend else {
         return Err("not a headless backend".into());
     };
+    // Explicit sync needs the GLES renderer's DRM node; decided after the
+    // backend borrow ends.
+    let mut syncobj_node = None;
     match &mut backend.target {
         RenderTarget::Pixman { renderer, .. } => state.shm_state.update_formats(renderer.shm_formats()),
         RenderTarget::Gles { renderer, .. } | RenderTarget::GlesDirect { renderer, .. } => {
@@ -939,11 +942,12 @@ fn register_with_handle(state: &mut State, handle: &LoopHandle<'static, State>) 
             if !formats.indexset().is_empty() {
                 let node = EGLDevice::device_for_display(renderer.egl_context().display())
                     .and_then(|device| device.try_get_render_node()).ok().flatten();
-                let global = match node.and_then(|node| DmabufFeedbackBuilder::new(node.dev_id(), formats.clone()).build().ok()) {
+                let global = match node.as_ref().and_then(|node| DmabufFeedbackBuilder::new(node.dev_id(), formats.clone()).build().ok()) {
                     Some(feedback) => state.dmabuf_state.create_global_with_default_feedback::<State>(&state.display_handle, &feedback),
                     None => state.dmabuf_state.create_global::<State>(&state.display_handle, formats),
                 };
                 state.dmabuf_global = Some(global);
+                syncobj_node = Some(node);
             }
         }
     }
@@ -964,6 +968,9 @@ fn register_with_handle(state: &mut State, handle: &LoopHandle<'static, State>) 
         let file = vkms.event_file().map_err(|err| err.to_string())?;
         if backend.kms_source.is_some() { return Err("KMS source already registered".into()); }
         backend.kms_source = Some(register_kms_source(handle, file, backend.kms_generation)?);
+    }
+    if let Some(node) = syncobj_node {
+        state.advertise_drm_syncobj(node);
     }
 
     Ok(())
