@@ -67,6 +67,8 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6, same as existing CI
         with:
           persist-credentials: false
+      - name: Verify native test registration
+        run: python3 -B tests/test_native_ci_discovery.py -v
       - name: Offline core contracts
         run: |
           python3 -B -m unittest discover -s apps/native/tests -p test_app_catalog.py -v
@@ -74,16 +76,17 @@ jobs:
           python3 -B -m unittest discover -s apps/native/tests -p 'test_diagnostic*.py' -v
           python3 -B -m unittest discover -s apps/native/tests -p test_core.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_calculator_context.py -v
-          python3 -B -m unittest discover -s apps/native/tests -p test_calculation_notebook.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_notebook_expression_reuse.py -v
+          python3 -B -m unittest discover -s apps/native/tests -p test_shared_js.py -v
+          python3 -B -m unittest discover -s apps/native/tests -p test_calculation_notebook.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_notebook_won_scale.py -v
           python3 -B -m unittest discover -s apps/native/tests -p 'test_clipboard*.py' -v
           python3 -B -m unittest discover -s apps/native/tests -p test_settings_integrity.py -v
+          python3 -B -m unittest discover -s apps/native/tests -p 'test_png*.py' -v
+          python3 -B -m unittest discover -s apps/native/tests -p test_trash_receipt.py -v
           # Discover every pure-Python file manager regression, including new modules.
           python3 -B -m unittest discover -s apps/native/tests -p 'test_files*.py' -v
           python3 -B -m unittest discover -s apps/native/tests -p test_move_late_cancel.py -v
-          python3 -B -m unittest discover -s apps/native/tests -p 'test_png*.py' -v
-          python3 -B -m unittest discover -s apps/native/tests -p test_shared_js.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_compat_center.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_compat_approval_json.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_compat_discovery.py -v
@@ -104,13 +107,13 @@ jobs:
           python3 -B -m unittest discover -s apps/native/tests -p test_process_observation.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_process_pid_search.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_process_query_partition.py -v
+          python3 -B -m unittest discover -s apps/native/tests -p test_process_topk.py -v
+          python3 -B -m unittest discover -s apps/native/tests -p test_process_read_ownership.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_process_view.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_process_stop.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_process_resources.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_process_gpu_inventory_isolation.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_process_gpu_inventory_boundary.py -v
-          python3 -B -m unittest discover -s apps/native/tests -p test_process_read_ownership.py -v
-          python3 -B -m unittest discover -s apps/native/tests -p test_process_topk.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_process_io.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_process_io_clock.py -v
           python3 -B -m unittest discover -s apps/native/tests -p test_process_tree.py -v
@@ -290,6 +293,7 @@ jobs:
           QT_QUICK_BACKEND: software
         run: |
           "$RUNNER_TEMP/mallowkit-reference-qt/bin/python" -B -m unittest discover -s apps/native/tests -p 'test_board*.py' -v
+          "$RUNNER_TEMP/mallowkit-reference-qt/bin/python" -B -m unittest discover -s apps/native/tests -p test_jpeg_gate.py -v
           node --test apps/native/tests/test_board_model_sync.js
           "$RUNNER_TEMP/mallowkit-reference-qt/bin/python" -B tests/test_native_installed.py
 
