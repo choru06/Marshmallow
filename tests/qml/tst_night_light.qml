@@ -56,7 +56,7 @@ Item {
             compare(prober.command.slice(4), ["hyprsunset", "hyprctl", "gammastep", "wlsunset"]);
             prober.stdout.text = JSON.stringify(flags) + "\n";
             prober.stdout.streamFinished();
-            prober.running = false;
+            finish(prober, 0);
         }
         function finish(process, code) {
             process.exited(code, 0);
@@ -90,8 +90,42 @@ Item {
             const prober = proc(broken, "nightLightProbe");
             prober.stdout.text = "not json";
             prober.stdout.streamFinished();
+            finish(prober, 0);
             compare(broken.installed, null);
             verify(broken.detailText.indexOf("확인하지 못했") >= 0);
+        }
+
+        function test_probe_timeout_retires_late_output_before_retry() {
+            const state = make();
+            const prober = proc(state, "nightLightProbe");
+            verify(prober.running);
+            verify(!state.probe());
+            state.probeTimedOut();
+            compare(state.installed, null);
+            compare(prober.sentSignals, [9]);
+            verify(!state.probe());
+            prober.stdout.text = "[true,true,false,false]";
+            prober.stdout.streamFinished();
+            finish(prober, 0);
+            compare(state.installed, null);
+            verify(state.probe());
+            answerProbe(state, [false, false, true, false]);
+            compare(state.backend, "gammastep");
+        }
+
+        function test_probe_output_requires_successful_exit() {
+            const state = make();
+            const prober = proc(state, "nightLightProbe");
+            prober.stdout.text = "[true,true,false,false]";
+            prober.stdout.streamFinished();
+            verify(state.choice.pending);
+            verify(!state.probe());
+            finish(prober, 1);
+            compare(state.installed, null);
+            verify(!state.supported);
+            verify(state.probe());
+            answerProbe(state, [true, true, false, false]);
+            compare(state.backend, "hyprsunset");
         }
 
         function test_plasma_and_kwin_are_left_alone() {

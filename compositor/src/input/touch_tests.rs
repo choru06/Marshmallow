@@ -73,6 +73,7 @@ fn native_absolute_pointer_matches_touch_coordinates_for_every_output_transform(
                 transform: Some(transform),
                 position: Some((-120, 80)),
                 mode: None,
+                adaptive_sync: None,
             }];
             apply_output_configs(&mut server.state);
             assert_eq!(server.state.output.current_transform(), transform);

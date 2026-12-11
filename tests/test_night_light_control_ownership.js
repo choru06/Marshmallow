@@ -4,6 +4,7 @@ const source=fs.readFileSync(path.join(__dirname,"../companion-shell/standalone/
 function fixture(){
     const calls=[],later=[];
     const s={helperGate:{pending:false,launching:false,retiring:false,stopSignal:0},controlGate:{launching:false,finishing:false,expired:false,ownedHelper:false},destroying:false,settings:{enabled:true},desired:4000,
+        stopProbe(){},
         supported:true,backend:"hyprsunset",liveAdjust:true,programs:{hyprctl:"hyprctl"},applied:0,
         external:false,attachTried:false,gaveUp:false,failures:0,message:"",phase:"off",helperStopping:false,helperReady:false,
         helper:{running:false},retryTimer:{running:false,stop(){}},
@@ -343,4 +344,126 @@ test("synchronous retirement during dispatched control shutdown clears its reser
     s.reconcile();s.flush();
     assert.equal(s.destroying,true);assert.equal(s.control.purpose,"");
     assert.equal(s.control.running,false);assert.equal(armed,false);
+});
+
+function probeFixture() {
+    const calls=[], later=[];
+    const probeLogic=fs.readFileSync(path.join(__dirname,"../companion-shell/standalone/NightLightLogic.js"),"utf8");
+    const Logic=new Function(probeLogic.replace(/^\.pragma library\s*/m, "")+"\nreturn {probeCommand,parseProbe,hyprctlCommand};")();
+    const s={standalone:true,compositor:"hyprland",destroying:false,installed:null,
+        programs:{hyprsunset:"hyprsunset",hyprctl:"hyprctl",gammastep:"gammastep",wlsunset:"wlsunset"},
+        probeGate:{active:false,launching:false,expired:false,finishing:false,output:"",exitOk:false},
+        Logic,backend:"",choice:{liveAdjust:false},helper:{running:false},applied:0,external:false,
+        retryTimer:{stop(){}},settle:{stop(){}},runDetached(){throw Error("unexpected detached command");},
+        Qt:{callLater(fn){if(!later.includes(fn))later.push(fn);}},
+        probeDeadline:{running:false,restart(){this.running=true;},stop(){this.running=false;}}};
+    s.night=s;
+    let running=false;
+    s.prober={command:[],processId:1234,signal(n){calls.push(["signal",n]);}};
+    Object.defineProperty(s.prober,"running",{get:()=>running,set:value=>{
+        if(value&&!running){running=true;calls.push(["launch"]);}
+        else if(!value&&running)calls.push(["terminate"]);
+    }});
+    const names=["probe","probeOutput","probeExited","finishProbe","probeTimedOut","probeStarted","stopProbe","signalProcess","shutdown"]
+        .filter(n=>source.includes("    function "+n+"("));
+    const fns=names.map(n=>{const i=source.indexOf("    function "+n+"(");return source.slice(i,source.indexOf("\n    }",i)+6);}).join("\n");
+    Object.assign(s,new Function("s","with(s){"+fns+";return {"+names.join(",")+"}}")(s));
+    const process=source.slice(source.indexOf('        objectName: "nightLightProbe"'),source.indexOf("    Component.onCompleted: if (autoProbe"));
+    function handler(name,args=[]){
+        const m=process.match(new RegExp("on"+name+": ([^\\n]+)"));
+        if(!m)return ()=>{};
+        let body=m[1];
+        if(name==="StreamFinished")body=body.replace(/\s*}\s*$/, "");
+        if(body.includes("=>"))body="("+body+")("+args.join(",")+");";
+        return (...values)=>new Function("scope",...args,"with(scope){"+body+"}")(s,...values);
+    }
+    const output=handler("StreamFinished",["text"]),exit=handler("Exited",["exitCode","exitStatus"]),
+        runningChanged=handler("RunningChanged"),started=handler("Started"),timeout=handler("Triggered");
+    s.running=false;
+    s.calls=calls;
+    s.flush=()=>{let count=0;while(later.length){if(++count>30)throw Error("unbounded callbacks");later.shift()();}};
+    s.end=(text,code=0,status=0,afterOutput=()=>{})=>{
+        // Quickshell clears its QProcess before ending the stdout stream,
+        // then emits exited and runningChanged, in that order.
+        running=false;s.running=false;
+        output(text);afterOutput();exit(code,status);runningChanged();s.flush();
+    };
+    s.failStart=()=>{running=false;s.running=false;runningChanged();s.flush();};
+    s.timeout=()=>{s.probeDeadline.running=false;timeout();s.flush();};
+    s.started=started;
+    return s;
+}
+const hyprProbe="[true,true,false,false]", gammaProbe="[false,false,true,false]";
+const hyprInstalled={hyprsunset:true,hyprctl:true,gammastep:false,wlsunset:false};
+const gammaInstalled={hyprsunset:false,hyprctl:false,gammastep:true,wlsunset:false};
+test("repeated probe and output observers cannot replace an active probe",()=>{
+    const s=probeFixture();assert.equal(s.probe(),true);
+    assert.equal(s.probe(),false);
+    assert.deepEqual(s.calls,[["launch"]]);
+    s.end(hyprProbe,0,0,()=>{
+        assert.equal(s.installed,undefined);assert.equal(s.probe(),false);
+    });
+    assert.deepEqual(s.installed,hyprInstalled);
+    assert.equal(s.probe(),true);
+});
+test("timed out probe cannot publish late successful stdout or admit a retry early",()=>{
+    const s=probeFixture();s.probe();s.timeout();
+    assert.equal(s.installed,null);assert.equal(s.probe(),false);
+    s.end(hyprProbe);
+    assert.equal(s.installed,null);
+    assert.equal(s.probe(),true);
+    s.end(gammaProbe);
+    assert.deepEqual(s.installed,gammaInstalled);
+});
+test("nonzero exit or crash cannot publish even syntactically valid probe output",()=>{
+    for(const [code,status] of [[1,0],[0,1]]){
+        const s=probeFixture();s.probe();s.end(hyprProbe,code,status);
+        assert.equal(s.installed,null);
+    }
+});
+test("probe completion retires reservation only after notifying installed",()=>{
+    const s=probeFixture();s.probe();
+    during(s,"installed",()=>assert.equal(s.probe(),false));
+    s.end(hyprProbe);
+    assert.deepEqual(s.calls,[["launch"]]);
+});
+test("reentry from pending publication cannot launch a second probe",()=>{
+    const s=probeFixture();
+    during(s,"installed",()=>assert.equal(s.probe(),false));
+    assert.equal(s.probe(),true);
+    assert.deepEqual(s.calls,[["launch"]]);
+});
+test("probe timeout before PID never signals process group and late start is killed",()=>{
+    const s=probeFixture();s.probe();s.prober.processId=0;s.timeout();
+    assert.deepEqual(s.calls,[["launch"],["terminate"]]);
+    s.prober.processId=1234;s.started();
+    assert.deepEqual(s.calls.slice(-1),[["signal",9]]);
+    s.end(hyprProbe);assert.equal(s.installed,null);
+});
+test("shutdown retires active probe and late completion cannot publish or restart",()=>{
+    const s=probeFixture();s.probe();s.shutdown();
+    assert.deepEqual(s.calls,[["launch"],["signal",9]]);
+    assert.equal(s.probeDeadline.running,false);
+    s.end(hyprProbe);
+    assert.equal(s.installed,undefined);assert.equal(s.probe(),false);
+});
+test("failed startup without stdout retires pending probe as unavailable",()=>{
+    const s=probeFixture();s.probe();s.failStart();
+    assert.equal(s.installed,null);assert.equal(s.probe(),true);
+});
+test("normal probe publishes a validated result and disarms deadline",()=>{
+    const s=probeFixture();s.probe();s.end(hyprProbe);
+    assert.deepEqual(s.installed,hyprInstalled);assert.equal(s.probeDeadline.running,false);
+});
+test("shutdown during probe launch cancels before dispatch",()=>{
+    const s=probeFixture();
+    during(s,"installed",()=>s.shutdown());
+    assert.equal(s.probe(),false);s.flush();
+    assert.deepEqual(s.calls,[]);assert.equal(s.probeDeadline.running,false);
+});
+test("timeout publication observer can shut down without signalling twice",()=>{
+    const s=probeFixture();s.probe();
+    during(s,"installed",()=>s.shutdown());s.timeout();
+    assert.deepEqual(s.calls,[["launch"],["signal",9]]);
+    s.end(hyprProbe);assert.equal(s.installed,null);
 });

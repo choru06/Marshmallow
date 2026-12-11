@@ -118,31 +118,86 @@ Scope {
     }
 
     // ---- Probe -------------------------------------------------------------------
+    // One process owns its stdout and exit until both have been retired.
+    // In Quickshell streamFinished precedes exited and runningChanged.
+    readonly property var probeGate: ({active:false,launching:false,expired:false,
+        finishing:false,output:"",exitOk:false})
     function probe() {
-        if (!standalone || compositor === "kwin") return false;
+        if (destroying || !standalone || compositor === "kwin" || probeGate.active || prober.running) return false;
         const command = Logic.probeCommand(programs);
         if (!command) { installed = null; return false; }
-        installed = undefined;
-        prober.running = false;
-        prober.command = command;
-        prober.running = true;
-        probeDeadline.restart();
-        return true;
+        probeGate.active = true;
+        probeGate.launching = true;
+        probeGate.expired = false;
+        probeGate.output = "";
+        probeGate.exitOk = false;
+        let dispatched = false;
+        try {
+            installed = undefined;
+            prober.command = command;
+            if (destroying || probeGate.expired) return false;
+            // Arm before dispatch, including the pre-postReload startup window.
+            probeDeadline.restart();
+            if (destroying || probeGate.expired) return false;
+            dispatched = true;
+            prober.running = true;
+            return true;
+        } finally {
+            probeGate.launching = false;
+            if (!dispatched) {
+                probeDeadline.stop();
+                probeGate.active = false;
+            }
+        }
     }
-    function finishProbe(text) {
+    function probeOutput(text) {
+        if (probeGate.active && !probeGate.expired) probeGate.output = text;
+    }
+    function probeExited(code, status) {
+        if (probeGate.active && !probeGate.expired) probeGate.exitOk = code === 0 && status === 0;
+    }
+    function finishProbe() {
+        if (!probeGate.active || probeGate.launching || probeGate.finishing || prober.running) return;
+        probeGate.finishing = true;
+        try {
+            probeDeadline.stop();
+            if (!destroying && !probeGate.expired)
+                installed = probeGate.exitOk ? Logic.parseProbe(probeGate.output) : null;
+        } finally {
+            probeGate.output = "";
+            probeGate.active = false;
+            probeGate.finishing = false;
+        }
+    }
+    function stopProbe() {
+        if (!probeGate.active || probeGate.expired) return;
+        probeGate.expired = true;
         probeDeadline.stop();
-        const found = Logic.parseProbe(text);
-        installed = found ? found : null;
+        // Cancel an unstarted request too; signal() must never see PID 0.
+        if (prober.running) signalProcess(prober, 9);
+        else prober.running = false;
+        if (!prober.running) Qt.callLater(finishProbe);
+    }
+    function probeTimedOut() {
+        if (!probeGate.active || probeGate.expired) return;
+        stopProbe();
+        if (!destroying) installed = null;
+    }
+    function probeStarted() {
+        if (destroying || probeGate.expired) signalProcess(prober, 9);
     }
     Process {
         id: prober
         objectName: "nightLightProbe"
-        stdout: StdioCollector { onStreamFinished: night.finishProbe(text) }
+        stdout: StdioCollector { onStreamFinished: night.probeOutput(text) }
+        onExited: (exitCode, exitStatus) => night.probeExited(exitCode, exitStatus)
+        onStarted: night.probeStarted()
+        onRunningChanged: if (!running) Qt.callLater(night.finishProbe)
     }
     Timer {
         id: probeDeadline
         interval: 8000
-        onTriggered: if (night.installed === undefined) { prober.running = false; night.installed = null; }
+        onTriggered: night.probeTimedOut()
     }
     Component.onCompleted: if (autoProbe && standalone && compositor !== "kwin") probe()
 
@@ -473,6 +528,7 @@ Scope {
     function shutdown() {
         if (destroying) return;
         destroying = true;
+        stopProbe();
         retryTimer.stop();
         settle.stop();
         const identity = Logic.hyprctlCommand(programs.hyprctl, 0);

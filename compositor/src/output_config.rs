@@ -20,6 +20,27 @@ pub struct ModePreference {
     pub refresh_mhz: Option<i32>,
 }
 
+/// Variable-refresh policy for one output. `Fullscreen` enables VRR only while
+/// a fullscreen window is the top window of an unlocked session.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum AdaptiveSyncMode {
+    #[default]
+    Off,
+    On,
+    Fullscreen,
+}
+
+impl AdaptiveSyncMode {
+    pub fn parse(value: &str) -> Result<Self, String> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "off" => Ok(Self::Off),
+            "on" => Ok(Self::On),
+            "fullscreen" => Ok(Self::Fullscreen),
+            _ => Err(format!("adaptive_sync must be \"off\", \"on\" or \"fullscreen\", got {value:?}")),
+        }
+    }
+}
+
 /// Validated preferences. Unspecified fields preserve the output's state.
 #[derive(Debug, Clone)]
 pub struct OutputConfig {
@@ -28,6 +49,7 @@ pub struct OutputConfig {
     pub transform: Option<Transform>,
     pub position: Option<(i32, i32)>,
     pub mode: Option<ModePreference>,
+    pub adaptive_sync: Option<AdaptiveSyncMode>,
 }
 
 impl PartialEq for OutputConfig {
@@ -37,6 +59,7 @@ impl PartialEq for OutputConfig {
             && self.transform == other.transform
             && self.position == other.position
             && self.mode == other.mode
+            && self.adaptive_sync == other.adaptive_sync
     }
 }
 
@@ -51,6 +74,7 @@ pub struct RawOutputConfig {
     transform: Option<String>,
     position: Option<[i32; 2]>,
     mode: Option<String>,
+    adaptive_sync: Option<String>,
 }
 
 /// Parse `WIDTHxHEIGHT[@HZ]`, rounding fractional hertz to millihertz.
@@ -131,8 +155,15 @@ pub fn parse_output_configs(raw: Vec<RawOutputConfig>) -> Result<Vec<OutputConfi
             .map(parse_mode_preference)
             .transpose()
             .map_err(|message| error(&message))?;
+        let adaptive_sync = entry
+            .adaptive_sync
+            .as_deref()
+            .map(AdaptiveSyncMode::parse)
+            .transpose()
+            .map_err(|message| error(&message))?;
         configs.push(OutputConfig {
             name: entry.name,
+            adaptive_sync,
             scale: entry.scale,
             transform,
             position: entry.position.map(|[x, y]| (x, y)),
@@ -329,6 +360,7 @@ mod tests {
             transform: None,
             position: None,
             mode: None,
+            adaptive_sync: None,
         }
     }
 
@@ -389,6 +421,23 @@ mod tests {
     }
 
     #[test]
+    fn adaptive_sync_accepts_known_modes_and_rejects_others() {
+        for (input, expected) in [("off", AdaptiveSyncMode::Off), ("on", AdaptiveSyncMode::On),
+                                  (" Fullscreen ", AdaptiveSyncMode::Fullscreen)] {
+            assert_eq!(AdaptiveSyncMode::parse(input), Ok(expected));
+        }
+        for input in ["", "true", "always", "fullscreen,on"] {
+            assert!(AdaptiveSyncMode::parse(input).is_err(), "accepted {input:?}");
+        }
+        let rejected = parse_output_configs(vec![RawOutputConfig {
+            adaptive_sync: Some("maybe".into()), ..raw("DP-1")
+        }]);
+        assert!(rejected.unwrap_err().contains("adaptive_sync"));
+        assert_eq!(AdaptiveSyncMode::default(), AdaptiveSyncMode::Off);
+        assert_eq!(parse_output_configs(vec![raw("DP-1")]).unwrap()[0].adaptive_sync, None);
+    }
+
+    #[test]
     fn output_preferences_parse_all_fields() {
         let parsed = parse_output_configs(vec![
             RawOutputConfig {
@@ -397,6 +446,7 @@ mod tests {
                 transform: Some("flipped-90".into()),
                 position: Some([-1920, 100]),
                 mode: Some("1920x1080@59.94".into()),
+                adaptive_sync: Some("Fullscreen".into()),
             },
             raw("*"),
         ])
@@ -414,6 +464,7 @@ mod tests {
                         height: 1080,
                         refresh_mhz: Some(59_940)
                     }),
+                    adaptive_sync: Some(AdaptiveSyncMode::Fullscreen),
                 },
                 config("*")
             ]

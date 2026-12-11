@@ -10,8 +10,11 @@
 use std::{cell::{Cell, RefCell}, collections::VecDeque};
 
 use smithay::{
-    backend::{allocator::Fourcc, renderer::element::memory::MemoryRenderBuffer},
-    utils::Transform,
+    backend::{
+        allocator::Fourcc,
+        renderer::element::{memory::MemoryRenderBuffer, Id},
+    },
+    utils::{Logical, Rectangle, Transform},
 };
 
 use crate::focus_ring::AppearanceConfig;
@@ -117,6 +120,14 @@ pub fn shadow_applies(config: &AppearanceConfig, fullscreen: bool, maximized: bo
 /// Whether the anti-aliased rounded ring replaces the four solid bars.
 pub fn rounded_ring_applies(config: &AppearanceConfig) -> bool {
     config.corner_radius > 0 && config.focus_ring_width > 0
+}
+
+/// Whether a window's client content is clipped to the rounded outline. This is
+/// independent of the focus ring, so ringless windows round too. Fullscreen,
+/// maximized and flush-tiled windows keep the exact unclipped fast path.
+pub fn content_clip_applies(config: &AppearanceConfig, fullscreen: bool, maximized: bool, tiled: bool) -> bool {
+    let flush_tiled = tiled && config.inner_gap == 0 && config.outer_gap == 0;
+    config.corner_radius > 0 && !fullscreen && !maximized && !flush_tiled
 }
 
 /// A generated premultiplied RGBA8888 raster.
@@ -373,6 +384,11 @@ pub struct Placement {
 pub struct WindowEffectsCache {
     entries: RefCell<VecDeque<Entry>>,
     generated: Cell<u64>,
+    /// Frosted backdrop of the drag-snap drop zone (see `render::backdrop`).
+    pub(crate) drop_blur: crate::render::backdrop::HudBlurCache,
+    /// Identity and rectangle of the drop zone drawn this frame, consumed by
+    /// the backdrop pass.
+    pub(crate) drop_panel: RefCell<Option<(Id, Rectangle<i32, Logical>)>>,
 }
 
 impl WindowEffectsCache {
@@ -649,6 +665,21 @@ mod tests {
         // Gap region between ring and window is transparent.
         assert_eq!(px(&r, 62, 2 * 3), [0, 0, 0, 0]);
         assert_eq!(px(&r, 62, 2), [255, 0, 0, 255]);
+    }
+
+    #[test]
+    fn content_clip_ignores_the_ring_and_skips_fullscreen_maximized_and_flush_tiled() {
+        let mut c = AppearanceConfig::default();
+        c.corner_radius = 16;
+        c.focus_ring_width = 0;
+        assert!(content_clip_applies(&c, false, false, false), "ringless windows still round");
+        assert!(!content_clip_applies(&c, true, false, false));
+        assert!(!content_clip_applies(&c, false, true, false));
+        assert!(!content_clip_applies(&c, false, false, true), "flush tiling stays square");
+        c.inner_gap = 6;
+        assert!(content_clip_applies(&c, false, false, true), "gapped tiles round");
+        c.corner_radius = 0;
+        assert!(!content_clip_applies(&c, false, false, false));
     }
 
     #[test]

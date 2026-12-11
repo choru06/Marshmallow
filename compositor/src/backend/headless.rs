@@ -51,6 +51,8 @@ pub struct HeadlessBackend {
     fatal: bool,
     watchdog_armed: bool,
     pacer: FramePacer,
+    /// Last frame's direct-scanout planner verdict (telemetry only).
+    pub(crate) direct_scanout: bool,
 }
 
 /// Independent demand-driven clock. A clean output has no timer armed.
@@ -241,6 +243,16 @@ impl HeadlessBackend {
     }
 
     #[cfg(feature = "native-session")]
+    pub fn crtc_id(&self) -> Option<u32> {
+        self.vkms.as_ref().map(|output| output.crtc().into())
+    }
+
+    #[cfg(feature = "native-session")]
+    pub fn connected_connector_names(&self) -> Result<Vec<String>, String> {
+        self.vkms.as_ref().ok_or("missing KMS output")?.connected_connector_names()
+    }
+
+    #[cfg(feature = "native-session")]
     pub fn pause_native(&mut self) {
         if let Some(output) = &mut self.vkms {
             output.pause_native();
@@ -249,6 +261,37 @@ impl HeadlessBackend {
 
     pub fn is_leased(&self) -> bool {
         self.vkms.as_ref().is_some_and(VkmsOutput::is_leased)
+    }
+
+    pub(crate) fn plane_formats(&self) -> &[(u32, u64)] {
+        self.vkms.as_ref().map_or(&[], VkmsOutput::plane_formats)
+    }
+
+    pub fn vrr_capable(&self) -> bool {
+        self.vkms.as_ref().is_some_and(VkmsOutput::vrr_capable)
+    }
+
+    pub fn vrr_enabled(&self) -> bool {
+        self.vkms.as_ref().is_some_and(VkmsOutput::vrr_enabled)
+    }
+
+    pub fn set_vrr(&mut self, on: bool) -> Result<(), String> {
+        self.vkms.as_mut().ok_or("backend has no KMS output")?.set_vrr(on).map_err(|err| err.to_string())
+    }
+
+    pub(crate) fn hw_cursor_caps(&self) -> Option<crate::drm_probe::cursor_plane::CursorPlaneCaps> {
+        self.vkms.as_ref().and_then(VkmsOutput::hw_cursor_caps)
+    }
+
+    pub(crate) fn show_hw_cursor(&mut self, key: u64, pixels: &[u8], size: (u32, u32), hotspot: (u32, u32), position: (i32, i32)) -> Result<(), String> {
+        self.vkms.as_mut().ok_or("backend has no KMS output")?
+            .show_hw_cursor(key, pixels, size, hotspot, position).map_err(|err| err.to_string())
+    }
+
+    pub(crate) fn hide_hw_cursor(&mut self) {
+        if let Some(output) = &mut self.vkms {
+            output.hide_hw_cursor();
+        }
     }
 
     pub fn mark_failed(&mut self) {
@@ -380,7 +423,7 @@ fn render_target<R, T>(
     vkms: Option<&mut VkmsOutput>, scene: &render::Scene<'_>, force_redraw: bool, rgba_readback: bool,
 ) -> Result<Option<RenderElementStates>, String>
 where
-    R: Renderer + ImportAll + ImportMem + Bind<T> + ExportMem + crate::snapshot::SnapshotRenderer,
+    R: Renderer + ImportAll + ImportMem + crate::render::rounded_clip::ClipRenderer + Bind<T> + ExportMem + crate::snapshot::SnapshotRenderer,
     R::TextureId: Clone + Texture + Send + 'static,
 {
     let elements = render::scene_elements(renderer, scene);
@@ -604,6 +647,7 @@ fn init_named_output(size: (i32, i32), refresh: i32, vkms: Option<VkmsOutput>, g
             target,
             damage_tracker,
             watchdog_armed: false,
+            direct_scanout: false,
             pacer: FramePacer::new(refresh),
             virtual_gamma: if vkms_is_none { virtual_gamma_from_env() } else { None },
             vkms,
