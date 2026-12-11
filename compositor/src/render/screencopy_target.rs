@@ -22,6 +22,7 @@ use std::{
 use smithay::{
     backend::{
         allocator::{dmabuf::Dmabuf, Buffer as DmabufBuffer, Fourcc},
+        egl::EGLDevice,
         renderer::{
             damage::OutputDamageTracker,
             gles::{GlesRenderbuffer, GlesRenderer},
@@ -310,6 +311,9 @@ pub fn blit_to_dmabuf(
 /// modifiers it can render to.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DmabufCaptureInfo {
+    /// `dev_t` of the render node the blits run on, when EGL names one.
+    /// ext-image-copy-capture offers dmabufs only with it.
+    pub device: Option<u64>,
     pub formats: Vec<(Fourcc, Vec<u64>)>,
 }
 
@@ -318,7 +322,15 @@ pub(crate) const CAPTURE_DMABUF_FORMATS: [Fourcc; 2] = [Fourcc::Argb8888, Fourcc
 
 pub fn dmabuf_capture_info(renderer: &GlesRenderer) -> DmabufCaptureInfo {
     let formats = <GlesRenderer as Bind<Dmabuf>>::supported_formats(renderer).unwrap_or_default();
-    DmabufCaptureInfo { formats: capture_formats(formats.iter().map(|format| (format.code, u64::from(format.modifier)))) }
+    let device = EGLDevice::device_for_display(renderer.egl_context().display())
+        .and_then(|device| device.try_get_render_node())
+        .ok()
+        .flatten()
+        .map(|node| u64::from(node.dev_id()));
+    DmabufCaptureInfo {
+        device,
+        formats: capture_formats(formats.iter().map(|format| (format.code, u64::from(format.modifier)))),
+    }
 }
 
 /// Keep the capture formats the renderer can render to, each with its

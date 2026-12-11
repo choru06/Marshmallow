@@ -167,6 +167,7 @@ pub struct State {
     pub membership_subscribers: Vec<crate::handlers::window_workspace::Manager>,
     pub(crate) membership_publication: Option<crate::handlers::window_workspace::Publication>,
     pub screencopy: crate::handlers::screencopy::ScreencopyState,
+    pub image_copy_capture: crate::handlers::image_copy_capture::ImageCopyCaptureState,
     pub wlr_foreign_toplevel: crate::handlers::foreign_toplevel::WlrForeignToplevelState,
     pub output_management: crate::handlers::output_management::OutputManagementState,
     pub output_power: crate::handlers::output_power::OutputPowerState,
@@ -460,6 +461,7 @@ impl State {
             dh.create_global::<Self, crate::handlers::background_effect::Manager, _>(1, ()));
         dh.create_global::<Self, smithay::reexports::wayland_protocols::ext::workspace::v1::server::ext_workspace_manager_v1::ExtWorkspaceManagerV1, _>(1, ());
         crate::handlers::screencopy::register(&dh);
+        crate::handlers::image_copy_capture::register(&dh);
         crate::handlers::foreign_toplevel::register(&dh);
         crate::handlers::output_management::register(&dh);
         // Do not advertise DPMS until a backend can commit an actual
@@ -522,6 +524,7 @@ impl State {
             membership_subscribers: Vec::new(),
             membership_publication: None,
             screencopy: crate::handlers::screencopy::ScreencopyState::default(),
+            image_copy_capture: crate::handlers::image_copy_capture::ImageCopyCaptureState::default(),
             wlr_foreign_toplevel: crate::handlers::foreign_toplevel::WlrForeignToplevelState::default(),
             output_management: crate::handlers::output_management::OutputManagementState::default(),
             output_power: crate::handlers::output_power::OutputPowerState::default(),
