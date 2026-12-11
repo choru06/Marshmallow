@@ -117,14 +117,13 @@ def virtual_keyboard_available(env):
     return plugin and module
 
 
-def run_suite(command, suite, env, cases=(), native_backtrace=False):
-    """Run one suite in its own work folder; return (passed, report text)."""
-    report = []
+def run_suite(command, suite, env, cases=(), native_backtrace=False, emit=print):
+    """Run one suite in its own work folder and report through emit."""
     started = time.monotonic()
-    passed = _run_suite(command, suite, env, cases, native_backtrace, report.append)
+    passed = _run_suite(command, suite, env, cases, native_backtrace, emit)
     # Wall time per suite, so a slow or growing suite is visible in CI logs.
-    report.append(f"Suite time: {suite.stem[4:]} {time.monotonic() - started:.1f}s")
-    return passed, "\n".join(report)
+    emit(f"Suite time: {suite.stem[4:]} {time.monotonic() - started:.1f}s")
+    return passed
 
 
 def _run_suite(command, suite, env, cases, native_backtrace, emit):
@@ -221,13 +220,18 @@ def main():
     # independent suites can share the machine. Targeted and gdb runs stay
     # serial; reports are printed in suite order as each one is ready.
     jobs = 1 if args.case or args.native_backtrace else (args.jobs or available_cpus())
+    def collect(suite):
+        report = []
+        passed = run_suite(command, suite, env, args.case, args.native_backtrace, emit=report.append)
+        return passed, report
+
     with ThreadPoolExecutor(max_workers=max(1, min(jobs, len(selected)))) as pool:
-        pending = [pool.submit(run_suite, command, suite, env, args.case, args.native_backtrace)
-                   for suite in selected]
+        pending = [pool.submit(collect, suite) for suite in selected]
         results = []
         for future in pending:
             passed, report = future.result()
-            print(report, flush=True)
+            if report:
+                print("\n".join(report), flush=True)
             results.append(passed)
     print(f"Suites: {sum(results)} passed, {len(results) - sum(results)} failed, {len(results)} discovered")
     return int(not all(results))
