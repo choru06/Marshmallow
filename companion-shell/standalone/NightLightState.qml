@@ -228,35 +228,51 @@ Scope {
         if (destroying || controlPending()) return false;
         controlGate.launching = true;
         // Reconcile cannot start a replacement helper while control is pending.
-        // Capture the original owner before publishing any notifying fields.
-        controlGate.ownedHelper = helper.running;
+        // Capture the original owner and intent before publishing notifying fields.
+        const ownedHelper = helper.running;
+        const wasExternal = external;
+        const wasAttachTried = attachTried;
+        const role = backend, program = programs.hyprctl;
+        controlGate.ownedHelper = ownedHelper;
+        let dispatched = false, reconsider = false;
+        const current = () => !destroying && desired === kelvin && backend === role
+            && programs.hyprctl === program && helper.running === ownedHelper
+            && external === wasExternal
+            && (kelvin === 0 || (supported && liveAdjust && !helperStopping && !gaveUp));
         try {
             // Even the attach-attempt flag can synchronously call reconcile.
             if (purpose === "attach") attachTried = true;
-            const command = Logic.hyprctlCommand(programs.hyprctl, kelvin);
+            const command = Logic.hyprctlCommand(program, kelvin);
             if (!command) return false;
             control.purpose = purpose;
             control.kelvin = kelvin;
             control.exitCode = -1;
             controlGate.expired = false;
             control.command = command;
-            // Retirement can publish a terminal failure synchronously.
-            // Do not overwrite its phase or arm a deadline for a dead owner.
-            if (destroying || (controlGate.ownedHelper && !helper.running)) return false;
+            // A canceled intent is not a failed write. In particular, do not
+            // retire a healthy helper or consume an unattempted external attach.
+            if (!current()) { reconsider = true; return false; }
             if (kelvin !== 0 && phase !== "on") phase = "starting";
-            if (destroying || (controlGate.ownedHelper && !helper.running)) return false;
+            if (!current()) { reconsider = true; return false; }
             // Arm before launch; a synchronous exit must not rearm it.
             controlDeadline.restart();
-            if (destroying || (controlGate.ownedHelper && !helper.running)) return false;
+            if (!current()) { reconsider = true; return false; }
+            dispatched = true;
             control.running = true;
             return true;
         } finally {
-            if (destroying && !control.running) {
+            if (!dispatched || (destroying && !control.running)) {
                 controlDeadline.stop();
                 control.purpose = "";
+                controlGate.ownedHelper = false;
+                if (purpose === "attach" && reconsider && !destroying)
+                    attachTried = wasAttachTried;
             }
             controlGate.launching = false;
-            if (!control.running && !destroying) Qt.callLater(finishControl);
+            if (!destroying) {
+                if (dispatched && !control.running) Qt.callLater(finishControl);
+                else if (reconsider) Qt.callLater(reconcile);
+            }
         }
     }
     function finishControl() {

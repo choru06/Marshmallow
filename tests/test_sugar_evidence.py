@@ -7,7 +7,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from sugar_evidence import EvidenceWarnings, render_scene, SHELL_MARKER
+from sugar_evidence import EvidenceWarnings, render_scene, SHELL_MARKER, find_visual_item
 
 HERE = Path(__file__).resolve().parent
 
@@ -57,6 +57,25 @@ class EvidenceTests(unittest.TestCase):
                 source = ast.literal_eval(scenes[0])
                 result = render_scene(source, HERE.parent / "companion-shell")
                 self.assertNotIn(SHELL_MARKER, result)
+
+    def test_visual_lookup_uses_visual_parentage_and_rejects_ambiguity(self):
+        class Item:
+            def __init__(self, name, *children):
+                self.name, self.children = name, children
+
+            def objectName(self):
+                return self.name
+
+            def childItems(self):
+                return list(self.children)
+
+        target = Item("delegate")
+        root = Item("root", Item("content", Item("repeater", target)), Item("other"))
+        self.assertIs(find_visual_item(root, "delegate"), target)
+        self.assertIs(find_visual_item(root, "root"), root)
+        for bad in (Item("root"), None, Item("root", target, Item("delegate"))):
+            with self.assertRaises(RuntimeError):
+                find_visual_item(bad, "delegate")
 
     def test_binding_failures_cannot_be_published_as_valid_evidence(self):
         with tempfile.TemporaryDirectory() as directory:

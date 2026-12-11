@@ -1,0 +1,50 @@
+name: Native startup stage diagnosis
+"on":
+  pull_request:
+    paths:
+      - 'tests/profile_native_startup_stages.py'
+      - 'tests/test_profile_native_startup_stages.py'
+      - '.github/workflows/native-startup-stages.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: native-startup-stages-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+jobs:
+  stages:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        app: [calculator, files]
+        profile: [fresh, primed]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Validate diagnostic contracts
+        run: python3 -B tests/test_profile_native_startup_stages.py
+      - name: Install identical Qt runtime
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libgl1 libegl1
+          python3 -m venv "$RUNNER_TEMP/mallow-stage-qt"
+          "$RUNNER_TEMP/mallow-stage-qt/bin/python" -m pip install --disable-pip-version-check PySide6-Essentials==6.12.1
+      - name: Collect paired diagnostic and control observations
+        env:
+          APP: ${{ matrix.app }}
+          PROFILE: ${{ matrix.profile }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/mallow-stage-results"
+          "$RUNNER_TEMP/mallow-stage-qt/bin/python" -B tests/profile_native_startup_stages.py \
+            --app "$APP" --profile-mode "$PROFILE" --runs 20 > "$RUNNER_TEMP/mallow-stage-results/report.json"
+      - name: Preserve raw observations
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: startup-stages-${{ matrix.app }}-${{ matrix.profile }}
+          path: ${{ runner.temp }}/mallow-stage-results
+          if-no-files-found: warn
+          retention-days: 14

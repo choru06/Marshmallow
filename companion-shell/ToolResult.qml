@@ -24,6 +24,7 @@ Rectangle {
     property bool copyHeld: false
     property bool copyInvalidated: false
     property bool copyDispatching: false
+    property var copyAdmission: null
     property bool copyNeedsRetry: false
     property double copyRevision: 0
     property var heldCopy: null
@@ -37,19 +38,35 @@ Rectangle {
         if (!copySnapshot) copyNeedsRetry = false;
     }
     function beginCopy() {
-        if (copyDispatching) return;
-        copyNeedsRetry = false;
-        heldCopy = copySnapshot;
-        copyInvalidated = !heldCopy;
-        copyHeld = true;
+        if (copyDispatching || copyAdmission !== null) return;
+        const expected = copySnapshot;
+        const revision = copyRevision;
+        const admission = {revoked:false};
+        copyAdmission = admission;
+        try {
+            if (admission.revoked) return;
+            copyNeedsRetry = false;
+            if (admission.revoked) return;
+            heldCopy = expected;
+            if (admission.revoked) return;
+            copyInvalidated = !expected || revision !== copyRevision || !sameCopy(expected, copySnapshot);
+            if (admission.revoked) return;
+            copyHeld = true;
+            // A change/restore while opening the press also retires its intent.
+            if (!admission.revoked && (revision !== copyRevision || !sameCopy(expected, copySnapshot)))
+                copyInvalidated = true;
+        } finally {
+            copyAdmission = null;
+        }
     }
     function cancelCopy() {
+        if (copyAdmission !== null) copyAdmission.revoked = true;
         copyHeld = false;
         heldCopy = null;
         copyInvalidated = false;
     }
     function finishCopy() {
-        if (copyDispatching) return false;
+        if (copyDispatching || copyAdmission !== null) return false;
         const expected = copyHeld ? heldCopy : copySnapshot;
         const observed = copyRevision;
         const accepted = !copyInvalidated && sameCopy(expected, copySnapshot);

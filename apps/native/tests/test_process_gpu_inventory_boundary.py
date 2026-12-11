@@ -1,7 +1,6 @@
 """Direct and optional GPU measurements must belong to the same inventory."""
 from pathlib import Path
 import tempfile
-import time
 import unittest
 from unittest.mock import patch
 
@@ -111,8 +110,9 @@ class InventoryTests(unittest.TestCase):
                     if path == card / 'device' / 'gpu_busy_percent':
                         if mode == 'driver':
                             before = (a / 'driver').lstat()
-                            time.sleep(.002)
-                            (a / 'driver').unlink()
+                            # Keep the old inode allocated: immediate unlink /
+                            # recreate can reuse both inode and ctime in WSL.
+                            (a / 'driver').rename(a / 'retired-driver')
                             (a / 'driver').symlink_to('/sys/bus/pci/drivers/amdgpu')
                             after = (a / 'driver').lstat()
                             self.assertNotEqual((before.st_ino, before.st_ctime_ns),

@@ -109,10 +109,10 @@ class PublicationIdentityTests(unittest.TestCase):
         retired = self.root / 'retired'
         real_sync = os.fsync
         synced = []
-        def replace(source_fd, name, dest_fd):
+        def replace(source_fd, name, dest_fd, cancel=None):
             self.file.rename(retired)
             self.file.write_bytes(b'foreign')
-            _rename_noreplace(source_fd, name, dest_fd)
+            _rename_noreplace(source_fd, name, dest_fd, cancel)
         def sync(fd):
             synced.append(directory_identity(os.fstat(fd)))
             real_sync(fd)

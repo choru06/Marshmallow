@@ -1708,7 +1708,7 @@ def lock_color(value):
     return value.lstrip("#")
 
 
-def lock_standalone(background="f9eef1", ring="a64368", *, locker=None, context=None):
+def lock_standalone(background="f9eef1", ring="a64368", *, locker=None, context=None, before_lock=None):
     if locker is None:
         locker = standalone_locker()
     if locker is None:
@@ -1721,6 +1721,8 @@ def lock_standalone(background="f9eef1", ring="a64368", *, locker=None, context=
                 raise BridgeError("lock-unconfirmed", "현재 로그인 세션의 잠금 서비스인지 확인하지 못했습니다.")
             if screensaver_active(owner) is True:
                 return
+            if before_lock is not None:
+                before_lock()
             dbus(owner, "/ScreenSaver", SCREENSAVER, "Lock")
             deadline = time.monotonic() + 4
             while time.monotonic() < deadline:
@@ -1731,8 +1733,11 @@ def lock_standalone(background="f9eef1", ring="a64368", *, locker=None, context=
         # swaylock --daemonize returns only after the compositor locks.
         # Do not pipe stdout/stderr into the helper: the detached locker may
         # inherit those descriptors. Do not implement an insecure QML cover.
-        subprocess.run([locker[1], "--daemonize", "--color", lock_color(background),
-                        "--ring-color", lock_color(ring)], stdin=subprocess.DEVNULL,
+        argv = [locker[1], "--daemonize", "--color", lock_color(background),
+                "--ring-color", lock_color(ring)]
+        if before_lock is not None:
+            before_lock()
+        subprocess.run(argv, stdin=subprocess.DEVNULL,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                        start_new_session=True, check=True, timeout=8)
     except BridgeError:
@@ -2122,8 +2127,16 @@ def capture_available():
     """Check only the selected capture backend, without starting a portal."""
     if (os.environ.get("MARSHMALLOW_STANDALONE") == "1"
             and os.environ.get("MARSHMALLOW_CAPTURE_BACKEND") == "portal"):
-        from portal_picker import screenshot_available
-        return screenshot_available()
+        # The Rust daemon owns portal capture and its version probe (zbus).
+        daemon = os.environ.get("MARSHMALLOW_DAEMON") or "marshmallow-daemon"
+        try:
+            result = subprocess.run([daemon, "--capture", "capture-check"], stdin=subprocess.DEVNULL,
+                                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, timeout=8)
+            reply = json.loads(result.stdout)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return False
+        value = reply.get("value") if isinstance(reply, dict) and reply.get("ok") is True else None
+        return isinstance(value, dict) and value.get("capture") is True
     if os.environ.get("MARSHMALLOW_STANDALONE") == "1" and os.environ.get("MARSHMALLOW_COMPOSITOR") != "kwin":
         return bool(shutil.which("grim") and shutil.which("slurp"))
     return bool(shutil.which("spectacle"))
@@ -2412,64 +2425,6 @@ def startup_run():
     return {"alreadyStarted": False, "failed": failed}
 
 
-def auto_lock_context():
-    """Resolve only the currently active, local supervised login."""
-    if os.environ.get("MARSHMALLOW_STANDALONE") != "1" or not managed_session_request("probe"):
-        raise BridgeError("auto-lock-unavailable", "관리형 로그인 세션에서 자동 잠금을 사용할 수 있습니다.")
-    context = local_session()
-    if not context:
-        raise BridgeError("auto-lock-unavailable", "현재 로그인 세션을 확인하지 못했습니다.")
-    owner, path = context
-    for key in ("PreparingForSleep", "PreparingForShutdown"):
-        if system_bus_scalar(["get-property", owner, LOGIN1_PATH, LOGIN1_MANAGER, key], "b") is not False:
-            raise BridgeError("auto-lock-unavailable", "로그인 세션의 전원 상태를 확인하세요.")
-    locked = system_bus_scalar(["get-property", owner, path, LOGIN1_SESSION, "LockedHint"], "b")
-    if type(locked) is not bool:
-        raise BridgeError("auto-lock-unavailable", "화면 잠금 상태를 확인하지 못했습니다.")
-    locker = standalone_locker()
-    if locker is None:
-        raise BridgeError("auto-lock-unavailable", "지원하는 화면 잠금 도구가 필요합니다.")
-    return context, locker, locked
-
-
-def auto_lock_request(apply):
-    # An idle observation is time sensitive. Never queue a lock behind a slow
-    # service response; lock only when the preflight completed promptly.
-    # CLOCK_BOOTTIME includes time spent suspended, unlike monotonic().
-    # An idle observation from before suspend cannot authorize a post-resume lock.
-    deadline = _command_clock() + 5
-    try:
-        context, locker, locked = auto_lock_context()
-        if not apply:
-            return {"available": True}
-        # LockedHint is only a reason to suppress another lock; it is not
-        # treated as proof of a secure lock or permission to suspend.
-        if locked:
-            return {"requested": False, "alreadyLocked": True}
-        endpoint = Path(os.environ["MARSHMALLOW_SESSION_CONTROL"])
-        fd = os.open(endpoint.parent / "auto-lock.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, 0o600)
-        try:
-            info = os.fstat(fd)
-            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1 or info.st_mode & 0o077:
-                raise ValueError("invalid auto-lock guard")
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            observed, selected, locked = auto_lock_context()
-            if observed != context or selected != locker:
-                raise BridgeError("auto-lock-changed", "로그인 세션 또는 잠금 도구가 바뀌었습니다.")
-            if locked:
-                return {"requested": False, "alreadyLocked": True}
-            if _command_clock() >= deadline:
-                raise BridgeError("auto-lock-expired", "자동 잠금 확인 시간이 지났습니다. 다음 유휴 상태에서 다시 확인합니다.")
-            lock_standalone(locker=locker, context=context)
-            return {"requested": True, "alreadyLocked": False}
-        finally:
-            os.close(fd)
-    except BridgeError:
-        raise
-    except (OSError, ValueError, subprocess.SubprocessError) as error:
-        raise BridgeError("auto-lock-unavailable", "자동 잠금 요청을 확인하지 못했습니다. 잠금 도구와 세션을 확인하세요.") from error
-
-
 def settings_modules():
     """Only advertise installed, allowlisted Plasma settings pages."""
     if not shutil.which("systemsettings"):
@@ -2641,10 +2596,6 @@ def main(args):
         return home_storage_breakdown()
     if len(args) == 4 and args[0] == "open-storage-group":
         return open_storage_group(args[1], args[2], args[3])
-    if args == ["auto-lock-check"]:
-        return auto_lock_request(False)
-    if args == ["auto-lock"]:
-        return auto_lock_request(True)
     if args == ["external-storage"]:
         return external_storage()
     if args == ["open-trash"]:

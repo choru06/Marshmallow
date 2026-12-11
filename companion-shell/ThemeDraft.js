@@ -131,6 +131,12 @@ function review(draft,current) {
         const describe = n => n < 0 ? "전체와 같게" : n + "%";
         rows.push({id:key,label:roleLabels[role] + " " + (channel === "glossStrength" ? "광택" : "질감"),
             before:describe(before),after:describe(after),conflict:plan.conflicts.includes(key)});
+    }, role => {
+        const key = "radius:" + role, before = current.surfaceRadii[role], after = draft.values.surfaceRadii[role];
+        if (before === after) return;
+        const describe = n => n < 0 ? "전체와 같게" : n + " px";
+        rows.push({id:key,label:roleLabels[role].replace(" 재질","") + " 둥글기",
+            before:describe(before),after:describe(after),conflict:plan.conflicts.includes(key)});
     });
     return rows;
 }
@@ -146,6 +152,10 @@ function resetGroup(draft,current,id) {
         const [prefix,role,key] = id.split(":");
         next.base.surfaceOptics[role][key] = current.surfaceOptics[role][key];
         next.values.surfaceOptics[role][key] = current.surfaceOptics[role][key];
+    } else if (id.startsWith("radius:")) {
+        const role = id.slice(7);
+        next.base.surfaceRadii[role] = current.surfaceRadii[role];
+        next.values.surfaceRadii[role] = current.surfaceRadii[role];
     } else {
         const group = Catalog.draftGroups().find(keys => keys[0] === id);
         group.forEach(key => {

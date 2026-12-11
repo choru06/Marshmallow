@@ -74,3 +74,52 @@ test("profile import roundtrips optics and rejects invalid channel payloads",()=
     const staged=D.stage(C.startDraft(baseline),baseline,{surfaceOptics:edited.surfaceOptics});
     assert.equal(C.draftPlan(staged,baseline).patch.surfaceOptics.widget.textureStrength,0);
 });
+
+test("borrow one optical channel for a role, keep gallery keys stable and preserve independent values",()=>{
+    const current=S.normalize({...baseline,material:"pudding",highContrast:true,memo:"private",
+        surfaceOptics:{panel:{glossStrength:0,textureStrength:24},dock:{glossStrength:30,textureStrength:77},
+            widget:{glossStrength:15},control:{textureStrength:95}}});
+    for(const entry of C.recipes) for(const scope of ["gloss","texture"]) for(const role of C.surfaceRoles) {
+        const key=C.opticalRecipeKey(scope), value=entry.settings[key];
+        const patch=C.recipePatch(entry.id,scope,current,role);
+        assert.deepEqual(Object.keys(patch),["surfaceOptics"]);
+        const expected=plain(current.surfaceOptics); expected[role][key]=value;
+        assert.deepEqual(plain(patch.surfaceOptics),expected);
+        const merged=S.normalize({...current,...patch});
+        assert.deepEqual(plain(merged),{...plain(current),surfaceOptics:expected});
+        assert.equal(C.opticalStrength(merged,role,key,0),value);
+        assert.equal(C.scopeMatches(merged,entry.id,scope,role),true);
+        assert.equal(C.ingredientSummary(patch,scope,role),C.recipeMaterialTargets.find(t=>t.id===role).name+
+            " · "+(scope==="gloss"?"광택":"질감")+" "+value+"%");
+        const base=C.previewContext(current,scope,role);
+        assert.equal(Object.hasOwn(base.surfaceOptics[role],key),false);
+        assert.deepEqual(plain(base),plain(C.previewContext(merged,scope,role)));
+        assert.deepEqual(plain({...base,...C.recipePatch(entry.id,scope,base,role)}),plain(C.previewContext(merged)));
+        const draft=C.stageRecipe(C.startDraft(current),current,entry.id,scope,role);
+        const plan=C.draftPlan(draft,current);
+        assert.equal(plan.count,current.surfaceOptics[role][key]===value?0:1);
+        assert.equal(plan.conflicts.length,0);
+        assert.deepEqual(plain(S.normalize({...current,...plan.patch})),plain(merged));
+        patch.surfaceOptics[role][key]=999;
+        assert.notEqual(current.surfaceOptics[role][key],999);
+        assert.equal(C.recipePatch(entry.id,scope,current,"unknown"),null);
+    }
+});
+
+// Lightweight control rims must resolve the same role as the full Canvas.
+const Tile=load("ControlTileFinish.js");
+test("control rim optical channels and panel glaze remain independent",()=>{
+    const values=[-1,0,25,100];
+    for(const g of values) for(const t of values) for(const panel of values) {
+        const o=S.normalize({glossStrength:60,textureStrength:45,surfaceOptics:{control:{glossStrength:g,textureStrength:t},panel:{glossStrength:panel}}});
+        const a=C.opticalStrength(o,"control","glossStrength",60), b=C.opticalStrength(o,"control","textureStrength",45);
+        for(const restricted of [false,true]) for(const hovered of [false,true]) {
+            const actual=Tile.profile(140,60,34,a,b,restricted,hovered);
+            const expected=Tile.profile(140,60,34,g<0?60:g,t<0?45:t,restricted,hovered);
+            assert.deepEqual(plain(actual),plain(expected));
+            assert.equal(actual.enabled,!restricted && (a>0||b>0));
+        }
+        assert.equal(C.opticalStrength(o,"panel","glossStrength",60),panel<0?60:panel);
+        assert.equal(C.opticalStrength(o,"widget","glossStrength",60),60);
+    }
+});

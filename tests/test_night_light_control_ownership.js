@@ -257,3 +257,90 @@ for (const field of ["purpose","command"]) {
         assert.deepEqual(s.calls,[["helper",4000]]);
     });
 }
+
+for (const field of ["attachTried", "purpose", "command", "phase", "deadline"]) {
+    test("disable during control " + field + " does not dispatch stale warmth",()=>{
+        const s=fixture();
+        let armed=false;
+        const disable=()=>{s.settings={enabled:false};s.desired=0;s.reconcile();};
+        s.controlDeadline.restart=()=>{armed=true;if(field==="deadline")disable();};
+        s.controlDeadline.stop=()=>{armed=false;};
+        if(field!=="deadline")during(["purpose","command"].includes(field)?s.control:s,field,disable);
+        s.reconcile();s.flush();
+        assert.deepEqual(s.calls,[]);
+        assert.equal(s.control.purpose,"");assert.equal(s.control.running,false);
+        assert.equal(s.attachTried,false);assert.equal(armed,false);
+        assert.equal(s.phase,"off");
+    });
+}
+
+test("changed attach temperature is retried as an attach, not a competing helper",()=>{
+    const s=fixture();
+    during(s.control,"command",()=>{s.desired=3000;s.reconcile();});
+    s.reconcile();s.flush();
+    assert.deepEqual(s.calls,[["control",3000]]);
+    assert.equal(s.control.purpose,"attach");
+    assert.equal(s.helper.running,false);
+});
+
+test("changed hyprctl program cannot dispatch the old command",()=>{
+    const s=fixture();
+    s.Logic.hyprctlCommand=(program,k)=>[program,k];
+    during(s.control,"command",()=>{s.programs={hyprctl:"new-hyprctl"};s.reconcile();});
+    s.reconcile();s.flush();
+    assert.deepEqual(s.control.command,["new-hyprctl",4000]);
+    assert.deepEqual(s.calls,[["control",4000]]);
+    assert.equal(s.control.purpose,"attach");
+});
+
+test("canceled live write is not treated as a failed write against an owned helper",()=>{
+    const s=ownedLiveControlFixture();
+    during(s.control,"purpose",()=>{s.desired=4000;s.reconcile();});
+    s.reconcile();s.flush();
+    assert.deepEqual(s.calls,[["helper",4000]]);
+    assert.equal(s.helper.running,true);assert.equal(s.helperStopping,false);
+    assert.notEqual(s.controlBroken,true);assert.equal(s.control.purpose,"");
+    assert.equal(s.applied,4000);assert.equal(s.phase,"on");
+});
+
+test("external identity canceled by a renewed request does not flash neutral",()=>{
+    const s=fixture();s.external=true;s.applied=4000;s.phase="on";s.desired=0;
+    during(s.control,"purpose",()=>{s.desired=4000;s.reconcile();});
+    s.reconcile();s.flush();
+    assert.deepEqual(s.calls,[]);assert.equal(s.control.purpose,"");
+    assert.equal(s.external,true);assert.equal(s.applied,4000);
+});
+
+test("backend change during attach dispatch uses only the replacement backend",()=>{
+    const s=helperFixture();s.backend="hyprsunset";s.liveAdjust=true;
+    during(s.control,"command",()=>{s.backend="gammastep";s.liveAdjust=false;s.reconcile();});
+    s.reconcile();s.flush();
+    assert.deepEqual(s.calls,[["helper",4000]]);
+    assert.equal(s.attachTried,false);assert.equal(s.control.purpose,"");
+});
+
+test("unsupported backend still neutralizes an already applied external filter",()=>{
+    const s=fixture();s.supported=false;s.backend="";s.liveAdjust=false;
+    s.external=true;s.applied=4000;s.desired=0;
+    s.reconcile();s.flush();
+    assert.deepEqual(s.calls,[["control",0]]);assert.equal(s.control.purpose,"set");
+});
+
+test("an actual synchronous launch failure still consumes its result",()=>{
+    const s=fixture();
+    Object.defineProperty(s.control,"running",{get:()=>false,set:v=>{if(v)s.calls.push(["control",s.control.kelvin]);}});
+    s.reconcile();s.flush();
+    assert.deepEqual(s.calls,[["control",4000],["helper",4000]]);
+    assert.equal(s.control.purpose,"");
+});
+
+test("synchronous retirement during dispatched control shutdown clears its reservation",()=>{
+    const s=helperFixture();s.backend="hyprsunset";s.liveAdjust=true;
+    let armed=false;
+    s.controlDeadline.restart=()=>{armed=true;};
+    s.controlDeadline.stop=()=>{armed=false;};
+    Object.defineProperty(s.control,"running",{get:()=>false,set:v=>{if(v)s.shutdown();}});
+    s.reconcile();s.flush();
+    assert.equal(s.destroying,true);assert.equal(s.control.purpose,"");
+    assert.equal(s.control.running,false);assert.equal(armed,false);
+});

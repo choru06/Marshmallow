@@ -117,8 +117,18 @@ impl Backend {
 macro_rules! scene {
     ($state:expr, $fullscreen:expr, $cursor:expr) => {{
         let assist = $state.snap_assist_scene();
-        let target = assist.map(|(_, target, _)| target).or_else(|| $state.snap_preview_rect());
+        let target = assist.map(|(_, target, _)| target);
         Scene {
+            ssd_titlebars: Some(&$state.ssd_titlebars),
+            ssd_hover: $state.ssd_hover.clone(),
+            osd: $state.osd.as_ref().filter(|_| !$state.lock.is_locked()).and_then(|osd| {
+                osd.opacity(std::time::Instant::now(), $state.config.window_animation_ms > 0)
+                    .map(|opacity| (&osd.kind, &$state.osd_paint, opacity))
+            }),
+            switcher: $state.switcher.as_ref()
+                .filter(|_| !$state.lock.is_locked() && $state.overview.is_none())
+                .map(|switcher| (switcher, &$state.switcher_paint)),
+            drop_preview: if assist.is_none() && !$state.lock.is_locked() { $state.drop_preview_scene() } else { None },
             output: &$state.output,
             space: &$state.space,
             usable: $state.usable_area(),
@@ -133,8 +143,8 @@ macro_rules! scene {
                 .is_locked()
                 .then_some($state.lock_surface.as_ref()),
             cursor: $cursor,
-            named_cursor: if ($state.pointer_constrained() || $state.backend.is_native_output()) && !$state.pointer_locked() {
-                match &$state.cursor_status {
+            named_cursor: if $state.software_named_cursor() && !$state.pointer_locked() {
+                match &$state.effective_cursor_status() {
                     CursorImageStatus::Named(icon) => $state.seat.get_pointer()
                         .map(|pointer| (*icon, pointer.current_location())),
                     _ => None,
@@ -142,6 +152,7 @@ macro_rules! scene {
             } else { None },
             cursor_paint: &$state.constraint_cursor_paint,
             cursor_size: $state.config.cursor.software_size(),
+            cursor_theme: $state.config.cursor.theme.as_deref().or($state.inherited_cursor_theme.as_deref()),
             dnd_icon: None,
             previews: [
                 assist.map(|(source, _, _)| (source, &$state.assist_candidate_paint)),
@@ -163,13 +174,13 @@ impl State {
         if self.pointer_locked() {
             return None;
         }
-        let CursorImageStatus::Surface(surface) = &self.cursor_status else {
+        let CursorImageStatus::Surface(surface) = self.effective_cursor_status() else {
             return None;
         };
         if !surface.is_alive() {
             return None;
         }
-        let hotspot = with_states(surface, |states| {
+        let hotspot = with_states(&surface, |states| {
             states
                 .data_map
                 .get::<CursorImageSurfaceData>()
@@ -402,9 +413,9 @@ impl State {
     pub fn render_virtual(&mut self, index: usize) {
         let cursor = self.cursor_surface();
         let pointer = self.seat.get_pointer().map(|p| p.current_location()).unwrap_or_default();
-        let named_cursor = if !self.pointer_locked() && (self.pointer_constrained()
+        let named_cursor = if !self.pointer_locked() && (self.software_named_cursor()
             || self.extra_outputs.get(index).is_some_and(|extra| extra.backend.is_native())) {
-            match self.cursor_status { CursorImageStatus::Named(icon) => Some((icon, pointer)), _ => None }
+            match self.effective_cursor_status() { CursorImageStatus::Named(icon) => Some((icon, pointer)), _ => None }
         } else { None };
         let locked = self.lock.is_locked();
         let pending = matches!(self.lock, LockState::Pending(_));
@@ -421,6 +432,8 @@ impl State {
             || (!extra.dirty && !(pending && extra.lock_epoch != Some(epoch))) { return; }
         extra.dirty = false;
         let scene = Scene {
+            ssd_titlebars: Some(&self.ssd_titlebars),
+            ssd_hover: self.ssd_hover.clone(),
             usable, viewport_offset, strip_settle_offsets, window_fades, close_frames,
             strip_preview: None,
             output: &extra.output,
@@ -431,9 +444,9 @@ impl State {
             cursor: cursor.as_ref().map(|(surface, pos)| (surface, *pos)),
             named_cursor,
             cursor_paint: &self.constraint_cursor_paint,
-            cursor_size: self.config.cursor.software_size(),
+            cursor_size: self.config.cursor.software_size(), cursor_theme: self.config.cursor.theme.as_deref().or(self.inherited_cursor_theme.as_deref()),
             dnd_icon: self.dnd_icon.as_ref().map(|icon| (icon, pointer.to_i32_round())),
-            previews: [None, None],
+            previews: [None, None], switcher: None, osd: None, drop_preview: None,
             assist_cards: Vec::new(),
             thumbnail_paint: &self.assist_thumbnail_paint,
             overview: self.overview.as_ref().map(|view| (view, &self.overview_paint)),
@@ -480,8 +493,8 @@ impl State {
 
     pub fn capture_virtual(&mut self, index: usize, path: &Path) {
         let cursor = self.cursor_surface();
-        let named_cursor = if !self.pointer_locked() && self.pointer_constrained() {
-            match self.cursor_status {
+        let named_cursor = if !self.pointer_locked() && self.software_named_cursor() {
+            match self.effective_cursor_status() {
                 CursorImageStatus::Named(icon) => self.seat.get_pointer().map(|p| (icon, p.current_location())),
                 _ => None,
             }
@@ -494,13 +507,15 @@ impl State {
         let focused_window = self.focused_window();
         let Some(extra) = self.extra_outputs.get_mut(index) else { return };
         let scene = Scene {
+            ssd_titlebars: Some(&self.ssd_titlebars),
+            ssd_hover: self.ssd_hover.clone(),
             usable, viewport_offset, strip_settle_offsets, window_fades, close_frames,
             strip_preview: None,
             output: &extra.output, space: &self.space,
             windows: self.stack.visible_bottom_to_top().collect(), fullscreen: Vec::new(),
             lock: self.lock.is_locked().then_some(extra.lock_surface.as_ref()),
             cursor: cursor.as_ref().map(|(surface, pos)| (surface, *pos)), named_cursor,
-            cursor_paint: &self.constraint_cursor_paint, cursor_size: self.config.cursor.software_size(), dnd_icon: None, previews: [None, None],
+            cursor_paint: &self.constraint_cursor_paint, cursor_size: self.config.cursor.software_size(), cursor_theme: self.config.cursor.theme.as_deref().or(self.inherited_cursor_theme.as_deref()), dnd_icon: None, previews: [None, None], switcher: None, osd: None, drop_preview: None,
             assist_cards: Vec::new(), thumbnail_paint: &self.assist_thumbnail_paint,
             overview: self.overview.as_ref().map(|view| (view, &self.overview_paint)),
             overview_exit: self.overview_exit.as_ref().map(|exit| (exit, &self.overview_paint)),
@@ -527,10 +542,10 @@ impl State {
         }
         let cursor = if overlay_cursor { self.cursor_surface() } else { None };
         let named_cursor = if overlay_cursor
-            && (self.pointer_constrained() || self.backend.is_native_output())
+            && self.software_named_cursor()
             && !self.pointer_locked()
         {
-            match &self.cursor_status {
+            match &self.effective_cursor_status() {
                 CursorImageStatus::Named(icon) => self
                     .seat
                     .get_pointer()
@@ -550,6 +565,8 @@ impl State {
             return Err("unknown screencopy output index".into());
         };
         let scene = Scene {
+            ssd_titlebars: Some(&self.ssd_titlebars),
+            ssd_hover: self.ssd_hover.clone(),
             usable,
             viewport_offset,
             strip_settle_offsets,
@@ -564,9 +581,9 @@ impl State {
             cursor: cursor.as_ref().map(|(surface, pos)| (surface, *pos)),
             named_cursor,
             cursor_paint: &self.constraint_cursor_paint,
-            cursor_size: self.config.cursor.software_size(),
+            cursor_size: self.config.cursor.software_size(), cursor_theme: self.config.cursor.theme.as_deref().or(self.inherited_cursor_theme.as_deref()),
             dnd_icon: None,
-            previews: [None, None],
+            previews: [None, None], switcher: None, osd: None, drop_preview: None,
             assist_cards: Vec::new(),
             thumbnail_paint: &self.assist_thumbnail_paint,
             overview: self.overview.as_ref().map(|view| (view, &self.overview_paint)),

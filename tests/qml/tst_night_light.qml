@@ -144,6 +144,111 @@ Item {
             compare(root.detachedCommands, []);
         }
 
+        function test_control_launch_observer_can_disable_before_dispatch() {
+            const state = make();
+            answerProbe(state, [true, true, false, false]);
+            const control = proc(state, "nightLightControl");
+            const helper = proc(state, "nightLightHelper");
+            let cancelled = false;
+            let launches = 0;
+            const record = () => { if (control.running) ++launches; };
+            const cancel = () => {
+                if (control.purpose !== "attach" || cancelled) return;
+                cancelled = true;
+                config.applyOptions(config.normalized({nightLightEnabled: false}));
+                state.reconcile();
+            };
+            control.runningChanged.connect(record);
+            control.purposeChanged.connect(cancel);
+            try {
+                enable();
+                tryVerify(() => cancelled);
+                tryCompare(state, "phase", "off");
+                wait(0);
+                compare(launches, 0);
+                verify(!control.running);
+                verify(!helper.running);
+                verify(!state.attachTried);
+                compare(control.purpose, "");
+                compare(state.applied, 0);
+            } finally {
+                control.purposeChanged.disconnect(cancel);
+                control.runningChanged.disconnect(record);
+            }
+        }
+
+        function test_control_launch_observer_can_retarget_external_attach() {
+            const state = make();
+            answerProbe(state, [true, true, false, false]);
+            const control = proc(state, "nightLightControl");
+            const helper = proc(state, "nightLightHelper");
+            let retargeted = false;
+            const launched = [];
+            const record = () => { if (control.running) launched.push(control.command.slice()); };
+            const retarget = () => {
+                if (control.purpose !== "attach" || retargeted) return;
+                retargeted = true;
+                enable({nightLightTemperature: 3000});
+                state.reconcile();
+            };
+            control.runningChanged.connect(record);
+            control.purposeChanged.connect(retarget);
+            try {
+                enable();
+                tryVerify(() => retargeted);
+                tryCompare(control, "running", true);
+                compare(launched, [["hyprctl", "hyprsunset", "temperature", "3000"]]);
+                compare(control.purpose, "attach");
+                verify(!helper.running);
+                finish(control, 0);
+                compare(state.applied, 3000);
+                verify(state.external);
+                verify(!helper.running);
+            } finally {
+                control.purposeChanged.disconnect(retarget);
+                control.runningChanged.disconnect(record);
+            }
+        }
+
+        function test_cancelled_live_write_does_not_retire_owned_helper() {
+            const state = make();
+            answerProbe(state, [true, true, false, false]);
+            const control = proc(state, "nightLightControl");
+            const helper = proc(state, "nightLightHelper");
+            enable();
+            tryCompare(control, "running", true);
+            finish(control, 1);
+            tryCompare(helper, "running", true);
+            tryCompare(state, "phase", "on", 4000);
+            let reverted = false;
+            let launches = 0;
+            const record = () => { if (control.running) ++launches; };
+            const revert = () => {
+                if (control.purpose !== "set" || reverted) return;
+                reverted = true;
+                enable();
+                state.reconcile();
+            };
+            control.runningChanged.connect(record);
+            control.purposeChanged.connect(revert);
+            try {
+                enable({nightLightTemperature: 3000});
+                tryVerify(() => reverted);
+                tryCompare(control, "purpose", "");
+                wait(0);
+                compare(launches, 0);
+                verify(!control.running);
+                verify(helper.running);
+                compare(helper.sentSignals, []);
+                verify(!state.controlBroken);
+                compare(state.applied, 4000);
+                compare(state.phase, "on");
+            } finally {
+                control.purposeChanged.disconnect(revert);
+                control.runningChanged.disconnect(record);
+            }
+        }
+
         function test_own_hyprsunset_starts_adjusts_and_stops() {
             const state = make();
             answerProbe(state, [true, true, false, false]);

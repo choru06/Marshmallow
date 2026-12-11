@@ -545,11 +545,16 @@ MallowWindow {
                 objectName: "readerRetryPage"
                 text: qsTr("다시 읽기")
                 Accessible.name: qsTr("저장된 기사 목록 다시 읽기")
-                visible: root.pageError
+                visible: root.pageError || root.host.readerRefreshRequired
                 enabled: root.host.readerAvailable && !root.queryPending
-                onClicked: if (root.refresh()) {
-                    if (focusToggle.enabled) focusToggle.forceActiveFocus()
-                    else search.forceActiveFocus()
+                onClicked: {
+                    // reloadReader emits readerChanged, which refreshes the page.
+                    const ready = root.host.readerRefreshRequired
+                        ? root.host.reloadReader() && !root.pageError : root.refresh()
+                    if (ready) {
+                        if (focusToggle.enabled) focusToggle.forceActiveFocus()
+                        else search.forceActiveFocus()
+                    }
                 }
             }
         }

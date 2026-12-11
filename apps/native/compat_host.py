@@ -94,11 +94,7 @@ class CompatHost(AppHost):
         from apps.compat.package_readiness import readiness
         self._discovery = {}
         self._waydroid_readiness = {}
-        self._waydroid_wanted = True
-        if not self._submit("waydroid-readiness", readiness, "waydroid"):
-            self._waydroid_wanted = False
-            return False
-        return True
+        return self._submit("waydroid-readiness", readiness, "waydroid", wanted="_waydroid_wanted")
 
     @Slot()
     def clearWaydroidReadiness(self):
@@ -139,11 +135,7 @@ class CompatHost(AppHost):
                 or engine not in SCOPED_ENGINES):
             return False
         self._scoped_discovery = {}
-        self._scoped_wanted = True
-        if not self._submit("scoped-discover", discover_scopes, engine, scope or None):
-            self._scoped_wanted = False
-            return False
-        return True
+        return self._submit("scoped-discover", discover_scopes, engine, scope or None, wanted="_scoped_wanted")
 
     def _register_scoped(self, snapshot, target):
         result = register_scoped(self._store, snapshot, target)
@@ -223,11 +215,7 @@ class CompatHost(AppHost):
                 or self._vm_plan is not None or not any(
                     row["id"] == profile_id for row in self._vm_profiles.get("profiles", []))):
             return False
-        self._vm_wanted = True
-        if not self._submit("vm-plan", lambda: VMProfiles().plan(profile_id)):
-            self._vm_wanted = False
-            return False
-        return True
+        return self._submit("vm-plan", lambda: VMProfiles().plan(profile_id), wanted="_vm_wanted")
 
     @Slot(str, result=bool)
     def removeVMProfile(self, profile_id):
@@ -276,11 +264,7 @@ class CompatHost(AppHost):
         if self._closed or self.busy or self.running or self._plan is not None or self._vm_plan is not None:
             return False
         request = VMRequest(disk, iso, memory, cpus, accelerator, writable, firmware, code, variables, tpm)
-        self._vm_wanted = True
-        if not self._submit("vm-plan", make_vm_plan, request):
-            self._vm_wanted = False
-            return False
-        return True
+        return self._submit("vm-plan", make_vm_plan, request, wanted="_vm_wanted")
 
     @Slot()
     def cancelVM(self):
@@ -333,8 +317,11 @@ class CompatHost(AppHost):
         info = self._app_diagnostic.get("components", {})
         if info.get("status") != "reviewable":
             return False
-        self.clearComponentPlan()
-        self._component_wanted = True
+        if self._plan is not None or self._vm_plan is not None:
+            return False
+        self._component_wanted = False
+        self._app_diagnostic = {key: value for key, value in self._app_diagnostic.items()
+                                if key != "component_plan"}
         def prepare():
             fresh = self._store.diagnose(app_id).get("components", {})
             if fresh.get("status") != "reviewable" or fresh.get("prefix_path") != info.get("prefix_path"):
@@ -343,10 +330,7 @@ class CompatHost(AppHost):
             if plan["prefix_path"] != fresh["prefix_path"]:
                 raise CompatError("등록 환경이 변경되었습니다.")
             return {key: plan[key] for key in ("prefix", "backup", "verbs", "argv", "apply_command", "warning")}
-        if not self._submit("component-plan", prepare):
-            self._component_wanted = False
-            return False
-        return True
+        return self._submit("component-plan", prepare, wanted="_component_wanted")
 
     @Slot(str, str, "QVariantList", result=bool)
     def copyComponentApproval(self, app_id, backup, verbs):
@@ -545,14 +529,32 @@ class CompatHost(AppHost):
     def _known(self, app_id):
         return any(row["id"] == app_id for row in self._apps)
 
-    def _submit(self, action, func, *args):
+    def _submit(self, action, func, *args, plan_id=None, wanted=None):
         if self._closed or self.busy or self._plan is not None or self._vm_plan is not None:
+            return False
+        try:
+            future = self._pool.submit(func, *args)
+        except (RuntimeError, OSError):
+            # submit can enqueue before starting its first worker. A rejected
+            # registration, disk creation or repair must never run on retry.
+            self._pool.shutdown(wait=False, cancel_futures=True)
+            self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="mallow-compat")
+            if wanted is not None:
+                setattr(self, wanted, False)
+            self._status = "작업을 시작하지 못했습니다. 다시 시도하세요."
+            self.changed.emit()
             return False
         self._status = ""
         self._action = action
-        self._future = self._pool.submit(func, *args)
+        self._future = future
+        if plan_id is not None:
+            self._plan_id = plan_id
+        if wanted is not None:
+            setattr(self, wanted, True)
+        # Register delivery and the plan identity before any synchronous
+        # observer can close the center or process a completed future.
+        self._completion.watch(future)
         self.changed.emit()
-        self._completion.watch(self._future)
         return True
 
     @Property("QVariantMap", notify=changed)
@@ -698,10 +700,7 @@ class CompatHost(AppHost):
     def prepareLaunch(self, app_id):
         if self.running or not self._known(app_id):
             return False
-        if not self._submit("plan", prepare_app, self._store, app_id):
-            return False
-        self._plan_id = app_id
-        return True
+        return self._submit("plan", prepare_app, self._store, app_id, plan_id=app_id)
 
     def _finish(self):
         if self._future is None or not self._future.done():
@@ -912,6 +911,7 @@ class CompatHost(AppHost):
         self._completion.close()
         self._process_timer.stop()
         self._plan = None
+        self._plan_id = ""
         self._vm_plan = None
         self._vm_wanted = False
         self._repair_id = ""
