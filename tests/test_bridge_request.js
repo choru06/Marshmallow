@@ -142,6 +142,8 @@ test("the standalone daemon replaces only ported Python helpers", () => {
         assert.deepEqual(native([...script("bridge.py"), ...verb]), ["/opt/daemon", "--helper", ...verb]);
         assert.deepEqual(native([...script("bridge.py"), ...verb], "/opt/daemon", "kwin"), [...script("bridge.py"), ...verb]);
     }
+    assert.deepEqual(native([...script("standalone/session_diagnostics.py"), "--bridge"]),
+        ["/opt/daemon", "--helper", "diagnostics", "--bridge", "/opt/shell/shell.qml"]);
     const lab = ["python3", "/opt/apps/lab/cli.py", "--request"];
     assert.deepEqual(native([...lab, '{"op":"overrides"}']), ["/opt/daemon", "--helper", "app-overrides", "/opt/apps/lab/cli.py"]);
     assert.deepEqual(native([...lab, '{"op":"list"}']), [...lab, '{"op":"list"}']);

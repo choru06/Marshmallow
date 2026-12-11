@@ -243,6 +243,16 @@ class SessionDiagnosticsTests(unittest.TestCase):
              patch.object(Path, "resolve", return_value=Path("/usr/bin/qs")):
             self.assertEqual(diagnostics.ownership("tray", ":1.9"), "ready")
 
+    def test_the_native_input_panel_is_our_own(self):
+        daemon = Path("/opt/marshmallow-daemon")
+        for panel, configured, expected in ((b"--kimpanel", str(daemon), "ready"), (b"--helper", str(daemon), "external-owner"),
+                                            (b"--kimpanel", "", "external-owner")):
+            with patch.object(diagnostics, "query", return_value={"type":"u","data":[os.getpid()]}), \
+                 patch.object(Path, "resolve", return_value=daemon), \
+                 patch.object(Path, "read_bytes", return_value=b"daemon\0" + panel + b"\0"), \
+                 patch.dict(os.environ, {"MARSHMALLOW_DAEMON": configured}):
+                self.assertEqual(diagnostics.ownership("impanel", ":1.9"), expected)
+
     def test_reports_only_socket_and_environment_status(self):
         with tempfile.TemporaryDirectory() as folder:
             # Diagnostics only needs the file type, even on a host without Wayland.

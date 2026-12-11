@@ -2,7 +2,7 @@
 //! One-shot shell helpers: `--helper VERB ARGS...` prints one JSON reply.
 //! Verbs and replies match bridge.py (and recording_result.py, session_extras.py)
 //! which they replace in the standalone session. See BridgeRequestLogic.js.
-use super::{app_icons, desktop_apps, device_status, favorite_folders, file_preview, recent_files, session_actions, snap_zones, storage, unique_owner, wifi_nearby, NM, NM_PATH};
+use super::{app_icons, desktop_apps, device_status, favorite_folders, file_preview, recent_files, session_actions, session_diagnostics, snap_zones, storage, unique_owner, wifi_nearby, NM, NM_PATH};
 use crate::{auto_lock::boottime, capture::{file_uri, hand_off, resolve, wait_child, which_in, Waited}};
 use serde_json::{json, Value};
 use std::{collections::{BTreeSet, HashMap}, env, fs::{self, File, OpenOptions}, future::Future, io::{self, Read},
@@ -794,6 +794,7 @@ fn dispatch(args: &[String]) -> Option<Reply<Value>> {
         ["network-addresses"] => network_addresses(),
         ["network-routing"] => Ok(network_routing()),
         ["network-connectivity-check"] => Ok(connectivity_check()),
+        ["diagnostics", "--bridge", shell] => session_diagnostics::run(shell),
         ["wifi-nearby"] => wifi_nearby::scan(),
         ["time-settings"] => time_settings(None),
         ["time-settings", kind, target, expected] => time_settings(Some((kind, target, expected))),

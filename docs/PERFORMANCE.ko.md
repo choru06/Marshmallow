@@ -1079,3 +1079,11 @@ WSL2, 리눅스 파일시스템, 20회 평균(시험용 앱 80여 개):
 
 앱을 실행할 때는 D-Bus 활성화 대신 앱 파일의 `Exec`를 실행하며, `%k`와 `GIO_LAUNCHED_DESKTOP_FILE`은 전달되지 않는다.
 실제 로그인과 실제 앱에서는 확인하지 않았다.
+
+### 세션 진단을 Rust 데몬으로 이전 (2026-12-11)
+
+독립 세션의 연결 상태 점검(`standalone/session_diagnostics.py --bridge`)을 `marshmallow-daemon --helper diagnostics`가 맡는다.
+`busctl`을 여러 번 실행하는 대신 세션 버스에 직접 묻는다. WSL2의 시험용 세션 버스에서 20회 평균 55.4 ms가 3.3 ms로 줄었다.
+가짜 Fcitx5·Portal·관리 소켓으로 만든 30가지 상태에서 Python과 결과가 모두 같았다. 실제 세션에서는 확인하지 않았다.
+
+Rust 입력기 연결(`--kimpanel`)을 외부 프로그램으로 표시하던 문제는 Python 진단에서도 고쳤다.

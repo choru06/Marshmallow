@@ -62,10 +62,12 @@ const nativeHelpers = {
         "resolve-result", "validate", "resolve"],
     "recording_result.py": ["inspect", "play"],
     "originals.py": ["--bridge-catalogue", "--bridge-pack"],
-    "cli.py": ["--request"]
+    "cli.py": ["--request"],
+    "session_diagnostics.py": ["--bridge"]
 };
 const helperPrefix = {"snap_zone_profile.py": ["snap-zones"], "recording_result.py": ["recording"],
-    "recent_files.py": ["recent"], "favorite_folders.py": ["folders"], "originals.py": ["icons"]};
+    "recent_files.py": ["recent"], "favorite_folders.py": ["folders"], "originals.py": ["icons"],
+    "session_diagnostics.py": ["diagnostics"]};
 function nativeCommand(command, daemon, compositor) {
     if (!daemon || command[0] !== "python3") return command;
     const at = command[1] === "-B" ? 2 : 1;
@@ -82,6 +84,8 @@ function nativeCommand(command, daemon, compositor) {
             ? [daemon, "--helper", "app-overrides", command[at]] : command;
     }
     const native = [daemon, "--helper"].concat(helperPrefix[script] || [], command.slice(at + 1));
+    if (script === "session_diagnostics.py")
+        native.push(command[at].slice(0, -("standalone/" + script).length) + "shell.qml");
     // This one asks the running shell whether its lock screen is up.
     if (verb === "session" && command[at + 2] === "suspend-locked")
         native.push(command[at].slice(0, -script.length) + "shell.qml");

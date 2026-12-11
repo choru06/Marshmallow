@@ -184,9 +184,24 @@ pub(crate) fn managed_ready(runtime: &Path, endpoint: &Path) -> bool {
     managed_request(runtime, endpoint, "probe", b"ready\n")
 }
 
+/// The session's state, for diagnostics.
+pub(crate) fn managed_status(runtime: &Path, endpoint: &Path) -> &'static str {
+    if endpoint.as_os_str().is_empty() { return "unmanaged"; }
+    match managed_reply(runtime, endpoint, "status").as_deref() {
+        Some(b"ready\n") => "ready",
+        Some(b"stopping\n") => "stopping",
+        Some(b"stalled\n") => "stalled",
+        _ => "unavailable",
+    }
+}
+
 /// Whether the supervisor gave exactly the `expected` reply.
 pub(crate) fn managed_request(runtime: &Path, endpoint: &Path, command: &str, expected: &[u8]) -> bool {
-    let Some(path) = managed_endpoint(runtime, endpoint) else { return false; };
+    managed_reply(runtime, endpoint, command).is_some_and(|reply| reply == expected)
+}
+
+fn managed_reply(runtime: &Path, endpoint: &Path, command: &str) -> Option<Vec<u8>> {
+    let path = managed_endpoint(runtime, endpoint)?;
     let exchange = || -> io::Result<Vec<u8>> {
         let expires = Instant::now() + MANAGED_LIMIT;
         let socket = Socket::new(Domain::UNIX, SocketType::STREAM, None)?;
@@ -214,7 +229,7 @@ pub(crate) fn managed_request(runtime: &Path, endpoint: &Path, command: &str, ex
         }
         Ok(reply)
     };
-    exchange().is_ok_and(|reply| reply == expected)
+    exchange().ok()
 }
 
 pub(crate) fn boottime() -> Duration {
