@@ -33,7 +33,8 @@ usage: marshmallow-compositor [options]
   --vkms-direct              render directly into exported VKMS DMA-BUFs (requires GLES and VKMS)
   --render-node PATH|auto    exact EGL DRM render node (auto is native-only)
   --spawn COMMAND            run COMMAND with `sh -c` after start (repeatable)
-  --no-autostart             ignore the config's autostart list
+  --no-autostart             ignore the config's autostart list (also skipped when
+                             MARSHMALLOW_SESSION_SAFE_MODE=1)
   --check-config             validate config syntax and bindings, without starting a session
   --list-bindings            list configured keys/actions as TSV, without starting a session
   --exit-after SECONDS       quit after SECONDS
@@ -421,11 +422,13 @@ where
         }
     }
     if let Some((path, connector)) = &options.native_output {
-        if options.backend != BackendKind::Headless || options.autostart || !options.headless_gles
+        // The native output is the real login session, so the config's
+        // autostart list runs there (the VKMS and lease test outputs still refuse it).
+        if options.backend != BackendKind::Headless || !options.headless_gles
             || options.render_node.is_none() || options.vkms_output.is_some() || options.lease_output.is_some()
             || options.vkms_direct || (!path.is_absolute() && path != std::path::Path::new("auto")) || connector.is_empty()
         {
-            return Err("--native-output requires --backend headless --no-autostart --headless-gles --render-node PATH and an absolute DRM device or auto; cannot combine with VKMS or lease".into());
+            return Err("--native-output requires --backend headless --headless-gles --render-node PATH and an absolute DRM device or auto; cannot combine with VKMS or lease".into());
         }
     } else if !options.input_devices.is_empty() || options.input_auto || options.controller_device.is_some() {
         return Err("native input options require --native-output".into());
@@ -832,6 +835,20 @@ mod tests {
         let mut invalid = base.to_vec();
         invalid.extend(["--native-output", "/dev/dri/card0", "DP-1", "--input-device", "event1"]);
         assert!(run(&invalid).is_err());
+    }
+
+    #[test]
+    fn native_session_keeps_config_autostart_unless_disabled() {
+        // The login session runs the config's autostart list; test outputs still refuse it.
+        let native = ["--backend", "headless", "--headless-gles", "--render-node", "auto", "--native-output", "auto", "auto",
+            "--native-gbm", "--input-auto", "--native-resume"];
+        assert!(run(&native).unwrap().autostart);
+        let mut disabled = native.to_vec();
+        disabled.push("--no-autostart");
+        assert!(!run(&disabled).unwrap().autostart);
+        assert!(run(&["--backend", "headless", "--vkms-output", "/dev/dri/card1", "Virtual-1"]).is_err());
+        assert!(run(&["--backend", "headless", "--headless-gles", "--render-node", "/dev/dri/renderD128",
+            "--lease-output", "/run/user/1000/wayland-0", "DP-1"]).is_err());
     }
 
     #[test]

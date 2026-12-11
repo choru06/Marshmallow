@@ -393,11 +393,16 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
 
     state.start_ipc();
 
-    let mut commands: Vec<Vec<String>> = Vec::new();
-    if options.autostart {
-        commands.extend(state.config.autostart.iter().cloned());
+    let safe_mode = spawn::session_safe_mode(std::env::var_os(spawn::SESSION_SAFE_MODE_ENV).as_deref());
+    let configured = state.config.autostart.len();
+    if options.autostart && configured > 0 {
+        if safe_mode {
+            info!(configured, "session safe mode: config autostart skipped");
+        } else {
+            info!(configured, "starting config autostart");
+        }
     }
-    commands.extend(options.spawn.iter().map(|command| spawn::shell_argv(command)));
+    let commands = spawn::startup_commands(&state.config.autostart, options.autostart, safe_mode, &options.spawn);
     for argv in &commands {
         spawn::spawn_with_env(
             argv,

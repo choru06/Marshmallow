@@ -186,6 +186,8 @@ class MarshmallowLauncherTests(unittest.TestCase):
             with self.subTest(flags=flags):
                 command = self.command(self.launch(*flags, "--dry-run"))
                 self.assertEqual(command[command.index("--backend") + 1], backend)
+                # Both the nested and the login session run the compositor's config autostart.
+                self.assertNotIn("--no-autostart", command)
                 self.assertEqual("--xwayland-satellite" in command, "--no-xwayland" not in flags)
                 if "--transform" in flags:
                     self.assertEqual(command[command.index("--transform") + 1], "90")
