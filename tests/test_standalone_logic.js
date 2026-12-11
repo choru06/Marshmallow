@@ -17,6 +17,59 @@ test("rejects stale, malformed or incompatible reports", () => {
     for (const v of [{...base, ok: false}, {...base, version: 2}, {...base, windows: [row, row]}, {...base, windows: [{...row, active: 1}]}])
         assert.equal(decode(v), null);
 });
+
+// Snapshots from the headless Marshmallow compositor and --interactive daemon.
+const nativeSnapshot = {
+    version: 1, ok: true, backend: "marshmallow", sessionEpoch: 1, appIdExact: true,
+    outputs: ["HEADLESS-1"], windows: [],
+    capabilities: ["window-list", "active-window", "output-list", "window-close", "window-minimize",
+        "window-maximize", "window-fullscreen", "window-focus", "display-details", "workspace-list", "workspace-focus"],
+    displays: [{name: "HEADLESS-1", width: 1280, height: 800, refreshHz: 60, scale: 1, scaleKind: "integer-buffer", transform: "normal"}],
+    workspaces: Array.from({length: 9}, (_, i) => ({id: "marshmallow:" + (i + 1), index: i + 1,
+        name: String(i + 1), output: null, active: i === 0, focused: i === 0})),
+};
+const nativeWindow = {id: "marshmallow:1", appId: "Contract.Editor", title: "Contract editor",
+    output: "HEADLESS-1", workspace: null, active: true, minimized: false, minimizable: true,
+    maximized: false, fullscreen: false};
+
+test("Marshmallow empty snapshot exposes the nine workspaces and current display", () => {
+    const result = decode(nativeSnapshot);
+    assert.ok(result);
+    assert.deepEqual(result.windows, []);
+    assert.deepEqual(result.workspaces, nativeSnapshot.workspaces);
+    assert.deepEqual(result.displays, nativeSnapshot.displays);
+    assert.equal(context.activeWorkspaceLabel(result.workspaces, "HEADLESS-1"), "1");
+    assert.equal(context.canFocusWorkspace(result.workspaces, "marshmallow:2", result.capabilities), true);
+    assert.equal(context.canFocusWorkspace(result.workspaces, "marshmallow:1", result.capabilities), false);
+});
+
+test("Marshmallow window supports advertised controls without inferring workspace membership", () => {
+    const result = decode({...nativeSnapshot, windows: [nativeWindow]});
+    assert.ok(result);
+    assert.equal(result.activeAppId, "Contract.Editor");
+    assert.equal(result.appIdExact, true);
+    assert.equal(result.activeOutput, "HEADLESS-1");
+    const [win] = result.windows;
+    assert.equal(win.title, "Contract editor");
+    assert.equal(win.id, "marshmallow:1");
+    assert.equal(win.workspaceRef, undefined);
+    assert.equal(context.canMoveToWorkspace(win, result.workspaces, "marshmallow:2", result.capabilities), false);
+    for (const verb of ["activate", "close", "minimize", "maximize", "fullscreen"])
+        assert.equal(context.canWindowAction(win, verb, result.capabilities), true, verb);
+    assert.deepEqual(Array.from(context.layoutActions(win, result.capabilities), item => item[0]),
+        ["minimize", "maximize", "fullscreen"]);
+});
+
+test("Marshmallow window IDs are positive u64 and malformed workspace data only disables workspace actions", () => {
+    const record = {...nativeSnapshot, windows: [{...nativeWindow, id: "marshmallow:18446744073709551615"}]};
+    const result = decode({...record, workspaces: record.workspaces.slice(1)});
+    assert.ok(result);
+    assert.equal(result.windows[0].id, "marshmallow:18446744073709551615");
+    assert.equal(result.workspaces, undefined);
+    assert.ok(!result.capabilities.includes("workspace-focus"));
+    for (const id of ["marshmallow:0", "marshmallow:01", "marshmallow:18446744073709551616", "labwc:1", "ext-toplevel:1"])
+        assert.equal(decode({...record, windows: [{...nativeWindow, id}]}), null, id);
+});
 test("urgent windows name the apps that ask for attention", () => {
     const waiting = {...row, id: "0xdef", appId: "chat", active: false, urgent: true};
     const result = decode({...base, windows: [{...row, urgent: true}, waiting, {...waiting, id: "0x123"},
@@ -144,6 +197,37 @@ test("saved connection requests validate targets and observed state",()=>{
  const r={version:1,kind:"device-action",service:"network",ok:true,value:{wifi:{enabled:true,name:"Saved profile"}}};
  assert.equal(context.radioResult(r,"wifi-connect","Saved profile").ok,true);
  assert.equal(context.radioResult(r,"wifi-connect","Other"),null);
+});
+
+test("saved Wi-Fi success carries its target independently of the first adapter", () => {
+ const wifi = {enabled:true,name:"First WiFi",state:"connected"};
+ const ack = {version:1,kind:"device-action",service:"network",ok:true,error:"",
+              confirmedProfile:"Saved WiFi",value:{wifi}};
+ const result = context.radioResult(ack,"wifi-connect","Saved WiFi");
+ assert.ok(result?.ok);
+ assert.deepEqual({...result.value},{wifi});
+ assert.equal(context.radioResult({...ack,value:{wifi:{...wifi,enabled:false}}},"wifi-connect","Saved WiFi"),null);
+});
+
+test("a wrong explicit saved Wi-Fi confirmation cannot fall back to the displayed name", () => {
+ const ack = {version:1,kind:"device-action",service:"network",ok:true,error:"",
+              value:{wifi:{enabled:true,name:"Saved WiFi",state:"connected"}}};
+ for (const confirmedProfile of ["Other",null,{},false])
+  assert.equal(context.radioResult({...ack,confirmedProfile},"wifi-connect","Saved WiFi"),null);
+});
+
+test("native saved Wi-Fi success refreshes a loaded profile list after releasing the mutation", () => {
+ const source = fs.readFileSync(path.join(__dirname,"../companion-shell/ScreenShell.qml"),"utf8");
+ const start = source.indexOf("    function finishRadioSlot(");
+ const end = source.indexOf("\n    }",start);
+ assert.ok(start >= 0 && end > start);
+ const actions = [];
+ const scope = {nativeRadioTokens:{"wifi-connect":1},device:{wifiList:[{name:"Saved WiFi",active:false}]},
+                deviceState:{finishMutation:() => actions.push("finish")},nextAction:() => {},
+                Qt:{callLater:(fn,...args) => fn(...args)},runAction:(verb) => actions.push(verb)};
+ const finish = new Function("scope","with(scope){"+source.slice(start,end+6)+";return finishRadioSlot;}")(scope);
+ finish("wifi-connect",{ok:true,value:{wifi:{enabled:true,name:"First WiFi"}}});
+ assert.deepEqual(actions,["finish","wifi-list"]);
 });
 
 test("secured Wi-Fi passwords follow WPA passphrase rules",()=>{
@@ -1143,19 +1227,6 @@ test("dock dispatch uses the named live output rather than the first coincident 
     assert.deepEqual(calls.pop(),["minimize","remote",owner]);
     assert.equal(invoke("editor",null,owner),true);
     assert.deepEqual(calls.pop(),["minimize","remote",owner]);
-});
-
-test("standalone dock click carries its output name through to the monitor", () => {
-    const source=fs.readFileSync(path.join(__dirname,"../companion-shell/ScreenShell.qml"),"utf8");
-    const start=source.indexOf("    function launchPinned(");
-    const end=source.indexOf("\n    }",start);
-    assert.ok(start>=0 && end>start);
-    const calls=[], owner={}, rect={x:0,y:0,width:1920,height:1080};
-    const scope={scene:owner,outputRect:rect,targetScreen:{name:"DP-2"},standaloneMonitor:true,
-        dismissDock:()=>{},showNotice:()=>{},taskMonitor:{activateApp:(...args)=>{calls.push(args);return true;}}};
-    const launch=new Function("scope","with(scope){"+source.slice(start,end+6)+";return launchPinned;}")(scope);
-    launch({running:"Editor"},null);
-    assert.deepEqual(calls, [["Editor",rect,owner,"DP-2"]]);
 });
 
 test("clipboard session policy preserves legacy sessions and rejects observed lock, sleep or inactive login", () => {

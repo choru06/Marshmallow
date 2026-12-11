@@ -1,11 +1,12 @@
 """Reject oversized track metadata before it crosses the SQLite/Python boundary."""
 from pathlib import Path
+import os
 import sqlite3
 import tempfile
 import unittest
 import wave
 
-from apps.native.music_core import MusicLibrary, inspect_track
+from apps.native.music_core import MusicLibrary, inspect_track, fingerprint
 
 
 class TrackMetadataBoundsTests(unittest.TestCase):
@@ -76,3 +77,23 @@ class TrackMetadataBoundsTests(unittest.TestCase):
         self.assertEqual((row['id'], row['path'], row['title'], row['artist'], row['album']),
                          ('id', path, title, title, title))
         self.assertEqual(self.store.playlists(), [])
+
+    def test_playback_rejects_paths_that_import_would_not_approve(self):
+        unsupported = self.root / 'clip.txt'
+        unsupported.write_bytes(self.path.read_bytes())
+        for value in (os.path.relpath(self.path), str(unsupported)):
+            with self.subTest(path=value):
+                stamp = fingerprint(Path(value).lstat())
+                self.store.db.execute('UPDATE tracks SET path=?,identity=?', (value, stamp))
+                with self.assertRaisesRegex(ValueError, 'file-type'):
+                    self.store.source(self.track)
+                with self.assertRaisesRegex(ValueError, 'file-type'):
+                    self.store.add([dict(self.row, path=value, identity=stamp)])
+        # A valid absolute path, including an uppercase extension, remains
+        # playable with the current and legacy fingerprint formats.
+        upper = self.root / 'upper.WAV'
+        upper.write_bytes(self.path.read_bytes())
+        stamp = fingerprint(upper.lstat())
+        for identity in (stamp, stamp.rsplit(':', 1)[0]):
+            self.store.db.execute('UPDATE tracks SET path=?,identity=?', (str(upper), identity))
+            self.assertEqual(self.store.source(self.track), (str(upper), self.row['art']))

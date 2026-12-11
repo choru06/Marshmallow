@@ -109,6 +109,13 @@ impl ControllerSession {
         }
     }
 
+    fn finish_poll(&mut self, state: &State, delayed: bool) {
+        // Even if no SYN_REPORT arrived, a press read under a blocked gate
+        // must not become a Guide/Confirm once the gate reopens.
+        self.sync(state);
+        if delayed { self.navigation.discard_frame(); }
+    }
+
     fn command(&mut self, state: &mut State, command: Command) {
         state.validate_overview();
         self.sync(state);
@@ -181,9 +188,8 @@ impl Reader {
                 _ => {}
             }
         }
-        if delayed {
-            self.control.navigation.discard_frame();
-        } else if !acted {
+        self.control.finish_poll(state, delayed);
+        if !delayed && !acted {
             if let Some(command) = self.control.navigation.tick(now) { self.control.command(state, command); }
         }
         Ok(())
@@ -263,6 +269,33 @@ mod tests {
         server.roundtrip(&mut client);
         assert_eq!(client.data.keyboard_keys.len(), initial_keys);
         assert_eq!(client.data.pointer_buttons.len(), initial_buttons);
+    }
+
+    #[test]
+    fn blocked_poll_cannot_claim_overview_after_unlock_mid_frame() {
+        use crate::controller::Event;
+        use crate::test_support::TestServer;
+        let mut server = TestServer::new();
+        let mut client = server.connect();
+        let _window = server.window(&mut client, 240, 160);
+        let mut controller = ControllerSession::new(None);
+        server.state.lock = crate::state::LockState::Locked;
+        controller.sync(&server.state);
+        let guide = Event { kind: 1, code: 0x13c, value: 1 };
+        let report = Event { kind: 0, code: 0, value: 0 };
+        assert_eq!(controller.navigation.event(guide, 1), ResultFrame::Pending);
+        // Same boundary used by the reader after processing each poll.
+        controller.finish_poll(&server.state, false);
+        server.state.lock = crate::state::LockState::Unlocked;
+        controller.sync(&server.state);
+        assert_eq!(controller.navigation.event(report, 2), ResultFrame::Idle);
+        assert!(server.state.overview.is_none());
+        controller.navigation.event(Event { value: 0, ..guide }, 3);
+        assert_eq!(controller.navigation.event(report, 3), ResultFrame::Idle);
+        controller.navigation.event(guide, 4);
+        assert_eq!(controller.navigation.event(report, 4), ResultFrame::Action(Command::Guide));
+        controller.command(&mut server.state, Command::Guide);
+        assert!(server.state.overview.is_some());
     }
 
     #[test]

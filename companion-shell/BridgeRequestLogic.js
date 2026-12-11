@@ -4,18 +4,26 @@
 // Quickshell Process accepts literal string argv and a JSON environment map
 // of string values or null (unset). Never coerce arbitrary JS/QML values or
 // retain mutable caller-owned containers across a process launch.
-function copyLaunch(command, environment) {
-    if (!Array.isArray(command) || !command.length || !environment
+function copyLaunch(command, environment, daemon, compositor) {
+    if (!Array.isArray(command)) return null;
+    const length = command.length;
+    if (!Number.isSafeInteger(length) || length <= 0 || length > 0xffffffff || !environment
             || Object.prototype.toString.call(environment) !== "[object Object]") return null;
+    // Bound iteration to the original argv shape. Accessors may otherwise
+    // silently truncate a command or extend the validation loop indefinitely.
     const args = [];
-    for (let i = 0; i < command.length; ++i) {
+    for (let i = 0; i < length; ++i) {
         if (!Object.prototype.hasOwnProperty.call(command, i)) return null;
         const arg = command[i];
         if (typeof arg !== "string" || (i === 0 && !arg) || arg.includes("\0")) return null;
         args.push(arg);
     }
+    if (command.length !== length) return null;
     const copiedEnvironment = {};
-    for (const name of Object.keys(environment)) {
+    const names = Object.keys(environment);
+    for (const name of names) {
+        // A previous accessor may delete an own key; never copy its prototype fallback.
+        if (!Object.prototype.hasOwnProperty.call(environment, name)) return null;
         const value = environment[name];
         // POSIX names must be nonempty, without '=' or NUL. Quickshell also
         // supports null to remove a variable; empty strings are distinct.
@@ -26,5 +34,48 @@ function copyLaunch(command, environment) {
             value: value, enumerable: true, configurable: true, writable: true
         });
     }
-    return {command: args, environment: copiedEnvironment};
+    // Like argv length, the enumerable environment key set must survive
+    // validation. In particular, do not silently lose a newly requested unset.
+    const finalNames = Object.keys(environment);
+    if (finalNames.length !== names.length) return null;
+    for (let i = 0; i < finalNames.length; ++i) {
+        const name = finalNames[i];
+        if (name !== names[i] && !Object.prototype.hasOwnProperty.call(copiedEnvironment, name)) return null;
+    }
+    return {command: nativeCommand(args, daemon, compositor), environment: copiedEnvironment};
+}
+
+// Helpers the standalone daemon answers itself (marshmallow-daemon --helper)
+// with the same JSON reply, so no Python interpreter is started.
+const nativeHelpers = {
+    "bridge.py": ["storage", "storage-breakdown", "open-storage-group",
+        "external-storage", "open-external-storage", "mount-external-storage", "unmount-external-storage",
+        "open-trash", "open-file-manager", "file-place", "file-folder",
+        "network-addresses", "network-routing", "network-connectivity-check", "time-settings",
+        "sinks", "set-sink", "sound", "volume", "mic", "mic-volume", "desktop-shortcut",
+        "capabilities", "session"],
+    "snap_zone_profile.py": ["read", "save", "slots", "slot-read", "slot-save"],
+    "session_extras.py": ["paste-key", "palette-pick", "palette-file"],
+    "recent_files.py": ["list", "list-properties", "preview", "reveal", "properties", "resolve", "search", "resolve-search"],
+    "favorite_folders.py": ["open-result", "search-all-open", "copy-result", "preview-result", "search-all", "search",
+        "resolve-result", "validate", "resolve"],
+    "recording_result.py": ["inspect", "play"]
+};
+const helperPrefix = {"snap_zone_profile.py": ["snap-zones"], "recording_result.py": ["recording"],
+    "recent_files.py": ["recent"], "favorite_folders.py": ["folders"]};
+function nativeCommand(command, daemon, compositor) {
+    if (!daemon || command[0] !== "python3") return command;
+    const at = command[1] === "-B" ? 2 : 1;
+    if (command.length < at + 2) return command;
+    const script = command[at].slice(command[at].lastIndexOf("/") + 1);
+    if (!Object.prototype.hasOwnProperty.call(nativeHelpers, script)
+            || !nativeHelpers[script].includes(command[at + 1])) return command;
+    const verb = command[at + 1];
+    // KWin's own screen locker is still reached through bridge.py.
+    if (compositor === "kwin" && (verb === "capabilities" || verb === "session")) return command;
+    const native = [daemon, "--helper"].concat(helperPrefix[script] || [], command.slice(at + 1));
+    // This one asks the running shell whether its lock screen is up.
+    if (verb === "session" && command[at + 2] === "suspend-locked")
+        native.push(command[at].slice(0, -script.length) + "shell.qml");
+    return native;
 }

@@ -2,7 +2,9 @@
 //! Read cached DRM topology and print an advisory connector/CRTC plan.
 
 mod atomic;
-mod plan;
+pub(crate) mod cursor_plane;
+pub(crate) mod plan;
+pub(crate) mod scanout;
 
 pub use self::atomic::test_atomic;
 
@@ -26,6 +28,8 @@ use smithay::reexports::{
     rustix::fs::OFlags,
 };
 
+pub(crate) use self::plan::effective_vrr;
+use self::cursor_plane::CursorPlaneCaps;
 use self::plan::{assign_crtcs, choose_mode, refresh_millihertz, ModeCandidate};
 
 use std::{collections::{HashMap, HashSet, VecDeque}, ffi::OsStr, io::Read, os::fd::AsRawFd, time::{Duration, Instant}};
@@ -959,6 +963,58 @@ pub struct FlipCompletion {
     pub monotonic_time: Option<Duration>,
 }
 
+/// Variable refresh state read from the connector/CRTC properties.
+#[derive(Default)]
+struct VrrState {
+    capable: bool,
+    crtc_property: Option<property::Handle>,
+    enabled: bool,
+}
+
+/// Legacy cursor ioctls drive the driver's cursor plane, also for atomic
+/// clients. Absence or any failure leaves the software cursor in charge.
+struct HwCursor {
+    caps: CursorPlaneCaps,
+    buffer: Option<DumbBuffer>,
+    /// Identity of the uploaded image; a different key triggers an upload.
+    key: Option<u64>,
+    visible: bool,
+    failed: bool,
+}
+
+impl Default for HwCursor {
+    fn default() -> Self {
+        Self {
+            caps: CursorPlaneCaps { has_cursor_plane: false, max_width: 64, max_height: 64 },
+            buffer: None, key: None, visible: false, failed: false,
+        }
+    }
+}
+
+fn plane_type(device: &ProbeDevice, handle: plane::Handle) -> Option<u64> {
+    for (&id, &value) in device.get_properties(handle).ok()?.iter() {
+        if device.get_property(id).ok()?.name().to_bytes() == b"type" {
+            return Some(value);
+        }
+    }
+    None
+}
+
+impl VrrState {
+    fn probe(device: &ProbeDevice, connector: connector::Handle, crtc: crtc::Handle) -> Self {
+        let capable = device.get_properties(connector).ok().is_some_and(|set| {
+            set.iter().any(|(&id, &value)| value != 0
+                && device.get_property(id).is_ok_and(|info| info.name().to_bytes() == b"vrr_capable"))
+        });
+        let crtc_property = if capable { property_handle(device, crtc, "VRR_ENABLED").ok() } else { None };
+        let enabled = crtc_property.is_some() && device.get_properties(crtc).ok().is_some_and(|set| {
+            set.iter().any(|(&id, &value)| value != 0
+                && device.get_property(id).is_ok_and(|info| info.name().to_bytes() == b"VRR_ENABLED"))
+        });
+        Self { capable: capable && crtc_property.is_some(), crtc_property, enabled }
+    }
+}
+
 pub struct VkmsOutput {
     device: ProbeDevice,
     plan: OutputPlan,
@@ -971,6 +1027,10 @@ pub struct VkmsOutput {
     pending: Option<PendingFlip>,
     poisoned: bool,
     lease: Option<LeaseSession>,
+    vrr: VrrState,
+    cursor: HwCursor,
+    /// Primary-plane `(fourcc, modifier)` pairs for the direct-scanout planner.
+    plane_formats: Vec<(u32, u64)>,
     // Must outlive the GBM buffer objects, including on error unwinding.
     #[cfg(feature = "native-session")]
     gbm_allocator: Option<GbmAllocator<File>>,
@@ -1032,12 +1092,13 @@ impl VkmsOutput {
                     device: ProbeDevice(device.0.try_clone()?), plan,
                     buffers: [None, None], front: 0, disable: None,
                     last_flip: None, extended_sequence: 0, monotonic, pending: None,
-                    poisoned: false, lease: None,
+                    poisoned: false, lease: None, vrr: VrrState::default(), cursor: HwCursor::default(), plane_formats: Vec::new(),
                     #[cfg(feature = "native-session")]
                     seat_device: seat_device.clone(),
                     #[cfg(feature = "native-session")]
                     gbm_allocator: None,
                 };
+                output.probe_features();
                 #[cfg(feature = "native-session")]
                 if let Some(renderers) = renderers.as_deref_mut() {
                     output.prepare_gbm(&mut renderers[outputs.len()], size)?;
@@ -1121,11 +1182,13 @@ impl VkmsOutput {
         let mut output = Self {
             device, plan, buffers: [None, None], front: 0, disable: None,
             last_flip: None, extended_sequence: 0, monotonic, pending: None, poisoned: false, lease,
+            vrr: VrrState::default(), cursor: HwCursor::default(), plane_formats: Vec::new(),
             #[cfg(feature = "native-session")]
             seat_device,
             #[cfg(feature = "native-session")]
             gbm_allocator: None,
         };
+        output.probe_features();
         #[cfg(feature = "native-session")]
         if let Some(renderer) = gbm_renderer {
             output.prepare_gbm(renderer, size)?;
@@ -1237,6 +1300,21 @@ impl VkmsOutput {
             return Err("native connector disconnected or active mode no longer available".into());
         }
         Ok(())
+    }
+
+    /// Names of all currently connected connectors on this device.
+    #[cfg(feature = "native-session")]
+    pub fn connected_connector_names(&self) -> Result<Vec<String>, String> {
+        if !self.session_active() { return Err("native session inactive".into()); }
+        let resources = self.device.resource_handles().map_err(|err| err.to_string())?;
+        let mut names = Vec::new();
+        for &handle in resources.connectors() {
+            let info = self.device.get_connector(handle, true).map_err(|err| err.to_string())?;
+            if info.state() == connector::State::Connected {
+                names.push(connector_name(&info));
+            }
+        }
+        Ok(names)
     }
 
     #[cfg(feature = "native-session")]
@@ -1402,6 +1480,131 @@ impl VkmsOutput {
         }).collect())
     }
 
+    /// Read VRR and cursor-plane capabilities. Never fails the output: a
+    /// missing property just means the feature stays unavailable.
+    fn probe_features(&mut self) {
+        self.vrr = VrrState::probe(&self.device, self.plan.connector, self.plan.crtc);
+        #[cfg(feature = "native-session")]
+        { self.plane_formats = crate::gbm_scanout::plane_formats(&self.device, self.plan.plane); }
+        let has_plane = self.device.resource_handles().ok().zip(self.device.plane_handles().ok())
+            .is_some_and(|(resources, planes)| planes.into_iter().any(|handle| {
+                plane_type(&self.device, handle) == Some(PlaneType::Cursor as u64)
+                    && self.device.get_plane(handle).is_ok_and(|info|
+                        resources.filter_crtcs(info.possible_crtcs()).contains(&self.plan.crtc))
+            }));
+        let capability = |cap| self.device.get_driver_capability(cap).ok();
+        self.cursor.caps = CursorPlaneCaps::from_capabilities(
+            has_plane, capability(DriverCapability::CursorWidth), capability(DriverCapability::CursorHeight));
+    }
+
+    pub(crate) fn plane_formats(&self) -> &[(u32, u64)] {
+        &self.plane_formats
+    }
+
+    pub fn vrr_capable(&self) -> bool {
+        self.vrr.capable
+    }
+
+    pub fn vrr_enabled(&self) -> bool {
+        self.vrr.enabled
+    }
+
+    /// Toggle CRTC `VRR_ENABLED` without a modeset. Refuses to touch a
+    /// session-inactive or poisoned device, or one with a pending flip.
+    pub fn set_vrr(&mut self, on: bool) -> io::Result<()> {
+        let Some(handle) = self.vrr.crtc_property.filter(|_| self.vrr.capable) else {
+            return Err(io::Error::new(io::ErrorKind::Unsupported, "output is not VRR capable"));
+        };
+        if self.vrr.enabled == on {
+            return Ok(());
+        }
+        if self.poisoned || !self.session_active() || self.pending.is_some() {
+            return Err(io::Error::new(io::ErrorKind::WouldBlock, "KMS output busy or inactive"));
+        }
+        let mut request = AtomicModeReq::new();
+        request.add_property(self.plan.crtc, handle, property::Value::Boolean(on));
+        self.device.atomic_commit(AtomicCommitFlags::empty(), request)?;
+        self.vrr.enabled = on;
+        Ok(())
+    }
+
+    /// The hardware cursor is used only on native seat-owned outputs.
+    pub(crate) fn hw_cursor_caps(&self) -> Option<CursorPlaneCaps> {
+        (self.is_native() && !self.cursor.failed && self.session_active()).then_some(self.cursor.caps)
+    }
+
+    /// Upload (when `key` changed) and place an ARGB8888 image. Any error
+    /// permanently disables the hardware cursor for this output.
+    pub(crate) fn show_hw_cursor(
+        &mut self, key: u64, pixels: &[u8], size: (u32, u32), hotspot: (u32, u32), position: (i32, i32),
+    ) -> io::Result<()> {
+        let result = self.show_hw_cursor_inner(key, pixels, size, hotspot, position);
+        if let Err(err) = &result {
+            tracing::warn!(%err, "hardware cursor failed; using software cursor");
+            self.disable_hw_cursor();
+        }
+        result
+    }
+
+    fn show_hw_cursor_inner(
+        &mut self, key: u64, pixels: &[u8], size: (u32, u32), hotspot: (u32, u32), position: (i32, i32),
+    ) -> io::Result<()> {
+        if self.cursor.failed || self.poisoned || !self.session_active() || !self.cursor.caps.has_cursor_plane {
+            return Err(io::Error::new(io::ErrorKind::Unsupported, "hardware cursor unavailable"));
+        }
+        let plane = (self.cursor.caps.max_width, self.cursor.caps.max_height);
+        if self.cursor.key != Some(key) || self.cursor.buffer.is_none() {
+            let padded = cursor_plane::pad_cursor_image(pixels, size, plane)
+                .ok_or_else(|| invalid("cursor image does not fit the cursor plane"))?;
+            let buffer = match self.cursor.buffer.take() {
+                Some(buffer) => buffer,
+                None => self.device.create_dumb_buffer(plane, DrmFourcc::Argb8888, 32)?,
+            };
+            let mut buffer = buffer;
+            let write = (|| {
+                let pitch = buffer.pitch() as usize;
+                let mut map = self.device.map_dumb_buffer(&mut buffer)?;
+                copy_rows(&padded, map.as_mut(), plane.0 as usize, plane.1 as usize, pitch)
+            })();
+            self.cursor.buffer = Some(buffer);
+            write?;
+            #[allow(deprecated)]
+            self.device.set_cursor2(self.plan.crtc, self.cursor.buffer.as_ref(),
+                (hotspot.0 as i32, hotspot.1 as i32))?;
+            self.cursor.key = Some(key);
+        }
+        #[allow(deprecated)]
+        self.device.move_cursor(self.plan.crtc, position)?;
+        self.cursor.visible = true;
+        Ok(())
+    }
+
+    /// Hide the plane (best effort) while keeping the uploaded image cached.
+    pub(crate) fn hide_hw_cursor(&mut self) {
+        if !self.cursor.visible {
+            return;
+        }
+        self.cursor.visible = false;
+        if self.session_active() && !self.poisoned {
+            #[allow(deprecated)]
+            if let Err(err) = self.device.set_cursor(self.plan.crtc, None::<&DumbBuffer>) {
+                tracing::warn!(%err, "hiding hardware cursor failed");
+                self.cursor.failed = true;
+            }
+            self.cursor.key = None;
+        }
+    }
+
+    fn disable_hw_cursor(&mut self) {
+        self.cursor.failed = true;
+        self.cursor.visible = false;
+        self.cursor.key = None;
+        if self.session_active() && !self.poisoned {
+            #[allow(deprecated)]
+            let _ = self.device.set_cursor(self.plan.crtc, None::<&DumbBuffer>);
+        }
+    }
+
     pub fn crtc(&self) -> crtc::Handle {
         self.plan.crtc
     }
@@ -1475,6 +1678,11 @@ impl Drop for VkmsOutput {
     fn drop(&mut self) {
         if !self.session_active() || ((self.lease.is_some() || self.is_native()) && self.disable.is_none() && self.poisoned) {
             return;
+        }
+        if let Some(buffer) = self.cursor.buffer.take() {
+            #[allow(deprecated)]
+            let _ = self.device.set_cursor(self.plan.crtc, None::<&DumbBuffer>);
+            let _ = self.device.destroy_dumb_buffer(buffer);
         }
         if let Some(disable) = self.disable.take() {
             if let Err(err) = self.device.atomic_commit(AtomicCommitFlags::ALLOW_MODESET, disable) {

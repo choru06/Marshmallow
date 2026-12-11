@@ -1,4 +1,5 @@
 import QtQuick
+import "ThemeCatalog.js" as Catalog
 import QtQuick.Controls
 import "SemanticKeys.js" as SemanticKeys
 import QtQuick.Layouts
@@ -20,7 +21,7 @@ Button {
     // may set `curve` directly or ask for a full capsule with `circular`.
     property bool circular: false
     property int curve: circular ? Math.round(height / 2)
-        : Math.min(12, Math.max(8, Math.round((theme.surfaceRoundness ?? theme.radius ?? 16) - 4)))
+        : Catalog.roleRadius(theme,"control",Math.min(12, Math.max(8, Math.round((theme.surfaceRoundness ?? theme.radius ?? 16) - 4))))
     // Calm frosted pastel face so a normal button never disappears into its card.
     readonly property color frostedFill: {
         const c = theme.card;

@@ -2,9 +2,12 @@
 import http.client
 import io
 import ipaddress
+import json
 import re
 import socket
 import ssl
+import subprocess
+import sys
 import time
 from urllib.parse import urlsplit
 from .reader_core import https_url, MAX_FEED, parse_feed
@@ -23,8 +26,44 @@ def public_address(value):
     return ip.is_global and not (ip.is_multicast or ip.is_reserved or ip.is_loopback or ip.is_link_local) and not getattr(ip, 'ipv4_mapped', None)
 
 
-def resolve(host):
-    rows = socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM, proto=socket.IPPROTO_TCP)
+# getaddrinfo can block in libc/NSS independently of socket timeouts. A
+# worker thread cannot interrupt it, including when the Qt host shuts down.
+# Resolve in a short-lived interpreter, retaining the system NSS resolver.
+_RESOLVER_CODE = """import json, socket, sys
+rows = socket.getaddrinfo(sys.argv[1], 443, type=socket.SOCK_STREAM, proto=socket.IPPROTO_TCP)
+print(json.dumps(rows if len(rows) <= 32 else []))
+"""
+
+
+def _lookup(host, deadline):
+    _deadline_check(deadline)
+    with subprocess.Popen([sys.executable, '-I', '-S', '-c', _RESOLVER_CODE, host],
+                          stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL) as child:
+        try:
+            # Short waits observe CLOCK_BOOTTIME after suspend as well as
+            # ordinary elapsed time; no thread or late result survives expiry.
+            while True:
+                try:
+                    output, _ = child.communicate(timeout=min(0.25, _deadline_check(deadline)))
+                    break
+                except subprocess.TimeoutExpired:
+                    continue
+            _deadline_check(deadline)
+        finally:
+            if child.poll() is None:
+                child.kill()
+                child.wait()
+        if child.returncode != 0:
+            raise OSError('feed-dns-failed')
+    return tuple((family, kind, proto, name, tuple(address))
+                 for family, kind, proto, name, address in json.loads(output))
+
+
+def resolve(host, deadline=None):
+    if deadline is None:
+        deadline = time.clock_gettime(time.CLOCK_BOOTTIME) + FETCH_TIMEOUT
+    rows = _lookup(host, deadline)
     if not rows or len(rows) > 32 or any(not public_address(row[4][0]) for row in rows):
         raise ValueError('non-public-address')
     # Validate the entire DNS answer before trying any address.
@@ -200,7 +239,7 @@ def _body_length(response):
 def fetch_feed(url):
     url = urlsplit(https_url(url))
     deadline = time.clock_gettime(time.CLOCK_BOOTTIME) + FETCH_TIMEOUT
-    row = resolve(url.hostname)
+    row = resolve(url.hostname, deadline)
     _deadline_check(deadline)
     conn = PinnedHTTPS(url.hostname, row, deadline)
     try:

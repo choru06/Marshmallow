@@ -185,7 +185,7 @@ Dialog {
             MallowLabel {
                 theme: notebook.theme
                 Layout.fillWidth: true
-                text: qsTr("줄마다 계산 · 가격 = 1200원 · $가격 × 3 · $ans · # 설명")
+                text: qsTr("줄마다 계산 · 가격 = 2.5만원 · $가격 × 3 · $ans · # 설명")
                 font.pixelSize: notebook.theme.caption
             }
 
@@ -360,7 +360,7 @@ Dialog {
                 Layout.fillWidth: true
                 enabled: !editor.text.length && !editor.inputMethodComposing
                 onClicked: {
-                    editor.insert(0, "# 프로젝트 비용\n가격 = 1200원\n수량 = 3\n$가격 × $수량\n$ans × (1-10%)\n택배비 3500원 + 상품 12900원")
+                    editor.insert(0, "# 프로젝트 비용\n가격 = 2.5만원\n수량 = 3\n$가격 × $수량\n$ans × (1-10%)\n택배비 3500원 + 상품 1.29만원")
                     editor.forceActiveFocus()
                 }
             }

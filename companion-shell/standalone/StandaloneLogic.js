@@ -3,6 +3,16 @@
 
 const btAddressPattern = /^(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$/;
 
+const windowIdPatterns = {
+    hyprland: /^0x[1-9a-f][0-9a-f]{0,15}$/,
+    niri: /^niri:[0-9]+$/,
+    wayfire: /^wayfire:[0-9]+$/,
+    labwc: /^labwc:[1-9][0-9]*$/,
+    "ext-toplevel": /^ext-toplevel:[1-9][0-9]{0,19}$/,
+    marshmallow: /^marshmallow:[1-9][0-9]{0,19}$/,
+    kwin: /^kwin:(?:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\{[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\})$/,
+};
+
 // Never preserve stale compositor state after a failed or malformed record.
 function decode(line) {
     try { return decodeValue(JSON.parse(String(line))); }
@@ -10,7 +20,7 @@ function decode(line) {
 }
 function decodeValue(v) {
     try {
-        if (!v || v.version !== 1 || !["hyprland", "niri", "wayfire", "kwin", "labwc", "ext-toplevel"].includes(v.backend) || v.ok !== true ||
+        if (!v || v.version !== 1 || typeof v.backend !== "string" || !Object.prototype.hasOwnProperty.call(windowIdPatterns, v.backend) || v.ok !== true ||
                 !Array.isArray(v.windows) || !Array.isArray(v.outputs) ||
                 !Array.isArray(v.capabilities) || !v.capabilities.includes("window-list"))
             return null;
@@ -28,8 +38,9 @@ function decodeValue(v) {
             && (displays !== null || cap !== "display-details"));
         // Prepare protocol-specific validation once per immutable snapshot.
         const backend = v.backend;
-        const idPattern = backend === "hyprland" ? /^0x[1-9a-f][0-9a-f]{0,15}$/ : backend === "niri" ? /^niri:[0-9]+$/ : backend === "wayfire" ? /^wayfire:[0-9]+$/ : backend === "labwc" ? /^labwc:[1-9][0-9]*$/ : backend === "ext-toplevel" ? /^ext-toplevel:[1-9][0-9]{0,19}$/ : /^kwin:(?:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\{[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\})$/;
+        const idPattern = windowIdPatterns[backend];
         const ext = backend === "ext-toplevel";
+        const usesSerial = ext || backend === "marshmallow";
         const membership = ext && capabilities.includes("window-workspace-membership");
         const workspaceIds = workspaceRows ? new Set(workspaceRows.map(ws=>ws.id)) : null;
         const stateFlags = ["minimized", "minimizable", "maximized", "fullscreen", "maximizable", "fullscreenable"];
@@ -40,7 +51,7 @@ function decodeValue(v) {
         for (const row of v.windows) {
             if (!row || typeof row.id !== "string" || !idPattern.test(row.id) ||
                     seen[row.id] || (backend === "niri" && !validWorkspaceRef(row.id, "niri")) ||
-                    (ext && !validU64(row.id.slice(13), false)) || typeof row.appId !== "string" ||
+                    (usesSerial && !validU64(row.id.slice(backend.length + 1), false)) || typeof row.appId !== "string" ||
                     !(row.output === null || typeof row.output === "string") ||
                     typeof row.active !== "boolean") return null;
             if (ext && (row.active || row.output !== null || (row.workspace !== undefined && row.workspace !== null) || forbiddenExt.some(key => key in row))) return null;
@@ -474,10 +485,11 @@ function canWindowAction(row, verb, caps) {
     return !flags[verb] || row[flags[verb]] !== false;
 }
 function decodeDisplays(v) {
-    if (!v.capabilities.includes("display-details") || !["hyprland","niri","kwin","labwc"].includes(v.backend)) return null;
+    const integerBuffer = ["kwin","labwc","marshmallow"].includes(v.backend);
+    if (!v.capabilities.includes("display-details") || !(integerBuffer || ["hyprland","niri"].includes(v.backend))) return null;
     // An invalid output inventory cannot authorize display details. Keep windows usable.
     if (v.outputs.some(name=>typeof name!=="string" || !name) || new Set(v.outputs).size!==v.outputs.length) return null;
-    return decodeDisplayRows(v.displays,v.outputs,["kwin","labwc"].includes(v.backend));
+    return decodeDisplayRows(v.displays,v.outputs,integerBuffer);
 }
 function decodeDisplayService(v) {
     if (!v || v.version !== 1 || v.kind !== "display" || v.ok !== true) return null;
@@ -545,11 +557,12 @@ function validU64(raw, allowZero) {
 function validWorkspaceRef(id, backend) {
     if (typeof id !== "string") return false;
     if (backend === "hyprland") return /^hyprland:[1-9][0-9]{0,3}$/.test(id);
-    if (backend === "ext-toplevel") return /^marshmallow:[1-9]$/.test(id);
+    if (backend === "ext-toplevel" || backend === "marshmallow") return /^marshmallow:[1-9]$/.test(id);
     return backend === "niri" && id.startsWith("niri:") && validU64(id.slice(5), true);
 }
 function decodeWorkspaces(v) {
-    if (!v.capabilities.includes("workspace-list") || !["hyprland","niri","ext-toplevel"].includes(v.backend)
+    const marshmallowWorkspaces = v.backend === "ext-toplevel" || v.backend === "marshmallow";
+    if (!v.capabilities.includes("workspace-list") || !(marshmallowWorkspaces || ["hyprland","niri"].includes(v.backend))
             || !Array.isArray(v.workspaces) || v.workspaces.length > 4096) return null;
     const ids = new Set(), outputs = new Set();
     let focused = false;
@@ -558,7 +571,7 @@ function decodeWorkspaces(v) {
         if (!row || !validWorkspaceRef(row.id,v.backend) || ids.has(row.id) || !validWorkspace(row.index)
                 || (v.backend === "hyprland" && row.id !== "hyprland:" + row.index)
                 || (v.backend === "niri" && row.index > 255)
-                || (v.backend === "ext-toplevel" && (row.id !== "marshmallow:" + row.index
+                || (marshmallowWorkspaces && (row.id !== "marshmallow:" + row.index
                     || row.name !== String(row.index) || row.output !== null || row.active !== row.focused))
                 || typeof row.name !== "string" || row.name.length > 256
                 || !(row.output === null || (typeof row.output === "string" && row.output.length > 0))
@@ -570,7 +583,7 @@ function decodeWorkspaces(v) {
         if (row.focused) focused = true;
         rows.push({id:row.id,index:row.index,name:row.name,output:row.output,active:row.active,focused:row.focused});
     }
-    if (v.backend === "ext-toplevel" && (rows.length !== 9 || !focused)) return null;
+    if (marshmallowWorkspaces && (rows.length !== 9 || !focused)) return null;
     return rows;
 }
 function activeWorkspaceLabel(rows, output) {
@@ -798,7 +811,15 @@ function radioResult(record, verb, setting) {
     if (!decoded) return null;
     const state = decoded.value && decoded.value[verb];
     if (record.ok && verb === "power-profile" && (!decoded.value || decoded.value.powerProfile !== setting)) return null;
-    if (record.ok && verb === "wifi-connect" && (!decoded.value || (decoded.value.wifi && decoded.value.wifi.enabled) !== true || decoded.value.wifi.name !== setting)) return null;
+    if (record.ok && verb === "wifi-connect") {
+        const wifi = decoded.value && decoded.value.wifi;
+        if (!wifi || !wifi.enabled) return null;
+        // Older daemons only acknowledged the displayed profile. An explicit
+        // confirmation always wins, including when it contradicts that name.
+        const confirmed = Object.prototype.hasOwnProperty.call(record, "confirmedProfile")
+            ? record.confirmedProfile : wifi.name;
+        if (confirmed !== setting) return null;
+    }
     if (record.ok && verb === "wifi-join-secure" && (!decoded.value || (decoded.value.wifi && decoded.value.wifi.enabled) !== true || decoded.value.wifi.name !== setting.name)) return null;
     if (record.ok && ["bt-connect","bt-disconnect"].includes(verb) && (!decoded.value || !decoded.value.btDevices.some(row => row.address.toUpperCase() === setting.toUpperCase() && row.connected === (verb === "bt-connect")))) return null;
     if (record.ok && ["wifi","bluetooth"].includes(verb) && (!state || record.value.radioControl !== true || state.enabled !== (setting === "on") || (verb === "wifi" && record.value.radioSetting !== (setting === "on")) || (setting === "on" && state.blocked === true))) return null;

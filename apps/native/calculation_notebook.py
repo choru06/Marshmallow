@@ -14,7 +14,11 @@ TRANSLATE = str.maketrans('０１２３４５６７８９＋－＊／（）％�
 # A label is allowed only with a literal explicit 원 suffix.
 # Keep the boundary: an identifier, reference, or adjacent digit is not a currency token.
 WON = re.compile(r'(?<![A-Za-z0-9_가-힣.$,])(?:' + NAME + r'[ \t]+)?'
-                 r'([0-9][0-9,]*(?:\.[0-9]+)?)[ \t]*원(?![A-Za-z0-9_가-힣.$,])', re.ASCII)
+                 r'([0-9][0-9,]*(?:\.[0-9]+)?)[ \t]*(십만|백만|천만|십억|백억|천억|십|백|천|만|억|조)?'
+                 r'[ \t]*원(?![A-Za-z0-9_가-힣.$,])', re.ASCII)
+# Powers of ten become one decimal exponent token, not extra arithmetic.
+WON_EXPONENT = {unit: 'e' + str(i) for i, unit in enumerate(
+    ('십', '백', '천', '만', '십만', '백만', '천만', '억', '십억', '백억', '천억', '조'), 1)}
 ALLOWED = re.compile(r'[0-9eE+*/()%.,\- \t]+\Z', re.ASCII)
 
 
@@ -82,7 +86,7 @@ def _evaluate(source, previous_lines=(), previous_rows=(), *,
                     raise ValueError('참조할 결과가 없습니다: $' + key)
                 return ' (' + values[key] + ') '
 
-            expression = WON.sub(lambda match: ' ' + match[1] + ' ', expression)
+            expression = WON.sub(lambda match: ' ' + match[1] + WON_EXPONENT.get(match[2], '') + ' ', expression)
             expanded = REF.sub(substitute, expression).strip()
             if not ALLOWED.fullmatch(expanded):
                 raise ValueError('숫자, 연산자, 변수 참조($이름)를 확인하세요.')

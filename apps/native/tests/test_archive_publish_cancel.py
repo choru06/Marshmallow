@@ -90,7 +90,20 @@ class PublicationCancellationTests(unittest.TestCase):
     def test_zip_extraction_cancel_during_final_staging_stat(self):
         source = self.make_zip()
         before = source.read_bytes()
-        with self.cancel_on_stat(lambda path: path == 'unpacked'):
+        # The newly merged ownership guard stats the staged root before
+        # manifest construction too. Inject only after the final scan.
+        observed = False
+        plan = archive_zip._plan
+
+        def observe(*args, **kwargs):
+            nonlocal observed
+            result = plan(*args, **kwargs)
+            if args[3] is self.cancel:
+                observed = True
+            return result
+
+        with patch.object(archive_zip, '_plan', side_effect=observe), \
+                self.cancel_on_stat(lambda path: observed and path == 'unpacked'):
             with self.assertRaises(archive_fs.CopyCancelled):
                 self.extract(source)
         self.assertEqual(source.read_bytes(), before)

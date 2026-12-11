@@ -47,6 +47,11 @@ class RecoveryQmlTests(unittest.TestCase):
         self.runtime.mkdir(mode=0o700)
         self.settings = self.config / 'marshmallow-touch.json'
         self.settings.write_text(json.dumps({'schemaVersion': 5, 'flavour': 'Mint', 'memo': 'private'}))
+        # The snapshot store rejects group/other-writable settings files,
+        # so pin the fixture to 0600 instead of inheriting the umask
+        # (e.g. 0007 creates 0660 and makes every snapshot fail).
+        # Later write_text calls truncate this file and keep its mode.
+        os.chmod(self.settings, 0o600)
         self.host = recovery_ui.qt_controller()(self.session, doctor, snapshot_config=self.config,
                                                 snapshot_runtime=self.runtime)
         self.warnings = []

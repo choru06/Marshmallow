@@ -15,6 +15,9 @@ QtObject {
     // running=false before emitting finished. Consumers can start a new run
     // synchronously from either sampled or runningChanged.
     property bool driving: false
+    // A direct alias forwards the storage notification without evaluating
+    // a binding. A runningChanged observer may synchronously start/stop
+    // another generation; never reenter the old binding evaluation.
     readonly property alias running: root.driving
     signal sampled(var values)
     property double generation: 0
