@@ -2,7 +2,7 @@
 
 마시멜로는 지금까지 Hyprland·Niri·Wayfire·Labwc·KWin 위에서 컴포지터별 어댑터로 동작했습니다([독립 세션](STANDALONE.ko.md), [프로토콜](STANDALONE-PROTOCOLS.ko.md), [컴포지터 평가](COMPOSITOR-EVALUATION.ko.md)). 터치·태블릿 중심의 떠 있는 창 데스크톱, 독·상단 막대·시트·말랑한 움직임을 끝까지 제어하기 위해 **차기 주력 컴포지터로 사용할 전용 Wayland 컴포지터 `marshmallow-compositor`**를 자체 개발하고 있습니다. Rust와 [Smithay](https://github.com/Smithay/smithay) 0.7을 쓰고, 검증된 부분은 기존 컴포지터에서 이식합니다.
 
-지금은 **0단계**입니다. 현재 Wayland 세션 안의 창(winit)이나 창 없는 headless 모드로 실행하며, 마시멜로 셸(`MARSHMALLOW_COMPOSITOR=ext-toplevel`)과 일반 앱을 띄울 수 있습니다. 실제 TTY·DRM·좌석(seat)은 1단계에서 다룹니다. 아직 `touch_session.py`·`manage.py` 설치 번들에는 포함되지 않습니다.
+지금은 **0단계(winit·headless 검증)를 지나 1~5단계의 기능 대부분이 코드로 들어와 있으며, 실제 베어메탈 GPU·DRM에서의 검증은 아직 끝나지 않은 상태**입니다. 현재 Wayland 세션 안의 창(winit), 창 없는 headless(Pixman CPU 또는 GLES), 그리고 `native-session` 기능으로 빌드하는 DRM/KMS·libseat·libinput 경로로 실행할 수 있으며, 마시멜로 셸(`MARSHMALLOW_COMPOSITOR=ext-toplevel`)과 일반 앱을 띄울 수 있습니다. 아래 [현재 구현 현황](#현재-구현-현황)과 [검증 현황과 한계](#검증-현황과-한계)에서 구현된 것과 실기기에서 확인하지 못한 것을 나누어 적습니다. 아직 `touch_session.py`·`manage.py` 설치 번들에는 포함되지 않습니다.
 
 > **참고**: [컴포지터 평가](COMPOSITOR-EVALUATION.ko.md)의 외부 컴포지터 5종(Hyprland·Niri·Wayfire·Labwc·KWin)은 과도기 독립 세션을 위한 호환 어댑터이며, 1~6단계가 완성됨에 따라 `marshmallow-compositor`를 기본 전용 컴포지터로 전환하는 것이 제품 목표입니다.
 
@@ -62,15 +62,17 @@ compositor/
 | 범주 | 전역 |
 | --- | --- |
 | 기본 | `wl_compositor` 5, `wl_subcompositor` 1, `wl_shm` 2, `wl_output` 4, `zxdg_output_manager_v1` 3, `wl_seat` 9(키보드·포인터·터치), `zwp_linux_dmabuf_v1` 5(winit만, 기본 피드백 포함) |
-| 셸 | `xdg_wm_base` 6(팝업 grab 포함), `zxdg_decoration_manager_v1` 1(항상 클라이언트 장식), `zwlr_layer_shell_v1` 4, `xdg_activation_v1` 1, `zxdg_exporter_v2`/`zxdg_importer_v2` 1, `xdg_toplevel_icon_manager_v1` 1, `xdg_toplevel_tag_manager_v1` 1, `xdg_system_bell_v1` 1 |
+| 셸 | `xdg_wm_base` 6(팝업 grab 포함), `zxdg_decoration_manager_v1` 1(기본은 클라이언트 장식, `decoration_mode`·`[[window_rule]]`로 서버 장식 선택), `zwlr_layer_shell_v1` 4, `xdg_activation_v1` 1, `zxdg_exporter_v2`/`zxdg_importer_v2` 1, `xdg_toplevel_icon_manager_v1` 1, `xdg_toplevel_tag_manager_v1` 1, `xdg_system_bell_v1` 1 |
 | 클립보드 | `wl_data_device_manager` 3, `zwp_primary_selection_device_manager_v1` 1, `zwlr_data_control_manager_v1` 2, `ext_data_control_manager_v1` 1 |
 | 표시 | `wp_viewporter` 1, `wp_fractional_scale_manager_v1` 1, `wp_presentation` 2, `wp_single_pixel_buffer_manager_v1` 1, `wp_alpha_modifier_v1` 1, `wp_content_type_manager_v1` 1, `wp_cursor_shape_manager_v1` 2 |
 | 포인터 | `zwp_relative_pointer_manager_v1` 1, `zwp_pointer_constraints_v1` 1(위치 잠금·영역 제한, [동작·검증 범위](COMPOSITOR-RUNTIME-QUALITY.ko.md)) |
 | 입력기 | `zwp_text_input_manager_v3` 1, `zwp_input_method_manager_v2` 1, `zwp_virtual_keyboard_manager_v1` 1, `zwp_keyboard_shortcuts_inhibit_manager_v1` 1 |
 | 작업 공간 | `ext_workspace_manager_v1` 1, `marshmallow_window_workspace_manager_v1` 1 |
 | 세션 | `ext_session_lock_manager_v1` 1, `ext_idle_notifier_v1` 2, `zwp_idle_inhibit_manager_v1` 1, `ext_foreign_toplevel_list_v1` 1, `wp_security_context_manager_v1` 1 |
+| 입력 장치 | `zwp_pointer_gestures_v1` 3(스와이프·핀치·홀드, [`client_gestures.rs`](../compositor/src/client_gestures.rs)), `zwp_tablet_manager_v2` 1 |
+| 화면·출력 | `ext_background_effect_manager_v1` 1(`[appearance] blur_enabled`가 켜져 있을 때만), `zwlr_screencopy_manager_v1` 3, `zwlr_gamma_control_manager_v1` 1(Night Light), `zwlr_output_manager_v1` 4(모드·배율·변환·위치·VRR `adaptive_sync`), `zwlr_output_power_manager_v1` 1, `zwlr_foreign_toplevel_manager_v1` 3 |
 
-**광고하지 않는 것:** `pointer-gestures`, `tablet-v2`(2단계), `fifo`·`commit-timing`(장벽 신호 처리 전에는 클라이언트를 멈출 수 있음), `linux-drm-syncobj`(DRM 필요), `wlr-screencopy`·`ext-image-copy-capture`(4단계), `wlr-foreign-toplevel-management`, `ext-background-effect`(5단계), XWayland(3단계).
+**광고하지 않는 것:** `fifo`·`commit-timing`(장벽 신호 처리 전에는 클라이언트를 멈출 수 있음), `linux-drm-syncobj`(DRM 필요), `ext-image-copy-capture`. XWayland는 컴포지터 내장이 아니라 선택 사항인 외부 `xwayland-satellite` 프로세스를 감독하는 방식이며(`--xwayland-satellite` 또는 `[xwayland]` 설정, 기본 꺼짐), X11 클라이언트는 이 프로세스가 일반 Wayland 클라이언트로 접속해 제공합니다.
 
 중첩 호스트의 위치 이벤트는 잠금 중 이전 호스트 위치와의 차이로 전달합니다.
 호스트 창 경계와 호스트 가속의 영향을 받으며, raw libinput 입력이나 무한 시점 회전을
@@ -154,6 +156,55 @@ env -u DISPLAY XDG_CURRENT_DESKTOP=marshmallow XDG_RUNTIME_DIR=$RT \
     --spawn "sleep 8; kitty -o remember_window_size=no"
 ```
 
+## 현재 구현 현황
+
+`main`의 코드 기준으로 구현되어 있는 항목입니다. 구현 여부이지 실기기 검증 여부가 아닙니다(검증 범위는 다음 절).
+
+### 시각·상호작용
+
+- **배경 블러:** `ext-background-effect` 영역, 창 규칙 `blur = true`, 반투명 셸 표면 자동 블러. Pixman(CPU)에서는 CPU 프로스트 백드롭 블러, GLES에서는 GPU 듀얼 커와세(dual-Kawase) 블러 패스를 씁니다. 정지 프레임은 블러 텍스처를 재사용합니다.
+- **창 모양:** 클라이언트 콘텐츠를 모서리 반경에 맞게 실제로 잘라 냅니다(GLES는 안티앨리어싱 셰이더, Pixman은 모서리 픽셀 제거). 부드러운 다층 그림자와 둥근 포커스 링을 그립니다.
+- **서버 측 장식(SSD):** 마시멜로 파스텔 제목 막대(닫기·최대화·최소화 버튼), 6 px 테두리 크기 조절, 제목 막대 이중 클릭 최대화.
+- **창 열림 모션:** 새 창은 0.94→1.0 배율과 투명도로 중앙 기준 열립니다. 제목 막대·포커스 링·그림자는 클라이언트와 같은 중심·같은 배율 자세를 따릅니다. `window_animation_ms = 0`이면 즉시 나타납니다.
+- **커서:** XCursor 테마 로더와 이동·크기 조절 등 grab 중 실시간 커서 모양.
+- **드래그 스냅:** 가장자리·모서리로 끌 때 프로스트 글라스 드롭 미리보기, 스냅 어시스트·스냅 그룹.
+- **Alt+Tab 창 전환 HUD**와 **프로스트 OSD 알약**(작업 공간·배치·설정 다시 읽기·고정·떠 있음·확대 배율 표시).
+- **제스처:** 터치패드 3·4손가락 스와이프(오버뷰 열기·닫기, 다음·이전 작업 공간; 보기 전환 레이아웃의 3손가락 가로 스와이프는 뷰포트 이동), 클라이언트에는 `pointer-gestures`로 스와이프·핀치·홀드 전달, 터치·태블릿 입력.
+- **핫 코너·화면 확대:** 아래 절.
+- **Night Light:** `zwlr_gamma_control_manager_v1`로 출력별 감마 램프를 받아 적용하고 VT 전환·재개 뒤 다시 적용합니다.
+
+### 출력·세션·제어
+
+- **DRM/KMS 세션:** `native-session` 기능으로 libseat·libinput·GBM·udev 경로, 다중 출력, 핫플러그 정리, DRM lease, VKMS 기반 시험 경로.
+- **VRR:** 출력별 `adaptive_sync`(`off`·`on`·`fullscreen`), `wlr-output-management`와 IPC에 반영.
+- **하드웨어 커서 plane:** 가능한 출력에서 커서를 plane에 올리고, 확대·포인터 제한·변환·`MARSHMALLOW_SOFTWARE_CURSOR`일 때는 소프트웨어 커서로 돌아갑니다.
+- **직접 스캔아웃 계획기:** 잠금·오버뷰·HUD·애니메이션·확대 중이거나 전체화면 창 조건이 맞지 않으면 합성 사유를 돌려주는 판정 로직. 현재는 **판정 결과를 IPC 텔레메트리로만 노출**하며 KMS 클라이언트 버퍼 직접 커밋은 연결하지 않았습니다(합성이 유일한 표시 경로).
+- **IPC:** 사용자 런타임 디렉터리의 JSON 요청/응답 소켓(`status`·`outputs`·`windows`·`workspaces`·`reload`·`action`)과 줄 단위 JSON(NDJSON) `subscribe` 스트림.
+- **입력기:** `text-input-v3`·`input-method-v2`·가상 키보드와 세션 검증.
+
+### 핫 코너와 화면 확대
+
+- **핫 코너(`hot_corner_overview`, 기본 켜짐):** 포인터가 출력 왼쪽 위 4×4 px 구역에 **밖에서 들어올 때** 오버뷰를 토글합니다. 24 px 넘게 벗어나야 다시 장전되고, 600 ms 재발동 대기 시간이 있습니다. 설정이 꺼져 있거나 세션이 잠겼거나, 포인터 버튼을 누르고 있거나 포인터 grab 중이거나, 그 출력에 전체화면 창이 있거나, Alt+Tab HUD가 열려 있거나, 드래그 스냅 미리보기 중이면 동작하지 않고 장전도 해제됩니다.
+- **화면 확대(접근성):** `zoom-in`·`zoom-out`·`zoom-reset`, 기본 단축키 Super+Alt+`=`/`-`/`0`(Super+`-`는 스크래치패드가 쓰므로 피했습니다). 배율은 1.0~4.0을 0.25 단위로 움직이고 변경할 때마다 `Zoom 150%` 같은 OSD가 뜹니다. 렌더러가 완성된 장면을 포인터 위치를 고정점으로 확대하므로 포인터 핫스폿은 화면에서 움직이지 않고 시야가 출력 밖으로 나가지 않습니다(검은 띠 없음). OSD·Alt+Tab HUD는 확대된 화면 안에 보이도록 배치됩니다. 세션 잠금 중에는 배율을 무시하고(잠금 화면은 항상 100%) 확대 단축키도 동작하지 않으며, 확대 중에는 하드웨어 커서 plane과 직접 스캔아웃 판정이 꺼집니다. 한계: 확대는 포인터가 있는 **주 출력**에만 적용되며, 사용자 스크린샷은 보이는 대로(확대된 상태로) 저장됩니다. 배율은 런타임 상태이며 설정 파일에는 저장하지 않습니다.
+
+## 검증 현황과 한계
+
+AGENTS.md의 원칙대로 실행한 검사와 확인하지 못한 범위를 구분합니다.
+
+**WSL2에서 확인한 것**
+
+- Pixman headless: 단위 테스트(설정·창 관리 정책·렌더 장면·입력 경로·핫 코너·확대 수학), 실제 Wayland 클라이언트를 쓰는 프로토콜 시험(`tests/`), 픽셀 단위 캡처 비교(블러, 둥근 클리핑, 포커스 링·그림자, 확대 프레임).
+- Mesa 소프트웨어 GLES: `#[ignore]` 처리된 GLES 시험(`cargo test --features native-session --test prototype_protocols gles -- --ignored`, 필요 시 `LIBGL_ALWAYS_SOFTWARE=1 EGL_PLATFORM=surfaceless`)으로 셰이더 클리핑·듀얼 커와세 블러 경로.
+- Rust 1.80.1(MSRV) 컴파일 검사와 `RUSTFLAGS="-D warnings"`.
+
+**확인하지 못한 것(실제 베어메탈 GPU·DRM·입력 장치 필요)**
+
+- 실제 GPU/KMS에서의 출력 모드 설정, 다중 모니터, 핫플러그, VT 전환·절전 복귀, libseat/libinput 실제 장치 동작.
+- VRR(`adaptive_sync`)의 실제 패널 동작, 하드웨어 커서 plane의 실제 표시, 직접 스캔아웃(앞서 적은 대로 판정만 있고 실제 커밋 경로 없음).
+- 감마 램프(Night Light)의 실제 CRTC 적용, 실물 터치패드 3·4손가락 제스처·태블릿·멀티터치 감도.
+- 실제 GPU에서의 프레임 시간·전력·블러 성능, 분수 배율 실기기 렌더 품질, XWayland 앱 호환성(외부 `xwayland-satellite`와의 실제 연동).
+
+
 ## 검증 기록 (0단계)
 
 아래 수치는 최초 0단계 구현 당시의 기록입니다. 이후 실행 품질 변경의 검증 항목과
@@ -187,7 +238,7 @@ KWin은 파일별로 GPL-2.0-or-later인 것만, labwc(GPL-2.0-only)는 클린�
 
 ## 1단계의 주요 위험
 
-1. **DRM 출력 관리와 렌더 루프 재구성.** 지금은 단일 출력이며 중첩 winit은 60 Hz 요청 기반 페이싱과 유효한 EGL 버퍼 나이를 이용합니다. 실제 DRM에는 출력별 vblank 일정, 손상 추적, 다중 GPU·modifier 협상, 핫플러그 시 창·레이어·잠금 화면 재배치가 필요하며, 잘못되면 화면 찢김·멈춤이 실기기에서만 드러납니다.
+1. **DRM 출력 관리와 렌더 루프 재구성.** 다중 출력·핫플러그·VRR 코드는 들어와 있지만 실기기에서 검증하지 못했습니다. 중첩 winit은 60 Hz 요청 기반 페이싱과 유효한 EGL 버퍼 나이를 이용합니다. 실제 DRM에는 출력별 vblank 일정, 손상 추적, 다중 GPU·modifier 협상, 핫플러그 시 창·레이어·잠금 화면 재배치가 필요하며, 잘못되면 화면 찢김·멈춤이 실기기에서만 드러납니다.
 2. **세션·VT 전환과 잠금의 안전성.** libseat 일시 정지·재개 중 장치 재열기, 잠금 상태에서의 VT 전환, 잠금 클라이언트 사망 시 처리가 실제 보안 경계가 됩니다. 중첩 환경에서는 시험할 수 없어 별도 가상 머신·실기기 시험 경로가 필요합니다.
 3. **입력 장치와 분수 배율.** libinput의 상대 이동·제스처·터치·태블릿 경로에서 기존 포인터 제약의 수명, 제스처 충돌, 좌표 변환(회전·배율 1.25 등)과 Qt 셸의 분수 배율 렌더 품질을 함께 검증해야 합니다. 한글 입력기와 키 반복·단축키 억제의 상호작용도 실제 키보드로 확인해야 합니다.
 

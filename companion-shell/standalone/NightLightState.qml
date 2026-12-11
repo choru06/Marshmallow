@@ -58,7 +58,7 @@ Scope {
     property bool controlBroken: false
     // A stopped Process still owns its result until finishControl consumes
     // it. Non-notifying gates also cover synchronous property observers.
-    readonly property var controlGate: ({launching:false, finishing:false, ownedHelper:false})
+    readonly property var controlGate: ({launching:false, finishing:false, ownedHelper:false, dispatched:false})
     function controlPending() {
         return control.running || control.purpose !== "" || controlGate.launching || controlGate.finishing;
     }
@@ -313,6 +313,7 @@ Scope {
             controlDeadline.restart();
             if (!current()) { reconsider = true; return false; }
             dispatched = true;
+            controlGate.dispatched = true;
             control.running = true;
             return true;
         } finally {
@@ -320,6 +321,7 @@ Scope {
                 controlDeadline.stop();
                 control.purpose = "";
                 controlGate.ownedHelper = false;
+                controlGate.dispatched = false;
                 if (purpose === "attach" && reconsider && !destroying)
                     attachTried = wasAttachTried;
             }
@@ -335,6 +337,7 @@ Scope {
         controlGate.finishing = true;
         try {
             controlDeadline.stop();
+            if (destroying) return;
             const ok = control.exitCode === 0;
             const purpose = control.purpose;
             const kelvin = control.kelvin;
@@ -343,9 +346,11 @@ Scope {
             if (controlGate.ownedHelper && !helper.running) return;
             if (ok) {
                 if (!helper.running) external = true;
+                if (destroying) return;
                 applied = kelvin;
+                if (destroying) return;
                 phase = kelvin ? "on" : "off";
-                if (!gaveUp) message = "";
+                if (!destroying && !gaveUp) message = "";
             } else if (helper.running) {
                 // A failed live write leaves its effect uncertain. The
                 // startup temperature is not proof of the current filter:
@@ -353,18 +358,20 @@ Scope {
                 // Retire this owned helper even if its startup value equals
                 // desired; the next helper starts from a known temperature.
                 controlBroken = true;
-                if (!helperStopping) stopHelper();
+                if (!destroying && !helperStopping) stopHelper();
             } else if (purpose !== "attach") {
                 // The other hyprsunset went away; its filter went with it.
                 external = false;
+                if (destroying) return;
                 applied = 0;
-                attachTried = false;
+                if (!destroying) attachTried = false;
             }
         } finally {
             control.purpose = "";
             controlGate.ownedHelper = false;
+            controlGate.dispatched = false;
             controlGate.finishing = false;
-            Qt.callLater(reconcile);
+            if (!destroying) Qt.callLater(reconcile);
         }
     }
     Process {
@@ -527,15 +534,23 @@ Scope {
     property var runDetached: command => Quickshell.execDetached(command)
     function shutdown() {
         if (destroying) return;
+        // A successful external control may have exited before its deferred
+        // completion publishes applied/external. Capture that result before
+        // notifying destruction; a synchronous observer may retire it.
+        const completedExternal = backend === "hyprsunset" && choice.liveAdjust
+            && controlGate.dispatched && !controlGate.ownedHelper && !control.running
+            && control.purpose !== "" && control.exitCode === 0;
+        const reset = backend === "hyprsunset" && choice.liveAdjust
+            && (completedExternal ? control.kelvin !== 0 : (external || helper.running) && applied !== 0);
+        const identity = reset ? Logic.hyprctlCommand(programs.hyprctl, 0) : null;
         destroying = true;
         stopProbe();
         retryTimer.stop();
         settle.stop();
-        const identity = Logic.hyprctlCommand(programs.hyprctl, 0);
-        if (backend === "hyprsunset" && choice.liveAdjust && identity && (external || helper.running) && applied !== 0)
-            runDetached(identity);
+        if (identity) runDetached(identity);
         if (helper.running) signalProcess(helper, 15);
         applied = 0;
+        phase = "off";
     }
     Component.onDestruction: shutdown()
 }

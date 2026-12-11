@@ -190,6 +190,9 @@ mod cursor_render_tests;
 #[cfg(test)]
 #[path = "input/switcher_tests.rs"]
 mod switcher_tests;
+#[cfg(test)]
+#[path = "input/ux_tests.rs"]
+mod ux_tests;
 
 /// A discarded contact cannot leak a late release into the next client.
 /// A fresh down event with the same identifier begins a new transaction.
@@ -1090,6 +1093,9 @@ impl State {
             Action::ToggleDesktop => self.toggle_desktop(),
             Action::ToggleFocusIsolation => self.toggle_focus_isolation(),
             Action::ToggleOverview => self.toggle_overview(),
+            Action::ZoomIn => self.step_zoom(1),
+            Action::ZoomOut => self.step_zoom(-1),
+            Action::ZoomReset => self.reset_zoom(),
             Action::OverviewStep { reverse, page } => self.step_overview(reverse, page),
             Action::OverviewConfirm => self.confirm_overview(),
             Action::OverviewWorkspace(workspace) => self.browse_overview(workspace),
@@ -1309,6 +1315,9 @@ impl State {
         pointer.frame(self);
         self.refresh_pointer_constraints();
         self.refresh_overview_cursor();
+        self.update_hot_corner(location);
+        // A magnified scene pans with the pointer, so every move repaints.
+        if crate::zoom::is_zoomed(self.zoom_factor) { self.needs_redraw = true; }
         if self.dnd_icon.is_some() || self.pointer_constrained()
             || !matches!(self.effective_cursor_status(), smithay::input::pointer::CursorImageStatus::Named(_))
             || native_named_cursor_moved(previous, pointer.current_location(), &self.effective_cursor_status(),
@@ -1339,6 +1348,10 @@ impl State {
     }
 
     pub(crate) fn on_pointer_button(&mut self, button: u32, button_state: ButtonState, time: u32) {
+        match button_state {
+            ButtonState::Pressed => if !self.buttons_down.contains(&button) { self.buttons_down.push(button); },
+            ButtonState::Released => self.buttons_down.retain(|held| *held != button),
+        }
         if button_state == ButtonState::Pressed {
             self.super_tap_armed = None;
         }

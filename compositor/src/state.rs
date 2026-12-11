@@ -250,6 +250,11 @@ pub struct State {
     /// Transient frosted OSD capsule (workspace, layout, reload, pin, floating).
     pub osd: Option<crate::osd::Osd>,
     pub osd_paint: crate::osd::OsdPaint,
+    pub hot_corner: crate::hot_corner::HotCorner,
+    /// Physical pointer buttons currently held, for the hot corner.
+    pub(crate) buttons_down: Vec<u32>,
+    /// Accessibility magnification, `1.0..=4.0`; runtime-only, bypassed while locked.
+    pub zoom_factor: f64,
     pub overview: Option<crate::overview::Overview<Window>>,
     /// Invalidates physical navigation ownership on another input or modal lifecycle.
     pub(crate) overview_input_epoch: u64,
@@ -564,6 +569,9 @@ impl State {
             switcher_paint: crate::switcher::SwitcherPaint::default(),
             osd: None,
             osd_paint: crate::osd::OsdPaint::default(),
+            hot_corner: crate::hot_corner::HotCorner::default(),
+            buttons_down: Vec::new(),
+            zoom_factor: 1.0,
             overview: None,
             overview_input_epoch: 0,
             overview_exit: None,

@@ -161,7 +161,8 @@ impl State {
             can_use_hardware_cursor(caps, CursorRequest {
                 size: (image.width, image.height),
                 transformed: output.current_transform() != Transform::Normal,
-                confined_or_zoomed: self.pointer_constrained() || self.pointer_locked(),
+                confined_or_zoomed: self.pointer_constrained() || self.pointer_locked()
+                    || crate::zoom::is_zoomed(self.zoom_factor),
                 forced_software: std::env::var_os("MARSHMALLOW_SOFTWARE_CURSOR").is_some_and(|value| value != "0"),
             })
         });
@@ -211,6 +212,7 @@ pub(crate) fn scanout_facts(scene: &Scene<'_>) -> (SceneFacts, Option<WindowFact
             + scene.close_frames.len() + scene.strip_settle_offsets.len() + usize::from(scene.strip_preview.is_some()),
         modal_scrim: fades.modal_dim.is_some(),
         software_cursor_on_primary: scene.named_cursor.is_some() || scene.cursor.is_some() || scene.dnd_icon.is_some(),
+        zoomed: scene.zoom.is_some_and(|(factor, _)| crate::zoom::is_zoomed(factor)),
     };
     let window = scene.fullscreen.first().and_then(|window| {
         let surface = window.wl_surface()?;

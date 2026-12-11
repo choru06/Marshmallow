@@ -3,7 +3,7 @@ const fs=require("node:fs"),path=require("node:path"),test=require("node:test"),
 const source=fs.readFileSync(path.join(__dirname,"../companion-shell/standalone/NightLightState.qml"),"utf8");
 function fixture(){
     const calls=[],later=[];
-    const s={helperGate:{pending:false,launching:false,retiring:false,stopSignal:0},controlGate:{launching:false,finishing:false,expired:false,ownedHelper:false},destroying:false,settings:{enabled:true},desired:4000,
+    const s={helperGate:{pending:false,launching:false,retiring:false,stopSignal:0},controlGate:{launching:false,finishing:false,expired:false,ownedHelper:false,dispatched:false},destroying:false,settings:{enabled:true},desired:4000,
         stopProbe(){},
         supported:true,backend:"hyprsunset",liveAdjust:true,programs:{hyprctl:"hyprctl"},applied:0,
         external:false,attachTried:false,gaveUp:false,failures:0,message:"",phase:"off",helperStopping:false,helperReady:false,
@@ -466,4 +466,47 @@ test("timeout publication observer can shut down without signalling twice",()=>{
     during(s,"installed",()=>s.shutdown());s.timeout();
     assert.deepEqual(s.calls,[["launch"],["signal",9]]);
     s.end(hyprProbe);assert.equal(s.installed,null);
+});
+
+function shutdownControlFixture(){
+    const s=helperFixture();s.backend="hyprsunset";s.liveAdjust=true;s.choice.liveAdjust=true;
+    s.runDetached=command=>s.calls.push(["detached",command]);
+    return s;
+}
+for(const boundary of ["deferred","external","applied","phase"]){
+    test("shutdown at "+boundary+" cannot lose a completed external write or republish it",()=>{
+        const s=shutdownControlFixture();s.reconcile();
+        s.control.exitCode=0;s.control.running=false;
+        if(boundary==="deferred")s.shutdown();
+        else during(s,boundary,()=>s.shutdown());
+        s.finishControl();s.flush();
+        assert.equal(s.destroying,true);
+        assert.equal(s.applied,0);
+        assert.notEqual(s.phase,"on");
+        assert.equal(s.control.purpose,"");
+        assert.deepEqual(s.calls,[["control",4000],["detached",["hyprctl",0]]]);
+        s.shutdown();s.finishControl();s.flush();
+        assert.equal(s.calls.length,2);
+    });
+}
+test("shutdown does not reset an unattempted or failed external attach",()=>{
+    for(const code of [1,-1]){
+        const s=shutdownControlFixture();s.reconcile();
+        s.control.exitCode=code;s.control.running=false;s.shutdown();s.finishControl();s.flush();
+        assert.deepEqual(s.calls,[["control",4000]]);
+        assert.equal(s.applied,0);
+    }
+    const s=shutdownControlFixture();
+    s.control.exitCode=0;s.control.kelvin=4000;
+    during(s.control,"purpose",()=>s.shutdown());
+    s.reconcile();s.flush();
+    assert.deepEqual(s.calls,[]);
+    assert.equal(s.applied,0);
+});
+test("successful external identity before shutdown needs no second reset",()=>{
+    const s=shutdownControlFixture();s.external=true;s.applied=4000;s.desired=0;s.reconcile();
+    s.control.exitCode=0;s.control.running=false;
+    s.shutdown();s.finishControl();s.flush();
+    assert.equal(s.applied,0);
+    assert.deepEqual(s.calls,[["control",0]]);
 });

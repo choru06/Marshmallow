@@ -21,6 +21,8 @@ pub(crate) struct SceneFacts {
     pub(crate) modal_scrim: bool,
     /// The software cursor would be drawn into the primary plane.
     pub(crate) software_cursor_on_primary: bool,
+    /// The desktop is magnified; a plane would show it unscaled.
+    pub(crate) zoomed: bool,
 }
 
 /// The topmost fullscreen window and its attached buffer.
@@ -63,6 +65,7 @@ pub(crate) enum Blocker {
     NotDmabuf,
     IncompatibleFormat,
     SoftwareCursor,
+    Zoomed,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -77,6 +80,7 @@ pub(crate) fn direct_scanout_blocker(
     plane_formats: &[PlaneFormat],
 ) -> Option<Blocker> {
     if scene.locked { return Some(Blocker::Locked); }
+    if scene.zoomed { return Some(Blocker::Zoomed); }
     if scene.overview_open { return Some(Blocker::OverviewOpen); }
     if scene.switcher_open { return Some(Blocker::SwitcherOpen); }
     if scene.osd_active { return Some(Blocker::OsdActive); }
@@ -143,7 +147,7 @@ mod tests {
 
     #[test]
     fn every_scene_disqualifier_blocks() {
-        let cases: [(SceneFacts, Blocker); 9] = [
+        let cases: [(SceneFacts, Blocker); 10] = [
             (SceneFacts { locked: true, ..Default::default() }, Blocker::Locked),
             (SceneFacts { overview_open: true, ..Default::default() }, Blocker::OverviewOpen),
             (SceneFacts { switcher_open: true, ..Default::default() }, Blocker::SwitcherOpen),
@@ -153,6 +157,7 @@ mod tests {
             (SceneFacts { modal_scrim: true, ..Default::default() }, Blocker::ModalScrim),
             (SceneFacts { active_animations: 2, ..Default::default() }, Blocker::Animating),
             (SceneFacts { software_cursor_on_primary: true, ..Default::default() }, Blocker::SoftwareCursor),
+            (SceneFacts { zoomed: true, ..Default::default() }, Blocker::Zoomed),
         ];
         for (scene, expected) in cases {
             assert_eq!(blocker(scene, Some(window())), Some(expected));

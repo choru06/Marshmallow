@@ -473,6 +473,42 @@ Item {
             compare(state.applied, 0);
         }
 
+        function test_shutdown_before_external_control_completion_resets_filter() {
+            const state = make();
+            answerProbe(state, [true, true, false, false]);
+            const control = proc(state, "nightLightControl");
+            enable();
+            tryCompare(control, "running", true);
+            control.exited(0, 0);
+            control.running = false;
+            // The queued finishControl has not yet published external/applied.
+            compare(state.applied, 0);
+            state.shutdown();
+            wait(0);
+            compare(root.detachedCommands, [["hyprctl", "hyprsunset", "identity"]]);
+            compare(state.applied, 0);
+            compare(state.phase, "off");
+            compare(control.purpose, "");
+        }
+
+        function test_shutdown_during_external_control_publication_resets_filter() {
+            const state = make();
+            answerProbe(state, [true, true, false, false]);
+            const control = proc(state, "nightLightControl");
+            enable();
+            tryCompare(control, "running", true);
+            const close = () => { if (state.external) state.shutdown(); };
+            state.externalChanged.connect(close);
+            try {
+                finish(control, 0);
+                verify(state.destroying);
+                compare(root.detachedCommands, [["hyprctl", "hyprsunset", "identity"]]);
+                compare(state.applied, 0);
+                compare(state.phase, "off");
+                compare(control.purpose, "");
+            } finally { state.externalChanged.disconnect(close); }
+        }
+
         function test_turning_off_an_external_hyprsunset_sends_identity() {
             const state = make();
             answerProbe(state, [true, true, false, false]);
