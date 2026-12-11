@@ -51,10 +51,13 @@ class VMBackupTests(unittest.TestCase):
         self.copy_patch = patch("apps.compat.vm_backup.copy_pinned_disk", side_effect=self.copy_fixture)
         self.copy_patch.start()
 
-    def copy_fixture(self, source, destination, fd, evidence):
+    def copy_fixture(self, source, destination, fd, evidence, *, on_published=None):
         import os
         Path(destination).write_bytes(os.pread(fd, evidence[5], 0))
         Path(destination).chmod(0o600)
+        if on_published is not None:
+            from apps.compat.identity import file_stamp
+            on_published(file_stamp(Path(destination).stat()))
 
     def test_sparse_media_copy_preserves_contents_and_trailing_hole(self):
         source = self.root / "sparse"

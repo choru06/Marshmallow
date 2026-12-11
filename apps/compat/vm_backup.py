@@ -23,6 +23,7 @@ from .vm import VMRequest, media_fd, signature, disk_format, copy_pinned_disk
 from .vm_profiles import VMProfiles, profile_name
 
 MANIFEST = "manifest.json"
+MANIFEST_TEMP = ".manifest.tmp"
 MAX_MANIFEST = 65536
 DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 READ_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
@@ -113,10 +114,56 @@ def locked_media(plan):
         yield files, tpm, verify
 
 
+def _copied_stamp(info):
+    if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+            or stat.S_IMODE(info.st_mode) != 0o600 or info.st_nlink != 1):
+        raise CompatError("복사된 미디어의 권한 또는 소유권이 변경되었습니다.")
+    return file_stamp(info)
+
+
+def _check_copied_files(directory, receipts):
+    for name, receipt in receipts.items():
+        if _copied_stamp(os.stat(name, dir_fd=directory, follow_symlinks=False)) != receipt:
+            raise CompatError("복사된 미디어가 변경되었습니다.")
+
+
+def _check_entries(directory, expected):
+    found = set()
+    with os.scandir(directory) as entries:
+        for entry in entries:
+            if entry.name not in expected:
+                raise CompatError("백업/복구 폴더에 예상하지 못한 파일이 있습니다.")
+            found.add(entry.name)
+    if found != expected:
+        raise CompatError("복사된 미디어가 누락되었습니다.")
+
+
+def _tpm_identity(info):
+    if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid()
+            or stat.S_IMODE(info.st_mode) != 0o700):
+        raise CompatError("복사된 TPM 폴더의 권한 또는 소유권이 변경되었습니다.")
+    return (info.st_dev, info.st_ino, info.st_uid, info.st_mode)
+
+
+def _check_tpm(directory, receipt):
+    identity, files = receipt
+    child = os.open("tpm", DIR_FLAGS, dir_fd=directory)
+    try:
+        if _tpm_identity(os.fstat(child)) != identity:
+            raise CompatError("복사된 TPM 폴더가 변경되었습니다.")
+        _check_entries(child, set(files))
+        _check_copied_files(child, files)
+        if _tpm_identity(os.stat("tpm", dir_fd=directory, follow_symlinks=False)) != identity:
+            raise CompatError("복사된 TPM 폴더가 변경되었습니다.")
+    finally:
+        os.close(child)
+
+
 def copy_bytes(fd, size, directory, name, deadline):
     """Copy pinned media without materializing sparse holes or overwriting."""
     out = os.open(name, WRITE_FLAGS, 0o600, dir_fd=directory)
     with os.fdopen(out, "wb") as stream:
+        os.fchmod(stream.fileno(), 0o600)
         offset = 0
         sparse = True
         unsupported = (errno.EINVAL, errno.ENOTSUP, errno.ENOSYS)
@@ -162,13 +209,20 @@ def copy_bytes(fd, size, directory, name, deadline):
             raise CompatError("원본 미디어가 복사 중 변경되었습니다.")
         stream.truncate(size)
         stream.flush()
+        receipt = _copied_stamp(os.fstat(stream.fileno()))
         os.fsync(stream.fileno())
+        if _copied_stamp(os.fstat(stream.fileno())) != receipt:
+            raise CompatError("복사된 미디어가 변경되었습니다.")
+        _check_copied_files(directory, {name: receipt})
+        return receipt
 
 
 def tpm_copy(tpm, directory, deadline):
     os.mkdir("tpm", 0o700, dir_fd=directory)
     child = os.open("tpm", DIR_FLAGS, dir_fd=directory)
     try:
+        identity = _tpm_identity(os.fstat(child))
+        files = {}
         for entry in tpm[1][-1]:
             name = entry[0]
             # swtpm lock metadata is not persistent guest state.
@@ -183,7 +237,7 @@ def tpm_copy(tpm, directory, deadline):
                            info.st_size, info.st_mtime_ns, info.st_ctime_ns)
                 if current != entry or not stat.S_ISREG(info.st_mode):
                     raise CompatError("TPM 상태 파일이 변경되었습니다.")
-                copy_bytes(fd, info.st_size, child, name, deadline)
+                files[name] = copy_bytes(fd, info.st_size, child, name, deadline)
                 info = os.fstat(fd)
                 if (name, info.st_dev, info.st_ino, info.st_uid, info.st_mode,
                         info.st_size, info.st_mtime_ns, info.st_ctime_ns) != entry:
@@ -191,6 +245,9 @@ def tpm_copy(tpm, directory, deadline):
             finally:
                 os.close(fd)
         os.fsync(child)
+        receipt = (identity, files)
+        _check_tpm(directory, receipt)
+        return receipt
     finally:
         os.close(child)
 
@@ -208,14 +265,14 @@ def absolute_request(req, path):
                            for field in FIELDS})
 
 
-def write_manifest(fd, req):
+def write_manifest(fd, req, *, before_publish=None):
     raw = json.dumps({"version": 1, "kind": "mallow-offline-vm",
                       "request": asdict(req)}, ensure_ascii=True).encode("utf-8")
     if len(raw) > MAX_MANIFEST:
         raise CompatError("백업 설정이 너무 큽니다.")
     # Atomic visibility of a complete manifest, never replace. Keep the
     # written inode pinned through publication, cleanup and directory sync.
-    temporary = ".manifest.tmp"
+    temporary = MANIFEST_TEMP
     child = os.open(temporary, WRITE_FLAGS, 0o600, dir_fd=fd)
     try:
         with os.fdopen(child, "wb", closefd=False) as stream:
@@ -223,6 +280,8 @@ def write_manifest(fd, req):
             stream.flush()
             written = file_stamp(os.fstat(child))
             os.fsync(child)
+        if before_publish is not None:
+            before_publish()
         current = os.fstat(child)
         if (current.st_nlink != 1 or file_stamp(current) != written
                 or file_stamp(os.stat(temporary, dir_fd=fd, follow_symlinks=False)) != written):
@@ -311,28 +370,46 @@ def clone(plan, destination, *, manifest, check_source=None):
     relative = relative_request(req)
     with locked_media(plan) as (files, tpm, verify):
         with new_directory(destination) as (path, directory):
+            receipts = {}
             if "disk" in files:
                 fd, evidence = files["disk"]
                 directory_identity(directory, path)
-                copy_pinned_disk(req.disk, str(path / relative.disk), fd, evidence)
+                copy_pinned_disk(req.disk, str(path / relative.disk), fd, evidence,
+                                 on_published=lambda receipt: receipts.__setitem__(relative.disk, receipt))
             deadline = time.monotonic() + 300
             for field in ("iso", "firmware_code", "firmware_vars"):
                 if field in files:
                     fd, evidence = files[field]
-                    copy_bytes(fd, evidence[5], directory, getattr(relative, field), deadline)
-            if tpm:
-                tpm_copy(tpm, directory, deadline)
+                    name = getattr(relative, field)
+                    receipts[name] = copy_bytes(fd, evidence[5], directory, name, deadline)
+            tpm_receipt = tpm_copy(tpm, directory, deadline) if tpm else None
+            expected_files = {getattr(relative, field) for field in FIELDS
+                              if field != "tpm_state" and getattr(relative, field)}
+            if set(receipts) != expected_files or bool(tpm_receipt) != bool(relative.tpm_state):
+                raise CompatError("복사된 미디어가 누락되었습니다.")
+            expected = expected_files | ({"tpm"} if tpm_receipt else set())
+
+            def verify_destination(extra=()):
+                directory_identity(directory, path)
+                _check_entries(directory, expected | set(extra))
+                _check_copied_files(directory, receipts)
+                if tpm_receipt:
+                    _check_tpm(directory, tpm_receipt)
+                directory_identity(directory, path)
+
             verify()
             if check_source is not None:
                 check_source()
-            directory_identity(directory, path)
+            verify_destination()
             if manifest:
-                write_manifest(directory, relative)
+                # Manifest staging/sync is another opportunity to change media.
+                write_manifest(directory, relative,
+                               before_publish=lambda: verify_destination((MANIFEST_TEMP,)))
             else:
                 os.fsync(directory)
-            # The final sync can outlast the approved path binding. Never
-            # report success or register media from a replacement directory.
-            directory_identity(directory, path)
+            # The final sync can outlast each copied file's identity, not
+            # just the containing directory. Never delete uncertain results.
+            verify_destination((MANIFEST,) if manifest else ())
             return absolute_request(relative, path)
 
 

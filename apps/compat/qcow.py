@@ -60,7 +60,8 @@ def qcow_size(fd):
     raise CompatError("QCOW2 헤더 확장 종료 표시가 없습니다.")
 
 
-def publish_image(path, fmt, arguments, expected_size, *, source_fd=None, verify_source=None):
+def publish_image(path, fmt, arguments, expected_size, *, source_fd=None, verify_source=None,
+                  on_published=None):
     """Run qemu-img in a pinned private staging directory; publish without replace."""
     if os.geteuid() == 0:
         raise CompatError("관리자(root) 계정에서는 가상 디스크를 변경하지 않습니다.")
@@ -145,6 +146,10 @@ def publish_image(path, fmt, arguments, expected_size, *, source_fd=None, verify
                 or file_stamp(os.stat(path.name, dir_fd=parent, follow_symlinks=False)) != receipt
                 or optional_fingerprint(path.parent, directory=True) != directory_identity):
             raise CompatError("공개된 디스크 또는 출력 폴더가 변경되었습니다. 직접 확인해 주세요.")
+        # Internal backup callers carry this exact receipt across later media
+        # copies and manifest publication without a new pathname observation.
+        if on_published is not None:
+            on_published(receipt)
         return {"path": str(path), "format": fmt, "size_bytes": size,
                 "warning": "게스트 데이터에 따라 실제 호스트 저장 공간이 사용됩니다."}
     except (OSError, RuntimeError, subprocess.TimeoutExpired) as exc:

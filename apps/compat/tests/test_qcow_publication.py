@@ -30,13 +30,13 @@ class PublicationTests(unittest.TestCase):
         (self.stage / 'image').write_bytes(self.data)
         return type('Result', (), {'returncode': 0})()
 
-    def publish(self, fmt='raw', size=None, verify_source=None):
+    def publish(self, fmt='raw', size=None, verify_source=None, on_published=None):
         with patch.object(qcow.os, 'geteuid', return_value=1000), \
              patch.object(qcow, 'command', return_value=str(self.binary)), \
              patch.object(qcow.subprocess, 'run', side_effect=self.tool):
             return qcow.publish_image(self.target, fmt, ['create'],
                                       len(self.data) if size is None else size,
-                                      verify_source=verify_source)
+                                      verify_source=verify_source, on_published=on_published)
 
     def test_stage_swap_at_publication_never_links_or_deletes_foreign_inode(self):
         link = os.link
@@ -151,6 +151,16 @@ class PublicationTests(unittest.TestCase):
                     self.publish(fmt, size)
                 self.assertEqual(self.target.read_bytes(), self.data)
                 self.target.unlink()
+
+
+    def test_callback_receives_verified_receipt_without_changing_public_result(self):
+        receipts = []
+        result = self.publish(on_published=receipts.append)
+        self.assertEqual(receipts, [qcow.file_stamp(self.target.stat())])
+        self.assertEqual(set(result), {'path', 'format', 'size_bytes', 'warning'})
+        with self.assertRaises(ValueError):
+            self.publish(on_published=receipts.append)
+        self.assertEqual(len(receipts), 1)
 
 
 if __name__ == '__main__':

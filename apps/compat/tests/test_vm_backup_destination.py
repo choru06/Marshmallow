@@ -102,5 +102,139 @@ class VMBackupDestinationTests(unittest.TestCase):
         self.assertEqual((self.destination / 'boot.iso').read_bytes(), b'approved media')
 
 
+    def change_media_on_sync(self, restore, stage, *, edit=False):
+        sync = os.fsync
+        media = self.destination / 'boot.iso'
+        fired = []
+
+        def swap(fd):
+            sync(fd)
+            selected = {'copy': media, 'manifest': self.destination / '.manifest.tmp',
+                        'final': self.destination}[stage]
+            if not fired and selected.exists() and os.path.samestat(selected.stat(), os.fstat(fd)):
+                fired.append(True)
+                if edit:
+                    old = media.stat()
+                    media.write_bytes(b'foreign! media')
+                    os.utime(media, ns=(old.st_atime_ns, old.st_mtime_ns))
+                else:
+                    media.rename(self.displaced)
+                    media.write_bytes(b'foreign! media')
+                    media.chmod(0o600)
+
+        before = len(os.listdir('/proc/self/fd'))
+        with patch.object(m.os, 'fsync', side_effect=swap):
+            with self.assertRaises(CompatError):
+                self.run_operation(restore)
+        self.assertEqual(fired, [True])
+        self.store.add.assert_not_called()
+        self.assertEqual(media.read_bytes(), b'foreign! media')
+        if not edit:
+            self.assertEqual(self.displaced.read_bytes(), b'approved media')
+        self.assertEqual((self.destination / 'manifest.json').exists(), stage == 'final' and not restore)
+        self.assertEqual(self.source.read_bytes(), b'approved media')
+        self.assertEqual(len(os.listdir('/proc/self/fd')), before)
+
+    def test_backup_rejects_replaced_output_during_copy_sync(self):
+        self.change_media_on_sync(False, 'copy')
+
+    def test_restore_rejects_replaced_output_during_copy_sync(self):
+        self.change_media_on_sync(True, 'copy')
+
+    def test_backup_rejects_same_inode_edit_before_manifest_publication(self):
+        self.change_media_on_sync(False, 'manifest', edit=True)
+
+    def test_backup_rejects_replaced_output_during_final_sync(self):
+        self.change_media_on_sync(False, 'final')
+
+    def test_restore_rejects_replaced_output_during_final_sync(self):
+        self.change_media_on_sync(True, 'final')
+
+    def test_backup_rejects_replaced_tpm_directory_before_manifest(self):
+        from dataclasses import replace
+        tpm_source = self.root / 'source-tpm'
+        tpm_source.mkdir(mode=0o700)
+        state = tpm_source / 'tpm2-00.permall'
+        state.write_bytes(b'guest state')
+        self.req = replace(self.req, tpm_state=str(tpm_source))
+        self.plan.request = self.req
+        info = state.stat()
+        entry = (state.name, info.st_dev, info.st_ino, info.st_uid, info.st_mode,
+                 info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+        @contextmanager
+        def media(plan):
+            with self.source.open('rb') as stream:
+                fd = os.open(tpm_source, os.O_RDONLY | os.O_DIRECTORY)
+                try:
+                    evidence = (None,) * 5 + (self.source.stat().st_size,)
+                    yield {'iso': (stream.fileno(), evidence)}, (fd, ((entry,),)), lambda: None
+                finally:
+                    os.close(fd)
+
+        sync = os.fsync
+        fired = []
+        def swap(fd):
+            sync(fd)
+            marker = self.destination / '.manifest.tmp'
+            if not fired and marker.exists() and os.path.samestat(marker.stat(), os.fstat(fd)):
+                fired.append(True)
+                target = self.destination / 'tpm'
+                target.rename(self.displaced)
+                target.mkdir(mode=0o700)
+                (target / state.name).write_bytes(b'foreign state')
+
+        with patch.object(m, 'locked_media', media), patch.object(m.os, 'fsync', side_effect=swap):
+            with self.assertRaises(CompatError):
+                self.run_operation(False)
+        self.assertEqual(fired, [True])
+        self.assertFalse((self.destination / 'manifest.json').exists())
+        self.assertEqual((self.displaced / state.name).read_bytes(), b'guest state')
+        self.assertEqual((self.destination / 'tpm' / state.name).read_bytes(), b'foreign state')
+        self.assertEqual(state.read_bytes(), b'guest state')
+
+    def test_backup_rejects_replaced_converted_disk_before_manifest(self):
+        from dataclasses import replace
+        disk = self.root / 'source.raw'
+        disk.write_bytes(b'guest data')
+        self.req = replace(self.req, disk=str(disk), iso='', writable=True)
+        self.plan.request = self.req
+
+        @contextmanager
+        def media(plan):
+            with disk.open('rb') as stream:
+                evidence = (None,) * 5 + (disk.stat().st_size,)
+                yield {'disk': (stream.fileno(), evidence)}, None, lambda: None
+
+        def convert(source, destination, fd, evidence, *, on_published=None):
+            target = Path(destination)
+            target.write_bytes(os.pread(fd, evidence[5], 0))
+            target.chmod(0o600)
+            if on_published is not None:
+                on_published(m.file_stamp(target.stat()))
+
+        sync = os.fsync
+        fired = []
+        def swap(fd):
+            sync(fd)
+            marker = self.destination / '.manifest.tmp'
+            if not fired and marker.exists() and os.path.samestat(marker.stat(), os.fstat(fd)):
+                fired.append(True)
+                target = self.destination / 'disk.raw'
+                target.rename(self.displaced)
+                target.write_bytes(b'foreign data')
+                target.chmod(0o600)
+
+        with patch.object(m, 'locked_media', media), patch.object(m, 'copy_pinned_disk', convert), \
+                patch.object(m.os, 'fsync', side_effect=swap):
+            with self.assertRaises(CompatError):
+                self.run_operation(False)
+        self.assertEqual(fired, [True])
+        self.assertFalse((self.destination / 'manifest.json').exists())
+        self.assertEqual(self.displaced.read_bytes(), b'guest data')
+        self.assertEqual((self.destination / 'disk.raw').read_bytes(), b'foreign data')
+        self.assertEqual(disk.read_bytes(), b'guest data')
+
+
 if __name__ == '__main__':
     unittest.main()
