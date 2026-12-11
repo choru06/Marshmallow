@@ -361,6 +361,7 @@ mod tests {
         let thumbnails = ThumbnailPaint::default();
         let preview = PreviewPaint::default();
         let mut scene = Scene {
+            ssd_titlebars: None, ssd_hover: None,
             output: &output, space: &space, usable: Rectangle::from_size((32, 16).into()),
             viewport_offset: 0, strip_settle_offsets: vec![], window_fades: Default::default(),
             close_frames: vec![], windows: vec![], fullscreen: vec![], lock: None,

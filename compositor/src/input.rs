@@ -210,6 +210,164 @@ fn overview_number_action(searching: bool, modifiers: Modifiers, workspace: u8) 
 }
 
 impl State {
+    /// Cancel actions without surrendering consumed physical button releases.
+    pub(crate) fn cancel_ssd_interaction(&mut self) {
+        if self.ssd_pending_move.take().is_some() { self.set_compositor_cursor_override(None); }
+        self.ssd_pressed_button = None;
+        self.last_titlebar_click = None;
+        self.set_ssd_hover(None);
+    }
+
+    fn set_ssd_hover(&mut self, hit: Option<&(smithay::desktop::Window, crate::ssd::SsdHit)>) {
+        use crate::ssd::SsdHit;
+        use smithay::input::pointer::CursorIcon;
+        let hovered = hit.and_then(|(window, hit)| match hit {
+            SsdHit::Button(button) => Some((window.clone(), *button)),
+            _ => None,
+        });
+        let cursor = hit.map(|(_, hit)| match hit {
+            SsdHit::Button(_) => CursorIcon::Pointer,
+            SsdHit::Titlebar => CursorIcon::Default,
+            SsdHit::Resize(edges) => crate::grabs::cursor_icon_for_edges(*edges),
+        });
+        if self.ssd_hover != hovered || self.ssd_hover_cursor != cursor {
+            self.ssd_hover = hovered;
+            self.ssd_hover_cursor = cursor;
+            self.update_pointer_cursor();
+            self.needs_redraw = true;
+        }
+    }
+
+    pub(crate) fn refresh_ssd_hover(&mut self) {
+        let invalid = self.ssd_pending_move.as_ref().map(|(window, _)| window)
+            .or_else(|| self.ssd_pressed_button.as_ref().map(|(window, _)| window))
+            .is_some_and(|window| !self.ssd_input_allowed() || !self.stack.is_visible(window)
+                || self.focused_window().as_ref() != Some(window)
+                || !crate::ssd::window_has_ssd(window, crate::shell::window_is_fullscreen(window)));
+        if invalid { self.cancel_ssd_interaction(); }
+        if self.ssd_hover_cursor.is_none() && self.ssd_pressed_button.is_none() { return; }
+        let hit = self.seat.get_pointer().and_then(|pointer|
+            (!pointer.is_grabbed() && self.ssd_input_allowed())
+                .then(|| self.ssd_hit_test(pointer.current_location())).flatten());
+        self.set_ssd_hover(hit.as_ref());
+    }
+
+    fn ssd_input_allowed(&self) -> bool {
+        !self.lock.is_locked() && !self.pointer_locked() && self.overview.is_none()
+            && !self.assist_pointer.active() && !self.assist_touch.active()
+            && !self.touch_window_grab_active() && self.dnd_icon.is_none()
+    }
+
+    fn toggle_ssd_maximized(&mut self, window: &smithay::desktop::Window) {
+        use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel;
+        let maximized = window.toplevel().is_some_and(|surface|
+            surface.with_pending_state(|state| state.states.contains(xdg_toplevel::State::Maximized)));
+        self.set_maximized(window, !maximized);
+    }
+
+    fn close_window(&mut self, window: &smithay::desktop::Window) {
+        if let Some(toplevel) = window.toplevel().cloned() {
+            self.prepare_close_snapshot(window);
+            toplevel.send_close();
+        }
+    }
+
+    /// A click must not restore a fixed window. Hand the physical stream to
+    /// the existing move grab only once there is an actual drag delta.
+    fn advance_ssd_move(&mut self, location: Point<f64, Logical>, time: u32) {
+        if !self.ssd_pending_move.as_ref().is_some_and(|(_, start)| *start != location) { return; }
+        let Some((window, start)) = self.ssd_pending_move.take() else { return; };
+        self.last_titlebar_click = None;
+        self.set_compositor_cursor_override(None);
+        let Some(pointer) = self.seat.get_pointer() else { return; };
+        if !self.ssd_input_allowed() || pointer.is_grabbed() { return; }
+        let serial = SERIAL_COUNTER.next_serial();
+        let seat = self.seat.clone();
+        self.start_move(&seat, window, GrabStartData { focus: None, button: BTN_LEFT, location: start }, serial);
+        if pointer.is_grabbed() {
+            self.ssd_buttons.retain(|button| *button != BTN_LEFT);
+            pointer.button(self, &ButtonEvent { button: BTN_LEFT, state: ButtonState::Pressed, serial, time });
+            pointer.frame(self);
+        }
+    }
+
+    /// Chrome owns both sides of a click. Real move/resize grabs still receive
+    /// their physical button stream, so Smithay can drain all held buttons.
+    fn on_ssd_button(&mut self, button: u32, state: ButtonState, time: u32) -> bool {
+        use crate::ssd::{SsdButton, SsdHit};
+        let Some(pointer) = self.seat.get_pointer() else { return false; };
+        let location = pointer.current_location();
+        if state == ButtonState::Released {
+            let Some(index) = self.ssd_buttons.iter().position(|candidate| *candidate == button) else { return false; };
+            self.ssd_buttons.remove(index);
+            if button == BTN_LEFT {
+                if self.ssd_pending_move.take().is_some() { self.set_compositor_cursor_override(None); }
+                if let Some((window, armed)) = self.ssd_pressed_button.take() {
+                    if self.ssd_input_allowed() && !pointer.is_grabbed()
+                        && self.ssd_hit_test(location) == Some((window.clone(), SsdHit::Button(armed)))
+                    {
+                        match armed {
+                            SsdButton::Close => self.close_window(&window),
+                            SsdButton::Minimize => self.minimize(&window),
+                            SsdButton::Maximize => self.toggle_ssd_maximized(&window),
+                        }
+                    }
+                }
+            }
+            self.refresh_workspace_pointer();
+            return true;
+        }
+        if !self.ssd_buttons.is_empty() {
+            if self.ssd_pending_move.take().is_some() { self.set_compositor_cursor_override(None); }
+            self.ssd_pressed_button = None;
+            self.last_titlebar_click = None;
+            if !self.ssd_buttons.contains(&button) { self.ssd_buttons.push(button); }
+            return true;
+        }
+        if !self.ssd_input_allowed() || pointer.is_grabbed() { return false; }
+        let Some((window, hit)) = self.ssd_hit_test(location) else { return false; };
+        self.activate_window(&window);
+        if self.focused_window().as_ref() != Some(&window) {
+            self.ssd_buttons.push(button);
+            return true;
+        }
+        let serial = SERIAL_COUNTER.next_serial();
+        let seat = self.seat.clone();
+        let start = GrabStartData { focus: None, button, location };
+        match (button, hit) {
+            (BTN_LEFT, SsdHit::Button(action)) => {
+                self.last_titlebar_click = None;
+                self.ssd_pressed_button = Some((window, action));
+            }
+            (BTN_LEFT, SsdHit::Titlebar) => {
+                let now = std::time::Instant::now();
+                let double = self.last_titlebar_click.take().is_some_and(|(previous, instant)|
+                    previous == window && now.saturating_duration_since(instant) <= std::time::Duration::from_millis(400));
+                if double { self.toggle_ssd_maximized(&window); }
+                else {
+                    self.last_titlebar_click = Some((window.clone(), now));
+                    self.ssd_pending_move = Some((window, location));
+                    self.set_compositor_cursor_override(Some(smithay::input::pointer::CursorIcon::Grabbing));
+                }
+            }
+            (BTN_LEFT, SsdHit::Resize(edges)) => {
+                self.last_titlebar_click = None;
+                self.start_resize(&seat, ResizeStart { window, edges, start }, serial);
+            }
+            (0x112, SsdHit::Titlebar) => {
+                self.last_titlebar_click = None;
+                self.minimize(&window);
+            }
+            _ => { self.last_titlebar_click = None; }
+        }
+        if pointer.is_grabbed() {
+            self.set_ssd_hover(None);
+            pointer.button(self, &ButtonEvent { button, state, serial, time });
+            pointer.frame(self);
+        } else { self.ssd_buttons.push(button); }
+        true
+    }
+
     /// Smithay preserves held modifiers and broadcasts the new layout group.
     pub fn switch_keyboard_layout(&mut self) {
         if let Some(keyboard) = self.seat.get_keyboard() {
@@ -477,6 +635,7 @@ impl State {
     /// focus cannot select an Overview card or commit an edge snap.
     /// Ordinary client presses still receive matching releases via their grab.
     pub(crate) fn recover_host_input(&mut self, keys: &[smithay::input::keyboard::Keycode], buttons: &[u32], time: u32) {
+        self.cancel_ssd_interaction();
         self.set_compositor_cursor_override(None);
         self.cancel_client_gesture(time);
         self.reset_tablet_devices(time);
@@ -853,10 +1012,7 @@ impl State {
             }
             Action::CloseWindow => {
                 if let Some(window) = self.focused_window() {
-                    if let Some(toplevel) = window.toplevel().cloned() {
-                        self.prepare_close_snapshot(&window);
-                        toplevel.send_close();
-                    }
+                    self.close_window(&window);
                 }
             }
             Action::Minimize => {
@@ -1041,6 +1197,11 @@ impl State {
             self.set_overview_drag(Some(press));
         }
         if self.assist_pointer.active() { self.assist_pointer.motion(location); }
+        self.advance_ssd_move(location, time);
+        let ssd = if constrained.is_none() && !pointer.is_grabbed() && self.ssd_input_allowed() {
+            self.ssd_hit_test(location)
+        } else { None };
+        self.set_ssd_hover(ssd.as_ref());
         let mut hovered_window = None;
         let under = if let Some((_, surface, origin)) = constrained {
             Some((surface, origin))
@@ -1114,6 +1275,7 @@ impl State {
     #[cfg_attr(not(any(feature = "native-session", test)), allow(dead_code))]
     pub(crate) fn release_removed_buttons(&mut self, buttons: &[u32], time: u32) {
         if buttons.is_empty() { return; }
+        if buttons.contains(&BTN_LEFT) { self.ssd_pressed_button = None; self.last_titlebar_click = None; }
         if self.overview_pointer_press.is_some_and(|(button, _)| buttons.contains(&button)) {
             self.cancel_overview_press();
         }
@@ -1135,6 +1297,10 @@ impl State {
         let Some(pointer) = self.seat.get_pointer() else {
             return;
         };
+        if button_state == ButtonState::Released && self.ssd_buttons.contains(&button) {
+            self.on_ssd_button(button, button_state, time);
+            return;
+        }
         if self.assist_pointer.forget_orphan(button) && button_state == ButtonState::Released { return; }
         if consume_discarded(&mut self.discarded_overview_buttons, button, button_state == ButtonState::Pressed) {
             return;
@@ -1192,6 +1358,8 @@ impl State {
             self.update_focus();
             self.refresh_workspace_pointer();
         }
+        if self.on_ssd_button(button, button_state, time) { return; }
+        if button_state == ButtonState::Pressed { self.last_titlebar_click = None; }
         if button_state == ButtonState::Pressed {
             let modified = self.seat.get_keyboard().is_some_and(|keyboard| {
                 let mods = keyboard.modifier_state();
@@ -1407,6 +1575,259 @@ mod activation_tests {
     use super::*;
     use crate::test_support::{TestClient, TestServer};
     use wayland_client::protocol::wl_surface::WlSurface;
+
+    fn ssd_click(server: &mut TestServer, point: Point<f64, Logical>, button: u32) {
+        server.state.on_pointer_motion(point, 1);
+        server.state.on_pointer_button(button, ButtonState::Pressed, 2);
+        server.state.on_pointer_button(button, ButtonState::Released, 3);
+    }
+
+    #[test]
+    fn ssd_close_click_sends_close_without_client_pointer_buttons() {
+        let mut server = TestServer::new();
+        let mut client = server.connect();
+        let window = server.ssd_window(&mut client, 300, 200);
+        server.state.space.map_element(window.window.clone(), (100, 100), true);
+        client.data.pointer_buttons.clear();
+        assert!(server.state.ssd_pressed_button.is_none());
+        assert!(server.state.ssd_buttons.is_empty());
+        assert!(server.state.last_titlebar_click.is_none());
+        assert!(server.state.ssd_hit_test((116.0, 84.0).into()).is_some());
+        ssd_click(&mut server, (116.0, 84.0).into(), BTN_LEFT);
+        server.roundtrip(&mut client);
+        assert!(client.data.close_requests.contains(&window.toplevel));
+        assert!(client.data.pointer_buttons.is_empty());
+    }
+
+    #[test]
+    fn ssd_buttons_toggle_maximize_inside_work_area_and_minimize() {
+        use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel;
+        let mut server = TestServer::new();
+        let mut client = server.connect();
+        let window = server.ssd_window(&mut client, 300, 200);
+        server.state.space.map_element(window.window.clone(), (100, 100), true);
+        ssd_click(&mut server, (156.0, 84.0).into(), BTN_LEFT);
+        assert!(window.window.toplevel().unwrap().with_pending_state(|state|
+            state.states.contains(xdg_toplevel::State::Maximized)));
+        let area = server.state.usable_area();
+        assert_eq!(server.state.space.element_location(&window.window).unwrap().y, area.loc.y + 32);
+        ssd_click(&mut server, (f64::from(area.loc.x + 56), f64::from(area.loc.y + 16)).into(), BTN_LEFT);
+        assert!(!window.window.toplevel().unwrap().with_pending_state(|state|
+            state.states.contains(xdg_toplevel::State::Maximized)));
+        let loc = server.state.space.element_location(&window.window).unwrap();
+        ssd_click(&mut server, (f64::from(loc.x + 36), f64::from(loc.y - 16)).into(), BTN_LEFT);
+        assert!(server.state.stack.is_minimized(&window.window));
+    }
+
+    #[test]
+    fn ssd_outer_border_hover_and_drag_reuse_directional_resize_grab() {
+        use smithay::input::pointer::{CursorIcon, CursorImageStatus};
+        let mut server = TestServer::new();
+        let mut client = server.connect();
+        let window = server.ssd_window(&mut client, 300, 200);
+        server.state.space.map_element(window.window.clone(), (100, 100), true);
+        server.state.on_pointer_motion((402.0, 180.0).into(), 1);
+        assert!(matches!(server.state.effective_cursor_status(), CursorImageStatus::Named(CursorIcon::EResize)));
+        server.state.on_pointer_button(BTN_LEFT, ButtonState::Pressed, 2);
+        server.state.on_pointer_motion((442.0, 180.0).into(), 3);
+        assert!(matches!(server.state.effective_cursor_status(), CursorImageStatus::Named(CursorIcon::EResize)));
+        server.state.on_pointer_button(BTN_LEFT, ButtonState::Released, 4);
+        server.roundtrip(&mut client);
+        assert_eq!(client.latest_toplevel_size(&window.toplevel), Some((340, 200)));
+        server.state.on_pointer_motion((200.0, 180.0).into(), 5);
+        assert!(!matches!(server.state.effective_cursor_status(), CursorImageStatus::Named(CursorIcon::EResize)));
+    }
+
+    #[test]
+    fn ssd_double_titlebar_click_toggles_maximize_and_middle_click_minimizes() {
+        use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel;
+        let mut server = TestServer::new();
+        let mut client = server.connect();
+        let window = server.ssd_window(&mut client, 300, 200);
+        server.state.space.map_element(window.window.clone(), (100, 100), true);
+        ssd_click(&mut server, (250.0, 84.0).into(), BTN_LEFT);
+        ssd_click(&mut server, (250.0, 84.0).into(), BTN_LEFT);
+        assert!(window.window.toplevel().unwrap().with_pending_state(|state|
+            state.states.contains(xdg_toplevel::State::Maximized)));
+        let loc = server.state.space.element_location(&window.window).unwrap();
+        ssd_click(&mut server, (f64::from(loc.x + 150), f64::from(loc.y - 16)).into(), 0x112);
+        assert!(server.state.stack.is_minimized(&window.window));
+    }
+
+    #[test]
+    fn ssd_button_release_outside_or_after_device_loss_cannot_activate() {
+        let mut server = TestServer::new();
+        let mut client = server.connect();
+        let window = server.ssd_window(&mut client, 300, 200);
+        server.state.space.map_element(window.window.clone(), (100, 100), true);
+        server.state.on_pointer_motion((116.0, 84.0).into(), 1);
+        server.state.on_pointer_button(BTN_LEFT, ButtonState::Pressed, 2);
+        server.state.on_pointer_motion((220.0, 160.0).into(), 3);
+        server.state.on_pointer_button(BTN_LEFT, ButtonState::Released, 4);
+        server.roundtrip(&mut client);
+        assert!(client.data.close_requests.is_empty());
+        server.state.on_pointer_motion((116.0, 84.0).into(), 5);
+        server.state.on_pointer_button(BTN_LEFT, ButtonState::Pressed, 6);
+        server.state.release_removed_buttons(&[BTN_LEFT], 7);
+        server.roundtrip(&mut client);
+        assert!(client.data.close_requests.is_empty());
+        assert!(client.data.pointer_buttons.is_empty());
+    }
+
+    #[test]
+    fn csd_and_undecorated_windows_never_acquire_ssd_hover_or_offsets() {
+        use wayland_protocols::xdg::decoration::zv1::client::zxdg_toplevel_decoration_v1::Mode;
+        let mut server = TestServer::new();
+        let mut client = server.connect();
+        let csd = server.decorated_window(&mut client, 300, 200, Mode::ClientSide);
+        let plain = server.window(&mut client, 300, 200);
+        for window in [&csd, &plain] {
+            server.state.activate_window(&window.window);
+            server.state.space.map_element(window.window.clone(), (100, 100), true);
+            assert!(!crate::ssd::window_has_ssd(&window.window, false));
+            server.state.on_pointer_motion((116.0, 84.0).into(), 1);
+            assert!(server.state.ssd_hover.is_none());
+            assert!(server.state.ssd_hover_cursor.is_none());
+            assert_eq!(server.state.space.element_location(&window.window), Some((100, 100).into()));
+        }
+    }
+
+    #[test]
+    fn ssd_hover_is_cleared_by_lock_and_closed_or_occluded_windows() {
+        use smithay::input::pointer::{CursorIcon, CursorImageStatus};
+        let mut server = TestServer::new();
+        let mut client = server.connect();
+        let window = server.ssd_window(&mut client, 300, 200);
+        server.state.space.map_element(window.window.clone(), (100, 100), true);
+        server.state.on_pointer_motion((116.0, 84.0).into(), 1);
+        assert!(server.state.ssd_hover.is_some());
+        assert!(matches!(server.state.effective_cursor_status(), CursorImageStatus::Named(CursorIcon::Pointer)));
+        server.state.lock = crate::state::LockState::Locked;
+        server.state.on_pointer_motion((116.0, 84.0).into(), 2);
+        assert!(server.state.ssd_hover.is_none());
+        assert!(server.state.ssd_hover_cursor.is_none());
+        server.state.lock = crate::state::LockState::Unlocked;
+        let cover = server.window(&mut client, 300, 200);
+        server.state.space.map_element(cover.window.clone(), (90, 60), true);
+        server.state.on_pointer_motion((116.0, 84.0).into(), 3);
+        assert!(server.state.ssd_hover.is_none(), "an upper CSD client owns these pixels");
+        server.state.minimize(&cover.window);
+        server.state.on_pointer_motion((116.0, 84.0).into(), 4);
+        assert!(server.state.ssd_hover.is_some());
+        window.toplevel.destroy();
+        window.xdg.destroy();
+        window.surface.destroy();
+        server.roundtrip(&mut client);
+        server.state.refresh_workspace_pointer();
+        assert!(server.state.ssd_hover.is_none());
+    }
+
+    #[test]
+    fn ssd_move_drag_keeps_titlebar_reachable_and_cancels_double_click_intent() {
+        use smithay::input::pointer::{CursorIcon, CursorImageStatus};
+        let mut server = TestServer::new();
+        let mut client = server.connect();
+        let window = server.ssd_window(&mut client, 300, 200);
+        server.state.space.map_element(window.window.clone(), (100, 100), true);
+        server.state.on_pointer_motion((250.0, 84.0).into(), 1);
+        server.state.on_pointer_button(BTN_LEFT, ButtonState::Pressed, 2);
+        assert!(matches!(server.state.effective_cursor_status(), CursorImageStatus::Named(CursorIcon::Grabbing)));
+        server.state.on_pointer_motion((250.0, 0.0).into(), 3);
+        assert_eq!(server.state.space.element_location(&window.window).unwrap().y, server.state.usable_area().loc.y + 32);
+        server.state.on_pointer_button(BTN_LEFT, ButtonState::Released, 4);
+        assert!(server.state.last_titlebar_click.is_none());
+        assert!(client.data.pointer_buttons.is_empty());
+    }
+
+    #[test]
+    fn ssd_armed_release_is_drained_after_overview_opens() {
+        let mut server = TestServer::new();
+        let mut client = server.connect();
+        let window = server.ssd_window(&mut client, 300, 200);
+        server.state.space.map_element(window.window.clone(), (100, 100), true);
+        server.state.on_pointer_motion((116.0, 84.0).into(), 1);
+        server.state.on_pointer_button(BTN_LEFT, ButtonState::Pressed, 2);
+        server.state.toggle_overview();
+        server.state.on_pointer_button(BTN_LEFT, ButtonState::Released, 3);
+        server.roundtrip(&mut client);
+        assert!(server.state.ssd_buttons.is_empty());
+        assert!(server.state.ssd_pressed_button.is_none());
+        assert!(client.data.close_requests.is_empty());
+    }
+
+    #[test]
+    fn ssd_double_click_requires_same_window_within_four_hundred_milliseconds() {
+        use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel;
+        let mut server = TestServer::new();
+        let mut client = server.connect();
+        let first = server.ssd_window(&mut client, 200, 160);
+        let second = server.ssd_window(&mut client, 200, 160);
+        server.state.space.map_element(first.window.clone(), (50, 100), true);
+        server.state.space.map_element(second.window.clone(), (400, 100), true);
+        ssd_click(&mut server, (200.0, 84.0).into(), BTN_LEFT);
+        ssd_click(&mut server, (550.0, 84.0).into(), BTN_LEFT);
+        assert!(!second.window.toplevel().unwrap().with_pending_state(|state|
+            state.states.contains(xdg_toplevel::State::Maximized)));
+        server.state.last_titlebar_click = Some((second.window.clone(),
+            std::time::Instant::now() - std::time::Duration::from_millis(401)));
+        ssd_click(&mut server, (550.0, 84.0).into(), BTN_LEFT);
+        assert!(!second.window.toplevel().unwrap().with_pending_state(|state|
+            state.states.contains(xdg_toplevel::State::Maximized)));
+    }
+
+    #[test]
+    fn ssd_double_click_on_a_maximized_titlebar_restores_instead_of_remaximizing() {
+        use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel;
+        let mut server = TestServer::new();
+        let mut client = server.connect();
+        let window = server.ssd_window(&mut client, 300, 200);
+        server.state.space.map_element(window.window.clone(), (100, 100), true);
+        server.state.set_maximized(&window.window, true);
+        ssd_click(&mut server, (150.0, 16.0).into(), BTN_LEFT);
+        ssd_click(&mut server, (150.0, 16.0).into(), BTN_LEFT);
+        assert!(!window.window.toplevel().unwrap().with_pending_state(|state|
+            state.states.contains(xdg_toplevel::State::Maximized)));
+    }
+
+    #[test]
+    fn ssd_single_titlebar_click_preserves_fixed_placement_until_real_drag() {
+        use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel;
+        let mut server = TestServer::new();
+        let mut client = server.connect();
+        let window = server.ssd_window(&mut client, 300, 200);
+        server.state.set_maximized(&window.window, true);
+        ssd_click(&mut server, (150.0, 16.0).into(), BTN_LEFT);
+        assert!(window.window.toplevel().unwrap().with_pending_state(|state|
+            state.states.contains(xdg_toplevel::State::Maximized)));
+        server.state.set_maximized(&window.window, false);
+        server.state.snap_window(&window.window, crate::wm::geometry::SnapSide::Left);
+        server.state.last_titlebar_click = None;
+        ssd_click(&mut server, (150.0, 16.0).into(), BTN_LEFT);
+        assert!(server.state.is_snapped(&window.window));
+        server.state.last_titlebar_click = None;
+        server.state.on_pointer_motion((150.0, 16.0).into(), 5);
+        server.state.on_pointer_button(BTN_LEFT, ButtonState::Pressed, 6);
+        server.state.on_pointer_motion((180.0, 50.0).into(), 7);
+        assert!(!server.state.is_snapped(&window.window));
+        server.state.on_pointer_button(BTN_LEFT, ButtonState::Released, 8);
+    }
+
+    #[test]
+    fn ssd_overview_roundtrip_permanently_cancels_an_armed_close() {
+        let mut server = TestServer::new();
+        let mut client = server.connect();
+        let window = server.ssd_window(&mut client, 300, 200);
+        server.state.space.map_element(window.window.clone(), (100, 100), true);
+        server.state.on_pointer_motion((116.0, 84.0).into(), 1);
+        server.state.on_pointer_button(BTN_LEFT, ButtonState::Pressed, 2);
+        server.state.toggle_overview();
+        server.state.close_overview();
+        server.state.cancel_overview_exit();
+        server.state.on_pointer_motion((116.0, 84.0).into(), 3);
+        server.state.on_pointer_button(BTN_LEFT, ButtonState::Released, 4);
+        server.roundtrip(&mut client);
+        assert!(client.data.close_requests.is_empty());
+    }
 
     #[test]
     fn super_tap_arms_only_for_an_isolated_new_press() {

@@ -194,6 +194,14 @@ pub struct State {
     pub seat: Seat<State>,
     pub cursor_status: CursorImageStatus,
     pub compositor_cursor_override: Option<smithay::input::pointer::CursorIcon>,
+    pub(crate) ssd_titlebars: crate::ssd::Titlebars,
+    pub(crate) ssd_hover: Option<(Window, crate::ssd::SsdButton)>,
+    pub(crate) ssd_hover_cursor: Option<smithay::input::pointer::CursorIcon>,
+    pub(crate) ssd_pressed_button: Option<(Window, crate::ssd::SsdButton)>,
+    pub(crate) ssd_pending_move: Option<(Window, smithay::utils::Point<f64, Logical>)>,
+    /// Consumed SSD presses retain ownership until their physical releases.
+    pub(crate) ssd_buttons: Vec<u32>,
+    pub(crate) last_titlebar_click: Option<(Window, std::time::Instant)>,
     /// Captured once so an unset config theme follows the session environment.
     pub(crate) inherited_cursor_theme: Option<String>,
     pub(crate) constraint_cursor_paint: crate::render::CursorPaint,
@@ -501,6 +509,13 @@ impl State {
             seat,
             cursor_status: CursorImageStatus::default_named(),
             compositor_cursor_override: None,
+            ssd_titlebars: Default::default(),
+            ssd_hover: None,
+            ssd_hover_cursor: None,
+            ssd_pressed_button: None,
+            ssd_pending_move: None,
+            ssd_buttons: Vec::new(),
+            last_titlebar_click: None,
             inherited_cursor_theme: std::env::var("XCURSOR_THEME").ok().filter(|theme| !theme.is_empty()),
             constraint_cursor_paint: Default::default(),
             focus_ring_paint: Default::default(),
@@ -663,6 +678,7 @@ impl State {
         self.refresh_popup_constraints();
         self.refresh_interactive_grabs();
         self.refresh_pointer_constraints();
+        self.refresh_ssd_hover();
         if self.client_gesture.is_some() {
             let time = std::time::Duration::from(self.clock.now()).as_millis() as u32;
             self.validate_client_gesture(time);

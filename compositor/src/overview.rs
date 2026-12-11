@@ -975,6 +975,7 @@ impl State {
                 let time = std::time::Duration::from(self.clock.now()).as_millis() as u32;
                 self.cancel_client_gesture(time);
                 self.cancel_all_tablets(time);
+                self.cancel_ssd_interaction();
                 self.abandon_snap_assist();
                 for index in 0..view.entries.len() {
                     let (title, app_id) = crate::shell::title_and_app_id(&view.entries[index].window);

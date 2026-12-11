@@ -44,6 +44,7 @@ mod snapshot;
 mod backdrop_blur;
 mod spawn;
 mod state;
+mod ssd;
 mod touch;
 mod wm;
 mod xcursor;

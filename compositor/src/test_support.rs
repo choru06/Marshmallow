@@ -79,6 +79,10 @@ use wayland_protocols::xdg::activation::v1::client::{
     xdg_activation_token_v1::{self, XdgActivationTokenV1},
     xdg_activation_v1::XdgActivationV1,
 };
+use wayland_protocols::xdg::decoration::zv1::client::{
+    zxdg_decoration_manager_v1::ZxdgDecorationManagerV1,
+    zxdg_toplevel_decoration_v1::{self, ZxdgToplevelDecorationV1},
+};
 use wayland_protocols_wlr::layer_shell::v1::client::{
     zwlr_layer_shell_v1::ZwlrLayerShellV1,
     zwlr_layer_surface_v1::{self, ZwlrLayerSurfaceV1},
@@ -213,6 +217,54 @@ impl TestServer {
         self.window_with_parent(client, width, height, None)
     }
 
+    /// Map a real server-decorated toplevel with its decoration mode committed.
+    pub fn ssd_window(&mut self, client: &mut TestClient, width: i32, height: i32) -> TestWindow {
+        self.decorated_window(client, width, height, zxdg_toplevel_decoration_v1::Mode::ServerSide)
+    }
+
+    /// Negotiate decorations before the initial commit, then acknowledge and map.
+    /// The compositor's decoration preference is restored after creating this window.
+    pub fn decorated_window(
+        &mut self, client: &mut TestClient, width: i32, height: i32,
+        mode: zxdg_toplevel_decoration_v1::Mode,
+    ) -> TestWindow {
+        use crate::focus_ring::DecorationPreference;
+        use smithay::reexports::wayland_protocols::xdg::decoration::zv1::server::
+            zxdg_toplevel_decoration_v1::Mode as ServerMode;
+
+        let (preference, expected_mode) = match mode {
+            zxdg_toplevel_decoration_v1::Mode::ServerSide => (DecorationPreference::Server, ServerMode::ServerSide),
+            zxdg_toplevel_decoration_v1::Mode::ClientSide => (DecorationPreference::Client, ServerMode::ClientSide),
+            _ => panic!("unsupported test decoration mode"),
+        };
+        // The compositor's policy chooses the configured mode, not the request.
+        let previous_preference = self.state.config.appearance.decoration_mode;
+        self.state.config.appearance.decoration_mode = preference;
+        let qh = client.queue.handle();
+        let surface = client.data.compositor.as_ref().expect("wl_compositor").create_surface(&qh, ());
+        let xdg = client.data.wm_base.as_ref().expect("xdg_wm_base").get_xdg_surface(&surface, &qh, ());
+        let toplevel = xdg.get_toplevel(&qh, ());
+        let decoration = client.data.decoration_manager.as_ref().expect("xdg decoration manager")
+            .get_toplevel_decoration(&toplevel, &qh, ());
+        decoration.set_mode(mode);
+        surface.commit();
+        self.roundtrip(client);
+        assert_eq!(client.data.decoration_configures.iter().rev()
+            .find(|(object, _)| object == &decoration).map(|(_, mode)| *mode), Some(WEnum::Value(mode)));
+        xdg.ack_configure(client.latest_configure(&xdg));
+        let buffer = self.buffer(client, width, height);
+        xdg.set_window_geometry(0, 0, width, height);
+        surface.attach(Some(&buffer), 0, 0);
+        surface.damage_buffer(0, 0, width, height);
+        surface.commit();
+        self.roundtrip(client);
+        self.state.config.appearance.decoration_mode = previous_preference;
+        let server_surface = self.surface(client, &surface);
+        let window = self.state.window_for_surface(&server_surface).expect("mapped decorated window");
+        assert_eq!(window.toplevel().expect("xdg toplevel").current_state().decoration_mode, Some(expected_mode));
+        TestWindow { surface, xdg, toplevel, server_surface, window, buffer }
+    }
+
     pub fn window_with_parent(
         &mut self, client: &mut TestClient, width: i32, height: i32, parent: Option<&XdgToplevel>,
     ) -> TestWindow {
@@ -326,6 +378,8 @@ pub(crate) struct TestClientState {
     pub subcompositor: Option<WlSubcompositor>,
     pub shm: Option<WlShm>,
     pub wm_base: Option<XdgWmBase>,
+    pub decoration_manager: Option<ZxdgDecorationManagerV1>,
+    pub decoration_configures: Vec<(ZxdgToplevelDecorationV1, WEnum<zxdg_toplevel_decoration_v1::Mode>)>,
     pub seat: Option<WlSeat>,
     pub pointer: Option<WlPointer>,
     pub pointer_gestures: Option<ZwpPointerGesturesV1>,
@@ -389,6 +443,7 @@ impl Dispatch<WlRegistry, ()> for TestClientState {
                 "zwp_relative_pointer_manager_v1" => state.relative_pointer = Some(registry.bind(name, 1, qh, ())),
                 "zwp_pointer_constraints_v1" => state.pointer_constraints = Some(registry.bind(name, 1, qh, ())),
                 "xdg_wm_base" => state.wm_base = Some(registry.bind(name, version.min(5), qh, ())),
+                "zxdg_decoration_manager_v1" => state.decoration_manager = Some(registry.bind(name, 1, qh, ())),
                 "xdg_activation_v1" => state.activation = Some(registry.bind(name, 1, qh, ())),
                 "zwlr_layer_shell_v1" => state.layer_shell = Some(registry.bind(name, version.min(4), qh, ())),
                 "wl_output" => {
@@ -595,6 +650,17 @@ impl Dispatch<XdgWmBase, ()> for TestClientState {
 impl Dispatch<XdgSurface, ()> for TestClientState {
     fn event(state: &mut Self, surface: &XdgSurface, event: xdg_surface::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
         if let xdg_surface::Event::Configure { serial } = event { state.configures.push((surface.clone(), serial)); }
+    }
+}
+
+delegate_noop!(TestClientState: ignore ZxdgDecorationManagerV1);
+
+impl Dispatch<ZxdgToplevelDecorationV1, ()> for TestClientState {
+    fn event(state: &mut Self, decoration: &ZxdgToplevelDecorationV1,
+             event: zxdg_toplevel_decoration_v1::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        if let zxdg_toplevel_decoration_v1::Event::Configure { mode } = event {
+            state.decoration_configures.push((decoration.clone(), mode));
+        }
     }
 }
 

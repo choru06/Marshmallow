@@ -28,7 +28,7 @@ const MAX_GLYPHS: usize = 512;
 const MAX_GLYPH_BYTES: usize = 2 * 1024 * 1024;
 
 #[derive(Default)]
-struct Glyphs {
+pub(crate) struct Glyphs {
     entries: HashMap<(char, i32), (Metrics, Vec<u8>)>,
     order: VecDeque<(char, i32)>,
     bytes: usize,
@@ -89,6 +89,19 @@ fn blend_glyph(pixels: &mut [u8], w: i32, h: i32, left: i32, top: i32,
 }
 
 fn raster_cached(text: &str, width: i32, scale: i32, cache: &mut Glyphs) -> Option<Vec<u8>> {
+    raster_layout(text, width, scale, cache, false)
+}
+
+/// The existing premultiplied white coverage raster, centered for SSD titles.
+/// The caller supplies the text-only clip width, excluding window controls.
+pub(crate) fn centered_text_rgba(text: &str, width: i32, scale: i32, cache: &mut Glyphs) -> Option<Vec<u8>> {
+    if width <= 0 || !(1..=MAX_SCALE).contains(&scale) { return None; }
+    let bytes = i64::from(width) * i64::from(HEIGHT) * i64::from(scale).pow(2) * 4;
+    if bytes > 8 * 1024 * 1024 { return None; }
+    raster_layout(text, width, scale, cache, true)
+}
+
+fn raster_layout(text: &str, width: i32, scale: i32, cache: &mut Glyphs, centered: bool) -> Option<Vec<u8>> {
     let font = font()?;
     let (w, h) = (width * scale, HEIGHT * scale);
     let mut pixels = vec![0u8; (w * h * 4) as usize];
@@ -97,23 +110,29 @@ fn raster_cached(text: &str, width: i32, scale: i32, cache: &mut Glyphs) -> Opti
     let mut pen = 3.0 * scale as f32;
     let end = (w - 3 * scale) as f32;
     // Measure advances once, reserving room for an ellipsis on overflow.
-    let chars: Vec<_> = text.chars().take(192).map(|ch| {
+    let mut characters = text.chars();
+    let chars: Vec<_> = characters.by_ref().take(192).map(|ch| {
         let ch = if font.lookup_glyph_index(ch) == 0 { '?' } else { ch };
         (ch, font.metrics(ch, px).advance_width)
     }).collect();
     let dots = if font.lookup_glyph_index('…') != 0 { '…' } else { '.' };
     let dots_width = font.metrics(dots, px).advance_width;
-    let truncate = pen + chars.iter().map(|(_, width)| *width).sum::<f32>() > end;
+    let truncate = pen + chars.iter().map(|(_, width)| *width).sum::<f32>() > end
+        || (centered && characters.next().is_some());
     let mut glyphs = Vec::new();
     for (ch, advance) in chars {
         if pen + advance > end - if truncate { dots_width } else { 0.0 } { break; }
         glyphs.push((ch, pen));
         pen += advance;
     }
-    if truncate && pen + dots_width <= end { glyphs.push((dots, pen)); }
+    if truncate && pen + dots_width <= end {
+        glyphs.push((dots, pen));
+        pen += dots_width;
+    }
+    let shift = if centered { ((end - pen) * 0.5).max(0.0) } else { 0.0 };
     for (ch, x) in glyphs {
         cache.with_glyph(font, ch, scale, |metrics, bitmap| {
-            let left = x.round() as i32 + metrics.xmin;
+            let left = (x + shift).round() as i32 + metrics.xmin;
             let top = baseline - metrics.ymin - metrics.height as i32;
             blend_glyph(&mut pixels, w, h, left, top, metrics.width, metrics.height, bitmap);
         });
@@ -157,6 +176,30 @@ impl Labels {
 mod tests {
     use super::*;
     use super::blend_glyph as blit_coverage;
+
+    #[test]
+    fn centered_title_uses_shared_glyphs_and_reserves_ellipsis_for_overflow() {
+        let mut glyphs = Glyphs::default();
+        let pixels = centered_text_rgba("Marshmallow", 256, 1, &mut glyphs).unwrap();
+        let xs: Vec<_> = pixels.chunks_exact(4).enumerate()
+            .filter_map(|(i, p)| (p[3] > 0).then_some((i % 256) as i32)).collect();
+        assert!(!xs.is_empty());
+        assert!((xs.iter().min().unwrap() + xs.iter().max().unwrap() - 255).abs() <= 5);
+        let misses = glyphs.misses;
+        centered_text_rgba("Marshmallow", 300, 1, &mut glyphs).unwrap();
+        assert_eq!(glyphs.misses, misses, "SSD shares coverage when its width changes");
+        let short = centered_text_rgba(&"A".repeat(192), 3200, 1, &mut glyphs).unwrap();
+        let long = centered_text_rgba(&"A".repeat(193), 3200, 1, &mut glyphs).unwrap();
+        assert_ne!(short, long, "bounded titles still mark omitted characters with ellipsis");
+    }
+
+    #[test]
+    fn centered_text_supports_wide_ssd_buffers_but_bounds_physical_allocation() {
+        let pixels = centered_text_rgba("Wide display", 20_000, 1, &mut Glyphs::default()).unwrap();
+        assert!(pixels.chunks_exact(4).any(|pixel| pixel[3] > 0));
+        assert!(centered_text_rgba("Too large", i32::MAX, 4, &mut Glyphs::default()).is_none());
+        assert!(centered_text_rgba("Too large", 65_536, 4, &mut Glyphs::default()).is_none());
+    }
 
     // Pre-change implementation, retained as an independent pixel reference.
     fn raster(text: &str, width: i32, scale: i32) -> Option<Vec<u8>> {

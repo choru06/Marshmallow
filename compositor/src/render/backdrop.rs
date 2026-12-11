@@ -408,17 +408,7 @@ where
         let Some(toplevel) = window.toplevel() else {
             continue;
         };
-        // Match the pivot used by scene_window_elements. Clipped windows do
-        // not use this pose; compose applies it only to Scaled elements.
-        let opening = scene.window_fades.entering.iter()
-            .find(|(candidate, _)| candidate == *window)
-            .map(|(_, alpha)| crate::wm::animation::open_scale(*alpha))
-            .filter(|factor| *factor < 1.0)
-            .and_then(|factor| {
-                let x = location.x.checked_add(window.geometry().size.w / 2)?;
-                let y = location.y.checked_add(window.geometry().size.h / 2)?;
-                Some((super::checked_physical_point((x, y).into(), scale)?, f64::from(factor)))
-            });
+        let opening = super::scene_opening_pose(scene, window, location, scale);
         let mut surfaces = surface_origins(toplevel.wl_surface(), render_location, scale);
         for (popup, offset) in PopupManager::popups_for_surface(toplevel.wl_surface()) {
             let offset = (window.geometry().loc + offset - popup.geometry().loc)
@@ -437,6 +427,26 @@ where
         );
     }
     result
+}
+
+/// Blur remains inside the same transformed/cropped client pixels as its
+/// surface. Compositor-owned titlebars and depth effects never request blur.
+fn surface_regions<R>(element: &SceneElement<R>, candidate: &Candidate, scale: Scale<f64>,
+    output: Rectangle<i32, Physical>) -> Option<Vec<Rectangle<i32, Physical>>>
+where R: Renderer + ImportAll + ImportMem, R::TextureId: 'static {
+    if !matches!(element, SceneElement::Surface(_) | SceneElement::Clipped(_) | SceneElement::Scaled(_)
+        | SceneElement::SsdClient(_) | SceneElement::SsdOverlay(_)) { return None; }
+    let visible = element.geometry(scale);
+    Some(if let Some(rects) = &candidate.rects {
+        rects.iter().filter_map(|rect| {
+            let rect = match (element, candidate.opening) {
+                (SceneElement::Scaled(_) | SceneElement::SsdClient(_) | SceneElement::SsdOverlay(_), Some((center, factor))) =>
+                    rescaled_region_in_physical(*rect, candidate.origin, scale, center, factor),
+                _ => region_in_physical(*rect, candidate.origin, scale),
+            }?;
+            rect.intersection(visible)?.intersection(output)
+        }).collect()
+    } else { visible.intersection(output).into_iter().collect() })
 }
 
 /// Insert from back to front. Each offscreen read sees the already processed
@@ -480,32 +490,12 @@ where
         brightness: appearance.blur_brightness,
     };
     for index in (0..elements.len()).rev() {
-        if !matches!(
-            elements[index],
-            SceneElement::Surface(_) | SceneElement::Clipped(_) | SceneElement::Scaled(_)
-        ) {
-            continue;
-        }
         let Some((_, candidate)) = candidates.iter().find(|(id, _)| id == elements[index].id())
         else {
             continue;
         };
         let visible = elements[index].geometry(scale);
-        let regions: Vec<_> = if let Some(rects) = &candidate.rects {
-            rects
-                .iter()
-                .filter_map(|rect| {
-                    let rect = match (&elements[index], candidate.opening) {
-                        (SceneElement::Scaled(_), Some((center, factor))) =>
-                            rescaled_region_in_physical(*rect, candidate.origin, scale, center, factor),
-                        _ => region_in_physical(*rect, candidate.origin, scale),
-                    }?;
-                    rect.intersection(visible)?.intersection(output)
-                })
-                .collect()
-        } else {
-            visible.intersection(output).into_iter().collect()
-        };
+        let Some(regions) = surface_regions(&elements[index], candidate, scale, output) else { continue; };
         let Some(bounds) = regions.iter().copied().reduce(|a, b| a.merge(b)) else {
             continue;
         };
@@ -668,6 +658,53 @@ where
 mod tests {
     use super::*;
     use smithay::utils::{Physical, Rectangle};
+
+    #[test]
+    fn ssd_backdrop_uses_combined_opening_pivot_and_never_blurs_chrome_or_root_overflow() {
+        let mut server = crate::test_support::TestServer::new();
+        let mut client = server.connect();
+        let window = server.ssd_window(&mut client, 200, 160);
+        window.xdg.set_window_geometry(10, 50, 180, 100);
+        window.surface.commit();
+        server.roundtrip(&mut client);
+        server.state.space.map_element(window.window.clone(), (100, 100), false);
+        let cursor = super::super::CursorPaint::default();
+        let thumbnails = super::super::ThumbnailPaint::default();
+        let titlebars = crate::ssd::Titlebars::default();
+        let mut scene = Scene {
+            output: &server.state.output, space: &server.state.space,
+            usable: Rectangle::from_size((800, 600).into()), viewport_offset: 0,
+            strip_settle_offsets: vec![], strip_preview: None, close_frames: vec![],
+            window_fades: Default::default(), windows: vec![&window.window], fullscreen: vec![],
+            lock: None, cursor: None, named_cursor: None, cursor_paint: &cursor,
+            cursor_size: 24, cursor_theme: None, dnd_icon: None, previews: [None, None],
+            assist_cards: vec![], thumbnail_paint: &thumbnails, overview: None, overview_exit: None,
+            wallpaper: None, focus_ring: None, ssd_titlebars: Some(&titlebars), ssd_hover: None,
+        };
+        scene.window_fades.entering.push((window.window.clone(), 0.1));
+        let mut renderer = PixmanRenderer::new().unwrap();
+        for (factor, expected_center) in [(1.0, (190, 134)), (1.25, (238, 168)), (1.5, (285, 201)), (2.0, (380, 268))] {
+            let scale = Scale::from(factor);
+            let opening = super::super::scene_opening_pose(&scene, &window.window, (100, 100).into(), scale);
+            assert_eq!(opening.unwrap().0, expected_center.into(), "SSD pivot includes the titlebar");
+            let root = super::super::native_root((100, 100).into(), (10, 50).into(), scale).unwrap();
+            let candidate = Candidate {
+                surface: window.server_surface.clone(), origin: root.to_f64(), opening,
+                rects: Some(vec![Rectangle::new((-100, -100).into(), (500, 500).into())]),
+            };
+            let surfaces = super::super::scene_window_elements(&mut renderer, &scene, &window.window, scale, 1.0);
+            let element = surfaces.iter().find(|element| matches!(element, SceneElement::SsdClient(_))).unwrap();
+            let output = Rectangle::new((0, 0).into(), (1600, 1200).into());
+            assert_eq!(surface_regions(element, &candidate, scale, output), Some(vec![element.geometry(scale)]),
+                "explicit blur rectangles must clip to the posed client, excluding its root-buffer overflow");
+            let mut chrome = Vec::new();
+            super::super::append_live_titlebar(&mut renderer, &mut chrome, &scene, &window.window,
+                scale, 1.0, Some(element.geometry(scale)));
+            let chrome = chrome.iter().find(|element| matches!(element, SceneElement::Titlebar(_))).unwrap();
+            assert!(surface_regions(chrome, &candidate, scale, output).is_none(), "chrome never becomes a blur candidate");
+            assert_eq!(chrome.geometry(scale).loc.y + chrome.geometry(scale).size.h, element.geometry(scale).loc.y);
+        }
+    }
 
     #[test]
     fn backdrop_raster_keeps_exact_physical_geometry_at_every_scale() {

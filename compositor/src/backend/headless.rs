@@ -118,11 +118,12 @@ impl HeadlessBackend {
     /// Preserve close snapshots in storage owned by the active renderer.
     pub fn capture_close_texture(&mut self, window: &smithay::desktop::Window,
         size: smithay::utils::Size<i32, smithay::utils::Logical>,
+        decoration: Option<crate::snapshot::CloseDecoration<'_>>,
     ) -> Result<crate::snapshot::CloseTexture, String> {
         match &mut self.target {
-            RenderTarget::Pixman { renderer, .. } => crate::snapshot::CloseTexture::capture_pixman(renderer, window, size),
+            RenderTarget::Pixman { renderer, .. } => crate::snapshot::CloseTexture::capture_pixman(renderer, window, size, decoration),
             RenderTarget::Gles { renderer, .. } | RenderTarget::GlesDirect { renderer, .. } =>
-                crate::snapshot::CloseTexture::capture_gles(renderer, window, size),
+                crate::snapshot::CloseTexture::capture_gles(renderer, window, size, decoration),
         }
     }
 

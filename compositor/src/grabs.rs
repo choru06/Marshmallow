@@ -34,7 +34,7 @@ use smithay::{
 use crate::{
     shell::window_size_limits,
     state::State,
-    wm::{geometry::{anchored_origin, keep_reachable, resize_rect, restore_drag_origin, Edges, SizeLimits}, magnet::magnetic_origin},
+    wm::{geometry::{anchored_origin, resize_rect, restore_drag_origin, Edges, SizeLimits}, magnet::magnetic_origin},
 };
 
 mod touch;
@@ -279,6 +279,7 @@ impl MoveGrab {
             drag.pointer = location;
         }
         self.has_motion |= location != self.start.location;
+        if location != self.start.location { state.last_titlebar_click = None; }
         let location = self.move_origin(state, location);
         state.space.map_element(self.window.clone(), location, true);
         state.sync_space();
@@ -308,7 +309,7 @@ impl MoveGrab {
         let delta = pointer - self.start.location;
         let wanted = (self.initial_location.to_f64() + delta).to_i32_round();
         let area = state.usable_area();
-        let raw = keep_reachable(wanted, self.original.size, area);
+        let raw = crate::shell::keep_window_reachable(&self.window, wanted, self.original.size, area);
         let distance = state.config.window_magnet_distance;
         // An explicit custom-zone gesture (including gaps between zones) or
         // active edge-drop preview owns placement; never compete with it.
@@ -327,7 +328,10 @@ impl MoveGrab {
                     toplevel.with_pending_state(|pending| pending.states.contains(xdg_toplevel::State::Fullscreen))))
                 .filter_map(|window| state.space.element_geometry(window))
                 .take(64).collect();
-            magnetic_origin(raw, self.original.size, area, &peers, distance)
+            let magnetic = magnetic_origin(raw, self.original.size, area, &peers, distance);
+            if crate::ssd::window_has_ssd(&self.window, false) {
+                crate::shell::keep_window_reachable(&self.window, magnetic, self.original.size, area)
+            } else { magnetic }
         }
     }
 }
@@ -712,7 +716,10 @@ impl State {
             false
         };
         if restored {
-            let location = restore_drag_origin(rendered, original.size, start.location, self.usable_area());
+            let restored = restore_drag_origin(rendered, original.size, start.location, self.usable_area());
+            let location = if crate::ssd::window_has_ssd(&window, false) {
+                crate::shell::keep_window_reachable(&window, restored, original.size, self.usable_area())
+            } else { restored };
             self.space.map_element(window.clone(), location, true);
         }
         let initial_location = self.space.element_location(&window)?;

@@ -75,6 +75,9 @@ impl State {
             if let Some(icon) = self.compositor_cursor_override {
                 return CursorImageStatus::Named(icon);
             }
+            if !self.pointer_locked() && self.overview.is_none() {
+                if let Some(icon) = self.ssd_hover_cursor { return CursorImageStatus::Named(icon); }
+            }
         }
         self.cursor_status.clone()
     }
@@ -91,7 +94,8 @@ impl State {
     pub(crate) fn software_named_cursor(&self) -> bool {
         self.pointer_constrained() || self.backend.is_native_output()
             || (self.config.cursor.theme.is_some() || self.inherited_cursor_theme.is_some())
-            || (matches!(self.backend, Backend::Headless(_)) && self.compositor_cursor_override.is_some())
+            || (matches!(self.backend, Backend::Headless(_))
+                && (self.compositor_cursor_override.is_some() || self.ssd_hover_cursor.is_some()))
     }
 
     pub(crate) fn pointer_locked(&self) -> bool {

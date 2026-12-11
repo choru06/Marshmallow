@@ -119,6 +119,8 @@ macro_rules! scene {
         let assist = $state.snap_assist_scene();
         let target = assist.map(|(_, target, _)| target).or_else(|| $state.snap_preview_rect());
         Scene {
+            ssd_titlebars: Some(&$state.ssd_titlebars),
+            ssd_hover: $state.ssd_hover.clone(),
             output: &$state.output,
             space: &$state.space,
             usable: $state.usable_area(),
@@ -422,6 +424,8 @@ impl State {
             || (!extra.dirty && !(pending && extra.lock_epoch != Some(epoch))) { return; }
         extra.dirty = false;
         let scene = Scene {
+            ssd_titlebars: Some(&self.ssd_titlebars),
+            ssd_hover: self.ssd_hover.clone(),
             usable, viewport_offset, strip_settle_offsets, window_fades, close_frames,
             strip_preview: None,
             output: &extra.output,
@@ -495,6 +499,8 @@ impl State {
         let focused_window = self.focused_window();
         let Some(extra) = self.extra_outputs.get_mut(index) else { return };
         let scene = Scene {
+            ssd_titlebars: Some(&self.ssd_titlebars),
+            ssd_hover: self.ssd_hover.clone(),
             usable, viewport_offset, strip_settle_offsets, window_fades, close_frames,
             strip_preview: None,
             output: &extra.output, space: &self.space,
@@ -551,6 +557,8 @@ impl State {
             return Err("unknown screencopy output index".into());
         };
         let scene = Scene {
+            ssd_titlebars: Some(&self.ssd_titlebars),
+            ssd_hover: self.ssd_hover.clone(),
             usable,
             viewport_offset,
             strip_settle_offsets,

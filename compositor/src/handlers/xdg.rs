@@ -32,6 +32,7 @@ use tracing::warn;
 use crate::{
     grabs::{self, ResizeStart},
     state::State,
+    shell::{ssd_client_rect, window_is_fullscreen, window_is_maximized},
     wm::geometry::Edges,
 };
 
@@ -175,7 +176,9 @@ impl XdgShellHandler for State {
         match self.window_for_surface(surface.wl_surface()) {
             Some(window) if self.stack.contains(&window) => self.set_maximized(&window, true),
             _ => {
-                let size = self.usable_area().size;
+                let size = self.window_for_surface(surface.wl_surface())
+                    .map(|window| ssd_client_rect(&window, self.usable_area(), window_is_fullscreen(&window)).size)
+                    .unwrap_or_else(|| self.usable_area().size);
                 surface.with_pending_state(|state| {
                     state.states.set(xdg_toplevel::State::Maximized);
                     state.size = Some(size);
@@ -302,16 +305,21 @@ impl State {
         (size.w.max(1), size.h.max(1)).into()
     }
 
+    fn window_toplevel_bounds(&self, window: &Window) -> smithay::utils::Size<i32, smithay::utils::Logical> {
+        ssd_client_rect(window, smithay::utils::Rectangle::new((0, 0).into(), self.toplevel_bounds()), false).size
+    }
+
     /// Re-advertise `configure_bounds` after the usable output area changed.
     pub(crate) fn refresh_toplevel_bounds(&mut self) {
-        let bounds = self.toplevel_bounds();
-        let toplevels: Vec<ToplevelSurface> = self
+        let windows: Vec<Window> = self
             .stack
             .all()
             .chain(self.unmapped.iter())
-            .filter_map(|window| window.toplevel().cloned())
+            .cloned()
             .collect();
-        for toplevel in toplevels {
+        for window in windows {
+            let Some(toplevel) = window.toplevel() else { continue; };
+            let bounds = self.window_toplevel_bounds(&window);
             let changed = toplevel.with_pending_state(|state| {
                 let changed = state.bounds != Some(bounds);
                 state.bounds = Some(bounds);
@@ -321,6 +329,29 @@ impl State {
                 toplevel.send_pending_configure();
             }
         }
+    }
+
+    /// Decoration mode becomes current with an acknowledged surface commit.
+    /// Initial maximized clients may only negotiate SSD after their first
+    /// configure, so refresh their client size before mapping the first buffer.
+    pub(crate) fn refresh_unmapped_ssd_geometry(&self, window: &Window) {
+        let changed_mode = crate::shell::record_committed_ssd_mode(window);
+        // An always-CSD window keeps its original configure transaction.
+        // A formerly SSD window must release its previously reserved chrome.
+        if !crate::ssd::window_has_ssd(window, false) && !changed_mode { return; }
+        let Some(toplevel) = window.toplevel() else { return; };
+        let fullscreen = window_is_fullscreen(window);
+        let bounds = self.window_toplevel_bounds(window);
+        let size = if fullscreen { Some(self.output_geometry().size) }
+            else if window_is_maximized(window) { Some(ssd_client_rect(window, self.usable_area(), false).size) }
+            else { None };
+        let changed = toplevel.with_pending_state(|state| {
+            let changed = state.bounds != Some(bounds) || size.is_some_and(|size| state.size != Some(size));
+            state.bounds = Some(bounds);
+            if size.is_some() { state.size = size; }
+            changed
+        });
+        if changed && toplevel.is_initial_configure_sent() { toplevel.send_pending_configure(); }
     }
 
     /// Initial configure, mapping and unmapping of toplevels; popup configure.
@@ -343,7 +374,7 @@ impl State {
                 {
                     use crate::window_rules::InitialMode;
                     let fullscreen_size = self.output_geometry().size;
-                    let maximized_size = self.usable_area().size;
+                    let maximized_size = ssd_client_rect(&window, self.usable_area(), false).size;
                     toplevel.with_pending_state(|state| {
                         let client_maximized = state.states.contains(xdg_toplevel::State::Maximized);
                         let client_fullscreen = state.states.contains(xdg_toplevel::State::Fullscreen);
@@ -371,8 +402,9 @@ impl State {
                     });
                 }
                 toplevel.send_configure();
-            } else if has_buffer(surface) {
-                self.map_window(window);
+            } else {
+                self.refresh_unmapped_ssd_geometry(&window);
+                if has_buffer(surface) { self.map_window(window); }
             }
             return;
         }
@@ -386,6 +418,7 @@ impl State {
             if !has_buffer(surface) {
                 self.unmap_window(&window);
             } else {
+                self.reconcile_committed_decoration(&window);
                 self.reconcile_committed_snap_limits(&window);
                 self.auto_layout_hints_changed(&window);
             }
