@@ -1101,7 +1101,7 @@ impl VkmsOutput {
                     device: ProbeDevice(device.0.try_clone()?), plan,
                     buffers: [None, None], front: 0, disable: None,
                     last_flip: None, extended_sequence: 0, monotonic, pending: None,
-                    poisoned: false, lease: None, vrr: VrrState::default(), cursor: HwCursor::default(), plane_formats: Vec::new(),
+                    poisoned: false, parked: false, lease: None, vrr: VrrState::default(), cursor: HwCursor::default(), plane_formats: Vec::new(),
                     #[cfg(feature = "native-session")]
                     seat_device: seat_device.clone(),
                     #[cfg(feature = "native-session")]
