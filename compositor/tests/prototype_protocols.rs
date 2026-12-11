@@ -1287,6 +1287,160 @@ fn backdrop_blur_lock_rejects_capture_and_retires_prelock_frames() {
     assert_blurred_split(&capture_pixels(&comp, &mut queue, &mut state));
 }
 
+const RULE_BLUR_APP: &str = "org.marshmallow.rule-blur";
+
+fn rule_blur_config(global_blur: bool, rule: &str) -> String {
+    format!("{}shadow_enabled = false\n[[window_rule]]\napp_id = \"{RULE_BLUR_APP}\"\nsize = [160, 120]\ncenter = true\n{rule}",
+        blur_config(global_blur))
+}
+
+/// Maps a translucent 160x120 client that never binds ext-background-effect.
+fn map_rule_blur_window(
+    comp: &Compositor, queue: &mut EventQueue<ClientState>, state: &mut ClientState,
+) -> (WlSurface, XdgSurface, XdgToplevel, File, WlBuffer) {
+    let qh = queue.handle();
+    let surface = state.compositor.as_ref().unwrap().create_surface(&qh, ());
+    let xdg = state.wm_base.as_ref().unwrap().get_xdg_surface(&surface, &qh, ());
+    let toplevel = xdg.get_toplevel(&qh, ());
+    toplevel.set_app_id(RULE_BLUR_APP.into());
+    surface.commit();
+    queue.roundtrip(state).unwrap();
+    assert_eq!(state.xdg_configure_size, Some((160, 120)));
+    let (file, buffer) = create_shm_buffer(
+        &comp.runtime_dir, "rule-glass.shm", state.shm.as_ref().unwrap(), &qh,
+        160, 120, wl_shm::Format::Argb8888, [64, 64, 64, 64],
+    );
+    surface.attach(Some(&buffer), 0, 0);
+    surface.damage_buffer(0, 0, 160, 120);
+    surface.commit();
+    queue.roundtrip(state).unwrap();
+    (surface, xdg, toplevel, file, buffer)
+}
+
+fn rule_blur_capture(global_blur: bool, rule: &str) -> CapturedPixels {
+    let comp = Compositor::start_with_config(&["--size", "320x240"], &rule_blur_config(global_blur, rule));
+    let (mut queue, mut state) = comp.connect();
+    let scene = BlurScene::map(&comp, &mut queue, &mut state);
+    scene.overlay.attach(None, 0, 0);
+    scene.overlay.commit();
+    queue.roundtrip(&mut state).unwrap();
+    let _window = map_rule_blur_window(&comp, &mut queue, &mut state);
+    capture_pixels(&comp, &mut queue, &mut state)
+}
+
+fn seam_step(pixels: &CapturedPixels, y: usize) -> u8 {
+    pixels.pixel(159, y)[0].abs_diff(pixels.pixel(160, y)[0])
+}
+
+#[test]
+fn window_rule_blur_frosts_client_without_background_effect_protocol() {
+    let sharp = rule_blur_capture(true, "opacity = 0.8\nblur = false\n");
+    let blurred = rule_blur_capture(true, "opacity = 0.8\nblur = true\n");
+    for y in [90, 150] {
+        assert!(seam_step(&sharp, y) > 100, "unblurred seam must stay sharp at y={y}: {:?}", sharp.pixel(159, y));
+        assert!(seam_step(&blurred, y) + 60 < seam_step(&sharp, y),
+            "rule blur must mix the seam across the whole window at y={y}: {:?} vs {:?}",
+            blurred.pixel(159, y), blurred.pixel(160, y));
+    }
+    // Outside the window the desktop is untouched.
+    assert_eq!(blurred.pixel(159, 30), [0, 0, 255, 255]);
+    assert_eq!(blurred.pixel(160, 30), [255, 0, 0, 255]);
+}
+
+#[test]
+fn window_rule_blur_respects_global_disable() {
+    let pixels = rule_blur_capture(false, "opacity = 0.8\nblur = true\n");
+    assert!(seam_step(&pixels, 90) > 100, "blur_enabled = false must win over the rule");
+}
+
+#[test]
+fn window_rule_blur_false_suppresses_explicit_background_effect() {
+    let comp = Compositor::start_with_config(&["--size", "320x240"], &rule_blur_config(true, "blur = false\n"));
+    let (mut queue, mut state) = comp.connect();
+    let scene = BlurScene::map(&comp, &mut queue, &mut state);
+    scene.overlay.attach(None, 0, 0);
+    scene.overlay.commit();
+    queue.roundtrip(&mut state).unwrap();
+    let (surface, _xdg, _toplevel, _file, _buffer) = map_rule_blur_window(&comp, &mut queue, &mut state);
+    let qh = queue.handle();
+    let effect = state.background_effect_manager.as_ref().unwrap().get_background_effect(&surface, &qh, ());
+    let region = state.compositor.as_ref().unwrap().create_region(&qh, ());
+    region.add(0, 0, 160, 120);
+    effect.set_blur_region(Some(&region));
+    region.destroy();
+    surface.commit();
+    queue.roundtrip(&mut state).unwrap();
+    let pixels = capture_pixels(&comp, &mut queue, &mut state);
+    assert!(seam_step(&pixels, 90) > 100, "blur = false is the per-app escape hatch");
+}
+
+#[test]
+fn window_rule_blur_yields_to_explicit_client_region() {
+    let comp = Compositor::start_with_config(&["--size", "320x240"], &rule_blur_config(true, "blur = true\n"));
+    let (mut queue, mut state) = comp.connect();
+    let scene = BlurScene::map(&comp, &mut queue, &mut state);
+    scene.overlay.attach(None, 0, 0);
+    scene.overlay.commit();
+    queue.roundtrip(&mut state).unwrap();
+    let (surface, _xdg, _toplevel, _file, _buffer) = map_rule_blur_window(&comp, &mut queue, &mut state);
+    let qh = queue.handle();
+    let effect = state.background_effect_manager.as_ref().unwrap().get_background_effect(&surface, &qh, ());
+    let region = state.compositor.as_ref().unwrap().create_region(&qh, ());
+    region.add(0, 0, 160, 60);
+    effect.set_blur_region(Some(&region));
+    region.destroy();
+    surface.commit();
+    queue.roundtrip(&mut state).unwrap();
+    let pixels = capture_pixels(&comp, &mut queue, &mut state);
+    assert!(seam_step(&pixels, 90) < 100, "explicit region blurs its own rows");
+    assert!(seam_step(&pixels, 150) > 100, "rows outside the explicit region stay sharp");
+}
+
+#[test]
+fn window_rule_blur_is_hidden_by_lock() {
+    let comp = Compositor::start_with_setup(&["--size", "320x240"], &rule_blur_config(true, "opacity = 0.8\nblur = true\n"),
+        |runtime, command| {
+            command.arg("--screenshot").arg(runtime.join("rule-locked.png"))
+                .args(["--screenshot-after", "5"]);
+        });
+    let (mut queue, mut state) = comp.connect();
+    let scene = BlurScene::map(&comp, &mut queue, &mut state);
+    scene.overlay.attach(None, 0, 0);
+    scene.overlay.commit();
+    queue.roundtrip(&mut state).unwrap();
+    let _window = map_rule_blur_window(&comp, &mut queue, &mut state);
+    assert!(seam_step(&capture_pixels(&comp, &mut queue, &mut state), 90) < 100);
+    let qh = queue.handle();
+    let lock = state.lock_manager.as_ref().unwrap().lock(&qh, ());
+    let deadline = Instant::now() + TIMEOUT;
+    while !state.locked && Instant::now() < deadline {
+        queue.roundtrip(&mut state).unwrap();
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert!(state.locked);
+    let screenshot = comp.runtime_dir.join("rule-locked.png");
+    let deadline = Instant::now() + TIMEOUT;
+    let (info, pixels) = loop {
+        let decoded = (|| {
+            let file = File::open(&screenshot).ok()?;
+            let mut reader = png::Decoder::new(file).read_info().ok()?;
+            let mut pixels = vec![0; reader.output_buffer_size()];
+            let info = reader.next_frame(&mut pixels).ok()?;
+            pixels.truncate(info.buffer_size());
+            Some((info, pixels))
+        })();
+        if let Some(decoded) = decoded { break decoded; }
+        assert!(Instant::now() < deadline, "locked scene screenshot did not finish");
+        queue.roundtrip(&mut state).unwrap();
+        thread::sleep(Duration::from_millis(20));
+    };
+    let channels = if info.color_type == png::ColorType::Rgba { 4 } else { 3 };
+    assert!(pixels.chunks_exact(channels).all(|pixel| pixel[..3] == [0, 0, 0]),
+        "locked scene must show neither the window nor its rule blur");
+    lock.unlock_and_destroy();
+    queue.roundtrip(&mut state).unwrap();
+}
+
 struct StreamingHelper(Child);
 
 #[test]

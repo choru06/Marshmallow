@@ -223,6 +223,8 @@ struct WindowExtra {
     initial_rule: Option<crate::window_rules::RuleEffect>,
     /// Per-window opacity set by `[[window_rule]]`.
     rule_opacity: Option<f32>,
+    /// Per-window `[[window_rule]] blur`, refreshed on metadata/config changes.
+    rule_blur: Option<bool>,
     /// Whether `[[window_rule]]` explicitly pinned this window floating.
     rule_floating: bool,
     /// Sticky always-on-top; mirrors the stack's z-order flag.
@@ -252,6 +254,12 @@ pub(crate) fn capture_initial_window_rule(
     );
     with_extra(window, |extra| extra.initial_rule = Some(effect.clone()));
     effect
+}
+
+/// `Some(true)` asks for compositor-managed blur, `Some(false)` suppresses all
+/// backdrop blur for the window, `None` leaves it to the client protocol.
+pub(crate) fn window_rule_blur(window: &Window) -> Option<bool> {
+    with_extra(window, |extra| extra.rule_blur)
 }
 
 pub(crate) fn window_rule_opacity(window: &Window) -> f32 {
@@ -321,7 +329,11 @@ pub(crate) fn title_and_app_id(window: &Window) -> (String, String) {
     let Some(toplevel) = window.toplevel() else {
         return Default::default();
     };
-    with_states(toplevel.wl_surface(), |states| {
+    surface_title_and_app_id(toplevel.wl_surface())
+}
+
+pub(crate) fn surface_title_and_app_id(surface: &WlSurface) -> (String, String) {
+    with_states(surface, |states| {
         states
             .data_map
             .get::<XdgToplevelSurfaceData>()
@@ -853,6 +865,7 @@ impl State {
         with_extra(&window, |extra| {
             extra.ssd_mode = window_has_ssd(&window, false);
             extra.rule_opacity = rule_effect.opacity;
+            extra.rule_blur = rule_effect.blur;
             extra.rule_floating = rule_effect.is_floating();
             extra.pinned = rule_effect.is_pinned();
             extra.floating_before_pin = false;
@@ -1036,7 +1049,32 @@ impl State {
         }
     }
 
+    /// Re-evaluate `[[window_rule]] blur` for every window (config reload).
+    pub(crate) fn refresh_rule_blur(&mut self) {
+        let windows: Vec<Window> = self.stack.all().cloned().collect();
+        for window in windows {
+            self.refresh_window_rule_blur(&window);
+        }
+        self.needs_redraw = true;
+    }
+
+    fn refresh_window_rule_blur(&mut self, window: &Window) {
+        let (title, app_id) = title_and_app_id(window);
+        let blur = crate::window_rules::evaluate_rules(
+            &self.config.window_rules,
+            (!app_id.is_empty()).then_some(app_id.as_str()),
+            (!title.is_empty()).then_some(title.as_str()),
+        )
+        .blur;
+        if with_extra(window, |extra| std::mem::replace(&mut extra.rule_blur, blur)) != blur {
+            self.needs_redraw = true;
+        }
+    }
+
     pub fn refresh_toplevel_info(&mut self, window: &Window) {
+        if self.stack.contains(window) {
+            self.refresh_window_rule_blur(window);
+        }
         let (title, app_id) = title_and_app_id(window);
         self.refresh_overview_metadata(window, &title, &app_id);
         with_extra(window, |extra| {

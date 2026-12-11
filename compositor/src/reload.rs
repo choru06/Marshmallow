@@ -169,8 +169,9 @@ impl State {
         let outputs_changed = self.config.outputs != config.outputs;
         let appearance_changed = self.config.appearance != config.appearance;
         let cursor_changed = self.config.cursor != config.cursor;
-        let decoration_changed =
-            self.config.appearance.decoration_mode != config.appearance.decoration_mode;
+        let decoration_changed = self.config.appearance.decoration_mode != config.appearance.decoration_mode
+            || self.config.window_rules != config.window_rules;
+        let rules_changed = self.config.window_rules != config.window_rules;
         let gaps_changed = self.config.appearance.inner_gap != config.appearance.inner_gap
             || self.config.appearance.outer_gap != config.appearance.outer_gap;
         self.wallpaper_paint.reload();
@@ -202,6 +203,9 @@ impl State {
         }
         if decoration_changed {
             self.refresh_decoration_modes();
+        }
+        if rules_changed {
+            self.refresh_rule_blur();
         }
         if appearance_changed {
             self.needs_redraw = true;

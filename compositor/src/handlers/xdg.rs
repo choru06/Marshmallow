@@ -247,12 +247,14 @@ impl XdgShellHandler for State {
         if let Some(window) = self.window_for_surface(surface.wl_surface()) {
             self.refresh_toplevel_info(&window);
         }
+        self.renegotiate_decoration(&surface);
     }
 
     fn app_id_changed(&mut self, surface: ToplevelSurface) {
         if let Some(window) = self.window_for_surface(surface.wl_surface()) {
             self.refresh_toplevel_info(&window);
         }
+        self.renegotiate_decoration(&surface);
     }
 }
 delegate_xdg_shell!(State);
@@ -451,7 +453,7 @@ impl XdgDecorationHandler for State {
     // `[appearance] decoration_mode` decides the answer; the default keeps
     // every client decorating itself.
     fn new_decoration(&mut self, toplevel: ToplevelSurface) {
-        let mode = self.decoration_mode();
+        let mode = self.decoration_mode_for_toplevel(&toplevel);
         toplevel.with_pending_state(|state| state.decoration_mode = Some(mode));
     }
 
@@ -470,15 +472,48 @@ delegate_xdg_decoration!(State);
 
 impl State {
     fn decoration_mode(&self) -> DecorationMode {
-        match self.config.appearance.decoration_mode {
+        Self::preference_mode(self.config.appearance.decoration_mode)
+    }
+
+    fn preference_mode(preference: crate::focus_ring::DecorationPreference) -> DecorationMode {
+        match preference {
             crate::focus_ring::DecorationPreference::Client => DecorationMode::ClientSide,
             crate::focus_ring::DecorationPreference::Server => DecorationMode::ServerSide,
         }
     }
 
+    /// A matching `[[window_rule]] decoration_mode` wins over the global
+    /// `[appearance] decoration_mode`.
+    pub(crate) fn decoration_mode_for_toplevel(&self, toplevel: &ToplevelSurface) -> DecorationMode {
+        let (title, app_id) = crate::shell::surface_title_and_app_id(toplevel.wl_surface());
+        let effect = crate::window_rules::evaluate_rules(
+            &self.config.window_rules,
+            (!app_id.is_empty()).then_some(app_id.as_str()),
+            (!title.is_empty()).then_some(title.as_str()),
+        );
+        effect
+            .decoration_mode
+            .map_or_else(|| self.decoration_mode(), Self::preference_mode)
+    }
+
+    /// Re-evaluate one toplevel that already negotiated xdg-decoration (its
+    /// app_id or title may have arrived after `new_decoration`).
+    fn renegotiate_decoration(&mut self, toplevel: &ToplevelSurface) {
+        let mode = self.decoration_mode_for_toplevel(toplevel);
+        let changed = toplevel.with_pending_state(|state| {
+            if state.decoration_mode.is_none() || state.decoration_mode == Some(mode) {
+                return false;
+            }
+            state.decoration_mode = Some(mode);
+            true
+        });
+        if changed && toplevel.is_initial_configure_sent() {
+            toplevel.send_pending_configure();
+        }
+    }
+
     /// Re-negotiate decorations for live toplevels that own a decoration object.
     pub(crate) fn refresh_decoration_modes(&mut self) {
-        let mode = self.decoration_mode();
         let toplevels: Vec<ToplevelSurface> = self
             .stack
             .all()
@@ -486,16 +521,7 @@ impl State {
             .filter_map(|window| window.toplevel().cloned())
             .collect();
         for toplevel in toplevels {
-            let changed = toplevel.with_pending_state(|state| {
-                if state.decoration_mode.is_none() || state.decoration_mode == Some(mode) {
-                    return false;
-                }
-                state.decoration_mode = Some(mode);
-                true
-            });
-            if changed && toplevel.is_initial_configure_sent() {
-                toplevel.send_pending_configure();
-            }
+            self.renegotiate_decoration(&toplevel);
         }
     }
 }

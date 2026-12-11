@@ -1021,3 +1021,92 @@ fn recreating_popup_role_on_the_same_surface_starts_a_fresh_lifecycle() {
         server.pointer_release(BTN_LEFT);
     }
 }
+
+fn rule_decoration_window(
+    server: &mut TestServer, client: &mut crate::test_support::TestClient, app_id: &str, late_app_id: bool,
+) -> (
+    wayland_client::protocol::wl_surface::WlSurface,
+    wayland_protocols::xdg::shell::client::xdg_surface::XdgSurface,
+    wayland_protocols::xdg::decoration::zv1::client::zxdg_toplevel_decoration_v1::ZxdgToplevelDecorationV1,
+) {
+    use wayland_protocols::xdg::decoration::zv1::client::zxdg_toplevel_decoration_v1::Mode;
+    let qh = client.queue.handle();
+    let surface = client.data.compositor.as_ref().unwrap().create_surface(&qh, ());
+    let xdg = client.data.wm_base.as_ref().unwrap().get_xdg_surface(&surface, &qh, ());
+    let toplevel = xdg.get_toplevel(&qh, ());
+    let decoration = client.data.decoration_manager.as_ref().unwrap().get_toplevel_decoration(&toplevel, &qh, ());
+    decoration.set_mode(Mode::ClientSide);
+    if !late_app_id {
+        toplevel.set_app_id(app_id.into());
+    }
+    surface.commit();
+    server.roundtrip(client);
+    xdg.ack_configure(client.latest_configure(&xdg));
+    if late_app_id {
+        toplevel.set_app_id(app_id.into());
+        server.roundtrip(client);
+        xdg.ack_configure(client.latest_configure(&xdg));
+    }
+    let buffer = server.buffer(client, 200, 150);
+    xdg.set_window_geometry(0, 0, 200, 150);
+    surface.attach(Some(&buffer), 0, 0);
+    surface.damage_buffer(0, 0, 200, 150);
+    surface.commit();
+    server.roundtrip(client);
+    std::mem::forget(toplevel);
+    std::mem::forget(buffer);
+    (surface, xdg, decoration)
+}
+
+fn last_decoration_mode(
+    client: &crate::test_support::TestClient,
+    decoration: &wayland_protocols::xdg::decoration::zv1::client::zxdg_toplevel_decoration_v1::ZxdgToplevelDecorationV1,
+) -> Option<wayland_client::WEnum<wayland_protocols::xdg::decoration::zv1::client::zxdg_toplevel_decoration_v1::Mode>> {
+    client.data.decoration_configures.iter().rev().find(|(object, _)| object == decoration).map(|(_, mode)| *mode)
+}
+
+#[test]
+fn window_rule_decoration_mode_overrides_global_and_follows_reload() {
+    use crate::window_rules::{parse_window_rules, RawWindowRule};
+    use wayland_client::WEnum;
+    use wayland_protocols::xdg::decoration::zv1::client::zxdg_toplevel_decoration_v1::Mode;
+    let rule = |mode: &str| parse_window_rules(vec![RawWindowRule {
+        app_id: Some("kitty".into()), decoration_mode: Some(mode.into()), ..RawWindowRule::default()
+    }]).unwrap();
+    let mut server = TestServer::new();
+    server.state.config.window_rules = rule("server");
+    let mut client = server.connect();
+
+    let (kitty_surface, kitty_xdg, kitty) = rule_decoration_window(&mut server, &mut client, "kitty", false);
+    let (late_surface, _late_xdg, late) = rule_decoration_window(&mut server, &mut client, "kitty", true);
+    let (other_surface, _other_xdg, other) = rule_decoration_window(&mut server, &mut client, "firefox", false);
+    assert_eq!(last_decoration_mode(&client, &kitty), Some(WEnum::Value(Mode::ServerSide)));
+    assert_eq!(last_decoration_mode(&client, &late), Some(WEnum::Value(Mode::ServerSide)),
+        "an app_id that arrives after new_decoration must renegotiate");
+    assert_eq!(last_decoration_mode(&client, &other), Some(WEnum::Value(Mode::ClientSide)));
+    let ssd = |server: &TestServer, client: &crate::test_support::TestClient, surface| {
+        let window = server.state.window_for_surface(&server.surface(client, surface)).unwrap();
+        crate::ssd::window_has_ssd(&window, false)
+    };
+    assert!(ssd(&server, &client, &kitty_surface));
+    assert!(ssd(&server, &client, &late_surface));
+    assert!(!ssd(&server, &client, &other_surface));
+
+    // Hot reload: dropping the rule returns kitty to the global client mode.
+    server.state.config.window_rules = Vec::new();
+    server.state.refresh_decoration_modes();
+    server.roundtrip(&mut client);
+    kitty_xdg.ack_configure(client.latest_configure(&kitty_xdg));
+    kitty_surface.commit();
+    server.roundtrip(&mut client);
+    assert_eq!(last_decoration_mode(&client, &kitty), Some(WEnum::Value(Mode::ClientSide)));
+    assert!(!ssd(&server, &client, &kitty_surface));
+
+    // Reverse direction: global server, rule forces client.
+    server.state.config.appearance.decoration_mode = crate::focus_ring::DecorationPreference::Server;
+    server.state.config.window_rules = rule("client");
+    server.state.refresh_decoration_modes();
+    server.roundtrip(&mut client);
+    assert_eq!(last_decoration_mode(&client, &kitty), Some(WEnum::Value(Mode::ClientSide)));
+    assert_eq!(last_decoration_mode(&client, &other), Some(WEnum::Value(Mode::ServerSide)));
+}

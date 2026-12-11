@@ -166,6 +166,16 @@ impl BackdropRenderer for GlesRenderer {
     }
 }
 
+/// Per-window `[[window_rule]]` blur policy for a toplevel's surface tree.
+#[derive(Clone, Copy, Default)]
+struct WindowBlurRule {
+    blur: Option<bool>,
+    /// Leading entries of the surface list that belong to the toplevel itself.
+    root_surfaces: usize,
+    /// Rule or inactive opacity makes an opaque client see-through.
+    compositor_translucent: bool,
+}
+
 struct Candidate {
     surface: WlSurface,
     origin: Point<f64, Physical>,
@@ -331,12 +341,21 @@ where
     let mut collect = |surfaces: Vec<(WlSurface, Point<f64, Physical>)>,
                        raw: Vec<super::Element<R>>,
                        auto: bool,
-                       opening: Option<(Point<i32, Physical>, f64)>| {
-        for (surface, origin) in surfaces {
+                       opening: Option<(Point<i32, Physical>, f64)>,
+                       rule: WindowBlurRule| {
+        for (index, (surface, origin)) in surfaces.into_iter().enumerate() {
             let id = Id::from_wayland_resource(&surface);
             let Some(element) = raw.iter().find(|element| element.id() == &id) else {
                 continue;
             };
+            // `[[window_rule]] blur` governs the toplevel's own surface tree,
+            // not its popups.
+            let rule_blur = if index < rule.root_surfaces { rule.blur } else { None };
+            if rule_blur == Some(false) {
+                continue;
+            }
+            let rule_auto = rule_blur == Some(true);
+            let auto = auto || rule_auto;
             let explicit = background_effect::surface_has_blur_override(&surface);
             let rects = background_effect::surface_blur_rects(&surface);
             // An active explicit object (including a null/empty region) is
@@ -348,7 +367,9 @@ where
                 continue;
             }
             let geometry = element.geometry(scale);
-            if !explicit && element.alpha() >= 1.0 {
+            // Compositor-side opacity is applied after these probe elements,
+            // so a rule-blurred window with `opacity < 1` is still see-through.
+            if !explicit && element.alpha() >= 1.0 && !(rule_auto && rule.compositor_translucent) {
                 let local = Rectangle::from_size(geometry.size);
                 if local
                     .subtract_rects(element.opaque_regions(scale))
@@ -389,6 +410,7 @@ where
             raw,
             automatic && layer.layer() != Layer::Background,
             None,
+            WindowBlurRule::default(),
         );
     }
     for window in scene.windows.iter().chain(scene.fullscreen.iter()) {
@@ -414,6 +436,7 @@ where
         };
         let opening = super::scene_opening_pose(scene, window, location, scale);
         let mut surfaces = surface_origins(toplevel.wl_surface(), render_location, scale);
+        let root_surfaces = surfaces.len();
         for (popup, offset) in PopupManager::popups_for_surface(toplevel.wl_surface()) {
             let offset = (window.geometry().loc + offset - popup.geometry().loc)
                 .to_physical_precise_round(scale);
@@ -423,11 +446,23 @@ where
                 scale,
             ));
         }
+        let fullscreen = scene.fullscreen.contains(window);
+        let inactive = scene
+            .focus_ring
+            .as_ref()
+            .filter(|(_, _, focused)| focused.as_ref() != Some(window))
+            .map_or(1.0, |(_, appearance, _)| appearance.inactive_opacity);
+        let rule = WindowBlurRule {
+            blur: if fullscreen { None } else { crate::shell::window_rule_blur(window) },
+            root_surfaces: root_surfaces.min(surfaces.len()),
+            compositor_translucent: crate::shell::window_rule_opacity(window) < 1.0 || inactive < 1.0,
+        };
         collect(
             surfaces,
             window.render_elements::<super::Element<R>>(renderer, render_location, scale, 1.0),
             false,
             opening,
+            rule,
         );
     }
     result
