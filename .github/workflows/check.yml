@@ -309,6 +309,9 @@ jobs:
             echo "Native suite result: $?"
             QV4_FORCE_INTERPRETER=1 timeout --kill-after=5s 90s "$python" -B tests/shell_components.py --require-runtime --suite "$suite" --native-backtrace
             echo "Interpreter suite result: $?"
+            # Whether collecting garbage in steps is what breaks the JIT's stack.
+            QV4_GC_TIMELIMIT=0 timeout --kill-after=5s 90s "$python" -B tests/shell_components.py --require-runtime --suite "$suite" --native-backtrace
+            echo "Non-incremental GC suite result: $?"
           done <<< "$suites"
           # Also isolate the reported case when the log names one; a pass here
           # with a failing full-suite rerun points at stale state from earlier cases.

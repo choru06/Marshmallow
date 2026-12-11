@@ -350,7 +350,7 @@ function probeFixture() {
     const calls=[], later=[];
     const probeLogic=fs.readFileSync(path.join(__dirname,"../companion-shell/standalone/NightLightLogic.js"),"utf8");
     const Logic=new Function(probeLogic.replace(/^\.pragma library\s*/m, "")+"\nreturn {probeCommand,parseProbe,hyprctlCommand};")();
-    const s={standalone:true,compositor:"hyprland",destroying:false,installed:null,
+    const s={Quickshell:{env(){return null;}},standalone:true,compositor:"hyprland",destroying:false,installed:null,
         programs:{hyprsunset:"hyprsunset",hyprctl:"hyprctl",gammastep:"gammastep",wlsunset:"wlsunset"},
         probeGate:{active:false,launching:false,expired:false,finishing:false,output:"",exitOk:false},
         Logic,backend:"",choice:{liveAdjust:false},helper:{running:false},applied:0,external:false,
