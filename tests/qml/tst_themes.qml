@@ -242,7 +242,9 @@ Item {
             store.failSave();
             tryCompare(studio,"pairPending",false);
             compare(config.editingOptions.motionDessert,"mochi");
-            verify(apply.enabled);
+            // The failed cache must reload before another explicit save.
+            // Keep the action disabled during recovery, then retry the same selection.
+            tryVerify(() => !config.savingSettings && apply.enabled, 1000);
             apply.forceActiveFocus(Qt.TabFocusReason);
             keyClick(Qt.Key_Space);
             flush();

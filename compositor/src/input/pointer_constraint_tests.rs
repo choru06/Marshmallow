@@ -680,3 +680,48 @@ fn session_lock_takes_input_ownership_from_a_pointer_locked_application() {
         "locked desktop must not receive lock-screen clicks"
     );
 }
+
+#[test]
+fn malformed_relative_samples_leave_free_and_locked_pointer_unchanged() {
+    for locked in [false, true] {
+        let mut server = TestServer::new();
+        let mut client = server.connect();
+        let window = server.window(&mut client, 300, 200);
+        let start = position(&server, &window, 100.0, 80.0);
+        server.state.on_pointer_motion(start, 1);
+        let _relative = client.data.relative_pointer.as_ref().unwrap()
+            .get_relative_pointer(client.data.pointer.as_ref().unwrap(), &client.queue.handle(), ());
+        let _lock = locked.then(|| lock(&mut server, &mut client, &window, Lifetime::Persistent));
+        server.roundtrip(&mut client);
+        client.data.pointer_events.clear();
+        client.data.relative_motion.clear();
+
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 9_000_000.0, -9_000_000.0, f64::MAX] {
+            for axis in 0..4 {
+                let mut sample = [2.0, -1.0, 1.5, -0.5];
+                sample[axis] = bad;
+                server.state.on_relative_pointer_motion(RelativeMotionEvent {
+                    delta: (sample[0], sample[1]).into(),
+                    delta_unaccel: (sample[2], sample[3]).into(),
+                    utime: 2000,
+                }, 2);
+            }
+        }
+        server.roundtrip(&mut client);
+        assert_eq!(server.state.seat.get_pointer().unwrap().current_location(), start);
+        assert!(client.data.relative_motion.is_empty());
+        assert!(!client.data.pointer_events.iter()
+            .any(|event| matches!(event, wl_pointer::Event::Motion { .. })));
+
+        // The next valid sample must still be delivered without distortion.
+        server.state.on_relative_pointer_motion(RelativeMotionEvent {
+            delta: (2.0, -1.0).into(),
+            delta_unaccel: (1.5, -0.5).into(),
+            utime: 3000,
+        }, 3);
+        server.roundtrip(&mut client);
+        assert_eq!(client.data.relative_motion, vec![(2.0, -1.0, 1.5, -0.5)]);
+        let expected = if locked { start } else { start + Point::from((2.0, -1.0)) };
+        assert_eq!(server.state.seat.get_pointer().unwrap().current_location(), expected);
+    }
+}

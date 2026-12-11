@@ -19,7 +19,10 @@ ColumnLayout {
     property string recipeFilter: "all"
     property string recipeScope: "all"
     property string recipeMaterialTarget: "global"
-    readonly property string recipeTarget: recipeScope === "material" ? recipeMaterialTarget : "global"
+    property string recipeOpticalTarget: "global"
+    readonly property bool opticalScope: !!ThemeCatalog.opticalRecipeKey(recipeScope)
+    readonly property string recipeTarget: recipeScope === "material" ? recipeMaterialTarget
+        : opticalScope ? recipeOpticalTarget : "global"
     readonly property var recipeDraft: theme.themeComposition.draft
     readonly property var draftApplying: theme.themeComposition.applying
     readonly property var draftUndoStack: theme.themeComposition.undo
@@ -511,18 +514,35 @@ ColumnLayout {
                     text: "어두운 색상을 읽지 못해 밝게 표시"
                     color: studio.theme.berry
                 }
-                RowLayout {
+                GridLayout {
+                    id: heroActions
+                    objectName: "themeHeroActions"
                     Layout.fillWidth: true
-                    spacing: 8
+                    columnSpacing: 8
+                    rowSpacing: 8
+                    // Allocate by the actual font rather than splitting the row equally.
+                    readonly property real undoWidth: Math.max(48, Math.ceil(undoMetrics.advanceWidth) + 28)
+                    readonly property real saveWidth: saveButton.implicitWidth
+                    columns: width >= undoWidth + saveWidth + columnSpacing ? 2 : 1
+                    TextMetrics {
+                        id: undoMetrics
+                        text: undoButton.fullLabel
+                        font.family: studio.theme.fontFamily
+                        font.variableAxes: studio.theme.fontAxes(Font.DemiBold)
+                        font.pixelSize: studio.theme.typeScale.control
+                        font.weight: Font.DemiBold
+                    }
                     TouchButton {
+                        id: undoButton
                         objectName: "undoTheme"
                         theme: studio.theme
                         curve: 10
                         baseHeight: 48
                         Layout.fillWidth: true
-                        Layout.preferredWidth: 1
-                        text: "되돌리기"
-                        label: studio.theme.themeUndoLabel === "직전 설정" ? "직전 설정으로 되돌리기" : "‘" + studio.theme.themeUndoLabel + "’로 되돌리기"
+                        Layout.preferredWidth: heroActions.columns === 2 ? heroActions.undoWidth : 1
+                        readonly property string fullLabel: studio.theme.themeUndoLabel === "직전 설정" ? "직전 설정으로 되돌리기" : "‘" + studio.theme.themeUndoLabel + "’로 되돌리기"
+                        text: width >= heroActions.undoWidth ? fullLabel : "되돌리기"
+                        label: fullLabel
                         ToolTip.visible: hovered || visualFocus
                         ToolTip.text: label
                         enabled: !studio.composing && studio.theme.canUndoTheme === true
@@ -535,7 +555,7 @@ ColumnLayout {
                         curve: 10
                         baseHeight: 48
                         Layout.fillWidth: true
-                        Layout.preferredWidth: 1
+                        Layout.preferredWidth: heroActions.columns === 2 ? heroActions.saveWidth : 1
                         text: "꾸밈 저장"
                         Accessible.checkable: true
                         Accessible.checked: studio.saveOpen
@@ -546,6 +566,11 @@ ColumnLayout {
                                 lookName.forceActiveFocus(Qt.OtherFocusReason);
                         }
                     }
+                }
+                Caption {
+                    objectName: "themeUndoTarget"
+                    visible: undoButton.enabled && undoButton.text !== undoButton.fullLabel
+                    text: undoButton.fullLabel
                 }
                 RevealPanel {
                     objectName: "themeSaveReveal"
@@ -949,7 +974,7 @@ ColumnLayout {
         }
         GridLayout {
             objectName: "recipeMaterialTargets"
-            visible: studio.recipeScope === "material"
+            visible: studio.recipeScope === "material" || studio.opticalScope
             enabled: visible
             Layout.fillWidth: true
             columns: width >= 600 ? 5 : width >= 330 ? 3 : 2
@@ -967,12 +992,15 @@ ColumnLayout {
                     baseHeight: 48
                     curve: studio.corner(14)
                     text: (selected ? "✓ " : "") + modelData.name
-                    label: modelData.name + " 재질 가져오기"
+                    label: modelData.name + " " + studio.currentScope.name + " 가져오기"
                     accent: selected
                     Accessible.role: Accessible.RadioButton
                     Accessible.checkable: true
                     Accessible.checked: selected
-                    onClicked: studio.recipeMaterialTarget = modelData.id
+                    onClicked: {
+                        if (studio.opticalScope) studio.recipeOpticalTarget = modelData.id;
+                        else studio.recipeMaterialTarget = modelData.id;
+                    }
                 }
             }
         }
@@ -980,7 +1008,9 @@ ColumnLayout {
             objectName: "recipeScopeDescription"
             text: (studio.recipeScope === "material" && studio.recipeTarget !== "global"
                 ? "고른 부위의 재질만 바꿉니다. 다른 부위와 강도는 유지합니다."
-                : studio.currentScope.note)
+                : studio.opticalScope && studio.recipeTarget !== "global"
+                    ? "고른 부위의 " + studio.currentScope.name + "만 직접 지정합니다. 전체 강도와 다른 채널은 유지합니다."
+                    : studio.currentScope.note) + " 카드에서 적용할 모습을 미리 볼 수 있습니다."
         }
         Caption {
             visible: (studio.recipeScope === "material" || studio.recipeScope === "body") && studio.recipeTarget === "global"
@@ -1022,7 +1052,7 @@ ColumnLayout {
         GridLayout {
             objectName: "recipeFilter"
             Layout.fillWidth: true
-            columns: width >= 720 ? 7 : width >= 600 ? 4 : width >= 330 ? 3 : 2
+            columns: width >= 660 ? 7 : width >= 600 ? 4 : width >= 330 ? 3 : 2
             columnSpacing: 6
             rowSpacing: 6
             Repeater {
@@ -1567,8 +1597,11 @@ ColumnLayout {
                 }
             }
             Caption {
-                visible: studio.hasTranslucentSurface && !studio.blurAvailable
-                text: "배경 흐림 미지원 · 불투명 표시"
+                objectName: "themeBlurStatus"
+                visible: studio.hasTranslucentSurface
+                text: studio.blurAvailable ? qsTr("배경 흐림 활성 · 아크릴·유리 지원") : qsTr("배경 흐림 미지원 · 불투명 표시")
+                Accessible.role: Accessible.StaticText
+                Accessible.name: text
             }
         }
 

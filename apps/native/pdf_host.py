@@ -56,6 +56,7 @@ class PdfHost(AppHost):
         self._completion = FutureDelivery(self, self._finish)
         self._future = None
         self._done = None
+        self._closed = False
         self._documents = ()
         self._pages = ()
         self._index = -1
@@ -161,16 +162,26 @@ class PdfHost(AppHost):
             self._publish(*self._history.redo(), record=False)
 
     def _start(self, work, done, status):
-        if self.busy:
+        if self._closed or self.busy:
             return
-        self._future = self._pool.submit(work)
+        try:
+            future = self._pool.submit(work)
+        except (RuntimeError, OSError):
+            # submit() queues the job before starting its first thread. Never
+            # leave a rejected export to execute on a later request.
+            self._pool.shutdown(wait=False, cancel_futures=True)
+            self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='mallow-pdf')
+            self._status = 'PDF 작업을 시작하지 못했습니다. 다시 시도하세요.'
+            self.changed.emit()
+            return
+        self._future = future
         self._done = done
         self._status = status
+        self._completion.watch(future)
         self.changed.emit()
-        self._completion.watch(self._future)
 
     def _finish(self):
-        if self._future is None or not self._future.done():
+        if self._closed or self._future is None or not self._future.done():
             return
         future, done = self._future, self._done
         self._future = self._done = None
@@ -350,7 +361,11 @@ class PdfHost(AppHost):
         self._start(work, done, 'PDF를 저장하는 중입니다.')
 
     def wait_for_pdf(self):
+        if self._closed:
+            return
+        self._closed = True
         self._completion.close()
         self._pool.shutdown(wait=True)
+        self._future = self._done = None
         self._search_cache.clear()
         self.images.cache.publish((), (), self._revision + 1)

@@ -1095,6 +1095,22 @@ esac"""
                 self.assertEqual(reply, {"ok": True, "value": {"capture": expected}})
                 self.assertEqual(calls, [], "presence is checked without running the tools")
 
+    def test_portal_capture_check_asks_only_the_daemon(self):
+        env = {"MARSHMALLOW_STANDALONE": "1", "MARSHMALLOW_CAPTURE_BACKEND": "portal"}
+        tools = {"grim": "exit 0", "slurp": "exit 0"}
+        for body, expected in (("echo '{\"ok\":true,\"value\":{\"capture\":true}}'", True),
+                               ("echo '{\"ok\":true,\"value\":{\"capture\":false}}'", False),
+                               ("echo '{\"ok\":true,\"value\":true}'", False),
+                               ("echo not json", False), ("exit 1", False)):
+            with self.subTest(body=body):
+                reply, calls = self.bridge({**tools, "marshmallow-daemon": body}, "capture-check", env=env)
+                self.assertEqual(reply, {"ok": True, "value": {"capture": expected}})
+                self.assertEqual(calls, ["marshmallow-daemon --capture capture-check"])
+        # Without a daemon the portal is unavailable; grim never stands in for it.
+        reply, calls = self.bridge(tools, "capture-check", env=env)
+        self.assertEqual(reply, {"ok": True, "value": {"capture": False}})
+        self.assertEqual(calls, [])
+
     def test_dead_capture_command_is_gone(self):
         reply, calls = self.bridge({"spectacle": "exit 0"}, "capture")
         self.assertEqual(reply, {"ok": False, "error": "ValueError"})

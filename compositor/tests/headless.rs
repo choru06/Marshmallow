@@ -101,6 +101,8 @@ mod shift_drag;
 mod idle_frames;
 #[path = "headless/nested_render.rs"]
 mod nested_render;
+#[path = "headless/event_latency.rs"]
+mod event_latency;
 
 const OUTPUT_SIZE: (i32, i32) = (1280, 800);
 const TIMEOUT: Duration = Duration::from_secs(10);

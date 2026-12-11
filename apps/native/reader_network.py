@@ -37,60 +37,67 @@ print(json.dumps(rows if len(rows) <= 32 else []))
 """
 
 
-# A resolver with SIGKILL pending in uninterruptible kernel I/O must not
-# keep a Reader worker alive, nor allow repeated refreshes to spawn more.
+# Reserve admission before spawning. Keep unreaped resolvers tracked even
+# when SIGKILL is pending in uninterruptible kernel I/O. The same lock
+# protects both active lookups and the cleanup registry.
+_RESOLVER_SLOT = Lock()
 _UNREAPED_RESOLVERS = set()
-_RESOLVER_CLEANUP_LOCK = Lock()
 
 
 def _check_resolver_cleanup():
-    with _RESOLVER_CLEANUP_LOCK:
-        for child in tuple(_UNREAPED_RESOLVERS):
-            if child.poll() is not None:
-                _UNREAPED_RESOLVERS.remove(child)
-        if _UNREAPED_RESOLVERS:
-            raise TimeoutError('feed-dns-cleanup-timeout')
+    for child in tuple(_UNREAPED_RESOLVERS):
+        if child.poll() is not None:
+            _UNREAPED_RESOLVERS.remove(child)
+    if _UNREAPED_RESOLVERS:
+        raise TimeoutError('feed-dns-cleanup-timeout')
+
+
+def _retire_resolver(child):
+    try:
+        if child.poll() is None:
+            try:
+                child.kill()
+                child.wait(timeout=DNS_REAP_TIMEOUT)
+            except subprocess.TimeoutExpired as error:
+                raise TimeoutError('feed-dns-cleanup-timeout') from error
+            finally:
+                if child.poll() is None:
+                    _UNREAPED_RESOLVERS.add(child)
+    finally:
+        child.stdout.close()
 
 
 def _lookup(host, deadline):
-    _check_resolver_cleanup()
     _deadline_check(deadline)
-    # Popen.__exit__ waits without a deadline. Own the pipe and child
-    # explicitly so even a failed SIGKILL reap cannot trap the worker.
-    child = subprocess.Popen([sys.executable, '-I', '-S', '-c', _RESOLVER_CODE, host],
-                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                             stderr=subprocess.DEVNULL)
+    # Do not queue behind a stalled resolver, or admit two children through
+    # an empty cleanup registry. Release the slot on every failure path.
+    if not _RESOLVER_SLOT.acquire(blocking=False):
+        raise TimeoutError('feed-dns-busy')
     try:
-        # Short waits observe CLOCK_BOOTTIME after suspend as well as
-        # ordinary elapsed time; no late result is accepted after expiry.
-        while True:
-            try:
-                output, _ = child.communicate(timeout=min(0.25, _deadline_check(deadline)))
-                break
-            except subprocess.TimeoutExpired:
-                continue
+        _check_resolver_cleanup()
         _deadline_check(deadline)
-    finally:
+        # Popen.__exit__ can wait indefinitely. Own the child and pipe.
+        child = subprocess.Popen([sys.executable, '-I', '-S', '-c', _RESOLVER_CODE, host],
+                                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                 stderr=subprocess.DEVNULL)
         try:
-            if child.poll() is None:
+            # Short waits observe CLOCK_BOOTTIME after suspend.
+            while True:
                 try:
-                    child.kill()
-                    child.wait(timeout=DNS_REAP_TIMEOUT)
-                except subprocess.TimeoutExpired as error:
-                    with _RESOLVER_CLEANUP_LOCK:
-                        _UNREAPED_RESOLVERS.add(child)
-                    raise TimeoutError('feed-dns-cleanup-timeout') from error
-                except OSError:
-                    if child.poll() is None:
-                        with _RESOLVER_CLEANUP_LOCK:
-                            _UNREAPED_RESOLVERS.add(child)
-                    raise
+                    output, _ = child.communicate(timeout=min(0.25, _deadline_check(deadline)))
+                    break
+                except subprocess.TimeoutExpired:
+                    continue
+            _deadline_check(deadline)
         finally:
-            child.stdout.close()
-    if child.returncode != 0:
-        raise OSError('feed-dns-failed')
-    return tuple((family, kind, proto, name, tuple(address))
-                 for family, kind, proto, name, address in json.loads(output))
+            _retire_resolver(child)
+        if child.returncode != 0:
+            raise OSError('feed-dns-failed')
+        return tuple((family, kind, proto, name, tuple(address))
+                     for family, kind, proto, name, address in json.loads(output))
+    finally:
+        _RESOLVER_SLOT.release()
+
 
 def resolve(host, deadline=None):
     if deadline is None:

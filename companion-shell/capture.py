@@ -529,25 +529,7 @@ def edit_copy(filename, kind, rectangle=None, expected=None):
             os.close(directory)
 
 
-def capture_portal():
-    if (os.environ.get("MARSHMALLOW_STANDALONE") != "1"
-            or os.environ.get("MARSHMALLOW_CAPTURE_BACKEND") != "portal"):
-        raise CaptureError("invalid-options", "독립 세션의 Portal 캡처 모드를 먼저 선택하세요.")
-    from portal_picker import PortalCancelled, PortalUnavailable
-    from portal_capture import save_screenshot
-    try:
-        return save_screenshot(screenshot_folder, validate_image, lambda: CANCEL_REQUESTED)
-    except PortalCancelled as error:
-        raise CaptureCancelled() from error
-    except PortalUnavailable as error:
-        raise CaptureError("unavailable", "실행 중인 Screenshot Portal과 PyGObject를 확인하세요.") from error
-    except (ValueError, OSError) as error:
-        raise CaptureError("capture-failed", "Portal 캡처를 완료하지 못했습니다.") from error
-
-
 def main(args):
-    if args == ["capture-portal"]:
-        return capture_portal()
     if len(args) == 4 and args[0] == "capture-wayland":
         return capture(args[1], args[2], standalone=True, output_name=args[3])
     if len(args) == 3 and args[0] == "capture":

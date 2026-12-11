@@ -22,7 +22,7 @@ use smithay::input::keyboard::{
 };
 
 use crate::wm::{
-    animation::{DEFAULT_VIEWPORT_ANIMATION_MS, MAX_VIEWPORT_ANIMATION_MS, DEFAULT_WINDOW_ANIMATION_MS, MAX_WINDOW_ANIMATION_MS},
+    animation::{DEFAULT_VIEWPORT_ANIMATION_MS, MAX_VIEWPORT_ANIMATION_MS, DEFAULT_WINDOW_ANIMATION_MS, MAX_WINDOW_ANIMATION_MS, DEFAULT_WORKSPACE_ANIMATION_MS, MAX_WORKSPACE_ANIMATION_MS},
     batch_layout::BatchLayout,
     focus::FocusDirection,
     geometry::{FloatingAnchor, SnapSide, SnapZone, GridCell, ThirdSpan, TileMode, DEFAULT_VIEWPORT_COLUMNS, MAX_VIEWPORT_COLUMNS, ViewportWidth, ViewportWidthChange},
@@ -387,7 +387,11 @@ pub struct Config {
     pub viewport_columns: u8,
     pub viewport_animation_ms: u16,
     pub window_animation_ms: u16,
+    /// Directional workspace-switch glide; clamped to `0..=MAX_WORKSPACE_ANIMATION_MS`, 0 is instant.
+    pub workspace_animation_ms: u64,
     pub viewport_swipe: bool,
+    /// Three/four-finger touchpad swipes switch workspaces and toggle Overview.
+    pub touchpad_gestures: bool,
     pub viewport_boundary_resize: bool,
     pub strip_pointer_reorder: bool,
     /// Commands started once the compositor socket is ready (argv form).
@@ -436,7 +440,9 @@ impl Default for Config {
             viewport_columns: DEFAULT_VIEWPORT_COLUMNS,
             viewport_animation_ms: DEFAULT_VIEWPORT_ANIMATION_MS,
             window_animation_ms: DEFAULT_WINDOW_ANIMATION_MS,
+            workspace_animation_ms: DEFAULT_WORKSPACE_ANIMATION_MS,
             viewport_swipe: true,
+            touchpad_gestures: true,
             viewport_boundary_resize: true,
             strip_pointer_reorder: true,
             autostart: Vec::new(),
@@ -517,8 +523,12 @@ struct RawConfig {
     viewport_animation_ms: u16,
     #[serde(default = "default_window_animation_ms")]
     window_animation_ms: u16,
+    #[serde(default = "default_workspace_animation_ms")]
+    workspace_animation_ms: u64,
     #[serde(default = "default_true")]
     viewport_swipe: bool,
+    #[serde(default = "default_true")]
+    touchpad_gestures: bool,
     #[serde(default = "default_true")]
     viewport_boundary_resize: bool,
     #[serde(default = "default_true")]
@@ -585,6 +595,7 @@ struct RawBinding {
 fn default_viewport_columns() -> u8 { DEFAULT_VIEWPORT_COLUMNS }
 fn default_viewport_animation_ms() -> u16 { DEFAULT_VIEWPORT_ANIMATION_MS }
 fn default_window_animation_ms() -> u16 { DEFAULT_WINDOW_ANIMATION_MS }
+fn default_workspace_animation_ms() -> u64 { DEFAULT_WORKSPACE_ANIMATION_MS }
 
 fn default_true() -> bool {
     true
@@ -803,7 +814,9 @@ pub fn parse(text: &str) -> Result<Config, ConfigError> {
         viewport_columns: raw.viewport_columns,
         viewport_animation_ms: raw.viewport_animation_ms,
         window_animation_ms: raw.window_animation_ms,
+        workspace_animation_ms: raw.workspace_animation_ms.min(MAX_WORKSPACE_ANIMATION_MS),
         viewport_swipe: raw.viewport_swipe,
+        touchpad_gestures: raw.touchpad_gestures,
         viewport_boundary_resize: raw.viewport_boundary_resize,
         strip_pointer_reorder: raw.strip_pointer_reorder,
         autostart,
@@ -1885,6 +1898,13 @@ action = "snap-group-move-to-workspace-3""#,
     }
 
     #[test]
+    fn touchpad_gestures_default_on_and_reject_non_boolean() {
+        assert!(parse("").unwrap().touchpad_gestures);
+        assert!(!parse("touchpad_gestures = false").unwrap().touchpad_gestures);
+        assert!(parse("touchpad_gestures = 1").is_err());
+    }
+
+    #[test]
     fn viewport_swipe_can_be_disabled_and_rejects_non_boolean_values() {
         assert!(parse("").unwrap().viewport_swipe);
         assert!(!parse("viewport_swipe = false").unwrap().viewport_swipe);
@@ -1902,6 +1922,18 @@ action = "snap-group-move-to-workspace-3""#,
         }
         for invalid in ["-1", "501", "1.5", "true"] {
             assert!(parse(&format!("window_animation_ms = {invalid}")).is_err());
+        }
+    }
+
+    #[test]
+    fn workspace_animation_duration_defaults_and_clamps() {
+        assert_eq!(parse("").unwrap().workspace_animation_ms, 220);
+        for (input, expected) in [("0", 0), ("1", 1), ("220", 220), ("600", 600), ("601", 600), ("100000", 600)] {
+            let config = parse(&format!("workspace_animation_ms = {input}")).unwrap();
+            assert_eq!(config.workspace_animation_ms, expected);
+        }
+        for invalid in ["-1", "1.5", "true", "\"fast\""] {
+            assert!(parse(&format!("workspace_animation_ms = {invalid}")).is_err());
         }
     }
 

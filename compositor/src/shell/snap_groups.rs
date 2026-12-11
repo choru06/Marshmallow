@@ -14,7 +14,7 @@ use crate::{
     wm::{focus::FocusTarget, geometry::snap_rect, snap_groups::connected_members},
 };
 
-use super::{has_state, window_size_limits, with_extra, xdg_toplevel};
+use super::{has_state, window_frame_limits, with_extra, xdg_toplevel};
 
 impl State {
     fn snap_group_input_available(&self) -> bool {
@@ -103,7 +103,7 @@ impl State {
                 let side = with_extra(window, |extra| extra.placement.side())?;
                 // Use the snap target even when a client has not committed its
                 // resized buffer yet, as for region occupancy in Snap Assist.
-                let rect = snap_rect(usable, side, window_size_limits(window))?;
+                let rect = snap_rect(usable, side, window_frame_limits(window))?;
                 Some((window, rect))
             })
             .collect();

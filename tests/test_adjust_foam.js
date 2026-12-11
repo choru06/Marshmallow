@@ -13,7 +13,7 @@ function extract(name) {
 function fixture() {
     const queue = new Set();
     const s = {pressed:true,pointerArmed:true,releasePending:false,pointerInvalidated:false,
-        pointerContract:"first",contactEpoch:1,releaseEpoch:-1,value:2,commits:0};
+        terminalWriting:false,keyWriting:false,editEpoch:{},pointerContract:"first",contactEpoch:1,releaseEpoch:-1,value:2,commits:0};
     s.row = {syncingValue:false,presentationActive:true,enabled:true,visible:true,value:1,editContract:"first",
         reconcile(){if(!s.pressed && !s.releasePending)s.value=s.row.value},
         settled(v){s.commits++;s.row.value=v}};

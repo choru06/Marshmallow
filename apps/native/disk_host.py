@@ -66,8 +66,24 @@ class DiskHost(AppHost):
             return False
         self._cancel.clear()
         self._progress_count = 0
+        # ThreadPoolExecutor can enqueue before Thread.start() raises. A
+        # later successful submission must not run that rejected scan or
+        # publish its progress under the new request's cancellation state.
+        admission = Event()
+        accepted = False
+
+        def admitted_scan():
+            admission.wait()
+            if accepted:
+                return scan(path, self._cancel.is_set, progress=self._update_progress)
+
         try:
-            future = self._pool.submit(scan, path, self._cancel.is_set, progress=self._update_progress)
+            try:
+                future = self._pool.submit(admitted_scan)
+                accepted = True
+            finally:
+                # Release even on failure, before notifying reentrant observers.
+                admission.set()
         except RuntimeError:
             self._message('분석을 시작하지 못했습니다. 다시 시도하세요. 이전 결과는 유지됩니다.')
             return False

@@ -1018,7 +1018,11 @@ def run():
     parser.add_argument("--discard-damaged-journal", action="store_true",
                         help="recover --apply 전용: 비어 있거나 손상된 복구 기록을 옆에 보관하고 임시 폴더는 남김")
     parser.add_argument("--rollback-token", help="rollback 미리보기의 검증 토큰")
-    parser.add_argument("--data-home", type=Path, default=xdg_home("XDG_DATA_HOME", ".local/share"))
+    # The installed standalone tool belongs to its bundle even if the caller
+    # inherited XDG_DATA_HOME from another login. An explicit root still wins.
+    installed_standalone = SOURCE.name == VERSION and SOURCE.parent.name == STANDALONE_PRODUCT
+    default_data = SOURCE.parent.parent if installed_standalone else xdg_home("XDG_DATA_HOME", ".local/share")
+    parser.add_argument("--data-home", type=Path, default=default_data)
     parser.add_argument("--config-home", type=Path, default=xdg_home("XDG_CONFIG_HOME", ".config"))
     args = parser.parse_args()
     if not args.data_home.is_absolute() or not args.config_home.is_absolute():
@@ -1052,7 +1056,7 @@ def run():
     data = args.data_home.resolve()
     # Installed standalone tools must never accidentally operate on the
     # Plasma bundle when the caller omits the mode flag.
-    standalone = args.standalone or SOURCE == data / STANDALONE_PRODUCT / VERSION
+    standalone = args.standalone or installed_standalone
     layout = Layout(data, args.config_home.resolve(), standalone=standalone)
     if args.action in recovery_actions and not standalone:
         parser.error("복구 체크포인트는 --standalone 전용입니다.")

@@ -225,9 +225,9 @@ class BackupTests(unittest.TestCase):
 
     def test_atomic_publish_failure_preserves_existing(self):
         original = backup.publish
-        def collision(root_fd, temporary, final):
+        def collision(root_fd, temporary, final, fd):
             os.mkdir(final, mode=0o700, dir_fd=root_fd)
-            original(root_fd, temporary, final)
+            original(root_fd, temporary, final, fd)
         with patch("apps.compat.backup.publish", side_effect=collision), self.assertRaises(CompatError):
             self.create()
         self.assertEqual(list(self.saved.iterdir()), [])

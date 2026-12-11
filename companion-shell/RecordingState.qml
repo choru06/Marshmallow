@@ -53,6 +53,8 @@ Scope {
     readonly property var launchGate: ({attempt:null})
     // Completion remains owned until all synchronous publication callbacks return.
     readonly property var finishGate: ({attempt:null})
+    // A manual stop may be requested before the child has a usable PID.
+    readonly property var stopGate: ({manual:false,expired:false})
     onAllowedChanged: if (!allowed) {
         retireFinish("화면이 잠겼거나 녹화 환경이 바뀌었습니다.");
         if (launchGate.attempt) launchGate.attempt.retired = true;
@@ -84,6 +86,8 @@ Scope {
             aborting=false;
             exitSeen=false;
             shutdownArmed=false;
+            stopGate.manual=false;
+            stopGate.expired=false;
             exitCode=-1;
             exitStatus=-1;
             elapsed=0;
@@ -95,6 +99,7 @@ Scope {
             if (!startCurrent(attempt,ticket)) return false;
             worker.command=["python3","-B",Quickshell.shellPath(nativeMode ? "native_record.py" : "portal_record.py"),"--shell"];
             if (!startCurrent(attempt,ticket)) return false;
+            startup.ticket=ticket;
             startup.restart();
             preparation.interval=nativeMode ? 25000 : 285000;
             preparation.restart();
@@ -126,26 +131,47 @@ Scope {
         if (!transitionCurrent(ticket,"stopping")) return false;
         preparation.stop();
         if (!transitionCurrent(ticket,"stopping")) return false;
+        stopGate.manual=true;
         armShutdown();
         if (!transitionCurrent(ticket,"stopping") || exitSeen || !worker.running) return false;
-        worker.signal(2);
+        signalWorker(2,ticket);
+        return true;
+    }
+    // Quickshell can report running while QProcess has no positive PID.
+    // Never forward that PID to Unix kill(): zero targets the process group.
+    function signalWorker(number, ticket = generation) {
+        if (ticket!==generation || exitSeen || !worker.running) return false;
+        const pid=worker.processId;
+        if (Number.isSafeInteger(pid) && pid>0 && pid<=2147483647) {
+            if (number===2) stopGate.manual=false;
+            worker.signal(number);
+        } else worker.running=false;
         return true;
     }
     function abort(reason) {
         retireFinish(reason);
         if (!busy || aborting) return false;
+        const ticket=generation;
         aborting=true;
         phase="stopping";
         message=reason;
         preparation.stop();
         if (worker.running) {
             armShutdown();
-            worker.signal(15);
+            signalWorker(15,ticket);
         }
         return true;
     }
     function handleStarted() {
-        if (!aborting && allowed && phase !== "idle") return;
+        const ticket=generation;
+        if (phase==="stopping" && stopGate.expired) {
+            signalWorker(9,ticket);
+            return;
+        }
+        if (!aborting && allowed && phase !== "idle") {
+            if (phase==="stopping" && stopGate.manual) signalWorker(2,ticket);
+            return;
+        }
         if (phase === "idle") {
             // A start that was reported missing can still arrive late.
             // Reacquire the stopping state solely to drain that process.
@@ -162,17 +188,46 @@ Scope {
             abort("화면이 잠겼거나 녹화 환경이 바뀌었습니다.");
             return;
         }
+        if (ticket!==generation) return;
         armShutdown();
-        worker.signal(15);
+        signalWorker(stopGate.expired ? 9 : 15,ticket);
     }
     function armShutdown() {
         // The first stop owns the deadline. Progress and terminal lines may
         // not extend it or recreate it after process exit.
-        if (exitSeen || shutdownArmed || finishGate.attempt || phase!=="stopping") return;
+        if (exitSeen || shutdownArmed || stopGate.expired || finishGate.attempt || phase!=="stopping") return;
         const ticket=generation;
+        shutdown.ticket=ticket;
+        if (ticket!==generation || exitSeen || phase!=="stopping" || finishGate.attempt) return;
         shutdownArmed=true;
         if (!exitSeen && generation===ticket && phase==="stopping" && !finishGate.attempt)
             shutdown.start();
+    }
+    function expireShutdown(ticket) {
+        if (ticket!==generation || exitSeen || phase!=="stopping") return;
+        // Preserve the expired deadline even if the child has no PID yet.
+        stopGate.expired=true;
+        aborting=true;
+        if (ticket!==generation || exitSeen || phase!=="stopping") return;
+        message="녹화 종료 시간이 초과되었습니다. 저장 폴더를 확인하세요.";
+        signalWorker(9,ticket);
+    }
+    function checkLaunch(ticket) {
+        if (ticket===generation && phase!=="idle" && !worker.running && !exitSeen)
+            finish(ticket);
+    }
+    function workerStateChanged(ticket) {
+        if (ticket!==generation || worker.running || phase==="idle" || finishGate.attempt) return;
+        // FailedToStart has no exited signal. A late failure must rearm the
+        // watchdog; a normal exit can still cancel it and drain final stdout.
+        if (!exitSeen) {
+            startup.ticket=ticket;
+            startup.restart();
+        } else if (!drain.running) {
+            // exited may precede running=false by longer than the drain.
+            drain.ticket=ticket;
+            drain.restart();
+        }
     }
     function validPath(path, nativeBackend) {
         if (typeof path!=="string" || path.length>4096 || !path.startsWith("/")
@@ -381,6 +436,7 @@ Scope {
         stdinEnabled: true
         stdout: SplitParser { onRead: line => recording.accept(line) }
         onStarted: recording.handleStarted()
+        onRunningChanged: recording.workerStateChanged(recording.generation)
         onExited: (code,status) => {
             if (recording.phase==="idle" || recording.exitSeen) return;
             recording.exitSeen=true;
@@ -393,9 +449,10 @@ Scope {
     }
     Timer {
         id: startup
+        objectName: "recordingStartup"
+        property int ticket: 0
         interval:1000
-        onTriggered: if (recording.busy && !worker.running && !recording.exitSeen)
-            recording.finish(recording.generation)
+        onTriggered: recording.checkLaunch(ticket)
     }
     Timer {
         id: preparation
@@ -406,12 +463,9 @@ Scope {
     Timer {
         id: shutdown
         objectName: "recordingShutdown"
+        property int ticket: 0
         interval:35000
-        onTriggered: if (worker.running && !recording.exitSeen && recording.phase==="stopping") {
-            recording.aborting=true;
-            recording.message="녹화 종료 시간이 초과되었습니다. 저장 폴더를 확인하세요.";
-            worker.signal(9);
-        }
+        onTriggered: recording.expireShutdown(ticket)
     }
     Timer {
         id: drain
@@ -426,5 +480,5 @@ Scope {
         onTriggered: recording.elapsed=Math.min(recording.nativeMode ? 60 : 1800,Math.max(recording.elapsed,
             Math.floor((Date.now()-recording.startedAt)/1000)))
     }
-    Component.onDestruction: if (worker.running) worker.signal(15)
+    Component.onDestruction: recording.signalWorker(15)
 }

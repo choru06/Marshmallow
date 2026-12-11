@@ -66,6 +66,8 @@ Item {
             sampleTheme.highContrast = false;
             sampleTheme.reduceTransparency = false;
             sampleTheme.graphicsQuality = "balanced";
+            // Settle the Column after a preceding test restores larger type.
+            controls.forceLayout();
         }
         function resultText() {
             const text = findChild(result, "toolResultText");

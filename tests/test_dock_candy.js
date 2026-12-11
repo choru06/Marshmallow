@@ -82,7 +82,7 @@ test("capture consent, eligibility, window identity and visibility are all requi
         const expected=presented&&consent&&allowed&&!minimized&&(id===key||id==="{"+key+"}")&&x<168&&x+168>0;
         assert.equal(candy.previewAllowed(presented,consent,allowed,minimized,id,x,168,0,168),expected);
     }
-    const source=fs.readFileSync(path.join(__dirname,"../companion-shell/ScreenShell.qml"),"utf8");
+    const source=fs.readFileSync(path.join(__dirname,"../companion-shell/DockScene.qml"),"utf8");
     assert.match(source,/active: DockCandy\.previewAllowed\(/);
     assert.match(source,/onLoaded: if \(item\) item\.windowId = Qt\.binding\(\(\) => windowCard\.windowKey\)/);
 });

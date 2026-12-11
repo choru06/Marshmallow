@@ -25,6 +25,37 @@ impl Drop for Fixture {
 }
 
 #[test]
+fn python_installer_starter_passes_the_real_config_parser() {
+    let fixture = Fixture::new();
+    let installer = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../companion-shell/standalone/install_compositor.py");
+    let config = fixture.0.join("marshmallow/compositor.toml");
+    // Exercise the MIT installer's emitter at runtime; do not copy its TOML into
+    // this GPL test or require installation/building of the shell and daemon.
+    let emitted = Command::new("python3")
+        .args(["-B", "-c", r#"
+import runpy
+import sys
+
+installer = runpy.run_path(sys.argv[1])
+if not installer["publish_new_config"](
+    sys.argv[2], installer["STARTER_CONFIG"].encode("utf-8")
+):
+    raise RuntimeError("starter config was not published")
+"#])
+        .arg(installer)
+        .arg(&config)
+        .output().unwrap();
+    assert!(emitted.status.success(), "Python emitter failed: {}",
+        String::from_utf8_lossy(&emitted.stderr));
+    assert!(config.is_file(), "the installer must publish its starter config");
+
+    let checked = fixture.inspect(&["--check-config", "--config", config.to_str().unwrap()]);
+    assert!(checked.status.success(), "installer starter rejected: {}",
+        String::from_utf8_lossy(&checked.stderr));
+}
+
+#[test]
 fn inspection_works_without_display_and_lists_effective_custom_keys_only() {
     let fixture = Fixture::new();
     let config = fixture.0.join("custom.toml");

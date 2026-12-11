@@ -27,12 +27,17 @@ use wayland_client::{
         wl_compositor::WlCompositor,
         wl_output::{self, WlOutput},
         wl_registry::{self, WlRegistry},
+        wl_region::WlRegion,
         wl_seat::WlSeat,
         wl_shm::{self, WlShm},
         wl_shm_pool::WlShmPool,
         wl_surface::WlSurface,
     },
-    Connection, Dispatch, EventQueue, QueueHandle, WEnum,
+    Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum,
+};
+use wayland_protocols::wp::security_context::v1::client::{
+    wp_security_context_manager_v1::WpSecurityContextManagerV1,
+    wp_security_context_v1::WpSecurityContextV1,
 };
 use wayland_protocols::{
     ext::session_lock::v1::client::{
@@ -46,6 +51,10 @@ use wayland_protocols::{
     },
 };
 use wayland_protocols_wlr::{
+    layer_shell::v1::client::{
+        zwlr_layer_shell_v1::{self, ZwlrLayerShellV1},
+        zwlr_layer_surface_v1::{self, ZwlrLayerSurfaceV1},
+    },
     foreign_toplevel::v1::client::{
         zwlr_foreign_toplevel_handle_v1::{self as ft_handle, ZwlrForeignToplevelHandleV1},
         zwlr_foreign_toplevel_manager_v1::{self as ft_manager, ZwlrForeignToplevelManagerV1},
@@ -71,6 +80,14 @@ use wayland_protocols_wlr::{
     },
 };
 
+// These bindings are generated from upstream ext-background-effect-v1.xml,
+// also vendored in protocols/. Generating its bitfield locally would require
+// adding a direct bitflags dependency; reuse the existing XML client instead.
+use wayland_protocols::ext::background_effect::v1::client::{
+    ext_background_effect_manager_v1::{self as background_effect, ExtBackgroundEffectManagerV1},
+    ext_background_effect_surface_v1::{self as effect_surface, ExtBackgroundEffectSurfaceV1},
+};
+
 const TIMEOUT: Duration = Duration::from_secs(10);
 static NEXT_ID: AtomicU32 = AtomicU32::new(0);
 
@@ -86,6 +103,14 @@ impl Compositor {
     }
 
     fn start_with_config(extra_args: &[&str], config_toml: &str) -> Self {
+        Self::start_with_setup(extra_args, config_toml, |_, _| {})
+    }
+
+    fn start_with_setup(
+        extra_args: &[&str],
+        config_toml: &str,
+        setup: impl FnOnce(&Path, &mut Command),
+    ) -> Self {
         let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
         let runtime_dir = std::env::temp_dir().join(format!("mm-proto-{}-{id}", std::process::id()));
         let _ = fs::remove_dir_all(&runtime_dir);
@@ -109,6 +134,7 @@ impl Compositor {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
+        setup(&runtime_dir, &mut cmd);
         let mut child = cmd.spawn().expect("spawn compositor");
         let deadline = Instant::now() + TIMEOUT;
         while Instant::now() < deadline {
@@ -124,7 +150,11 @@ impl Compositor {
     }
 
     fn connect(&self) -> (EventQueue<ClientState>, ClientState) {
-        let stream = UnixStream::connect(&self.socket).expect("connect wayland socket");
+        self.connect_at(&self.socket)
+    }
+
+    fn connect_at(&self, socket: &Path) -> (EventQueue<ClientState>, ClientState) {
+        let stream = UnixStream::connect(socket).expect("connect wayland socket");
         let conn = Connection::from_socket(stream).expect("wayland connection");
         let mut queue = conn.new_event_queue::<ClientState>();
         let qh = queue.handle();
@@ -189,6 +219,11 @@ struct ClientState {
     output_manager: Option<ZwlrOutputManagerV1>,
     output_power_manager: Option<ZwlrOutputPowerManagerV1>,
     gamma_manager: Option<ZwlrGammaControlManagerV1>,
+    security_context_manager: Option<WpSecurityContextManagerV1>,
+    background_effect_manager: Option<ExtBackgroundEffectManagerV1>,
+    blur_capabilities: Option<u32>,
+    layer_shell: Option<ZwlrLayerShellV1>,
+    layer_configured: bool,
     output_transform: Option<wl_output::Transform>,
     output_scale: Option<i32>,
     output_heads: Vec<OutputHeadRecord>,
@@ -245,6 +280,15 @@ impl Dispatch<WlRegistry, ()> for ClientState {
                 "zwlr_gamma_control_manager_v1" => {
                     state.gamma_manager = Some(registry.bind(name, 1, qh, ()));
                 }
+                "wp_security_context_manager_v1" => {
+                    state.security_context_manager = Some(registry.bind(name, 1, qh, ()));
+                }
+                "ext_background_effect_manager_v1" => {
+                    state.background_effect_manager = Some(registry.bind(name, 1, qh, ()));
+                }
+                "zwlr_layer_shell_v1" => {
+                    state.layer_shell = Some(registry.bind(name, version.min(4), qh, ()));
+                }
                 _ => {}
             }
         }
@@ -256,12 +300,51 @@ delegate_noop!(ClientState: ignore WlShm);
 delegate_noop!(ClientState: ignore WlShmPool);
 delegate_noop!(ClientState: ignore WlBuffer);
 delegate_noop!(ClientState: ignore WlSurface);
+delegate_noop!(ClientState: ignore WlRegion);
+delegate_noop!(ClientState: ignore ZwlrLayerShellV1);
+delegate_noop!(ClientState: ignore ExtBackgroundEffectSurfaceV1);
 delegate_noop!(ClientState: ignore WlSeat);
 delegate_noop!(ClientState: ignore ExtSessionLockManagerV1);
 delegate_noop!(ClientState: ignore ZwlrScreencopyManagerV1);
 delegate_noop!(ClientState: ignore ZwlrOutputPowerManagerV1);
 delegate_noop!(ClientState: ignore ZwlrGammaControlManagerV1);
+delegate_noop!(ClientState: ignore WpSecurityContextManagerV1);
+delegate_noop!(ClientState: ignore WpSecurityContextV1);
 delegate_noop!(ClientState: ignore ZwlrOutputConfigurationHeadV1);
+
+impl Dispatch<ExtBackgroundEffectManagerV1, ()> for ClientState {
+    fn event(
+        state: &mut Self,
+        _: &ExtBackgroundEffectManagerV1,
+        event: background_effect::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let background_effect::Event::Capabilities { flags } = event {
+            state.blur_capabilities = Some(match flags {
+                WEnum::Value(flags) => flags.bits(),
+                WEnum::Unknown(flags) => flags,
+            });
+        }
+    }
+}
+
+impl Dispatch<ZwlrLayerSurfaceV1, ()> for ClientState {
+    fn event(
+        state: &mut Self,
+        layer: &ZwlrLayerSurfaceV1,
+        event: zwlr_layer_surface_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let zwlr_layer_surface_v1::Event::Configure { serial, .. } = event {
+            layer.ack_configure(serial);
+            state.layer_configured = true;
+        }
+    }
+}
 
 impl Dispatch<WlOutput, ()> for ClientState {
     fn event(
@@ -595,6 +678,972 @@ fn create_shm_buffer(
     (file, buffer)
 }
 
+/// Layer-shell gives the pixel fixture fixed placement independent of window rules.
+struct BlurScene {
+    background: WlSurface,
+    overlay: WlSurface,
+    _roles: [ZwlrLayerSurfaceV1; 2],
+    _buffers: [WlBuffer; 2],
+    _files: [File; 2],
+}
+
+impl BlurScene {
+    fn map(comp: &Compositor, queue: &mut EventQueue<ClientState>, state: &mut ClientState) -> Self {
+        let qh = queue.handle();
+        let compositor = state.compositor.as_ref().unwrap().clone();
+        let shell = state.layer_shell.as_ref().expect("layer-shell fixture global").clone();
+        let background = compositor.create_surface(&qh, ());
+        let overlay = compositor.create_surface(&qh, ());
+        let mut roles = Vec::new();
+        let mut buffers = Vec::new();
+        let mut files = Vec::new();
+        for (surface, layer, width, height, name, color) in [
+            (&background, zwlr_layer_shell_v1::Layer::Background, 320, 240, "split.shm", [0, 0, 255, 255]),
+            // Premultiplied white with alpha 64/255: sharp red/blue become
+            // BGRA [64,64,255,255] / [255,64,64,255].
+            (&overlay, zwlr_layer_shell_v1::Layer::Overlay, 160, 120, "glass.shm", [64, 64, 64, 64]),
+        ] {
+            let role = shell.get_layer_surface(surface, state.output.as_ref(), layer, "blur-test".into(), &qh, ());
+            role.set_size(width as u32, height as u32);
+            role.set_exclusive_zone(-1);
+            state.layer_configured = false;
+            surface.commit();
+            queue.roundtrip(state).unwrap();
+            assert!(state.layer_configured, "layer must configure before mapping");
+            let (mut file, buffer) = create_shm_buffer(
+                &comp.runtime_dir, name, state.shm.as_ref().unwrap(), &qh,
+                width, height, wl_shm::Format::Argb8888, color,
+            );
+            if layer == zwlr_layer_shell_v1::Layer::Background {
+                let mut data = Vec::with_capacity((width * height * 4) as usize);
+                for _ in 0..height {
+                    data.extend_from_slice(&[0, 0, 255, 255].repeat(160));
+                    data.extend_from_slice(&[255, 0, 0, 255].repeat(160));
+                }
+                file.seek(SeekFrom::Start(0)).unwrap();
+                file.write_all(&data).unwrap();
+            }
+            surface.attach(Some(&buffer), 0, 0);
+            surface.damage_buffer(0, 0, width, height);
+            surface.commit();
+            queue.roundtrip(state).unwrap();
+            roles.push(role);
+            buffers.push(buffer);
+            files.push(file);
+        }
+        Self {
+            background, overlay,
+            _roles: roles.try_into().unwrap(),
+            _buffers: buffers.try_into().unwrap(),
+            _files: files.try_into().unwrap(),
+        }
+    }
+
+    fn effect(&self, queue: &EventQueue<ClientState>, state: &ClientState) -> ExtBackgroundEffectSurfaceV1 {
+        state.background_effect_manager.as_ref().expect("background effect global advertised")
+            .get_background_effect(&self.overlay, &queue.handle(), ())
+    }
+
+    fn set_top_region(&self, effect: &ExtBackgroundEffectSurfaceV1, queue: &EventQueue<ClientState>, state: &ClientState) {
+        let region = state.compositor.as_ref().unwrap().create_region(&queue.handle(), ());
+        region.add(0, 0, 160, 60);
+        effect.set_blur_region(Some(&region));
+        // Copy semantics: later mutations and destruction must not change the
+        // pending region (in particular, the bottom half must stay sharp).
+        region.add(0, 60, 160, 60);
+        region.destroy();
+    }
+}
+
+struct CapturedPixels {
+    data: Vec<u8>,
+    stride: usize,
+}
+
+impl CapturedPixels {
+    fn pixel(&self, x: usize, y: usize) -> [u8; 4] {
+        let offset = y * self.stride + x * 4;
+        self.data[offset..offset + 4].try_into().unwrap()
+    }
+}
+
+fn capture_pixels(comp: &Compositor, queue: &mut EventQueue<ClientState>, state: &mut ClientState) -> CapturedPixels {
+    state.screencopy = ScreencopyResult::default();
+    let qh = queue.handle();
+    let frame = state.screencopy_manager.as_ref().unwrap()
+        .capture_output(0, state.output.as_ref().unwrap(), &qh, ());
+    queue.roundtrip(state).unwrap();
+    assert!(!state.screencopy.failed, "unlocked capture must be allowed");
+    let (format, width, height, stride) = state.screencopy.buffer_info.expect("capture buffer offer");
+    assert_eq!((width, height), (320, 240));
+    let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+    let (mut file, buffer) = create_shm_buffer(
+        &comp.runtime_dir, &format!("blur-capture-{id}.shm"), state.shm.as_ref().unwrap(),
+        &qh, width as i32, height as i32, format, [17, 19, 23, 29],
+    );
+    frame.copy(&buffer);
+    let deadline = Instant::now() + TIMEOUT;
+    while !state.screencopy.ready && !state.screencopy.failed && Instant::now() < deadline {
+        queue.roundtrip(state).unwrap();
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert!(state.screencopy.ready && !state.screencopy.failed, "pixel capture must finish");
+    let mut data = vec![0; (stride * height) as usize];
+    file.seek(SeekFrom::Start(0)).unwrap();
+    file.read_exact(&mut data).unwrap();
+    frame.destroy();
+    buffer.destroy();
+    CapturedPixels { data, stride: stride as usize }
+}
+
+fn assert_sharp_split(pixels: &CapturedPixels, y: usize) {
+    for (x, expected) in [(159, [64u8, 64, 255, 255]), (160, [255, 64, 64, 255])] {
+        let actual = pixels.pixel(x, y);
+        assert!(actual.iter().zip(expected).all(|(a, e)| a.abs_diff(e) <= 2),
+            "sharp translucent split at ({x},{y}): expected {expected:?}, got {actual:?}");
+    }
+}
+
+fn assert_blurred_split(pixels: &CapturedPixels) {
+    for x in [159, 160] {
+        let pixel = pixels.pixel(x, 90);
+        assert!(pixel[0] > 85 && pixel[0] < 230 && pixel[2] > 85 && pixel[2] < 230
+                && pixel[1].abs_diff(64) <= 2,
+            "backdrop must mix real red and blue beneath the white overlay at ({x},90), got {pixel:?}");
+    }
+    assert_sharp_split(pixels, 150);
+    assert_eq!(pixels.pixel(159, 30), [0, 0, 255, 255], "background outside overlay stays red");
+    assert_eq!(pixels.pixel(160, 30), [255, 0, 0, 255], "background outside overlay stays blue");
+}
+
+fn blur_config(enabled: bool) -> String {
+    format!("window_animation_ms = 0\n[appearance]\nfocus_ring_width = 0\nblur_enabled = {enabled}\nblur_layer_surfaces = false\nblur_noise = 0.0\nblur_saturation = 1.0\nblur_brightness = 1.0\n")
+}
+
+fn map_blur_window(
+    comp: &Compositor,
+    queue: &mut EventQueue<ClientState>,
+    state: &mut ClientState,
+    rect: (i32, i32, i32, i32),
+) -> (WlSurface, XdgSurface, XdgToplevel, ExtBackgroundEffectSurfaceV1, File, WlBuffer) {
+    let qh = queue.handle();
+    let surface = state.compositor.as_ref().unwrap().create_surface(&qh, ());
+    let xdg = state.wm_base.as_ref().unwrap().get_xdg_surface(&surface, &qh, ());
+    let toplevel = xdg.get_toplevel(&qh, ());
+    toplevel.set_app_id("org.marshmallow.blur-window".into());
+    surface.commit();
+    queue.roundtrip(state).unwrap();
+    assert_eq!(state.xdg_configure_size, Some((160, 120)));
+    let effect = state.background_effect_manager.as_ref().unwrap()
+        .get_background_effect(&surface, &qh, ());
+    let region = state.compositor.as_ref().unwrap().create_region(&qh, ());
+    region.add(rect.0, rect.1, rect.2, rect.3);
+    effect.set_blur_region(Some(&region));
+    region.destroy();
+    let (file, buffer) = create_shm_buffer(
+        &comp.runtime_dir, "moving-glass.shm", state.shm.as_ref().unwrap(), &qh,
+        160, 120, wl_shm::Format::Argb8888, [64, 64, 64, 64],
+    );
+    surface.attach(Some(&buffer), 0, 0);
+    surface.damage_buffer(0, 0, 160, 120);
+    surface.commit();
+    queue.roundtrip(state).unwrap();
+    (surface, xdg, toplevel, effect, file, buffer)
+}
+
+fn blur_window_config() -> String {
+    format!("{}{}", blur_config(true), concat!(
+        "shadow_enabled = false\n",
+        "[[window_rule]]\napp_id = \"org.marshmallow.blur-window\"\n",
+        "size = [160, 120]\ncenter = true\n",
+    ))
+}
+
+#[test]
+fn backdrop_blur_follows_scaled_window_during_open() {
+    let config = blur_window_config().replace("window_animation_ms = 0", "window_animation_ms = 500");
+    let comp = Compositor::start_with_config(&["--size", "320x240"], &config);
+    let (mut queue, mut state) = comp.connect();
+    let scene = BlurScene::map(&comp, &mut queue, &mut state);
+    scene.overlay.attach(None, 0, 0);
+    scene.overlay.commit();
+    queue.roundtrip(&mut state).unwrap();
+    let _window = map_blur_window(&comp, &mut queue, &mut state, (0, 30, 160, 30));
+    let pixels = capture_pixels(&comp, &mut queue, &mut state);
+    let mixed = pixels.pixel(159, 100);
+    assert!(mixed[1] > 0 && mixed[1] < 60,
+        "capture must observe an opening window, got {mixed:?}");
+    assert!(mixed[0] > mixed[1] + 8 && mixed[2] < 245,
+        "opening Scaled surface must retain explicit blur, got {mixed:?}");
+    // Scaling about (160,120) moves the local y=30 edge below output y=90.
+    let outside = pixels.pixel(159, 90);
+    assert!(outside[0].abs_diff(outside[1]) <= 2,
+        "the scaled region must leave y=90 sharp, got {outside:?}");
+}
+
+#[test]
+fn backdrop_blur_region_follows_incoming_workspace_glide() {
+    let config = blur_window_config().replacen("window_animation_ms = 0",
+        "window_animation_ms = 0\nworkspace_animation_ms = 600", 1);
+    let comp = Compositor::start_with_config(&["--size", "320x240"], &config);
+    let (mut queue, mut state) = comp.connect();
+    let scene = BlurScene::map(&comp, &mut queue, &mut state);
+    scene.overlay.attach(None, 0, 0);
+    scene.overlay.commit();
+    queue.roundtrip(&mut state).unwrap();
+    let _window = map_blur_window(&comp, &mut queue, &mut state, (80, 0, 80, 120));
+    let switch = |action: &str| {
+        let result = Command::new(env!("CARGO_BIN_EXE_marshmallow-compositor"))
+            .env("XDG_RUNTIME_DIR", &comp.runtime_dir)
+            .env("WAYLAND_DISPLAY", comp.socket.file_name().unwrap())
+            .args(["msg", "action", action]).output().unwrap();
+        assert!(result.status.success());
+        assert!(String::from_utf8_lossy(&result.stdout).contains("\"ok\":true"));
+    };
+    switch("workspace-2");
+    thread::sleep(Duration::from_millis(650));
+    switch("workspace-1");
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        let pixels = capture_pixels(&comp, &mut queue, &mut state);
+        let left = (0..160).find(|x| pixels.pixel(*x, 90)[1] > 8);
+        if let Some(left) = left.filter(|left| (50..76).contains(left)) {
+            let mixed = pixels.pixel(159, 90);
+            assert!(mixed[0] > mixed[1] + 20 && mixed[2] < 245,
+                "local right-half blur must glide left past x=159 with the window (left={left}), got {mixed:?}");
+            break;
+        }
+        assert!(left != Some(80) && Instant::now() < deadline,
+            "capture must observe a displaced incoming window, left={left:?}");
+    }
+}
+
+#[test]
+fn backdrop_blur_layer_samples_lower_rounded_ring_and_shadow() {
+    let config = format!("{}{}", blur_config(true).replace("focus_ring_width = 0", "focus_ring_width = 4"), concat!(
+        "corner_radius = 12\nfocus_ring_gap = 0\nfocus_ring_color = '#00FF00'\n",
+        "shadow_enabled = true\nshadow_radius = 12\nshadow_offset_y = 6\n",
+        "shadow_opacity = 0.8\nshadow_color = '#000000'\n",
+        "[[window_rule]]\napp_id = \"org.marshmallow.blur-window\"\n",
+        "size = [160, 120]\ncenter = true\n",
+    ));
+    let comp = Compositor::start_with_config(&["--size", "320x240"], &config);
+    let (mut queue, mut state) = comp.connect();
+    let scene = BlurScene::map(&comp, &mut queue, &mut state);
+    let window = map_blur_window(&comp, &mut queue, &mut state, (0, 0, 160, 60));
+    window.3.set_blur_region(None);
+    window.0.commit();
+    // Transparent lower content isolates the ring and shadow in the readback.
+    let (_file, buffer) = create_shm_buffer(
+        &comp.runtime_dir, "decoration-window.shm", state.shm.as_ref().unwrap(), &queue.handle(),
+        160, 120, wl_shm::Format::Argb8888, [0, 0, 0, 0],
+    );
+    window.0.attach(Some(&buffer), 0, 0);
+    window.0.damage_buffer(0, 0, 160, 120);
+    window.0.commit();
+    // Extend the overlay to cover both decorations outside the window body.
+    scene._roles[1].set_size(240, 200);
+    let (_glass_file, glass_buffer) = create_shm_buffer(
+        &comp.runtime_dir, "decoration-glass.shm", state.shm.as_ref().unwrap(), &queue.handle(),
+        240, 200, wl_shm::Format::Argb8888, [64, 64, 64, 64],
+    );
+    scene.overlay.attach(Some(&glass_buffer), 0, 0);
+    scene.overlay.damage_buffer(0, 0, 240, 200);
+    scene.overlay.commit();
+    queue.roundtrip(&mut state).unwrap();
+    let sharp = capture_pixels(&comp, &mut queue, &mut state);
+    let effect = scene.effect(&queue, &state);
+    let region = state.compositor.as_ref().unwrap().create_region(&queue.handle(), ());
+    region.add(0, 0, 240, 200);
+    effect.set_blur_region(Some(&region));
+    region.destroy();
+    scene.overlay.commit();
+    queue.roundtrip(&mut state).unwrap();
+    let blurred = capture_pixels(&comp, &mut queue, &mut state);
+    let ring = sharp.pixel(110, 58);
+    assert!(ring[1] > 200, "fixture must contain the lower green rounded ring, got {ring:?}");
+    let spread = blurred.pixel(110, 53);
+    assert!(spread[1] > sharp.pixel(110, 53)[1] + 5,
+        "blur must sample lower Label ring pixels, got {spread:?}");
+    let shadow = sharp.pixel(110, 188);
+    assert!(shadow[2] < 250, "fixture must contain the lower diffuse shadow, got {shadow:?}");
+    let filtered_shadow = blurred.pixel(110, 188);
+    assert!(filtered_shadow[2] < 250 && filtered_shadow != shadow,
+        "blur must filter lower Label shadow pixels, sharp={shadow:?}, blurred={filtered_shadow:?}");
+}
+
+#[test]
+fn ext_background_effect_blurs_real_backdrop_pixels() {
+    assert_ext_background_effect_pixels(&[]);
+}
+
+#[test]
+#[ignore = "requires surfaceless EGL; run with LIBGL_ALWAYS_SOFTWARE=1 EGL_PLATFORM=surfaceless"]
+fn gles_ext_background_effect_blurs_real_backdrop_pixels() {
+    assert_ext_background_effect_pixels(&["--headless-gles"]);
+}
+
+fn assert_ext_background_effect_pixels(renderer_args: &[&str]) {
+    let mut args = vec!["--size", "320x240"];
+    args.extend_from_slice(renderer_args);
+    let comp = Compositor::start_with_config(&args, &blur_config(true));
+    let (mut queue, mut state) = comp.connect();
+    assert_eq!(state.blur_capabilities.map(|flags| flags & 1), Some(1), "blur capability must be truthful");
+    let scene = BlurScene::map(&comp, &mut queue, &mut state);
+    let effect = scene.effect(&queue, &state);
+    assert_sharp_split(&capture_pixels(&comp, &mut queue, &mut state), 90);
+    scene.set_top_region(&effect, &queue, &state);
+    queue.roundtrip(&mut state).unwrap();
+    assert_sharp_split(&capture_pixels(&comp, &mut queue, &mut state), 90);
+    scene.overlay.commit();
+    queue.roundtrip(&mut state).unwrap();
+    assert_blurred_split(&capture_pixels(&comp, &mut queue, &mut state));
+}
+
+#[test]
+fn backdrop_blur_xdg_toplevel_samples_only_lower_surfaces_in_local_region() {
+    assert_xdg_backdrop_blur_pixels(&[]);
+}
+
+#[test]
+#[ignore = "requires surfaceless EGL; run with LIBGL_ALWAYS_SOFTWARE=1 EGL_PLATFORM=surfaceless"]
+fn gles_backdrop_blur_xdg_toplevel_samples_only_lower_surfaces_in_local_region() {
+    assert_xdg_backdrop_blur_pixels(&["--headless-gles"]);
+}
+
+fn assert_xdg_backdrop_blur_pixels(renderer_args: &[&str]) {
+    let config = format!("{}{}", blur_config(true), concat!(
+        "[[window_rule]]\n",
+        "app_id = \"org.marshmallow.blur-window\"\n",
+        "size = [160, 120]\n",
+        "center = true\n",
+    ));
+    let mut args = vec!["--size", "320x240"];
+    args.extend_from_slice(renderer_args);
+    let comp = Compositor::start_with_config(&args, &config);
+    let (mut queue, mut state) = comp.connect();
+    let scene = BlurScene::map(&comp, &mut queue, &mut state);
+    // Keep the split background, but remove the fixture's layer-shell glass:
+    // this test must exercise the normal xdg window composition path.
+    scene.overlay.attach(None, 0, 0);
+    scene.overlay.commit();
+    queue.roundtrip(&mut state).unwrap();
+
+    let qh = queue.handle();
+    let surface = state.compositor.as_ref().unwrap().create_surface(&qh, ());
+    let xdg = state.wm_base.as_ref().unwrap().get_xdg_surface(&surface, &qh, ());
+    let toplevel = xdg.get_toplevel(&qh, ());
+    toplevel.set_app_id("org.marshmallow.blur-window".into());
+    toplevel.set_title("Explicit xdg backdrop blur".into());
+    surface.commit();
+    queue.roundtrip(&mut state).unwrap();
+    assert!(state.xdg_configured);
+    assert_eq!(state.xdg_configure_size, Some((160, 120)));
+    let (_file, buffer) = create_shm_buffer(
+        &comp.runtime_dir, "xdg-glass.shm", state.shm.as_ref().unwrap(), &qh,
+        160, 120, wl_shm::Format::Argb8888, [64, 64, 64, 64],
+    );
+    surface.attach(Some(&buffer), 0, 0);
+    surface.damage_buffer(0, 0, 160, 120);
+    surface.commit();
+    queue.roundtrip(&mut state).unwrap();
+    let sharp = capture_pixels(&comp, &mut queue, &mut state);
+    assert_sharp_split(&sharp, 90);
+    assert_sharp_split(&sharp, 150);
+
+    let effect = state.background_effect_manager.as_ref().expect("background effect manager")
+        .get_background_effect(&surface, &qh, ());
+    let region = state.compositor.as_ref().unwrap().create_region(&qh, ());
+    // Local (0,0)..(160,60) maps to output (80,60)..(240,120).
+    region.add(0, 0, 160, 60);
+    effect.set_blur_region(Some(&region));
+    region.destroy();
+    surface.commit();
+    queue.roundtrip(&mut state).unwrap();
+    let blurred = capture_pixels(&comp, &mut queue, &mut state);
+    // G=64 proves the white window itself was not included in its backdrop:
+    // blurring an already composited window would apply its tint twice.
+    assert_blurred_split(&blurred);
+
+    // Put an opaque green 16x8 layer above the window at (152,116).
+    // Its edge is inside the blur kernel's reach of the uncovered samples at
+    // (159,110)/(160,110), but a lower-Z backdrop must never sample it.
+    let higher = state.compositor.as_ref().unwrap().create_surface(&qh, ());
+    let higher_role = state.layer_shell.as_ref().unwrap().get_layer_surface(
+        &higher, state.output.as_ref(), zwlr_layer_shell_v1::Layer::Overlay,
+        "above-xdg-blur".into(), &qh, (),
+    );
+    higher_role.set_size(16, 8);
+    higher_role.set_exclusive_zone(-1);
+    state.layer_configured = false;
+    higher.commit();
+    queue.roundtrip(&mut state).unwrap();
+    assert!(state.layer_configured);
+    let (_higher_file, higher_buffer) = create_shm_buffer(
+        &comp.runtime_dir, "higher-green.shm", state.shm.as_ref().unwrap(), &qh,
+        16, 8, wl_shm::Format::Argb8888, [0, 255, 0, 255],
+    );
+    higher.attach(Some(&higher_buffer), 0, 0);
+    higher.damage_buffer(0, 0, 16, 8);
+    higher.commit();
+    queue.roundtrip(&mut state).unwrap();
+    let with_higher = capture_pixels(&comp, &mut queue, &mut state);
+    assert_eq!(with_higher.pixel(160, 120), [0, 255, 0, 255],
+        "higher-Z surface must render sharply above the blurred window");
+    assert_blurred_split(&with_higher);
+    for x in [159, 160] {
+        assert_eq!(with_higher.pixel(x, 110), blurred.pixel(x, 110),
+            "higher-Z green pixels must not bleed into the xdg backdrop at ({x},110)");
+    }
+}
+
+#[test]
+fn backdrop_blur_disabled_keeps_translucent_split_sharp() {
+    let comp = Compositor::start_with_config(&["--size", "320x240"], &blur_config(false));
+    let (mut queue, mut state) = comp.connect();
+    assert_eq!(state.blur_capabilities.unwrap_or(0) & 1, 0, "disabled blur cannot advertise support");
+    let scene = BlurScene::map(&comp, &mut queue, &mut state);
+    if state.background_effect_manager.is_some() {
+        let effect = scene.effect(&queue, &state);
+        scene.set_top_region(&effect, &queue, &state);
+        scene.overlay.commit();
+        queue.roundtrip(&mut state).unwrap();
+    }
+    let pixels = capture_pixels(&comp, &mut queue, &mut state);
+    assert_sharp_split(&pixels, 90);
+    assert_sharp_split(&pixels, 150);
+}
+
+#[test]
+fn backdrop_blur_null_region_and_destroy_clear_only_on_surface_commit() {
+    let comp = Compositor::start_with_config(&["--size", "320x240"], &blur_config(true));
+    let (mut queue, mut state) = comp.connect();
+    let scene = BlurScene::map(&comp, &mut queue, &mut state);
+    let effect = scene.effect(&queue, &state);
+    scene.set_top_region(&effect, &queue, &state);
+    scene.overlay.commit();
+    queue.roundtrip(&mut state).unwrap();
+    assert_blurred_split(&capture_pixels(&comp, &mut queue, &mut state));
+    effect.set_blur_region(None);
+    queue.roundtrip(&mut state).unwrap();
+    assert_blurred_split(&capture_pixels(&comp, &mut queue, &mut state));
+    scene.overlay.commit();
+    queue.roundtrip(&mut state).unwrap();
+    assert_sharp_split(&capture_pixels(&comp, &mut queue, &mut state), 90);
+
+    scene.set_top_region(&effect, &queue, &state);
+    scene.overlay.commit();
+    queue.roundtrip(&mut state).unwrap();
+    assert_blurred_split(&capture_pixels(&comp, &mut queue, &mut state));
+    effect.destroy();
+    queue.roundtrip(&mut state).unwrap();
+    assert_blurred_split(&capture_pixels(&comp, &mut queue, &mut state));
+    scene.overlay.commit();
+    queue.roundtrip(&mut state).unwrap();
+    assert_sharp_split(&capture_pixels(&comp, &mut queue, &mut state), 90);
+
+    // Destroying the extension releases the per-surface slot for a new object.
+    let replacement = scene.effect(&queue, &state);
+    scene.set_top_region(&replacement, &queue, &state);
+    scene.overlay.commit();
+    queue.roundtrip(&mut state).unwrap();
+    assert_blurred_split(&capture_pixels(&comp, &mut queue, &mut state));
+}
+
+#[test]
+fn backdrop_blur_duplicate_object_is_a_fatal_protocol_error() {
+    let comp = Compositor::start_with_config(&["--size", "320x240"], &blur_config(true));
+    let (mut queue, mut state) = comp.connect();
+    let surface = state.compositor.as_ref().unwrap().create_surface(&queue.handle(), ());
+    let manager = state.background_effect_manager.as_ref().expect("background effect manager");
+    let _first = manager.get_background_effect(&surface, &queue.handle(), ());
+    queue.roundtrip(&mut state).unwrap();
+    let manager = state.background_effect_manager.as_ref().unwrap().clone();
+    let _duplicate = manager.get_background_effect(&surface, &queue.handle(), ());
+    let error = queue.roundtrip(&mut state).expect_err("duplicate effect must disconnect the offending client");
+    match error {
+        wayland_client::DispatchError::Backend(wayland_client::backend::WaylandError::Protocol(error)) => {
+            assert_eq!(error.object_id, manager.id().protocol_id());
+            assert_eq!(error.object_interface, "ext_background_effect_manager_v1");
+            assert_eq!(error.code, background_effect::Error::BackgroundEffectExists as u32);
+        }
+        other => panic!("expected duplicate-effect protocol error, got {other:?}"),
+    }
+    // A misbehaving client must not take the compositor or other clients down.
+    let (_queue, healthy) = comp.connect();
+    assert_eq!(healthy.blur_capabilities.map(|flags| flags & 1), Some(1));
+}
+
+#[test]
+fn backdrop_blur_surface_destruction_rejects_late_region_request() {
+    let comp = Compositor::start_with_config(&["--size", "320x240"], &blur_config(true));
+    let (mut queue, mut state) = comp.connect();
+    let surface = state.compositor.as_ref().unwrap().create_surface(&queue.handle(), ());
+    let effect = state.background_effect_manager.as_ref().expect("background effect manager")
+        .get_background_effect(&surface, &queue.handle(), ());
+    surface.destroy();
+    queue.roundtrip(&mut state).unwrap();
+    effect.set_blur_region(None);
+    let error = queue.roundtrip(&mut state).expect_err("request on a destroyed surface must fail");
+    match error {
+        wayland_client::DispatchError::Backend(wayland_client::backend::WaylandError::Protocol(error)) => {
+            assert_eq!(error.object_id, effect.id().protocol_id());
+            assert_eq!(error.object_interface, "ext_background_effect_surface_v1");
+            assert_eq!(error.code, effect_surface::Error::SurfaceDestroyed as u32);
+        }
+        other => panic!("expected surface-destroyed protocol error, got {other:?}"),
+    }
+    let (_queue, healthy) = comp.connect();
+    assert!(healthy.background_effect_manager.is_some());
+}
+
+#[test]
+fn backdrop_blur_lock_rejects_capture_and_retires_prelock_frames() {
+    let comp = Compositor::start_with_setup(&["--size", "320x240"], &blur_config(true),
+        |runtime, command| {
+            command.arg("--screenshot").arg(runtime.join("locked.png"))
+                .args(["--screenshot-after", "5"]);
+        });
+    let (mut queue, mut state) = comp.connect();
+    let scene = BlurScene::map(&comp, &mut queue, &mut state);
+    let effect = scene.effect(&queue, &state);
+    scene.set_top_region(&effect, &queue, &state);
+    scene.overlay.commit();
+    queue.roundtrip(&mut state).unwrap();
+    assert_blurred_split(&capture_pixels(&comp, &mut queue, &mut state));
+
+    let qh = queue.handle();
+    state.screencopy = ScreencopyResult::default();
+    let retired = state.screencopy_manager.as_ref().unwrap()
+        .capture_output(0, state.output.as_ref().unwrap(), &qh, ());
+    queue.roundtrip(&mut state).unwrap();
+    let (format, width, height, _) = state.screencopy.buffer_info.unwrap();
+    let (mut file, buffer) = create_shm_buffer(
+        &comp.runtime_dir, "blur-lock.shm", state.shm.as_ref().unwrap(), &qh,
+        width as i32, height as i32, format, [17, 19, 23, 29],
+    );
+    let lock = state.lock_manager.as_ref().unwrap().lock(&qh, ());
+    let deadline = Instant::now() + TIMEOUT;
+    while !state.locked && Instant::now() < deadline {
+        queue.roundtrip(&mut state).unwrap();
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert!(state.locked);
+    let screenshot = comp.runtime_dir.join("locked.png");
+    assert!(!screenshot.exists(), "fixture must lock before the scheduled screenshot");
+    // Normal surfaces may still commit, but neither their contents nor a blur
+    // cache may become capturable while the lock scene is active.
+    scene.background.commit();
+    scene.overlay.commit();
+    state.screencopy = ScreencopyResult::default();
+    let blocked = state.screencopy_manager.as_ref().unwrap()
+        .capture_output(0, state.output.as_ref().unwrap(), &qh, ());
+    queue.roundtrip(&mut state).unwrap();
+    assert!(state.screencopy.failed && !state.screencopy.ready);
+    assert!(state.screencopy.buffer_info.is_none(), "lock must not offer a readable frame");
+    blocked.destroy();
+
+    // The privileged CLI screenshot observes the real locked scene even though
+    // screencopy is denied. Every pixel must be black: neither the red/blue
+    // desktop nor its already populated blur readback may leak into the lock.
+    let deadline = Instant::now() + TIMEOUT;
+    let (info, pixels) = loop {
+        let decoded = (|| {
+            let file = File::open(&screenshot).ok()?;
+            let mut reader = png::Decoder::new(file).read_info().ok()?;
+            let mut pixels = vec![0; reader.output_buffer_size()];
+            let info = reader.next_frame(&mut pixels).ok()?;
+            pixels.truncate(info.buffer_size());
+            Some((info, pixels))
+        })();
+        if let Some(decoded) = decoded {
+            break decoded;
+        }
+        assert!(Instant::now() < deadline, "locked scene screenshot did not finish");
+        queue.roundtrip(&mut state).unwrap();
+        thread::sleep(Duration::from_millis(20));
+    };
+    assert_eq!((info.width, info.height), (320, 240));
+    let channels = match info.color_type {
+        png::ColorType::Rgb => 3,
+        png::ColorType::Rgba => 4,
+        other => panic!("unexpected screenshot color type {other:?}"),
+    };
+    assert!(pixels.chunks_exact(channels).all(|pixel| pixel[..3] == [0, 0, 0]),
+        "locked scene must contain no backdrop or blurred desktop pixels");
+    lock.unlock_and_destroy();
+    queue.roundtrip(&mut state).unwrap();
+
+    state.screencopy = ScreencopyResult::default();
+    retired.copy(&buffer);
+    queue.roundtrip(&mut state).unwrap();
+    assert!(state.screencopy.failed && !state.screencopy.ready, "prelock blur capture must stay retired after unlock");
+    let mut bytes = Vec::new();
+    file.seek(SeekFrom::Start(0)).unwrap();
+    file.read_to_end(&mut bytes).unwrap();
+    assert!(bytes.chunks_exact(4).all(|pixel| pixel == [17, 19, 23, 29]), "retired frame must never write desktop pixels");
+    retired.destroy();
+    buffer.destroy();
+    assert_blurred_split(&capture_pixels(&comp, &mut queue, &mut state));
+}
+
+const RULE_BLUR_APP: &str = "org.marshmallow.rule-blur";
+
+fn rule_blur_config(global_blur: bool, rule: &str) -> String {
+    format!("{}shadow_enabled = false\n[[window_rule]]\napp_id = \"{RULE_BLUR_APP}\"\nsize = [160, 120]\ncenter = true\n{rule}",
+        blur_config(global_blur))
+}
+
+/// Maps a translucent 160x120 client that never binds ext-background-effect.
+fn map_rule_blur_window(
+    comp: &Compositor, queue: &mut EventQueue<ClientState>, state: &mut ClientState,
+) -> (WlSurface, XdgSurface, XdgToplevel, File, WlBuffer) {
+    let qh = queue.handle();
+    let surface = state.compositor.as_ref().unwrap().create_surface(&qh, ());
+    let xdg = state.wm_base.as_ref().unwrap().get_xdg_surface(&surface, &qh, ());
+    let toplevel = xdg.get_toplevel(&qh, ());
+    toplevel.set_app_id(RULE_BLUR_APP.into());
+    surface.commit();
+    queue.roundtrip(state).unwrap();
+    assert_eq!(state.xdg_configure_size, Some((160, 120)));
+    let (file, buffer) = create_shm_buffer(
+        &comp.runtime_dir, "rule-glass.shm", state.shm.as_ref().unwrap(), &qh,
+        160, 120, wl_shm::Format::Argb8888, [64, 64, 64, 64],
+    );
+    surface.attach(Some(&buffer), 0, 0);
+    surface.damage_buffer(0, 0, 160, 120);
+    surface.commit();
+    queue.roundtrip(state).unwrap();
+    (surface, xdg, toplevel, file, buffer)
+}
+
+fn rule_blur_capture(global_blur: bool, rule: &str) -> CapturedPixels {
+    let comp = Compositor::start_with_config(&["--size", "320x240"], &rule_blur_config(global_blur, rule));
+    let (mut queue, mut state) = comp.connect();
+    let scene = BlurScene::map(&comp, &mut queue, &mut state);
+    scene.overlay.attach(None, 0, 0);
+    scene.overlay.commit();
+    queue.roundtrip(&mut state).unwrap();
+    let _window = map_rule_blur_window(&comp, &mut queue, &mut state);
+    capture_pixels(&comp, &mut queue, &mut state)
+}
+
+fn seam_step(pixels: &CapturedPixels, y: usize) -> u8 {
+    pixels.pixel(159, y)[0].abs_diff(pixels.pixel(160, y)[0])
+}
+
+#[test]
+fn window_rule_blur_frosts_client_without_background_effect_protocol() {
+    let sharp = rule_blur_capture(true, "opacity = 0.8\nblur = false\n");
+    let blurred = rule_blur_capture(true, "opacity = 0.8\nblur = true\n");
+    for y in [90, 150] {
+        assert!(seam_step(&sharp, y) > 100, "unblurred seam must stay sharp at y={y}: {:?}", sharp.pixel(159, y));
+        assert!(seam_step(&blurred, y) + 60 < seam_step(&sharp, y),
+            "rule blur must mix the seam across the whole window at y={y}: {:?} vs {:?}",
+            blurred.pixel(159, y), blurred.pixel(160, y));
+    }
+    // Outside the window the desktop is untouched.
+    assert_eq!(blurred.pixel(159, 30), [0, 0, 255, 255]);
+    assert_eq!(blurred.pixel(160, 30), [255, 0, 0, 255]);
+}
+
+#[test]
+fn window_rule_blur_respects_global_disable() {
+    let pixels = rule_blur_capture(false, "opacity = 0.8\nblur = true\n");
+    assert!(seam_step(&pixels, 90) > 100, "blur_enabled = false must win over the rule");
+}
+
+#[test]
+fn window_rule_blur_false_suppresses_explicit_background_effect() {
+    let comp = Compositor::start_with_config(&["--size", "320x240"], &rule_blur_config(true, "blur = false\n"));
+    let (mut queue, mut state) = comp.connect();
+    let scene = BlurScene::map(&comp, &mut queue, &mut state);
+    scene.overlay.attach(None, 0, 0);
+    scene.overlay.commit();
+    queue.roundtrip(&mut state).unwrap();
+    let (surface, _xdg, _toplevel, _file, _buffer) = map_rule_blur_window(&comp, &mut queue, &mut state);
+    let qh = queue.handle();
+    let effect = state.background_effect_manager.as_ref().unwrap().get_background_effect(&surface, &qh, ());
+    let region = state.compositor.as_ref().unwrap().create_region(&qh, ());
+    region.add(0, 0, 160, 120);
+    effect.set_blur_region(Some(&region));
+    region.destroy();
+    surface.commit();
+    queue.roundtrip(&mut state).unwrap();
+    let pixels = capture_pixels(&comp, &mut queue, &mut state);
+    assert!(seam_step(&pixels, 90) > 100, "blur = false is the per-app escape hatch");
+}
+
+#[test]
+fn window_rule_blur_yields_to_explicit_client_region() {
+    let comp = Compositor::start_with_config(&["--size", "320x240"], &rule_blur_config(true, "blur = true\n"));
+    let (mut queue, mut state) = comp.connect();
+    let scene = BlurScene::map(&comp, &mut queue, &mut state);
+    scene.overlay.attach(None, 0, 0);
+    scene.overlay.commit();
+    queue.roundtrip(&mut state).unwrap();
+    let (surface, _xdg, _toplevel, _file, _buffer) = map_rule_blur_window(&comp, &mut queue, &mut state);
+    let qh = queue.handle();
+    let effect = state.background_effect_manager.as_ref().unwrap().get_background_effect(&surface, &qh, ());
+    let region = state.compositor.as_ref().unwrap().create_region(&qh, ());
+    region.add(0, 0, 160, 60);
+    effect.set_blur_region(Some(&region));
+    region.destroy();
+    surface.commit();
+    queue.roundtrip(&mut state).unwrap();
+    let pixels = capture_pixels(&comp, &mut queue, &mut state);
+    assert!(seam_step(&pixels, 90) < 100, "explicit region blurs its own rows");
+    assert!(seam_step(&pixels, 150) > 100, "rows outside the explicit region stay sharp");
+}
+
+#[test]
+fn window_rule_blur_is_hidden_by_lock() {
+    let comp = Compositor::start_with_setup(&["--size", "320x240"], &rule_blur_config(true, "opacity = 0.8\nblur = true\n"),
+        |runtime, command| {
+            command.arg("--screenshot").arg(runtime.join("rule-locked.png"))
+                .args(["--screenshot-after", "5"]);
+        });
+    let (mut queue, mut state) = comp.connect();
+    let scene = BlurScene::map(&comp, &mut queue, &mut state);
+    scene.overlay.attach(None, 0, 0);
+    scene.overlay.commit();
+    queue.roundtrip(&mut state).unwrap();
+    let _window = map_rule_blur_window(&comp, &mut queue, &mut state);
+    assert!(seam_step(&capture_pixels(&comp, &mut queue, &mut state), 90) < 100);
+    let qh = queue.handle();
+    let lock = state.lock_manager.as_ref().unwrap().lock(&qh, ());
+    let deadline = Instant::now() + TIMEOUT;
+    while !state.locked && Instant::now() < deadline {
+        queue.roundtrip(&mut state).unwrap();
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert!(state.locked);
+    let screenshot = comp.runtime_dir.join("rule-locked.png");
+    let deadline = Instant::now() + TIMEOUT;
+    let (info, pixels) = loop {
+        let decoded = (|| {
+            let file = File::open(&screenshot).ok()?;
+            let mut reader = png::Decoder::new(file).read_info().ok()?;
+            let mut pixels = vec![0; reader.output_buffer_size()];
+            let info = reader.next_frame(&mut pixels).ok()?;
+            pixels.truncate(info.buffer_size());
+            Some((info, pixels))
+        })();
+        if let Some(decoded) = decoded { break decoded; }
+        assert!(Instant::now() < deadline, "locked scene screenshot did not finish");
+        queue.roundtrip(&mut state).unwrap();
+        thread::sleep(Duration::from_millis(20));
+    };
+    let channels = if info.color_type == png::ColorType::Rgba { 4 } else { 3 };
+    assert!(pixels.chunks_exact(channels).all(|pixel| pixel[..3] == [0, 0, 0]),
+        "locked scene must show neither the window nor its rule blur");
+    lock.unlock_and_destroy();
+    queue.roundtrip(&mut state).unwrap();
+}
+
+struct StreamingHelper(Child);
+
+#[test]
+fn backdrop_blur_automatically_frosts_layer_surfaces_by_default() {
+    let comp = Compositor::start(&["--size", "320x240"]);
+    let (mut queue, mut state) = comp.connect();
+    let _scene = BlurScene::map(&comp, &mut queue, &mut state);
+    // Exercise the actual polished defaults, including noise and color grading;
+    // only require red and blue to mix on both halves of the glass surface.
+    let pixels = capture_pixels(&comp, &mut queue, &mut state);
+    for y in [90, 150] {
+        for x in [159, 160] {
+            let pixel = pixels.pixel(x, y);
+            assert!(pixel[0] > 85 && pixel[0] < 240 && pixel[2] > 85 && pixel[2] < 240,
+                "automatic layer blur must mix the split behind ({x},{y}), got {pixel:?}");
+        }
+    }
+    assert_eq!(pixels.pixel(159, 30), [0, 0, 255, 255]);
+    assert_eq!(pixels.pixel(160, 30), [255, 0, 0, 255]);
+}
+
+#[test]
+fn backdrop_blur_automatic_transparent_layer_preserves_sharp_background() {
+    assert_automatic_transparent_layer_pixels(&[]);
+}
+
+#[test]
+#[ignore = "requires surfaceless EGL; run with LIBGL_ALWAYS_SOFTWARE=1 EGL_PLATFORM=surfaceless"]
+fn gles_backdrop_blur_automatic_transparent_layer_preserves_sharp_background() {
+    assert_automatic_transparent_layer_pixels(&["--headless-gles"]);
+}
+
+fn assert_automatic_transparent_layer_pixels(renderer_args: &[&str]) {
+    let config = blur_config(true).replace("blur_layer_surfaces = false", "blur_layer_surfaces = true");
+    let mut args = vec!["--size", "320x240"];
+    args.extend_from_slice(renderer_args);
+    let comp = Compositor::start_with_config(&args, &config);
+    let (mut queue, mut state) = comp.connect();
+    let scene = BlurScene::map(&comp, &mut queue, &mut state);
+    // Populate the automatic blur cache before changing the requester's alpha.
+    let before = capture_pixels(&comp, &mut queue, &mut state);
+    let mixed = before.pixel(159, 90);
+    assert!(mixed[0] > 85 && mixed[0] < 230 && mixed[2] > 85 && mixed[2] < 230,
+        "fixture must start with visible automatic blur, got {mixed:?}");
+
+    let (_file, buffer) = create_shm_buffer(
+        &comp.runtime_dir, "transparent-glass.shm", state.shm.as_ref().unwrap(), &queue.handle(),
+        160, 120, wl_shm::Format::Argb8888, [0, 0, 0, 0],
+    );
+    scene.overlay.attach(Some(&buffer), 0, 0);
+    scene.overlay.damage_buffer(0, 0, 160, 120);
+    scene.overlay.commit();
+    queue.roundtrip(&mut state).unwrap();
+    let pixels = capture_pixels(&comp, &mut queue, &mut state);
+    for y in 0..240 {
+        for x in 0..320 {
+            let expected = if x < 160 { [0, 0, 255, 255] } else { [255, 0, 0, 255] };
+            assert_eq!(pixels.pixel(x, y), expected,
+                "fully transparent automatic layer must leave the raw split untouched at ({x},{y})");
+        }
+    }
+}
+
+#[test]
+fn backdrop_blur_automatic_layer_respects_rounded_silhouette_and_transparent_hole() {
+    assert_automatic_layer_silhouette_pixels(&[]);
+}
+
+#[test]
+#[ignore = "requires surfaceless EGL; run with LIBGL_ALWAYS_SOFTWARE=1 EGL_PLATFORM=surfaceless"]
+fn gles_backdrop_blur_automatic_layer_respects_rounded_silhouette_and_transparent_hole() {
+    assert_automatic_layer_silhouette_pixels(&["--headless-gles"]);
+}
+
+fn assert_automatic_layer_silhouette_pixels(renderer_args: &[&str]) {
+    let config = blur_config(true).replace("blur_layer_surfaces = false", "blur_layer_surfaces = true");
+    let mut args = vec!["--size", "320x240"];
+    args.extend_from_slice(renderer_args);
+    let comp = Compositor::start_with_config(&args, &config);
+    let (mut queue, mut state) = comp.connect();
+    let scene = BlurScene::map(&comp, &mut queue, &mut state);
+    let _before = capture_pixels(&comp, &mut queue, &mut state);
+    let (mut file, buffer) = create_shm_buffer(
+        &comp.runtime_dir, "silhouette-glass.shm", state.shm.as_ref().unwrap(), &queue.handle(),
+        160, 120, wl_shm::Format::Argb8888, [0, 0, 0, 0],
+    );
+    let mut data = Vec::with_capacity(160 * 120 * 4);
+    for y in 0i32..120 {
+        for x in 0i32..160 {
+            // A 24px-radius rounded rectangle with a circular transparent hole
+            // of radius 24 at local (80,60), directly over the red/blue split.
+            let dx = if x < 24 { 24 - x } else { (x - 135).max(0) };
+            let dy = if y < 24 { 24 - y } else { (y - 95).max(0) };
+            let in_silhouette = dx * dx + dy * dy <= 24 * 24;
+            let in_hole = (x - 80).pow(2) + (y - 60).pow(2) < 24 * 24;
+            let pixel = if in_silhouette && !in_hole { [64, 64, 64, 64] } else { [0, 0, 0, 0] };
+            data.extend_from_slice(&pixel);
+        }
+    }
+    file.seek(SeekFrom::Start(0)).unwrap();
+    file.write_all(&data).unwrap();
+    scene.overlay.attach(Some(&buffer), 0, 0);
+    scene.overlay.damage_buffer(0, 0, 160, 120);
+    scene.overlay.commit();
+    queue.roundtrip(&mut state).unwrap();
+    let pixels = capture_pixels(&comp, &mut queue, &mut state);
+
+    // Hand-picked points cross the split inside the hole, including its upper
+    // and lower edges. They must show neither blur nor the surrounding tint.
+    for y in [100, 120, 140] {
+        assert_eq!(pixels.pixel(159, y), [0, 0, 255, 255],
+            "transparent hole must preserve sharp red at (159,{y})");
+        assert_eq!(pixels.pixel(160, y), [255, 0, 0, 255],
+            "transparent hole must preserve sharp blue at (160,{y})");
+    }
+    for (x, y, expected) in [
+        (84, 64, [0, 0, 255, 255]), (235, 64, [255, 0, 0, 255]),
+        (84, 175, [0, 0, 255, 255]), (235, 175, [255, 0, 0, 255]),
+    ] {
+        assert_eq!(pixels.pixel(x, y), expected,
+            "rounded silhouette's transparent corner must leave the background untouched at ({x},{y})");
+    }
+    for y in [90, 150] {
+        for x in [159, 160] {
+            let pixel = pixels.pixel(x, y);
+            assert!(pixel[0] > 85 && pixel[0] < 230 && pixel[2] > 85 && pixel[2] < 230
+                    && pixel[1].abs_diff(64) <= 2,
+                "nontransparent silhouette must still blur the backdrop at ({x},{y}), got {pixel:?}");
+        }
+    }
+}
+
+#[test]
+fn backdrop_blur_explicit_null_overrides_automatic_layer_blur_until_destroy_commit() {
+    let config = blur_config(true).replace("blur_layer_surfaces = false", "blur_layer_surfaces = true");
+    let comp = Compositor::start_with_config(&["--size", "320x240"], &config);
+    let (mut queue, mut state) = comp.connect();
+    let scene = BlurScene::map(&comp, &mut queue, &mut state);
+    let before = capture_pixels(&comp, &mut queue, &mut state);
+    let effect = scene.effect(&queue, &state);
+    effect.set_blur_region(None);
+    queue.roundtrip(&mut state).unwrap();
+    let pending = capture_pixels(&comp, &mut queue, &mut state);
+    for y in [90, 150] {
+        let pixel = before.pixel(159, y);
+        assert!(pixel[0] > 85 && pixel[0] < 230 && pixel[2] > 85 && pixel[2] < 230,
+            "automatic blur must be visible before explicit NULL: {pixel:?}");
+        assert_eq!(pending.pixel(159, y), pixel, "NULL must stay pending until commit");
+    }
+    scene.overlay.commit();
+    queue.roundtrip(&mut state).unwrap();
+    let cleared = capture_pixels(&comp, &mut queue, &mut state);
+    assert_sharp_split(&cleared, 90);
+    assert_sharp_split(&cleared, 150);
+    effect.destroy();
+    queue.roundtrip(&mut state).unwrap();
+    assert_sharp_split(&capture_pixels(&comp, &mut queue, &mut state), 90);
+    scene.overlay.commit();
+    queue.roundtrip(&mut state).unwrap();
+    let restored = capture_pixels(&comp, &mut queue, &mut state);
+    for y in [90, 150] {
+        assert_eq!(restored.pixel(159, y), before.pixel(159, y),
+            "destroy + commit must restore automatic blur");
+    }
+}
+
+impl Drop for StreamingHelper {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[test]
+fn blur_capability_helper_detects_compositor_blur() {
+    use std::io::{BufRead as _, BufReader};
+
+    // Use the default appearance as well: shell capability discovery must work
+    // on a normal session, without a test-only command or a one-shot helper.
+    let comp = Compositor::start(&["--size", "320x240"]);
+    let mut helper = StreamingHelper(Command::new("python3")
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../companion-shell/blur-capability.py"))
+        .env("XDG_RUNTIME_DIR", &comp.runtime_dir)
+        .env("WAYLAND_DISPLAY", comp.socket.file_name().unwrap())
+        .env_remove("WAYLAND_SOCKET")
+        .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null())
+        .spawn().expect("spawn real blur capability helper"));
+    let stdout = helper.0.stdout.take().unwrap();
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let reader = thread::spawn(move || {
+        for line in BufReader::new(stdout).lines() {
+            if sender.send(line.expect("helper output line")).is_err() {
+                break;
+            }
+        }
+    });
+    assert_eq!(receiver.recv_timeout(TIMEOUT).expect("initial unavailable state"), "0");
+    assert_eq!(receiver.recv_timeout(TIMEOUT).expect("live compositor must advertise supported blur after initial 0"), "1");
+    assert!(helper.0.try_wait().unwrap().is_none(), "capability helper must remain a live watcher");
+    drop(helper);
+    reader.join().unwrap();
+}
+
 #[test]
 fn screencopy_reads_real_window_pixels_and_blocks_while_locked() {
     let comp = Compositor::start(&["--size", "320x240"]);
@@ -860,6 +1909,98 @@ fn wlr_gamma_control_fails_honestly_on_unsupported_headless_backend() {
     assert_eq!(s1.gamma_size, None);
 }
 
+fn start_with_virtual_gamma() -> Compositor {
+    Compositor::start_with_setup(&["--size", "640x480"], "window_animation_ms = 0
+", |_, cmd| {
+        cmd.env("MARSHMALLOW_VIRTUAL_GAMMA", "256");
+    })
+}
+
+fn msg_outputs(comp: &Compositor) -> String {
+    let out = Command::new(env!("CARGO_BIN_EXE_marshmallow-compositor"))
+        .env("XDG_RUNTIME_DIR", &comp.runtime_dir)
+        .env("WAYLAND_DISPLAY", comp.socket.file_name().expect("socket filename"))
+        .args(["msg", "outputs"])
+        .output()
+        .expect("run msg outputs");
+    assert!(out.status.success(), "msg outputs failed");
+    String::from_utf8(out.stdout).unwrap()
+}
+
+/// A warm Night Light table: full red, attenuated green and blue.
+fn warm_ramp_file(dir: &Path, name: &str) -> File {
+    let path = dir.join(name);
+    let mut file = File::create(&path).unwrap();
+    let channel = |scale: u32| (0..256u32).flat_map(move |i| ((i * 257 * scale / 100) as u16).to_ne_bytes());
+    let bytes: Vec<u8> = channel(100).chain(channel(80)).chain(channel(60)).collect();
+    assert_eq!(bytes.len(), 256 * 3 * 2);
+    file.write_all(&bytes).unwrap();
+    File::open(&path).unwrap()
+}
+
+#[test]
+fn gamma_control_applies_and_restores_ramp_over_wayland() {
+    let comp = start_with_virtual_gamma();
+    let (mut queue, mut state) = comp.connect();
+    let qh = queue.handle();
+    let initial = msg_outputs(&comp);
+    assert!(initial.contains("\"gamma_size\":256") && initial.contains("\"gamma_active\":false"), "{initial}");
+
+    let control = state
+        .gamma_manager
+        .as_ref()
+        .expect("trusted client must see gamma manager")
+        .get_gamma_control(state.output.as_ref().unwrap(), &qh, ());
+    queue.roundtrip(&mut state).unwrap();
+    assert_eq!(state.gamma_size, Some(256));
+    assert!(!state.gamma_failed);
+
+    let ramp = warm_ramp_file(&comp.runtime_dir, "warm.gamma");
+    control.set_gamma(ramp.as_fd());
+    queue.roundtrip(&mut state).unwrap();
+    assert!(!state.gamma_failed);
+    let active = msg_outputs(&comp);
+    assert!(active.contains("\"gamma_active\":true"), "{active}");
+
+    control.destroy();
+    queue.roundtrip(&mut state).unwrap();
+    let restored = msg_outputs(&comp);
+    assert!(restored.contains("\"gamma_active\":false"), "{restored}");
+}
+
+#[test]
+fn gamma_control_rejects_second_owner_and_hides_from_untrusted() {
+    let comp = start_with_virtual_gamma();
+    let (mut q1, mut s1) = comp.connect();
+    let (mut q2, mut s2) = comp.connect();
+    let qh1 = q1.handle();
+    let qh2 = q2.handle();
+
+    let _first = s1.gamma_manager.as_ref().unwrap().get_gamma_control(s1.output.as_ref().unwrap(), &qh1, ());
+    q1.roundtrip(&mut s1).unwrap();
+    assert_eq!(s1.gamma_size, Some(256));
+
+    let _second = s2.gamma_manager.as_ref().unwrap().get_gamma_control(s2.output.as_ref().unwrap(), &qh2, ());
+    q2.roundtrip(&mut s2).unwrap();
+    assert!(s2.gamma_failed, "second owner must receive failed");
+    assert_eq!(s2.gamma_size, None);
+    q1.roundtrip(&mut s1).unwrap();
+    assert!(!s1.gamma_failed, "first owner keeps its lease");
+
+    let address = comp.runtime_dir.join("sandbox-wayland");
+    let listener = std::os::unix::net::UnixListener::bind(&address).unwrap();
+    let (close_fd, _keep) = UnixStream::pair().unwrap();
+    let manager = s1.security_context_manager.as_ref().expect("security context manager");
+    let context = manager.create_listener(listener.as_fd(), close_fd.as_fd(), &qh1, ());
+    context.set_sandbox_engine("org.marshmallow.TestSandbox".into());
+    context.commit();
+    q1.roundtrip(&mut s1).unwrap();
+
+    let (_q3, sandbox) = comp.connect_at(&address);
+    assert!(sandbox.output.is_some(), "sandbox connection must work");
+    assert!(sandbox.gamma_manager.is_none(), "untrusted client must not see gamma control");
+}
+
 #[test]
 fn output_config_applies_scale_and_transform_from_toml() {
     let comp = Compositor::start_with_config(
@@ -878,6 +2019,8 @@ fn window_rule_configures_size_and_focus_ring_renders_pastel_border() {
         "[appearance]\n",
         "focus_ring_width = 4\n",
         "focus_ring_gap = 0\n",
+        // Exercise the legacy solid-color bars; rounded glint is covered above.
+        "corner_radius = 0\n",
         "focus_ring_color = \"#F4B6C2\"\n",
         "[[window_rule]]\n",
         "app_id = \"org.marshmallow.ring\"\n",
