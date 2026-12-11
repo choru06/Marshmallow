@@ -51,6 +51,62 @@ class PlanningBackupHostTests(unittest.TestCase):
         self.assertEqual(signals, [True])
         self.assertIn('1개 추가', restored.status)
 
+    def test_restore_refresh_precedes_idle_and_next_job(self):
+        adapter = self.finished('restore', {'added': 1, 'skipped': 0, 'conflicts': 0}, False)
+        url = QUrl.fromLocalFile('/fixture/next.jsonl')
+        events = []
+
+        def restored():
+            events.append(('restored', adapter.busy, adapter.inspectFile(url)))
+
+        def changed():
+            if not adapter.busy and adapter.available and not any(e[0] == 'idle' for e in events):
+                events.append(('idle',))
+                events.append(('next', adapter.inspectFile(url)))
+
+        adapter.restored.connect(restored)
+        adapter.changed.connect(changed)
+        with patch.object(host, '_work', return_value={'count': 2, 'sha256': 'next'}):
+            adapter._finish()
+            self.assertEqual(events, [('restored', True, False), ('idle',), ('next', True)])
+            self.assertTrue(adapter.busy)
+            self.assertEqual(adapter._job, ('inspect', Path('/fixture/next.jsonl')))
+            adapter._future.result(timeout=5)
+            adapter._finish()
+        self.assertEqual(adapter.preview, {'name': 'next.jsonl', 'count': 2})
+
+    def test_close_from_restore_does_not_publish_a_late_idle_notification(self):
+        adapter = self.finished('restore', {'added': 1, 'skipped': 0, 'conflicts': 0}, False)
+        events = []
+        adapter.changed.connect(lambda: events.append(('changed', adapter.available)))
+
+        def restored():
+            events.append(('restored', adapter.busy))
+            adapter.close()
+
+        adapter.restored.connect(restored)
+        adapter._finish()
+        self.assertEqual(events, [('restored', True), ('changed', False)])
+        self.assertFalse(adapter.busy)
+        self.assertFalse(adapter.available)
+
+    def test_restore_observer_cannot_cancel_or_republish_committed_result(self):
+        adapter = self.finished('restore', {'added': 1, 'skipped': 0, 'conflicts': 0}, False)
+        observations = []
+
+        def restored():
+            observations.append(adapter.busy)
+            adapter.cancel()
+            adapter.reset()
+            adapter._finish()
+
+        adapter.restored.connect(restored)
+        adapter._finish()
+        self.assertEqual(observations, [True])
+        self.assertFalse(adapter._cancel.is_set())
+        self.assertIn('1개 추가', adapter.status)
+        self.assertFalse(adapter.busy)
+
     def test_cancelled_worker_does_not_open_destination(self):
         cancel = Event()
         cancel.set()
