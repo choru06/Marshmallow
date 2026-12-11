@@ -10,6 +10,9 @@ import "BridgeRequestLogic.js" as Logic
 Scope {
     id: request
     property int timeoutMs: 45000
+    // Set only in the standalone session, whose daemon replaces Python helpers.
+    property string daemon: Quickshell.env("MARSHMALLOW_DAEMON") || ""
+    property string compositor: Quickshell.env("MARSHMALLOW_COMPOSITOR") || ""
     property bool active: false
     property bool timedOut: false
     property int serial: 0
@@ -28,7 +31,7 @@ Scope {
         // Accessors on caller-owned JS containers can reenter before active
         // has been published. Reserve the start during validation as well.
         try {
-            launch = Logic.copyLaunch(command, environment);
+            launch = Logic.copyLaunch(command, environment, request.daemon, request.compositor);
             if (!launch) return false;
             active = true;
         } catch (_) {

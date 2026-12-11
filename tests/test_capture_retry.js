@@ -16,7 +16,7 @@ function fixture() {
         phase:"idle", opening:false, serial:0, remainingSeconds:0, statusText:"", errorMessage:"",
         scheduledAt:0, lastClockAt:0, cancelRequested:false, timedOut:false, activeRequest:null, failedRequest:null,
         recentCaptures:[], launchGate:{attempt:null}, completionGate:{busy:false}, resultGate:{launching:false,finishing:false}, surfaces:[], outputScreens:[{name:"DP-1"},{name:"DP-2"}], activeScreen:null, failedScreen:null,
-        worker, opener, helper:"capture.py", busyMessage:"busy",
+        worker, opener, actionCommand:["python3", "capture.py"], busyMessage:"busy",
         hideRequested(){}, completed(){}, countdown:timer(), settle:timer(), preparationDeadline:timer(),
         launchCheck:timer(), deadline:timer(), cancellation:timer(), resultDrain:timer(), openLaunchCheck:timer(), openDeadline:timer(), openResultDrain:timer(),
         Format:{validCaptureDelay: n => Number.isInteger(n) && n >= 0 && n <= 60},

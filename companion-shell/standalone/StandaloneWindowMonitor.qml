@@ -175,7 +175,10 @@ QtObject {
     // Bluetooth discovery and pairing run beside window and radio actions:
     // a pairing prompt must stay answerable while Pair() is in flight.
     property var btPairing: null
-    property var btPairingOwner: null
+    // In send order: the last successful start/pair and any later contenders.
+    // A failed takeover leaves the previous screen's close intent intact.
+    property var btSessionClaims: []
+    readonly property var btPairingOwner: btSessionClaims.length ? btSessionClaims[btSessionClaims.length - 1].owner : null
     property var btPairingRequests: ({})
     property int btPairingSerial: 0
     readonly property bool canBtPairing: radioControls.bluetoothPairing === true && helper.running && !terminating
@@ -187,18 +190,35 @@ QtObject {
         if (!request) return false;
         btPairingSerial = id;
         const pending = Object.assign({}, btPairingRequests);
-        pending[id] = {owner: owner || null, verb: verb};
+        const entry = {id: id, owner: owner || null, verb: verb, released: false};
+        pending[id] = entry;
         btPairingRequests = pending;
-        if (verb === "discover-start" || verb === "pair") btPairingOwner = owner || null;
+        if (verb === "discover-start" || verb === "pair") btSessionClaims = btSessionClaims.concat([entry]);
+        else if (verb === "discover-stop" || verb === "cancel") {
+            const ended = verb === "discover-stop" ? "discover-start" : "pair";
+            btSessionClaims = btSessionClaims.filter(claim => claim.verb !== ended);
+        }
         try { helper.write(JSON.stringify(request) + "\n"); }
         catch (_) { stopUnresponsive("블루투스 요청을 전달하지 못했습니다."); }
         // Like radio requests, a failed write may still have arrived. Never replay.
         return true;
     }
+    function releaseBtSession(owner) {
+        for (const claim of btSessionClaims)
+            if (claim.owner === owner) claim.released = true;
+        finishBtRelease();
+    }
+    function finishBtRelease() {
+        const claim = btSessionClaims[btSessionClaims.length - 1];
+        if (!claim || !claim.released || btPairingRequests[claim.id]) return;
+        if (claim.verb === "discover-start") sendBtPairing("discover-stop", null, claim.owner);
+        else if (btPairing?.pairing && btPairing.pairing.phase !== "connecting")
+            sendBtPairing("cancel", null, claim.owner);
+    }
     function resetBtPairing(message) {
         const pending = btPairingRequests;
         btPairing = null;
-        btPairingOwner = null;
+        btSessionClaims = [];
         btPairingRequests = ({});
         for (const id of Object.keys(pending))
             btPairingReplied(pending[id].owner, pending[id].verb, false, message);
@@ -451,7 +471,13 @@ QtObject {
         if (value && value.kind === "bt-pairing") {
             const state = Logic.decodeBtPairing(value);
             if (!state) stopUnresponsive("블루투스 페어링 상태 형식이 올바르지 않습니다.");
-            else btPairing = state;
+            else {
+                // Deadline expiry, power-off or completed pairing retires the
+                // acknowledged session. Pending claims still need their own reply.
+                btSessionClaims = btSessionClaims.filter(claim => btPairingRequests[claim.id]
+                    || (claim.verb === "discover-start" ? state.discovering : !!state.pairing));
+                btPairing = state;
+            }
             return;
         }
         if (value && value.kind === "bt-pairing-action") {
@@ -461,7 +487,13 @@ QtObject {
             if (!pending) return;
             const rest = Object.assign({}, btPairingRequests);
             delete rest[reply.requestId];
+            const index = btSessionClaims.indexOf(pending);
+            if (index >= 0) {
+                btSessionClaims = reply.ok ? btSessionClaims.slice(index)
+                    : btSessionClaims.filter(claim => claim !== pending);
+            }
             btPairingRequests = rest;
+            finishBtRelease();
             btPairingReplied(pending.owner, pending.verb, reply.ok, reply.ok ? "" : Logic.btPairingReplyMessage(reply.error));
             return;
         }

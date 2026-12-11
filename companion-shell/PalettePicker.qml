@@ -115,7 +115,7 @@ ColumnLayout {
             }
             picker.selectedIndex = 0;
             picker.suggestions = result && result.ok ? Logic.paletteOptions(result.value) : [];
-            picker.message = picker.suggestion ? (result.value.method === "hct" ? "HCT 추천 색을 선택한 뒤 적용하세요." : "추천 색을 선택한 뒤 적용하세요.") : "이미지를 읽지 못했거나 취소했습니다. XDG Portal 또는 Zenity(Plasma는 KDialog)와 Python Pillow를 확인하세요.";
+            picker.message = picker.suggestion ? (result.value.method === "hct" ? "HCT 추천 색을 선택한 뒤 적용하세요." : "추천 색을 선택한 뒤 적용하세요.") : "이미지를 읽지 못했거나 취소했습니다. XDG Portal 또는 Zenity(Plasma는 KDialog와 Python Pillow)를 확인하세요.";
         }
     }
     TouchButton {

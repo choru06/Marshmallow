@@ -9,7 +9,7 @@ function fixture() {
     const timer={running:false,stop(){this.running=false},restart(){this.running=true}};
     const s={started:true,watching:true,grace:timer,gracePassed:true,idle:true,attempted:false,
         minutes:5,epoch:1,message:"",dispatchGate:{intent:null,inFlight:null,serial:0,nonce:'fixture'},qsTr:x=>x,
-        Quickshell:{shellPath:x=>x},locking:{running:false,epoch:0,token:"",start(args){requests.push(args);this.running=true;return true}}};
+        Quickshell:{shellPath:x=>x},executable:"/fixture/marshmallow-daemon",locking:{running:false,epoch:0,token:"",start(args){requests.push(args);this.running=true;return true}}};
     const names=["retireLockIntent","resetInterval","observationCurrent","lockIntentCurrent","authorizeLock","finishLock","considerLock","idleObserved"]
         .filter(name=>source.includes("    function "+name+"("));
     const funcs=names.map(name=>{
@@ -62,6 +62,7 @@ test("one live idle observation dispatches once, and the next actual idle may di
     const {s,requests,finish}=fixture();
     assert.equal(s.considerLock(),true);
     assert.equal(s.considerLock(),false);
+    assert.deepEqual(requests,[[s.executable,"--auto-lock","lock",requests[0][3],"shell.qml"]]);
     assert.equal(requests.length,1);
     finish();
     s.idle=false;s.idleObserved();s.idle=true;s.idleObserved();
@@ -72,7 +73,7 @@ test("a dispatched helper cannot lock after activity resumes or policy changes, 
     for(const boundary of ["activity","duration","inhibitor","epoch"]){
         const {s,requests,finish}=fixture();
         assert.equal(s.considerLock(),true);
-        const token=requests[0][4];
+        const token=requests[0][3];
         assert.equal(typeof token,"string");
         if(boundary==="activity"){
             s.idle=false;s.idleObserved();s.idle=true;s.idleObserved();
@@ -92,14 +93,14 @@ test("a dispatched helper cannot lock after activity resumes or policy changes, 
 test("only the current idle request can be authorized exactly once",()=>{
     const {s,requests,finish}=fixture();
     assert.equal(s.considerLock(),true);
-    const old=requests[0][4];
+    const old=requests[0][3];
     assert.equal(s.authorizeLock("different"),"retired");
     assert.equal(s.authorizeLock(old),"authorized");
     assert.equal(s.authorizeLock(old),"retired");
     finish();
     s.idle=false;s.idleObserved();s.idle=true;s.idleObserved();
     assert.equal(requests.length,2);
-    const current=requests[1][4];
+    const current=requests[1][3];
     assert.notEqual(current,old);
     assert.equal(s.authorizeLock(old),"retired");
     assert.equal(s.authorizeLock(current),"authorized");
@@ -115,5 +116,5 @@ test("revocation while a dispatched helper is starting still retires its IPC aut
     };
     assert.equal(s.considerLock(),true);
     assert.equal(requests.length,1);
-    assert.equal(s.authorizeLock(requests[0][4]),"retired");
+    assert.equal(s.authorizeLock(requests[0][3]),"retired");
 });

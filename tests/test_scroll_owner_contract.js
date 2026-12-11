@@ -9,7 +9,7 @@ const shell = path.join(__dirname, "../companion-shell");
 const logic = fs.readFileSync(path.join(shell, "ScrollContactLogic.js"), "utf8").replace(/^\.pragma library\s*/m, "");
 const ctx = vm.createContext({});
 vm.runInContext(logic, ctx);
-const files = { "Launcher.qml": 4, "ScreenShell.qml": 2, "Island.qml": 1 };
+const files = { "Launcher.qml": 4, "DockScene.qml": 2, "Island.qml": 1 };
 for (const [file, expected] of Object.entries(files)) {
     test(file + " returns and releases exact scroll contact leases", () => {
         const src = fs.readFileSync(path.join(shell, file), "utf8");

@@ -121,3 +121,29 @@ test("environment key order and nonenumerable metadata are not part of the launc
     assert.deepEqual(JSON.parse(JSON.stringify(logic.copyLaunch(["helper"], environment))),
         {command: ["helper"], environment: {PAYLOAD: "literal", REMOVE: null}});
 });
+
+test("the standalone daemon replaces only ported Python helpers", () => {
+    const native = (command, daemon = "/opt/daemon", compositor = "hyprland") => [...logic.copyLaunch(command, {}, daemon, compositor).command];
+    const script = name => ["python3", "-B", "/opt/shell/" + name];
+    assert.deepEqual(native([...script("bridge.py"), "time-settings", "zone", "UTC", "Asia/Seoul"]),
+        ["/opt/daemon", "--helper", "time-settings", "zone", "UTC", "Asia/Seoul"]);
+    assert.deepEqual(native(["python3", "bridge.py", "storage"]), ["/opt/daemon", "--helper", "storage"]);
+    assert.deepEqual(native([...script("recording_result.py"), "play", "/x.webm"]),
+        ["/opt/daemon", "--helper", "recording", "play", "/x.webm"]);
+    assert.deepEqual(native([...script("snap_zone_profile.py"), "slot-read", "everyday"]),
+        ["/opt/daemon", "--helper", "snap-zones", "slot-read", "everyday"]);
+    for (const [file, prefix, verb] of [["recent_files.py", ["recent"], "list"], ["favorite_folders.py", ["folders"], "validate"],
+            ["session_extras.py", [], "palette-pick"]])
+        assert.deepEqual(native([...script(file), verb]), ["/opt/daemon", "--helper", ...prefix, verb]);
+    assert.deepEqual(native([...script("bridge.py"), "session", "suspend-locked"]),
+        ["/opt/daemon", "--helper", "session", "suspend-locked", "/opt/shell/shell.qml"]);
+    for (const verb of [["session", "lock"], ["capabilities"]]) {
+        assert.deepEqual(native([...script("bridge.py"), ...verb]), ["/opt/daemon", "--helper", ...verb]);
+        assert.deepEqual(native([...script("bridge.py"), ...verb], "/opt/daemon", "kwin"), [...script("bridge.py"), ...verb]);
+    }
+    for (const command of [[...script("bridge.py"), "magnifier"], [...script("other.py"), "storage"],
+                           script("bridge.py"), ["gio", "bridge.py", "storage"], [...script("bridge.py"), "toString"]])
+        assert.deepEqual(native(command), command);
+    for (const daemon of ["", null])
+        assert.deepEqual(native([...script("bridge.py"), "storage"], daemon), [...script("bridge.py"), "storage"]);
+});

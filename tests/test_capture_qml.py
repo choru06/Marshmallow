@@ -52,6 +52,9 @@ def call(obj, method, *args):
 
 
 class CaptureFixture(unittest.TestCase):
+    # The standalone session exports the Rust daemon; Plasma does not.
+    DAEMON = ""
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="mm-capture-qt-")
         self.addCleanup(self.temp.cleanup)
@@ -67,8 +70,9 @@ QtObject {
     property string clipboardText: ""
     function shellPath(path) { return ROOT + "/" + path; }
     function iconPath(name, fallback) { return ""; }
+    function env(name) { return name === "MARSHMALLOW_DAEMON" ? __DAEMON__ : ""; }
 }
-'''.replace("ROOT", json.dumps(str(SHELL))))
+'''.replace("ROOT", json.dumps(str(SHELL))).replace("__DAEMON__", json.dumps(self.DAEMON)))
         (io / "qmldir").write_text("module Quickshell.Io\nProcess 1.0 Process.qml\nStdioCollector 1.0 StdioCollector.qml\nFileView 1.0 FileView.qml\n"
                                   "singleton TestFileStore 1.0 TestFileStore.qml\nsingleton FileViewError 1.0 FileViewError.qml\n")
         for name in ("FileView.qml", "TestFileStore.qml", "FileViewError.qml"):
@@ -690,6 +694,29 @@ class CaptureStateTests(CaptureFixture):
         self.assertTrue(call(self.state, "openLastFolder"))
         call(self.opener, "complete", '{"ok":true}', 0, 0)
         QTest.qWait(5)
+
+
+class DaemonCaptureTests(CaptureFixture):
+    DAEMON = "/opt/marshmallow/bin/marshmallow-daemon"
+
+    def test_standalone_capture_and_result_actions_use_the_daemon(self):
+        self.state.setProperty("standaloneMode", True)
+        self.state.setProperty("outputName", "DP-2")
+        self.assertTrue(call(self.state, "startForOutput", "current", 0, False, "DP-2"))
+        self.timer("captureSettle")
+        self.assertEqual(variant(self.worker.property("command")),
+                         [self.DAEMON, "--capture", "capture-wayland", "current", "false", "DP-2"])
+        self.complete()
+        self.assertTrue(call(self.state, "openLastFile"))
+        self.assertEqual(variant(self.opener.property("command")),
+                         [self.DAEMON, "--capture", "open-path", "file", IMAGE["path"]])
+
+    def test_portal_capture_uses_the_daemon(self):
+        self.state.setProperty("portalMode", True)
+        self.start_capture("portal")
+        self.assertEqual(variant(self.worker.property("command")),
+                         [self.DAEMON, "--capture", "capture-portal"])
+        self.complete()
 
 
 class CaptureSurfaceTests(CaptureFixture):
@@ -1426,6 +1453,27 @@ QtObject {
         call(self.state, "cancel")
         QTest.qWait(30)
         self.assertFalse(self.button("captureRetry").isVisible())
+
+
+class DaemonCapturePanelTests(CapturePanelTests):
+    """The panel fixture with the standalone daemon; only its own test runs."""
+    DAEMON = "/opt/marshmallow/bin/marshmallow-daemon"
+
+    def test_recheck_asks_the_daemon(self):
+        self.state.setProperty("available", False)
+        QTest.qWait(30)
+        worker = self.recheck_worker()
+        self.click("captureRecheck")
+        self.assertEqual(variant(worker.property("command")), [self.DAEMON, "--capture", "capture-check"])
+        call(worker, "complete", '{"ok":true,"value":{"capture":true}}', 0, 0)
+        QTest.qWait(30)
+        self.assertTrue(self.state.property("available"))
+
+
+# unittest skips non-callable attributes: do not rerun the inherited panel tests.
+for _name in dir(CapturePanelTests):
+    if _name.startswith("test_") and _name not in vars(DaemonCapturePanelTests):
+        setattr(DaemonCapturePanelTests, _name, None)
 
 
 if __name__ == "__main__":

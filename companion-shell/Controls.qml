@@ -331,6 +331,11 @@ Item {
     readonly property var btPairing: btPairingAvailable ? stateModel.btPairing || null : null
     readonly property var btSession: btPairing && btPairing.pairing ? btPairing.pairing : null
     readonly property bool btPairingShown: radioDrawer.expanded && !radioDrawer.isWifi && radioDrawer.radioOn && btPairingAvailable
+    property bool btListNeedsRelease: false
+    onBtPairingShownChanged: {
+        if (btPairingShown) btListNeedsRelease = true;
+        else releaseBtList();
+    }
     property string btPairingNotice: ""
     property string btForgetAddress: ""
     property string btForgetName: ""
@@ -377,8 +382,12 @@ Item {
         btForgetAddress = "";
         if (address !== "" && btPairingShown && !btSession) btAction("remove", address);
     }
-    // Closing the list ends what this screen started: discovery stops, and a
-    // pairing still waiting on a person is cancelled rather than left open.
+    // Hiding the drawer, losing the radio and destroying the sheet can overlap.
+    function releaseBtList() {
+        if (!btListNeedsRelease) return;
+        btListNeedsRelease = false;
+        if (btPairingAvailable) stateModel.releaseBtSession();
+    }
     function endBtSession() {
         radioDrawer.btNearbyOpen = false;
         radioDrawer.btStateFilter = "";
@@ -388,9 +397,6 @@ Item {
         }
         btForgetAddress = "";
         btPairingNotice = "";
-        if (!btPairingAvailable || stateModel.btPairingOwned !== true || !btPairing) return;
-        if (btSession && btSession.phase !== "connecting") btAction("cancel");
-        else if (btPairing.discovering) btAction("discover-stop");
     }
     onBtSessionChanged: if (btSession && btSession.phase === "confirm" && btPairingShown)
         Qt.callLater(() => { if (btPairingReject.visible) btPairingReject.forceActiveFocus(Qt.TabFocusReason); })
@@ -518,7 +524,7 @@ Item {
                 focusControl(displayDraftEditable ? "displayDraftScale" : "displayRefresh");
         });
     }
-    readonly property var outputCommand: ["python3","-B",Quickshell.shellPath("standalone/outputctl.py")]
+    readonly property var outputCommand: [Quickshell.env("MARSHMALLOW_DAEMON") || "marshmallow-daemon", "--outputctl"]
     function refreshDisplay() {
         editableOutput = null;
         displayExpectedState = "";
@@ -703,7 +709,10 @@ Item {
         watchedExtras = next;
     }
     Component.onCompleted: syncPowerWatch()
-    Component.onDestruction: if (watchedExtras) watchedExtras.watchPower(controls, false)
+    Component.onDestruction: {
+        releaseBtList();
+        if (watchedExtras) watchedExtras.watchPower(controls, false);
+    }
 
     // ONE "화면 켜 두기" row: the standalone session's idle inhibitor (screen
     // first, system idle as the fallback) or the Plasma keep-awake helper.

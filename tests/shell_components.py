@@ -70,8 +70,10 @@ def prepare_component(suite, work):
         prepare_battery_chip_fixture(SHELL / "ScreenShell.qml", work / "shell/BatteryChipFixture.qml")
         imports = prepare_imports(work / "imports")
     if name == "dock":
-        from dock_fixture import prepare_dock_fixture
-        prepare_dock_fixture(SHELL / "ScreenShell.qml", work / "shell/DockFixture.qml")
+        # The production scene is a Quickshell Scope. Give it a visual parent
+        # for the offscreen DockWindow while keeping the other suites isolated.
+        imports = shutil.copytree(imports, work / "imports")
+        shutil.copy2(QML_TESTS / "dock-imports/Scope.qml", imports / "Quickshell/Scope.qml")
     if name == "toast_stack":
         from toast_stack_fixture import prepare_toast_stack_fixture
         prepare_toast_stack_fixture(SHELL / "ToastStack.qml", work / "shell/ToastStackFixture.qml")

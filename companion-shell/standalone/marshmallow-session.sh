@@ -99,6 +99,17 @@ else
     fi
 fi
 compositor=${MARSHMALLOW_COMPOSITOR_BIN:-marshmallow-compositor}
+if [ -z "${MARSHMALLOW_DAEMON:-}" ]; then
+    shell_dir=${SHELL_START%/*}
+    if [ -n "$SHELL_START" ] && [ -x "$shell_dir/bin/marshmallow-daemon" ]; then
+        MARSHMALLOW_DAEMON=$shell_dir/bin/marshmallow-daemon
+    elif [ -n "$SHELL_START" ] && [ -x "$shell_dir/../build/standalone-rust/release/marshmallow-daemon" ]; then
+        MARSHMALLOW_DAEMON=$shell_dir/../build/standalone-rust/release/marshmallow-daemon
+    else
+        MARSHMALLOW_DAEMON=marshmallow-daemon
+    fi
+fi
+export MARSHMALLOW_DAEMON
 
 resolve_compositor() {
     location=$(command -v "$1" 2>/dev/null) || return 1
@@ -127,18 +138,7 @@ if [ "$check" = 1 ]; then
         printf 'required: marshmallow-compositor: missing (%s)\n' "$compositor"
         ready=1
     fi
-    daemon=${MARSHMALLOW_DAEMON:-}
-    if [ -z "$daemon" ]; then
-        shell_dir=${SHELL_START%/*}
-        if [ -n "$SHELL_START" ] && [ -x "$shell_dir/bin/marshmallow-daemon" ]; then
-            daemon=$shell_dir/bin/marshmallow-daemon
-        elif [ -n "$SHELL_START" ] && [ -x "$shell_dir/../build/standalone-rust/release/marshmallow-daemon" ]; then
-            daemon=$shell_dir/../build/standalone-rust/release/marshmallow-daemon
-        else
-            daemon=marshmallow-daemon
-        fi
-    fi
-    report_required marshmallow-daemon "$daemon"
+    report_required marshmallow-daemon "$MARSHMALLOW_DAEMON"
     if [ -n "$SHELL_START" ]; then
         printf 'required: shell start.sh: %s\n' "$SHELL_START"
     else

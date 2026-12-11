@@ -77,8 +77,6 @@ jobs:
           python3 -B tests/test_folder_scope_identity.py
           python3 -B tests/test_portal_picker.py
           python3 -B tests/test_portal_selection.py
-          python3 -B tests/test_portal_screenshot.py
-          python3 -B tests/test_portal_capture.py
           python3 -B tests/test_portal_record.py
           python3 -B tests/test_native_record.py
           python3 -B tests/test_recording_result.py

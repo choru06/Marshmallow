@@ -21,6 +21,7 @@ Item {
         id: autoLockFixture
         Standalone.AutoLockState {
             monitorSource: Qt.resolvedUrl("AutoLockMonitorFixture.qml")
+            executable: "fixture-daemon"
         }
     }
     Component { id: nightLightComponent; Standalone.NightLightState { theme: config; standalone: true; compositor: "niri" } }
@@ -87,7 +88,8 @@ Item {
             secureJoins = secureJoins.concat([{network: network, password: password}]);
             return secureJoinAccepts;
         }
-        // Standalone Bluetooth pairing stand-in: records requests only.
+        // Standalone Bluetooth pairing stand-in: records screen intents.
+        property int btReleases: 0
         property bool btPairingAvailable: false
         property var btPairing: null
         property bool btPairingOwned: false
@@ -96,6 +98,9 @@ Item {
         function btPairingAction(verb, arg) {
             btRequests = btRequests.concat([{verb: verb, arg: arg === undefined ? null : arg}]);
             return true;
+        }
+        function releaseBtSession() {
+            btReleases++;
         }
         function openPage(name) { page = name; }
         function openNotifications() {}
@@ -1971,22 +1976,41 @@ Item {
             compare(findChild(controls, "btPairingMessage").text, "블루투스가 꺼져 있습니다.");
             activate("bluetoothSettings");
         }
-        function test_bluetooth_closing_the_list_stops_what_this_screen_started() {
+        function test_bluetooth_close_before_discovery_state_releases_the_session() {
             openBluetooth(true);
             activate("btDiscover");
-            scene.btPairing = btState({discovering: true, nearby: [btKeyboard]});
+            compare(scene.btRequests, [{verb: "discover-start", arg: null}]);
+            const releases = scene.btReleases;
             activate("bluetoothSettings");
-            compare(scene.btRequests.length, 1, "another screen's discovery is left alone");
-            scene.btPairingOwned = true;
-            openBluetooth(true);
-            activate("bluetoothSettings");
-            compare(scene.btRequests[1], {verb: "discover-stop", arg: null});
+            compare(scene.btReleases, releases + 1);
+        }
+        function test_bluetooth_hiding_the_sheet_releases_the_pairing_prompt() {
             openBluetooth(true);
             scene.btPairing = btState({pairing: {address: btKeyboard.address, name: "키보드", phase: "confirm", passkey: "123456"}});
+            const releases = scene.btReleases;
             controls.visible = false;
-            compare(scene.btRequests[2], {verb: "cancel", arg: null}, "an unanswered prompt is cancelled with the sheet");
+            compare(scene.btReleases, releases + 1);
             controls.visible = true;
-            verify(findChild(controls, "btNearby_" + btKeyboard.address) === null, "the nearby list starts closed again");
+            verify(findChild(controls, "btNearby_" + btKeyboard.address) === null);
+        }
+        function test_bluetooth_destroying_an_open_sheet_releases_pending_discovery_data() {
+            return [{tag: "destroy", removeDevice: false},
+                    {tag: "device disappears during deferred deletion", removeDevice: true}];
+        }
+        function test_bluetooth_destroying_an_open_sheet_releases_pending_discovery(data) {
+            scene.device = {bluetooth: {enabled: true}, btDevices: []};
+            scene.btPairingAvailable = true;
+            const name = "closingBluetoothSheet";
+            const sheet = createTemporaryObject(freshControlsFactory, root, {objectName: name});
+            verify(sheet);
+            findChild(sheet, "bluetoothSettings").clicked();
+            sheet.toggleBtDiscovery();
+            compare(scene.btRequests, [{verb: "discover-start", arg: null}]);
+            const releases = scene.btReleases;
+            sheet.destroy();
+            if (data.removeDevice) scene.device = null;
+            tryVerify(() => findChild(root, name) === null);
+            compare(scene.btReleases, releases + 1);
         }
         function test_forgetting_a_paired_device_asks_first() {
             openBluetooth(true);
@@ -3241,8 +3265,8 @@ Item {
             tryVerify(() => request.running);
             const lockCommand = findChild(request,"bridgeWorker").command;
             compare(lockCommand.length,5);
-            compare(lockCommand[3],"auto-lock");
-            verify(lockCommand[4].startsWith("auto-"));
+            compare(lockCommand.slice(0,3),["fixture-daemon","--auto-lock","lock"]);
+            verify(lockCommand[3].startsWith("auto-"));
             finishRequest(request,{requested:true,alreadyLocked:false});
             verify(!policy.considerLock(),"same idle period never retries");
             monitor.isIdle = false;
