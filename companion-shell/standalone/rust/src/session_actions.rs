@@ -19,11 +19,11 @@ const NO_LOGOUT: Refusal = refusal("session-unsupported", "독립 세션 종료 
 
 fn variable(name: &str) -> String { env::var(name).unwrap_or_default() }
 
-fn control() -> (PathBuf, PathBuf) {
+pub(super) fn control() -> (PathBuf, PathBuf) {
     (variable("XDG_RUNTIME_DIR").into(), variable("MARSHMALLOW_SESSION_CONTROL").into())
 }
 
-fn managed() -> bool { let (runtime, endpoint) = control(); managed_ready(&runtime, &endpoint) }
+pub(super) fn managed() -> bool { let (runtime, endpoint) = control(); managed_ready(&runtime, &endpoint) }
 
 fn locker() -> Option<PathBuf> {
     let plan = locker_plan(&variable("WAYLAND_DISPLAY"), &variable("MARSHMALLOW_LOCKER"), &variable("MARSHMALLOW_COMPOSITOR"));

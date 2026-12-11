@@ -55,6 +55,8 @@ mod favorite_folders;
 mod app_icons;
 #[path = "wifi_nearby.rs"]
 mod wifi_nearby;
+#[path = "desktop_apps.rs"]
+mod desktop_apps;
 const LOGIN: &str = "org.freedesktop.login1";
 const LOGIN_PATH: &str = "/org/freedesktop/login1";
 const LOGIN_MANAGER: &str = "org.freedesktop.login1.Manager";

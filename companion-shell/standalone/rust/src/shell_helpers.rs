@@ -2,7 +2,7 @@
 //! One-shot shell helpers: `--helper VERB ARGS...` prints one JSON reply.
 //! Verbs and replies match bridge.py (and recording_result.py, session_extras.py)
 //! which they replace in the standalone session. See BridgeRequestLogic.js.
-use super::{app_icons, device_status, favorite_folders, file_preview, recent_files, session_actions, snap_zones, storage, unique_owner, wifi_nearby, NM, NM_PATH};
+use super::{app_icons, desktop_apps, device_status, favorite_folders, file_preview, recent_files, session_actions, snap_zones, storage, unique_owner, wifi_nearby, NM, NM_PATH};
 use crate::{auto_lock::boottime, capture::{file_uri, hand_off, resolve, wait_child, which_in, Waited}};
 use serde_json::{json, Value};
 use std::{collections::{BTreeSet, HashMap}, env, fs::{self, File, OpenOptions}, future::Future, io::{self, Read},
@@ -786,6 +786,7 @@ fn dispatch(args: &[String]) -> Option<Reply<Value>> {
         ["palette-pick"] => file_preview::palette_pick(),
         ["palette-file", uri] => file_preview::palette_file(uri),
         ["capabilities"] | ["session", ..] => return session_actions::dispatch(&args),
+        ["default-app" | "set-default-app" | "startup-apps" | "startup-apps-run", ..] => return desktop_apps::dispatch(&args),
         ["open-trash"] => open_trash(),
         ["open-file-manager"] => open_file_manager(),
         ["file-place", place] => file_place(place),
