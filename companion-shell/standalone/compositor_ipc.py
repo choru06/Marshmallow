@@ -6,6 +6,7 @@ Talks only through the documented `marshmallow-compositor msg ...` command line
 and its JSON replies; it shares no code with the compositor itself.
 """
 import json
+import math
 import os
 import selectors
 import shutil
@@ -15,6 +16,9 @@ import time
 
 MAX_OUTPUT_BYTES = 262_144
 MAX_ERROR_CHARS = 300
+MAX_JSON_DEPTH = 64
+WAIT_SLICE = 0.25
+REAP_TIMEOUT = 0.25
 BIN_NAME = "marshmallow-compositor"
 QUERIES = ("status", "outputs", "windows", "workspaces", "reload")
 
@@ -62,40 +66,119 @@ class _OutputLimit(ValueError):
 
 def _bounded_run(argv, *, timeout):
     """Read both pipes under independent byte caps and one execution deadline."""
-    deadline = time.monotonic() + timeout
-    with subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                          stderr=subprocess.PIPE, bufsize=0) as child:
+    deadline = time.clock_gettime(time.CLOCK_BOOTTIME) + timeout
+
+    def remaining():
+        left = deadline - time.clock_gettime(time.CLOCK_BOOTTIME)
+        if left <= 0:
+            raise subprocess.TimeoutExpired(argv, timeout)
+        return left
+
+    # Popen's context manager performs an unbounded wait on exit.
+    child = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE, bufsize=0)
+    try:
+        stdout, stderr = bytearray(), bytearray()
+        with selectors.DefaultSelector() as ready:
+            ready.register(child.stdout, selectors.EVENT_READ, (stdout, "reply too large"))
+            ready.register(child.stderr, selectors.EVENT_READ, (stderr, "error output too large"))
+            while ready.get_map():
+                # Relative selector waits may not count suspended time.
+                events = ready.select(min(remaining(), WAIT_SLICE))
+                remaining()
+                for key, _ in events:
+                    buffer, error = key.data
+                    # Read at most one byte beyond the limit: an exact-cap
+                    # reply may be followed by EOF and is still legal.
+                    chunk = os.read(key.fd, min(65536, MAX_OUTPUT_BYTES + 1 - len(buffer)))
+                    remaining()
+                    if not chunk:
+                        ready.unregister(key.fileobj)
+                        continue
+                    if len(buffer) + len(chunk) > MAX_OUTPUT_BYTES:
+                        raise _OutputLimit(error)
+                    buffer.extend(chunk)
+        # EOF does not imply exit. The same deadline owns the final wait.
+        while True:
+            try:
+                code = child.wait(timeout=min(remaining(), WAIT_SLICE))
+            except subprocess.TimeoutExpired:
+                remaining()
+                continue
+            remaining()
+            break
+        return subprocess.CompletedProcess(argv, code, bytes(stdout), bytes(stderr))
+    finally:
+        # Only terminate the child we started; never signal a process group.
+        # Do not let a kernel-blocked child hide the original failure.
         try:
-            stdout, stderr = bytearray(), bytearray()
-            with selectors.DefaultSelector() as ready:
-                ready.register(child.stdout, selectors.EVENT_READ, (stdout, "reply too large"))
-                ready.register(child.stderr, selectors.EVENT_READ, (stderr, "error output too large"))
-                while ready.get_map():
-                    remaining = deadline - time.monotonic()
-                    if remaining <= 0:
-                        raise subprocess.TimeoutExpired(argv, timeout)
-                    # Keep the selector's platform timeout representable even
-                    # when a caller explicitly chooses a very long deadline.
-                    events = ready.select(min(remaining, 60.0))
-                    for key, _ in events:
-                        buffer, error = key.data
-                        # Read at most one byte beyond the limit: an exact-cap
-                        # reply may be followed by EOF and is still legal.
-                        chunk = os.read(key.fd, min(65536, MAX_OUTPUT_BYTES + 1 - len(buffer)))
-                        if not chunk:
-                            ready.unregister(key.fileobj)
-                            continue
-                        if len(buffer) + len(chunk) > MAX_OUTPUT_BYTES:
-                            raise _OutputLimit(error)
-                        buffer.extend(chunk)
-            # EOF does not imply exit. The same deadline owns the final wait.
-            code = child.wait(timeout=max(0, deadline - time.monotonic()))
-            return subprocess.CompletedProcess(argv, code, bytes(stdout), bytes(stderr))
-        except BaseException:
-            # Only terminate the child we started; never signal a process group.
-            child.kill()
-            child.wait()
-            raise
+            child.stdout.close()
+        finally:
+            try:
+                child.stderr.close()
+            finally:
+                if child.poll() is None:
+                    try:
+                        child.kill()
+                        child.wait(timeout=REAP_TIMEOUT)
+                    except (OSError, subprocess.TimeoutExpired):
+                        pass
+
+
+def _check_json_depth(data):
+    if data.count(b"[") + data.count(b"{") <= MAX_JSON_DEPTH:
+        return
+    depth = 0
+    quoted = escaped = False
+    for byte in data:
+        if quoted:
+            if escaped:
+                escaped = False
+            elif byte == 92:
+                escaped = True
+            elif byte == 34:
+                quoted = False
+        elif byte == 34:
+            quoted = True
+        elif byte in (91, 123):
+            depth += 1
+            if depth > MAX_JSON_DEPTH:
+                raise ValueError("JSON reply nesting too deep")
+        elif byte in (93, 125):
+            depth -= 1
+
+
+def _reject_constant(value):
+    raise ValueError("non-JSON numeric constant: " + value)
+
+
+def _finite_float(value):
+    number = float(value)
+    if not math.isfinite(number):
+        raise ValueError("JSON number is not finite")
+    return number
+
+
+def _unique_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate JSON field")
+        result[key] = value
+    return result
+
+
+def _check_json_strings(value):
+    # Escaped lone surrogates cannot be emitted as UTF-8. Depth is bounded.
+    if isinstance(value, str):
+        value.encode("utf-8")
+    elif isinstance(value, dict):
+        for key, item in value.items():
+            key.encode("utf-8")
+            _check_json_strings(item)
+    elif isinstance(value, list):
+        for item in value:
+            _check_json_strings(item)
 
 
 def query(command, *, socket=None, timeout=2.0):
@@ -137,8 +220,12 @@ def query(command, *, socket=None, timeout=2.0):
     if len(stdout) > MAX_OUTPUT_BYTES:
         return _error("reply too large")
     try:
-        reply = json.loads(_decode(stdout))
-    except ValueError:
+        _check_json_depth(stdout)
+        reply = json.loads(stdout.decode("utf-8"), parse_constant=_reject_constant,
+                           parse_float=_finite_float, object_pairs_hook=_unique_object)
+        if b"\\u" in stdout:
+            _check_json_strings(reply)
+    except (ValueError, RecursionError):
         return _error("invalid JSON reply: " + _decode(stdout).strip())
     if not isinstance(reply, dict):
         return _error("unexpected JSON reply (not an object)")
