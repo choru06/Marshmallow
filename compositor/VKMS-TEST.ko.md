@@ -186,6 +186,17 @@ marshmallow-compositor --backend headless --no-autostart --headless-gles \
 
 실기기 체크리스트: `auto`로 두 화면이 모두 켜지는지, 실행 중 HDMI/DP를 꽂고 뽑을 때 클라이언트의 `wl_output` 추가·제거와 창 이동, 같은 화면을 다른 해상도로 다시 연결, CRTC보다 많은 화면 연결, 잠금 중 연결을 확인하십시오. CI 단위 테스트는 추가·제거할 connector 결정, 재시도 억제, 새 출력 위치 계산과 CLI 정책만 검사합니다. 실제 modeset, 다른 화면이 켜져 있는 동안의 blocking modeset 지연, 드라이버별 공유 자원(대역폭·클럭) 제약은 실기기에서만 확인할 수 있습니다.
 
+### 출력 관리로 모드 바꾸기·화면 끄기
+
+native 출력(`--native-output`, `--native-multi-output`, 실행 중 추가된 화면)은 커넥터가 제공하는 progressive mode를 모두 `wl_output`과 `wlr-output-management` head에 알립니다. 크기·주사율이 같은 mode는 하나만 알립니다. `wlr-randr`, kanshi 같은 출력 관리 클라이언트로 다음을 바꿀 수 있습니다.
+
+- **모드·주사율:** 알린 mode 가운데 하나, 또는 크기가 같은 custom mode(주사율 0이면 그 크기에서 가장 빠른 것)를 고르면 그 화면만 끈 뒤 같은 DRM file에서 새 mode로 다시 켭니다. EGL context와 `wl_output`은 그대로이고 scanout buffer만 새로 만듭니다. 새 mode가 실패하면 이전 mode로 되돌리고 설정 요청은 `failed`로 끝납니다. 되돌리기마저 실패하면 추가 출력은 제거하고, primary 출력은 위 "KMS 오류 복구"로 넘깁니다. 알리지 않은 mode는 Test 단계에서 거부합니다.
+- **끄기·켜기:** 추가 출력은 끌 수 있습니다. CRTC를 끄고 레이아웃에서 빼서 창을 남은 출력으로 옮기지만 `wl_output`과 head는 남겨 다시 켤 수 있게 합니다. 꺼진 화면은 잠금 확정을 기다리게 하지 않고, VT 복귀 뒤에도 꺼진 채로 둡니다. primary 출력은 끌 수 없습니다.
+- 여러 head를 한 번에 바꾸다 하나가 실패하면 앞서 바꾼 것을 역순으로 되돌립니다.
+- VT 복귀는 pause 직전에 쓰던 mode를 그 화면이 아직 제공하면 그 mode로 엽니다. 사용자가 바꾼 mode도 유지됩니다.
+
+실기기 체크리스트: `wlr-randr --output HDMI-A-1 --mode 1280x720@60`과 원래 mode로 되돌리기, 주사율만 바꾸기, 추가 출력 `--off`/`--on`, 꺼진 동안 잠금, mode를 바꾼 뒤 VT 전환과 복귀, GBM과 dumb buffer 양쪽을 확인하십시오. CI 단위 테스트는 요청한 mode를 고르는 규칙만 검사하며 실제 modeset은 검증하지 않습니다.
+
 ## 실험적 VT suspend/resume
 
 기존 기본 정책(세션 pause 시 종료)은 유지됩니다. 전용 활성 VT에서만 `--native-resume`을 명시적으로 추가하여 시험하십시오.
@@ -197,7 +208,7 @@ marshmallow-compositor --backend headless --no-autostart --headless-gles \
 
 Pause 시 입력 event source 제거, 장치별 키/버튼 해제, pointer/keyboard/touch grab 취소, pending presentation discard, 기존 DRM event source 및 scanout buffer 폐기를 수행합니다. libseat가 이미 권한을 회수했으므로 이전 KMS fd에 disable이나 commit을 제출하지 않습니다. Wayland socket, surface/창/lock 상태 및 EGL context는 유지합니다. 일시 정지 중 렌더링/스크린샷 및 물리 입력 전달을 중지합니다.
 
-Activate 시 동일한 seat 및 장치 경로/ID와 기존 DRM mode를 다시 검증하고 fresh libseat fd, 새 scanout buffer 및 DRM event source를 생성합니다. VT를 떠난 동안 fbcon이나 다른 세션·compositor가 같은 CRTC를 썼더라도 `--require-idle-output` 여부와 상관없이 항상 넘겨받아 전체 modeset을 다시 합니다. 원래 쓰던 출력이므로 복귀에서는 유휴 검사를 하지 않습니다. 같은 connector의 mode가 바뀌었으면 기존과 같이 복구를 거부합니다. GBM은 검은색 초기화 및 Atomic TEST_ONLY, dumb buffer는 초기 black fill을 수행합니다. 이전 event source 세대의 completion을 무시하며 새 프레임이 표시될 때만 pending session lock을 확정합니다. 새 입력 context와 damage tracker를 생성하고 현재 Wayland scene을 다시 합성합니다. 복구 실패/장치 제거 시 안전 종료하며 primary 화면의 GPU/mode 변경은 지원하지 않습니다. primary는 `auto`로 시작했더라도 pause 직전에 쓰던 connector로 돌아갑니다. 추가 출력은 primary가 복귀한 뒤 새 DRM file에서 같은 connector·같은 mode로 다시 열고(역시 넘겨받기), 그 사이 빠졌거나 모드가 바뀐 화면은 제거한 다음 아래 "실행 중 모니터 연결·분리" 규칙으로 다시 추가합니다.
+Activate 시 동일한 seat 및 장치 경로/ID와 기존 DRM mode를 다시 검증하고 fresh libseat fd, 새 scanout buffer 및 DRM event source를 생성합니다. VT를 떠난 동안 fbcon이나 다른 세션·compositor가 같은 CRTC를 썼더라도 `--require-idle-output` 여부와 상관없이 항상 넘겨받아 전체 modeset을 다시 합니다. 원래 쓰던 출력이므로 복귀에서는 유휴 검사를 하지 않습니다. 같은 connector가 pause 직전 mode를 더 이상 제공하지 않으면 복구를 거부합니다. GBM은 검은색 초기화 및 Atomic TEST_ONLY, dumb buffer는 초기 black fill을 수행합니다. 이전 event source 세대의 completion을 무시하며 새 프레임이 표시될 때만 pending session lock을 확정합니다. 새 입력 context와 damage tracker를 생성하고 현재 Wayland scene을 다시 합성합니다. 복구 실패/장치 제거 시 안전 종료하며 primary 화면의 GPU/mode 변경은 지원하지 않습니다. primary는 `auto`로 시작했더라도 pause 직전에 쓰던 connector로 돌아갑니다. 추가 출력은 primary가 복귀한 뒤 새 DRM file에서 같은 connector·같은 mode로 다시 열고(역시 넘겨받기), 그 사이 빠졌거나 모드가 바뀐 화면은 제거한 다음 아래 "실행 중 모니터 연결·분리" 규칙으로 다시 추가합니다.
 
 실기기 체크리스트: 전용 VT에서 Wayland client를 실행하고 VT 전환 후 복귀, 동일 socket/client 지속, pause 중 frame callback/presentation 중단, 키/버튼을 누른 상태로 전환 후 고착 여부, lock 상태 유지, 여러 번 전환, pause 중 GPU 제거 및 모드 변경 시 실패 종료를 확인하십시오. 단위 테스트는 입력 초기화와 CLI 경계를 검사하며 실제 VT 전환을 검증하지 않습니다.
 
@@ -292,4 +303,4 @@ cargo test --locked --features native-session --manifest-path compositor/Cargo.t
   multi_native_gbm_outputs_present_independently_and_lock -- --ignored --exact
 ```
 
-테스트는 두 Wayland output의 layer surface, 개별 frame/presentation 완료 및 lock 확정을 검증합니다. 실제 GPU와 VT, 물리 색상 및 방향, modifier 호환성, 독립 주사율의 장기 성능 및 DMA-BUF 클라이언트의 복수 context 동작은 별도 실기기 시험이 필요합니다. 다중 GPU, 출력 관리 프로토콜을 통한 모드 변경, direct client scanout 및 VRR/HDR은 미지원입니다. 다중 출력 VT 복귀와 실행 중 모니터 추가는 구현되었지만 실기기에서 검증하지 않았습니다.
+테스트는 두 Wayland output의 layer surface, 개별 frame/presentation 완료 및 lock 확정을 검증합니다. 실제 GPU와 VT, 물리 색상 및 방향, modifier 호환성, 독립 주사율의 장기 성능 및 DMA-BUF 클라이언트의 복수 context 동작은 별도 실기기 시험이 필요합니다. 다중 GPU, direct client scanout 및 VRR/HDR은 미지원입니다. 다중 출력 VT 복귀, 실행 중 모니터 추가, 출력 관리 프로토콜을 통한 모드 변경과 화면 끄기는 구현되었지만 실기기에서 검증하지 않았습니다.
