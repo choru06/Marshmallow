@@ -485,6 +485,9 @@ DockState {
         if (countedFocus) shellFocus.count -= 1;
         const lease = actionDispatchGate.lease;
         if (lease && lease.owner && lease.owner !== deviceState) lease.owner.forget(scene);
+        const audioLease = audioConfirm.gate.lease;
+        if (audioLease && audioLease.owner && audioLease.owner !== deviceState
+                && (!lease || audioLease.owner !== lease.owner)) audioLease.owner.forget(scene);
         if (deviceState) deviceState.forget(scene);
     }
     // A fullscreen app keeps its whole surface. Only the floating clock chip stays above it.
@@ -889,38 +892,67 @@ DockState {
             && authority.epoch === (input ? audioState.sourceEpoch : audioState.sinkEpoch);
     }
     function startNativeAudio(verb,arg,authority) {
+        const gate = audioConfirm.gate;
+        if (gate.launching || gate.finishing || gate.lease || audioConfirm.token) return false;
         if (!audioAuthorityCurrent(authority)) {
             actionMessage = "소리 장치가 변경되었습니다. 다시 조절하세요.";
             Qt.callLater(nextAction);
             return false;
         }
-        audioConfirm.token = deviceState.beginScopedMutation(scene, "audio");
-        if (!audioConfirm.token) return false;
-        actionMessage = "";
-        // Slot and message publication can synchronously change the default.
-        if (!deviceState.liveMutation(audioConfirm.token) || !audioAuthorityCurrent(authority)) {
-            finishNativeAudio({ok:false,message:"소리 장치가 변경되었습니다. 다시 조절하세요."});
-            return false;
-        }
-        let expected = null;
-        try { expected = authority.state.requestSound(verb,arg); } catch (_) {}
-        if (!expected) { finishNativeAudio({ok:false,message:"소리 설정을 시작하지 못했습니다."}); return false; }
-        audioConfirm.authority = authority;
-        audioConfirm.expected = expected;
-        audioConfirm.attempts = 0;
-        audioConfirm.restart();
-        return true;
+        gate.launching = true;
+        const owner = deviceState;
+        try {
+            const token = owner ? owner.beginScopedMutation(scene, "audio") : 0;
+            if (!token) return false;
+            // Hold the provider and token before notifying any observers.
+            gate.lease = {owner:owner,token:token};
+            audioConfirm.token = token;
+            actionMessage = "";
+            const current = () => owner === deviceState && owner.liveMutation(token)
+                && audioAuthorityCurrent(authority);
+            if (!current()) {
+                finishNativeAudio({ok:false,message:"소리 장치가 변경되었습니다. 다시 조절하세요."});
+                return false;
+            }
+            let expected = null;
+            try { expected = authority.state.requestSound(verb,arg); } catch (_) {}
+            if (!expected || !current()) {
+                finishNativeAudio({ok:false,message:"소리 설정을 시작하지 못했습니다."});
+                return false;
+            }
+            audioConfirm.authority = authority;
+            audioConfirm.expected = expected;
+            audioConfirm.attempts = 0;
+            if (!current()) {
+                finishNativeAudio({ok:false,message:"소리 장치가 변경되었습니다. 다시 조절하세요."});
+                return false;
+            }
+            audioConfirm.restart();
+            return true;
+        } finally { gate.launching = false; }
     }
     function finishNativeAudio(result) {
-        const token = audioConfirm.token;
-        audioConfirm.authority = null;
-        audioConfirm.token = 0;
-        deviceState.finishMutation(token, result);
-        if (!result.ok) {
-            actionQueue = actionQueue.filter(item => deviceVerbs.includes(item[0]));
-            actionMessage = result.message || "소리 설정을 완료하지 못했습니다.";
+        const gate = audioConfirm.gate;
+        const lease = gate.lease;
+        if (!lease || gate.finishing) return;
+        gate.finishing = true;
+        try {
+            if (!lease.owner || lease.owner !== deviceState || !lease.owner.liveMutation(lease.token))
+                result = {ok:false,message:"소리 장치가 변경되었습니다. 다시 조절하세요."};
+            audioConfirm.stop();
+            audioConfirm.expected = null;
+            audioConfirm.authority = null;
+            audioConfirm.token = 0;
+            if (lease.owner) lease.owner.finishMutation(lease.token, result);
+            if (!result.ok) {
+                actionQueue = actionQueue.filter(item => deviceVerbs.includes(item[0]));
+                actionMessage = result.message || "소리 설정을 완료하지 못했습니다.";
+            }
+            Qt.callLater(nextAction);
+        } finally {
+            gate.lease = null;
+            gate.finishing = false;
         }
-        Qt.callLater(nextAction);
     }
     Timer {
         id: audioConfirm
@@ -930,12 +962,15 @@ DockState {
         property var authority: null
         property int token: 0
         property int attempts: 0
+        readonly property var gate: ({launching:false,finishing:false,lease:null})
         onTriggered: {
+            if (gate.launching || gate.finishing || !gate.lease) return;
             attempts++;
-            const observed = scene.audioAuthorityCurrent(authority) ? authority.state.soundObservation(expected) : null;
+            const lease = gate.lease;
+            const observed = lease.owner && lease.owner === scene.deviceState
+                && lease.owner.liveMutation(lease.token) && scene.audioAuthorityCurrent(authority)
+                ? authority.state.soundObservation(expected) : null;
             if ((observed && observed.matches) || attempts >= 12 || !observed) {
-                stop();
-                expected = null;
                 scene.finishNativeAudio({ok:!!observed && observed.matches,value:observed ? observed.value : null,
                     message:"소리 설정 결과를 확인하지 못했습니다. 다시 시도하세요."});
             }

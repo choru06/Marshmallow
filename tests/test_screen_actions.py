@@ -786,6 +786,42 @@ QtObject {
         self.assertEqual(value(self.state,"value")["sound"]["value"],70)
         self.assertFalse(value(self.state,"displayValue")["wifi"]["enabled"])
 
+    def test_native_audio_completion_cannot_retire_replacement_provider_lease(self):
+        self.enable_native_radios()
+        self.a.setProperty("audioState", self.audio)
+        self.b.setProperty("audioState", self.audio)
+        component = QQmlComponent(self.engine, self.component.url().resolved(QUrl("DeviceState.qml")))
+        self.assertEqual(component.status(), QQmlComponent.Ready,
+                         "\n".join(error.toString() for error in component.errors()))
+        replacement = component.create()
+        self.assertIsNotNone(replacement)
+        replacement.setParent(self.harness)
+        QTest.qWait(10)
+        reader = replacement.findChild(QObject, "deviceReader").findChild(QObject, "bridgeWorker")
+        self.complete(reader, {"ok": True, "value": FULL})
+
+        self.assertTrue(call(self.a, "runAction", "volume", "70"))
+        self.assertTrue(self.state.property("mutationBusy"))
+        token = value(self.state, "scopedMutations")["audio"]["token"]
+        # Token numbers are local to DeviceState; force an equal number in
+        # the replacement so releasing the wrong owner is observable.
+        replacement.setProperty("serial", token - 1)
+        self.assertEqual(call(replacement, "beginScopedMutation", self.b, "audio"), token)
+        self.a.setProperty("deviceState", replacement)
+        QTest.qWait(220)
+        self.assertFalse(self.state.property("mutationBusy"))
+        self.assertTrue(replacement.property("mutationBusy"))
+        self.assertEqual(value(replacement, "value")["sound"]["value"], FULL["sound"]["value"])
+        self.assertEqual(self.audio.property("writes"), 1)
+
+        # The original provider must immediately serve a second screen.
+        self.assertTrue(call(self.b, "runAction", "volume", "60"))
+        QTest.qWait(220)
+        self.assertFalse(self.state.property("mutationBusy"))
+        self.assertEqual(value(self.state, "value")["sound"]["value"], 60)
+        call(replacement, "finishMutation", token, {"ok": True, "value": {"sound": FULL["sound"]}})
+        self.a.setProperty("deviceState", self.state)
+
     def test_native_volume_holds_lease_until_observed_without_cli(self):
         self.enable_native_radios()
         self.a.setProperty("audioState",self.audio)
