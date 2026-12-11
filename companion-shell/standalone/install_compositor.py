@@ -348,6 +348,44 @@ def msg_script_text(prefix):
     ) % sh_quote(comp)
 
 
+# fcitx5 입력기 환경. marshmallow-session.sh 가 fcitx5 가 있을 때만, 사용자가 이미
+# 지정한 값은 그대로 두고 설정하며 --native 에서는 D-Bus/systemd 활성화 환경으로도 내보낸다.
+IME_ENV = (
+    ("GTK_IM_MODULE", "fcitx"),
+    ("QT_IM_MODULE", "fcitx"),
+    ("XMODIFIERS", "@im=fcitx"),
+)
+
+
+def session_entry_problems(text, prefix=None):
+    """Wayland 세션 desktop 항목의 필수 키를 검사하고 문제 목록을 돌려준다(빈 목록이면 유효)."""
+    problems = []
+    lines = [line.strip() for line in text.splitlines()]
+    if "[Desktop Entry]" not in lines:
+        problems.append("missing [Desktop Entry] header")
+    keys = {}
+    for line in lines:
+        if "=" in line and not line.startswith("#"):
+            key, value = line.split("=", 1)
+            keys.setdefault(key, value)
+    for key in ("Name", "Exec", "TryExec", "Type", "DesktopNames"):
+        if not keys.get(key):
+            problems.append("missing %s" % key)
+    if keys.get("Type") not in (None, "Application"):
+        problems.append("Type must be Application")
+    exec_line = keys.get("Exec", "")
+    if exec_line and "marshmallow-session" not in exec_line:
+        problems.append("Exec must launch marshmallow-session")
+    if exec_line and "--native" not in exec_line.split():
+        problems.append("Exec must pass --native for a login session")
+    if keys.get("DesktopNames") not in (None, "marshmallow"):
+        problems.append("DesktopNames must be marshmallow")
+    if prefix is not None and exec_line and not exec_line.strip('"').startswith(
+            (Path(prefix) / "bin").as_posix()):
+        problems.append("Exec must live under the install prefix")
+    return problems
+
+
 def desktop_text(prefix):
     exe = (Path(prefix) / "bin" / "marshmallow-session").as_posix()
     comp = (Path(prefix) / "bin" / "marshmallow-compositor").as_posix()
@@ -392,6 +430,9 @@ workspace_animation_ms = 220
 
 # 참고: Super+V 는 떠 있는 창 전환(toggle-floating)입니다.
 # 실행 중인 컴포지터는 marshmallow-msg status|outputs|windows|workspaces|action|reload 로 제어합니다.
+
+# 터치패드 제스처(세 손가락 작업 공간 전환 등). 끄려면 false.
+touchpad_gestures = true
 
 [appearance]
 focus_ring_width = 2
@@ -440,6 +481,9 @@ natural_scroll = true # 자연스러운 스크롤 방향
 # name = "eDP-1"
 # scale = 1.5
 # transform = "normal"
+# 가변 주사율(VRR): "off"(기본) | "on" | "fullscreen"(전체화면 창이 맨 위일 때만).
+# VRR 을 지원하는 실제 KMS 출력에서만 효과가 있고 다른 출력에서는 무시됩니다.
+# adaptive_sync = "fullscreen"
 
 # 창 규칙: 계산기·볼륨 조절은 떠 있는 창으로, 특정 앱은 작업 공간에 배치
 # [[window_rule]]
@@ -522,6 +566,9 @@ def cmd_install(args):
         compositor = resolve_binary(args.compositor_bin, build_dir, "compositor", "marshmallow-compositor", args.skip_build)
         daemon = resolve_binary(args.daemon_bin, build_dir, "daemon", "marshmallow-daemon", args.skip_build)
         session_text = session_script_text(prefix)
+        problems = session_entry_problems(desktop_text(prefix), prefix)
+        if problems:
+            raise InstallError("세션 desktop 항목이 올바르지 않습니다: " + ", ".join(problems))
     except (InstallError, OSError) as error:
         print("오류: %s" % error, file=sys.stderr)
         return 1

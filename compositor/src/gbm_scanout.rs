@@ -55,6 +55,33 @@ fn parse_modifiers(blob: &[u8], fourcc: u32) -> io::Result<Vec<Modifier>> {
     Ok(found)
 }
 
+/// Every `(fourcc, modifier)` the plane accepts. Missing IN_FORMATS yields an empty list.
+pub fn plane_formats(device: &impl control::Device, plane: plane::Handle) -> Vec<(u32, u64)> {
+    let mut found = Vec::new();
+    let Ok(props) = device.get_properties(plane) else { return found };
+    let (ids, values) = props.as_props_and_values();
+    for (&id, &value) in ids.iter().zip(values) {
+        let Ok(info) = device.get_property(id) else { continue };
+        if info.name().to_bytes() != b"IN_FORMATS" { continue; }
+        if let property::Value::Blob(blob) = info.value_type().convert_value(value) {
+            if let Ok(blob) = device.get_property_blob(blob) {
+                for format in all_formats(&blob) {
+                    for modifier in parse_modifiers(&blob, format).unwrap_or_default() {
+                        found.push((format, u64::from(modifier)));
+                    }
+                }
+            }
+        }
+        break;
+    }
+    found
+}
+
+fn all_formats(blob: &[u8]) -> Vec<u32> {
+    let (Some(count), Some(offset)) = (u32_at(blob, 8), u32_at(blob, 12)) else { return Vec::new() };
+    (0..count.min(4096) as usize).filter_map(|index| u32_at(blob, (offset as usize).checked_add(index * 4)?)).collect()
+}
+
 pub fn candidates(device: &impl control::Device, plane: plane::Handle, egl: &FormatSet) -> io::Result<Vec<Modifier>> {
     let mut kms = vec![Modifier::Invalid];
     if device.get_driver_capability(DriverCapability::AddFB2Modifiers)? != 0 {

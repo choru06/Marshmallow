@@ -48,23 +48,40 @@ function muteFixture() {
     const calls=[], center={setAppMuted(app,muted){calls.push(["old",app,muted]);}};
     const scope={center,selectedApp:"Mail",selectedMuteEligible:true,selectedMuted:false,
         mutedApps:[],searchOpen:false,visible:true,Policy:{mutedAppLimit:32},
-        history:{apps:{Mail:1,Chat:1}},Qt:{TabFocusReason:1},
-        muteButton:{activeFocus:true},searchButton:{forceActiveFocus(){}}};
+        history:{apps:{Mail:1,Chat:1}},Qt:{TabFocusReason:1},muteGate:{active:false},
+        searchButton:{forceActiveFocus(){}}};
     scope.page=scope;
-    const names=["muteIntent","sameMuteIntent","toggleSelectedMute"].filter(n=>qml.includes("    function "+n+"("));
+    const names=["muteIntent","sameMuteIntent","muteIntentCurrent","toggleSelectedMute"].filter(n=>qml.includes("    function "+n+"("));
     const funcs=names.map(n=>{const start=qml.indexOf("    function "+n+"(");return qml.slice(start,qml.indexOf("\n    }",start)+6);}).join("\n");
     Object.assign(scope,new Function("s","with(s){"+funcs+";return {"+names.join(",")+"}}")(scope));
     const button=qml.slice(qml.indexOf('            id: muteButton'),qml.indexOf('            id: markReadButton'));
-    const b={page:scope,heldIntent:null};
-    Object.defineProperty(b,"currentIntent",{get:()=>scope.muteIntent?scope.muteIntent():null});
+    const b={page:scope,heldIntent:null,activeFocus:true};
+    scope.muteButton=b;
     const handler=name=>{
         const m=button.match(new RegExp("^            on"+name+": (.*)$","m"));
-        if(!m)return ()=>{};
+        assert.ok(m,name);
         const body=m[1]==="{"?button.slice(m.index+m[0].length,button.indexOf("\n            }",m.index)):m[1];
-        return ()=>new Function("s","with(s){"+body+"}")(b);
+        const invoke=new Function("s","with(s){"+body+"}");
+        return ()=>invoke(b);
     };
-    return {scope,calls,press:handler("Pressed"),change:handler("CurrentIntentChanged"),
-        cancel:handler("Canceled"),click:handler("Clicked")};
+    // Model QML's cached var binding and synchronous change notifications.
+    let current=null, dependencies=null;
+    const notify=handler("CurrentIntentChanged");
+    const binding=button.match(/readonly property var currentIntent: (.*)/)[1];
+    const evaluate=new Function("s","with(s){return "+binding+";}");
+    function change() {
+        b.visible=scope.visible&&!scope.searchOpen&&scope.selectedMuteEligible;
+        b.enabled=scope.selectedMuted||scope.mutedApps.length<scope.Policy.mutedAppLimit;
+        const next=[b.visible,b.enabled,scope.center,scope.selectedApp,scope.selectedMuted];
+        if(dependencies&&next.every((v,i)=>v===dependencies[i]))return;
+        dependencies=next;
+        const previous=current;current=evaluate(b);
+        if(previous!==current)notify();
+    }
+    Object.defineProperty(b,"currentIntent",{get:()=>current});
+    const invoke=name=>{const fn=handler(name);return ()=>{change();fn();};};
+    change();
+    return {scope,b,calls,press:invoke("Pressed"),change,cancel:invoke("Canceled"),click:invoke("Clicked")};
 }
 test("held app mute does not follow a different selected app",()=>{
     const {scope,calls,press,change,click}=muteFixture();
@@ -98,6 +115,57 @@ test("unmuting an empty group still moves focus and targets the captured app",()
     let focused=0;scope.selectedMuted=true;scope.mutedApps=["Mail"];scope.history.apps={};
     scope.searchButton.forceActiveFocus=()=>focused++;
     click();assert.equal(focused,1);assert.deepEqual(calls,[["old","Mail",false]]);
+});
+
+test("app mute retires an equivalent scope restored during focus transfer",()=>{
+    const {scope,calls,change,click}=muteFixture();
+    scope.selectedMuted=true;scope.mutedApps=["Mail","Chat"];scope.history.apps={};
+    scope.searchButton.forceActiveFocus=()=>{scope.selectedApp="Chat";change();scope.selectedApp="Mail";change();};
+    click();assert.deepEqual(calls,[]);
+});
+test("app mute cannot resume after its provider changes and returns during focus transfer",()=>{
+    const {scope,calls,change,click}=muteFixture();
+    scope.selectedMuted=true;scope.mutedApps=["Mail"];scope.history.apps={};
+    const owner=scope.center;
+    scope.searchButton.forceActiveFocus=()=>{scope.center={};change();scope.center=owner;change();};
+    click();assert.deepEqual(calls,[]);
+});
+test("resetting a held app mute cannot synchronously activate it again",()=>{
+    const {b,calls,press,click}=muteFixture();
+    press();let value=b.heldIntent,nested=false;
+    Object.defineProperty(b,"heldIntent",{get:()=>value,set:next=>{
+        value=next;if(next===null&&!nested){nested=true;click();}
+    }});
+    click();assert.deepEqual(calls,[["old","Mail",true]]);
+});
+test("app mute cannot dispatch a restored scope after clearing its held intent",()=>{
+    const {scope,b,calls,press,change,click}=muteFixture();
+    press();let value=b.heldIntent,nested=false;
+    Object.defineProperty(b,"heldIntent",{get:()=>value,set:next=>{
+        value=next;if(next===null&&!nested){nested=true;scope.selectedApp="Chat";change();scope.selectedApp="Mail";change();}
+    }});
+    click();assert.deepEqual(calls,[]);
+});
+test("focus and provider observers cannot reenter app mute dispatch",()=>{
+    const {scope,b,calls,click}=muteFixture();
+    scope.selectedMuted=true;scope.mutedApps=["Mail"];scope.history.apps={};
+    let focused=false,called=false;
+    scope.searchButton.forceActiveFocus=()=>{if(!focused){focused=true;scope.toggleSelectedMute(b.currentIntent);}};
+    const original=scope.center.setAppMuted;
+    scope.center.setAppMuted=(...args)=>{original(...args);if(!called){called=true;click();}};
+    click();assert.deepEqual(calls,[["old","Mail",false]]);
+});
+test("unchanged app intent survives unrelated mute changes below the limit",()=>{
+    const {scope,calls,press,change,click}=muteFixture();
+    press();scope.mutedApps=["Chat"];change();click();assert.deepEqual(calls,[["old","Mail",true]]);
+});
+test("clearing the held intent cannot reenter the page mute function directly",()=>{
+    const {scope,b,calls,press,click}=muteFixture();
+    press();let value=b.heldIntent,nested=false;
+    Object.defineProperty(b,"heldIntent",{get:()=>value,set:next=>{
+        value=next;if(next===null&&!nested){nested=true;scope.toggleSelectedMute(b.currentIntent);}
+    }});
+    click();assert.deepEqual(calls,[["old","Mail",true]]);
 });
 
 function clearFixture() {

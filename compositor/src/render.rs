@@ -135,6 +135,8 @@ pub struct Scene<'a> {
     pub(crate) osd: Option<(&'a crate::osd::OsdKind, &'a crate::osd::OsdPaint, f32)>,
     /// Frosted drag-snap drop zone, drawn just beneath the dragged window.
     pub(crate) drop_preview: Option<(Window, Rectangle<i32, Logical>)>,
+    /// Accessibility magnification and the global pointer it is centred on.
+    pub(crate) zoom: Option<(f64, Point<f64, Logical>)>,
 }
 
 impl<'a> Scene<'a> {
@@ -1334,8 +1336,26 @@ where R: Renderer + ImportAll + ImportMem + crate::render::rounded_clip::ClipRen
     Some((elements, cards))
 }
 
-/// Render elements for the whole output, front (topmost) first.
-pub fn scene_elements<R>(renderer: &mut R, scene: &Scene<'_>) -> Vec<RelocateRenderElement<SceneElement<R>>>
+render_elements! {
+    /// What the damage tracker receives: the relocated scene, optionally
+    /// magnified as a whole around the pointer.
+    pub OutputElement<R> where R: ImportAll + ImportMem + ClipRenderer, R::TextureId: 'static;
+    Plain=RelocateRenderElement<SceneElement<R>>,
+    Zoomed=RescaleRenderElement<RelocateRenderElement<SceneElement<R>>>,
+}
+
+/// Output-local physical pivot for a magnified scene: the pointer, clamped
+/// into the output. `None` for 100%, the lock screen or an unusable mode.
+fn zoom_pivot(scene: &Scene<'_>, origin: Point<i32, Logical>, scale: Scale<f64>) -> Option<(f64, Point<i32, Physical>)> {
+    let (factor, pointer) = scene.zoom?;
+    if scene.lock.is_some() || !crate::zoom::is_zoomed(factor) { return None; }
+    let size = scene.output.current_mode()?.size;
+    let local = ((pointer.x - f64::from(origin.x)) * scale.x, (pointer.y - f64::from(origin.y)) * scale.y);
+    let (x, y) = crate::zoom::pivot(local, (size.w, size.h));
+    Some((crate::zoom::clamp(factor), (x, y).into()))
+}
+
+pub fn scene_elements<R>(renderer: &mut R, scene: &Scene<'_>) -> Vec<OutputElement<R>>
 where
     R: Renderer + ImportAll + ImportMem + crate::render::rounded_clip::ClipRenderer + crate::snapshot::SnapshotRenderer,
     R::TextureId: Clone + Texture + Send + 'static,
@@ -1347,8 +1367,18 @@ where
     let offset: Point<i32, Physical> = (physical.x.saturating_neg(), physical.y.saturating_neg()).into();
     let mut elements = global_scene_elements(renderer, scene, origin);
     backdrop::compose(renderer, scene, &mut elements);
+    let zoom = zoom_pivot(scene, origin, scale);
     elements.into_iter()
+        .map(|element| match (zoom, element) {
+            // The clip outline is element-local and must grow with the magnification.
+            (Some((factor, _)), SceneElement::Rounded(clip)) => SceneElement::Rounded(clip.scaled(factor)),
+            (_, element) => element,
+        })
         .map(|element| RelocateRenderElement::from_element(element, offset, Relocate::Relative))
+        .map(|element| match zoom {
+            Some((factor, pivot)) => OutputElement::Zoomed(RescaleRenderElement::from_element(element, pivot, factor)),
+            None => OutputElement::Plain(element),
+        })
         .collect()
 }
 
@@ -1442,8 +1472,10 @@ where R: Renderer + ImportAll + ImportMem + crate::render::rounded_clip::ClipRen
     let Some((switcher, paint)) = scene.switcher else { return Vec::new(); };
     *paint.panel.borrow_mut() = None;
     if scene.lock.is_some() { return Vec::new(); }
-    let Some(area) = scene.space.output_geometry(scene.output) else { return Vec::new(); };
-    let raster_scale = scale.x.ceil().clamp(1.0, 4.0) as i32;
+    let Some(output_area) = scene.space.output_geometry(scene.output) else { return Vec::new(); };
+    let zoom = zoom_logical_pivot(scene);
+    let area = zoom.map_or(output_area, |(factor, pivot)| unzoomed_rect(output_area, factor, pivot));
+    let raster_scale = (scale.x * zoom.map_or(1.0, |(factor, _)| factor)).ceil().clamp(1.0, 4.0) as i32;
     paint.with_hud(switcher, raster_scale, |buffer, geometry| {
         let (w, h) = geometry.size;
         let x = area.loc.x.checked_add(((area.size.w - w) / 2).max(0))?;
@@ -1464,14 +1496,35 @@ where R: Renderer + ImportAll + ImportMem + crate::render::rounded_clip::ClipRen
 
 /// Bottom-center frosted OSD capsule. Records the capsule's identity and
 /// global rectangle so the backdrop pass can blur directly behind it.
+/// Zoom factor and logical pivot (pointer clamped into the output). The
+/// OSD is part of the magnified scene, so it is placed where the *screen's*
+/// usable bottom edge lands in unzoomed coordinates and scales up with it.
+fn zoom_logical_pivot(scene: &Scene<'_>) -> Option<(f64, Point<f64, Logical>)> {
+    let (factor, pointer) = scene.zoom?;
+    if scene.lock.is_some() || !crate::zoom::is_zoomed(factor) { return None; }
+    let area = scene.space.output_geometry(scene.output)?;
+    let pivot = Point::from((pointer.x.clamp(f64::from(area.loc.x), f64::from(area.loc.x + area.size.w)),
+        pointer.y.clamp(f64::from(area.loc.y), f64::from(area.loc.y + area.size.h))));
+    Some((crate::zoom::clamp(factor), pivot))
+}
+
+/// Preimage of a screen rectangle under the magnification.
+fn unzoomed_rect(rect: Rectangle<i32, Logical>, factor: f64, pivot: Point<f64, Logical>) -> Rectangle<i32, Logical> {
+    let at = |value: i32, middle: f64| (middle + (f64::from(value) - middle) / factor).round() as i32;
+    Rectangle::new((at(rect.loc.x, pivot.x), at(rect.loc.y, pivot.y)).into(),
+        (((f64::from(rect.size.w) / factor).round() as i32).max(1), ((f64::from(rect.size.h) / factor).round() as i32).max(1)).into())
+}
+
 fn osd_elements<R>(renderer: &mut R, scene: &Scene<'_>, scale: Scale<f64>) -> Vec<SceneElement<R>>
 where R: Renderer + ImportAll + ImportMem + crate::render::rounded_clip::ClipRenderer, R::TextureId: Clone + Send + 'static {
     let Some((kind, paint, opacity)) = scene.osd else { return Vec::new(); };
     *paint.pill.borrow_mut() = None;
     if scene.lock.is_some() || !(opacity > 0.0) { return Vec::new(); }
-    let raster_scale = scale.x.ceil().clamp(1.0, 4.0) as i32;
+    let zoom = zoom_logical_pivot(scene);
+    let usable = zoom.map_or(scene.usable, |(factor, pivot)| unzoomed_rect(scene.usable, factor, pivot));
+    let raster_scale = (scale.x * zoom.map_or(1.0, |(factor, _)| factor)).ceil().clamp(1.0, 4.0) as i32;
     paint.with_osd(kind, raster_scale, |buffer, geometry| {
-        let (x, y) = crate::osd::buffer_origin(scene.usable, &geometry)?;
+        let (x, y) = crate::osd::buffer_origin(usable, &geometry)?;
         let (w, h) = geometry.size;
         let bounds = Rectangle::new((x, y).into(), (w, h).into());
         let physical = preview_physical_rect(bounds, scale)?;
@@ -2258,7 +2311,7 @@ mod tests {
             dnd_icon: None, previews: [None, None], assist_cards: vec![], thumbnail_paint: &thumbnails,
             overview: None, overview_exit: None, wallpaper: None,
             focus_ring: Some((&paint, &appearance, Some(ssd.window.clone()))),
-            ssd_titlebars: Some(&titlebars), ssd_hover: None, switcher: None, osd: None, drop_preview: None,
+            ssd_titlebars: Some(&titlebars), ssd_hover: None, switcher: None, osd: None, drop_preview: None, zoom: None,
         };
         let scale = Scale::from(1.0);
         let stable = global_scene_elements(backend.renderer(), &scene, (0, 0).into());
@@ -2371,7 +2424,7 @@ mod tests {
             lock: None, cursor: None, named_cursor: None, cursor_paint: &cursor, cursor_size: 24, cursor_theme: None,
             dnd_icon: None, previews: [None, None], assist_cards: vec![], thumbnail_paint: &thumbnails,
             overview: None, overview_exit: None, wallpaper: None, focus_ring: None,
-            ssd_titlebars: Some(&titlebars), ssd_hover: None, switcher: None, osd: None, drop_preview: None,
+            ssd_titlebars: Some(&titlebars), ssd_hover: None, switcher: None, osd: None, drop_preview: None, zoom: None,
         };
         let frame = capture_rgba::<_, smithay::reexports::pixman::Image<'static, 'static>>(
             backend.renderer(), &scene).unwrap();
@@ -2402,7 +2455,7 @@ mod tests {
             dnd_icon: None, previews: [None, None], assist_cards: vec![], thumbnail_paint: &thumbnails,
             overview: None, overview_exit: None, wallpaper: None,
             focus_ring: Some((&paint, &appearance, Some(window.window.clone()))),
-            ssd_titlebars: None, ssd_hover: None, switcher: None, osd: None, drop_preview: None,
+            ssd_titlebars: None, ssd_hover: None, switcher: None, osd: None, drop_preview: None, zoom: None,
         };
         scene.window_fades.leaving.push(LeavingWindow {
             window: window.window.clone(), rect, alpha: 0.5, dx: -40,
@@ -2475,7 +2528,7 @@ mod tests {
             dnd_icon: None, previews: [None, None], assist_cards: vec![], thumbnail_paint: &thumbnails,
             overview: None, overview_exit: None, wallpaper: None,
             focus_ring: Some((paint, appearance, windows.last().map(|window| (*window).clone()))),
-            ssd_titlebars: ssd.then_some(&titlebars), ssd_hover: None, switcher: None, osd: None, drop_preview,
+            ssd_titlebars: ssd.then_some(&titlebars), ssd_hover: None, switcher: None, osd: None, drop_preview, zoom: None,
         };
         backend.capture_rgba(&scene).unwrap()
     }
@@ -2656,7 +2709,7 @@ mod tests {
             cursor_paint: &cursor_paint, cursor_size: 32, cursor_theme: None, dnd_icon: None, previews: [None, None], assist_cards: vec![],
             thumbnail_paint: &thumbnails, overview: None, overview_exit: None,
             focus_ring: None, wallpaper: None,
-            ssd_titlebars: None, ssd_hover: None, switcher: None, osd: None, drop_preview: None,
+            ssd_titlebars: None, ssd_hover: None, switcher: None, osd: None, drop_preview: None, zoom: None,
         };
         let frame = capture_rgba::<_, smithay::reexports::pixman::Image<'static, 'static>>(backend.renderer(), &scene).unwrap();
         let pixel = |x: usize, y: usize| &frame.rgba[(y * 100 + x) * 4..][..4];
@@ -2693,7 +2746,7 @@ mod tests {
             cursor_paint: &cursor_paint, cursor_size: 32, cursor_theme: None, dnd_icon: None, previews: [None, None], assist_cards: vec![],
             thumbnail_paint: &thumbnails, overview: None, overview_exit: None,
             focus_ring: None, wallpaper: None,
-            ssd_titlebars: None, ssd_hover: None, switcher: None, osd: None, drop_preview: None,
+            ssd_titlebars: None, ssd_hover: None, switcher: None, osd: None, drop_preview: None, zoom: None,
         };
         let with_cursor = scene_elements(backend.renderer(), &scene);
         assert!(with_cursor.iter().any(|element| element.geometry(Scale::from(1.0)).size == (32, 32).into()));
@@ -2730,7 +2783,7 @@ mod tests {
             dnd_icon: None, previews: [None, None], assist_cards: vec![],
             thumbnail_paint: &thumbnail_paint, overview: None, overview_exit: None,
             focus_ring: None, wallpaper: None,
-            ssd_titlebars: None, ssd_hover: None, switcher: None, osd: None, drop_preview: None,
+            ssd_titlebars: None, ssd_hover: None, switcher: None, osd: None, drop_preview: None, zoom: None,
         };
         let mut cache = None;
         let first = capture_rgba_cached::<_, smithay::reexports::pixman::Image<'static, 'static>>(
@@ -3262,5 +3315,182 @@ mod tests {
                 assert_eq!(pieces.iter().map(|(r, _)| r.size.w * r.size.h).sum::<i32>(), w * h);
             }
         }
+    }
+
+    /// One 800x600 pixman capture with the given zoom, lock and open state.
+    fn capture_with_zoom(server: &crate::test_support::TestServer, backend: &mut crate::backend::headless::HeadlessBackend,
+        window: &Window, zoom: Option<(f64, Point<f64, Logical>)>, lock: bool, radius: i32) -> CapturedFrame {
+        let cursor = CursorPaint::default();
+        let thumbnails = ThumbnailPaint::default();
+        let paint = crate::focus_ring::FocusRingPaint::default();
+        let appearance = rounded_appearance(radius);
+        let scene = Scene {
+            usable: Rectangle::from_size((800, 600).into()), viewport_offset: 0,
+            strip_settle_offsets: vec![], strip_preview: None, window_fades: Default::default(), close_frames: vec![],
+            output: &server.state.output, space: &server.state.space, windows: vec![window], fullscreen: vec![],
+            lock: lock.then_some(None), cursor: None, named_cursor: None, cursor_paint: &cursor, cursor_size: 24,
+            cursor_theme: None, dnd_icon: None, previews: [None, None], assist_cards: vec![],
+            thumbnail_paint: &thumbnails, overview: None, overview_exit: None, wallpaper: None,
+            focus_ring: Some((&paint, &appearance, Some(window.clone()))),
+            ssd_titlebars: None, ssd_hover: None, switcher: None, osd: None, drop_preview: None, zoom,
+        };
+        backend.capture_rgba(&scene).unwrap()
+    }
+
+    #[test]
+    fn zoomed_frame_magnifies_around_the_pointer_and_stays_inside_the_output() {
+        let mut server = crate::test_support::TestServer::new();
+        let mut client = server.connect();
+        let window = solid_window(&mut server, &mut client, false, (100, 80), 0xff_ff_00_00, (100, 100));
+        let (mut backend, _) = crate::backend::headless::init((800, 600), 60_000).unwrap();
+        let red = [255, 0, 0, 255];
+        let plain = capture_with_zoom(&server, &mut backend, &window.window, None, false, 0);
+        let background = pixel_at(&plain, 20, 20);
+        assert_eq!(pixel_at(&plain, 150, 140), red);
+        assert_eq!(pixel_at(&plain, 60, 70), background);
+
+        // Pointer inside the window: the hotspot stays put and the window doubles around it.
+        let zoomed = capture_with_zoom(&server, &mut backend, &window.window, Some((2.0, (150.0, 140.0).into())), false, 0);
+        assert_eq!(pixel_at(&zoomed, 150, 140), red, "pivot keeps its content");
+        for (x, y) in [(60, 70), (240, 210), (52, 62), (248, 218)] {
+            assert_eq!(pixel_at(&zoomed, x, y), red, "magnified interior ({x},{y})");
+        }
+        for (x, y) in [(40, 70), (60, 50), (256, 150), (150, 225)] {
+            assert_eq!(pixel_at(&zoomed, x, y), background, "outside the magnified window ({x},{y})");
+        }
+
+        // Pointer in the top-left corner: the viewport clamps to the origin, no bars.
+        let corner = capture_with_zoom(&server, &mut backend, &window.window, Some((2.0, (0.0, 0.0).into())), false, 0);
+        assert_eq!(pixel_at(&corner, 300, 250), red);
+        assert_eq!(pixel_at(&corner, 150, 150), background, "unzoomed position no longer shows the window");
+        assert!(corner.rgba.chunks_exact(4).all(|px| px[3] == 255), "every pixel stays opaque");
+
+        // Far outside the output still clamps to an edge pivot.
+        let clamped = capture_with_zoom(&server, &mut backend, &window.window, Some((4.0, (9000.0, -40.0).into())), false, 0);
+        assert!(clamped.rgba.chunks_exact(4).all(|px| px[3] == 255));
+    }
+
+    #[test]
+    fn lock_bypasses_zoom_and_unit_factor_is_not_zoomed() {
+        let server = crate::test_support::TestServer::new();
+        let cursor = CursorPaint::default();
+        let thumbnails = ThumbnailPaint::default();
+        let mut scene = Scene {
+            usable: Rectangle::from_size((800, 600).into()), viewport_offset: 0,
+            strip_settle_offsets: vec![], strip_preview: None, window_fades: Default::default(), close_frames: vec![],
+            output: &server.state.output, space: &server.state.space, windows: vec![], fullscreen: vec![],
+            lock: None, cursor: None, named_cursor: None, cursor_paint: &cursor, cursor_size: 24,
+            cursor_theme: None, dnd_icon: None, previews: [None, None], assist_cards: vec![],
+            thumbnail_paint: &thumbnails, overview: None, overview_exit: None, wallpaper: None,
+            focus_ring: None, ssd_titlebars: None, ssd_hover: None, switcher: None, osd: None,
+            drop_preview: None, zoom: Some((2.0, (400.0, 300.0).into())),
+        };
+        let origin: Point<i32, Logical> = (0, 0).into();
+        let (factor, pivot) = zoom_pivot(&scene, origin, Scale::from(1.0)).expect("zoomed");
+        assert_eq!((factor, pivot), (2.0, (400, 300).into()));
+        scene.lock = Some(None);
+        assert!(zoom_pivot(&scene, origin, Scale::from(1.0)).is_none(), "lock screen is never magnified");
+        scene.lock = None;
+        scene.zoom = Some((1.0, (400.0, 300.0).into()));
+        assert!(zoom_pivot(&scene, origin, Scale::from(1.0)).is_none());
+        scene.zoom = Some((f64::NAN, (400.0, 300.0).into()));
+        assert!(zoom_pivot(&scene, origin, Scale::from(1.0)).is_none());
+        // Fractional output scale keeps the pivot in output-local physical pixels.
+        scene.zoom = Some((2.0, (100.0, 50.0).into()));
+        let (_, pivot) = zoom_pivot(&scene, (20, 10).into(), Scale::from(1.5)).unwrap();
+        assert_eq!(pivot, (120, 60).into());
+    }
+
+    #[test]
+    fn opening_ring_shadow_titlebar_and_client_share_one_scaled_pose() {
+        let mut server = crate::test_support::TestServer::new();
+        let mut client = server.connect();
+        let ssd = server.ssd_window(&mut client, 200, 140);
+        server.state.space.map_element(ssd.window.clone(), (300, 200), false);
+        let (mut backend, _) = crate::backend::headless::init((800, 600), 60_000).unwrap();
+        let cursor = CursorPaint::default();
+        let thumbnails = ThumbnailPaint::default();
+        let titlebars = crate::ssd::Titlebars::default();
+        let paint = crate::focus_ring::FocusRingPaint::default();
+        let appearance = crate::focus_ring::AppearanceConfig::default();
+        let mut scene = Scene {
+            usable: Rectangle::from_size((800, 600).into()), viewport_offset: 0,
+            strip_settle_offsets: vec![], strip_preview: None, window_fades: Default::default(), close_frames: vec![],
+            output: &server.state.output, space: &server.state.space, windows: vec![&ssd.window], fullscreen: vec![],
+            lock: None, cursor: None, named_cursor: None, cursor_paint: &cursor, cursor_size: 24, cursor_theme: None,
+            dnd_icon: None, previews: [None, None], assist_cards: vec![], thumbnail_paint: &thumbnails,
+            overview: None, overview_exit: None, wallpaper: None,
+            focus_ring: Some((&paint, &appearance, Some(ssd.window.clone()))),
+            ssd_titlebars: Some(&titlebars), ssd_hover: None, switcher: None, osd: None, drop_preview: None, zoom: None,
+        };
+        let scale = Scale::from(1.0);
+        let center = |r: Rectangle<i32, Physical>| (r.loc.x * 2 + r.size.w, r.loc.y * 2 + r.size.h);
+        let mut previous_width = 0;
+        for alpha in [0.3, 0.6, 0.9, 1.0] {
+            scene.window_fades.entering = if alpha < 1.0 { vec![(ssd.window.clone(), alpha)] } else { vec![] };
+            let elements = global_scene_elements(backend.renderer(), &scene, (0, 0).into());
+            let bar = elements.iter().find(|e| matches!(e, SceneElement::Titlebar(_))).unwrap().geometry(scale);
+            let client = elements.iter().find(|e| matches!(e, SceneElement::SsdClient(_) | SceneElement::Rounded(_)))
+                .unwrap().geometry(scale);
+            let frame = bar.merge(client);
+            let labels: Vec<_> = elements.iter().filter(|e| matches!(e, SceneElement::Label(_))).collect();
+            assert!(labels.len() >= 2, "ring and shadow are present at alpha {alpha}");
+            for label in labels {
+                let (cx, cy) = center(label.geometry(scale));
+                let (fx, fy) = center(frame);
+                assert!((cx - fx).abs() <= 3 && (cy - fy).abs() <= 3,
+                    "decoration centre {cx},{cy} vs frame {fx},{fy} at alpha {alpha}");
+                assert!(label.geometry(scale).size.w > frame.size.w, "effect buffers wrap the scaled frame");
+                assert!(label.geometry(scale).size.w - frame.size.w < 160, "no full-size decoration around a shrunk window");
+            }
+            assert!(frame.size.w >= previous_width, "the pose only grows while opening");
+            previous_width = frame.size.w;
+        }
+        assert_eq!(previous_width, 200, "settled window is exactly full size");
+    }
+
+    #[test]
+    fn zoomed_hud_placement_inverts_the_magnification() {
+        let area: Rectangle<i32, Logical> = Rectangle::new((0, 0).into(), (800, 600).into());
+        assert_eq!(unzoomed_rect(area, 2.0, (0.0, 0.0).into()), Rectangle::new((0, 0).into(), (400, 300).into()));
+        assert_eq!(unzoomed_rect(area, 2.0, (800.0, 600.0).into()), Rectangle::new((400, 300).into(), (400, 300).into()));
+        for pivot in [(0.0, 0.0), (123.0, 456.0), (800.0, 600.0)] {
+            for factor in [1.25, 2.0, 4.0] {
+                let q = unzoomed_rect(area, factor, pivot.into());
+                // Forward map of the preimage returns the screen rectangle (within rounding).
+                let forward = |v: i32, p: f64| p + (f64::from(v) - p) * factor;
+                assert!((forward(q.loc.x, pivot.0)).abs() <= factor + 1.0);
+                assert!((forward(q.loc.x + q.size.w, pivot.0) - 800.0).abs() <= factor + 1.0);
+                assert!((forward(q.loc.y + q.size.h, pivot.1) - 600.0).abs() <= factor + 1.0);
+            }
+        }
+    }
+
+    #[test]
+    fn zoomed_rounded_corners_scale_with_the_window() { zoomed_rounded(false); }
+
+    #[test]
+    #[ignore = "requires surfaceless EGL; run with LIBGL_ALWAYS_SOFTWARE=1 EGL_PLATFORM=surfaceless"]
+    fn gles_zoomed_rounded_corners_scale_with_the_window() { zoomed_rounded(true); }
+
+    fn zoomed_rounded(gles: bool) {
+        let mut server = crate::test_support::TestServer::new();
+        let mut client = server.connect();
+        let window = solid_window(&mut server, &mut client, false, (100, 80), 0xff_ff_00_00, (100, 100));
+        let (mut backend, _) = crate::backend::headless::init_with_renderer((800, 600), 60_000, gles, None).unwrap();
+        let red = [255, 0, 0, 255];
+        // Zoomed 2x about (150,140) the window covers x 50..250, y 60..220.
+        let frame = capture_with_zoom(&server, &mut backend, &window.window,
+            Some((2.0, (150.0, 140.0).into())), false, 16);
+        let background = pixel_at(&frame, 20, 20);
+        for (x, y) in [(50, 60), (249, 60), (50, 219), (249, 219)] {
+            assert_eq!(pixel_at(&frame, x, y), background, "zoomed corner ({x},{y}) is rounded away");
+        }
+        // The unscaled window's corner pixel now lies well inside the magnified window.
+        for (x, y) in [(150, 140), (149, 139), (66, 76), (234, 204), (150, 62), (52, 140)] {
+            assert_eq!(pixel_at(&frame, x, y), red, "interior ({x},{y}) keeps its colour");
+        }
+        // The arc radius doubled: 20px along the edge is still cut at 2x radius 16 -> 32.
+        assert_eq!(pixel_at(&frame, 52, 62), background);
     }
 }

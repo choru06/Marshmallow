@@ -159,6 +159,17 @@ impl<E> RoundedClip<E> {
     pub fn spec(&self) -> &ClipSpec {
         &self.spec
     }
+
+    /// Scale the clip outline with a surrounding magnification, so the
+    /// element-local rectangle and radii keep matching the scaled draw.
+    pub fn scaled(mut self, factor: f64) -> Self {
+        let scale = |value: i32| (f64::from(value) * factor).round() as i32;
+        let rect = self.spec.rect;
+        self.spec.rect = Rectangle::new((scale(rect.loc.x), scale(rect.loc.y)).into(),
+            (scale(rect.size.w), scale(rect.size.h)).into());
+        self.spec.radii = self.spec.radii.map(scale);
+        self
+    }
 }
 
 impl<E: Element> Element for RoundedClip<E> {

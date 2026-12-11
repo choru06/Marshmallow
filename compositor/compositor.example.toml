@@ -28,6 +28,9 @@ autostart = [
 # Ctrl+M: minimize/restore selected window; Ctrl+Q twice within 4s: request graceful close; Esc cancels confirmation.
 # Super+Left/Right snap to a half; Super+Down restores floating geometry.
 # Super+Ctrl+C centers a floating window without resizing it.
+# Super+Alt+= / Super+Alt+- / Super+Alt+0: zoom the screen in/out (25% steps, 100%..400%) or reset.
+#   The view follows the pointer, the lock screen is never magnified, and the
+#   hardware cursor plane and direct scanout stay off while zoomed.
 # Super+Shift+H/J/K/L moves a floating window left/down/up/right by 32 logical px.
 # Add Ctrl for fine movement (8 logical px).
 # Super+Ctrl+1/2/3 requests 50/75/90% of usable width and height.
@@ -77,6 +80,10 @@ smart_placement = true
 # window_magnet_distance = 12
 # Disable the short Overview thumbnail reveal for reduced motion.
 overview_animations = true
+# Pushing the pointer into the top-left corner toggles the overview. It fires on
+# entry only (re-arms after leaving 24px, 600ms cooldown) and is suppressed while
+# a button is held, a window is fullscreen, Alt+Tab is open or the session is locked.
+hot_corner_overview = true
 # Optional: preview a suggested window immediately after snapping.
 # Super+Alt+A cycles, Super+Alt+Return accepts, Super+Alt+Escape cancels.
 auto_snap_assist = false
@@ -249,3 +256,12 @@ action = "quit"
 # opacity = 0.85
 # blur = true
 # decoration_mode = "server"
+
+# Per-output preferences (exact connector name first, then name = "*").
+# adaptive_sync: "off" (default), "on" (always variable refresh) or
+# "fullscreen" (only while a fullscreen window is on top and the session is
+# unlocked). It has an effect only on native KMS outputs whose connector
+# advertises `vrr_capable`; other outputs ignore it.
+# [[output]]
+# name = "DP-1"
+# adaptive_sync = "fullscreen"

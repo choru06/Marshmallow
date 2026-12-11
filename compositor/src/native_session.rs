@@ -238,14 +238,17 @@ pub fn register(
             UdevEvent::Changed { device_id: id } if id as u64 == device_id => {
                 // Revalidate on activation instead of querying a paused device.
                 if matches!(&state.backend, Backend::Headless(backend) if backend.is_suspended()) { return; }
+                // The primary output owns the seat's event queue and has no
+                // promotion path: losing it ends the session as before.
                 let result = match &mut state.backend {
                     Backend::Headless(backend) => backend.check_native_connector(),
                     _ => return,
                 };
-                let result = result.and_then(|_| state.extra_outputs.iter().try_for_each(|extra| extra.backend.check_native_connector()));
                 if let Err(err) = result {
                     state.fail_kms(&err);
+                    return;
                 }
+                reconcile_hotplug(state);
             }
             _ => {}
         }
@@ -257,6 +260,60 @@ pub fn register(
         }
     });
     Ok(reloader)
+}
+
+/// Re-probe after a connector change: retire disconnected secondary outputs
+/// (rescuing their windows and dropping gamma, power, VRR and cursor state)
+/// and report newly connected connectors, which need a session restart to
+/// be adopted. Nothing here may panic or fail the whole session.
+fn reconcile_hotplug(state: &mut State) {
+    use crate::drm_probe::plan::{diff_connectors, ConnectorSnapshot};
+    let snapshot = |output: &smithay::output::Output, backend: &crate::backend::headless::HeadlessBackend, connected: bool| {
+        ConnectorSnapshot {
+            name: output.name(),
+            connected,
+            crtc: backend.crtc_id(),
+            mode: output.current_mode().map(|mode| {
+                (u16::try_from(mode.size.w).unwrap_or(0), u16::try_from(mode.size.h).unwrap_or(0), u32::try_from(mode.refresh).unwrap_or(0))
+            }),
+        }
+    };
+    let previous: Vec<ConnectorSnapshot> = state.extra_outputs.iter()
+        .map(|extra| snapshot(&extra.output, &extra.backend, true)).collect();
+    let mut current: Vec<ConnectorSnapshot> = state.extra_outputs.iter()
+        .map(|extra| snapshot(&extra.output, &extra.backend, extra.backend.check_native_connector().is_ok())).collect();
+    if let Backend::Headless(primary) = &state.backend {
+        match primary.connected_connector_names() {
+            Ok(names) => {
+                let owned: Vec<String> = state.outputs().map(|output| output.name()).collect();
+                current.extend(names.into_iter().filter(|name| !owned.contains(name))
+                    .map(|name| ConnectorSnapshot { name, connected: true, crtc: None, mode: None }));
+            }
+            Err(err) => tracing::warn!(%err, "cannot enumerate connectors after hotplug"),
+        }
+    }
+    let diff = diff_connectors(&previous, &current);
+    for name in &diff.added {
+        tracing::info!(connector = %name, "new connector detected; restart the session to adopt it");
+    }
+    for name in &diff.removed {
+        let Some(index) = state.extra_outputs.iter().position(|extra| extra.output.name() == *name) else { continue };
+        let extra = state.extra_outputs.remove(index);
+        tracing::info!(output = %name, crtcs = ?diff.reclaimed_crtcs, "connector disconnected; removing output");
+        state.handle_output_removed(&extra.output);
+        if let Some(global) = state.output_globals.remove(name) {
+            state.display_handle.remove_global::<State>(global);
+        }
+        state.adaptive_sync_overrides.remove(name);
+        state.vrr_failed.remove(name);
+        // Dropping disables the CRTC and frees its cursor and framebuffers.
+        drop(extra);
+    }
+    if !diff.removed.is_empty() {
+        // Output slots shifted; decoded cursor images are re-resolved lazily.
+        state.hw_cursor_images.clear();
+        state.needs_redraw = true;
+    }
 }
 
 // Track ownership per physical device, not merely by aggregate seat count.
