@@ -1,0 +1,35 @@
+    Updating crates.io index
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 56.82s
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 24.74s
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 19.68s
+     Running unittests src/main.rs (compositor/target/debug/build/marshmallow-compositor/d6f2e2321dcefe23/out/marshmallow_compositor-d6f2e2321dcefe23)
+
+running 24 tests
+test a11y_dbus::tests::bus_name_policy_needs_the_orca_name_and_signals_are_unicast ... ok
+test a11y_dbus::tests::launched_policy_accepts_only_the_compositor_started_process ... ok
+test a11y_keyboard::tests::changing_trust_ends_existing_registrations ... ok
+test a11y_keyboard::tests::grab_all_takes_every_key_but_never_exempt_ones ... ok
+test a11y_keyboard::tests::grabbed_keystroke_is_withheld_with_its_release_and_goes_to_the_grabber ... ok
+test a11y_keyboard::tests::launched_trust_covers_children_of_the_started_reader_only ... ok
+test a11y_keyboard::tests::limits_refuse_oversized_registrations ... ok
+test a11y_keyboard::tests::locked_session_reports_and_grabs_nothing ... ok
+test a11y_keyboard::tests::modifier_first_press_grabs_following_keys_and_double_tap_passes ... ok
+test a11y_keyboard::tests::nobody_registered_passes_everything_and_reports_nothing ... ok
+test a11y_keyboard::tests::release_of_a_key_grabbed_before_the_lock_stays_withheld_but_unreported ... ok
+test a11y_keyboard::tests::removed_client_stops_receiving_but_its_held_key_release_is_withheld ... ok
+test a11y_keyboard::tests::stat_parent_survives_odd_command_names ... ok
+test a11y_keyboard::tests::trust_policy_parsing ... ok
+test a11y_keyboard::tests::watch_reports_presses_and_releases_only_to_the_watcher ... ok
+test config::tests::accessibility_defaults_trust_only_the_launched_reader ... ok
+test config::tests::accessibility_rejects_unknown_policies_names_and_empty_commands ... ok
+test config::tests::shipped_example_config_parses ... ok
+test input::screen_reader_tests::a_full_keyboard_grab_cannot_take_the_quit_shortcut ... ok
+test input::screen_reader_tests::grabbed_reader_key_goes_only_to_the_reader_and_other_keys_still_reach_the_app ... ok
+test input::screen_reader_tests::locked_session_reports_nothing_and_grabs_nothing ... ok
+test screen_reader::tests::keyboard_monitor_service_runs_on_native_sessions_unless_overridden ... ok
+test screen_reader::tests::started_reader_is_trusted_until_it_exits ... ok
+test screen_reader::tests::stop_revokes_trust_immediately_and_ends_the_process ... ok
+
+test result: ok. 24 passed; 0 failed; 0 ignored; 0 measured; 1429 filtered out; finished in 1.09s
+
+EXIT 0
