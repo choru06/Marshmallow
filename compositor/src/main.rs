@@ -280,7 +280,8 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
                         primary: path, render, connector: connector.clone(), gbm: options.native_gbm,
                         input_paths: options.input_devices.clone(), input_auto: options.input_auto,
                     });
-                    native_events = Some((session, notifier, input, monitor, device_id, resume));
+                    let adopt_new = cli::adopts_connected_displays(connector, !options.native_multi_connectors.is_empty(), options.native_single_output);
+                    native_events = Some((session, notifier, input, monitor, device_id, resume, adopt_new));
                     (backend, output)
                 }
             } else {
@@ -331,12 +332,15 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
     }
 
     #[cfg(feature = "native-session")]
-    if let Some((session, notifier, input, monitor, device_id, resume)) = native_events {
+    if let Some((session, notifier, input, monitor, device_id, resume, adopt_new)) = native_events {
         state.vt_switcher = Some(native_session::vt_switcher(&session));
+        let hotplug = native_session::Hotplug::shared(adopt_new);
         state.input_reloader = Some(native_session::register(&handle, session, notifier, input, monitor, device_id, resume,
             options.controller_device.clone().map(|path| crate::controller_device::Config {
                 path, stick_range: options.controller_stick_range,
-            }))?);
+            }), hotplug.clone())?);
+        // `auto` drives every connected display, not only the first one.
+        native_session::adopt_connected_displays(&mut state, &hotplug);
     }
 
     if let Some(after) = options.exit_after {

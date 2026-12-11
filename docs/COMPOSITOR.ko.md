@@ -183,7 +183,7 @@ env -u DISPLAY XDG_CURRENT_DESKTOP=marshmallow XDG_RUNTIME_DIR=$RT \
 
 ### 출력·세션·제어
 
-- **DRM/KMS 세션:** `native-session` 기능으로 libseat·libinput·GBM·udev 경로, 다중 출력(`--native-multi-output`로 커넥터를 지정, 아직 `--native-resume`과 함께 쓸 수 없음), 핫플러그 정리, DRM lease, VKMS 기반 시험 경로. 로그인 경로 `marshmallow-session --native`는 `--native-output auto auto --native-gbm --input-auto --native-resume`으로 시작합니다.
+- **DRM/KMS 세션:** `native-session` 기능으로 libseat·libinput·GBM·udev 경로, 다중 출력(`--native-multi-output`), 실행 중 화면 추가·제거와 다중 출력 VT 복귀, DRM lease, VKMS 기반 시험 경로. 로그인 경로 `marshmallow-session --native`는 `--native-output auto auto --native-gbm --input-auto --native-resume`으로 시작합니다.
 - **화면 인계와 VT 복귀:** 세션 소유자는 fbcon·Plymouth·로그인 관리자가 켜 둔 CRTC와 plane을 기본으로 넘겨받습니다. VT 복귀도 항상 넘겨받으며, 인계 modeset은 같은 atomic 커밋에서 남은 커서·오버레이 plane을 떼고 primary plane 회전을 초기화합니다. `--require-idle-output`은 전용 시험 장치에서 예전처럼 거부하고, `--allow-active-takeover`는 호환용으로만 남아 있습니다.
 - **KMS 오류 복구:** 렌더 실패, flip 거절, 3초 flip watchdog, 커넥터 분리 하나로 세션을 끝내지 않습니다. 오류가 난 출력만 멈추고 50 ms부터 최대 2초까지 늘어나는 간격으로 modeset을 다시 적용합니다. `EBUSY`·`EAGAIN`·`EINTR`은 일시적 거절로 보고 오류로 세지 않습니다. primary 화면이 분리되면 CRTC를 끄고 세션을 유지하다가 같은 모드로 다시 연결되면 되살리고, 추가 출력은 분리되거나 계속 실패하면 그 출력만 제거합니다. 프레임 하나 없이 9번 연속 실패한 primary 출력, GPU 제거, lease 취소는 지금도 세션을 끝냅니다.
 - **VRR:** 출력별 `adaptive_sync`(`off`·`on`·`fullscreen`), `wlr-output-management`와 IPC에 반영.
@@ -261,7 +261,7 @@ KWin은 파일별로 GPL-2.0-or-later인 것만, labwc(GPL-2.0-only)는 클린�
 
 ## 1단계의 주요 위험
 
-1. **DRM 출력 관리와 렌더 루프 재구성.** 다중 출력·핫플러그·VRR·KMS 오류 복구 코드는 들어와 있지만 실기기에서 검증하지 못했습니다. 중첩 winit은 60 Hz 요청 기반 페이싱과 유효한 EGL 버퍼 나이를 이용합니다. 실제 DRM에는 출력별 vblank 일정, 손상 추적, 다중 GPU·modifier 협상, 핫플러그 시 창·레이어·잠금 화면 재배치가 필요하며, 잘못되면 화면 찢김·멈춤이 실기기에서만 드러납니다.
+1. **DRM 출력 관리와 렌더 루프 재구성.** 다중 출력·핫플러그(`auto`일 때 연결된 모든 화면 켜기, 실행 중 화면 추가·제거, 다중 출력 VT 복귀)·VRR·KMS 오류 복구 코드는 들어와 있지만 실기기에서 검증하지 못했습니다. 중첩 winit은 60 Hz 요청 기반 페이싱과 유효한 EGL 버퍼 나이를 이용합니다. 실제 DRM에는 출력별 vblank 일정, 손상 추적, 다중 GPU·modifier 협상, 핫플러그 시 창·레이어·잠금 화면 재배치가 필요하며, 잘못되면 화면 찢김·멈춤이 실기기에서만 드러납니다.
 2. **세션·VT 전환과 잠금의 안전성.** libseat 일시 정지·재개 중 장치 재열기, 잠금 상태에서의 VT 전환, 잠금 클라이언트 사망 시 처리가 실제 보안 경계가 됩니다. 중첩 환경에서는 시험할 수 없어 별도 가상 머신·실기기 시험 경로가 필요합니다.
 3. **입력 장치와 분수 배율.** libinput의 상대 이동·제스처·터치·태블릿 경로에서 기존 포인터 제약의 수명, 제스처 충돌, 좌표 변환(회전·배율 1.25 등)과 Qt 셸의 분수 배율 렌더 품질을 함께 검증해야 합니다. 한글 입력기와 키 반복·단축키 억제의 상호작용도 실제 키보드로 확인해야 합니다.
 

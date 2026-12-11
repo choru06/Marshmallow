@@ -175,6 +175,104 @@ pub(crate) fn diff_connectors(previous: &[ConnectorSnapshot], current: &[Connect
     diff
 }
 
+/// An output this session already drives, as seen by one hotplug re-probe.
+#[cfg_attr(not(feature = "native-session"), allow(dead_code))]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct OwnedConnector {
+    pub(crate) name: String,
+    /// The primary output owns the device's event queue. It is parked and
+    /// unparked elsewhere and never retired or adopted here.
+    pub(crate) primary: bool,
+    /// Still connected and still offering the mode it was started with.
+    pub(crate) ready: bool,
+    pub(crate) crtc: Option<u32>,
+}
+
+/// What one hotplug re-probe should change, in this order: retire first so
+/// a reused CRTC is free again, then adopt.
+#[derive(Debug, Default, PartialEq, Eq)]
+#[cfg_attr(not(feature = "native-session"), allow(dead_code))]
+pub(crate) struct HotplugPlan {
+    pub(crate) retire: Vec<String>,
+    pub(crate) adopt: Vec<String>,
+    pub(crate) reclaimed_crtcs: Vec<u32>,
+}
+
+/// Decide which secondary outputs to drop and which connected displays to
+/// light up. `connected` is `None` when the device could not be enumerated:
+/// lost outputs are still retired, but nothing new is adopted from a probe
+/// that failed. A connector that failed to come up stays in `rejected` and
+/// is not tried again until it is unplugged, so a GPU without a free CRTC
+/// does not retry a full modeset on every udev event.
+#[cfg_attr(not(feature = "native-session"), allow(dead_code))]
+pub(crate) fn plan_hotplug(
+    owned: &[OwnedConnector],
+    connected: Option<&[String]>,
+    adopt_new: bool,
+    rejected: &std::collections::BTreeSet<String>,
+) -> HotplugPlan {
+    let snapshot = |connector: &OwnedConnector, connected: bool| ConnectorSnapshot {
+        name: connector.name.clone(),
+        connected,
+        crtc: connector.crtc,
+        mode: None,
+    };
+    let secondary = || owned.iter().filter(|connector| !connector.primary);
+    let previous: Vec<_> = secondary().map(|connector| snapshot(connector, true)).collect();
+    let mut current: Vec<_> = secondary().map(|connector| snapshot(connector, connector.ready)).collect();
+    let mut candidates = Vec::new();
+    if let Some(connected) = connected {
+        for name in connected {
+            if !owned.iter().any(|connector| connector.name == *name) && !candidates.contains(name) {
+                candidates.push(name.clone());
+            }
+        }
+        current.extend(candidates.iter().map(|name| ConnectorSnapshot {
+            name: name.clone(),
+            connected: true,
+            crtc: None,
+            mode: None,
+        }));
+    }
+    let diff = diff_connectors(&previous, &current);
+    let mut plan = HotplugPlan { retire: diff.removed, adopt: Vec::new(), reclaimed_crtcs: diff.reclaimed_crtcs };
+    if adopt_new {
+        if let Some(connected) = connected {
+            // A display that is still plugged in but lost its mode is retired
+            // and brought back with the mode it offers now.
+            let returning = plan.retire.iter().filter(|name| connected.contains(name)).cloned();
+            plan.adopt = diff.added.into_iter().chain(returning)
+                .filter(|name| !rejected.contains(name))
+                .collect();
+            plan.adopt.sort();
+            plan.adopt.dedup();
+        }
+    }
+    plan
+}
+
+/// Forget failed adoptions of displays that are no longer plugged in, so
+/// plugging one in again gets a fresh attempt.
+#[cfg_attr(not(feature = "native-session"), allow(dead_code))]
+pub(crate) fn forget_unplugged(rejected: &mut std::collections::BTreeSet<String>, connected: &[String]) {
+    rejected.retain(|name| connected.contains(name));
+}
+
+/// Place a new output directly right of the output that reaches furthest
+/// right, top-aligned with it. Each entry is `(x, y, width)` in logical
+/// coordinates. An empty layout starts at the origin.
+#[cfg_attr(not(feature = "native-session"), allow(dead_code))]
+pub(crate) fn next_output_position(layout: &[(i32, i32, i32)]) -> Option<(i32, i32)> {
+    let mut best: Option<(i32, i32)> = None;
+    for &(x, y, width) in layout {
+        let right = x.checked_add(width.max(0))?;
+        if best.map_or(true, |(edge, _)| right > edge) {
+            best = Some((right, y));
+        }
+    }
+    Some(best.unwrap_or((0, 0)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -337,5 +435,79 @@ mod tests {
         assert_eq!(diff.kept, ["DP-1"]);
         assert!(diff.added.is_empty() && diff.removed.is_empty() && diff.reconfigured.is_empty());
         assert_eq!(diff_connectors(&[], &[]), HotplugDiff::default());
+    }
+
+    fn owned(name: &str, primary: bool, ready: bool, crtc: u32) -> OwnedConnector {
+        OwnedConnector { name: name.into(), primary, ready, crtc: Some(crtc) }
+    }
+
+    fn names(list: &[&str]) -> Vec<String> {
+        list.iter().map(|name| (*name).to_owned()).collect()
+    }
+
+    #[test]
+    fn hotplug_adopts_every_new_display_but_never_the_primary_connector() {
+        let owned = [owned("eDP-1", true, true, 10)];
+        let connected = names(&["eDP-1", "HDMI-A-1", "DP-2"]);
+        let plan = plan_hotplug(&owned, Some(connected.as_slice()), true, &Default::default());
+        assert_eq!(plan.adopt, ["DP-2", "HDMI-A-1"]);
+        assert!(plan.retire.is_empty());
+        // An explicitly chosen single connector keeps the old behaviour.
+        let fixed = plan_hotplug(&owned, Some(connected.as_slice()), false, &Default::default());
+        assert!(fixed.adopt.is_empty() && fixed.retire.is_empty());
+    }
+
+    #[test]
+    fn unplugged_secondary_is_retired_and_its_crtc_reclaimed() {
+        let owned = [owned("eDP-1", true, true, 10), owned("HDMI-A-1", false, false, 11)];
+        let plan = plan_hotplug(&owned, Some(names(&["eDP-1"]).as_slice()), true, &Default::default());
+        assert_eq!(plan.retire, ["HDMI-A-1"]);
+        assert_eq!(plan.reclaimed_crtcs, [11]);
+        assert!(plan.adopt.is_empty());
+    }
+
+    #[test]
+    fn primary_is_left_to_park_logic_even_when_unplugged() {
+        let owned = [owned("eDP-1", true, false, 10), owned("DP-1", false, true, 11)];
+        let plan = plan_hotplug(&owned, Some(names(&["DP-1"]).as_slice()), true, &Default::default());
+        assert!(plan.retire.is_empty() && plan.adopt.is_empty());
+    }
+
+    #[test]
+    fn display_that_changed_mode_is_retired_and_adopted_again() {
+        let owned = [owned("eDP-1", true, true, 10), owned("DP-1", false, false, 11)];
+        let plan = plan_hotplug(&owned, Some(names(&["eDP-1", "DP-1"]).as_slice()), true, &Default::default());
+        assert_eq!(plan.retire, ["DP-1"]);
+        assert_eq!(plan.adopt, ["DP-1"]);
+    }
+
+    #[test]
+    fn failed_probe_retires_but_adopts_nothing() {
+        let owned = [owned("eDP-1", true, true, 10), owned("DP-1", false, false, 11)];
+        let plan = plan_hotplug(&owned, None, true, &Default::default());
+        assert_eq!(plan.retire, ["DP-1"]);
+        assert!(plan.adopt.is_empty());
+    }
+
+    #[test]
+    fn rejected_display_waits_until_it_is_unplugged() {
+        let owned = [owned("eDP-1", true, true, 10)];
+        let mut rejected: std::collections::BTreeSet<String> = ["DP-1".to_owned()].into_iter().collect();
+        let connected = names(&["eDP-1", "DP-1", "DP-1"]);
+        assert!(plan_hotplug(&owned, Some(connected.as_slice()), true, &rejected).adopt.is_empty());
+        forget_unplugged(&mut rejected, &connected);
+        assert_eq!(rejected.len(), 1);
+        forget_unplugged(&mut rejected, &names(&["eDP-1"]));
+        assert!(rejected.is_empty());
+        assert_eq!(plan_hotplug(&owned, Some(connected.as_slice()), true, &rejected).adopt, ["DP-1"]);
+    }
+
+    #[test]
+    fn new_output_goes_right_of_the_rightmost_output() {
+        assert_eq!(next_output_position(&[]), Some((0, 0)));
+        assert_eq!(next_output_position(&[(0, 0, 1920)]), Some((1920, 0)));
+        assert_eq!(next_output_position(&[(1920, 200, 1280), (0, 0, 1920)]), Some((3200, 200)));
+        assert_eq!(next_output_position(&[(-1280, 0, 1280), (0, 0, 1920)]), Some((1920, 0)));
+        assert_eq!(next_output_position(&[(i32::MAX - 10, 0, 1920)]), None);
     }
 }
