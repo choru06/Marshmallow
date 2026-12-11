@@ -54,6 +54,17 @@ pub enum DecorationPreference {
     Server,
 }
 
+impl DecorationPreference {
+    /// Accepts `client`/`csd` and `server`/`ssd` (ASCII case-insensitive).
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.to_ascii_lowercase().as_str() {
+            "client" | "csd" => Some(Self::Client),
+            "server" | "ssd" => Some(Self::Server),
+            _ => None,
+        }
+    }
+}
+
 pub const DEFAULT_MODAL_DIM_STRENGTH: f32 = 0.28;
 pub const MAX_MODAL_DIM_STRENGTH: f32 = 0.7;
 
@@ -282,11 +293,8 @@ pub fn parse_appearance(raw: RawAppearanceConfig) -> Result<AppearanceConfig, St
         };
     }
     if let Some(mode) = raw.decoration_mode {
-        config.decoration_mode = match mode.to_ascii_lowercase().as_str() {
-            "client" | "csd" => DecorationPreference::Client,
-            "server" | "ssd" => DecorationPreference::Server,
-            _ => return Err("appearance.decoration_mode must be client or server".into()),
-        };
+        config.decoration_mode = DecorationPreference::parse(&mode)
+            .ok_or("appearance.decoration_mode must be client or server")?;
     }
     for (name, value, max, target) in [
         ("inner_gap", raw.inner_gap, 32, &mut config.inner_gap),

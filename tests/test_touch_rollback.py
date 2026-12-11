@@ -157,5 +157,63 @@ class RollbackTests(unittest.TestCase):
             rollback.checkpoint(self.api, self.layout, apply=True)
 
 
+    def assert_changed_staged_data_rejected(self, relative):
+        def mutate():
+            stage = next(self.layout.base.glob('.rollback-stage-*'))
+            (stage / relative).write_text('changed')
+        self.api.flush_to_disk.side_effect = mutate
+        with self.assertRaises(ValueError):
+            rollback.checkpoint(self.api, self.layout, apply=True)
+        self.assertFalse(rollback.target(self.layout).exists())
+        self.assertEqual(list(self.layout.base.glob('.rollback-stage-*')), [])
+        self.assertEqual(self.payload.read_text(), 'old')
+
+    def test_checkpoint_refuses_changed_staged_bundle(self):
+        self.assert_changed_staged_data_rejected('bundle/app')
+
+    def test_checkpoint_refuses_changed_staged_manifest(self):
+        self.assert_changed_staged_data_rejected('manifest.json')
+
+    def test_checkpoint_preserves_replaced_staging_directory(self):
+        displaced = self.layout.base / 'displaced'
+        replacements = []
+        def replace():
+            stage = next(self.layout.base.glob('.rollback-stage-*'))
+            stage.rename(displaced)
+            stage.mkdir(mode=0o700)
+            marker = stage / 'unrelated'
+            marker.write_text('keep')
+            replacements.append(marker)
+        self.api.flush_to_disk.side_effect = replace
+        with self.assertRaises(ValueError):
+            rollback.checkpoint(self.api, self.layout, apply=True)
+        self.assertFalse(rollback.target(self.layout).exists())
+        self.assertEqual(replacements[0].read_text(), 'keep')
+        self.assertEqual((displaced / 'bundle/app').read_text(), 'old')
+
+    def test_checkpoint_checks_published_data_after_sync(self):
+        path = rollback.target(self.layout)
+        def mutate(_):
+            (path / 'bundle/app').write_text('changed')
+        self.api.sync_directory.side_effect = mutate
+        with self.assertRaises(ValueError):
+            rollback.checkpoint(self.api, self.layout, apply=True)
+        self.assertEqual((path / 'bundle/app').read_text(), 'changed')
+        self.assertEqual(self.payload.read_text(), 'old')
+
+    def test_checkpoint_never_removes_reused_stage_after_publication(self):
+        replacements = []
+        def move(source, dest):
+            self.move_new(source, dest)
+            source.mkdir(mode=0o700)
+            marker = source / 'unrelated'
+            marker.write_text('keep')
+            replacements.append(marker)
+        self.api.move_new = move
+        self.assertEqual(rollback.checkpoint(self.api, self.layout, apply=True)['state'], 'created')
+        self.assertEqual(replacements[0].read_text(), 'keep')
+        self.assertEqual((rollback.target(self.layout) / 'bundle/app').read_text(), 'old')
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -13,6 +13,12 @@ Item {
     // specimen opts into the actual motion resolver.
     property bool motionSpecimen: false
     property string specimenDessert: ""
+    // The normal gallery retains its designed backdrop. Audit modes explicitly
+    // select either the opaque fallback or a deterministic black/white stage.
+    property string backdropSample: "styled"
+    readonly property bool simulatedBackdrop: backdropSample === "black" || backdropSample === "white"
+    readonly property color backdropColor: backdropSample === "black" ? "#000000"
+        : backdropSample === "white" ? "#FFFFFF" : sample.wallpaper
     readonly property bool requestedDark: values.appearanceMode === "dark" ? true
                                 : values.appearanceMode === "light" ? false : theme.isDark
     // Match Config's light fallback when the dark palette is unavailable.
@@ -23,11 +29,11 @@ Item {
     }
     readonly property var previewOptions: Policy.options(values, theme.highContrast, theme.reduceTransparency)
     readonly property var samplePalette: ThemeCatalog.resolvePalette(basePalette, previewOptions, dark)
-    function colorForMaterial(material) {
+    function colorForMaterial(material, allowAlpha) {
         const body = ThemeCatalog.rgb(ThemeCatalog.surfaceTone(samplePalette, material));
-        // This specimen has its own smooth backdrop; no desktop capture is needed.
-        const alpha = ThemeCatalog.isTranslucent(material) && !previewOptions.reduceTransparency
-            && !previewOptions.highContrast ? ThemeCatalog.surfaceOpacity(previewOptions) : 1;
+        // A normal gallery specimen has its own smooth backdrop.
+        const alpha = ThemeCatalog.surfaceAlpha(material, previewOptions,
+            allowAlpha === undefined ? !previewOptions.highContrast : allowAlpha);
         return Qt.rgba(body[0] / 255, body[1] / 255, body[2] / 255, alpha);
     }
     function materialForRole(role) { return ThemeCatalog.effectiveMaterial(previewOptions, role); }
@@ -64,6 +70,7 @@ Item {
         readonly property string decoration: preview.values.decoration || "none"
         readonly property var surfaceMaterials: preview.values.surfaceMaterials || {}
         readonly property var surfaceOptics: preview.values.surfaceOptics || ({})
+        readonly property var surfaceRadii: preview.values.surfaceRadii || ({})
         readonly property var effectLayers: preview.values.effectLayers || []
         readonly property int effectStrength: preview.values.effectStrength === undefined ? 55 : preview.values.effectStrength
         readonly property string pressResponse: preview.values.pressResponse || "classic"
@@ -94,8 +101,17 @@ Item {
         function duration(ms) { return motionEnabled ? Math.round(Math.max(0, ms) / Math.max(0.5, speed)) : 0; }
         function fontAxes(weight) { return preview.theme.fontAxes(weight); }
         function materialForRole(role) { return preview.materialForRole(role); }
-        // Only the controlled preview stage shows translucency without native blur.
-        function surfaceColor(blurAvailable, role) { return preview.colorForMaterial(preview.materialForRole(role)); }
+        // Audit samples mirror the shell's panel/dock backdrop policy; the
+        // normal styled specimen keeps the gallery's controlled gradient.
+        function surfaceColor(blurAvailable, role) {
+            const selected = preview.materialForRole(role);
+            if (preview.backdropSample === "styled") return preview.colorForMaterial(selected);
+            const fallback = preview.colorForMaterial(selected, false);
+            if (!preview.simulatedBackdrop || blurAvailable !== true
+                || (role !== "panel" && role !== "dock")) return fallback;
+            return Qt.rgba(fallback.r, fallback.g, fallback.b,
+                ThemeCatalog.backdropOpacity(preview.previewOptions, selected));
+        }
     }
 
     Rectangle {
@@ -103,9 +119,9 @@ Item {
         radius: preview.compact ? 10 : 14
         gradient: Gradient {
             orientation: Gradient.Horizontal
-            GradientStop { position: 0; color: sample.wallpaper }
-            GradientStop { position: 0.46; color: Qt.tint(sample.wallpaper, Qt.rgba(sample.tint.r, sample.tint.g, sample.tint.b, 0.65)) }
-            GradientStop { position: 1; color: Qt.tint(sample.wallpaper, Qt.rgba(sample.berry.r, sample.berry.g, sample.berry.b, 0.22)) }
+            GradientStop { position: 0; color: preview.backdropColor }
+            GradientStop { position: 0.46; color: preview.simulatedBackdrop ? preview.backdropColor : Qt.tint(sample.wallpaper, Qt.rgba(sample.tint.r, sample.tint.g, sample.tint.b, 0.65)) }
+            GradientStop { position: 1; color: preview.simulatedBackdrop ? preview.backdropColor : Qt.tint(sample.wallpaper, Qt.rgba(sample.berry.r, sample.berry.g, sample.berry.b, 0.22)) }
         }
         Accessible.ignored: true
     }
@@ -118,8 +134,8 @@ Item {
         height: preview.compact ? 76 : Math.min(108, preview.height - 64)
         theme: sample
         surfaceRole: "panel"
-        radius: Math.min(sample.surfaceRoundness, preview.compact ? 10 : 14)
-        color: sample.surfaceColor(false, "panel")
+        radius: Math.min(width / 2, height / 2, ThemeCatalog.roleRadius(sample,"panel",Math.min(sample.surfaceRoundness, preview.compact ? 10 : 14)))
+        color: sample.surfaceColor(preview.simulatedBackdrop, "panel")
         SurfaceShadow {
             objectName: "previewSurfaceShadow"
             theme: sample
@@ -148,7 +164,7 @@ Item {
             theme: sample
             surfaceRole: "control"
             decorative: false
-            radius: Math.min(sample.surfaceRoundness, 8)
+            radius: Math.min(width / 2, height / 2, ThemeCatalog.roleRadius(sample,"control",Math.min(sample.surfaceRoundness, 8)))
             color: sample.surfaceColor(false, "control")
             border.width: 1
             border.color: sample.stroke
@@ -166,7 +182,7 @@ Item {
             y: controlSpecimen.y
             width: controlSpecimen.width
             height: controlSpecimen.height
-            radius: 8
+            radius: controlSpecimen.radius
             color: sample.berry
             Text {
                 anchors.centerIn: parent
@@ -199,7 +215,7 @@ Item {
             theme: sample
             surfaceRole: "widget"
             decorative: false
-            radius: 8
+            radius: Math.min(width / 2, height / 2, ThemeCatalog.roleRadius(sample,"widget",8))
             color: sample.surfaceColor(false, "widget")
             border.width: 1
             border.color: sample.stroke
@@ -230,8 +246,8 @@ Item {
         height: preview.compact ? 14 : 28
         theme: sample
         surfaceRole: "dock"
-        color: sample.surfaceColor(false, "dock")
-        radius: height / 2
+        color: sample.surfaceColor(preview.simulatedBackdrop, "dock")
+        radius: Math.min(height / 2, ThemeCatalog.roleRadius(sample,"dock",height) * (preview.compact ? 0.5 : 1))
         decorative: false
         SurfaceShadow {
             theme: sample

@@ -21,6 +21,7 @@ Item {
         property bool highContrast: false
         property bool reduceTransparency: false
         property int glossStrength: 60
+        property var surfaceOptics: ({})
         property string material: "milk"
         property string graphicsQuality: "balanced"
         property bool motionEnabled: false
@@ -157,6 +158,7 @@ Item {
             theme.highContrast = false;
             theme.reduceTransparency = false;
             theme.glossStrength = 60;
+            theme.surfaceOptics = {};
             theme.islandEnabled = true;
             theme.islandShowTimer = true;
             theme.islandShowMedia = true;
@@ -722,6 +724,17 @@ Item {
             theme.glossStrength = 0;
             verify(!glaze.visible);
             theme.glossStrength = 60;
+            verify(glaze.visible);
+            theme.surfaceOptics = {control:{glossStrength:0}};
+            verify(glaze.visible);
+            theme.surfaceOptics = {panel:{glossStrength:0}};
+            verify(!glaze.visible);
+            theme.surfaceOptics = {panel:{glossStrength:100}};
+            verify(glaze.visible);
+            fuzzyCompare(glaze.opacity, 0.25, 0.001);
+            fuzzyCompare(fill.width, track.width / 2, 0.01);
+            theme.surfaceOptics = {panel:{glossStrength:-1}};
+            fuzzyCompare(glaze.opacity, 0.15, 0.001);
             theme.graphicsQuality = "simple";
             verify(!glaze.visible);
             theme.graphicsQuality = "balanced";

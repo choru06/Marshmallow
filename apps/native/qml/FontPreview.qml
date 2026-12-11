@@ -10,32 +10,41 @@ MallowCard {
     required property string sample
     required property int previewSize
     required property string label
+    property bool previewEnabled: true
+    property bool stylesReady: false
+    property bool stylesDirty: true
     property var styles: []
     property string selectedStyle: ""
     property string styleFamily: ""
     signal choose()
     property bool choosing: false
     property var coverage: ({available:false})
-    function clearCoverage() { coverage = ({available:false}) }
+    function clearCoverage() { if (coverage.available) coverage = ({available:false}) }
     onSampleChanged: clearCoverage()
     onSelectedStyleChanged: clearCoverage()
     implicitHeight: content.implicitHeight + 24
 
     function refreshStyles() {
-        if (!host) return
+        if (!stylesReady || !host || !previewEnabled || !stylesDirty) return
         styles = family ? host.fontStyles(family) : []
         if (styleFamily !== family || !styles.includes(selectedStyle)) {
             selectedStyle = styles.find(s => /^(regular|normal|book|roman)$/i.test(s)) || styles[0] || ""
         }
         styleFamily = family
+        stylesDirty = false
     }
-    onFamilyChanged: { clearCoverage(); refreshStyles() }
-    Component.onCompleted: refreshStyles()
+    function invalidateStyles() {
+        clearCoverage()
+        stylesDirty = true
+        refreshStyles()
+    }
+    onFamilyChanged: invalidateStyles()
+    onPreviewEnabledChanged: refreshStyles()
+    Component.onCompleted: { stylesReady = true; refreshStyles() }
     Connections {
         target: panel.host
         function onFontsChanged() {
-            panel.clearCoverage()
-            panel.refreshStyles()
+            panel.invalidateStyles()
         }
     }
     ColumnLayout {
@@ -87,11 +96,13 @@ MallowCard {
                     id: specimen
                     objectName: panel.label === "A" ? "fontSpecimenA" : "fontSpecimenB"
                     width: viewport.availableWidth
-                    text: panel.family ? panel.sample : ""
+                    // Keep the reusable control and its style selection,
+                    // but do not reshape text for an undisplayed specimen.
+                    text: panel.previewEnabled && panel.family ? panel.sample : ""
                     textFormat: Text.PlainText
-                    font.family: panel.family
-                    font.styleName: panel.selectedStyle
-                    font.pixelSize: panel.previewSize
+                    font.family: panel.previewEnabled ? panel.family : ""
+                    font.styleName: panel.previewEnabled ? panel.selectedStyle : ""
+                    font.pixelSize: panel.previewEnabled ? panel.previewSize : 12
                     color: panel.theme.ink
                     wrapMode: Text.WrapAnywhere
                     Accessible.name: panel.label + qsTr(" 미리보기")

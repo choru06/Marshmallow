@@ -440,6 +440,26 @@ Item {
             worker.exited(0, 0);
             compare(state.phase, "idle");
         }
+        function test_cancel_before_session_pid_is_allocated() {
+            const state=createRemote();
+            finish(findChild(state,"remoteProbeProcess"),{ok:true,value:probeResult(mockRemote.profiles)});
+            const worker=findChild(state,"remoteSessionProcess");
+            // Override the fixture's process ID until executable startup.
+            worker.processId=0;
+            verify(state.connect(mockRemote.profiles[0],"fixture-only",false));
+            verify(state.disconnect());
+            compare(worker.sentSignals,[]);
+            compare(state.phase,"disconnecting");
+            worker.running=true;
+            worker.processId=1234;
+            worker.started();
+            compare(worker.sentSignals,[15]);
+            compare(Object.keys(worker.environment).length,0);
+            state.handleSessionLine(JSON.stringify({event:"finished",ok:true,message:"취소 완료"}));
+            worker.running=false;
+            worker.exited(0,0);
+            compare(state.phase,"idle");
+        }
         function test_session_launch_payload_is_released_on_start_and_failure() {
             const state = createRemote();
             finish(findChild(state, "remoteProbeProcess"), {ok: true, value: probeResult(mockRemote.profiles)});

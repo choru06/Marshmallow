@@ -5,6 +5,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -14,9 +15,9 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("QT_QUICK_BACKEND", "software")
 from PySide6.QtCore import QPoint, QPointF, QUrl, Qt, qVersion
 from PySide6.QtGui import QGuiApplication
-from PySide6.QtQuick import QQuickItem, QQuickView
+from PySide6.QtQuick import QQuickView
 from PySide6.QtTest import QTest
-from sugar_evidence import EvidenceWarnings, render_scene
+from sugar_evidence import EvidenceWarnings, render_scene, find_visual_item
 from render_sugar_skin import capture, distribution
 
 SCENE = '''
@@ -33,7 +34,14 @@ Rectangle {
     readonly property int activationCount: tasks.activated.length
     color: testTheme.paper
 
-    __DOCK_FIXTURE_OBJECTS__
+    Shell.DockTestTheme { id: testTheme }
+    Shell.DockTestTasks { id: tasks }
+    QtObject {
+        id: output
+        property int width: root.width
+        property int height: root.height
+        property string name: "test"
+    }
 
     Shell.DockFixture {
         id: dockScene
@@ -82,10 +90,7 @@ Rectangle {
 
 
 def target(view, name):
-    item = view.rootObject().findChild(QQuickItem, name)
-    if item is None:
-        raise RuntimeError("missing production dock item: " + name)
-    return item
+    return find_visual_item(view.rootObject(), name)
 
 
 def set_count(view, count):
@@ -205,13 +210,7 @@ def main():
     repo, output = args.repo.resolve(), args.output_dir.resolve()
     sys.path.insert(0, str(repo / "tests"))
     from shell_components import prepare_component
-    from dock_fixture import qml_block
-    test_source = (repo / "tests/qml/tst_dock.qml").read_text(encoding="utf-8")
-    objects = []
-    for object_id in ("testTheme", "output", "tasks"):
-        start = test_source.index("    QtObject {\n        id: " + object_id)
-        objects.append(qml_block(test_source, start)[0])
-    template = SCENE.replace("__DOCK_FIXTURE_OBJECTS__", "\n".join(objects))
+    renderer_fixtures = Path(__file__).resolve().parent / "qml/dock-stubs"
     app = QGuiApplication(sys.argv[:1])
     for mode in ("light", "dark"):
         dest = output / mode
@@ -219,22 +218,17 @@ def main():
         with tempfile.TemporaryDirectory(prefix="mm-sugar-beads-") as directory:
             work = Path(directory)
             _, imports = prepare_component(repo / "tests/qml/tst_dock.qml", work)
-            # Stub external icon discovery only; show the repository's real static artwork.
-            stub = work / "shell/app-icons/AppIcons.qml"
-            original = stub.read_text(encoding="utf-8")
-            old_source = 'function source(entry, fallback, generic) { return ""; }'
-            if original.count(old_source) != 1:
-                raise RuntimeError("dock icon fixture changed")
-            stub.write_text(original.replace(old_source,
-                'function source(entry, fallback, generic) { return entry && entry.iconUri ? entry.iconUri : ""; }'),
-                encoding="utf-8")
+            # Use the same inputs for both checkouts, including older baselines
+            # whose fixture builder predates the standalone test QML types.
+            for fixture in ("DockTestTheme.qml", "DockTestTasks.qml", "app-icons/AppIcons.qml"):
+                shutil.copy2(renderer_fixtures / fixture, work / "shell" / fixture)
             icon_dir = repo / "data/icons/MarshmallowPaper/scalable/apps"
             icons = [(icon_dir / name).as_uri() for name in
                      ("system-file-manager.svg","accessories-text-editor.svg","preferences-system.svg")]
             palette_file = "dark-palettes.json" if mode == "dark" else "palettes.json"
             palette = json.loads((repo / "source" / palette_file).read_text(encoding="utf-8"))["Strawberry"]
             source = work / "BeadsStudy.qml"
-            source.write_text(render_scene(template, work / "shell"), encoding="utf-8")
+            source.write_text(render_scene(SCENE, work / "shell"), encoding="utf-8")
             view = QQuickView()
             warnings = EvidenceWarnings()
             view.engine().warnings.connect(warnings.collect)

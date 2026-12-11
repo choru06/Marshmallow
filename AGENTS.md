@@ -15,7 +15,10 @@
 | QML 작성·수정·바인딩 문제 | `qt-qml` |
 | Qt Quick 회귀·입력·신호 테스트 | `qt-qml-test` |
 | 화면·레이아웃·접근성 검토 | `qt-ui-design` |
+| QML 코드 검토(커밋 전 린트·심층 분석) | `qt-qml-review` |
 | QML 지연·렌더링·메모리 분석 | `qt-qml-profiler` |
+| 모션 원칙(스프링·중단·재질·움직임 줄이기) | `apple-design` |
+| 모션 감사·개선 계획 / 모션 변경 검토 | `improve-animations` / `review-animations` |
 | Rust 데몬 작성·검토 | `rust-best-practices` |
 | 버그·테스트 실패 원인 조사 | `systematic-debugging` |
 | 동작 변경의 재현 테스트와 구현 | `test-driven-development` |

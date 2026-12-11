@@ -1,12 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! `zwlr_gamma_control_manager_v1` (Night Light) for trusted clients.
 //!
-//! Integration: add `State::gamma_control: GammaControlState`, initialize it with
-//! `Default::default()` and call `register`. The backend calls
-//! `set_output_gamma_size` once it knows each CRTC's ramp size and drains
-//! `take_dirty_outputs()` to program the hardware (`None` means identity).
-//! `State::handle_output_removed` calls `output_removed` on output removal.
-#![allow(dead_code)] // Backend wiring (sizes, dirty drain) lands separately.
+//! `State::gamma_control` holds the ownership/ramp state. The backend reports each
+//! CRTC's ramp size via `set_output_gamma_size`; `State::apply_pending_gamma`
+//! drains `take_dirty_outputs()` to program the hardware (`None` means identity).
+//! `State::handle_output_removed` calls `output_removed`, and a resumed VT calls
+//! `reapply_all` so Night Light survives a VT switch or suspend.
 
 use std::{collections::HashMap, io, os::unix::fs::FileExt};
 
@@ -80,14 +79,6 @@ impl GammaRamp {
         let green = take(size);
         let blue = take(size);
         Ok(Self { red, green, blue })
-    }
-
-    /// Normalized `(r, g, b)` scale taken from each channel's last entry.
-    pub fn white_point_scale(&self) -> [f32; 3] {
-        let scale = |channel: &[u16]| {
-            f32::from(channel.last().copied().unwrap_or(u16::MAX)) / f32::from(u16::MAX)
-        };
-        [scale(&self.red), scale(&self.green), scale(&self.blue)]
     }
 }
 
@@ -286,6 +277,26 @@ impl<C: Controller> GammaControlState<C> {
         self.entries.remove(&name);
         self.mark_dirty(&name);
         true
+    }
+
+    #[cfg(any(test, feature = "native-session"))]
+    /// After a VT switch/suspend the CRTC LUTs are gone: queue every active ramp again.
+    pub fn reapply_all(&mut self) {
+        let mut names: Vec<String> = self
+            .entries
+            .iter()
+            .filter(|(_, entry)| entry.ramp.is_some())
+            .map(|(name, _)| name.clone())
+            .collect();
+        names.sort();
+        for name in names {
+            self.mark_dirty(&name);
+        }
+    }
+
+    /// Whether a client currently holds a ramp for the output.
+    pub fn is_active(&self, output_name: &str) -> bool {
+        self.ramp_for(output_name).is_some()
     }
 
     /// The output went away: fail its controller and forget everything about it.
@@ -545,20 +556,6 @@ mod tests {
         assert!(ramp.red.windows(2).all(|pair| pair[0] < pair[1]));
         assert_eq!(ramp.red, ramp.green);
         assert_eq!(ramp.green, ramp.blue);
-        assert_eq!(ramp.white_point_scale(), [1.0, 1.0, 1.0]);
-    }
-
-    #[test]
-    fn white_point_scale_uses_last_entries() {
-        let ramp = GammaRamp {
-            red: vec![0, 65535],
-            green: vec![0, 32768],
-            blue: vec![0, 0],
-        };
-        let [r, g, b] = ramp.white_point_scale();
-        assert_eq!(r, 1.0);
-        assert!((g - 0.5).abs() < 0.001);
-        assert_eq!(b, 0.0);
     }
 
     #[test]
@@ -681,5 +678,44 @@ mod tests {
         assert_eq!(owner.log(), ["size 256", "failed"]);
         assert_eq!(state.expected_bytes("DP-1", &owner), None);
         assert_eq!(state.gamma_size("DP-1"), None);
+    }
+
+    #[test]
+    fn reapply_all_requeues_only_outputs_with_a_ramp() {
+        let mut state = GammaControlState::<Mock>::default();
+        for name in ["DP-1", "DP-2"] {
+            state.set_output_gamma_size(name, 2);
+        }
+        let first = Mock::new(1);
+        let idle = Mock::new(2);
+        state.acquire("DP-1", first.clone());
+        state.acquire("DP-2", idle);
+        let bytes = bytes_for(&[0, 9], &[0, 8], &[0, 7]);
+        assert_eq!(state.apply_bytes("DP-1", &first, &bytes), SetGamma::Applied);
+        assert!(state.is_active("DP-1") && !state.is_active("DP-2"));
+        assert_eq!(state.take_dirty_outputs().len(), 1);
+        assert!(state.take_dirty_outputs().is_empty());
+
+        state.reapply_all();
+        state.reapply_all();
+        let dirty = state.take_dirty_outputs();
+        assert_eq!(dirty.len(), 1);
+        assert_eq!(dirty[0].0, "DP-1");
+        assert_eq!(dirty[0].1.as_ref().unwrap().red, [0, 9]);
+    }
+
+    #[test]
+    fn output_removed_drops_pending_dirty_state() {
+        let mut state = GammaControlState::<Mock>::default();
+        state.set_output_gamma_size("DP-1", 2);
+        let owner = Mock::new(1);
+        state.acquire("DP-1", owner.clone());
+        let bytes = bytes_for(&[0, 9], &[0, 9], &[0, 9]);
+        state.apply_bytes("DP-1", &owner, &bytes);
+        state.output_removed("DP-1");
+        assert!(state.take_dirty_outputs().is_empty());
+        state.reapply_all();
+        assert!(state.take_dirty_outputs().is_empty());
+        assert!(!state.is_active("DP-1"));
     }
 }

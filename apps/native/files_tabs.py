@@ -60,9 +60,14 @@ class BrowserTab:
         terms = files.search_terms(self.query)
         if terms and self._name_keys is None:
             self._name_keys = index_names(self.snapshot['rows'])
-        has_initials = bool(files.initial_terms(self.query, terms))
+        initials = files.initial_terms(self.query, terms)
+        has_initials = bool(initials)
         if has_initials and self._initial_keys is None:
-            self._initial_keys = files.index_initials(self._name_keys)
+            # A mixed search can reject most names by its literal terms.
+            # Keep the existing eager path for an initial-only first query.
+            self._initial_keys = files.index_initials(self._name_keys, eager=len(initials) == len(terms))
+        elif has_initials and len(initials) == len(terms) and isinstance(self._initial_keys, files._LazyInitialIndex):
+            self._initial_keys = self._initial_keys.complete()
         # Entering/leaving initial mode can widen results without changing
         # the normalized terms (e.g. removing quotes around ㄱㅅ).
         view = (order, self.hidden, self.category, terms, has_initials)

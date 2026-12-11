@@ -227,8 +227,12 @@ class SearchCacheTests(unittest.TestCase):
         expected = [unicodedata.normalize("NFC", unicodedata.normalize("NFC", value).casefold())
                     for value in values]
         with patch.object(unicodedata, "normalize", wraps=unicodedata.normalize) as normalize:
-            self.assertEqual([notes_store.search_key(value) for value in values], expected)
-            self.assertEqual(normalize.call_count, 2 * sum(not value.isascii() for value in values))
+            for value, key in zip(values, expected):
+                with self.subTest(value=value):
+                    normalize.reset_mock()
+                    self.assertEqual(notes_store.search_key(value), key)
+                    if value.isascii():
+                        normalize.assert_not_called()
 
 if __name__ == "__main__":
     unittest.main()

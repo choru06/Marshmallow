@@ -18,6 +18,7 @@ from PySide6.QtGui import QGuiApplication
 from PySide6.QtQuick import QQuickItem, QQuickView
 from PySide6.QtTest import QTest
 from render_sugar_skin import capture, distribution
+from sugar_evidence import find_visual_item
 
 SCENE = '''
 import QtQuick
@@ -43,7 +44,8 @@ Rectangle {
         }));
         const icons = ["apps","calendar","camera","memo","palette","settings","timer","weather"];
         const entries = icons.map((icon,i) => ({id:"pin-study-"+i,name:icon,icon:icon,keywords:[],categories:[]}));
-        DesktopEntries.applications = ({values: entries});
+        // prepare_imports overlays the settings stub: applications is a QtObject.
+        DesktopEntries.applications.values = entries;
         paletteObj.pinnedApps = entries.map(entry => entry.id);
     }
     function reset() { root.narrow=false; pins.requestedPage=0; }
@@ -76,8 +78,8 @@ BINDING_ERROR = re.compile(r"TypeError:|ReferenceError:|Unable to assign|Cannot 
 
 
 def find(view, name):
-    item=view.rootObject().findChild(QQuickItem,name)
-    if item is None or not item.isVisible() or not item.isEnabled():
+    item=find_visual_item(view.rootObject(),name)
+    if not item.isVisible() or not item.isEnabled():
         raise RuntimeError("production control unavailable: "+name)
     return item
 

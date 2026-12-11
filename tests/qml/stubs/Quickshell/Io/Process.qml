@@ -5,8 +5,9 @@ QtObject {
     property var command: []
     property var environment: ({})
     property bool running: false
-    // Explicitly override with 0 to model QProcess before started().
-    property var processId: running ? 1234 : null
+    // Model the startup window separately from the running request.
+    property bool pidReady: true
+    property var processId: running ? (pidReady ? 1234 : 0) : null
     property bool stdinEnabled: false
     property var writes: []
     function write(data) { writes = writes.concat([data]); }

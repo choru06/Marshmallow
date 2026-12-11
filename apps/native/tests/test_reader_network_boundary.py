@@ -64,7 +64,7 @@ class ReaderNetworkBoundaryTests(unittest.TestCase):
                 self.parser.assert_called_once_with(BODY, URL)
 
     def test_expiry_during_dns_prevents_network_dispatch(self):
-        def dns(_):
+        def dns(_, deadline):
             self.now[0] = 120
             return None
         self.dns.side_effect = dns

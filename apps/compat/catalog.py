@@ -285,8 +285,6 @@ class Catalog:
         if len(raw) > MAX_RECORD:
             raise CompatError("등록 정보가 너무 큽니다.")
         fd = self.open_dir(create=True)
-        temp = ".tmp-" + uuid.uuid4().hex
-        created = False
         try:
             self.lock_write(fd)
             ids = self.entries(fd)
@@ -305,31 +303,58 @@ class Catalog:
                                 "engine": existing["engine"], "existing": True}
             if len(ids) >= MAX_APPS:
                 raise CompatError("앱 등록 수가 한도에 도달했습니다.")
-            child = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
-                            0o600, dir_fd=fd)
-            created = True
-            with os.fdopen(child, "wb") as stream:
-                stream.write(raw)
-                stream.flush()
-                os.fsync(stream.fileno())
-            self._check_root(fd)
-            validate_plan_identity(plan)
-            # Atomic publish with no overwrite. Unlink temporary hardlink before
-            # directory fsync; a racing reader may conservatively reject it.
-            os.link(temp, self.filename(app_id), src_dir_fd=fd, dst_dir_fd=fd, follow_symlinks=False)
-            os.unlink(temp, dir_fd=fd)
-            created = False
-            os.fsync(fd)
+            self._publish_new_record(fd, self.filename(app_id), raw,
+                                     validate=lambda: validate_plan_identity(plan))
             return {"id": app_id, "name": name, "engine": plan.engine}
         except OSError as exc:
             raise CompatError("앱 등록을 완료하지 못했습니다. 목록을 다시 확인해 주세요.") from exc
         finally:
-            if created:
-                try:
-                    os.unlink(temp, dir_fd=fd)
-                except OSError:
-                    pass
             os.close(fd)
+
+    def _publish_new_record(self, fd, name, raw, *, validate=lambda: None):
+        """Publish only the record written under this directory's writer lock."""
+        temp = ".tmp-" + uuid.uuid4().hex
+        child = os.open(temp, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+                        0o600, dir_fd=fd)
+        removed = False
+        try:
+            with os.fdopen(child, "wb", closefd=False) as stream:
+                stream.write(raw)
+                stream.flush()
+                written = self._record_stamp(os.fstat(child))
+                os.fsync(child)
+            self._check_root(fd)
+            validate()
+            if (self._record_stamp(os.fstat(child)) != written or written[-1] != 1
+                    or self._record_stamp(os.stat(temp, dir_fd=fd, follow_symlinks=False)) != written):
+                raise CompatError("등록 임시 파일이 변경되었습니다.")
+            # Link the approved inode, not a replaceable temporary pathname.
+            os.link(f"/proc/self/fd/{child}", name, dst_dir_fd=fd, follow_symlinks=True)
+            linked = self._record_stamp(os.fstat(child))
+            if (linked[:6] != written[:6] or linked[-1] != 2
+                    or self._record_stamp(os.stat(temp, dir_fd=fd, follow_symlinks=False)) != linked):
+                raise CompatError("등록 임시 파일이 변경되었습니다.")
+            os.unlink(temp, dir_fd=fd)
+            removed = True
+            receipt = self._record_stamp(os.fstat(child))
+            os.fsync(fd)
+            if (receipt[:6] != written[:6] or receipt[-1] != 1
+                    or os.pread(child, len(raw) + 1, 0) != raw
+                    or self._record_stamp(os.fstat(child)) != receipt
+                    or self._record_stamp(os.stat(name, dir_fd=fd, follow_symlinks=False)) != receipt):
+                raise CompatError("등록된 파일의 저장 결과를 확인하지 못했습니다.")
+            self._check_root(fd)
+        finally:
+            try:
+                if not removed:
+                    # Clean only our own stage; retain any replacement.
+                    try:
+                        if os.path.samestat(os.fstat(child), os.stat(temp, dir_fd=fd, follow_symlinks=False)):
+                            os.unlink(temp, dir_fd=fd)
+                    except OSError:
+                        pass
+            finally:
+                os.close(child)
 
     @staticmethod
     def lock_write(fd):

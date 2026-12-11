@@ -212,6 +212,7 @@ pub fn register(
                     state.focus = None;
                     state.update_focus();
                     state.refresh_workspace_pointer();
+                    state.reapply_gamma_after_resume();
                     state.needs_redraw = true;
                     Ok(())
                 })();

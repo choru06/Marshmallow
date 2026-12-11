@@ -17,13 +17,13 @@ test("scope keys are disjoint and cover all appearance except explicit role over
     const keys = catalog.recipeScopes.filter(s => s.id !== "all")
         .flatMap(s => Object.keys(catalog.recipePatch(catalog.recipes[0].id, s.id)));
     assert.equal(new Set(keys).size, keys.length);
-    assert.deepEqual(plain(keys).sort(), plain(catalog.appearanceKeys).filter(k => k !== "surfaceMaterials" && k !== "surfaceOptics").sort());
+    assert.deepEqual(plain(keys).sort(), plain(catalog.appearanceKeys).filter(k => k !== "surfaceMaterials" && k !== "surfaceOptics" && k !== "surfaceRadii").sort());
     for (const invalid of ["unknown", "__proto__", "constructor", null, [], ["color"]]) {
         assert.equal(catalog.recipePatch(catalog.recipes[0].id, invalid), null);
     }
     assert.equal(catalog.recipePatch("missing", "color"), null);
 });
-test("all 24 recipes across six scopes preserve every unselected normalized setting", () => {
+test("all recipes across six scopes preserve every unselected normalized setting", () => {
     const snapshot = plain(options);
     for (const entry of catalog.recipes) {
         assert.deepEqual(plain(catalog.recipePatch(entry.id)), plain(catalog.recipe(entry.id)));
@@ -131,7 +131,13 @@ test("material and finish subscopes preserve all unselected settings and preview
                 assert.deepEqual(plain(base), plain(catalog.previewContext(merged, child.id)));
                 assert.deepEqual(plain({...base, ...patch}), plain(catalog.previewContext(merged)));
                 assert.ok(catalog.scopeMatches(merged, entry.id, child.id));
-                assert.equal(catalog.recipePatch(entry.id, child.id, options, "dock"), null);
+                const rolePatch = catalog.recipePatch(entry.id, child.id, options, "dock");
+                const opticalKey = catalog.opticalRecipeKey(child.id);
+                if (opticalKey) {
+                    const expected = plain(options.surfaceOptics);
+                    expected.dock[opticalKey] = entry.settings[opticalKey];
+                    assert.deepEqual(plain(rolePatch), {surfaceOptics:expected});
+                } else assert.equal(rolePatch, null);
                 draft = catalog.stageRecipe(draft, options, entry.id, child.id);
             }
             assert.deepEqual(plain(combined), plain(whole));

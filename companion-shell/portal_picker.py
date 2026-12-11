@@ -247,20 +247,6 @@ def request_file(connection, Gio, GLib, kind):
                           ('', TITLES[kind]), options, selected_uri)
 
 
-def screenshot_uri(response):
-    code, results = response_pair(response)
-    if code == 1:
-        raise PortalCancelled()
-    if code != 0:
-        raise ValueError('Screenshot denied or failed')
-    return selected_uri((0, {'uris': [results.get('uri')]}))
-
-
-def request_screenshot(connection, Gio, GLib, cancelled):
-    return request_portal(connection, Gio, GLib, SCREENSHOT, 2, 'Screenshot', '(sa{sv})',
-                          ('',), {'interactive': GLib.Variant('b', True)}, screenshot_uri, cancelled)
-
-
 def with_portal(operation):
     address = os.environ.get('DBUS_SESSION_BUS_ADDRESS')
     if not address:
@@ -286,18 +272,6 @@ def with_portal(operation):
 
 def portal_select(kind):
     return with_portal(lambda connection, Gio, GLib: request_file(connection, Gio, GLib, kind))
-
-
-def portal_screenshot(cancelled):
-    return with_portal(lambda connection, Gio, GLib: request_screenshot(connection, Gio, GLib, cancelled))
-
-
-def screenshot_available():
-    try:
-        with_portal(lambda connection, Gio, GLib: probe_interface(connection, Gio, GLib, SCREENSHOT, 2))
-        return True
-    except PortalUnavailable:
-        return False
 
 
 def pick_image(kind):

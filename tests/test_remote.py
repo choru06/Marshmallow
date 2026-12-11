@@ -227,6 +227,91 @@ class RemoteHelperTests(unittest.TestCase):
                 self.assertEqual(clean["hdrBrightness"], 65)
                 self.assertEqual(remote.recommended_dpi(number), 100)
 
+    def test_cancelled_preflight_never_launches_or_changes_brightness(self):
+        monitor = remote.parse_kscreen_outputs(KSCREEN_SAMPLE)[0]
+        body = {"profile": {"server": "pc.local", "username": "tester",
+                            "monitor": "eDP-2", "hdrBrightness": 60}, "password": "pw"}
+        for boundary in ("before", "payload", "network", "monitors"):
+            with self.subTest(boundary=boundary), \
+                 patch.object(remote, "STOP_REQUESTED", boundary == "before"), \
+                 patch.object(remote.shutil, "which", return_value="/usr/bin/sdl-freerdp3"), \
+                 patch.object(remote, "read_stdin_json") as payload, \
+                 patch.object(remote, "require_reachable") as reach, \
+                 patch.object(remote, "detect_monitors") as detect, \
+                 patch.object(remote, "apply_brightness") as dim, \
+                 patch.object(remote.subprocess, "Popen") as popen, \
+                 patch.object(remote, "emit") as emit:
+                def at(name, result):
+                    if boundary == name:
+                        remote.handle_stop(None, None)
+                    return result
+                payload.side_effect = lambda: at("payload", body)
+                reach.side_effect = lambda *args: at("network", None)
+                detect.side_effect = lambda: at("monitors", [monitor])
+                self.assertEqual(remote.cmd_connect(), 0)
+                dim.assert_not_called()
+                popen.assert_not_called()
+                self.assertEqual(emit.call_count, 1)
+                self.assertEqual(emit.call_args.args[0]["code"], "disconnected")
+                self.assertEqual(emit.call_args.args[0]["brightnessRestoreStatus"], "not-applied")
+
+    def test_cancel_during_brightness_or_connecting_event_restores_without_launch(self):
+        monitor = remote.parse_kscreen_outputs(KSCREEN_SAMPLE)[0]
+        body = {"profile": {"server": "pc.local", "username": "tester",
+                            "monitor": "eDP-2", "hdrBrightness": 60}, "password": "pw"}
+        for boundary in ("brightness", "emit"):
+            with self.subTest(boundary=boundary), \
+                 patch.object(remote, "STOP_REQUESTED", False), \
+                 patch.object(remote.shutil, "which", return_value="/usr/bin/sdl-freerdp3"), \
+                 patch.object(remote, "read_stdin_json", return_value=body), \
+                 patch.object(remote, "require_reachable"), \
+                 patch.object(remote, "detect_monitors", return_value=[monitor]), \
+                 patch.object(remote, "apply_brightness") as dim, \
+                 patch.object(remote, "restore_brightness", return_value="restored") as restore, \
+                 patch.object(remote.subprocess, "Popen") as popen, \
+                 patch.object(remote, "emit") as emit:
+                def apply(*args):
+                    if boundary == "brightness":
+                        remote.handle_stop(None, None)
+                    return 100
+                def event(message):
+                    if boundary == "emit" and message["event"] == "connecting":
+                        remote.handle_stop(None, None)
+                dim.side_effect = apply
+                emit.side_effect = event
+                self.assertEqual(remote.cmd_connect(), 0)
+                popen.assert_not_called()
+                restore.assert_called_once_with(monitor, 100, 60)
+                final = emit.call_args.args[0]
+                self.assertEqual(final["code"], "disconnected")
+                self.assertTrue(final["brightnessRestored"])
+
+    def test_cancel_during_spawn_skips_password_and_restores(self):
+        monitor = remote.parse_kscreen_outputs(KSCREEN_SAMPLE)[0]
+        body = {"profile": {"server": "pc.local", "username": "tester",
+                            "monitor": "eDP-2", "hdrBrightness": 60}, "password": "pw"}
+        process = MagicMock()
+        process.stderr = None
+        process.poll.return_value = 0
+        process.returncode = 0
+        def spawn(*args, **kwargs):
+            remote.handle_stop(None, None)
+            return process
+        with patch.object(remote, "STOP_REQUESTED", False), \
+             patch.object(remote.shutil, "which", return_value="/usr/bin/sdl-freerdp3"), \
+             patch.object(remote, "read_stdin_json", return_value=body), \
+             patch.object(remote, "require_reachable"), \
+             patch.object(remote, "detect_monitors", return_value=[monitor]), \
+             patch.object(remote, "apply_brightness", return_value=100), \
+             patch.object(remote, "restore_brightness", return_value="restored") as restore, \
+             patch.object(remote.subprocess, "Popen", side_effect=spawn), \
+             patch.object(remote, "emit") as emit:
+            self.assertEqual(remote.cmd_connect(), 0)
+            process.stdin.write.assert_not_called()
+            process.stdin.close.assert_called_once()
+            restore.assert_called_once_with(monitor, 100, 60)
+            self.assertEqual(emit.call_args.args[0]["code"], "disconnected")
+
     def test_brightness_restored_if_connecting_event_cannot_be_written(self):
         monitor = remote.parse_kscreen_outputs(KSCREEN_SAMPLE)[0]
         before = [monitor]

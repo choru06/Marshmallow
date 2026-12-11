@@ -70,7 +70,7 @@ Rectangle {
         easing.type: Easing.OutCubic
     }
     color: theme.view
-    radius: Math.min(theme.radius, width / 2, height / 2)
+    radius: Math.min(Catalog.roleRadius(theme,"control",theme.radius), width / 2, height / 2)
     readonly property int outlineWidth: focused || theme.highContrast ? 2 : 1
     border.width: outlineWidth
     border.color: focused && enabled ? theme.accent : theme.highContrast || !enabled ? theme.muted : theme.tint

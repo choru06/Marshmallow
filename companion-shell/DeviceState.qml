@@ -9,6 +9,8 @@ import "SystemMetricFeed.js" as MetricFeed
 Scope {
     id: state
     property string helper: Quickshell.shellPath("bridge.py")
+    // The standalone session reads without Python; Plasma keeps the helper.
+    property string daemon: Quickshell.env("MARSHMALLOW_DAEMON") || ""
     property var value: null
     property var eventFields: ({})
     property bool standaloneMode: false
@@ -248,7 +250,9 @@ Scope {
             // old read before it starts, even if the service is ready again.
             if (revision !== generation || mutationBusy || mutationGate.busy || activeRead !== ticket) return;
             const verb = full ? "status" : "glance";
-            launched = reader.start(["python3", helper, radios.length ? verb + "-live" : verb].concat(radios)) === true;
+            const command = standaloneMode && daemon !== "" ? [daemon, "--device-status", verb]
+                : ["python3", helper, radios.length ? verb + "-live" : verb];
+            launched = reader.start(command.concat(radios)) === true;
             rejected = !launched;
         } finally {
             if (!launched) {

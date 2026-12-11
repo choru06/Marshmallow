@@ -39,8 +39,8 @@ def _manifest_bytes(record):
     return (json.dumps(record, sort_keys=True, ensure_ascii=True) + '\n').encode('ascii')
 
 
-def _read_checkpoint(api, layout):
-    path = target(layout)
+def _read_checkpoint(api, layout, *, path=None):
+    path = target(layout) if path is None else path
     info = path.lstat()
     if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
         raise ValueError('안전하지 않은 체크포인트 폴더입니다.')
@@ -123,6 +123,23 @@ def checkpoint(api, layout, *, apply=False):
     api.check_shell_stopped(layout, {'bundle'})
     from pathlib import Path
     stage = Path(tempfile.mkdtemp(prefix='.rollback-stage-', dir=layout.base))
+    stage_fd = os.open(stage, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    staged = os.fstat(stage_fd)
+    published = False
+
+    def owned(candidate):
+        try:
+            return os.path.samestat(candidate.lstat(), staged)
+        except FileNotFoundError:
+            return False
+
+    def verify(candidate):
+        if not owned(candidate):
+            raise ValueError('체크포인트 폴더가 변경됐습니다.')
+        _, actual, manifest = _read_checkpoint(api, layout, path=candidate)
+        if actual != item or manifest != raw or not owned(candidate):
+            raise ValueError('체크포인트 내용이 변경됐습니다.')
+
     try:
         shutil.copytree(layout.bundle, stage / 'bundle', symlinks=True)
         if api.recorded(api.signature(stage / 'bundle')) != item or api.source_item(stage / 'bundle') != item:
@@ -141,11 +158,17 @@ def checkpoint(api, layout, *, apply=False):
         if _current(api, layout)[1] != receipt or api.recorded(api.signature(layout.bundle)) != item:
             raise ValueError('보관 중 설치본이 바뀌었습니다.')
         _no_journal(api, layout)
+        verify(stage)
         api.move_new(stage, path)
+        published = True
         api.sync_directory(layout.base)
+        verify(path)
     finally:
-        if stage.exists():
-            shutil.rmtree(stage)
+        try:
+            if not published and owned(stage):
+                shutil.rmtree(stage)
+        finally:
+            os.close(stage_fd)
     return {'state': 'created'}
 
 

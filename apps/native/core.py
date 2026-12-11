@@ -317,6 +317,17 @@ def _finite_settings_float(value):
     return number
 
 
+def normalize_surface_radii(value):
+    """A fixed-role base radius override, using the shell's 8..40 range."""
+    source = value if type(value) is dict else {}
+    result = {}
+    for role in ("panel", "dock", "widget", "control"):
+        n = source.get(role)
+        result[role] = math.floor(max(8, min(40, n)) + 0.5) if (
+            type(n) in (int, float) and n >= 0 and (type(n) is int or math.isfinite(n))) else -1
+    return result
+
+
 def normalize_surface_optics(value):
     """Mirror the bounded, fixed-role shell optical schema."""
     source = value if type(value) is dict else {}
@@ -411,6 +422,8 @@ def shell_preferences(path=None, *, hour=None, system_dark=False, strict=False):
             if k in ("panel", "dock", "widget", "control") and v in ("inherit",) + material_ids}
     if "surfaceOptics" in data:
         appearance["surfaceOptics"] = normalize_surface_optics(data["surfaceOptics"])
+    if "surfaceRadii" in data:
+        appearance["surfaceRadii"] = normalize_surface_radii(data["surfaceRadii"])
     if type(data.get("textScale")) in (int, float) and -1e6 <= data["textScale"] <= 1e6:
         appearance["textScale"] = max(0.9, min(1.3, data["textScale"]))
     for key in ("glossStrength", "textureStrength", "decorationStrength", "effectStrength"):

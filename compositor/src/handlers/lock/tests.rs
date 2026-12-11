@@ -15,6 +15,21 @@ use crate::test_support::{TestClient, TestServer, TestWindow};
 
 const BTN_LEFT: u32 = 0x110;
 
+#[test]
+fn session_lock_clears_desktop_cursor_override_and_keeps_locker_request() {
+    use smithay::input::{pointer::{CursorIcon, CursorImageStatus}, SeatHandler};
+    let mut server = TestServer::new();
+    let mut locker = server.connect();
+    server.state.compositor_cursor_override = Some(CursorIcon::Grabbing);
+    let _lock = lock(&mut server, &mut locker);
+    assert_eq!(server.state.compositor_cursor_override, None);
+    // Even a stale desktop override cannot override a locker's cursor.
+    server.state.compositor_cursor_override = Some(CursorIcon::ColResize);
+    let seat = server.state.seat.clone();
+    server.state.cursor_image(&seat, CursorImageStatus::Named(CursorIcon::Text));
+    assert_eq!(server.state.effective_cursor_status(), CursorImageStatus::Named(CursorIcon::Text));
+}
+
 fn lock(server: &mut TestServer, locker: &mut TestClient) -> ExtSessionLockV1 {
     let lock = locker
         .data
@@ -233,4 +248,19 @@ fn session_lock_survives_disconnect_and_confirms_replacement_on_black() {
     let mut replacement = server.connect();
     let new_lock = lock(&mut server, &mut replacement);
     map_lock_surface(&mut server, &mut replacement, &new_lock);
+}
+
+#[test]
+fn session_lock_clears_the_osd_and_never_accepts_desktop_swipes() {
+    let mut server = TestServer::new();
+    let mut locker = server.connect();
+    server.state.show_osd(crate::osd::OsdKind::Reload);
+    assert!(server.state.begin_desktop_swipe("pad", 3));
+    let _lock = lock(&mut server, &mut locker);
+    assert!(server.state.osd.is_none(), "the lock clears the OSD immediately");
+    assert!(server.state.desktop_swipe.is_none(), "a swipe in flight is abandoned");
+    server.state.show_osd(crate::osd::OsdKind::Pinned(true));
+    assert!(server.state.osd.is_none(), "the lock screen never shows desktop OSDs");
+    assert!(!server.state.begin_desktop_swipe("pad", 3));
+    assert!(server.state.desktop_swipe.is_none());
 }

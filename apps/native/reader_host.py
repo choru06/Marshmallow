@@ -21,10 +21,12 @@ class ReaderHost(AppHost):
         self._store = None
         self._feeds = []
         self._status = ''
+        self._local_readback_failed = False
         self._future = None
         self._job = None
         self._batch = None
         self._batch_done = self._batch_failed = self._batch_total = self._batch_truncated = 0
+        self._batch_readback_failed = 0
         self._batch_cancelled = False
         self._fetcher = reader_fetcher if reader_fetcher is not None else fetch_feed
         self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='mallow-reader')
@@ -58,6 +60,10 @@ class ReaderHost(AppHost):
     def readerStatus(self):
         return self._status
 
+    @Property(bool, notify=readerStateChanged)
+    def readerRefreshRequired(self):
+        return self._local_readback_failed
+
     @Property('QVariantList', notify=readerChanged)
     def readerFeeds(self):
         return self._feeds
@@ -66,18 +72,39 @@ class ReaderHost(AppHost):
         self._status = value
         self.readerStateChanged.emit()
 
-    def _reload(self):
-        counts = self._store.unread_counts()
-        self._feeds = [dict(id=r['id'], title=r['title'], unread=counts.get(r['id'], 0)) for r in self._store.feeds()]
+    def _reload(self, *, message=None):
+        self._feeds = self._store.feed_snapshot()
+        recovered = self._local_readback_failed
+        self._local_readback_failed = False
+        if message is not None:
+            self._status = message
         self.readerChanged.emit()
+        if (recovered or message is not None) and self._store is not None:
+            self.readerStateChanged.emit()
 
-    @Slot()
+    @Slot(result=bool)
     def reloadReader(self):
-        if self._store is not None:
-            try:
-                self._reload()
-            except (ValueError, sqlite3.Error):
+        if self._store is None:
+            return False
+        try:
+            message = '저장된 구독을 다시 읽었습니다.' if self._local_readback_failed and not self.readerBusy else None
+            self._reload(message=message)
+        except (OSError, ValueError, sqlite3.Error):
+            if not self._local_readback_failed:
+                self._local_readback_failed = True
                 self._message('저장된 구독을 다시 읽지 못했습니다.')
+            return False
+        return True
+
+    def _publish_local_write(self, message):
+        # A write that returned successfully is committed. A subsequent read
+        # failure must never turn it into a failed write or invite a retry.
+        try:
+            self._reload(message=None if self.readerBusy else message)
+        except (OSError, ValueError, sqlite3.Error):
+            self._local_readback_failed = True
+            self._message(message + ' · 저장된 구독을 다시 읽지 못했습니다.')
+        return True
 
     @Slot(str, str, str, result='QVariantList')
     def readerRows(self, feed, mode, query):
@@ -124,13 +151,10 @@ class ReaderHost(AppHost):
             return False
         try:
             count = self._store.mark_read_batch(list(ids))
-            self._reload()
-            if not self.readerBusy:
-                self._message(f'{count}개 기사를 읽음으로 표시했습니다.')
-            return True
         except (ValueError, sqlite3.Error):
             self._message('기사 상태를 저장하지 못했습니다.')
             return False
+        return self._publish_local_write(f'{count}개 기사를 읽음으로 표시했습니다.')
 
     @Slot(str, result='QVariantMap')
     def readerDetail(self, aid):
@@ -149,10 +173,17 @@ class ReaderHost(AppHost):
         except ValueError:
             self._message('HTTPS 피드 주소를 확인하세요. 사용자 정보·별도 포트·프래그먼트는 지원하지 않습니다.')
             return False
+        try:
+            future = self._pool.submit(self._fetcher, url)
+        except (RuntimeError, OSError):
+            self._message('피드 갱신을 시작하지 못했습니다. 다시 시도하세요.')
+            return False
         self._job = (url, existing)
-        self._future = self._pool.submit(self._fetcher, url)
+        self._future = future
+        # Delivery is queued. Install it before observers can close the host
+        # or enter a nested event loop during the busy-state notification.
+        self._completion.watch(future)
         self._message(f'전체 갱신 {self._batch_done + 1}/{self._batch_total}…' if batch else '피드를 가져오는 중…')
-        self._completion.watch(self._future)
         return True
 
     @Slot(str, result=bool)
@@ -182,23 +213,30 @@ class ReaderHost(AppHost):
         if not urls:
             return False
         self._batch = urls
-        self._batch_done = self._batch_failed = self._batch_truncated = 0
+        self._batch_done = self._batch_failed = self._batch_truncated = self._batch_readback_failed = 0
         self._batch_total = len(urls)
         self._batch_cancelled = False
         self._next_batch()
         return True
 
     def _next_batch(self):
-        while self._batch and not self._batch_cancelled:
-            url = self._batch.pop(0)
+        batch = self._batch
+        if batch is None:
+            return
+        while batch and not self._batch_cancelled:
+            url = batch.pop(0)
             if self._start(url, True, batch=True):
                 return
+            if self._batch is not batch:
+                return  # A synchronous error observer retired this batch.
             self._batch_done += 1
             self._batch_failed += 1
         cancelled = self._batch_cancelled
         done, failed, total = self._batch_done, self._batch_failed, self._batch_total
         self._batch = None
-        self._message(f'전체 갱신 {"중단" if cancelled else "완료"} · 성공 {done-failed} · 실패 {failed} · 미실행 {total-done}' + (f' · 기사 한도 도달 {self._batch_truncated}개 피드' if self._batch_truncated else ''))
+        self._message(f'전체 갱신 {"중단" if cancelled else "완료"} · 성공 {done-failed} · 실패 {failed} · 미실행 {total-done}'
+                      + (f' · 기사 한도 도달 {self._batch_truncated}개 피드' if self._batch_truncated else '')
+                      + (f' · 목록 읽기 실패 {self._batch_readback_failed}개 피드' if self._batch_readback_failed else ''))
 
     @Slot()
     def stopReaderBatch(self):
@@ -218,12 +256,10 @@ class ReaderHost(AppHost):
             return False
         try:
             added = import_subscriptions(self._store, load_opml(self._local_opml(url)))
-            self._reload()
-            self._message(f'구독 {added}개 추가 · 아직 네트워크 요청을 하지 않았습니다.')
-            return True
         except (OSError, ValueError, ET.ParseError, sqlite3.Error):
             self._message('OPML을 가져오지 못했습니다. UTF-8, HTTPS 주소 및 최대 32개 구독 한도를 확인하세요. 기존 구독은 유지됩니다.')
             return False
+        return self._publish_local_write(f'구독 {added}개 추가 · 아직 네트워크 요청을 하지 않았습니다.')
 
     @Slot(QUrl, result=bool)
     def exportReaderOpml(self, url):
@@ -240,30 +276,47 @@ class ReaderHost(AppHost):
         return False
 
     def _finish(self):
-        if self._future is None or not self._future.done():
+        future = self._future
+        if future is None or not future.done():
             return
-        future, self._future = self._future, None
         url, existing = self._job
-        self._job = None
-        batch = self._batch is not None
+        batch = self._batch
+        failed = readback_failed = truncated = False
         try:
             title, items, truncated = future.result()
             feed = self._store.merge(url, title, items, existing=existing)
-            self._reload()
-            if batch:
-                self._batch_truncated += int(bool(truncated))
-            else:
-                self._message(f'{len(items)}개 기사 확인' + (' · 피드의 처음 200개까지만 검사했습니다.' if truncated else ''))
-                self.readerFetched.emit(feed)
         except Exception:
-            if batch:
-                self._batch_failed += 1
+            failed = True
+            status = '피드를 가져오지 못했습니다. HTTPS 주소, 공개 서버, 응답 형식 및 용량을 확인하세요. 이전 기록은 유지됩니다.'
+        else:
+            try:
+                self._reload()
+            except Exception:
+                # The transaction committed; a readback failure is not a
+                # network or merge failure and must not prompt a duplicate fetch.
+                readback_failed = True
+                self._local_readback_failed = True
+                status = '피드를 저장했지만 목록을 다시 읽지 못했습니다. 창을 다시 활성화하세요.'
             else:
-                self._message('피드를 가져오지 못했습니다. HTTPS 주소, 공개 서버, 응답 형식 및 용량을 확인하세요. 이전 기록은 유지됩니다.')
-        finally:
-            if batch:
-                self._batch_done += 1
-                self._next_batch()
+                status = f'{len(items)}개 기사 확인' + (' · 피드의 처음 200개까지만 검사했습니다.' if truncated else '')
+        # Keep the current lane busy until synchronous data/selection observers
+        # finish. They may stop a batch or retire the host, but cannot start a
+        # replacement that would receive the preceding job's notifications.
+        if self._future is not future or self._batch is not batch:
+            return
+        if batch is None and not failed and not readback_failed:
+            self.readerFetched.emit(feed)
+            if self._future is not future or self._batch is not batch:
+                return
+        self._future = self._job = None
+        if batch is not None:
+            self._batch_done += 1
+            self._batch_failed += int(failed)
+            self._batch_truncated += int(not failed and bool(truncated))
+            self._batch_readback_failed += int(readback_failed)
+            self._next_batch()
+        else:
+            self._message(status)
 
     @Slot(str, str, bool, result=bool)
     def flagReader(self, aid, field, value):
@@ -271,13 +324,10 @@ class ReaderHost(AppHost):
             return False
         try:
             self._store.flag(aid, field, value)
-            self._reload()
-            if not self.readerBusy:
-                self._message('')
-            return True
         except (ValueError, sqlite3.Error):
             self._message('기사 상태를 저장하지 못했습니다.')
             return False
+        return self._publish_local_write('기사 상태를 저장했습니다.')
 
     @Slot(str, result=bool)
     def removeReaderFeed(self, feed):
@@ -285,12 +335,10 @@ class ReaderHost(AppHost):
             return False
         try:
             self._store.remove(feed)
-            self._reload()
-            self._message('구독과 저장된 기사를 제거했습니다.')
-            return True
         except (ValueError, sqlite3.Error):
             self._message('구독을 제거하지 못했습니다.')
             return False
+        return self._publish_local_write('구독과 저장된 기사를 제거했습니다.')
 
     @Slot(str, str, result=bool)
     def openReaderOriginal(self, aid, confirmed_url):
