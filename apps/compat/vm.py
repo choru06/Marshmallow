@@ -161,21 +161,8 @@ def create_disk(value, size_gib):
     if fmt == "qcow2":
         return publish_image(path, fmt, ["create", "-f", fmt, "-o", QCOW_OPTIONS,
                                         "image", str(size_gib * 1024**3)], size_gib * 1024**3)
-    try:
-        if str(path.parent.resolve(strict=True)) != str(path.parent):
-            raise CompatError("실제 존재하는 정규 폴더를 선택해 주세요.")
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
-    except (OSError, RuntimeError) as exc:
-        raise CompatError("새 RAW 파일을 만들 수 없습니다. 기존 파일은 덮어쓰지 않습니다.") from exc
-    try:
-        os.ftruncate(fd, size_gib * 1024**3)
-        os.fsync(fd)
-    except OSError as exc:
-        raise CompatError("디스크 생성 실패: 새 부분 파일이 남아 있을 수 있습니다. 직접 확인해 주세요.") from exc
-    finally:
-        os.close(fd)
-    return {"path": str(path), "size_bytes": size_gib * 1024**3, "format": "raw",
-            "warning": "희소 파일입니다. 게스트가 데이터를 쓰면 호스트 저장 공간이 사용됩니다."}
+    result = publish_image(path, fmt, None, size_gib * 1024**3)
+    return dict(result, warning="희소 파일입니다. 게스트가 데이터를 쓰면 호스트 저장 공간이 사용됩니다.")
 
 
 def copy_disk(source, destination):
