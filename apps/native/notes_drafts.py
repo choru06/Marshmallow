@@ -5,7 +5,8 @@ from pathlib import Path
 import sqlite3
 import stat
 
-from .notes_store import MAX_BODY, MAX_TITLE, NotesError, NotesStore, private_path
+from .notes_store import (MAX_BODY, MAX_TITLE, NotesError, NotesStore,
+                          check_sqlite_sidecars, private_path)
 
 SCHEMA = "CREATE TABLE draft (slot INTEGER PRIMARY KEY CHECK(slot=1), title TEXT NOT NULL, body TEXT NOT NULL)"
 # Four UTF-8 bytes per code point, plus SQLite record/header overhead.
@@ -88,6 +89,8 @@ class DraftStore:
             for path, fd in ((self.lock_path, self._lock), (self.path, self._db_pin)):
                 if fd is not None and not os.path.samestat(_private_info(os.fstat(fd)), _private_info(path.lstat())):
                     raise NotesError("unsafe-storage")
+            if self._db_pin is not None:
+                check_sqlite_sidecars(self.path)
         except (NotesError, OSError) as exc:
             # Never resume using a connection whose observed lock or database
             # was retired, even if the old name is later restored.

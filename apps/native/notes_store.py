@@ -71,6 +71,24 @@ def private_path(path):
     return path
 
 
+def check_sqlite_sidecars(path):
+    """Reject observed unsafe SQLite auxiliary files before SQLite opens them.
+
+    SQLite's busy timeout cannot bound I/O on a FIFO. Journal/WAL/SHM names
+    may legitimately appear and disappear as other connections transact;
+    do not pin their inodes, delete them, or interfere with hot recovery.
+    """
+    path = Path(path)
+    for suffix in ("-journal", "-wal", "-shm"):
+        try:
+            info = path.with_name(path.name + suffix).lstat()
+        except FileNotFoundError:
+            continue
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                or info.st_mode & 0o077 or info.st_nlink != 1):
+            raise NotesError("unsafe-storage")
+
+
 class PrivateStorageIdentity:
     """Reject observed retirement of an open private SQLite path."""
 
@@ -94,6 +112,7 @@ class PrivateStorageIdentity:
                     or not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
                     or info.st_mode & 0o077 or info.st_nlink != 1):
                 raise ValueError('unsafe-storage')
+            check_sqlite_sidecars(self.path)
         except (OSError, ValueError) as error:
             self._invalid = True
             raise ValueError('unsafe-storage') from error
@@ -171,6 +190,7 @@ class NotesStore:
                     or not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
                     or info.st_mode & 0o077 or info.st_nlink != 1):
                 raise NotesError("unsafe-storage")
+            check_sqlite_sidecars(self.path)
         except (OSError, NotesError) as exc:
             # An observed retired store is never reactivated by restoring its name.
             self._invalid = True
