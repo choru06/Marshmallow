@@ -328,7 +328,8 @@ fn app_globals(server: &mut TestServer, app: &mut TestClient) -> AppGlobals {
     let registry = AppRegistry::default();
     app.connection.display().get_registry(&app.queue.handle(), registry.clone());
     server.roundtrip(app);
-    std::mem::take(&mut *registry.0.lock().unwrap())
+    let globals = std::mem::take(&mut *registry.0.lock().unwrap());
+    globals
 }
 
 fn take(log: &AppLog) -> Vec<AppEvent> {
