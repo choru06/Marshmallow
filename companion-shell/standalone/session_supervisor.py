@@ -19,7 +19,7 @@ import subprocess
 import tempfile
 import time
 
-COMPOSITORS = ("kwin_wayland", "wayfire", "labwc", "Hyprland", "niri")
+COMPOSITORS = ("kwin_wayland", "wayfire", "labwc", "Hyprland", "niri", "marshmallow-compositor")
 MAX_CLIENTS = 8
 REQUEST_TIMEOUT = 0.25
 MAX_REQUEST = 32

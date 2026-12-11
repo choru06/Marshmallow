@@ -4,6 +4,9 @@ name: Native startup paired readiness benchmark
     paths:
       - 'tests/benchmark_native_startup.py'
       - 'tests/test_native_startup_latency.py'
+      - 'tests/native_startup_targets.py'
+      - 'tests/test_native_startup_targets.py'
+      - 'tests/native_startup_comparison.json'
       - '.github/workflows/native-startup-benchmark.yml'
   workflow_dispatch:
     inputs:
@@ -15,6 +18,12 @@ name: Native startup paired readiness benchmark
         description: Candidate revision (defaults to workflow revision)
         required: false
         type: string
+      settings_fixture:
+        description: Private saved settings fixture
+        required: false
+        type: choice
+        options: [absent, custom-theme]
+        default: absent
 permissions:
   contents: read
 concurrency:
@@ -33,15 +42,24 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           path: harness
+          fetch-depth: 2
           persist-credentials: false
+      - name: Resolve comparison targets
+        id: targets
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          DEFAULT_BASELINE: ${{ inputs.baseline || github.event.pull_request.base.sha }}
+          DEFAULT_CANDIDATE: ${{ inputs.candidate || github.sha }}
+          SETTINGS_FIXTURE: ${{ inputs.settings_fixture || 'absent' }}
+        run: python3 -B harness/tests/native_startup_targets.py harness
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
-          ref: ${{ inputs.baseline || github.event.pull_request.base.sha }}
+          ref: ${{ steps.targets.outputs.baseline }}
           path: baseline
           persist-credentials: false
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
-          ref: ${{ inputs.candidate || github.sha }}
+          ref: ${{ steps.targets.outputs.candidate }}
           path: candidate
           persist-credentials: false
       - name: Install identical Qt runtime
@@ -51,21 +69,24 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/mallow-startup-qt"
           "$RUNNER_TEMP/mallow-startup-qt/bin/python" -m pip install --disable-pip-version-check PySide6-Essentials==6.12.1
       - name: Validate measurement contracts
-        run: python3 -B harness/tests/test_native_startup_latency.py
+        run: |
+          python3 -B harness/tests/test_native_startup_latency.py
+          python3 -B harness/tests/test_native_startup_targets.py
       - name: Collect 100 alternating verified startup pairs
         env:
           APP: ${{ matrix.app }}
           PROFILE: ${{ matrix.profile }}
+          FIXTURE: ${{ steps.targets.outputs.settings_fixture }}
         run: |
           mkdir -p "$RUNNER_TEMP/mallow-startup-results"
           "$RUNNER_TEMP/mallow-startup-qt/bin/python" -B harness/tests/benchmark_native_startup.py \
             --baseline baseline --candidate candidate --runs 100 --app "$APP" \
-            --profile-mode "$PROFILE" > "$RUNNER_TEMP/mallow-startup-results/report.json"
+            --profile-mode "$PROFILE" --settings-fixture "$FIXTURE" > "$RUNNER_TEMP/mallow-startup-results/report.json"
       - name: Preserve raw timings including failed or partial measurements
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
-          name: startup-${{ matrix.app }}-${{ matrix.profile }}
+          name: startup-${{ matrix.app }}-${{ matrix.profile }}-${{ steps.targets.outputs.settings_fixture }}
           path: ${{ runner.temp }}/mallow-startup-results
           if-no-files-found: warn
           retention-days: 14

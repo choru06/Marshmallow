@@ -18,7 +18,7 @@ function fixture() {
         automaticPaste:false, clipboardHistory:{pinned:[],recent:[]},
         clipboardWatcher:watcher, clipboardStart:{running:false,
             restart(){this.running=true;}, stop(){this.running=false;}},
-        helper:"session_extras.py", Qt:{callLater(fn){callbacks.push(fn);}},
+        helper:"session_extras.py", daemon:"", Qt:{callLater(fn){callbacks.push(fn);}},
         Date:{now:()=>100000},
         Logic:{addText(recent, text){return [text,...recent];}}
     };
@@ -173,4 +173,13 @@ test("a queued failure check cannot retire a newly approved recording",()=>{
     f.send({ready:true});f.send({text:"fresh"});
     assert.equal(s.recording,true);
     assert.deepEqual(s.clipboardHistory.recent,["fresh"]);
+});
+
+test("the standalone daemon records without Python and Plasma keeps the helper",()=>{
+    for(const [daemon,command] of [["/opt/mm/marshmallow-daemon",["/opt/mm/marshmallow-daemon","--clipboard-watch","15"]],
+            ["",["python3","-B","session_extras.py","clipboard-watch","15"]]]){
+        const f=fixture();f.s.daemon=daemon;
+        assert.equal(f.s.setRecording(true),true);
+        assert.deepEqual(f.starts,[command]);
+    }
 });

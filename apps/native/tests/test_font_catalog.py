@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
-from apps.native.font_catalog import Favorites, FontSearchIndex, catalog, filtered, key
+from apps.native.font_catalog import Favorites, FontSearchIndex, catalog, filtered, key, SCHEMA
 
 
 class FontCatalogTests(unittest.TestCase):
@@ -244,3 +244,98 @@ class FontCatalogTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'unsafe-storage'):
             self.store.names()
 
+
+class CommitBoundaryTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.path = Path(self.tmp.name) / 'private/favorites.sqlite3'
+        self.store = Favorites(self.path)
+        self.addCleanup(self.store.close)
+
+    def replacement_after_commit(self, connection, path, *, when=1, real_connect=sqlite3.connect):
+        retired = path.with_name(path.name + '.retired')
+        commits = 0
+
+        class Connection:
+            def __getattr__(self, name):
+                return getattr(connection, name)
+
+            def execute(self, sql, *args):
+                nonlocal commits
+                result = connection.execute(sql, *args)
+                if sql == 'COMMIT':
+                    commits += 1
+                    if commits == when:
+                        path.rename(retired)
+                        with real_connect(path) as db:
+                            db.execute(SCHEMA)
+                            db.execute('PRAGMA user_version=1')
+                            db.execute('INSERT INTO favorites VALUES (?)', ('replacement',))
+                        db.close()
+                        path.chmod(0o600)
+                return result
+
+        return Connection(), retired
+
+    def test_postcommit_replacement_is_not_reported_as_success(self):
+        self.store.set('old', True)
+        self.store.db, retired = self.replacement_after_commit(self.store.db, self.path)
+        with self.assertRaisesRegex(ValueError, 'unsafe-storage'):
+            self.store.set('new', True)
+        self.assertFalse(self.store.db.in_transaction)
+        with sqlite3.connect(retired) as db:
+            self.assertEqual(set(db.execute('SELECT family FROM favorites')), {('old',), ('new',)})
+        db.close()
+        replacement = Favorites(self.path)
+        self.addCleanup(replacement.close)
+        self.assertEqual(replacement.names(), {'replacement'})
+        with self.assertRaisesRegex(ValueError, 'unsafe-storage'):
+            self.store.set('unexpected', False)
+        self.path.unlink()
+        retired.rename(self.path)
+        with self.assertRaisesRegex(ValueError, 'unsafe-storage'):
+            self.store.names()
+
+    def test_open_existing_and_initialize_new_store_recheck_after_commit(self):
+        for existing, when in ((True, 1), (False, 2), (False, 1)):
+            with self.subTest(existing=existing, when=when):
+                path = self.path.with_name(f'open-{existing}-{when}.sqlite3')
+                if existing:
+                    Favorites(path).close()
+                actual = sqlite3.connect
+                connections = []
+
+                def connect(*args, **kwargs):
+                    db = actual(*args, **kwargs)
+                    wrapped, _ = self.replacement_after_commit(db, path, when=when)
+                    connections.append(db)
+                    self.addCleanup(db.close)
+                    return wrapped
+
+                with patch('apps.native.font_catalog.sqlite3.connect', side_effect=connect):
+                    with self.assertRaisesRegex(ValueError, 'unsafe-storage'):
+                        Favorites(path)
+                self.assertEqual(len(connections), 1)
+                try:
+                    with self.assertRaises(sqlite3.ProgrammingError):
+                        connections[0].execute('SELECT 1')
+                finally:
+                    connections[0].close()
+                replacement = Favorites(path)
+                try:
+                    self.assertEqual(replacement.names(), {'replacement'})
+                finally:
+                    replacement.close()
+
+    def test_ordinary_commit_and_read_transaction_still_work(self):
+        self.store.set('Alpha', True)
+        second = Favorites(self.path)
+        try:
+            self.assertEqual(second.names(), {'Alpha'})
+            self.store.set('Alpha', False)
+            self.assertEqual(second.names(), set())
+            self.assertFalse(self.store.db.in_transaction)
+            self.assertFalse(second.db.in_transaction)
+        finally:
+            second.close()

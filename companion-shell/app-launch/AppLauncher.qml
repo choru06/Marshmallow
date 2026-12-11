@@ -237,13 +237,8 @@ Scope {
         if (!usesNativeExec(readFile(source), entry.execString))
             return null;
 
-        const runner = Quickshell.shellPath("../apps/run_app.py");
         const style = Quickshell.shellPath("../apps/styles/" + flavour + (dark ? "Dark" : "") + ".qss");
-        if (!readFile(runner) || !readFile(style) || !StandardPaths.findExecutable("/usr/bin/python3").toString())
-            return null;
-        const args = ["/usr/bin/python3", runner, "--flavour", flavour];
-        if (dark) args.push("--dark");
-        return args.concat(["--run", "--", nativePath]);
+        return readFile(style) ? [nativePath, "-stylesheet", style] : null;
     }
 
     function launch(entry: var, enabled: bool, flavour: string): void {

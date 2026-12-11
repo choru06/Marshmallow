@@ -126,6 +126,126 @@ class InstallBase(unittest.TestCase):
 
 
 class InstallTest(InstallBase):
+    def test_late_unowned_collision_blocks_all_publication(self):
+        collision = self.prefix / "share" / ic.SHARE_NAME / ic.PORTALS_NAME
+        collision.parent.mkdir(parents=True)
+        collision.write_bytes(b"local portal")
+        self.assertEqual(self.install()[0], 1)
+        self.assertEqual(collision.read_bytes(), b"local portal")
+        self.assertFalse((self.prefix / "bin" / self.comp.name).exists())
+        self.assertFalse((collision.parent / ic.MANIFEST_NAME).exists())
+        self.assertFalse(self.config.exists())
+
+    def test_changed_owned_file_blocks_update_and_survives_uninstall(self):
+        self.assertEqual(self.install()[0], 0)
+        installed = self.prefix / "bin" / self.comp.name
+        edited = self.prefix / "bin" / self.daemon.name
+        original = installed.read_bytes()
+        self.comp.write_bytes(b"new compositor")
+        edited.write_bytes(b"local daemon")
+        self.assertEqual(self.install()[0], 1)
+        self.assertEqual(installed.read_bytes(), original)
+        self.assertEqual(run(["uninstall", "--prefix", str(self.prefix)])[0], 0)
+        self.assertEqual(edited.read_bytes(), b"local daemon")
+        self.assertFalse(installed.exists())
+
+    def test_same_content_replacement_is_preserved(self):
+        self.assertEqual(self.install()[0], 0)
+        installed = self.prefix / "bin" / self.daemon.name
+        replacement = self.root / "replacement"
+        replacement.write_bytes(installed.read_bytes())
+        replacement.chmod(0o755)
+        replacement.replace(installed)
+        self.assertEqual(run(["uninstall", "--prefix", str(self.prefix)])[0], 0)
+        self.assertTrue(installed.is_file())
+        self.assertEqual(installed.read_bytes(), b"fake-daemon")
+
+    def test_symlinked_install_directory_is_rejected(self):
+        self.prefix.mkdir()
+        external = self.root / "external"
+        external.mkdir()
+        (self.prefix / "bin").symlink_to(external, target_is_directory=True)
+        self.assertEqual(self.install()[0], 1)
+        self.assertEqual(list(external.iterdir()), [])
+
+    def test_retry_failed_upgrade_with_new_source(self):
+        self.assertEqual(self.install()[0], 0)
+        self.comp.write_bytes(b"new compositor")
+        self.daemon.write_bytes(b"new daemon")
+        real_replace = os.replace
+
+        def fail_daemon(source, target, **kwargs):
+            if Path(target).name == self.daemon.name:
+                raise PermissionError("injected publication failure")
+            return real_replace(source, target, **kwargs)
+
+        with mock.patch.object(ic.os, "replace", side_effect=fail_daemon):
+            self.assertEqual(self.install()[0], 1)
+        self.assertEqual((self.prefix / "bin" / self.comp.name).read_bytes(), b"new compositor")
+        self.comp.write_bytes(b"newer compositor")
+        self.assertEqual(self.install()[0], 0)
+        self.assertEqual((self.prefix / "bin" / self.comp.name).read_bytes(), b"newer compositor")
+        self.assertEqual((self.prefix / "bin" / self.daemon.name).read_bytes(), b"new daemon")
+        self.assertEqual(run(["uninstall", "--prefix", str(self.prefix)])[0], 0)
+
+    def test_partial_first_install_is_owned_before_retry(self):
+        real_link = os.link
+
+        def fail_daemon(source, target, **kwargs):
+            if Path(target).name == self.daemon.name:
+                raise PermissionError("injected publication failure")
+            return real_link(source, target, **kwargs)
+
+        with mock.patch.object(ic.os, "link", side_effect=fail_daemon):
+            self.assertEqual(self.install()[0], 1)
+        installed = self.prefix / "bin" / self.comp.name
+        self.assertEqual(installed.read_bytes(), self.comp.read_bytes())
+        self.assertEqual(self.install()[0], 0)
+        self.assertEqual((self.prefix / "bin" / self.daemon.name).read_bytes(), self.daemon.read_bytes())
+
+    def test_concurrent_creator_keeps_unowned_name_after_failed_install(self):
+        destination = self.prefix / "bin" / self.daemon.name
+        real_link = os.link
+
+        def publish_first(source, target, **kwargs):
+            if Path(target).name == destination.name:
+                destination.write_bytes(b"fake-daemon")
+                destination.chmod(0o755)
+            return real_link(source, target, **kwargs)
+
+        with mock.patch.object(ic.os, "link", side_effect=publish_first):
+            self.assertEqual(self.install()[0], 1)
+        self.assertEqual(self.install()[0], 1)
+        self.assertEqual(run(["uninstall", "--prefix", str(self.prefix)])[0], 0)
+        self.assertEqual(destination.read_bytes(), b"fake-daemon")
+
+    def test_legacy_manifests_require_matching_payloads_to_migrate(self):
+        for count in (5, 6):
+            with self.subTest(count=count):
+                self.prefix = self.root / str(count)
+                self.assertEqual(self.install()[0], 0)
+                manifest = self.prefix / "share" / ic.SHARE_NAME / ic.MANIFEST_NAME
+                current = json.loads(manifest.read_bytes())
+                legacy = {key: current[key] for key in ("version", "timestamp", "prefix", "files")}
+                msg = self.prefix / "bin" / "marshmallow-msg"
+                if count == 5:
+                    legacy["files"].remove(str(msg))
+                manifest.write_text(json.dumps(legacy))
+                before = manifest.read_bytes()
+                if count == 5:
+                    self.assertEqual(self.install()[0], 1)  # existing msg is unowned
+                    msg.unlink()
+                daemon = self.prefix / "bin" / self.daemon.name
+                daemon.write_bytes(b"local")
+                self.assertEqual(self.install()[0], 1)
+                self.assertEqual(daemon.read_bytes(), b"local")
+                self.assertEqual(manifest.read_bytes(), before)
+                daemon.write_bytes(self.daemon.read_bytes())
+                self.assertEqual(self.install()[0], 0)
+                self.assertTrue(msg.exists())
+                self.assertEqual(run(["uninstall", "--prefix", str(self.prefix)])[0], 0)
+                self.assertFalse(daemon.exists())
+
     def test_install_creates_files(self):
         code, out, err = self.install()
         self.assertEqual(code, 0, err)
@@ -268,10 +388,10 @@ class InstallTest(InstallBase):
 
     def test_concurrent_config_creator_wins_at_publication(self):
         real_link = os.link
-        def create_first(source, destination):
-            self.assertEqual(Path(destination), self.config)
-            self.config.write_text("# concurrent user config\n", encoding="utf-8")
-            real_link(source, destination)
+        def create_first(source, destination, **kwargs):
+            if Path(destination) == self.config:
+                self.config.write_text("# concurrent user config\n", encoding="utf-8")
+            real_link(source, destination, **kwargs)
         with mock.patch.object(ic.os, "link", side_effect=create_first):
             code, out, err = self.install()
         self.assertEqual(code, 0, err)
@@ -303,6 +423,141 @@ class InstallTest(InstallBase):
         self.assertEqual(code, 1)
         self.assertIn("marshmallow-compositor", err)
         self.assertFalse(self.prefix.exists())
+
+
+class LegacyUninstallTest(InstallBase):
+    def setUp(self):
+        super().setUp()
+        self.repo = self.root / "checkout"
+        launcher = Path("companion-shell/standalone/marshmallow-session.sh")
+        (self.repo / launcher).parent.mkdir(parents=True)
+        (self.repo / launcher).write_bytes((ic.REPO / launcher).read_bytes())
+        self.enterContext(mock.patch.object(ic, "REPO", self.repo))
+        self.build = self.repo / "build/compositor-install"
+        for sub, binary in (("compositor", self.comp), ("daemon", self.daemon)):
+            artifact = self.build / sub / "release" / binary.name
+            artifact.parent.mkdir(parents=True)
+            artifact.write_bytes(binary.read_bytes())
+        self.bin = self.prefix / "bin"
+        self.share = self.prefix / "share" / ic.SHARE_NAME
+        self.manifest = self.share / ic.MANIFEST_NAME
+
+    def legacy_install(self, count=6):
+        self.assertEqual(self.install()[0], 0)
+        current = json.loads(self.manifest.read_bytes())
+        manifest = {key: current[key] for key in ("version", "timestamp", "prefix", "files")}
+        if count == 5:
+            manifest["files"].remove(str(self.bin / "marshmallow-msg"))
+        self.manifest.write_text(json.dumps(manifest))
+
+    def uninstall(self, *args):
+        return run(["uninstall", "--prefix", str(self.prefix), *args])
+
+    def test_direct_uninstall_compares_artifacts_and_lists_unproven_paths(self):
+        self.legacy_install(5)
+        (self.bin / self.daemon.name).chmod(0o700)
+        (self.share / ic.DESKTOP_NAME).write_bytes(b"user desktop")
+        launcher = self.bin / "marshmallow-session"
+        launcher.write_bytes(launcher.read_bytes() + b"# local edit\n")
+        code, out, err = self.uninstall()
+        self.assertEqual(code, 0, err)
+        for path in (self.bin / self.daemon.name, launcher, self.share / ic.DESKTOP_NAME):
+            self.assertTrue(path.is_file())
+            self.assertIn("보존: " + str(path), out)
+        self.assertEqual((self.share / ic.DESKTOP_NAME).read_bytes(), b"user desktop")
+        self.assertTrue((self.bin / "marshmallow-msg").exists())  # not in 5-path list
+        self.assertFalse((self.bin / self.comp.name).exists())
+        self.assertFalse((self.share / ic.PORTALS_NAME).exists())
+        self.assertFalse(self.manifest.exists())
+
+    def test_missing_and_self_referential_build_artifacts_cannot_prove_ownership(self):
+        self.legacy_install()
+        artifact = self.build / "compositor/release" / self.comp.name
+        artifact.unlink()
+        os.link(self.bin / self.comp.name, artifact)
+        (self.build / "daemon/release" / self.daemon.name).unlink()
+        code, out, err = self.uninstall()
+        self.assertEqual(code, 0, err)
+        for binary in (self.comp, self.daemon):
+            self.assertTrue((self.bin / binary.name).exists())
+            self.assertIn("보존: " + str(self.bin / binary.name), out)
+        self.assertFalse((self.bin / "marshmallow-msg").exists())
+        self.assertFalse(self.manifest.exists())
+
+    def test_direct_uninstall_with_explicit_binary_references(self):
+        self.legacy_install()
+        self.daemon.write_bytes(b"other build")
+        code, out, err = self.uninstall("--compositor-bin", str(self.comp), "--daemon-bin", str(self.daemon))
+        self.assertEqual(code, 0, err)
+        self.assertFalse((self.bin / self.comp.name).exists())
+        self.assertEqual((self.bin / self.daemon.name).read_bytes(), b"fake-daemon")
+        self.assertIn("보존: " + str(self.bin / self.daemon.name), out)
+
+    def test_unreadable_legacy_file_is_reported_and_preserved(self):
+        self.legacy_install()
+        real_open = os.open
+
+        def open_file(name, flags, *args, **kwargs):
+            if name == ic.DESKTOP_NAME:
+                raise PermissionError("unreadable installed file")
+            return real_open(name, flags, *args, **kwargs)
+
+        with mock.patch.object(ic.os, "open", side_effect=open_file):
+            code, out, err = self.uninstall()
+        self.assertEqual(code, 0, err)
+        self.assertIn("보존: " + str(self.share / ic.DESKTOP_NAME), out)
+        self.assertTrue((self.share / ic.DESKTOP_NAME).is_file())
+        self.assertFalse((self.bin / self.comp.name).exists())
+        self.assertFalse(self.manifest.exists())
+
+    def test_legacy_preflight_and_retry_after_partial_deletion(self):
+        self.legacy_install()
+        before = self.manifest.read_bytes()
+        portal = self.share / ic.PORTALS_NAME
+        portal.unlink()
+        os.mkfifo(portal)
+        self.assertEqual(self.uninstall()[0], 1)
+        self.assertTrue((self.bin / self.comp.name).exists())
+        self.assertEqual(self.manifest.read_bytes(), before)
+        portal.unlink()
+        unlink = os.unlink
+
+        def fail_daemon(name, **kwargs):
+            if name == self.daemon.name:
+                raise PermissionError("injected")
+            return unlink(name, **kwargs)
+
+        with mock.patch.object(ic.os, "unlink", side_effect=fail_daemon):
+            self.assertEqual(self.uninstall()[0], 1)
+        self.assertFalse((self.bin / self.comp.name).exists())
+        self.assertEqual(self.manifest.read_bytes(), before)
+        (self.bin / self.daemon.name).write_bytes(b"local after failure")
+        self.assertEqual(self.uninstall()[0], 0)
+        self.assertEqual((self.bin / self.daemon.name).read_bytes(), b"local after failure")
+        self.assertFalse((self.bin / "marshmallow-session").exists())
+        self.assertFalse(self.manifest.exists())
+
+    def test_released_launchers_remain_verifiable_after_template_update(self):
+        relative = "companion-shell/standalone/"
+        for revision in ("89803b18", "ab9d80fa"):
+            with self.subTest(revision=revision):
+                for name in ("install_compositor.py", "marshmallow-session.sh"):
+                    result = subprocess.run(["git", "show", revision + ":" + relative + name],
+                                            cwd=MODULE_PATH.parents[2], capture_output=True)
+                    if result.returncode:
+                        self.skipTest("historical installer fixtures unavailable in this checkout")
+                    (self.repo / relative / name).write_bytes(result.stdout)
+                process = subprocess.run(["python3", "-B", self.repo / relative / "install_compositor.py",
+                                          "install", "--skip-build", "--prefix", self.prefix],
+                                         capture_output=True, text=True)
+                self.assertEqual(process.returncode, 0, process.stderr)
+                paths = json.loads(self.manifest.read_bytes())["files"]
+                self.assertEqual(len(paths), 5 if revision == "89803b18" else 6)
+                (self.repo / relative / "marshmallow-session.sh").write_text("#!/bin/sh\n# new release\n")
+                code, _, err = self.uninstall()
+                self.assertEqual(code, 0, err)
+                self.assertFalse(self.manifest.exists())
+                self.assertEqual([p for p in paths if Path(p).exists()], [])
 
 
 class UninstallTest(InstallBase):

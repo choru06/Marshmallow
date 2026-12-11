@@ -35,6 +35,10 @@ use wayland_client::{
     },
     Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum,
 };
+use wayland_protocols::wp::security_context::v1::client::{
+    wp_security_context_manager_v1::WpSecurityContextManagerV1,
+    wp_security_context_v1::WpSecurityContextV1,
+};
 use wayland_protocols::{
     ext::session_lock::v1::client::{
         ext_session_lock_manager_v1::ExtSessionLockManagerV1,
@@ -146,7 +150,11 @@ impl Compositor {
     }
 
     fn connect(&self) -> (EventQueue<ClientState>, ClientState) {
-        let stream = UnixStream::connect(&self.socket).expect("connect wayland socket");
+        self.connect_at(&self.socket)
+    }
+
+    fn connect_at(&self, socket: &Path) -> (EventQueue<ClientState>, ClientState) {
+        let stream = UnixStream::connect(socket).expect("connect wayland socket");
         let conn = Connection::from_socket(stream).expect("wayland connection");
         let mut queue = conn.new_event_queue::<ClientState>();
         let qh = queue.handle();
@@ -211,6 +219,7 @@ struct ClientState {
     output_manager: Option<ZwlrOutputManagerV1>,
     output_power_manager: Option<ZwlrOutputPowerManagerV1>,
     gamma_manager: Option<ZwlrGammaControlManagerV1>,
+    security_context_manager: Option<WpSecurityContextManagerV1>,
     background_effect_manager: Option<ExtBackgroundEffectManagerV1>,
     blur_capabilities: Option<u32>,
     layer_shell: Option<ZwlrLayerShellV1>,
@@ -271,6 +280,9 @@ impl Dispatch<WlRegistry, ()> for ClientState {
                 "zwlr_gamma_control_manager_v1" => {
                     state.gamma_manager = Some(registry.bind(name, 1, qh, ()));
                 }
+                "wp_security_context_manager_v1" => {
+                    state.security_context_manager = Some(registry.bind(name, 1, qh, ()));
+                }
                 "ext_background_effect_manager_v1" => {
                     state.background_effect_manager = Some(registry.bind(name, 1, qh, ()));
                 }
@@ -296,6 +308,8 @@ delegate_noop!(ClientState: ignore ExtSessionLockManagerV1);
 delegate_noop!(ClientState: ignore ZwlrScreencopyManagerV1);
 delegate_noop!(ClientState: ignore ZwlrOutputPowerManagerV1);
 delegate_noop!(ClientState: ignore ZwlrGammaControlManagerV1);
+delegate_noop!(ClientState: ignore WpSecurityContextManagerV1);
+delegate_noop!(ClientState: ignore WpSecurityContextV1);
 delegate_noop!(ClientState: ignore ZwlrOutputConfigurationHeadV1);
 
 impl Dispatch<ExtBackgroundEffectManagerV1, ()> for ClientState {
@@ -1273,6 +1287,160 @@ fn backdrop_blur_lock_rejects_capture_and_retires_prelock_frames() {
     assert_blurred_split(&capture_pixels(&comp, &mut queue, &mut state));
 }
 
+const RULE_BLUR_APP: &str = "org.marshmallow.rule-blur";
+
+fn rule_blur_config(global_blur: bool, rule: &str) -> String {
+    format!("{}shadow_enabled = false\n[[window_rule]]\napp_id = \"{RULE_BLUR_APP}\"\nsize = [160, 120]\ncenter = true\n{rule}",
+        blur_config(global_blur))
+}
+
+/// Maps a translucent 160x120 client that never binds ext-background-effect.
+fn map_rule_blur_window(
+    comp: &Compositor, queue: &mut EventQueue<ClientState>, state: &mut ClientState,
+) -> (WlSurface, XdgSurface, XdgToplevel, File, WlBuffer) {
+    let qh = queue.handle();
+    let surface = state.compositor.as_ref().unwrap().create_surface(&qh, ());
+    let xdg = state.wm_base.as_ref().unwrap().get_xdg_surface(&surface, &qh, ());
+    let toplevel = xdg.get_toplevel(&qh, ());
+    toplevel.set_app_id(RULE_BLUR_APP.into());
+    surface.commit();
+    queue.roundtrip(state).unwrap();
+    assert_eq!(state.xdg_configure_size, Some((160, 120)));
+    let (file, buffer) = create_shm_buffer(
+        &comp.runtime_dir, "rule-glass.shm", state.shm.as_ref().unwrap(), &qh,
+        160, 120, wl_shm::Format::Argb8888, [64, 64, 64, 64],
+    );
+    surface.attach(Some(&buffer), 0, 0);
+    surface.damage_buffer(0, 0, 160, 120);
+    surface.commit();
+    queue.roundtrip(state).unwrap();
+    (surface, xdg, toplevel, file, buffer)
+}
+
+fn rule_blur_capture(global_blur: bool, rule: &str) -> CapturedPixels {
+    let comp = Compositor::start_with_config(&["--size", "320x240"], &rule_blur_config(global_blur, rule));
+    let (mut queue, mut state) = comp.connect();
+    let scene = BlurScene::map(&comp, &mut queue, &mut state);
+    scene.overlay.attach(None, 0, 0);
+    scene.overlay.commit();
+    queue.roundtrip(&mut state).unwrap();
+    let _window = map_rule_blur_window(&comp, &mut queue, &mut state);
+    capture_pixels(&comp, &mut queue, &mut state)
+}
+
+fn seam_step(pixels: &CapturedPixels, y: usize) -> u8 {
+    pixels.pixel(159, y)[0].abs_diff(pixels.pixel(160, y)[0])
+}
+
+#[test]
+fn window_rule_blur_frosts_client_without_background_effect_protocol() {
+    let sharp = rule_blur_capture(true, "opacity = 0.8\nblur = false\n");
+    let blurred = rule_blur_capture(true, "opacity = 0.8\nblur = true\n");
+    for y in [90, 150] {
+        assert!(seam_step(&sharp, y) > 100, "unblurred seam must stay sharp at y={y}: {:?}", sharp.pixel(159, y));
+        assert!(seam_step(&blurred, y) + 60 < seam_step(&sharp, y),
+            "rule blur must mix the seam across the whole window at y={y}: {:?} vs {:?}",
+            blurred.pixel(159, y), blurred.pixel(160, y));
+    }
+    // Outside the window the desktop is untouched.
+    assert_eq!(blurred.pixel(159, 30), [0, 0, 255, 255]);
+    assert_eq!(blurred.pixel(160, 30), [255, 0, 0, 255]);
+}
+
+#[test]
+fn window_rule_blur_respects_global_disable() {
+    let pixels = rule_blur_capture(false, "opacity = 0.8\nblur = true\n");
+    assert!(seam_step(&pixels, 90) > 100, "blur_enabled = false must win over the rule");
+}
+
+#[test]
+fn window_rule_blur_false_suppresses_explicit_background_effect() {
+    let comp = Compositor::start_with_config(&["--size", "320x240"], &rule_blur_config(true, "blur = false\n"));
+    let (mut queue, mut state) = comp.connect();
+    let scene = BlurScene::map(&comp, &mut queue, &mut state);
+    scene.overlay.attach(None, 0, 0);
+    scene.overlay.commit();
+    queue.roundtrip(&mut state).unwrap();
+    let (surface, _xdg, _toplevel, _file, _buffer) = map_rule_blur_window(&comp, &mut queue, &mut state);
+    let qh = queue.handle();
+    let effect = state.background_effect_manager.as_ref().unwrap().get_background_effect(&surface, &qh, ());
+    let region = state.compositor.as_ref().unwrap().create_region(&qh, ());
+    region.add(0, 0, 160, 120);
+    effect.set_blur_region(Some(&region));
+    region.destroy();
+    surface.commit();
+    queue.roundtrip(&mut state).unwrap();
+    let pixels = capture_pixels(&comp, &mut queue, &mut state);
+    assert!(seam_step(&pixels, 90) > 100, "blur = false is the per-app escape hatch");
+}
+
+#[test]
+fn window_rule_blur_yields_to_explicit_client_region() {
+    let comp = Compositor::start_with_config(&["--size", "320x240"], &rule_blur_config(true, "blur = true\n"));
+    let (mut queue, mut state) = comp.connect();
+    let scene = BlurScene::map(&comp, &mut queue, &mut state);
+    scene.overlay.attach(None, 0, 0);
+    scene.overlay.commit();
+    queue.roundtrip(&mut state).unwrap();
+    let (surface, _xdg, _toplevel, _file, _buffer) = map_rule_blur_window(&comp, &mut queue, &mut state);
+    let qh = queue.handle();
+    let effect = state.background_effect_manager.as_ref().unwrap().get_background_effect(&surface, &qh, ());
+    let region = state.compositor.as_ref().unwrap().create_region(&qh, ());
+    region.add(0, 0, 160, 60);
+    effect.set_blur_region(Some(&region));
+    region.destroy();
+    surface.commit();
+    queue.roundtrip(&mut state).unwrap();
+    let pixels = capture_pixels(&comp, &mut queue, &mut state);
+    assert!(seam_step(&pixels, 90) < 100, "explicit region blurs its own rows");
+    assert!(seam_step(&pixels, 150) > 100, "rows outside the explicit region stay sharp");
+}
+
+#[test]
+fn window_rule_blur_is_hidden_by_lock() {
+    let comp = Compositor::start_with_setup(&["--size", "320x240"], &rule_blur_config(true, "opacity = 0.8\nblur = true\n"),
+        |runtime, command| {
+            command.arg("--screenshot").arg(runtime.join("rule-locked.png"))
+                .args(["--screenshot-after", "5"]);
+        });
+    let (mut queue, mut state) = comp.connect();
+    let scene = BlurScene::map(&comp, &mut queue, &mut state);
+    scene.overlay.attach(None, 0, 0);
+    scene.overlay.commit();
+    queue.roundtrip(&mut state).unwrap();
+    let _window = map_rule_blur_window(&comp, &mut queue, &mut state);
+    assert!(seam_step(&capture_pixels(&comp, &mut queue, &mut state), 90) < 100);
+    let qh = queue.handle();
+    let lock = state.lock_manager.as_ref().unwrap().lock(&qh, ());
+    let deadline = Instant::now() + TIMEOUT;
+    while !state.locked && Instant::now() < deadline {
+        queue.roundtrip(&mut state).unwrap();
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert!(state.locked);
+    let screenshot = comp.runtime_dir.join("rule-locked.png");
+    let deadline = Instant::now() + TIMEOUT;
+    let (info, pixels) = loop {
+        let decoded = (|| {
+            let file = File::open(&screenshot).ok()?;
+            let mut reader = png::Decoder::new(file).read_info().ok()?;
+            let mut pixels = vec![0; reader.output_buffer_size()];
+            let info = reader.next_frame(&mut pixels).ok()?;
+            pixels.truncate(info.buffer_size());
+            Some((info, pixels))
+        })();
+        if let Some(decoded) = decoded { break decoded; }
+        assert!(Instant::now() < deadline, "locked scene screenshot did not finish");
+        queue.roundtrip(&mut state).unwrap();
+        thread::sleep(Duration::from_millis(20));
+    };
+    let channels = if info.color_type == png::ColorType::Rgba { 4 } else { 3 };
+    assert!(pixels.chunks_exact(channels).all(|pixel| pixel[..3] == [0, 0, 0]),
+        "locked scene must show neither the window nor its rule blur");
+    lock.unlock_and_destroy();
+    queue.roundtrip(&mut state).unwrap();
+}
+
 struct StreamingHelper(Child);
 
 #[test]
@@ -1739,6 +1907,98 @@ fn wlr_gamma_control_fails_honestly_on_unsupported_headless_backend() {
         "headless backend without DRM CRTC gamma must fail honestly"
     );
     assert_eq!(s1.gamma_size, None);
+}
+
+fn start_with_virtual_gamma() -> Compositor {
+    Compositor::start_with_setup(&["--size", "640x480"], "window_animation_ms = 0
+", |_, cmd| {
+        cmd.env("MARSHMALLOW_VIRTUAL_GAMMA", "256");
+    })
+}
+
+fn msg_outputs(comp: &Compositor) -> String {
+    let out = Command::new(env!("CARGO_BIN_EXE_marshmallow-compositor"))
+        .env("XDG_RUNTIME_DIR", &comp.runtime_dir)
+        .env("WAYLAND_DISPLAY", comp.socket.file_name().expect("socket filename"))
+        .args(["msg", "outputs"])
+        .output()
+        .expect("run msg outputs");
+    assert!(out.status.success(), "msg outputs failed");
+    String::from_utf8(out.stdout).unwrap()
+}
+
+/// A warm Night Light table: full red, attenuated green and blue.
+fn warm_ramp_file(dir: &Path, name: &str) -> File {
+    let path = dir.join(name);
+    let mut file = File::create(&path).unwrap();
+    let channel = |scale: u32| (0..256u32).flat_map(move |i| ((i * 257 * scale / 100) as u16).to_ne_bytes());
+    let bytes: Vec<u8> = channel(100).chain(channel(80)).chain(channel(60)).collect();
+    assert_eq!(bytes.len(), 256 * 3 * 2);
+    file.write_all(&bytes).unwrap();
+    File::open(&path).unwrap()
+}
+
+#[test]
+fn gamma_control_applies_and_restores_ramp_over_wayland() {
+    let comp = start_with_virtual_gamma();
+    let (mut queue, mut state) = comp.connect();
+    let qh = queue.handle();
+    let initial = msg_outputs(&comp);
+    assert!(initial.contains("\"gamma_size\":256") && initial.contains("\"gamma_active\":false"), "{initial}");
+
+    let control = state
+        .gamma_manager
+        .as_ref()
+        .expect("trusted client must see gamma manager")
+        .get_gamma_control(state.output.as_ref().unwrap(), &qh, ());
+    queue.roundtrip(&mut state).unwrap();
+    assert_eq!(state.gamma_size, Some(256));
+    assert!(!state.gamma_failed);
+
+    let ramp = warm_ramp_file(&comp.runtime_dir, "warm.gamma");
+    control.set_gamma(ramp.as_fd());
+    queue.roundtrip(&mut state).unwrap();
+    assert!(!state.gamma_failed);
+    let active = msg_outputs(&comp);
+    assert!(active.contains("\"gamma_active\":true"), "{active}");
+
+    control.destroy();
+    queue.roundtrip(&mut state).unwrap();
+    let restored = msg_outputs(&comp);
+    assert!(restored.contains("\"gamma_active\":false"), "{restored}");
+}
+
+#[test]
+fn gamma_control_rejects_second_owner_and_hides_from_untrusted() {
+    let comp = start_with_virtual_gamma();
+    let (mut q1, mut s1) = comp.connect();
+    let (mut q2, mut s2) = comp.connect();
+    let qh1 = q1.handle();
+    let qh2 = q2.handle();
+
+    let _first = s1.gamma_manager.as_ref().unwrap().get_gamma_control(s1.output.as_ref().unwrap(), &qh1, ());
+    q1.roundtrip(&mut s1).unwrap();
+    assert_eq!(s1.gamma_size, Some(256));
+
+    let _second = s2.gamma_manager.as_ref().unwrap().get_gamma_control(s2.output.as_ref().unwrap(), &qh2, ());
+    q2.roundtrip(&mut s2).unwrap();
+    assert!(s2.gamma_failed, "second owner must receive failed");
+    assert_eq!(s2.gamma_size, None);
+    q1.roundtrip(&mut s1).unwrap();
+    assert!(!s1.gamma_failed, "first owner keeps its lease");
+
+    let address = comp.runtime_dir.join("sandbox-wayland");
+    let listener = std::os::unix::net::UnixListener::bind(&address).unwrap();
+    let (close_fd, _keep) = UnixStream::pair().unwrap();
+    let manager = s1.security_context_manager.as_ref().expect("security context manager");
+    let context = manager.create_listener(listener.as_fd(), close_fd.as_fd(), &qh1, ());
+    context.set_sandbox_engine("org.marshmallow.TestSandbox".into());
+    context.commit();
+    q1.roundtrip(&mut s1).unwrap();
+
+    let (_q3, sandbox) = comp.connect_at(&address);
+    assert!(sandbox.output.is_some(), "sandbox connection must work");
+    assert!(sandbox.gamma_manager.is_none(), "untrusted client must not see gamma control");
 }
 
 #[test]

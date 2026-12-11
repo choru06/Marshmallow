@@ -7,7 +7,8 @@ use smithay::{
     utils::{Logical, Point, Rectangle, Size},
 };
 
-use super::{has_state, Window};
+use super::{has_state, ssd_client_rect, Window};
+use crate::ssd::{titlebar_rect, visual_frame_rect, window_has_ssd};
 use crate::state::State;
 
 fn center_of(rect: Rectangle<i32, Logical>) -> Point<i32, Logical> {
@@ -77,6 +78,9 @@ impl State {
         if geometries.is_empty() {
             return;
         }
+        let usable_areas: Vec<_> = self.space.outputs()
+            .filter(|output| self.space.output_geometry(output).is_some())
+            .map(|output| self.usable_area_of(output)).collect();
         let windows: Vec<Window> = self.stack.visible_bottom_to_top().cloned().collect();
         let mut moved = false;
         for window in windows {
@@ -88,14 +92,23 @@ impl State {
                 continue;
             }
             let Some(rect) = self.space.element_geometry(&window) else { continue };
+            let ssd = window_has_ssd(&window, false);
             let need_w = rect.size.w.clamp(1, 64);
             let need_h = rect.size.h.clamp(1, 32);
-            if geometries.iter().any(|output| {
+            let reachable = if ssd {
+                let titlebar = titlebar_rect(rect);
+                usable_areas.iter().any(|area| {
+                    area.intersection(titlebar).is_some_and(|visible| {
+                        visible.size.w >= need_w && visible.size.h >= titlebar.size.h.min(area.size.h.max(1))
+                    })
+                })
+            } else { geometries.iter().any(|output| {
                 output.intersection(rect).is_some_and(|o| o.size.w >= need_w && o.size.h >= need_h)
-            }) {
+            }) };
+            if reachable {
                 continue;
             }
-            let center = center_of(rect);
+            let center = center_of(visual_frame_rect(rect, ssd));
             let Some(nearest) = geometries
                 .iter()
                 .min_by_key(|output| (distance_sq(output, center), output.loc.x, output.loc.y))
@@ -108,6 +121,7 @@ impl State {
                 .outputs()
                 .find(|output| self.space.output_geometry(output) == Some(nearest))
                 .map_or(nearest, |output| self.usable_area_of(output));
+            let area = ssd_client_rect(&window, area, false);
             let size = Size::from((rect.size.w.min(area.size.w), rect.size.h.min(area.size.h)));
             if size != rect.size {
                 toplevel.with_pending_state(|state| state.size = Some(size));
@@ -189,14 +203,14 @@ impl State {
         };
         let len = outputs.len();
         let target = if next { (current + 1) % len } else { (current + len - 1) % len };
-        let area = self.usable_area_of(&outputs[target].0);
+        let area = ssd_client_rect(&window, self.usable_area_of(&outputs[target].0), false);
         let wanted = outputs[target].1.loc + (rect.loc - outputs[current].1.loc);
         let delta = clamp_into(wanted, rect.size, area) - rect.loc;
         let pointer_inside = self
             .seat
             .get_pointer()
             .map(|pointer| pointer.current_location())
-            .filter(|point| contains(&rect, *point));
+            .filter(|point| contains(&visual_frame_rect(rect, window_has_ssd(&window, false)), *point));
         crate::grabs::clear_resize_tracking(&window);
         self.clear_drag_snap_for(&window);
         self.space.map_element(window, location + delta, false);

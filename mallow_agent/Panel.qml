@@ -76,6 +76,7 @@ ApplicationWindow {
             RowLayout {
                 Layout.fillWidth: true
                 Rectangle {
+                    visible: assistant.mascotStyle === "classic"
                     implicitWidth: 52
                     implicitHeight: 52
                     radius: 19
@@ -86,6 +87,14 @@ ApplicationWindow {
                         font.pixelSize: 23
                         color: window.ink
                     }
+                }
+                AssistantMascot {
+                    objectName: "sdMascot"
+                    visible: assistant.mascotStyle === "sd"
+                    theme: window.theme
+                    followTheme: assistant.mascotColorMode === "theme"
+                    Layout.preferredWidth: 112
+                    Layout.preferredHeight: 122
                 }
                 ColumnLayout {
                     Layout.fillWidth: true
@@ -102,6 +111,29 @@ ApplicationWindow {
                         text: "마시멜로 AI · 실험용"
                         color: window.muted
                     }
+                }
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+                ComboBox {
+                    objectName: "mascotStyleSelector"
+                    Layout.fillWidth: true
+                    implicitHeight: 48
+                    model: ["기본 말로", "SD 말로"]
+                    currentIndex: assistant.mascotStyle === "sd" ? 1 : 0
+                    Accessible.name: "말로 디자인"
+                    onActivated: assistant.setMascotStyle(currentIndex === 1 ? "sd" : "classic")
+                }
+                ComboBox {
+                    objectName: "mascotColorSelector"
+                    Layout.fillWidth: true
+                    implicitHeight: 48
+                    visible: assistant.mascotStyle === "sd"
+                    model: ["테마 따라가기", "기본 색상"]
+                    currentIndex: assistant.mascotColorMode === "default" ? 1 : 0
+                    Accessible.name: "말로 색상"
+                    onActivated: assistant.setMascotColorMode(currentIndex === 1 ? "default" : "theme")
                 }
             }
             Label {

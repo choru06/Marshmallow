@@ -13,11 +13,12 @@ import time
 
 os.environ.setdefault("QT_QPA_PLATFORM","offscreen")
 os.environ.setdefault("QT_QUICK_BACKEND","software")
-from PySide6.QtCore import QPointF, QUrl, Qt, qVersion
+from PySide6.QtCore import QMetaObject, QPointF, QUrl, Qt, qVersion
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtQuick import QQuickItem, QQuickView
 from PySide6.QtTest import QTest
 from render_sugar_skin import capture, distribution
+from sugar_evidence import find_visual_item
 
 SCENE = '''
 import QtQuick
@@ -37,7 +38,7 @@ Rectangle {
             motionStrength: 1, graphicsQuality: "balanced"
         }));
     }
-    function top() { ratio.scroller.contentY = ratio.scroller.originY; }
+    function resetRatioScroll() { ratio.scroller.contentY = ratio.scroller.originY; }
     Shell.Config { id: paletteObj }
     Text { x: 24; y: 18; text: "RATIO / PIXEL GEOMETRY"; color: paletteObj.berry; font.pixelSize: 16 }
     Shell.RatioTool {
@@ -52,8 +53,8 @@ BINDING_ERROR = re.compile(r"TypeError:|ReferenceError:|Unable to assign|Cannot 
 
 
 def find(view, name):
-    item=view.rootObject().findChild(QQuickItem,name)
-    if item is None or not item.isVisible() or not item.isEnabled():
+    item=find_visual_item(view.rootObject(),name)
+    if not item.isVisible() or not item.isEnabled():
         raise RuntimeError("production control unavailable: "+name)
     return item
 
@@ -126,13 +127,15 @@ def exercise(view, dest, root):
         raise RuntimeError("default resize result unavailable")
     capture(view, dest / "resize.png")
     root.setProperty("mode","fit")
-    root.top()
+    if not QMetaObject.invokeMethod(root, "resetRatioScroll"):
+        raise RuntimeError("failed to reset ratio scroll position")
     QTest.qWait(250)
     if root.property("resultText") != "1024 × 576":
         raise RuntimeError("fit result changed")
     capture(view,dest / "fit.png")
     root.setProperty("mode","crop")
-    root.top()
+    if not QMetaObject.invokeMethod(root, "resetRatioScroll"):
+        raise RuntimeError("failed to reset ratio scroll position")
     QTest.qWait(250)
     if root.property("resultText") != "1080 × 1080":
         raise RuntimeError("crop result changed")
@@ -144,7 +147,8 @@ def exercise(view, dest, root):
     if root.property("lastCopy") != "x=420, y=0, w=1080, h=1080":
         raise RuntimeError("actual coordinate copy changed")
     root.setProperty("mode","width")
-    root.top()
+    if not QMetaObject.invokeMethod(root, "resetRatioScroll"):
+        raise RuntimeError("failed to reset ratio scroll position")
     QTest.qWait(250)
     def action():
         before=root.property("resultText")

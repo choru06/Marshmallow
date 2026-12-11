@@ -45,20 +45,68 @@ MallowWindow {
     // One immutable sorted snapshot owns its normalized path keys. Do not
     // normalize or retain private paths while the user is only browsing.
     function searchIndex(rows) {
-        return {rows:rows, keys:null}
+        return {rows:rows, keys:null, terms:[], matches:null, result:null, files:null}
     }
     function filterRows(rows, query, filesOnly, index = null) {
         const terms = searchTerms(query)
-        if (!terms.length) return filesOnly ? rows.filter(r => !r.directory) : rows
+        if (!terms.length) {
+            // Do not keep a cleared query or its temporary candidate list.
+            if (index && index.rows === rows) {
+                index.terms = []
+                index.matches = index.result = index.files = null
+            }
+            return filesOnly ? rows.filter(r => !r.directory) : rows
+        }
         if (!index || index.rows !== rows) index = searchIndex(rows)
         if (index.keys === null) index.keys = rows.map(row => searchKey(row.name))
-        const keys = index.keys
-        if (terms.length === 1) {
-            const needle = terms[0]
-            return rows.filter((r,i) => (!filesOnly || !r.directory) && keys[i].includes(needle))
+        const previous = index.terms
+        const same = index.matches !== null && previous.length === terms.length
+            && previous.every(term => terms.includes(term))
+        if (!same) {
+            // Every prior term must be implied by a current term. This also
+            // covers reordered words and quoted phrases without treating
+            // arbitrary prefixes or relaxed queries as refinements.
+            const candidates = index.matches !== null
+                && previous.every(old => terms.some(term => term.includes(old))) ? index.matches : null
+            const keys = index.keys
+            const count = candidates === null ? rows.length : candidates.length
+            const matches = [], result = []
+            if (terms.length === 1) {
+                const needle = terms[0]
+                for (let n = 0; n < count; n++) {
+                    const i = candidates === null ? n : candidates[n]
+                    if (keys[i].includes(needle)) {
+                        matches.push(i)
+                        if (!filesOnly || !rows[i].directory) result.push(rows[i])
+                    }
+                }
+            } else {
+                for (let n = 0; n < count; n++) {
+                    const i = candidates === null ? n : candidates[n]
+                    const key = keys[i]
+                    if (terms.every(term => key.includes(term))) {
+                        matches.push(i)
+                        if (!filesOnly || !rows[i].directory) result.push(rows[i])
+                    }
+                }
+            }
+            index.terms = terms
+            index.matches = matches
+            index.result = filesOnly ? null : result
+            index.files = filesOnly ? result : null
         }
-        return rows.filter((r,i) => (!filesOnly || !r.directory)
-            && terms.every(term => keys[i].includes(term)))
+        // Keep the match set independent of the file-only toggle. Never
+        // narrow from a set that excluded directories.
+        if (filesOnly) {
+            if (index.files === null) {
+                const files = []
+                for (const i of index.matches) if (!rows[i].directory) files.push(rows[i])
+                index.files = files
+            }
+            return index.files
+        }
+        if (index.result === null) index.result = index.matches.map(i => rows[i])
+        return index.result
     }
     function bytes(value) {
         let number = Math.max(0, Number(value) || 0)

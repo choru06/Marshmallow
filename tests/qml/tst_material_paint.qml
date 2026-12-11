@@ -186,14 +186,32 @@ Item {
                 materialOverride: "pudding", glossOverride: 0, textureOverride: 0
             });
             verify(surface !== null);
-            tryVerify(() => surface.finishRaster !== null);
-            const finish = surface.finishRaster;
-            tryVerify(() => finish.available);
+            wait(100);
+            verify(surface.finishRequested);
+            verify(!surface.firstFinishRequested);
+            compare(surface.finishRaster,null,"never allocate an initially empty raster");
             surface.glossOverride = 60;
-            compare(surface.finishRaster, finish);
+            tryVerify(() => surface.finishRaster !== null && surface.finishRaster.available);
+            const finish = surface.finishRaster;
+            wait(100);
+            const painted = grabImage(surface);
             surface.glossOverride = 0;
             compare(surface.finishRaster, finish);
             compare(finish.visible, true);
+            tryVerify(() => !grabImage(surface).equals(painted));
+            const cleared = grabImage(surface);
+            finishPaints.target = finish;
+            wait(100);
+            finishPaints.clear();
+            surface.effectStrengthOverride = 90;
+            surface.decorationStrengthOverride = 100;
+            config.applyOptions({graphicsQuality:"detail"});
+            wait(100);
+            compare(finishPaints.count,0,"dormant channels do not request another paint");
+            verify(grabImage(surface).equals(cleared));
+            surface.textureOverride = 70;
+            tryVerify(() => finishPaints.count > 0);
+            compare(surface.finishRaster,finish);
         }
         function test_finish_policy_is_live_and_noop_recipes_do_not_paint() {
             const surface = make();

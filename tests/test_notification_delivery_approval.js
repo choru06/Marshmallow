@@ -60,3 +60,59 @@ test("bulk mark unread has linear identity accesses including per-delivery reval
         assert.equal(Object.keys(order).length,size);
     }
 });
+
+function muteFixture() {
+    const calls=[], center={setAppMuted(app,muted){calls.push(["old",app,muted]);}};
+    const scope={center,selectedApp:"Mail",selectedMuteEligible:true,selectedMuted:false,
+        mutedApps:[],searchOpen:false,visible:true,Policy:{mutedAppLimit:32},
+        history:{apps:{Mail:1,Chat:1}},Qt:{TabFocusReason:1},
+        muteButton:{activeFocus:true},searchButton:{forceActiveFocus(){}}};
+    scope.page=scope;
+    const names=["muteIntent","sameMuteIntent","toggleSelectedMute"].filter(n=>qml.includes("    function "+n+"("));
+    const funcs=names.map(n=>{const start=qml.indexOf("    function "+n+"(");return qml.slice(start,qml.indexOf("\n    }",start)+6);}).join("\n");
+    Object.assign(scope,new Function("s","with(s){"+funcs+";return {"+names.join(",")+"}}")(scope));
+    const button=qml.slice(qml.indexOf('            id: muteButton'),qml.indexOf('            id: markReadButton'));
+    const b={page:scope,heldIntent:null};
+    Object.defineProperty(b,"currentIntent",{get:()=>scope.muteIntent?scope.muteIntent():null});
+    const handler=name=>{
+        const m=button.match(new RegExp("^            on"+name+": (.*)$","m"));
+        if(!m)return ()=>{};
+        const body=m[1]==="{"?button.slice(m.index+m[0].length,button.indexOf("\n            }",m.index)):m[1];
+        return ()=>new Function("s","with(s){"+body+"}")(b);
+    };
+    return {scope,calls,press:handler("Pressed"),change:handler("CurrentIntentChanged"),
+        cancel:handler("Canceled"),click:handler("Clicked")};
+}
+test("held app mute does not follow a different selected app",()=>{
+    const {scope,calls,press,change,click}=muteFixture();
+    press();scope.selectedApp="Chat";change();click();
+    assert.deepEqual(calls,[]);
+    press();click();assert.deepEqual(calls,[["old","Chat",true]]);
+});
+test("retired app mute stays retired after selection returns",()=>{
+    const {scope,calls,press,change,click}=muteFixture();
+    press();scope.selectedApp="Chat";change();scope.selectedApp="Mail";change();click();
+    assert.deepEqual(calls,[]);
+});
+test("a held mute cannot invert a newer mute state or use a new provider",()=>{
+    for(const mutate of [s=>{s.selectedMuted=true;s.mutedApps=["Mail"];},
+        s=>{s.center={setAppMuted(){throw Error("replacement provider used")}};}]){
+        const {scope,calls,press,change,click}=muteFixture();
+        press();mutate(scope);change();click();assert.deepEqual(calls,[]);
+    }
+});
+test("focus transfer before unmute rechecks app, provider and desired state",()=>{
+    for(const mutate of [s=>{s.selectedApp="Chat";},s=>{s.center={setAppMuted(){throw Error("replacement provider used")}};},
+        s=>{s.selectedMuted=false;},s=>{s.searchOpen=true;},s=>{s.selectedMuteEligible=false;}]){
+        const {scope,calls,click}=muteFixture();
+        scope.selectedMuted=true;scope.mutedApps=["Mail"];scope.history.apps={};
+        scope.searchButton.forceActiveFocus=()=>mutate(scope);
+        click();assert.deepEqual(calls,[]);
+    }
+});
+test("unmuting an empty group still moves focus and targets the captured app",()=>{
+    const {scope,calls,click}=muteFixture();
+    let focused=0;scope.selectedMuted=true;scope.mutedApps=["Mail"];scope.history.apps={};
+    scope.searchButton.forceActiveFocus=()=>focused++;
+    click();assert.equal(focused,1);assert.deepEqual(calls,[["old","Mail",false]]);
+});

@@ -166,6 +166,16 @@ impl BackdropRenderer for GlesRenderer {
     }
 }
 
+/// Per-window `[[window_rule]]` blur policy for a toplevel's surface tree.
+#[derive(Clone, Copy, Default)]
+struct WindowBlurRule {
+    blur: Option<bool>,
+    /// Leading entries of the surface list that belong to the toplevel itself.
+    root_surfaces: usize,
+    /// Rule or inactive opacity makes an opaque client see-through.
+    compositor_translucent: bool,
+}
+
 struct Candidate {
     surface: WlSurface,
     origin: Point<f64, Physical>,
@@ -197,6 +207,15 @@ struct Key {
 struct Cached {
     key: Key,
     buffer: MemoryRenderBuffer,
+}
+
+/// Single-entry cache for the Alt+Tab HUD's frosted backdrop.
+#[derive(Default)]
+pub struct HudBlurCache(RefCell<Option<Cached>>);
+
+#[cfg(test)]
+impl HudBlurCache {
+    pub(crate) fn is_populated(&self) -> bool { self.0.borrow().is_some() }
 }
 
 /// Surface-owned storage is freed on wl_surface destruction. A small LRU also
@@ -327,12 +346,21 @@ where
     let mut collect = |surfaces: Vec<(WlSurface, Point<f64, Physical>)>,
                        raw: Vec<super::Element<R>>,
                        auto: bool,
-                       opening: Option<(Point<i32, Physical>, f64)>| {
-        for (surface, origin) in surfaces {
+                       opening: Option<(Point<i32, Physical>, f64)>,
+                       rule: WindowBlurRule| {
+        for (index, (surface, origin)) in surfaces.into_iter().enumerate() {
             let id = Id::from_wayland_resource(&surface);
             let Some(element) = raw.iter().find(|element| element.id() == &id) else {
                 continue;
             };
+            // `[[window_rule]] blur` governs the toplevel's own surface tree,
+            // not its popups.
+            let rule_blur = if index < rule.root_surfaces { rule.blur } else { None };
+            if rule_blur == Some(false) {
+                continue;
+            }
+            let rule_auto = rule_blur == Some(true);
+            let auto = auto || rule_auto;
             let explicit = background_effect::surface_has_blur_override(&surface);
             let rects = background_effect::surface_blur_rects(&surface);
             // An active explicit object (including a null/empty region) is
@@ -344,7 +372,9 @@ where
                 continue;
             }
             let geometry = element.geometry(scale);
-            if !explicit && element.alpha() >= 1.0 {
+            // Compositor-side opacity is applied after these probe elements,
+            // so a rule-blurred window with `opacity < 1` is still see-through.
+            if !explicit && element.alpha() >= 1.0 && !(rule_auto && rule.compositor_translucent) {
                 let local = Rectangle::from_size(geometry.size);
                 if local
                     .subtract_rects(element.opaque_regions(scale))
@@ -385,6 +415,7 @@ where
             raw,
             automatic && layer.layer() != Layer::Background,
             None,
+            WindowBlurRule::default(),
         );
     }
     for window in scene.windows.iter().chain(scene.fullscreen.iter()) {
@@ -408,18 +439,9 @@ where
         let Some(toplevel) = window.toplevel() else {
             continue;
         };
-        // Match the pivot used by scene_window_elements. Clipped windows do
-        // not use this pose; compose applies it only to Scaled elements.
-        let opening = scene.window_fades.entering.iter()
-            .find(|(candidate, _)| candidate == *window)
-            .map(|(_, alpha)| crate::wm::animation::open_scale(*alpha))
-            .filter(|factor| *factor < 1.0)
-            .and_then(|factor| {
-                let x = location.x.checked_add(window.geometry().size.w / 2)?;
-                let y = location.y.checked_add(window.geometry().size.h / 2)?;
-                Some((super::checked_physical_point((x, y).into(), scale)?, f64::from(factor)))
-            });
+        let opening = super::scene_opening_pose(scene, window, location, scale);
         let mut surfaces = surface_origins(toplevel.wl_surface(), render_location, scale);
+        let root_surfaces = surfaces.len();
         for (popup, offset) in PopupManager::popups_for_surface(toplevel.wl_surface()) {
             let offset = (window.geometry().loc + offset - popup.geometry().loc)
                 .to_physical_precise_round(scale);
@@ -429,14 +451,46 @@ where
                 scale,
             ));
         }
+        let fullscreen = scene.fullscreen.contains(window);
+        let inactive = scene
+            .focus_ring
+            .as_ref()
+            .filter(|(_, _, focused)| focused.as_ref() != Some(window))
+            .map_or(1.0, |(_, appearance, _)| appearance.inactive_opacity);
+        let rule = WindowBlurRule {
+            blur: if fullscreen { None } else { crate::shell::window_rule_blur(window) },
+            root_surfaces: root_surfaces.min(surfaces.len()),
+            compositor_translucent: crate::shell::window_rule_opacity(window) < 1.0 || inactive < 1.0,
+        };
         collect(
             surfaces,
             window.render_elements::<super::Element<R>>(renderer, render_location, scale, 1.0),
             false,
             opening,
+            rule,
         );
     }
     result
+}
+
+/// Blur remains inside the same transformed/cropped client pixels as its
+/// surface. Compositor-owned titlebars and depth effects never request blur.
+fn surface_regions<R>(element: &SceneElement<R>, candidate: &Candidate, scale: Scale<f64>,
+    output: Rectangle<i32, Physical>) -> Option<Vec<Rectangle<i32, Physical>>>
+where R: Renderer + ImportAll + ImportMem, R::TextureId: 'static {
+    if !matches!(element, SceneElement::Surface(_) | SceneElement::Clipped(_) | SceneElement::Scaled(_)
+        | SceneElement::SsdClient(_) | SceneElement::SsdOverlay(_)) { return None; }
+    let visible = element.geometry(scale);
+    Some(if let Some(rects) = &candidate.rects {
+        rects.iter().filter_map(|rect| {
+            let rect = match (element, candidate.opening) {
+                (SceneElement::Scaled(_) | SceneElement::SsdClient(_) | SceneElement::SsdOverlay(_), Some((center, factor))) =>
+                    rescaled_region_in_physical(*rect, candidate.origin, scale, center, factor),
+                _ => region_in_physical(*rect, candidate.origin, scale),
+            }?;
+            rect.intersection(visible)?.intersection(output)
+        }).collect()
+    } else { visible.intersection(output).into_iter().collect() })
 }
 
 /// Insert from back to front. Each offscreen read sees the already processed
@@ -480,32 +534,12 @@ where
         brightness: appearance.blur_brightness,
     };
     for index in (0..elements.len()).rev() {
-        if !matches!(
-            elements[index],
-            SceneElement::Surface(_) | SceneElement::Clipped(_) | SceneElement::Scaled(_)
-        ) {
-            continue;
-        }
         let Some((_, candidate)) = candidates.iter().find(|(id, _)| id == elements[index].id())
         else {
             continue;
         };
         let visible = elements[index].geometry(scale);
-        let regions: Vec<_> = if let Some(rects) = &candidate.rects {
-            rects
-                .iter()
-                .filter_map(|rect| {
-                    let rect = match (&elements[index], candidate.opening) {
-                        (SceneElement::Scaled(_), Some((center, factor))) =>
-                            rescaled_region_in_physical(*rect, candidate.origin, scale, center, factor),
-                        _ => region_in_physical(*rect, candidate.origin, scale),
-                    }?;
-                    rect.intersection(visible)?.intersection(output)
-                })
-                .collect()
-        } else {
-            visible.intersection(output).into_iter().collect()
-        };
+        let Some(regions) = surface_regions(&elements[index], candidate, scale, output) else { continue; };
         let Some(bounds) = regions.iter().copied().reduce(|a, b| a.merge(b)) else {
             continue;
         };
@@ -662,12 +696,163 @@ where
             }
         }
     }
+    if let Some((_, paint)) = scene.switcher.as_ref() {
+        let panel = paint.panel.borrow().clone();
+        compose_hud(renderer, scene, elements, panel, &paint.blur, crate::switcher::PANEL_RADIUS, 1.0, factor, scale, output, params);
+    }
+    if let Some((_, paint, opacity)) = scene.osd.as_ref() {
+        let pill = paint.pill.borrow().clone();
+        compose_hud(renderer, scene, elements, pill, &paint.blur, crate::osd::RADIUS, *opacity, factor, scale, output, params);
+    }
+}
+
+/// Frost the desktop behind the Alt+Tab panel: read everything below the
+/// panel element, blur it and clip it to the panel's rounded silhouette.
+#[allow(clippy::too_many_arguments)]
+fn compose_hud<R>(
+    renderer: &mut R,
+    scene: &Scene<'_>,
+    elements: &mut Vec<SceneElement<R>>,
+    panel: Option<(Id, Rectangle<i32, Logical>)>,
+    blur: &HudBlurCache,
+    panel_radius: i32,
+    opacity: f32,
+    factor: f64,
+    scale: Scale<f64>,
+    output: Rectangle<i32, Physical>,
+    params: BlurParams,
+) where
+    R: Renderer + ImportAll + ImportMem + BackdropRenderer,
+    R::TextureId: Clone + Texture + Send + 'static,
+{
+    let Some((id, rect)) = panel else { return; };
+    let Some(index) = elements.iter().position(|element| element.id() == &id) else { return; };
+    let Some(full) = super::preview_physical_rect(rect, scale) else { return; };
+    let Some(bounds) = full.intersection(output) else { return; };
+    let Some(crop) = padded_crop(bounds, output, filter_padding(params)) else { return; };
+    if super::rgba_byte_len(crop.size.w, crop.size.h).map_or(true, |n| n > 64 * 1024 * 1024) {
+        return;
+    }
+    let below: Vec<Stamp> = elements[index + 1..]
+        .iter()
+        .filter(|element| element.geometry(scale).intersection(crop).is_some())
+        .map(|element| Stamp {
+            id: element.id().clone(),
+            commit: element.current_commit(),
+            geometry: element.geometry(scale),
+            src: element.src(),
+            transform: element.transform(),
+            alpha: element.alpha(),
+        })
+        .collect();
+    let color = scene.clear_color();
+    let key = Key {
+        crop,
+        regions: vec![full],
+        scale: factor,
+        params,
+        clear: [color.r(), color.g(), color.b(), color.a()],
+        below,
+        silhouette: None,
+    };
+    let mut cache = blur.0.borrow_mut();
+    let buffer = match cache.as_ref().filter(|cached| cached.key == key) {
+        Some(cached) => cached.buffer.clone(),
+        None => {
+            let Some(offset) = crop.loc.x.checked_neg().zip(crop.loc.y.checked_neg()) else { return; };
+            let offset: Point<i32, Physical> = offset.into();
+            let relocated: Vec<_> = elements[index + 1..]
+                .iter()
+                .map(|element| RelocateRenderElement::from_element(element, offset, Relocate::Relative))
+                .collect();
+            let (width, height) = (crop.size.w as usize, crop.size.h as usize);
+            let Ok(rgba) = renderer.read_backdrop(crop.size, factor, &relocated, color) else { return; };
+            let mut pixels = blur_region(&rgba, width, height, params);
+            if pixels.len() != width * height * 4 {
+                return;
+            }
+            let (cx, cy) = (
+                f64::from(full.loc.x) + f64::from(full.size.w) / 2.0,
+                f64::from(full.loc.y) + f64::from(full.size.h) / 2.0,
+            );
+            let (hw, hh) = (f64::from(full.size.w) / 2.0, f64::from(full.size.h) / 2.0);
+            let radius = f64::from(panel_radius) * factor;
+            for (i, pixel) in pixels.chunks_exact_mut(4).enumerate() {
+                let x = f64::from(crop.loc.x) + (i % width) as f64 + 0.5;
+                let y = f64::from(crop.loc.y) + (i / width) as f64 + 0.5;
+                let d = f64::from(crate::window_effects::rounded_rect_sdf(
+                    (x - cx) as f32, (y - cy) as f32, hw as f32, hh as f32, radius as f32));
+                let cover = (0.5 - d).clamp(0.0, 1.0);
+                let alpha = f64::from(pixel[3]) * cover;
+                for channel in &mut pixel[..3] {
+                    *channel = (f64::from(*channel) * alpha / 255.0).round() as u8;
+                }
+                pixel[3] = alpha.round() as u8;
+            }
+            let buffer = MemoryRenderBuffer::from_slice(
+                &pixels, Fourcc::Abgr8888, (crop.size.w, crop.size.h), 1, Transform::Normal, None);
+            *cache = Some(Cached { key, buffer: buffer.clone() });
+            buffer
+        }
+    };
+    if let Ok(element) = MemoryRenderBufferRenderElement::from_buffer(
+        renderer, crop.loc.to_f64(), &buffer, Some(opacity), None, None, Kind::Unspecified,
+    ) {
+        elements.insert(index + 1, SceneElement::Backdrop(BackdropElement { element, geometry: crop }));
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use smithay::utils::{Physical, Rectangle};
+
+    #[test]
+    fn ssd_backdrop_uses_combined_opening_pivot_and_never_blurs_chrome_or_root_overflow() {
+        let mut server = crate::test_support::TestServer::new();
+        let mut client = server.connect();
+        let window = server.ssd_window(&mut client, 200, 160);
+        window.xdg.set_window_geometry(10, 50, 180, 100);
+        window.surface.commit();
+        server.roundtrip(&mut client);
+        server.state.space.map_element(window.window.clone(), (100, 100), false);
+        let cursor = super::super::CursorPaint::default();
+        let thumbnails = super::super::ThumbnailPaint::default();
+        let titlebars = crate::ssd::Titlebars::default();
+        let mut scene = Scene {
+            output: &server.state.output, space: &server.state.space,
+            usable: Rectangle::from_size((800, 600).into()), viewport_offset: 0,
+            strip_settle_offsets: vec![], strip_preview: None, close_frames: vec![],
+            window_fades: Default::default(), windows: vec![&window.window], fullscreen: vec![],
+            lock: None, cursor: None, named_cursor: None, cursor_paint: &cursor,
+            cursor_size: 24, cursor_theme: None, dnd_icon: None, previews: [None, None], switcher: None, osd: None, drop_preview: None,
+            assist_cards: vec![], thumbnail_paint: &thumbnails, overview: None, overview_exit: None,
+            wallpaper: None, focus_ring: None, ssd_titlebars: Some(&titlebars), ssd_hover: None,
+        };
+        scene.window_fades.entering.push((window.window.clone(), 0.1));
+        let mut renderer = PixmanRenderer::new().unwrap();
+        for (factor, expected_center) in [(1.0, (190, 134)), (1.25, (238, 168)), (1.5, (285, 201)), (2.0, (380, 268))] {
+            let scale = Scale::from(factor);
+            let opening = super::super::scene_opening_pose(&scene, &window.window, (100, 100).into(), scale);
+            assert_eq!(opening.unwrap().0, expected_center.into(), "SSD pivot includes the titlebar");
+            let root = super::super::native_root((100, 100).into(), (10, 50).into(), scale).unwrap();
+            let candidate = Candidate {
+                surface: window.server_surface.clone(), origin: root.to_f64(), opening,
+                rects: Some(vec![Rectangle::new((-100, -100).into(), (500, 500).into())]),
+            };
+            let surfaces = super::super::scene_window_elements(&mut renderer, &scene, &window.window, scale, 1.0);
+            let element = surfaces.iter().find(|element| matches!(element, SceneElement::SsdClient(_))).unwrap();
+            let output = Rectangle::new((0, 0).into(), (1600, 1200).into());
+            assert_eq!(surface_regions(element, &candidate, scale, output), Some(vec![element.geometry(scale)]),
+                "explicit blur rectangles must clip to the posed client, excluding its root-buffer overflow");
+            let mut chrome = Vec::new();
+            super::super::append_live_titlebar(&mut renderer, &mut chrome, &scene, &window.window,
+                scale, 1.0, Some(element.geometry(scale)));
+            let chrome = chrome.iter().find(|element| matches!(element, SceneElement::Titlebar(_))).unwrap();
+            assert!(surface_regions(chrome, &candidate, scale, output).is_none(), "chrome never becomes a blur candidate");
+            assert_eq!(chrome.geometry(scale).loc.y + chrome.geometry(scale).size.h, element.geometry(scale).loc.y);
+        }
+    }
 
     #[test]
     fn backdrop_raster_keeps_exact_physical_geometry_at_every_scale() {

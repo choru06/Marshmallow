@@ -48,8 +48,24 @@ var categories = [
 var surfaceRoles = ["panel", "dock", "widget", "control"];
 var appearanceKeys = ["colorMode", "accentMode", "surfaceRadius", "flavour", "material", "opacityPercent", "decoration", "surfaceRoundness",
     "glossStrength", "textureStrength", "decorationStrength", "shadowStrength",
-    "customColorsEnabled", "customAccent", "customTint", "pressColorMode", "customPressColor", "effectLayers", "effectStrength", "surfaceMaterials", "surfaceOptics"];
+    "customColorsEnabled", "customAccent", "customTint", "pressColorMode", "customPressColor", "effectLayers", "effectStrength", "surfaceMaterials", "surfaceOptics", "surfaceRadii"];
 
+function inheritedRadii() {
+    const result = {};
+    surfaceRoles.forEach(role => { result[role] = -1; });
+    return result;
+}
+function validRadii(value) {
+    return !!value && surfaceRoles.every(role => value[role] === -1 ||
+        (Number.isInteger(value[role]) && value[role] >= 8 && value[role] <= 40));
+}
+// Resolve a base radius, preserving each caller's established inherited
+// geometry. Semantic circles, offsets and size clamps stay at the call site.
+function roleRadius(options,role,inheritedRadius) {
+    const local = options && options.surfaceRadii && surfaceRoles.includes(role) ? options.surfaceRadii[role] : -1;
+    if (Number.isFinite(local) && local >= 0) return Math.max(8,Math.min(40,local));
+    return Number.isFinite(inheritedRadius) ? Math.max(0,inheritedRadius) : 24;
+}
 var opticalKeys = ["glossStrength","textureStrength"];
 function inheritedOptics() {
     const result = {};
@@ -79,7 +95,7 @@ function look(flavour, material, decoration, roundness, gloss, texture, ornament
         surfaceRoundness: roundness, surfaceRadius: roundness, colorMode: "custom", accentMode: "custom", glossStrength: gloss, textureStrength: texture,
         decorationStrength: ornaments, shadowStrength: shadow, customColorsEnabled: true,
         pressColorMode: "auto", customPressColor: "", customAccent: accent, customTint: tint, effectLayers: layers ? layers.slice() : [],
-        effectStrength: typeof strength === "number" ? strength : 55, surfaceMaterials: inheritedMaterials(), surfaceOptics: inheritedOptics()};
+        effectStrength: typeof strength === "number" ? strength : 55, surfaceMaterials: inheritedMaterials(), surfaceOptics: inheritedOptics(), surfaceRadii: inheritedRadii()};
 }
 // Signature desserts express the material itself, not decorative motifs.
 // These settings are ordinary version-1 ingredients, not a separate theme engine.
@@ -247,11 +263,28 @@ var recipeMaterialTargets = [
     {id: "global", name: "전체 기본"}, {id: "panel", name: "패널"},
     {id: "dock", name: "독"}, {id: "widget", name: "위젯"}, {id: "control", name: "버튼"}
 ];
+function opticalRecipeKey(scope) {
+    return scope === "gloss" ? "glossStrength" : scope === "texture" ? "textureStrength" : "";
+}
 function recipePatch(id, scope, options, role) {
     var values = recipe(id);
     if (!values) return null;
     if (role !== undefined && role !== "global") {
-        if (scope !== "material" || surfaceRoles.indexOf(role) < 0) return null;
+        if (surfaceRoles.indexOf(role) < 0) return null;
+        var channel = opticalRecipeKey(scope);
+        if (channel) {
+            var optics = inheritedOptics(), currentOptics = options && options.surfaceOptics;
+            surfaceRoles.forEach(function (target) {
+                opticalKeys.forEach(function (key) {
+                    var entry = currentOptics && currentOptics[target];
+                    var n = entry && entry[key];
+                    if (Number.isInteger(n) && n >= -1 && n <= 100) optics[target][key] = n;
+                });
+            });
+            optics[role][channel] = values[channel];
+            return {surfaceOptics: optics};
+        }
+        if (scope !== "material") return null;
         var overrides = inheritedMaterials();
         var current = options && options.surfaceMaterials;
         surfaceRoles.forEach(function (key) {
@@ -286,6 +319,9 @@ function ingredientSummary(patch, scope, role) {
     }
     if (scope === "material" && surfaceRoles.indexOf(role) >= 0 && patch.surfaceMaterials)
         return label(recipeMaterialTargets,role) + " · " + label(materials,patch.surfaceMaterials[role]);
+    var channel = opticalRecipeKey(scope);
+    if (channel && surfaceRoles.indexOf(role) >= 0 && patch.surfaceOptics)
+        return label(recipeMaterialTargets,role) + " · " + percent(scope === "gloss" ? "광택" : "질감",patch.surfaceOptics[role][channel]);
     switch (scope) {
     case "color":
         return "강조 " + patch.customAccent + " · 바탕 " + patch.customTint;
@@ -320,6 +356,8 @@ function previewContext(options, scope, role) {
     if (scope === "all") appearanceKeys.forEach(function (key) { delete result[key]; });
     else if (scope === "material" && surfaceRoles.indexOf(role) >= 0) {
         if (result.surfaceMaterials) delete result.surfaceMaterials[role];
+    } else if (opticalRecipeKey(scope) && surfaceRoles.indexOf(role) >= 0) {
+        if (result.surfaceOptics && result.surfaceOptics[role]) delete result.surfaceOptics[role][opticalRecipeKey(scope)];
     } else if (typeof scope === "string" && Object.prototype.hasOwnProperty.call(scopeKeys, scope))
         scopeKeys[scope].forEach(function (key) { delete result[key]; });
     ["appearanceMode", "highContrast", "reduceTransparency", "graphicsQuality",
@@ -339,7 +377,7 @@ var draftMaterialIds = ["inherit"].concat(materials.map(function (item) { return
 function draftGroups() {
     var aliases = draftAliases.reduce(function (all, group) { return all.concat(group); }, []);
     return draftAliases.concat(appearanceKeys.filter(function (key) {
-        return key !== "surfaceMaterials" && key !== "surfaceOptics" && aliases.indexOf(key) < 0;
+        return key !== "surfaceMaterials" && key !== "surfaceOptics" && key !== "surfaceRadii" && aliases.indexOf(key) < 0;
     }).map(function (key) { return [key]; }));
 }
 function startDraft(options) {
@@ -349,12 +387,13 @@ function validDraft(draft) {
     return !!draft && !!draft.base && !!draft.values && appearanceKeys.every(function (key) {
         return Object.prototype.hasOwnProperty.call(draft.base,key) && Object.prototype.hasOwnProperty.call(draft.values,key);
     }) && validOptics(draft.base.surfaceOptics) && validOptics(draft.values.surfaceOptics)
+        && validRadii(draft.base.surfaceRadii) && validRadii(draft.values.surfaceRadii)
         && !!draft.base.surfaceMaterials && !!draft.values.surfaceMaterials && surfaceRoles.every(function (role) {
         return draftMaterialIds.indexOf(draft.base.surfaceMaterials[role]) >= 0
             && draftMaterialIds.indexOf(draft.values.surfaceMaterials[role]) >= 0;
     });
 }
-function draftChanges(draft, scalar, surface, optic) {
+function draftChanges(draft, scalar, surface, optic, radius) {
     if (!validDraft(draft)) return;
     draftGroups().forEach(function (group) {
         if (group.some(function (key) { return !sameValue(draft.base[key],draft.values[key]); }))
@@ -362,6 +401,7 @@ function draftChanges(draft, scalar, surface, optic) {
     });
     surfaceRoles.forEach(function (role) {
         if (draft.base.surfaceMaterials[role] !== draft.values.surfaceMaterials[role]) surface(role);
+        if (radius && draft.base.surfaceRadii[role] !== draft.values.surfaceRadii[role]) radius(role);
         if (optic) opticalKeys.forEach(key => {
             if (draft.base.surfaceOptics[role][key] !== draft.values.surfaceOptics[role][key]) optic(role,key);
         });
@@ -369,7 +409,7 @@ function draftChanges(draft, scalar, surface, optic) {
 }
 function draftPlan(draft, current) {
     var patch = {}, conflicts = [], count = 0;
-    if (!validDraft(draft) || !current || !current.surfaceMaterials || !validOptics(current.surfaceOptics))
+    if (!validDraft(draft) || !current || !current.surfaceMaterials || !validOptics(current.surfaceOptics) || !validRadii(current.surfaceRadii))
         return {patch:patch, conflicts:conflicts, count:count, valid:false};
     draftChanges(draft, function (group) {
         if (group.every(function (key) { return sameValue(current[key],draft.values[key]); })) return;
@@ -389,11 +429,17 @@ function draftPlan(draft, current) {
         if (!patch.surfaceOptics) patch.surfaceOptics = copy(current.surfaceOptics);
         patch.surfaceOptics[role][key] = draft.values.surfaceOptics[role][key];
         ++count;
+    }, function(role) {
+        if (current.surfaceRadii[role] === draft.values.surfaceRadii[role]) return;
+        if (current.surfaceRadii[role] !== draft.base.surfaceRadii[role]) conflicts.push("radius:" + role);
+        if (!patch.surfaceRadii) patch.surfaceRadii = copy(current.surfaceRadii);
+        patch.surfaceRadii[role] = draft.values.surfaceRadii[role];
+        ++count;
     });
     return {patch:patch, conflicts:conflicts, count:count, valid:true};
 }
 function stageAppearance(draft, current, patch) {
-    if (!validDraft(draft) || !patch || !current || !current.surfaceMaterials || !validOptics(current.surfaceOptics)) return null;
+    if (!validDraft(draft) || !patch || !current || !current.surfaceMaterials || !validOptics(current.surfaceOptics) || !validRadii(current.surfaceRadii)) return null;
     var next = startDraft(current);
     // Retain old baselines only for previously touched groups, even if the
     // latest system settings have changed since the first ingredient.
@@ -408,6 +454,9 @@ function stageAppearance(draft, current, patch) {
     }, function (role,key) {
         next.base.surfaceOptics[role][key] = draft.base.surfaceOptics[role][key];
         next.values.surfaceOptics[role][key] = draft.values.surfaceOptics[role][key];
+    }, function(role) {
+        next.base.surfaceRadii[role] = draft.base.surfaceRadii[role];
+        next.values.surfaceRadii[role] = draft.values.surfaceRadii[role];
     });
     appearanceKeys.forEach(function (key) {
         if (Object.prototype.hasOwnProperty.call(patch,key)) next.values[key] = copy(patch[key]);
@@ -444,6 +493,9 @@ function keepCurrentOnConflicts(draft, current) {
     }, function (role,key) {
         if (!plan.conflicts.includes("optic:" + role + ":" + key))
             next.values.surfaceOptics[role][key] = draft.values.surfaceOptics[role][key];
+    }, function(role) {
+        if (!plan.conflicts.includes("radius:" + role))
+            next.values.surfaceRadii[role] = draft.values.surfaceRadii[role];
     });
     return next;
 }
@@ -754,12 +806,17 @@ function backdropOpacity(options, material) {
     if (!isTranslucent(material) || options && (options.reduceTransparency || options.highContrast)) return 1;
     return Math.max(0.82, Math.min(0.84, surfaceOpacity(options) - (material === "glass" ? 0.08 : 0.06)));
 }
+// One opacity contract for actual surfaces and explicit backdrop specimens.
+function surfaceAlpha(material, options, backdropAvailable) {
+    return backdropAvailable === true && isTranslucent(material) && !(options && options.reduceTransparency)
+        ? surfaceOpacity(options) : 1;
+}
 function staticTextBackgrounds(palette, options) {
     var panel = mix(palette.paper, palette.wallpaper, 0.32);
     var backgrounds = [palette.paper, palette.card, palette.tint, panel];
-    var opacity = surfaceOpacity(options);
     [undefined].concat(surfaceRoles).forEach(function (role) {
         var material = effectiveMaterial(options, role), body = surfaceTone(palette, material);
+        var opacity = surfaceAlpha(material, options, true);
         backgrounds.push(body);
         if (!(options && options.reduceTransparency) && isTranslucent(material)) {
             backgrounds.push(mix("#000000", body, opacity), mix("#FFFFFF", body, opacity));
