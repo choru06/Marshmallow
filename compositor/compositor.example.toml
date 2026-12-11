@@ -239,7 +239,12 @@ action = "quit"
 # Missing/invalid PNGs fall back to background_color. Reload also rereads the
 # file when its path is unchanged. The lock screen never shows the wallpaper.
 # Gaps shrink when needed to preserve client minimums and at least 64x64.
-# decoration_mode = "client" # client | server; [[window_rule]] can override per window
+# decoration_mode = "client" # client | server | force-client | force-server
+#   client/server only answer apps that do not ask for a mode (or unset it):
+#   an app that asks for server-side decorations gets the Marshmallow titlebar,
+#   and one that draws its own frame keeps it. force-client/force-server ignore
+#   the app's request (before this change, client/server behaved like these).
+#   A matching [[window_rule]] decoration_mode always wins for that window.
 
 # Per-window rules. Later matching rules override earlier ones field by field.
 # blur = true frosts the backdrop behind the whole client surface (rounded to
@@ -249,8 +254,9 @@ action = "quit"
 #   blur = false suppresses backdrop blur for that window (games, video).
 #   [appearance] blur_enabled = false and locked sessions disable all blur;
 #   fullscreen windows never get rule blur.
-# decoration_mode = "server" | "client" overrides [appearance] decoration_mode,
-#   so a CSD-by-default setup can give terminals the pastel server-side titlebar.
+# decoration_mode = "server" | "client" is enforced for the matching window,
+#   over both [appearance] decoration_mode and the app's own request, so a
+#   terminal that draws its own frame can still get the pastel titlebar.
 # [[window_rule]]
 # app_id = "kitty"
 # opacity = 0.85
