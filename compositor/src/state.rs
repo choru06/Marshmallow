@@ -371,6 +371,7 @@ impl State {
         } = params;
         let dh = display.handle();
         let clock = Clock::new();
+        let started = std::time::Duration::from(clock.now());
 
         loop_handle
             .insert_source(
@@ -521,7 +522,7 @@ impl State {
             vt_switcher: None,
             input_reloader: None,
             ipc_server: None,
-            frame_stats: crate::frame_stats::FrameStats::new(std::time::Duration::from(clock.now())),
+            frame_stats: crate::frame_stats::FrameStats::new(started),
             ipc_poll_scheduled: false,
             ipc_last: None,
             xwayland: None,
