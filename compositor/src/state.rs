@@ -766,7 +766,25 @@ impl State {
             .filter(|&size| crate::handlers::gamma_control::supported_size(size))
     }
 
+    #[cfg(feature = "native-session")]
+    /// Resume after a VT switch/suspend: re-read ramp sizes, then reprogram every active ramp.
+    pub(crate) fn reapply_gamma_after_resume(&mut self) {
+        let sizes: Vec<(String, Option<usize>)> = self
+            .outputs()
+            .map(|output| (output.name(), self.gamma_output_size(output)))
+            .collect();
+        for (name, size) in sizes {
+            self.gamma_control.set_output_gamma_size(&name, size.unwrap_or(0));
+        }
+        self.gamma_control.reapply_all();
+        self.needs_redraw = true;
+    }
+
     pub(crate) fn apply_pending_gamma(&mut self) {
+        // KMS is unreachable while the session is paused; keep the queue for resume.
+        if matches!(&self.backend, Backend::Headless(backend) if backend.is_suspended()) {
+            return;
+        }
         let updates = self.gamma_control.take_dirty_outputs();
         if updates.is_empty() {
             return;
@@ -990,6 +1008,8 @@ impl State {
                             scale: output.current_scale().fractional_scale(),
                             transform: format!("{:?}", output.current_transform()),
                             primary: index == 0,
+                            gamma_size: self.gamma_output_size(output).unwrap_or(0),
+                            gamma_active: self.gamma_control.is_active(&output.name()),
                         }
                     })
                     .collect();

@@ -35,6 +35,10 @@ use wayland_client::{
     },
     Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum,
 };
+use wayland_protocols::wp::security_context::v1::client::{
+    wp_security_context_manager_v1::WpSecurityContextManagerV1,
+    wp_security_context_v1::WpSecurityContextV1,
+};
 use wayland_protocols::{
     ext::session_lock::v1::client::{
         ext_session_lock_manager_v1::ExtSessionLockManagerV1,
@@ -146,7 +150,11 @@ impl Compositor {
     }
 
     fn connect(&self) -> (EventQueue<ClientState>, ClientState) {
-        let stream = UnixStream::connect(&self.socket).expect("connect wayland socket");
+        self.connect_at(&self.socket)
+    }
+
+    fn connect_at(&self, socket: &Path) -> (EventQueue<ClientState>, ClientState) {
+        let stream = UnixStream::connect(socket).expect("connect wayland socket");
         let conn = Connection::from_socket(stream).expect("wayland connection");
         let mut queue = conn.new_event_queue::<ClientState>();
         let qh = queue.handle();
@@ -211,6 +219,7 @@ struct ClientState {
     output_manager: Option<ZwlrOutputManagerV1>,
     output_power_manager: Option<ZwlrOutputPowerManagerV1>,
     gamma_manager: Option<ZwlrGammaControlManagerV1>,
+    security_context_manager: Option<WpSecurityContextManagerV1>,
     background_effect_manager: Option<ExtBackgroundEffectManagerV1>,
     blur_capabilities: Option<u32>,
     layer_shell: Option<ZwlrLayerShellV1>,
@@ -271,6 +280,9 @@ impl Dispatch<WlRegistry, ()> for ClientState {
                 "zwlr_gamma_control_manager_v1" => {
                     state.gamma_manager = Some(registry.bind(name, 1, qh, ()));
                 }
+                "wp_security_context_manager_v1" => {
+                    state.security_context_manager = Some(registry.bind(name, 1, qh, ()));
+                }
                 "ext_background_effect_manager_v1" => {
                     state.background_effect_manager = Some(registry.bind(name, 1, qh, ()));
                 }
@@ -296,6 +308,8 @@ delegate_noop!(ClientState: ignore ExtSessionLockManagerV1);
 delegate_noop!(ClientState: ignore ZwlrScreencopyManagerV1);
 delegate_noop!(ClientState: ignore ZwlrOutputPowerManagerV1);
 delegate_noop!(ClientState: ignore ZwlrGammaControlManagerV1);
+delegate_noop!(ClientState: ignore WpSecurityContextManagerV1);
+delegate_noop!(ClientState: ignore WpSecurityContextV1);
 delegate_noop!(ClientState: ignore ZwlrOutputConfigurationHeadV1);
 
 impl Dispatch<ExtBackgroundEffectManagerV1, ()> for ClientState {
@@ -1739,6 +1753,98 @@ fn wlr_gamma_control_fails_honestly_on_unsupported_headless_backend() {
         "headless backend without DRM CRTC gamma must fail honestly"
     );
     assert_eq!(s1.gamma_size, None);
+}
+
+fn start_with_virtual_gamma() -> Compositor {
+    Compositor::start_with_setup(&["--size", "640x480"], "window_animation_ms = 0
+", |_, cmd| {
+        cmd.env("MARSHMALLOW_VIRTUAL_GAMMA", "256");
+    })
+}
+
+fn msg_outputs(comp: &Compositor) -> String {
+    let out = Command::new(env!("CARGO_BIN_EXE_marshmallow-compositor"))
+        .env("XDG_RUNTIME_DIR", &comp.runtime_dir)
+        .env("WAYLAND_DISPLAY", comp.socket.file_name().expect("socket filename"))
+        .args(["msg", "outputs"])
+        .output()
+        .expect("run msg outputs");
+    assert!(out.status.success(), "msg outputs failed");
+    String::from_utf8(out.stdout).unwrap()
+}
+
+/// A warm Night Light table: full red, attenuated green and blue.
+fn warm_ramp_file(dir: &Path, name: &str) -> File {
+    let path = dir.join(name);
+    let mut file = File::create(&path).unwrap();
+    let channel = |scale: u32| (0..256u32).flat_map(move |i| ((i * 257 * scale / 100) as u16).to_ne_bytes());
+    let bytes: Vec<u8> = channel(100).chain(channel(80)).chain(channel(60)).collect();
+    assert_eq!(bytes.len(), 256 * 3 * 2);
+    file.write_all(&bytes).unwrap();
+    File::open(&path).unwrap()
+}
+
+#[test]
+fn gamma_control_applies_and_restores_ramp_over_wayland() {
+    let comp = start_with_virtual_gamma();
+    let (mut queue, mut state) = comp.connect();
+    let qh = queue.handle();
+    let initial = msg_outputs(&comp);
+    assert!(initial.contains("\"gamma_size\":256") && initial.contains("\"gamma_active\":false"), "{initial}");
+
+    let control = state
+        .gamma_manager
+        .as_ref()
+        .expect("trusted client must see gamma manager")
+        .get_gamma_control(state.output.as_ref().unwrap(), &qh, ());
+    queue.roundtrip(&mut state).unwrap();
+    assert_eq!(state.gamma_size, Some(256));
+    assert!(!state.gamma_failed);
+
+    let ramp = warm_ramp_file(&comp.runtime_dir, "warm.gamma");
+    control.set_gamma(ramp.as_fd());
+    queue.roundtrip(&mut state).unwrap();
+    assert!(!state.gamma_failed);
+    let active = msg_outputs(&comp);
+    assert!(active.contains("\"gamma_active\":true"), "{active}");
+
+    control.destroy();
+    queue.roundtrip(&mut state).unwrap();
+    let restored = msg_outputs(&comp);
+    assert!(restored.contains("\"gamma_active\":false"), "{restored}");
+}
+
+#[test]
+fn gamma_control_rejects_second_owner_and_hides_from_untrusted() {
+    let comp = start_with_virtual_gamma();
+    let (mut q1, mut s1) = comp.connect();
+    let (mut q2, mut s2) = comp.connect();
+    let qh1 = q1.handle();
+    let qh2 = q2.handle();
+
+    let _first = s1.gamma_manager.as_ref().unwrap().get_gamma_control(s1.output.as_ref().unwrap(), &qh1, ());
+    q1.roundtrip(&mut s1).unwrap();
+    assert_eq!(s1.gamma_size, Some(256));
+
+    let _second = s2.gamma_manager.as_ref().unwrap().get_gamma_control(s2.output.as_ref().unwrap(), &qh2, ());
+    q2.roundtrip(&mut s2).unwrap();
+    assert!(s2.gamma_failed, "second owner must receive failed");
+    assert_eq!(s2.gamma_size, None);
+    q1.roundtrip(&mut s1).unwrap();
+    assert!(!s1.gamma_failed, "first owner keeps its lease");
+
+    let address = comp.runtime_dir.join("sandbox-wayland");
+    let listener = std::os::unix::net::UnixListener::bind(&address).unwrap();
+    let (close_fd, _keep) = UnixStream::pair().unwrap();
+    let manager = s1.security_context_manager.as_ref().expect("security context manager");
+    let context = manager.create_listener(listener.as_fd(), close_fd.as_fd(), &qh1, ());
+    context.set_sandbox_engine("org.marshmallow.TestSandbox".into());
+    context.commit();
+    q1.roundtrip(&mut s1).unwrap();
+
+    let (_q3, sandbox) = comp.connect_at(&address);
+    assert!(sandbox.output.is_some(), "sandbox connection must work");
+    assert!(sandbox.gamma_manager.is_none(), "untrusted client must not see gamma control");
 }
 
 #[test]
