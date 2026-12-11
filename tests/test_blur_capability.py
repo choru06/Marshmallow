@@ -177,5 +177,88 @@ class BlurTests(unittest.TestCase):
             self.assertEqual(out, [0, 1, 0])
 
 
+class BlurElapsedDeadlineTests(unittest.TestCase):
+    def test_late_registry_or_capability_packet_never_enables_blur(self):
+        for phase in ('registry', 'capability'):
+            with self.subTest(phase=phase):
+                now = [time.monotonic()]
+                events = []
+                client, server = socket.socketpair()
+                with client, server:
+                    server.sendall(global_event(7) + message(3, 0, blur.UINT.pack(1))
+                                   + (message(4, 0, blur.UINT.pack(1)) if phase == 'registry' else b''))
+                    class Peer:
+                        def settimeout(self, value):
+                            client.settimeout(value)
+
+                        def sendall(self, data):
+                            client.sendall(data)
+                            if phase == 'capability' and blur.HEADER.unpack_from(data)[0] == 2:
+                                server.sendall(message(4, 0, blur.UINT.pack(1)))
+                                server.shutdown(socket.SHUT_WR)
+
+                        def recv(self, size):
+                            data = client.recv(size)
+                            if phase == 'registry' or data == message(4, 0, blur.UINT.pack(1)):
+                                now[0] += blur.HANDSHAKE_TIMEOUT + 1
+                                if phase == 'registry':
+                                    server.shutdown(socket.SHUT_WR)
+                            return data
+
+                    with patch.object(blur.time, 'clock_gettime', side_effect=lambda _: now[0]):
+                        with self.assertRaises(TimeoutError):
+                            blur.watch_connection(Peer(), events.append)
+                self.assertEqual(events, [0])
+
+    def test_silent_handshake_rechecks_boottime_after_short_wait(self):
+        now = [time.monotonic()]
+        waits = []
+        client, server = socket.socketpair()
+        with client, server:
+            class Peer:
+                def settimeout(self, value):
+                    client.settimeout(value)
+
+                def sendall(self, data):
+                    client.sendall(data)
+
+                def recv(self, size):
+                    waits.append(client.gettimeout())
+                    try:
+                        return client.recv(size)
+                    except TimeoutError:
+                        now[0] += blur.HANDSHAKE_TIMEOUT + 1
+                        raise
+
+            with patch.object(blur.time, 'clock_gettime', side_effect=lambda _: now[0]):
+                with self.assertRaises(TimeoutError):
+                    blur.watch_connection(Peer(), lambda _: None)
+        self.assertEqual(len(waits), 1)
+        self.assertLessEqual(waits[0], .25)
+
+    def test_settled_connection_remains_blocking_without_periodic_poll(self):
+        now = [time.monotonic()]
+        waits, events = [], []
+        client, server = socket.socketpair()
+        with client, server:
+            server.sendall(message(3, 0, blur.UINT.pack(1)))
+            server.shutdown(socket.SHUT_WR)
+            class Peer:
+                def settimeout(self, value):
+                    client.settimeout(value)
+
+                def sendall(self, data):
+                    client.sendall(data)
+
+                def recv(self, size):
+                    waits.append(client.gettimeout())
+                    return client.recv(size)
+
+            with patch.object(blur.time, 'clock_gettime', side_effect=lambda _: now[0]):
+                blur.watch_connection(Peer(), events.append)
+        self.assertIsNone(waits[-1])
+        self.assertEqual(events, [0])
+
+
 if __name__ == '__main__':
     unittest.main()
