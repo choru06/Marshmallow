@@ -207,7 +207,8 @@ jobs:
       - name: Qt Quick 테스트 런타임 / Qt Quick test runtime
         run: |
           sudo apt-get update
-          sudo apt-get install --no-install-recommends -y libgl1 libegl1 qt6-shader-baker
+          # libva-drm2: the VirtualKeyboard Components plugin links libva-drm.so.2.
+          sudo apt-get install --no-install-recommends -y libgl1 libegl1 libva-drm2 qt6-shader-baker
           python3 -m venv "$RUNNER_TEMP/marshmallow-components-qt"
           # The IME composition suite needs the VirtualKeyboard addon, not
           # just the qmldir and plugin that can be present in Essentials.
@@ -220,10 +221,11 @@ jobs:
           qml = Path(QLibraryInfo.path(QLibraryInfo.LibraryPath.QmlImportsPath))
           context = plugins / "platforminputcontexts/libqtvirtualkeyboardplugin.so"
           keyboard = qml / "QtQuick/VirtualKeyboard/libqtvkbplugin.so"
+          components = qml / "QtQuick/VirtualKeyboard/Components/libqtvkbcomponentsplugin.so"
           assert (qml / "QtQuick/VirtualKeyboard/qmldir").is_file()
           # QtVirtualKeyboard is a native/QML module, not necessarily a Python binding.
           # Check the actual dynamic linker boundary, including transitive libraries.
-          for plugin in (context, keyboard):
+          for plugin in (context, keyboard, components):
               assert plugin.is_file(), plugin
               CDLL(str(plugin))
           PY

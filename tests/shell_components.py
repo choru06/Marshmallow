@@ -11,6 +11,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
+from concurrent.futures import ThreadPoolExecutor
 from qml_fixtures import prepare_imports
 from qml_test_result import inspect_result, valid_case
 
@@ -116,6 +118,16 @@ def virtual_keyboard_available(env):
 
 
 def run_suite(command, suite, env, cases=(), native_backtrace=False):
+    """Run one suite in its own work folder; return (passed, report text)."""
+    report = []
+    started = time.monotonic()
+    passed = _run_suite(command, suite, env, cases, native_backtrace, report.append)
+    # Wall time per suite, so a slow or growing suite is visible in CI logs.
+    report.append(f"Suite time: {suite.stem[4:]} {time.monotonic() - started:.1f}s")
+    return passed, "\n".join(report)
+
+
+def _run_suite(command, suite, env, cases, native_backtrace, emit):
     with tempfile.TemporaryDirectory(prefix="mm-qml-") as folder:
         work = Path(folder)
         text = suite.read_text()
@@ -131,7 +143,7 @@ def run_suite(command, suite, env, cases=(), native_backtrace=False):
         if re.search(r"^import QtQuick\.VirtualKeyboard\b", text, re.M):
             # Real pre-edit (input-method composition) events, without a keyboard window.
             if not virtual_keyboard_available(env):
-                print(f"[{suite.stem[4:]}]\nSKIP: Qt Virtual Keyboard is not installed")
+                emit(f"[{suite.stem[4:]}]\nSKIP: Qt Virtual Keyboard is not installed")
                 return not (cases or native_backtrace)
             env = dict(env, QT_IM_MODULE="qtvirtualkeyboard", QT_VIRTUALKEYBOARD_DESKTOP_DISABLE="1")
         invocation = [*command, "-input", str(source), "-import", str(imports), *cases]
@@ -144,7 +156,7 @@ def run_suite(command, suite, env, cases=(), native_backtrace=False):
                                     env=env, cwd=work, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                     text=True, timeout=120)
         except subprocess.TimeoutExpired as error:
-            print(f"[{suite.stem[4:]}]\nFAIL: suite exceeded 120 seconds\n{error}")
+            emit(f"[{suite.stem[4:]}]\nFAIL: suite exceeded 120 seconds\n{error}")
             # TimeoutExpired captures bytes even in text mode. Retain the
             # last test/warning lines so a hang can be diagnosed without
             # raising the time limit or discarding the failure.
@@ -152,20 +164,27 @@ def run_suite(command, suite, env, cases=(), native_backtrace=False):
             if isinstance(output, bytes):
                 output = output.decode("utf-8", errors="replace")
             if output:
-                print(output[-16000:].rstrip())
+                emit(output[-16000:].rstrip())
             return False
         # Preserve warning/test order to locate the specific failing action.
         output = result.stdout
         failures = inspect_result(result.returncode, output, cases)
         passed = not failures
-        print(f"[{suite.stem[4:]}]")
+        emit(f"[{suite.stem[4:]}]")
         if passed:
-            print("\n".join(line for line in output.splitlines() if line.startswith(("PASS", "Totals:"))))
+            emit("\n".join(line for line in output.splitlines() if line.startswith(("PASS", "Totals:"))))
         else:
-            print(output.rstrip() or "Qt Quick Test returned no output.")
+            emit(output.rstrip() or "Qt Quick Test returned no output.")
             for failure in failures:
-                print("FAIL: " + failure)
+                emit("FAIL: " + failure)
         return passed
+
+
+def available_cpus():
+    try:
+        return len(os.sched_getaffinity(0))
+    except (AttributeError, OSError):
+        return os.cpu_count() or 1
 
 
 def main():
@@ -179,7 +198,11 @@ def main():
                         help="Run named functions in exactly one --suite; repeat for multiple cases.")
     parser.add_argument("--native-backtrace", action="store_true",
                         help="Run one suite or selected cases under gdb; never masks the test result.")
+    parser.add_argument("--jobs", type=int, default=0, metavar="N",
+                        help="Run up to N suites at once (default: available CPUs; 1 runs them in order).")
     args = parser.parse_args()
+    if args.jobs < 0:
+        parser.error("--jobs must be 0 (automatic) or a positive number")
     if args.case and (not args.suite or len(args.suite) != 1 or not all(map(valid_case, args.case))):
         parser.error("--case requires exactly one --suite and TestCase::test_function names")
     if args.native_backtrace and (not args.suite or len(args.suite) != 1 or not shutil.which("gdb")):
@@ -194,7 +217,18 @@ def main():
     if not selected:
         print("FAIL: no QML suites were discovered.")
         return 1
-    results = [run_suite(command, suite, env, args.case, args.native_backtrace) for suite in selected]
+    # Every suite already runs in its own process and temporary folder, so
+    # independent suites can share the machine. Targeted and gdb runs stay
+    # serial; reports are printed in suite order as each one is ready.
+    jobs = 1 if args.case or args.native_backtrace else (args.jobs or available_cpus())
+    with ThreadPoolExecutor(max_workers=max(1, min(jobs, len(selected)))) as pool:
+        pending = [pool.submit(run_suite, command, suite, env, args.case, args.native_backtrace)
+                   for suite in selected]
+        results = []
+        for future in pending:
+            passed, report = future.result()
+            print(report, flush=True)
+            results.append(passed)
     print(f"Suites: {sum(results)} passed, {len(results) - sum(results)} failed, {len(results)} discovered")
     return int(not all(results))
 
