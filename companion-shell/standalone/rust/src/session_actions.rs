@@ -3,7 +3,7 @@
 //! power off, and what the control center may offer. KWin keeps bridge.py.
 //! Nothing suspends unless the lock is confirmed, immediately before the request.
 use super::{shell_helpers::{on_bus, refusal, which, Refusal, Reply}, LOGIN_MANAGER, LOGIN_PATH};
-use crate::{auto_lock::{local_session, locker_plan, managed_endpoint, managed_ready, managed_request, swaylock, timed, Context, Plan}, capture};
+use crate::{auto_lock::{boottime, local_session, locker_plan, managed_endpoint, managed_ready, managed_request, swaylock, timed, Context, Plan}, capture};
 use serde_json::{json, Value};
 use std::{env, ffi::CString, fs::{File, OpenOptions}, io, os::{fd::{AsRawFd, FromRawFd}, unix::{fs::{FileExt, MetadataExt, OpenOptionsExt},
           process::CommandExt}}, path::{Path, PathBuf}, process::{Child, Command, Stdio}, thread, time::{Duration, Instant}};
@@ -95,9 +95,9 @@ fn suspend_guard() -> Option<File> {
 /// already hold the screen.
 fn ready_file() -> io::Result<File> {
     let name = CString::new("mm-lock-ready")?;
-    // SAFETY: a valid C string; the new descriptor is owned below. It stays
-    // inheritable, for the locker.
-    let fd = unsafe { libc::memfd_create(name.as_ptr(), 0) };
+    // SAFETY: a valid C string; the new descriptor is owned below. Only
+    // the intended child clears CLOEXEC in pre_exec, never the parent.
+    let fd = unsafe { libc::memfd_create(name.as_ptr(), libc::MFD_CLOEXEC) };
     if fd < 0 { return Err(io::Error::last_os_error()); }
     // SAFETY: just created and owned by nobody else.
     Ok(unsafe { File::from_raw_fd(fd) })
@@ -109,28 +109,41 @@ fn ready_file() -> io::Result<File> {
 fn start_locker(executable: &Path, background: &str, ring: &str, limit: Duration) -> Reply<Child> {
     const UNREADY: Refusal = refusal("lock-unconfirmed", "잠금 도구의 준비 신호를 확인하지 못했습니다.");
     let (background, ring) = color(background).zip(color(ring)).ok_or(UNREADY)?;
+    let expired = refusal("lock-unconfirmed", "잠금 준비 시간이 초과되었습니다. 잠금은 유지될 수 있습니다.");
+    if limit.is_zero() { return Err(expired); }
+    let deadline = Instant::now() + limit;
+    let boot_deadline = boottime() + limit;
+    let in_time = || Instant::now() < deadline && boottime() < boot_deadline;
     let ready = ready_file().map_err(|_| UNREADY)?;
+    let ready_fd = ready.as_raw_fd();
     let mut command = Command::new(executable);
     // No user config: it could daemonize or move the readiness descriptor.
-    command.args(["--config", "/dev/null", "--ready-fd", &ready.as_raw_fd().to_string(), "--color", background, "--ring-color", ring])
+    command.args(["--config", "/dev/null", "--ready-fd", &ready_fd.to_string(), "--color", background, "--ring-color", ring])
         .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-    // SAFETY: setsid is async-signal-safe and touches no parent state.
+    // SAFETY: setsid and fcntl are async-signal-safe. The descriptor is
+    // live through spawn, and clearing CLOEXEC affects only this child.
     unsafe {
-        command.pre_exec(|| if libc::setsid() == -1 { Err(io::Error::last_os_error()) } else { Ok(()) });
+        command.pre_exec(move || {
+            if libc::setsid() == -1 || libc::fcntl(ready_fd, libc::F_SETFD, 0) == -1 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        });
     }
+    if !in_time() { return Err(expired); }
     let mut child = command.spawn().map_err(|_| UNREADY)?;
-    let deadline = Instant::now() + limit;
     loop {
+        if !in_time() { return Err(expired); }
         if !alive(&mut child) { return Err(refusal("lock-unconfirmed", "잠금 도구가 준비 신호를 보내기 전에 종료했습니다.")); }
         let mut signal = [0; 2];
         match ready.read_at(&mut signal, 0) {
             Ok(0) => (),
-            Ok(1) if signal[0] == b'\n' && alive(&mut child) => return Ok(child),
+            Ok(1) if signal[0] == b'\n' && alive(&mut child) => {
+                return if in_time() { Ok(child) } else { Err(expired) };
+            }
             _ => return Err(refusal("lock-unconfirmed", "잠금 준비 신호를 확인하지 못했습니다.")),
         }
-        if Instant::now() >= deadline {
-            return Err(refusal("lock-unconfirmed", "잠금 준비 시간이 초과되었습니다. 잠금은 유지될 수 있습니다."));
-        }
+        if !in_time() { return Err(expired); }
         thread::sleep(Duration::from_millis(50));
     }
 }
@@ -256,6 +269,23 @@ mod tests {
         let result = start_locker(&path, "f9eef1", "#a64368", Duration::from_secs(1));
         fs::remove_file(path).unwrap();
         result
+    }
+
+    #[test]
+    fn readiness_file_is_close_on_exec_in_parent() {
+        let ready = ready_file().unwrap();
+        // SAFETY: ready owns this descriptor.
+        let flags = unsafe { libc::fcntl(ready.as_raw_fd(), libc::F_GETFD) };
+        assert!(flags >= 0 && flags & libc::FD_CLOEXEC != 0);
+    }
+
+    #[test]
+    fn expired_locker_request_never_launches() {
+        let path = script("expired", "rm -- \"$0\"; exec sleep 2");
+        let result = start_locker(&path, "f9eef1", "#a64368", Duration::ZERO);
+        assert_eq!(result.unwrap_err().code, "lock-unconfirmed");
+        assert!(path.exists(), "expired request launched the locker");
+        fs::remove_file(path).unwrap();
     }
 
     #[test]
