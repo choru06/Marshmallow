@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Three-finger horizontal viewport swipe. Pure policy, independent of input backend.
+//! Touchpad swipe policies: the three-finger viewport swipe and the three/four-finger
+//! desktop swipe. Pure policy, independent of input backend.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AxisLock {
     Pending,
@@ -150,6 +151,95 @@ impl ViewportSwipe {
         let pages = ((dx.abs() + projection) / self.width).round()
             .clamp(1.0, f64::from(available)) as i8;
         Some(if dx < 0.0 { pages } else { -pages })
+    }
+}
+
+/// What a completed three/four-finger touchpad swipe asks the desktop to do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DesktopAction {
+    OpenOverview,
+    CloseOverview,
+    NextWorkspace,
+    PreviousWorkspace,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DesktopAxis {
+    Pending,
+    Horizontal,
+    Vertical,
+}
+
+/// Next or previous workspace, clamped to `1..=9`; `None` at either edge.
+pub fn step_workspace(current: u8, forward: bool) -> Option<u8> {
+    if !(1..=9).contains(&current) { return None; }
+    if forward { (current < 9).then(|| current + 1) } else { (current > 1).then(|| current - 1) }
+}
+
+/// Three/four-finger desktop swipe. Pure policy: it only accumulates motion
+/// and decides the action; the shell validates and performs it. Swipe left
+/// (negative `dx`) goes to the next workspace, exactly like `ViewportSwipe`
+/// reveals content to the right.
+#[derive(Debug)]
+pub struct DesktopSwipe {
+    device: String,
+    /// Three-finger swipes in a viewport layout keep horizontal motion for
+    /// `ViewportSwipe`; only the vertical Overview gesture applies.
+    vertical_only: bool,
+    /// Overview is open: only the downward close gesture applies.
+    overview_open: bool,
+    dx: f64,
+    dy: f64,
+    axis: DesktopAxis,
+    invalid: bool,
+}
+
+impl DesktopSwipe {
+    pub const DEADZONE: f64 = 14.0;
+    pub const AXIS_RATIO: f64 = 1.25;
+    pub const VERTICAL_COMMIT: f64 = 55.0;
+    pub const HORIZONTAL_COMMIT: f64 = 60.0;
+    const BOUND: f64 = 4000.0;
+
+    pub fn new(device: String, fingers: u32, vertical_only: bool, overview_open: bool) -> Option<Self> {
+        if !(3..=4).contains(&fingers) { return None; }
+        Some(Self { device, vertical_only, overview_open, dx: 0.0, dy: 0.0, axis: DesktopAxis::Pending, invalid: false })
+    }
+
+    pub fn owns_device(&self, device: &str) -> bool { self.device == device }
+
+    pub fn update(&mut self, dx: f64, dy: f64) {
+        if self.invalid { return; }
+        if !dx.is_finite() || !dy.is_finite() {
+            // A malformed sample taints the whole physical transaction.
+            self.invalid = true;
+            return;
+        }
+        self.dx = (self.dx + dx).clamp(-Self::BOUND, Self::BOUND);
+        self.dy = (self.dy + dy).clamp(-Self::BOUND, Self::BOUND);
+        if self.axis != DesktopAxis::Pending { return; }
+        if self.dx.abs().max(self.dy.abs()) < Self::DEADZONE { return; }
+        if self.dy.abs() > self.dx.abs() * Self::AXIS_RATIO {
+            self.axis = DesktopAxis::Vertical;
+        } else if self.dx.abs() > self.dy.abs() * Self::AXIS_RATIO {
+            self.axis = DesktopAxis::Horizontal;
+        }
+    }
+
+    /// The action for the gesture's terminal event. Cancelled, invalid,
+    /// undecided or short swipes do nothing.
+    pub fn action(&self, cancelled: bool) -> Option<DesktopAction> {
+        if cancelled || self.invalid { return None; }
+        match self.axis {
+            DesktopAxis::Vertical if !self.overview_open && self.dy <= -Self::VERTICAL_COMMIT => Some(DesktopAction::OpenOverview),
+            DesktopAxis::Vertical if self.overview_open && self.dy >= Self::VERTICAL_COMMIT => Some(DesktopAction::CloseOverview),
+            DesktopAxis::Horizontal if !self.vertical_only && !self.overview_open => {
+                if self.dx <= -Self::HORIZONTAL_COMMIT { Some(DesktopAction::NextWorkspace) }
+                else if self.dx >= Self::HORIZONTAL_COMMIT { Some(DesktopAction::PreviousWorkspace) }
+                else { None }
+            }
+            _ => None,
+        }
     }
 }
 
@@ -465,5 +555,111 @@ mod tests {
         let mut fresh = ViewportSwipe::new("pad".into(), 1000, 1, 1, 100).unwrap();
         fresh.update(-240.0, 0.0, 120);
         assert_eq!(fresh.target(false, 120), Some(1));
+    }
+
+    fn desktop(fingers: u32) -> DesktopSwipe { DesktopSwipe::new("pad".into(), fingers, false, false).unwrap() }
+
+    fn drag(swipe: &mut DesktopSwipe, dx: f64, dy: f64) {
+        for _ in 0..10 { swipe.update(dx / 10.0, dy / 10.0); }
+    }
+
+    #[test]
+    fn desktop_swipe_up_opens_and_down_closes_overview() {
+        for fingers in [3, 4] {
+            let mut up = desktop(fingers);
+            drag(&mut up, 3.0, -80.0);
+            assert_eq!(up.action(false), Some(DesktopAction::OpenOverview));
+            // An open Overview only listens for the downward close.
+            let mut down = DesktopSwipe::new("pad".into(), fingers, false, true).unwrap();
+            drag(&mut down, -3.0, 80.0);
+            assert_eq!(down.action(false), Some(DesktopAction::CloseOverview));
+            let mut wrong_way = DesktopSwipe::new("pad".into(), fingers, false, true).unwrap();
+            drag(&mut wrong_way, 0.0, -80.0);
+            assert_eq!(wrong_way.action(false), None);
+            let mut closed_down = desktop(fingers);
+            drag(&mut closed_down, 0.0, 80.0);
+            assert_eq!(closed_down.action(false), None);
+        }
+    }
+
+    #[test]
+    fn desktop_swipe_left_is_next_and_right_is_previous_like_viewport_swipe() {
+        for fingers in [3, 4] {
+            let mut left = desktop(fingers);
+            drag(&mut left, -90.0, 4.0);
+            assert_eq!(left.action(false), Some(DesktopAction::NextWorkspace));
+            let mut right = desktop(fingers);
+            drag(&mut right, 90.0, -4.0);
+            assert_eq!(right.action(false), Some(DesktopAction::PreviousWorkspace));
+        }
+        // Same sign convention as the viewport swipe: leftward is "next".
+        let mut page = ViewportSwipe::new("pad".into(), 1000, 4, 4, 0).unwrap();
+        page.update(-600.0, 0.0, 10);
+        assert!(page.target(false, 500).unwrap() > 0);
+    }
+
+    #[test]
+    fn desktop_swipe_ignores_small_cancelled_and_undecided_motion() {
+        let mut small = desktop(3);
+        drag(&mut small, -10.0, 2.0);
+        assert_eq!(small.action(false), None, "inside the deadzone");
+        let mut short = desktop(3);
+        drag(&mut short, -40.0, 0.0);
+        assert_eq!(short.action(false), None, "locked but short of the commit distance");
+        let mut short_up = desktop(3);
+        drag(&mut short_up, 0.0, -40.0);
+        assert_eq!(short_up.action(false), None);
+        let mut cancelled = desktop(4);
+        drag(&mut cancelled, -120.0, 0.0);
+        assert_eq!(cancelled.action(true), None);
+        let mut diagonal = desktop(3);
+        drag(&mut diagonal, -100.0, -100.0);
+        assert_eq!(diagonal.action(false), None, "ambiguous diagonals never lock an axis");
+    }
+
+    #[test]
+    fn desktop_swipe_axis_lock_is_sticky() {
+        let mut swipe = desktop(3);
+        drag(&mut swipe, 0.0, -20.0);
+        // Later sideways motion cannot turn a vertical swipe into a workspace switch.
+        drag(&mut swipe, -300.0, 0.0);
+        assert_eq!(swipe.action(false), None);
+    }
+
+    #[test]
+    fn desktop_swipe_non_finite_input_invalidates_the_whole_sequence() {
+        for (dx, dy) in [(f64::NAN, 0.0), (0.0, f64::INFINITY), (f64::NEG_INFINITY, f64::NAN)] {
+            let mut swipe = desktop(3);
+            drag(&mut swipe, -100.0, 0.0);
+            swipe.update(dx, dy);
+            drag(&mut swipe, -100.0, 0.0);
+            assert_eq!(swipe.action(false), None);
+        }
+    }
+
+    #[test]
+    fn desktop_swipe_requires_three_or_four_fingers_and_respects_layout_ownership() {
+        for fingers in [0, 1, 2, 5, 10] {
+            assert!(DesktopSwipe::new("pad".into(), fingers, false, false).is_none());
+        }
+        // Viewport layouts keep three-finger horizontal motion for ViewportSwipe.
+        let mut layout = DesktopSwipe::new("pad".into(), 3, true, false).unwrap();
+        drag(&mut layout, -120.0, 0.0);
+        assert_eq!(layout.action(false), None);
+        let mut vertical = DesktopSwipe::new("pad".into(), 3, true, false).unwrap();
+        drag(&mut vertical, 0.0, -120.0);
+        assert_eq!(vertical.action(false), Some(DesktopAction::OpenOverview));
+        assert!(desktop(3).owns_device("pad") && !desktop(3).owns_device("other"));
+    }
+
+    #[test]
+    fn workspace_stepping_clamps_at_one_and_nine() {
+        assert_eq!(step_workspace(1, false), None);
+        assert_eq!(step_workspace(1, true), Some(2));
+        assert_eq!(step_workspace(5, false), Some(4));
+        assert_eq!(step_workspace(8, true), Some(9));
+        assert_eq!(step_workspace(9, true), None);
+        assert_eq!(step_workspace(0, true), None);
+        assert_eq!(step_workspace(10, false), None);
     }
 }

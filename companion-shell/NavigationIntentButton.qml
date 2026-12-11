@@ -11,18 +11,46 @@ TouchButton {
     property bool armed: false
     property bool invalidated: false
     property string heldIntent: ""
-    onActionIntentChanged: if (armed && actionIntent !== heldIntent) invalidated = true
+    property double intentRevision: 0
+    property bool finishing: false
+    function retireIntent() {
+        intentRevision += 1;
+        if (armed) invalidated = true;
+    }
+    onActionIntentChanged: retireIntent()
+    onEnabledChanged: if (!enabled) retireIntent()
+    onVisibleChanged: if (!visible) retireIntent()
     function resetIntent() {
         armed=false; invalidated=false; heldIntent="";
     }
     onPressed: {
-        heldIntent=actionIntent; invalidated=heldIntent===""; armed=true;
+        if (finishing) return;
+        const revision = intentRevision;
+        const expected = actionIntent;
+        heldIntent=expected;
+        invalidated=expected==="";
+        armed=true;
+        if (revision !== intentRevision) invalidated=true;
     }
-    onCanceled: resetIntent()
-    onClicked: {
-        const valid=Intent.accepts(armed ? heldIntent : "",actionIntent,invalidated)
-            && (!armed || heldIntent!=="");
+    onCanceled: {
+        retireIntent();
         resetIntent();
-        if (valid) intentAccepted();
+    }
+    onClicked: {
+        if (finishing) return;
+        const revision = intentRevision;
+        const expected = actionIntent;
+        const valid=Intent.accepts(armed ? heldIntent : "",expected,invalidated)
+            && (!armed || heldIntent!=="");
+        finishing=true;
+        try {
+            resetIntent();
+            // Reset notifications can synchronously replace or restore the
+            // selected row. Dispatch only the still-current authorization.
+            if (valid && revision===intentRevision && expected===actionIntent
+                    && enabled && visible) intentAccepted();
+        } finally {
+            finishing=false;
+        }
     }
 }

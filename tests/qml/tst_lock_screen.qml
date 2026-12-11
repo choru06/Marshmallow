@@ -724,6 +724,35 @@ TestCase {
         compare(config.lockProvider, "swaylock");
     }
 
+    function test_sleep_guard_keeps_pending_native_lock_data() {
+        return [{tag: "provider-switch", retire: "provider"},
+                {tag: "capability-loss", retire: "capability"}];
+    }
+
+    function test_sleep_guard_keeps_pending_native_lock(data) {
+        config.applyOptions({lockProvider: "native"});
+        const router = makeRouter(true);
+        compare(router.lockForSleep(), "pending");
+        compare(router.nativeLock.locks, 1);
+        if (data.retire === "provider")
+            config.applyOptions({lockProvider: "swaylock"});
+        else
+            router.nativeLock.available = false;
+        compare(router.effective, "swaylock");
+        verify(lock.locked);
+        compare(router.lockState, "pending");
+        compare(router.lockForSleep(), "pending");
+        compare(router.nativeLock.locks, 1);
+        compare(router.lastRequest, []);
+        lock.secure = true;
+        compare(router.lockForSleep(), "secure");
+        compare(router.nativeLock.locks, 1);
+        verify(router.sessionRequest("unlock"));
+        verify(!lock.locked);
+        compare(router.lockForSleep(), "unavailable");
+        compare(router.nativeLock.locks, 1);
+    }
+
     function test_sleep_guard_ipc_and_logind_requests() {
         config.applyOptions({lockProvider: "native"});
         const router = makeRouter(true);

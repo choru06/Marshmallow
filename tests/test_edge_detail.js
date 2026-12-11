@@ -130,3 +130,27 @@ test("pores are finite, separated and stay in the straight-edge gutter", () => {
         assert.deepEqual(Array.from(edge.porePlan(...args,true)),[]);
     assert.ok(JSON.stringify(edge.porePlan(420,12,10,0,true))!==JSON.stringify(edge.porePlan(420,12,10,1,true)));
 });
+
+test("pore seed work is bounded across resize, band and quality changes", () => {
+    const vm = require("node:vm");
+    const fresh = require("./qml_js_loader")("EdgeDetail.js");
+    vm.runInContext(`var imulCalls=0; const oldImul=Math.imul;
+        Math.imul=(...args)=>{imulCalls++;return oldImul(...args);};`, fresh);
+    assert.equal(fresh.porePlan(12, 12, 4, 0, true).length, 0);
+    assert.equal(fresh.imulCalls, 0);
+    for (const side of [0,1,2,3])
+        assert.equal(fresh.porePlan(7680, 8, 10, side, true).length, 18);
+    assert.equal(fresh.imulCalls, 144);
+    const before = fresh.porePlan(420, 12, 7, 0, true);
+    const expected = JSON.stringify(before);
+    before[0].u = -1;
+    before[0].width = -1;
+    before.pop();
+    for (const side of [0,1,2,3])
+        for (const band of [4, 5.25, 10])
+            for (const detail of [false,true])
+                for (const length of [72, 260, 420, 1920, 7680])
+                    fresh.porePlan(length, 12, band, side, detail);
+    assert.equal(fresh.imulCalls, 144, "resize must not recompute stable material seeds");
+    assert.equal(JSON.stringify(fresh.porePlan(420, 12, 7, 0, true)), expected);
+});

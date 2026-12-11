@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 import importlib.util
 import json
 import os
 import random
 from pathlib import Path
 import struct
+import subprocess
 import sys
 import unittest
 from unittest.mock import Mock, patch
@@ -186,7 +187,7 @@ class MicrophoneTest(unittest.TestCase):
         with patch.object(meter.subprocess, "Popen", return_value=child), \
              patch.object(meter, "audio_clock", side_effect=lambda: now[0]), \
              patch.object(meter, "capture_timer", return_value=nullcontext(None)), \
-             patch.object(meter.select, "select", side_effect=[([], [], []), ([9], [], [])]), \
+             patch.object(meter.select, "select", side_effect=[([], [], []), ([], [], []), ([9], [], [])]), \
              patch.object(meter.os, "read", return_value=bytes(meter.BLOCK)), \
              patch.object(meter, "peak_percent", side_effect=peak):
             self.assertEqual(meter.measure(["pw-record"], 0, events.append), "no-samples")
@@ -253,6 +254,59 @@ class PeakWorkTests(unittest.TestCase):
             # Other buffer objects retain the previous general buffer contract.
             self.assertEqual(meter.peak_percent(memoryview(pcm)), expected)
 
+
+
+class MicrophoneAdmissionTests(unittest.TestCase):
+    def test_cancel_or_eof_during_timer_setup_never_spawns(self):
+        for cancel in ('command', 'eof'):
+            with self.subTest(cancel=cancel):
+                reader, writer = os.pipe()
+                try:
+                    real_timer = meter.capture_timer
+
+                    @contextmanager
+                    def cancelled_timer(deadline):
+                        nonlocal writer
+                        with real_timer(deadline) as timer:
+                            if cancel == 'command':
+                                os.write(writer, b'STOP')
+                            else:
+                                os.close(writer)
+                                writer = None
+                            yield timer
+
+                    with patch.object(meter, 'capture_timer', cancelled_timer), \
+                            patch.object(meter.subprocess, 'Popen', wraps=subprocess.Popen) as spawn:
+                        reason = meter.measure([sys.executable, '-c', 'import time; time.sleep(10)'],
+                                               reader, lambda _: self.fail('unexpected audio'))
+                    self.assertEqual(reason, 'stopped')
+                    self.assertEqual(spawn.call_count, 0)
+                finally:
+                    os.close(reader)
+                    if writer is not None:
+                        os.close(writer)
+
+    def test_expiry_during_recorder_preparation_never_spawns(self):
+        reader, writer = os.pipe()
+        now = [100.0]
+        real_cdll = meter.ctypes.CDLL
+
+        def resumed(*args, **kwargs):
+            value = real_cdll(*args, **kwargs)
+            now[0] += 11
+            return value
+
+        try:
+            with patch.object(meter, 'audio_clock', side_effect=lambda: now[0]), \
+                    patch.object(meter.ctypes, 'CDLL', side_effect=resumed), \
+                    patch.object(meter.subprocess, 'Popen', wraps=subprocess.Popen) as spawn:
+                reason = meter.measure([sys.executable, '-c', 'import time; time.sleep(10)'],
+                                       reader, lambda _: self.fail('unexpected audio'))
+            self.assertEqual(reason, 'no-samples')
+            self.assertEqual(spawn.call_count, 0)
+        finally:
+            os.close(reader)
+            os.close(writer)
 
 
 if __name__ == "__main__":

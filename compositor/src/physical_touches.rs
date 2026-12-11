@@ -59,6 +59,11 @@ impl PhysicalTouches {
         forward
     }
 
+    /// Cancel delivery without forgetting any still-held physical contacts.
+    pub(crate) fn drain(&mut self) {
+        self.draining = !self.devices.is_empty();
+    }
+
     pub(crate) fn reset(&mut self) { *self = Self::default(); }
 }
 
@@ -109,6 +114,23 @@ mod tests {
         s.reset();
         assert_eq!(s.up("a", slot(0)), None);
     }
+    #[test]
+    fn explicit_drain_preserves_every_physical_contact_until_release_or_removal() {
+        let mut s = PhysicalTouches::default();
+        s.drain();
+        assert_eq!(s.down("a", slot(0)), Some(slot(0)));
+        assert_eq!(s.down("b", slot(0)), Some(slot(1)));
+        s.drain();
+        assert_eq!(s.motion("a", slot(0)), None);
+        assert_eq!(s.up("a", slot(0)), None);
+        assert_eq!(s.down("a", slot(0)), None);
+        assert!(!s.cancel_device("b"));
+        assert_eq!(s.down("c", slot(0)), None);
+        assert_eq!(s.up("a", slot(0)), None);
+        assert_eq!(s.up("c", slot(0)), None);
+        assert_eq!(s.down("a", slot(0)), Some(slot(0)));
+    }
+
     #[test]
     fn sparse_collisions_reuse_the_lowest_free_signed_wire_id() {
         let mut s = PhysicalTouches::default();

@@ -1,5 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
+import "ThemeCatalog.js" as Catalog
 import QtQuick.Layouts
 import "WidgetLayout.js" as WidgetLayout
 import "motion.js" as Motion
@@ -301,7 +302,7 @@ FocusScope {
         readonly property real heightWithoutSettings: implicitHeight - header.implicitHeight + headerTitle.implicitHeight
         readonly property real heightWithSettings: implicitHeight - header.implicitHeight
             + Math.max(headerTitle.implicitHeight, settingsButton.implicitHeight)
-        radius: 16
+        radius: Catalog.roleRadius(board.theme,"widget",16)
         readonly property color milk: typeof board.theme.surfaceColor === "function"
             ? board.theme.surfaceColor(false, "widget") : board.theme.card
         color: Qt.rgba(milk.r, milk.g, milk.b,

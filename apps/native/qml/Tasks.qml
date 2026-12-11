@@ -13,6 +13,11 @@ MallowWindow {
     property string project: ""
     property string today: host.taskToday()
     property string status: ""
+    property string viewError: ""
+    property string snapshotScope: ""
+    readonly property string currentScope: JSON.stringify([today,mode,project,search.text])
+    readonly property bool viewReady: host.tasksAvailable && !viewError && snapshotScope === currentScope && !search.inputMethodComposing
+    readonly property var displayedRows: viewError && snapshotScope !== currentScope ? [] : snapshot.rows
     property bool selecting: false
     property var selectedRows: ({})
     readonly property int selectedCount: Object.keys(selectedRows).length
@@ -25,6 +30,7 @@ MallowWindow {
         {key:"done", name:qsTr("완료")}, {key:"all", name:qsTr("미완료 전체")}]
     readonly property bool wide: width >= 760
     function refresh() {
+        if (search.inputMethodComposing) return false
         debounce.stop()
         today = host.taskToday()
         let result = host.taskView(mode, project, search.text)
@@ -32,13 +38,26 @@ MallowWindow {
             project = ""
             result = host.taskView(mode, project, search.text)
         }
-        snapshot = result.ok ? result.value : {rows: [], counts: {}, projects: []}
+        if (!result.ok) {
+            // Keep the last complete observation. Only display its rows when
+            // they still belong to this exact day/filter/query.
+            viewError = result.error || qsTr("저장소를 확인하세요.")
+            if (snapshotScope !== currentScope) {
+                selectedRows = ({})
+                expandedTask = ""
+            }
+            return false
+        }
+        snapshot = result.value
+        snapshotScope = currentScope
         const retained = ({})
         for (const row of snapshot.rows) {
             if (selectedRows[row.id] === row.revision && !row.done) retained[row.id] = row.revision
         }
         selectedRows = retained
-        status = result.ok ? "" : result.error
+        viewError = ""
+        status = ""
+        return true
     }
     function choose(key) {
         selecting = false
@@ -52,6 +71,7 @@ MallowWindow {
         return mode === "today" ? host.taskDateOffset(0) : mode === "upcoming" ? host.taskDateOffset(1) : ""
     }
     function toggleAllVisible() {
+        if (!viewReady) return
         const next = ({})
         if (!allVisibleSelected) {
             for (const row of snapshot.rows) if (!row.done) next[row.id] = row.revision
@@ -59,11 +79,11 @@ MallowWindow {
         selectedRows = next
     }
     function newTask() {
-        if (!host.tasksAvailable || editor.visible) return
+        if (!viewReady || editor.visible) return
         editor.edit(null, mode === "projects" ? project : "", creationDate())
     }
     function toggleSelection(row) {
-        if (row.done) return
+        if (!viewReady || row.done) return
         const next = Object.assign({}, selectedRows)
         if (next[row.id] !== undefined) delete next[row.id]
         else next[row.id] = row.revision
@@ -73,6 +93,7 @@ MallowWindow {
         return Object.keys(selectedRows).map(id => ({id:id, revision:selectedRows[id]}))
     }
     function scheduleSelected(planned, savedRows) {
+        if (!viewReady) return
         const rows = savedRows || selectionSnapshot()
         const result = host.rescheduleTasks(rows, planned)
         refresh()
@@ -80,7 +101,7 @@ MallowWindow {
         else status = result.error
     }
     function addQuick() {
-        if (!host.tasksAvailable || mode === "done" || !quickTitle.text.trim() || quickTitle.inputMethodComposing) return
+        if (!viewReady || mode === "done" || !quickTitle.text.trim() || quickTitle.inputMethodComposing) return
         if (mode === "projects" && !project) return
         const planned = creationDate()
         const result = host.quickAddTask(quickTitle.text, mode === "projects" ? project : "", planned)
@@ -90,6 +111,7 @@ MallowWindow {
         status = qsTr("할 일을 추가했습니다.")
     }
     function changeDone(row) {
+        if (!viewReady) return
         const result = host.completeTask(row.id, row.revision, !row.done)
         refresh()
         if (!result.ok) status = result.error
@@ -99,7 +121,7 @@ MallowWindow {
         }
     }
     function undoCompletion() {
-        if (!completionUndo) return
+        if (!viewReady || !completionUndo) return
         const previous = completionUndo
         completionUndo = null
         const result = host.completeTask(previous.id, previous.revision, previous.done)
@@ -107,9 +129,10 @@ MallowWindow {
         status = result.ok ? qsTr("완료 상태를 복구했습니다.") : result.error
     }
     function toggleItem(row, index) {
+        if (!viewReady) return
         const result = host.toggleTaskItem(row.id, row.revision, index)
         refresh()
-        if (!result.ok) status = result.error
+        status = result.ok ? qsTr("체크리스트를 변경했습니다.") : result.error
     }
     Component.onCompleted: refresh()
     onActiveChanged: if (active && !editor.visible && !scheduleDialog.visible) refresh()
@@ -137,7 +160,7 @@ MallowWindow {
         parent: Overlay.overlay
         theme: root.theme
         host: root.host
-        onCommitted: root.refresh()
+        onCommitted: { root.refresh(); root.status = qsTr("할 일 변경을 저장했습니다.") }
     }
     PlanningDateDialog {
         id: scheduleDialog
@@ -152,7 +175,7 @@ MallowWindow {
             : qsTr("%1개 할 일 · 날짜 YYYY-MM-DD · 비우면 날짜 없음").arg(savedRows.length)
         fieldName: "taskBatchDate"
         fieldLabel: qsTr("선택한 할 일 예정일")
-        dateAccepted: savedRows.length > 0 && root.host.validTaskDate(dateText.trim())
+        dateAccepted: root.viewReady && savedRows.length > 0 && root.host.validTaskDate(dateText.trim())
         onAccepted: root.scheduleSelected(dateText.trim(), savedRows)
     }
     PlanningBackupDialog {
@@ -164,7 +187,7 @@ MallowWindow {
     }
     Shortcut {
         sequences: [StandardKey.New]
-        enabled: !backupDialog.visible && !editor.visible && !scheduleDialog.visible && root.host.tasksAvailable
+        enabled: !backupDialog.visible && !editor.visible && !scheduleDialog.visible && root.viewReady
         onActivated: root.newTask()
     }
     Shortcut {
@@ -201,7 +224,7 @@ MallowWindow {
                 text: qsTr("새 할 일")
                 objectName: "taskNew"
                 primary: true
-                enabled: root.host.tasksAvailable
+                enabled: root.viewReady
                 onClicked: root.newTask()
             }
         }
@@ -228,8 +251,9 @@ MallowWindow {
                         objectName: "taskMode_" + modelData.key
                         text: (!root.wide && modelData.key === "inbox" ? qsTr("받은함")
                             : !root.wide && modelData.key === "all" ? qsTr("미완료") : modelData.name)
-                            + " " + (root.snapshot.counts[modelData.key] || 0)
-                        Accessible.name: modelData.name + " " + (root.snapshot.counts[modelData.key] || 0)
+                            + (root.snapshotScope ? " " + (root.snapshot.counts[modelData.key] || 0) : " —")
+                        Accessible.name: modelData.name + (root.snapshotScope ? " " + (root.snapshot.counts[modelData.key] || 0) : qsTr(" · 조회 전"))
+                        Accessible.description: root.viewError && root.snapshotScope ? qsTr("마지막 정상 조회 기준") : ""
                         primary: root.mode === modelData.key
                         onClicked: root.choose(modelData.key)
                     }
@@ -275,7 +299,7 @@ MallowWindow {
                         Layout.fillWidth: true
                         maximumLength: 160
                         placeholderText: root.mode === "projects" && !root.project ? qsTr("프로젝트 먼저 선택") : qsTr("할 일 바로 추가")
-                        enabled: root.host.tasksAvailable && (root.mode !== "projects" || !!root.project)
+                        enabled: root.viewReady && (root.mode !== "projects" || !!root.project)
                         Accessible.name: placeholderText
                         onAccepted: root.addQuick()
                     }
@@ -286,6 +310,7 @@ MallowWindow {
                         text: root.selecting ? qsTr("취소") : qsTr("선택")
                         checkable: true
                         checked: root.selecting
+                        enabled: root.viewReady || root.selecting
                         onClicked: { root.selecting = checked; root.selectedRows = ({}) }
                     }
                 }
@@ -299,26 +324,48 @@ MallowWindow {
                         text: root.allVisibleSelected ? qsTr("전체 해제") : qsTr("전체 선택")
                         Accessible.name: text + qsTr(" · %1개 선택됨").arg(root.selectedCount)
                         Layout.fillWidth: true
-                        enabled: root.snapshot.rows.some(row => !row.done)
+                        enabled: root.viewReady && root.snapshot.rows.some(row => !row.done)
                         onClicked: root.toggleAllVisible()
                     }
-                    MallowButton { theme: root.theme; text: qsTr("오늘"); Layout.fillWidth: true; enabled: root.selectedCount > 0; onClicked: root.scheduleSelected(root.host.taskDateOffset(0)) }
-                    MallowButton { theme: root.theme; text: qsTr("내일"); Layout.fillWidth: true; enabled: root.selectedCount > 0; onClicked: root.scheduleSelected(root.host.taskDateOffset(1)) }
-                    MallowButton { theme: root.theme; objectName: "taskBatchSchedule"; text: qsTr("날짜…"); Layout.fillWidth: true; enabled: root.selectedCount > 0; onClicked: { scheduleDialog.savedRows = root.selectionSnapshot(); scheduleDialog.dateText = root.today; scheduleDialog.open() } }
+                    MallowButton { theme: root.theme; text: qsTr("오늘"); Layout.fillWidth: true; enabled: root.viewReady && root.selectedCount > 0; onClicked: root.scheduleSelected(root.host.taskDateOffset(0)) }
+                    MallowButton { theme: root.theme; text: qsTr("내일"); Layout.fillWidth: true; enabled: root.viewReady && root.selectedCount > 0; onClicked: root.scheduleSelected(root.host.taskDateOffset(1)) }
+                    MallowButton { theme: root.theme; objectName: "taskBatchSchedule"; text: qsTr("날짜…"); Layout.fillWidth: true; enabled: root.viewReady && root.selectedCount > 0; onClicked: { scheduleDialog.savedRows = root.selectionSnapshot(); scheduleDialog.dateText = root.today; scheduleDialog.open() } }
                 }
                 MallowButton {
                     theme: root.theme
                     text: qsTr("최근 완료 변경 실행 취소")
                     Layout.fillWidth: true
                     visible: root.completionUndo !== null
+                    enabled: root.viewReady
                     onClicked: root.undoCompletion()
                 }
-                MallowLabel {
-                    theme: root.theme
+                RowLayout {
                     Layout.fillWidth: true
-                    text: root.selecting ? qsTr("%1개 선택됨").arg(root.selectedCount) + (root.status ? " · " + root.status : "") : root.status || (root.snapshot.rows.length ? qsTr("%1개 할 일").arg(root.snapshot.rows.length) : qsTr("할 일이 없습니다."))
-                    textFormat: Text.PlainText
-                    objectName: "taskStatus"
+                    MallowLabel {
+                        theme: root.theme
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        text: root.viewError
+                            ? [root.status, qsTr("목록을 다시 읽지 못했습니다."),
+                               root.snapshotScope === root.currentScope ? qsTr("이전 목록 유지") : "",
+                               root.viewError].filter(value => value).join(" · ")
+                            : !root.viewReady ? qsTr("목록 갱신 중…")
+                            : root.selecting ? qsTr("%1개 선택됨").arg(root.selectedCount) + (root.status ? " · " + root.status : "")
+                            : root.status || (root.snapshot.rows.length ? qsTr("%1개 할 일").arg(root.snapshot.rows.length) : qsTr("할 일이 없습니다."))
+                        textFormat: Text.PlainText
+                        wrapMode: Text.WrapAtWordBoundaryOrAnywhere
+                        Accessible.role: root.viewError ? Accessible.AlertMessage : Accessible.StaticText
+                        objectName: "taskStatus"
+                    }
+                    MallowButton {
+                        theme: root.theme
+                        objectName: "taskRetryView"
+                        text: qsTr("다시 읽기")
+                        Accessible.name: qsTr("저장된 할 일 목록 다시 읽기")
+                        visible: !!root.viewError
+                        enabled: root.host.tasksAvailable && !search.inputMethodComposing
+                        onClicked: if (root.refresh()) search.forceActiveFocus()
+                    }
                 }
                 ListView {
                     id: tasks
@@ -326,7 +373,7 @@ MallowWindow {
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     clip: true
-                    model: root.snapshot.rows
+                    model: root.displayedRows
                     spacing: 4
                     ScrollBar.vertical: ScrollBar {}
                     delegate: ColumnLayout {
@@ -344,13 +391,14 @@ MallowWindow {
                             objectName: "taskDone" + row.index
                             text: root.selecting ? (root.selectedRows[row.modelData.id] !== undefined ? "✓" : "□") : row.modelData.done ? "✓" : "○"
                             Accessible.name: root.selecting ? qsTr("선택: %1").arg(row.modelData.title) : row.modelData.done ? qsTr("완료 취소: %1").arg(row.modelData.title) : qsTr("완료: %1").arg(row.modelData.title)
-                            enabled: !root.selecting || !row.modelData.done
+                            enabled: root.viewReady && (!root.selecting || !row.modelData.done)
                             onClicked: root.selecting ? root.toggleSelection(row.modelData) : root.changeDone(row.modelData)
                         }
                         MallowButton {
                             theme: root.theme
                             id: editButton
                             objectName: "taskEdit" + row.index
+                            enabled: root.viewReady
                             Layout.fillWidth: true
                             Layout.minimumHeight: 64
                             text: row.modelData.title
@@ -376,7 +424,7 @@ MallowWindow {
                                     elide: Text.ElideRight
                                 }
                             }
-                            onClicked: root.selecting ? root.toggleSelection(row.modelData) : editor.edit(row.modelData, "", "")
+                            onClicked: if (root.viewReady) { if (root.selecting) root.toggleSelection(row.modelData); else editor.edit(row.modelData, "", "") }
                         }
                         MallowButton {
                             theme: root.theme
@@ -395,6 +443,7 @@ MallowWindow {
                                 Layout.fillWidth: true
                                 text: (modelData.done ? "✓ " : "□ ") + modelData.title
                                 Accessible.name: (modelData.done ? qsTr("체크 해제: ") : qsTr("체크 완료: ")) + modelData.title
+                                enabled: root.viewReady
                                 onClicked: root.toggleItem(row.modelData, index)
                             }
                         }

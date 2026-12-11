@@ -76,4 +76,4 @@ compositor, Quickshell, Rust daemon, 기타 같은 조건의 필수 helper PID�
 
 동일 장비/환경/작업/셸 revision을 context에 기록한다. baseline은 기존 Plasma를 포함한다. 각 후보의 버전, 6개 필수 조건과 결과 증빙, 6개 평가 점수(0~5) 및 근거를 입력한다. samples에는 서로 다른 측정 ID와 idleCpuPercent, pssKiB, frameP95Ms, frameP99Ms, switchP95Ms, powerWatts를 넣는다. 미측정값은 null이다. 각 지표가 3회 이상 수집됐을 때만 중앙값을 계산한다. 모든 필수 조건에 증빙이 있고 baseline과 후보가 반복 측정을 충족해야만 점수가 계산된다. 근거가 있는 필수 조건 실패만 후보 제외로 인정한다. selectionReady는 선택 자료가 모두 준비됐다는 뜻이며 자동으로 기본 컴포지터를 변경하지 않는다. 동점과 실사용 결함을 최종 검토한다.
 
-5개 후보의 배율/회전은 outputctl.py의 읽기·미리보기·관리형 단일 출력 적용을 이용해 검증할 수 있다. 자동 회전/터치 좌표 동기화는 실제 별도 시나리오에서 확인한다.
+5개 후보의 배율/회전은 `marshmallow-daemon --outputctl`의 읽기·미리보기·관리형 단일 출력 적용을 이용해 검증할 수 있다. 자동 회전/터치 좌표 동기화는 실제 별도 시나리오에서 확인한다.

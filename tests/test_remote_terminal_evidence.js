@@ -4,10 +4,10 @@ const source=fs.readFileSync(path.join(__dirname,"../companion-shell/RemoteState
 function fixture(){
     const notices=[];
     const s={phase:"connecting",statusText:"connecting",errorMessage:"",activeBrightness:-1,
-        sessionProcess:{running:true,finishedReported:false,exitObserved:false,terminal:null,exitCode:-1,exitStatus:-1,environment:{}},
+        sessionLaunchGate:{attempt:null,finishing:false},sessionProcess:{running:true,ticket:1,processId:1234,signals:0,signal(){this.signals++;},finishedReported:false,exitObserved:false,terminal:null,exitCode:-1,exitStatus:-1,environment:{}},
         sessionLaunchCheck:{stop(){},restart(){}},sessionDrain:{running:false,stop(){this.running=false},restart(){this.running=true}},notified:m=>notices.push(m),refresh(){}};
     Object.defineProperty(s,"active",{get:()=>s.phase!=="idle"});
-    const names=["finishSession","observeSessionStopped","finishObservedSession","handleSessionLine"].filter(n=>source.includes("    function "+n+"("));
+    const names=["finishSession","observeSessionStopped","finishObservedSession","handleSessionLine","sessionCurrent","signalSession","disconnect"].filter(n=>source.includes("    function "+n+"("));
     const functions=names.map(n=>{const i=source.indexOf("    function "+n+"(");return source.slice(i,source.indexOf("\n    }",i)+6)}).join("\n");
     Object.assign(s,new Function("s","with(s){"+functions+";return {"+names.join(",")+"};}")(s));
     const terminal=(ok,message)=>s.handleSessionLine(JSON.stringify({event:"finished",ok,message}));
@@ -44,4 +44,23 @@ test("running false after an expired drain establishes a fresh bounded drain",()
     if(s.observeSessionStopped)s.observeSessionStopped();else s.finishObservedSession();
     assert.equal(s.sessionDrain.running,true);
     assert.equal(s.phase,"connecting");
+});
+
+test("cancel during a progress property notification cannot be overwritten",()=>{
+    for(const field of ["phase","activeServer","activeMonitor","activeDpi","activeCodec","activeBrightness"]){
+        const {s}=fixture();let value=s[field],armed=true;
+        Object.defineProperty(s,field,{get:()=>value,set:v=>{
+            value=v;if(armed){armed=false;s.disconnect();}
+        }});
+        s.handleSessionLine(JSON.stringify({event:"client-running",server:"host",monitor:"monitor",dpi:125,codec:"rfx",brightnessApplied:60}));
+        assert.equal(s.phase,"disconnecting",field);
+        assert.ok(s.statusText.includes("종료"),field);
+        assert.equal(s.sessionProcess.signals,1,field);
+    }
+});
+test("terminal line before dispatch is ignored, even during launch publication",()=>{
+    const {s,terminal,notices}=fixture();
+    s.sessionLaunchGate.attempt={dispatched:false};
+    terminal(true,"stale");assert.equal(s.sessionProcess.terminal,null);
+    assert.equal(s.phase,"connecting");assert.deepEqual(notices,[]);
 });

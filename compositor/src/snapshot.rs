@@ -6,10 +6,11 @@
 use smithay::{
     backend::{allocator::Fourcc, renderer::{
         damage::OutputDamageTracker,
-        element::{surface::WaylandSurfaceRenderElement, texture::{TextureBuffer, TextureRenderElement}, AsRenderElements, Kind, RenderElement},
+        element::{surface::WaylandSurfaceRenderElement, memory::MemoryRenderBufferRenderElement,
+            texture::{TextureBuffer, TextureRenderElement}, AsRenderElements, Kind, RenderElement},
         gles::{GlesRenderer, GlesTexture},
         pixman::{PixmanRenderer, PixmanTexture},
-        Color32F, ImportAll, Offscreen, Renderer, Texture,
+        Color32F, ImportAll, ImportMem, Offscreen, Renderer, Texture,
     }},
     desktop::Window,
     reexports::pixman::Image,
@@ -40,6 +41,15 @@ pub struct CloseFrame {
     pub alpha: f32,
 }
 
+/// Borrowed only while capturing; closed frames retain no client handle.
+#[derive(Clone, Copy)]
+pub struct CloseDecoration<'a> {
+    pub titlebars: &'a crate::ssd::Titlebars,
+    pub appearance: &'a crate::focus_ring::AppearanceConfig,
+    pub active: bool,
+    pub hovered: Option<crate::ssd::SsdButton>,
+}
+
 /// Scale around the center, using checked integer endpoints. Never enlarge
 /// beyond the captured content; small windows retain at least one pixel.
 pub fn close_rect(rect: Rectangle<i32, Logical>, progress: f32) -> Option<Rectangle<i32, Logical>> {
@@ -57,20 +67,60 @@ pub fn close_rect(rect: Rectangle<i32, Logical>, progress: f32) -> Option<Rectan
     Some(Rectangle::new((x, y).into(), (w, h).into()))
 }
 
-fn capture_target<R, T>(renderer: &mut R, window: &Window, size: Size<i32, Logical>) -> Result<T, String>
+fn capture_target<R, T>(renderer: &mut R, window: &Window, size: Size<i32, Logical>,
+    decoration: Option<CloseDecoration<'_>>) -> Result<T, String>
 where
-    R: Renderer + ImportAll + Offscreen<T>,
-    R::TextureId: Clone + Texture + 'static,
+    R: Renderer + ImportAll + ImportMem + Offscreen<T>,
+    R::TextureId: Clone + Texture + Send + 'static,
 {
-    if !snapshot_size_allowed(size) { return Err("close texture exceeds budget".into()); }
+    let decoration = decoration.filter(|_| crate::ssd::window_has_ssd(window, crate::shell::window_is_fullscreen(window)));
+    let title_height = if decoration.is_some() { crate::ssd::TITLEBAR_HEIGHT } else { 0 };
+    let capture_size = Size::from((size.w, size.h.checked_add(title_height).ok_or("snapshot height overflow")?));
+    if !snapshot_size_allowed(capture_size) { return Err("close texture exceeds budget".into()); }
     // The local texture is rendered at one pixel per logical pixel. The
     // output pass scales it to the current fractional output scale.
     let origin = window.geometry().loc;
     let location: Point<i32, Physical> = (origin.x.checked_neg().ok_or("snapshot x overflow")?,
-        origin.y.checked_neg().ok_or("snapshot y overflow")?).into();
+        origin.y.checked_neg().and_then(|y| y.checked_add(title_height)).ok_or("snapshot y overflow")?).into();
     let elements = window.render_elements::<WaylandSurfaceRenderElement<R>>(renderer, location, Scale::from(1.0), 1.0);
     if elements.is_empty() { return Err("no live surface to capture".into()); }
-    render_snapshot_target(renderer, size, &elements)
+    if let Some(decoration) = decoration {
+        let title = crate::shell::title_and_app_id(window).0;
+        let maximized = crate::shell::window_is_maximized(window);
+        use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::State;
+        let tiled = window.toplevel().is_some_and(|toplevel| {
+            let states = toplevel.current_state().states;
+            states.contains(State::TiledLeft) || states.contains(State::TiledRight)
+                || states.contains(State::TiledTop) || states.contains(State::TiledBottom)
+        });
+        let appearance = decoration.appearance;
+        let radius = if maximized || (tiled && appearance.inner_gap == 0 && appearance.outer_gap == 0) {
+            0
+        } else { appearance.corner_radius };
+        let bar = decoration.titlebars.with_buffer(usize::MAX, &title, size.w, 1, radius,
+            decoration.active, maximized, decoration.hovered, |buffer|
+                MemoryRenderBufferRenderElement::from_buffer(renderer, Point::default(), buffer, None,
+                    None, Some((size.w, title_height).into()), Kind::Unspecified))
+            .ok_or("cannot rasterize close titlebar")?.map_err(|err| err.to_string())?;
+        let root = window.toplevel().ok_or("SSD requires a Wayland toplevel")?;
+        let root_id = smithay::backend::renderer::element::Id::from_wayland_resource(root.wl_surface());
+        let client_clip = Rectangle::new((0, title_height).into(), size.to_physical(1));
+        let mut bar = Some(bar);
+        let mut scene: Vec<crate::render::SceneElement<R>> = Vec::with_capacity(elements.len() + 1);
+        for element in elements {
+            if smithay::backend::renderer::element::Element::id(&element) == &root_id {
+                if let Some(bar) = bar.take() { scene.push(crate::render::SceneElement::Label(bar)); }
+                if let Some(element) = smithay::backend::renderer::element::utils::CropRenderElement::from_element(
+                    element, Scale::from(1.0), client_clip) {
+                    scene.push(crate::render::SceneElement::Clipped(element));
+                }
+            } else { scene.push(crate::render::SceneElement::Surface(element)); }
+        }
+        if let Some(bar) = bar { scene.push(crate::render::SceneElement::Label(bar)); }
+        render_snapshot_target(renderer, capture_size, &scene)
+    } else {
+        render_snapshot_target(renderer, size, &elements)
+    }
 }
 
 fn render_snapshot_target<R, T, E>(renderer: &mut R, size: Size<i32, Logical>, elements: &[E]) -> Result<T, String>
@@ -95,13 +145,15 @@ where
 }
 
 impl CloseTexture {
-    pub fn capture_gles(renderer: &mut GlesRenderer, window: &Window, size: Size<i32, Logical>) -> Result<Self, String> {
-        let texture: GlesTexture = capture_target(renderer, window, size)?;
+    pub fn capture_gles(renderer: &mut GlesRenderer, window: &Window, size: Size<i32, Logical>,
+        decoration: Option<CloseDecoration<'_>>) -> Result<Self, String> {
+        let texture: GlesTexture = capture_target(renderer, window, size, decoration)?;
         Ok(Self::Gles(TextureBuffer::from_texture(renderer, texture, 1, Transform::Normal, None)))
     }
 
-    pub fn capture_pixman(renderer: &mut PixmanRenderer, window: &Window, size: Size<i32, Logical>) -> Result<Self, String> {
-        let image: Image<'static, 'static> = capture_target(renderer, window, size)?;
+    pub fn capture_pixman(renderer: &mut PixmanRenderer, window: &Window, size: Size<i32, Logical>,
+        decoration: Option<CloseDecoration<'_>>) -> Result<Self, String> {
+        let image: Image<'static, 'static> = capture_target(renderer, window, size, decoration)?;
         Ok(Self::Pixman(TextureBuffer::from_texture(renderer, PixmanTexture::from(image), 1, Transform::Normal, None)))
     }
 }
@@ -135,6 +187,41 @@ impl SnapshotRenderer for PixmanRenderer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn closed_ssd_texture_keeps_chrome_and_client_after_window_is_destroyed() {
+        use smithay::backend::renderer::{Bind, ExportMem};
+        let mut server = crate::test_support::TestServer::new();
+        let mut client = server.connect();
+        let window = server.ssd_window(&mut client, 160, 90);
+        let titlebars = crate::ssd::Titlebars::default();
+        let appearance = crate::focus_ring::AppearanceConfig::default();
+        let decoration = CloseDecoration { titlebars: &titlebars, appearance: &appearance,
+            active: true, hovered: None };
+        let mut renderer = PixmanRenderer::new().unwrap();
+        let texture = CloseTexture::capture_pixman(&mut renderer, &window.window, (160, 90).into(), Some(decoration)).unwrap();
+        window.toplevel.destroy();
+        window.xdg.destroy();
+        window.surface.destroy();
+        server.roundtrip(&mut client);
+        drop(window);
+        let rect = Rectangle::new((20, 10).into(), (160, 122).into());
+        let frame = CloseFrame { texture, rect, alpha: 0.5 };
+        let element = renderer.close_element(&frame, Scale::from(1.0)).unwrap();
+        let mut output: Image<'static, 'static> = renderer.create_buffer(Fourcc::Abgr8888, (200, 150).into()).unwrap();
+        let mapping = {
+            let mut fb = renderer.bind(&mut output).unwrap();
+            let mut tracker = OutputDamageTracker::new((200, 150), 1.0, Transform::Normal);
+            tracker.render_output(&mut renderer, &mut fb, 0, &[element], Color32F::BLACK).unwrap();
+            renderer.copy_framebuffer(&fb, Rectangle::from_size((200, 150).into()), Fourcc::Abgr8888).unwrap()
+        };
+        let pixels = renderer.map_texture(&mapping).unwrap();
+        let at = |x: usize, y: usize| &pixels[(y * 200 + x) * 4..][..4];
+        let chrome = at(100, 25);
+        assert!((115..=129).contains(&chrome[0]) && chrome[0] != chrome[1], "pastel chrome survives closure and fades once");
+        assert!((126..=129).contains(&at(100, 70)[0]), "client follows the 32px titlebar");
+        assert_eq!(at(10, 25), &[0, 0, 0, 255]);
+    }
 
     #[test]
     fn close_texture_budget_rejects_large_and_invalid_dimensions() {

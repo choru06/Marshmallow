@@ -255,7 +255,10 @@ Item {
         const owner = stateModel;
         if (owner && typeof owner.refreshCapabilities === "function") owner.refreshCapabilities();
         else if (typeof captureState.refreshCapabilities === "function") captureState.refreshCapabilities();
-        if (!captureProbe.start(["python3", "-B", Quickshell.shellPath("bridge.py"), "capture-check"])) {
+        // The standalone session's daemon answers without Python; Plasma keeps the bridge.
+        const command = captureState.daemon ? [captureState.daemon, "--capture", "capture-check"]
+            : ["python3", "-B", Quickshell.shellPath("bridge.py"), "capture-check"];
+        if (!captureProbe.start(command)) {
             recheckMessage = "확인을 시작하지 못했습니다. 다시 시도하세요.";
             return false;
         }

@@ -115,11 +115,11 @@ class StandardTrashStore:
             check_storage_directory(fd, path)
 
     @staticmethod
-    def _names(info):
+    def _names(info, *, reserve=0):
         keys = []
         with os.scandir(info) as entries:
             for index, entry in enumerate(entries):
-                if index == MAX_SCAN:
+                if index >= MAX_SCAN - reserve:
                     raise ValueError('home trash scan limit exceeded')
                 if entry.name.endswith(INFO_SUFFIX):
                     key = entry.name[:-len(INFO_SUFFIX)]
@@ -211,7 +211,9 @@ class StandardTrashStore:
               self._storage(write=True, create=True) as (root, files, info)):
             if any(os.fstat(fd).st_dev != expected_parent[0] for fd in (root, files, info)):
                 raise OSError(errno.EXDEV, 'cross-device home trash unsupported')
-            if len(self._names(info)) >= MAX_ITEMS:
+            # Leave room for the new .trashinfo entry, including foreign
+            # and unrelated names in the total scan budget.
+            if len(self._names(info, reserve=1)) >= MAX_ITEMS:
                 raise ValueError('Marshmallow home trash capacity exceeded')
 
             deletion_date = datetime.now().isoformat(timespec='seconds')
@@ -227,6 +229,11 @@ class StandardTrashStore:
                 meta_id = write_metadata(fd, data,
                                          lambda receipt: self._remove_reservation(files, info, key, receipt))
                 os.fsync(info)
+                # Other desktop trash writers need not take our flock.
+                # Reject observed growth before moving the source; the
+                # existing reservation cleanup preserves foreign entries.
+                if len(self._names(info)) > MAX_ITEMS:
+                    raise ValueError('Marshmallow home trash capacity exceeded')
                 self._check_storage(root, files, info)
                 verify_published_entry(info, str(self.path / 'info'), directory_identity(os.fstat(info)),
                                        key + INFO_SUFFIX, meta_id)

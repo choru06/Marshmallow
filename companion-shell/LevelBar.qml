@@ -110,6 +110,17 @@ Slider {
     property real level: 0
     // Optional identity of the device whose level this control edits.
     property var targetKey: null
+    // Retire authorization before publishing any reset. An away-and-back
+    // target change is not permission to resume an older command.
+    property var inputEpoch: ({})
+    property bool publishingWrite: false
+    property bool resettingInput: false
+    function canWrite(epoch) {
+        return epoch === inputEpoch && !resettingInput && canInteractNow();
+    }
+    function canStartInput(epoch) {
+        return !publishingWrite && canWrite(epoch);
+    }
     onTargetKeyChanged: resetTarget()
     onFromChanged: resetTarget()
     onToChanged: resetTarget()
@@ -120,8 +131,9 @@ Slider {
     // but discard the unsent preview and never commit on cancellation.
     function cancelGesture() {
         if (!grab || !whileDragging || !echoWait) return;
-        if (held) resetTarget();
+        if (held || publishingWrite) resetTarget();
         else {
+            inputEpoch = {};
             grab.dragging = false;
             grab.jumped = false;
             grab.scrolling = true;
@@ -132,17 +144,24 @@ Slider {
     }
     function resetTarget() {
         if (!grab || !whileDragging || !echoWait) return;
-        // A contact that started on another device must never resume on this one.
-        grab.dragging = false;
-        grab.jumped = false;
-        grab.scrolling = true;
-        whileDragging.stop();
-        echoWait.stop();
-        unconfirmed = [];
-        resetWheel();
-        held = false;
-        showReported();
-        syncGrip(true);
+        if (resettingInput) return;
+        resettingInput = true;
+        try {
+            // A contact that started on another device must never resume on this one.
+            inputEpoch = {};
+            grab.dragging = false;
+            grab.jumped = false;
+            grab.scrolling = true;
+            whileDragging.stop();
+            echoWait.stop();
+            unconfirmed = [];
+            resetWheel();
+            held = false;
+            showReported();
+            syncGrip(true);
+        } finally {
+            resettingInput = false;
+        }
     }
     // A missing or malformed reading (NaN) would be clamped to the far end;
     // keep showing the last known level instead.
@@ -193,49 +212,84 @@ Slider {
     Accessible.description: levelText
     // A screen reader's adjust gesture moves one step and applies it, like an arrow key.
     function stepBy(steps) {
-        if (contactActive || !canInteractNow()) return;
+        const epoch = inputEpoch;
+        if (contactActive || !canStartInput(epoch)) return;
         resetWheel();
+        if (!canStartInput(epoch)) return;
         const next = Geometry.steppedValue(value, steps, from, to, stepSize);
         if (next === value) return;
         value = next;
-        commit();
+        commit(epoch);
     }
     Accessible.onIncreaseAction: stepBy(1)
     Accessible.onDecreaseAction: stepBy(-1)
     property int sent: -1
-    function commit() {
-        if (!canInteractNow() || !Number.isFinite(value)) return;
+    function commit(expectedEpoch) {
+        const epoch = expectedEpoch === undefined ? inputEpoch : expectedEpoch;
+        if (!canStartInput(epoch) || !Number.isFinite(value)) return;
         const amount = Math.round(value);
-        if (amount !== sent) {
+        if (amount === sent) return;
+        // Reserve the echo before dispatch (a device can acknowledge
+        // synchronously), but a publication can itself revoke this write.
+        publishingWrite = true;
+        try {
+            if (!canWrite(epoch)) return;
             sent = amount;
+            if (!canWrite(epoch)) return;
             unconfirmed = Geometry.rememberWrite(unconfirmed, amount);
+            if (!canWrite(epoch)) return;
             echoWait.restart();
-            settled(amount);
+            if (canWrite(epoch)) settled(amount);
+        } finally {
+            publishingWrite = false;
         }
     }
     // Keyboard steps apply at once.
-    onMoved: if (!contactActive) { resetWheel(); commit(); }
+    onMoved: if (!contactActive) {
+        const epoch = inputEpoch;
+        resetWheel();
+        commit(epoch);
+    }
     function clamped(amount) { return Math.max(from, Math.min(to, amount)); }
     // Home and End reach the ends and Page Up/Down take a tenth of the range,
     // like other sliders on the desktop.
-    Keys.onPressed: event => {
-        if ((event.modifiers & ~Qt.KeypadModifier) !== Qt.NoModifier || !canInteractNow()) return;
-        if (contactActive && [Qt.Key_Left, Qt.Key_Right, Qt.Key_Up, Qt.Key_Down,
-                Qt.Key_Home, Qt.Key_End, Qt.Key_PageUp, Qt.Key_PageDown].includes(event.key)) {
-            event.accepted = true;
+    function adjustmentKey(key) {
+        return [Qt.Key_Left, Qt.Key_Right, Qt.Key_Up, Qt.Key_Down,
+                Qt.Key_Home, Qt.Key_End, Qt.Key_PageUp, Qt.Key_PageDown].includes(key);
+    }
+    function handleKeyPress(event) {
+        if (!adjustmentKey(event.key)) return;
+        // Native QQuickSlider fallback can write after valueChanged and
+        // can act on modified arrows. Own these keys before native handling.
+        event.accepted = true;
+        const epoch = inputEpoch;
+        if (contactActive || !canStartInput(epoch)
+                || (event.modifiers & ~Qt.KeypadModifier) !== Qt.NoModifier) return;
+        if (event.key === Qt.Key_Left || event.key === Qt.Key_Right) {
+            const direction = event.key === Qt.Key_Right ? 1 : -1;
+            stepBy(mirrored ? -direction : direction);
+            return;
+        }
+        if (event.key === Qt.Key_Up || event.key === Qt.Key_Down) {
+            stepBy(event.key === Qt.Key_Up ? 1 : -1);
             return;
         }
         if (event.key === Qt.Key_PageUp || event.key === Qt.Key_PageDown) {
             stepBy((event.key === Qt.Key_PageUp ? 1 : -1) * Math.max(1, Math.round((to - from) / 10 / stepSize)));
-            event.accepted = true;
             return;
         }
-        if (event.key !== Qt.Key_Home && event.key !== Qt.Key_End) return;
         resetWheel();
+        if (!canStartInput(epoch)) return;
         value = event.key === Qt.Key_Home ? from : to;
-        commit();
-        event.accepted = true;
+        commit(epoch);
     }
+    function handleKeyRelease(event) {
+        // QQuickSlider clears pressed on any key release. A held physical
+        // pointer owns its termination, even for an unrelated key.
+        if (contactActive || adjustmentKey(event.key)) event.accepted = true;
+    }
+    Keys.onPressed: event => bar.handleKeyPress(event)
+    Keys.onReleased: event => bar.handleKeyRelease(event)
     // Precision wheel input is scoped to the current device, axis and
     // WheelHandler session. An angle notch and pixel motion are not additive.
     property int wheelRemainder: 0
@@ -248,25 +302,30 @@ Slider {
     }
     function handleWheel(event, device) {
         event.accepted = false;
-        if (!canInteractNow() || (event.modifiers & ~Qt.KeypadModifier) !== Qt.NoModifier || event.buttons !== Qt.NoButton) {
+        const epoch = inputEpoch;
+        if (!canStartInput(epoch) || (event.modifiers & ~Qt.KeypadModifier) !== Qt.NoModifier || event.buttons !== Qt.NoButton) {
             resetWheel();
             return;
         }
+        event.accepted = true;
         if (wheelDevice !== device) resetWheel();
+        if (!canStartInput(epoch)) return;
         wheelDevice = device;
+        if (!canStartInput(epoch)) return;
         const plan = Geometry.wheelStream(wheelRemainder, wheelChannel,
             event.angleDelta.x, event.angleDelta.y, event.pixelDelta.x, event.pixelDelta.y,
             event.inverted, contactActive, value<=from, value>=to);
         wheelChannel = plan.channel;
+        if (!canStartInput(epoch)) return;
         wheelRemainder = plan.remainder;
-        event.accepted = true;
-        if (!plan.steps) return;
+        if (!canStartInput(epoch) || !plan.steps) return;
         const next = Geometry.steppedValue(value, plan.steps, from, to, stepSize);
         if (next === value) { resetWheel(); return; }
         value = next;
+        if (!canStartInput(epoch)) return;
         if ((value<=from && wheelRemainder<0) || (value>=to && wheelRemainder>0))
             resetWheel();
-        commit();
+        commit(epoch);
     }
     WheelHandler {
         id: wheel
@@ -287,7 +346,7 @@ Slider {
     PointerPull { control: bar; theme: bar.theme; pressed: bar.pressed || grab.pressed; follows: false }
 
     // Apply the level while the finger is still down, a few times a second.
-    Timer { id: whileDragging; interval: 140; onTriggered: bar.commit() }
+    Timer { id: whileDragging; interval: 140; onTriggered: bar.commit(grab.contactEpoch) }
 
     // Under a finger the bar moves by how far it is dragged, not to where it is
     // touched: a tap on the label must never send the volume or the backlight to
@@ -298,6 +357,7 @@ Slider {
         id: grab
         anchors.fill: parent
         z: 1
+        property var contactEpoch: null
         property real startX: 0
         property real startY: 0
         property real startValue: 0
@@ -312,21 +372,27 @@ Slider {
             return bar.clamped(bar.from + Geometry.fraction(x, width, bar.mirrored) * (bar.to - bar.from));
         }
         onPressed: mouse => {
-            if (!bar.canInteractNow()) { mouse.accepted = false; return; }
+            const epoch = bar.inputEpoch;
+            if (!bar.canStartInput(epoch)) { mouse.accepted = false; return; }
+            contactEpoch = epoch;
             startX = mouse.x;
             startY = mouse.y;
             dragging = false;
             scrolling = bar.stackedLabel && mouse.y < bar.headerHeight;
             jumped = !scrolling && mouse.source === Qt.MouseEventNotSynthesized && Geometry.logicalX(mouse.x, width, bar.mirrored) >= labelEnd;
+            if (!bar.canStartInput(epoch)) return;
             if (jumped) {
                 bar.held = true;
+                if (!bar.canStartInput(epoch)) return;
                 bar.value = levelAt(mouse.x);
             }
+            if (!bar.canStartInput(epoch)) return;
             startValue = bar.value;
             bar.forceActiveFocus(Qt.MouseFocusReason);
         }
         onPositionChanged: mouse => {
-            if (!pressed || !bar.canInteractNow()) return;
+            const epoch = contactEpoch;
+            if (!pressed || !bar.canStartInput(epoch)) return;
             const moved = mouse.x - startX;
             if (!dragging) {
                 if (scrolling) return;
@@ -335,19 +401,24 @@ Slider {
                 if (intent <= 0) return;
             }
             dragging = true;
+            if (!bar.canStartInput(epoch)) return;
             bar.held = true;
+            if (!bar.canStartInput(epoch)) return;
             bar.value = Math.max(bar.from, Math.min(bar.to, startValue + Geometry.deltaFraction(moved, width, bar.mirrored) * (bar.to - bar.from)));
-            whileDragging.start();
+            if (bar.canStartInput(epoch)) whileDragging.start();
         }
         function finish() {
+            const epoch = contactEpoch;
             if (!dragging && !jumped) return;
-            if (!bar.canInteractNow()) { bar.cancelGesture(); return; }
+            if (!bar.canStartInput(epoch)) { bar.cancelGesture(); return; }
             dragging = false;
             jumped = false;
             whileDragging.stop();
+            if (!bar.canStartInput(epoch)) return;
             if (bar.stepSize > 0)
                 bar.value = bar.clamped(bar.from + Math.round((bar.value - bar.from) / bar.stepSize) * bar.stepSize);
-            bar.commit();
+            bar.commit(epoch);
+            if (!bar.canWrite(epoch)) return;
             bar.held = false;
             if (!bar.awaitingEcho) bar.showReported();
         }

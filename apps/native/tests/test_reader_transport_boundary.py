@@ -63,7 +63,7 @@ class TransportBoundaryTests(unittest.TestCase):
         self.assertEqual(self.conn.close.call_count, 4)
 
     def test_expired_resolution_never_dispatches_request(self):
-        def late_resolve(host):
+        def late_resolve(host, deadline):
             self.now = 120.0
             return object()
         self.dns.side_effect = late_resolve
