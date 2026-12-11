@@ -12,7 +12,7 @@ use smithay::{
     input::{keyboard::XkbConfig, pointer::CursorImageStatus, Seat, SeatState},
     output::Output,
     reexports::{
-        calloop::{generic::Generic, Interest, LoopHandle, LoopSignal, Mode, PostAction},
+        calloop::{generic::Generic, timer::{Timer, TimeoutAction}, Interest, LoopHandle, LoopSignal, Mode, PostAction},
         wayland_server::{
             backend::{ClientData, ClientId, DisconnectReason},
             protocol::wl_surface::WlSurface,
@@ -166,6 +166,7 @@ pub struct State {
     pub vt_switcher: Option<Box<dyn FnMut(i32) -> Result<(), String>>>,
     pub input_reloader: Option<Box<dyn FnMut(&crate::input_config::InputDeviceConfig)>>,
     pub ipc_server: Option<crate::ipc::IpcServer>,
+    ipc_poll_scheduled: bool,
     /// Last state published to IPC subscribers, so each transition fires once.
     ipc_last: Option<IpcStateKey>,
     pub xwayland: Option<crate::xwayland::XWaylandSupervisor>,
@@ -501,6 +502,7 @@ impl State {
             vt_switcher: None,
             input_reloader: None,
             ipc_server: None,
+            ipc_poll_scheduled: false,
             ipc_last: None,
             xwayland: None,
             unmapped: Vec::new(),
@@ -959,9 +961,32 @@ impl State {
             return;
         };
         let _ = server.accept_pending(16, |request| self.handle_ipc_request(request));
+        let pending = server.has_pending();
         self.ipc_server = Some(server);
         // Publish what the handled requests changed (and baseline a first subscriber).
         self.sync_ipc_events();
+        if pending && !self.ipc_poll_scheduled {
+            match self.loop_handle.insert_source(
+                Timer::from_duration(crate::ipc::POLL_INTERVAL),
+                |_, _, state| {
+                    state.poll_ipc();
+                    if state.ipc_server.as_ref().is_some_and(|server| server.has_pending()) {
+                        TimeoutAction::ToDuration(crate::ipc::POLL_INTERVAL)
+                    } else {
+                        state.ipc_poll_scheduled = false;
+                        TimeoutAction::Drop
+                    }
+                },
+            ) {
+                Ok(_) => self.ipc_poll_scheduled = true,
+                Err(err) => {
+                    warn!(%err, "cannot schedule compositor IPC progress");
+                    if let Some(server) = &self.ipc_server {
+                        server.clear_pending();
+                    }
+                }
+            }
+        }
     }
 
     pub(crate) fn handle_ipc_request(&mut self, request: crate::ipc::IpcRequest) -> String {
