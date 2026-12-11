@@ -70,6 +70,7 @@ jobs:
           python3 -B tests/test_session_profile_login.py
           python3 -B tests/test_session_profile_marshmallow.py
           python3 -B tests/test_install_compositor.py
+          python3 -B tests/test_starter_config_publication.py
           python3 -B tests/test_compositor_ipc.py
           python3 -B tests/test_compositor_ipc_recovery.py
           python3 -B tests/test_compositor_binary_identity.py
