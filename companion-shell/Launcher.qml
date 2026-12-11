@@ -716,7 +716,11 @@ ColumnLayout {
     property int scopedActionEpoch: 0
     property var scopedPreview: null
     property string scopedQuickMessage: ""
-    readonly property bool scopedBusy: scopedRequest.running
+    // The helper can stop before its terminal response is delivered. Keep
+    // one request owner across startup, dispatch and terminal publication.
+    property var scopedOperation: null
+    readonly property var scopedGate: ({launching:false})
+    readonly property bool scopedBusy: scopedOperation !== null || scopedRequest.running
     property var openScopedUri: uri => Qt.openUrlExternally(uri)
 
     function closeScopedActions() {
@@ -745,30 +749,26 @@ ColumnLayout {
     }
     function runScopedQuick(kind,result,epoch) {
         const row = scopedRowFor(result);
-        if (scopedBusy || !scopedSearching || stateModel.page !== "apps" || search.inputMethodComposing
+        if (scopedBusy || scopedOperation || !scopedSearching || stateModel.page !== "apps" || search.inputMethodComposing
                 || !Scoped.actionCurrent(row,epoch,scopedRowFor(scopedActionRow),scopedActionEpoch,scopedRows,scopedRoots)
                 || !Folders.validSearchResult(row,row.root)
                 || !(kind === "copy" || (kind === "preview" && scopedPreviewKind(row))
                     || (kind === "open" && Scoped.canOpen(row)))) return false;
-        if (kind === "preview") {
-            if (scopedPreview) {
-                scopedPreview = null;
-                scopedQuickMessage = "";
-                return true;
-            }
-            scopedQuickMessage = "미리보는 중…";
-        } else scopedQuickMessage = kind === "open" ? "파일 형식을 확인하는 중…" : "경로를 다시 확인하는 중…";
-        scopedRequest.requestTicket = Scoped.ticket(scopedGeneration,scopedQuery,scopedRoots);
-        scopedRequest.kind = kind;
-        scopedRequest.targetRow = row;
-        scopedRequest.actionEpoch = epoch;
+        const op = scopedIntent(kind,row,epoch);
+        if (kind === "preview" && scopedPreview) {
+            scopedPreview = null;
+            if (!scopedBusy && scopedCurrent(op.ticket) && scopedTargetCurrent(op)) scopedQuickMessage = "";
+            return true;
+        }
         const command = ["python3","-B",Quickshell.shellPath("favorite_folders.py"),
             kind === "copy" ? "copy-result" : kind === "open" ? "open-result" : "preview-result",row.root,row.path];
         if (kind === "copy") command.push(row.kind);
         if (kind === "open" || kind === "preview") command.push(row.openToken);
-        if (scopedRequest.start(command)) return true;
-        scopedQuickMessage = "요청을 시작하지 못했습니다. 다시 시도하세요.";
-        return false;
+        return startScopedOperation(op, command, () => {
+            scopedQuickMessage = kind === "preview" ? "미리보는 중…"
+                : kind === "open" ? "파일 형식을 확인하는 중…" : "경로를 다시 확인하는 중…";
+            return true;
+        }, "요청을 시작하지 못했습니다. 다시 시도하세요.");
     }
     function resetScopedSearch() {
         scopedGeneration++;
@@ -781,108 +781,145 @@ ColumnLayout {
         return Scoped.current(ticket, scopedGeneration, scopedQuery, scopedRoots,
             stateModel.page, search.inputMethodComposing);
     }
+    function scopedIntent(kind,row,epoch) {
+        return {kind, row, epoch, target:row ? {root:row.root,path:row.path,kind:row.kind,openToken:row.openToken} : null,
+            ticket:Scoped.ticket(scopedGeneration,scopedQuery,scopedRoots),
+            dispatched:false, finishing:false, finished:false};
+    }
+    function scopedTargetCurrent(op) {
+        if (op.kind === "search") return true;
+        const row = op.row;
+        if (!Scoped.sameTarget(row,op.target) || !Scoped.currentTarget(row,scopedRows,scopedRoots)
+                || !Folders.validSearchResult(row,row.root)) return false;
+        return op.kind === "resolve" || Scoped.actionCurrent(row,op.epoch,scopedRowFor(scopedActionRow),
+            scopedActionEpoch,scopedRows,scopedRoots);
+    }
+    function scopedOperationCurrent(op) {
+        return scopedOperation === op && scopedCurrent(op.ticket) && scopedTargetCurrent(op);
+    }
+    function startScopedOperation(op,command,prepare,error) {
+        if (scopedBusy || scopedOperation || scopedGate.launching) return false;
+        scopedGate.launching = true;
+        let accepted = false;
+        try {
+            scopedOperation = op;
+            if (!scopedOperationCurrent(op) || !prepare() || !scopedOperationCurrent(op)) return false;
+            op.dispatched = true;
+            accepted = scopedRequest.start(command);
+            if (!accepted && scopedOperationCurrent(op)) {
+                if (op.kind === "search" || op.kind === "resolve") scopedMessage = error;
+                else scopedQuickMessage = error;
+            }
+            return accepted;
+        } finally {
+            scopedGate.launching = false;
+            if ((!accepted || op.finished) && scopedOperation === op) scopedOperation = null;
+        }
+    }
     function startScopedSearch(generation, query) {
-        if (!scopedSearching || !Scoped.validQuery(query) || scopedBusy || !scopedRoots.length
+        if (!scopedSearching || !Scoped.validQuery(query) || scopedBusy || scopedOperation || !scopedRoots.length
                 || generation !== scopedGeneration || query !== scopedQuery
                 || stateModel.page !== "apps" || search.inputMethodComposing) return false;
-        scopedGeneration++;
-        closeScopedActions();
-        scopedRows = [];
-        scopedAttempted = true;
-        scopedRequest.requestTicket = Scoped.ticket(scopedGeneration, query, scopedRoots);
-        scopedRequest.kind = "search";
-        scopedRequest.targetRow = null;
-        scopedMessage = "즐겨찾기 내부를 찾는 중…";
-        if (scopedRequest.start(["python3", "-B", Quickshell.shellPath("favorite_folders.py"),
-                "search-all-open", query].concat(scopedRequest.requestTicket.roots))) return true;
-        scopedMessage = "검색을 시작하지 못했습니다. 다시 검색하세요.";
-        return false;
+        const op = scopedIntent("search",null,-1);
+        const command = ["python3", "-B", Quickshell.shellPath("favorite_folders.py"),
+            "search-all-open", query].concat(op.ticket.roots);
+        return startScopedOperation(op, command, () => {
+            op.ticket = Scoped.ticket(generation + 1, query, op.ticket.roots);
+            scopedGeneration++;
+            if (!scopedOperationCurrent(op)) return false;
+            closeScopedActions();
+            if (!scopedOperationCurrent(op)) return false;
+            scopedRows = [];
+            if (!scopedOperationCurrent(op)) return false;
+            scopedAttempted = true;
+            if (!scopedOperationCurrent(op)) return false;
+            scopedMessage = "즐겨찾기 내부를 찾는 중…";
+            return true;
+        }, "검색을 시작하지 못했습니다. 다시 검색하세요.");
     }
     function selectScoped(row, generation, query) {
-        if (scopedBusy || !scopedSearching || generation !== scopedGeneration || query !== scopedQuery
+        if (scopedBusy || scopedOperation || !scopedSearching || generation !== scopedGeneration || query !== scopedQuery
                 || stateModel.page !== "apps" || search.inputMethodComposing
                 || !Scoped.currentTarget(row, scopedRows, scopedRoots)
                 || !Folders.validSearchResult(row, row.root)) return false;
-        scopedRequest.requestTicket = Scoped.ticket(generation, query, scopedRoots);
-        scopedRequest.kind = "resolve";
-        scopedRequest.targetRow = row;
-        scopedMessage = "파일 위치를 다시 확인하는 중…";
-        if (scopedRequest.start(["python3", "-B", Quickshell.shellPath("favorite_folders.py"),
-                "resolve-result", row.root, row.path, row.kind])) return true;
-        scopedMessage = "폴더 열기를 시작하지 못했습니다. 다시 시도하세요.";
-        return false;
+        const op = scopedIntent("resolve",row,-1);
+        return startScopedOperation(op, ["python3", "-B", Quickshell.shellPath("favorite_folders.py"),
+            "resolve-result", row.root, row.path, row.kind], () => {
+            scopedMessage = "파일 위치를 다시 확인하는 중…";
+            return true;
+        }, "폴더 열기를 시작하지 못했습니다. 다시 시도하세요.");
     }
-    BridgeProcess {
-        id: scopedRequest
-        objectName: "launcherScopedRequest"
-        timeoutMs: 5000
-        property var requestTicket: null
-        property string kind: ""
-        property var targetRow: null
-        property int actionEpoch: -1
-        onFinished: result => {
-            const ticket = requestTicket;
-            const row = kind === "copy" || kind === "preview" || kind === "open" ? library.scopedRowFor(targetRow) : targetRow;
-            requestTicket = null;
-            targetRow = null;
-            if (!library.scopedCurrent(ticket)) return;
+    function finishScopedOperation(result) {
+        const op = scopedOperation;
+        if (!op || !op.dispatched || op.finishing) return;
+        op.finishing = true;
+        try {
+            if (!scopedOperationCurrent(op)) return;
+            const kind = op.kind, row = op.row;
             if (kind === "copy" || kind === "preview" || kind === "open") {
-                if (!Scoped.actionCurrent(row,actionEpoch,library.scopedRowFor(library.scopedActionRow),library.scopedActionEpoch,
-                        library.scopedRows,library.scopedRoots)
-                        || !Folders.validSearchResult(row,row.root)) return;
                 if (!result.ok || !result.value) {
-                    library.scopedQuickMessage = result.message || "파일을 확인하지 못했습니다.";
+                    scopedQuickMessage = result.message || "파일을 확인하지 못했습니다.";
                     return;
                 }
                 if (kind === "copy") {
                     const path = Scoped.copyResult(result.value,row);
                     if (path !== null) {
                         Quickshell.clipboardText = path;
-                        library.scopedQuickMessage = "경로를 복사했습니다.";
+                        if (scopedOperationCurrent(op)) scopedQuickMessage = "경로를 복사했습니다.";
                         return;
                     }
                 } else if (kind === "open") {
                     if (Scoped.openReply(result.value,row) && Folders.acceptedUri(result.value.uri,row.path)
-                            && library.openScopedUri(result.value.uri)) {
-                        library.stateModel.page = "";
+                            && openScopedUri(result.value.uri)) {
+                        if (scopedOperationCurrent(op)) stateModel.page = "";
                         return;
                     }
-                    library.scopedQuickMessage = "기본 앱으로 열지 못했습니다. 파일 관리자에서 확인하세요.";
+                    if (scopedOperationCurrent(op)) scopedQuickMessage = "기본 앱으로 열지 못했습니다. 파일 관리자에서 확인하세요.";
                     return;
                 } else if (Scoped.previewReply(result.value,row)
-                        && FileView.validPreviewContent(result.value,library.scopedPreviewKind(row))) {
-                    library.scopedPreview = result.value;
-                    library.scopedQuickMessage = "";
+                        && FileView.validPreviewContent(result.value,scopedPreviewKind(row))) {
+                    scopedPreview = result.value;
+                    if (scopedOperationCurrent(op)) scopedQuickMessage = "";
                     return;
                 }
-                library.scopedQuickMessage = "결과를 확인하지 못했습니다. 다시 검색하세요.";
+                scopedQuickMessage = "결과를 확인하지 못했습니다. 다시 검색하세요.";
                 return;
             }
             if (!result.ok || !result.value) {
-                library.scopedMessage = result.message || "파일 검색 결과를 확인하지 못했습니다. 다시 시도하세요.";
+                scopedMessage = result.message || "파일 검색 결과를 확인하지 못했습니다. 다시 시도하세요.";
                 return;
             }
             if (kind === "search") {
-                if (!Folders.validAllSearchReply(result.value, ticket.roots)) {
-                    library.scopedMessage = "검색 결과를 확인하지 못했습니다. 다시 검색하세요.";
+                if (!Folders.validAllSearchReply(result.value, op.ticket.roots)) {
+                    scopedMessage = "검색 결과를 확인하지 못했습니다. 다시 검색하세요.";
                     return;
                 }
-                library.scopedRows = result.value.rows;
-                library.scopedMessage = library.scopedRows.length ? qsTr("검색 결과 %1개").arg(library.scopedRows.length)
+                const rows = result.value.rows;
+                let message = rows.length ? qsTr("검색 결과 %1개").arg(rows.length)
                     : qsTr("일치하는 파일이나 폴더를 찾지 못했습니다.");
-                if (result.value.limited) library.scopedMessage += qsTr(" · 탐색 또는 표시 한도 도달");
-                if (result.value.failedRoots) library.scopedMessage += qsTr(" · 접근하지 못한 폴더 %1개").arg(result.value.failedRoots);
-                if (result.value.skipped) library.scopedMessage += qsTr(" · 확인하지 못한 항목 %1개").arg(result.value.skipped);
+                if (result.value.limited) message += qsTr(" · 탐색 또는 표시 한도 도달");
+                if (result.value.failedRoots) message += qsTr(" · 접근하지 못한 폴더 %1개").arg(result.value.failedRoots);
+                if (result.value.skipped) message += qsTr(" · 확인하지 못한 항목 %1개").arg(result.value.skipped);
+                scopedRows = rows;
+                if (scopedOperationCurrent(op)) scopedMessage = message;
             } else if (kind === "resolve") {
-                if (!Scoped.currentTarget(row, library.scopedRows, library.scopedRoots)
-                        || !Folders.validSearchResult(row, row.root)
-                        || !Folders.acceptedUri(result.value.uri, Folders.resultFolder(row))
-                        || !library.openScopedUri(result.value.uri)) {
-                    library.scopedMessage = "폴더를 열지 못했습니다. 다시 검색하세요.";
+                if (!Folders.acceptedUri(result.value.uri, Folders.resultFolder(row)) || !openScopedUri(result.value.uri)) {
+                    if (scopedOperationCurrent(op)) scopedMessage = "폴더를 열지 못했습니다. 다시 검색하세요.";
                     return;
                 }
-                library.stateModel.page = "";
+                if (scopedOperationCurrent(op)) stateModel.page = "";
             }
+        } finally {
+            op.finished = true;
+            if (!scopedGate.launching && scopedOperation === op) scopedOperation = null;
+        }
+    }
+    BridgeProcess {
+        id: scopedRequest
+        objectName: "launcherScopedRequest"
+        timeoutMs: 5000
+        onFinished: result => {
+            library.finishScopedOperation(result);
         }
     }
     property bool trashPending: false
