@@ -101,6 +101,21 @@ pub(crate) fn centered_text_rgba(text: &str, width: i32, scale: i32, cache: &mut
     raster_layout(text, width, scale, cache, true)
 }
 
+/// One glyph rasterized at `px` pixels and centered in a `size`x`size` square
+/// of premultiplied white coverage (all four channels carry the coverage).
+pub(crate) fn monogram_rgba(ch: char, px: f32, size: i32) -> Option<Vec<u8>> {
+    if !(1..=512).contains(&size) || !(4.0..=256.0).contains(&px) { return None; }
+    let font = font()?;
+    let ch = if font.lookup_glyph_index(ch) == 0 { '?' } else { ch };
+    let (metrics, bitmap) = font.rasterize(ch, px);
+    let mut pixels = vec![0u8; (size * size * 4) as usize];
+    let left = ((size as f32 - metrics.width as f32) * 0.5).round() as i32;
+    // Center the glyph's ink box vertically in the square.
+    let top = ((size as f32 - metrics.height as f32) * 0.5).round() as i32;
+    blend_glyph(&mut pixels, size, size, left, top, metrics.width, metrics.height, &bitmap);
+    Some(pixels)
+}
+
 fn raster_layout(text: &str, width: i32, scale: i32, cache: &mut Glyphs, centered: bool) -> Option<Vec<u8>> {
     let font = font()?;
     let (w, h) = (width * scale, HEIGHT * scale);

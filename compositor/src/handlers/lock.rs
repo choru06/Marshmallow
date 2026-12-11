@@ -97,6 +97,7 @@ delegate_session_lock!(State);
 
 impl State {
     pub(super) fn cancel_session_input(&mut self) {
+        self.cancel_switcher();
         self.cancel_ssd_interaction();
         self.set_compositor_cursor_override(None);
         self.super_tap_armed = None;

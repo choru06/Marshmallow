@@ -235,6 +235,9 @@ pub struct State {
     pub recording_control: Option<crate::recording_control::Control>,
     pub drag_snap: Option<crate::grabs::DragSnap>,
     pub snap_preview_paint: crate::render::PreviewPaint,
+    /// Live Alt+Tab window switcher HUD, `Some` while the chord is held.
+    pub switcher: Option<crate::switcher::WindowSwitcher>,
+    pub switcher_paint: crate::switcher::SwitcherPaint,
     pub overview: Option<crate::overview::Overview<Window>>,
     /// Invalidates physical navigation ownership on another input or modal lifecycle.
     pub(crate) overview_input_epoch: u64,
@@ -540,6 +543,8 @@ impl State {
             recording_control: None,
             drag_snap: None,
             snap_preview_paint: crate::render::PreviewPaint::default(),
+            switcher: None,
+            switcher_paint: crate::switcher::SwitcherPaint::default(),
             overview: None,
             overview_input_epoch: 0,
             overview_exit: None,
@@ -714,6 +719,7 @@ impl State {
     }
 
     pub fn request_vt_switch(&mut self, vt: u8) {
+        self.cancel_switcher();
         if !(1..=12).contains(&vt) {
             warn!(vt, "ignoring out-of-range VT switch request");
             return;

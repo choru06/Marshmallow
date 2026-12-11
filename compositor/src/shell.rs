@@ -944,6 +944,7 @@ impl State {
 
     /// The client removed its buffer; it may map again later.
     pub fn unmap_window(&mut self, window: &Window) {
+        self.switcher_forget(window);
         let alpha = self.take_window_fade_alpha(window);
         self.start_closed_animation(window, alpha);
         let was_visible = self.stack.is_visible(window);
@@ -979,6 +980,7 @@ impl State {
     }
 
     pub fn remove_window(&mut self, window: &Window) {
+        self.switcher_forget(window);
         let alpha = self.take_window_fade_alpha(window);
         self.start_closed_animation(window, alpha);
         let was_visible = self.stack.is_visible(window);
@@ -1115,6 +1117,7 @@ impl State {
         self.requested_window_focus = None;
         self.clear_window_fades();
         self.clear_drag_snap();
+        self.cancel_switcher();
         let animate = self.config.workspace_animation_ms > 0 && !self.lock.is_locked()
             && self.overview.is_none() && self.overview_exit.is_none();
         let ghosts: Vec<(Window, Rectangle<i32, Logical>)> = if animate {
@@ -1221,6 +1224,87 @@ impl State {
 
     pub(crate) fn foreign_identifier(window: &Window) -> Option<String> {
         with_extra(window, |extra| extra.foreign.as_ref().map(|handle| handle.identifier()))
+    }
+
+    /// Frosted drop zone for the active drag-snap candidate, if any.
+    pub(crate) fn drop_preview_scene(&self) -> Option<(Window, Rectangle<i32, Logical>)> {
+        if self.lock.is_locked() { return None; }
+        let drag = self.drag_snap.as_ref()?;
+        let (_, rect) = self.drag_snap_candidate(&drag.window)?;
+        Some((drag.window.clone(), rect))
+    }
+
+    /// MRU-ordered windows of the active workspace: visible ones top first,
+    /// then minimized ones most recently minimized first. Dialogs are skipped.
+    pub(crate) fn switcher_entries(&self) -> Vec<crate::switcher::SwitcherEntry> {
+        let workspace = self.stack.active_workspace();
+        let eligible = |window: &&Window| window.toplevel().is_some_and(|toplevel| toplevel.parent().is_none());
+        let entry = |window: &Window, minimized: bool| {
+            let (title, app_id) = title_and_app_id(window);
+            crate::switcher::SwitcherEntry { window: window.clone(), title, app_id, minimized, workspace }
+        };
+        self.stack.visible_bottom_to_top().rev().filter(eligible).map(|window| entry(window, false))
+            .chain(self.stack.minimized_recent_first().filter(eligible).map(|window| entry(window, true)))
+            .collect()
+    }
+
+    /// `CycleWindows` entry point. With Alt/Super held it drives the live
+    /// switcher HUD; otherwise (IPC, scripts) it cycles immediately.
+    pub fn cycle_windows_action(&mut self, reverse: bool) {
+        let held = self.seat.get_keyboard().is_some_and(|keyboard| {
+            let mods = keyboard.modifier_state();
+            mods.alt || mods.logo
+        });
+        if !held || self.lock.is_locked() || self.overview.is_some() || self.overview_exit.is_some() {
+            return self.cycle_windows(reverse);
+        }
+        if let Some(switcher) = self.switcher.as_mut() {
+            switcher.step(reverse);
+            self.needs_redraw = true;
+            return;
+        }
+        if self.focused_window().is_none() { return; }
+        self.switcher = crate::switcher::WindowSwitcher::open_from_entries(self.switcher_entries(), reverse);
+        self.needs_redraw = true;
+    }
+
+    pub fn cancel_switcher(&mut self) {
+        if self.switcher.take().is_some() {
+            self.needs_redraw = true;
+        }
+    }
+
+    /// Focus, raise and unminimize the selected window, then close the HUD.
+    pub fn commit_switcher(&mut self) {
+        let Some(switcher) = self.switcher.take() else { return; };
+        self.needs_redraw = true;
+        // A workspace change cancels the HUD, so this guard is purely defensive.
+        if let Some(entry) = switcher.selected_entry().filter(|entry| entry.workspace == self.stack.active_workspace()) {
+            self.activate_window(&entry.window.clone());
+        }
+    }
+
+    pub(crate) fn switcher_key(&mut self, key: crate::switcher::SwitcherKey) {
+        use crate::switcher::SwitcherKey;
+        match key {
+            SwitcherKey::Cancel => self.cancel_switcher(),
+            SwitcherKey::Confirm => self.commit_switcher(),
+            SwitcherKey::Step(reverse) => {
+                if let Some(switcher) = self.switcher.as_mut() {
+                    switcher.step(reverse);
+                    self.needs_redraw = true;
+                }
+            }
+        }
+    }
+
+    fn switcher_forget(&mut self, window: &Window) {
+        if let Some(switcher) = self.switcher.as_mut() {
+            if !switcher.remove_window(window) {
+                self.switcher = None;
+            }
+            self.needs_redraw = true;
+        }
     }
 
     /// Switch immediately among visible windows. Never take focus away from
@@ -2379,6 +2463,7 @@ impl State {
         Some(crate::render::StripRenderPreview { geometry, dragged: drag.windows[drag.source].clone(), offsets })
     }
 
+    #[allow(dead_code)]
     pub fn snap_preview_rect(&self) -> Option<Rectangle<i32, Logical>> {
         let drag = self.drag_snap.as_ref()?;
         self.drag_snap_candidate(&drag.window).map(|(_, rect)| rect)

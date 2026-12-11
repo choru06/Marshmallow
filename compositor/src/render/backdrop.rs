@@ -199,6 +199,10 @@ struct Cached {
     buffer: MemoryRenderBuffer,
 }
 
+/// Single-entry cache for the Alt+Tab HUD's frosted backdrop.
+#[derive(Default)]
+pub struct HudBlurCache(RefCell<Option<Cached>>);
+
 /// Surface-owned storage is freed on wl_surface destruction. A small LRU also
 /// bounds multi-output/config variants; no client buffers are retained here.
 #[derive(Default)]
@@ -652,6 +656,102 @@ where
             }
         }
     }
+    if let Some((_, paint)) = scene.switcher.as_ref() {
+        compose_hud(renderer, scene, elements, paint, factor, scale, output, params);
+    }
+}
+
+/// Frost the desktop behind the Alt+Tab panel: read everything below the
+/// panel element, blur it and clip it to the panel's rounded silhouette.
+#[allow(clippy::too_many_arguments)]
+fn compose_hud<R>(
+    renderer: &mut R,
+    scene: &Scene<'_>,
+    elements: &mut Vec<SceneElement<R>>,
+    paint: &crate::switcher::SwitcherPaint,
+    factor: f64,
+    scale: Scale<f64>,
+    output: Rectangle<i32, Physical>,
+    params: BlurParams,
+) where
+    R: Renderer + ImportAll + ImportMem + BackdropRenderer,
+    R::TextureId: Clone + Texture + Send + 'static,
+{
+    let Some((id, rect)) = paint.panel.borrow().clone() else { return; };
+    let Some(index) = elements.iter().position(|element| element.id() == &id) else { return; };
+    let Some(full) = super::preview_physical_rect(rect, scale) else { return; };
+    let Some(bounds) = full.intersection(output) else { return; };
+    let Some(crop) = padded_crop(bounds, output, filter_padding(params)) else { return; };
+    if super::rgba_byte_len(crop.size.w, crop.size.h).map_or(true, |n| n > 64 * 1024 * 1024) {
+        return;
+    }
+    let below: Vec<Stamp> = elements[index + 1..]
+        .iter()
+        .filter(|element| element.geometry(scale).intersection(crop).is_some())
+        .map(|element| Stamp {
+            id: element.id().clone(),
+            commit: element.current_commit(),
+            geometry: element.geometry(scale),
+            src: element.src(),
+            transform: element.transform(),
+            alpha: element.alpha(),
+        })
+        .collect();
+    let color = scene.clear_color();
+    let key = Key {
+        crop,
+        regions: vec![full],
+        scale: factor,
+        params,
+        clear: [color.r(), color.g(), color.b(), color.a()],
+        below,
+        silhouette: None,
+    };
+    let mut cache = paint.blur.0.borrow_mut();
+    let buffer = match cache.as_ref().filter(|cached| cached.key == key) {
+        Some(cached) => cached.buffer.clone(),
+        None => {
+            let Some(offset) = crop.loc.x.checked_neg().zip(crop.loc.y.checked_neg()) else { return; };
+            let offset: Point<i32, Physical> = offset.into();
+            let relocated: Vec<_> = elements[index + 1..]
+                .iter()
+                .map(|element| RelocateRenderElement::from_element(element, offset, Relocate::Relative))
+                .collect();
+            let (width, height) = (crop.size.w as usize, crop.size.h as usize);
+            let Ok(rgba) = renderer.read_backdrop(crop.size, factor, &relocated, color) else { return; };
+            let mut pixels = blur_region(&rgba, width, height, params);
+            if pixels.len() != width * height * 4 {
+                return;
+            }
+            let (cx, cy) = (
+                f64::from(full.loc.x) + f64::from(full.size.w) / 2.0,
+                f64::from(full.loc.y) + f64::from(full.size.h) / 2.0,
+            );
+            let (hw, hh) = (f64::from(full.size.w) / 2.0, f64::from(full.size.h) / 2.0);
+            let radius = f64::from(crate::switcher::PANEL_RADIUS) * factor;
+            for (i, pixel) in pixels.chunks_exact_mut(4).enumerate() {
+                let x = f64::from(crop.loc.x) + (i % width) as f64 + 0.5;
+                let y = f64::from(crop.loc.y) + (i / width) as f64 + 0.5;
+                let d = f64::from(crate::window_effects::rounded_rect_sdf(
+                    (x - cx) as f32, (y - cy) as f32, hw as f32, hh as f32, radius as f32));
+                let cover = (0.5 - d).clamp(0.0, 1.0);
+                let alpha = f64::from(pixel[3]) * cover;
+                for channel in &mut pixel[..3] {
+                    *channel = (f64::from(*channel) * alpha / 255.0).round() as u8;
+                }
+                pixel[3] = alpha.round() as u8;
+            }
+            let buffer = MemoryRenderBuffer::from_slice(
+                &pixels, Fourcc::Abgr8888, (crop.size.w, crop.size.h), 1, Transform::Normal, None);
+            *cache = Some(Cached { key, buffer: buffer.clone() });
+            buffer
+        }
+    };
+    if let Ok(element) = MemoryRenderBufferRenderElement::from_buffer(
+        renderer, crop.loc.to_f64(), &buffer, Some(1.0), None, None, Kind::Unspecified,
+    ) {
+        elements.insert(index + 1, SceneElement::Backdrop(BackdropElement { element, geometry: crop }));
+    }
 }
 
 #[cfg(test)]
@@ -677,7 +777,7 @@ mod tests {
             strip_settle_offsets: vec![], strip_preview: None, close_frames: vec![],
             window_fades: Default::default(), windows: vec![&window.window], fullscreen: vec![],
             lock: None, cursor: None, named_cursor: None, cursor_paint: &cursor,
-            cursor_size: 24, cursor_theme: None, dnd_icon: None, previews: [None, None],
+            cursor_size: 24, cursor_theme: None, dnd_icon: None, previews: [None, None], switcher: None, drop_preview: None,
             assist_cards: vec![], thumbnail_paint: &thumbnails, overview: None, overview_exit: None,
             wallpaper: None, focus_ring: None, ssd_titlebars: Some(&titlebars), ssd_hover: None,
         };

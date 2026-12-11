@@ -187,6 +187,9 @@ mod pointer_constraint_tests;
 #[cfg(test)]
 #[path = "input/cursor_render_tests.rs"]
 mod cursor_render_tests;
+#[cfg(test)]
+#[path = "input/switcher_tests.rs"]
+mod switcher_tests;
 
 /// A discarded contact cannot leak a late release into the next client.
 /// A fresh down event with the same identifier begins a new transaction.
@@ -636,6 +639,7 @@ impl State {
     /// Ordinary client presses still receive matching releases via their grab.
     pub(crate) fn recover_host_input(&mut self, keys: &[smithay::input::keyboard::Keycode], buttons: &[u32], time: u32) {
         self.cancel_ssd_interaction();
+        self.cancel_switcher();
         self.set_compositor_cursor_override(None);
         self.cancel_client_gesture(time);
         self.reset_tablet_devices(time);
@@ -697,6 +701,7 @@ impl State {
             self.super_tap_armed = None;
         }
         let mut super_tap_spawn: Option<Vec<String>> = None;
+        let mut switcher_command: Option<crate::switcher::SwitcherKey> = None;
         let action = keyboard.input(self, keycode, key_state, serial, time, |state, modifiers, handle| {
             if key_state == KeyState::Released {
                 if state.super_tap_armed == Some(keycode) {
@@ -751,6 +756,27 @@ impl State {
                 return FilterResult::Intercept(Some(Action::ReleasePointer));
             }
             let binding = find_binding(&state.config.bindings, Modifiers::from(modifiers), &syms);
+            if state.switcher.is_some() && state.overview.is_none() && !state.lock.is_locked()
+                && !state.seat.keyboard_shortcuts_inhibited()
+            {
+                use smithay::input::keyboard::xkb;
+                use crate::switcher::SwitcherKey;
+                let has = |name| syms.contains(&xkb::keysym_from_name(name, xkb::KEYSYM_CASE_INSENSITIVE));
+                let command = if has("Escape") { Some(SwitcherKey::Cancel) }
+                    else if has("Return") || has("KP_Enter") || has("space") { Some(SwitcherKey::Confirm) }
+                    else if has("Left") || has("Up") { Some(SwitcherKey::Step(true)) }
+                    else if has("Right") || has("Down") { Some(SwitcherKey::Step(false)) }
+                    else { None };
+                let cycling = binding.is_some_and(|b| matches!(b.action, Action::CycleWindows { .. }));
+                let modifier = ["Shift_L", "Shift_R", "Control_L", "Control_R", "Alt_L", "Alt_R", "Super_L", "Super_R",
+                    "Meta_L", "Meta_R", "ISO_Level3_Shift", "Caps_Lock", "Num_Lock"].iter().any(|name| has(name));
+                if command.is_some() || !(cycling || modifier) {
+                    // The HUD owns the keyboard: nothing leaks to the focused client.
+                    switcher_command = command;
+                    state.suppressed_keys.push(keycode);
+                    return FilterResult::Intercept(None);
+                }
+            }
             if state.overview.is_some() && !state.lock.is_locked() && !state.seat.keyboard_shortcuts_inhibited() {
                 use smithay::input::keyboard::xkb;
                 let has = |name| syms.contains(&xkb::keysym_from_name(name, xkb::KEYSYM_CASE_INSENSITIVE));
@@ -978,9 +1004,20 @@ impl State {
         if let Some(argv) = super_tap_spawn {
             spawn::spawn_with_env(&argv, &self.socket_name, self.xwayland_display(), Some(&self.config.cursor));
         }
+        if let Some(command) = switcher_command {
+            self.switcher_key(command);
+        }
         if let Some(Some(action)) = action {
             self.overview_scroll.reset();
             self.run_action(action);
+        }
+        // Releasing the Alt/Super chord that opened the HUD commits the selection.
+        if let Some(switcher) = self.switcher.as_mut() {
+            let mods = keyboard.modifier_state();
+            switcher.active_modifier_held = mods.alt || mods.logo;
+            if !switcher.active_modifier_held {
+                self.commit_switcher();
+            }
         }
     }
 
@@ -1036,7 +1073,7 @@ impl State {
                     self.set_maximized(&window, !maximized);
                 }
             }
-            Action::CycleWindows { reverse } => self.cycle_windows(reverse),
+            Action::CycleWindows { reverse } => self.cycle_windows_action(reverse),
             Action::FocusDirection(direction) => self.focus_direction(direction),
             Action::AppWindow(action) => self.app_window_action(action),
             Action::ToggleDesktop => self.toggle_desktop(),

@@ -985,6 +985,7 @@ impl State {
                 self.overview = Some(view);
                 self.overview_input_epoch = self.overview_input_epoch.wrapping_add(1);
                 self.clear_drag_snap();
+                self.cancel_switcher();
                 // Virtual keyboard events can bypass process_input_event;
                 // remove actual client keyboard focus while the modal owns it.
                 if let Some(keyboard) = self.seat.get_keyboard() {
