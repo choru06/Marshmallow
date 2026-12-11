@@ -982,6 +982,13 @@ struct PendingFlip {
     deadline: Instant,
 }
 
+/// Presentation sequence after the first flip or after a recovery modeset.
+/// The first flip reports the kernel's counter; later restarts continue from
+/// the last reported value because the counter may have been reset.
+fn restart_sequence(previous: u64, sequence: u32) -> u64 {
+    if previous == 0 { u64::from(sequence) } else { previous.saturating_add(1) }
+}
+
 /// A broker may return another duplicate of an existing kernel DRM file
 /// description instead of a brand-new event queue. Discard all pre-existing
 /// bytes after the blocking initial modeset and before admitting new flips.
@@ -1068,6 +1075,8 @@ pub struct VkmsOutput {
     monotonic: bool,
     pending: Option<PendingFlip>,
     poisoned: bool,
+    /// The connector went away; the CRTC is off until the display returns.
+    parked: bool,
     lease: Option<LeaseSession>,
     vrr: VrrState,
     cursor: HwCursor,
@@ -1134,7 +1143,7 @@ impl VkmsOutput {
                     device: ProbeDevice(device.0.try_clone()?), plan,
                     buffers: [None, None], front: 0, disable: None,
                     last_flip: None, extended_sequence: 0, monotonic, pending: None,
-                    poisoned: false, lease: None, vrr: VrrState::default(), cursor: HwCursor::default(), plane_formats: Vec::new(),
+                    poisoned: false, parked: false, lease: None, vrr: VrrState::default(), cursor: HwCursor::default(), plane_formats: Vec::new(),
                     #[cfg(feature = "native-session")]
                     seat_device: seat_device.clone(),
                     #[cfg(feature = "native-session")]
@@ -1223,7 +1232,7 @@ impl VkmsOutput {
         let size = (u32::from(plan.candidate.width), u32::from(plan.candidate.height));
         let mut output = Self {
             device, plan, buffers: [None, None], front: 0, disable: None,
-            last_flip: None, extended_sequence: 0, monotonic, pending: None, poisoned: false, lease,
+            last_flip: None, extended_sequence: 0, monotonic, pending: None, poisoned: false, parked: false, lease,
             vrr: VrrState::default(), cursor: HwCursor::default(), plane_formats: Vec::new(),
             #[cfg(feature = "native-session")]
             seat_device,
@@ -1290,6 +1299,11 @@ impl VkmsOutput {
     }
 
     fn commit_mode(&self, test_only: bool, index: usize) -> io::Result<()> {
+        let flags = if test_only { AtomicCommitFlags::TEST_ONLY | AtomicCommitFlags::ALLOW_MODESET } else { AtomicCommitFlags::ALLOW_MODESET };
+        self.commit_mode_with(flags, index)
+    }
+
+    fn commit_mode_with(&self, flags: AtomicCommitFlags, index: usize) -> io::Result<()> {
         if !self.session_active() {
             return Err(io::Error::other("native session inactive"));
         }
@@ -1302,7 +1316,6 @@ impl VkmsOutput {
             if let Some(takeover) = &self.plan.takeover {
                 append_takeover_cleanup(&self.device, &mut request, self.plan.plane, takeover)?;
             }
-            let flags = if test_only { AtomicCommitFlags::TEST_ONLY | AtomicCommitFlags::ALLOW_MODESET } else { AtomicCommitFlags::ALLOW_MODESET };
             self.device.atomic_commit(flags, request)
         })();
         result.and(self.device.destroy_property_blob(blob_id))
@@ -1339,11 +1352,75 @@ impl VkmsOutput {
 
     #[cfg(feature = "native-session")]
     pub fn check_native_connector(&self) -> Result<(), String> {
-        if !self.session_active() { return Err("native session inactive".into()); }
-        let info = self.device.get_connector(self.plan.connector, true).map_err(|err| err.to_string())?;
-        if info.state() != connector::State::Connected || !info.modes().contains(&self.plan.mode) {
+        if !self.native_connector_ready()? {
             return Err("native connector disconnected or active mode no longer available".into());
         }
+        Ok(())
+    }
+
+    /// `Ok(false)`: the display is unplugged or no longer offers our mode.
+    /// `Err`: the connector could not be queried at all.
+    #[cfg(feature = "native-session")]
+    pub fn native_connector_ready(&self) -> Result<bool, String> {
+        if !self.session_active() { return Err("native session inactive".into()); }
+        let info = self.device.get_connector(self.plan.connector, true).map_err(|err| err.to_string())?;
+        Ok(info.state() == connector::State::Connected && info.modes().contains(&self.plan.mode))
+    }
+
+    /// Turn the CRTC off after its display went away. The DRM file, both
+    /// scanout buffers and the mode stay, so the same mode can be committed
+    /// again when the display returns. Nothing is presented while parked.
+    #[cfg(feature = "native-session")]
+    pub fn park(&mut self) {
+        self.pending = None;
+        self.parked = true;
+        self.cursor.visible = false;
+        self.cursor.key = None;
+        if !self.session_active() || (self.poisoned && self.disable.is_none()) { return; }
+        let result = disable_request(&self.device, self.plan.connector, self.plan.crtc, self.plan.plane)
+            .and_then(|request| self.device.atomic_commit(AtomicCommitFlags::ALLOW_MODESET, request));
+        if let Err(err) = result {
+            // Leaving a disconnected CRTC on is harmless; keep the session.
+            tracing::warn!(%err, "turning off the disconnected output failed");
+        }
+    }
+
+    pub fn is_parked(&self) -> bool {
+        self.parked
+    }
+
+    pub fn is_poisoned(&self) -> bool {
+        self.poisoned
+    }
+
+    /// Give up on a flip that never completed. The buffers may still belong
+    /// to the kernel, so the next frame needs a fresh modeset first.
+    pub fn abandon_flip(&mut self) {
+        if self.pending.take().is_some() {
+            self.poisoned = true;
+        }
+    }
+
+    /// Commit the mode again with the last presented buffer after a failed
+    /// flip, a lost completion or a returning display. Non-blocking: if an
+    /// earlier commit is still in flight the kernel answers EBUSY and the
+    /// caller retries later instead of stalling the event loop.
+    pub fn reactivate(&mut self) -> io::Result<()> {
+        if self.lease.is_some() && self.disable.is_none() {
+            return Err(io::Error::other("revoked DRM lease cannot be reactivated"));
+        }
+        if self.disable.is_none() {
+            return Err(io::Error::other("paused KMS output cannot be reactivated"));
+        }
+        self.commit_mode_with(AtomicCommitFlags::ALLOW_MODESET | AtomicCommitFlags::NONBLOCK, self.front)?;
+        self.pending = None;
+        self.poisoned = false;
+        self.parked = false;
+        // Vblank counters may restart after a modeset; see `restart_sequence`.
+        self.last_flip = None;
+        // A modeset may drop the legacy cursor; upload it again when shown.
+        self.cursor.visible = false;
+        self.cursor.key = None;
         Ok(())
     }
 
@@ -1415,7 +1492,7 @@ impl VkmsOutput {
     /// The compositor may render only into the non-displayed buffer when
     /// no flip is pending. Both buffers belong to KMS during a queued flip.
     pub fn back_index(&self) -> io::Result<usize> {
-        if self.poisoned || !self.session_active() {
+        if self.poisoned || self.parked || !self.session_active() {
             return Err(io::Error::other("KMS output failed or session inactive; refusing buffer reuse"));
         }
         if self.pending.is_some() {
@@ -1432,19 +1509,25 @@ impl VkmsOutput {
             return Err(invalid("attempted to present a non-back buffer"));
         }
         let result = self.queue_flip(index, Some(sync));
-        if result.is_err() {
-            self.poisoned = true;
-        }
+        self.poison_unless_transient(&result);
         result
     }
 
     pub fn present(&mut self, pixels: &[u8]) -> io::Result<()> {
         let next = self.back_index()?;
         let result = self.present_inner(next, pixels);
-        if result.is_err() {
-            self.poisoned = true;
-        }
+        self.poison_unless_transient(&result);
         result
+    }
+
+    /// EBUSY/EINTR leave nothing queued and the same buffers valid; the next
+    /// frame simply tries again. Anything else needs a fresh modeset.
+    fn poison_unless_transient(&mut self, result: &io::Result<()>) {
+        if let Err(err) = result {
+            if !crate::backend::kms_recovery::is_transient_commit_error(err) {
+                self.poisoned = true;
+            }
+        }
     }
 
     fn present_inner(&mut self, next: usize, pixels: &[u8]) -> io::Result<()> {
@@ -1702,7 +1785,7 @@ impl VkmsOutput {
             Some((last, time)) if sequence_advanced(last, sequence) && (!self.monotonic || timestamp >= time) =>
                 self.extended_sequence + u64::from(sequence.wrapping_sub(last)),
             Some(_) => { self.poisoned = true; return Err(io::Error::other("stale KMS completion")); }
-            None => u64::from(sequence),
+            None => restart_sequence(self.extended_sequence, sequence),
         };
         let fb = self.buffers[pending.buffer].as_ref().ok_or_else(|| invalid("missing queued framebuffer"))?.fb;
         if self.device.get_plane(self.plan.plane)?.framebuffer() != Some(fb) {
@@ -1755,6 +1838,17 @@ fn add_property<H: ResourceHandle>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn presentation_sequence_never_goes_back_after_a_recovery_modeset() {
+        // First flip of a fresh output reports the kernel counter as is.
+        assert_eq!(restart_sequence(0, 1234), 1234);
+        // After a recovery modeset the kernel counter may restart at 0 or
+        // jump; clients still see the next number after the last one.
+        assert_eq!(restart_sequence(1234, 0), 1235);
+        assert_eq!(restart_sequence(1234, u32::MAX), 1235);
+        assert_eq!(restart_sequence(u64::MAX, 7), u64::MAX);
+    }
 
     #[test]
     fn xrgb_copy_respects_padding_and_validates_before_writing() {
