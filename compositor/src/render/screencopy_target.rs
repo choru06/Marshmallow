@@ -24,7 +24,7 @@ use smithay::{
         allocator::Fourcc,
         renderer::{damage::OutputDamageTracker, ExportMem, ImportAll, ImportMem, Offscreen, Renderer, Texture},
     },
-    utils::{Buffer, Physical, Rectangle, Size, Transform},
+    utils::{Buffer, Logical, Physical, Rectangle, Size, Transform},
 };
 
 use super::{rgba_byte_len, scene_elements, CapturedFrame, Scene, ScreenshotError};
@@ -116,16 +116,29 @@ impl<T> ScreencopyTarget<T> {
 /// through the transform, and taken as buffer space). Over-reporting damage
 /// is allowed by the protocol; under-reporting would leave stale pixels in a
 /// client's copy.
+/// Map a rectangle of the upright (transformed) output into the mode-sized
+/// buffer that a renderer with this output transform draws into.
+///
+/// Capture regions and damage both go through this one mapping, and the
+/// unit tests check it against what the renderers actually draw.
+pub(crate) fn upright_to_buffer(
+    rect: Rectangle<i32, Logical>,
+    mode: Size<i32, Physical>,
+    transform: Transform,
+) -> Rectangle<i32, Buffer> {
+    let upright = transform.transform_size(mode).to_logical(1);
+    rect.to_buffer(1, transform, &upright)
+}
+
 pub(crate) fn buffer_damage(
     damage: &[Rectangle<i32, Physical>],
     mode: Size<i32, Physical>,
     transform: Transform,
 ) -> Vec<Rectangle<i32, Buffer>> {
     let buffer_bounds = Rectangle::<i32, Buffer>::from_size((mode.w, mode.h).into());
-    let upright = transform.transform_size(mode).to_logical(1);
     let mut rects = Vec::with_capacity(damage.len() * 2);
     for rect in damage {
-        let mapped = rect.to_logical(1).to_buffer(1, transform, &upright);
+        let mapped = upright_to_buffer(rect.to_logical(1), mode, transform);
         if let Some(rect) = mapped.intersection(buffer_bounds) {
             rects.push(rect);
         }
@@ -223,7 +236,6 @@ mod tests {
     use smithay::{
         desktop::{Space, Window},
         reexports::pixman::Image,
-        utils::{Logical, Point},
     };
 
     fn rect(x: i32, y: i32, w: i32, h: i32) -> Rectangle<i32, Buffer> {
@@ -355,38 +367,69 @@ mod tests {
         assert!(cache.is_none(), "a locked scene discards the retained pixels");
     }
 
-    #[test]
-    fn rotated_outputs_are_read_back_in_buffer_orientation() {
-        let (mut backend, output) = crate::backend::headless::init((64, 32), 60_000).unwrap();
+    /// Bounding box of every pixel that differs from `background`.
+    fn changed_bounds(frame: &CapturedFrame, background: [u8; 4]) -> Option<Rectangle<i32, Buffer>> {
+        let (mut min, mut max) = ((i32::MAX, i32::MAX), (i32::MIN, i32::MIN));
+        for y in 0..frame.size.h {
+            for x in 0..frame.size.w {
+                if pixel(frame, x, y) != background {
+                    min = (min.0.min(x), min.1.min(y));
+                    max = (max.0.max(x), max.1.max(y));
+                }
+            }
+        }
+        (min.0 <= max.0).then(|| Rectangle::new(min.into(), (max.0 - min.0 + 1, max.1 - min.1 + 1).into()))
+    }
+
+    /// Render a preview on an output and return the buffer size and the
+    /// bounds of every pixel that the preview changed.
+    fn preview_bounds(gles: bool, mode: (i32, i32), transform: Transform, preview: Rectangle<i32, Logical>)
+        -> Option<(Size<i32, Physical>, Option<Rectangle<i32, Buffer>>)> {
+        let (mut backend, output) = match crate::backend::headless::init_with_renderer(mode, 60_000, gles, None) {
+            Ok(backend) => backend,
+            Err(err) if gles => {
+                eprintln!("skipping GLES orientation check: {err}");
+                return None;
+            }
+            Err(err) => panic!("pixman backend: {err}"),
+        };
+        output.change_current_state(None, Some(transform), None, None);
         let space = Space::<Window>::default();
         let (cursor, thumbnails, paint) = (CursorPaint::default(), ThumbnailPaint::default(), PreviewPaint::default());
+        let mut scene = scene(&output, &space, &cursor, &thumbnails);
+        let mut capture = |scene: &Scene<'_>| {
+            let (mut pixman, mut gles_cache) = (None, None);
+            backend.capture_screencopy(scene, &mut pixman, &mut gles_cache).unwrap();
+            pixman.map(|target| target.pixels.frame).or_else(|| gles_cache.map(|target| target.pixels.frame)).unwrap()
+        };
+        let background = capture(&scene);
+        let background = pixel(&background, 0, 0);
+        scene.previews[1] = Some((preview, &paint));
+        let frame = capture(&scene);
+        Some((frame.size, changed_bounds(&frame, background)))
+    }
+
+    #[test]
+    fn rotated_outputs_are_read_back_in_buffer_orientation() {
         let mode: Size<i32, Physical> = (64, 32).into();
         let preview = Rectangle::<i32, Logical>::new((4, 6).into(), (10, 20).into());
-        for transform in [Transform::_90, Transform::_180, Transform::_270] {
-            output.change_current_state(None, Some(transform), None, None);
-            let mut scene = scene(&output, &space, &cursor, &thumbnails);
-            let background = {
-                let mut cache: Option<ScreencopyTarget<Image<'static, 'static>>> = None;
-                refresh(backend.renderer(), &scene, &mut cache).unwrap();
-                let frame = cache.unwrap().pixels.frame;
-                assert_eq!(frame.size, mode, "{transform:?}: the buffer keeps the mode size");
-                pixel(&frame, 0, 0)
-            };
-            scene.previews[1] = Some((preview, &paint));
-            let mut cache: Option<ScreencopyTarget<Image<'static, 'static>>> = None;
-            refresh(backend.renderer(), &scene, &mut cache).unwrap();
-            let frame = &cache.as_ref().unwrap().pixels().frame;
-            let upright = transform.transform_size(mode).to_logical(1);
-            // The preview's centre, mapped the way Smithay maps output space
-            // into a buffer with this transform, must hold preview pixels.
-            let centre: Point<i32, Logical> = (preview.loc.x + preview.size.w / 2, preview.loc.y + preview.size.h / 2).into();
-            let mapped = Rectangle::<i32, Logical>::new(centre, (1, 1).into()).to_buffer(1, transform, &upright);
-            assert_ne!(pixel(frame, mapped.loc.x, mapped.loc.y), background, "{transform:?}");
-            // A far corner of the upright output stays background.
-            let corner = Rectangle::<i32, Logical>::new((upright.w - 2, upright.h - 2).into(), (1, 1).into())
-                .to_buffer(1, transform, &upright);
-            assert_eq!(pixel(frame, corner.loc.x, corner.loc.y), background, "{transform:?}");
+        for gles in [false, true] {
+            for transform in [Transform::_90, Transform::_180, Transform::_270, Transform::Flipped90] {
+                let upright = transform.transform_size(mode);
+                // The same scene on an unrotated output of the upright size.
+                let Some((_, reference)) = preview_bounds(gles, (upright.w, upright.h), Transform::Normal, preview) else {
+                    return;
+                };
+                let reference = reference.expect("the preview draws visible pixels");
+                let (size, rotated) = preview_bounds(gles, (mode.w, mode.h), transform, preview).unwrap();
+                assert_eq!(size, mode, "{transform:?}: the buffer keeps the mode size");
+                let reference = Rectangle::<i32, Logical>::new(
+                    (reference.loc.x, reference.loc.y).into(), (reference.size.w, reference.size.h).into());
+                let expected = upright_to_buffer(reference, mode, transform);
+                let inverted = upright_to_buffer(reference, mode, transform.invert());
+                assert_eq!(rotated, Some(expected),
+                    "gles={gles} {transform:?}: upright {reference:?}, inverse mapping would give {inverted:?}");
+            }
         }
-        output.change_current_state(None, Some(Transform::Normal), None, None);
     }
 }

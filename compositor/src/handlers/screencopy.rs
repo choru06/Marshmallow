@@ -579,12 +579,12 @@ mod conversion {
     ) -> Option<Region> {
         let upright = transform.transform_size(Size::<i32, Physical>::from(mode));
         let physical = physical_region((upright.w, upright.h), scale, requested)?;
-        let rect = Rectangle::<i32, Physical>::new(
-            (physical.x, physical.y).into(),
-            (physical.width, physical.height).into(),
-        )
-        .to_logical(1)
-        .to_buffer(1, transform, &upright.to_logical(1));
+        let rect = crate::render::screencopy_target::upright_to_buffer(
+            Rectangle::<i32, Physical>::new((physical.x, physical.y).into(), (physical.width, physical.height).into())
+                .to_logical(1),
+            Size::from(mode),
+            transform,
+        );
         validate_region(mode, (rect.loc.x, rect.loc.y, rect.size.w, rect.size.h))
     }
 
