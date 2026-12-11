@@ -169,11 +169,12 @@ marshmallow-compositor --backend headless --no-autostart --headless-gles \
 - **EBUSY·EAGAIN·EINTR:** 커널이 잠시 거절한 것으로 보고 출력을 오류 상태로 표시하지 않은 채 같은 버퍼로 다시 시도합니다. 다른 errno는 출력을 오류 상태로 표시하고, 다음 시도에서 현재 front buffer로 nonblocking modeset(`ALLOW_MODESET`)을 다시 제출합니다.
 - **3초 flip watchdog:** 완료 이벤트가 오지 않은 flip은 버리고 위와 같은 재시도로 넘깁니다. 늦게 도착한 이전 완료 이벤트는 무시하며, presentation sequence는 재설정 뒤에도 뒤로 가지 않습니다.
 - **primary 커넥터 분리:** 출력을 disable하고 렌더링을 멈춘 채 세션을 유지합니다. 대기 중인 session lock은 화면 없이 확정되므로 잠금 요청이 멈추지 않습니다. 같은 커넥터가 원래 모드로 다시 연결되면 modeset 후 감마를 다시 적용하고 화면을 다시 그립니다.
+- **원래 모드가 사라진 채 다시 연결:** 화면이 다른 timing으로 다시 연결되었거나, 연결된 채로 mode 목록이 바뀌어 출력을 켰던 mode가 더 이상 없으면, 아래 "원래 모드를 잃은 화면"의 순서로 지금 제공하는 mode를 골라 그 출력만 다시 켭니다. 쓸 수 있는 mode가 하나도 없을 때만 멈춘 채로 둡니다.
 - **추가 출력의 커넥터 분리 또는 반복 실패:** 해당 `wl_output`만 제거하고 나머지 출력은 계속 동작합니다.
 
-아직 종료되는 경우: DRM 장치(GPU) 제거, DRM lease 취소, DRM 이벤트 읽기 실패, 8번 연속 복구 실패(대략 7초), primary 화면이 빠진 상태에서의 VT 복귀입니다. 원래 모드를 지원하지 않는 화면이 다시 연결되면 재시작 전까지 출력이 멈춘 채로 남습니다. primary 출력이 멈춰 있는 동안 창과 잠금 화면을 다른 출력으로 옮기지 않습니다.
+아직 종료되는 경우: DRM 장치(GPU) 제거, DRM lease 취소, DRM 이벤트 읽기 실패, 8번 연속 복구 실패(대략 7초), primary 화면이 빠진 상태에서의 VT 복귀, VT를 떠나 있는 동안 primary 화면의 mode가 바뀐 경우입니다. primary 출력이 멈춰 있는 동안 창과 잠금 화면을 다른 출력으로 옮기지 않습니다.
 
-실기기 체크리스트: 실행 중 모니터 케이블 분리 후 재연결, 분리된 동안 Wayland client 유지와 잠금 요청, 다중 출력에서 한 화면 분리, 드라이버 리셋이나 GPU 부하로 flip 지연을 일으킨 뒤 화면 복구를 확인하십시오. CI의 단위 테스트는 재시도 간격·errno 분류·커넥터 판단·presentation sequence 계산만 검사하며 실제 DRM 복구를 검증하지 않습니다.
+실기기 체크리스트: 실행 중 모니터 케이블 분리 후 재연결, 분리된 동안 Wayland client 유지와 잠금 요청, 다중 출력에서 한 화면 분리, 드라이버 리셋이나 GPU 부하로 flip 지연을 일으킨 뒤 화면 복구를 확인하십시오. CI의 단위 테스트는 재시도 간격·errno 분류·커넥터 판단·원래 mode를 잃었을 때의 mode 선택·presentation sequence 계산만 검사하며 실제 DRM 복구를 검증하지 않습니다.
 
 ### 실행 중 모니터 연결·분리
 
@@ -181,7 +182,8 @@ marshmallow-compositor --backend headless --no-autostart --headless-gles \
 
 - **추가:** udev `Changed` 이벤트마다 connector를 다시 읽습니다. 아직 쓰지 않는 연결된 connector마다 비어 있는 CRTC와 primary plane을 고르고, primary 출력과 같은 DRM file description을 복제해 modeset합니다. 그래서 page flip 완료는 기존 하나의 reader가 CRTC별로 나눠 처리하고, 이미 켜진 화면의 CRTC·plane은 건드리지 않습니다. 새 출력은 primary와 같은 EGL display 위의 별도 EGL context를 쓰며, primary가 GBM이면 GBM, 아니면 dumb buffer로 scanout buffer를 만듭니다. `wl_output` 이름은 커넥터 이름(`HDMI-A-1` 등)이고, 가장 오른쪽 출력 바로 오른쪽에 위쪽을 맞춰 배치한 뒤 출력 설정의 위치·배율을 적용합니다. primary 출력 이름은 계속 `NATIVE-1`입니다.
 - **실패한 화면:** 남는 CRTC가 없거나 modeset이 거부된 화면은 경고만 남기고 켜지 않습니다. 같은 화면을 뽑았다가 다시 꽂을 때까지는 다시 시도하지 않습니다.
-- **분리·모드 변경:** 추가 출력의 화면이 빠지면 그 `wl_output`만 제거하고 창은 남은 출력으로 옮깁니다. 연결은 되어 있지만 원래 모드를 더 이상 제공하지 않으면 출력을 제거한 뒤 지금 제공하는 모드로 다시 추가합니다. primary 출력은 위 "KMS 오류 복구"처럼 멈췄다가 같은 모드로 돌아오면 다시 켭니다.
+- **분리·모드 변경:** 추가 출력의 화면이 빠지면 그 `wl_output`만 제거하고 창은 남은 출력으로 옮깁니다. 연결은 되어 있지만 원래 모드를 더 이상 제공하지 않으면 아래 "원래 모드를 잃은 화면"처럼 `wl_output`·위치·창을 그대로 둔 채 다른 mode로 다시 켭니다. 그 modeset이 실패해 출력이 scanout을 잃은 경우에만 출력을 제거한 뒤 지금 제공하는 모드로 다시 추가합니다. primary 출력은 위 "KMS 오류 복구"처럼 멈췄다가 같은 모드로 돌아오면 다시 켭니다.
+- **원래 모드를 잃은 화면:** udev 이벤트마다 커넥터를 다시 probe해 제공 mode 목록을 새로 읽습니다(출력 관리에 알리는 mode 목록도 함께 바뀝니다). 출력을 켰던 mode가 목록에 없으면 다음 순서로 고릅니다. ① 그 출력의 `[[output]]` 항목에 `mode`가 있고 화면이 그 크기를 제공하면 그 크기에서 설정한 주사율(없으면 이전 주사율)에 가장 가까운 mode, ② 이전과 같은 크기에서 가장 가까운 주사율(같은 거리면 빠른 쪽), ③ 화면의 preferred mode, ④ 가장 큰 mode 중 가장 빠른 것. 크기와 주사율이 이전과 같고 timing만 바뀐 경우도 다시 modeset합니다. 고른 mode와 이유(`Configured`, `SameMode`, `SameResolution`, `Preferred`, `Largest`)를 info 로그에 남깁니다. 출력 관리로 꺼 둔 추가 출력은 새 mode로 맞춘 뒤 꺼진 채로 둡니다. KMS 출력은 시작할 때 `[[output]]`의 `mode`를 적용하지 않으므로, 이 설정은 지금은 원래 mode를 잃었을 때의 선택에만 쓰입니다.
 - **잠금 중 연결:** 잠금 상태에서 추가된 출력은 잠금 클라이언트가 그 출력의 잠금 화면을 만들기 전까지 잠금 색으로만 그립니다. 대기 중인 잠금 요청은 새 출력의 첫 프레임까지 확정되지 않습니다.
 
 실기기 체크리스트: `auto`로 두 화면이 모두 켜지는지, 실행 중 HDMI/DP를 꽂고 뽑을 때 클라이언트의 `wl_output` 추가·제거와 창 이동, 같은 화면을 다른 해상도로 다시 연결, CRTC보다 많은 화면 연결, 잠금 중 연결을 확인하십시오. CI 단위 테스트는 추가·제거할 connector 결정, 재시도 억제, 새 출력 위치 계산과 CLI 정책만 검사합니다. 실제 modeset, 다른 화면이 켜져 있는 동안의 blocking modeset 지연, 드라이버별 공유 자원(대역폭·클럭) 제약은 실기기에서만 확인할 수 있습니다.
@@ -190,7 +192,7 @@ marshmallow-compositor --backend headless --no-autostart --headless-gles \
 
 native 출력(`--native-output`, `--native-multi-output`, 실행 중 추가된 화면)은 커넥터가 제공하는 progressive mode를 모두 `wl_output`과 `wlr-output-management` head에 알립니다. 크기·주사율이 같은 mode는 하나만 알립니다. `wlr-randr`, kanshi 같은 출력 관리 클라이언트로 다음을 바꿀 수 있습니다.
 
-- **모드·주사율:** 알린 mode 가운데 하나, 또는 크기가 같은 custom mode(주사율 0이면 그 크기에서 가장 빠른 것)를 고르면 그 화면만 끈 뒤 같은 DRM file에서 새 mode로 다시 켭니다. EGL context와 `wl_output`은 그대로이고 scanout buffer만 새로 만듭니다. 새 mode가 실패하면 이전 mode로 되돌리고 설정 요청은 `failed`로 끝납니다. 되돌리기마저 실패하면 추가 출력은 제거하고, primary 출력은 위 "KMS 오류 복구"로 넘깁니다. 알리지 않은 mode는 Test 단계에서 거부합니다.
+- **모드·주사율:** 알린 mode 가운데 하나, 또는 크기가 같은 custom mode(주사율 0이면 그 크기에서 가장 빠른 것)를 고르면 그 화면만 끈 뒤 같은 DRM file에서 새 mode로 다시 켭니다. EGL context와 `wl_output`은 그대로이고 scanout buffer만 새로 만듭니다. 새 mode가 실패하면 이전 mode로 되돌리고 설정 요청은 `failed`로 끝납니다. 화면이 이전 mode를 더 이상 제공하지 않아 되돌릴 수 없으면 화면의 preferred mode로 켜고 레이아웃을 다시 계산합니다. 그마저 실패하면 추가 출력은 제거하고, primary 출력은 위 "KMS 오류 복구"로 넘깁니다. 알리지 않은 mode는 Test 단계에서 거부합니다.
 - **끄기·켜기:** 추가 출력은 끌 수 있습니다. CRTC를 끄고 레이아웃에서 빼서 창을 남은 출력으로 옮기지만 `wl_output`과 head는 남겨 다시 켤 수 있게 합니다. 꺼진 화면은 잠금 확정을 기다리게 하지 않고, VT 복귀 뒤에도 꺼진 채로 둡니다. primary 출력은 끌 수 없습니다.
 - 여러 head를 한 번에 바꾸다 하나가 실패하면 앞서 바꾼 것을 역순으로 되돌립니다.
 - VT 복귀는 pause 직전에 쓰던 mode를 그 화면이 아직 제공하면 그 mode로 엽니다. 사용자가 바꾼 mode도 유지됩니다.

@@ -268,6 +268,9 @@ action = "quit"
 # "fullscreen" (only while a fullscreen window is on top and the session is
 # unlocked). It has an effect only on native KMS outputs whose connector
 # advertises `vrr_capable`; other outputs ignore it.
+# mode = "WIDTHxHEIGHT[@HZ]" resizes virtual outputs. Native KMS outputs keep
+# the mode they started with; there it only picks the mode used when a
+# replugged display no longer offers the one it was lit with.
 # [[output]]
 # name = "DP-1"
 # adaptive_sync = "fullscreen"
