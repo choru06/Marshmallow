@@ -60,7 +60,9 @@ fn grabbed_reader_key_goes_only_to_the_reader_and_other_keys_still_reach_the_app
     tap(&mut server, KEY_A, 20);
     server.roundtrip(&mut app);
 
-    assert_eq!(client_keys(&app.data.keyboard_keys), [EV_A, EV_A], "Insert is the reader's, A is the app's");
+    let keys = client_keys(&app.data.keyboard_keys);
+    assert!(!keys.contains(&EV_INSERT), "Insert is the reader's");
+    assert_eq!(keys, [EV_A, EV_A], "A is still the app's");
     let seen: Vec<_> = drain(&mut signals).iter().map(|d| (d.client.clone(), d.event.keycode, d.event.released)).collect();
     assert_eq!(seen, [
         (READER.to_owned(), INSERT as u16, false), (READER.to_owned(), INSERT as u16, true),
