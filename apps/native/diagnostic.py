@@ -21,6 +21,7 @@ MAX_OUTPUT = 64 * 1024
 DEFAULT_TIMEOUT = 20
 MAX_TIMEOUT = 60
 POLL_INTERVAL = 0.05
+REAP_TIMEOUT = 0.25
 SUCCESS_MARKER = 'runtime check: ok'
 
 
@@ -70,7 +71,13 @@ def _stop(process):
         os.killpg(process.pid, signal.SIGKILL)
     except ProcessLookupError:
         pass
-    process.wait()
+    # SIGKILL can remain pending during uninterruptible kernel I/O.
+    # Keep the diagnostic bounded and report an unreaped leader explicitly.
+    try:
+        process.wait(timeout=REAP_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        return False
+    return True
 
 
 def _capture(process, deadline, raw):
@@ -83,7 +90,8 @@ def _capture(process, deadline, raw):
                     os.P_PID, process.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None:
                 # A quiet descendant can keep stdout open after the leader
                 # exits. Kill the group now, then drain the leader's output.
-                _stop(process)
+                if not _stop(process):
+                    return 'cleanup-timeout'
             if process.returncode is None and not selector.select(min(remaining, POLL_INTERVAL)):
                 continue
             if _clock() >= deadline:
@@ -125,8 +133,9 @@ def run_command(argv, *, cwd, env, timeout=DEFAULT_TIMEOUT):
     finally:
         if process is not None:
             try:
-                if process.returncode is None:
-                    _stop(process)
+                if process.returncode is None and status != 'cleanup-timeout':
+                    if not _stop(process):
+                        status = 'cleanup-timeout'
             finally:
                 process.stdout.close()
     return dict(status=status, returncode=None if process is None else process.returncode,

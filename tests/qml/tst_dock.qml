@@ -8,51 +8,7 @@ Item {
     id: root
     width: 800
     height: 600
-    QtObject {
-        id: testTheme
-        property color card: "#fff0f0"
-        property color paper: "#fff8f8"
-        property color tint: "#f5d1d8"
-        property color pressed: "#eec4cc"
-        property color hover: "#fbe9ec"
-        property color berry: "#934358"
-        property color secondary: "#7b5d66"
-        property color ink: "#493239"
-        property bool isDark: false
-        property bool motionEnabled: true
-        property bool reducedMotion: false
-        property bool fades: true
-        property bool touchGesturesEnabled: true
-        property string reachHand: "off"
-        property real motionStrength: 1
-        property string motionBase: "house"
-        property string motionDessert: "marshmallow"
-        property var motionOverrides: ({})
-        property int durationLimit: 80
-        readonly property real travel: motionEnabled && !reducedMotion ? 12 : 0
-        property int radius: 16
-        property string fontFamily: "sans"
-        property var typeScale: ({caption: 13, control: 15, body: 16})
-        property bool dockAutoHide: true
-        property var pinnedApps: []
-        property bool styleApps: false
-        property string flavour: "Strawberry"
-        property bool tipsSeen: true
-        property bool startHintShown: false
-        property string material: "milk"
-        property string decoration: "none"
-        property var effectLayers: []
-        property var surfaceMaterials: ({})
-        property int surfaceRoundness: 16
-        property int shadowStrength: 100
-        property int glossStrength: 60
-        property bool highContrast: false
-        property string graphicsQuality: "balanced"
-        function fontAxes(weight) { return {}; }
-        function duration(ms) { return motionEnabled ? Math.min(ms, durationLimit) : 0; }
-        function surfaceColor(blur, role) { return paper; }
-        function setOption(key, value) { testTheme[key] = value; }
-    }
+    Shell.DockTestTheme { id: testTheme }
     QtObject {
         id: output
         property int width: root.width
@@ -61,36 +17,7 @@ Item {
     }
     Component { id: sheetOwnerComponent; QtObject { property var owner: null } }
     // Stand-in for Plasma's task model (window-state/ActiveWindowMonitor.qml).
-    QtObject {
-        id: tasks
-        property bool standalone: false
-        property bool exactAppIds: false
-        property var appIds: []
-        property var appCounts: ({})
-        property var attentionIds: []
-        property var activated: []
-        property var closed: []
-        property var lastRect: null
-        property int windowRevision: 0
-        property var cards: []
-        property var cardActions: []
-        function windowCards(id, rect) { return cards; }
-        function requestWindow(id, key, close) {
-            if (!cards.some(card => card.key === key)) return false;
-            cardActions = cardActions.concat([{id: id, key: key, close: close}]);
-            return true;
-        }
-        property var anchorCalls: []
-        property var actionOrder: []
-        function publishAppAnchor(id, rect, delegate) {
-            anchorCalls = anchorCalls.concat([{id:id,visible:delegate.visible,width:delegate.width,height:delegate.height,
-                shown:delegate.visible, rect:rect}]);
-            actionOrder = actionOrder.concat(["anchor"]);
-            return true;
-        }
-        function activateApp(id, rect) { actionOrder=actionOrder.concat(["activate"]); activated = activated.concat([id]); lastRect = rect; return true; }
-        function closeApp(id) { closed = closed.concat([id]); return true; }
-    }
+    Shell.DockTestTasks { id: tasks }
     Component {
         id: dockComponent
         Shell.DockFixture { anchors.fill: parent; theme: testTheme; targetScreen: output }
@@ -163,6 +90,8 @@ Item {
             tasks.activated = [];
             tasks.closed = [];
             tasks.lastRect = null;
+            tasks.activationOwner = null;
+            tasks.activationOutput = "";
             tasks.cards = [];
             tasks.cardActions = [];
             ++tasks.windowRevision;
@@ -1419,6 +1348,23 @@ Item {
             mouseClick(more);
             compare(scene.page, "windows");
         }
+        function test_standalone_click_activates_on_own_output() {
+            tasks.standalone = true;
+            scene.taskMonitor = tasks;
+            scene.pinnedEntries = [{entry: {id: "Editor", name: "Editor"}, pinned: true, running: "Editor"}];
+            mouseClick(part("pinned-Editor"));
+            tryCompare(tasks, "activated", ["Editor"]);
+            compare(tasks.activationOwner, scene);
+            compare(tasks.activationOutput, output.name);
+            compare(tasks.lastRect, Qt.rect(0, 0, root.width, root.height));
+        }
+        function test_launch_feedback_settles_when_window_model_reports_app_without_count() {
+            scene.taskMonitor = tasks;
+            tasks.standalone = true;
+            verify(scene.trackLaunch("test.app3", "테스트 앱 3"));
+            tasks.appIds = ["test.app3"];
+            tryCompare(scene, "pendingLaunch", null);
+        }
         function test_launch_feedback_follows_the_app_even_with_auto_hide() {
             compare(testTheme.dockAutoHide, true);
             scene.taskMonitor = tasks;
@@ -1460,6 +1406,12 @@ Item {
             tasks.appCounts = {editor:1};
             verify(scene.trackLaunch("Editor",upper.name));
             compare(scene.pendingLaunch.id,"Editor");
+            for (const id of ["EDITOR", "editor"]) {
+                const counts = {};
+                counts[id] = 1;
+                tasks.appCounts = counts;
+                verify(scene.pendingLaunch !== null);
+            }
             tasks.appCounts = {LOWER:1};
             verify(scene.pendingLaunch !== null);
             tasks.appCounts = {UPPER:1};
@@ -1474,6 +1426,39 @@ Item {
             Artwork.AppIcons.entries = {editor:lower};
             scene.retryLaunch({id:"Editor",desktopId:"Editor",name:upper.name});
             compare(scene.launches,1);
+            scene.retryLaunch({id:"Editor",desktopId:"Editor",name:upper.name,retry:lower});
+            compare(scene.launches,1);
+        }
+        function test_dock_matches_app_identity_using_provider_capability() {
+            const upper = {id: "Editor"}, lower = {id: "editor"};
+            Artwork.AppIcons.entries = {editor: null, upper: upper, lower: lower};
+            Artwork.AppIcons.exactEntries = {Editor: upper, editor: lower};
+            tasks.standalone = true;
+            scene.taskMonitor = tasks;
+            tasks.appIds = ["editor"];
+            verify(!scene.rowIsApp({entry: lower}, "editor"));
+            verify(!scene.rowIsApp({entry: upper}, "EDITOR"));
+            verify(scene.rowIsApp({entry: upper}, "UPPER"));
+            verify(!scene.appIsRunning("editor"));
+            tasks.exactAppIds = true;
+            verify(scene.rowIsApp({entry: lower}, "editor"));
+            verify(scene.rowIsApp({entry: upper}, "Editor"));
+            verify(!scene.rowIsApp({entry: upper}, "editor"));
+            verify(!scene.rowIsApp({entry: lower}, "Editor"));
+            verify(scene.appIsRunning("editor"));
+            verify(!scene.appIsRunning("Editor"));
+            tasks.appIds = ["EDITOR"];
+            verify(!scene.appIsRunning("Editor"));
+            verify(!scene.appIsRunning("editor"));
+            tasks.exactAppIds = false;
+            tasks.appIds = ["LOWER"];
+            verify(scene.appIsRunning("editor"));
+            verify(!scene.appIsRunning("Editor"));
+            tasks.appIds = ["UPPER"];
+            verify(scene.appIsRunning("Editor"));
+            tasks.appCounts = {Unknown: 1};
+            verify(scene.appIsRunning("Unknown"));
+            verify(!scene.appIsRunning("unknown"));
         }
         function test_profile_preparation_defers_retry_until_handoff() {
             scene.taskMonitor = tasks;

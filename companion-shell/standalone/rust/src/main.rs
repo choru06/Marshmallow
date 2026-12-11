@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: MIT
 mod services;
 mod bt_pairing;
+mod auto_lock;
+mod output_control;
+mod capture;
+mod clipboard;
+mod compositor_probe;
 mod idle;
 mod session_lifecycle;
 mod native_sleep_guard;
@@ -35,6 +40,33 @@ fn reconnect_delays(previous: Duration, stable: bool) -> (Duration, Duration) {
 
 fn run() -> io::Result<u8> {
     let args:Vec<String>=env::args().skip(1).collect();
+    // First: `--gui-confirm` forks, which is only sound before any thread exists.
+    if args.first().is_some_and(|arg| arg == "--outputctl") {
+        return output_control::run(&args[1..]);
+    }
+    // Also first: `open` forks to hand the opener to its own session.
+    if args.first().is_some_and(|arg| arg == "--capture") {
+        return capture::run(&args[1..]);
+    }
+    // Runs for every copy while recording, so nothing else is set up first.
+    if args.first().is_some_and(|arg| arg == "--clipboard-event") {
+        return if args.len() == 1 { clipboard::run_event(emit) } else { Ok(2) };
+    }
+    if args.first().is_some_and(|arg| arg == "--clipboard-watch") {
+        return if args.len() == 2 { clipboard::run_watch(&args[1], emit) } else { Ok(2) };
+    }
+    if args.first().is_some_and(|arg| arg == "--device-status") {
+        return services::run_status(&args[1..], emit);
+    }
+    if args.first().is_some_and(|arg| arg == "--helper") {
+        return services::run_helper(&args[1..], emit);
+    }
+    if args.first().is_some_and(|arg| arg == "--lock-capability") {
+        return if args.len() == 1 { compositor_probe::run_lock(emit) } else { Ok(2) };
+    }
+    if args.first().is_some_and(|arg| arg == "--blur-watch") {
+        return if args.len() == 1 { compositor_probe::run_blur() } else { Ok(2) };
+    }
     if args.first().is_some_and(|arg| arg == "--audio-spectrum") {
         return audio_spectrum::run().map(|()| 0);
     }
@@ -43,6 +75,9 @@ fn run() -> io::Result<u8> {
     }
     if args.first().is_some_and(|arg|arg=="--idle-inhibit"){
         return if args.len()==2{idle::run(&args[1],emit)}else{Ok(2)};
+    }
+    if args.first().is_some_and(|arg| arg == "--auto-lock") {
+        return auto_lock::run(&args[1..], emit);
     }
     if args.first().is_some_and(|arg| arg == "--native-sleep-guard") {
         return if args.len() == 1 { native_sleep_guard::run(emit) } else { Ok(2) };

@@ -104,6 +104,29 @@ class StandaloneLauncherTests(unittest.TestCase):
         self.assertIn('grim', result.stdout)
         self.assertNotIn('spectacle', result.stdout)
 
+    def test_generated_marshmallow_shell_reaches_shared_launcher(self):
+        self.shell_tools()
+        bundle = self.daemon(self.shell / 'bin/marshmallow-daemon', 'bundle')
+        self.executable(self.shell / 'start.sh',
+                        'echo "$1 $MARSHMALLOW_STANDALONE $MARSHMALLOW_COMPOSITOR $MARSHMALLOW_DAEMON"\n')
+        for name in ('session_profile.py', 'gesture.sh', 'session_supervisor.py'):
+            shutil.copy2(LAUNCHER.with_name(name), self.launcher.with_name(name))
+        profile = self.root / 'profile'
+        subprocess.run([sys.executable, '-B', self.launcher.with_name('session_profile.py'),
+                        'marshmallow', '--output', profile], capture_output=True, check=True)
+        command = json.loads((profile / 'profile.json').read_text())['command']
+        shell = command[command.index('--spawn') + 1]
+        result = subprocess.run([shell], env={**self.env, 'MARSHMALLOW_COMPOSITOR': 'marshmallow'},
+                                capture_output=True, text=True, timeout=5)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f'--run 1 marshmallow {bundle}', result.stdout.splitlines())
+
+    def test_probe_detects_marshmallow_desktop(self):
+        self.daemon(self.shell / 'bin/marshmallow-daemon', 'bundle')
+        result = self.launch('--probe', MARSHMALLOW_COMPOSITOR='', XDG_CURRENT_DESKTOP='Marshmallow')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)['backend'], 'marshmallow')
+
     def test_probe_preserves_failure_status_and_rejects_invalid_socket(self):
         self.daemon(self.shell / 'bin/marshmallow-daemon', 'bundle', status=7)
         result = self.launch('--probe')

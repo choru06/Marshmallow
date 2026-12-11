@@ -3,6 +3,7 @@ import heapq
 import os
 from pathlib import Path
 import stat
+import sys
 import time
 
 MAX_ENTRIES = 100_000
@@ -77,6 +78,8 @@ def scan(path, cancelled=lambda: False, clock=boot_clock, progress=None):
     reason = ''
     dirs.add((root.st_dev, root.st_ino))
     sequence = 0
+    additive_encoding = (sys.getfilesystemencoding() in ('utf-8', 'ascii')
+                         and sys.getfilesystemencodeerrors() == 'surrogateescape')
 
     def stop():
         nonlocal reason
@@ -113,6 +116,10 @@ def scan(path, cancelled=lambda: False, clock=boot_clock, progress=None):
             return allocated, logical
         # The path is display-only; directory traversal remains fd-relative.
         prefix = absolute if absolute.endswith('/') else absolute + '/'
+        # UTF-8/ASCII with surrogateescape is additive across this slash.
+        # Other filesystem encodings retain the original complete check.
+        prefix_bytes = (len(os.fsencode(prefix))
+                        if additive_encoding and len(prefix) >= 128 and not prefix.isascii() else None)
         try:
             with os.scandir(folder) as entries:
                 for entry in entries:
@@ -125,7 +132,11 @@ def scan(path, cancelled=lambda: False, clock=boot_clock, progress=None):
                         info = entry.stat(follow_symlinks=False)
                         name = entry.name
                         target = prefix + name
-                        if len(os.fsencode(target)) > 4096:
+                        if prefix_bytes is None:
+                            path_bytes = len(os.fsencode(target))
+                        else:
+                            path_bytes = prefix_bytes + (len(name) if name.isascii() else len(os.fsencode(name)))
+                        if path_bytes > 4096:
                             counters['errors'] += 1
                             continue
                         if stat.S_ISLNK(info.st_mode):

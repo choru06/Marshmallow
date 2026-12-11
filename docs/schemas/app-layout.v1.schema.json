@@ -1,0 +1,90 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://marshmallow.invalid/schemas/app-layout.v1.schema.json",
+  "title": "Marshmallow app layout document (draft v1)",
+  "description": "Grid placement of app-declared blocks for one native app. Exchange and storage format; see docs/APP-LAYOUT-BLOCKS.ko.md. Holds block IDs and numbers only: no user content, code, colours or paths. Cross-field rules (x + w <= columns, overlap, required blocks, unknown blocks) are enforced by the layout resolver, not by this schema.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["kind", "schema", "app", "contract", "layouts"],
+  "properties": {
+    "kind": { "const": "marshmallow.app-layout" },
+    "schema": { "const": 1 },
+    "app": { "$ref": "#/$defs/identifier" },
+    "contract": { "type": "integer", "minimum": 1, "maximum": 999 },
+    "name": { "type": "string", "minLength": 1, "maxLength": 40 },
+    "layouts": {
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "properties": {
+        "compact": { "$ref": "#/$defs/compactLayout" },
+        "medium": { "$ref": "#/$defs/mediumLayout" },
+        "expanded": { "$ref": "#/$defs/expandedLayout" }
+      }
+    }
+  },
+  "$defs": {
+    "identifier": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]{0,31}$"
+    },
+    "cellBase": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["block", "x", "y", "w", "h"],
+      "properties": {
+        "block": { "$ref": "#/$defs/identifier" },
+        "x": { "type": "integer", "minimum": 0 },
+        "y": { "type": "integer", "minimum": 0, "maximum": 63 },
+        "w": { "type": "integer", "minimum": 1 },
+        "h": { "type": "integer", "minimum": 1, "maximum": 64 },
+        "variant": { "$ref": "#/$defs/identifier" }
+      }
+    },
+    "compactLayout": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["cells"],
+      "properties": {
+        "cells": {
+          "type": "array",
+          "maxItems": 32,
+          "items": {
+            "$ref": "#/$defs/cellBase",
+            "properties": { "x": { "maximum": 3 }, "w": { "maximum": 4 } }
+          }
+        }
+      }
+    },
+    "mediumLayout": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["cells"],
+      "properties": {
+        "cells": {
+          "type": "array",
+          "maxItems": 32,
+          "items": {
+            "$ref": "#/$defs/cellBase",
+            "properties": { "x": { "maximum": 7 }, "w": { "maximum": 8 } }
+          }
+        }
+      }
+    },
+    "expandedLayout": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["cells"],
+      "properties": {
+        "cells": {
+          "type": "array",
+          "maxItems": 32,
+          "items": {
+            "$ref": "#/$defs/cellBase",
+            "properties": { "x": { "maximum": 11 }, "w": { "maximum": 12 } }
+          }
+        }
+      }
+    }
+  }
+}

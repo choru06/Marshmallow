@@ -286,11 +286,19 @@ class TrashStore:
                 return False
             with os.scandir(item) as entries:
                 first = next(entries, None)
-                if first is None or first.name != 'meta.json' or next(entries, None) is not None:
+                if meta_id is None:
+                    # Metadata creation failed before a descriptor was returned.
+                    # Only an empty, still-owned reservation can be removed.
+                    if first is not None:
+                        return False
+                elif first is None or first.name != 'meta.json' or next(entries, None) is not None:
                     return False
-            if entry_identity(os.stat('meta.json', dir_fd=item, follow_symlinks=False)) != meta_id:
+            if meta_id is not None:
+                if entry_identity(os.stat('meta.json', dir_fd=item, follow_symlinks=False)) != meta_id:
+                    return False
+                os.unlink('meta.json', dir_fd=item)
+            if directory_identity(os.stat(key, dir_fd=root, follow_symlinks=False)) != directory_identity(os.fstat(item)):
                 return False
-            os.unlink('meta.json', dir_fd=item)
             os.rmdir(key, dir_fd=root)
             return sync_all(root)
         except OSError:
@@ -325,8 +333,7 @@ class TrashStore:
                     verify_published_entry(source, parent, expected_parent, name, expected)
                     rename_noreplace(source, name, item, 'payload')
                 except (OSError, ValueError):
-                    if meta_id is not None:
-                        self._remove_empty(root, item, key, meta_id)
+                    self._remove_empty(root, item, key, meta_id)
                     raise
                 receipt = move_receipt(pinned, expected)
                 synced = sync_all(item, root, source)

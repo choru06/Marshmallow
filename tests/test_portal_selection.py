@@ -35,14 +35,12 @@ class PortalSelectionTests(unittest.TestCase):
         self.assertIn('--file-filter=Images | ' + ' '.join(picker.patterns('palette')),
                       run.call_args.args[0])
 
-    def test_malformed_escapes_rejected_by_file_and_screenshot_parser(self):
+    def test_malformed_escapes_rejected_by_file_parser(self):
         for uri in ('file:///tmp/photo%.png', 'file:///tmp/photo%2.png',
                     'file:///tmp/photo%GG.png', 'file:///tmp/photo%FF.png'):
             with self.subTest(uri=uri):
                 with self.assertRaises(ValueError):
                     picker.selected_uri((0, {'uris': [uri]}))
-                with self.assertRaises(ValueError):
-                    picker.screenshot_uri((0, {'uri': uri}))
 
     def test_valid_encoded_names_are_decoded_once_without_case_changes(self):
         for uri, expected in (
@@ -51,7 +49,6 @@ class PortalSelectionTests(unittest.TestCase):
                 ('file:///tmp/a%23b%3Fc.png', '/tmp/a#b?c.png')):
             with self.subTest(uri=uri):
                 self.assertEqual(picker.selected_uri((0, {'uris': [uri]})), Path(expected))
-                self.assertEqual(picker.screenshot_uri((0, {'uri': uri})), Path(expected))
 
 
 if __name__ == '__main__':

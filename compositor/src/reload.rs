@@ -138,6 +138,7 @@ impl State {
             Ok(()) => {
                 info!("config reloaded; autostart remains startup-only");
                 self.emit_ipc_event(crate::ipc::IpcEvent::ConfigReloaded);
+                self.show_osd(crate::osd::OsdKind::Reload);
             }
             Err(err) => {
                 if let Some(monitor) = &mut self.zone_profile_monitor {
@@ -168,8 +169,10 @@ impl State {
         let input_changed = self.config.input != config.input;
         let outputs_changed = self.config.outputs != config.outputs;
         let appearance_changed = self.config.appearance != config.appearance;
-        let decoration_changed =
-            self.config.appearance.decoration_mode != config.appearance.decoration_mode;
+        let cursor_changed = self.config.cursor != config.cursor;
+        let decoration_changed = self.config.appearance.decoration_mode != config.appearance.decoration_mode
+            || self.config.window_rules != config.window_rules;
+        let rules_changed = self.config.window_rules != config.window_rules;
         let gaps_changed = self.config.appearance.inner_gap != config.appearance.inner_gap
             || self.config.appearance.outer_gap != config.appearance.outer_gap;
         self.wallpaper_paint.reload();
@@ -177,6 +180,11 @@ impl State {
             self.needs_redraw = true;
         }
         self.config = config;
+        if cursor_changed {
+            self.constraint_cursor_paint.clear_cache();
+            self.update_pointer_cursor();
+            self.needs_redraw = true;
+        }
         self.sync_background_effects();
         if gaps_changed {
             self.auto_layout_dirty = true;
@@ -196,6 +204,9 @@ impl State {
         }
         if decoration_changed {
             self.refresh_decoration_modes();
+        }
+        if rules_changed {
+            self.refresh_rule_blur();
         }
         if appearance_changed {
             self.needs_redraw = true;
@@ -335,6 +346,20 @@ mod tests {
         assert!(!view.entering);
         assert_eq!(view.selected, selected);
         assert!(!server.state.advance_overview_animation());
+    }
+
+    #[test]
+    fn cursor_theme_and_size_reload_schedule_a_frame() {
+        let mut server = TestServer::new();
+        for theme in [Some("TestTheme".to_owned()), None] {
+            let mut next = server.state.config.clone();
+            next.cursor.theme = theme;
+            next.cursor.size = if next.cursor.size == 48 { 24 } else { 48 };
+            server.state.needs_redraw = false;
+            server.state.apply_config(next.clone()).unwrap();
+            assert_eq!(server.state.config.cursor, next.cursor);
+            assert!(server.state.needs_redraw, "stationary cursor must update on reload");
+        }
     }
 
     #[test]

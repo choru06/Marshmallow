@@ -64,6 +64,86 @@ class PanelTests(unittest.TestCase):
             time.sleep(0.01)
         self.assertTrue(predicate(), self.host.status)
 
+    def test_mascot_defaults_and_qml_contract(self):
+        self.assertEqual(self.host.mascotStyle, "classic")
+        self.assertEqual(self.host.mascotColorMode, "theme")
+        meta = self.host.metaObject()
+        self.assertGreaterEqual(meta.indexOfProperty("mascotStyle"), 0)
+        self.assertGreaterEqual(meta.indexOfProperty("mascotColorMode"), 0)
+        self.assertGreaterEqual(meta.indexOfSlot("setMascotStyle(QString)"), 0)
+        self.assertGreaterEqual(meta.indexOfSlot("setMascotColorMode(QString)"), 0)
+
+    def test_mascot_changes_persist_and_notify_only_on_change(self):
+        changes = []
+        self.host.changed.connect(lambda: changes.append((self.host.mascotStyle,
+                                                           self.host.mascotColorMode)))
+        self.host.setMascotStyle("sd")
+        self.host.setMascotColorMode("default")
+        self.host.setMascotStyle("sd")
+        self.host.setMascotColorMode("default")
+        self.assertEqual(changes, [("sd", "theme"), ("sd", "default")])
+        restored = self.make_host()
+        self.assertEqual((restored.mascotStyle, restored.mascotColorMode), ("sd", "default"))
+        restored.setMascotStyle("classic")
+        restored.setMascotColorMode("theme")
+        again = self.make_host()
+        self.assertEqual((again.mascotStyle, again.mascotColorMode), ("classic", "theme"))
+
+    def test_invalid_mascot_updates_leave_state_and_storage_unchanged(self):
+        self.host.setMascotStyle("sd")
+        self.host.setMascotColorMode("default")
+        changes = []
+        self.host.changed.connect(lambda: changes.append(True))
+        for value in ("", "SD", "unknown", None, 42, []):
+            self.host.setMascotStyle(value)
+            self.host.setMascotColorMode(value)
+        self.assertEqual((self.host.mascotStyle, self.host.mascotColorMode), ("sd", "default"))
+        self.assertEqual(changes, [])
+        restored = self.make_host()
+        self.assertEqual((restored.mascotStyle, restored.mascotColorMode), ("sd", "default"))
+
+    def test_invalid_stored_mascot_values_use_defaults(self):
+        settings = QSettings(str(Path(self.temp.name) / "mallow-ai.ini"), QSettings.Format.IniFormat)
+        for variant, color in (("other", "other"), (42, False), (["sd"], ["default"])):
+            with self.subTest(variant=variant, color=color):
+                settings.setValue("mascot/style", variant)
+                settings.setValue("mascot/colorMode", color)
+                settings.sync()
+                restored = self.make_host()
+                self.assertEqual((restored.mascotStyle, restored.mascotColorMode),
+                                 ("classic", "theme"))
+
+    def test_mascot_selectors_update_host_and_preview(self):
+        window = self.window()
+        style = self.child(window, "mascotStyleSelector")
+        color = self.child(window, "mascotColorSelector")
+        mascot = self.child(window, "sdMascot")
+        self.assertEqual(style.property("currentIndex"), 0)
+        self.assertFalse(mascot.property("visible"))
+        self.assertFalse(color.property("visible"))
+
+        QMetaObject.invokeMethod(style, "forceActiveFocus")
+        QTest.keyClick(window, Qt.Key.Key_Down)
+        self.app.processEvents()
+        self.assertEqual(self.host.mascotStyle, "sd")
+        self.assertTrue(mascot.property("visible"))
+        self.assertTrue(color.property("visible"))
+        self.assertTrue(mascot.property("followTheme"))
+
+        QMetaObject.invokeMethod(color, "forceActiveFocus")
+        QTest.keyClick(window, Qt.Key.Key_Down)
+        self.app.processEvents()
+        self.assertEqual(self.host.mascotColorMode, "default")
+        self.assertFalse(mascot.property("followTheme"))
+
+        self.host.setMascotColorMode("theme")
+        self.host.setMascotStyle("classic")
+        self.app.processEvents()
+        self.assertEqual(style.property("currentIndex"), 0)
+        self.assertEqual(color.property("currentIndex"), 0)
+        self.assertFalse(mascot.property("visible"))
+        self.assertFalse(color.property("visible"))
+
     def test_chrome_uses_shared_theme_without_changing_virtual_theme(self):
         engine = make_engine(self.host, preferences={"flavour": "Mint", "dark": True,
             "radius": 28, "reduced_motion": True})
@@ -224,6 +304,97 @@ class PanelTests(unittest.TestCase):
         self.wait(lambda: not self.host.busy)
         self.assertFalse(self.host.ready)
         self.assertEqual(prompt.property("text"), "라벤더")
+
+    def test_cancel_before_start_never_launches_process(self):
+        from unittest.mock import patch
+        observed = []
+
+        def cancel_start():
+            if self.host._starting and not observed:
+                observed.append(True)
+                self.host.cancel()
+
+        self.host.changed.connect(cancel_start)
+        try:
+            with patch.object(self.host._process, "start") as start:
+                self.host.connectSession("mock", "")
+                start.assert_not_called()
+            self.assertEqual(observed, [True])
+            self.assertFalse(self.host.busy)
+            self.assertFalse(self.host._timer.isActive())
+        finally:
+            self.host.changed.disconnect(cancel_start)
+        self.connect_mock()
+
+    def test_replaced_start_is_dispatched_only_once(self):
+        from unittest.mock import patch
+        observed = []
+
+        def replace_start():
+            if self.host._starting and not observed:
+                observed.append(True)
+                self.host.cancel()
+                self.host.connectSession("mock", "")
+
+        self.host.changed.connect(replace_start)
+        try:
+            with patch.object(self.host._process, "start",
+                              wraps=self.host._process.start) as start:
+                self.host.connectSession("mock", "")
+                start.assert_called_once_with()
+            self.assertEqual(observed, [True])
+            self.wait(lambda: self.host.ready)
+        finally:
+            self.host.changed.disconnect(replace_start)
+
+    def test_cancel_before_chat_write_does_not_send_prompt(self):
+        from unittest.mock import patch
+        self.connect_mock()
+        observed = []
+
+        def cancel_write():
+            if self.host._pending is not None and self.host._pending[1] == "chat" and not observed:
+                observed.append(True)
+                self.host.cancel()
+
+        self.host.changed.connect(cancel_write)
+        try:
+            with patch.object(self.host._process, "write") as write:
+                self.host.send("취소된 요청")
+                write.assert_not_called()
+            self.assertEqual(observed, [True])
+            self.wait(lambda: not self.host.busy)
+            self.assertFalse(self.host.ready)
+        finally:
+            self.host.changed.disconnect(cancel_write)
+        self.connect_mock()
+        self.host.send("라벤더")
+        self.wait(lambda: self.host.hasProposal)
+
+    def test_timeout_before_chat_write_keeps_session_and_never_sends_prompt(self):
+        from unittest.mock import patch
+        self.connect_mock()
+        observed = []
+
+        def expire_write():
+            if self.host._pending is not None and self.host._pending[1] == "chat" and not observed:
+                observed.append(True)
+                self.host._timed_out()
+
+        self.host.changed.connect(expire_write)
+        try:
+            with patch.object(self.host._process, "write") as write:
+                self.host.send("만료된 요청")
+                write.assert_not_called()
+            self.assertEqual(observed, [True])
+            self.assertTrue(self.host.ready)
+            self.assertFalse(self.host.busy)
+            self.assertFalse(self.host._timer.isActive())
+            self.assertEqual(self.host.theme["material"], "milk")
+        finally:
+            self.host.changed.disconnect(expire_write)
+        self.host.send("라벤더")
+        self.wait(lambda: self.host.hasProposal)
 
     def test_last_model_is_remembered(self):
         self.host.connectSession("openai", "example-model-1")

@@ -65,6 +65,30 @@ Item {
             compare(copies.count, 1);
             compare(copies.signalArguments[0][0], "12.5");
         }
+        function test_opening_contact_cannot_copy_a_new_result() {
+            const b=button();
+            result.copyNeedsRetry=true;
+            let changed=false;
+            const replace=()=>{
+                if(changed || result.copyNeedsRetry)return;
+                changed=true;
+                result.copyValue="99";
+                result.value="99 cm";
+                result.copyValue="12.5";
+                result.value="12.5 cm";
+            };
+            result.copyNeedsRetryChanged.connect(replace);
+            try {
+                mousePress(b);
+                mouseRelease(b);
+            } finally { result.copyNeedsRetryChanged.disconnect(replace); }
+            verify(changed);
+            compare(copies.count,0);
+            verify(result.copyNeedsRetry);
+            mouseClick(b);
+            compare(copies.count,1);
+            compare(copies.signalArguments[0][0],"12.5");
+        }
         function test_direct_activation_and_hidden_cancellation() {
             const b = button();
             b.click();

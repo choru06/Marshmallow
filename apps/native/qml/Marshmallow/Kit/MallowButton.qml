@@ -75,7 +75,7 @@ Button {
         preserveContentColor: control.primary || !control.enabled || control.down || control.hovered || control.checked || control.visualFocus
         decorative: false
         // Concentric control radius (10..12px), never a full capsule.
-        radius: Math.min(Math.max(10, Math.min(12, control.theme.radius - 4)), width / 2, height / 2)
+        inheritedRadius: Math.max(10, Math.min(12, control.theme.radius - 4))
         // Calm frosted pastel face for a resting normal button.
         // Native themes arrive as string-valued maps; coerce before reading RGB.
         readonly property color restingBase: control.theme.controlSurface || control.theme.card

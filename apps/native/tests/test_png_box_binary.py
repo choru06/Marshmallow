@@ -66,6 +66,18 @@ class BinaryAlphaTests(unittest.TestCase):
             self.assertEqual(sampler._reduce(rows), scalar(rows, 512, 3, 4))
             self.assertEqual(gather.call_count, 1)
 
+    def test_single_row_binary_and_fractional_fallback(self):
+        rng = random.Random(315)
+        for channels in (2, 4):
+            for width in range(2, 9):
+                for mode in ('binary', 'blocks', 'sparse', 'fractional'):
+                    rows = make_strip(rng, 256, width, 1, channels, mode)
+                    sampler = box.BoxSampler(256 * width, 1, 256, 1, channels, True)
+                    with patch.object(box, '_reduce_binary_strip', wraps=box._reduce_binary_strip) as fast, \
+                            patch.object(box, '_bin_planes', side_effect=AssertionError('single row gather')):
+                        self.assertEqual(sampler.push(rows[0]), scalar(rows, 256, width, channels))
+                        self.assertEqual(fast.call_count, 1)
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -1,0 +1,7 @@
+# Saved-profile native startup comparison
+
+A default absent settings file never exercises the normal saved-settings projection, so the previous evidence workflow cannot establish the effect of #1778. Add an isolated synthetic saved custom theme (no user data), check that the real theme and motion resolver succeeded at root creation, keep the real input and post-readiness frame requirements, and reject a missing or mixed fixture. Existing default absent profile remains unchanged. Fresh and primed cohorts are measured separately; no OS cache flush or physical-display claim.
+
+A PR changing tests/native_startup_comparison.json can request an explicit historical pair by full commit SHA. The resolver compares the PR merge checkout against its first parent; unchanged historical manifests do not override subsequent PR comparisons. Manual workflow_dispatch retains its existing defaults and may select a fixture. The only new trigger is the manifest/helper/test paths, not every product change. Read-only workflow, no persisted credentials, unchanged 100-pair matrix and timeout. The manifest pins #1778's merge first parent fc1e289798784de1ff458c098e5d2c5982f6cb7c and merge 1f2aa7bcbb18ba40d9f44a0302ae754793d8e788; GitHub compare confirmed changes limited to host/entrypoint/theme reload and associated tests/docs. No performance result until all four actual Qt reports are obtained.
+
+Local target resolver tests: 4/4 passed in real temporary Git repositories, exact file blobs checked after upload. New harness fixture tests and full Qt run pending. No product change.

@@ -24,6 +24,26 @@ MARKER = 'MM-NATIVE-STARTUP '
 PHASES = ('root', 'first_frame', 'data_ready', 'ready_frame',
           'input_start', 'input_confirmed', 'input_frame')
 FILES_COUNT = 100
+SETTINGS_FIXTURES = ('absent', 'custom-theme')
+CUSTOM_SHELL_SETTINGS = {
+    'schemaVersion': 5, 'flavour': 'Mint', 'appearanceMode': 'dark',
+    'surfaceRoundness': 24, 'fontChoice': 'rounded',
+    'colorMode': 'custom', 'customAccent': '#A279BF', 'customTint': '#DBB0C0',
+    'highContrast': True, 'material': 'glass', 'graphicsQuality': 'balanced',
+    'animationsEnabled': True, 'reducedMotion': False,
+    'motionOverrides': {'curve': 'timeline', 'timelineCount': 5},
+}
+
+
+def verify_theme_fixture(theme):
+    expected = {'flavour': 'Mint', 'dark': True, 'radius': 24,
+                'fontChoice': 'rounded', 'highContrast': True,
+                'paletteSource': 'shared', 'motionAvailable': True, 'reducedMotion': False}
+    if any(theme.get(key) != value for key, value in expected.items()):
+        raise ValueError('configured theme did not resolve')
+    if (not theme.get('fontFamily') or theme.get('pageMotionSettings', {}).get('reducedMotion') is not False
+            or theme.get('pageMotionSettings', {}).get('motionOverrides') != CUSTOM_SHELL_SETTINGS['motionOverrides']):
+        raise ValueError('configured font or motion settings missing')
 
 
 def validate_sample(record, start):
@@ -43,6 +63,9 @@ def validate_sample(record, start):
         raise ValueError('out-of-order startup observations')
     if record.get('verified') is not True:
         raise ValueError('input result not verified')
+    fixture = record.get('settings_fixture')
+    if fixture not in SETTINGS_FIXTURES or record.get('settings_verified') is not (fixture == 'custom-theme'):
+        raise ValueError('invalid settings fixture verification')
     return {**record, 'elapsed_ms': {
         **{key: (stamp - start) / 1e6 for key, stamp in stamps.items()},
         'input_to_confirmation': (confirmed - begin) / 1e6,
@@ -65,7 +88,7 @@ def summarize(samples):
     keys = set(samples[0]['elapsed_ms'])
     if any(set(row['elapsed_ms']) != keys for row in samples):
         raise ValueError('inconsistent measurement')
-    if len({(row['app'], row['mode'], row['qt']) for row in samples}) != 1:
+    if len({(row['app'], row['mode'], row['qt'], row['settings_fixture']) for row in samples}) != 1:
         raise ValueError('mixed app or runtime')
     return {key: percentiles([row['elapsed_ms'][key] for row in samples]) for key in sorted(keys)}
 
@@ -84,6 +107,10 @@ def child(app_id):
     if os.environ.get('QT_QPA_PLATFORM') != 'offscreen' or os.environ.get('QT_QUICK_BACKEND') != 'software':
         raise ValueError('benchmark requires its isolated software backend')
 
+    fixture = os.environ.get('MM_STARTUP_SETTINGS_FIXTURE', 'absent')
+    if fixture not in SETTINGS_FIXTURES:
+        raise ValueError('unknown settings fixture')
+
     class Observer(QObject):
         frame = Signal(object)
 
@@ -97,6 +124,7 @@ def child(app_id):
             self.error = ''
             self.warnings = []
             self.done = False
+            self.settings_verified = False
             self.frame.connect(self.on_frame, Qt.ConnectionType.QueuedConnection)
             engine.objectCreated.connect(self.on_root)
             engine.warnings.connect(lambda errors: self.warnings.extend(e.toString() for e in errors))
@@ -115,6 +143,9 @@ def child(app_id):
                     raise ValueError('expected one QQuickWindow')
                 self.window = obj
                 self.stamps['root'] = time.monotonic_ns()
+                if fixture == 'custom-theme':
+                    verify_theme_fixture(self.host.theme)
+                    self.settings_verified = True
                 obj.frameSwapped.connect(self.capture_frame, Qt.ConnectionType.DirectConnection)
                 if app_id == 'calculator':
                     self.field = obj.findChild(QQuickItem, 'expression')
@@ -231,7 +262,8 @@ def child(app_id):
             'observed': list(observer.stamps) if observer else []}), file=sys.stderr)
         return 1
     print(MARKER + json.dumps({'app': app_id, 'mode': 'offscreen-software', 'qt': qVersion(),
-                              'timestamps_ns': observer.stamps, 'verified': True}), flush=True)
+                              'timestamps_ns': observer.stamps, 'verified': True,
+                              'settings_fixture': fixture, 'settings_verified': observer.settings_verified}), flush=True)
     return 0
 
 
@@ -244,12 +276,18 @@ def revision(root):
 
 
 @contextmanager
-def profile_environment(app):
+def profile_environment(app, settings_fixture='absent'):
     # Keep each sample private; a primed sample reuses only its own profile.
     sys.path.insert(0, str(ROOT))
     from apps.native.diagnostic import isolated_environment
+    if settings_fixture not in SETTINGS_FIXTURES:
+        raise ValueError('unknown settings fixture')
     with tempfile.TemporaryDirectory(prefix='mallow-startup-bench-') as tmp:
         env = isolated_environment(tmp)
+        env['MM_STARTUP_SETTINGS_FIXTURE'] = settings_fixture
+        if settings_fixture == 'custom-theme':
+            settings = Path(env['XDG_CONFIG_HOME']) / 'marshmallow-touch.json'
+            settings.write_text(json.dumps(CUSTOM_SHELL_SETTINGS, sort_keys=True), encoding='utf-8')
         if app == 'files':
             home = Path(env['HOME'])
             for i in range(FILES_COUNT - 1):
@@ -273,18 +311,21 @@ def launch(root, app, env=None):
     record = json.loads(reports[0])
     if record.get('app') != app:
         raise ValueError('unexpected app identity')
+    if record.get('settings_fixture') != env.get('MM_STARTUP_SETTINGS_FIXTURE', 'absent'):
+        raise ValueError('unexpected settings fixture')
     return validate_sample(record, start)
 
 
-def sample_launch(root, app, profile_mode, priming_samples):
-    if profile_mode == 'fresh':
+def sample_launch(root, app, profile_mode, priming_samples, settings_fixture='absent'):
+    if profile_mode not in ('fresh', 'primed') or settings_fixture not in SETTINGS_FIXTURES:
+        raise ValueError('invalid profile mode or settings fixture')
+    if profile_mode == 'fresh' and settings_fixture == 'absent':
         return launch(root, app)
-    if profile_mode != 'primed':
-        raise ValueError('invalid profile mode')
-    with profile_environment(app) as env:
-        # The prime must pass the same readiness and real-input validation.
-        # Keep its evidence, but never mix it with the measured cohort.
-        priming_samples.append(launch(root, app, env))
+    with profile_environment(app, settings_fixture) as env:
+        if profile_mode == 'primed':
+            # The prime must pass the same readiness and real-input validation.
+            # Keep its evidence, but never mix it with the measured cohort.
+            priming_samples.append(launch(root, app, env))
         return launch(root, app, env)
 
 
@@ -316,6 +357,8 @@ def main(argv=None):
     parser.add_argument('--app', choices=(*APPS, 'all'), default='all')
     parser.add_argument('--profile-mode', choices=('fresh', 'primed'), default='fresh',
                         help='fresh profile or fresh process after one verified launch in the same private profile')
+    parser.add_argument('--settings-fixture', choices=SETTINGS_FIXTURES, default='absent',
+                        help='private synthetic saved settings (custom-theme) or no settings file')
     parser.add_argument('--smoke', action='store_true')
     parser.add_argument('--child', choices=APPS, help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
@@ -331,7 +374,8 @@ def main(argv=None):
         roots, runs = {'baseline': args.baseline.resolve(), 'candidate': args.candidate.resolve()}, args.runs
     apps = APPS if args.app == 'all' else (args.app,)
     report = {'complete': False, 'scope': 'fresh process, offscreen software Qt, no OS cache drop',
-              'profile_mode': args.profile_mode, 'runs': runs, 'revisions': {},
+              'profile_mode': args.profile_mode, 'settings_fixture': args.settings_fixture,
+              'runs': runs, 'revisions': {},
               'environment': {'python': sys.version, 'machine': platform.machine(),
                               'kernel': platform.release(), 'cpu_count': os.cpu_count()},
               'samples': {key: {app: [] for app in apps} for key in roots},
@@ -346,7 +390,7 @@ def main(argv=None):
                 for key in order:
                     print(f'{app}: {key} {i+1}/{runs}', file=sys.stderr, flush=True)
                     report['samples'][key][app].append(sample_launch(
-                        roots[key], app, args.profile_mode, report['priming_samples'][key][app]))
+                        roots[key], app, args.profile_mode, report['priming_samples'][key][app], args.settings_fixture))
         if any(revision(root) != report['revisions'][key] for key, root in roots.items()):
             raise ValueError('checkout changed during measurement')
         for app in apps:

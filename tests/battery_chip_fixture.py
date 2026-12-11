@@ -18,6 +18,7 @@ def prepare_battery_chip_fixture(source_path: Path, destination: Path) -> None:
 import QtQuick.Controls as QQC
 import QtQuick.Layouts
 import "design.js" as Design
+import "ThemeCatalog.js" as Catalog
 import "icons/Fluent.js" as Fluent
 
 Item {
