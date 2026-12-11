@@ -7,6 +7,7 @@ shell commands, system-wide kills, or termination of other login sessions.
 """
 import argparse
 from contextlib import ExitStack
+import errno
 import os
 from pathlib import Path
 import selectors
@@ -22,6 +23,11 @@ COMPOSITORS = ("kwin_wayland", "wayfire", "labwc", "Hyprland", "niri", "marshmal
 MAX_CLIENTS = 8
 REQUEST_TIMEOUT = 0.25
 MAX_REQUEST = 32
+ACCEPT_RETRY_SECONDS = 0.1
+RETRYABLE_ACCEPT_ERRORS = frozenset({
+    errno.ECONNABORTED, errno.EINTR, errno.EPROTO,
+    errno.EMFILE, errno.ENFILE, errno.ENOBUFS, errno.ENOMEM,
+})
 
 
 def request_clock():
@@ -91,6 +97,8 @@ def supervise(command, runtime, *, stop_timeout=8):
             selector.register(server, selectors.EVENT_READ)
             selector.register(wake_reader, selectors.EVENT_READ)
             clients = {}
+            accept_retry_at = None
+            recovering_accepts = False
             # A launcher may inherit a blocked SIGCHLD. Match the startup
             # guard fallback without changing the mask inherited by the child.
             poll_timeout = 0.2 if signal.SIGCHLD in signal.pthread_sigmask(signal.SIG_BLOCK, []) else None
@@ -130,11 +138,32 @@ def supervise(command, runtime, *, stop_timeout=8):
                         terminate()
                     if child.poll() is not None:
                         break
+                    # A failed accept is local to the control endpoint. Keep
+                    # observing the child and signals while the listener is
+                    # temporarily disabled, without spinning on its backlog.
+                    if accept_retry_at is not None and time.monotonic() >= accept_retry_at:
+                        try:
+                            selector.register(server, selectors.EVENT_READ)
+                        except OSError as error:
+                            if error.errno not in RETRYABLE_ACCEPT_ERRORS:
+                                raise
+                            accept_retry_at = time.monotonic() + ACCEPT_RETRY_SECONDS
+                        else:
+                            accept_retry_at = None
                     # Normally only incomplete clients need a timer. If
                     # SIGCHLD is blocked, bound the wait to observe child exit.
-                    timeout = max(0, min(deadline for deadline, _ in clients.values()) - request_clock()) if clients else None
+                    timeout = max(0, min(deadline for deadline, _, _ in clients.values()) - request_clock()) if clients else None
                     if poll_timeout is not None:
                         timeout = poll_timeout if timeout is None else min(timeout, poll_timeout)
+                    if accept_retry_at is not None:
+                        retry = max(0, accept_retry_at - time.monotonic())
+                        timeout = retry if timeout is None else min(timeout, retry)
+                    # Once the listener is available, explicitly observe an
+                    # empty accept queue. A queued peer may have sent logout
+                    # long before its server-side request deadline began.
+                    draining = recovering_accepts and accept_retry_at is None
+                    if draining:
+                        timeout = 0
                     ready = {key.fileobj for key, _ in selector.select(timeout)}
                     if wake_reader in ready:
                         # A full buffer already guarantees a wakeup. One bounded
@@ -146,7 +175,7 @@ def supervise(command, runtime, *, stop_timeout=8):
                         break
                     # Handle already accepted peers before admitting another.
                     # Each receives one bounded read per selector iteration.
-                    for connection, (deadline, data) in list(clients.items()):
+                    for connection, (deadline, data, allow_logout) in list(clients.items()):
                         if request_clock() >= deadline:
                             close_client(connection)
                             continue
@@ -168,7 +197,7 @@ def supervise(command, runtime, *, stop_timeout=8):
                                 connection.sendall(status())
                             elif request == b"probe\n" and stopping_since is None:
                                 connection.sendall(b"ready\n")
-                            elif request == b"logout\n" and stopping_since is None:
+                            elif request == b"logout\n" and allow_logout and stopping_since is None:
                                 # Losing the acknowledgement must not cancel
                                 # an already validated, one-shot logout.
                                 try:
@@ -182,19 +211,32 @@ def supervise(command, runtime, *, stop_timeout=8):
                         finally:
                             if done:
                                 close_client(connection)
-                    if child.poll() is not None or server not in ready:
+                    if child.poll() is not None or (server not in ready and not draining):
                         continue
                     try:
                         connection, _ = server.accept()
                     except BlockingIOError:
+                        recovering_accepts = False
+                        continue
+                    except OSError as error:
+                        if error.errno not in RETRYABLE_ACCEPT_ERRORS:
+                            raise
+                        selector.unregister(server)
+                        recovering_accepts = True
+                        accept_retry_at = time.monotonic() + ACCEPT_RETRY_SECONDS
                         continue
                     admitted = False
                     try:
                         connection.setblocking(False)
                         _, uid, _ = struct.unpack("3i", connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i")))
                         if uid == os.getuid() and len(clients) < MAX_CLIENTS:
+                            # Finish fallible request initialization before
+                            # transferring the socket to the selector.
+                            # Only peers admitted after the queue was observed
+                            # empty may request a destructive session action.
+                            request = (request_clock() + REQUEST_TIMEOUT, bytearray(), not recovering_accepts)
                             selector.register(connection, selectors.EVENT_READ)
-                            clients[connection] = (request_clock() + REQUEST_TIMEOUT, bytearray())
+                            clients[connection] = request
                             admitted = True
                     except (OSError, ValueError):
                         pass
