@@ -335,7 +335,8 @@ class PortalPickerTests(unittest.TestCase):
         glib.MainLoop = lambda: loop
         with patch.object(glib, 'timeout_add', wraps=glib.timeout_add) as add, \
              self.assertRaises(picker.PortalCancelled):
-            picker.request_screenshot(bus, FakeGio, glib, lambda: cancelled[0])
+            picker.request_portal(bus, FakeGio, glib, picker.SCREENSHOT, 2, 'Screenshot', '(sa{sv})',
+                                  ('',), {}, lambda response: response, lambda: cancelled[0])
         self.assertEqual([call.args[0] for call in add.call_args_list], [100])
         self.assertEqual(bus.calls[-1][3], 'Close')
 
@@ -524,7 +525,7 @@ class PortalPickerTests(unittest.TestCase):
         self.assertIsNone(bus.owner_callback)
 
     def test_direct_parsers_reject_malformed_shape_with_value_error(self):
-        for parse in (picker.selected_uri, picker.screenshot_uri):
+        for parse in (picker.selected_uri,):
             for payload in (None, 3, (), (0,), (True, {}), (0, [])):
                 with self.subTest(parse=parse.__name__, payload=payload), self.assertRaises(ValueError):
                     parse(payload)

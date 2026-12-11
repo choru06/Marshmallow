@@ -31,7 +31,7 @@ use smithay::{
     wayland::fractional_scale::with_fractional_scale,
 };
 
-use crate::state::State;
+use crate::{output_config::AdaptiveSyncMode, state::State};
 use validation::{add_plan, validate_plan, validate_fixed_target, Head, ModeSpec, Plan, PlanError};
 
 #[derive(Clone, PartialEq)]
@@ -49,6 +49,8 @@ struct Snapshot {
     position: (i32, i32),
     transform: Transform,
     scale: f64,
+    vrr_capable: bool,
+    vrr_enabled: bool,
 }
 
 fn mode_spec(mode: Mode) -> ModeSpec {
@@ -64,7 +66,10 @@ fn snapshots(state: &State) -> Vec<Snapshot> {
                 .space
                 .output_geometry(output)
                 .map_or_else(|| output.current_location(), |geometry| geometry.loc);
+            let (vrr_capable, vrr_enabled) = state.output_vrr(output);
             Snapshot {
+                vrr_capable,
+                vrr_enabled,
                 output: output.clone(),
                 name: output.name(),
                 description: output.description(),
@@ -129,9 +134,13 @@ impl AdvertisedHead {
                 // An empty serial explicitly advertises that it is unknown.
                 resource.serial_number(String::new());
             }
-            if resource.version() >= 4 {
-                resource.adaptive_sync(head::AdaptiveSyncState::Disabled);
-            }
+        }
+        if resource.version() >= 4 && (initial || self.snapshot.vrr_enabled != next.vrr_enabled) {
+            resource.adaptive_sync(if next.vrr_enabled {
+                head::AdaptiveSyncState::Enabled
+            } else {
+                head::AdaptiveSyncState::Disabled
+            });
         }
         self.modes.retain(|mode| {
             let keep = next.modes.contains(&mode.mode)
@@ -602,6 +611,7 @@ fn finish_configuration(
             scale: row.scale,
             position: row.position,
             transform: to_wl_transform(row.transform) as u32,
+            vrr_capable: row.vrr_capable,
         })
         .collect();
     match validate_plan(
@@ -676,7 +686,13 @@ fn finish_configuration(
         );
         state.space.map_output(output, output.current_location());
         layer_map_for_output(output).arrange();
+        // Validation proved the value is 0, or 1 on a VRR-capable output.
+        if let Some(value) = plan.adaptive_sync {
+            let mode = if value == 1 { AdaptiveSyncMode::On } else { AdaptiveSyncMode::Off };
+            state.set_adaptive_sync_override(&output.name(), mode);
+        }
     }
+    state.refresh_adaptive_sync();
     state.output_layout_changed();
     state.space.refresh();
     // The renderer refines this choice using primary scanout on the next frame.
@@ -967,6 +983,7 @@ mod validation {
         pub scale: f64,
         pub position: (i32, i32),
         pub transform: u32,
+        pub vrr_capable: bool,
     }
 
     #[derive(Debug, PartialEq, Eq)]
@@ -1040,7 +1057,7 @@ mod validation {
                 return Err(PlanError::Invalid);
             }
             if plan.transform.is_some_and(|transform| transform > 7)
-                || plan.adaptive_sync.is_some_and(|value| value != 0)
+                || plan.adaptive_sync.is_some_and(|value| value > 1 || (value == 1 && !head.vrr_capable))
                 || (plan.mode.is_some() && plan.custom_mode.is_some())
                 || plan.mode.is_some_and(|mode| !head.modes.contains(&mode))
             {
@@ -1089,6 +1106,7 @@ mod validation {
                 scale: 1.0,
                 position: (0, 0),
                 transform: 0,
+                vrr_capable: false,
             }
         }
 
@@ -1246,6 +1264,23 @@ mod validation {
                     validate_plan(1, 1, &[head()], &[(0, plan)]),
                     Err(PlanError::Invalid)
                 );
+            }
+        }
+
+        #[test]
+        fn adaptive_sync_enable_requires_a_vrr_capable_head() {
+            let capable = Head { vrr_capable: true, ..head() };
+            for (head, value, expected) in [
+                (head(), 0, Ok(())),
+                (head(), 1, Err(PlanError::Invalid)),
+                (head(), 2, Err(PlanError::Invalid)),
+                (capable, 0, Ok(())),
+                (Head { vrr_capable: true, ..self::head() }, 1, Ok(())),
+                (Head { vrr_capable: true, ..self::head() }, 2, Err(PlanError::Invalid)),
+                (Head { vrr_capable: true, ..self::head() }, u32::MAX, Err(PlanError::Invalid)),
+            ] {
+                let plan = Plan { adaptive_sync: Some(value), ..enabled() };
+                assert_eq!(validate_plan(1, 1, &[head], &[(0, plan)]), expected, "value {value}");
             }
         }
 

@@ -198,6 +198,11 @@ pub struct OutputSnapshot {
     pub scale: f64,
     pub transform: String,
     pub primary: bool,
+    pub gamma_size: usize,
+    pub gamma_active: bool,
+    pub vrr_capable: bool,
+    pub vrr_enabled: bool,
+    pub direct_scanout: bool,
 }
 
 pub fn outputs_to_json(outputs: &[OutputSnapshot]) -> String {
@@ -212,7 +217,9 @@ pub fn outputs_to_json(outputs: &[OutputSnapshot]) -> String {
             concat!(
                 "{{\"name\":{},\"make\":{},\"model\":{},\"x\":{},\"y\":{},",
                 "\"width\":{},\"height\":{},\"refresh_mhz\":{},\"scale\":{},",
-                "\"transform\":{},\"primary\":{}}}"
+                "\"transform\":{},\"primary\":{},",
+                "\"gamma_size\":{},\"gamma_active\":{},",
+                "\"vrr_capable\":{},\"vrr_enabled\":{},\"direct_scanout\":{}}}"
             ),
             json_escape(&output.name),
             json_escape(&output.make),
@@ -225,6 +232,11 @@ pub fn outputs_to_json(outputs: &[OutputSnapshot]) -> String {
             scale,
             json_escape(&output.transform),
             output.primary,
+            output.gamma_size,
+            output.gamma_active,
+            output.vrr_capable,
+            output.vrr_enabled,
+            output.direct_scanout,
         )
     })
 }
@@ -729,10 +741,15 @@ mod tests {
             scale: 1.25,
             transform: "normal".into(),
             primary: true,
+            gamma_size: 256,
+            gamma_active: false,
+            vrr_capable: true,
+            vrr_enabled: false,
+            direct_scanout: false,
         };
         assert_eq!(
             outputs_to_json(&[output.clone()]),
-            r#"{"ok":true,"outputs":[{"name":"DP-1","make":"Maker","model":"Panel","x":-100,"y":20,"width":1920,"height":1080,"refresh_mhz":60000,"scale":1.25,"transform":"normal","primary":true}]}"#
+            r#"{"ok":true,"outputs":[{"name":"DP-1","make":"Maker","model":"Panel","x":-100,"y":20,"width":1920,"height":1080,"refresh_mhz":60000,"scale":1.25,"transform":"normal","primary":true,"gamma_size":256,"gamma_active":false,"vrr_capable":true,"vrr_enabled":false,"direct_scanout":false}]}"#
         );
         for scale in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
             output.scale = scale;

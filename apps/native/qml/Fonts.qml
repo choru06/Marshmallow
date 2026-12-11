@@ -22,6 +22,7 @@ MallowWindow {
     property int previewSize: 36
     readonly property string defaultSample: qsTr("다람쥐 헌 쳇바퀴에 타고파\nThe quick brown fox jumps over the lazy dog.\n0123456789")
     property string sample: defaultSample
+    readonly property int pairingBreak: pairing ? sample.indexOf("\n") : -1
     function refresh() {
         delay.stop()
         rows = host.filterFontsByScript(search.text, onlyFavorites, script)
@@ -393,6 +394,7 @@ MallowWindow {
                             previewSize: root.previewSize
                             choosing: root.target === "B"
                             visible: root.compare
+                            previewEnabled: root.compare
                             Layout.fillWidth: true
                             Layout.minimumWidth: 0
                             onChoose: root.target = "B"
@@ -410,22 +412,24 @@ MallowWindow {
                                 spacing: 8
                                 MallowLabel { theme: root.theme; heading: true; text: qsTr("제목 A · 본문 B 조합"); Layout.fillWidth: true }
                                 Text {
+                                    objectName: "fontPairTitle"
                                     Layout.fillWidth: true
-                                    text: root.sample.split("\n")[0]
+                                    text: root.pairing ? (root.pairingBreak < 0 ? root.sample : root.sample.slice(0, root.pairingBreak)) : ""
                                     textFormat: Text.PlainText
-                                    font.family: root.familyA
-                                    font.styleName: specimenA.selectedStyle
-                                    font.pixelSize: root.previewSize
+                                    font.family: root.pairing ? root.familyA : ""
+                                    font.styleName: root.pairing ? specimenA.selectedStyle : ""
+                                    font.pixelSize: root.pairing ? root.previewSize : 12
                                     color: root.theme.ink
                                     wrapMode: Text.WrapAnywhere
                                 }
                                 Text {
+                                    objectName: "fontPairBody"
                                     Layout.fillWidth: true
-                                    text: root.sample.includes("\n") ? root.sample.split("\n").slice(1).join("\n") : qsTr("글꼴 조합을 실제 문장으로 비교합니다. 제목과 본문이 서로 잘 어울리는지 살펴보세요.")
+                                    text: root.pairing ? (root.pairingBreak >= 0 ? root.sample.slice(root.pairingBreak + 1) : qsTr("글꼴 조합을 실제 문장으로 비교합니다. 제목과 본문이 서로 잘 어울리는지 살펴보세요.")) : ""
                                     textFormat: Text.PlainText
-                                    font.family: root.familyB
-                                    font.styleName: specimenB.selectedStyle
-                                    font.pixelSize: Math.max(12, Math.round(root.previewSize * .48))
+                                    font.family: root.pairing ? root.familyB : ""
+                                    font.styleName: root.pairing ? specimenB.selectedStyle : ""
+                                    font.pixelSize: root.pairing ? Math.max(12, Math.round(root.previewSize * .48)) : 12
                                     color: root.theme.ink
                                     wrapMode: Text.WrapAnywhere
                                 }

@@ -16,7 +16,7 @@ use crate::{
     },
 };
 
-use super::{window_size_limits, with_extra, Hit};
+use super::{window_frame_limits, window_is_fullscreen, with_extra, Hit};
 
 #[derive(PartialEq, Eq)]
 struct Anchor {
@@ -99,7 +99,10 @@ impl State {
                 let side = with_extra(window, |extra| extra.placement.side())?;
                 // Reserve the requested snap geometry while the previous buffer is still attached.
                 snap_rect(usable, side, SizeLimits::default())
-                    .or_else(|| self.space.element_geometry(window))
+                    .or_else(|| self.space.element_geometry(window).map(|rect| {
+                        crate::ssd::visual_frame_rect(rect,
+                            crate::ssd::window_has_ssd(window, window_is_fullscreen(window)))
+                    }))
             })
     }
 
@@ -108,13 +111,15 @@ impl State {
             return None;
         }
         let source = self.space.element_geometry(window)?;
+        let source = crate::ssd::visual_frame_rect(source,
+            crate::ssd::window_has_ssd(window, window_is_fullscreen(window)));
         if !snap_assist::overlaps(source, usable) {
             return None;
         }
         Some(Candidate {
             window: window.clone(),
             source,
-            limits: window_size_limits(window),
+            limits: window_frame_limits(window),
         })
     }
 

@@ -1,0 +1,5 @@
+# 호환성 센터 작업 시작 실패 및 승인 대상의 소유권
+
+기준 `e60c94c1b8360dc230b7b76b3038a2bd58fc63e9`. Python ThreadPoolExecutor.submit은 작업을 enqueue한 뒤 thread.start에서 실패할 수 있다. 실패한 executor를 재사용하면 거부된 VM/등록/수정 작업이 다음 요청에서 실행될 수 있다. 사진/PDF와 동일한 실제 Python 경합을 호환성 센터의 _submit에서 해결한다. 실패 executor를 cancel_futures=True로 폐기하고 새 executor 생성; 자동 재실행 없음. 완료 알림 전에 _action, future, launch plan ID와 wanted flags를 확정한다. queued delivery 등록 후 changed 발행. 실패 알림 중 새 요청이 수락되어도 기존 호출자가 wanted flag를 뒤늦게 지우지 않도록 관련 5개 호출 경로의 intent 관리를 _submit으로 이동한다. component plan 초기화는 중간 changed 없이 함께 게시한다. close 시 plan ID도 폐기. 기존 explicit approval, 실행 정책, 백업/파일 권한/GPL 경계 변경 없음. 신규 외부 코드 없음.
+
+검증: Python 3.13.5 실제 ThreadPoolExecutor와 임시 파일, Thread.start에 RuntimeError/OSError 주입. 원본 _submit FNV-1a 3bfa3069, prepareLaunch e727e0fd, 수정 2f2eaf5d/f8d18ef9. 해당 실제 메서드를 실행해 초기 4개 회귀 기준 1/4(1 failure, 2 errors), 수정 4/4, 추가 실패 알림에서 재시도 intent 보존 검사 포함 수정 5/5. Qt signal/delivery/host는 대역. 기존 test_future_delivery_qt.py에 실제 CompatHost와 public prepareLaunch/checkWaydroid를 사용한 네 가지 Qt 회귀 추가. 전체 checkout 및 PySide6 미확보로 실제 Qt runtime 검증은 CI 필요. 다른 _finish의 별개 후속 흐름은 이 변경 범위에 포함하지 않는다.

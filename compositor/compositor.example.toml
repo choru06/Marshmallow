@@ -111,6 +111,8 @@ window_animation_ms = 160
 workspace_animation_ms = 220
 # Three-finger horizontal swipe in page and continuous strip modes; velocity-based settling.
 viewport_swipe = true
+# Three/four-finger touchpad swipes: left/right switch workspaces, three-finger up/down opens/closes Overview.
+touchpad_gestures = true
 # Super+right-button drag: page divider or focused strip tile left/right edge (precision widths).
 viewport_boundary_resize = true
 # Super+Shift+left-button drag reorders the focused strip tile on release.
@@ -230,3 +232,29 @@ action = "quit"
 # Missing/invalid PNGs fall back to background_color. Reload also rereads the
 # file when its path is unchanged. The lock screen never shows the wallpaper.
 # Gaps shrink when needed to preserve client minimums and at least 64x64.
+# decoration_mode = "client" # client | server; [[window_rule]] can override per window
+
+# Per-window rules. Later matching rules override earlier ones field by field.
+# blur = true frosts the backdrop behind the whole client surface (rounded to
+#   corner_radius) even when the app does not speak ext-background-effect; it
+#   shows through client alpha and `opacity`. An explicit non-empty
+#   ext-background-effect region from the client takes precedence over it.
+#   blur = false suppresses backdrop blur for that window (games, video).
+#   [appearance] blur_enabled = false and locked sessions disable all blur;
+#   fullscreen windows never get rule blur.
+# decoration_mode = "server" | "client" overrides [appearance] decoration_mode,
+#   so a CSD-by-default setup can give terminals the pastel server-side titlebar.
+# [[window_rule]]
+# app_id = "kitty"
+# opacity = 0.85
+# blur = true
+# decoration_mode = "server"
+
+# Per-output preferences (exact connector name first, then name = "*").
+# adaptive_sync: "off" (default), "on" (always variable refresh) or
+# "fullscreen" (only while a fullscreen window is on top and the session is
+# unlocked). It has an effect only on native KMS outputs whose connector
+# advertises `vrr_capable`; other outputs ignore it.
+# [[output]]
+# name = "DP-1"
+# adaptive_sync = "fullscreen"

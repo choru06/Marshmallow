@@ -10,6 +10,9 @@ import "BridgeRequestLogic.js" as Logic
 Scope {
     id: request
     property int timeoutMs: 45000
+    // Set only in the standalone session, whose daemon replaces Python helpers.
+    property string daemon: Quickshell.env("MARSHMALLOW_DAEMON") || ""
+    property string compositor: Quickshell.env("MARSHMALLOW_COMPOSITOR") || ""
     property bool active: false
     property bool timedOut: false
     property int serial: 0
@@ -28,7 +31,7 @@ Scope {
         // Accessors on caller-owned JS containers can reenter before active
         // has been published. Reserve the start during validation as well.
         try {
-            launch = Logic.copyLaunch(command, environment);
+            launch = Logic.copyLaunch(command, environment, request.daemon, request.compositor);
             if (!launch) return false;
             active = true;
         } catch (_) {
@@ -40,6 +43,7 @@ Scope {
         worker.reply = "";
         worker.outputDone = false;
         worker.exitDone = false;
+        worker.signaledPid = 0;
         const ticket = ++serial;
         worker.ticket = ticket;
         worker.command = launch.command;
@@ -78,11 +82,22 @@ Scope {
         finished(result);
     }
 
+    // Minimal Process test doubles may not publish a PID notify signal.
+    Connections {
+        target: worker
+        ignoreUnknownSignals: true
+        function onProcessIdChanged() {
+            if (request.timedOut && worker.running && Number.isSafeInteger(worker.processId) && worker.processId > 0)
+                request.terminateTimedOut(worker.ticket);
+        }
+    }
+
     Process {
         id: worker
         objectName: "bridgeWorker"
         property string reply: ""
         property int ticket: 0
+        property double signaledPid: 0
         property bool outputDone: false
         property bool exitDone: false
         property int resultCode: -1
@@ -128,7 +143,7 @@ Scope {
         // one-shot launch watchdog. Defer so a normal exit can publish its
         // result first; the captured ticket cannot retire another request.
         if (!worker.running) Qt.callLater(() => request.checkLaunch(ticket));
-        // Quickshell also emits runningChanged when the actual PID arrives.
+        // The independent processIdChanged also covers a late PID.
         else if (timedOut) terminateTimedOut(ticket);
     }
     function terminateTimedOut(ticket) {
@@ -140,8 +155,11 @@ Scope {
         // running can describe a QProcess before it has a PID. Never pass
         // zero/invalid PID through signal(), which forwards to Unix kill().
         const pid = worker.processId;
-        if (Number.isSafeInteger(pid) && pid > 0) worker.signal(9);
-        else worker.running = false;
+        if (Number.isSafeInteger(pid) && pid > 0) {
+            if (worker.signaledPid === pid) return;
+            worker.signaledPid = pid;
+            worker.signal(9);
+        } else worker.running = false;
     }
     function expire(ticket) {
         // Ignore an already observed exit and reentrant timeout publication.

@@ -24,6 +24,7 @@ class ClipboardHost(AppHost):
         self._reported_expirations = 0
         self._status = ''
         self._capturing = False
+        self._closed = False
         self._timer = QTimer(self)
         self._timer.setInterval(500)
         self._timer.timeout.connect(self._tick)
@@ -47,28 +48,42 @@ class ClipboardHost(AppHost):
         return self._history.generation
 
     def _message(self, status):
+        if self._closed:
+            return
         self._status = status
         self.clipboardStateChanged.emit()
 
     def _expire(self):
+        if self._closed:
+            return
         self._history.expire()
         if self._reported_expirations != self._history.expirations:
             self._reported_expirations = self._history.expirations
             self._timer.stop()
-            self._message('15분 보존 시간이 끝나 기록을 모두 지웠습니다.')
-            self.historyCleared.emit()
+            self._publish_cleared('15분 보존 시간이 끝나 기록을 모두 지웠습니다.')
+
+    def _publish_cleared(self, status):
+        # Retire the old view before status observers can start a new session.
+        self._status = status
+        self.historyCleared.emit()
+        if not self._closed:
             self.historyChanged.emit()
+        if not self._closed:
+            self.clipboardStateChanged.emit()
 
     def _live_entry(self, entry_id):
         """The entry only if its session survived the lookup."""
+        if self._closed:
+            return None
         generation = self._history.generation
         entry = self._history.get(entry_id)
         self._expire()
-        return entry if generation == self._history.generation else None
+        return entry if not self._closed and generation == self._history.generation else None
 
     def _tick(self):
         self._expire()
-        self.clipboardStateChanged.emit()
+        if not self._closed:
+            self.clipboardStateChanged.emit()
 
     @Slot(str, str, bool, bool, result='QVariantList')
     def clipboardRows(self, query, kind, pinned, literal):
@@ -105,7 +120,7 @@ class ClipboardHost(AppHost):
 
     @Slot(result=str)
     def captureClipboard(self):
-        if self._capturing:
+        if self._closed or self._capturing:
             return ''
         self._capturing = True
         try:
@@ -115,10 +130,14 @@ class ClipboardHost(AppHost):
 
     def _capture(self):
         self._expire()
+        if self._closed:
+            return ''
         generation = self._history.generation
         expirations = self._history.expirations
         try:
             mime = self._clipboard.mimeData()
+            if self._closed:
+                return ''
             if mime is None or sensitive(mime.formats()):
                 raise ValueError('sensitive')
             if mime.hasUrls():
@@ -191,7 +210,8 @@ class ClipboardHost(AppHost):
             return ''
         self._timer.start()
         self._message('현재 클립보드를 임시 보관했습니다.')
-        self.historyChanged.emit()
+        if not self._closed:
+            self.historyChanged.emit()
         return entry_id if self._live_entry(entry_id) is not None else ''
 
     @Slot(str, bool, result=bool)
@@ -289,12 +309,15 @@ class ClipboardHost(AppHost):
 
     @Slot()
     def clearClipboardHistory(self):
+        if self._closed:
+            return
         self._history.clear()
         self._timer.stop()
-        self._message('보관함을 비웠습니다. 시스템 클립보드는 변경하지 않았습니다.')
-        self.historyCleared.emit()
-        self.historyChanged.emit()
+        self._publish_cleared('보관함을 비웠습니다. 시스템 클립보드는 변경하지 않았습니다.')
 
     def close_clipboard(self):
+        if self._closed:
+            return
+        self._closed = True
         self._timer.stop()
         self._history.clear()

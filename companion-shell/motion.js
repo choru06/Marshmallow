@@ -1,5 +1,7 @@
 .pragma library
 
+var timelineAxes = ["x", "y", "scale", "rotation", "opacity"];
+
 // These are original combinations of familiar interaction qualities, not full
 // operating-system recreations. A base supplies timing; a dessert supplies feel.
 var bases = [
@@ -1534,7 +1536,6 @@ function shapePreservingCurve(handles) {
     }
     return out;
 }
-var timelineAxes = ["x", "y", "scale", "rotation", "opacity"];
 function timelineAxisKey(axis) {
     return axis === "x" ? "X" : axis === "y" ? "Y" : axis === "scale" ? "Scale"
         : axis === "rotation" ? "Rotation" : axis === "opacity" ? "Opacity" : "";
