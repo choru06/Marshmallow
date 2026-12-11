@@ -741,8 +741,9 @@ mod conversion {
                 // A tall upright region becomes a wide buffer region.
                 let region = buffer_region((64, 32), transform, 1.0, Some((2, 4, 6, 20))).unwrap();
                 assert_eq!((region.width, region.height), (20, 6), "{transform:?}");
-                let expected = Rectangle::<i32, Physical>::new((2, 4).into(), (6, 20).into())
-                    .to_logical(1).to_buffer(1, transform, &Size::from((32, 64)));
+                let expected = crate::render::screencopy_target::upright_to_buffer(
+                    Rectangle::<i32, Physical>::new((2, 4).into(), (6, 20).into()).to_logical(1),
+                    Size::from((64, 32)), transform);
                 assert_eq!((region.x, region.y), (expected.loc.x, expected.loc.y), "{transform:?}");
                 // Upright coordinates beyond the rotated width are rejected.
                 assert!(buffer_region((64, 32), transform, 1.0, Some((30, 0, 4, 4))).is_none());

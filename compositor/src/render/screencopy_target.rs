@@ -119,15 +119,18 @@ impl<T> ScreencopyTarget<T> {
 /// Map a rectangle of the upright (transformed) output into the mode-sized
 /// buffer that a renderer with this output transform draws into.
 ///
-/// Capture regions and damage both go through this one mapping, and the
-/// unit tests check it against what the renderers actually draw.
+/// Smithay's renderers draw an output with transform `T` the way
+/// `Rectangle::to_buffer` maps a surface with buffer transform `T.invert()`,
+/// so the inverse is used here. Capture regions and damage both go through
+/// this one mapping, and the unit tests check it against what the pixman and
+/// GLES renderers actually draw.
 pub(crate) fn upright_to_buffer(
     rect: Rectangle<i32, Logical>,
     mode: Size<i32, Physical>,
     transform: Transform,
 ) -> Rectangle<i32, Buffer> {
     let upright = transform.transform_size(mode).to_logical(1);
-    rect.to_buffer(1, transform, &upright)
+    rect.to_buffer(1, transform.invert(), &upright)
 }
 
 pub(crate) fn buffer_damage(
@@ -293,8 +296,7 @@ mod tests {
         let damage = [Rectangle::<i32, Physical>::new((2, 4).into(), (6, 10).into())];
         assert_eq!(buffer_damage(&damage, mode, Transform::Normal), vec![rect(2, 4, 6, 10)]);
         for transform in [Transform::_90, Transform::_180, Transform::_270, Transform::Flipped90] {
-            let upright = transform.transform_size(mode).to_logical(1);
-            let mapped = damage[0].to_logical(1).to_buffer(1, transform, &upright);
+            let mapped = upright_to_buffer(damage[0].to_logical(1), mode, transform);
             let rects = buffer_damage(&damage, mode, transform);
             assert!(rects.contains(&mapped), "{transform:?}: {rects:?}");
             assert!(rects.contains(&rect(2, 4, 6, 10)), "{transform:?}: {rects:?}");
@@ -426,9 +428,9 @@ mod tests {
                 let reference = Rectangle::<i32, Logical>::new(
                     (reference.loc.x, reference.loc.y).into(), (reference.size.w, reference.size.h).into());
                 let expected = upright_to_buffer(reference, mode, transform);
-                let inverted = upright_to_buffer(reference, mode, transform.invert());
+                let other = reference.to_buffer(1, transform, &upright.to_logical(1));
                 assert_eq!(rotated, Some(expected),
-                    "gles={gles} {transform:?}: upright {reference:?}, inverse mapping would give {inverted:?}");
+                    "gles={gles} {transform:?}: upright {reference:?}, the other mapping would give {other:?}");
             }
         }
     }
