@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
 import unittest
-from qml_test_result import inspect_result, valid_case
+from qml_test_result import crash_target, inspect_result, valid_case
 
 
 class QuickTestResultTests(unittest.TestCase):
@@ -39,6 +39,37 @@ class QuickTestResultTests(unittest.TestCase):
         self.assertTrue(valid_case(self.CASE))
         for case in ("--help", "test_case", "Test::initTestCase", "Test::test_a; echo hi", "A::test_a\nB::test_b"):
             self.assertFalse(valid_case(case))
+
+
+    def test_crash_target_uses_actual_failing_case_not_last_pass(self):
+        for name in ("test_custom_timer_seconds_and_invalid_input",
+                     "test_display_confirmation_keyboard_defaults_to_revert_and_restores_focus",
+                     "test_bluetooth_battery_is_optional_and_does_not_change_actions"):
+            case = "ControlCenterActions::" + name
+            output = ("[accessibility]\n" + self.TOTALS + "[controls]\n" + self.PASS
+                      + "Received signal 11 (SIGSEGV), code 1, at instruction address 0x1234\n"
+                      + "         " + case + " function time: 170ms, total time: 6214ms\n"
+                      + "FAIL: Qt Quick Test terminated by SIGSEGV (exit -11).\n")
+            self.assertEqual(crash_target(output), ("controls", case))
+
+    def test_accessibility_crash_target(self):
+        case = "ShellAccessibility::test_keyboard"
+        self.assertEqual(crash_target("[accessibility]\nReceived signal 6 (SIGABRT)\n"
+                                     + case + " function time: 1ms, total time: 2ms\n"),
+                         ("accessibility", case))
+
+    def test_crash_target_requires_signal_and_matching_suite(self):
+        timing = self.CASE + " function time: 1ms, total time: 2ms\n"
+        fatal = "Received signal 11 (SIGSEGV)\n"
+        for output in ("[controls]\n" + self.PASS + self.TOTALS,
+                       "[controls]\n" + timing,
+                       "[controls]\n" + fatal,
+                       "[accessibility]\n" + fatal + timing,
+                       "[controls]\n" + fatal + "[other]\n" + timing,
+                       "[controls]\n" + fatal + timing.replace("test_", "init_"),
+                       "[controls]\n" + fatal + timing.replace(" function", ";echo function")):
+            with self.subTest(output=output):
+                self.assertIsNone(crash_target(output))
 
 
 if __name__ == "__main__":

@@ -38,3 +38,42 @@ def inspect_result(returncode, output, cases=()):
         if not any(pattern.match(line) for line in lines):
             failures.append(f"Requested test did not report PASS: {case}")
     return failures
+
+
+# Only these suites run in the Qt 6.10 compatibility lane. Do not infer a
+# target from the last PASS, or pass arbitrary log text to the test runner.
+CRASH_SUITES = {"accessibility": "ShellAccessibility", "controls": "ControlCenterActions"}
+CRASH_SIGNAL = re.compile(r"^Received signal \d+ \(SIG(?:SEGV|ABRT|BUS|ILL|FPE)\)(?:,|$)", re.ASCII)
+CRASH_FUNCTION = re.compile(r"\s*(\w+::test_\w+) function time: \d+ms, total time: \d+ms\s*", re.ASCII)
+
+
+def crash_target(output):
+    """Find a reported fatal-signal case in a known compatibility suite."""
+    suite = None
+    signal_seen = False
+    for line in output.splitlines():
+        if re.fullmatch(r"\[[a-z_]+\]", line):
+            suite = line[1:-1]
+            signal_seen = False
+        elif signal_seen:
+            match = CRASH_FUNCTION.fullmatch(line)
+            if match:
+                case = match.group(1)
+                if valid_case(case) and case.split("::", 1)[0] == CRASH_SUITES.get(suite):
+                    return suite, case
+            signal_seen = False
+        else:
+            signal_seen = bool(CRASH_SIGNAL.match(line))
+    return None
+
+
+if __name__ == "__main__":
+    import argparse
+    from pathlib import Path
+
+    parser = argparse.ArgumentParser(description="Select a Qt compatibility crash for diagnosis")
+    parser.add_argument("log", type=Path)
+    args = parser.parse_args()
+    target = crash_target(args.log.read_text(encoding="utf-8", errors="replace"))
+    if target:
+        print(*target)
