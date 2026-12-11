@@ -262,7 +262,19 @@ jobs:
           qt_environment="$RUNNER_TEMP/marshmallow-qt610"
           python3 -m venv "$qt_environment"
           "$qt_environment/bin/python" -m pip install --disable-pip-version-check PySide6-Essentials==6.10.2
+          isolated_failed=0
+          for case_name in \
+            test_default_apps_requires_explicit_selection_and_confirmed_result \
+            test_startup_apps_explicit_add_remove_and_stale_reply \
+            test_magnifier_explicit_apply_reset_and_stale_response \
+            test_system_time_localized_search_preserves_exact_zone_and_explicit_apply \
+            test_system_time_only_writes_on_explicit_apply_and_checks_observed_state; do
+            if ! timeout --kill-after=5s 25s "$qt_environment/bin/python" -B tests/shell_components.py --require-runtime --suite controls --case "ControlCenterActions::$case_name"; then
+              isolated_failed=1
+            fi
+          done
           "$qt_environment/bin/python" -B tests/shell_components.py --require-runtime --suite accessibility --suite controls 2>&1 | tee "$RUNNER_TEMP/mm-qt610.log"
+          exit "$isolated_failed"
       - name: Qt 6.10 블루투스 크래시 재현 / Isolate Bluetooth crash
         if: failure()
         timeout-minutes: 4
