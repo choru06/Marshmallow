@@ -309,6 +309,17 @@ jobs:
             QV4_FORCE_INTERPRETER=1 timeout --kill-after=5s 90s "$python" -B tests/shell_components.py --require-runtime --suite "$suite" --native-backtrace
             echo "Interpreter suite result: $?"
           done <<< "$suites"
+          # Also isolate the reported case when the log names one; a pass here
+          # with a failing full-suite rerun points at stale state from earlier cases.
+          target=$("$python" -B tests/qml_test_result.py "$log" --target)
+          if test -n "$target"; then
+            read -r suite case_name <<< "$target"
+            echo "Isolating $suite / $case_name"
+            timeout --kill-after=5s 90s "$python" -B tests/shell_components.py --require-runtime --suite "$suite" --case "$case_name" --native-backtrace
+            echo "Isolated native result: $?"
+            QV4_FORCE_INTERPRETER=1 timeout --kill-after=5s 90s "$python" -B tests/shell_components.py --require-runtime --suite "$suite" --case "$case_name" --native-backtrace
+            echo "Isolated interpreter result: $?"
+          fi
 
   shader-pixels:
     runs-on: ubuntu-24.04
