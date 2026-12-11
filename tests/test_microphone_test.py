@@ -64,6 +64,42 @@ class MicrophoneTest(unittest.TestCase):
         self.assertEqual(reason,"stopped")
         self.assertEqual(events,[{"event":"level","peak":50}])
 
+    def test_cancel_during_pcm_processing_discards_unpublished_peak(self):
+        # Real control pipe and child, synthetic PCM (no microphone access).
+        # Cancel after select has returned audio readiness but before emit.
+        for fallback in (False, True):
+            for cancel in ("command", "eof"):
+                with self.subTest(fallback=fallback, cancel=cancel):
+                    reader, writer = os.pipe()
+                    events = []
+                    real_peak = meter.peak_percent
+
+                    def peak(block):
+                        nonlocal writer
+                        value = real_peak(block)
+                        if cancel == "command":
+                            os.write(writer, b"STOP")
+                        else:
+                            os.close(writer)
+                            writer = None
+                        return value
+
+                    timer = (patch.object(meter, "capture_timer", return_value=nullcontext(None))
+                             if fallback else nullcontext())
+                    try:
+                        code = ("import os,time; os.write(1,bytes(3200)); "
+                                "time.sleep(5)")
+                        with timer, patch.object(meter, "peak_percent", side_effect=peak) as measured:
+                            reason = meter.measure([sys.executable, "-S", "-c", code],
+                                                   reader, events.append, duration=2)
+                        measured.assert_called_once()
+                        self.assertEqual(reason, "stopped")
+                        self.assertEqual(events, [])
+                    finally:
+                        os.close(reader)
+                        if writer is not None:
+                            os.close(writer)
+
     def test_timeout_eof_and_no_samples_are_distinct(self):
         reason,events=self.run_measure("import time; time.sleep(5)")
         self.assertEqual((reason,events),("no-samples",[]))
@@ -184,13 +220,17 @@ class MicrophoneTest(unittest.TestCase):
             now[0] = 11.0
             return 50
 
+        def ready(fds, *_):
+            return ([9] if 9 in fds else [], [], [])
+
         with patch.object(meter.subprocess, "Popen", return_value=child), \
              patch.object(meter, "audio_clock", side_effect=lambda: now[0]), \
              patch.object(meter, "capture_timer", return_value=nullcontext(None)), \
-             patch.object(meter.select, "select", side_effect=[([], [], []), ([], [], []), ([9], [], [])]), \
+             patch.object(meter.select, "select", side_effect=ready), \
              patch.object(meter.os, "read", return_value=bytes(meter.BLOCK)), \
-             patch.object(meter, "peak_percent", side_effect=peak):
+             patch.object(meter, "peak_percent", side_effect=peak) as measured:
             self.assertEqual(meter.measure(["pw-record"], 0, events.append), "no-samples")
+            measured.assert_called_once()
         self.assertEqual(events, [])
 
     @unittest.skipUnless(hasattr(os, "timerfd_create"), "timerfd API unavailable")
