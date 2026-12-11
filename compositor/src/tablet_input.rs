@@ -726,8 +726,8 @@ mod tests {
         server.state.space.map_element(window.window.clone(), (900, 100), true);
         let _subscription = subscribe(&mut server, &mut client);
         server.state.process_input_event::<Backend>(InputEvent::DeviceAdded { device: DeviceId("pen") });
-        // Output-local (110, 60) on the 640x480 output, at panel scale 800x600.
-        let hover = Sample { device: DeviceId("pen"), time: 1, x: 137.5, y: 75.0,
+        // Output-local (110, 160), inside the window at (900, 100), at panel scale 800x600.
+        let hover = Sample { device: DeviceId("pen"), time: 1, x: 137.5, y: 200.0,
             pressure: 0.0, in_range: true, down: false };
         server.state.process_input_event::<Backend>(InputEvent::TabletToolProximity { event: hover });
         server.state.process_input_event::<Backend>(InputEvent::TabletToolTip { event: Sample { time: 2, down: true, ..hover } });

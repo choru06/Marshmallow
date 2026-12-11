@@ -1197,8 +1197,8 @@ fn held_touch_is_cancelled_when_its_output_goes_away_and_the_next_contact_uses_t
     server.state.space.map_element(target.window.clone(), (900, 100), true);
     let primary = server.window(&mut app, 300, 200);
     server.state.space.map_element(primary.window.clone(), (100, 100), false);
-    // Output-local (110, 60) on the 640x480 output, at panel scale 800x600.
-    send(&mut server, InputEvent::TouchDown { event: sample(0, 137.5, 75.0, 1) });
+    // Output-local (110, 160), inside the window at (900, 100), at panel scale 800x600.
+    send(&mut server, InputEvent::TouchDown { event: sample(0, 137.5, 200.0, 1) });
     frame(&mut server);
     server.roundtrip(&mut app);
     assert!(app.data.touch_events.iter().any(|event| matches!(event,
