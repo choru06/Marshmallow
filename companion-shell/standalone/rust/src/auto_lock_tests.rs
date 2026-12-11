@@ -219,6 +219,37 @@ fn guard_contention_symlink_and_loose_mode_fail_closed() {
 }
 
 #[test]
+fn guard_drop_releases_lock_even_if_description_is_inherited() {
+    let dir = TestDir::new();
+    let guard = Guard::acquire(&dir.0).unwrap();
+    let inherited = guard.0.try_clone().unwrap();
+    assert!(Guard::acquire(&dir.0).is_err());
+    drop(guard);
+    let next = Guard::acquire(&dir.0).expect("drop must unlock, not merely close");
+    drop(inherited);
+    assert!(Guard::acquire(&dir.0).is_err(), "closing old duplicate cannot unlock new owner");
+    drop(next);
+    assert!(Guard::acquire(&dir.0).is_ok());
+}
+
+#[test]
+fn authorization_rejects_incomplete_or_oversized_stdout() {
+    let dir = TestDir::new();
+    let qs = dir.0.join("qs");
+    for body in [
+        "printf 'authorized'; printf '%54s' ''; printf 'x'",
+        "printf 'authorized'; sleep 3 & exit 0",
+        "sleep 3 & exit 0",
+    ] {
+        fs::write(&qs, format!("#!/bin/sh\n{body}\n")).unwrap();
+        fs::set_permissions(&qs, fs::Permissions::from_mode(0o700)).unwrap();
+        let start = Instant::now();
+        assert!(!authorized(&qs, Path::new("/s/shell.qml"), TOKEN, Duration::from_millis(200)), "{body}");
+        assert!(start.elapsed() < Duration::from_secs(2), "inherited stdout blocked: {body}");
+    }
+}
+
+#[test]
 fn locker_plan_matches_the_supported_sessions() {
     assert_eq!(locker_plan("", "", "niri"), None);
     assert_eq!(locker_plan("wayland-1", "", "niri"), Some(Plan::Swaylock));
