@@ -72,9 +72,10 @@ impl State {
         self.space.output_geometry(output).is_some()
     }
 
-    /// The mapped output that shows most of `rect`. When no output shows any
-    /// of it, the output nearest to its centre. Ties go to the earlier output
-    /// in mapping order, so the primary output wins a tie.
+    /// The mapped output that shows most of `rect`. When two outputs show
+    /// the same amount, or none shows any of it, the output nearest to its
+    /// centre (the one containing the centre, if any). Remaining ties go to
+    /// the earlier output in mapping order.
     pub(crate) fn output_for_rect(&self, rect: Rectangle<i32, Logical>) -> Option<Output> {
         let center = center_of(rect);
         let mut best: Option<(Output, i64, i64)> = None;

@@ -157,8 +157,10 @@ fn window_output_follows_the_larger_overlap_and_hidden_location() {
     place(&mut server, &window, 720, 100);
     assert_eq!(server.state.window_output(&window.window), extra);
     assert_eq!(server.state.window_output_geometry(&window.window), server.state.output_rect(&extra));
-    // An even split stays with the primary output.
+    // An even split goes to the output that holds the window's centre.
     place(&mut server, &window, 700, 100);
+    assert_eq!(server.state.window_output(&window.window), extra);
+    place(&mut server, &window, 699, 100);
     assert_eq!(server.state.window_output(&window.window), server.state.output);
     place(&mut server, &window, 640, 100);
     assert_eq!(server.state.window_output(&window.window), server.state.output);
