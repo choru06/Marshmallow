@@ -7,7 +7,7 @@ use smithay::{
     utils::{Logical, Point, Rectangle, Size},
 };
 
-use super::{has_state, ssd_client_rect, Window};
+use super::{has_state, ssd_client_rect, with_extra, Window};
 use crate::ssd::{titlebar_rect, visual_frame_rect, window_has_ssd};
 use crate::state::State;
 
@@ -41,13 +41,146 @@ fn clamp_into(
     Point::from((location.x.clamp(area.loc.x, max_x), location.y.clamp(area.loc.y, max_y)))
 }
 
+/// Area of overlap between two rectangles, zero when they do not touch.
+fn overlap_area(a: Rectangle<i32, Logical>, b: Rectangle<i32, Logical>) -> i64 {
+    a.intersection(b).map_or(0, |rect| i64::from(rect.size.w.max(0)) * i64::from(rect.size.h.max(0)))
+}
+
 impl State {
-    /// Usable (non-exclusive) area of one output in global coordinates.
-    fn usable_area_of(&self, output: &Output) -> Rectangle<i32, Logical> {
-        let geometry = self.space.output_geometry(output).unwrap_or_default();
+    /// Global geometry of one output, empty when it is not mapped.
+    pub(crate) fn output_rect(&self, output: &Output) -> Rectangle<i32, Logical> {
+        self.space.output_geometry(output).unwrap_or_default()
+    }
+
+    /// Area of one output left after its layer-shell exclusive zones, in
+    /// global coordinates. For the primary output this is `usable_area()`.
+    pub(crate) fn output_usable_area(&self, output: &Output) -> Rectangle<i32, Logical> {
         let mut zone = layer_map_for_output(output).non_exclusive_zone();
-        zone.loc += geometry.loc;
+        zone.loc += self.output_rect(output).loc;
+        zone
+    }
+
+    /// Usable (non-exclusive) area of one output in global coordinates,
+    /// falling back to the whole output when panels leave nothing.
+    fn usable_area_of(&self, output: &Output) -> Rectangle<i32, Logical> {
+        let geometry = self.output_rect(output);
+        let zone = self.output_usable_area(output);
         if zone.size.w <= 0 || zone.size.h <= 0 { geometry } else { zone }
+    }
+
+    fn is_mapped_output(&self, output: &Output) -> bool {
+        self.space.output_geometry(output).is_some()
+    }
+
+    /// The mapped output that shows most of `rect`. When no output shows any
+    /// of it, the output nearest to its centre. Ties go to the earlier output
+    /// in mapping order, so the primary output wins a tie.
+    pub(crate) fn output_for_rect(&self, rect: Rectangle<i32, Logical>) -> Option<Output> {
+        let center = center_of(rect);
+        let mut best: Option<(Output, i64, i64)> = None;
+        for output in self.space.outputs() {
+            let Some(geometry) = self.space.output_geometry(output) else { continue };
+            let overlap = overlap_area(geometry, rect);
+            let distance = distance_sq(&geometry, center);
+            let better = match &best {
+                None => true,
+                Some((_, best_overlap, best_distance)) => {
+                    overlap > *best_overlap || (overlap == *best_overlap && distance < *best_distance)
+                }
+            };
+            if better {
+                best = Some((output.clone(), overlap, distance));
+            }
+        }
+        best.map(|(output, _, _)| output)
+    }
+
+    /// The output a window belongs to. A window on screen belongs to the
+    /// output that shows most of it; a window hidden on another workspace or
+    /// minimized to the output it was hidden on; a window that is not on
+    /// screen yet to the output chosen when it was created. Falls back to the
+    /// primary output.
+    pub(crate) fn window_output(&self, window: &Window) -> Output {
+        if let Some(output) = self.known_window_output(window) {
+            return output;
+        }
+        // A window that was shown once and is waiting to be shown again
+        // opens where a new window would.
+        if self.unmapped.contains(window) {
+            return self.new_window_output(window);
+        }
+        self.output.clone()
+    }
+
+    /// The output a window is on, was hidden on, or was assigned when it was
+    /// created. Never consults the pointer or other windows.
+    fn known_window_output(&self, window: &Window) -> Option<Output> {
+        let rect = self.space.element_geometry(window).or_else(|| {
+            with_extra(window, |extra| extra.minimized_at)
+                .map(|location| Rectangle::new(location, window.geometry().size))
+        });
+        if let Some(output) = rect.and_then(|rect| self.output_for_rect(rect)) {
+            return Some(output);
+        }
+        with_extra(window, |extra| extra.placement_output.clone())
+            .filter(|output| self.is_mapped_output(output))
+    }
+
+    /// Global geometry of the output a window belongs to.
+    pub(crate) fn window_output_geometry(&self, window: &Window) -> Rectangle<i32, Logical> {
+        self.output_rect(&self.window_output(window))
+    }
+
+    /// Usable area of the output a window belongs to.
+    pub(crate) fn window_usable_area(&self, window: &Window) -> Rectangle<i32, Logical> {
+        self.output_usable_area(&self.window_output(window))
+    }
+
+    /// Where a new window should open: next to its parent, else on the output
+    /// under the pointer, else on the output of the focused window, else on
+    /// the primary output.
+    pub(crate) fn new_window_output(&self, window: &Window) -> Output {
+        let parent = window
+            .toplevel()
+            .and_then(|toplevel| toplevel.parent())
+            .and_then(|surface| self.window_for_surface(&surface))
+            .filter(|parent| parent != window && self.stack.contains(parent));
+        if let Some(output) = parent.and_then(|parent| self.known_window_output(&parent)) {
+            return output;
+        }
+        let pointer_output = self
+            .seat
+            .get_pointer()
+            .and_then(|pointer| self.output_at(pointer.current_location()).cloned())
+            .filter(|output| self.is_mapped_output(output));
+        if let Some(output) = pointer_output {
+            return output;
+        }
+        self.focused_window()
+            .filter(|focused| focused != window)
+            .and_then(|focused| self.known_window_output(&focused))
+            .unwrap_or_else(|| self.output.clone())
+    }
+
+    /// Choose and remember the output a window that is not on screen yet
+    /// opens on, so its first configure and its placement agree.
+    pub(crate) fn remember_new_window_output(&self, window: &Window) -> Output {
+        let output = self.new_window_output(window);
+        with_extra(window, |extra| extra.placement_output = Some(output.clone()));
+        output
+    }
+
+    /// The output chosen for a window that is about to be shown. Uses the
+    /// remembered choice while that output still exists.
+    pub(crate) fn placement_output_for(&self, window: &Window) -> Output {
+        with_extra(window, |extra| extra.placement_output.clone())
+            .filter(|output| self.is_mapped_output(output))
+            .unwrap_or_else(|| self.new_window_output(window))
+    }
+
+    /// Forget the creation-time output once the window is on screen.
+    pub(crate) fn forget_new_window_output(&self, window: &Window) {
+        with_extra(window, |extra| extra.placement_output = None);
     }
 
     /// Mapped outputs in a stable left-to-right, top-to-bottom, name order.
@@ -215,6 +348,8 @@ impl State {
         self.clear_drag_snap_for(&window);
         self.space.map_element(window, location + delta, false);
         self.sync_space();
+        // The window now belongs to another output with its own bounds.
+        self.refresh_toplevel_bounds();
         if let Some(point) = pointer_inside {
             let time = std::time::Duration::from(self.clock.now()).as_millis() as u32;
             self.on_pointer_motion(point + delta.to_f64(), time);

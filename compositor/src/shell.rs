@@ -227,6 +227,10 @@ struct WindowExtra {
     rule_blur: Option<bool>,
     /// Whether `[[window_rule]]` explicitly pinned this window floating.
     rule_floating: bool,
+    /// Output chosen for a window before it is first shown, so its first
+    /// configure (bounds, maximized or fullscreen size) and its placement
+    /// use the same output. Cleared once the window is on screen.
+    placement_output: Option<smithay::output::Output>,
     /// Sticky always-on-top; mirrors the stack's z-order flag.
     pinned: bool,
     /// `rule_floating` as it was before the window was pinned.
@@ -465,11 +469,10 @@ impl State {
         zone
     }
 
-    /// Output area left after layer-shell exclusive zones.
+    /// Primary output area left after layer-shell exclusive zones.
+    /// Per-window placement uses `window_usable_area` instead.
     pub fn usable_area(&self) -> Rectangle<i32, Logical> {
-        let mut zone = layer_map_for_output(&self.output).non_exclusive_zone();
-        zone.loc += self.output_geometry().loc;
-        zone
+        self.output_usable_area(&self.output)
     }
 
     pub fn window_for_surface(&self, surface: &WlSurface) -> Option<Window> {
@@ -898,8 +901,12 @@ impl State {
         let workspace = rule_effect
             .workspace
             .unwrap_or_else(|| self.config.initial_workspace(&app_id, parent_workspace, active));
-        let output = self.output_geometry();
-        let usable = floating_client_area(&window, self.usable_area());
+        // The output chosen when the client first configured; its first
+        // maximized or fullscreen size was computed for the same output.
+        let placement_output = self.placement_output_for(&window);
+        self.forget_new_window_output(&window);
+        let output = self.output_rect(&placement_output);
+        let usable = floating_client_area(&window, self.output_usable_area(&placement_output));
         let location = if has_state(&window, xdg_toplevel::State::Fullscreen) {
             output.loc
         } else if has_state(&window, xdg_toplevel::State::Maximized) {
@@ -914,9 +921,12 @@ impl State {
                 .and_then(|parent| self.window_geometry_for_restore(parent))
                 .and_then(|geometry| smart_dialog_origin(usable, size, geometry));
             dialog_origin.unwrap_or_else(|| {
+                // Windows on other outputs do not cover this area; keep them
+                // from using up the placement limit.
                 let occupied: Vec<_> = self.stack.non_minimized_in_workspace(workspace)
                     .rev()
                     .filter_map(|other| self.window_geometry_for_restore(other))
+                    .filter(|rect| rect.intersection(usable).is_some())
                     .take(SMART_PLACEMENT_LIMIT)
                     .collect();
                 smart_place_new_window(usable, size, &occupied)
