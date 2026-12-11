@@ -1015,7 +1015,7 @@ mod tests {
             strip_settle_offsets: vec![], strip_preview: None, close_frames: vec![],
             window_fades: Default::default(), windows: vec![&window.window], fullscreen: vec![],
             lock: None, cursor: None, named_cursor: None, cursor_paint: &cursor,
-            cursor_size: 24, cursor_theme: None, dnd_icon: None, previews: [None, None], switcher: None, osd: None, drop_preview: None,
+            cursor_size: 24, cursor_theme: None, dnd_icon: None, previews: [None, None], switcher: None, osd: None, drop_preview: None, zoom: None,
             assist_cards: vec![], thumbnail_paint: &thumbnails, overview: None, overview_exit: None,
             wallpaper: None, focus_ring: None, ssd_titlebars: Some(&titlebars), ssd_hover: None,
         };

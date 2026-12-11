@@ -81,6 +81,10 @@ pub enum Action {
     ToggleDesktop,
     ToggleFocusIsolation,
     ToggleOverview,
+    /// Accessibility screen magnifier: step in, step out, back to 100%.
+    ZoomIn,
+    ZoomOut,
+    ZoomReset,
     // Internal modal commands; only ToggleOverview is a configurable action.
     OverviewStep { reverse: bool, page: bool },
     OverviewConfirm,
@@ -146,6 +150,9 @@ impl Action {
             Action::AppWindow(AppWindowAction::RestoreAll) => "restore-app-all",
             Action::ToggleFocusIsolation => "toggle-focus-isolation",
             Action::ToggleOverview => "toggle-overview",
+            Action::ZoomIn => "zoom-in",
+            Action::ZoomOut => "zoom-out",
+            Action::ZoomReset => "zoom-reset",
             Action::OverviewStep { .. } | Action::OverviewConfirm | Action::OverviewWorkspace(_)
                 | Action::OverviewMove(_) | Action::OverviewDirection(_) | Action::OverviewCancel
                 | Action::OverviewSearch | Action::OverviewManage(_) | Action::OverviewSearchEdit(_) => "internal-overview",
@@ -414,6 +421,8 @@ pub struct Config {
     pub cursor: crate::cursor_config::CursorConfig,
     /// When true, hovering over a window moves keyboard focus to it without raising.
     pub focus_follows_mouse: bool,
+    /// Pushing the pointer into the top-left corner toggles the overview.
+    pub hot_corner_overview: bool,
 }
 
 impl Default for Config {
@@ -455,6 +464,7 @@ impl Default for Config {
             super_tap_command: None,
             cursor: crate::cursor_config::CursorConfig::default(),
             focus_follows_mouse: false,
+            hot_corner_overview: true,
         }
     }
 }
@@ -557,6 +567,8 @@ struct RawConfig {
     cursor: crate::cursor_config::RawCursorConfig,
     #[serde(default)]
     focus_follows_mouse: bool,
+    #[serde(default = "default_true")]
+    hot_corner_overview: bool,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -829,6 +841,7 @@ pub fn parse(text: &str) -> Result<Config, ConfigError> {
         super_tap_command: raw.super_tap_command,
         cursor,
         focus_follows_mouse: raw.focus_follows_mouse,
+        hot_corner_overview: raw.hot_corner_overview,
     })
 }
 
@@ -984,6 +997,9 @@ pub fn parse_action_name(name: &str, zones: &BTreeMap<String, SnapZone>) -> Resu
         "move-follow-next" => Action::NavigateWorkspace { target: WorkspaceTarget::Next, follow: true },
         "toggle-focus-isolation" => Action::ToggleFocusIsolation,
         "toggle-overview" => Action::ToggleOverview,
+        "zoom-in" => Action::ZoomIn,
+        "zoom-out" => Action::ZoomOut,
+        "zoom-reset" => Action::ZoomReset,
         "snap-left" => Action::Snap(SnapSide::Left),
         "snap-right" => Action::Snap(SnapSide::Right),
         "snap-top" => Action::Snap(SnapSide::Top),
@@ -1254,6 +1270,9 @@ fn default_bindings() -> Vec<Binding> {
         ("Super+Shift+Page_Down", Action::NavigateWorkspace { target: WorkspaceTarget::Next, follow: true }),
         ("Super+Alt+M", Action::ToggleFocusIsolation),
         ("Super+Tab", Action::ToggleOverview),
+        ("Super+Alt+equal", Action::ZoomIn),
+        ("Super+Alt+minus", Action::ZoomOut),
+        ("Super+Alt+0", Action::ZoomReset),
         ("Super+Left", Action::Snap(SnapSide::Left)),
         ("Super+Right", Action::Snap(SnapSide::Right)),
         ("Super+Alt+Up", Action::Snap(SnapSide::Top)),
@@ -2484,6 +2503,32 @@ action = "snap-group-move-to-workspace-3""#,
         let custom = parse("default_bindings = false\n[[binding]]\nkeys = \"Alt+F1\"\naction = \"toggle-overview\"").unwrap();
         assert_eq!(action_for(&custom, "Alt+F1"), Some(Action::ToggleOverview));
         assert_eq!(action_for(&custom, "Super+Tab"), None);
+    }
+
+    #[test]
+    fn zoom_actions_have_conflict_free_defaults_and_are_configurable() {
+        let config = Config::default();
+        for (keys, action) in [("Super+Alt+equal", Action::ZoomIn), ("Super+Alt+minus", Action::ZoomOut),
+                               ("Super+Alt+0", Action::ZoomReset)] {
+            assert_eq!(action_for(&config, keys), Some(action.clone()), "{keys}");
+            assert_eq!(config.bindings.iter().filter(|b| b.action == action).count(), 1);
+        }
+        // The scratchpad keeps its own plain Super+minus.
+        assert_eq!(action_for(&config, "Super+minus"), Some(Action::ToggleScratchpad));
+        for (name, action) in [("zoom-in", Action::ZoomIn), ("zoom-out", Action::ZoomOut), ("zoom-reset", Action::ZoomReset)] {
+            let custom = parse(&format!(
+                "default_bindings = false\n[[binding]]\nkeys = \"Ctrl+Alt+F1\"\naction = \"{name}\"")).unwrap();
+            assert_eq!(action_for(&custom, "Ctrl+Alt+F1"), Some(action.clone()));
+            assert_eq!(action.name(), name);
+        }
+    }
+
+    #[test]
+    fn hot_corner_overview_defaults_on_and_rejects_non_booleans() {
+        assert!(Config::default().hot_corner_overview);
+        assert!(parse("").unwrap().hot_corner_overview);
+        assert!(!parse("hot_corner_overview = false").unwrap().hot_corner_overview);
+        assert!(parse("hot_corner_overview = 1").is_err());
     }
 
     #[test]

@@ -47,6 +47,8 @@ pub enum OsdKind {
     Reload,
     Pinned(bool),
     Floating(bool),
+    /// Screen magnification in whole percent.
+    Zoom(u16),
 }
 
 impl OsdKind {
@@ -59,6 +61,7 @@ impl OsdKind {
             Self::Pinned(false) => "Unpinned".to_owned(),
             Self::Floating(true) => "Floating".to_owned(),
             Self::Floating(false) => "Tiled".to_owned(),
+            Self::Zoom(percent) => format!("Zoom {percent}%"),
         }
     }
 
@@ -69,6 +72,7 @@ impl OsdKind {
             Self::Reload => 0x86B7E8,
             Self::Pinned(_) => 0xF2A98B,
             Self::Floating(_) => 0xE59AC0,
+            Self::Zoom(_) => 0x9CCBE6,
         }
     }
 
