@@ -59,6 +59,9 @@ impl PhysicalTouches {
         forward
     }
 
+    /// Whether this device still holds a physical contact.
+    pub(crate) fn has_device(&self, device: &str) -> bool { self.devices.contains_key(device) }
+
     /// Cancel delivery without forgetting any still-held physical contacts.
     pub(crate) fn drain(&mut self) {
         self.draining = !self.devices.is_empty();

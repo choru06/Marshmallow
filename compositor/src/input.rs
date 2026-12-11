@@ -522,6 +522,7 @@ impl State {
             InputEvent::GestureHoldBegin { event } => self.begin_input_gesture(Kind::Hold, event.device().id(), event.fingers(), event.time_msec()),
             InputEvent::GestureHoldEnd { event } => self.end_client_gesture(Kind::Hold, &event.device().id(), event.cancelled(), event.time_msec()),
             InputEvent::DeviceAdded { device } => {
+                self.register_input_device(&device);
                 if device.has_capability(DeviceCapability::TabletTool) { self.register_tablet(&device); }
             }
             InputEvent::TabletToolProximity { event } => self.tablet_proximity::<B>(&event),
@@ -552,13 +553,16 @@ impl State {
                     && self.physical_touches.cancel_device(&device.id()) {
                     self.cancel_physical_touch();
                 }
+                self.forget_input_device(&device.id());
             }
             InputEvent::TouchDown { event } => {
                 self.super_tap_armed = None;
                 self.cancel_client_gesture(event.time_msec());
                 self.abort_viewport_swipe();
-                let Some(slot) = self.physical_touches.down(&event.device().id(), event.slot()) else { return; };
-                let location = touch_location.unwrap_or_else(|| self.map_direct_input::<B, _>(&event));
+                let device = event.device().id();
+                let fresh = !self.physical_touches.has_device(&device);
+                let Some(slot) = self.physical_touches.down(&device, event.slot()) else { return; };
+                let Some(location) = self.physical_touch_location::<B, _>(&event, touch_location, &device, fresh) else { return; };
                 if !location.x.is_finite() || !location.y.is_finite() {
                     // A real down with unusable coordinates is still a contact.
                     // Never let it disappear from a single-finger transaction.
@@ -584,8 +588,9 @@ impl State {
                 self.on_touch_down(slot, location, event.time_msec());
             }
             InputEvent::TouchMotion { event } => {
-                let Some(slot) = self.physical_touches.motion(&event.device().id(), event.slot()) else { return; };
-                let location = touch_location.unwrap_or_else(|| self.map_direct_input::<B, _>(&event));
+                let device = event.device().id();
+                let Some(slot) = self.physical_touches.motion(&device, event.slot()) else { return; };
+                let Some(location) = self.physical_touch_location::<B, _>(&event, touch_location, &device, false) else { return; };
                 if self.assist_touch.is_orphaned(slot) || self.discarded_overview_touches.contains(&slot) {
                     return;
                 }
@@ -623,6 +628,24 @@ impl State {
             // Switches retain the existing stage-0 routing policy.
             _ => {}
         }
+    }
+
+    /// Place a touch sample on its device's output. When that output changed
+    /// under a held contact (unplugged, turned off or remapped), cancel the
+    /// gesture instead of continuing it somewhere else; `None` means it ended.
+    fn physical_touch_location<B: InputBackend, E: AbsolutePositionEvent<B>>(
+        &mut self, event: &E, host: Option<Point<f64, Logical>>, device: &str, fresh: bool,
+    ) -> Option<Point<f64, Logical>> {
+        if host.is_some() { return host; }
+        let sample = self.direct_sample::<B, _>(event);
+        if self.direct_contact_moved(device, &sample.output, fresh) {
+            debug!(device, output = %sample.output, "touch output changed under a held contact");
+            self.physical_touches.drain();
+            self.overview_scroll.reset();
+            self.cancel_physical_touch();
+            return None;
+        }
+        Some(sample.location)
     }
 
     fn cancel_physical_touch(&mut self) {

@@ -405,6 +405,8 @@ pub struct Config {
     pub autostart: Vec<Vec<String>>,
     /// Per-device libinput preferences applied on native sessions.
     pub input: crate::input_config::InputDeviceConfig,
+    /// Per-device output mapping for touchscreens, pens and absolute pointers.
+    pub input_devices: Vec<crate::input_mapping::InputDeviceRule>,
     /// Primary output transform (rotation / flip).
     pub output_transform: smithay::utils::Transform,
     /// Opt-in xwayland-satellite supervision settings.
@@ -456,6 +458,7 @@ impl Default for Config {
             strip_pointer_reorder: true,
             autostart: Vec::new(),
             input: crate::input_config::InputDeviceConfig::default(),
+            input_devices: Vec::new(),
             output_transform: smithay::utils::Transform::Normal,
             xwayland: crate::xwayland::XWaylandConfig::default(),
             appearance: crate::focus_ring::AppearanceConfig::default(),
@@ -551,6 +554,8 @@ struct RawConfig {
     autostart: Vec<Vec<String>>,
     #[serde(default)]
     input: RawInputConfig,
+    #[serde(default)]
+    input_device: Vec<crate::input_mapping::RawInputDeviceRule>,
     #[serde(default)]
     output_transform: Option<String>,
     #[serde(default)]
@@ -785,6 +790,7 @@ pub fn parse(text: &str) -> Result<Config, ConfigError> {
         accel_profile,
     };
     input.validate().map_err(ConfigError::Toml)?;
+    let input_devices = crate::input_mapping::parse_input_device_rules(raw.input_device).map_err(ConfigError::Toml)?;
     let output_transform = match raw.output_transform {
         Some(value) => crate::input_config::parse_output_transform(&value).map_err(ConfigError::Toml)?,
         None => smithay::utils::Transform::Normal,
@@ -833,6 +839,7 @@ pub fn parse(text: &str) -> Result<Config, ConfigError> {
         strip_pointer_reorder: raw.strip_pointer_reorder,
         autostart,
         input,
+        input_devices,
         output_transform,
         xwayland,
         appearance,

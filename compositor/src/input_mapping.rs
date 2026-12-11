@@ -1,0 +1,383 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Which output a direct input device (touchscreen, pen tablet, absolute
+//! pointer) puts its coordinates on.
+//!
+//! Order of preference for one device:
+//! 1. its `[[input_device]] map_to_output` entry (exact name, then `*`);
+//! 2. a built-in touchscreen or pen follows the built-in panel (eDP, LVDS, DSI);
+//!    an external touchscreen follows a display that is not the built-in panel;
+//! 3. the primary output, or the first enabled output when the primary is off.
+//!
+//! The preference is kept by output name and resolved for every sample, so a
+//! device falls back while its output is unplugged or turned off and returns
+//! to it when the output comes back. A physical contact that started on one
+//! output is cancelled rather than continued on another.
+
+use std::collections::HashMap;
+
+use serde::Deserialize;
+use smithay::{
+    backend::input::{AbsolutePositionEvent, Device, DeviceCapability, Event, InputBackend},
+    output::Output,
+    utils::{Logical, Point, Rectangle},
+};
+
+use crate::state::State;
+
+/// Maximum number of `[[input_device]]` entries, including the wildcard.
+pub const MAX_INPUT_DEVICE_RULES: usize = 64;
+const MAX_NAME_LEN: usize = 256;
+
+/// One validated `[[input_device]]` entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InputDeviceRule {
+    /// libinput device name as reported by `libinput list-devices`, or `*`.
+    pub name: String,
+    /// Output (connector) name such as `eDP-1`. `None` keeps automatic mapping.
+    pub map_to_output: Option<String>,
+}
+
+/// A single `[[input_device]]` entry, validated by [`parse_input_device_rules`].
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RawInputDeviceRule {
+    name: String,
+    map_to_output: Option<String>,
+}
+
+fn checked_name(what: &str, value: &str) -> Result<String, String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return Err(format!("input_device {what} must not be empty"));
+    }
+    if trimmed.len() > MAX_NAME_LEN || trimmed.chars().any(char::is_control) {
+        return Err(format!("input_device {what} {value:?} is too long or has control characters"));
+    }
+    Ok(trimmed.to_owned())
+}
+
+pub fn parse_input_device_rules(raw: Vec<RawInputDeviceRule>) -> Result<Vec<InputDeviceRule>, String> {
+    if raw.len() > MAX_INPUT_DEVICE_RULES {
+        return Err(format!("at most {MAX_INPUT_DEVICE_RULES} [[input_device]] entries are allowed"));
+    }
+    let mut rules: Vec<InputDeviceRule> = Vec::with_capacity(raw.len());
+    for entry in raw {
+        let name = checked_name("name", &entry.name)?;
+        if rules.iter().any(|rule| rule.name == name) {
+            return Err(format!("duplicate [[input_device]] name {name:?}"));
+        }
+        let map_to_output = entry.map_to_output.as_deref().map(|value| checked_name("map_to_output", value)).transpose()?;
+        rules.push(InputDeviceRule { name, map_to_output });
+    }
+    Ok(rules)
+}
+
+/// The exact-name entry for a device, or the `*` entry when it has none.
+pub fn match_input_device_rule<'a>(rules: &'a [InputDeviceRule], device_name: &str) -> Option<&'a InputDeviceRule> {
+    rules.iter().find(|rule| rule.name == device_name)
+        .or_else(|| rules.iter().find(|rule| rule.name == "*"))
+}
+
+/// Whether a device is built into the machine, as far as udev can tell.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Integration {
+    Internal,
+    External,
+    #[default]
+    Unknown,
+}
+
+/// `ID_INTEGRATION` (systemd's udev rules) decides when present. Otherwise the
+/// nearest bus between the device and the root does: USB and Bluetooth are
+/// plugged in, I2C, SPI, RMI4 and serio are on the board.
+pub fn classify_integration(id_integration: Option<&str>, subsystems: &[&str]) -> Integration {
+    match id_integration.map(str::trim) {
+        Some(value) if value.eq_ignore_ascii_case("internal") => return Integration::Internal,
+        Some(value) if value.eq_ignore_ascii_case("external") => return Integration::External,
+        _ => {}
+    }
+    for subsystem in subsystems {
+        match *subsystem {
+            "usb" | "bluetooth" => return Integration::External,
+            "i2c" | "spi" | "rmi4" | "serio" => return Integration::Internal,
+            _ => {}
+        }
+    }
+    Integration::Unknown
+}
+
+/// Read the integration of a libinput device from udev. Never fails: a device
+/// udev cannot describe is `Unknown` and keeps the primary-output mapping.
+#[cfg(feature = "native-session")]
+pub fn probe_integration(syspath: Option<&std::path::Path>) -> Integration {
+    use smithay::reexports::udev;
+    let Some(path) = syspath else { return Integration::Unknown; };
+    let Ok(device) = udev::Device::from_syspath(path) else { return Integration::Unknown; };
+    let id_integration = device.property_value("ID_INTEGRATION")
+        .and_then(|value| value.to_str()).map(str::to_owned);
+    let mut subsystems = Vec::new();
+    let mut current = Some(device);
+    // sysfs is a tree, but bound the walk anyway.
+    while let Some(device) = current.take() {
+        if subsystems.len() >= 64 { break; }
+        if let Some(subsystem) = device.subsystem().and_then(|value| value.to_str()) {
+            subsystems.push(subsystem.to_owned());
+        }
+        current = device.parent();
+    }
+    let subsystems: Vec<&str> = subsystems.iter().map(String::as_str).collect();
+    classify_integration(id_integration.as_deref(), &subsystems)
+}
+
+#[cfg(not(feature = "native-session"))]
+pub fn probe_integration(_syspath: Option<&std::path::Path>) -> Integration {
+    // Nested and headless devices have no udev record to read.
+    classify_integration(None, &[])
+}
+
+/// Is this output the built-in panel of a laptop or tablet?
+pub fn is_builtin_panel(output_name: &str) -> bool {
+    ["eDP", "LVDS", "DSI"].iter().any(|prefix| {
+        output_name.get(..prefix.len()).is_some_and(|head| head.eq_ignore_ascii_case(prefix))
+            && matches!(output_name.as_bytes().get(prefix.len()), None | Some(b'-'))
+    })
+}
+
+/// What the compositor knows about one connected input device.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DirectDevice {
+    pub name: String,
+    pub integration: Integration,
+    pub touch: bool,
+    pub tablet: bool,
+}
+
+/// One output as the resolver sees it, in layout order.
+#[derive(Debug, Clone, Copy)]
+pub struct Candidate<'a> {
+    pub name: &'a str,
+    pub enabled: bool,
+    pub primary: bool,
+}
+
+/// Index of the output a device maps to. `None` only when no output is enabled.
+pub fn resolve_output(device: Option<&DirectDevice>, rule: Option<&InputDeviceRule>, outputs: &[Candidate<'_>]) -> Option<usize> {
+    fn find(outputs: &[Candidate<'_>], accept: impl Fn(&Candidate<'_>) -> bool) -> Option<usize> {
+        outputs.iter().position(|output| output.enabled && accept(output))
+    }
+    if let Some(target) = rule.and_then(|rule| rule.map_to_output.as_deref()) {
+        if let Some(index) = find(outputs, |output| output.name == target) { return Some(index); }
+    }
+    if let Some(device) = device.filter(|device| device.touch || device.tablet) {
+        match device.integration {
+            Integration::Internal => {
+                if let Some(index) = find(outputs, |output| is_builtin_panel(output.name)) { return Some(index); }
+            }
+            // A plugged-in touchscreen is a monitor of its own. A pen tablet
+            // without a screen has no such display, so it keeps the primary.
+            Integration::External if device.touch => {
+                if let Some(index) = find(outputs, |output| output.primary && !is_builtin_panel(output.name))
+                    .or_else(|| find(outputs, |output| !is_builtin_panel(output.name))) {
+                    return Some(index);
+                }
+            }
+            _ => {}
+        }
+    }
+    find(outputs, |output| output.primary).or_else(|| find(outputs, |_| true))
+}
+
+/// Connected devices and the output each one's current contact started on.
+#[derive(Debug, Default)]
+pub(crate) struct DirectInputDevices {
+    devices: HashMap<String, DirectDevice>,
+    contact_output: HashMap<String, String>,
+}
+
+/// A direct input sample placed on its output.
+#[derive(Debug, Clone)]
+pub(crate) struct DirectSample {
+    pub location: Point<f64, Logical>,
+    /// Logical geometry of the output the sample landed on.
+    pub bounds: Rectangle<i32, Logical>,
+    pub output: String,
+}
+
+impl State {
+    pub(crate) fn register_input_device<D: Device>(&mut self, device: &D) {
+        let id = device.id();
+        let info = DirectDevice {
+            name: device.name(),
+            integration: probe_integration(device.syspath().as_deref()),
+            touch: device.has_capability(DeviceCapability::Touch),
+            tablet: device.has_capability(DeviceCapability::TabletTool),
+        };
+        self.insert_input_device(id, info);
+    }
+
+    /// Record a device; a re-added device starts with no held contact.
+    pub(crate) fn insert_input_device(&mut self, id: String, info: DirectDevice) {
+        let direct = info.touch || info.tablet;
+        let (name, integration) = (info.name.clone(), info.integration);
+        self.direct_input.contact_output.remove(&id);
+        self.direct_input.devices.insert(id.clone(), info);
+        if direct {
+            tracing::info!(device = %id, %name, ?integration, output = %self.direct_input_output(&id).name(),
+                "direct input device mapped");
+        }
+    }
+
+    pub(crate) fn forget_input_device(&mut self, id: &str) {
+        self.direct_input.devices.remove(id);
+        self.direct_input.contact_output.remove(id);
+    }
+
+    /// The output a device's absolute coordinates belong to right now.
+    pub(crate) fn direct_input_output(&self, device_id: &str) -> Output {
+        let device = self.direct_input.devices.get(device_id);
+        let rule = device.and_then(|device| match_input_device_rule(&self.config.input_devices, &device.name));
+        let outputs: Vec<&Output> = self.outputs().collect();
+        let names: Vec<String> = outputs.iter().map(|output| output.name()).collect();
+        let candidates: Vec<Candidate<'_>> = outputs.iter().zip(&names).map(|(output, name)| Candidate {
+            name,
+            enabled: self.space.output_geometry(output).is_some(),
+            primary: *output == &self.output,
+        }).collect();
+        resolve_output(device, rule, &candidates)
+            .and_then(|index| outputs.get(index).map(|output| Output::clone(output)))
+            .unwrap_or_else(|| self.output.clone())
+    }
+
+    /// Place a native absolute sample on its output's logical geometry,
+    /// including transform, scale and origin. Nested Winit maps host samples itself.
+    pub(crate) fn direct_sample<B: InputBackend, E: AbsolutePositionEvent<B>>(&self, event: &E) -> DirectSample {
+        let output = self.direct_input_output(&event.device().id());
+        let bounds = self.space.output_geometry(&output).unwrap_or_default();
+        let transform = output.current_transform();
+        let size = transform.invert().transform_size(bounds.size);
+        let location = transform.transform_point_in(event.position_transformed(size), &size.to_f64()) + bounds.loc.to_f64();
+        DirectSample { location, bounds, output: output.name() }
+    }
+
+    /// Remember where a device's contact started, or report that the output
+    /// under it changed since. A device with no held contact starts fresh.
+    pub(crate) fn direct_contact_moved(&mut self, device_id: &str, output: &str, fresh: bool) -> bool {
+        if fresh {
+            self.direct_input.contact_output.insert(device_id.to_owned(), output.to_owned());
+            return false;
+        }
+        self.direct_input.contact_output.get(device_id).is_some_and(|started| started != output)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rule(name: &str, output: Option<&str>) -> InputDeviceRule {
+        InputDeviceRule { name: name.into(), map_to_output: output.map(Into::into) }
+    }
+
+    fn device(integration: Integration, touch: bool, tablet: bool) -> DirectDevice {
+        DirectDevice { name: "dev".into(), integration, touch, tablet }
+    }
+
+    fn outputs<'a>(list: &'a [(&'a str, bool)]) -> Vec<Candidate<'a>> {
+        list.iter().enumerate().map(|(index, (name, enabled))| Candidate { name: *name, enabled: *enabled, primary: index == 0 }).collect()
+    }
+
+    #[test]
+    fn builtin_panel_names() {
+        for name in ["eDP-1", "edp-2", "LVDS-1", "DSI-1", "eDP"] {
+            assert!(is_builtin_panel(name), "{name}");
+        }
+        for name in ["DP-1", "HDMI-A-1", "eDPX-1", "VKMS-1", "HEADLESS-1", "", "DS"] {
+            assert!(!is_builtin_panel(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn integration_prefers_udev_property_then_nearest_bus() {
+        assert_eq!(classify_integration(Some("internal"), &["usb"]), Integration::Internal);
+        assert_eq!(classify_integration(Some(" External "), &["i2c"]), Integration::External);
+        assert_eq!(classify_integration(None, &["input", "input", "hid", "i2c", "pci"]), Integration::Internal);
+        assert_eq!(classify_integration(None, &["input", "input", "hid", "usb", "usb", "pci"]), Integration::External);
+        assert_eq!(classify_integration(None, &["input", "hid", "bluetooth"]), Integration::External);
+        assert_eq!(classify_integration(Some("bogus"), &["input", "pci"]), Integration::Unknown);
+        assert_eq!(classify_integration(None, &[]), Integration::Unknown);
+    }
+
+    #[test]
+    fn builtin_touch_and_pen_follow_the_internal_panel() {
+        let list = outputs(&[("DP-1", true), ("eDP-1", true)]);
+        for (touch, tablet) in [(true, false), (false, true), (true, true)] {
+            let dev = device(Integration::Internal, touch, tablet);
+            assert_eq!(resolve_output(Some(&dev), None, &list), Some(1));
+        }
+        // Not a direct device, or not built in: primary output as before.
+        assert_eq!(resolve_output(Some(&device(Integration::Internal, false, false)), None, &list), Some(0));
+        assert_eq!(resolve_output(Some(&device(Integration::Unknown, true, false)), None, &list), Some(0));
+        assert_eq!(resolve_output(None, None, &list), Some(0));
+    }
+
+    #[test]
+    fn external_touchscreen_avoids_the_builtin_panel_but_external_pen_keeps_primary() {
+        let list = outputs(&[("eDP-1", true), ("HDMI-A-1", true)]);
+        assert_eq!(resolve_output(Some(&device(Integration::External, true, false)), None, &list), Some(1));
+        assert_eq!(resolve_output(Some(&device(Integration::External, false, true)), None, &list), Some(0));
+        let only_panel = outputs(&[("eDP-1", true)]);
+        assert_eq!(resolve_output(Some(&device(Integration::External, true, false)), None, &only_panel), Some(0));
+    }
+
+    #[test]
+    fn explicit_mapping_wins_falls_back_while_gone_and_returns() {
+        let dev = device(Integration::Internal, true, false);
+        let mapped = rule("dev", Some("HDMI-A-1"));
+        let all = outputs(&[("eDP-1", true), ("HDMI-A-1", true)]);
+        assert_eq!(resolve_output(Some(&dev), Some(&mapped), &all), Some(1));
+        // Turned off: the built-in touchscreen falls back to its own panel.
+        let off = outputs(&[("eDP-1", true), ("HDMI-A-1", false)]);
+        assert_eq!(resolve_output(Some(&dev), Some(&mapped), &off), Some(0));
+        // Unplugged: same fallback.
+        let unplugged = outputs(&[("eDP-1", true)]);
+        assert_eq!(resolve_output(Some(&dev), Some(&mapped), &unplugged), Some(0));
+        // Back again: the mapping returns with no state kept anywhere.
+        assert_eq!(resolve_output(Some(&dev), Some(&mapped), &all), Some(1));
+    }
+
+    #[test]
+    fn panel_off_remaps_to_a_remaining_output() {
+        let dev = device(Integration::Internal, true, true);
+        assert_eq!(resolve_output(Some(&dev), None, &outputs(&[("eDP-1", false), ("DP-1", true), ("DP-2", true)])), Some(1));
+        assert_eq!(resolve_output(Some(&dev), None, &outputs(&[("eDP-1", false), ("DP-1", false)])), None);
+    }
+
+    #[test]
+    fn rules_match_exact_name_before_wildcard() {
+        let rules = vec![rule("*", Some("DP-1")), rule("Wacom Pen", Some("eDP-1"))];
+        assert_eq!(match_input_device_rule(&rules, "Wacom Pen").and_then(|r| r.map_to_output.as_deref()), Some("eDP-1"));
+        assert_eq!(match_input_device_rule(&rules, "Other").and_then(|r| r.map_to_output.as_deref()), Some("DP-1"));
+        assert!(match_input_device_rule(&rules[1..], "Other").is_none());
+    }
+
+    #[test]
+    fn parse_validates_entries() {
+        let raw = |name: &str, output: Option<&str>| RawInputDeviceRule { name: name.into(), map_to_output: output.map(Into::into) };
+        let parsed = parse_input_device_rules(vec![raw(" ELAN Touch ", Some(" eDP-1 ")), raw("*", None)]).unwrap();
+        assert_eq!(parsed, vec![rule("ELAN Touch", Some("eDP-1")), rule("*", None)]);
+        assert!(parse_input_device_rules(vec![raw("", Some("eDP-1"))]).is_err());
+        assert!(parse_input_device_rules(vec![raw("a", Some("  "))]).is_err());
+        assert!(parse_input_device_rules(vec![raw("a", None), raw("a", Some("DP-1"))]).is_err());
+        assert!(parse_input_device_rules(vec![raw("a\nb", None)]).is_err());
+        assert!(parse_input_device_rules((0..=MAX_INPUT_DEVICE_RULES).map(|i| raw(&format!("d{i}"), None)).collect()).is_err());
+    }
+
+    #[test]
+    fn config_reads_input_device_entries() {
+        let config = crate::config::parse("[[input_device]]\nname = \"ELAN Touch\"\nmap_to_output = \"eDP-1\"\n").unwrap();
+        assert_eq!(config.input_devices, vec![rule("ELAN Touch", Some("eDP-1"))]);
+        assert!(crate::config::parse("").unwrap().input_devices.is_empty());
+        assert!(crate::config::parse("[[input_device]]\nname = \"x\"\nbogus = 1\n").is_err());
+        assert!(crate::config::parse("[[input_device]]\nmap_to_output = \"eDP-1\"\n").is_err());
+    }
+}
