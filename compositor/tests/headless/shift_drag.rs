@@ -6,11 +6,37 @@
 use super::*;
 
 const RED: [u8; 3] = [255, 0, 0];
-const WHITE: [u8; 3] = [255, 255, 255];
 const BLUE: [u8; 3] = [0, 0, 255];
-// Probe the white inset of each preview, away from the moving red window.
-const CUSTOM_OUTLINE: (u32, u32) = (770, 250);
-const EDGE_OUTLINE: (u32, u32) = (642, 80);
+// The drag-snap drop preview is inset 6 px from its target and has a 2 px
+// lavender border. Probe that border on a straight left edge, away from the
+// rounded panel corners and from the moving red window:
+// - ordinary right-half target x = 640, so its border is x = 646..=647;
+// - custom `tools` zone [6000, 2500, 10000, 7500] starts at x = 768, so its
+//   border is x = 774..=775, which lies inside the ordinary preview's fill.
+const CUSTOM_OUTLINE: (u32, u32) = (775, 300);
+const EDGE_OUTLINE: (u32, u32) = (647, 300);
+// The updated `tools` zone [5500, 2000, 10000, 8500] starts at x = 704.
+const UPDATED_CUSTOM_OUTLINE: (u32, u32) = (711, 300);
+// Translucent border (premultiplied lavender, alpha 0.85) composited over the
+// default background. Allow a margin for GLES blending and rounding.
+const PREVIEW_BORDER: [u8; 3] = [155, 125, 189];
+const PREVIEW_TOLERANCE: u8 = 16;
+
+/// These tests check placement and drag-snap behaviour by exact pixels at
+/// window edges. Turn off the decorative appearance effects that would change
+/// those pixels: rounded clipping removes window corners, and the frosted
+/// backdrop, its noise and window shadows tint the translucent drop preview.
+/// The effects themselves are covered by the renderer's own tests.
+const PLACEMENT_APPEARANCE: &str = "
+[appearance]
+corner_radius = 0
+blur_enabled = false
+shadow_enabled = false
+";
+
+fn placement_config(body: &str) -> String {
+    format!("{body}{PLACEMENT_APPEARANCE}")
+}
 
 fn xdotool(args: &[&str]) -> String {
     let result = Command::new("xdotool")
@@ -47,15 +73,39 @@ fn pixel(host_window: &str, (x, y): (u32, u32)) -> [u8; 3] {
 }
 
 fn wait_pixel(host_window: &str, point: (u32, u32), expected: [u8; 3], change: &str) {
+    wait_pixel_matching(host_window, point, &format!("{expected:?}"), change, |actual| actual == expected);
+}
+
+fn is_preview_border(actual: [u8; 3]) -> bool {
+    actual.iter().zip(PREVIEW_BORDER).all(|(&a, e)| a.abs_diff(e) <= PREVIEW_TOLERANCE)
+}
+
+fn wait_preview_border(host_window: &str, point: (u32, u32), change: &str) {
+    wait_pixel_matching(
+        host_window,
+        point,
+        &format!("drop preview border near {PREVIEW_BORDER:?}"),
+        change,
+        is_preview_border,
+    );
+}
+
+fn wait_pixel_matching(
+    host_window: &str,
+    point: (u32, u32),
+    expected: &str,
+    change: &str,
+    matches: impl Fn([u8; 3]) -> bool,
+) {
     let deadline = Instant::now() + TIMEOUT;
     loop {
         let actual = pixel(host_window, point);
-        if actual == expected {
+        if matches(actual) {
             return;
         }
         assert!(
             Instant::now() < deadline,
-            "{change} at {point:?}: expected {expected:?}, got {actual:?}"
+            "{change} at {point:?}: expected {expected}, got {actual:?}"
         );
         thread::sleep(Duration::from_millis(20));
     }
@@ -88,13 +138,13 @@ fn start_nested_with_manual_config() -> (Compositor, String) {
         let config = runtime.join("compositor.toml");
         fs::write(
             &config,
-            r#"
+            placement_config(r#"
             drag_snap_zones = true
             [keyboard]
             layout = "us"
             [snap_zones]
             tools = [6000, 2500, 10000, 7500]
-        "#,
+        "#),
         )
         .expect("write nested compositor configuration");
         command.arg("--config").arg(config);
@@ -109,7 +159,7 @@ fn directional_focus_preserves_geometry_and_respects_shortcut_inhibition() {
     const GREEN: [u8; 3] = [0, 255, 0];
     let (compositor, host_window) = start_nested(|runtime, command| {
         let config = runtime.join("compositor.toml");
-        fs::write(&config, r#"
+        fs::write(&config, placement_config(r#"
             [keyboard]
             layout = "us"
             [[binding]]
@@ -118,7 +168,7 @@ fn directional_focus_preserves_geometry_and_respects_shortcut_inhibition() {
             [[binding]]
             keys = "Ctrl+Alt+End"
             action = "place-floating-right"
-        "#).expect("write spatial focus test configuration");
+        "#)).expect("write spatial focus test configuration");
         command.arg("--config").arg(config);
     });
     let (_connection, mut queue, mut client) = compositor.connect();
@@ -228,7 +278,7 @@ fn begin_edge_drag(host_window: &str) {
         "1270",
         "420",
     ]);
-    wait_pixel(host_window, EDGE_OUTLINE, WHITE, "ordinary edge preview");
+    wait_preview_border(host_window, EDGE_OUTLINE, "ordinary edge preview");
 }
 
 #[test]
@@ -240,7 +290,7 @@ fn shift_drag_uses_the_saved_editor_profile_and_updates_on_the_next_drag() {
             .stderr(File::create(runtime.join("compositor.log")).expect("capture nested compositor log"));
         let config_dir = runtime.join("marshmallow");
         fs::create_dir(&config_dir).expect("create user config directory");
-        fs::write(config_dir.join("compositor.toml"), "[keyboard]\nlayout = \"us\"\n")
+        fs::write(config_dir.join("compositor.toml"), placement_config("[keyboard]\nlayout = \"us\"\n"))
             .expect("write default compositor configuration");
         let writer = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../companion-shell/snap_zone_profile.py");
@@ -267,12 +317,7 @@ fn shift_drag_uses_the_saved_editor_profile_and_updates_on_the_next_drag() {
     let edge_fill = pixel(&host_window, CUSTOM_OUTLINE);
 
     xdotool(&["keydown", "Shift_L"]);
-    wait_pixel(
-        &host_window,
-        CUSTOM_OUTLINE,
-        WHITE,
-        "Shift selects the custom zone",
-    );
+    wait_preview_border(&host_window, CUSTOM_OUTLINE, "Shift selects the custom zone");
     xdotool(&["keydown", "Control_L"]);
     wait_pixel(
         &host_window,
@@ -280,19 +325,9 @@ fn shift_drag_uses_the_saved_editor_profile_and_updates_on_the_next_drag() {
         edge_fill,
         "Shift and Ctrl leave custom mode",
     );
-    wait_pixel(
-        &host_window,
-        EDGE_OUTLINE,
-        WHITE,
-        "ordinary edge preview returns",
-    );
+    wait_preview_border(&host_window, EDGE_OUTLINE, "ordinary edge preview returns");
     xdotool(&["keyup", "Control_L"]);
-    wait_pixel(
-        &host_window,
-        CUSTOM_OUTLINE,
-        WHITE,
-        "Shift alone selects the custom zone again",
-    );
+    wait_preview_border(&host_window, CUSTOM_OUTLINE, "Shift alone selects the custom zone again");
     xdotool(&["keyup", "Shift_L"]);
     wait_pixel(
         &host_window,
@@ -301,12 +336,7 @@ fn shift_drag_uses_the_saved_editor_profile_and_updates_on_the_next_drag() {
         "Shift release clears the custom preview",
     );
     xdotool(&["keydown", "Shift_L"]);
-    wait_pixel(
-        &host_window,
-        CUSTOM_OUTLINE,
-        WHITE,
-        "custom preview before drop",
-    );
+    wait_preview_border(&host_window, CUSTOM_OUTLINE, "custom preview before drop");
 
     client.xdg_configure = None;
     xdotool(&["mouseup", "1", "keyup", "Shift_L"]);
@@ -352,7 +382,7 @@ fn shift_drag_uses_the_saved_editor_profile_and_updates_on_the_next_drag() {
     wait_pixel(&host_window, (640, 420), RED, "floating window restored");
     begin_edge_drag(&host_window);
     xdotool(&["keydown", "Shift_L"]);
-    wait_pixel(&host_window, (706, 220), WHITE, "updated custom zone preview");
+    wait_preview_border(&host_window, UPDATED_CUSTOM_OUTLINE, "updated custom zone preview");
 
     client.xdg_configure = None;
     xdotool(&["mouseup", "1", "keyup", "Shift_L"]);
@@ -370,12 +400,7 @@ fn shift_drag_repaints_when_the_focused_client_toggles_shortcut_inhibition() {
     let background = pixel(&host_window, CUSTOM_OUTLINE);
     begin_edge_drag(&host_window);
     xdotool(&["keydown", "Shift_L"]);
-    wait_pixel(
-        &host_window,
-        CUSTOM_OUTLINE,
-        WHITE,
-        "custom preview before inhibition",
-    );
+    wait_preview_border(&host_window, CUSTOM_OUTLINE, "custom preview before inhibition");
 
     let manager = Client::global(
         &client.shortcuts_inhibit_manager,
@@ -396,12 +421,7 @@ fn shift_drag_repaints_when_the_focused_client_toggles_shortcut_inhibition() {
     queue
         .roundtrip(&mut client)
         .expect("destroy the client shortcut inhibitor");
-    wait_pixel(
-        &host_window,
-        CUSTOM_OUTLINE,
-        WHITE,
-        "stationary preview returns after inhibition",
-    );
+    wait_preview_border(&host_window, CUSTOM_OUTLINE, "stationary preview returns after inhibition");
     xdotool(&["keyup", "Shift_L", "mouseup", "1"]);
     wait_until(
         &mut queue,
@@ -444,13 +464,13 @@ fn transient_dialog_uses_its_parent_and_the_output_at_first_buffer() {
         let config = runtime.join("compositor.toml");
         fs::write(
             &config,
-            r#"
+            placement_config(r#"
             [keyboard]
             layout = "us"
             [[binding]]
             keys = "Ctrl+Alt+End"
             action = "place-floating-bottom-right"
-            "#,
+            "#),
         ).expect("write nested compositor configuration");
         command.arg("--config").arg(config);
     });
