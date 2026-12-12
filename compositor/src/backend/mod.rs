@@ -465,9 +465,16 @@ impl State {
                 warn!(output = ?target, %error, attempt, ?delay, "KMS scanout fault; pausing the output and retrying");
                 self.set_recovery_pending(&target, true);
                 let retry = target.clone();
+                let scheduled_output = match &target {
+                    KmsTarget::Primary => self.output.clone(),
+                    KmsTarget::Extra(name) => {
+                        let Some(extra) = self.extra_outputs.iter().find(|extra| extra.output.name() == *name) else { return };
+                        extra.output.clone()
+                    }
+                };
                 let timer = smithay::reexports::calloop::timer::Timer::from_duration(delay);
                 let inserted = self.loop_handle.clone().insert_source(timer, move |_, _, state| {
-                    state.retry_kms(&retry, generation);
+                    state.retry_kms(&retry, &scheduled_output, generation);
                     smithay::reexports::calloop::timer::TimeoutAction::Drop
                 });
                 if let Err(err) = inserted {
@@ -486,21 +493,26 @@ impl State {
         }
     }
 
-    fn retry_kms(&mut self, target: &KmsTarget, generation: u64) {
+    fn retry_kms(&mut self, target: &KmsTarget, output: &smithay::output::Output, generation: u64) {
         if matches!(&self.backend, Backend::Headless(backend) if backend.failed()) { return; }
         let result = match target {
             KmsTarget::Primary => {
                 let Backend::Headless(backend) = &mut self.backend else { return };
                 // A VT switch in between rebuilt the output from scratch.
-                if backend.kms_generation() != generation || backend.is_suspended() { return; }
+                if &self.output != output || backend.kms_generation() != generation
+                    || backend.is_suspended() || !backend.recovery_pending { return; }
                 backend.recovery_pending = false;
                 if backend.parked() { return; }
                 backend.recover_kms(&self.output)
             }
             KmsTarget::Extra(name) => {
                 let Some(extra) = self.extra_outputs.iter_mut().find(|extra| extra.output.name() == *name) else { return };
+                // A replug can reuse both the connector name and the initial
+                // generation. Never clear a replacement's pending retry.
+                if &extra.output != output || extra.backend.kms_generation() != generation
+                    || extra.backend.is_suspended() || !extra.backend.recovery_pending { return; }
                 extra.backend.recovery_pending = false;
-                if extra.backend.is_suspended() || extra.backend.parked() { return; }
+                if extra.backend.parked() { return; }
                 let result = extra.backend.recover_kms(&extra.output);
                 extra.dirty = true;
                 result
@@ -1586,6 +1598,28 @@ mod tests {
             assert!(interval.as_nanos() <= u128::from(u32::MAX));
             assert_eq!(refresh_for_rate(Some(rate)), Refresh::fixed(interval));
         }
+    }
+
+    #[test]
+    fn stale_extra_kms_retry_cannot_mutate_resumed_output() {
+        let mut server = TestServer::new();
+        let outputs = headless::virtual_outputs(&server.state.output, &[((640, 480), 144_000)]).unwrap();
+        server.state.add_extra_outputs(outputs);
+        let state = &mut server.state;
+        let target = KmsTarget::Extra(state.extra_outputs[0].output.name());
+        state.extra_outputs[0].dirty = false;
+        state.kms_fault(target.clone(), "new session fault");
+        let current = state.extra_outputs[0].backend.kms_generation();
+        let output = state.extra_outputs[0].output.clone();
+        state.retry_kms(&target, &output, current.wrapping_sub(1));
+        let replacement = headless::virtual_outputs(&state.output, &[((640, 480), 144_000)]).unwrap();
+        let same_name = replacement.into_iter().next().unwrap().output;
+        assert_eq!(same_name.name(), output.name());
+        state.retry_kms(&target, &same_name, current);
+        let extra = &state.extra_outputs[0];
+        assert!(!extra.dirty);
+        assert!(extra.backend.recovery_pending);
+        assert_eq!(extra.backend.recovery.failures(), 1);
     }
 
     #[test]

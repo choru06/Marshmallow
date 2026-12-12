@@ -329,6 +329,7 @@ pub struct OutputManagementState {
     initialized: bool,
     snapshots: Vec<Snapshot>,
     subscribers: Vec<Subscription>,
+    pending_configurations: usize,
 }
 
 impl Default for OutputManagementState {
@@ -338,6 +339,7 @@ impl Default for OutputManagementState {
             initialized: false,
             snapshots: Vec::new(),
             subscribers: Vec::new(),
+            pending_configurations: 0,
         }
     }
 }
@@ -377,6 +379,16 @@ struct Transaction {
     invalid: bool,
 }
 
+impl Transaction {
+    fn mark_used(&mut self, management: &mut OutputManagementState) {
+        // Destroy and the resource teardown callback can both follow Test or Apply.
+        if !self.used {
+            self.used = true;
+            management.pending_configurations -= 1;
+        }
+    }
+}
+
 /// Single-use configuration shared with its per-head configuration resources.
 pub struct ConfigurationData {
     pending: Mutex<Transaction>,
@@ -399,10 +411,11 @@ pub fn sync_outputs(state: &mut State) {
     OutputManagementState::sync_outputs(state);
 }
 
-/// Bind and explicit topology changes always take a fresh snapshot. Before
-/// the first snapshot there is no outstanding serial to invalidate.
+/// Bind and explicit topology changes always take a fresh snapshot. A pending
+/// configuration can outlive its manager and must observe transient changes.
 pub(crate) fn poll_outputs(state: &mut State) {
-    if state.output_management.initialized {
+    let management = &state.output_management;
+    if !management.subscribers.is_empty() || management.pending_configurations != 0 {
         sync_outputs(state);
     }
 }
@@ -418,7 +431,7 @@ fn idle_dispatch_does_not_enumerate_modes_before_output_management_is_used() {
     assert_eq!(server.state.output_management.snapshots.len(), 1);
     let initial = server.state.output_management.serial;
     server.state.output.change_current_state(None, None, Some(Scale::Integer(2)), None);
-    server.state.refresh();
+    sync_outputs(&mut server.state);
     assert_ne!(server.state.output_management.serial, initial);
     assert_eq!(server.state.output_management.snapshots[0].scale, 2.0);
 }
@@ -551,6 +564,7 @@ impl Dispatch<ZwlrOutputManagerV1, ()> for State {
             }
             manager::Request::CreateConfiguration { id, serial } => {
                 sync_outputs(state);
+                state.output_management.pending_configurations += 1;
                 init.init(
                     id,
                     ConfigurationData {
@@ -628,7 +642,7 @@ fn finish_configuration(
         );
         return;
     }
-    pending.used = true;
+    pending.mark_used(&mut state.output_management);
     if pending.serial != state.output_management.serial {
         resource.cancelled();
         return;
@@ -868,7 +882,7 @@ impl Dispatch<ZwlrOutputConfigurationV1, ConfigurationData> for State {
             }
             configuration::Request::Destroy => {
                 let children = if let Ok(mut pending) = data.pending.lock() {
-                    pending.used = true;
+                    pending.mark_used(&mut state.output_management);
                     pending.destroyed = true;
                     std::mem::take(&mut pending.children)
                 } else {
@@ -941,13 +955,13 @@ impl Dispatch<ZwlrOutputConfigurationV1, ConfigurationData> for State {
     }
 
     fn destroyed(
-        _: &mut Self,
+        state: &mut Self,
         _: ClientId,
         _: &ZwlrOutputConfigurationV1,
         data: &ConfigurationData,
     ) {
         if let Ok(mut pending) = data.pending.lock() {
-            pending.used = true;
+            pending.mark_used(&mut state.output_management);
             pending.destroyed = true;
             pending.children.clear();
         }
@@ -1057,6 +1071,166 @@ impl Dispatch<ZwlrOutputConfigurationHeadV1, ConfigurationHeadData> for State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn idle_dispatch_skips_modes_after_explicit_sync_without_subscribers() {
+        let mut server = crate::test_support::TestServer::new();
+        sync_outputs(&mut server.state);
+        let initial = server.state.output_management.serial;
+        let mode = Mode { size: (640, 480).into(), refresh: 60_000 };
+        server.state.output.add_mode(mode);
+        server.state.refresh();
+        assert_eq!(server.state.output_management.serial, initial);
+        assert!(!server.state.output_management.snapshots[0].modes.contains(&(640, 480, 60_000)));
+
+        sync_outputs(&mut server.state);
+        assert_ne!(server.state.output_management.serial, initial);
+        assert!(server.state.output_management.snapshots[0].modes.contains(&(640, 480, 60_000)));
+    }
+
+    mod subscriptions {
+        use crate::test_support::{TestClient, TestClientState, TestServer};
+        use smithay::output::Scale;
+        use std::sync::{Arc, OnceLock, atomic::{AtomicU32, Ordering}};
+        use wayland_client::{protocol::wl_registry::{self, WlRegistry}, Connection, Dispatch, QueueHandle};
+        use wayland_protocols_wlr::output_management::v1::client::{
+            zwlr_output_configuration_head_v1::ZwlrOutputConfigurationHeadV1 as ConfigHead,
+            zwlr_output_configuration_v1::{self as config, ZwlrOutputConfigurationV1 as Config},
+            zwlr_output_head_v1::{self as head, ZwlrOutputHeadV1 as Head},
+            zwlr_output_manager_v1::{self as manager, ZwlrOutputManagerV1 as Manager},
+            zwlr_output_mode_v1::ZwlrOutputModeV1 as Mode,
+        };
+
+        #[derive(Default)]
+        struct Watch {
+            head: OnceLock<Head>,
+            serial: AtomicU32,
+        }
+
+        #[derive(Clone, Default)]
+        struct Binding {
+            manager: Arc<OnceLock<Manager>>,
+            watch: Arc<Watch>,
+        }
+
+        impl Dispatch<WlRegistry, Binding> for TestClientState {
+            fn event(_: &mut Self, registry: &WlRegistry, event: wl_registry::Event,
+                     binding: &Binding, _: &Connection, qh: &QueueHandle<Self>) {
+                if let wl_registry::Event::Global { name, interface, .. } = event {
+                    if interface == "zwlr_output_manager_v1" {
+                        let _ = binding.manager.set(registry.bind(name, 4, qh, binding.watch.clone()));
+                    }
+                }
+            }
+        }
+        impl Dispatch<Manager, Arc<Watch>> for TestClientState {
+            fn event(_: &mut Self, _: &Manager, event: manager::Event,
+                     watch: &Arc<Watch>, _: &Connection, _: &QueueHandle<Self>) {
+                match event {
+                    manager::Event::Head { head } => { let _ = watch.head.set(head); }
+                    manager::Event::Done { serial } => watch.serial.store(serial, Ordering::Relaxed),
+                    _ => {}
+                }
+            }
+            wayland_client::event_created_child!(TestClientState, Manager, [
+                manager::EVT_HEAD_OPCODE => (Head, ())
+            ]);
+        }
+        impl Dispatch<Head, ()> for TestClientState {
+            fn event(_: &mut Self, _: &Head, _: head::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {}
+            wayland_client::event_created_child!(TestClientState, Head, [
+                head::EVT_MODE_OPCODE => (Mode, ())
+            ]);
+        }
+        impl Dispatch<Config, Arc<OnceLock<config::Event>>> for TestClientState {
+            fn event(_: &mut Self, _: &Config, event: config::Event,
+                     result: &Arc<OnceLock<config::Event>>, _: &Connection, _: &QueueHandle<Self>) {
+                let _ = result.set(event);
+            }
+        }
+        wayland_client::delegate_noop!(TestClientState: ignore Mode);
+        wayland_client::delegate_noop!(TestClientState: ignore ConfigHead);
+
+        fn bind(server: &mut TestServer, client: &mut TestClient) -> (Manager, Arc<Watch>) {
+            let binding = Binding::default();
+            client.connection.display().get_registry(&client.queue.handle(), binding.clone());
+            server.roundtrip(client);
+            server.roundtrip(client);
+            (binding.manager.get().unwrap().clone(), binding.watch)
+        }
+
+        #[test]
+        fn polling_stops_with_the_last_manager_and_rebind_gets_current_outputs() {
+            let mut server = TestServer::new();
+            let mut client = server.connect();
+            let (first, _) = bind(&mut server, &mut client);
+            let (last, watch) = bind(&mut server, &mut client);
+            first.stop();
+            server.roundtrip(&mut client);
+            let initial = watch.serial.load(Ordering::Relaxed);
+            server.state.output.change_current_state(None, None, Some(Scale::Integer(2)), None);
+            server.state.refresh();
+            server.roundtrip(&mut client);
+            let updated = watch.serial.load(Ordering::Relaxed);
+            assert_ne!(updated, initial);
+
+            last.stop();
+            server.roundtrip(&mut client);
+            server.state.output.change_current_state(None, None, Some(Scale::Integer(1)), None);
+            server.state.refresh();
+            assert_eq!(server.state.output_management.serial, updated);
+            let (_, rebound) = bind(&mut server, &mut client);
+            assert!(rebound.serial.load(Ordering::Relaxed) > updated);
+            assert_eq!(server.state.output_management.snapshots[0].scale, 1.0);
+        }
+
+        #[test]
+        fn pending_configuration_detects_transient_changes_after_stop() {
+            let mut server = TestServer::new();
+            let mut client = server.connect();
+            let (manager, watch) = bind(&mut server, &mut client);
+            let qh = client.queue.handle();
+            let result = Arc::new(OnceLock::new());
+            let serial = watch.serial.load(Ordering::Relaxed);
+            let abandoned = manager.create_configuration(serial, &qh, Arc::default());
+            let config = manager.create_configuration(serial, &qh, result.clone());
+            config.enable_head(watch.head.get().unwrap(), &qh, ());
+            manager.stop();
+            abandoned.destroy();
+            server.roundtrip(&mut client);
+
+            // A final synchronous refresh alone would miss the round trip.
+            for scale in [2, 1] {
+                server.state.output.change_current_state(None, None, Some(Scale::Integer(scale)), None);
+                server.state.refresh();
+            }
+            config.test();
+            server.roundtrip(&mut client);
+            assert!(matches!(result.get(), Some(config::Event::Cancelled)));
+        }
+
+        #[test]
+        fn tested_and_destroyed_configurations_do_not_keep_polling() {
+            let mut server = TestServer::new();
+            let mut client = server.connect();
+            let (manager, watch) = bind(&mut server, &mut client);
+            let qh = client.queue.handle();
+            let serial = watch.serial.load(Ordering::Relaxed);
+            let result = Arc::new(OnceLock::new());
+            let config = manager.create_configuration(serial, &qh, result.clone());
+            config.enable_head(watch.head.get().unwrap(), &qh, ());
+            let abandoned = manager.create_configuration(serial, &qh, Arc::default());
+            manager.stop();
+            config.test();
+            abandoned.destroy();
+            server.roundtrip(&mut client);
+            assert!(matches!(result.get(), Some(config::Event::Succeeded)));
+
+            server.state.output.change_current_state(None, None, Some(Scale::Integer(2)), None);
+            server.state.refresh();
+            assert_eq!(server.state.output_management.serial, serial);
+        }
+    }
 
     #[cfg(feature = "native-session")]
     fn lid_owned_panel() -> (crate::test_support::TestServer, Output) {

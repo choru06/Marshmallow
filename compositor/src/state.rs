@@ -368,6 +368,30 @@ pub struct InitParams {
     pub socket: Option<String>,
 }
 
+#[cfg(test)]
+#[test]
+fn ipc_snapshots_only_track_the_lifetime_of_subscribers() {
+    use std::{io::{Read, Write}, os::unix::net::UnixStream};
+    let mut server = crate::test_support::TestServer::new();
+    let state = &mut server.state;
+    let path = std::env::temp_dir().join(format!("mm-ipc-snapshot-{}.sock", std::process::id()));
+    state.ipc_server = Some(crate::ipc::IpcServer::bind(path.clone()).unwrap());
+    state.sync_ipc_events();
+    assert!(state.ipc_last.is_none());
+    let mut subscriber = UnixStream::connect(&path).unwrap();
+    subscriber.write_all(b"subscribe\n").unwrap();
+    state.poll_ipc();
+    assert!(state.ipc_last.is_some());
+    let mut buf = [0; 128];
+    subscriber.set_nonblocking(true).unwrap();
+    let n = subscriber.read(&mut buf).unwrap();
+    assert_eq!(&buf[..n], b"{\"ok\":true,\"subscribed\":true}\n");
+    drop(subscriber);
+    state.emit_ipc_event(crate::ipc::IpcEvent::ConfigReloaded);
+    state.sync_ipc_events();
+    assert!(state.ipc_last.is_none());
+}
+
 impl State {
     pub fn new(params: InitParams) -> Result<Self, InitError> {
         let socket_source = match &params.socket {
@@ -1001,7 +1025,10 @@ impl State {
     /// each change exactly once.
     fn sync_ipc_events(&mut self) {
         use crate::ipc::IpcEvent;
-        if self.ipc_server.is_none() {
+        // A normal request reads live state directly. Only event subscribers
+        // need a baseline and a fresh copy of the focused window's metadata.
+        if !self.ipc_server.as_ref().is_some_and(|ipc| ipc.subscriber_count() != 0) {
+            self.ipc_last = None;
             return;
         }
         let (focused_title, focused_app_id) = self

@@ -373,13 +373,7 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
 
     if options.record_control {
         state.recording_control = Some(recording_control::Control::bind(&state.socket_name)?);
-        handle.insert_source(Timer::from_duration(Duration::ZERO), |_, _, state| {
-            if let Some(mut control) = state.recording_control.take() {
-                control.poll(state);
-                state.recording_control = Some(control);
-            }
-            TimeoutAction::ToDuration(Duration::from_millis(20))
-        })?;
+        recording_control::sync_source(&mut state)?;
     }
     if let (Some(path), Some(seconds)) = (&options.record, options.record_for) {
         state.begin_recording(path, seconds, recording_lease::RecordingLease::acquire()?)?;
@@ -455,11 +449,24 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
     run_event_loop(&mut event_loop, &mut state, |state| {
         state.service_occluded_frames();
         state.poll_xwayland();
+        if let Some(control) = state.recording_control.as_mut() {
+            control.expire_request();
+        }
     }, |state| {
         if state.auto_restore.as_ref().is_some_and(|job| job.expired(group_auto_restore::RestoreClock::now())) {
             state.auto_restore = None;
         }
         state.refresh();
+        if state.recording_control.is_some() {
+            if let Err(err) = recording_control::sync_source(state) {
+                warn!(%err, "recording control unavailable");
+                state.recording_control = None;
+                state.clear_recording_capture();
+                if let Some(mut recording) = state.recording.take() {
+                    recording.discard();
+                }
+            }
+        }
         if matches!(&state.backend, Backend::Headless(_)) {
             state.fanout_redraw();
             if let Err(err) = backend::headless::schedule_virtual_frames(state) {

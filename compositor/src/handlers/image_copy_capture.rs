@@ -54,7 +54,7 @@ use smithay::{
         },
     },
     desktop::Window,
-    utils::{Buffer, Rectangle, Transform},
+    utils::Transform,
     wayland::{dmabuf::get_dmabuf, foreign_toplevel_list::ForeignToplevelHandle, shm::with_buffer_contents},
 };
 use std::sync::Mutex;
@@ -123,6 +123,8 @@ pub struct SourceData(Option<CaptureSource>);
 #[derive(Default)]
 pub struct ImageCopyCaptureState {
     sessions: Vec<Session>,
+    /// Scratch indices for readers sharing a target during one repaint.
+    readers: Vec<usize>,
     /// Retained window targets by toplevel identifier and the index of the
     /// output whose renderer drew them.
     toplevel_captures: Vec<(String, usize, ScreencopyCapture)>,
@@ -190,18 +192,6 @@ pub struct SessionData;
 
 pub struct CursorSessionData {
     session_created: Mutex<bool>,
-}
-
-enum Attempt {
-    /// Sent `ready`; the session has now seen this generation.
-    Done(Option<u64>),
-    Wait,
-    /// The buffer constraints changed; they are advertised again and the
-    /// frame fails, so the client reallocates.
-    Constraints(Constraints),
-    Failed(FailureReason),
-    /// The output went away; the session stops.
-    Stop,
 }
 
 fn constraints(state: &mut State, resolved: &Resolved) -> Option<Constraints> {
@@ -276,94 +266,90 @@ fn stop_session(state: &mut State, position: usize) {
     }
 }
 
-/// Try to complete the waiting frame of the session at `position`.
-fn attempt(state: &mut State, position: usize) {
-    let Some(session) = state.image_copy_capture.sessions.get_mut(position) else { return };
-    let Some(waiting) = session.waiting.take() else { return };
-    let (source, paint_cursors, seen, advertised) =
-        (session.source.clone(), session.paint_cursors, session.seen, session.constraints.clone());
-    let result = try_capture(state, &source, paint_cursors, seen, &advertised, &waiting);
-    let Some(session) = state.image_copy_capture.sessions.get_mut(position) else { return };
-    match result {
-        Attempt::Done(generation) => {
-            if generation.is_some() {
-                session.seen = generation;
+/// Refresh a target once for all its waiting readers. Positions are in
+/// descending order so stopping a session cannot invalidate the next one.
+fn attempt(state: &mut State, resolved: Resolved, positions: &[usize]) {
+    let Some(current) = constraints(state, &resolved) else {
+        for &position in positions {
+            stop_session(state, position);
+        }
+        return;
+    };
+    let mut needed = false;
+    for &position in positions {
+        let session = &mut state.image_copy_capture.sessions[position];
+        if session.waiting.as_ref().is_some_and(|waiting| !waiting.frame.is_alive()) {
+            session.waiting = None;
+        } else if session.constraints != current {
+            session.update_constraints(current.clone());
+        } else {
+            needed = true;
+        }
+    }
+    if !needed {
+        return;
+    }
+    // constraints() already validated the entire buffer against the read-back limit.
+    let region = screencopy::Region { x: 0, y: 0, width: current.size.0, height: current.size.1 };
+    let transform = match &resolved {
+        Resolved::Output { output, .. } => output.current_transform(),
+        Resolved::Toplevel { .. } => Transform::Normal,
+    };
+    let deliver = |state: &mut State, index: usize, capture: &mut ScreencopyCapture| {
+        #[cfg(test)]
+        output_capture_tests::REFRESHES.with(|count| count.set(count.get() + 1));
+        for &position in positions {
+            let session = &mut state.image_copy_capture.sessions[position];
+            let Some(waiting) = session.waiting.take() else { continue };
+            let seen = session.seen;
+            match deliver_frame(state, index, capture, &waiting, seen, region, transform) {
+                Ok(Some(generation)) => state.image_copy_capture.sessions[position].seen = Some(generation),
+                Ok(None) => state.image_copy_capture.sessions[position].waiting = Some(waiting),
+                Err(error) => {
+                    tracing::debug!(%error, "image copy capture failed");
+                    waiting.frame.failed(FailureReason::Unknown);
+                }
             }
         }
-        Attempt::Wait => session.waiting = Some(waiting),
-        Attempt::Constraints(current) => {
-            session.waiting = Some(waiting);
-            session.update_constraints(current);
+    };
+    let result = match resolved {
+        Resolved::Output { output, .. } => {
+            let paint_cursors = state.image_copy_capture.sessions[positions[0]].paint_cursors;
+            screencopy::with_refreshed_capture(state, &output, paint_cursors, deliver)
         }
-        Attempt::Failed(reason) => waiting.frame.failed(reason),
-        Attempt::Stop => {
-            session.waiting = Some(waiting);
-            stop_session(state, position);
+        Resolved::Toplevel { id, window, index, scale } => {
+            with_toplevel_capture(state, id, index, &window, scale, deliver)
+        }
+    };
+    if let Err(error) = result {
+        tracing::debug!(%error, "image copy capture refresh failed");
+        for &position in positions {
+            state.image_copy_capture.sessions[position].fail_waiting(FailureReason::Unknown);
         }
     }
 }
 
-fn try_capture(
+/// Damage and completion remain relative to each session's last successful frame.
+fn deliver_frame(
     state: &mut State,
-    source: &CaptureSource,
-    paint_cursors: bool,
-    seen: Option<u64>,
-    advertised: &Constraints,
+    index: usize,
+    capture: &mut ScreencopyCapture,
     waiting: &Waiting,
-) -> Attempt {
-    if !waiting.frame.is_alive() {
-        return Attempt::Done(None);
+    seen: Option<u64>,
+    region: screencopy::Region,
+    transform: Transform,
+) -> Result<Option<u64>, String> {
+    let pixels = capture.pixels().ok_or("no screencopy target")?;
+    let size = pixels.size();
+    if (size.w, size.h) != (region.width, region.height) {
+        return Err("target size differs from the constraints".to_string());
     }
-    if state.lock.is_locked() {
-        // Pre-lock targets are gone; the frame completes after unlock.
-        return Attempt::Wait;
+    let generation = pixels.generation();
+    let damage = pixels.damage_since(seen);
+    if seen.is_some() && damage.as_ref().is_some_and(|rects| rects.is_empty()) {
+        return Ok(None);
     }
-    let Some(resolved) = resolve(state, source) else {
-        return Attempt::Stop;
-    };
-    let Some(current) = constraints(state, &resolved) else {
-        return Attempt::Stop;
-    };
-    if &current != advertised {
-        return Attempt::Constraints(current);
-    }
-    let Some(region) = validate_region(current.size, (0, 0, current.size.0, current.size.1)) else {
-        return Attempt::Stop;
-    };
-    let deliver = |state: &mut State, index: usize, capture: &mut ScreencopyCapture| {
-        let Some(pixels) = capture.pixels() else {
-            return Err("no screencopy target".to_string());
-        };
-        let size = pixels.size();
-        if (size.w, size.h) != current.size {
-            return Err("target size differs from the constraints".to_string());
-        }
-        let generation = pixels.generation();
-        let damage = pixels.damage_since(seen);
-        if seen.is_some() && damage.as_ref().is_some_and(|rects| rects.is_empty()) {
-            return Ok(None);
-        }
-        screencopy::deliver_buffer(state, index, capture, &waiting.buffer, waiting.dmabuf.as_ref(), region, ShmStride::AtLeastRow)?;
-        Ok::<_, String>(Some((generation, damage)))
-    };
-    let (delivered, transform) = match &resolved {
-        Resolved::Output { output, .. } => (
-            screencopy::with_refreshed_capture(state, output, paint_cursors, deliver),
-            output.current_transform(),
-        ),
-        Resolved::Toplevel { id, window, index, scale } => (
-            with_toplevel_capture(state, id, *index, window, *scale, deliver),
-            Transform::Normal,
-        ),
-    };
-    let (generation, damage) = match delivered {
-        Ok(Ok(Some(result))) => result,
-        Ok(Ok(None)) => return Attempt::Wait,
-        Ok(Err(error)) | Err(error) => {
-            tracing::debug!(%error, "image copy capture failed");
-            return Attempt::Failed(FailureReason::Unknown);
-        }
-    };
+    screencopy::deliver_buffer(state, index, capture, &waiting.buffer, waiting.dmabuf.as_ref(), region, ShmStride::AtLeastRow)?;
     let frame = &waiting.frame;
     frame.transform(transform.into());
     match damage {
@@ -372,56 +358,76 @@ fn try_capture(
                 frame.damage(rect.loc.x, rect.loc.y, rect.size.w, rect.size.h);
             }
         }
-        None => frame.damage(0, 0, current.size.0, current.size.1),
+        None => frame.damage(0, 0, region.width, region.height),
     }
     let (hi, lo, nsec) = split_timestamp(state.clock.now().into());
     frame.presentation_time(hi, lo, nsec);
     frame.ready();
-    Attempt::Done(Some(generation))
+    Ok(Some(generation))
 }
-
-type Delivered = Option<(u64, Option<Vec<Rectangle<i32, Buffer>>>)>;
 
 /// Like [`screencopy::with_refreshed_capture`], for a window's own target.
 /// A target drawn by another output's renderer is dropped, not reused.
 fn with_toplevel_capture(
     state: &mut State,
-    id: &str,
+    id: String,
     index: usize,
     window: &Window,
     scale: f64,
-    use_target: impl FnOnce(&mut State, usize, &mut ScreencopyCapture) -> Result<Delivered, String>,
-) -> Result<Result<Delivered, String>, String> {
+    use_target: impl FnOnce(&mut State, usize, &mut ScreencopyCapture),
+) -> Result<(), String> {
     let captures = &mut state.image_copy_capture.toplevel_captures;
     let mut capture = captures
         .iter()
-        .position(|(entry, _, _)| entry == id)
+        .position(|(entry, _, _)| entry == &id)
         .map(|position| captures.swap_remove(position))
         .filter(|(_, drawn_by, _)| *drawn_by == index)
         .map(|(_, _, capture)| capture)
         .unwrap_or_default();
     state.refresh_toplevel_capture(index, window, scale, &mut capture)?;
-    let result = use_target(state, index, &mut capture);
-    state.image_copy_capture.toplevel_captures.push((id.to_owned(), index, capture));
-    Ok(result)
+    use_target(state, index, &mut capture);
+    state.image_copy_capture.toplevel_captures.push((id, index, capture));
+    Ok(())
 }
 
 /// Retry frames of sessions on the output at `index`, just before it is
 /// repainted. Called from wlr-screencopy's hook of the same name.
 pub fn service_waiting(state: &mut State, index: usize) {
-    let mut position = state.image_copy_capture.sessions.len();
-    while position > 0 {
-        position -= 1;
-        let Some(session) = state.image_copy_capture.sessions.get(position) else { continue };
+    if state.image_copy_capture.sessions.is_empty() || state.lock.is_locked() {
+        // Pre-lock targets are gone. New requests wait for post-unlock content.
+        return;
+    }
+    let mut readers = std::mem::take(&mut state.image_copy_capture.readers);
+    for position in (0..state.image_copy_capture.sessions.len()).rev() {
+        let sessions = &state.image_copy_capture.sessions;
+        let session = &sessions[position];
         if session.waiting.is_none() {
             continue;
         }
-        match resolve(state, &session.source).map(|resolved| resolved.index()) {
-            Some(target) if target != index => {}
-            Some(_) => attempt(state, position),
-            None => stop_session(state, position),
+        // Let the lowest matching index service the group, even if unchanged
+        // frames stay pending. Window targets never include a cursor.
+        let same_target = |other: &Session| {
+            other.waiting.is_some() && other.source == session.source
+                && (other.paint_cursors == session.paint_cursors || matches!(session.source, CaptureSource::Toplevel(_)))
+        };
+        if sessions[..position].iter().any(same_target) {
+            continue;
+        }
+        let resolved = resolve(state, &session.source);
+        if resolved.as_ref().is_some_and(|target| target.index() != index) {
+            continue;
+        }
+        readers.clear();
+        readers.extend((position..sessions.len()).rev().filter(|&i| same_target(&sessions[i])));
+        if let Some(resolved) = resolved {
+            attempt(state, resolved, &readers);
+        } else {
+            for &reader in &readers {
+                stop_session(state, reader);
+            }
         }
     }
+    state.image_copy_capture.readers = readers;
 }
 
 /// Retire outstanding requests before locking. The session stays usable:
@@ -466,7 +472,7 @@ pub fn prune_outputs(state: &mut State) {
             }
         }
     }
-    let ImageCopyCaptureState { sessions, toplevel_captures } = &mut state.image_copy_capture;
+    let ImageCopyCaptureState { sessions, toplevel_captures, .. } = &mut state.image_copy_capture;
     toplevel_captures.retain(|(id, _, _)| {
         sessions.iter().any(|session| matches!(&session.source, CaptureSource::Toplevel(live) if live == id))
     });
@@ -772,7 +778,14 @@ fn request_capture(state: &mut State, frame: &ExtImageCopyCaptureFrameV1, sessio
         return;
     }
     live.waiting = Some(Waiting { frame: frame.clone(), buffer, dmabuf });
-    attempt(state, position);
+    if state.lock.is_locked() {
+        return;
+    }
+    let Some(resolved) = resolve(state, &state.image_copy_capture.sessions[position].source) else {
+        stop_session(state, position);
+        return;
+    };
+    attempt(state, resolved, &[position]);
 }
 
 #[cfg(test)]
@@ -842,6 +855,10 @@ mod output_capture_tests {
         zwlr_screencopy_frame_v1::{self as copy, ZwlrScreencopyFrameV1},
         zwlr_screencopy_manager_v1::ZwlrScreencopyManagerV1,
     };
+
+    thread_local! {
+        pub(super) static REFRESHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
 
     #[derive(Debug, PartialEq)]
     enum Event {
@@ -941,9 +958,13 @@ mod output_capture_tests {
         }
 
         fn session(&self) -> ExtImageCopyCaptureSessionV1 {
+            self.session_with_options(Options::empty())
+        }
+
+        fn session_with_options(&self, options: Options) -> ExtImageCopyCaptureSessionV1 {
             let qh = self.queue.handle();
             let source = self.observer.sources.as_ref().unwrap().create_source(&self.client.data.outputs[1], &qh, ());
-            let session = self.observer.images.as_ref().unwrap().create_session(&source, Options::empty(), &qh, ());
+            let session = self.observer.images.as_ref().unwrap().create_session(&source, options, &qh, ());
             source.destroy();
             session
         }
@@ -979,6 +1000,40 @@ mod output_capture_tests {
             assert!(self.events().is_empty());
             (session, frame)
         }
+    }
+
+    #[test]
+    fn waiting_sessions_refresh_once_per_cursor_mode_and_complete_independently() {
+        let mut c = Captures::new();
+        let sessions = [c.session(), c.session_with_options(Options::PaintCursors), c.session()];
+        assert_eq!(c.events(), [Size(320, 240), Done, Size(320, 240), Done, Size(320, 240), Done]);
+        let buffers = sessions.each_ref().map(|_| c.server.buffer(&c.client, 320, 240));
+        for (session, buffer) in sessions.iter().zip(&buffers) {
+            let first = c.capture(session, buffer);
+            assert_eq!(c.events(), [Ready]);
+            first.destroy();
+        }
+        let frames: Vec<_> = sessions.iter().zip(&buffers).map(|(s, b)| c.capture(s, b)).collect();
+        assert!(c.events().is_empty());
+
+        // No new pixels. Keep all requests pending without refreshing the same target twice.
+        REFRESHES.set(0);
+        super::service_waiting(&mut c.server.state, 1);
+        assert!(c.events().is_empty());
+        assert_eq!(REFRESHES.get(), 2);
+
+        // A different scale invalidates both retained targets without changing the buffer size.
+        c.server.state.extra_outputs[0].output.change_current_state(None, None, Some(smithay::output::Scale::Integer(2)), None);
+        REFRESHES.set(0);
+        super::service_waiting(&mut c.server.state, 1);
+        assert_eq!(c.events(), [Ready, Ready, Ready]);
+        assert_eq!(REFRESHES.get(), 2);
+        for frame in frames {
+            frame.destroy();
+        }
+        super::service_waiting(&mut c.server.state, 1);
+        assert!(c.events().is_empty());
+        assert_eq!(REFRESHES.get(), 2);
     }
 
     #[test]

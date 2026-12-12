@@ -114,17 +114,32 @@ impl FramePacer {
 }
 
 impl HeadlessBackend {
+    fn ready_for_frame(&self) -> bool {
+        !self.failed() && !self.is_suspended() && !self.busy() && !self.halted()
+    }
+
+    fn start_scheduled_frame(&mut self) -> Result<(), TimeoutAction> {
+        // A pause, park or recovery can race an armed timer. Leave the dirty
+        // request intact and pace the retry from the last actual frame.
+        if !self.ready_for_frame() {
+            self.pacer.armed = false;
+            return Err(TimeoutAction::Drop);
+        }
+        let now = Instant::now();
+        if let Some(deadline) = self.pacer.not_before(now) {
+            return Err(TimeoutAction::ToInstant(deadline));
+        }
+        self.pacer.start(now);
+        Ok(())
+    }
+
     /// Schedule a single demand-driven frame; KMS completion releases a busy output.
     pub fn schedule_redraw(&mut self, handle: &LoopHandle<'static, State>) {
-        if self.failed() || self.is_suspended() || self.busy() || self.halted() { return; }
+        if !self.ready_for_frame() { return; }
         let Some(deadline) = self.pacer.deadline(Instant::now(), true) else { return };
         if let Err(err) = handle.insert_source(Timer::from_deadline(deadline), |_, _, state| {
             let Backend::Headless(backend) = &mut state.backend else { return TimeoutAction::Drop };
-            let now = Instant::now();
-            if let Some(deadline) = backend.pacer.not_before(now) {
-                return TimeoutAction::ToInstant(deadline);
-            }
-            backend.pacer.start(now);
+            if let Err(action) = backend.start_scheduled_frame() { return action; }
             state.fanout_redraw();
             if state.primary_dirty { state.render_frame(); }
             if let Err(err) = schedule_virtual_frames(state) { state.fail_kms(&err); }
@@ -1130,15 +1145,11 @@ pub fn schedule_virtual_frames(state: &mut State) -> Result<(), String> {
         }
     }
     let Backend::Headless(backend) = &mut state.backend else { return Ok(()); };
-    if !backend.busy() && !backend.halted() {
+    if backend.ready_for_frame() {
         if let Some(deadline) = backend.pacer.deadline(now, state.primary_dirty) {
             if let Err(err) = handle.insert_source(Timer::from_deadline(deadline), |_, _, state| {
                 let Backend::Headless(backend) = &mut state.backend else { return TimeoutAction::Drop; };
-                let now = Instant::now();
-                if let Some(deadline) = backend.pacer.not_before(now) {
-                    return TimeoutAction::ToInstant(deadline);
-                }
-                backend.pacer.start(now);
+                if let Err(action) = backend.start_scheduled_frame() { return action; }
                 if state.primary_dirty || state.needs_redraw {
                     state.render_frame();
                 }
@@ -1152,22 +1163,18 @@ pub fn schedule_virtual_frames(state: &mut State) -> Result<(), String> {
     let pending = matches!(state.lock, crate::state::LockState::Pending(_));
     let epoch = state.lock_epoch;
     for extra in state.extra_outputs.iter_mut() {
-        if extra.backend.busy() || extra.backend.failed() || extra.backend.is_suspended() || extra.backend.halted() { continue; }
+        if !extra.backend.ready_for_frame() { continue; }
         let dirty = extra.dirty || (pending && extra.lock_epoch != Some(epoch));
         if let Some(deadline) = extra.backend.pacer.deadline(now, dirty) {
-            // Outputs come and go while a timer is armed, so find this one
-            // by name when it fires instead of by its position in the list.
-            let name = extra.output.name();
+            // Hotplug can shift slots and reuse connector names while a timer is armed.
+            let output = extra.output.downgrade();
             if let Err(err) = handle.insert_source(Timer::from_deadline(deadline), move |_, _, state| {
-                let Some(index) = state.extra_outputs.iter().position(|extra| extra.output.name() == name) else {
+                let Some(output) = output.upgrade() else { return TimeoutAction::Drop };
+                let Some(index) = state.extra_outputs.iter().position(|extra| extra.output == output) else {
                     return TimeoutAction::Drop;
                 };
                 let extra = &mut state.extra_outputs[index];
-                let now = Instant::now();
-                if let Some(deadline) = extra.backend.pacer.not_before(now) {
-                    return TimeoutAction::ToInstant(deadline);
-                }
-                extra.backend.pacer.start(now);
+                if let Err(action) = extra.backend.start_scheduled_frame() { return action; }
                 if !matches!(&state.backend, Backend::Headless(backend) if backend.failed()) {
                     state.render_virtual(index);
                 }
@@ -1206,6 +1213,50 @@ mod tests {
         pacer.start(now);
         assert_eq!(pacer.deadline(now, false), None);
         assert_eq!(pacer.deadline(now, true), Some(now + Duration::from_nanos(16_666_667)));
+    }
+
+    #[test]
+    fn pending_frame_follows_the_output_across_hotplug_not_its_name_or_slot() {
+        let mut server = crate::test_support::TestServer::new();
+        let state = &mut server.state;
+        let outputs = super::virtual_outputs(&state.output, &[((320, 240), 59_940), ((320, 240), 144_000)]).unwrap();
+        state.add_extra_outputs(outputs);
+        super::schedule_virtual_frames(state).unwrap();
+
+        let retired = state.extra_outputs[0].output.clone();
+        state.retire_extra_output(0);
+        let replacement = super::virtual_outputs(&state.output, &[((320, 240), 60_000)]).unwrap();
+        assert_eq!(replacement[0].output.name(), retired.name());
+        state.add_extra_outputs(replacement);
+
+        server.event_loop.dispatch(Duration::ZERO, state).unwrap();
+        assert!(!state.extra_outputs[0].dirty, "the surviving output lost its timer when its slot changed");
+        assert!(state.extra_outputs[1].dirty, "the retired timer rendered the new output");
+        super::schedule_virtual_frames(state).unwrap();
+        server.event_loop.dispatch(Duration::ZERO, state).unwrap();
+        assert!(!state.extra_outputs[1].dirty, "the replacement needs its own first frame");
+    }
+
+    #[test]
+    fn pending_frame_during_recovery_does_not_delay_retry() {
+        let mut server = crate::test_support::TestServer::new();
+        let state = &mut server.state;
+        let outputs = super::virtual_outputs(&state.output, &[((320, 240), 144_000)]).unwrap();
+        state.add_extra_outputs(outputs);
+        state.fanout_redraw();
+        super::schedule_virtual_frames(state).unwrap();
+        let super::Backend::Headless(primary) = &mut state.backend else { unreachable!() };
+        primary.recovery_pending = true;
+        state.extra_outputs[0].backend.recovery_pending = true;
+
+        let now = Instant::now();
+        server.event_loop.dispatch(Duration::ZERO, state).unwrap();
+        let super::Backend::Headless(primary) = &mut state.backend else { unreachable!() };
+        let extra = &mut state.extra_outputs[0];
+        primary.recovery_pending = false;
+        extra.backend.recovery_pending = false;
+        assert_eq!(primary.pacer.deadline(now, state.primary_dirty), Some(now));
+        assert_eq!(extra.backend.pacer.deadline(now, extra.dirty), Some(now));
     }
 
     #[test]

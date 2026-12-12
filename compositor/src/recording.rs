@@ -228,27 +228,35 @@ fn write_samples(
 ) -> io::Result<()> {
     let mut previous: Option<CapturedFrame> = None;
     let mut written = 0;
-    let write = |output: &mut dyn Write, frame: &CapturedFrame| {
-        if cancelled.load(Ordering::Acquire) {
-            return Err(error("recording cancelled"));
+    let mut write = |frame: &CapturedFrame| {
+        let mut remaining = frame.rgba.as_slice();
+        // Recheck cancellation before retrying a short or interrupted pipe write.
+        while !remaining.is_empty() {
+            if cancelled.load(Ordering::Acquire) {
+                return Err(error("recording cancelled"));
+            }
+            match output.write(remaining) {
+                Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+                Ok(n) => remaining = &remaining[n..],
+                Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+                Err(err) => return Err(err),
+            }
         }
-        output.write_all(&frame.rgba)
+        Ok(())
     };
     for (slot, frame) in samples {
         if slot >= total.load(Ordering::Acquire) || slot < written {
             return Err(error("invalid frame order"));
         }
-        let current = frame.as_ref().or(previous.as_ref())
+        let current = frame.or_else(|| previous.take())
             .ok_or_else(|| error("unchanged sample before first frame"))?;
         while written < slot {
-            write(output, previous.as_ref().unwrap_or(current))?;
+            write(previous.as_ref().unwrap_or(&current))?;
             written += 1;
         }
-        write(output, current)?;
+        // Release the old pixels before the new frame can block on the pipe.
+        write(previous.insert(current))?;
         written += 1;
-        if let Some(frame) = frame {
-            previous = Some(frame);
-        }
         ready.store(true, Ordering::Release);
     }
     if !finished.load(Ordering::Acquire) || cancelled.load(Ordering::Acquire) {
@@ -256,7 +264,7 @@ fn write_samples(
     }
     let last = previous.ok_or_else(|| error("no captured frames"))?;
     while written < total.load(Ordering::Acquire) {
-        write(output, &last)?;
+        write(&last)?;
         written += 1;
     }
     Ok(())
@@ -589,6 +597,58 @@ mod tests {
         assert!(write_samples(&mut output, rx, &AtomicU32::new(15), &AtomicBool::new(false),
             &AtomicBool::new(true), &AtomicBool::new(false)).is_err());
         assert!(output.is_empty());
+    }
+
+    #[derive(Default)]
+    struct ShortWriter<'a> {
+        bytes: Vec<u8>,
+        cancel_after_write: Option<&'a AtomicBool>,
+        interrupted: bool,
+    }
+
+    impl Write for ShortWriter<'_> {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            if !self.interrupted {
+                self.interrupted = true;
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            let count = buf.len().min(4);
+            self.bytes.extend_from_slice(&buf[..count]);
+            if let Some(cancelled) = self.cancel_after_write {
+                cancelled.store(true, Ordering::Release);
+            }
+            Ok(count)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn cancellation_after_partial_write_stops_frame_without_signalling_ready() {
+        let (tx, rx) = mpsc::channel();
+        tx.send((0, Some(CapturedFrame { size: (2, 2).into(), rgba: vec![7; 16] }))).unwrap();
+        drop(tx);
+        let cancelled = AtomicBool::new(false);
+        let ready = AtomicBool::new(false);
+        let mut output = ShortWriter { cancel_after_write: Some(&cancelled), ..Default::default() };
+        assert!(write_samples(&mut output, rx, &AtomicU32::new(1), &ready,
+            &cancelled, &AtomicBool::new(true)).is_err());
+        assert_eq!(output.bytes, [7; 4]);
+        assert!(!ready.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn interrupted_and_short_writes_preserve_frame_alignment() {
+        let (tx, rx) = mpsc::channel();
+        tx.send((0, Some(CapturedFrame { size: (2, 2).into(), rgba: (0..16).collect() }))).unwrap();
+        tx.send((1, None)).unwrap();
+        drop(tx);
+        let mut output = ShortWriter::default();
+        write_samples(&mut output, rx, &AtomicU32::new(2), &AtomicBool::new(false),
+            &AtomicBool::new(false), &AtomicBool::new(true)).unwrap();
+        assert_eq!(output.bytes, (0..16).cycle().take(32).collect::<Vec<u8>>());
     }
 
     #[test]

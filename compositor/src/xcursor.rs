@@ -47,30 +47,45 @@ pub fn parse_xcursor_bytes(bytes: &[u8], target_size: u32) -> Option<XCursorImag
     let toc_bytes = usize::try_from(ntoc).ok()?.checked_mul(12)?;
     let toc_end = header_size.checked_add(toc_bytes)?;
     let toc = bytes.get(header_size..toc_end)?;
-    let mut images = Vec::new();
+    // Rank only valid frames. Equal ranks keep the first animation frame,
+    // and only the winner needs an owned pixel buffer.
+    let mut best = None;
     for entry in toc.chunks_exact(12) {
-        if word(entry, 0)? == IMAGE_TYPE {
-            images.push((word(entry, 4)?, word(entry, 8)?));
+        if word(entry, 0)? != IMAGE_TYPE {
+            continue;
         }
-    }
-    // Stable ordering retains the first valid animation frame at a size.
-    // Prefer a larger nominal size over upscaling a smaller cursor.
-    images.sort_by_key(|&(size, _)| {
-        (
-            size < target_size,
-            if size >= target_size { size } else { u32::MAX - size },
-        )
-    });
-    for (nominal_size, position) in images {
-        let position = usize::try_from(position).ok()?;
+        let size = word(entry, 4)?;
+        let rank = (size < target_size, size.abs_diff(target_size));
+        if best.as_ref().is_some_and(|(current, _)| *current <= rank) {
+            continue;
+        }
+        let position = usize::try_from(word(entry, 8)?).ok()?;
         if position < toc_end {
             continue;
         }
-        if let Some(image) = parse_image(bytes, position, nominal_size) {
-            return Some(image);
+        if let Some(frame) = parse_image(bytes, position, size) {
+            best = Some((rank, frame));
+            if size == target_size {
+                break;
+            }
         }
     }
-    None
+    let (_, frame) = best?;
+    let mut pixels = frame.pixels.to_vec();
+    // Xcursor stores little-endian ARGB words. Fourcc::Argb8888 is native-endian.
+    if cfg!(target_endian = "big") {
+        for pixel in pixels.chunks_exact_mut(4) {
+            pixel.reverse();
+        }
+    }
+    Some(XCursorImage {
+        width: frame.width,
+        height: frame.height,
+        xhot: frame.xhot,
+        yhot: frame.yhot,
+        nominal_size: frame.nominal_size,
+        pixels,
+    })
 }
 
 fn word(bytes: &[u8], offset: usize) -> Option<u32> {
@@ -78,7 +93,16 @@ fn word(bytes: &[u8], offset: usize) -> Option<u32> {
     Some(u32::from_le_bytes(bytes.try_into().ok()?))
 }
 
-fn parse_image(bytes: &[u8], position: usize, nominal_size: u32) -> Option<XCursorImage> {
+struct Frame<'a> {
+    width: u32,
+    height: u32,
+    xhot: u32,
+    yhot: u32,
+    nominal_size: u32,
+    pixels: &'a [u8],
+}
+
+fn parse_image(bytes: &[u8], position: usize, nominal_size: u32) -> Option<Frame<'_>> {
     let header = bytes.get(position..position.checked_add(36)?)?;
     let header_size = usize::try_from(word(header, 0)?).ok()?;
     if header_size < 36 || word(header, 4)? != IMAGE_TYPE || word(header, 8)? != nominal_size {
@@ -100,14 +124,8 @@ fn parse_image(bytes: &[u8], position: usize, nominal_size: u32) -> Option<XCurs
         .checked_mul(usize::try_from(height).ok()?)?
         .checked_mul(4)?;
     let start = position.checked_add(header_size)?;
-    let source = bytes.get(start..start.checked_add(pixel_bytes)?)?;
-    let mut pixels = Vec::with_capacity(pixel_bytes);
-    for pixel in source.chunks_exact(4) {
-        // Xcursor stores little-endian ARGB words; Fourcc::Argb8888 consumes
-        // native-endian words. Preserve premultiplication and channel order.
-        pixels.extend_from_slice(&u32::from_le_bytes(pixel.try_into().ok()?).to_ne_bytes());
-    }
-    Some(XCursorImage {
+    let pixels = bytes.get(start..start.checked_add(pixel_bytes)?)?;
+    Some(Frame {
         width,
         height,
         xhot,
@@ -408,6 +426,17 @@ mod tests {
         let bytes = cursor_file(&[(16, 0), (32, 0xff12_3456), (32, 0xff65_4321)]);
         let image = parse_xcursor_bytes(&bytes, 32).unwrap();
         assert_eq!(&image.pixels[..4], &0xff12_3456u32.to_ne_bytes());
+    }
+
+    #[test]
+    fn unsorted_animation_keeps_first_valid_frame_when_exact_size_is_broken() {
+        let mut bytes = cursor_file(&[(64, 1), (32, 2), (48, 3), (24, 4), (48, 5), (48, 6)]);
+        let toc_end = 16 + 6 * 12;
+        put_word(&mut bytes, toc_end + 60 + 16, 0); // Broken 32 px frame.
+        put_word(&mut bytes, toc_end + 120 + 16, 0); // Broken first 48 px frame.
+        let image = parse_xcursor_bytes(&bytes, 32).unwrap();
+        assert_eq!(image.nominal_size, 48);
+        assert_eq!(&image.pixels[..4], &5u32.to_ne_bytes());
     }
 
     #[test]

@@ -33,6 +33,69 @@ fn screenshot_of_locked_session_does_not_expose_desktop() {
 }
 
 #[test]
+fn record_control_rearms_after_silent_peer_timeout_and_disconnect() {
+    let compositor = Compositor::start(&["--record-control"]);
+    let path = compositor.runtime_dir.join("marshmallow-record-wayland-test.sock");
+    let deadline = Instant::now() + TIMEOUT;
+    while !path.exists() {
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(10));
+    }
+    let connect = || {
+        let stream = UnixStream::connect(&path).unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        BufReader::new(stream)
+    };
+    let mut silent = connect();
+    let mut queued = connect();
+    queued.get_mut().write_all(b"R").unwrap();
+    let mut line = String::new();
+    silent.read_line(&mut line).unwrap();
+    assert_eq!(line, "cancelled\n");
+    line.clear();
+    queued.read_line(&mut line).unwrap();
+    assert_eq!(line, "selecting\n");
+    drop(queued);
+    let mut next = connect();
+    next.get_mut().write_all(b"R").unwrap();
+    line.clear();
+    next.read_line(&mut line).unwrap();
+    assert_eq!(line, "selecting\n");
+    next.get_mut().write_all(b"A").unwrap();
+    line.clear();
+    next.read_line(&mut line).unwrap();
+    assert_eq!(line, "cancelled\n");
+}
+
+#[test]
+#[ignore = "manual Linux idle measurement with /proc, no other clients"]
+fn record_control_does_not_poll_an_idle_session() {
+    let compositor = Compositor::start(&["--record-control"]);
+    let path = compositor.runtime_dir.join("marshmallow-record-wayland-test.sock");
+    let status = format!("/proc/{}/status", compositor.child.id());
+    let switches = || fs::read_to_string(&status).unwrap().lines()
+        .find_map(|line| line.strip_prefix("voluntary_ctxt_switches:"))
+        .unwrap().trim().parse::<u64>().unwrap();
+    let check = || {
+        thread::sleep(Duration::from_millis(250));
+        let before = switches();
+        thread::sleep(Duration::from_secs(1));
+        let delta = switches() - before;
+        assert!(delta < 25, "idle compositor slept {delta} times in one second");
+    };
+    check();
+    let mut peer = BufReader::new(UnixStream::connect(path).unwrap());
+    peer.get_mut().set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+    peer.get_mut().write_all(b"R").unwrap();
+    let mut line = String::new();
+    peer.read_line(&mut line).unwrap();
+    assert_eq!(line, "selecting\n");
+    check();
+    drop(peer);
+    check();
+}
+
+#[test]
 fn native_recording_control_excludes_portal_and_releases_on_cancel() {
     let compositor = Compositor::start(&["--record-control"]);
     let path = compositor.runtime_dir.join("marshmallow-record-wayland-test.sock");

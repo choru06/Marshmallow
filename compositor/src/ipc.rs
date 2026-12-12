@@ -543,7 +543,6 @@ impl IpcServer {
     }
 
     /// Number of live subscriber streams (closed ones are pruned on the next broadcast).
-    #[cfg(test)]
     pub fn subscriber_count(&self) -> usize {
         self.subscribers.borrow().len()
     }

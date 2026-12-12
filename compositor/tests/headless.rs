@@ -171,7 +171,17 @@ impl Compositor {
     }
 
     fn connect_at(&self, socket: &Path) -> (Connection, EventQueue<Client>, Client) {
-        let stream = UnixStream::connect(socket).expect("connect to compositor");
+        // The pathname is visible between bind(2) and listen(2). Retry only
+        // that startup race on our private display, never a sandbox socket.
+        let deadline = Instant::now() + TIMEOUT;
+        let stream = loop {
+            match UnixStream::connect(socket) {
+                Ok(stream) => break stream,
+                Err(err) if socket == self.socket && err.kind() == std::io::ErrorKind::ConnectionRefused
+                    && Instant::now() < deadline => thread::sleep(Duration::from_millis(5)),
+                Err(err) => panic!("connect to compositor at {}: {err}", socket.display()),
+            }
+        };
         let connection = Connection::from_socket(stream).expect("wayland connection");
         let mut queue = connection.new_event_queue();
         let qh = queue.handle();

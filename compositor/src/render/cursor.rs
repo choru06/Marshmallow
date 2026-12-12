@@ -154,10 +154,11 @@ impl Shape {
 
 struct CachedCursor {
     icon: CursorIcon,
-    theme: Option<String>,
+    // A failed theme lookup depends on both the requested pixels and the
+    // fallback raster scale. A successful lookup only needs the former.
+    theme: Option<(String, u32)>,
     size: i32,
-    scale: i32,
-    physical_size: u32,
+    raster_scale: Option<i32>,
     hotspot: Point<f64, Logical>,
     source: Option<Rectangle<f64, Logical>>,
     destination: Option<Size<i32, Logical>>,
@@ -165,15 +166,14 @@ struct CachedCursor {
 }
 
 impl CachedCursor {
-    fn builtin(icon: CursorIcon, size: i32, scale: i32, physical_size: u32, theme: Option<&str>) -> Self {
+    fn builtin(icon: CursorIcon, size: i32, scale: i32, theme: Option<(&str, u32)>) -> Self {
         let shape = Shape::for_icon(icon);
         let pixels = raster_sized(shape, size, scale);
         Self {
             icon,
-            theme: theme.map(str::to_owned),
+            theme: theme.map(|(name, target)| (name.to_owned(), target)),
             size,
-            scale,
-            physical_size,
+            raster_scale: Some(scale),
             hotspot: shape.hotspot_sized(size).to_f64(),
             source: None,
             destination: None,
@@ -188,7 +188,7 @@ impl CachedCursor {
         }
     }
 
-    fn themed(icon: CursorIcon, size: i32, scale: i32, physical_size: u32, theme: &str, image: XCursorImage) -> Self {
+    fn themed(icon: CursorIcon, size: i32, physical_size: u32, theme: &str, image: XCursorImage) -> Self {
         // Keep every source texel, including larger nominal sizes selected for
         // fractional output scales. Destination geometry converts the nominal
         // physical design size back to the requested logical size; the ink
@@ -197,10 +197,9 @@ impl CachedCursor {
         let logical_extent = |physical: u32| (f64::from(physical) * ratio).round().max(1.0) as i32;
         Self {
             icon,
-            theme: Some(theme.to_owned()),
+            theme: Some((theme.to_owned(), physical_size)),
             size,
-            scale,
-            physical_size,
+            raster_scale: None,
             hotspot: (f64::from(image.xhot) * ratio, f64::from(image.yhot) * ratio).into(),
             // Smithay otherwise defaults the source rectangle to destination
             // size, which crops the original instead of scaling the full image.
@@ -292,14 +291,16 @@ impl CursorPaint {
         R::TextureId: Send + Clone + 'static,
     {
         let size = logical_size.clamp(MIN_SIZE, MAX_SIZE);
-        let raster_scale = (scale.x.max(scale.y).ceil() as i32).clamp(1, 4);
-        let physical_size = (f64::from(size) * scale.x.max(scale.y).clamp(1.0, 4.0)).round() as u32;
+        let factor = scale.x.max(scale.y).clamp(1.0, 4.0);
+        let raster_scale = (factor.ceil() as i32).clamp(1, 4);
+        let request = theme.map(|name| (name, (f64::from(size) * factor).round() as u32));
         let mut cached = self.cached.borrow_mut();
-        if let Some(index) = cached
-            .iter()
-            .position(|entry| entry.icon == icon && entry.theme.as_deref() == theme
-                && entry.size == size && entry.scale == raster_scale && entry.physical_size == physical_size)
-        {
+        if let Some(index) = cached.iter().position(|entry| {
+            entry.icon == icon
+                && entry.size == size
+                && entry.raster_scale.map_or(true, |s| s == raster_scale)
+                && entry.theme.as_ref().map(|(name, target)| (name.as_str(), *target)) == request
+        }) {
             // Keep the buffer and its renderer-specific texture/commit IDs.
             if index != 0 {
                 let entry = cached.remove(index).expect("observed cache index");
@@ -309,10 +310,10 @@ impl CursorPaint {
             if cached.len() == CACHE_ENTRIES {
                 let _ = cached.pop_back();
             }
-            let entry = theme.and_then(|name| {
-                load(Some(name), icon, physical_size)
-                    .map(|image| CachedCursor::themed(icon, size, raster_scale, physical_size, name, image))
-            }).unwrap_or_else(|| CachedCursor::builtin(icon, size, raster_scale, physical_size, theme));
+            let entry = request.and_then(|(name, target)| {
+                load(Some(name), icon, target)
+                    .map(|image| CachedCursor::themed(icon, size, target, name, image))
+            }).unwrap_or_else(|| CachedCursor::builtin(icon, size, raster_scale, request));
             cached.push_front(entry);
         }
         let entry = cached.front().expect("cursor cache populated");
@@ -591,6 +592,61 @@ mod tests {
             nominal_size: 48,
             pixels: 0xff20_8040u32.to_ne_bytes().repeat(48 * 24),
         }
+    }
+
+    #[test]
+    fn fractional_scales_reuse_builtin_raster_and_update_pointer_geometry() {
+        let paint = CursorPaint::default();
+        let mut renderer = PixmanRenderer::new().unwrap();
+        let first = paint
+            .element(&mut renderer, CursorIcon::Progress, (99.0, 51.0).into(), 1.25.into())
+            .unwrap();
+        let moved = paint
+            .element(&mut renderer, CursorIcon::Progress, (103.0, 55.0).into(), 1.5.into())
+            .unwrap();
+
+        assert_eq!(moved.id(), first.id());
+        assert_eq!(moved.current_commit(), first.current_commit());
+        assert_eq!(moved.src().size, (64.0, 64.0).into());
+        assert_eq!(moved.geometry(1.5.into()).loc, (150, 78).into());
+        assert_eq!(moved.geometry(1.5.into()).size, (48, 48).into());
+    }
+
+    #[test]
+    fn fractional_scales_reuse_themed_frame_at_same_pixel_target() {
+        let paint = CursorPaint::default();
+        let mut renderer = PixmanRenderer::new().unwrap();
+        let point = (100.0, 50.0).into();
+        let first = paint.element_with_loader(
+            &mut renderer, CursorIcon::Wait, point, 2.0.into(), 24, Some("Fixture"),
+            |_, _, target| { assert_eq!(target, 48); Some(theme_image()) },
+        ).unwrap();
+        // One fractional-scale step changes the fallback raster from 2x to 3x,
+        // but the theme still receives the same 48 px request.
+        let moved = paint.element_with_loader(
+            &mut renderer, CursorIcon::Wait, point, (241.0 / 120.0).into(), 24, Some("Fixture"),
+            |_, _, _| panic!("unchanged theme target should not reload the frame"),
+        ).unwrap();
+
+        assert_eq!(moved.id(), first.id());
+        assert_eq!(moved.current_commit(), first.current_commit());
+    }
+
+    #[test]
+    fn missing_theme_retries_new_pixel_target_within_same_raster_scale() {
+        let paint = CursorPaint::default();
+        let mut renderer = PixmanRenderer::new().unwrap();
+        let point = (100.0, 50.0).into();
+        let missing = paint.element_with_loader(
+            &mut renderer, CursorIcon::Pointer, point, 1.25.into(), 24, Some("Fixture"),
+            |_, _, _| None,
+        ).unwrap();
+        let found = paint.element_with_loader(
+            &mut renderer, CursorIcon::Pointer, point, 1.5.into(), 24, Some("Fixture"),
+            |_, _, target| { assert_eq!(target, 36); Some(theme_image()) },
+        ).unwrap();
+        assert_eq!(missing.src().size, (48.0, 48.0).into());
+        assert_eq!(found.src().size, (48.0, 24.0).into());
     }
 
     #[test]
