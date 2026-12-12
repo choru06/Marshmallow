@@ -127,7 +127,7 @@ def glb_json_length(fd, size):
     return length
 
 
-def read_preview(path, expected, *, cancelled=None):
+def read_preview(path, expected, *, cancelled=None, blend_raw_above=None):
     """Pin the inode before opening it for reading; never open a special file."""
     check_preview_cancel(cancelled)
     kind = preview_kind(path)
@@ -139,7 +139,7 @@ def read_preview(path, expected, *, cancelled=None):
             check_cancel = None if cancelled is None else lambda: check_preview_cancel(cancelled)
             result = read_blend_thumbnail(
                 lambda offset, count: read_exact(fd, count, offset=offset, cancelled=cancelled),
-                before.st_size, check_cancel=check_cancel)
+                before.st_size, check_cancel=check_cancel, raw_above=blend_raw_above)
         else:
             if kind == 'image' and before.st_size > IMAGE_LIMIT:
                 raise ValueError('image too large')
