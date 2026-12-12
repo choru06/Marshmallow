@@ -32,6 +32,42 @@ const nativeWindow = {id: "marshmallow:1", appId: "Contract.Editor", title: "Con
     output: "HEADLESS-1", workspace: null, active: true, minimized: false, minimizable: true,
     maximized: false, fullscreen: false};
 
+test("Marshmallow gives every display its own nine workspaces and label", () => {
+    const rowsFor = (output, active, focused) => Array.from({length: 9}, (_, i) => ({id: "marshmallow:" + output + ":" + (i + 1),
+        index: i + 1, name: String(i + 1), output, active: i + 1 === active, focused: focused && i + 1 === active}));
+    const workspaces = [...rowsFor("eDP-1", 2, true), ...rowsFor("HDMI-A-1", 5, false)];
+    const windows = [{...nativeWindow, workspaceRef: "marshmallow:eDP-1:2"},
+        {...nativeWindow, id: "marshmallow:2", output: "HDMI-A-1", active: false, workspaceRef: "marshmallow:HDMI-A-1:5"}];
+    const value = {...nativeSnapshot, outputs: ["eDP-1", "HDMI-A-1"], displays: undefined, windows, workspaces,
+        capabilities: nativeSnapshot.capabilities.filter(cap => cap !== "display-details")
+            .concat(["window-workspace-membership", "window-move-workspace-ref"])};
+    const result = decode(value);
+    assert.ok(result);
+    assert.equal(result.workspaces.length, 18);
+    assert.equal(context.activeWorkspaceLabel(result.workspaces, "eDP-1"), "2");
+    assert.equal(context.activeWorkspaceLabel(result.workspaces, "HDMI-A-1"), "5");
+    assert.equal(result.windows[1].workspaceRef, "marshmallow:HDMI-A-1:5");
+    // A window moves between its own display's workspaces only.
+    assert.deepEqual(Array.from(context.workspaceDestinationRows(result.windows[1], result.workspaces, result.capabilities), row => row.id),
+        [1, 2, 3, 4, 6, 7, 8, 9].map(n => "marshmallow:HDMI-A-1:" + n));
+    assert.equal(context.canMoveToWorkspace(result.windows[1], result.workspaces, "marshmallow:HDMI-A-1:1", result.capabilities), true);
+    assert.equal(context.canMoveToWorkspace(result.windows[1], result.workspaces, "marshmallow:eDP-1:1", result.capabilities), false);
+    assert.equal(context.canFocusWorkspace(result.workspaces, "marshmallow:HDMI-A-1:1", result.capabilities), true);
+    const broken = [
+        [...rowsFor("eDP-1", 2, true), ...rowsFor("HDMI-A-1", 5, false).slice(1)],
+        [...rowsFor("eDP-1", 2, true), ...rowsFor("HDMI-A-1", 5, true)],
+        [...rowsFor("eDP-1", 2, false), ...rowsFor("HDMI-A-1", 5, false)],
+        [...rowsFor("eDP-1", 2, true), ...rowsFor("HDMI-A-1", 5, false).map(row => ({...row, active: false}))],
+        [...rowsFor("eDP-1", 2, true), ...rowsFor("HDMI-A-1", 5, false).map(row => ({...row, id: row.id.replace("HDMI-A-1", "DP-2")}))],
+        [...rowsFor("eDP-1", 2, true).map(row => ({...row, output: null}))],
+        [...rowsFor("eDP 1", 2, true)],
+    ];
+    for (const rows of broken) assert.equal(decode({...value, workspaces: rows}).workspaces, undefined);
+    // The plain foreign-toplevel backend cannot tell displays apart.
+    assert.equal(decode({version: 1, backend: "ext-toplevel", ok: true, outputs: [], windows: [],
+        capabilities: ["window-list", "workspace-list"], workspaces}).workspaces, undefined);
+});
+
 test("Marshmallow empty snapshot exposes the nine workspaces and current display", () => {
     const result = decode(nativeSnapshot);
     assert.ok(result);

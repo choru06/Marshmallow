@@ -997,6 +997,23 @@ fn virtual_output_has_own_mode_layer_presentation_and_pixels() {
 }
 
 #[test]
+fn each_virtual_output_has_its_own_workspace_group() {
+    let compositor = Compositor::start(&["--headless-output", "800x600@144000"]);
+    let (_connection, mut queue, mut client) = compositor.connect();
+    wait_until(&mut queue, &mut client, "a workspace group per display", |c| {
+        c.workspace_ids.len() == 18
+            && c.workspace_committed == ["marshmallow:HEADLESS-1:1", "marshmallow:HEADLESS-2:1"]
+    });
+    // Activating a workspace of the second display leaves the first as it is.
+    let key = *client.workspace_ids.iter().find(|(_, id)| id.as_str() == "marshmallow:HEADLESS-2:3").unwrap().0;
+    client.workspace_handles.get(&key).unwrap().activate();
+    Client::global(&client.workspace_manager, "ext_workspace_manager_v1").commit();
+    wait_until(&mut queue, &mut client, "only the second display switches", |c| {
+        c.workspace_committed == ["marshmallow:HEADLESS-1:1", "marshmallow:HEADLESS-2:3"]
+    });
+}
+
+#[test]
 fn virtual_output_lock_hides_contents_without_its_own_surface() {
     let dir = std::env::temp_dir().join(format!("mm-multi-lock-{}-{}", std::process::id(), NEXT_ID.fetch_add(1, Ordering::SeqCst)));
     fs::create_dir_all(&dir).expect("screenshot directory");
