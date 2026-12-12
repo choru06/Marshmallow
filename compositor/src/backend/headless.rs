@@ -29,7 +29,7 @@ use smithay::{
 };
 
 use super::{buffer_age::BufferAges, kms_recovery::RecoveryBudget, Backend, PendingPresentation};
-use crate::{drm_probe::{FlipCompletion, VkmsOutput}, render, state::State};
+use crate::{drm_probe::{plan::OfferedMode, FlipCompletion, VkmsOutput}, render, state::State};
 #[cfg(feature = "native-session")]
 use crate::drm_probe::plan::{fallback_mode, ConnectorStatus, FallbackReason, ModeSpec, ModeWish};
 
@@ -64,6 +64,9 @@ pub struct HeadlessBackend {
     /// goes back to the same display even when it was opened with `auto`.
     #[cfg_attr(not(feature = "native-session"), allow(dead_code))]
     suspended_connector: Option<String>,
+    /// Keep the last advertised inventory while libseat has released the DRM fd.
+    #[cfg(feature = "native-session")]
+    suspended_modes: Option<Vec<OfferedMode>>,
     pub(super) pending_presentation: Option<PendingPresentation>,
     fatal: bool,
     watchdog_armed: bool,
@@ -271,12 +274,24 @@ impl HeadlessBackend {
         self.suspended_mode.is_some()
     }
 
+    /// Cached connector modes for output management. An empty native list is authoritative.
+    pub(crate) fn native_mode_choices(&self) -> Option<Vec<OfferedMode>> {
+        #[cfg(feature = "native-session")]
+        {
+            self.vkms.as_ref().filter(|kms| kms.is_native()).map(VkmsOutput::offered_mode_choices)
+                .or_else(|| self.suspended_modes.clone())
+        }
+        #[cfg(not(feature = "native-session"))]
+        { None }
+    }
+
     #[cfg(feature = "native-session")]
     pub fn suspend_native(&mut self, handle: &LoopHandle<'static, State>) -> Result<(), String> {
         if self.is_suspended() { return Ok(()); }
         let output = self.vkms.as_mut().filter(|output| output.is_native()).ok_or("missing native output")?;
         self.suspended_mode = Some(output.drm_mode());
         self.suspended_connector = Some(output.connector_name().to_owned());
+        self.suspended_modes = Some(output.offered_mode_choices());
         // The generation bump also invalidates an armed recovery timer: the
         // resume path builds a fresh output with a full modeset anyway.
         self.kms_generation = self.kms_generation.wrapping_add(1);
@@ -322,6 +337,7 @@ impl HeadlessBackend {
         self.kms_source = Some(token);
         self.suspended_mode = None;
         self.suspended_connector = None;
+        self.suspended_modes = None;
         self.reset_damage(output);
         Ok(())
     }
@@ -347,6 +363,7 @@ impl HeadlessBackend {
         self.vkms = Some(kms);
         self.suspended_mode = None;
         self.suspended_connector = None;
+        self.suspended_modes = None;
         self.reset_damage(output);
         Ok(())
     }
@@ -950,6 +967,8 @@ fn init_named_output(size: (i32, i32), refresh: i32, vkms: Option<VkmsOutput>, g
             kms_generation: 0,
             suspended_mode: None,
             suspended_connector: None,
+            #[cfg(feature = "native-session")]
+            suspended_modes: None,
             pending_presentation: None,
             fatal: false,
             recovery: RecoveryBudget::default(),
@@ -1166,6 +1185,16 @@ pub fn schedule_virtual_frames(state: &mut State) -> Result<(), String> {
 mod tests {
     use super::{accepts_kms_event, rgba_to_xrgb, FramePacer};
     use std::time::{Duration, Instant};
+
+    #[cfg(feature = "native-session")]
+    #[test]
+    fn output_management_keeps_the_last_native_offers_without_a_drm_fd() {
+        let (mut backend, _) = super::init((800, 600), 60_000).expect("pixman backend");
+        assert_eq!(backend.native_mode_choices(), None);
+        let offer = super::OfferedMode { spec: ((1920, 1080), 59_940), preferred: true };
+        backend.suspended_modes = Some(vec![offer]);
+        assert_eq!(backend.native_mode_choices(), Some(vec![offer]));
+    }
 
     #[test]
     fn clean_outputs_do_not_arm_and_dirty_requests_coalesce() {

@@ -33,7 +33,7 @@ use smithay::{
     wayland::fractional_scale::with_fractional_scale,
 };
 
-use crate::{output_config::AdaptiveSyncMode, state::State};
+use crate::{drm_probe::plan::OfferedMode, output_config::AdaptiveSyncMode, state::State};
 use validation::{add_plan, resolve_kms_mode, validate_plan, validate_fixed_target, Head, ModeSpec, Plan, PlanError};
 
 #[derive(Clone, PartialEq)]
@@ -61,6 +61,21 @@ fn mode_spec(mode: Mode) -> ModeSpec {
     (mode.size.w, mode.size.h, mode.refresh)
 }
 
+fn protocol_modes(output: &Output, offered: Option<Vec<OfferedMode>>) -> (Vec<ModeSpec>, Option<ModeSpec>) {
+    let Some(offered) = offered else {
+        return (output.modes().into_iter().map(mode_spec).collect(), output.preferred_mode().map(mode_spec));
+    };
+    let mut preferred = None;
+    let mut modes = Vec::with_capacity(offered.len());
+    for mode in offered {
+        let ((w, h), refresh) = mode.spec;
+        let spec = (w, h, refresh);
+        if mode.preferred && preferred.is_none() { preferred = Some(spec); }
+        modes.push(spec);
+    }
+    (modes, preferred)
+}
+
 fn snapshots(state: &State) -> Vec<Snapshot> {
     std::iter::once(&state.output)
         .chain(state.extra_outputs.iter().map(|extra| &extra.output))
@@ -71,6 +86,8 @@ fn snapshots(state: &State) -> Vec<Snapshot> {
                 .output_geometry(output)
                 .map_or_else(|| output.current_location(), |geometry| geometry.loc);
             let (vrr_capable, vrr_enabled) = state.output_vrr(output);
+            let offered = state.output_backend(output).and_then(|backend| backend.native_mode_choices());
+            let (modes, preferred) = protocol_modes(output, offered);
             Snapshot {
                 vrr_capable,
                 vrr_enabled,
@@ -81,8 +98,8 @@ fn snapshots(state: &State) -> Vec<Snapshot> {
                 physical_size: (physical.size.w, physical.size.h),
                 make: physical.make,
                 model: physical.model,
-                modes: output.modes().into_iter().map(mode_spec).collect(),
-                preferred: output.preferred_mode().map(mode_spec),
+                modes,
+                preferred,
                 current: output.current_mode().map(mode_spec),
                 enabled: state.space.outputs().any(|mapped| mapped == output),
                 position: (position.x, position.y),
@@ -654,31 +671,20 @@ fn finish_configuration(
     // mode or enabled-state change alone cannot fulfill that hardware
     // request. Test and Apply must reject it before any head is mutated.
     // Native displays accept any mode they offer.
-    if pending.plans.iter().any(|(index, plan)| {
+    let mut steps = Vec::new();
+    for (index, plan) in &pending.plans {
         let row = &current[*index];
         if row.reconfigurable {
-            plan.enabled && resolve_kms_mode(&row.modes, row.current, plan).is_none()
-        } else {
-            !validate_fixed_target(row.enabled, row.current, plan)
+            let Some(step) = HardwareStep::from_plan(row, plan) else {
+                resource.failed();
+                return;
+            };
+            steps.push(step);
+        } else if !validate_fixed_target(row.enabled, row.current, plan) {
+            resource.failed();
+            return;
         }
-    }) {
-        resource.failed();
-        return;
     }
-    // Hardware steps for native displays, decided before anything changes.
-    let mut steps: Vec<HardwareStep> = pending.plans.iter()
-        .filter(|(index, _)| current[*index].reconfigurable)
-        .map(|(index, plan)| {
-            let row = &current[*index];
-            HardwareStep {
-                output: row.output.clone(),
-                was_enabled: row.enabled,
-                enabled: plan.enabled,
-                current: row.current,
-                target: if plan.enabled { resolve_kms_mode(&row.modes, row.current, plan) } else { None },
-            }
-        })
-        .collect();
     // Light displays before turning others off, so the output that takes over
     // the primary role is already in the layout when the primary goes dark.
     steps.sort_by_key(|step| !step.enabled);
@@ -773,8 +779,25 @@ struct HardwareStep {
     output: Output,
     was_enabled: bool,
     enabled: bool,
-    current: Option<ModeSpec>,
     target: Option<ModeSpec>,
+}
+
+impl HardwareStep {
+    fn from_plan(row: &Snapshot, plan: &Plan) -> Option<Self> {
+        // Enabling may negotiate a different mode. Only an explicit request
+        // asks the backend to switch away from the mode it just negotiated.
+        let target = if plan.enabled && (plan.mode.is_some() || plan.custom_mode.is_some()) {
+            Some(resolve_kms_mode(&row.modes, plan)?)
+        } else {
+            None
+        };
+        Some(Self {
+            output: row.output.clone(),
+            was_enabled: row.enabled,
+            enabled: plan.enabled,
+            target,
+        })
+    }
 }
 
 /// Turn displays on or off and switch modes. Stops at the first failure and
@@ -791,7 +814,11 @@ fn apply_hardware_steps(state: &mut State, steps: &[HardwareStep]) -> Result<(),
             }
             done.push(Done::Enabled(step.output.clone(), step.was_enabled));
         }
-        if let (true, Some(target), Some(current)) = (step.enabled, step.target, step.current) {
+        if let Some(target) = step.target {
+            let Some(current) = step.output.current_mode().map(mode_spec) else {
+                result = Err("enabled output has no current mode".into());
+                break;
+            };
             if target != current {
                 if let Err(err) = state.switch_output_mode(&step.output, target) {
                     result = Err(err);
@@ -1027,6 +1054,39 @@ mod tests {
     use super::*;
 
     #[test]
+    fn reprobed_inventory_replaces_boot_modes_and_preference_even_when_empty() {
+        let server = crate::test_support::TestServer::new();
+        let output = &server.state.output;
+        assert_eq!(protocol_modes(output, None), (vec![(800, 600, 60_000)], Some((800, 600, 60_000))));
+        let offered = vec![
+            OfferedMode { spec: ((1280, 720), 60_000), preferred: false },
+            OfferedMode { spec: ((1920, 1080), 59_940), preferred: true },
+        ];
+        assert_eq!(protocol_modes(output, Some(offered)),
+            (vec![(1280, 720, 60_000), (1920, 1080, 59_940)], Some((1920, 1080, 59_940))));
+        assert_eq!(protocol_modes(output, Some(vec![])), (vec![], None));
+    }
+
+    #[test]
+    fn enable_honors_an_explicit_mode_but_keeps_the_negotiated_mode_when_unspecified() {
+        let mut server = crate::test_support::TestServer::new();
+        let mut before = snapshots(&server.state).remove(0);
+        before.enabled = false;
+        let implicit = Plan { enabled: true, ..Plan::default() };
+        let explicit = Plan { mode: before.current, ..implicit.clone() };
+        let explicit = HardwareStep::from_plan(&before, &explicit).expect("advertised mode");
+        let implicit = HardwareStep::from_plan(&before, &implicit).expect("unspecified mode");
+
+        // Model the already relit output. Its new mode differs from the one
+        // captured by the configuration, and this fixed backend cannot switch back.
+        let negotiated = Mode { size: (640, 480).into(), refresh: 60_000 };
+        before.output.change_current_state(Some(negotiated), None, None, None);
+        assert!(apply_hardware_steps(&mut server.state, &[implicit]).is_ok());
+        assert!(apply_hardware_steps(&mut server.state, &[explicit]).is_err());
+        assert_eq!(before.output.current_mode(), Some(negotiated));
+    }
+
+    #[test]
     fn transform_conversion_roundtrips_all_eight_variants() {
         for (wayland, smithay) in [
             (wl_output::Transform::Normal, Transform::Normal),
@@ -1102,10 +1162,9 @@ mod validation {
         plan.mode.map_or(true, |mode| mode == (w,h,r))
     }
 
-    /// The mode a plan asks of a native display: an advertised mode, a custom
-    /// mode equal in size to an advertised one (refresh 0 picks the fastest
-    /// of that size), or the current mode. `None` if it is not offered.
-    pub(super) fn resolve_kms_mode(modes: &[ModeSpec], current: Option<ModeSpec>, plan: &Plan) -> Option<ModeSpec> {
+    /// Resolve an explicit native mode request against the advertised modes.
+    /// A custom refresh of zero picks the fastest mode of the requested size.
+    pub(super) fn resolve_kms_mode(modes: &[ModeSpec], plan: &Plan) -> Option<ModeSpec> {
         if let Some(mode) = plan.mode {
             return modes.contains(&mode).then_some(mode);
         }
@@ -1114,7 +1173,7 @@ mod validation {
                 .filter(|&(w, h, r)| w == width && h == height && (refresh == 0 || r == refresh))
                 .max_by_key(|&(_, _, r)| r);
         }
-        current
+        None
     }
 
     pub(super) fn validate_plan(
@@ -1240,15 +1299,14 @@ mod validation {
         fn native_display_accepts_only_modes_it_offers() {
             let modes = [(1920, 1080, 60_000), (1920, 1080, 144_000), (1280, 720, 60_000)];
             let current = Some((1920, 1080, 60_000));
-            let pick = |plan: Plan| resolve_kms_mode(&modes, current, &plan);
-            assert_eq!(pick(enabled()), current);
+            let pick = |plan: Plan| resolve_kms_mode(&modes, &plan);
+            assert_eq!(pick(enabled()), None);
             assert_eq!(pick(Plan { mode: Some((1280, 720, 60_000)), ..enabled() }), Some((1280, 720, 60_000)));
             assert_eq!(pick(Plan { mode: Some((2560, 1440, 60_000)), ..enabled() }), None);
             assert_eq!(pick(Plan { custom_mode: Some((1920, 1080, 0)), ..enabled() }), Some((1920, 1080, 144_000)));
             assert_eq!(pick(Plan { custom_mode: Some((1920, 1080, 60_000)), ..enabled() }), current);
             assert_eq!(pick(Plan { custom_mode: Some((1920, 1080, 75_000)), ..enabled() }), None);
             assert_eq!(pick(Plan { custom_mode: Some((800, 600, 0)), ..enabled() }), None);
-            assert_eq!(resolve_kms_mode(&modes, None, &enabled()), None);
         }
 
         #[test]
