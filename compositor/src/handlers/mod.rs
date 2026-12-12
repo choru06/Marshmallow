@@ -204,7 +204,7 @@ impl State {
         };
         window_scale
             .or_else(layer_scale)
-            .unwrap_or_else(|| self.output.current_scale().fractional_scale())
+            .unwrap_or_else(|| self.layout_primary().current_scale().fractional_scale())
     }
 }
 delegate_fractional_scale!(State);

@@ -145,6 +145,9 @@ pub struct State {
     /// Decoded cursor images per output slot (0 = primary), keyed by request.
     pub(crate) hw_cursor_images: std::collections::HashMap<usize, (u64, Option<crate::xcursor::XCursorImage>)>,
     pub primary_lock_epoch: Option<u64>,
+    /// Why the primary output is turned off, if it is: by output
+    /// management, or by a closed laptop lid.
+    pub(crate) primary_off: crate::backend::PrimaryOff,
     pub space: Space<Window>,
     pub stack: Stack<Window>,
     /// Coalesce membership/geometry changes until event-loop refresh.
@@ -195,6 +198,8 @@ pub struct State {
     pub requested_layer: Option<WlSurface>,
     /// Usable area at the last layout pass, to detect exclusive-zone changes.
     pub usable_area: Rectangle<i32, Logical>,
+    /// Usable areas of the extra outputs at the last layout pass.
+    pub(crate) extra_usable_areas: Vec<Rectangle<i32, Logical>>,
 
     // Session lock
     pub lock: LockState,
@@ -501,6 +506,7 @@ impl State {
             vrr_failed: Default::default(),
             hw_cursor_images: Default::default(),
             primary_lock_epoch: None,
+            primary_off: Default::default(),
             space,
             stack,
             auto_layout_dirty: false,
@@ -541,6 +547,7 @@ impl State {
             requested_window_focus: None,
             requested_layer: None,
             usable_area,
+            extra_usable_areas: Vec::new(),
             lock: LockState::Unlocked,
             lock_epoch: 0,
             lock_surface: None,
@@ -677,8 +684,12 @@ impl State {
         let name = output.name();
         self.output_power.output_removed(&name);
         self.gamma_control.output_removed(&name);
-        self.space.unmap_output(output);
-        self.rescue_offscreen_windows();
+        self.take_output_out_of_layout(output);
+        if self.space.outputs().next().is_some() {
+            // Maximized, fullscreen and snapped windows that moved over
+            // take the size of the output they are on now.
+            self.output_layout_changed();
+        }
         crate::handlers::output_management::sync_outputs(self);
         crate::handlers::screencopy::prune_outputs(self);
         self.needs_redraw = true;

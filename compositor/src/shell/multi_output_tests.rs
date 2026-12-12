@@ -132,3 +132,360 @@ fn move_focused_to_output_relocates_the_window_and_back() {
     server.state.run_action(Action::MoveToOutput { next: false });
     assert_eq!(location(&server, &window), (100, 100).into());
 }
+
+fn extra_output(server: &TestServer) -> smithay::output::Output {
+    server.state.extra_outputs[0].output.clone()
+}
+
+fn window_rect(server: &TestServer, window: &TestWindow) -> smithay::utils::Rectangle<i32, Logical> {
+    server.state.space.element_geometry(&window.window).expect("mapped window")
+}
+
+fn contained(outer: smithay::utils::Rectangle<i32, Logical>, inner: smithay::utils::Rectangle<i32, Logical>) -> bool {
+    inner.loc.x >= outer.loc.x && inner.loc.y >= outer.loc.y
+        && inner.loc.x + inner.size.w <= outer.loc.x + outer.size.w
+        && inner.loc.y + inner.size.h <= outer.loc.y + outer.size.h
+}
+
+#[test]
+fn window_output_follows_the_larger_overlap_and_hidden_location() {
+    let mut server = two_outputs();
+    let mut client = server.connect();
+    let window = server.window(&mut client, 200, 150);
+    let extra = extra_output(&server);
+    // 120 of 200 pixels on the right-hand output.
+    place(&mut server, &window, 720, 100);
+    assert_eq!(server.state.window_output(&window.window), extra);
+    assert_eq!(server.state.window_output_geometry(&window.window), server.state.output_rect(&extra));
+    // An even split goes to the output that holds the window's centre.
+    place(&mut server, &window, 700, 100);
+    assert_eq!(server.state.window_output(&window.window), extra);
+    place(&mut server, &window, 699, 100);
+    assert_eq!(server.state.window_output(&window.window), server.state.output);
+    place(&mut server, &window, 640, 100);
+    assert_eq!(server.state.window_output(&window.window), server.state.output);
+    // Entirely off screen: the nearest output owns it.
+    place(&mut server, &window, 3000, 100);
+    assert_eq!(server.state.window_output(&window.window), extra);
+    place(&mut server, &window, -3000, 100);
+    assert_eq!(server.state.window_output(&window.window), server.state.output);
+}
+
+#[test]
+fn new_window_opens_on_the_output_under_the_pointer() {
+    let mut server = two_outputs();
+    let mut client = server.connect();
+    let extra = extra_output(&server);
+    server.pointer_motion((1000.0, 100.0).into());
+    let window = server.window(&mut client, 200, 150);
+    let rect = window_rect(&server, &window);
+    let usable = server.state.output_usable_area(&extra);
+    assert!(contained(usable, rect), "window {rect:?} must open inside {usable:?}");
+    assert_eq!(server.state.window_output(&window.window), extra);
+    // Centred on that output, as it would be on the primary output.
+    assert_eq!(rect.loc, (usable.loc.x + (usable.size.w - 200) / 2, usable.loc.y + (usable.size.h - 150) / 2).into());
+    // The client was told it may not grow beyond the narrower output.
+    let bounds = window.window.toplevel().unwrap().with_pending_state(|state| state.bounds).expect("bounds");
+    assert!(bounds.w <= 640 && bounds.h <= 480, "{bounds:?}");
+
+    server.pointer_motion((100.0, 100.0).into());
+    let primary = server.window(&mut client, 200, 150);
+    assert_eq!(server.state.window_output(&primary.window), server.state.output);
+    assert!(contained(server.state.usable_area(), window_rect(&server, &primary)));
+}
+
+#[test]
+fn new_window_follows_focus_when_the_pointer_is_off_screen() {
+    let mut server = two_outputs();
+    let mut client = server.connect();
+    let extra = extra_output(&server);
+    let first = server.window(&mut client, 200, 150);
+    place(&mut server, &first, 1000, 100);
+    server.state.activate_window(&first.window);
+    server.pointer_motion((-500.0, -500.0).into());
+    let second = server.window(&mut client, 200, 150);
+    assert_eq!(server.state.window_output(&second.window), extra);
+    assert!(contained(server.state.output_usable_area(&extra), window_rect(&server, &second)));
+}
+
+#[test]
+fn dialog_opens_on_its_parent_output() {
+    let mut server = two_outputs();
+    let mut client = server.connect();
+    let extra = extra_output(&server);
+    server.pointer_motion((1000.0, 100.0).into());
+    let parent = server.window(&mut client, 300, 200);
+    assert_eq!(server.state.window_output(&parent.window), extra);
+    server.pointer_motion((100.0, 100.0).into());
+    let toplevel = parent.toplevel.clone();
+    let dialog = server.window_with_parent(&mut client, 120, 80, Some(&toplevel));
+    assert_eq!(server.state.window_output(&dialog.window), extra);
+    assert!(contained(server.state.output_usable_area(&extra), window_rect(&server, &dialog)));
+}
+
+#[test]
+fn maximize_before_first_map_uses_the_new_window_output() {
+    let mut server = two_outputs();
+    let mut client = server.connect();
+    let extra = extra_output(&server);
+    server.pointer_motion((1000.0, 100.0).into());
+    let qh = client.queue.handle();
+    let surface = client.data.compositor.as_ref().expect("wl_compositor").create_surface(&qh, ());
+    let xdg = client.data.wm_base.as_ref().expect("xdg_wm_base").get_xdg_surface(&surface, &qh, ());
+    let toplevel = xdg.get_toplevel(&qh, ());
+    toplevel.set_maximized();
+    surface.commit();
+    server.roundtrip(&mut client);
+    let usable = server.state.output_usable_area(&extra);
+    assert_eq!(client.latest_toplevel_size(&toplevel), Some((usable.size.w, usable.size.h)));
+    xdg.ack_configure(client.latest_configure(&xdg));
+    // The pointer moving away before the first buffer does not move the window.
+    server.pointer_motion((100.0, 100.0).into());
+    let buffer = server.buffer(&client, usable.size.w, usable.size.h);
+    xdg.set_window_geometry(0, 0, usable.size.w, usable.size.h);
+    surface.attach(Some(&buffer), 0, 0);
+    surface.damage_buffer(0, 0, usable.size.w, usable.size.h);
+    surface.commit();
+    server.roundtrip(&mut client);
+    let server_surface = server.surface(&client, &surface);
+    let window = server.state.window_for_surface(&server_surface).expect("mapped window");
+    assert_eq!(server.state.space.element_location(&window), Some(usable.loc));
+    assert_eq!(server.state.window_output(&window), extra);
+}
+
+fn pending_size(window: &TestWindow) -> Option<smithay::utils::Size<i32, Logical>> {
+    window.window.toplevel().expect("toplevel").with_pending_state(|state| state.size)
+}
+
+fn snap_target(
+    server: &TestServer,
+    window: &TestWindow,
+    output: &smithay::output::Output,
+    side: crate::wm::geometry::SnapSide,
+) -> smithay::utils::Rectangle<i32, Logical> {
+    let appearance = &server.state.config.appearance;
+    let rect = crate::wm::geometry::snap_rect_with_gaps(
+        server.state.output_usable_area(output),
+        side,
+        crate::shell::window_frame_limits(&window.window),
+        appearance.inner_gap,
+        appearance.outer_gap,
+    )
+    .expect("snap fits");
+    crate::shell::ssd_client_rect(&window.window, rect, false)
+}
+
+#[test]
+fn maximize_uses_the_window_output_and_restores_there() {
+    let mut server = two_outputs();
+    let mut client = server.connect();
+    let extra = extra_output(&server);
+    let window = server.window(&mut client, 200, 150);
+    place(&mut server, &window, 1000, 100);
+    server.state.activate_window(&window.window);
+
+    server.state.set_maximized(&window.window, true);
+    let usable = server.state.output_usable_area(&extra);
+    assert_eq!(location(&server, &window), usable.loc);
+    assert_eq!(pending_size(&window), Some(usable.size));
+    // A layout pass keeps it maximized on the same output.
+    server.state.output_layout_changed();
+    assert_eq!(location(&server, &window), usable.loc);
+    assert_eq!(pending_size(&window), Some(usable.size));
+
+    server.state.set_maximized(&window.window, false);
+    assert_eq!(location(&server, &window), (1000, 100).into());
+}
+
+#[test]
+fn fullscreen_uses_the_window_output_or_the_requested_one() {
+    let mut server = two_outputs();
+    let mut client = server.connect();
+    let extra = extra_output(&server);
+    let primary = server.state.output.clone();
+    let window = server.window(&mut client, 200, 150);
+    place(&mut server, &window, 1000, 100);
+    server.state.activate_window(&window.window);
+
+    server.state.set_fullscreen(&window.window, true);
+    let output = server.state.output_rect(&extra);
+    assert_eq!(location(&server, &window), output.loc);
+    assert_eq!(pending_size(&window), Some(output.size));
+    // Only the output it covers treats it as fullscreen.
+    assert_eq!(server.state.fullscreen_window_on(&extra), Some(window.window.clone()));
+    assert_eq!(server.state.fullscreen_window_on(&primary), None);
+
+    // A fullscreen client may move itself to another output.
+    server.state.set_fullscreen_on(&window.window, true, Some(&primary));
+    let output = server.state.output_rect(&primary);
+    assert_eq!(location(&server, &window), output.loc);
+    assert_eq!(pending_size(&window), Some(output.size));
+    assert_eq!(server.state.fullscreen_window_on(&primary), Some(window.window.clone()));
+    assert_eq!(server.state.fullscreen_window_on(&extra), None);
+
+    server.state.set_fullscreen(&window.window, false);
+    assert_eq!(location(&server, &window), (1000, 100).into());
+    assert_eq!(server.state.fullscreen_window_on(&primary), None);
+}
+
+#[test]
+fn fullscreen_request_on_a_named_output_moves_a_floating_window() {
+    let mut server = two_outputs();
+    let mut client = server.connect();
+    let extra = extra_output(&server);
+    let window = server.window(&mut client, 200, 150);
+    place(&mut server, &window, 100, 100);
+    server.state.activate_window(&window.window);
+    server.state.set_fullscreen_on(&window.window, true, Some(&extra));
+    let output = server.state.output_rect(&extra);
+    assert_eq!(location(&server, &window), output.loc);
+    assert_eq!(pending_size(&window), Some(output.size));
+    server.state.set_fullscreen(&window.window, false);
+    assert_eq!(location(&server, &window), (100, 100).into());
+}
+
+#[test]
+fn keyboard_snap_tiles_on_the_window_output() {
+    use crate::wm::geometry::SnapSide;
+    let mut server = two_outputs();
+    let mut client = server.connect();
+    let extra = extra_output(&server);
+    let primary = server.state.output.clone();
+    let window = server.window(&mut client, 200, 150);
+    place(&mut server, &window, 1000, 100);
+    server.state.activate_window(&window.window);
+
+    server.state.snap_window(&window.window, SnapSide::Left);
+    let target = snap_target(&server, &window, &extra, SnapSide::Left);
+    assert!(server.state.is_snapped(&window.window));
+    assert_eq!(location(&server, &window), target.loc);
+    assert_eq!(pending_size(&window), Some(target.size));
+    // The chooser is only offered on the primary output.
+    assert!(!server.state.can_offer_snap_assist());
+    // Layout passes keep the snap on its output.
+    server.state.output_layout_changed();
+    assert_eq!(location(&server, &window), target.loc);
+    assert_eq!(pending_size(&window), Some(target.size));
+
+    // Snapping a window on the primary output is unchanged.
+    let other = server.window(&mut client, 200, 150);
+    place(&mut server, &other, 100, 100);
+    server.state.activate_window(&other.window);
+    server.state.snap_window(&other.window, SnapSide::Right);
+    let target = snap_target(&server, &other, &primary, SnapSide::Right);
+    assert_eq!(location(&server, &other), target.loc);
+    assert_eq!(pending_size(&other), Some(target.size));
+}
+
+#[test]
+fn keyboard_presets_use_the_window_output() {
+    let mut server = two_outputs();
+    let mut client = server.connect();
+    let extra = extra_output(&server);
+    let window = server.window(&mut client, 200, 150);
+    place(&mut server, &window, 1000, 100);
+    server.state.activate_window(&window.window);
+    for anchor in [
+        crate::wm::geometry::FloatingAnchor::TopLeft,
+        crate::wm::geometry::FloatingAnchor::BottomRight,
+    ] {
+        let (_, origin) = server.state.floating_anchor_target(anchor).expect("anchor target");
+        let rect = smithay::utils::Rectangle::new(origin, (200, 150).into());
+        assert!(contained(server.state.output_usable_area(&extra), rect), "{anchor:?} {rect:?}");
+    }
+}
+
+#[test]
+fn dragging_onto_another_output_edge_snaps_on_that_output() {
+    use crate::wm::geometry::SnapSide;
+    const LEFT: u32 = 0x110;
+    let mut server = two_outputs();
+    let mut client = server.connect();
+    let extra = extra_output(&server);
+    let window = server.window(&mut client, 400, 150);
+    // The press below grabs the window 350 px from its left edge.
+    place(&mut server, &window, -250, 50);
+    let serial = server.pointer_press(&window.server_surface, LEFT);
+    window.toplevel._move(client.data.seat.as_ref().expect("seat"), serial.into());
+    server.roundtrip(&mut client);
+
+    // The window can follow the pointer onto the other output.
+    server.pointer_motion((1000.0, 240.0).into());
+    assert_eq!(server.state.window_output(&window.window), extra);
+
+    // Most of the window is back over the primary output, but the pointer
+    // is on the other output's left edge, so the snap lands there.
+    server.pointer_motion((805.0, 240.0).into());
+    let target = snap_target(&server, &window, &extra, SnapSide::Left);
+    assert_eq!(server.state.snap_preview_rect().map(|rect| rect.loc), Some(target.loc));
+    server.pointer_release(LEFT);
+    assert!(server.state.is_snapped(&window.window));
+    assert_eq!(location(&server, &window), target.loc);
+    assert_eq!(pending_size(&window), Some(target.size));
+}
+
+mod layer_output {
+    use smithay::{desktop::{layer_map_for_output, WindowSurfaceType}, output::Output};
+    use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::Layer;
+
+    use super::two_outputs;
+    use crate::test_support::TestServer;
+
+    fn map_layer_without_output(server: &mut TestServer) -> Vec<Output> {
+        let mut shell = server.connect();
+        let qh = shell.queue.handle();
+        let root = shell.data.compositor.as_ref().unwrap().create_surface(&qh, ());
+        let layer = shell.data.layer_shell.as_ref().unwrap().get_layer_surface(
+            &root, None, Layer::Top, "no-output".into(), &qh, (),
+        );
+        layer.set_size(100, 30);
+        root.commit();
+        server.roundtrip(&mut shell);
+        let (_, serial, width, height) = shell.data.layer_configures.last().unwrap();
+        layer.ack_configure(*serial);
+        let buffer = server.buffer(&shell, *width as i32, *height as i32);
+        root.attach(Some(&buffer), 0, 0);
+        root.commit();
+        server.roundtrip(&mut shell);
+        let server_root = server.surface(&shell, &root);
+        let mut outputs = vec![server.state.output.clone()];
+        outputs.extend(server.state.extra_outputs.iter().map(|extra| extra.output.clone()));
+        outputs
+            .into_iter()
+            .filter(|output| {
+                layer_map_for_output(output)
+                    .layer_for_surface(&server_root, WindowSurfaceType::TOPLEVEL)
+                    .is_some()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_layer_surface_without_an_output_opens_under_the_pointer() {
+        let mut server = two_outputs();
+        let extra = server.state.extra_outputs[0].output.clone();
+        server.pointer_motion((1000.0, 200.0).into());
+        assert_eq!(map_layer_without_output(&mut server), vec![extra]);
+    }
+
+    #[test]
+    fn a_layer_surface_without_an_output_stays_on_the_primary_output_by_default() {
+        let mut server = two_outputs();
+        let primary = server.state.output.clone();
+        server.pointer_motion((100.0, 100.0).into());
+        assert_eq!(map_layer_without_output(&mut server), vec![primary]);
+    }
+
+    #[test]
+    fn a_layer_surface_without_an_output_follows_the_focused_window_when_the_pointer_is_off_screen() {
+        let mut server = two_outputs();
+        let extra = server.state.extra_outputs[0].output.clone();
+        let mut client = server.connect();
+        let window = server.window(&mut client, 200, 150);
+        super::place(&mut server, &window, 1000, 100);
+        server.state.activate_window(&window.window);
+        server.pointer_motion((-500.0, -500.0).into());
+        assert_eq!(server.state.focused_window().as_ref(), Some(&window.window));
+        assert_eq!(map_layer_without_output(&mut server), vec![extra]);
+    }
+}

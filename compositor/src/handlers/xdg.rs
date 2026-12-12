@@ -11,6 +11,7 @@ use smithay::{
         find_popup_root_surface, PopupKeyboardGrab, PopupKind, PopupManager, PopupPointerGrab, Window,
     },
     input::{pointer::Focus, Seat},
+    output::Output,
     reexports::{
         wayland_protocols::xdg::{
             decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode as DecorationMode,
@@ -45,8 +46,12 @@ impl XdgShellHandler for State {
     }
 
     fn new_toplevel(&mut self, surface: ToplevelSurface) {
+        let window = Window::new_wayland_window(surface.clone());
+        // Choose the output now so the bounds, an early maximize or
+        // fullscreen request and the final placement all use the same one.
+        self.remember_new_window_output(&window);
         // Advertised with the initial configure so clients never open oversized.
-        let bounds = self.toplevel_bounds();
+        let bounds = self.toplevel_bounds(&window);
         surface.with_pending_state(|state| {
             state.bounds = Some(bounds);
             // Smithay's default also includes WindowMenu, which we do not implement.
@@ -57,7 +62,7 @@ impl XdgShellHandler for State {
             ]);
         });
         // Mapped on the first commit with a buffer (see `handle_xdg_commit`).
-        self.unmapped.push(Window::new_wayland_window(surface));
+        self.unmapped.push(window);
     }
 
     fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
@@ -68,6 +73,13 @@ impl XdgShellHandler for State {
 
     fn parent_changed(&mut self, surface: ToplevelSurface) {
         if let Some(window) = self.window_for_surface(surface.wl_surface()) {
+            // A dialog set up before its first configure opens next to its
+            // parent rather than where the pointer happens to be.
+            if !surface.is_initial_configure_sent() && self.unmapped.contains(&window) {
+                self.remember_new_window_output(&window);
+                let bounds = self.toplevel_bounds(&window);
+                surface.with_pending_state(|state| state.bounds = Some(bounds));
+            }
             self.toplevel_parent_changed(&window);
         }
     }
@@ -180,7 +192,7 @@ impl XdgShellHandler for State {
             Some(window) if self.stack.contains(&window) => self.set_maximized(&window, true),
             _ => {
                 let size = self.window_for_surface(surface.wl_surface())
-                    .map(|window| ssd_client_rect(&window, self.usable_area(), window_is_fullscreen(&window)).size)
+                    .map(|window| ssd_client_rect(&window, self.window_usable_area(&window), window_is_fullscreen(&window)).size)
                     .unwrap_or_else(|| self.usable_area().size);
                 surface.with_pending_state(|state| {
                     state.states.set(xdg_toplevel::State::Maximized);
@@ -208,12 +220,19 @@ impl XdgShellHandler for State {
         }
     }
 
-    fn fullscreen_request(&mut self, surface: ToplevelSurface, _output: Option<WlOutput>) {
-        // Stage 0 has exactly one output, so the requested output is irrelevant.
+    fn fullscreen_request(&mut self, surface: ToplevelSurface, output: Option<WlOutput>) {
+        // A client may name the output; an unknown or unmapped one is ignored.
+        let output = output.as_ref().and_then(Output::from_resource)
+            .filter(|output| self.space.output_geometry(output).is_some());
         match self.window_for_surface(surface.wl_surface()) {
-            Some(window) if self.stack.contains(&window) => self.set_fullscreen(&window, true),
+            Some(window) if self.stack.contains(&window) => self.set_fullscreen_on(&window, true, output.as_ref()),
             _ => {
-                let size = self.output_geometry().size;
+                let window = self.window_for_surface(surface.wl_surface());
+                if let (Some(window), Some(output)) = (&window, &output) {
+                    self.remember_window_output(window, output);
+                }
+                let size = window
+                    .map_or_else(|| self.output_geometry().size, |window| self.window_output_geometry(&window).size);
                 surface.with_pending_state(|state| {
                     state.states.set(xdg_toplevel::State::Fullscreen);
                     state.size = Some(size);
@@ -304,14 +323,15 @@ impl State {
         }
     }
 
-    /// Maximum toplevel size sent as `xdg_toplevel.configure_bounds`.
-    fn toplevel_bounds(&self) -> smithay::utils::Size<i32, smithay::utils::Logical> {
-        let size = self.usable_area().size;
+    /// Maximum toplevel size sent as `xdg_toplevel.configure_bounds`: the
+    /// usable area of the output the window is on or opens on.
+    fn toplevel_bounds(&self, window: &Window) -> smithay::utils::Size<i32, smithay::utils::Logical> {
+        let size = self.window_usable_area(window).size;
         (size.w.max(1), size.h.max(1)).into()
     }
 
     fn window_toplevel_bounds(&self, window: &Window) -> smithay::utils::Size<i32, smithay::utils::Logical> {
-        ssd_client_rect(window, smithay::utils::Rectangle::new((0, 0).into(), self.toplevel_bounds()), false).size
+        ssd_client_rect(window, smithay::utils::Rectangle::new((0, 0).into(), self.toplevel_bounds(window)), false).size
     }
 
     /// Re-advertise `configure_bounds` after the usable output area changed.
@@ -347,8 +367,8 @@ impl State {
         let Some(toplevel) = window.toplevel() else { return; };
         let fullscreen = window_is_fullscreen(window);
         let bounds = self.window_toplevel_bounds(window);
-        let size = if fullscreen { Some(self.output_geometry().size) }
-            else if window_is_maximized(window) { Some(ssd_client_rect(window, self.usable_area(), false).size) }
+        let size = if fullscreen { Some(self.window_output_geometry(window).size) }
+            else if window_is_maximized(window) { Some(ssd_client_rect(window, self.window_usable_area(window), false).size) }
             else { None };
         let changed = toplevel.with_pending_state(|state| {
             let changed = state.bounds != Some(bounds) || size.is_some_and(|size| state.size != Some(size));
@@ -378,8 +398,8 @@ impl State {
                     || effect.maximized.is_some() || effect.size.is_some()
                 {
                     use crate::window_rules::InitialMode;
-                    let fullscreen_size = self.output_geometry().size;
-                    let maximized_size = ssd_client_rect(&window, self.usable_area(), false).size;
+                    let fullscreen_size = self.window_output_geometry(&window).size;
+                    let maximized_size = ssd_client_rect(&window, self.window_usable_area(&window), false).size;
                     toplevel.with_pending_state(|state| {
                         let client_maximized = state.states.contains(xdg_toplevel::State::Maximized);
                         let client_fullscreen = state.states.contains(xdg_toplevel::State::Fullscreen);

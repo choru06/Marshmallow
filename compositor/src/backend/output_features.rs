@@ -83,7 +83,6 @@ impl State {
         if !outputs.iter().any(|output| self.output_backend(output).is_some_and(HeadlessBackend::vrr_capable)) {
             return;
         }
-        let fullscreen = self.top_fullscreen_window();
         let locked = self.lock.is_locked();
         let mut changed = false;
         for output in outputs {
@@ -91,7 +90,8 @@ impl State {
             if self.vrr_failed.contains(&name) {
                 continue;
             }
-            let active = fullscreen.as_ref().is_some_and(|window| self.space.outputs_for_element(window).contains(&output));
+            let active = self.fullscreen_window_on(&output)
+                .is_some_and(|window| self.space.outputs_for_element(&window).contains(&output));
             let mode = self.adaptive_sync_mode(&name);
             let Some(backend) = self.output_backend_mut(&output).filter(|backend| backend.vrr_capable()) else { continue };
             let want = crate::drm_probe::effective_vrr(mode, true, active, locked);

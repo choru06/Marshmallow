@@ -232,7 +232,10 @@ impl State {
     }
 
     pub fn configure_lock_surface(&self, surface: &LockSurface) {
-        let size = self.output_geometry().size;
+        // The primary's lock surface covers the primary display itself, even
+        // while another output holds the primary role in the layout.
+        let size = self.space.output_geometry(&self.output)
+            .map_or_else(|| self.output_geometry().size, |geometry| geometry.size);
         surface.with_pending_state(|state| {
             state.size = Some((size.w.max(1) as u32, size.h.max(1) as u32).into());
         });
@@ -240,7 +243,15 @@ impl State {
     }
 
     pub fn lock_wl_surface(&self) -> Option<&WlSurface> {
-        self.lock_surface.as_ref().into_iter()
+        // A dark primary display cannot show its lock surface, so keyboard
+        // focus goes to a surface on an output that is still in the layout.
+        let primary_shown = self.space.output_geometry(&self.output).is_some();
+        let extras = self.extra_outputs.iter()
+            .filter(|extra| self.space.output_geometry(&extra.output).is_some())
+            .filter_map(|extra| extra.lock_surface.as_ref());
+        self.lock_surface.as_ref().filter(|_| primary_shown).into_iter()
+            .chain(extras)
+            .chain(self.lock_surface.as_ref())
             .chain(self.extra_outputs.iter().filter_map(|extra| extra.lock_surface.as_ref()))
             .map(LockSurface::wl_surface)
             .find(|surface| surface.is_alive())
