@@ -99,6 +99,111 @@ pub(super) fn choose_mode(modes: &[ModeCandidate]) -> Option<usize> {
     best.map(|(index, _)| index)
 }
 
+/// A display mode as `((width, height), refresh in mHz)`.
+#[cfg_attr(not(feature = "native-session"), allow(dead_code))]
+pub(crate) type ModeSpec = ((i32, i32), i32);
+
+/// One mode a connected display offers right now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(not(feature = "native-session"), allow(dead_code))]
+pub(crate) struct OfferedMode {
+    pub(crate) spec: ModeSpec,
+    /// The display's EDID marks this mode as its native one.
+    pub(crate) preferred: bool,
+}
+
+/// A mode the user asked for in the `[[output]]` config: the size, and the
+/// refresh rate in mHz when one was given.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(not(feature = "native-session"), allow(dead_code))]
+pub(crate) struct ModeWish {
+    pub(crate) size: (i32, i32),
+    pub(crate) refresh: Option<i32>,
+}
+
+/// What a connector looks like after a hotplug event.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(not(feature = "native-session"), allow(dead_code))]
+pub(crate) enum ConnectorStatus {
+    /// Nothing is plugged in.
+    Disconnected,
+    /// Connected and still offering the exact mode the output was lit with.
+    Ready,
+    /// Connected, but the mode the output was lit with is gone, for example
+    /// because the display came back from a replug with other timings.
+    ModeMissing,
+}
+
+/// Why [`fallback_mode`] picked its mode; logged so a changed resolution or
+/// refresh rate after a replug can be traced back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(not(feature = "native-session"), allow(dead_code))]
+pub(crate) enum FallbackReason {
+    /// The mode from the user's `[[output]]` entry, at the nearest refresh
+    /// rate the display offers when that exact rate is gone.
+    Configured,
+    /// The same size and refresh rate as before, with new timings.
+    SameMode,
+    /// The same size as before at the nearest refresh rate offered.
+    SameResolution,
+    /// The display's own preferred mode.
+    Preferred,
+    /// No preferred mode: the largest one, fastest first.
+    Largest,
+}
+
+/// The offered mode of this size whose refresh rate is closest to `refresh`.
+/// A tie goes to the faster mode.
+#[cfg_attr(not(feature = "native-session"), allow(dead_code))]
+fn nearest_refresh(offered: &[OfferedMode], size: (i32, i32), refresh: i32) -> Option<ModeSpec> {
+    offered.iter()
+        .map(|mode| mode.spec)
+        .filter(|&(mode_size, mode_refresh)| mode_size == size && mode_refresh > 0)
+        .min_by_key(|&(_, mode_refresh)| {
+            ((i64::from(mode_refresh) - i64::from(refresh)).abs(), std::cmp::Reverse(mode_refresh))
+        })
+}
+
+/// Choose the mode for a display that is connected but no longer offers the
+/// mode its output was lit with. In order: the size from the user's config
+/// (its refresh rate, or the previous one, as close as offered); the same
+/// size as before at the nearest refresh rate; the display's preferred mode;
+/// the largest mode. `None` only when the display offers no usable mode, so
+/// a connected display is never left dark while it has one.
+#[cfg_attr(not(feature = "native-session"), allow(dead_code))]
+pub(crate) fn fallback_mode(
+    previous: ModeSpec,
+    configured: Option<ModeWish>,
+    offered: &[OfferedMode],
+) -> Option<(ModeSpec, FallbackReason)> {
+    let usable: Vec<OfferedMode> = offered.iter().copied()
+        .filter(|mode| mode.spec.0 .0 > 0 && mode.spec.0 .1 > 0 && mode.spec.1 > 0)
+        .collect();
+    if let Some(wish) = configured {
+        if let Some(spec) = nearest_refresh(&usable, wish.size, wish.refresh.unwrap_or(previous.1)) {
+            return Some((spec, FallbackReason::Configured));
+        }
+    }
+    if let Some(spec) = nearest_refresh(&usable, previous.0, previous.1) {
+        let reason = if spec == previous { FallbackReason::SameMode } else { FallbackReason::SameResolution };
+        return Some((spec, reason));
+    }
+    if let Some(mode) = usable.iter().find(|mode| mode.preferred) {
+        return Some((mode.spec, FallbackReason::Preferred));
+    }
+    let mut best: Option<ModeSpec> = None;
+    for mode in &usable {
+        let ((width, height), refresh) = mode.spec;
+        let score = (i64::from(width) * i64::from(height), refresh);
+        if best.map_or(true, |((best_width, best_height), best_refresh)| {
+            score > (i64::from(best_width) * i64::from(best_height), best_refresh)
+        }) {
+            best = Some(mode.spec);
+        }
+    }
+    best.map(|spec| (spec, FallbackReason::Largest))
+}
+
 /// Effective variable-refresh state. A locked session never keeps VRR active
 /// in `Fullscreen` mode; `On` is an explicit user choice and ignores it.
 pub(crate) fn effective_vrr(
@@ -249,6 +354,20 @@ pub(crate) fn plan_hotplug(
         }
     }
     plan
+}
+
+/// Connected displays that no output of this session drives, for the log
+/// line of a session that does not adopt new displays. The primary display
+/// is owned even while it is parked, so a replug never reports it as new.
+#[cfg_attr(not(feature = "native-session"), allow(dead_code))]
+pub(crate) fn unowned_connected(owned: &[OwnedConnector], connected: &[String]) -> Vec<String> {
+    let mut names: Vec<String> = connected.iter()
+        .filter(|name| !owned.iter().any(|owned| owned.name == **name))
+        .cloned()
+        .collect();
+    names.sort();
+    names.dedup();
+    names
 }
 
 /// Forget failed adoptions of displays that are no longer plugged in, so
@@ -509,5 +628,81 @@ mod tests {
         assert_eq!(next_output_position(&[(1920, 200, 1280), (0, 0, 1920)]), Some((3200, 200)));
         assert_eq!(next_output_position(&[(-1280, 0, 1280), (0, 0, 1920)]), Some((1920, 0)));
         assert_eq!(next_output_position(&[(i32::MAX - 10, 0, 1920)]), None);
+    }
+
+    fn offer(width: i32, height: i32, refresh: i32, preferred: bool) -> OfferedMode {
+        OfferedMode { spec: ((width, height), refresh), preferred }
+    }
+
+    #[test]
+    fn replugged_display_keeps_its_size_at_the_nearest_refresh_rate() {
+        // virtio-gpu: lit at its fallback 1280x800 at 75 Hz, replugged with
+        // only the EDID modes left.
+        let offered = [offer(1920, 1080, 60_000, true), offer(1280, 800, 60_000, false), offer(1280, 800, 50_000, false)];
+        assert_eq!(fallback_mode(((1280, 800), 75_000), None, &offered),
+            Some((((1280, 800), 60_000), FallbackReason::SameResolution)));
+    }
+
+    #[test]
+    fn same_mode_with_new_timings_is_taken_as_is() {
+        let offered = [offer(2560, 1440, 59_951, false), offer(2560, 1440, 144_000, true)];
+        assert_eq!(fallback_mode(((2560, 1440), 59_951), None, &offered),
+            Some((((2560, 1440), 59_951), FallbackReason::SameMode)));
+    }
+
+    #[test]
+    fn equally_close_refresh_rates_prefer_the_faster_one() {
+        let offered = [offer(1920, 1080, 50_000, false), offer(1920, 1080, 70_000, false)];
+        assert_eq!(fallback_mode(((1920, 1080), 60_000), None, &offered),
+            Some((((1920, 1080), 70_000), FallbackReason::SameResolution)));
+    }
+
+    #[test]
+    fn lost_resolution_falls_back_to_the_preferred_mode() {
+        let offered = [offer(3840, 2160, 30_000, false), offer(1920, 1080, 60_000, true), offer(1280, 720, 60_000, false)];
+        assert_eq!(fallback_mode(((2560, 1440), 60_000), None, &offered),
+            Some((((1920, 1080), 60_000), FallbackReason::Preferred)));
+    }
+
+    #[test]
+    fn without_a_preferred_mode_the_largest_and_fastest_wins() {
+        let offered = [offer(1280, 720, 60_000, false), offer(1920, 1080, 50_000, false), offer(1920, 1080, 60_000, false)];
+        assert_eq!(fallback_mode(((2560, 1440), 60_000), None, &offered),
+            Some((((1920, 1080), 60_000), FallbackReason::Largest)));
+    }
+
+    #[test]
+    fn configured_mode_wins_over_the_previous_size() {
+        let offered = [offer(1920, 1080, 60_000, true), offer(1280, 800, 60_000, false), offer(2560, 1440, 59_951, false)];
+        let wish = ModeWish { size: (2560, 1440), refresh: Some(60_000) };
+        assert_eq!(fallback_mode(((1280, 800), 75_000), Some(wish), &offered),
+            Some((((2560, 1440), 59_951), FallbackReason::Configured)));
+        // Without a configured refresh rate, the previous one is matched.
+        let offered = [offer(2560, 1440, 144_000, false), offer(2560, 1440, 75_000, false)];
+        let wish = ModeWish { size: (2560, 1440), refresh: None };
+        assert_eq!(fallback_mode(((2560, 1440), 74_000), Some(wish), &offered),
+            Some((((2560, 1440), 75_000), FallbackReason::Configured)));
+    }
+
+    #[test]
+    fn configured_size_that_is_not_offered_does_not_leave_the_display_dark() {
+        let offered = [offer(1280, 800, 60_000, false), offer(1920, 1080, 60_000, true)];
+        let wish = ModeWish { size: (3840, 2160), refresh: None };
+        assert_eq!(fallback_mode(((1280, 800), 75_000), Some(wish), &offered),
+            Some((((1280, 800), 60_000), FallbackReason::SameResolution)));
+    }
+
+    #[test]
+    fn a_display_without_usable_modes_gets_no_fallback() {
+        assert_eq!(fallback_mode(((1280, 800), 60_000), None, &[]), None);
+        let broken = [offer(0, 800, 60_000, true), offer(1280, 800, 0, true)];
+        assert_eq!(fallback_mode(((1280, 800), 60_000), None, &broken), None);
+    }
+
+    #[test]
+    fn replugged_primary_is_never_reported_as_a_new_display() {
+        let owned = [owned("Virtual-1", true, false, 10), owned("DP-1", false, true, 11)];
+        assert!(unowned_connected(&owned, &names(&["Virtual-1", "DP-1"])).is_empty());
+        assert_eq!(unowned_connected(&owned, &names(&["Virtual-1", "HDMI-A-1", "HDMI-A-1"])), ["HDMI-A-1"]);
     }
 }

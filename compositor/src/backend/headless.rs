@@ -30,6 +30,17 @@ use smithay::{
 
 use super::{buffer_age::BufferAges, kms_recovery::RecoveryBudget, Backend, PendingPresentation};
 use crate::{drm_probe::{FlipCompletion, VkmsOutput}, render, state::State};
+#[cfg(feature = "native-session")]
+use crate::drm_probe::plan::{fallback_mode, ConnectorStatus, FallbackReason, ModeSpec, ModeWish};
+
+/// A display mode chosen after the display stopped offering the previous one.
+#[cfg(feature = "native-session")]
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ModeRefit {
+    pub(crate) previous: ModeSpec,
+    pub(crate) chosen: ModeSpec,
+    pub(crate) reason: FallbackReason,
+}
 
 /// The target is declared before the renderer so GPU storage is dropped first.
 enum RenderTarget {
@@ -300,8 +311,30 @@ impl HeadlessBackend {
     /// previous mode could be restored, the output keeps drawing.
     #[cfg(feature = "native-session")]
     pub fn switch_native_mode(&mut self, output: &Output, spec: ((i32, i32), i32)) -> Result<(), (bool, String)> {
+        self.change_native_mode(output, spec, false)
+    }
+
+    /// The display is connected but no longer offers the mode this output
+    /// was lit with: light it with the mode [`fallback_mode`] picks from the
+    /// modes it offers now, keeping the wl_output. A parked output is lit
+    /// again. `Ok(None)`: the display offers no mode this backend can drive.
+    /// Errors are those of [`Self::switch_native_mode`].
+    #[cfg(feature = "native-session")]
+    pub(crate) fn refit_native_mode(&mut self, output: &Output, configured: Option<ModeWish>) -> Result<Option<ModeRefit>, (bool, String)> {
         let kms = self.vkms.as_ref().filter(|kms| kms.is_native()).ok_or((false, "not a native display".to_owned()))?;
-        if kms.mode() == spec { return Ok(()); }
+        let previous = kms.mode();
+        let Some((chosen, reason)) = fallback_mode(previous, configured, &kms.offered_mode_choices()) else {
+            return Ok(None);
+        };
+        // Same size and refresh with new timings still needs a modeset.
+        self.change_native_mode(output, chosen, true)?;
+        Ok(Some(ModeRefit { previous, chosen, reason }))
+    }
+
+    #[cfg(feature = "native-session")]
+    fn change_native_mode(&mut self, output: &Output, spec: ((i32, i32), i32), force: bool) -> Result<(), (bool, String)> {
+        let kms = self.vkms.as_ref().filter(|kms| kms.is_native()).ok_or((false, "not a native display".to_owned()))?;
+        if !force && kms.mode() == spec { return Ok(()); }
         if !kms.offered_mode_specs().contains(&spec) {
             return Err((false, "the display does not offer that mode".into()));
         }
@@ -348,11 +381,6 @@ impl HeadlessBackend {
             Some(kms) => Some(kms.connector_name()),
             None => self.suspended_connector.as_deref(),
         }
-    }
-
-    #[cfg(feature = "native-session")]
-    pub fn check_native_connector(&self) -> Result<(), String> {
-        self.vkms.as_ref().ok_or("missing KMS output")?.check_native_connector()
     }
 
     #[cfg(feature = "native-session")]
@@ -455,9 +483,10 @@ impl HeadlessBackend {
         if let Some(output) = &mut self.vkms { output.park(); }
     }
 
+    /// Probe the display again; see [`VkmsOutput::reprobe_native_connector`].
     #[cfg(feature = "native-session")]
-    pub(super) fn native_connector_ready(&self) -> Result<bool, String> {
-        self.vkms.as_ref().ok_or("missing KMS output")?.native_connector_ready()
+    pub(crate) fn reprobe_native_connector(&mut self) -> Result<ConnectorStatus, String> {
+        self.vkms.as_mut().ok_or("missing KMS output")?.reprobe_native_connector()
     }
 
     pub fn mark_failed(&mut self) {

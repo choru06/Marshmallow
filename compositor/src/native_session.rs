@@ -299,9 +299,28 @@ pub fn adopt_connected_displays(state: &mut State, hotplug: &RefCell<Hotplug>) {
 /// Nothing here may panic or fail the whole session: a display that cannot
 /// be driven is skipped and reported.
 fn reconcile_hotplug(state: &mut State, hotplug: &mut Hotplug) {
-    use crate::drm_probe::plan::{forget_unplugged, plan_hotplug, OwnedConnector};
+    use crate::backend::KmsTarget;
+    use crate::drm_probe::plan::{forget_unplugged, plan_hotplug, unowned_connected, ConnectorStatus, OwnedConnector};
+    if !matches!(&state.backend, Backend::Headless(primary) if !primary.failed() && !primary.is_suspended()) { return; }
+    // A secondary display that came back with other timings keeps its
+    // wl_output, position and windows: light it with the closest mode it
+    // offers now. Only when that fails is it retired and adopted again below.
+    let mut ready = std::collections::BTreeMap::new();
+    let mut refit = Vec::new();
+    for extra in &mut state.extra_outputs {
+        if extra.backend.is_suspended() { continue; }
+        let status = extra.backend.reprobe_native_connector();
+        if let Ok(ConnectorStatus::ModeMissing) = status {
+            refit.push(extra.output.name());
+        }
+        ready.insert(extra.output.name(), matches!(status, Ok(ConnectorStatus::Ready)));
+    }
+    for name in refit {
+        let lit = state.refit_output_mode(&KmsTarget::Extra(name.clone()));
+        ready.insert(name, lit);
+        if matches!(&state.backend, Backend::Headless(backend) if backend.failed()) { return; }
+    }
     let Backend::Headless(primary) = &state.backend else { return };
-    if primary.failed() || primary.is_suspended() { return; }
     let mut owned = Vec::new();
     if let Some(name) = primary.connector_name() {
         owned.push(OwnedConnector { name: name.to_owned(), primary: true, ready: true, crtc: primary.crtc_id() });
@@ -311,7 +330,7 @@ fn reconcile_hotplug(state: &mut State, hotplug: &mut Hotplug) {
         owned.push(OwnedConnector {
             name,
             primary: false,
-            ready: extra.backend.is_suspended() || extra.backend.check_native_connector().is_ok(),
+            ready: extra.backend.is_suspended() || ready.get(&extra.output.name()).copied().unwrap_or(false),
             crtc: extra.backend.crtc_id(),
         });
     }
@@ -335,7 +354,7 @@ fn reconcile_hotplug(state: &mut State, hotplug: &mut Hotplug) {
     }
     if !hotplug.adopt_new {
         if let Some(connected) = &connected {
-            for name in connected.iter().filter(|name| !owned.iter().any(|owned| owned.name == **name)) {
+            for name in unowned_connected(&owned, connected) {
                 tracing::info!(connector = %name, "display connected; not adopted because a single connector was chosen");
             }
         }
