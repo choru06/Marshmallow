@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Real xdg-shell clients with deterministic seat input.
 
-use std::{fs::File, path::Path};
 
 use smithay::{backend::input::KeyState, desktop::Window};
 
@@ -42,18 +41,6 @@ fn chord(server: &mut TestServer, evdev: u32, modifiers: &[u32]) {
     }
 }
 
-fn capture(server: &mut TestServer) -> Vec<u8> {
-    let path = Path::new(&server.state.socket_name).with_file_name("assist.png");
-    server.state.take_screenshot(&path);
-    let mut reader = png::Decoder::new(File::open(path).unwrap())
-        .read_info()
-        .unwrap();
-    let mut pixels = vec![0; reader.output_buffer_size()];
-    let frame = reader.next_frame(&mut pixels).unwrap();
-    assert_eq!((frame.width, frame.height), (800, 600));
-    pixels
-}
-
 #[test]
 fn keyboard_snap_assist_requires_fresh_consent() {
     let mut server = TestServer::new();
@@ -80,7 +67,8 @@ fn keyboard_snap_assist_requires_fresh_consent() {
         let offset = (y * 800 + x) * 4;
         frame[offset..offset + 4].try_into().unwrap()
     };
-    let offer = capture(&mut server);
+    let offer = server.screenshot_pixels();
+    assert_eq!(offer.len(), 800 * 600 * 4);
     assert_eq!(pixel(&offer, 202, 160), [255, 184, 51, 255]);
     assert_eq!(pixel(&offer, 402, 80), [255, 255, 255, 255]);
     assert!(pixel(&offer, 500, 300)[0] > 200, "white client buffer is visible inside the card");
@@ -95,7 +83,7 @@ fn keyboard_snap_assist_requires_fresh_consent() {
 
     shortcut(&mut server, 1, true); // Super+Alt+Escape
     assert!(server.state.snap_assist_preview().is_none());
-    let cancelled = capture(&mut server);
+    let cancelled = server.screenshot_pixels();
     assert_ne!(pixel(&cancelled, 202, 160), pixel(&offer, 202, 160));
     assert_ne!(pixel(&cancelled, 402, 80), pixel(&offer, 402, 80));
     shortcut(&mut server, 28, true); // Super+Alt+Return
