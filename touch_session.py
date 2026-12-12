@@ -421,7 +421,7 @@ def sources(layout, requested):
         result["bundle"].update(standalone_shell_sources(SOURCE / "companion-shell"))
         if layout.session_bin_dir is not None:
             result["bundle"]["companion-shell/bin/marshmallow-compositor"] = layout.session_bin_dir / "marshmallow-compositor"
-            for name in ("laptop.py", "tests/shell_smoke.py", "tests/motion_report.py"):
+            for name in ("laptop.py", "source/benchmark_compositors.py", "tests/shell_smoke.py", "tests/motion_report.py"):
                 result["bundle"][name] = SOURCE / name
         from apps.native.native_package import native_sources, managed_entry
         result["bundle"].update(native_sources(SOURCE))

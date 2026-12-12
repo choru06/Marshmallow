@@ -399,6 +399,30 @@ pub fn sync_outputs(state: &mut State) {
     OutputManagementState::sync_outputs(state);
 }
 
+/// Bind and explicit topology changes always take a fresh snapshot. Before
+/// the first snapshot there is no outstanding serial to invalidate.
+pub(crate) fn poll_outputs(state: &mut State) {
+    if state.output_management.initialized {
+        sync_outputs(state);
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn idle_dispatch_does_not_enumerate_modes_before_output_management_is_used() {
+    let mut server = crate::test_support::TestServer::new();
+    server.state.refresh();
+    assert!(server.state.output_management.snapshots.is_empty());
+    // Bind and configuration requests always perform a synchronous refresh.
+    sync_outputs(&mut server.state);
+    assert_eq!(server.state.output_management.snapshots.len(), 1);
+    let initial = server.state.output_management.serial;
+    server.state.output.change_current_state(None, None, Some(Scale::Integer(2)), None);
+    server.state.refresh();
+    assert_ne!(server.state.output_management.serial, initial);
+    assert_eq!(server.state.output_management.snapshots[0].scale, 2.0);
+}
+
 fn broadcast(state: &mut State, force: bool) {
     let next = snapshots(state);
     let management = &mut state.output_management;

@@ -810,7 +810,7 @@ impl State {
         self.prune_membership_subscribers();
         self.apply_pending_gamma();
         self.refresh_adaptive_sync();
-        crate::handlers::output_management::sync_outputs(self);
+        crate::handlers::output_management::poll_outputs(self);
         self.sync_ipc_events();
         if let Err(err) = self.display_handle.flush_clients() {
             warn!(%err, "cannot flush clients");
@@ -1019,8 +1019,8 @@ impl State {
             window_count: self.stack.all().count(),
             output_count: self.outputs().count(),
         };
-        let previous = self.ipc_last.replace(current.clone());
-        let Some(previous) = previous else {
+        let Some(previous) = &self.ipc_last else {
+            self.ipc_last = Some(current);
             return;
         };
         if previous.workspace != current.workspace {
@@ -1043,6 +1043,7 @@ impl State {
         if previous.output_count != current.output_count {
             self.emit_ipc_event(IpcEvent::OutputsChanged { count: current.output_count });
         }
+        self.ipc_last = Some(current);
     }
 
     pub(crate) fn poll_ipc(&mut self) {

@@ -152,6 +152,8 @@ pub struct DirectDevice {
     pub tablet: bool,
 }
 
+struct PublishedName(String);
+
 /// One output as the resolver sees it, in layout order.
 #[derive(Debug, Clone, Copy)]
 pub struct Candidate<'a> {
@@ -169,34 +171,57 @@ impl Candidate<'_> {
     }
 }
 
-/// Index of the output a device maps to. `None` only when no output is enabled.
-pub fn resolve_output(device: Option<&DirectDevice>, rule: Option<&InputDeviceRule>, outputs: &[Candidate<'_>]) -> Option<usize> {
-    fn find(outputs: &[Candidate<'_>], accept: impl Fn(&Candidate<'_>) -> bool) -> Option<usize> {
-        outputs.iter().position(|output| output.enabled && accept(output))
-    }
-    if let Some(target) = rule.and_then(|rule| rule.map_to_output.as_deref()) {
-        if let Some(index) = find(outputs, |output| output.name == target)
-            .or_else(|| find(outputs, |output| output.connector == Some(target))) {
-            return Some(index);
+// A strictly better match replaces the first enabled output at the previous
+// priority. Published names must beat even an earlier connector alias.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Preference {
+    First,
+    Primary,
+    Device,
+    ExternalPrimary,
+    Connector,
+    Name,
+}
+
+fn select_output<'a, T, U>(
+    device: Option<&DirectDevice>,
+    rule: Option<&InputDeviceRule>,
+    outputs: impl Iterator<Item = (Candidate<'a>, T)>,
+    mut mapped: impl FnMut(T) -> Option<U>,
+) -> Option<U> {
+    use Preference::*;
+    let target = rule.and_then(|rule| rule.map_to_output.as_deref());
+    let internal = device.is_some_and(|d| d.integration == Integration::Internal && (d.touch || d.tablet));
+    let external = device.is_some_and(|d| d.integration == Integration::External && d.touch);
+    let best_possible = if target.is_some() { Name } else if internal { Device }
+        else if external { ExternalPrimary } else { Primary };
+
+    let mut best = None;
+    let mut result = None;
+    for (candidate, output) in outputs {
+        if !candidate.enabled { continue; }
+        let preference = if target == Some(candidate.name) {
+            Name
+        } else if target.is_some() && candidate.connector == target {
+            Connector
+        } else if internal && candidate.builtin() {
+            Device
+        } else if external && !candidate.builtin() {
+            if candidate.primary { ExternalPrimary } else { Device }
+        } else if candidate.primary {
+            Primary
+        } else {
+            First
+        };
+        if best >= Some(preference) { continue; }
+        // Only ask Smithay for geometry if this output could win.
+        if let Some(value) = mapped(output) {
+            best = Some(preference);
+            result = Some(value);
+            if preference == best_possible { break; }
         }
     }
-    if let Some(device) = device.filter(|device| device.touch || device.tablet) {
-        match device.integration {
-            Integration::Internal => {
-                if let Some(index) = find(outputs, |output| output.builtin()) { return Some(index); }
-            }
-            // A plugged-in touchscreen is a monitor of its own. A pen tablet
-            // without a screen has no such display, so it keeps the primary.
-            Integration::External if device.touch => {
-                if let Some(index) = find(outputs, |output| output.primary && !output.builtin())
-                    .or_else(|| find(outputs, |output| !output.builtin())) {
-                    return Some(index);
-                }
-            }
-            _ => {}
-        }
-    }
-    find(outputs, |output| output.primary).or_else(|| find(outputs, |_| true))
+    result
 }
 
 /// Connected devices and the mapping of each active physical touch sequence.
@@ -259,31 +284,48 @@ impl State {
 
     /// The output a device's absolute coordinates belong to right now.
     pub(crate) fn direct_input_output(&self, device_id: &str) -> Output {
+        if self.extra_outputs.is_empty() { return self.output.clone(); }
+        self.direct_output_bounds(device_id).0
+    }
+
+    fn direct_output_bounds(&self, device_id: &str) -> (Output, Rectangle<i32, Logical>) {
+        let backend = self.output_backend(&self.output);
+        let bounds = self.space.output_geometry(&self.output);
+        if self.extra_outputs.is_empty() {
+            // A parked last output retains its layout but cannot accept input.
+            let bounds = bounds.filter(|_| !backend.is_some_and(|b| b.parked()));
+            return (self.output.clone(), bounds.unwrap_or_default());
+        }
+
         let device = self.direct_input.devices.get(device_id);
         let rule = device.and_then(|device| match_input_device_rule(&self.config.input_devices, &device.name));
-        let primary = self.layout_primary();
-        let names: Vec<String> = self.outputs().map(Output::name).collect();
-        let candidates: Vec<Candidate<'_>> = self.outputs().zip(&names).map(|(output, name)| Candidate {
-            name,
-            #[cfg(feature = "native-session")]
-            connector: self.output_backend(output).and_then(|backend| backend.connector_name()),
-            #[cfg(not(feature = "native-session"))]
-            connector: None,
-            enabled: self.space.output_geometry(output).is_some()
-                && !self.output_backend(output).is_some_and(|backend| backend.parked()),
-            primary: output == &primary,
-        }).collect();
-        resolve_output(device, rule, &candidates)
-            .and_then(|index| self.outputs().nth(index)).cloned()
-            .unwrap_or(primary)
+        let fallback = bounds.is_none().then(|| self.layout_primary());
+        let primary = fallback.as_ref().unwrap_or(&self.output);
+        let outputs = std::iter::once((&self.output, backend))
+            .chain(self.extra_outputs.iter().map(|extra| (&extra.output, Some(&extra.backend))))
+            .map(|(output, backend)| {
+                // Only the published name is immutable for this Output's lifetime.
+                let name = output.user_data().get_or_insert_threadsafe(|| PublishedName(output.name()));
+                let candidate = Candidate {
+                    name: &name.0,
+                    #[cfg(feature = "native-session")]
+                    connector: backend.and_then(|b| b.connector_name()),
+                    #[cfg(not(feature = "native-session"))]
+                    connector: None,
+                    enabled: !backend.is_some_and(|b| b.parked()),
+                    primary: output == primary,
+                };
+                (candidate, output)
+            });
+        select_output(device, rule, outputs, |output| {
+            let geometry = if output == &self.output { bounds } else { self.space.output_geometry(output) };
+            geometry.map(|rect| (output, rect))
+        }).map(|(output, rect)| (output.clone(), rect))
+            .unwrap_or_else(|| (primary.clone(), Rectangle::default()))
     }
 
     pub(crate) fn direct_mapping(&self, device_id: &str) -> DirectMapping {
-        let output = self.direct_input_output(device_id);
-        // The last unplugged primary can stay in the layout while parked.
-        let bounds = self.space.output_geometry(&output)
-            .filter(|_| !self.output_backend(&output).is_some_and(|backend| backend.parked()))
-            .unwrap_or_default();
+        let (output, bounds) = self.direct_output_bounds(device_id);
         let scale = output.current_scale();
         DirectMapping {
             mode: output.current_mode(),
@@ -298,6 +340,197 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn resolve_output(device: Option<&DirectDevice>, rule: Option<&InputDeviceRule>, outputs: &[Candidate<'_>]) -> Option<usize> {
+        select_output(device, rule, outputs.iter().copied().enumerate().map(|(i, output)| (output, i)), Some)
+    }
+
+    // Frozen resolver and snapshot path from 1781e5c0 for differential tests and timing.
+    /// Index of the output a device maps to. `None` only when no output is enabled.
+    fn reference_output(device: Option<&DirectDevice>, rule: Option<&InputDeviceRule>, outputs: &[Candidate<'_>]) -> Option<usize> {
+        fn find(outputs: &[Candidate<'_>], accept: impl Fn(&Candidate<'_>) -> bool) -> Option<usize> {
+            outputs.iter().position(|output| output.enabled && accept(output))
+        }
+        if let Some(target) = rule.and_then(|rule| rule.map_to_output.as_deref()) {
+            if let Some(index) = find(outputs, |output| output.name == target)
+                .or_else(|| find(outputs, |output| output.connector == Some(target))) {
+                return Some(index);
+            }
+        }
+        if let Some(device) = device.filter(|device| device.touch || device.tablet) {
+            match device.integration {
+                Integration::Internal => {
+                    if let Some(index) = find(outputs, |output| output.builtin()) { return Some(index); }
+                }
+                // A plugged-in touchscreen is a monitor of its own. A pen tablet
+                // without a screen has no such display, so it keeps the primary.
+                Integration::External if device.touch => {
+                    if let Some(index) = find(outputs, |output| output.primary && !output.builtin())
+                        .or_else(|| find(outputs, |output| !output.builtin())) {
+                        return Some(index);
+                    }
+                }
+                _ => {}
+            }
+        }
+        find(outputs, |output| output.primary).or_else(|| find(outputs, |_| true))
+    }
+
+    impl State {
+        /// The output a device's absolute coordinates belong to right now.
+        fn reference_direct_output(&self, device_id: &str) -> Output {
+            let device = self.direct_input.devices.get(device_id);
+            let rule = device.and_then(|device| match_input_device_rule(&self.config.input_devices, &device.name));
+            let primary = self.layout_primary();
+            let names: Vec<String> = self.outputs().map(Output::name).collect();
+            let candidates: Vec<Candidate<'_>> = self.outputs().zip(&names).map(|(output, name)| Candidate {
+                name,
+                #[cfg(feature = "native-session")]
+                connector: self.output_backend(output).and_then(|backend| backend.connector_name()),
+                #[cfg(not(feature = "native-session"))]
+                connector: None,
+                enabled: self.space.output_geometry(output).is_some()
+                    && !self.output_backend(output).is_some_and(|backend| backend.parked()),
+                primary: output == &primary,
+            }).collect();
+            reference_output(device, rule, &candidates)
+                .and_then(|index| self.outputs().nth(index)).cloned()
+                .unwrap_or(primary)
+        }
+
+        fn reference_mapping(&self, device_id: &str) -> DirectMapping {
+            let output = self.reference_direct_output(device_id);
+            // The last unplugged primary can stay in the layout while parked.
+            let bounds = self.space.output_geometry(&output)
+                .filter(|_| !self.output_backend(&output).is_some_and(|backend| backend.parked()))
+                .unwrap_or_default();
+            let scale = output.current_scale();
+            DirectMapping {
+                mode: output.current_mode(),
+                scale: (scale.integer_scale(), scale.fractional_scale()),
+                transform: output.current_transform(),
+                bounds,
+                output,
+            }
+        }
+    }
+
+    #[test]
+    fn published_names_beat_earlier_connector_aliases_and_ties_keep_layout_order() {
+        let mut list = [
+            Candidate { name: "NATIVE-1", connector: Some("eDP-1"), enabled: true, primary: false },
+            Candidate { name: "eDP-1", connector: Some("DP-2"), enabled: true, primary: true },
+            Candidate { name: "DSI-1", connector: None, enabled: true, primary: false },
+        ];
+        let devices = [
+            device(Integration::Internal, true, false),
+            device(Integration::Internal, false, true),
+            device(Integration::External, true, true),
+            device(Integration::External, false, true),
+            device(Integration::Unknown, true, false),
+        ];
+        for mask in 0..8 {
+            for (index, output) in list.iter_mut().enumerate() {
+                output.enabled = mask & (1 << index) != 0;
+            }
+            for dev in &devices {
+                for target in [None, Some("eDP-1"), Some("DP-2"), Some("missing")] {
+                    let mapped = rule("dev", target);
+                    assert_eq!(
+                        resolve_output(Some(dev), Some(&mapped), &list),
+                        reference_output(Some(dev), Some(&mapped), &list),
+                        "{dev:?} target={target:?} mask={mask}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn mapping_matches_reference_across_layout_changes() {
+        let mut server = crate::test_support::TestServer::new();
+        let state = &mut server.state;
+        let extras = crate::backend::headless::virtual_outputs(&state.output, &[((640, 480), 60_000); 2]).unwrap();
+        let second = extras[0].output.clone();
+        let third = extras[1].output.clone();
+        state.insert_input_device("touch".into(), device(Integration::Internal, true, false));
+        state.insert_input_device("pen".into(), device(Integration::External, false, true));
+        state.config.input_devices = vec![rule("*", Some(&third.name()))];
+        for id in ["touch", "pen", "unknown"] {
+            assert_eq!(state.direct_mapping(id), state.reference_mapping(id));
+        }
+        state.space.unmap_output(&state.output);
+        assert!(!state.direct_mapping("touch").available());
+        assert_eq!(state.direct_mapping("touch"), state.reference_mapping("touch"));
+        state.space.map_output(&state.output, (0, 0));
+        state.add_extra_outputs(extras);
+        second.change_current_state(None, Some(Transform::_90), Some(smithay::output::Scale::Fractional(1.5)), None);
+        let outputs = [state.output.clone(), second.clone(), third];
+        for mask in 0..8 {
+            for (index, output) in outputs.iter().enumerate() {
+                if mask & (1 << index) == 0 {
+                    state.space.unmap_output(output);
+                } else {
+                    state.space.map_output(output, output.current_location());
+                }
+            }
+            for rules in [
+                vec![],
+                vec![rule("*", Some(&outputs[2].name()))],
+                vec![rule("*", Some(&outputs[2].name())), rule("dev", Some(&second.name()))],
+                vec![rule("dev", Some("absent"))],
+            ] {
+                state.config.input_devices = rules;
+                for id in ["touch", "pen", "unknown"] {
+                    assert_eq!(state.direct_mapping(id), state.reference_mapping(id), "{id} mask={mask}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "release comparison of 1781e5c0 and current input mapping"]
+    fn benchmark_direct_mapping() {
+        use std::{hint::black_box, time::Instant};
+        const SAMPLES: usize = 100_000;
+        fn measure(state: &State, id: &str, map: fn(&State, &str) -> DirectMapping) -> f64 {
+            let start = Instant::now();
+            for _ in 0..SAMPLES {
+                black_box(map(black_box(state), black_box(id)));
+            }
+            start.elapsed().as_secs_f64() * 1e9 / SAMPLES as f64
+        }
+
+        for count in [1, 2, 4] {
+            let mut server = crate::test_support::TestServer::new();
+            let state = &mut server.state;
+            let specs = vec![((640, 480), 60_000); count - 1];
+            state.add_extra_outputs(crate::backend::headless::virtual_outputs(&state.output, &specs).unwrap());
+            state.insert_input_device("touch".into(), device(Integration::Internal, true, false));
+            state.insert_input_device("pen".into(), device(Integration::Internal, false, true));
+            for id in ["absolute", "touch", "pen"] {
+                if id == "pen" {
+                    let last = state.outputs().last().unwrap().name();
+                    state.config.input_devices = vec![rule("dev", Some(&last))];
+                }
+                assert_eq!(state.direct_mapping(id), state.reference_mapping(id));
+                let mut old = [0.0; 5];
+                let mut new = [0.0; 5];
+                for i in 0..old.len() {
+                    if i % 2 == 0 {
+                        old[i] = measure(state, id, State::reference_mapping);
+                        new[i] = measure(state, id, State::direct_mapping);
+                    } else {
+                        new[i] = measure(state, id, State::direct_mapping);
+                        old[i] = measure(state, id, State::reference_mapping);
+                    }
+                }
+                old.sort_by(f64::total_cmp);
+                new.sort_by(f64::total_cmp);
+                eprintln!("{count} outputs {id}: {:.1} -> {:.1} ns/sample ({:.2}x)", old[2], new[2], old[2] / new[2]);
+            }
+        }
+    }
 
     fn rule(name: &str, output: Option<&str>) -> InputDeviceRule {
         InputDeviceRule { name: name.into(), map_to_output: output.map(Into::into) }
@@ -412,6 +645,28 @@ mod tests {
         assert_eq!(state.direct_input_output("pen"), nearest);
         state.primary_display_returned();
         assert_eq!(state.direct_input_output("pen"), primary);
+    }
+
+    #[test]
+    fn configured_samples_reuse_the_published_name_but_refresh_the_mapping() {
+        let mut server = crate::test_support::TestServer::new();
+        let state = &mut server.state;
+        let extras = crate::backend::headless::virtual_outputs(&state.output, &[((640, 480), 60_000)]).unwrap();
+        let target = extras[0].output.clone();
+        state.add_extra_outputs(extras);
+        state.config.input_devices = vec![rule("dev", Some(&target.name()))];
+        state.insert_input_device("pen".into(), device(Integration::Internal, false, true));
+        assert_eq!(state.direct_mapping("pen").output, target);
+        let cached = || target.user_data().get::<PublishedName>().map(|name| name.0.as_str());
+        assert_eq!(cached(), Some(target.name().as_str()));
+        let name = cached().unwrap();
+        state.space.unmap_output(&target);
+        assert_eq!(state.direct_mapping("pen").output, state.output);
+        state.space.map_output(&target, (-640, 80));
+        let restored = state.direct_mapping("pen");
+        assert_eq!(restored.output, target);
+        assert_eq!(restored.bounds.loc, (-640, 80).into());
+        assert!(std::ptr::eq(name, cached().unwrap()));
     }
 
     #[test]

@@ -95,6 +95,13 @@ pub fn surface_blur_rects(surface: &WlSurface) -> Option<Vec<Rectangle<i32, Logi
     })
 }
 
+/// The marker is inserted before any pending or committed region. It stays
+/// after role destruction until the surface dies, so a delayed parent commit
+/// can never be skipped by the renderer's negative check.
+pub(crate) fn ever_had_effect(states: &smithay::wayland::compositor::SurfaceData) -> bool {
+    states.data_map.get::<EffectOwner>().is_some()
+}
+
 /// Whether an effect object currently owns the surface, including pending state.
 /// This changes immediately on get/destroy; use the committed override query for
 /// automatic blur policy so effect removal waits for the next surface commit.
@@ -114,6 +121,7 @@ pub fn surface_has_background_effect(surface: &WlSurface) -> bool {
 }
 
 /// Whether a committed client blur region is nonempty, irrespective of capability.
+#[cfg(test)]
 pub fn surface_has_blur(surface: &WlSurface) -> bool {
     if !surface.is_alive() {
         return false;
@@ -132,6 +140,7 @@ pub fn surface_has_blur(surface: &WlSurface) -> bool {
 /// Whether committed protocol state overrides automatic compositor blur policy.
 /// Both explicit NULL and empty regions override policy until effect destruction
 /// is committed. Pending requests never affect this answer.
+#[cfg(test)]
 pub fn surface_has_blur_override(surface: &WlSurface) -> bool {
     if !surface.is_alive() {
         return false;

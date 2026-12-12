@@ -2,7 +2,7 @@
 //! Private offscreen readback and per-surface frosted backdrop composition.
 
 use std::{
-    any::Any,
+    any::{Any, TypeId},
     cell::RefCell,
     sync::{Arc, Mutex, Weak},
 };
@@ -117,6 +117,7 @@ pub trait BackdropRenderer: Renderer + ClipRenderer {
         _job: &GpuBlurJob,
         _below: &[E],
         _silhouette: Option<&E>,
+        _backing: &mut Option<GlesTexture>,
     ) -> Option<Self::TextureId>
     where
         Self: Sized,
@@ -195,8 +196,9 @@ impl BackdropRenderer for GlesRenderer {
         job: &GpuBlurJob,
         below: &[E],
         silhouette: Option<&E>,
+        backing: &mut Option<GlesTexture>,
     ) -> Option<GlesTexture> {
-        match super::gles_blur::blur(self, job, below, silhouette) {
+        match super::gles_blur::blur(self, job, below, silhouette, backing) {
             Ok(texture) => texture,
             Err(error) => {
                 tracing::warn!(%error, "GPU backdrop blur failed; falling back to the CPU path");
@@ -241,6 +243,40 @@ struct Stamp {
     src: Rectangle<f64, Buffer>,
     transform: Transform,
     alpha: f32,
+    clip: Option<super::rounded_clip::ClipSpec>,
+}
+
+impl Stamp {
+    fn from_element<R>(element: &SceneElement<R>, geometry: Rectangle<i32, Physical>) -> Self
+    where
+        R: Renderer + ImportAll + ImportMem + ClipRenderer,
+        R::TextureId: 'static,
+    {
+        Self {
+            id: element.id().clone(),
+            commit: element.current_commit(),
+            geometry,
+            src: element.src(),
+            transform: element.transform(),
+            alpha: element.alpha(),
+            clip: match element {
+                SceneElement::Rounded(clip) => Some(*clip.spec()),
+                _ => None,
+            },
+        }
+    }
+}
+
+fn lower_scene<R>(elements: &[SceneElement<R>], scale: Scale<f64>, crop: Rectangle<i32, Physical>) -> Vec<Stamp>
+where
+    R: Renderer + ImportAll + ImportMem + ClipRenderer,
+    R::TextureId: 'static,
+{
+    elements.iter().filter_map(|element| {
+        let geometry = element.geometry(scale);
+        geometry.intersection(crop)?;
+        Some(Stamp::from_element(element, geometry))
+    }).collect()
 }
 
 #[derive(PartialEq)]
@@ -251,7 +287,6 @@ struct Key {
     params: BlurParams,
     clear: [f32; 4],
     below: Vec<Stamp>,
-    silhouette: Option<Stamp>,
     /// GPU textures are only valid inside the GL context that made them.
     context: ErasedContextId,
     /// Corner radii of the frosted outline (GPU path only; zero on the CPU path).
@@ -297,6 +332,32 @@ impl Output {
 struct Cached {
     key: Key,
     output: Output,
+    // A CPU fallback raster imported by GLES also owns a texture.
+    gpu_copy: bool,
+    // The requesting surface's alpha is applied after filtering the lower
+    // scene. A new commit invalidates the composed output, not the filter.
+    silhouette: Option<Stamp>,
+    backing: Option<Backing>,
+}
+
+enum Backing {
+    Pixels(Vec<u8>),
+    Texture(GlesTexture),
+}
+
+impl Cached {
+    fn raster_bytes(&self) -> usize {
+        let size = self.key.crop.size;
+        size.w as usize * size.h as usize * 4
+    }
+
+    fn bytes(&self) -> usize {
+        self.raster_bytes() * (1 + usize::from(self.gpu_copy) + usize::from(self.backing.is_some()))
+    }
+
+    fn hud(key: Key, output: Output) -> Self {
+        Self { key, output, gpu_copy: false, silhouette: None, backing: None }
+    }
 }
 
 fn backdrop_element<R>(
@@ -383,17 +444,21 @@ thread_local! {
 }
 
 fn cache_bytes(cache: &Cache) -> usize {
-    cache
-        .0
-        .iter()
-        .map(|entry| entry.key.crop.size.w as usize * entry.key.crop.size.h as usize * 4)
-        .sum()
+    cache.0.iter().map(Cached::bytes).sum()
 }
 
-fn trim_caches(current: &Arc<Mutex<Cache>>, budget: usize) {
+fn trim_caches(current: &Arc<Mutex<Cache>>, budget: usize, hit: bool) {
     CACHES.with(|registry| {
         let mut registry = registry.borrow_mut();
         let current = Arc::downgrade(current);
+        if hit {
+            // An exact hit only changes LRU order. Avoid locking every other
+            // surface on each frame when the total size cannot have grown.
+            if let Some(index) = registry.iter().rposition(|entry| entry.ptr_eq(&current)) {
+                registry[index..].rotate_left(1);
+                return;
+            }
+        }
         registry.retain(|entry| entry.strong_count() > 0 && !entry.ptr_eq(&current));
         registry.push(current);
         let mut bytes: usize = registry
@@ -401,6 +466,20 @@ fn trim_caches(current: &Arc<Mutex<Cache>>, budget: usize) {
             .filter_map(Weak::upgrade)
             .filter_map(|cache| cache.lock().ok().map(|cache| cache_bytes(&cache)))
             .sum();
+        // Preserve final image IDs under pressure. Dropping an intermediate
+        // only costs a filter pass if the silhouette subsequently changes.
+        for cache in registry.iter().filter_map(Weak::upgrade) {
+            if bytes <= budget {
+                return;
+            }
+            if let Ok(mut cache) = cache.lock() {
+                for entry in &mut cache.0 {
+                    if bytes > budget && entry.backing.take().is_some() {
+                        bytes = bytes.saturating_sub(entry.raster_bytes());
+                    }
+                }
+            }
+        }
         for cache in registry.iter().filter_map(Weak::upgrade) {
             if bytes <= budget {
                 break;
@@ -408,13 +487,20 @@ fn trim_caches(current: &Arc<Mutex<Cache>>, budget: usize) {
             if let Ok(mut cache) = cache.lock() {
                 while bytes > budget && !cache.0.is_empty() {
                     let entry = cache.0.remove(0);
-                    bytes = bytes.saturating_sub(
-                        entry.key.crop.size.w as usize * entry.key.crop.size.h as usize * 4,
-                    );
+                    bytes = bytes.saturating_sub(entry.bytes());
                 }
             }
         }
     });
+}
+
+fn premultiply(pixel: &mut [u8]) {
+    let alpha = u16::from(pixel[3]);
+    if alpha != 255 {
+        for channel in &mut pixel[..3] {
+            *channel = ((u16::from(*channel) * alpha + 127) / 255) as u8;
+        }
+    }
 }
 
 fn mask_regions(
@@ -423,6 +509,25 @@ fn mask_regions(
     regions: &[Rectangle<i32, Physical>],
 ) {
     let width = crop.size.w as usize;
+    if let [region] = regions {
+        if let Some(rect) = region.intersection(crop) {
+            let left = (rect.loc.x - crop.loc.x) as usize * 4;
+            let top = (rect.loc.y - crop.loc.y) as usize;
+            let right = left + rect.size.w as usize * 4;
+            let bottom = top + rect.size.h as usize;
+            let stride = width * 4;
+            pixels[..top * stride].fill(0);
+            pixels[bottom * stride..].fill(0);
+            for row in pixels[top * stride..bottom * stride].chunks_exact_mut(stride) {
+                row[..left].fill(0);
+                row[right..].fill(0);
+                row[left..right].chunks_exact_mut(4).for_each(premultiply);
+            }
+        } else {
+            pixels.fill(0);
+        }
+        return;
+    }
     let mut coverage = vec![false; width * crop.size.h as usize];
     for rect in regions.iter().filter_map(|rect| rect.intersection(crop)) {
         let left = (rect.loc.x - crop.loc.x) as usize;
@@ -437,10 +542,7 @@ fn mask_regions(
         } else {
             // MemoryRenderBuffer imports premultiplied RGBA. Preserve optional
             // rounded alpha coverage for future panel integration as well.
-            let alpha = u16::from(pixel[3]);
-            for channel in &mut pixel[..3] {
-                *channel = ((u16::from(*channel) * alpha + 127) / 255) as u8;
-            }
+            premultiply(pixel);
         }
     }
 }
@@ -513,20 +615,19 @@ where
             }
             let rule_auto = rule_blur == Some(true);
             let auto = auto || rule_auto;
-            let explicit = background_effect::surface_has_blur_override(&surface);
             let rects = background_effect::surface_blur_rects(&surface);
             // An active explicit object (including a null/empty region) is
             // authoritative over shell heuristics.
-            if explicit && !background_effect::surface_has_blur(&surface) {
+            if rects.as_ref().is_some_and(Vec::is_empty) {
                 continue;
             }
-            if !explicit && !auto {
+            if rects.is_none() && !auto {
                 continue;
             }
             let geometry = element.geometry(scale);
             // Compositor-side opacity is applied after these probe elements,
             // so a rule-blurred window with `opacity < 1` is still see-through.
-            if !explicit && element.alpha() >= 1.0 && !(rule_auto && rule.compositor_translucent) {
+            if rects.is_none() && element.alpha() >= 1.0 && !(rule_auto && rule.compositor_translucent) {
                 let local = Rectangle::from_size(geometry.size);
                 if local
                     .subtract_rects(element.opaque_regions(scale))
@@ -571,6 +672,15 @@ where
         );
     }
     for window in scene.windows.iter().chain(scene.fullscreen.iter()) {
+        let blur = if scene.fullscreen.contains(window) { None } else { crate::shell::window_rule_blur(window) };
+        if blur != Some(true) {
+            // Most applications never request blur. Skip a second renderer
+            // import, origin collection and opacity probe for that entire
+            // tree, including its popups and synchronized subsurfaces.
+            let mut requested = false;
+            window.with_surfaces(|_, data| requested |= background_effect::ever_had_effect(data));
+            if !requested { continue; }
+        }
         let (Some(offset), Some(mut location)) = (
             super::scene_window_offset(scene, window),
             scene.space.element_location(window),
@@ -603,14 +713,13 @@ where
                 scale,
             ));
         }
-        let fullscreen = scene.fullscreen.contains(window);
         let inactive = scene
             .focus_ring
             .as_ref()
             .filter(|(_, _, focused)| focused.as_ref() != Some(window))
             .map_or(1.0, |(_, appearance, _)| appearance.inactive_opacity);
         let rule = WindowBlurRule {
-            blur: if fullscreen { None } else { crate::shell::window_rule_blur(window) },
+            blur,
             root_surfaces: root_surfaces.min(surfaces.len()),
             compositor_translucent: crate::shell::window_rule_opacity(window) < 1.0 || inactive < 1.0,
         };
@@ -705,18 +814,7 @@ where
         if super::rgba_byte_len(crop.size.w, crop.size.h).map_or(true, |n| n > 64 * 1024 * 1024) {
             continue;
         }
-        let below = elements[index + 1..]
-            .iter()
-            .filter(|element| element.geometry(scale).intersection(crop).is_some())
-            .map(|element| Stamp {
-                id: element.id().clone(),
-                commit: element.current_commit(),
-                geometry: element.geometry(scale),
-                src: element.src(),
-                transform: element.transform(),
-                alpha: element.alpha(),
-            })
-            .collect();
+        let below = lower_scene(&elements[index + 1..], scale, crop);
         let color = scene.clear_color();
         // A clipped window frosts exactly its rounded content: the outline is
         // only applied when the single blur region is the whole clip rectangle.
@@ -740,31 +838,32 @@ where
             below,
             context: renderer.context_id().erased(),
             radii,
-            silhouette: candidate.rects.is_none().then(|| Stamp {
-                id: elements[index].id().clone(),
-                commit: elements[index].current_commit(),
-                geometry: visible,
-                src: elements[index].src(),
-                transform: elements[index].transform(),
-                alpha: elements[index].alpha(),
-            }),
         };
+        let mask = candidate.rects.is_none().then(|| Stamp::from_element(&elements[index], visible));
         let buffer = with_states(&candidate.surface, |states| {
             states
                 .data_map
                 .insert_if_missing_threadsafe(|| Arc::new(Mutex::new(Cache::default())));
             let handle = states.data_map.get::<Arc<Mutex<Cache>>>()?.clone();
             let mut cache = handle.lock().ok()?;
-            if let Some(index) = cache.0.iter().position(|entry| entry.key == key) {
-                let cached = cache.0.remove(index);
-                let blurred = cached.output.typed::<R>();
-                cache.0.push(cached);
-                if let Some(blurred) = blurred {
-                    return Some((handle.clone(), blurred));
+            let mut backing = None;
+            if let Some(hit) = cache.0.iter().position(|entry| entry.key == key) {
+                let cached = cache.0.remove(hit);
+                if cached.silhouette == mask {
+                    if let Some(blurred) = cached.output.typed::<R>() {
+                        cache.0.push(cached);
+                        return Some((handle.clone(), blurred, true));
+                    }
+                } else if mask.is_some() {
+                    backing = cached.backing;
                 }
-                // A texture from another renderer type: rebuild below.
-                cache.0.pop();
             }
+            // Never let a large optional backing evict the final image itself.
+            let retain = mask.is_some() && crop.size.w as usize * crop.size.h as usize * 4 <= CACHE_BUDGET / 2;
+            let mut texture = match &backing {
+                Some(Backing::Texture(texture)) => Some(texture.clone()),
+                _ => None,
+            };
             let offset: Point<i32, Physical> =
                 (crop.loc.x.checked_neg()?, crop.loc.y.checked_neg()?).into();
             let relocated: Vec<_> = elements[index + 1..]
@@ -776,25 +875,26 @@ where
             // GPU path: the backdrop never leaves the GPU. Static frames hit
             // the cache above and run no shader pass at all.
             let gpu = gpu_job(crop, &key.regions, key.radii, factor, color, params).and_then(|job| {
-                let surface = key.silhouette.is_some().then(|| {
+                let surface = mask.is_some().then(|| {
                     RelocateRenderElement::from_element(&elements[index], offset, Relocate::Relative)
                 });
-                renderer.gpu_blur(&job, &relocated, surface.as_ref())
+                renderer.gpu_blur(&job, &relocated, surface.as_ref(), &mut texture)
             });
-            if let Some(texture) = gpu {
-                let blurred = Blurred::<R>::Texture(texture, Id::new());
+            if let Some(result) = gpu {
+                let blurred = Blurred::<R>::Texture(result, Id::new());
                 if cache.0.len() >= 2 {
                     cache.0.remove(0);
                 }
-                cache.0.push(Cached { output: Output::store(&blurred), key });
-                return Some((handle.clone(), blurred));
+                let backing = texture.filter(|_| retain).map(Backing::Texture);
+                cache.0.push(Cached { output: Output::store(&blurred), key, silhouette: mask, backing, gpu_copy: false });
+                return Some((handle.clone(), blurred, false));
             }
             let width = crop.size.w as usize;
             let height = crop.size.h as usize;
             // Automatic shell policy follows the client's actual silhouette:
             // an invisible fullscreen shell container must not frost the desktop.
             // Explicit protocol rectangles intentionally override pixel alpha.
-            let silhouette = if key.silhouette.is_some() {
+            let silhouette = if mask.is_some() {
                 let surface = RelocateRenderElement::from_element(
                     &elements[index],
                     offset,
@@ -813,36 +913,41 @@ where
             } else {
                 None
             };
-            let mut pixels = if silhouette
+            let invisible = silhouette
                 .as_ref()
-                .is_some_and(|pixels| pixels.chunks_exact(4).all(|pixel| pixel[3] == 0))
-            {
+                .is_some_and(|pixels| pixels.chunks_exact(4).all(|pixel| pixel[3] == 0));
+            // A completely transparent first frame has no filtered pixels
+            // to reuse. Never use its all-zero result as a later backdrop.
+            let mut pixels = if invisible {
                 vec![0; width * height * 4]
+            } else if let Some(Backing::Pixels(pixels)) = &backing {
+                pixels.clone()
             } else {
                 let rgba = renderer
                     .read_backdrop(crop.size, factor, &relocated, color)
                     .ok()?;
-                blur_region(&rgba, width, height, params)
+                let mut pixels = blur_region(&rgba, width, height, params);
+                if pixels.len() != width * height * 4 || !clip_region_alpha(
+                    &mut pixels,
+                    width,
+                    height,
+                    ClipRect {
+                        x: (bounds.loc.x - crop.loc.x) as usize,
+                        y: (bounds.loc.y - crop.loc.y) as usize,
+                        width: bounds.size.w as usize,
+                        height: bounds.size.h as usize,
+                    },
+                    0.0,
+                ) {
+                    return None;
+                }
+                mask_regions(&mut pixels, crop, &key.regions);
+                if retain {
+                    backing = Some(Backing::Pixels(pixels.clone()));
+                }
+                pixels
             };
-            if pixels.len() != width * height * 4 {
-                return None;
-            }
-            if !clip_region_alpha(
-                &mut pixels,
-                width,
-                height,
-                ClipRect {
-                    x: (bounds.loc.x - crop.loc.x) as usize,
-                    y: (bounds.loc.y - crop.loc.y) as usize,
-                    width: bounds.size.w as usize,
-                    height: bounds.size.h as usize,
-                },
-                0.0,
-            ) {
-                return None;
-            }
-            mask_regions(&mut pixels, crop, &key.regions);
-            if let Some(silhouette) = silhouette {
+            if let Some(silhouette) = silhouette.filter(|_| !invisible) {
                 for (pixel, mask) in pixels.chunks_exact_mut(4).zip(silhouette.chunks_exact(4)) {
                     if mask[3] == 0 {
                         pixel.fill(0);
@@ -861,11 +966,12 @@ where
                 cache.0.remove(0);
             }
             let blurred = Blurred::<R>::Raster(buffer);
-            cache.0.push(Cached { output: Output::store(&blurred), key });
-            Some((handle.clone(), blurred))
+            let gpu_copy = TypeId::of::<R::TextureId>() == TypeId::of::<GlesTexture>();
+            cache.0.push(Cached { output: Output::store(&blurred), key, silhouette: mask, backing, gpu_copy });
+            Some((handle.clone(), blurred, false))
         });
-        if let Some((cache, blurred)) = buffer {
-            trim_caches(&cache, CACHE_BUDGET);
+        if let Some((cache, blurred, hit)) = buffer {
+            trim_caches(&cache, CACHE_BUDGET, hit);
             if let Some(element) = backdrop_element(renderer, crop, blurred, elements[index].alpha()) {
                 elements.insert(index + 1, element);
             }
@@ -911,18 +1017,7 @@ fn compose_hud<R>(
     if super::rgba_byte_len(crop.size.w, crop.size.h).map_or(true, |n| n > 64 * 1024 * 1024) {
         return;
     }
-    let below: Vec<Stamp> = elements[index + 1..]
-        .iter()
-        .filter(|element| element.geometry(scale).intersection(crop).is_some())
-        .map(|element| Stamp {
-            id: element.id().clone(),
-            commit: element.current_commit(),
-            geometry: element.geometry(scale),
-            src: element.src(),
-            transform: element.transform(),
-            alpha: element.alpha(),
-        })
-        .collect();
+    let below = lower_scene(&elements[index + 1..], scale, crop);
     let color = scene.clear_color();
     let hud_radius = (f64::from(panel_radius) * factor).round() as i32;
     let key = Key {
@@ -932,7 +1027,6 @@ fn compose_hud<R>(
         params,
         clear: [color.r(), color.g(), color.b(), color.a()],
         below,
-        silhouette: None,
         context: renderer.context_id().erased(),
         radii: [hud_radius; 4],
     };
@@ -948,10 +1042,10 @@ fn compose_hud<R>(
                 .map(|element| RelocateRenderElement::from_element(element, offset, Relocate::Relative))
                 .collect();
             let gpu = gpu_job(crop, &key.regions, key.radii, factor, color, params)
-                .and_then(|job| renderer.gpu_blur(&job, &relocated, None));
+                .and_then(|job| renderer.gpu_blur(&job, &relocated, None, &mut None));
             if let Some(texture) = gpu {
                 let blurred = Blurred::<R>::Texture(texture, Id::new());
-                *cache = Some(Cached { output: Output::store(&blurred), key });
+                *cache = Some(Cached::hud(key, Output::store(&blurred)));
                 blurred
             } else {
             let (width, height) = (crop.size.w as usize, crop.size.h as usize);
@@ -981,7 +1075,7 @@ fn compose_hud<R>(
             let buffer = MemoryRenderBuffer::from_slice(
                 &pixels, Fourcc::Abgr8888, (crop.size.w, crop.size.h), 1, Transform::Normal, None);
             let blurred = Blurred::<R>::Raster(buffer);
-            *cache = Some(Cached { output: Output::store(&blurred), key });
+            *cache = Some(Cached::hud(key, Output::store(&blurred)));
             blurred
             }
         }
@@ -1073,6 +1167,23 @@ mod tests {
         };
         for scale in [0.5, 0.75, 1.0, 1.25, 1.5, 2.0] {
             assert_eq!(element.geometry(Scale::from(scale)), geometry);
+        }
+    }
+
+    #[test]
+    fn rectangular_mask_matches_union_for_partial_alpha_and_clipped_edges() {
+        let crop = Rectangle::new((-5, 10).into(), (4, 3).into());
+        for region in [
+            crop,
+            Rectangle::new((-6, 11).into(), (4, 5).into()),
+            Rectangle::new((-4, 9).into(), (2, 3).into()),
+            Rectangle::new((1, 11).into(), (3, 3).into()),
+        ] {
+            let mut single = [200, 100, 50, 128, 99, 45, 76, 0, 35, 65, 0, 255].repeat(4);
+            let mut union = single.clone();
+            mask_regions(&mut single, crop, &[region]);
+            mask_regions(&mut union, crop, &[region, region]);
+            assert_eq!(single, union);
         }
     }
 
@@ -1204,7 +1315,23 @@ mod tests {
         let cache = with_states(&glass, |states| {
             states.data_map.get::<Arc<Mutex<Cache>>>().unwrap().clone()
         });
-        trim_caches(&cache, 0);
+        let final_bytes = {
+            let cached = cache.lock().unwrap();
+            let entry = &cached.0[0];
+            let size = entry.key.crop.size;
+            let bytes = size.w as usize * size.h as usize * 4;
+            assert!(entry.backing.is_some());
+            assert_eq!(cache_bytes(&cached), bytes * 2);
+            bytes
+        };
+        trim_caches(&cache, final_bytes, false);
+        {
+            let cached = cache.lock().unwrap();
+            assert_eq!(cache_bytes(&cached), final_bytes);
+            assert!(cached.0[0].backing.is_none());
+        }
+        assert_eq!(cached_id(), first_id, "discard optional pixels before the final image");
+        trim_caches(&cache, 0, false);
         assert!(
             cache.lock().unwrap().0.is_empty(),
             "the shared byte budget must evict cached rasters"

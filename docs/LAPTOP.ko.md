@@ -90,6 +90,27 @@ python3 -B laptop.py nested
 | 최대화, 전체 화면 | Super+위, Super+F |
 | 세션 종료 | Super+Shift+E |
 
+### 설치한 컴포지터의 성능 측정
+
+설치 후 **Marshmallow 안에서 연 터미널**에서 실행하세요. 현재 Wayland 세션의
+컴포지터가 내 계정의 설치본과 일치하는지 확인하고, 시작할 때 누적 프레임 통계를
+`stats reset`으로 초기화합니다. 같은 세션에서 다른 성능 측정을 동시에 실행하지 마세요.
+
+```sh
+cd "$HOME/.local/share/marshmallow-laptop/marshmallow-standalone/0.1.0"
+python3 -B laptop.py benchmark --duration 15 > "$HOME/marshmallow-idle.json"
+python3 -B laptop.py benchmark --duration 15 > "$HOME/marshmallow-active.json"
+```
+
+첫 측정에서는 화면을 그대로 두고 두 번째 측정 중에는 앱 목록을 열고 닫거나
+창을 이동해 보세요. 측정 시간은 1~300초입니다. 버전 간에는 전원 상태, 배율,
+주사율과 동작을 맞추고 창 모드와 직접 로그인한 세션은 따로 비교하세요.
+
+- `totalCpuPercent`는 코어 하나를 100%로 계산합니다. `totalPssEndKiB`는 공유 메모리를
+  사용 비율로 나눈 종료 시점 메모리입니다. 둘 다 컴포지터 프로세스만 측정합니다.
+- `compositorFrames.outputs`에는 화면별 프레임 통계가 들어갑니다. 정지 화면처럼
+  프레임 간격 표본이 30개 미만이면 백분위 값은 `null`일 수 있습니다.
+
 ## 3. Flow Z13 등 하이브리드 그래픽 노트북
 
 처음에는 내장 화면만 연결하세요. 실제 배선은 GPU 모드와 포트에 따라 달라집니다.

@@ -10,6 +10,8 @@ import platform
 import re
 import shlex
 import shutil
+import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -171,6 +173,35 @@ def manage(action, binaries=None):
     subprocess.run(command, check=True)
 
 
+def benchmark(duration):
+    from source import benchmark_compositors as bench
+
+    try:
+        path = bench.compositor_socket()
+        credentials = struct.Struct("iII")  # Linux struct ucred: pid, uid, gid
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+            client.settimeout(2.0)
+            client.connect(str(path))
+            pid, uid, _ = credentials.unpack(
+                client.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, credentials.size))
+    except (OSError, ValueError) as error:
+        raise ValueError("현재 Wayland 세션의 Marshmallow 컴포지터에 연결할 수 없습니다. "
+                         f"Marshmallow 세션 안에서 실행하세요. {error}") from error
+
+    installed = INSTALLED / "companion-shell/bin" / PROGRAMS[0]
+    try:
+        matches = (pid > 0 and uid == os.geteuid() and not installed.is_symlink()
+                   and os.path.samefile(Path(f"/proc/{pid}/exe"), installed))
+    except OSError as error:
+        raise ValueError(f"실행 중인 컴포지터와 설치 파일을 확인할 수 없습니다. {error}") from error
+    if not matches:
+        raise ValueError("현재 세션이 이 계정에 설치된 Marshmallow 컴포지터와 일치하지 않습니다.")
+
+    if bench.main(["--label", "marshmallow-laptop", "--pid", f"compositor={pid}",
+                   "--duration", str(duration), "--compositor-stats", "--compositor-socket", str(path)]):
+        raise ValueError("컴포지터 측정에 실패했습니다.")
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     actions = parser.add_subparsers(dest="action", required=True)
@@ -180,10 +211,19 @@ def main(argv=None):
         sub.add_argument("--nested-only", action="store_true", help="DRM·좌석 검사를 생략하고 창 안에서 시험")
     for name in ("smoke", "nested", "native", "safe", "status", "remove", "recover"):
         actions.add_parser(name)
+    summary = ("현재 세션의 컴포지터 CPU·PSS·프레임 통계를 JSON으로 출력합니다. "
+               "시작할 때 stats reset으로 누적 프레임 통계를 초기화합니다.")
+    measure = actions.add_parser("benchmark", help=summary, description=summary, allow_abbrev=False)
+    measure.add_argument("--duration", type=float, default=15, help="측정 시간(초), 1~300초, 기본 15초")
     args = parser.parse_args(argv)
     action = args.action
     if action != "check" and os.geteuid() == 0:
         raise ValueError("sudo 없이 일반 사용자 계정에서 실행하세요.")
+    if action == "benchmark":
+        if not 1 <= args.duration <= 300:
+            measure.error("--duration은 1~300초 사이여야 합니다.")
+        benchmark(args.duration)
+        return
     if action in ("status", "remove", "recover"):
         manage(action)
         return

@@ -1,8 +1,12 @@
 # SPDX-License-Identifier: MIT
 """Laptop release checks with an isolated home and no access to a real seat."""
+import io
+import json
 import os
 from pathlib import Path
 import shlex
+import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -12,6 +16,98 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 import touch_session as ts
+
+
+class LaptopBenchmark(unittest.TestCase):
+    def setUp(self):
+        import laptop
+        from source import benchmark_compositors as bench
+
+        self.laptop = laptop
+        self.bench = bench
+        self.installed = Path("/home/test/laptop")
+        self.ipc = Path("/run/user/1000/marshmallow-compositor-wayland-7.sock")
+        self.replace(patch.dict(os.environ, XDG_RUNTIME_DIR="/run/user/1000", WAYLAND_DISPLAY="wayland-7"))
+        self.replace(patch.object(laptop, "INSTALLED", self.installed))
+        self.replace(patch("os.geteuid", return_value=1000))
+        self.peer = self.replace(patch("socket.socket")).return_value.__enter__.return_value
+        self.peer.getsockopt.return_value = struct.pack("iII", 4321, 1000, 1000)
+        self.replace(patch.object(Path, "is_symlink", return_value=False))
+        self.samefile = self.replace(patch("os.path.samefile", return_value=True))
+        self.request = self.replace(patch.object(bench, "compositor_request"))
+        self.sample = self.replace(patch.object(bench, "sample"))
+        self.sleep = self.replace(patch.object(bench.time, "sleep"))
+        self.out = self.replace(patch("sys.stdout", new_callable=io.StringIO))
+        self.replace(patch("sys.stderr", new_callable=io.StringIO))
+
+    def replace(self, patcher):
+        self.addCleanup(patcher.stop)
+        return patcher.start()
+
+    def test_benchmark_measures_only_the_current_peer_and_prints_json(self):
+        for args, seconds in [([], 15), (["--duration", "2.5"], 2.5)]:
+            with self.subTest(seconds=seconds):
+                self.out.seek(0)
+                self.out.truncate()
+                self.request.side_effect = [{"ok": True}, {"ok": True, "window_ms": int(seconds * 1000), "outputs": []}]
+                self.sample.side_effect = [
+                    {"started": 3, "ticks": 10, "pssKiB": 80, "sampledAtNs": 0},
+                    {"started": 3, "ticks": 60, "pssKiB": 90, "sampledAtNs": 1_000_000_000},
+                ]
+                with patch.object(self.bench.time, "monotonic", side_effect=[0, seconds]), \
+                        patch("os.sysconf", return_value=100):
+                    self.laptop.main(["benchmark", *args])
+                self.peer.connect.assert_called_with(str(self.ipc))
+                self.peer.getsockopt.assert_called_with(socket.SOL_SOCKET, socket.SO_PEERCRED, 12)
+                self.samefile.assert_called_with(Path("/proc/4321/exe"),
+                                                 self.installed / "companion-shell/bin/marshmallow-compositor")
+                self.assertEqual([c.args for c in self.request.call_args_list[-2:]],
+                                 [(self.ipc, "stats reset"), (self.ipc, "stats")])
+                self.sleep.assert_called_with(seconds)
+                value = json.loads(self.out.getvalue())
+                process, = value["processes"]
+                self.assertEqual((process["role"], process["pid"]), ("compositor", 4321))
+                self.assertEqual((process["cpuPercent"], process["pssEndKiB"]), (50, 90))
+                self.assertEqual(value["compositorFrames"]["windowMs"], int(seconds * 1000))
+
+    def test_benchmark_rejects_other_peers_before_stats_reset(self):
+        for pid, uid, matches in [(4321, 1000, False), (4321, 1001, True), (0, 1000, True)]:
+            with self.subTest(pid=pid, uid=uid, matches=matches):
+                self.peer.getsockopt.return_value = struct.pack("iII", pid, uid, 1000)
+                self.samefile.return_value = matches
+                with self.assertRaisesRegex(ValueError, "컴포지터"):
+                    self.laptop.main(["benchmark"])
+        self.request.assert_not_called()
+        self.sample.assert_not_called()
+
+    def test_benchmark_explains_missing_session(self):
+        self.peer.connect.side_effect = ConnectionRefusedError()
+        with self.assertRaisesRegex(ValueError, "Marshmallow"):
+            self.laptop.main(["benchmark"])
+        with patch.dict(os.environ, {}, clear=True), self.assertRaisesRegex(ValueError, "Marshmallow"):
+            self.laptop.main(["benchmark"])
+        self.request.assert_not_called()
+
+    def test_benchmark_propagates_measurement_failure_without_json(self):
+        self.request.side_effect = OSError("disconnected")
+        with self.assertRaisesRegex(ValueError, "측정"):
+            self.laptop.main(["benchmark", "--duration", "15"])
+        self.assertEqual(self.out.getvalue(), "")
+        self.sample.assert_not_called()
+
+    def test_benchmark_warns_about_reset(self):
+        with self.assertRaises(SystemExit) as help_exit:
+            self.laptop.main(["benchmark", "--help"])
+        self.assertEqual(help_exit.exception.code, 0)
+        self.assertIn("stats reset", " ".join(self.out.getvalue().split()))
+        self.peer.connect.assert_not_called()
+
+    def test_benchmark_rejects_pid_override_and_bad_duration_before_connecting(self):
+        for option, value in [("--pid", "123"), ("--duration", "0"), ("--duration", "301"), ("--duration", "nan")]:
+            with self.subTest(option=option, value=value), self.assertRaises(SystemExit) as invalid:
+                self.laptop.main(["benchmark", option, value])
+            self.assertNotEqual(invalid.exception.code, 0)
+        self.peer.connect.assert_not_called()
 
 
 class LaptopInstallation(unittest.TestCase):

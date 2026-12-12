@@ -575,26 +575,16 @@ fn write_shm(buffer: &WlBuffer, captured: &CapturedFrame, region: Region, stride
         {
             return Err("SHM buffer exceeds pool".into());
         }
-        let mut converted = Vec::new();
-        converted
-            .try_reserve_exact(bytes)
-            .map_err(|_| "cannot allocate conversion buffer")?;
-        converted.resize(bytes, 0);
         rgba_to_shm_region(
             &captured.rgba,
             (captured.size.w, captured.size.h),
             region,
             format,
             stride,
-            &mut converted,
+            bytes,
+            |start, line| write_shm_bytes(ptr, offset + start, line),
         )
-        .map_err(str::to_owned)?;
-        // Pixels only: row padding stays as the client left it.
-        let row_bytes = row as usize;
-        for (index, line) in converted.chunks_exact(stride).enumerate() {
-            write_shm_bytes(ptr, offset + index * stride, &line[..row_bytes]);
-        }
-        Ok(())
+        .map_err(str::to_owned)
     })
     .map_err(|error| error.to_string())?
 }
@@ -729,7 +719,8 @@ mod conversion {
         region: Region,
         format: PixelFormat,
         stride: usize,
-        destination: &mut [u8],
+        capacity: usize,
+        mut write_row: impl FnMut(usize, &[u8]),
     ) -> Result<(), &'static str> {
         validate_region(size, (region.x, region.y, region.width, region.height))
             .ok_or("invalid pixel region")?;
@@ -745,18 +736,21 @@ mod conversion {
             .ok_or("destination size overflow")?;
         if rgba.len() < source_len
             || stride < row_bytes
-            || destination.len() < destination_len
+            || capacity < destination_len
             || destination_len > MAX_FRAME_BYTES
         {
             return Err("pixel buffer too small or exceeds limit");
         }
-        // All validation precedes mutation. Preserve row padding and trailing bytes.
+        // Validate the whole frame before writing. Only stage pixels, never client padding.
+        let mut line = Vec::new();
+        line.try_reserve_exact(row_bytes)
+            .map_err(|_| "cannot allocate conversion buffer")?;
+        line.resize(row_bytes, 0);
         for row in 0..region.height as usize {
             let source = (region.y as usize + row) * source_stride + region.x as usize * 4;
-            let destination_row = &mut destination[row * stride..row * stride + row_bytes];
             for (rgba, pixel) in rgba[source..source + row_bytes]
                 .chunks_exact(4)
-                .zip(destination_row.chunks_exact_mut(4))
+                .zip(line.chunks_exact_mut(4))
             {
                 let alpha = match format {
                     PixelFormat::Argb8888 => rgba[3],
@@ -764,6 +758,7 @@ mod conversion {
                 };
                 pixel.copy_from_slice(&[rgba[2], rgba[1], rgba[0], alpha]);
             }
+            write_row(row * stride, &line);
         }
         Ok(())
     }
@@ -921,6 +916,106 @@ mod conversion {
             }
         }
 
+        // Pre-optimization conversion and full-frame staging for valid test inputs.
+        fn reference_copy(
+            rgba: &[u8],
+            size: (i32, i32),
+            region: Region,
+            format: PixelFormat,
+            stride: usize,
+            dst: &mut [u8],
+        ) {
+            let bytes = stride * region.height as usize;
+            let mut frame = Vec::new();
+            frame.try_reserve_exact(bytes).unwrap();
+            frame.resize(bytes, 0);
+            let row_bytes = region.width as usize * 4;
+            for row in 0..region.height as usize {
+                let start = ((row + region.y as usize) * size.0 as usize + region.x as usize) * 4;
+                let line = &mut frame[row * stride..row * stride + row_bytes];
+                for (p, out) in rgba[start..start + row_bytes]
+                    .chunks_exact(4)
+                    .zip(line.chunks_exact_mut(4))
+                {
+                    let alpha = match format {
+                        PixelFormat::Argb8888 => p[3],
+                        PixelFormat::Xrgb8888 => 255,
+                    };
+                    out.copy_from_slice(&[p[2], p[1], p[0], alpha]);
+                }
+            }
+            for (row, line) in frame.chunks_exact(stride).enumerate() {
+                dst[row * stride..row * stride + row_bytes].copy_from_slice(&line[..row_bytes]);
+            }
+        }
+
+        #[test]
+        fn shm_copy_matches_full_frame_including_padding_and_tail() {
+            let size = (71, 9);
+            let source: Vec<_> = (0..71 * 9 * 4).map(|i| (i * 37 + i / 4) as u8).collect();
+            for width in [1, 3, 4, 7, 8, 15, 16, 17, 31, 32, 33, 67] {
+                let region = validate_region(size, (4, 2, width, 7)).unwrap();
+                for stride in [width as usize * 4, width as usize * 4 + 13] {
+                    for format in [PixelFormat::Argb8888, PixelFormat::Xrgb8888] {
+                        let mut expected = vec![0x5a; stride * 7 + 11];
+                        let mut actual = expected.clone();
+                        reference_copy(&source, size, region, format, stride, &mut expected);
+                        copy_into(&source, size, region, format, stride, &mut actual).unwrap();
+                        assert_eq!(actual, expected, "width={width}, stride={stride}");
+                    }
+                }
+            }
+        }
+
+        fn copy_into(
+            rgba: &[u8],
+            size: (i32, i32),
+            region: Region,
+            format: PixelFormat,
+            stride: usize,
+            dst: &mut [u8],
+        ) -> Result<(), &'static str> {
+            rgba_to_shm_region(rgba, size, region, format, stride, dst.len(), |start, line| {
+                dst[start..start + line.len()].copy_from_slice(line);
+            })
+        }
+
+        #[test]
+        #[ignore = "release benchmark of RGBA conversion and SHM row copies"]
+        fn bench_rgba_to_shm_copy() {
+            use std::{hint::black_box, time::Instant};
+
+            for (width, height, padding) in [(1920, 1200, 0), (3839, 2400, 4)] {
+                let size = (width, height);
+                let region = validate_region(size, (0, 0, width, height)).unwrap();
+                let stride = width as usize * 4 + padding;
+                let source: Vec<_> = (0..width * height * 4).map(|i| (i * 37) as u8).collect();
+                let mut dst = vec![0; stride * height as usize];
+                for (name, format) in [("ARGB", PixelFormat::Argb8888), ("XRGB", PixelFormat::Xrgb8888)] {
+                    let mut samples = [[Duration::ZERO; 15]; 2];
+                    for i in 0..15 {
+                        for variant in [i % 2, 1 - i % 2] {
+                            let src = black_box(&source);
+                            let format = black_box(format);
+                            let start = Instant::now();
+                            if variant == 0 {
+                                reference_copy(src, size, region, format, stride, &mut dst);
+                            } else {
+                                copy_into(src, size, region, format, stride, &mut dst).unwrap();
+                            }
+                            black_box(&dst);
+                            samples[variant][i] = start.elapsed();
+                        }
+                    }
+                    let [before, after] = samples.map(|mut times| {
+                        times.sort_unstable();
+                        times[7]
+                    });
+                    eprintln!("{name} {width}x{height} stride={stride} median {before:?} -> {after:?}");
+                }
+            }
+        }
+
         #[test]
         fn argb_and_xrgb_convert_channels_and_alpha() {
             let region = validate_region((2, 1), (0, 0, 2, 1)).unwrap();
@@ -929,7 +1024,7 @@ mod conversion {
                 (PixelFormat::Xrgb8888, [3, 2, 1, 255, 30, 20, 10, 255]),
             ] {
                 let mut bytes = [0; 8];
-                rgba_to_shm_region(
+                copy_into(
                     &[1, 2, 3, 4, 10, 20, 30, 40],
                     (2, 1),
                     region,
@@ -954,7 +1049,7 @@ mod conversion {
                 (PixelFormat::Xrgb8888, 255, 255, 255, 255),
             ] {
                 let mut bytes = [99; 26];
-                rgba_to_shm_region(&source, (3, 2), region, format, 12, &mut bytes).unwrap();
+                copy_into(&source, (3, 2), region, format, 12, &mut bytes).unwrap();
                 assert_eq!(
                     bytes,
                     [
@@ -969,7 +1064,7 @@ mod conversion {
         fn cropping_with_nonzero_y_selects_the_correct_row() {
             let region = validate_region((2, 2), (1, 1, 1, 1)).unwrap();
             let mut bytes = [0; 4];
-            rgba_to_shm_region(
+            copy_into(
                 &[0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 4, 5, 6],
                 (2, 2),
                 region,
@@ -979,6 +1074,22 @@ mod conversion {
             )
             .unwrap();
             assert_eq!(bytes, [5, 4, 3, 6]);
+        }
+
+        #[test]
+        fn padded_frame_over_limit_is_rejected_before_any_row_is_written() {
+            let region = validate_region((1, 2), (0, 0, 1, 2)).unwrap();
+            let stride = MAX_FRAME_BYTES / 2 + 1;
+            assert!(rgba_to_shm_region(
+                &[0; 8],
+                (1, 2),
+                region,
+                PixelFormat::Xrgb8888,
+                stride,
+                stride * 2,
+                |_, _| panic!("wrote pixels from an oversized frame"),
+            )
+            .is_err());
         }
 
         #[test]
@@ -993,7 +1104,7 @@ mod conversion {
             ] {
                 let source = vec![1; source_len];
                 let mut bytes = vec![99; destination_len];
-                assert!(rgba_to_shm_region(
+                assert!(copy_into(
                     &source,
                     (2, 2),
                     region,
@@ -1014,7 +1125,7 @@ mod conversion {
                 width: 1,
                 height: 1,
             };
-            assert!(rgba_to_shm_region(
+            assert!(copy_into(
                 &[0; 4],
                 (1, 1),
                 region,

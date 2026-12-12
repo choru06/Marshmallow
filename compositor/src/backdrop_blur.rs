@@ -66,25 +66,11 @@ pub fn blur_region(rgba: &[u8], width: usize, height: usize, params: BlurParams)
     let small_height = height.div_ceil(factor);
     let pixels = if filtered {
         let mut pixels = downsample(rgba, width, height, small_width, small_height, factor);
-        let mut scratch = vec![[0.0; 4]; pixels.len()];
         let radius = usize::from(params.radius).div_ceil(factor);
+        let rows = small_height.min(2 * radius + 2) + 1;
+        let mut scratch = vec![[0.0; 4]; rows * small_width];
         for _ in 0..params.passes {
-            box_axis(
-                &pixels,
-                &mut scratch,
-                small_width,
-                small_height,
-                radius,
-                true,
-            );
-            box_axis(
-                &scratch,
-                &mut pixels,
-                small_width,
-                small_height,
-                radius,
-                false,
-            );
+            box_pass(&mut pixels, &mut scratch, small_width, radius);
         }
         pixels
     } else {
@@ -93,42 +79,117 @@ pub fn blur_region(rgba: &[u8], width: usize, height: usize, params: BlurParams)
     let saturation = finite_control(params.saturation, 1.0).max(0.0);
     let brightness = finite_control(params.brightness, 1.0).max(0.0);
     let noise = finite_control(params.noise, 0.0).clamp(0.0, 1.0);
-    let mut result = vec![0; rgba.len()];
-    for (index, output) in result.chunks_exact_mut(4).enumerate() {
-        let x = index % width;
-        let y = index / width;
-        let pixel = if filtered {
-            let mut pixel = bilinear(&pixels, small_width, small_height, width, height, x, y);
-            if pixel[3] > 0.0 {
-                let scale = 255.0 / pixel[3];
-                for channel in &mut pixel[..3] {
-                    *channel *= scale;
-                }
-            } else {
-                pixel = [0.0; 4];
-            }
-            pixel
-        } else {
-            let source = &rgba[index * 4..index * 4 + 4];
-            [
-                f64::from(source[0]),
-                f64::from(source[1]),
-                f64::from(source[2]),
-                f64::from(source[3]),
-            ]
-        };
-        let luma = 0.2126 * pixel[0] + 0.7152 * pixel[1] + 0.0722 * pixel[2];
-        let grain = if noise == 0.0 {
-            0.0
-        } else {
-            spatial_noise(x, y) * noise * 255.0
-        };
-        for (channel, output) in output[..3].iter_mut().enumerate() {
-            *output = byte((luma + (pixel[channel] - luma) * saturation) * brightness + grain);
-        }
-        output[3] = byte(pixel[3]);
+    if !filtered && saturation == 1.0 && brightness == 1.0 && noise == 0.0 {
+        return rgba.to_vec();
     }
+
+    // Bound the lookup table even for extremely wide, shallow crops.
+    let columns: Vec<_> = (0..width.min(8192))
+        .take(if filtered && factor == 2 { width } else { 0 })
+        .map(|x| sample_axis(x, small_width, width))
+        .collect();
+    let mut result = vec![0; rgba.len()];
+    render_rows(&mut result, width, height, |y, row| {
+        let (y0, y1, fy) = sample_axis(y, small_height, height);
+        for (x, output) in row.chunks_exact_mut(4).enumerate() {
+            let index = y * width + x;
+            let pixel = if filtered {
+                let mut pixel = if factor == 1 {
+                    pixels[index]
+                } else {
+                    let (x0, x1, fx) = columns
+                        .get(x)
+                        .copied()
+                        .unwrap_or_else(|| sample_axis(x, small_width, width));
+                    let top = interpolate(
+                        pixels[y0 * small_width + x0],
+                        pixels[y0 * small_width + x1],
+                        fx,
+                    );
+                    let bottom = interpolate(
+                        pixels[y1 * small_width + x0],
+                        pixels[y1 * small_width + x1],
+                        fx,
+                    );
+                    interpolate(top, bottom, fy)
+                };
+                if pixel[3] > 0.0 {
+                    let scale = 255.0 / pixel[3];
+                    for channel in &mut pixel[..3] {
+                        *channel *= scale;
+                    }
+                } else {
+                    pixel = [0.0; 4];
+                }
+                pixel
+            } else {
+                let source = &rgba[index * 4..index * 4 + 4];
+                [
+                    f64::from(source[0]),
+                    f64::from(source[1]),
+                    f64::from(source[2]),
+                    f64::from(source[3]),
+                ]
+            };
+            let luma = 0.2126 * pixel[0] + 0.7152 * pixel[1] + 0.0722 * pixel[2];
+            let grain = if noise == 0.0 {
+                0.0
+            } else {
+                spatial_noise(x, y) * noise * 255.0
+            };
+            for (channel, output) in output[..3].iter_mut().enumerate() {
+                *output = byte((luma + (pixel[channel] - luma) * saturation) * brightness + grain);
+            }
+            output[3] = byte(pixel[3]);
+        }
+    });
     result
+}
+
+// Only reconstruction is independent across bands. Box sums must retain their
+// exact accumulation order, including across the band boundaries.
+fn render_rows(
+    result: &mut [u8],
+    width: usize,
+    height: usize,
+    render: impl Fn(usize, &mut [u8]) + Sync,
+) {
+    let row_bytes = width * 4;
+    let bands = (width * height / (128 * 1024)).clamp(1, 4).min(height);
+    let workers = if bands > 1 {
+        std::thread::available_parallelism().map_or(1, |n| n.get().min(bands))
+    } else {
+        1
+    };
+    let rows = height.div_ceil(workers);
+    let render_band = |first: usize, band: &mut [u8]| {
+        for (dy, row) in band.chunks_exact_mut(row_bytes).enumerate() {
+            render(first + dy, row);
+        }
+    };
+    if workers == 1 {
+        return render_band(0, result);
+    }
+    let completed = std::thread::scope(|scope| {
+        let mut offset = 0;
+        let mut remaining = &mut result[..];
+        while remaining.len() > rows * row_bytes {
+            let (band, tail) = remaining.split_at_mut(rows * row_bytes);
+            remaining = tail;
+            if std::thread::Builder::new()
+                .spawn_scoped(scope, move || render_band(offset, band))
+                .is_err()
+            {
+                return offset;
+            }
+            offset += rows;
+        }
+        render_band(offset, remaining);
+        height
+    });
+    if completed < height {
+        render_band(completed, &mut result[completed * row_bytes..]);
+    }
 }
 
 fn valid_image(len: usize, width: usize, height: usize) -> bool {
@@ -182,66 +243,76 @@ fn downsample(
     result
 }
 
-fn box_axis(
-    input: &[Pixel],
-    output: &mut [Pixel],
-    width: usize,
-    height: usize,
-    radius: usize,
-    horizontal: bool,
-) {
-    let (lines, length, stride) = if horizontal {
-        (height, width, 1)
-    } else {
-        (width, height, width)
-    };
+fn horizontal_row(source: &[Pixel], row: &mut [Pixel], radius: usize) {
+    let width = source.len();
     let diameter = radius * 2 + 1;
-    for line in 0..lines {
-        let base = if horizontal { line * width } else { line };
-        let mut sum = [0.0; 4];
-        for offset in 0..diameter {
-            let position = offset.saturating_sub(radius).min(length - 1);
-            for (sum, value) in sum.iter_mut().zip(input[base + position * stride]) {
-                *sum += value;
+    let mut sum = [0.0; 4];
+    for offset in 0..diameter {
+        let pixel = source[offset.saturating_sub(radius).min(width - 1)];
+        for channel in 0..4 {
+            sum[channel] += pixel[channel];
+        }
+    }
+    for (x, pixel) in row.iter_mut().enumerate() {
+        *pixel = sum.map(|value| value / diameter as f64);
+        let leaving = source[x.saturating_sub(radius)];
+        let entering = source[(x + radius + 1).min(width - 1)];
+        for channel in 0..4 {
+            sum[channel] += entering[channel] - leaving[channel];
+        }
+    }
+}
+
+// Filter each source row before overwriting it. The ring holds the current
+// vertical window plus its next incoming row, so both edges remain available
+// when updating the sum. Reuse the same allocation for every blur pass.
+fn box_pass(pixels: &mut [Pixel], scratch: &mut [Pixel], width: usize, radius: usize) {
+    let height = pixels.len() / width;
+    let diameter = radius * 2 + 1;
+    let (sums, ring) = scratch.split_at_mut(width);
+    let slots = ring.len() / width;
+    let range = |row: usize| {
+        let start = (row % slots) * width;
+        start..start + width
+    };
+    for (row, source) in pixels.chunks_exact(width).take(radius + 1).enumerate() {
+        horizontal_row(source, &mut ring[range(row)], radius);
+    }
+    sums.fill([0.0; 4]);
+    for offset in 0..diameter {
+        let row = offset.saturating_sub(radius).min(height - 1);
+        for (sum, sample) in sums.iter_mut().zip(&ring[range(row)]) {
+            for channel in 0..4 {
+                sum[channel] += sample[channel];
             }
         }
-        for position in 0..length {
-            output[base + position * stride] = sum.map(|value| value / diameter as f64);
-            let leaving = input[base + position.saturating_sub(radius) * stride];
-            let entering = input[base + (position + radius + 1).min(length - 1) * stride];
+    }
+    for y in 0..height {
+        let next = y + radius + 1;
+        if next < height {
+            let start = next * width;
+            horizontal_row(&pixels[start..start + width], &mut ring[range(next)], radius);
+        }
+        let leaving = &ring[range(y.saturating_sub(radius))];
+        let entering = &ring[range(next.min(height - 1))];
+        let dest = &mut pixels[y * width..][..width];
+        for i in 0..width {
+            dest[i] = sums[i].map(|value| value / diameter as f64);
             for channel in 0..4 {
-                sum[channel] += entering[channel] - leaving[channel];
+                sums[i][channel] += entering[i][channel] - leaving[i][channel];
             }
         }
     }
 }
 
-fn bilinear(
-    pixels: &[Pixel],
-    small_width: usize,
-    small_height: usize,
-    width: usize,
-    height: usize,
-    x: usize,
-    y: usize,
-) -> Pixel {
-    let sx = ((x as f64 + 0.5) * small_width as f64 / width as f64 - 0.5).max(0.0);
-    let sy = ((y as f64 + 0.5) * small_height as f64 / height as f64 - 0.5).max(0.0);
-    let x0 = (sx as usize).min(small_width - 1);
-    let y0 = (sy as usize).min(small_height - 1);
-    let x1 = (x0 + 1).min(small_width - 1);
-    let y1 = (y0 + 1).min(small_height - 1);
-    let fx = sx - x0 as f64;
-    let fy = sy - y0 as f64;
-    let mut result = [0.0; 4];
-    for (channel, value) in result.iter_mut().enumerate() {
-        let top = pixels[y0 * small_width + x0][channel] * (1.0 - fx)
-            + pixels[y0 * small_width + x1][channel] * fx;
-        let bottom = pixels[y1 * small_width + x0][channel] * (1.0 - fx)
-            + pixels[y1 * small_width + x1][channel] * fx;
-        *value = top * (1.0 - fy) + bottom * fy;
-    }
-    result
+fn sample_axis(pos: usize, small: usize, full: usize) -> (usize, usize, f64) {
+    let coord = ((pos as f64 + 0.5) * small as f64 / full as f64 - 0.5).max(0.0);
+    let low = (coord as usize).min(small - 1);
+    (low, (low + 1).min(small - 1), coord - low as f64)
+}
+
+fn interpolate(a: Pixel, b: Pixel, fraction: f64) -> Pixel {
+    std::array::from_fn(|i| a[i] * (1.0 - fraction) + b[i] * fraction)
 }
 
 fn spatial_noise(x: usize, y: usize) -> f64 {
@@ -275,13 +346,27 @@ pub fn clip_region_alpha(
     let radius = finite_control(corner_radius, 0.0)
         .max(0.0)
         .min(region.width.min(region.height) as f64 / 2.0);
+    if radius == 0.0 {
+        let left = region.x.min(width);
+        let right = right.min(width);
+        for (y, row) in rgba.chunks_exact_mut(width * 4).enumerate() {
+            let clear = |slice: &mut [u8]| {
+                slice.chunks_exact_mut(4).for_each(|pixel| pixel[3] = 0);
+            };
+            if y < region.y || y >= bottom {
+                clear(row);
+            } else {
+                clear(&mut row[..left * 4]);
+                clear(&mut row[right * 4..]);
+            }
+        }
+        return true;
+    }
     for (index, pixel) in rgba.chunks_exact_mut(4).enumerate() {
         let x = index % width;
         let y = index / width;
         let coverage = if x < region.x || x >= right || y < region.y || y >= bottom {
             0.0
-        } else if radius == 0.0 {
-            1.0
         } else {
             let local_x = (x - region.x) as f64 + 0.5;
             let local_y = (y - region.y) as f64 + 0.5;
@@ -301,6 +386,244 @@ pub fn clip_region_alpha(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Keep the scalar 1781e5c0 implementation as a byte-exact oracle and timing baseline.
+    fn reference_blur(rgba: &[u8], width: usize, height: usize, params: BlurParams) -> Vec<u8> {
+        if !valid_image(rgba.len(), width, height) {
+            return Vec::new();
+        }
+        let filtered = params.radius != 0 && params.passes != 0;
+        let factor = if params.radius >= 4 { 2 } else { 1 };
+        let small_width = width.div_ceil(factor);
+        let small_height = height.div_ceil(factor);
+        let pixels = if filtered {
+            let mut pixels = downsample(rgba, width, height, small_width, small_height, factor);
+            let mut scratch = vec![[0.0; 4]; pixels.len()];
+            let radius = usize::from(params.radius).div_ceil(factor);
+            for _ in 0..params.passes {
+                box_axis(
+                    &pixels,
+                    &mut scratch,
+                    small_width,
+                    small_height,
+                    radius,
+                    true,
+                );
+                box_axis(
+                    &scratch,
+                    &mut pixels,
+                    small_width,
+                    small_height,
+                    radius,
+                    false,
+                );
+            }
+            pixels
+        } else {
+            Vec::new()
+        };
+        let saturation = finite_control(params.saturation, 1.0).max(0.0);
+        let brightness = finite_control(params.brightness, 1.0).max(0.0);
+        let noise = finite_control(params.noise, 0.0).clamp(0.0, 1.0);
+        let mut result = vec![0; rgba.len()];
+        for (index, output) in result.chunks_exact_mut(4).enumerate() {
+            let x = index % width;
+            let y = index / width;
+            let pixel = if filtered {
+                let mut pixel = bilinear(&pixels, small_width, small_height, width, height, x, y);
+                if pixel[3] > 0.0 {
+                    let scale = 255.0 / pixel[3];
+                    for channel in &mut pixel[..3] {
+                        *channel *= scale;
+                    }
+                } else {
+                    pixel = [0.0; 4];
+                }
+                pixel
+            } else {
+                let source = &rgba[index * 4..index * 4 + 4];
+                [
+                    f64::from(source[0]),
+                    f64::from(source[1]),
+                    f64::from(source[2]),
+                    f64::from(source[3]),
+                ]
+            };
+            let luma = 0.2126 * pixel[0] + 0.7152 * pixel[1] + 0.0722 * pixel[2];
+            let grain = if noise == 0.0 {
+                0.0
+            } else {
+                spatial_noise(x, y) * noise * 255.0
+            };
+            for (channel, output) in output[..3].iter_mut().enumerate() {
+                *output = byte((luma + (pixel[channel] - luma) * saturation) * brightness + grain);
+            }
+            output[3] = byte(pixel[3]);
+        }
+        result
+    }
+
+    fn box_axis(
+        input: &[Pixel],
+        output: &mut [Pixel],
+        width: usize,
+        height: usize,
+        radius: usize,
+        horizontal: bool,
+    ) {
+        let (lines, length, stride) = if horizontal {
+            (height, width, 1)
+        } else {
+            (width, height, width)
+        };
+        let diameter = radius * 2 + 1;
+        for line in 0..lines {
+            let base = if horizontal { line * width } else { line };
+            let mut sum = [0.0; 4];
+            for offset in 0..diameter {
+                let position = offset.saturating_sub(radius).min(length - 1);
+                for (sum, value) in sum.iter_mut().zip(input[base + position * stride]) {
+                    *sum += value;
+                }
+            }
+            for position in 0..length {
+                output[base + position * stride] = sum.map(|value| value / diameter as f64);
+                let leaving = input[base + position.saturating_sub(radius) * stride];
+                let entering = input[base + (position + radius + 1).min(length - 1) * stride];
+                for channel in 0..4 {
+                    sum[channel] += entering[channel] - leaving[channel];
+                }
+            }
+        }
+    }
+
+    fn bilinear(
+        pixels: &[Pixel],
+        small_width: usize,
+        small_height: usize,
+        width: usize,
+        height: usize,
+        x: usize,
+        y: usize,
+    ) -> Pixel {
+        let sx = ((x as f64 + 0.5) * small_width as f64 / width as f64 - 0.5).max(0.0);
+        let sy = ((y as f64 + 0.5) * small_height as f64 / height as f64 - 0.5).max(0.0);
+        let x0 = (sx as usize).min(small_width - 1);
+        let y0 = (sy as usize).min(small_height - 1);
+        let x1 = (x0 + 1).min(small_width - 1);
+        let y1 = (y0 + 1).min(small_height - 1);
+        let fx = sx - x0 as f64;
+        let fy = sy - y0 as f64;
+        let mut result = [0.0; 4];
+        for (channel, value) in result.iter_mut().enumerate() {
+            let top = pixels[y0 * small_width + x0][channel] * (1.0 - fx)
+                + pixels[y0 * small_width + x1][channel] * fx;
+            let bottom = pixels[y1 * small_width + x0][channel] * (1.0 - fx)
+                + pixels[y1 * small_width + x1][channel] * fx;
+            *value = top * (1.0 - fy) + bottom * fy;
+        }
+        result
+    }
+
+    fn patterned(width: usize, height: usize) -> Vec<u8> {
+        let mut seed = 17_u32;
+        (0..width * height * 4)
+            .map(|_| {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                (seed >> 24) as u8
+            })
+            .collect()
+    }
+
+    #[test]
+    fn blur_matches_reference_across_edges_passes_and_alpha() {
+        for (width, height) in [(1, 1), (1, 15), (8, 1), (7, 10), (32, 21), (67, 49)] {
+            let input = patterned(width, height);
+            for (radius, passes) in [(0, 3), (12, 0), (1, 1), (3, 3), (4, 2), (13, 3), (255, 1)] {
+                for base in [neutral(), BlurParams::default()] {
+                    let params = BlurParams {
+                        radius,
+                        passes,
+                        ..base
+                    };
+                    let expected = reference_blur(&input, width, height, params);
+                    let actual = blur_region(&input, width, height, params);
+                    assert!(actual == expected, "{width}x{height} {params:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn narrow_filter_matches_reference_while_the_row_buffer_wraps() {
+        for (width, height) in [(1, 400), (79, 2), (640, 97), (173, 241)] {
+            let input = patterned(width, height);
+            for radius in [1, 2, 3, 4, 7, 16, 32] {
+                let params = BlurParams { radius, passes: 4, ..BlurParams::default() };
+                assert!(blur_region(&input, width, height, params)
+                    == reference_blur(&input, width, height, params), "{width}x{height}, radius {radius}");
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "measure peak RSS in a separate process"]
+    fn measure_full_resolution_blur_memory() {
+        let (width, height) = (1920, 1200);
+        let input = patterned(width, height);
+        let pixels = blur_region(&input, width, height, BlurParams { radius: 3, ..BlurParams::default() });
+        let checksum = pixels.iter().fold(0_u64, |acc, &v| acc.wrapping_mul(31).wrapping_add(v.into()));
+        assert_eq!(pixels.len(), input.len());
+        eprintln!("1920x1200 radius 3 checksum={checksum:016x}");
+    }
+
+    #[test]
+    fn large_odd_crop_matches_reference_at_every_pixel() {
+        let (width, height) = (1025, 769);
+        let input = patterned(width, height);
+        let params = BlurParams::default();
+        let expected = reference_blur(&input, width, height, params);
+        let actual = blur_region(&input, width, height, params);
+        assert!(actual == expected);
+    }
+
+    #[test]
+    #[ignore = "release CPU blur benchmark"]
+    fn bench_blur_region() {
+        use std::hint::black_box;
+        use std::time::Instant;
+
+        for (width, height, radius) in [(480, 160, 12), (960, 540, 3), (1920, 1200, 12)] {
+            let input = patterned(width, height);
+            let params = BlurParams {
+                radius,
+                ..BlurParams::default()
+            };
+            let expected = reference_blur(&input, width, height, params);
+            assert!(blur_region(&input, width, height, params) == expected);
+            let mut samples = [[0.0; 7]; 2];
+            for i in 0..7 {
+                let filters = [
+                    reference_blur as fn(&[u8], usize, usize, BlurParams) -> Vec<u8>,
+                    blur_region,
+                ];
+                for index in [i % 2, 1 - i % 2] {
+                    let start = Instant::now();
+                    let result = filters[index](black_box(&input), width, height, params);
+                    samples[index][i] = start.elapsed().as_secs_f64() * 1000.0;
+                    assert!(result == expected);
+                }
+            }
+            let [old, new] = samples.map(|mut times| {
+                times.sort_unstable_by(f64::total_cmp);
+                times[3]
+            });
+            eprintln!(
+                "{width}x{height} radius={radius}: {old:.3} -> {new:.3} ms ({:.2}x)",
+                old / new
+            );
+        }
+    }
 
     fn neutral() -> BlurParams {
         BlurParams {
