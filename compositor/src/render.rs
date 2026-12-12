@@ -1347,13 +1347,13 @@ render_elements! {
 
 /// Output-local physical pivot for a magnified scene: the pointer, clamped
 /// into the output. `None` for 100%, the lock screen or an unusable mode.
+/// Built by [`crate::zoom::OutputZoom`], whose inverse maps touch and pen
+/// input, so what is drawn and what is hit never disagree.
 fn zoom_pivot(scene: &Scene<'_>, origin: Point<i32, Logical>, scale: Scale<f64>) -> Option<(f64, Point<i32, Physical>)> {
     let (factor, pointer) = scene.zoom?;
-    if scene.lock.is_some() || !crate::zoom::is_zoomed(factor) { return None; }
-    let size = scene.output.current_mode()?.size;
-    let local = ((pointer.x - f64::from(origin.x)) * scale.x, (pointer.y - f64::from(origin.y)) * scale.y);
-    let (x, y) = crate::zoom::pivot(local, (size.w, size.h));
-    Some((crate::zoom::clamp(factor), (x, y).into()))
+    if scene.lock.is_some() { return None; }
+    let zoom = crate::zoom::OutputZoom::for_output(scene.output, factor, pointer, origin, scale.x)?;
+    Some((zoom.magnifier.factor, zoom.magnifier.pivot.into()))
 }
 
 pub fn scene_elements<R>(renderer: &mut R, scene: &Scene<'_>) -> Vec<OutputElement<R>>

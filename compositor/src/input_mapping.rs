@@ -247,9 +247,15 @@ impl DirectMapping {
         self.bounds.size.w > 0 && self.bounds.size.h > 0
     }
 
+    /// Where the event lands on the output as the user sees it. Under the
+    /// magnifier this is screen space; see `State::screen_to_scene`.
     pub(crate) fn location<B: InputBackend, E: AbsolutePositionEvent<B>>(&self, event: &E) -> Point<f64, Logical> {
         let size = self.transform.invert().transform_size(self.bounds.size);
         self.transform.transform_point_in(event.position_transformed(size), &size.to_f64()) + self.bounds.loc.to_f64()
+    }
+
+    pub(crate) fn output(&self) -> &Output {
+        &self.output
     }
 }
 
