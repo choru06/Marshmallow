@@ -130,7 +130,7 @@
 | 44 | P0 | Wi-Fi 연결 | 조건부 · [주변망](../companion-shell/standalone/rust/src/wifi_nearby.rs)과 [접속](../companion-shell/standalone/rust/src/wifi_join.rs)은 NetworkManager 기반 | 새 개인용 망·저장망 연결, 잘못된 암호 재입력, 절전 후 재연결, 인터넷 없음 표시 |
 | 45 | P1 | 기업망·숨김망·공공망·핫스팟 | 부분 · [신규 연결](../companion-shell/standalone/rust/src/wifi_join.rs)은 개방망과 개인용 인증 중심 | 802.1X와 숨김망 설정, 공공망 로그인 안내, 핫스팟 시작·중단과 연결 상태 제공 |
 | 46 | P1 | 유선·IP·DNS·프록시 | 부분 · [망 상태 조회](../companion-shell/standalone/rust/src/shell_helpers.rs) 지원. 유선 프로필 편집 미확인 | 자동·고정 주소, DNS 변경 후 연결 재검사와 실패 원복 제공 |
-| 47 | P1 | VPN | 공백 · [인터페이스 조회](../companion-shell/standalone/rust/src/services.rs)와 별도로 프로필 관리 UI 필요 | 가져오기·인증·연결·해제, 연결 실패와 실제 경로 상태 표시 |
+| 47 | P1 | VPN | 부분 · [데몬](../companion-shell/standalone/rust/src/vpn.rs)에서 목록·연결·해제·가져오기. 셸 화면은 후속 | 가져오기·인증·연결·해제, 연결 실패와 실제 경로 상태 표시 |
 | 48 | P1 | 블루투스 | 조건부 · [BlueZ 페어링](../companion-shell/standalone/rust/src/bt_pairing.rs)과 기기 관리. 직접 PIN 입력과 다중 어댑터 제약 | 키보드·헤드셋을 등록하고 재연결·삭제. 인증 취소와 시간 초과 후 재시도 가능 |
 | 49 | P0 | 소리·마이크·앱별 음량 | 조건부 · [PipeWire 장치 제어](../companion-shell/AudioDeviceState.qml)와 [시험 UI](../companion-shell/AudioDevicePanel.qml) 존재 | 통화 중 헤드셋 전환·마이크 음소거·장치 분리 후 실제 입출력과 표시 일치 |
 | 50 | P1 | 미디어 키·재생 제어 | 조건부 · [MPRIS](../companion-shell/MediaState.qml)와 [초기 키 설정](../laptop.py)에 의존 | 플레이어 두 개에서 선택한 앱만 제어. 설치 후 추가한 도구의 키도 재설정 가능 |
