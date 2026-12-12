@@ -280,6 +280,7 @@ pub fn register(state: &mut State, event_loop: WinitEventLoop, handle: &LoopHand
         }
     };
     state.dmabuf_global = Some(global);
+    state.advertise_drm_syncobj(render_node.ok().flatten());
 
     let mut host_pressed_keys = Vec::new();
     let mut host_pressed_buttons = Vec::new();

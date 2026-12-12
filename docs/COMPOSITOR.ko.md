@@ -72,7 +72,7 @@ compositor/
 | 기본 | `wl_compositor` 5, `wl_subcompositor` 1, `wl_shm` 2, `wl_output` 4, `zxdg_output_manager_v1` 3, `wl_seat` 9(키보드·포인터·터치), `zwp_linux_dmabuf_v1` 5(winit와 GLES headless·네이티브 KMS, 렌더 노드를 찾으면 기본 피드백 포함) |
 | 셸 | `xdg_wm_base` 6(팝업 grab 포함), `zxdg_decoration_manager_v1` 1(앱이 요청한 모드를 따름, 요청이 없으면 `decoration_mode` 기본값인 클라이언트 장식, [창 장식](#창-장식-모드-협상) 참고), `zwlr_layer_shell_v1` 4, `xdg_activation_v1` 1, `zxdg_exporter_v2`/`zxdg_importer_v2` 1, `xdg_toplevel_icon_manager_v1` 1, `xdg_toplevel_tag_manager_v1` 1, `xdg_system_bell_v1` 1 |
 | 클립보드 | `wl_data_device_manager` 3, `zwp_primary_selection_device_manager_v1` 1, `zwlr_data_control_manager_v1` 2, `ext_data_control_manager_v1` 1 |
-| 표시 | `wp_viewporter` 1, `wp_fractional_scale_manager_v1` 1, `wp_presentation` 2, `wp_single_pixel_buffer_manager_v1` 1, `wp_alpha_modifier_v1` 1, `wp_content_type_manager_v1` 1, `wp_cursor_shape_manager_v1` 2 |
+| 표시 | `wp_viewporter` 1, `wp_fractional_scale_manager_v1` 1, `wp_presentation` 2, `wp_single_pixel_buffer_manager_v1` 1, `wp_alpha_modifier_v1` 1, `wp_content_type_manager_v1` 1, `wp_cursor_shape_manager_v1` 2, `wp_linux_drm_syncobj_manager_v1` 1(GLES 렌더러의 DRM 렌더 노드가 timeline syncobj와 syncobj eventfd를 지원할 때만, [explicit sync](#explicit-sync-linux-drm-syncobj-v1) 참고) |
 | 포인터 | `zwp_relative_pointer_manager_v1` 1, `zwp_pointer_constraints_v1` 1(위치 잠금·영역 제한, [동작·검증 범위](COMPOSITOR-RUNTIME-QUALITY.ko.md)) |
 | 입력기 | `zwp_text_input_manager_v3` 1, `zwp_text_input_manager_v1` 1([Chrome·Electron용 연결](COMPOSITOR-TEXT-INPUT-V1.ko.md)), `zwp_input_method_manager_v2` 1, `zwp_virtual_keyboard_manager_v1` 1, `zwp_keyboard_shortcuts_inhibit_manager_v1` 1 |
 | 작업 공간 | `ext_workspace_manager_v1` 1, `marshmallow_window_workspace_manager_v1` 1, `marshmallow_group_control_v1` 5(`snap_group_session`·`snap_group_control`을 켜고 `--config` 없이 실행했을 때만) |
@@ -80,7 +80,7 @@ compositor/
 | 입력 장치 | `zwp_pointer_gestures_v1` 3(스와이프·핀치·홀드, [`client_gestures.rs`](../compositor/src/client_gestures.rs)), `zwp_tablet_manager_v2` 1 |
 | 화면·출력 | `ext_background_effect_manager_v1` 1(`[appearance] blur_enabled`가 켜져 있을 때만), `zwlr_screencopy_manager_v1` 3(SHM, 회전 출력 포함, `copy_with_damage`는 변경이 생길 때까지 대기, [동작 범위](research/SCREENCOPY-DAMAGE-TRANSFORM.ko.md)), `zwlr_gamma_control_manager_v1` 1(Night Light), `zwlr_output_manager_v1` 4(모드·배율·변환·위치·VRR `adaptive_sync`), `zwlr_output_power_manager_v1` 1(DPMS 전환을 지원하는 KMS 스캔아웃 출력에서만, winit에는 없음), `zwlr_foreign_toplevel_manager_v1` 3 |
 
-**광고하지 않는 것:** `fifo`·`commit-timing`(장벽 신호 처리 전에는 클라이언트를 멈출 수 있음), `linux-drm-syncobj`(DRM 필요), `ext-image-copy-capture`. XWayland는 컴포지터 내장이 아니라 선택 사항인 외부 `xwayland-satellite` 프로세스를 감독하는 방식이며(`--xwayland-satellite` 또는 `[xwayland]` 설정, 기본 꺼짐), X11 클라이언트는 이 프로세스가 일반 Wayland 클라이언트로 접속해 제공합니다.
+**광고하지 않는 것:** `fifo`·`commit-timing`(장벽 신호 처리 전에는 클라이언트를 멈출 수 있음), `linux-drm-syncobj`(Pixman headless·Mesa 소프트웨어 EGL처럼 DRM 렌더 노드가 없거나 지원하지 않을 때), `ext-image-copy-capture`. XWayland는 컴포지터 내장이 아니라 선택 사항인 외부 `xwayland-satellite` 프로세스를 감독하는 방식이며(`--xwayland-satellite` 또는 `[xwayland]` 설정, 기본 꺼짐), X11 클라이언트는 이 프로세스가 일반 Wayland 클라이언트로 접속해 제공합니다.
 
 중첩 호스트의 위치 이벤트는 잠금 중 이전 호스트 위치와의 차이로 전달합니다.
 호스트 창 경계와 호스트 가속의 영향을 받으며, raw libinput 입력이나 무한 시점 회전을
@@ -244,6 +244,7 @@ Smithay 0.7의 `xwayland` 기능(`XWayland` 실행, `X11Wm`)과 anvil `shell/x11
 - **VRR:** 출력별 `adaptive_sync`(`off`·`on`·`fullscreen`), `wlr-output-management`와 IPC에 반영.
 - **하드웨어 커서 plane:** 가능한 출력에서 커서를 plane에 올리고, 확대·포인터 제한·변환·`MARSHMALLOW_SOFTWARE_CURSOR`일 때는 소프트웨어 커서로 돌아갑니다.
 - **직접 스캔아웃 계획기:** 잠금·오버뷰·HUD·애니메이션·확대 중이거나 전체화면 창 조건이 맞지 않으면 합성 사유를 돌려주는 판정 로직. 현재는 **판정 결과를 IPC 텔레메트리로만 노출**하며 KMS 클라이언트 버퍼 직접 커밋은 연결하지 않았습니다(합성이 유일한 표시 경로).
+- **Explicit sync:** 아래 [explicit sync](#explicit-sync-linux-drm-syncobj-v1) 절 참고.
 - **IPC:** 사용자 런타임 디렉터리의 JSON 요청/응답 소켓(`status`·`outputs`·`windows`·`workspaces`·`reload`·`action`)과 줄 단위 JSON(NDJSON) `subscribe` 스트림.
 - **프레임 시간 계측:** IPC `stats`가 출력별 렌더 시간, 표시 지연, 표시된 프레임 사이 간격의 p50·p95·p99·최댓값과 놓친 vblank 수를 돌려주고 `stats reset`이 새 측정 구간을 시작합니다. 출력마다 최근 8192개 표본만 고정 크기로 보관합니다. 사용법과 한계는 [COMPOSITOR-EVALUATION.ko.md](COMPOSITOR-EVALUATION.ko.md#전용-컴포지터-프레임-시간)에 있습니다.
 - **입력기:** `text-input-v3`·`input-method-v2`·가상 키보드와 세션 검증. Chrome·Electron이 쓰는 `text-input-v1`은 `input-method-v2`(fcitx5)에 연결합니다([동작과 확인 방법](COMPOSITOR-TEXT-INPUT-V1.ko.md)).
@@ -264,6 +265,31 @@ Smithay 0.7의 `xwayland` 기능(`XWayland` 실행, `X11Wm`)과 anvil `shell/x11
 
 설정을 다시 읽으면 열린 창에도 다시 적용하며, 앱이 앞서 요청한 모드는 기억합니다. **바뀐 의미:** 예전에는 `[appearance] decoration_mode = "client"`/`"server"`가 앱 요청을 무시하고 모든 창에 강제됐습니다. 이전처럼 강제하려면 `force-client`/`force-server`를 씁니다. 창 규칙의 `client`/`server`는 예전과 같이 강제이며 `force-` 표기도 받습니다.
 
+### Explicit sync (linux-drm-syncobj-v1)
+
+NVIDIA 독점 드라이버처럼 dmabuf에 implicit fence를 달지 않는 드라이버와 최근 Vulkan 앱은
+버퍼가 준비된 시점을 timeline syncobj로 알려 줍니다. 이 신호를 기다리지 않으면 앱이 아직
+그리고 있는 버퍼를 합성해 깜빡임·찢김이 생길 수 있습니다.
+
+- **광고 조건:** winit와 GLES headless·네이티브 KMS 백엔드가 dmabuf 전역을 만든 직후 렌더러의
+  DRM 렌더 노드를 따로 열어 `DRM_CAP_SYNCOBJ_TIMELINE`과 `DRM_IOCTL_SYNCOBJ_EVENTFD`(Linux 6.6+)를
+  확인합니다. 둘 다 되면 `wp_linux_drm_syncobj_manager_v1` 1을 광고하고, 아니면 이유를 로그에
+  남기고 광고하지 않습니다. 렌더 노드가 없는 Pixman headless와 surfaceless 소프트웨어 EGL에는 없습니다.
+  syncobj ioctl은 렌더 노드에서 허용되므로 DRM master가 필요 없습니다([`handlers/drm_syncobj.rs`](../compositor/src/handlers/drm_syncobj.rs)).
+- **acquire:** dmabuf 커밋에 acquire point가 있으면 implicit fence 대신 그 지점이 신호될 때까지
+  커밋 적용을 미룹니다(eventfd 이벤트 소스와 pre-commit 차단기, [`handlers/compositor.rs`](../compositor/src/handlers/compositor.rs)).
+  차단기를 만들 수 없으면 경고를 남기고 기존 implicit fence 대기로 돌아갑니다. acquire point가 없는
+  커밋은 이전과 같습니다. 그 표면만 멈추며 다른 창과 출력은 계속 그립니다.
+- **release:** Smithay 0.7이 렌더러의 버퍼 참조가 모두 사라질 때(다음 버퍼 커밋으로 교체되거나
+  표면이 없어질 때) `wl_buffer.release`와 함께 release point를 신호합니다. 렌더 경로는 이전과 같아
+  버퍼 나이 기반 부분 다시 그리기(#2057)와 손상 추적에 바뀐 점이 없습니다.
+- **검사와 프로토콜 오류:** acquire·release point 짝, 같은 timeline에서 release가 acquire보다 큰지,
+  dmabuf가 아닌 버퍼는 Smithay가 프로토콜 오류로 거절합니다.
+- **한계:** release point는 CPU에서 신호하며 GPU의 마지막 읽기 완료 fence와 묶지 않습니다(Smithay 0.7과
+  현재 Smithay main도 같음). 앱이 버퍼를 다시 쓰는 시점은 다음 버퍼가 커밋된 뒤이므로 보통 문제가 없지만,
+  실기기에서 확인하지 않았습니다. 향후 직접 스캔아웃은 KMS가 버퍼를 놓을 때까지 `Buffer` 참조를 쥐면
+  같은 release 경로를 씁니다.
+
 ## 검증 현황과 한계
 
 AGENTS.md의 원칙대로 실행한 검사와 확인하지 못한 범위를 구분합니다.
@@ -279,6 +305,7 @@ AGENTS.md의 원칙대로 실행한 검사와 확인하지 못한 범위를 구�
 - 실제 GPU/KMS에서의 출력 모드 설정, 다중 모니터, 핫플러그, VT 전환·절전 복귀, libseat/libinput 실제 장치 동작.
 - VRR(`adaptive_sync`)의 실제 패널 동작, 하드웨어 커서 plane의 실제 표시, 직접 스캔아웃(앞서 적은 대로 판정만 있고 실제 커밋 경로 없음).
 - 감마 램프(Night Light)의 실제 CRTC 적용, 실물 터치패드 3·4손가락 제스처·태블릿·멀티터치 감도.
+- explicit sync(`linux-drm-syncobj-v1`)의 실제 GPU 동작: 광고 판정, acquire 대기, release 신호를 NVIDIA 독점 드라이버·Mesa(AMD·Intel)·Vulkan 앱에서 확인하지 않았습니다. CI에는 DRM 장치가 없어 판정 로직과 "장치가 없으면 광고하지 않음"만 시험합니다.
 - 실제 GPU에서의 프레임 시간·전력·블러 성능, 분수 배율 실기기 렌더 품질, XWayland 앱 호환성(외부 `xwayland-satellite`와의 실제 연동).
 
 

@@ -5,7 +5,7 @@
 // `shell/mod.rs` (MIT); see PROVENANCE.md.
 
 use smithay::{
-    backend::renderer::utils::on_commit_buffer_handler,
+    backend::{allocator::dmabuf::Dmabuf, renderer::utils::on_commit_buffer_handler},
     delegate_compositor, delegate_shm,
     input::pointer::CursorImageStatus,
     reexports::{
@@ -23,6 +23,7 @@ use smithay::{
             SurfaceAttributes,
         },
         dmabuf::get_dmabuf,
+        drm_syncobj::DrmSyncobjCachedState,
         shm::{ShmHandler, ShmState},
     },
 };
@@ -73,6 +74,16 @@ mod multi_output_tests {
     }
 }
 
+/// Event-source callback that releases the client's blocked commits. `M`
+/// is the source's metadata: `Dmabuf` for implicit fences, `()` for syncobj.
+fn clear_blocker<M>(client: Client) -> impl FnMut((), &mut M, &mut State) -> std::io::Result<()> {
+    move |_, _, state| {
+        let dh = state.display_handle.clone();
+        state.client_compositor_state(&client).blocker_cleared(state, &dh);
+        Ok(())
+    }
+}
+
 /// Returned for clients inserted without [`ClientState`]; never expected in
 /// practice because every insertion path attaches one.
 static FALLBACK_CLIENT_STATE: std::sync::OnceLock<CompositorClientState> = std::sync::OnceLock::new();
@@ -91,10 +102,18 @@ impl CompositorHandler for State {
 
     fn new_surface(&mut self, surface: &WlSurface) {
         // Wait for dmabuf contents to be ready before applying a commit, so a
-        // slow GPU client cannot make us sample an unfinished buffer.
+        // slow GPU client cannot make us sample an unfinished buffer. With
+        // explicit sync the commit's acquire point is the readiness signal;
+        // otherwise the dmabuf's implicit fences are.
         add_pre_commit_hook::<Self, _>(surface, |state, _dh, surface| {
-            let dmabuf = with_states(surface, |data| {
-                data.cached_state
+            let (dmabuf, acquire_point) = with_states(surface, |data| {
+                let acquire_point = data
+                    .cached_state
+                    .get::<DrmSyncobjCachedState>()
+                    .pending()
+                    .acquire_point
+                    .clone();
+                let dmabuf = data.cached_state
                     .get::<SurfaceAttributes>()
                     .pending()
                     .buffer
@@ -102,25 +121,36 @@ impl CompositorHandler for State {
                     .and_then(|assignment| match assignment {
                         BufferAssignment::NewBuffer(buffer) => get_dmabuf(buffer).cloned().ok(),
                         BufferAssignment::Removed => None,
-                    })
+                    });
+                (dmabuf, acquire_point)
             });
+            // Smithay rejects sync points on a non-dmabuf buffer with a
+            // protocol error, so only dmabuf commits need a blocker.
             let Some(dmabuf) = dmabuf else {
-                return;
-            };
-            let Ok((blocker, source)) = dmabuf.generate_blocker(Interest::READ) else {
                 return;
             };
             let Some(client) = surface.client() else {
                 return;
             };
-            let inserted = state.loop_handle.insert_source(source, move |_, _, state| {
-                let dh = state.display_handle.clone();
-                state
-                    .client_compositor_state(&client)
-                    .blocker_cleared(state, &dh);
-                Ok(())
-            });
-            if inserted.is_ok() {
+            // An explicit acquire point replaces the implicit fence: drivers
+            // without implicit sync (NVIDIA's) leave the dmabuf fences empty.
+            if let Some(point) = acquire_point {
+                match point.generate_blocker() {
+                    Ok((blocker, source)) => {
+                        if state.loop_handle.insert_source(source, clear_blocker::<()>(client.clone())).is_ok() {
+                            add_blocker(surface, blocker);
+                            return;
+                        }
+                    }
+                    // Fall back to the implicit fence below rather than
+                    // applying the commit unguarded.
+                    Err(err) => tracing::warn!(%err, "cannot wait on syncobj acquire point"),
+                }
+            }
+            let Ok((blocker, source)) = dmabuf.generate_blocker(Interest::READ) else {
+                return;
+            };
+            if state.loop_handle.insert_source(source, clear_blocker::<Dmabuf>(client)).is_ok() {
                 add_blocker(surface, blocker);
             }
         });
