@@ -12,7 +12,7 @@ class MoveUncertain(ValueError):
     """Rename committed, but the resulting paths or inode could not be verified."""
 
 
-def _rename_noreplace(source_fd, name, destination_fd, cancel=None):
+def _rename_noreplace(source_fd, name, destination_fd, cancel=None, revalidate=None):
     libc = ctypes.CDLL(None, use_errno=True)
     rename = getattr(libc, 'renameat2', None)
     if rename is None:
@@ -21,10 +21,15 @@ def _rename_noreplace(source_fd, name, destination_fd, cancel=None):
                        ctypes.c_char_p, ctypes.c_uint]
     rename.restype = ctypes.c_int
     encoded = os.fsencode(name)
-    # Preparation and final path observations can span cancellation.
-    # Once rename succeeds, finish verification and report the commit.
+    # Preparation can block or span a cancellation. Re-observe the selected
+    # names only after the libc entry point and arguments are ready.
     if cancel is not None:
         check_cancel(cancel)
+    if revalidate is not None:
+        revalidate()
+        # Path observations can also span cancellation.
+        if cancel is not None:
+            check_cancel(cancel)
     if rename(source_fd, encoded, destination_fd, encoded, 1):
         code = ctypes.get_errno()
         raise OSError(code, os.strerror(code), name)
@@ -58,14 +63,16 @@ def move_file(source, expected, source_directory, destination, destination_id, c
                 if not stat.S_ISREG(info.st_mode) or entry_identity(info) != expected:
                     raise ValueError('source changed')
                 check_cancel(cancel)
-                # Recheck the selected names after the cancellation checkpoint.
-                if (entry_identity(os.stat(name, dir_fd=source_fd, follow_symlinks=False)) != expected
-                        or directory_identity(os.lstat(parent)) != source_directory
-                        or directory_identity(os.lstat(destination)) != destination_id):
-                    raise ValueError('source or destination changed')
+
+                def revalidate():
+                    if (entry_identity(os.stat(name, dir_fd=source_fd, follow_symlinks=False)) != expected
+                            or directory_identity(os.lstat(parent)) != source_directory
+                            or directory_identity(os.lstat(destination)) != destination_id):
+                        raise ValueError('source or destination changed')
+
                 # RENAME_NOREPLACE protects the destination atomically, not the
                 # source name. Keep the approved inode pinned through the syncs.
-                _rename_noreplace(source_fd, name, destination_fd, cancel)
+                _rename_noreplace(source_fd, name, destination_fd, cancel, revalidate)
                 try:
                     receipt = entry_identity(os.fstat(pinned))
                 except OSError:
