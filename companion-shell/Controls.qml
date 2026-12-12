@@ -3136,9 +3136,9 @@ Item {
             AcrylicSection {
                 id: vpnCard
                 objectName: "vpnCard"
-                readonly property var rows: controls.stateModel.standaloneMode === true && controls.stateModel.vpnReady === true
+                readonly property var profiles: controls.stateModel.standaloneMode === true && controls.stateModel.vpnReady === true
                     && !!controls.device && Array.isArray(controls.device.vpnProfiles) ? controls.device.vpnProfiles : []
-                visible: rows.length > 0
+                visible: profiles.length > 0
                 property string pendingUuid: ""
                 property string pendingVerb: ""
                 property string failedUuid: ""
@@ -3155,7 +3155,7 @@ Item {
                 }
                 function toggle(candidate) {
                     if (!editable) return false;
-                    const target = Standalone.vpnTarget(rows, candidate);
+                    const target = Standalone.vpnTarget(profiles, candidate);
                     const verb = Standalone.vpnVerb(target);
                     if (!target || verb === "") return false;
                     pendingUuid = target.uuid;
@@ -3210,7 +3210,7 @@ Item {
                     Accessible.name: text
                 }
                 Repeater {
-                    model: vpnCard.rows
+                    model: vpnCard.profiles
                     delegate: DrawerRow {
                         required property var modelData
                         objectName: "vpnProfile_" + modelData.uuid
