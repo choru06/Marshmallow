@@ -388,10 +388,13 @@ Item {
         }
 
         function test_saved_app_mute_loads_without_writing_and_keeps_critical_and_history() {
-            const settings = createTemporaryObject(settingsComponent, root,
-                {editingOptions: {notificationMutedApps: ["메신저"]}});
+            const settings = createTemporaryObject(settingsComponent, root);
+            settings.editingOptions = {notificationMutedApps: ["메신저"]};
+            compare(settings.editingOptions.notificationMutedApps, ["메신저"]);
             const loaded = createTemporaryObject(centerComponent, root, {settings: settings});
-            compare(loaded.mutedApps, ["메신저"]);
+            compare(loaded.settings, settings);
+            compare(loaded.storedMutedApps, ["메신저"]);
+            compare(loaded.mutedApps, ["메신저"], "a service created with saved settings adopts them");
             compare(settings.writes, 0, "starting never writes the settings file");
             // The shell binds the settings after the service exists.
             center.settings = settings;
