@@ -773,6 +773,9 @@ function wifiJoinSetting(row) {
             || !/^(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$/.test(row.bssid)) return null;
     return {name: row.name, bssid: row.bssid.toUpperCase()};
 }
+// Saved NetworkManager VPN profile UUIDs, as the daemon reports them.
+const vpnUuidPattern = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
+const vpnStates = ["inactive", "activating", "active", "deactivating"];
 function validDeviceSetting(verb, setting) {
     if (verb === "wifi-join-secure") {
         const valid = wifiJoinSetting(setting);
@@ -801,8 +804,6 @@ const wifiJoinMessages = {
 };
 // Saved NetworkManager VPN and WireGuard profiles, read by the daemon. Rows
 // are addressed by UUID; the name is display text and may repeat.
-const vpnUuidPattern = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
-const vpnStates = ["inactive", "activating", "active", "deactivating"];
 function decodeVpnProfiles(rows) {
     if (!Array.isArray(rows) || rows.length > 64) return null;
     const seen = new Set();
