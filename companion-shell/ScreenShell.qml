@@ -1263,13 +1263,21 @@ DockState {
                 || ((audioConfirm.token || nativeRadioBusy) && !nativeRadio(verb) && !nativeAudio(verb))) {
             // Keep taps made while the helper is busy, such as repeated volume steps.
             const epoch = audioIntent || (nativeRadio(verb) ? taskMonitor.radioQueueEpoch(verb) : "");
-            // Retired native audio gestures must not occupy the bounded queue
-            // and prevent the first new gesture on the replacement device.
-            const pending = actionQueue.filter(entry => !entry[2] || typeof entry[2] !== "object"
-                || audioAuthorityCurrent(entry[2]));
+            // Retire stale audio and radio owners before checking capacity.
+            // A dead connection must not reject the first new gesture.
+            const pending = actionQueue.filter(entry => {
+                const owner = entry[2];
+                if (typeof owner === "string")
+                    return !ActionQueue.retiredNative(entry,
+                        standaloneMonitor ? taskMonitor.radioQueueEpoch(entry[0]) : "", nativeRadio(entry[0]));
+                return !owner || typeof owner !== "object" || audioAuthorityCurrent(owner);
+            });
             const queued = ActionQueue.append(pending, verb, arg, 8, epoch);
             if (queued) actionQueue = queued;
-            else actionMessage = "앞선 작업을 마친 뒤 다시 시도하세요.";
+            else {
+                if (pending.length !== actionQueue.length) actionQueue = pending;
+                actionMessage = "앞선 작업을 마친 뒤 다시 시도하세요.";
+            }
             Qt.callLater(nextAction);
             return;
         }
