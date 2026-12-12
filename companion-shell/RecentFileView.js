@@ -79,14 +79,32 @@ function extensionChoices(rows, selected) {
     return [{id: "", label: "모든 확장자"}].concat(extensions.map(id => ({id, label: id === "none" ? "확장자 없음" : id})));
 }
 
+// Keep the original NFKC comparison and only project modern Hangul
+// syllables when a query contains a pure initial-consonant term.
+function initialKey(text) {
+    return text.replace(/[가-힣]/g, ch => String.fromCharCode(0x1100 + Math.floor((ch.charCodeAt(0) - 0xac00) / 588)));
+}
+
 function visibleRows(rows, query, folder, sort, extension) {
-    const words = normalized(query).trim().split(/\s+/).filter(Boolean);
+    const needle = normalized(query).trim();
+    const quoted = needle.length > 2 && needle.startsWith('"') && needle.endsWith('"');
+    const words = quoted ? [needle.slice(1, -1)] : needle.split(/\s+/).filter(Boolean);
+    const literal = [], initials = [];
+    for (const word of words)
+        (!quoted && /^[\u1100-\u1112]+$/.test(word) ? initials : literal).push(word);
     const result = rows.filter(row => {
         if (folder && row.folder !== folder) return false;
         if (extension && extensionOf(row.name) !== extension) return false;
         if (!words.length) return true;
         const searchable = normalized(row.name + " " + row.folder);
-        return words.every(word => searchable.includes(word));
+        if (!literal.every(word => searchable.includes(word))) return false;
+        let projected;
+        for (const word of initials) {
+            if (searchable.includes(word)) continue;
+            if (projected === undefined) projected = initialKey(searchable);
+            if (!projected.includes(word)) return false;
+        }
+        return true;
     });
     // Stable sort preserves the provider's recency order for equal keys.
     if (sort === "name") {
