@@ -9,7 +9,8 @@ import math
 import os
 import re
 import stat
-import tempfile
+import errno
+import uuid
 
 from .catalog import xdg_path
 from .file_io import read_regular
@@ -132,26 +133,85 @@ def private_dir(path, *, durable=False):
     return path
 
 
+def _entry_stamp(info):
+    return (info.st_dev, info.st_ino, info.st_mode, info.st_size,
+            info.st_mtime_ns, info.st_ctime_ns)
+
+
+def _named_stamp(directory, name):
+    try:
+        return _entry_stamp(os.stat(name, dir_fd=directory, follow_symlinks=False))
+    except FileNotFoundError:
+        return None
+
+
+def _check_write_parent(path, directory):
+    checked_path(path.parent)
+    if not os.path.samestat(os.fstat(directory), path.parent.lstat()):
+        raise OSError(errno.ESTALE, 'App Lab storage directory changed', path.parent)
+
+
 def atomic_write(path, data, *, durable=True):
     private_dir(path.parent, durable=durable)
-    if path.is_symlink():
-        raise LabError("storage-path", "실험실 저장 파일을 사용할 수 없습니다.")
-    fd, name = tempfile.mkstemp(prefix=".pending-", dir=path.parent)
+    directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
     try:
-        with os.fdopen(fd, "wb") as stream:
-            stream.write(data)
-            stream.flush()
+        _check_write_parent(path, directory)
+        previous = _named_stamp(directory, path.name)
+        if previous is not None and not stat.S_ISREG(previous[2]):
+            raise LabError("storage-path", "실험실 저장 파일을 사용할 수 없습니다.")
+        name = '.pending-' + uuid.uuid4().hex
+        fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+                     0o600, dir_fd=directory)
+        published = False
+        written = None
+        try:
+            with os.fdopen(fd, "wb", closefd=False) as stream:
+                stream.write(data)
+                stream.flush()
+                written = _entry_stamp(os.fstat(fd))
+                if durable:
+                    os.fsync(fd)
+            _check_write_parent(path, directory)
+            if (_entry_stamp(os.fstat(fd)) != written or _named_stamp(directory, name) != written
+                    or _named_stamp(directory, path.name) != previous):
+                raise OSError(errno.ESTALE, 'App Lab storage entry changed before publication', path)
+            if previous is None:
+                # Exclusive first publication cannot overwrite a file that
+                # appeared after preflight, or resolve a substituted stage.
+                os.link(f'/proc/self/fd/{fd}', path.name, dst_dir_fd=directory,
+                        follow_symlinks=True)
+                published = True
+                linked = _entry_stamp(os.fstat(fd))
+                if (linked[:-1] != written[:-1] or _named_stamp(directory, name) != linked
+                        or _named_stamp(directory, path.name) != linked):
+                    if durable:
+                        os.fsync(directory)
+                    raise OSError(errno.ESTALE, 'App Lab initial publication changed', path)
+                os.unlink(name, dir_fd=directory)
+            else:
+                # Existing state is serialized by Store.locked(). This check
+                # is not a compare-and-swap against noncooperating writers.
+                os.replace(name, path.name, src_dir_fd=directory, dst_dir_fd=directory)
+                published = True
+            # Link/unlink/rename change ctime; capture the published stamp.
+            receipt = _entry_stamp(os.fstat(fd))
             if durable:
-                os.fsync(stream.fileno())
-        os.replace(name, path)
-        if durable:
-            # The file fsync alone does not persist its published name.
-            # Return only after the directory entry is durable, before callers
-            # may collect icons referenced by the previous state.
-            _sync_directory(path.parent)
+                os.fsync(directory)
+            _check_write_parent(path, directory)
+            if receipt[:-1] != written[:-1] or _named_stamp(directory, path.name) != receipt:
+                raise OSError(errno.ESTALE, 'App Lab storage publication changed', path)
+        finally:
+            try:
+                # Never unlink a replacement or remove a successfully published file.
+                if not published:
+                    named = _named_stamp(directory, name)
+                    if (named is not None and named[:2] == _entry_stamp(os.fstat(fd))[:2]
+                            and (written is None or named == written)):
+                        os.unlink(name, dir_fd=directory)
+            finally:
+                os.close(fd)
     finally:
-        if os.path.lexists(name):
-            os.unlink(name)
+        os.close(directory)
 
 
 class Store:
