@@ -84,7 +84,12 @@ class DiskHost(AppHost):
             finally:
                 # Release even on failure, before notifying reentrant observers.
                 admission.set()
-        except RuntimeError:
+        except (RuntimeError, OSError):
+            # The admission gate protects against execution, but repeated
+            # failed starts would still accumulate queued closures. Retire
+            # the rejected lane before a synchronous observer can retry.
+            self._pool.shutdown(wait=False, cancel_futures=True)
+            self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='mallow-disk')
             self._message('분석을 시작하지 못했습니다. 다시 시도하세요. 이전 결과는 유지됩니다.')
             return False
         self._target = path
