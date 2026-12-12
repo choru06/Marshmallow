@@ -250,7 +250,8 @@ fn window_facts(scene: &Scene<'_>, window: &Window) -> Option<WindowFacts> {
             .unwrap_or(false);
         if has_buffer { drawn_surfaces += 1; }
     });
-    let logical_buffer = size.to_logical(buffer_scale, transform);
+    // `buffer_size` is already the logical size after scale and transform.
+    let logical_buffer = size;
     // A viewport that crops or scales the buffer changes the picture.
     let plain_view = view.is_some_and(|view| view.offset.x == 0 && view.offset.y == 0
         && view.dst == logical_buffer
