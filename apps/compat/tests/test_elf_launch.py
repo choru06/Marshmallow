@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MIT
 import os
 from pathlib import Path
+import stat
 import struct
 import tempfile
 import unittest
@@ -68,6 +69,78 @@ class ELFLaunchTests(unittest.TestCase):
         raw[7] = 9  # FreeBSD ABI, not a Linux/SysV candidate.
         with self.assertRaises(CompatError):
             executable_elf(self.file('app', raw))
+
+    def test_special_files_are_never_opened_for_io(self):
+        fifo = self.root / 'fifo'
+        os.mkfifo(fifo)
+        alias = self.root / 'device'
+        alias.symlink_to('/dev/null')
+        real_open = os.open
+        data_opens = []
+
+        def observe(path, flags, *args, **kwargs):
+            fd = real_open(path, flags, *args, **kwargs)
+            if not flags & os.O_PATH and not stat.S_ISREG(os.fstat(fd).st_mode):
+                data_opens.append(str(path))
+            return fd
+
+        with patch('apps.compat.elf_launch.os.open', side_effect=observe):
+            for path in (fifo, alias):
+                with self.subTest(path=path), self.assertRaises(CompatError):
+                    executable_elf(path)
+        self.assertEqual(data_opens, [])
+
+    def test_replacement_after_pin_never_opens_replacement(self):
+        app = self.file('app', elf())
+        original = app.stat()
+        real_open = os.open
+        opened = []
+        replaced = False
+
+        def replace_then_open(path, flags, *args, **kwargs):
+            nonlocal replaced
+            if not flags & os.O_PATH and not replaced:
+                app.rename(self.root / 'retired')
+                os.mkfifo(app)
+                replaced = True
+            fd = real_open(path, flags, *args, **kwargs)
+            if not flags & os.O_PATH:
+                opened.append(os.fstat(fd))
+            return fd
+
+        with patch('apps.compat.elf_launch.os.open', side_effect=replace_then_open):
+            with self.assertRaises(CompatError):
+                executable_elf(app)
+        self.assertTrue(replaced)
+        self.assertEqual(len(opened), 1)
+        self.assertTrue(os.path.samestat(opened[0], original))
+
+    def test_fdopen_failure_closes_every_owned_descriptor(self):
+        app = self.file('app', elf())
+        real_open = os.open
+        descriptors = []
+
+        def observe(path, flags, *args, **kwargs):
+            fd = real_open(path, flags, *args, **kwargs)
+            descriptors.append(fd)
+            return fd
+
+        try:
+            with patch('apps.compat.elf_launch.os.open', side_effect=observe), \
+                    patch('apps.compat.elf_launch.os.fdopen', side_effect=OSError('injected')):
+                with self.assertRaises(CompatError):
+                    executable_elf(app)
+            self.assertTrue(descriptors)
+            for fd in descriptors:
+                with self.assertRaises(OSError):
+                    os.fstat(fd)
+        finally:
+            # Even the old implementation must not leak into other tests.
+            for fd in descriptors:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
 
     def test_native_permission_and_exact_architecture(self):
         app = self.file('app', elf(), 0o600)

@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: MIT
 """Bounded executable ELF and explicit QEMU interpreter-prefix validation."""
+from contextlib import contextmanager
 import errno
 import os
 from pathlib import Path
@@ -9,7 +10,7 @@ import stat
 import struct
 
 from .core import CompatError
-from .identity import optional_fingerprint
+from .identity import file_stamp, optional_fingerprint
 
 MAX_HEADERS = 256
 LOADER = re.compile(rb'/[A-Za-z0-9_./+~-]{1,254}')
@@ -26,15 +27,31 @@ NATIVE = {
 }
 
 
+@contextmanager
+def _open_elf(actual):
+    # O_PATH observes the inode without triggering a device/FIFO open.
+    pinned = os.open(actual, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        before = os.fstat(pinned)
+        expected = file_stamp(before)
+        fd = os.open(f'/proc/self/fd/{pinned}', os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+        try:
+            if file_stamp(os.fstat(fd)) != expected:
+                raise ValueError('file changed')
+            # Own the raw descriptor even if constructing the stream fails.
+            with os.fdopen(fd, 'rb', closefd=False) as stream:
+                yield stream, before
+        finally:
+            os.close(fd)
+    finally:
+        os.close(pinned)
+
+
 def executable_elf(path):
     """Recognize an executable-shaped ELF; not a full kernel/ABI check."""
     try:
         actual = Path(path).resolve(strict=True)
-        fd = os.open(actual, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC)
-        with os.fdopen(fd, 'rb') as stream:
-            before = os.fstat(stream.fileno())
-            if not stat.S_ISREG(before.st_mode):
-                raise ValueError('not regular')
+        with _open_elf(actual) as (stream, before):
             size = before.st_size
             def read(offset, length):
                 if offset < 0 or length < 0 or offset + length > size:
@@ -83,11 +100,8 @@ def executable_elf(path):
             if not entry_mapped or not executable:
                 raise ValueError('entry not mapped')
             after = os.fstat(stream.fileno())
-            def stamp(info):
-                return (info.st_dev, info.st_ino, info.st_uid, info.st_mode,
-                        info.st_size, info.st_mtime_ns, info.st_ctime_ns)
-            expected = (str(actual), *stamp(before))
-            if stamp(after) != stamp(before) or optional_fingerprint(path) != expected:
+            expected = (str(actual), *file_stamp(before))
+            if file_stamp(after) != expected[1:] or optional_fingerprint(path) != expected:
                 raise ValueError('file changed')
             return {'abi': (machine, 64 if wide else 32, endian), 'interpreter': interpreter,
                     'identity': expected}
