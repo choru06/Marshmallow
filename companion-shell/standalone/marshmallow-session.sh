@@ -240,8 +240,9 @@ if [ "$mode" = native ]; then
     # host service activation even after the nested compositor exits.
     # Only the actual login session publishes its activation environment.
     spawn="$spawn"'dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP XDG_SESSION_TYPE DISPLAY '"$cursor_vars$im_vars"' >/dev/null 2>&1 || true; systemctl --user import-environment WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP XDG_SESSION_TYPE DISPLAY '"$cursor_vars$im_vars"' >/dev/null 2>&1 || true; '
-    # Native KMS refuses to combine with the config autostart list.
-    set -- --backend headless --no-autostart --headless-gles --native-output auto auto \
+    # The compositor runs the config's autostart list here, before the shell.
+    # A safe-mode restart (MARSHMALLOW_SESSION_SAFE_MODE=1) skips that list.
+    set -- --backend headless --headless-gles --native-output auto auto \
         --render-node auto --native-gbm --input-auto --native-resume
     [ "$takeover" = 1 ] && set -- "$@" --allow-active-takeover
     [ -n "$log_path" ] || log_path=${XDG_STATE_HOME:-$HOME/.local/state}/marshmallow/compositor.log
