@@ -59,6 +59,11 @@ for (const invalid of [null, 1, "true", {}, []]) equal(schema.normalize({autoPow
 equal(schema.profileKeys.includes("autoPowerMode"), false);
 equal(Object.hasOwn(JSON.parse(schema.exportProfile(schema.normalize({autoPowerMode:true}))).settings,"autoPowerMode"),false);
 equal(schema.lookOnly({autoPowerMode:true,flavour:"Mint"}),{flavour:"Mint"});
+equal(defaults.rotationLock, false);
+equal(schema.normalize({rotationLock:true}).rotationLock, true);
+for (const invalid of [null, 1, "true", {}, []]) equal(schema.normalize({rotationLock:invalid}).rotationLock, false);
+equal(schema.profileKeys.includes("rotationLock"), false);
+equal(Object.hasOwn(JSON.parse(schema.exportProfile(schema.normalize({rotationLock:true}))).settings,"rotationLock"),false);
 equal(defaults.autoLockMinutes, 0);
 for (const minutes of [0, 5, 10, 15, 30]) equal(schema.normalize({autoLockMinutes:minutes}).autoLockMinutes, minutes);
 for (const invalid of [-1, 1, 300, 5.5, "5", null, true, Infinity]) equal(schema.normalize({autoLockMinutes:invalid}).autoLockMinutes, 0);
