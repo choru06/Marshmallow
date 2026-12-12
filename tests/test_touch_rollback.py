@@ -8,6 +8,7 @@ from unittest.mock import Mock
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import touch_rollback as rollback
+from manage import exchange
 
 
 def signature(path):
@@ -42,6 +43,7 @@ class RollbackTests(unittest.TestCase):
                                    DamagedJournal=type('DamagedJournal', (ValueError,), {}))
         self.api.write_synced = lambda p, data: p.write_bytes(data)
         self.api.move_new = self.move_new
+        self.api.exchange = Mock(side_effect=exchange)
         self.api.load_receipt = self.load_receipt
         self.api.receipt_drift = lambda layout, units: {}
         self.api.recover = Mock(return_value=None)
@@ -214,6 +216,92 @@ class RollbackTests(unittest.TestCase):
         self.assertEqual(rollback.checkpoint(self.api, self.layout, apply=True)['state'], 'created')
         self.assertEqual(replacements[0].read_text(), 'keep')
         self.assertEqual((rollback.target(self.layout) / 'bundle/app').read_text(), 'old')
+
+    def stages(self):
+        return list(self.layout.base.glob('.rollback-stage-*'))
+
+    def saved(self):
+        return (rollback.target(self.layout) / 'bundle/app').read_text()
+
+    def test_replace_swaps_only_after_the_new_copy_verifies(self):
+        rollback.checkpoint(self.api, self.layout, apply=True)
+        path = rollback.target(self.layout)
+        self.install('new')
+        preview = rollback.checkpoint(self.api, self.layout, apply=False, replace=True)
+        self.assertEqual(preview, {'state': 'ready', 'replace': True})
+        self.assertEqual(self.saved(), 'old')
+        self.assertEqual(rollback.checkpoint(self.api, self.layout, apply=True, replace=True)['state'], 'replaced')
+        self.api.exchange.assert_called_once()
+        self.assertEqual(self.saved(), 'new')
+        self.assertEqual(path.stat().st_mode & 0o777, 0o700)
+        self.assertEqual(rollback.diagnose(self.api, self.layout)['checkpoint'], 'identical')
+        self.assertEqual(self.stages(), [])
+        inode = path.stat().st_ino
+        self.assertEqual(rollback.checkpoint(self.api, self.layout, apply=True, replace=True)['state'], 'unchanged')
+        self.assertEqual(path.stat().st_ino, inode)
+
+    def test_replace_creates_a_first_checkpoint(self):
+        self.assertEqual(rollback.checkpoint(self.api, self.layout, apply=True, replace=True)['state'], 'created')
+        self.api.exchange.assert_not_called()
+        self.assertEqual(self.saved(), 'old')
+
+    def test_replace_never_touches_an_unverified_checkpoint_or_installation(self):
+        rollback.checkpoint(self.api, self.layout, apply=True)
+        self.install('new')
+        (rollback.target(self.layout) / 'bundle/app').write_text('tampered')
+        with self.assertRaisesRegex(ValueError, '교체하지 않습니다'):
+            rollback.checkpoint(self.api, self.layout, apply=True, replace=True)
+        self.assertEqual(self.saved(), 'tampered')
+        (rollback.target(self.layout) / 'bundle/app').write_text('old')
+        self.payload.write_text('user change')  # The installed copy no longer matches its receipt.
+        with self.assertRaises(ValueError):
+            rollback.checkpoint(self.api, self.layout, apply=True, replace=True)
+        self.assertEqual(self.saved(), 'old')
+        self.api.exchange.assert_not_called()
+        self.assertEqual(self.stages(), [])
+
+    def test_failed_replacement_keeps_the_previous_checkpoint(self):
+        rollback.checkpoint(self.api, self.layout, apply=True)
+        self.install('new')
+        self.api.flush_stores.side_effect = OSError('disk full')
+        with self.assertRaises(OSError):
+            rollback.checkpoint(self.api, self.layout, apply=True, replace=True)
+        self.api.flush_stores.side_effect = None
+        self.api.exchange.side_effect = OSError(22, 'Invalid argument')
+        with self.assertRaisesRegex(ValueError, '안전하게 교체할 수 없습니다'):
+            rollback.checkpoint(self.api, self.layout, apply=True, replace=True)
+        self.assertEqual(self.saved(), 'old')
+        self.assertEqual(rollback.diagnose(self.api, self.layout)['checkpoint'], 'verified')
+        self.assertEqual(self.stages(), [])
+
+    def test_replacement_rechecks_the_previous_checkpoint_before_swapping(self):
+        rollback.checkpoint(self.api, self.layout, apply=True)
+        self.install('new')
+        def tamper(*_):
+            (rollback.target(self.layout) / 'bundle/app').write_text('changed')
+        self.api.flush_stores.side_effect = tamper
+        with self.assertRaisesRegex(ValueError, '기존 체크포인트가 변경'):
+            rollback.checkpoint(self.api, self.layout, apply=True, replace=True)
+        self.api.exchange.assert_not_called()
+        self.assertEqual(self.saved(), 'changed')
+        self.assertEqual(self.stages(), [])
+
+    def test_published_copy_failing_its_check_swaps_the_previous_one_back(self):
+        rollback.checkpoint(self.api, self.layout, apply=True)
+        self.install('new')
+        calls = []
+        def mutate(_):
+            calls.append(1)
+            if len(calls) == 1:
+                (rollback.target(self.layout) / 'bundle/app').write_text('changed')
+        self.api.sync_directory.side_effect = mutate
+        with self.assertRaises(ValueError):
+            rollback.checkpoint(self.api, self.layout, apply=True, replace=True)
+        self.assertEqual(self.api.exchange.call_count, 2)
+        self.assertEqual(self.saved(), 'old')
+        self.api.sync_directory.side_effect = None
+        self.assertEqual(rollback.diagnose(self.api, self.layout)['checkpoint'], 'verified')
+        self.assertEqual(self.stages(), [])
 
 
 if __name__ == '__main__':

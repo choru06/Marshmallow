@@ -147,6 +147,7 @@ python3 -B laptop.py native
 화면이 뜨지 않으면 다른 TTY로 전환해 사용자 세션 로그를 확인하세요.
 안전 모드는 설정·자동 시작·XWayland를 건너뛰고 화면 한 대와 소프트웨어 커서를 사용합니다.
 GPU 드라이버나 좌석 오류는 안전 모드로도 남을 수 있습니다.
+업데이트한 뒤부터 시작하지 못한다면 아래 [업데이트 전 설치본으로 되돌리기](#업데이트-전-설치본으로-되돌리기)를 따르세요.
 
 ```sh
 cd "$HOME/.local/share/marshmallow-laptop/marshmallow-standalone/0.1.0"
@@ -172,6 +173,40 @@ sudo install -Dm644 companion-shell/standalone/marshmallow-laptop.desktop /usr/s
 마시멜로 셸과 앱을 닫고 기존 데스크톱에서 실행합니다. 업데이트는 새 배포 폴더에서
 `python3 -B laptop.py update` 또는 `python3 -B laptop.py update --build`를 사용합니다.
 중단된 설치는 `python3 -B laptop.py recover`로 복구할 수 있습니다.
+
+`update`는 점검을 마친 뒤 설치본을 바꾸기 직전에 지금 설치본을 복원 지점
+(`~/.local/share/marshmallow-laptop/marshmallow-standalone/.0.1.0.rollback-checkpoint`)에 보관합니다.
+복원 지점은 하나뿐이며 매번 업데이트 직전 설치본으로 바뀝니다. 새 복사본을 검증한 뒤에만
+기존 복원 지점과 한 번에 맞바꾸므로 도중에 멈춰도 검증된 복원 지점 하나는 남습니다.
+설치본 크기만큼 디스크 공간이 더 필요합니다.
+
+- 설치본이 설치 기록과 다르거나 기존 복원 지점을 검증할 수 없으면 아무것도 바꾸지 않고 멈춥니다.
+  `status`로 바뀐 파일을 확인하세요. 복원 지점 없이 진행하려면 `update --no-checkpoint`를 사용합니다.
+- 복원 지점이 지금 설치본과 같으면 그대로 둡니다. 처음 설치할 때는 만들지 않습니다.
+- `~/.config/marshmallow-touch.json`이 있으면 기존 [설정 스냅샷](STANDALONE.ko.md#수동-설정-스냅샷-및-선택적-복원-os-08-3단계) 도구로 셸 설정도
+  함께 보관합니다. Quickshell이 실행 중이거나 스냅샷이 32개로 찼으면 안내만 남기고 업데이트는 계속합니다.
+  `compositor.toml`은 업데이트가 바꾸지 않으며 안전 모드는 이 파일을 쓰지 않습니다.
+
+### 업데이트 전 설치본으로 되돌리기
+
+업데이트 뒤 세션이 시작되지 않으면 그래픽 세션을 열지 말고 다른 TTY(예: Ctrl+Alt+F3)에 로그인합니다.
+먼저 미리보기로 바뀔 파일과 확인 토큰을 보고, 그 토큰으로 적용합니다. 미리보기는 아무것도 쓰지 않습니다.
+
+```sh
+cd "$HOME/.local/share/marshmallow-laptop/marshmallow-standalone/0.1.0"
+python3 -B laptop.py rollback --details
+python3 -B laptop.py rollback --rollback-token 미리보기의_토큰 --apply
+```
+
+- 설치된 번들은 자기 자신을 교체할 수 없습니다. 설치 폴더에서 실행하면 복원 지점에 보관된
+  이전 버전의 복구 도구로 실행합니다. 이전 도구가 새 설치 기록을 읽지 못하면 아무것도 바꾸지 않으니
+  받은 배포 폴더에서 같은 명령을 실행하세요.
+- 마시멜로 셸과 내장 앱이 실행 중이면 멈춥니다. 설치본만 되돌리고 복원 지점은 남깁니다.
+  앱 메뉴 등록, `compositor.toml`, 셸 설정은 바꾸지 않습니다.
+- 셸 설정은 `settings_snapshots.py list`로 업데이트 전 스냅샷을 찾은 뒤 `preview`와
+  `restore ... --apply`로 모양·접근성·그래픽 묶음을 되돌립니다.
+- 안전 모드 대기 기록은 `sh companion-shell/standalone/marshmallow-session.sh --reset-recovery`로 지웁니다.
+- 되돌린 버전은 설치 경로에서 지워집니다. 다시 업데이트하려면 받은 배포 폴더를 보관하세요.
 
 로그인 메뉴를 등록했다면 위의 두 시스템 파일이 직접 설치한 것과 같은지 확인하고 먼저 제거하세요.
 아래 사용자 설치 제거 명령은 시스템 파일, 사용자가 편집한 파일과 개인 설정을 보존합니다.

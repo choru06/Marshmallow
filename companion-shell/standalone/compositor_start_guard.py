@@ -27,6 +27,7 @@ import json
 import math
 import os
 from pathlib import Path
+import shlex
 import signal
 import subprocess
 import sys
@@ -311,7 +312,19 @@ def _clock_text(stamp):
     return time.strftime("%Y-%m-%d %H:%M", time.localtime(stamp))
 
 
-def notice(pending, reason, failure_now):
+def laptop_rollback_hint(module=__file__):
+    """A rollback line for a laptop install that kept an update checkpoint, else None."""
+    root = Path(module).resolve().parents[2]
+    if (root.parent.name != "marshmallow-standalone" or root.parent.parent.name != "marshmallow-laptop"
+            or not (root / "laptop.py").is_file()
+            or not root.with_name("." + root.name + ".rollback-checkpoint").is_dir()):
+        return None
+    return ("업데이트한 뒤부터 이렇다면 그래픽 세션을 열지 않고 TTY에서 %s로 "
+            "업데이트 전 설치본을 미리 보고 되돌릴 수 있어요."
+            % shlex.join(["python3", "-B", str(root / "laptop.py"), "rollback"]))
+
+
+def notice(pending, reason, failure_now, rollback=None):
     """``(summary, body)`` of the desktop notification for this start, or None."""
     parts = []
     summary = None
@@ -345,6 +358,9 @@ def notice(pending, reason, failure_now):
     if reason == "repeated" or failure_now is not None:
         parts.append("원인을 고친 뒤 터미널에서 marshmallow-session --reset-recovery를 실행하고 "
                      "다시 로그인하면 평소 설정으로 시작해요.")
+    if rollback and (reason == "repeated" or failure_now is not None
+                     or (pending is not None and pending["kind"] != "crash")):
+        parts.append(rollback)
     return summary, "\n".join(parts)
 
 
@@ -404,7 +420,7 @@ class Launcher:
 
     def __init__(self, store, log_path, environ, *, run_child=run_child, wall=time.time,
                  monotonic=time.monotonic, notifier=None, single_output=offers_single_output,
-                 note=None):
+                 note=None, rollback=None):
         self.store = store
         self.log_path = log_path
         self.environ = dict(environ)
@@ -414,6 +430,7 @@ class Launcher:
         self.notifier = notifier
         self.single_output = single_output
         self.note = note
+        self.rollback = rollback
 
     def _start(self, command, env):
         log_fd = open_log(self.log_path)
@@ -455,7 +472,7 @@ class Launcher:
         failure_now = None
         if mode == "normal":
             if pending is not None:
-                self._announce(notice(pending, None, None))
+                self._announce(notice(pending, None, None, self.rollback))
                 pending = None
             code, seconds, interrupted = self._start(command, self.environ)
             outcome = classify(code, seconds, interrupted)
@@ -483,7 +500,7 @@ class Launcher:
                 self.store.update(lambda record: record.update(pending=dict(failure_now, kind="both")))
             return 1
         env = dict(self.environ, **SAFE_ENV)
-        message = notice(pending, reason, failure_now)
+        message = notice(pending, reason, failure_now, self.rollback)
         self._announce(message)
         code, seconds, interrupted = self._start(safe, env)
         outcome = classify(code, seconds, interrupted)
@@ -578,7 +595,12 @@ def main(argv=None):
         if args.managed:
             return exit_status(runner(command, os.environ, log_fd)[0])
         os.execvp(command[0], command)
-    launcher = Launcher(store, args.log, os.environ, run_child=runner, notifier=background_notifier, note=args.note)
+    try:
+        rollback = laptop_rollback_hint()
+    except OSError:
+        rollback = None
+    launcher = Launcher(store, args.log, os.environ, run_child=runner, notifier=background_notifier, note=args.note,
+                        rollback=rollback)
     try:
         return exit_status(launcher.run(command, force_safe=args.safe_mode))
     except OSError as error:

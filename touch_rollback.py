@@ -110,16 +110,33 @@ def diagnose(api, layout):
     return result
 
 
-def checkpoint(api, layout, *, apply=False):
+def checkpoint(api, layout, *, apply=False, replace=False):
+    """Keep one verified copy of the installed bundle.
+
+    Without ``replace`` an existing checkpoint is never touched. With it, only
+    a checkpoint that still verifies is swapped out, and only after the new
+    copy is staged and verified: renameat2(RENAME_EXCHANGE) publishes the new
+    copy and retires the old one in one step, so the slot always holds one
+    complete checkpoint, and a failed check swaps the old one back."""
     _check(api, layout)
     _no_journal(api, layout)
     units, receipt = _current(api, layout)
     path = target(layout)
-    if api.present(path):
-        raise ValueError('기존 체크포인트를 별도 보관한 뒤 다시 실행하세요.')
     item = api.recorded(units['bundle'])
+    previous = None
+    if api.present(path):
+        if not replace:
+            raise ValueError('기존 체크포인트를 별도 보관한 뒤 다시 실행하세요.')
+        try:
+            _, existing, _ = _read_checkpoint(api, layout)
+        except (OSError, ValueError, RecursionError) as error:
+            raise ValueError('기존 체크포인트를 검증할 수 없어 교체하지 않습니다. '
+                             '다른 위치에 보관한 뒤 다시 실행하세요. ' + str(error)) from None
+        if existing == item:
+            return {'state': 'unchanged'}
+        previous = path.lstat()
     if not apply:
-        return {'state': 'ready'}
+        return {'state': 'ready', 'replace': True} if previous else {'state': 'ready'}
     api.check_shell_stopped(layout, {'bundle'})
     from pathlib import Path
     stage = Path(tempfile.mkdtemp(prefix='.rollback-stage-', dir=layout.base))
@@ -127,9 +144,9 @@ def checkpoint(api, layout, *, apply=False):
     staged = os.fstat(stage_fd)
     published = False
 
-    def owned(candidate):
+    def owned(candidate, info=staged):
         try:
-            return os.path.samestat(candidate.lstat(), staged)
+            return os.path.samestat(candidate.lstat(), info)
         except FileNotFoundError:
             return False
 
@@ -159,17 +176,44 @@ def checkpoint(api, layout, *, apply=False):
             raise ValueError('보관 중 설치본이 바뀌었습니다.')
         _no_journal(api, layout)
         verify(stage)
-        api.move_new(stage, path)
+        if previous is None:
+            api.move_new(stage, path)
+            published = True
+            api.sync_directory(layout.base)
+            verify(path)
+            return {'state': 'created'}
+        # The old checkpoint must still be the one verified above.
+        if not owned(path, previous):
+            raise ValueError('기존 체크포인트가 변경됐습니다.')
+        try:
+            _read_checkpoint(api, layout)
+        except (OSError, ValueError, RecursionError) as error:
+            raise ValueError('기존 체크포인트가 변경됐습니다. ' + str(error)) from None
+        try:
+            api.exchange(stage, path)
+        except OSError as error:
+            raise ValueError('이 파일 시스템에서는 체크포인트를 안전하게 교체할 수 없습니다. '
+                             '기존 체크포인트를 다른 위치에 보관한 뒤 다시 실행하세요. ' + str(error)) from None
+        # The stage name now holds the retired checkpoint.
         published = True
         api.sync_directory(layout.base)
-        verify(path)
+        try:
+            verify(path)
+        except (OSError, ValueError, RecursionError):
+            if owned(path) and owned(stage, previous):
+                api.exchange(stage, path)
+                api.sync_directory(layout.base)
+                published = False  # The stage name holds the rejected copy again.
+            raise
+        if owned(stage, previous):
+            shutil.rmtree(stage)
+        return {'state': 'replaced'}
     finally:
         try:
             if not published and owned(stage):
                 shutil.rmtree(stage)
         finally:
             os.close(stage_fd)
-    return {'state': 'created'}
 
 
 def rollback(api, layout, *, apply=False, token=None):
