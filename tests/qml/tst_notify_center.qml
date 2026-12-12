@@ -44,6 +44,25 @@ Item {
             function dismiss() { closed(); if (server) server.untrack(face); }
         }
     }
+    // Config's contract for the saved per-app popup list: a published
+    // snapshot (editingOptions) and an explicit, possibly refused, write.
+    Component {
+        id: settingsComponent
+        QtObject {
+            property bool settingsLoaded: true
+            property bool accept: true
+            property int writes: 0
+            property var editingOptions: ({notificationMutedApps: []})
+            function setOption(key, value) {
+                if (!accept) return false;
+                writes++;
+                const next = Object.assign({}, editingOptions);
+                next[key] = value.slice();
+                editingOptions = next;
+                return true;
+            }
+        }
+    }
     TestCase {
         name: "NotifyCenter"
         when: windowShown
@@ -366,6 +385,69 @@ Item {
             center.flushNoteUpdates();
             compare(note.expireCalls, 0);
             verify(center.list.includes(note));
+        }
+
+        function test_saved_app_mute_loads_without_writing_and_keeps_critical_and_history() {
+            const settings = createTemporaryObject(settingsComponent, root,
+                {editingOptions: {notificationMutedApps: ["메신저"]}});
+            const loaded = createTemporaryObject(centerComponent, root, {settings: settings});
+            compare(loaded.mutedApps, ["메신저"]);
+            compare(settings.writes, 0, "starting never writes the settings file");
+            // The shell binds the settings after the service exists.
+            center.settings = settings;
+            compare(center.mutedApps, ["메신저"]);
+            const ordinary = deliver();
+            const urgent = deliver({urgency: 2});
+            const other = deliver({appName: "메일"});
+            verify(!center.popups.includes(ordinary));
+            verify(center.popups.includes(urgent), "critical notifications still pop up");
+            verify(center.popups.includes(other));
+            verify(center.list.includes(ordinary), "muting keeps history");
+            compare(settings.writes, 0);
+        }
+        function test_app_mute_change_is_saved_and_unrelated_settings_do_not_replan() {
+            const settings = createTemporaryObject(settingsComponent, root);
+            center.settings = settings;
+            const before = deliver();
+            verify(center.popups.includes(before));
+            verify(center.setAppMuted("메신저", true));
+            compare(settings.writes, 1);
+            compare(settings.editingOptions.notificationMutedApps, ["메신저"]);
+            compare(center.mutedApps, ["메신저"]);
+            verify(!center.popups.includes(before), "visible ordinary popups of the app are withdrawn");
+            verify(center.list.includes(before));
+            const popups = center.popups, muted = center.mutedApps;
+            // Every settings write republishes the list; same contents, same choice.
+            settings.editingOptions = Object.assign({}, settings.editingOptions,
+                {notificationMutedApps: ["메신저"], memo: "x"});
+            verify(center.mutedApps === muted);
+            verify(center.popups === popups);
+            // Unmuting works without any notification of that app in the list.
+            before.dismiss();
+            verify(!center.list.some(note => note.appName === "메신저"));
+            verify(center.setAppMuted("메신저", false));
+            compare(settings.writes, 2);
+            compare(center.mutedApps, []);
+            verify(!center.setAppMuted("메신저", true), "muting still needs a notification of that app");
+            compare(settings.writes, 2);
+            // An edit elsewhere (the settings page) is adopted.
+            settings.editingOptions = {notificationMutedApps: ["메일"]};
+            compare(center.mutedApps, ["메일"]);
+            const fresh = deliver();
+            verify(center.popups.includes(fresh));
+        }
+        function test_refused_app_mute_write_changes_nothing() {
+            const settings = createTemporaryObject(settingsComponent, root);
+            settings.accept = false;
+            center.settings = settings;
+            const note = deliver();
+            verify(!center.setAppMuted("메신저", true));
+            compare(center.mutedApps, []);
+            verify(center.popups.includes(note));
+            settings.settingsLoaded = false;
+            settings.accept = true;
+            verify(!center.setAppMuted("메신저", true), "nothing is written before the settings are read");
+            compare(settings.writes, 0);
         }
 
         // C15

@@ -65,6 +65,9 @@ Scope {
     // The shell draws notifications itself instead of handing them to Plasma.
     property bool shellNotifications: false
     property bool doNotDisturb: false
+    // Display names whose ordinary popups the user turned off (NotifyCenter).
+    // Changed only by an explicit choice; never part of an appearance profile.
+    property var notificationMutedApps: []
     // Shared by the widget board, control center, and dynamic island.
     property bool desktopWidget: true
     property var controlCenterShortcuts: SettingsSchema.defaultShortcuts.slice()

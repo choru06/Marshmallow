@@ -81,6 +81,14 @@ function changeMutedApps(apps, app, muted) {
     if (muted) return apps.includes(key) || apps.length >= mutedAppLimit ? apps : apps.concat([key]);
     return apps.includes(key) ? apps.filter(value=>value !== key) : apps;
 }
+// The saved list is republished with every settings snapshot. Compare its
+// contents so an unrelated settings write does not re-plan visible popups.
+function sameMutedApps(a, b) {
+    if (a === b) return true;
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+    for (let index = 0; index < a.length; ++index) if (a[index] !== b[index]) return false;
+    return true;
+}
 // A temporary quiet period is session-only, with a small set of explicit
 // choices. A clock change beyond the originally selected duration ends it.
 var temporaryQuietDurations = [15, 30, 60, 120];

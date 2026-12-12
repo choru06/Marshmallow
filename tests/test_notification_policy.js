@@ -295,6 +295,17 @@ test('app popup mute preserves critical alerts, other apps and nontransient hist
     assert.deepEqual(Array.from(muted),["메일 앱"]);
 });
 
+test('a republished saved mute list with the same contents is the same choice', () => {
+    const saved = ["메일", "메신저"];
+    assert.equal(policy.sameMutedApps(saved, saved), true);
+    assert.equal(policy.sameMutedApps(saved, saved.slice()), true);
+    assert.equal(policy.sameMutedApps(saved, ["메신저", "메일"]), false);
+    assert.equal(policy.sameMutedApps(saved, ["메일"]), false);
+    assert.equal(policy.sameMutedApps([], []), true);
+    assert.equal(policy.sameMutedApps(saved, null), false);
+    assert.equal(policy.sameMutedApps(undefined, []), false);
+});
+
 
 test('unread history composes with app and text filters without mutating or acknowledging notes', () => {
     const a = {id:1,summary:'회의',body:'PDF'};

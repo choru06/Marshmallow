@@ -5,6 +5,7 @@ import QtQuick.Layouts
 import "motion.js" as Recipes
 import "SettingsSchema.js" as SettingsSchema
 import "ThemeCatalog.js" as Catalog
+import "NotificationPolicy.js" as NotificationPolicy
 
 ColumnLayout {
     id: settings
@@ -535,6 +536,7 @@ ColumnLayout {
                             onClicked: settings.theme.toggleOption("dockAutoHide")
                         }
                         ListRow {
+                            id: shellNotificationsRow
                             objectName: "shellNotificationsToggle"
                             theme: settings.theme
                             toggle: true
@@ -583,6 +585,64 @@ ColumnLayout {
                             divider: false
                             onSettled: amount => settings.theme.setOption("edgeRadius", amount)
                         }
+                    }
+                    // Saved per-app popup choices, editable even when that app has
+                    // nothing in the notification history right now.
+                    Caption {
+                        id: mutedAppsCaption
+                        objectName: "notificationMutedAppsCaption"
+                        readonly property var apps: Array.isArray(settings.optionsSnapshot.notificationMutedApps)
+                            ? settings.optionsSnapshot.notificationMutedApps : []
+                        text: "알림 팝업을 끈 앱" + (apps.length ? " " + apps.length + "/" + NotificationPolicy.mutedAppLimit : "")
+                        // Keep keyboard focus in this list when a row leaves it.
+                        function unmute(app, index, hadFocus) {
+                            const current = mutedAppsCaption.apps;
+                            const next = NotificationPolicy.changeMutedApps(current, app, false);
+                            if (next === current || !settings.theme.setOption("notificationMutedApps", next)) return false;
+                            if (hadFocus) Qt.callLater(() => mutedAppsCaption.restoreFocus(index));
+                            return true;
+                        }
+                        function restoreFocus(index) {
+                            const count = mutedAppRows.count;
+                            const row = count ? mutedAppRows.itemAt(Math.min(index, count - 1)) : null;
+                            (row || shellNotificationsRow).forceActiveFocus(Qt.TabFocusReason);
+                        }
+                    }
+                    Group {
+                        objectName: "notificationMutedApps"
+                        theme: settings.theme
+                        border.width: theme.highContrast ? 2 : 0
+                        border.color: theme.stroke || theme.berry
+                        Repeater {
+                            id: mutedAppRows
+                            model: mutedAppsCaption.apps
+                            ListRow {
+                                id: mutedAppRow
+                                required property string modelData
+                                required property int index
+                                objectName: "notificationMutedApp_" + index
+                                theme: settings.theme
+                                toggle: true
+                                current: false
+                                text: mutedAppRow.modelData
+                                note: "팝업 꺼짐 · 누르면 다시 켭니다"
+                                Accessible.name: mutedAppRow.modelData + " 알림 팝업"
+                                divider: mutedAppRow.index < mutedAppRows.count - 1
+                                // The delegate owns its app; a changed list replaces it.
+                                onClicked: mutedAppsCaption.unmute(mutedAppRow.modelData, mutedAppRow.index, mutedAppRow.activeFocus)
+                            }
+                        }
+                        ToolLabel {
+                            objectName: "notificationMutedAppsEmpty"
+                            theme: settings.theme
+                            visible: mutedAppRows.count === 0
+                            Layout.margins: 16
+                            text: "팝업을 끈 앱이 없습니다. 알림 센터에서 앱을 고르고 팝업 끄기를 누르면 여기에 표시됩니다."
+                        }
+                    }
+                    ToolLabel {
+                        theme: settings.theme
+                        text: "마시멜로 알림에 적용되며 다시 시작해도 유지됩니다. 앱이 알려 준 표시 이름 기준이라 같은 이름의 다른 앱에도 적용될 수 있습니다. 중요 알림은 계속 표시하고, 알림 이력은 지우지 않습니다."
                     }
                 }
 

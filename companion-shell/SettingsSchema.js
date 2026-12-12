@@ -2,6 +2,7 @@
 .import "JsonValueEqual.js" as JsonValueEqual
 .import "motion.js" as Motion
 .import "FavoriteFolderLogic.js" as Folders
+.import "NotificationPolicy.js" as NotificationPolicy
 
 // Shared by Config.qml and the headless migration/backup tests. Keep this module pure.
 var schemaVersion = 5;
@@ -270,6 +271,20 @@ function favoriteIds(values) {
     }
     return result;
 }
+// Per-app popup choices of the shell's own notification service, kept across
+// restarts. Each key is a sender-supplied display name (NotificationPolicy.muteKey),
+// not an authenticated app ID. Private, never part of an appearance profile.
+function notificationMutedApps(values) {
+    if (!Array.isArray(values)) return [];
+    var seen = new Set(), result = [];
+    for (var index = 0; index < values.length && result.length < NotificationPolicy.mutedAppLimit; index++) {
+        var key = NotificationPolicy.muteKey(values[index]);
+        if (!key || seen.has(key)) continue;
+        seen.add(key);
+        result.push(key);
+    }
+    return result;
+}
 function isNightHour(hour, start, end) {
     if (start === end) return false;
     return start > end ? hour >= start || hour < end : hour >= start && hour < end;
@@ -376,6 +391,7 @@ function normalize(data, design) {
         reachHand: choice(data.reachHand, ["off", "left", "right"], "off"),
         shellNotifications: flag(data.shellNotifications, false),
         doNotDisturb: flag(data.doNotDisturb, false),
+        notificationMutedApps: notificationMutedApps(data.notificationMutedApps),
         desktopWidget: flag(data.desktopWidget, true),
         controlCenterShortcuts: Array.isArray(data.controlCenterShortcuts) ? unique(data.controlCenterShortcuts, shortcutIds) : defaultShortcuts.slice(),
         controlCenterHidden: Array.isArray(data.controlCenterHidden) ? unique(data.controlCenterHidden, shortcutIds).filter(function (id) {
