@@ -949,6 +949,11 @@ session.run()
         self.write_source("companion-shell/Fixture.qml", "next\n")
         events = []
         real_fsync, real_move, real_replace = os.fsync, session.move_new, os.replace
+        real_flush = session.flush_stores
+        def flush(layout, stores):
+            self.assertIn(self.layout.base, {store.parent for store in stores})
+            real_flush(layout, stores)
+            events.append(("sync",))
         def fsync(fd):
             events.append(("fsync", os.readlink(f"/proc/self/fd/{fd}")))
             return real_fsync(fd)
@@ -960,7 +965,7 @@ session.run()
             return real_replace(src, dst)
         added, removed, units, raw = self.update_plan()
         with mock.patch.object(os, "fsync", side_effect=fsync), \
-                mock.patch.object(os, "sync", side_effect=lambda: events.append(("sync",))), \
+                mock.patch.object(session, "flush_stores", side_effect=flush), \
                 mock.patch.object(os, "replace", side_effect=replace), \
                 mock.patch.object(session, "move_new", side_effect=move):
             session.transact(self.layout, added, removed, units, raw)

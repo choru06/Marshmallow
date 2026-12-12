@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import shlex
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -187,13 +188,12 @@ class MarshmallowLauncherTests(unittest.TestCase):
 
     def test_dry_run_modes_and_transform_without_xwayland(self):
         self.tool("xwayland-satellite")
-        for flags, backend in ((("--nested",), "winit"), (("--native",), "headless"),
+        for flags, backend in (((), "winit"), (("--nested",), "winit"), (("--native",), "headless"),
                                (("--native", "--allow-active-takeover", "--transform", "90", "--no-xwayland"), "headless")):
             with self.subTest(flags=flags):
                 command = self.command(self.launch(*flags, "--dry-run"))
                 self.assertEqual(command[command.index("--backend") + 1], backend)
-                # Both the nested and the login session run the compositor's config autostart.
-                self.assertNotIn("--no-autostart", command)
+                self.assertEqual("--no-autostart" in command, backend == "winit")
                 self.assertEqual("--xwayland-satellite" in command, "--no-xwayland" not in flags)
                 if "--transform" in flags:
                     self.assertEqual(command[command.index("--transform") + 1], "90")
@@ -352,32 +352,115 @@ exit 2
             self.assertIn(tool, result.stdout + result.stderr)
         self.assertIn("optional: xwayland-satellite: missing (X11-only apps will not open", result.stdout)
         marker = self.root / "started"
-        self.tool("marshmallow-compositor", "touch " + shlex.quote(str(marker)) + "\n")
+        self.tool("marshmallow-compositor", ': > "$HOME/started"\n')
         for name in ("marshmallow-daemon", "qs", "python3", "busctl"):
             self.tool(name)
         result = self.launch("--check")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertFalse(marker.exists())
 
-    def test_run_uses_same_bundled_daemon_as_check(self):
+    def native_check_launcher(self):
+        # Redirect only the device directory. Character devices stand in for DRM
+        # nodes so the launcher can inspect their metadata without opening a GPU.
+        dri = self.root / "dri"
+        dri.mkdir()
+        for name in ("card1", "renderD129"):
+            (dri / name).symlink_to("/dev/null")
+        launcher = self.root / "marshmallow-session"
+        source = (STANDALONE / "marshmallow-session.sh").read_text()
+        launcher.write_text(source.replace("/dev/dri/", '"$HOME"/dri/'))
+        self.env.pop("LIBSEAT_BACKEND", None)
+        self.env.update(MARSHMALLOW_SHELL_DIR=str(STANDALONE.parent),
+                        SEATD_SOCK=str(self.root / "seatd.sock"))
+        (self.tools / "python3").symlink_to(sys.executable)
+        for name in ("marshmallow-daemon", "qs"):
+            self.tool(name)
+        self.tool("marshmallow-compositor", ': > "$HOME/started"\n')
+        self.tool("busctl", "exit 1\n")
+        return launcher
+
+    def test_native_check_needs_each_drm_node_and_the_selected_shells_guard(self):
+        launcher = self.native_check_launcher()
+        with socket.socket(socket.AF_UNIX) as seatd:
+            seatd.bind(self.env["SEATD_SOCK"])
+            seatd.listen()
+            ready = self.launch("--native", "--check", launcher=launcher)
+            self.assertEqual(ready.returncode, 0, ready.stdout + ready.stderr)
+            for node, pattern in (("card1", "card*"), ("renderD129", "renderD*")):
+                with self.subTest(missing=node):
+                    path = self.root / "dri" / node
+                    path.unlink()
+                    result = self.launch("--native", "--check", launcher=launcher)
+                    path.symlink_to("/dev/null")
+                    self.assertEqual(result.returncode, 1, result.stdout)
+                    self.assertIn(f"{pattern}: missing", result.stdout)
+
+            (self.root / "start.sh").write_text("exit 0\n")
+            self.env["MARSHMALLOW_SHELL_DIR"] = str(self.root)
+            result = self.launch("--native", "--check", launcher=launcher)
+            self.assertEqual(result.returncode, 1, result.stdout)
+            self.assertIn("compositor_start_guard.py", result.stdout)
+        self.assertFalse((self.root / "started").exists())
+
+    def test_only_native_check_requires_seat_access_and_recovery(self):
+        launcher = self.native_check_launcher()
+        Path(self.env["SEATD_SOCK"]).touch()  # A regular file cannot broker devices.
+        missing = self.launch("--native", "--check", launcher=launcher)
+        self.assertEqual(missing.returncode, 1, missing.stdout)
+        self.assertIn("seatd/logind", missing.stdout)
+        (self.root / "start.sh").write_text("exit 0\n")
+        self.env["MARSHMALLOW_SHELL_DIR"] = str(self.root)
+        (self.root / "dri").rename(self.root / "unavailable")
+        nested = self.launch("--nested", "--check", launcher=launcher)
+        self.assertEqual(nested.returncode, 0, nested.stdout + nested.stderr)
+        self.assertNotIn("seatd/logind", nested.stdout)
+        self.assertFalse((self.root / "started").exists())
+
+    def test_native_check_rejects_a_stale_seatd_socket(self):
+        launcher = self.native_check_launcher()
+        with socket.socket(socket.AF_UNIX) as seatd:
+            seatd.bind(self.env["SEATD_SOCK"])
+        result = self.launch("--native", "--check", launcher=launcher)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("seatd/logind: missing", result.stdout)
+
+    def test_native_check_accepts_logind_only_with_an_active_seat(self):
+        launcher = self.native_check_launcher()
+        seat = '(so) "seat0" "/org/freedesktop/login1/seat/seat0"'
+        for active, assigned, expected in (("true", seat, 0), ("false", seat, 1), ("true", '(so) "" "/"', 1)):
+            with self.subTest(active=active, assigned=assigned):
+                self.tool("busctl", f"echo 'b {active}'\necho '{assigned}'\n")
+                result = self.launch("--native", "--check", launcher=launcher)
+                self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
+                self.assertIn("logind", result.stdout)
+
+    def test_check_dry_run_and_launch_agree_on_bundled_binaries_and_override(self):
         shell_dir = self.root / "local shell"
         shell_dir.mkdir()
         (shell_dir / "start.sh").write_text("exit 0\n")
         bindir = shell_dir / "bin"
         bindir.mkdir()
-        daemon = bindir / "marshmallow-daemon"
-        daemon.write_text("#!/bin/sh\nexit 0\n")
-        daemon.chmod(0o755)
+        daemon = self.tool(bindir / "marshmallow-daemon")
+        trace = 'printf "%s\\n" "$0" "$MARSHMALLOW_COMPOSITOR_BIN" "$MARSHMALLOW_DAEMON" "$@"\n'
+        bundled = self.tool(bindir / "marshmallow-compositor", trace)
+        override = self.tool("custom compositor", trace)
         self.env["MARSHMALLOW_SHELL_DIR"] = str(shell_dir)
-        self.tool("marshmallow-compositor", 'echo "${MARSHMALLOW_DAEMON:-missing}"\n')
+        self.tool("marshmallow-compositor", "exit 42\n")
         for name in ("qs", "python3", "busctl"):
             self.tool(name)
-        check = self.launch("--check")
-        self.assertEqual(check.returncode, 0, check.stderr)
-        self.assertIn(str(daemon), check.stdout)
-        launched = self.launch("--nested")
-        self.assertEqual(launched.returncode, 0, launched.stderr)
-        self.assertEqual(launched.stdout.strip(), str(daemon))
+        for selected in (bundled, override):
+            with self.subTest(selected=selected):
+                if selected == override:
+                    self.env["MARSHMALLOW_COMPOSITOR_BIN"] = str(override)
+                check = self.launch("--nested", "--check")
+                self.assertEqual(check.returncode, 0, check.stdout + check.stderr)
+                self.assertIn(f"required: marshmallow-compositor: {selected}", check.stdout.splitlines())
+                self.assertIn(str(daemon), check.stdout)
+                command = self.command(self.launch("--nested", "--dry-run"))
+                self.assertEqual(command[0], str(selected))
+                launched = self.launch("--nested")
+                self.assertEqual(launched.returncode, 0, launched.stderr)
+                self.assertEqual(launched.stdout.splitlines(), [str(selected), str(selected), str(daemon), *command[1:]])
 
     def test_native_logs_rotate_but_nested_stderr_stays_on_terminal(self):
         self.tool("marshmallow-compositor", "echo compositor-output\necho compositor-error >&2\n")

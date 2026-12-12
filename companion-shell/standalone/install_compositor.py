@@ -38,6 +38,8 @@ WAYLAND_SESSION_DESKTOP = "/usr/share/wayland-sessions/marshmallow.desktop"
 
 # (표시 이름, pkg-config 모듈)
 PKG_CONFIG_LIBS = (
+    ("wayland", "wayland-server"),
+    ("pixman", "pixman-1"),
     ("libseat", "libseat"),
     ("libdrm", "libdrm"),
     ("gbm", "gbm"),
@@ -67,6 +69,8 @@ PACKAGES = {
     "cargo": ("rust", "cargo rust", "cargo rustc"),
     "rustc": ("rust", "cargo rust", "cargo rustc"),
     "pkg-config": ("pkgconf", "pkgconf-pkg-config", "pkg-config"),
+    "wayland": ("wayland", "wayland-devel", "libwayland-dev"),
+    "pixman": ("pixman", "pixman-devel", "libpixman-1-dev"),
     "libseat": ("seatd", "libseat-devel", "libseat-dev"),
     "libdrm": ("libdrm", "libdrm-devel", "libdrm-dev"),
     "gbm": ("mesa", "mesa-libgbm-devel", "libgbm-dev"),
@@ -148,8 +152,8 @@ def probe_drm():
     except OSError:
         names = []
     return {
-        "card": [n for n in names if n.startswith("card")],
-        "render": [n for n in names if n.startswith("renderD")],
+        "card": [n for n in names if re.fullmatch(r"card[0-9]+", n)],
+        "render": [n for n in names if re.fullmatch(r"renderD[0-9]+", n)],
     }
 
 
@@ -167,10 +171,8 @@ def item(name, ok, required, detail=""):
     return {"name": name, "ok": bool(ok), "required": required, "detail": detail}
 
 
-def collect_report():
-    build, runtime = [], []
-    for name in ("cargo",):
-        build.append(item(name, probe_command(name), True))
+def build_requirements():
+    build = [item("cargo", probe_command("cargo"), True)]
     present, version, raw = probe_rustc()
     detail = raw or ""
     ok = present and rustc_ok(version)
@@ -179,17 +181,24 @@ def collect_report():
     build.append(item("rustc", ok, True, detail))
     build.append(item("pkg-config", probe_command("pkg-config"), True))
     for label, module in PKG_CONFIG_LIBS:
-        build.append(item(label, probe_pkg_config(module), True, "pkg-config " + module))
+        # The native GBM backend does not require libdrm.pc. The runtime
+        # library is pulled in by the graphics stack on its own.
+        build.append(item(label, probe_pkg_config(module), module != "libdrm", "pkg-config " + module))
+    return build
 
+
+def collect_report(*, native=False, runtime_only=False):
+    build = [] if runtime_only else build_requirements()
+    runtime = []
     for name in REQUIRED_COMMANDS:
         runtime.append(item(name, probe_command(name), True))
     for label, candidates in RECOMMENDED_COMMANDS:
         runtime.append(item(label, any(probe_command(c) for c in candidates), False))
     drm = probe_drm()
-    runtime.append(item("/dev/dri/card*", bool(drm["card"]), False, ", ".join(drm["card"])))
-    runtime.append(item("/dev/dri/renderD*", bool(drm["render"]), False, ", ".join(drm["render"])))
+    runtime.append(item("/dev/dri/card*", bool(drm["card"]), native, ", ".join(drm["card"])))
+    runtime.append(item("/dev/dri/renderD*", bool(drm["render"]), native, ", ".join(drm["render"])))
     seat = probe_seat()
-    runtime.append(item("seatd/logind", bool(seat), False, ", ".join(seat)))
+    runtime.append(item("seatd/logind", bool(seat), native, ", ".join(seat)))
     return build, runtime
 
 
@@ -231,8 +240,8 @@ def xwayland_install_lines():
     return lines
 
 
-def report_dict():
-    build, runtime = collect_report()
+def report_dict(*, native=False, runtime_only=False):
+    build, runtime = collect_report(native=native, runtime_only=runtime_only)
     required_ok = all(i["ok"] for i in build + runtime if i["required"])
     allitems = build + runtime
     return {
@@ -246,7 +255,7 @@ def report_dict():
 
 
 def cmd_check(args):
-    report = report_dict()
+    report = report_dict(native=args.native, runtime_only=args.runtime_only)
     if args.json:
         print(json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True))
         return 0 if report["ok"] else 1
@@ -259,8 +268,9 @@ def cmd_check(args):
             extra = "  - " + entry["detail"] if entry["detail"] else ""
             print("  [%s] (%s) %s%s" % (mark, tier, entry["name"], extra))
 
-    print("마시멜로 컴포지터 사전 점검 (rustc >= %s)" % report["min_rustc"])
-    show("빌드", report["build"])
+    print("마시멜로 컴포지터 사전 점검" + (" (네이티브)" if args.native else ""))
+    if report["build"]:
+        show("빌드 (rustc >= %s)" % report["min_rustc"], report["build"])
     show("실행", report["runtime"])
     missing_required = [i["name"] for i in report["build"] + report["runtime"] if i["required"] and not i["ok"]]
     missing_rec = [i["name"] for i in report["runtime"] if not i["required"] and not i["ok"]]
@@ -1043,6 +1053,8 @@ def build_parser():
 
     check = sub.add_parser("check", help="사전 조건 점검")
     check.add_argument("--json", action="store_true", help="JSON 으로 출력")
+    check.add_argument("--native", action="store_true", help="DRM 카드와 렌더 노드, seatd/logind 필수")
+    check.add_argument("--runtime-only", action="store_true", help="사전 빌드용 실행 환경만 확인")
     check.set_defaults(func=cmd_check)
 
     install = sub.add_parser("install", help="빌드 후 설치")

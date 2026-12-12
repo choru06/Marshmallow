@@ -1,0 +1,7 @@
+[Desktop Entry]
+Name=Marshmallow (Laptop Beta)
+Comment=Start the current user's standalone Marshmallow Wayland session
+Exec=/usr/local/bin/marshmallow-laptop-session
+TryExec=/usr/local/bin/marshmallow-laptop-session
+Type=Application
+DesktopNames=marshmallow

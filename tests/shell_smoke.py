@@ -214,6 +214,17 @@ def main(argv=None):
         calculator = start([sys.executable, "-m", "apps.native", "calculator"], "calculator.log", cwd=shell.parents[1])
         app = "org.marshmallow.calculator"
         expect("msg windows", windows, [(app, 1, True)], 15)
+        # A responsive compositor alone doesn't verify the paired shell daemon.
+        probe = subprocess.run([executables["daemon"], "--probe"], env=env, cwd=work,
+                               capture_output=True, text=True, timeout=10)
+        try:
+            record = json.loads(probe.stdout)
+        except ValueError:
+            record = None
+        if (probe.returncode or not isinstance(record, dict) or record.get("ok") is not True
+                or record.get("backend") != "marshmallow" or record.get("windowCount") != 1):
+            raise SystemExit(f"창 데몬 응답 오류 ({probe.returncode}) {probe.stderr or probe.stdout}")
+        print("통과", "marshmallow-daemon --probe", record["windowCount"])
 
         def placement():
             # Use the centre of the committed window. The shell's reserved

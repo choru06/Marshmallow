@@ -1,0 +1,237 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Marshmallow 독립 세션을 현재 사용자 계정에 설치하거나 시험합니다."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import platform
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+
+sys.dont_write_bytecode = True
+ROOT = Path(__file__).resolve().parent
+if sys.platform != "linux" or sys.version_info < (3, 9):
+    sys.exit("Linux와 Python 3.9 이상이 필요합니다.")
+
+import touch_session as ts
+sys.path.insert(0, str(ROOT / "companion-shell/standalone"))
+import install_compositor as ic
+from session_profile import SHORTCUTS
+
+PROGRAMS = ("marshmallow-compositor", "marshmallow-daemon")
+DATA = Path.home() / ".local/share/marshmallow-laptop"
+INSTALLED = DATA / ts.STANDALONE_PRODUCT / ts.VERSION
+SESSION = Path("companion-shell/standalone/marshmallow-session.sh")
+
+
+def verify_prebuilt(directory):
+    if platform.machine() not in ("x86_64", "amd64"):
+        raise ValueError("이 CPU에서는 install --build로 직접 빌드하세요.")
+    if not (directory / "SHA256SUMS").is_file():
+        raise ValueError("사전 빌드가 없습니다. install --build를 사용하세요.")
+    records = (directory / "SHA256SUMS").read_text(encoding="ascii").splitlines()
+    for name in PROGRAMS:
+        path = directory / name
+        if not path.is_file() or path.is_symlink() or not os.access(path, os.X_OK):
+            raise ValueError(f"실행 파일 또는 실행 권한을 확인하세요. {path}")
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        if records.count(f"{digest}  {name}") != 1:
+            raise ValueError(f"체크섬 불일치. 배포 파일을 다시 확인하세요. {name}")
+
+
+def require_local_console():
+    if (any(os.environ.get(key) for key in ("DISPLAY", "WAYLAND_DISPLAY", "SSH_CONNECTION", "SSH_TTY"))
+            or not os.isatty(0) or not re.fullmatch(r"/dev/tty[0-9]+", os.ttyname(0))):
+        raise ValueError("기존 그래픽 세션에서 로그아웃하고 로컬 TTY에 로그인한 뒤 실행하세요.")
+
+
+def starter():
+    # Only bind keys for commands that exist at first install.
+    ipc = ["qs", "ipc", "--path", str(INSTALLED / "companion-shell/shell.qml"), "call", "marshmallow"]
+    text = "super_tap_command = " + json.dumps([*ipc, "toggleApps"], ensure_ascii=False) + "\n"
+    if shutil.which("fcitx5"):
+        text += 'autostart = [["fcitx5", "-d"]]\n'
+    text += ic.STARTER_CONFIG
+    # Keep native Show Desktop, floating and workspace switching shortcuts.
+    commands = {"Super+" + key: [*ipc, method] for key, _, method in SHORTCUTS if key not in ("D", "V")}
+    for terminal in ("kitty", "konsole", "foot", "alacritty", "gnome-terminal", "x-terminal-emulator"):
+        if shutil.which(terminal):
+            commands["Super+Return"] = [terminal]
+            break
+    keys = {
+        "wpctl": [("AudioRaiseVolume", "set-volume -l 1.0 @DEFAULT_AUDIO_SINK@ 5%+"),
+                  ("AudioLowerVolume", "set-volume @DEFAULT_AUDIO_SINK@ 5%-"),
+                  ("AudioMute", "set-mute @DEFAULT_AUDIO_SINK@ toggle"),
+                  ("AudioMicMute", "set-mute @DEFAULT_AUDIO_SOURCE@ toggle")],
+        "brightnessctl": [("MonBrightnessUp", "set 5%+"), ("MonBrightnessDown", "set 5%-")],
+        "playerctl": [("AudioPlay", "play-pause"), ("AudioNext", "next"), ("AudioPrev", "previous")],
+    }
+    for program, bindings in keys.items():
+        if shutil.which(program):
+            for key, args in bindings:
+                commands["XF86" + key] = [program, *args.split()]
+    for chord, command in commands.items():
+        text += f'\n[[binding]]\nkeys = "{chord}"\naction = "spawn"\ncommand = {json.dumps(command, ensure_ascii=False)}\n'
+    return text.encode()
+
+
+def defaults(config=None):
+    for path, data in [(ic.config_dir() / "compositor.toml", config or starter()),
+                       (ic.portal_config_dir() / ic.PORTALS_NAME, ic.PORTALS_CONFIG.encode())]:
+        created = ic.publish_new_config(path, data)
+        print("설정 생성" if created else "기존 설정 유지", path)
+
+
+def build(directory):
+    for manifest, program, features in (
+        ("compositor/Cargo.toml", PROGRAMS[0], ["--features", "native-session"]),
+        ("companion-shell/standalone/rust/Cargo.toml", PROGRAMS[1], []),
+    ):
+        subprocess.run(["cargo", "build", "--release", "--locked", "--manifest-path", ROOT / manifest,
+                        "--bin", program, "--target-dir", directory, *features], cwd=ROOT,
+                       env={**os.environ, "CARGO_INCREMENTAL": "0"}, check=True)
+    return directory / "release"
+
+
+def connected_outputs(drm=Path("/sys/class/drm")):
+    outputs = {}
+    for path in sorted(drm.glob("card[0-9]*-*/status")):
+        card, port = path.parent.name.split("-", 1)
+        try:
+            if path.read_text().strip() == "connected":
+                outputs.setdefault(card, []).append(port)
+        except OSError:
+            continue
+    return outputs
+
+
+def requirements(native, source):
+    build_deps, runtime = ic.collect_report(native=native, runtime_only=not source)
+    missing = [row for row in build_deps + runtime if row["required"] and not row["ok"]]
+    for row in build_deps + runtime:
+        if row["required"] or not row["ok"] or row["name"].startswith("/dev/dri"):
+            label = "확인" if row["ok"] else ("필수 누락" if row["required"] else "선택 누락")
+            print(f"[{label}] {row['name']} {row['detail']}")
+    if native:
+        outputs = connected_outputs()
+        for card, ports in outputs.items():
+            print(f"[연결] {card}  {', '.join(ports)}")
+        if len(outputs) > 1:
+            print("여러 GPU에 화면이 연결되어 있습니다. 현재는 선택한 GPU의 화면만 한 세션에서 구동합니다.")
+    if missing:
+        for family, command in ic.install_hints(missing).items():
+            print("CachyOS/Arch" if family == "arch" else family, command)
+        raise ValueError("필수 항목을 확인하세요. 가상 화면에서 시험할 때는 --nested-only를 사용하세요.")
+
+
+def environment(root, binaries):
+    return {**os.environ, "MARSHMALLOW_STANDALONE": "1", "MARSHMALLOW_COMPOSITOR": "marshmallow",
+            "MARSHMALLOW_COMPOSITOR_BIN": str(binaries / PROGRAMS[0]),
+            "MARSHMALLOW_DAEMON": str(binaries / PROGRAMS[1]),
+            "MARSHMALLOW_SHELL_DIR": str(root / "companion-shell"), "PYTHONDONTWRITEBYTECODE": "1"}
+
+
+def validate(root, binaries, native, config):
+    env = environment(root, binaries)
+    compositor = binaries / PROGRAMS[0]
+    try:
+        subprocess.run([compositor, "--version"], check=True, timeout=10)
+        with tempfile.TemporaryDirectory(prefix="mm-check-") as temp:
+            candidate = Path(temp) / "compositor.toml"
+            candidate.write_bytes(config)
+            existing = ic.config_dir() / "compositor.toml"
+            if os.path.lexists(existing):
+                if not existing.is_file():
+                    raise ValueError(f"설정 경로를 확인하세요. {existing}")
+                candidate = existing
+            subprocess.run([compositor, "--config", candidate, "--check-config"], check=True, timeout=10)
+    except (OSError, subprocess.SubprocessError) as error:
+        raise ValueError(f"실행 파일과 설정을 확인하세요. 라이브러리가 맞지 않으면 install --build를 사용하세요. {error}") from error
+    subprocess.run(["sh", root / "companion-shell/start.sh", "--check"], env=env, check=True, timeout=30)
+    subprocess.run(["sh", root / SESSION, "--native" if native else "--nested", "--check"],
+                   env=env, check=True, timeout=30)
+
+
+def manage(action, binaries=None):
+    # Keep the receipt and transactions separate from a user's existing
+    # standalone shell on Hyprland, KWin, etc. Never stop running sessions.
+    source = INSTALLED if action == "status" and (INSTALLED / "touch_session.py").is_file() else ROOT
+    command = [sys.executable, "-B", source / "touch_session.py", action,
+               "--standalone", "--data-home", DATA]
+    if action != "status":
+        command.append("--apply")
+    if binaries:
+        command.extend(["--session-bin-dir", binaries])
+    subprocess.run(command, check=True)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    actions = parser.add_subparsers(dest="action", required=True)
+    for name in ("check", "install", "update"):
+        sub = actions.add_parser(name)
+        sub.add_argument("--build", action="store_true", help="노트북에서 소스 빌드 (check에서는 의존성만 확인)")
+        sub.add_argument("--nested-only", action="store_true", help="DRM·좌석 검사를 생략하고 창 안에서 시험")
+    for name in ("smoke", "nested", "native", "safe", "status", "remove", "recover"):
+        actions.add_parser(name)
+    args = parser.parse_args(argv)
+    action = args.action
+    if action != "check" and os.geteuid() == 0:
+        raise ValueError("sudo 없이 일반 사용자 계정에서 실행하세요.")
+    if action in ("status", "remove", "recover"):
+        manage(action)
+        return
+    if action in ("nested", "native", "safe"):
+        native = action != "nested"
+        if native:
+            require_local_console()
+        if not (INSTALLED / SESSION).is_file():
+            raise ValueError("먼저 배포 폴더에서 python3 laptop.py install을 실행하세요.")
+        env = environment(INSTALLED, INSTALLED / "companion-shell/bin")
+        launch = ["sh", str(INSTALLED / SESSION), "--native" if native else "--nested"]
+        subprocess.run([*launch, "--check"], env=env, check=True, timeout=30)
+        if action == "safe":
+            launch.append("--safe-mode")
+        os.execvpe("sh", launch, env)
+
+    installed = ROOT == INSTALLED.resolve()
+    binaries = ROOT / "companion-shell/bin" if installed else ROOT / "prebuilt"
+    if action == "smoke":
+        if not installed:
+            verify_prebuilt(binaries)
+        subprocess.run([sys.executable, "-B", ROOT / "tests/shell_smoke.py",
+                        "--require-runtime", "--marshmallow-headless"],
+                       env=environment(ROOT, binaries), check=True)
+        return
+    if installed and (action != "check" or args.build):
+        raise ValueError("소스 빌드와 설치·업데이트는 새 배포 폴더에서 실행하세요.")
+    native = not args.nested_only
+    requirements(native, args.build)
+    if action == "check" and args.build:
+        return
+    if not args.build and not installed:
+        verify_prebuilt(binaries)
+    config = starter()
+    with tempfile.TemporaryDirectory(prefix="mm-laptop-") as temp:
+        if args.build:
+            binaries = build(Path(temp))
+        validate(ROOT, binaries, native, config)
+        if action == "check":
+            return
+        manage(action, binaries)
+    defaults(config)
+    print("중첩 실행", shlex.join(["python3", str(INSTALLED / "laptop.py"), "nested"]))
+    print("기본 로그인 세션은 변경하지 않았습니다. 종료 단축키는 Super+Shift+E입니다.")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        sys.exit(f"중단했습니다. {error}")

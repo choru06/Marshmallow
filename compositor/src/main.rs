@@ -272,7 +272,8 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
                 {
                     let (session, notifier) = native_session::open()?;
                     let render = options.render_node.as_deref().ok_or("missing render node")?;
-                    let (path, render, monitor, device_id) = native_session::discover(&session, path, render)?;
+                    let single_connector = options.native_multi_connectors.is_empty().then_some(connector.as_str());
+                    let (path, render, monitor, device_id) = native_session::discover(&session, path, render, single_connector)?;
                     let input = native_session::input(&session, &options.input_devices, options.input_auto)?;
                     let (backend, output) = if options.native_multi_connectors.is_empty() {
                         backend::headless::init_native(&session, &path, connector, Some(&render), options.native_gbm, options.native_takeover())?

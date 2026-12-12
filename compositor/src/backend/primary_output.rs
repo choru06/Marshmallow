@@ -88,15 +88,23 @@ impl State {
     pub(crate) fn primary_display_lost(&mut self) {
         let output = self.output.clone();
         if self.space.output_geometry(&output).is_none() { return; }
-        if !self.other_output_in_layout(&output) {
+        if self.other_output_in_layout(&output) {
+            self.take_output_out_of_layout(&output);
+            info!(output = %output.name(), to = %self.layout_primary().name(), "primary display is gone; another output is primary now");
+            self.output_layout_changed();
+        } else if self.primary_off.lid_output.as_ref().is_some_and(|name| {
+            self.extra_outputs.iter().any(|extra| extra.output.name() == *name)
+        }) {
+            // A parked external primary must not count as a monitor during
+            // panel recovery, including retries after a failed modeset.
+            self.take_output_out_of_layout(&output);
+            self.apply_lid_policy();
+        } else {
             // Keep the desktop's coordinates while the only connector is
             // parked, but don't let a held drag survive the blackout.
             self.cancel_window_grabs_for_output(&output);
             return;
         }
-        self.take_output_out_of_layout(&output);
-        info!(output = %output.name(), to = %self.layout_primary().name(), "primary display is gone; another output is primary now");
-        self.output_layout_changed();
         crate::handlers::output_management::sync_outputs(self);
     }
 
@@ -141,10 +149,14 @@ impl State {
         }
         if !self.primary_off.lid_closed { return; }
         let Some(panel) = self.built_in_panel() else { return };
-        if self.space.output_geometry(&panel).is_none() || !self.other_output_in_layout(&panel) {
-            return;
+        if self.other_output_in_layout(&panel) {
+            self.disable_lid_panel(&panel);
         }
-        match self.set_output_enabled(&panel, false) {
+    }
+
+    fn disable_lid_panel(&mut self, panel: &Output) {
+        if self.space.output_geometry(panel).is_none() { return; }
+        match self.set_output_enabled(panel, false) {
             Ok(()) => {
                 info!(output = %panel.name(), "lid closed; built-in panel turned off");
                 self.primary_off.lid_output = Some(panel.name());
@@ -156,7 +168,11 @@ impl State {
 
     fn restore_lid_output(&mut self, name: String, attempt: u32) {
         let Some(panel) = self.outputs().find(|output| output.name() == name).cloned() else { return };
-        if self.primary_off.lid_closed && self.other_output_in_layout(&panel) { return; }
+        if self.primary_off.lid_closed && self.other_output_in_layout(&panel) {
+            // Hotplug can recreate a lid-owned panel already mapped.
+            self.disable_lid_panel(&panel);
+            return;
+        }
         match self.set_output_enabled(&panel, true) {
             Ok(()) => {
                 self.forget_lid_restore_for(&panel);
@@ -283,6 +299,48 @@ mod tests {
     }
 
     #[cfg(feature = "native-session")]
+    fn lid_disabled_secondary() -> crate::test_support::TestServer {
+        let mut server = two_outputs();
+        let state = &mut server.state;
+        let panel = state.extra_outputs[0].output.clone();
+        state.set_output_enabled(&panel, false).unwrap();
+        state.primary_off.lid_closed = true;
+        state.primary_off.lid_output = Some(panel.name());
+        server
+    }
+
+    #[cfg(feature = "native-session")]
+    #[test]
+    fn unplugging_the_external_primary_hands_the_desktop_to_the_lid_disabled_panel() {
+        let mut server = lid_disabled_secondary();
+        let state = &mut server.state;
+        let panel = state.extra_outputs[0].output.clone();
+        state.primary_display_lost();
+        state.apply_lid_policy();
+
+        assert_eq!(state.layout_primary(), panel);
+        assert!(state.space.output_geometry(&panel).is_some());
+        assert!(state.primary_off.lid_output.is_none());
+    }
+
+    #[cfg(feature = "native-session")]
+    #[test]
+    fn a_readopted_panel_stays_off_while_the_lid_is_closed_and_the_monitor_is_present() {
+        let mut server = lid_disabled_secondary();
+        let state = &mut server.state;
+
+        // A failed resume retires the old head. Hotplug maps its replacement.
+        state.retire_extra_output(0);
+        let extra = crate::backend::headless::virtual_outputs(&state.output, &[((640, 480), 60_000)]).unwrap();
+        state.add_extra_outputs(extra);
+        state.apply_lid_policy();
+        let replacement = &state.extra_outputs[0].output;
+        assert!(state.space.output_geometry(replacement).is_none());
+        state.set_lid_closed(false);
+        assert!(state.space.output_geometry(&state.extra_outputs[0].output).is_some());
+    }
+
+    #[cfg(feature = "native-session")]
     #[test]
     fn lid_recovery_only_enables_the_panel_disabled_by_the_lid() {
         let mut server = two_outputs();
@@ -290,9 +348,14 @@ mod tests {
         let panel = state.extra_outputs[0].output.clone();
         state.set_output_enabled(&panel, false).unwrap();
         state.primary_off.lid_closed = true;
+        state.primary_display_lost();
+        state.apply_lid_policy();
+        assert!(state.space.output_geometry(&panel).is_none(), "manual off must survive unplug");
+        assert!(state.space.output_geometry(&state.output).is_some(), "keep the parked desktop");
         state.set_lid_closed(false);
         state.apply_lid_policy();
         assert!(state.space.output_geometry(&panel).is_none(), "manual off must survive lid open");
+        state.primary_display_returned();
 
         // The lid-owned output may be temporarily absent from a connector
         // probe. When it returns, reconciliation can enable the same output.

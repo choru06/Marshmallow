@@ -18,6 +18,8 @@ use smithay::{
 
 use crate::{backend::Backend, state::State};
 
+mod gpu;
+
 /// Keep the broker's original fd alive until all KMS operations have stopped.
 /// The DRM renderer uses a duplicate of the same open file description.
 pub struct SeatDevice {
@@ -72,15 +74,22 @@ pub fn open() -> Result<(LibSeatSession, LibSeatSessionNotifier), String> {
 
 /// Only choose GPUs assigned to the active seat. The render node is a
 /// sibling of the selected primary node when auto selection is requested.
-pub fn discover(session: &LibSeatSession, path: &Path, render: &Path) -> Result<(PathBuf, PathBuf, UdevBackend, u64), String> {
+/// Multi-output requests and VT revalidation pass no single connector.
+pub fn discover(session: &LibSeatSession, path: &Path, render: &Path, single_connector: Option<&str>)
+    -> Result<(PathBuf, PathBuf, UdevBackend, u64), String> {
     let seat = session.seat();
     let monitor = UdevBackend::new(&seat).map_err(|err| err.to_string())?;
-    let primary = if path == Path::new("auto") {
+    let default = if path == Path::new("auto") {
         udev::primary_gpu(&seat).map_err(|err| err.to_string())?
-            .ok_or("no DRM primary GPU assigned to this seat")?
     } else {
-        path.to_path_buf()
-    }.canonicalize().map_err(|err| err.to_string())?;
+        Some(path.to_path_buf())
+    };
+    let primary = if gpu::automatic(path, render, single_connector) {
+        gpu::preferred(&monitor, default.as_deref())
+    } else {
+        default.as_deref()
+    }.ok_or("no DRM primary GPU assigned to this seat")?
+        .canonicalize().map_err(|err| err.to_string())?;
     let node = DrmNode::from_path(&primary).map_err(|err| err.to_string())?;
     if node.ty() != NodeType::Primary || !monitor.device_list().any(|(id, _)| id == node.dev_id()) {
         return Err("DRM primary device is not assigned to the active seat".into());
@@ -203,7 +212,7 @@ pub fn register(
                 let result: Result<(), String> = (|| {
                     // Revalidate the same seat, primary node and render node.
                     // Do not fall back to a different GPU or change wl_output.
-                    let (primary, render, _, id) = discover(&session, &config.primary, &config.render)?;
+                    let (primary, render, _, id) = discover(&session, &config.primary, &config.render, None)?;
                     if id != device_id || primary != config.primary || render != config.render {
                         return Err("native device identity changed during suspend".into());
                     }

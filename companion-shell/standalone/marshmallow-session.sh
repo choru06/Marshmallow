@@ -11,7 +11,7 @@ usage() {
 Usage: marshmallow-session.sh [--nested | --native] [options]
 
   --nested   run the compositor in a window inside the current desktop (safe test; default)
-             keep the host D-Bus/systemd activation environment unchanged
+             skip config autostart and keep the host D-Bus/systemd environment unchanged
   --native   run on KMS/libinput from a TTY or display manager (prototype)
   --allow-active-takeover
              accepted for compatibility with --native; taking over the console
@@ -31,11 +31,12 @@ Usage: marshmallow-session.sh [--nested | --native] [options]
   --reset-recovery
              forget recorded start failures so the next login uses your settings again
   --check    report required and optional runtime tools, then exit without starting
+             --native also requires DRM card/render nodes, seat access and start recovery
   --dry-run  print the environment and command, execute nothing
   --help     show this help
 
 Environment:
-  MARSHMALLOW_COMPOSITOR_BIN  path to marshmallow-compositor (default: PATH lookup)
+  MARSHMALLOW_COMPOSITOR_BIN  path to marshmallow-compositor (default: shell's bin, then PATH)
   MARSHMALLOW_SHELL_DIR       companion-shell directory containing start.sh
   MARSHMALLOW_DAEMON          optional path to marshmallow-daemon
 EOF
@@ -115,9 +116,15 @@ else
         done
     fi
 fi
-compositor=${MARSHMALLOW_COMPOSITOR_BIN:-marshmallow-compositor}
+shell_dir=${SHELL_START%/*}
+compositor=${MARSHMALLOW_COMPOSITOR_BIN:-}
+if [ -z "$compositor" ]; then
+    compositor=$shell_dir/bin/marshmallow-compositor
+    if [ -z "$SHELL_START" ] || [ ! -f "$compositor" ] || [ ! -x "$compositor" ]; then
+        compositor=marshmallow-compositor
+    fi
+fi
 if [ -z "${MARSHMALLOW_DAEMON:-}" ]; then
-    shell_dir=${SHELL_START%/*}
     if [ -n "$SHELL_START" ] && [ -x "$shell_dir/bin/marshmallow-daemon" ]; then
         MARSHMALLOW_DAEMON=$shell_dir/bin/marshmallow-daemon
     elif [ -n "$SHELL_START" ] && [ -x "$shell_dir/../build/standalone-rust/release/marshmallow-daemon" ]; then
@@ -128,9 +135,9 @@ if [ -z "${MARSHMALLOW_DAEMON:-}" ]; then
 fi
 export MARSHMALLOW_DAEMON
 # Native starts run through the start-failure guard of the selected shell tree.
-start_guard=
-if [ -n "$SHELL_START" ] && [ -r "${SHELL_START%/*}/standalone/compositor_start_guard.py" ]; then
-    start_guard=${SHELL_START%/*}/standalone/compositor_start_guard.py
+start_guard=$shell_dir/standalone/compositor_start_guard.py
+if [ -z "$SHELL_START" ] || [ ! -f "$start_guard" ] || [ ! -r "$start_guard" ]; then
+    start_guard=
 fi
 if [ -n "$recovery" ]; then
     [ -n "$start_guard" ] || { echo 'Start recovery helper not found (set MARSHMALLOW_SHELL_DIR).' >&2; exit 1; }
@@ -146,6 +153,30 @@ resolve_compositor() {
     case "$location" in
         /*) printf '%s\n' "$location" ;;
         *) printf '%s/%s\n' "$(pwd -P)" "$location" ;;
+    esac
+}
+
+probe_seat() {
+    backend=${LIBSEAT_BACKEND:-}
+    socket=${SEATD_SOCK:-/run/seatd.sock}
+    # A stale socket can still be writable. Connect without requesting a seat.
+    if [ "${backend:-seatd}" = seatd ] && [ -S "$socket" ] && python3 -I -B -c '
+import socket, sys
+with socket.socket(socket.AF_UNIX) as client:
+    client.settimeout(1)
+    client.connect(sys.argv[1])
+' "$socket" 2>/dev/null; then
+        printf 'seatd (%s)\n' "$socket"
+        return 0
+    fi
+    [ "${backend:-logind}" = logind ] || return 1
+    # Query this session without starting logind or taking control of the seat.
+    session=$(busctl --system --auto-start=no --timeout=2s get-property \
+        org.freedesktop.login1 /org/freedesktop/login1/session/self \
+        org.freedesktop.login1.Session Active Seat 2>/dev/null) || return 1
+    case "$session" in
+        'b true'*'"/org/freedesktop/login1/seat/'*'"') printf '%s\n' logind ;;
+        *) return 1 ;;
     esac
 }
 
@@ -182,13 +213,44 @@ if [ "$check" = 1 ]; then
             printf 'optional: %s: missing\n' "$tool"
         fi
     done
-    cards=0
-    for card in /dev/dri/card*; do
-        [ -e "$card" ] || continue
-        printf 'DRM: %s\n' "$card"
-        cards=1
-    done
-    [ "$cards" = 1 ] || printf '%s\n' 'DRM: /dev/dri/card*: unavailable (needed for native KMS)'
+    if [ "$mode" = native ]; then
+        report_drm() {
+            for node in /dev/dri/"$1"[0-9]*; do
+                [ -c "$node" ] || continue
+                # libseat opens the primary card. EGL needs direct render access.
+                if [ "$1" = renderD ]; then
+                    [ -r "$node" ] && [ -w "$node" ] || continue
+                fi
+                printf 'required: /dev/dri/%s*: %s\n' "$1" "$node"
+                return 0
+            done
+            printf 'required: /dev/dri/%s*: missing or inaccessible\n' "$1"
+            ready=1
+        }
+        report_drm card
+        report_drm renderD
+
+        if seat=$(probe_seat); then
+            printf 'required: seatd/logind: %s\n' "$seat"
+        else
+            printf '%s\n' 'required: seatd/logind: missing (need a reachable seatd socket or an active logind session with a seat)'
+            ready=1
+        fi
+        if [ -n "$start_guard" ]; then
+            printf 'required: start recovery: %s\n' "$start_guard"
+        else
+            printf '%s\n' 'required: start recovery: missing (standalone/compositor_start_guard.py under MARSHMALLOW_SHELL_DIR)'
+            ready=1
+        fi
+    else
+        cards=0
+        for card in /dev/dri/card*; do
+            [ -e "$card" ] || continue
+            printf 'DRM: %s\n' "$card"
+            cards=1
+        done
+        [ "$cards" = 1 ] || printf '%s\n' 'DRM: /dev/dri/card*: unavailable (needed for native KMS)'
+    fi
     exit "$ready"
 fi
 
@@ -247,7 +309,7 @@ if [ "$mode" = native ]; then
     [ "$takeover" = 1 ] && set -- "$@" --allow-active-takeover
     [ -n "$log_path" ] || log_path=${XDG_STATE_HOME:-$HOME/.local/state}/marshmallow/compositor.log
 else
-    set -- --backend winit
+    set -- --backend winit --no-autostart
 fi
 spawn="$spawn"'sh "$SHELL_START" --run'
 [ -z "$transform" ] || set -- "$@" --transform "$transform"

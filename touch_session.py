@@ -102,6 +102,7 @@ class Layout:
     def __init__(self, data, config, *, standalone=False):
         self.data, self.config = data, config
         self.standalone = standalone
+        self.session_bin_dir = None
         self.base = data / (STANDALONE_PRODUCT if standalone else PRODUCT)
         self.bundle = self.base / VERSION
         self.autostart = config / "autostart/org.marshmallow.touch.desktop"
@@ -123,6 +124,8 @@ class Layout:
 
     def launch_args(self):
         if self.standalone:
+            if self.session_bin_dir is not None or (self.bundle / "laptop.py").is_file():
+                return ["python3", str(self.bundle / "laptop.py"), "nested"]
             # Works even with older standalone/start.sh that does not yet
             # discover the installed daemon by itself.
             return ["env", "MARSHMALLOW_DAEMON=" + str(self.start.parent / "bin/marshmallow-daemon"),
@@ -332,7 +335,7 @@ def built_daemon():
     return daemon if daemon.is_file() and os.access(daemon, os.X_OK) else None
 
 
-def standalone_daemon():
+def standalone_daemon(session_bin_dir=None):
     shell = SOURCE / "companion-shell"
     # The installer copies symlinks as symlinks. Do not install a daemon
     # through a symlinked source directory or overlay into a symlinked bin.
@@ -342,6 +345,18 @@ def standalone_daemon():
     launcher = shell / "standalone/start.sh"
     if not launcher.is_file() or launcher.is_symlink():
         raise ValueError("독립 셸 실행기가 없습니다: " + str(launcher))
+    if session_bin_dir is not None:
+        # Install the two executables in the same transaction as their QML.
+        # Reject collisions even if the bundled program is a dangling link.
+        if session_bin_dir.is_symlink() or not session_bin_dir.is_dir():
+            raise ValueError("세션 실행 파일 디렉터리를 확인하세요: " + str(session_bin_dir))
+        for name in ("marshmallow-compositor", "marshmallow-daemon"):
+            path = session_bin_dir / name
+            if path.is_symlink() or not path.is_file() or not os.access(path, os.X_OK):
+                raise ValueError("실행 가능한 일반 파일이 필요합니다: " + str(path))
+            if present(shell / "bin" / name):
+                raise ValueError("배포 원본의 실행 파일과 충돌합니다: " + name)
+        return session_bin_dir / "marshmallow-daemon"
     bundled = shell / "bin/marshmallow-daemon"
     if present(bundled):
         # A shipped binary belongs to the copied companion-shell tree. Never
@@ -399,11 +414,15 @@ def sources(layout, requested):
         # A standalone distribution need not contain the Plasma mirror at all.
         names = tuple(name for name in names if name != PLASMA_WEATHER) + STANDALONE_DOCS + ("touch_rollback.py",)
     result = {"bundle": {name: SOURCE / name for name in names}}
-    daemon = standalone_daemon() if layout.standalone else built_daemon()
+    daemon = standalone_daemon(layout.session_bin_dir) if layout.standalone else built_daemon()
     if layout.standalone:
         del result["bundle"]["companion-shell"]
         del result["bundle"]["native-notifications"]
         result["bundle"].update(standalone_shell_sources(SOURCE / "companion-shell"))
+        if layout.session_bin_dir is not None:
+            result["bundle"]["companion-shell/bin/marshmallow-compositor"] = layout.session_bin_dir / "marshmallow-compositor"
+            for name in ("laptop.py", "tests/shell_smoke.py", "tests/motion_report.py"):
+                result["bundle"][name] = SOURCE / name
         from apps.native.native_package import native_sources, managed_entry
         result["bundle"].update(native_sources(SOURCE))
         if "task-manager" in requested:
@@ -528,6 +547,36 @@ def store_for(layout, target, token):
     return layout.targets[target].parent / (".marshmallow-touch-" + token)
 
 
+def flush_stores(layout, stores):
+    """Make staged copies and renames durable before advancing the journal.
+
+    A global sync can stall behind unrelated removable or network mounts.
+    Each store is a sibling of its destination, so sync their filesystems
+    once each. A failed write must leave the journal recoverable.
+    """
+    import ctypes
+    syncfs = getattr(ctypes.CDLL(None, use_errno=True), "syncfs", None)
+    if syncfs is None:
+        return flush_to_disk()
+    syncfs.argtypes = (ctypes.c_int,)
+    syncfs.restype = ctypes.c_int
+    devices = set()
+    for path in sorted({store.parent for store in stores} | {layout.base}):
+        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            device = os.fstat(fd).st_dev
+            if device in devices:
+                continue
+            if syncfs(fd) != 0:
+                code = ctypes.get_errno()
+                if code == errno.ENOSYS:
+                    return flush_to_disk()
+                raise OSError(code, os.strerror(code), str(path))
+            devices.add(device)
+        finally:
+            os.close(fd)
+
+
 def verify_item(path, item, strict=True):
     actual = signature(path)
     if recorded(actual) != recorded(item) or not same_identity(actual["identity"], item["identity"], strict):
@@ -645,7 +694,7 @@ def recover(layout, *, apply=True):
                 stage_item(saved, target, item, strict)
     if not record["committed"]:
         # Recovery has finished; cleanup below is independently retryable.
-        flush_to_disk()
+        flush_stores(layout, stores)
         record["committed"] = True
         publish_update(mark, record)
     for i, step in enumerate(steps):
@@ -792,7 +841,7 @@ def transact(layout, added, removed, current, old_receipt, forget=(), meta=None,
         draft = store_for(layout, "receipt", token) / "new-journal"
         write_synced(draft, json_bytes(record))
         # Every staged copy must be on disk before the journal can point at it.
-        flush_to_disk()
+        flush_stores(layout, stores)
         move_new(draft, layout.journal)
         sync_directory(layout.journal.parent)
         published = True
@@ -802,7 +851,7 @@ def transact(layout, added, removed, current, old_receipt, forget=(), meta=None,
             check_parent(target)
             source, dest = (saved, target) if step["direction"] == "add" else (target, saved)
             stage_item(source, dest, step["item"])
-        flush_to_disk()
+        flush_stores(layout, stores)
         record["committed"] = True
         publish_update(layout.journal, record)
     finally:
@@ -1007,6 +1056,8 @@ def run():
     parser.add_argument("action", choices=("install", "update", "status", "remove", "recover", "recovery-status", "checkpoint", "rollback"))
     parser.add_argument("--apply", action="store_true", help="실제 설치, 업데이트, 제거 또는 중단 작업 복구")
     parser.add_argument("--standalone", action="store_true", help="독립 셸 번들의 별도 설치·복구 기록 사용")
+    parser.add_argument("--session-bin-dir", type=Path,
+                        help="독립 셸과 함께 설치할 컴포지터·데몬 실행 파일 디렉터리")
     parser.add_argument("--restart", action="store_true", help="update --apply 중 실행 중인 터치 셸을 다시 시작")
     parser.add_argument("--stop-shell", action="store_true",
                         help="remove --apply 중 실행 중인 터치 셸을 먼저 종료")
@@ -1058,6 +1109,10 @@ def run():
     # Plasma bundle when the caller omits the mode flag.
     standalone = args.standalone or installed_standalone
     layout = Layout(data, args.config_home.resolve(), standalone=standalone)
+    if args.session_bin_dir is not None:
+        if not standalone or args.action not in ("install", "update"):
+            parser.error("--session-bin-dir는 독립 셸 install/update에서만 사용합니다.")
+        layout.session_bin_dir = args.session_bin_dir.absolute()
     if args.action in recovery_actions and not standalone:
         parser.error("복구 체크포인트는 --standalone 전용입니다.")
     if standalone and flags - {"task-manager"}:
@@ -1068,7 +1123,7 @@ def run():
         parser.error("독립 셸은 기존 compositor에서 직접 종료하고 업데이트 후 다시 실행하세요.")
     if standalone and args.action in ("install", "update"):
         require_distribution(layout)
-        standalone_daemon()  # Preflight before any XDG directories or recovery writes.
+        standalone_daemon(layout.session_bin_dir)  # Preflight before XDG directories or recovery writes.
         from apps.native.native_package import native_sources, managed_entry
         native_sources(SOURCE)
         if args.task_manager:
@@ -1159,8 +1214,9 @@ def run():
                         print_changes(current[key], added[key][1], args.details)
                 if SOURCE == layout.bundle:
                     print("설치된 번들의 파일만 검증했습니다. 새 배포본과 비교하지 않았습니다.")
-                    print("새로 받은 배포 폴더에서 " + shlex.join(["python3", "touch_session.py", "status",
-                                                                        *layout.mode_args(), "--details"]) + "로 비교하세요.")
+                    if not (layout.bundle / "laptop.py").is_file():
+                        print("새로 받은 배포 폴더에서 " + shlex.join(["python3", "touch_session.py", "status",
+                                                                            *layout.mode_args(), "--details"]) + "로 비교하세요.")
                 elif not added:
                     print("현재 배포 원본과 같습니다.")
                 elif not args.details:
