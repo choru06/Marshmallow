@@ -12,6 +12,7 @@
 | 05~08 | 자체 백엔드에서 기본 swaylock과 관리형 자동 잠금을 허용했습니다. 일반 로그인은 swayidle로 절전 전과 복귀 후 잠금 상태를 점검합니다. Rust 감시기는 별도 실행하는 실험 기능입니다. | 격리된 D-Bus와 대역으로 신호 경합·잠금 거부·준비 확인을 검사했습니다. 실제 PAM, 하드웨어 절전과 첫 프레임 보호는 미검증입니다. |
 | 21~22 | 마시멜로 자체 잠금 화면에서 컴포지터의 잠금 확인 후에만 [화면 자판](../companion-shell/standalone/TouchKeyboard.qml)을 사용할 수 있습니다. 한글 두벌식, 영문, 숫자와 기호를 지원합니다. | 가로·세로 Qt 입력과 인증 상태 전환을 검사했습니다. 기본 swaylock과 일반 앱에는 이 자판이 표시되지 않습니다. |
 | 29 | 모든 창이 최소화되어도 Alt+Tab으로 최근 창을 선택할 수 있습니다. 독점 키보드 레이어가 열리면 미리보기를 닫습니다. | [창 전환 회귀 검사](../compositor/src/input/switcher_tests.rs)에서 최소화, 선택 중 창 닫기, 독점 레이어 전환을 확인했습니다. |
+| 47 | 독립 세션 제어 센터에 NetworkManager에 저장된 VPN·WireGuard 프로필을 표시하고 하나씩 연결·해제합니다. 프로필이 없으면 카드를 숨깁니다. 실패 이유를 한국어로 알리고, 인증 정보가 필요하면 배포판 네트워크 설정 도구를 안내합니다. | 사설 D-Bus의 모의 NetworkManager로 목록·연결·해제·인증 부족·거부·시간 초과를 검사했습니다. 실제 VPN 플러그인, 비밀 에이전트, 경로 변경은 미검증입니다. 프로필 가져오기·편집은 후속 작업입니다. |
 | 01, 20, 36, 52~53, 70 | 노트북 설치기가 한글 엔진과 앱별 의존성을 점검하고 내장 앱의 메뉴 항목을 관리합니다. Super+E는 기존 기본 처리기를 먼저 시도하고 열지 못하면 내장 파일 앱을 실행합니다. | 임시 사용자 환경에서 기존 메뉴·기본 앱 보존, 한글 경로, 갱신·제거·복원을 검사했습니다. 한글 엔진 설치와 입력기 등록은 사용자 설정에 따릅니다. |
 
 자체 컴포지터와 Quickshell, Rust 데몬, 계산기를 가상 출력 두 대에서 함께 실행했습니다. 두 화면의 패널 열기·닫기, 앱 이동, 전체 화면·최대화, 작업 공간 변경, 종료를 확인했습니다. 이 시험은 DRM 기기나 로그인 관리자에 연결하지 않습니다.
@@ -130,7 +131,7 @@
 | 44 | P0 | Wi-Fi 연결 | 조건부 · [주변망](../companion-shell/standalone/rust/src/wifi_nearby.rs)과 [접속](../companion-shell/standalone/rust/src/wifi_join.rs)은 NetworkManager 기반 | 새 개인용 망·저장망 연결, 잘못된 암호 재입력, 절전 후 재연결, 인터넷 없음 표시 |
 | 45 | P1 | 기업망·숨김망·공공망·핫스팟 | 부분 · [신규 연결](../companion-shell/standalone/rust/src/wifi_join.rs)은 개방망과 개인용 인증 중심 | 802.1X와 숨김망 설정, 공공망 로그인 안내, 핫스팟 시작·중단과 연결 상태 제공 |
 | 46 | P1 | 유선·IP·DNS·프록시 | 부분 · [망 상태 조회](../companion-shell/standalone/rust/src/shell_helpers.rs) 지원. 유선 프로필 편집 미확인 | 자동·고정 주소, DNS 변경 후 연결 재검사와 실패 원복 제공 |
-| 47 | P1 | VPN | 공백 · [인터페이스 조회](../companion-shell/standalone/rust/src/services.rs)와 별도로 프로필 관리 UI 필요 | 가져오기·인증·연결·해제, 연결 실패와 실제 경로 상태 표시 |
+| 47 | P1 | VPN | 부분 · [저장된 VPN·WireGuard 프로필 연결·해제](../companion-shell/standalone/rust/src/vpn.rs)를 제어 센터에 연결. 가져오기·만들기·편집과 인증 창은 배포판 네트워크 설정 도구 몫 | 가져오기·인증·연결·해제, 연결 실패와 실제 경로 상태 표시 |
 | 48 | P1 | 블루투스 | 조건부 · [BlueZ 페어링](../companion-shell/standalone/rust/src/bt_pairing.rs)과 기기 관리. 직접 PIN 입력과 다중 어댑터 제약 | 키보드·헤드셋을 등록하고 재연결·삭제. 인증 취소와 시간 초과 후 재시도 가능 |
 | 49 | P0 | 소리·마이크·앱별 음량 | 조건부 · [PipeWire 장치 제어](../companion-shell/AudioDeviceState.qml)와 [시험 UI](../companion-shell/AudioDevicePanel.qml) 존재 | 통화 중 헤드셋 전환·마이크 음소거·장치 분리 후 실제 입출력과 표시 일치 |
 | 50 | P1 | 미디어 키·재생 제어 | 조건부 · [MPRIS](../companion-shell/MediaState.qml)와 [초기 키 설정](../laptop.py)에 의존 | 플레이어 두 개에서 선택한 앱만 제어. 설치 후 추가한 도구의 키도 재설정 가능 |

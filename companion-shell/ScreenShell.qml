@@ -557,7 +557,7 @@ DockState {
                                          : !!device && !!device.dnd && device.dnd.enabled === true
     // Device, network and audio verbs: each keeps the control center open and
     // hands its (possibly partial) answer to DeviceState for every output.
-    readonly property var deviceVerbs: ["sound", "volume", "brightness", "wifi", "bluetooth", "dnd", "mic", "mic-volume", "set-sink", "sinks", "wifi-list", "wifi-connect", "wifi-disconnect", "wifi-join-open", "bt-list", "bt-connect", "bt-disconnect", "power-profile"]
+    readonly property var deviceVerbs: ["sound", "volume", "brightness", "wifi", "bluetooth", "dnd", "mic", "mic-volume", "set-sink", "sinks", "wifi-list", "wifi-connect", "wifi-disconnect", "wifi-join-open", "bt-list", "bt-connect", "bt-disconnect", "power-profile", "vpn-connect", "vpn-disconnect"]
     // Pinned apps first, then other apps that have a window open. The dock
     // shows ten icons and counts the rest on its "+N" button.
     readonly property var pinnedEntries: DockEntries.pinnedRows(theme.pinnedApps, runningIds, Artwork.AppIcons.entries,
@@ -576,6 +576,10 @@ DockState {
     // error code ("wrong-password", …) lets it keep the password form open.
     signal wifiSecureJoinFinished(bool ok, string error, string message)
     readonly property bool wifiSecureJoinReady: standaloneMonitor && taskMonitor.canRadio("wifi-join-secure")
+    // Saved VPN profiles exist only where the standalone daemon reads them
+    // (vpnControl). Each result goes back to the VPN card that asked.
+    readonly property bool vpnReady: standaloneMonitor && taskMonitor.canRadio("vpn-connect")
+    signal vpnActionFinished(string verb, bool ok, string error, string message)
     readonly property string helper: Quickshell.shellPath("bridge.py")
     property bool standaloneMode: false
     readonly property bool startupAppsAvailable: standaloneMode && Quickshell.env("MARSHMALLOW_STARTUP_APPS") === "1"
@@ -1035,7 +1039,7 @@ DockState {
         if (nativeAudio(verb)) return "audio";
         if (!nativeRadio(verb)) return "";
         if (verb === "brightness") return "backlight";
-        if (["wifi","wifi-connect","wifi-join-secure"].includes(verb)) return "network";
+        if (["wifi","wifi-connect","wifi-join-secure","vpn-connect","vpn-disconnect"].includes(verb)) return "network";
         if (["bluetooth","bt-connect","bt-disconnect"].includes(verb)) return "bluetooth";
         return verb === "power-profile" ? "power-profiles" : "";
     }
@@ -1097,14 +1101,19 @@ DockState {
         // Native network snapshots omit the on-demand list and disconnect IDs.
         if (verb === "wifi-connect" && result.ok && Array.isArray(device?.wifiList))
             runAction("wifi-list", "");
+        const vpn = verb === "vpn-connect" || verb === "vpn-disconnect";
         if (verb === "wifi-join-secure")
             wifiSecureJoinFinished(result.ok === true,result.error || "",result.message || "");
+        else if (vpn)
+            vpnActionFinished(verb,result.ok === true,result.error || "",
+                result.ok === true ? "" : result.error ? result.message || "" : "VPN 요청 결과를 확인하지 못했습니다. 자동으로 다시 시도하지 않으니 목록에서 상태를 확인하세요.");
         else if (verb === "power-profile")
             deviceState.powerProfileMessage = result.ok ? "전원 모드를 변경했습니다."
                 : (result.message && result.message.includes("전원") ? result.message : "전원 모드를 변경하지 못했습니다. 다시 시도하세요.");
         if (!result.ok && verb !== "wifi-join-secure") {
             actionQueue = actionQueue.filter(item => deviceVerbs.includes(item[0]));
-            actionMessage = result.message || "무선 제어를 완료하지 못했습니다.";
+            // The VPN card shows its own outcome.
+            if (!vpn) actionMessage = result.message || "무선 제어를 완료하지 못했습니다.";
         }
         Qt.callLater(nextAction);
     }
@@ -1225,6 +1234,21 @@ DockState {
             if (fields.powerProfile === arg) return false;
             deviceState.powerProfileMessage = "";
             return startAction(verb, arg);
+        }
+        // A VPN switch names one saved profile as it is shown now. Never queue
+        // or replay it, and never send it to the Plasma bridge.
+        if (verb === "vpn-connect" || verb === "vpn-disconnect") {
+            const rows = nativeRadio(verb) ? taskMonitor.deviceFields.vpnProfiles : null;
+            const row = Array.isArray(rows) ? rows.find(item => item.uuid === arg) : null;
+            if (!row || StandaloneLogic.vpnVerb(row) !== verb) {
+                actionMessage = "선택한 VPN을 다시 확인하세요.";
+                return false;
+            }
+            if (action.running || action.mutationToken || actionQueue.length > 0 || deviceActionBlocked(verb)) {
+                actionMessage = "앞선 작업을 마친 뒤 다시 시도하세요.";
+                return false;
+            }
+            return startRadioSlot(verb, arg);
         }
         // A session action is a time-sensitive user decision, in Plasma too.
         // Never deliver it after a preceding volume/brightness/window action.

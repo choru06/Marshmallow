@@ -1537,3 +1537,64 @@ test("window request registration and retirement own one observation and one slo
     assert.equal(s.pendingVerb,"activate");assert.equal(s.deadline.running,true);
     assert.equal(s.helper.writes.length,2);
 });
+
+test("saved VPN profiles decode strictly and address one row by UUID", () => {
+    const plain = value => JSON.parse(JSON.stringify(value));
+    const home = {uuid: "0b1e8a4e-5c3d-4f6a-9b2c-1d2e3f4a5b6c", name: "Home OpenVPN", kind: "openvpn", state: "inactive"};
+    const office = {uuid: "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d", name: "office WireGuard", kind: "wireguard", state: "active"};
+    assert.deepEqual(plain(context.decodeVpnProfiles([home, office])), [home, office]);
+    assert.deepEqual(plain(context.decodeVpnProfiles([])), []);
+    for (const bad of [null, "x", [home, home], [{...home, uuid: home.uuid.toUpperCase()}], [{...home, name: ""}],
+        [{...home, name: "a‮b"}], [{...home, name: "a\nb"}], [{...home, name: "x".repeat(257)}],
+        [{...home, kind: "Open VPN"}], [{...home, state: "failed"}], Array.from({length: 65}, () => home)])
+        assert.equal(context.decodeVpnProfiles(bad), null);
+    assert.deepEqual(plain(context.decodeVpnProfiles([{...home, name: "한".repeat(256)}]))[0].name.length, 256);
+    assert.equal(context.vpnKindLabel("openvpn"), "OpenVPN");
+    assert.equal(context.vpnKindLabel("wireguard"), "WireGuard");
+    assert.equal(context.vpnKindLabel("other"), "VPN");
+    assert.equal(context.vpnKindLabel("__proto__"), "VPN");
+    assert.equal(context.vpnVerb(home), "vpn-connect");
+    assert.equal(context.vpnVerb(office), "vpn-disconnect");
+    assert.equal(context.vpnVerb({...home, state: "activating"}), "vpn-disconnect");
+    assert.equal(context.vpnVerb({...home, state: "deactivating"}), "");
+    assert.equal(context.vpnVerb(null), "");
+    // A tap made on a row that has since changed state does nothing.
+    assert.equal(context.vpnTarget([home, office], home), home);
+    assert.equal(context.vpnTarget([home, office], {...home, state: "active"}), null);
+    assert.equal(context.vpnTarget([office], home), null);
+    assert.equal(context.vpnTarget(null, home), null);
+    assert.equal(context.radioService("vpn-connect"), "network");
+    assert.equal(context.radioService("vpn-disconnect"), "network");
+    assert.equal(context.validDeviceSetting("vpn-connect", home.uuid), true);
+    assert.equal(context.validDeviceSetting("vpn-disconnect", home.uuid.toUpperCase()), false);
+    assert.equal(context.validDeviceSetting("vpn-connect", "Home OpenVPN"), false);
+});
+
+test("VPN action results need the daemon's own observation and name the failure in Korean", () => {
+    const uuid = "0b1e8a4e-5c3d-4f6a-9b2c-1d2e3f4a5b6c";
+    const value = state => ({wifi: {enabled: true, name: "Cafe"}, radioControl: true, radioSetting: true, vpnControl: true,
+        vpn: [{uuid, name: "Home", kind: "openvpn", state}]});
+    const r = (ok, error, state) => ({version: 1, kind: "device-action", service: "network", ok, error, value: value(state)});
+    assert.equal(context.radioResult(r(true, "", "active"), "vpn-connect", uuid).ok, true);
+    assert.equal(context.radioResult(r(true, "", "activating"), "vpn-connect", uuid), null);
+    assert.equal(context.radioResult(r(true, "", "inactive"), "vpn-disconnect", uuid).ok, true);
+    assert.equal(context.radioResult(r(true, "", "active"), "vpn-disconnect", uuid), null);
+    assert.equal(context.radioResult(r(true, "", "active"), "vpn-connect", "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d"), null);
+    assert.equal(context.radioResult({...r(true, "", "active"), service: "bluetooth"}, "vpn-connect", uuid), null);
+    const secrets = context.radioResult(r(false, "no-secrets", "inactive"), "vpn-connect", uuid);
+    assert.equal(secrets.ok, false);
+    assert.equal(secrets.error, "no-secrets");
+    assert.match(secrets.message, /배포판의 네트워크 설정 도구/);
+    const timeout = context.radioResult(r(false, "timeout", "activating"), "vpn-connect", uuid);
+    assert.match(timeout.message, /취소/);
+    const odd = context.radioResult(r(false, "weird", "inactive"), "vpn-disconnect", uuid);
+    assert.equal(odd.error, "failed");
+    assert.equal(odd.message, "VPN 연결을 끊지 못했습니다.");
+    // A failed VPN read still lets a failure reply through.
+    const unreadable = {version: 1, kind: "device-action", service: "network", ok: false, error: "unavailable",
+        value: {wifi: {enabled: true, name: "Cafe"}, radioControl: true, radioSetting: true, vpnControl: false, vpn: null}};
+    assert.equal(context.radioResult(unreadable, "vpn-connect", uuid).message, "NetworkManager에 연결할 수 없습니다.");
+    for (const error of ["no-secrets", "login-failed", "vpn-timeout", "service-failed", "dependency-failed", "vpn-failed",
+        "timeout", "target-unavailable", "rejected", "unavailable", "expired", "unconfirmed", "invalid-action"])
+        assert.match(context.vpnResultMessage("vpn-connect", error), /[가-힣]/);
+});

@@ -108,7 +108,11 @@ Item {
         function showDockFromControls(keyboard) { runAction("dock", keyboard); }
         function captureScreen() {}
         function openModule(name) { runAction("settings", name); }
-        function runAction(action, value) { actions = actions.concat([{action: action, value: value}]); }
+        property var runActionReturn: undefined
+        function runAction(action, value) { actions = actions.concat([{action: action, value: value}]); return runActionReturn; }
+        // Standalone VPN stand-in: the screen's readiness and its result signal.
+        property bool vpnReady: false
+        signal vpnActionFinished(string verb, bool ok, string error, string message)
     }
     QtObject {
         id: pipewire
@@ -822,6 +826,13 @@ Item {
             controls.btForgetAddress = "";
             controls.btPairingNotice = "";
             scene.btRequests = [];
+            scene.vpnReady = false;
+            scene.runActionReturn = undefined;
+            const vpnCard = findChild(controls, "vpnCard");
+            vpnCard.pendingUuid = "";
+            vpnCard.pendingVerb = "";
+            vpnCard.failedUuid = "";
+            vpnCard.message = "";
             wait(20);
         }
         function cleanup() { countdown.cancel(); }
@@ -840,6 +851,92 @@ Item {
             wait(20);
             keyClick(Qt.Key_Space);
             return item;
+        }
+        function test_vpn_card_shows_saved_profiles_and_sends_one_request_per_tap() {
+            const home = {uuid: "0b1e8a4e-5c3d-4f6a-9b2c-1d2e3f4a5b6c", name: "Home OpenVPN", kind: "openvpn", state: "inactive"};
+            const office = {uuid: "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d", name: "사무실 WireGuard", kind: "wireguard", state: "active"};
+            const wifi = {enabled: true, name: "Cafe", state: "connected"};
+            const homeName = "vpnProfile_" + home.uuid;
+            const officeName = "vpnProfile_" + office.uuid;
+            const row = (name, state) => {
+                const item = findChild(controls, name);
+                return item && item.modelData.state === state ? item : null;
+            };
+            const card = findChild(controls, "vpnCard");
+            verify(card !== null);
+            scene.device = {wifi: wifi, vpnProfiles: [home, office]};
+            verify(!card.visible, "hidden outside the standalone session");
+            scene.standaloneMode = true;
+            verify(!card.visible, "hidden without the daemon's VPN control");
+            scene.vpnReady = true;
+            scene.device = {wifi: wifi, vpnProfiles: []};
+            verify(!card.visible, "no empty card without a saved profile");
+            scene.device = {wifi: wifi};
+            verify(!card.visible);
+            scene.device = {wifi: wifi, vpnProfiles: [home, office]};
+            tryVerify(() => card.visible && row(homeName, "inactive") !== null);
+            const homeRow = button(homeName);
+            const officeRow = button(officeName);
+            compare(homeRow.text, "Home OpenVPN");
+            compare(homeRow.detail, "OpenVPN");
+            compare(homeRow.status, "");
+            compare(officeRow.detail, "WireGuard");
+            compare(officeRow.status, "연결됨");
+            verify(officeRow.current);
+            verify(officeRow.label.includes("연결 끊기"));
+            scene.deviceState.mutationBusy = true;
+            verify(!homeRow.enabled, "the shared device lease is busy");
+            scene.deviceState.mutationBusy = false;
+            scene.deviceState.stale = true;
+            verify(!homeRow.enabled, "a stale list cannot be acted on");
+            scene.deviceState.stale = false;
+            verify(homeRow.enabled);
+            activate(homeName);
+            compare(scene.actions, [{action: "vpn-connect", value: home.uuid}]);
+            compare(homeRow.status, "연결 중…");
+            verify(!homeRow.enabled && !officeRow.enabled, "one VPN request at a time");
+            verify(!card.toggle(office));
+            compare(scene.actions.length, 1);
+            // A result for another verb is not this card's.
+            scene.vpnActionFinished("vpn-disconnect", true, "", "");
+            compare(card.pendingUuid, home.uuid);
+            scene.vpnActionFinished("vpn-connect", false, "no-secrets",
+                "VPN 비밀번호나 인증 정보가 필요합니다. 배포판의 네트워크 설정 도구에서 확인하세요.");
+            compare(homeRow.status, "실패");
+            const message = findChild(controls, "vpnMessage");
+            verify(message.visible);
+            verify(message.text.includes("배포판의 네트워크 설정 도구"));
+            verify(homeRow.enabled);
+            activate(officeName);
+            compare(scene.actions[1], {action: "vpn-disconnect", value: office.uuid});
+            compare(officeRow.status, "연결 끊는 중…");
+            compare(homeRow.status, "", "a new tap clears the old failure");
+            verify(!message.visible);
+            scene.vpnActionFinished("vpn-disconnect", true, "", "");
+            compare(card.pendingUuid, "");
+            verify(!message.visible);
+            // A starting profile can be cancelled; one that is going down waits.
+            scene.device = {wifi: wifi, vpnProfiles: [Object.assign({}, home, {state: "activating"}), Object.assign({}, office, {state: "deactivating"})]};
+            tryVerify(() => row(homeName, "activating") !== null && row(officeName, "deactivating") !== null);
+            const starting = button(homeName);
+            compare(starting.status, "연결 중…");
+            verify(starting.label.includes("연결 취소"));
+            compare(button(officeName).status, "연결 끊는 중…");
+            verify(!button(officeName).enabled);
+            // A tap made on a row that has since changed does nothing.
+            verify(!card.toggle(home));
+            compare(scene.actions.length, 2);
+            // The screen may refuse; the card is freed and says why.
+            scene.runActionReturn = false;
+            scene.actionMessage = "앞선 작업을 마친 뒤 다시 시도하세요.";
+            activate(homeName);
+            compare(scene.actions[2], {action: "vpn-disconnect", value: home.uuid});
+            compare(card.pendingUuid, "");
+            compare(message.text, "앞선 작업을 마친 뒤 다시 시도하세요.");
+            verify(button(homeName).enabled);
+            scene.vpnReady = false;
+            verify(!card.visible);
+            compare(card.message, "");
         }
         function test_quick_accessibility_uses_shared_pending_settings_and_keyboard() {
             config.applyOptions(config.normalized({animationsEnabled:true,reducedMotion:false,highContrast:false,

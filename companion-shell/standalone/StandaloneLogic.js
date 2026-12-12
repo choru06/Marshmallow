@@ -713,7 +713,7 @@ function actionResult(value, count) {
 }
 
 function radioService(verb) {
-    return ["wifi","wifi-connect","wifi-join-secure"].includes(verb) ? "network" : ["bluetooth","bt-connect","bt-disconnect"].includes(verb) ? "bluetooth" : verb === "power-profile" ? "power-profiles" : "";
+    return ["wifi","wifi-connect","wifi-join-secure","vpn-connect","vpn-disconnect"].includes(verb) ? "network" : ["bluetooth","bt-connect","bt-disconnect"].includes(verb) ? "bluetooth" : verb === "power-profile" ? "power-profiles" : "";
 }
 // Secured Wi-Fi join. The passphrase is checked here and in the daemon, and
 // travels only in the daemon request: it is never part of a pending setting,
@@ -781,6 +781,7 @@ function validDeviceSetting(verb, setting) {
     if (typeof setting !== "string") return false;
     if (verb === "power-profile") return ["power-saver","balanced","performance"].includes(setting);
     if (verb === "wifi-connect") return setting.length > 0 && setting.length <= 256 && !/[\x00-\x1f\x7f]/.test(setting);
+    if (verb === "vpn-connect" || verb === "vpn-disconnect") return vpnUuidPattern.test(setting);
     if (verb === "bt-connect" || verb === "bt-disconnect") return /^(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$/.test(setting);
     return ["wifi","bluetooth"].includes(verb) && ["on","off"].includes(setting);
 }
@@ -798,6 +799,60 @@ const wifiJoinMessages = {
     unconfirmed: "연결 결과를 확인하지 못했습니다. 잠시 뒤 목록을 확인하세요.",
     "invalid-action": "Wi-Fi 이름이나 암호 형식이 올바르지 않습니다."
 };
+// Saved NetworkManager VPN and WireGuard profiles, read by the daemon. Rows
+// are addressed by UUID; the name is display text and may repeat.
+const vpnUuidPattern = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
+const vpnStates = ["inactive", "activating", "active", "deactivating"];
+function decodeVpnProfiles(rows) {
+    if (!Array.isArray(rows) || rows.length > 64) return null;
+    const seen = new Set();
+    const result = [];
+    for (const row of rows) {
+        if (!row || typeof row !== "object" || Array.isArray(row) || typeof row.uuid !== "string" || !vpnUuidPattern.test(row.uuid)
+                || seen.has(row.uuid) || typeof row.name !== "string" || row.name === "" || [...row.name].length > 256
+                || /[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/.test(row.name)
+                || typeof row.kind !== "string" || !/^[a-z0-9_-]{1,64}$/.test(row.kind) || !vpnStates.includes(row.state)) return null;
+        seen.add(row.uuid);
+        result.push({uuid: row.uuid, name: row.name, kind: row.kind, state: row.state});
+    }
+    return result;
+}
+function vpnKindLabel(kind) {
+    const labels = {openvpn: "OpenVPN", wireguard: "WireGuard", vpnc: "Cisco VPN", openconnect: "OpenConnect",
+        l2tp: "L2TP", pptp: "PPTP", strongswan: "IPsec", libreswan: "IPsec", fortisslvpn: "FortiSSL", sstp: "SSTP"};
+    return Object.prototype.hasOwnProperty.call(labels, kind) ? labels[kind] : "VPN";
+}
+// The row a tap meant, only while it still shows the same state.
+function vpnTarget(rows, candidate) {
+    if (!Array.isArray(rows) || !candidate || typeof candidate.uuid !== "string") return null;
+    return rows.find(row => row && row.uuid === candidate.uuid && row.state === candidate.state) || null;
+}
+// Connect an idle profile; disconnect (or cancel) one that is up or starting.
+function vpnVerb(row) {
+    if (!row) return "";
+    return row.state === "inactive" ? "vpn-connect" : ["active", "activating"].includes(row.state) ? "vpn-disconnect" : "";
+}
+const vpnSettingsHint = " 배포판의 네트워크 설정 도구에서 확인하세요.";
+const vpnMessages = {
+    "no-secrets": "VPN 비밀번호나 인증 정보가 필요합니다. 비밀번호를 저장하거나 그곳에서 연결하도록" + vpnSettingsHint,
+    "login-failed": "VPN 로그인에 실패했습니다. 계정 정보를" + vpnSettingsHint,
+    "vpn-timeout": "VPN 서버가 응답하지 않아 연결하지 못했습니다.",
+    "service-failed": "VPN 플러그인을 시작하지 못했습니다. 해당 VPN 플러그인이 설치되어 있는지" + vpnSettingsHint,
+    "dependency-failed": "VPN이 사용할 기본 네트워크가 연결되어 있지 않습니다.",
+    "vpn-failed": "VPN에 연결하지 못했습니다. 프로필 설정을" + vpnSettingsHint,
+    timeout: "제한 시간 안에 연결되지 않았습니다. 아직 연결 중이면 목록에서 취소할 수 있습니다.",
+    "target-unavailable": "선택한 VPN 프로필을 찾을 수 없습니다. 목록을 다시 확인하세요.",
+    rejected: "NetworkManager가 VPN 요청을 거부했습니다. 권한과 네트워크 연결을 확인하세요.",
+    unavailable: "NetworkManager에 연결할 수 없습니다.",
+    expired: "VPN 요청이 만료되었습니다. 다시 시도하세요.",
+    unconfirmed: "VPN 상태를 확인하지 못했습니다. 잠시 뒤 목록을 확인하세요.",
+    "invalid-action": "VPN 요청 형식이 올바르지 않습니다."
+};
+function vpnResultMessage(verb, error) {
+    if (Object.prototype.hasOwnProperty.call(vpnMessages, error)) return vpnMessages[error];
+    return verb === "vpn-disconnect" ? "VPN 연결을 끊지 못했습니다." : vpnMessages["vpn-failed"];
+}
+
 // The daemon verifies the exact raw backlight level; coarse hardware need
 // not report the requested percentage exactly. Validate the observed state.
 function backlightResult(record) {
@@ -827,6 +882,15 @@ function radioResult(record, verb, setting) {
         const confirmed = Object.prototype.hasOwnProperty.call(record, "confirmedProfile")
             ? record.confirmedProfile : wifi.name;
         if (confirmed !== setting) return null;
+    }
+    if (verb === "vpn-connect" || verb === "vpn-disconnect") {
+        const rows = record.value && decodeVpnProfiles(record.value.vpn);
+        const row = rows ? rows.find(item => item.uuid === setting) : null;
+        // Success is the daemon's own observation of this profile.
+        if (record.ok && (!row || row.state !== (verb === "vpn-connect" ? "active" : "inactive"))) return null;
+        if (typeof record.error !== "string") return null;
+        return {ok:record.ok,value:decoded.value,error:record.ok ? "" : Object.prototype.hasOwnProperty.call(vpnMessages,record.error) ? record.error : "failed",
+                message:record.ok ? "" : vpnResultMessage(verb, record.error)};
     }
     if (record.ok && verb === "wifi-join-secure" && (!decoded.value || (decoded.value.wifi && decoded.value.wifi.enabled) !== true || decoded.value.wifi.name !== setting.name)) return null;
     if (record.ok && ["bt-connect","bt-disconnect"].includes(verb) && (!decoded.value || !decoded.value.btDevices.some(row => row.address.toUpperCase() === setting.toUpperCase() && row.connected === (verb === "bt-connect")))) return null;

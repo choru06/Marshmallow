@@ -3129,6 +3129,130 @@ Item {
                 }
             }
 
+            // Saved VPN and WireGuard profiles from NetworkManager. Shown only
+            // where the standalone daemon reads them and at least one exists.
+            // A tap sends one request for the row as it was pressed; nothing
+            // queues or retries, and secrets stay with the session's agent.
+            AcrylicSection {
+                id: vpnCard
+                objectName: "vpnCard"
+                readonly property var rows: controls.stateModel.standaloneMode === true && controls.stateModel.vpnReady === true
+                    && !!controls.device && Array.isArray(controls.device.vpnProfiles) ? controls.device.vpnProfiles : []
+                visible: rows.length > 0
+                property string pendingUuid: ""
+                property string pendingVerb: ""
+                property string failedUuid: ""
+                property string message: ""
+                readonly property bool editable: pendingUuid === ""
+                    && controls.stateModel.deviceState?.mutationBusy !== true
+                    && controls.stateModel.deviceState?.stale !== true
+                function statusText(row) {
+                    if (row.uuid === pendingUuid && pendingVerb === "vpn-disconnect") return "연결 끊는 중…";
+                    if (row.state === "active") return "연결됨";
+                    if (row.state === "activating" || row.uuid === pendingUuid) return "연결 중…";
+                    if (row.state === "deactivating") return "연결 끊는 중…";
+                    return row.uuid === failedUuid ? "실패" : "";
+                }
+                function toggle(candidate) {
+                    if (!editable) return false;
+                    const target = Standalone.vpnTarget(rows, candidate);
+                    const verb = Standalone.vpnVerb(target);
+                    if (!target || verb === "") return false;
+                    pendingUuid = target.uuid;
+                    pendingVerb = verb;
+                    failedUuid = "";
+                    message = "";
+                    vpnDeadline.restart();
+                    if (controls.stateModel.runAction(verb, target.uuid) === false) {
+                        pendingUuid = "";
+                        pendingVerb = "";
+                        vpnDeadline.stop();
+                        message = controls.stateModel.actionMessage || "VPN 요청을 보내지 못했습니다. 다시 시도하세요.";
+                        return false;
+                    }
+                    return true;
+                }
+                onVisibleChanged: if (!visible) { pendingUuid = ""; pendingVerb = ""; failedUuid = ""; message = ""; vpnDeadline.stop(); }
+                Connections {
+                    target: controls.stateModel
+                    ignoreUnknownSignals: true
+                    function onVpnActionFinished(verb, ok, error, message) {
+                        if (vpnCard.pendingUuid === "" || verb !== vpnCard.pendingVerb) return;
+                        if (!ok && verb === "vpn-connect") vpnCard.failedUuid = vpnCard.pendingUuid;
+                        vpnCard.pendingUuid = "";
+                        vpnCard.pendingVerb = "";
+                        vpnDeadline.stop();
+                        vpnCard.message = ok ? "" : message || Standalone.vpnResultMessage(verb, error);
+                    }
+                }
+                // The daemon answers within 45 s; this only frees a lost reply.
+                Timer {
+                    id: vpnDeadline
+                    interval: 70000
+                    onTriggered: {
+                        vpnCard.pendingUuid = "";
+                        vpnCard.pendingVerb = "";
+                        vpnCard.message = "VPN 응답을 받지 못했습니다. 목록에서 상태를 확인하세요.";
+                    }
+                }
+                Text {
+                    Layout.fillWidth: true
+                    leftPadding: 12
+                    rightPadding: 12
+                    topPadding: 4
+                    text: "VPN"
+                    textFormat: Text.PlainText
+                    font.family: controls.theme.fontFamily
+                    font.variableAxes: controls.theme.fontAxes(Font.DemiBold)
+                    font.pixelSize: controls.theme.typeScale.caption
+                    color: controls.theme.secondary
+                    Accessible.role: Accessible.Heading
+                    Accessible.name: text
+                }
+                Repeater {
+                    model: vpnCard.rows
+                    delegate: DrawerRow {
+                        required property var modelData
+                        objectName: "vpnProfile_" + modelData.uuid
+                        text: modelData.name
+                        symbol: "lock"
+                        current: modelData.state === "active"
+                        status: vpnCard.statusText(modelData)
+                        detail: Standalone.vpnKindLabel(modelData.kind)
+                        readonly property string verb: Standalone.vpnVerb(modelData)
+                        label: modelData.name + " VPN " + (modelData.state === "activating" ? "연결 취소"
+                            : verb === "vpn-disconnect" ? "연결 끊기" : "연결")
+                        enabled: vpnCard.editable && verb !== ""
+                        disabledReason: vpnCard.pendingUuid !== "" ? "VPN 요청을 처리하는 중입니다." : ""
+                        property var pressedTarget: null
+                        onPressed: pressedTarget = modelData
+                        onCanceled: pressedTarget = null
+                        onClicked: {
+                            const target = pressedTarget || modelData;
+                            pressedTarget = null;
+                            if (target.uuid === modelData.uuid) vpnCard.toggle(target);
+                        }
+                    }
+                }
+                Text {
+                    objectName: "vpnMessage"
+                    visible: vpnCard.message !== ""
+                    Layout.fillWidth: true
+                    leftPadding: 12
+                    rightPadding: 12
+                    bottomPadding: 6
+                    text: vpnCard.message
+                    textFormat: Text.PlainText
+                    wrapMode: Text.Wrap
+                    font.family: controls.theme.fontFamily
+                    font.variableAxes: controls.theme.fontAxes(Font.Normal)
+                    font.pixelSize: controls.theme.typeScale.caption
+                    color: controls.theme.ink
+                    Accessible.role: Accessible.AlertMessage
+                    Accessible.name: text
+                }
+            }
+
             AcrylicSection {
                 id: levels
                 Layout.fillWidth: true
