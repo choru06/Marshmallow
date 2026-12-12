@@ -162,7 +162,7 @@ def _publish(destination, destination_id, name, cancel, build, *, before_publish
                     or directory_identity(os.lstat(stage_path)) != stage_id
                     or entry_identity(os.stat(name, dir_fd=stage, follow_symlinks=False)) != before):
                 raise ValueError('destination or staging changed')
-            _rename_noreplace(stage, name, dest)
+            _rename_noreplace(stage, name, dest, cancel)
             published = True
             try:
                 receipt = entry_identity(os.fstat(staged_root))
@@ -323,7 +323,8 @@ def create_zip(source, expected, destination, destination_id, name, cancel, prog
     try:
         with publish_new_file(os.path.join(destination, name), nofollow_parent=True,
                               expected_directory=destination_id, readable=True,
-                              prefix='.mallow-zip-', before_publish=before_publish) as out:
+                              prefix='.mallow-zip-', before_publish=before_publish,
+                              before_link=lambda: check_cancel(cancel)) as out:
             plan = build(out)
             check_cancel(cancel)
     except NotesError as error:
