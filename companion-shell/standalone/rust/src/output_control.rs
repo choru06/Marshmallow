@@ -1082,7 +1082,7 @@ pub(crate) struct Session {
 }
 
 impl Session {
-    fn from_env() -> Self {
+    pub(crate) fn from_env() -> Self {
         let get = |key: &str| env::var(key).unwrap_or_default();
         Self {
             standalone: get("MARSHMALLOW_STANDALONE") == "1",
@@ -1310,7 +1310,7 @@ fn run_command(argv: &[String]) -> Outcome<String> {
     }
 }
 
-struct Live;
+pub(crate) struct Live;
 
 impl Host for Live {
     fn outputs(&mut self, backend: &str) -> Outcome<Vec<Output>> {
