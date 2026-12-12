@@ -17,6 +17,11 @@ MallowWindow {
     property bool typeMode: false
     property string filterText: ""
     property int selectedRank: -1
+    property int actionEpoch: 0
+    onLogicalModeChanged: actionEpoch += 1
+    onLargestChanged: actionEpoch += 1
+    onTypeModeChanged: actionEpoch += 1
+    onFilterTextChanged: actionEpoch += 1
     readonly property var categoryLabels: ({images:qsTr("이미지·텍스처"), models:qsTr("3D 모델·프로젝트"), video:qsTr("동영상"), audio:qsTr("음악·오디오"), archives:qsTr("압축 파일"), documents:qsTr("문서"), code:qsTr("코드·설정"), other:qsTr("기타 파일")})
     readonly property string metric: logicalMode ? "logical" : "allocated"
     readonly property real total: hasResult ? Number(result[metric]) : 0
@@ -29,6 +34,32 @@ MallowWindow {
         "time-limit": qsTr("시간 한도")
     })
 
+    function rowAction(row) {
+        if (!row || !hasResult || host.diskBusy || typeMode
+                || !Number.isInteger(result.generation)) return null
+        const rank = row.rankIndex
+        if (!Number.isInteger(rank) || rank < 0) return null
+        const current = sourceRows[rank]
+        if (!current || current.rankIndex !== rank || current.path !== row.path
+                || current.directory !== row.directory
+                || !rows.some(value => value.rankIndex === rank && value.path === row.path)) return null
+        return {epoch:actionEpoch, generation:result.generation, rank:rank,
+            logical:logicalMode, largest:largest, path:row.path,
+            action:row.directory && !largest ? "drill" : "copy"}
+    }
+    function applyRowAction(expected, row) {
+        const current = rowAction(row)
+        if (!expected || !current || expected.epoch !== current.epoch
+                || expected.generation !== current.generation || expected.rank !== current.rank
+                || expected.logical !== current.logical || expected.largest !== current.largest
+                || expected.path !== current.path || expected.action !== current.action) return false
+        if (expected.action === "drill")
+            return host.drillDiskRank(expected.rank, expected.logical, expected.generation)
+        const copied = host.copyDiskPath(expected.rank, expected.logical, expected.largest, expected.generation)
+        if (copied && expected.epoch === actionEpoch && expected.generation === result.generation)
+            selectedRank = expected.rank
+        return copied
+    }
     function clearFilter() {
         filterText = ""
         filter.clear()
@@ -177,12 +208,15 @@ MallowWindow {
                     total: root.total
                     formatBytes: root.bytes
                     interactive: !root.host.diskBusy
-                    onSegmentPicked: index => {
+                    snapshotGeneration: root.result.generation || 0
+                    onSegmentPicked: (index, generation, metric) => {
+                        if (root.host.diskBusy || generation !== root.result.generation || metric !== root.metric) return
                         const row = root.childRows[index]
-                        if (!row) return
-                        if (row.directory) root.host.drillDiskRank(index, root.logicalMode)
+                        if (!row || row.rankIndex !== index) return
+                        if (row.directory) root.host.drillDiskRank(index, metric === "logical", generation)
                         else {
                             root.typeMode = false; root.largest = false; root.clearFilter()
+                            if (generation !== root.result.generation || metric !== root.metric) return
                             root.selectedRank = row.rankIndex
                             list.positionViewAtIndex(index, ListView.Contain)
                         }
@@ -326,14 +360,15 @@ MallowWindow {
                         }
                     }
                 }
+                // Keep the original observation across the native press/release.
+                // Keyboard and accessibility activation may acquire a fresh intent.
+                property var heldAction: undefined
+                onPressed: heldAction = root.rowAction(modelData)
+                onCanceled: heldAction = undefined
                 onClicked: {
-                    const sourceIndex = modelData.rankIndex
-                    if (sourceIndex < 0) return
-                    if (modelData.directory && !root.largest) root.host.drillDiskRank(sourceIndex, root.logicalMode)
-                    else {
-                        root.selectedRank = modelData.rankIndex
-                        root.host.copyDiskPath(sourceIndex, root.logicalMode, root.largest)
-                    }
+                    const expected = heldAction === undefined ? root.rowAction(modelData) : heldAction
+                    heldAction = undefined
+                    root.applyRowAction(expected, modelData)
                 }
             }
         }

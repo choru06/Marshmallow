@@ -883,6 +883,47 @@ class QmlTests(unittest.TestCase):
                         self.assertEqual(QGuiApplication.clipboard().text(), str(path / "mesh.blend"))
             self.assertFalse(self.warnings, self.warnings)
 
+    def test_disk_row_press_cannot_inherit_a_changed_filter_or_scan(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            first, second = path / "alpha.txt", path / "beta.txt"
+            first.write_bytes(b"x" * 8192)
+            second.write_bytes(b"y" * 4096)
+            self.load("disk")
+            self.window.resize(980, 720)
+            self.assertTrue(self.host.scanDisk(QUrl.fromLocalFile(str(path))))
+            self.wait_for_disk()
+            self.click("diskLogicalMode")
+            self.click("diskLargest")
+            row = self.item("diskRow0")
+            self.assertIn("alpha.txt", row.property("text"))
+            point = row.mapToScene(row.boundingRect().center())
+            point = QPoint(round(point.x()), round(point.y()))
+            clipboard = QGuiApplication.clipboard()
+            clipboard.setText("sentinel")
+            QTest.mousePress(self.window, Qt.MouseButton.LeftButton,
+                             Qt.KeyboardModifier.NoModifier, point)
+            try:
+                self.window.setProperty("filterText", "beta")
+                QTest.qWait(30)
+            finally:
+                QTest.mouseRelease(self.window, Qt.MouseButton.LeftButton,
+                                   Qt.KeyboardModifier.NoModifier, point)
+            QTest.qWait(30)
+            self.assertEqual(clipboard.text(), "sentinel")
+            self.assertIn("beta.txt", self.item("diskRow0").property("text"))
+            self.click("diskRow0")
+            self.assertEqual(clipboard.text(), str(second))
+            previous = self.host.diskResult["generation"]
+            first.write_bytes(b"x")
+            self.assertTrue(self.host.refreshDisk())
+            self.wait_for_disk()
+            self.assertGreater(self.host.diskResult["generation"], previous)
+            clipboard.setText("sentinel")
+            self.assertFalse(self.host.copyDiskPath(0, True, True, previous))
+            self.assertEqual(clipboard.text(), "sentinel")
+            self.assertFalse(self.warnings, self.warnings)
+
     def test_disk_search_is_scoped_to_successful_folder_navigation(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)

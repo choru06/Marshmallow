@@ -10,7 +10,8 @@ RowLayout {
     required property string metric
     required property var formatBytes
     property bool interactive: false
-    signal segmentPicked(int index)
+    property int snapshotGeneration: 0
+    signal segmentPicked(int index, int generation, string metric)
     readonly property var segments: rows.slice(0, 8)
     readonly property real remaining: Math.max(0, total-segments.reduce((s, r) => s+Number(r[metric]), 0))
     readonly property var shades: [theme.accent, theme.ink, theme.muted, theme.tint]
@@ -18,6 +19,8 @@ RowLayout {
     readonly property var labelPlans: Array.from({length: 8}, (_, i) => labelPlan(theme, i))
     property int activeSegment: -1
     property int pressedSegment: -1
+    property int pressedGeneration: -1
+    property string pressedMetric: ""
     spacing: 8
 
     // A single normalized arc plan serves painting, hit-testing and keyboard
@@ -94,17 +97,25 @@ RowLayout {
         return {ink: theme.ink, backing: theme.window}
     }
 
-    function resetArcs() {
+    function cancelSegmentPress() {
         pressedSegment = -1
+        pressedGeneration = -1
+        pressedMetric = ""
+    }
+    function resetArcs() {
+        cancelSegmentPress()
         activeSegment = nextSegment(ranges, -1, "home")
         if (ring && ring.available) ring.requestPaint()
     }
-    function activateSegment() {
-        if (interactive && ranges.some(a => a.index === activeSegment))
-            segmentPicked(activeSegment)
+    function activateSegment(index = activeSegment, generation = snapshotGeneration, observedMetric = metric) {
+        if (interactive && generation === snapshotGeneration && observedMetric === metric
+                && ranges.some(a => a.index === index))
+            segmentPicked(index, generation, observedMetric)
     }
     onRangesChanged: resetArcs()
-    onInteractiveChanged: pressedSegment = -1
+    onSnapshotGenerationChanged: resetArcs()
+    onMetricChanged: resetArcs()
+    onInteractiveChanged: cancelSegmentPress()
     onActiveSegmentChanged: if (ring && ring.available) ring.requestPaint()
     onShadesChanged: if (ring && ring.available) ring.requestPaint()
     onLabelPlansChanged: if (ring && ring.available) ring.requestPaint()
@@ -204,20 +215,24 @@ RowLayout {
             enabled: panel.interactive && panel.ranges.length > 0
             cursorShape: Qt.PointingHandCursor
             onPressed: mouse => {
+                panel.pressedGeneration = panel.snapshotGeneration
+                panel.pressedMetric = panel.metric
                 panel.pressedSegment = panel.segmentAt(panel.ranges, mouse.x, mouse.y, ring.width, ring.height)
                 if (panel.pressedSegment >= 0) {
                     panel.activeSegment = panel.pressedSegment
                     ring.forceActiveFocus(Qt.MouseFocusReason)
                 }
             }
-            onCanceled: panel.pressedSegment = -1
+            onCanceled: panel.cancelSegmentPress()
             onClicked: mouse => {
                 const target = panel.segmentAt(panel.ranges, mouse.x, mouse.y, ring.width, ring.height)
+                const generation = panel.pressedGeneration
+                const metric = panel.pressedMetric
                 const approved = panel.pressedSegment === target && target >= 0
-                panel.pressedSegment = -1
+                panel.cancelSegmentPress()
                 if (approved) {
                     panel.activeSegment = target
-                    panel.activateSegment()
+                    panel.activateSegment(target, generation, metric)
                 }
             }
         }

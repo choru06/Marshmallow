@@ -184,6 +184,46 @@ class DiskHostTransactionTests(unittest.TestCase):
         self.assertFalse(self.host.diskBusy)
         self.assertFalse(self.host._poll.active)
 
+    def test_rank_approval_is_scoped_to_published_generation(self):
+        def publish(raw):
+            self.assertTrue(self.host._start('/root'))
+            rows = [dict(path=raw, name=raw.rsplit('/', 1)[-1], directory=False),
+                    dict(path='/root/sub', name='sub', directory=True)]
+            scan = result('/root')
+            scan.update(children=rows, logicalChildren=rows, files=rows[:1], logicalFiles=rows[:1])
+            self.host._future.set_result(scan)
+            self.host._finish()
+
+        clipboard = Mock()
+        globals_ = self.host.copyDiskPath.__func__.__globals__
+        with patch.dict(globals_, {'QGuiApplication': SimpleNamespace(clipboard=lambda: clipboard)}):
+            publish('/root/a\tb')
+            first = self.host.diskResult['generation']
+            self.assertTrue(self.host.copyDiskPath(0, False, True, first))
+            clipboard.setText.assert_called_once_with('/root/a\tb')
+            display_path = self.host.diskResult['files'][0]['path']
+            clipboard.reset_mock()
+            publish('/root/a\ufffdb')
+            second = self.host.diskResult['generation']
+            self.assertEqual(second, first + 1)
+            self.assertEqual(self.host.diskResult['files'][0]['path'], display_path)
+            self.assertFalse(self.host.copyDiskPath(0, False, True, first))
+            clipboard.setText.assert_not_called()
+            self.assertFalse(self.host.drillDiskRank(1, False, first))
+            self.assertFalse(self.host.diskBusy)
+            self.assertTrue(self.host._start('/root'))
+            self.host._future.set_exception(OSError('fixture scan failure'))
+            self.host._finish()
+            self.assertEqual(self.host.diskResult['generation'], second)
+            self.assertTrue(self.host.copyDiskPath(0, False, True, second))
+            clipboard.setText.assert_called_once_with('/root/a\ufffdb')
+            clipboard.setText.side_effect = lambda _value: publish('/root/next')
+            self.assertTrue(self.host.copyDiskPath(0, False, True, second))
+            self.assertEqual(self.host.diskResult['generation'], second + 1)
+            self.assertEqual(self.host.diskStatus, '')
+            self.assertTrue(self.host.drillDiskRank(1, False, second + 1))
+            self.assertEqual(self.host._target, '/root/sub')
+
     def test_completed_future_cannot_be_cancelled_during_publication(self):
         self.assertTrue(self.host._start('/first'))
         self.host.diskChanged.connect(self.host.cancelDisk)
