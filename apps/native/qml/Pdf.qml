@@ -12,9 +12,12 @@ MallowWindow {
     minimumHeight: 540
     readonly property bool wide: width >= 720
     property bool organize: false
-    property bool closeApproved: false
+    property var discardIntent: null
+    property var discardAccepted: null
+    property var openIntent: null
+    property var closeIntent: null
+    property string actionNotice: ""
     property real zoom: 1
-    property string pendingAction: ""
     property bool appendDocument: false
     property bool extractPage: false
     property string extractRange: ""
@@ -51,19 +54,82 @@ MallowWindow {
         function onSelectedChanged() {
             if (root.approvedPage && root.approvedPage !== root.host.pageUrl)
                 root.approvedPage = ""
+            root.revokeDocumentIntents()
         }
         function onChanged() {
             if (root.host.busy) root.approvedPage = ""
+            root.revokeDocumentIntents()
         }
     }
     function openDocument(append) {
         if (!shortcutReady) return
         approvedPage = ""
-        appendDocument = append
-        if (!append && host.dirty) {
-            pendingAction = "open"
-            discard.open()
-        } else openDialog.open()
+        actionNotice = ""
+        discardIntent = null
+        discardAccepted = null
+        const intent = captureDocumentIntent(append ? "append" : "open")
+        if (!append && host.dirty) beginDiscard(intent)
+        else showOpenPicker(intent)
+    }
+    function captureDocumentIntent(action) {
+        // pageUrl includes the layout revision as well as the selected page.
+        // An empty document still has a valid, explicit opening intent.
+        return {action: action, page: host.pageUrl, dirty: host.dirty, count: host.count}
+    }
+    function intentCurrent(intent) {
+        return !!intent && !host.busy && intent.page === host.pageUrl
+            && intent.dirty === host.dirty && intent.count === host.count
+    }
+    function revokeDocumentIntents() {
+        if (discardIntent && !intentCurrent(discardIntent)) {
+            discardIntent = null
+            discardAccepted = null
+            actionNotice = qsTr("문서가 변경되었습니다. 작업을 다시 요청하세요.")
+        }
+        if (openIntent && !intentCurrent(openIntent)) {
+            openIntent = null
+            actionNotice = qsTr("문서가 변경되었습니다. 작업을 다시 요청하세요.")
+        }
+        if (closeIntent && !intentCurrent(closeIntent)) closeIntent = null
+    }
+    function beginDiscard(intent) {
+        discardAccepted = null
+        discardIntent = intent
+        discard.open()
+    }
+    function showOpenPicker(intent) {
+        if (!visible || modalActive || !intentCurrent(intent)) return
+        openIntent = intent
+        appendDocument = intent.action === "append"
+        openDialog.open()
+    }
+    function acceptOpenFile(url) {
+        const intent = openIntent
+        openIntent = null
+        if (!visible || !intentCurrent(intent)) {
+            if (visible) actionNotice = qsTr("문서가 변경되었습니다. 파일을 다시 선택하세요.")
+            return false
+        }
+        actionNotice = ""
+        host.openPdf(url, intent.action === "append")
+        return true
+    }
+    function finishDiscard() {
+        const intent = discardIntent
+        // Wait for the modal exit; the old action must not overtake a new
+        // confirmation or a document change during the transition.
+        Qt.callLater(() => {
+            if (root.discardIntent !== intent || discard.visible) return
+            const approved = !!intent && root.discardAccepted === intent && root.intentCurrent(intent)
+            root.discardIntent = null
+            root.discardAccepted = null
+            if (!approved || !root.visible || root.modalActive) return
+            if (intent.action === "close") {
+                root.closeIntent = intent
+                root.close()
+                root.closeIntent = null
+            } else root.showOpenPicker(intent)
+        })
     }
     function saveDocument(extract) {
         if (!shortcutReady || !host.count) return
@@ -74,9 +140,11 @@ MallowWindow {
     }
     FileDialog {
         id: openDialog
+        objectName: "pdfOpenDialog"
         title: root.appendDocument ? qsTr("PDF 추가") : qsTr("PDF 열기")
         nameFilters: [qsTr("PDF 문서 (*.pdf)")]
-        onAccepted: root.host.openPdf(selectedFile, root.appendDocument)
+        onAccepted: root.acceptOpenFile(selectedFile)
+        onRejected: root.openIntent = null
     }
     FileDialog {
         id: saveDialog
@@ -92,17 +160,17 @@ MallowWindow {
     }
     MallowConfirmDialog {
         id: discard
+        objectName: "pdfDiscardDialog"
         theme: root.theme
         width: Math.min(root.width - 24, 440)
         title: qsTr("저장하지 않은 변경")
-        message: qsTr("페이지 구성을 저장하지 않고 계속할까요?")
+        message: confirmationEnabled ? qsTr("페이지 구성을 저장하지 않고 계속할까요?")
+            : qsTr("문서가 변경되었습니다. 취소한 뒤 다시 요청하세요.")
         confirmationText: qsTr("계속")
-        onAccepted: {
-            if (root.pendingAction === "close") {
-                root.closeApproved = true
-                root.close()
-            } else openDialog.open()
-        }
+        confirmationEnabled: root.intentCurrent(root.discardIntent)
+        onAccepted: root.discardAccepted = root.intentCurrent(root.discardIntent) ? root.discardIntent : null
+        onRejected: root.discardAccepted = null
+        onClosed: root.finishDiscard()
     }
     MallowConfirmDialog {
         id: exportWarning
@@ -196,17 +264,21 @@ MallowWindow {
         onAccepted: if (root.approvedScope(root.approvedPage, root.host.pageUrl, root.host.busy)) root.host.moveTo(movePosition.value - 1)
     }
     onClosing: event => {
-        if (modalActive && !closeApproved) {
+        const approved = intentCurrent(closeIntent) && closeIntent.action === "close"
+        closeIntent = null
+        if (modalActive || host.busy) {
             event.accepted = false
             return
         }
-        if (host.busy || (host.dirty && !closeApproved)) {
+        if (host.dirty && !approved) {
             event.accepted = false
-            if (!host.busy) {
-                pendingAction = "close"
-                discard.open()
-            }
+            actionNotice = ""
+            beginDiscard(captureDocumentIntent("close"))
+            return
         }
+        discardIntent = null
+        discardAccepted = null
+        openIntent = null
     }
     Shortcut {
         sequences: [StandardKey.Open]
@@ -555,9 +627,9 @@ MallowWindow {
                 Layout.minimumWidth: 0
                 maximumLineCount: 2
                 elide: Text.ElideRight
-                text: root.host.matchCount && root.host.matchPosition
+                text: root.actionNotice || (root.host.matchCount && root.host.matchPosition
                     ? root.host.matchPosition + " / " + root.host.matchCount + " · " + root.host.status
-                    : root.host.matchCount ? qsTr("현재 페이지 일치 없음") + " · " + root.host.status : root.host.status
+                    : root.host.matchCount ? qsTr("현재 페이지 일치 없음") + " · " + root.host.status : root.host.status)
             }
             MallowButton {
                 theme: root.theme
